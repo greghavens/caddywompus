@@ -1,0 +1,3895 @@
+//! DWG writer: a [`CadDatabase`] as a drawing file of release 2007 (`AC1021`), 2010
+//! (`AC1024`), 2013 (`AC1027`) or 2018 (`AC1032`), after the Open Design Specification for
+//! .dwg files.
+//!
+//! Every object is a bit stream; since release 2007 its strings sit in a string stream at
+//! the end of the data and its references in a separate handle stream. Releases 2010, 2013
+//! and 2018 keep the sections in the paged container release 2004 introduced: a masked file
+//! header with a CRC-32, data pages of up to 0x7400 bytes compressed with the 2004 LZ77
+//! variant behind masked page headers with Adler-style checksums, a section map and a page
+//! map. Release 2007 has a container of its own: a Reed–Solomon coded file header with
+//! 64-bit CRCs and check data, the page map and section map as Reed–Solomon coded system
+//! pages, and data pages stored uncompressed under Reed–Solomon coding.
+//!
+//! A written drawing holds the header variables, the classes it uses, the object map, the
+//! nine symbol tables with their standard records, the model and paper space blocks with
+//! their layouts, the named-object dictionary with its standard dictionaries, the block
+//! definitions and the entities.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use cw_math::{Point3, Vector3};
+
+use super::cad::{CadBlock, CadColor, CadDatabase, CadEntity, CadKind, CadVersion, from_ocs};
+use super::export2d::rgb_to_aci;
+use crate::error::{Result, TranslatorError};
+
+/// Writes a database as a DWG file of a release.
+///
+/// # Errors
+/// An invalid-argument error when the database cannot be written as it stands: an entity on
+/// a layer or an insert of a block that does not exist, a block that inserts itself, an
+/// empty, over-long or duplicated layer or block name, a spline whose knots, weights or
+/// control points do not agree with its degree, a polyface face naming a missing vertex, or
+/// a coordinate that is not finite.
+pub fn write_dwg(db: &CadDatabase, version: CadVersion) -> Result<Vec<u8>> {
+    Ok(write_indexed(db, version, Stamp::now())?.0)
+}
+
+/// The handle and type code of every object written, in handle order.
+type ObjectIndex = Vec<(u64, u16)>;
+
+/// The file and the handle and type code of every object written, in handle order.
+fn write_indexed(
+    db: &CadDatabase,
+    version: CadVersion,
+    stamp: Stamp,
+) -> Result<(Vec<u8>, ObjectIndex)> {
+    validate(db)?;
+    let plan = Plan::new(db, version, stamp);
+    let mut objects = emit_objects(&plan);
+    objects.sort_by_key(|o| o.handle);
+    let index = objects.iter().map(|o| (o.handle, o.type_code)).collect();
+    let sections = build_sections(&plan, &objects);
+    let bytes = match version {
+        CadVersion::R2007 => r2007::write_file(&plan, sections),
+        _ => r2004::write_file(&plan, sections),
+    };
+    Ok((bytes, index))
+}
+
+// ---------------------------------------------------------------------------------------
+// Validation.
+
+fn validate(db: &CadDatabase) -> Result<()> {
+    let bad = |m: String| Err(TranslatorError::invalid(format!("DWG: {m}")));
+    if db.layers.is_empty() {
+        return bad("the database has no layers".into());
+    }
+    check_names(db.layers.iter().map(|l| l.name.as_str()), "layer")?;
+    check_names(db.blocks.iter().map(|b| b.name.as_str()), "block")?;
+    for b in &db.blocks {
+        if b.name.starts_with('*') {
+            return bad(format!("block name `{}` is reserved", b.name));
+        }
+        finite(&[b.base.x, b.base.y, b.base.z])?;
+        for e in &b.entities {
+            check_entity(db, e)?;
+        }
+    }
+    for e in &db.entities {
+        check_entity(db, e)?;
+    }
+    // A block must not insert itself, directly or through other blocks.
+    let mut state = vec![0u8; db.blocks.len()];
+    for i in 0..db.blocks.len() {
+        if block_cycle(db, i, &mut state) {
+            return bad(format!("block `{}` inserts itself", db.blocks[i].name));
+        }
+    }
+    Ok(())
+}
+
+fn check_names<'a>(names: impl Iterator<Item = &'a str>, what: &str) -> Result<()> {
+    let mut seen: Vec<String> = Vec::new();
+    for n in names {
+        let units = n.encode_utf16().count();
+        if units == 0 || units > 255 {
+            return Err(TranslatorError::invalid(format!(
+                "DWG: {what} name `{n}` must have 1 to 255 characters"
+            )));
+        }
+        let key = n.to_lowercase();
+        if seen.contains(&key) {
+            return Err(TranslatorError::invalid(format!(
+                "DWG: {what} name `{n}` is used twice"
+            )));
+        }
+        seen.push(key);
+    }
+    Ok(())
+}
+
+fn finite(values: &[f64]) -> Result<()> {
+    if values.iter().all(|v| v.is_finite()) {
+        Ok(())
+    } else {
+        Err(TranslatorError::invalid(
+            "DWG: an entity has a coordinate that is not finite",
+        ))
+    }
+}
+
+fn p3(p: Point3) -> [f64; 3] {
+    [p.x, p.y, p.z]
+}
+
+fn v3(v: Vector3) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
+fn check_entity(db: &CadDatabase, e: &CadEntity) -> Result<()> {
+    if e.layer >= db.layers.len() {
+        return Err(TranslatorError::invalid(format!(
+            "DWG: an entity is on layer {} of {}",
+            e.layer,
+            db.layers.len()
+        )));
+    }
+    match &e.kind {
+        CadKind::Line { start, end } => finite(&[p3(*start), p3(*end)].concat()),
+        CadKind::Circle {
+            center,
+            radius,
+            normal,
+        } => finite(&[&p3(*center)[..], &[*radius], &v3(*normal)].concat()),
+        CadKind::Arc {
+            center,
+            radius,
+            start_angle,
+            end_angle,
+            normal,
+        } => finite(
+            &[
+                &p3(*center)[..],
+                &[*radius, *start_angle, *end_angle],
+                &v3(*normal),
+            ]
+            .concat(),
+        ),
+        CadKind::Ellipse {
+            center,
+            major_axis,
+            normal,
+            ratio,
+            start,
+            end,
+        } => finite(
+            &[
+                &p3(*center)[..],
+                &v3(*major_axis),
+                &v3(*normal),
+                &[*ratio, *start, *end],
+            ]
+            .concat(),
+        ),
+        CadKind::Spline {
+            degree,
+            knots,
+            control_points,
+            weights,
+            ..
+        } => {
+            let n = control_points.len();
+            let d = *degree as usize;
+            if d == 0 || n < d + 1 || knots.len() != n + d + 1 {
+                return Err(TranslatorError::invalid(format!(
+                    "DWG: a spline of degree {d} has {n} control points and {} knots",
+                    knots.len()
+                )));
+            }
+            if !weights.is_empty() && weights.len() != n {
+                return Err(TranslatorError::invalid(format!(
+                    "DWG: a spline has {n} control points and {} weights",
+                    weights.len()
+                )));
+            }
+            finite(knots)?;
+            finite(weights)?;
+            for p in control_points {
+                finite(&p3(*p))?;
+            }
+            Ok(())
+        }
+        CadKind::LwPolyline {
+            vertices,
+            elevation,
+            normal,
+            ..
+        } => {
+            finite(&[&[*elevation][..], &v3(*normal)].concat())?;
+            for v in vertices {
+                finite(&[v.x, v.y, v.bulge])?;
+            }
+            Ok(())
+        }
+        CadKind::Polyline3d { points, .. } => {
+            for p in points {
+                finite(&p3(*p))?;
+            }
+            Ok(())
+        }
+        CadKind::PolyfaceMesh { vertices, faces } => {
+            if vertices.len() > i16::MAX as usize || faces.len() > i16::MAX as usize {
+                return Err(TranslatorError::invalid(
+                    "DWG: a polyface mesh has more than 32767 vertices or faces",
+                ));
+            }
+            for p in vertices {
+                finite(&p3(*p))?;
+            }
+            for f in faces {
+                let used = if f[3] == 0 { &f[..3] } else { &f[..] };
+                if used.iter().any(|&i| i == 0 || i as usize > vertices.len()) {
+                    return Err(TranslatorError::invalid(format!(
+                        "DWG: a polyface face {f:?} names a vertex of {} that does not exist",
+                        vertices.len()
+                    )));
+                }
+            }
+            Ok(())
+        }
+        CadKind::Point(p) => finite(&p3(*p)),
+        CadKind::Insert {
+            block,
+            position,
+            scale,
+            rotation,
+            normal,
+        } => {
+            if *block >= db.blocks.len() {
+                return Err(TranslatorError::invalid(format!(
+                    "DWG: an insert names block {block} of {}",
+                    db.blocks.len()
+                )));
+            }
+            finite(&[&p3(*position)[..], &scale[..], &[*rotation], &v3(*normal)].concat())
+        }
+    }
+}
+
+/// Whether block `i` reaches itself through inserts (0 unvisited, 1 on the path, 2 done).
+fn block_cycle(db: &CadDatabase, i: usize, state: &mut [u8]) -> bool {
+    match state[i] {
+        1 => return true,
+        2 => return false,
+        _ => {}
+    }
+    state[i] = 1;
+    for e in &db.blocks[i].entities {
+        if let CadKind::Insert { block, .. } = e.kind
+            && block_cycle(db, block, state)
+        {
+            return true;
+        }
+    }
+    state[i] = 2;
+    false
+}
+
+// ---------------------------------------------------------------------------------------
+// Time.
+
+/// The moment of writing as the drawing records it: a Julian day number and the
+/// milliseconds into that day (UTC), and a seed for identifiers.
+#[derive(Clone, Copy, Debug)]
+struct Stamp {
+    day: u32,
+    ms: u32,
+    seed: u64,
+}
+
+impl Stamp {
+    fn now() -> Self {
+        let d = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = d.as_secs();
+        Self {
+            // The Julian day number of 1970-01-01 is 2440588.
+            day: 2_440_588 + (secs / 86_400) as u32,
+            ms: ((secs % 86_400) * 1000 + u64::from(d.subsec_millis())) as u32,
+            seed: d.as_nanos() as u64 ^ 0x9e37_79b9_7f4a_7c15,
+        }
+    }
+}
+
+/// A 64-bit mixing step (splitmix64), for identifiers and the random padding seed.
+fn mix(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// A brace-enclosed GUID string from a seed.
+fn guid(seed: u64) -> String {
+    let a = mix(seed);
+    let b = mix(a);
+    format!(
+        "{{{:08X}-{:04X}-{:04X}-{:04X}-{:012X}}}",
+        a >> 32,
+        (a >> 16) & 0xffff,
+        (a & 0x0fff) | 0x4000,
+        ((b >> 48) & 0x3fff) | 0x8000,
+        b & 0xffff_ffff_ffff
+    )
+}
+
+// ---------------------------------------------------------------------------------------
+// Checksums.
+
+const fn crc16_table() -> [u16; 256] {
+    let mut t = [0u16; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u16;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 {
+                (c >> 1) ^ 0xa001
+            } else {
+                c >> 1
+            };
+            k += 1;
+        }
+        t[i] = c;
+        i += 1;
+    }
+    t
+}
+
+static CRC16: [u16; 256] = crc16_table();
+
+/// The 16-bit CRC of objects and sections (the spec's "8-bit CRC").
+fn crc16(mut crc: u16, data: &[u8]) -> u16 {
+    for &b in data {
+        crc = (crc >> 8) ^ CRC16[usize::from(b ^ crc as u8)];
+    }
+    crc
+}
+
+/// The checksum of release 2004 page headers and page data.
+fn page_checksum(seed: u32, data: &[u8]) -> u32 {
+    let mut sum1 = u64::from(seed & 0xffff);
+    let mut sum2 = u64::from(seed >> 16);
+    for chunk in data.chunks(0x15b0) {
+        for &b in chunk {
+            sum1 += u64::from(b);
+            sum2 += sum1;
+        }
+        sum1 %= 0xfff1;
+        sum2 %= 0xfff1;
+    }
+    ((sum2 << 16) | (sum1 & 0xffff)) as u32
+}
+
+/// The order release 2007 feeds the bytes of an 8-byte group, and of a shorter tail, to
+/// its checksum and CRCs.
+fn group_order(len: usize) -> &'static [usize] {
+    match len {
+        1 => &[0],
+        2 => &[0, 1],
+        3 => &[0, 1, 2],
+        4 => &[2, 3, 0, 1],
+        5 => &[2, 3, 0, 1, 4],
+        6 => &[2, 3, 0, 1, 4, 5],
+        7 => &[2, 3, 0, 1, 4, 5, 6],
+        8 => &[6, 7, 4, 5, 2, 3, 0, 1],
+        _ => &[],
+    }
+}
+
+/// The release 2007 data page checksum.
+fn r21_checksum(seed: u64, data: &[u8]) -> u32 {
+    let seed = seed
+        .wrapping_add(data.len() as u64)
+        .wrapping_mul(0x343fd)
+        .wrapping_add(0x269ec3);
+    let mut sum1 = seed & 0xffff;
+    let mut sum2 = (seed >> 16) & 0xffff;
+    for big in data.chunks(0x15b0) {
+        for group in big.chunks(8) {
+            for &i in group_order(group.len()) {
+                sum1 += u64::from(group[i]);
+                sum2 += sum1;
+            }
+        }
+        sum1 %= 0xfff1;
+        sum2 %= 0xfff1;
+    }
+    ((sum2 << 16) | (sum1 & 0xffff)) as u32
+}
+
+const fn crc64_normal_table() -> [u64; 256] {
+    let mut t = [0u64; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = (i as u64) << 56;
+        let mut k = 0;
+        while k < 8 {
+            c = if c >> 63 != 0 {
+                (c << 1) ^ 0x42f0_e1eb_a9ea_3693
+            } else {
+                c << 1
+            };
+            k += 1;
+        }
+        t[i] = c;
+        i += 1;
+    }
+    t
+}
+
+const fn crc64_mirrored_table() -> [u64; 256] {
+    let mut t = [0u64; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u64;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 {
+                (c >> 1) ^ 0x95ac_9329_ac4b_c9b5
+            } else {
+                c >> 1
+            };
+            k += 1;
+        }
+        t[i] = c;
+        i += 1;
+    }
+    t
+}
+
+static CRC64_NORMAL: [u64; 256] = crc64_normal_table();
+static CRC64_MIRRORED: [u64; 256] = crc64_mirrored_table();
+
+/// The release 2007 "normal" 64-bit CRC from an initial value (inverted at the end).
+fn crc64_normal(init: u64, data: &[u8]) -> u64 {
+    let mut crc = init;
+    for group in data.chunks(8) {
+        for &i in group_order(group.len()) {
+            crc = CRC64_NORMAL[((crc >> 56) as u8 ^ group[i]) as usize] ^ (crc << 8);
+        }
+    }
+    !crc
+}
+
+/// The release 2007 "mirrored" 64-bit CRC from an initial value.
+fn crc64_mirrored(init: u64, data: &[u8]) -> u64 {
+    let mut crc = init;
+    for group in data.chunks(8) {
+        for &i in group_order(group.len()) {
+            crc = CRC64_MIRRORED[(crc as u8 ^ group[i]) as usize] ^ (crc >> 8);
+        }
+    }
+    crc
+}
+
+/// The first CRC seed update of release 2007.
+fn update_seed1(seed: u64, len: usize) -> u64 {
+    let mut s = seed
+        .wrapping_add(len as u64)
+        .wrapping_mul(0x343fd)
+        .wrapping_add(0x269ec3);
+    s |= s.wrapping_mul(0x343fd << 32).wrapping_add(0x269ec3 << 32);
+    !s
+}
+
+/// The second CRC seed update of release 2007.
+fn update_seed2(seed: u64, len: usize) -> u64 {
+    let mut s = seed
+        .wrapping_add(len as u64)
+        .wrapping_mul(0x343fd)
+        .wrapping_add(0x269ec3);
+    s = s
+        .wrapping_mul((1u64 << 32) + 0x343fd)
+        .wrapping_add(len as u64 + 0x269ec3);
+    !s
+}
+
+// ---------------------------------------------------------------------------------------
+// Bit streams.
+
+/// A stream of bits, most significant bit of each byte first.
+#[derive(Clone, Debug, Default)]
+struct BitWriter {
+    buf: Vec<u8>,
+    len: usize,
+}
+
+impl BitWriter {
+    fn bit(&mut self, b: bool) {
+        if self.len.is_multiple_of(8) {
+            self.buf.push(0);
+        }
+        if b {
+            self.buf[self.len / 8] |= 0x80 >> (self.len % 8);
+        }
+        self.len += 1;
+    }
+
+    fn get(&self, i: usize) -> bool {
+        self.buf[i / 8] & (0x80 >> (i % 8)) != 0
+    }
+
+    fn bits(&mut self, v: u64, n: u32) {
+        for i in (0..n).rev() {
+            self.bit((v >> i) & 1 != 0);
+        }
+    }
+
+    fn rc(&mut self, v: u8) {
+        self.bits(u64::from(v), 8);
+    }
+
+    fn rs(&mut self, v: u16) {
+        for b in v.to_le_bytes() {
+            self.rc(b);
+        }
+    }
+
+    fn rl(&mut self, v: u32) {
+        for b in v.to_le_bytes() {
+            self.rc(b);
+        }
+    }
+
+    fn rd(&mut self, v: f64) {
+        for b in v.to_le_bytes() {
+            self.rc(b);
+        }
+    }
+
+    fn rd2(&mut self, x: f64, y: f64) {
+        self.rd(x);
+        self.rd(y);
+    }
+
+    fn bb(&mut self, v: u8) {
+        self.bits(u64::from(v & 3), 2);
+    }
+
+    fn bs(&mut self, v: i16) {
+        match v {
+            0 => self.bb(2),
+            256 => self.bb(3),
+            1..=255 => {
+                self.bb(1);
+                self.rc(v as u8);
+            }
+            _ => {
+                self.bb(0);
+                self.rs(v as u16);
+            }
+        }
+    }
+
+    fn bl(&mut self, v: i32) {
+        match v {
+            0 => self.bb(2),
+            1..=255 => {
+                self.bb(1);
+                self.rc(v as u8);
+            }
+            _ => {
+                self.bb(0);
+                self.rl(v as u32);
+            }
+        }
+    }
+
+    /// A bit-long that is a count.
+    fn blu(&mut self, v: usize) {
+        self.bl(i32::try_from(v).unwrap_or(i32::MAX));
+    }
+
+    /// A bit-long-long of value zero: a length of no bytes.
+    fn bll_zero(&mut self) {
+        self.bit(false);
+    }
+
+    fn bd(&mut self, v: f64) {
+        if v.to_bits() == 1.0f64.to_bits() {
+            self.bb(1);
+        } else if v.to_bits() == 0 {
+            self.bb(2);
+        } else {
+            self.bb(0);
+            self.rd(v);
+        }
+    }
+
+    fn bd2(&mut self, x: f64, y: f64) {
+        self.bd(x);
+        self.bd(y);
+    }
+
+    fn bd3(&mut self, v: [f64; 3]) {
+        for c in v {
+            self.bd(c);
+        }
+    }
+
+    /// A double stored against a default: unchanged, its low four bytes, its low six
+    /// bytes, or in full.
+    fn dd(&mut self, v: f64, default: f64) {
+        let a = v.to_le_bytes();
+        let d = default.to_le_bytes();
+        if a == d {
+            self.bb(0);
+        } else if a[4..] == d[4..] {
+            self.bb(1);
+            for &b in &a[..4] {
+                self.rc(b);
+            }
+        } else if a[6..] == d[6..] {
+            self.bb(2);
+            self.rc(a[4]);
+            self.rc(a[5]);
+            for &b in &a[..4] {
+                self.rc(b);
+            }
+        } else {
+            self.bb(3);
+            self.rd(v);
+        }
+    }
+
+    /// An extrusion: one bit for the Z axis, otherwise the vector.
+    fn be(&mut self, n: [f64; 3]) {
+        if n == [0.0, 0.0, 1.0] {
+            self.bit(true);
+        } else {
+            self.bit(false);
+            self.bd3(n);
+        }
+    }
+
+    /// A thickness: one bit for zero, otherwise the value.
+    fn bt(&mut self, t: f64) {
+        if t == 0.0 {
+            self.bit(true);
+        } else {
+            self.bit(false);
+            self.bd(t);
+        }
+    }
+
+    /// The object type of release 2010 and later.
+    fn ot(&mut self, t: u16) {
+        if t < 256 {
+            self.bb(0);
+            self.rc(t as u8);
+        } else if (0x1f0..0x2f0).contains(&t) {
+            self.bb(1);
+            self.rc((t - 0x1f0) as u8);
+        } else {
+            self.bb(2);
+            self.rs(t);
+        }
+    }
+
+    /// A handle reference: a 4-bit code, a 4-bit byte count, the bytes most significant
+    /// first.
+    fn handle(&mut self, code: u8, h: u64) {
+        let bytes = handle_bytes(h);
+        self.rc((code << 4) | bytes.len() as u8);
+        for b in bytes {
+            self.rc(b);
+        }
+    }
+
+    /// A colour of releases 2004 and later: an index of 0, the colour with its method in
+    /// the top byte, and no name.
+    fn cmc(&mut self, rgb: u32) {
+        self.bs(0);
+        self.bl(rgb as i32);
+        self.rc(0);
+    }
+
+    /// An entity colour.
+    fn enc(&mut self, c: CadColor) {
+        match c {
+            CadColor::ByLayer => self.bs(256),
+            CadColor::ByBlock => self.bs(0),
+            CadColor::Index(i) => self.bs(i.clamp(1, 255)),
+            CadColor::Rgb(rgb) => {
+                self.bs(0x8000u16 as i16 | rgb_to_aci(rgb) as i16);
+                self.bl(true_color(rgb) as i32);
+            }
+        }
+    }
+
+    fn append(&mut self, other: &BitWriter) {
+        if self.len.is_multiple_of(8) {
+            self.buf.extend_from_slice(&other.buf);
+            self.len += other.len;
+            return;
+        }
+        for i in 0..other.len {
+            self.bit(other.get(i));
+        }
+    }
+
+    /// Overwrites 32 bits (a raw long) at a bit position.
+    fn patch_rl(&mut self, pos: usize, v: u32) {
+        for (k, b) in v.to_le_bytes().into_iter().enumerate() {
+            for j in 0..8 {
+                let i = pos + k * 8 + j;
+                let mask = 0x80 >> (i % 8);
+                if b & (0x80 >> j) != 0 {
+                    self.buf[i / 8] |= mask;
+                } else {
+                    self.buf[i / 8] &= !mask;
+                }
+            }
+        }
+    }
+
+    fn pad_to_byte(&mut self) {
+        while !self.len.is_multiple_of(8) {
+            self.bit(false);
+        }
+    }
+}
+
+/// A handle's bytes, most significant first, without leading zeros.
+fn handle_bytes(h: u64) -> Vec<u8> {
+    let b = h.to_be_bytes();
+    let skip = b.iter().take_while(|&&x| x == 0).count();
+    b[skip..].to_vec()
+}
+
+/// A true colour as a colour value: method 0xc2 and the RGB bytes.
+fn true_color(rgb: [u8; 3]) -> u32 {
+    0xc200_0000 | (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2])
+}
+
+/// A colour index as a colour value (method 0xc3).
+fn index_color(i: i16) -> u32 {
+    0xc300_0000 | u32::from(i.unsigned_abs().clamp(1, 255))
+}
+
+const BY_LAYER_COLOR: u32 = 0xc000_0000;
+const BY_BLOCK_COLOR: u32 = 0xc100_0000;
+
+/// A modular short: 15-bit groups, least significant first, the top bit of each short set
+/// when another follows.
+fn modular_short(n: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut v = n;
+    loop {
+        let part = (v & 0x7fff) as u16;
+        v >>= 15;
+        if v == 0 {
+            out.extend_from_slice(&part.to_le_bytes());
+            return out;
+        }
+        out.extend_from_slice(&(part | 0x8000).to_le_bytes());
+    }
+}
+
+/// An unsigned modular char: 7-bit groups, the top bit set when another byte follows.
+fn modular_char_unsigned(n: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut v = n;
+    loop {
+        let part = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(part);
+            return out;
+        }
+        out.push(part | 0x80);
+    }
+}
+
+/// A signed modular char: 7-bit groups and a final byte of six bits with 0x40 as the sign.
+fn modular_char_signed(n: i64) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut v = n.unsigned_abs();
+    while v >= 0x40 {
+        out.push((v & 0x7f) as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8 | if n < 0 { 0x40 } else { 0 });
+    out
+}
+
+/// The three streams of an object, header or class section of release 2007 and later.
+#[derive(Debug)]
+struct Streams {
+    ver: CadVersion,
+    d: BitWriter,
+    s: BitWriter,
+    h: BitWriter,
+    strings: bool,
+    rl_pos: Option<usize>,
+}
+
+impl Streams {
+    fn new(ver: CadVersion) -> Self {
+        Self {
+            ver,
+            d: BitWriter::default(),
+            s: BitWriter::default(),
+            h: BitWriter::default(),
+            strings: false,
+            rl_pos: None,
+        }
+    }
+
+    /// An object: its type, (release 2007) the placeholder of its data size, its handle
+    /// and no extended data.
+    fn object(ver: CadVersion, type_code: u16, handle: u64) -> Self {
+        let mut s = Self::new(ver);
+        if ver == CadVersion::R2007 {
+            s.d.bs(type_code as i16);
+            s.rl_pos = Some(s.d.len);
+            s.d.rl(0);
+        } else {
+            s.d.ot(type_code);
+        }
+        s.d.handle(0, handle);
+        s.d.bs(0);
+        s
+    }
+
+    /// A text in the string stream: its length in UTF-16 units with the terminator, the
+    /// units and the terminator (no units at all for an empty text).
+    fn tv(&mut self, text: &str) {
+        self.strings = true;
+        let units: Vec<u16> = text.encode_utf16().collect();
+        if units.is_empty() {
+            self.s.bs(0);
+            return;
+        }
+        self.s.bs((units.len() + 1) as i16);
+        for u in units {
+            self.s.rs(u);
+        }
+        self.s.rs(0);
+    }
+
+    fn hd(&mut self, code: u8, h: u64) {
+        self.h.handle(code, h);
+    }
+
+    /// Ends the data: the string stream, its size and its flag bit. Returns the bit
+    /// position after the flag, where the handle stream starts.
+    fn close_data(&mut self) -> usize {
+        if self.strings {
+            let s = std::mem::take(&mut self.s);
+            self.d.append(&s);
+            let n = s.len;
+            if n >= 0x8000 {
+                self.d.rs(((n >> 15) & 0xffff) as u16);
+                self.d.rs((n & 0x7fff) as u16 | 0x8000);
+            } else {
+                self.d.rs(n as u16);
+            }
+            self.d.bit(true);
+        } else {
+            self.d.bit(false);
+        }
+        self.d.len
+    }
+
+    /// The encoded object: its size, (2010 and later) the size of its handle stream, the
+    /// streams and the CRC.
+    fn finish(mut self) -> Vec<u8> {
+        let end = self.close_data();
+        if let Some(pos) = self.rl_pos {
+            self.d.patch_rl(pos, end as u32);
+        }
+        let h = std::mem::take(&mut self.h);
+        self.d.append(&h);
+        self.d.pad_to_byte();
+        let body = self.d.buf;
+        let mut out = modular_short(body.len());
+        if self.ver != CadVersion::R2007 {
+            out.extend(modular_char_unsigned((body.len() * 8 - end) as u64));
+        }
+        out.extend_from_slice(&body);
+        let crc = crc16(0xc0c1, &out);
+        out.extend_from_slice(&crc.to_le_bytes());
+        out
+    }
+}
+
+fn at_least(v: CadVersion, w: CadVersion) -> bool {
+    rank(v) >= rank(w)
+}
+
+fn rank(v: CadVersion) -> u8 {
+    match v {
+        CadVersion::R2007 => 0,
+        CadVersion::R2010 => 1,
+        CadVersion::R2013 => 2,
+        CadVersion::R2018 => 3,
+    }
+}
+
+/// The maintenance release written for a release.
+fn maint_version(v: CadVersion) -> u8 {
+    match v {
+        CadVersion::R2007 => 3,
+        CadVersion::R2010 => 6,
+        CadVersion::R2013 => 8,
+        CadVersion::R2018 => 4,
+    }
+}
+
+/// Whether the header and class sections carry the high half of their size (2010 and 2013
+/// with a maintenance release above 3, and 2018).
+fn has_size_hi(v: CadVersion) -> bool {
+    v != CadVersion::R2007
+}
+
+// ---------------------------------------------------------------------------------------
+// Object types and classes.
+
+mod ty {
+    pub const BLOCK: u16 = 4;
+    pub const ENDBLK: u16 = 5;
+    pub const SEQEND: u16 = 6;
+    pub const INSERT: u16 = 7;
+    pub const VERTEX_3D: u16 = 0x0b;
+    pub const VERTEX_PFACE: u16 = 0x0d;
+    pub const VERTEX_PFACE_FACE: u16 = 0x0e;
+    pub const POLYLINE_3D: u16 = 0x10;
+    pub const ARC: u16 = 0x11;
+    pub const CIRCLE: u16 = 0x12;
+    pub const LINE: u16 = 0x13;
+    pub const POINT: u16 = 0x1b;
+    pub const POLYLINE_PFACE: u16 = 0x1d;
+    pub const ELLIPSE: u16 = 0x23;
+    pub const SPLINE: u16 = 0x24;
+    pub const DICTIONARY: u16 = 0x2a;
+    pub const BLOCK_CONTROL: u16 = 0x30;
+    pub const BLOCK_HEADER: u16 = 0x31;
+    pub const LAYER_CONTROL: u16 = 0x32;
+    pub const LAYER: u16 = 0x33;
+    pub const STYLE_CONTROL: u16 = 0x34;
+    pub const STYLE: u16 = 0x35;
+    pub const LTYPE_CONTROL: u16 = 0x38;
+    pub const LTYPE: u16 = 0x39;
+    pub const VIEW_CONTROL: u16 = 0x3c;
+    pub const UCS_CONTROL: u16 = 0x3e;
+    pub const VPORT_CONTROL: u16 = 0x40;
+    pub const VPORT: u16 = 0x41;
+    pub const APPID_CONTROL: u16 = 0x42;
+    pub const APPID: u16 = 0x43;
+    pub const DIMSTYLE_CONTROL: u16 = 0x44;
+    pub const DIMSTYLE: u16 = 0x45;
+    pub const MLINESTYLE: u16 = 0x49;
+    pub const LWPOLYLINE: u16 = 0x4d;
+    /// The first class number; the classes follow in [`super::CLASSES`] order.
+    pub const DICTIONARYWDFLT: u16 = 500;
+    pub const PLACEHOLDER: u16 = 501;
+    pub const LAYOUT: u16 = 502;
+}
+
+/// A class of the class section: DXF name, C++ class name, whether it makes entities.
+struct ClassDef {
+    dxf: &'static str,
+    cpp: &'static str,
+    entity: bool,
+}
+
+/// The classes a written drawing uses, numbered from 500.
+static CLASSES: [ClassDef; 3] = [
+    ClassDef {
+        dxf: "ACDBDICTIONARYWDFLT",
+        cpp: "AcDbDictionaryWithDefault",
+        entity: false,
+    },
+    ClassDef {
+        dxf: "ACDBPLACEHOLDER",
+        cpp: "AcDbPlaceHolder",
+        entity: false,
+    },
+    ClassDef {
+        dxf: "LAYOUT",
+        cpp: "AcDbLayout",
+        entity: false,
+    },
+];
+
+// ---------------------------------------------------------------------------------------
+// Handles.
+
+/// The handles of a block: its record, its BLOCK and ENDBLK entities and its layout (0
+/// for a block definition).
+#[derive(Clone, Copy, Debug, Default)]
+struct BlockH {
+    record: u64,
+    begin: u64,
+    end: u64,
+    layout: u64,
+}
+
+/// The handles of an entity: its own, those of its vertices (and polyface faces) and of
+/// its SEQEND (0 when it has none).
+#[derive(Clone, Debug, Default)]
+struct EntH {
+    main: u64,
+    subs: Vec<u64>,
+    seqend: u64,
+}
+
+/// Where an entity lives: model space, paper space, or a block definition (by record).
+#[derive(Clone, Copy, Debug)]
+enum Space {
+    Model,
+    Block(u64),
+}
+
+/// Every handle of the drawing, assigned before any object is encoded.
+#[derive(Debug)]
+struct Plan<'a> {
+    db: &'a CadDatabase,
+    ver: CadVersion,
+    stamp: Stamp,
+    block_control: u64,
+    layer_control: u64,
+    style_control: u64,
+    ltype_control: u64,
+    view_control: u64,
+    ucs_control: u64,
+    vport_control: u64,
+    appid_control: u64,
+    dimstyle_control: u64,
+    nod: u64,
+    group_dict: u64,
+    layout_dict: u64,
+    mlinestyle_dict: u64,
+    plotsettings_dict: u64,
+    plotstyle_dict: u64,
+    plotstyle_normal: u64,
+    material_dict: u64,
+    color_dict: u64,
+    visualstyle_dict: u64,
+    mlinestyle: u64,
+    ltype_byblock: u64,
+    ltype_bylayer: u64,
+    ltype_continuous: u64,
+    /// The extra linetypes by name, continuous records.
+    ltype_extra: Vec<(String, u64)>,
+    layers: Vec<u64>,
+    style: u64,
+    appid: u64,
+    dimstyle: u64,
+    vport: u64,
+    ms: BlockH,
+    ps: BlockH,
+    blocks: Vec<BlockH>,
+    model_ents: Vec<EntH>,
+    block_ents: Vec<Vec<EntH>>,
+    /// The INSERT handles referencing each block.
+    inserts: Vec<Vec<u64>>,
+    /// The next free handle.
+    seed: u64,
+    extents: Bbox,
+}
+
+impl<'a> Plan<'a> {
+    fn new(db: &'a CadDatabase, ver: CadVersion, stamp: Stamp) -> Self {
+        let mut next = 1u64;
+        let mut take = || {
+            let h = next;
+            next += 1;
+            h
+        };
+        let block_control = take();
+        let layer_control = take();
+        let style_control = take();
+        let ltype_control = take();
+        let view_control = take();
+        let ucs_control = take();
+        let vport_control = take();
+        let appid_control = take();
+        let dimstyle_control = take();
+        let nod = take();
+        let group_dict = take();
+        let layout_dict = take();
+        let mlinestyle_dict = take();
+        let plotsettings_dict = take();
+        let plotstyle_dict = take();
+        let plotstyle_normal = take();
+        let material_dict = take();
+        let color_dict = take();
+        let visualstyle_dict = take();
+        let mlinestyle = take();
+        let ltype_byblock = take();
+        let ltype_bylayer = take();
+        let ltype_continuous = take();
+        let ltype_extra = db
+            .extra_linetypes()
+            .into_iter()
+            .map(|n| (n, take()))
+            .collect();
+        let layers = db.layers.iter().map(|_| take()).collect();
+        let style = take();
+        let appid = take();
+        let dimstyle = take();
+        let vport = take();
+        let block_h = |layout: bool, take: &mut dyn FnMut() -> u64| BlockH {
+            record: take(),
+            begin: take(),
+            end: take(),
+            layout: if layout { take() } else { 0 },
+        };
+        let ms = block_h(true, &mut take);
+        let ps = block_h(true, &mut take);
+        let blocks: Vec<BlockH> = db
+            .blocks
+            .iter()
+            .map(|_| block_h(false, &mut take))
+            .collect();
+        let mut inserts = vec![Vec::new(); db.blocks.len()];
+        let mut ents = |list: &[CadEntity], take: &mut dyn FnMut() -> u64| -> Vec<EntH> {
+            list.iter()
+                .map(|e| {
+                    let h = alloc_entity(&e.kind, take);
+                    if let CadKind::Insert { block, .. } = e.kind {
+                        inserts[block].push(h.main);
+                    }
+                    h
+                })
+                .collect()
+        };
+        let block_ents: Vec<Vec<EntH>> = db
+            .blocks
+            .iter()
+            .map(|b| ents(&b.entities, &mut take))
+            .collect();
+        let model_ents = ents(&db.entities, &mut take);
+        let seed = take();
+        let extents = model_extents(db);
+        Self {
+            db,
+            ver,
+            stamp,
+            block_control,
+            layer_control,
+            style_control,
+            ltype_control,
+            view_control,
+            ucs_control,
+            vport_control,
+            appid_control,
+            dimstyle_control,
+            nod,
+            group_dict,
+            layout_dict,
+            mlinestyle_dict,
+            plotsettings_dict,
+            plotstyle_dict,
+            plotstyle_normal,
+            material_dict,
+            color_dict,
+            visualstyle_dict,
+            mlinestyle,
+            ltype_byblock,
+            ltype_bylayer,
+            ltype_continuous,
+            ltype_extra,
+            layers,
+            style,
+            appid,
+            dimstyle,
+            vport,
+            ms,
+            ps,
+            blocks,
+            model_ents,
+            block_ents,
+            inserts,
+            seed,
+            extents,
+        }
+    }
+
+    fn metric(&self) -> bool {
+        self.db.measurement != 0
+    }
+
+    /// The linetype record of a name (compared without regard to case); Continuous when
+    /// the name is unknown.
+    fn ltype(&self, name: &str) -> u64 {
+        if name.eq_ignore_ascii_case("ByLayer") {
+            return self.ltype_bylayer;
+        }
+        if name.eq_ignore_ascii_case("ByBlock") {
+            return self.ltype_byblock;
+        }
+        self.ltype_extra
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map_or(self.ltype_continuous, |(_, h)| *h)
+    }
+}
+
+fn alloc_entity(kind: &CadKind, take: &mut dyn FnMut() -> u64) -> EntH {
+    let main = take();
+    let (subs, seqend) = match kind {
+        CadKind::Polyline3d { points, .. } => {
+            let subs = points.iter().map(|_| take()).collect();
+            (subs, take())
+        }
+        CadKind::PolyfaceMesh { vertices, faces } => {
+            let subs = (0..vertices.len() + faces.len()).map(|_| take()).collect();
+            (subs, take())
+        }
+        _ => (Vec::new(), 0),
+    };
+    EntH { main, subs, seqend }
+}
+
+// ---------------------------------------------------------------------------------------
+// Extents.
+
+/// An axis-aligned box in world coordinates.
+#[derive(Clone, Copy, Debug)]
+struct Bbox {
+    min: [f64; 3],
+    max: [f64; 3],
+}
+
+impl Bbox {
+    const EMPTY: Self = Self {
+        min: [f64::INFINITY; 3],
+        max: [f64::NEG_INFINITY; 3],
+    };
+
+    fn is_empty(&self) -> bool {
+        self.min[0] > self.max[0]
+    }
+
+    fn add(&mut self, p: [f64; 3]) {
+        for i in 0..3 {
+            self.min[i] = self.min[i].min(p[i]);
+            self.max[i] = self.max[i].max(p[i]);
+        }
+    }
+
+    fn add_box(&mut self, b: &Bbox) {
+        if !b.is_empty() {
+            self.add(b.min);
+            self.add(b.max);
+        }
+    }
+
+    /// A planar circle of a centre and radius (world) about a normal: the box of the full
+    /// circle.
+    fn add_circle(&mut self, c: [f64; 3], r: f64, n: Vector3) {
+        let n = n.normalized();
+        let ext = [
+            r * (1.0 - n.x * n.x).max(0.0).sqrt(),
+            r * (1.0 - n.y * n.y).max(0.0).sqrt(),
+            r * (1.0 - n.z * n.z).max(0.0).sqrt(),
+        ];
+        self.add([c[0] - ext[0], c[1] - ext[1], c[2] - ext[2]]);
+        self.add([c[0] + ext[0], c[1] + ext[1], c[2] + ext[2]]);
+    }
+}
+
+fn model_extents(db: &CadDatabase) -> Bbox {
+    let mut cache: Vec<Option<Bbox>> = vec![None; db.blocks.len()];
+    let mut b = Bbox::EMPTY;
+    for e in &db.entities {
+        b.add_box(&entity_extents(db, e, &mut cache));
+    }
+    b
+}
+
+fn block_extents(db: &CadDatabase, i: usize, cache: &mut [Option<Bbox>]) -> Bbox {
+    if let Some(b) = cache[i] {
+        return b;
+    }
+    let block: &CadBlock = &db.blocks[i];
+    let mut b = Bbox::EMPTY;
+    for e in &block.entities {
+        b.add_box(&entity_extents(db, e, cache));
+    }
+    cache[i] = Some(b);
+    b
+}
+
+fn entity_extents(db: &CadDatabase, e: &CadEntity, cache: &mut [Option<Bbox>]) -> Bbox {
+    let mut b = Bbox::EMPTY;
+    match &e.kind {
+        CadKind::Line { start, end } => {
+            b.add(p3(*start));
+            b.add(p3(*end));
+        }
+        CadKind::Circle {
+            center,
+            radius,
+            normal,
+        }
+        | CadKind::Arc {
+            center,
+            radius,
+            normal,
+            ..
+        } => b.add_circle(p3(from_ocs(*center, *normal)), *radius, *normal),
+        CadKind::Ellipse {
+            center, major_axis, ..
+        } => {
+            let r = major_axis.length();
+            for s in [-1.0, 1.0] {
+                b.add([center.x + s * r, center.y + s * r, center.z + s * r]);
+            }
+        }
+        CadKind::Spline { control_points, .. } => {
+            for p in control_points {
+                b.add(p3(*p));
+            }
+        }
+        CadKind::LwPolyline {
+            vertices,
+            elevation,
+            normal,
+            ..
+        } => {
+            for v in vertices {
+                b.add(p3(from_ocs(Point3::new(v.x, v.y, *elevation), *normal)));
+            }
+        }
+        CadKind::Polyline3d { points, .. } => {
+            for p in points {
+                b.add(p3(*p));
+            }
+        }
+        CadKind::PolyfaceMesh { vertices, .. } => {
+            for p in vertices {
+                b.add(p3(*p));
+            }
+        }
+        CadKind::Point(p) => b.add(p3(*p)),
+        CadKind::Insert {
+            block,
+            position,
+            scale,
+            rotation,
+            normal,
+        } => {
+            let inner = block_extents(db, *block, cache);
+            if !inner.is_empty() {
+                let base = db.blocks[*block].base;
+                let (s, c) = rotation.sin_cos();
+                for k in 0..8 {
+                    let corner = [
+                        if k & 1 == 0 {
+                            inner.min[0]
+                        } else {
+                            inner.max[0]
+                        },
+                        if k & 2 == 0 {
+                            inner.min[1]
+                        } else {
+                            inner.max[1]
+                        },
+                        if k & 4 == 0 {
+                            inner.min[2]
+                        } else {
+                            inner.max[2]
+                        },
+                    ];
+                    let x = (corner[0] - base.x) * scale[0];
+                    let y = (corner[1] - base.y) * scale[1];
+                    let z = (corner[2] - base.z) * scale[2];
+                    let q = Point3::new(
+                        position.x + x * c - y * s,
+                        position.y + x * s + y * c,
+                        position.z + z,
+                    );
+                    b.add(p3(from_ocs(q, *normal)));
+                }
+            }
+        }
+    }
+    b
+}
+
+// ---------------------------------------------------------------------------------------
+// Objects.
+
+/// An encoded object.
+#[derive(Debug)]
+struct Rec {
+    handle: u64,
+    type_code: u16,
+    bytes: Vec<u8>,
+}
+
+fn rec(handle: u64, type_code: u16, s: Streams) -> Rec {
+    Rec {
+        handle,
+        type_code,
+        bytes: s.finish(),
+    }
+}
+
+/// A non-entity object: the common data and handles (owner and reactors, no extension
+/// dictionary).
+fn object(p: &Plan, type_code: u16, handle: u64, owner: u64, reactors: &[u64]) -> Streams {
+    let mut s = Streams::object(p.ver, type_code, handle);
+    s.d.blu(reactors.len());
+    s.d.bit(true);
+    if at_least(p.ver, CadVersion::R2013) {
+        s.d.bit(false);
+    }
+    s.hd(4, owner);
+    for &r in reactors {
+        s.hd(4, r);
+    }
+    s
+}
+
+/// A symbol table record: the common object data, the name and the xref fields.
+fn record(p: &Plan, type_code: u16, handle: u64, owner: u64, name: &str) -> Streams {
+    let mut s = object(p, type_code, handle, owner, &[]);
+    s.tv(name);
+    s.d.bit(false);
+    s.d.bs(0);
+    s.d.bit(false);
+    s
+}
+
+/// A symbol table: its entries (soft owner).
+fn table(p: &Plan, type_code: u16, handle: u64, entries: &[u64]) -> Streams {
+    let mut s = object(p, type_code, handle, 0, &[]);
+    s.d.blu(entries.len());
+    for &e in entries {
+        s.hd(2, e);
+    }
+    s
+}
+
+/// A dictionary of named entries (soft owner), with a default entry for the
+/// dictionary-with-default class.
+fn dictionary(
+    p: &Plan,
+    handle: u64,
+    owner: u64,
+    entries: &[(&str, u64)],
+    default: Option<u64>,
+) -> Rec {
+    let code = if default.is_some() {
+        ty::DICTIONARYWDFLT
+    } else {
+        ty::DICTIONARY
+    };
+    let reactors: &[u64] = if owner == 0 { &[] } else { &[owner] };
+    let mut s = object(p, code, handle, owner, reactors);
+    s.d.blu(entries.len());
+    s.d.bs(1);
+    s.d.rc(0);
+    for (name, _) in entries {
+        s.tv(name);
+    }
+    for (_, h) in entries {
+        s.hd(2, *h);
+    }
+    if let Some(d) = default {
+        s.hd(5, d);
+    }
+    rec(handle, code, s)
+}
+
+/// The index of a line weight (hundredths of a millimetre, or −1 ByLayer, −2 ByBlock, −3
+/// the default) in the DWG line weight table; a non-standard weight takes the nearest.
+fn lineweight_index(w: i16) -> u8 {
+    const WEIGHTS: [i16; 24] = [
+        0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106, 120, 140, 158,
+        200, 211,
+    ];
+    match w {
+        -1 => 29,
+        -2 => 30,
+        i16::MIN..=-3 => 31,
+        _ => WEIGHTS
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, v)| (i32::from(**v) - i32::from(w)).abs())
+            .map_or(31, |(i, _)| i as u8),
+    }
+}
+
+fn emit_objects(p: &Plan) -> Vec<Rec> {
+    let mut out = Vec::new();
+    let db = p.db;
+
+    // Symbol tables.
+    let user_blocks: Vec<u64> = p.blocks.iter().map(|b| b.record).collect();
+    let mut s = table(p, ty::BLOCK_CONTROL, p.block_control, &user_blocks);
+    s.hd(3, p.ms.record);
+    s.hd(3, p.ps.record);
+    out.push(rec(p.block_control, ty::BLOCK_CONTROL, s));
+    out.push(rec(
+        p.layer_control,
+        ty::LAYER_CONTROL,
+        table(p, ty::LAYER_CONTROL, p.layer_control, &p.layers),
+    ));
+    out.push(rec(
+        p.style_control,
+        ty::STYLE_CONTROL,
+        table(p, ty::STYLE_CONTROL, p.style_control, &[p.style]),
+    ));
+    let mut lts = vec![p.ltype_continuous];
+    lts.extend(p.ltype_extra.iter().map(|(_, h)| *h));
+    let mut s = table(p, ty::LTYPE_CONTROL, p.ltype_control, &lts);
+    s.hd(3, p.ltype_byblock);
+    s.hd(3, p.ltype_bylayer);
+    out.push(rec(p.ltype_control, ty::LTYPE_CONTROL, s));
+    out.push(rec(
+        p.view_control,
+        ty::VIEW_CONTROL,
+        table(p, ty::VIEW_CONTROL, p.view_control, &[]),
+    ));
+    out.push(rec(
+        p.ucs_control,
+        ty::UCS_CONTROL,
+        table(p, ty::UCS_CONTROL, p.ucs_control, &[]),
+    ));
+    out.push(rec(
+        p.vport_control,
+        ty::VPORT_CONTROL,
+        table(p, ty::VPORT_CONTROL, p.vport_control, &[p.vport]),
+    ));
+    out.push(rec(
+        p.appid_control,
+        ty::APPID_CONTROL,
+        table(p, ty::APPID_CONTROL, p.appid_control, &[p.appid]),
+    ));
+    let mut s = object(p, ty::DIMSTYLE_CONTROL, p.dimstyle_control, 0, &[]);
+    s.d.bl(1);
+    // The count of further (unused) handles of releases 2000 and later.
+    s.d.rc(0);
+    s.hd(2, p.dimstyle);
+    out.push(rec(p.dimstyle_control, ty::DIMSTYLE_CONTROL, s));
+
+    // Linetypes.
+    let ltype = |out: &mut Vec<Rec>, h: u64, name: &str, desc: &str| {
+        let mut s = record(p, ty::LTYPE, h, p.ltype_control, name);
+        s.tv(desc);
+        s.d.bd(0.0);
+        s.d.rc(b'A');
+        s.d.rc(0);
+        s.hd(5, 0);
+        out.push(rec(h, ty::LTYPE, s));
+    };
+    ltype(&mut out, p.ltype_byblock, "ByBlock", "");
+    ltype(&mut out, p.ltype_bylayer, "ByLayer", "");
+    ltype(&mut out, p.ltype_continuous, "Continuous", "Solid line");
+    for (name, h) in &p.ltype_extra {
+        ltype(&mut out, *h, name, "");
+    }
+
+    // Layers.
+    for (layer, &h) in db.layers.iter().zip(&p.layers) {
+        let mut s = record(p, ty::LAYER, h, p.layer_control, &layer.name);
+        let mut flags = i32::from(lineweight_index(layer.line_weight)) << 5;
+        if layer.frozen {
+            flags |= 1;
+        }
+        if !layer.on {
+            flags |= 2;
+        }
+        if layer.plot {
+            flags |= 16;
+        }
+        s.d.bs(flags as i16);
+        s.d.cmc(match layer.true_color {
+            Some(rgb) => true_color(rgb),
+            None => index_color(layer.color),
+        });
+        s.hd(5, 0);
+        s.hd(5, p.plotstyle_normal);
+        s.hd(5, 0);
+        s.hd(5, p.ltype(&layer.linetype));
+        s.hd(5, 0);
+        out.push(rec(h, ty::LAYER, s));
+    }
+
+    // Text style, application, dimension style, viewport.
+    let metric = p.metric();
+    let mut s = record(p, ty::STYLE, p.style, p.style_control, "Standard");
+    s.d.bit(false);
+    s.d.bit(false);
+    s.d.bd(0.0);
+    s.d.bd(1.0);
+    s.d.bd(0.0);
+    s.d.rc(0);
+    s.d.bd(if metric { 2.5 } else { 0.2 });
+    s.tv("txt");
+    s.tv("");
+    s.hd(5, 0);
+    out.push(rec(p.style, ty::STYLE, s));
+
+    let mut s = record(p, ty::APPID, p.appid, p.appid_control, "ACAD");
+    s.d.rc(0);
+    s.hd(5, 0);
+    out.push(rec(p.appid, ty::APPID, s));
+
+    out.push(dimstyle_record(p));
+    out.push(vport_record(p));
+
+    // Dictionaries.
+    let mut named: Vec<(&str, u64)> = vec![
+        ("ACAD_COLOR", p.color_dict),
+        ("ACAD_GROUP", p.group_dict),
+        ("ACAD_LAYOUT", p.layout_dict),
+        ("ACAD_MATERIAL", p.material_dict),
+        ("ACAD_MLINESTYLE", p.mlinestyle_dict),
+        ("ACAD_PLOTSETTINGS", p.plotsettings_dict),
+        ("ACAD_PLOTSTYLENAME", p.plotstyle_dict),
+        ("ACAD_VISUALSTYLE", p.visualstyle_dict),
+    ];
+    named.sort_by_key(|(n, _)| *n);
+    out.push(dictionary(p, p.nod, 0, &named, None));
+    for h in [
+        p.color_dict,
+        p.group_dict,
+        p.material_dict,
+        p.plotsettings_dict,
+        p.visualstyle_dict,
+    ] {
+        out.push(dictionary(p, h, p.nod, &[], None));
+    }
+    out.push(dictionary(
+        p,
+        p.layout_dict,
+        p.nod,
+        &[("Layout1", p.ps.layout), ("Model", p.ms.layout)],
+        None,
+    ));
+    out.push(dictionary(
+        p,
+        p.mlinestyle_dict,
+        p.nod,
+        &[("Standard", p.mlinestyle)],
+        None,
+    ));
+    out.push(dictionary(
+        p,
+        p.plotstyle_dict,
+        p.nod,
+        &[("Normal", p.plotstyle_normal)],
+        Some(p.plotstyle_normal),
+    ));
+    let s = object(
+        p,
+        ty::PLACEHOLDER,
+        p.plotstyle_normal,
+        p.plotstyle_dict,
+        &[p.plotstyle_dict],
+    );
+    out.push(rec(p.plotstyle_normal, ty::PLACEHOLDER, s));
+    out.push(mlinestyle_object(p));
+
+    // Model space, paper space and their layouts.
+    out.extend(block_records(
+        p,
+        &p.ms,
+        "*Model_Space",
+        Point3::ORIGIN,
+        &p.model_ents,
+        &[],
+        2,
+    ));
+    out.extend(block_records(
+        p,
+        &p.ps,
+        "*Paper_Space",
+        Point3::ORIGIN,
+        &[],
+        &[],
+        1,
+    ));
+    out.push(layout_object(p, true));
+    out.push(layout_object(p, false));
+    for (e, h) in db.entities.iter().zip(&p.model_ents) {
+        emit_entity(p, &mut out, e, h, Space::Model);
+    }
+
+    // Block definitions.
+    for (i, b) in db.blocks.iter().enumerate() {
+        let bh = p.blocks[i];
+        out.extend(block_records(
+            p,
+            &bh,
+            &b.name,
+            b.base,
+            &p.block_ents[i],
+            &p.inserts[i],
+            0,
+        ));
+        for (e, h) in b.entities.iter().zip(&p.block_ents[i]) {
+            emit_entity(p, &mut out, e, h, Space::Block(bh.record));
+        }
+    }
+    out
+}
+
+/// A block's record and its BLOCK and ENDBLK entities. `mode` is the entity mode of the
+/// BLOCK and ENDBLK entities: 2 in model space, 1 in paper space, 0 (owned by the record)
+/// in a block definition.
+fn block_records(
+    p: &Plan,
+    bh: &BlockH,
+    name: &str,
+    base: Point3,
+    ents: &[EntH],
+    inserts: &[u64],
+    mode: u8,
+) -> Vec<Rec> {
+    let mut s = record(p, ty::BLOCK_HEADER, bh.record, p.block_control, name);
+    s.d.bit(false); // anonymous
+    s.d.bit(false); // has attribute definitions
+    s.d.bit(false); // is an xref
+    s.d.bit(false); // overlaid xref
+    s.d.bit(false); // loaded xref
+    s.d.blu(ents.len());
+    s.d.bd3(p3(base));
+    s.tv("");
+    for _ in inserts {
+        s.d.rc(1);
+    }
+    s.d.rc(0);
+    s.tv("");
+    s.d.bl(0);
+    s.d.bs(0);
+    s.d.bit(true);
+    s.d.rc(0);
+    s.hd(5, 0);
+    s.hd(3, bh.begin);
+    for e in ents {
+        s.hd(3, e.main);
+    }
+    s.hd(3, bh.end);
+    for &i in inserts {
+        s.hd(4, i);
+    }
+    s.hd(5, bh.layout);
+    let mut out = vec![rec(bh.record, ty::BLOCK_HEADER, s)];
+    let owner = if mode == 0 { bh.record } else { 0 };
+    let layer0 = p.layers[0];
+    let mut s = entity(
+        p,
+        ty::BLOCK,
+        bh.begin,
+        mode,
+        owner,
+        layer0,
+        CadColor::ByLayer,
+        false,
+    );
+    s.tv(name);
+    out.push(rec(bh.begin, ty::BLOCK, s));
+    let s = entity(
+        p,
+        ty::ENDBLK,
+        bh.end,
+        mode,
+        owner,
+        layer0,
+        CadColor::ByLayer,
+        false,
+    );
+    out.push(rec(bh.end, ty::ENDBLK, s));
+    out
+}
+
+/// The common entity data and handles: entity mode (0 owned, 1 paper space, 2 model
+/// space), colour, linetype ByLayer, invisibility, line weight ByLayer, layer.
+#[allow(clippy::too_many_arguments)]
+fn entity(
+    p: &Plan,
+    type_code: u16,
+    handle: u64,
+    mode: u8,
+    owner: u64,
+    layer: u64,
+    color: CadColor,
+    invisible: bool,
+) -> Streams {
+    let mut s = Streams::object(p.ver, type_code, handle);
+    s.d.bit(false); // no graphics
+    s.d.bb(mode);
+    s.d.bl(0); // reactors
+    s.d.bit(true); // no extension dictionary
+    if at_least(p.ver, CadVersion::R2013) {
+        s.d.bit(false);
+    }
+    s.d.enc(color);
+    s.d.bd(1.0);
+    s.d.bb(0); // linetype ByLayer
+    s.d.bb(0); // plot style ByLayer
+    s.d.bb(0); // material ByLayer
+    s.d.rc(0); // shadows
+    if at_least(p.ver, CadVersion::R2010) {
+        s.d.bit(false);
+        s.d.bit(false);
+        s.d.bit(false);
+    }
+    s.d.bs(i16::from(invisible));
+    s.d.rc(29);
+    if mode == 0 {
+        s.hd(4, owner);
+    }
+    s.hd(5, layer);
+    s
+}
+
+fn emit_entity(p: &Plan, out: &mut Vec<Rec>, e: &CadEntity, h: &EntH, space: Space) {
+    let (mode, owner) = match space {
+        Space::Model => (2, 0),
+        Space::Block(r) => (0, r),
+    };
+    let layer = p.layers[e.layer];
+    let begin = |code: u16| entity(p, code, h.main, mode, owner, layer, e.color, e.invisible);
+    // A sub-entity of a polyline: owned by it, on its layer, in its colour.
+    let sub = |code: u16, handle: u64| entity(p, code, handle, 0, h.main, layer, e.color, false);
+    match &e.kind {
+        CadKind::Line { start, end } => {
+            let mut s = begin(ty::LINE);
+            let flat = start.z == 0.0 && end.z == 0.0;
+            s.d.bit(flat);
+            s.d.rd(start.x);
+            s.d.dd(end.x, start.x);
+            s.d.rd(start.y);
+            s.d.dd(end.y, start.y);
+            if !flat {
+                s.d.rd(start.z);
+                s.d.dd(end.z, start.z);
+            }
+            s.d.bt(0.0);
+            s.d.be([0.0, 0.0, 1.0]);
+            out.push(rec(h.main, ty::LINE, s));
+        }
+        CadKind::Circle {
+            center,
+            radius,
+            normal,
+        } => {
+            let mut s = begin(ty::CIRCLE);
+            s.d.bd3(p3(*center));
+            s.d.bd(*radius);
+            s.d.bt(0.0);
+            s.d.be(v3(*normal));
+            out.push(rec(h.main, ty::CIRCLE, s));
+        }
+        CadKind::Arc {
+            center,
+            radius,
+            start_angle,
+            end_angle,
+            normal,
+        } => {
+            let mut s = begin(ty::ARC);
+            s.d.bd3(p3(*center));
+            s.d.bd(*radius);
+            s.d.bt(0.0);
+            s.d.be(v3(*normal));
+            s.d.bd(*start_angle);
+            s.d.bd(*end_angle);
+            out.push(rec(h.main, ty::ARC, s));
+        }
+        CadKind::Ellipse {
+            center,
+            major_axis,
+            normal,
+            ratio,
+            start,
+            end,
+        } => {
+            let mut s = begin(ty::ELLIPSE);
+            s.d.bd3(p3(*center));
+            s.d.bd3(v3(*major_axis));
+            s.d.bd3(v3(*normal));
+            s.d.bd(*ratio);
+            s.d.bd(*start);
+            s.d.bd(*end);
+            out.push(rec(h.main, ty::ELLIPSE, s));
+        }
+        CadKind::Spline {
+            degree,
+            knots,
+            control_points,
+            weights,
+            closed,
+            periodic,
+        } => {
+            let mut s = begin(ty::SPLINE);
+            s.d.bl(1); // control points and knots
+            if at_least(p.ver, CadVersion::R2013) {
+                s.d.bl(if *closed { 4 } else { 0 });
+                s.d.bl(15); // custom knot parameterisation
+            }
+            s.d.bl(*degree as i32);
+            let rational = !weights.is_empty();
+            s.d.bit(rational);
+            s.d.bit(*closed);
+            s.d.bit(*periodic);
+            s.d.bd(1e-10);
+            s.d.bd(1e-10);
+            s.d.blu(knots.len());
+            s.d.blu(control_points.len());
+            s.d.bit(rational);
+            for &k in knots {
+                s.d.bd(k);
+            }
+            for (i, c) in control_points.iter().enumerate() {
+                s.d.bd3(p3(*c));
+                if rational {
+                    s.d.bd(weights[i]);
+                }
+            }
+            out.push(rec(h.main, ty::SPLINE, s));
+        }
+        CadKind::LwPolyline {
+            vertices,
+            elevation,
+            normal,
+            closed,
+        } => {
+            let mut s = begin(ty::LWPOLYLINE);
+            let n = v3(*normal);
+            let bulges = vertices.iter().any(|v| v.bulge != 0.0);
+            let mut flag = 0i16;
+            if n != [0.0, 0.0, 1.0] {
+                flag |= 1;
+            }
+            if *elevation != 0.0 {
+                flag |= 8;
+            }
+            if bulges {
+                flag |= 16;
+            }
+            if *closed {
+                flag |= 512;
+            }
+            s.d.bs(flag);
+            if flag & 8 != 0 {
+                s.d.bd(*elevation);
+            }
+            if flag & 1 != 0 {
+                s.d.bd3(n);
+            }
+            s.d.blu(vertices.len());
+            if bulges {
+                s.d.blu(vertices.len());
+            }
+            if let Some(first) = vertices.first() {
+                s.d.rd2(first.x, first.y);
+                for w in vertices.windows(2) {
+                    s.d.dd(w[1].x, w[0].x);
+                    s.d.dd(w[1].y, w[0].y);
+                }
+            }
+            if bulges {
+                for v in vertices {
+                    s.d.bd(v.bulge);
+                }
+            }
+            out.push(rec(h.main, ty::LWPOLYLINE, s));
+        }
+        CadKind::Polyline3d { points, closed } => {
+            let mut s = begin(ty::POLYLINE_3D);
+            s.d.rc(0);
+            s.d.rc(u8::from(*closed));
+            s.d.blu(h.subs.len());
+            for &v in &h.subs {
+                s.hd(3, v);
+            }
+            s.hd(3, h.seqend);
+            out.push(rec(h.main, ty::POLYLINE_3D, s));
+            for (pt, &vh) in points.iter().zip(&h.subs) {
+                let mut s = sub(ty::VERTEX_3D, vh);
+                s.d.rc(32);
+                s.d.bd3(p3(*pt));
+                out.push(rec(vh, ty::VERTEX_3D, s));
+            }
+            out.push(rec(h.seqend, ty::SEQEND, sub(ty::SEQEND, h.seqend)));
+        }
+        CadKind::PolyfaceMesh { vertices, faces } => {
+            let mut s = begin(ty::POLYLINE_PFACE);
+            s.d.bs(vertices.len() as i16);
+            s.d.bs(faces.len() as i16);
+            s.d.blu(h.subs.len());
+            for &v in &h.subs {
+                s.hd(4, v);
+            }
+            s.hd(3, h.seqend);
+            out.push(rec(h.main, ty::POLYLINE_PFACE, s));
+            let (vh, fh) = h.subs.split_at(vertices.len());
+            for (pt, &hh) in vertices.iter().zip(vh) {
+                let mut s = sub(ty::VERTEX_PFACE, hh);
+                s.d.rc(192);
+                s.d.bd3(p3(*pt));
+                out.push(rec(hh, ty::VERTEX_PFACE, s));
+            }
+            for (f, &hh) in faces.iter().zip(fh) {
+                let mut s = sub(ty::VERTEX_PFACE_FACE, hh);
+                for &i in f {
+                    s.d.bs(i as i16);
+                }
+                out.push(rec(hh, ty::VERTEX_PFACE_FACE, s));
+            }
+            out.push(rec(h.seqend, ty::SEQEND, sub(ty::SEQEND, h.seqend)));
+        }
+        CadKind::Point(pt) => {
+            let mut s = begin(ty::POINT);
+            s.d.bd3(p3(*pt));
+            s.d.bt(0.0);
+            s.d.be([0.0, 0.0, 1.0]);
+            s.d.bd(0.0);
+            out.push(rec(h.main, ty::POINT, s));
+        }
+        CadKind::Insert {
+            block,
+            position,
+            scale,
+            rotation,
+            normal,
+        } => {
+            let mut s = begin(ty::INSERT);
+            s.d.bd3(p3(*position));
+            let [x, y, z] = *scale;
+            if x == 1.0 && y == 1.0 && z == 1.0 {
+                s.d.bb(3);
+            } else if x == 1.0 {
+                s.d.bb(1);
+                s.d.dd(y, 1.0);
+                s.d.dd(z, 1.0);
+            } else if x == y && x == z {
+                s.d.bb(2);
+                s.d.rd(x);
+            } else {
+                s.d.bb(0);
+                s.d.rd(x);
+                s.d.dd(y, x);
+                s.d.dd(z, x);
+            }
+            s.d.bd(*rotation);
+            s.d.bd3(v3(*normal));
+            s.d.bit(false); // no attributes
+            s.hd(5, p.blocks[*block].record);
+            out.push(rec(h.main, ty::INSERT, s));
+        }
+    }
+}
+
+/// The dimension style values of a metric or an imperial drawing.
+struct DimValues {
+    asz: f64,
+    exo: f64,
+    dli: f64,
+    exe: f64,
+    tad: i16,
+    zin: i16,
+    txt: f64,
+    cen: f64,
+    altf: f64,
+    gap: f64,
+    altd: i16,
+    tofl: bool,
+    tih: bool,
+    dec: i16,
+    dsep: i16,
+    tolj: i16,
+    tzin: i16,
+}
+
+fn dim_values(metric: bool) -> DimValues {
+    if metric {
+        DimValues {
+            asz: 2.5,
+            exo: 0.625,
+            dli: 3.75,
+            exe: 1.25,
+            tad: 1,
+            zin: 8,
+            txt: 2.5,
+            cen: 2.5,
+            altf: 0.039_370_078_740_157_5,
+            gap: 0.625,
+            altd: 3,
+            tofl: true,
+            tih: false,
+            dec: 2,
+            dsep: 44,
+            tolj: 0,
+            tzin: 8,
+        }
+    } else {
+        DimValues {
+            asz: 0.18,
+            exo: 0.0625,
+            dli: 0.38,
+            exe: 0.18,
+            tad: 0,
+            zin: 0,
+            txt: 0.18,
+            cen: 0.09,
+            altf: 25.4,
+            gap: 0.09,
+            altd: 2,
+            tofl: false,
+            tih: true,
+            dec: 4,
+            dsep: 46,
+            tolj: 1,
+            tzin: 0,
+        }
+    }
+}
+
+fn dimstyle_record(p: &Plan) -> Rec {
+    let dv = dim_values(p.metric());
+    let v = p.ver;
+    let mut s = record(p, ty::DIMSTYLE, p.dimstyle, p.dimstyle_control, "Standard");
+    s.tv(""); // DIMPOST
+    s.tv(""); // DIMAPOST
+    s.d.bd(1.0); // DIMSCALE
+    s.d.bd(dv.asz);
+    s.d.bd(dv.exo);
+    s.d.bd(dv.dli);
+    s.d.bd(dv.exe);
+    s.d.bd(0.0); // DIMRND
+    s.d.bd(0.0); // DIMDLE
+    s.d.bd(0.0); // DIMTP
+    s.d.bd(0.0); // DIMTM
+    s.d.bd(1.0); // DIMFXL
+    s.d.bd(std::f64::consts::FRAC_PI_4); // DIMJOGANG
+    s.d.bs(0); // DIMTFILL
+    s.d.cmc(BY_BLOCK_COLOR); // DIMTFILLCLR
+    s.d.bit(false); // DIMTOL
+    s.d.bit(false); // DIMLIM
+    s.d.bit(dv.tih); // DIMTIH
+    s.d.bit(dv.tih); // DIMTOH
+    s.d.bit(false); // DIMSE1
+    s.d.bit(false); // DIMSE2
+    s.d.bs(dv.tad);
+    s.d.bs(dv.zin);
+    s.d.bs(0); // DIMAZIN
+    s.d.bs(0); // DIMARCSYM
+    s.d.bd(dv.txt);
+    s.d.bd(dv.cen);
+    s.d.bd(0.0); // DIMTSZ
+    s.d.bd(dv.altf);
+    s.d.bd(1.0); // DIMLFAC
+    s.d.bd(0.0); // DIMTVP
+    s.d.bd(1.0); // DIMTFAC
+    s.d.bd(dv.gap);
+    s.d.bd(0.0); // DIMALTRND
+    s.d.bit(false); // DIMALT
+    s.d.bs(dv.altd);
+    s.d.bit(dv.tofl);
+    s.d.bit(false); // DIMSAH
+    s.d.bit(false); // DIMTIX
+    s.d.bit(false); // DIMSOXD
+    s.d.cmc(BY_BLOCK_COLOR); // DIMCLRD
+    s.d.cmc(BY_BLOCK_COLOR); // DIMCLRE
+    s.d.cmc(BY_BLOCK_COLOR); // DIMCLRT
+    s.d.bs(0); // DIMADEC
+    s.d.bs(dv.dec); // DIMDEC
+    s.d.bs(dv.dec); // DIMTDEC
+    s.d.bs(2); // DIMALTU
+    s.d.bs(dv.dec); // DIMALTTD
+    s.d.bs(0); // DIMAUNIT
+    s.d.bs(0); // DIMFRAC
+    s.d.bs(2); // DIMLUNIT
+    s.d.bs(dv.dsep);
+    s.d.bs(0); // DIMTMOVE
+    s.d.bs(0); // DIMJUST
+    s.d.bit(false); // DIMSD1
+    s.d.bit(false); // DIMSD2
+    s.d.bs(dv.tolj);
+    s.d.bs(dv.tzin);
+    s.d.bs(0); // DIMALTZ
+    s.d.bs(0); // DIMALTTZ
+    s.d.bit(false); // DIMUPT
+    s.d.bs(3); // DIMATFIT
+    s.d.bit(false); // DIMFXLON
+    if at_least(v, CadVersion::R2010) {
+        s.d.bit(false); // DIMTXTDIRECTION
+        s.d.bd(100.0); // DIMALTMZF
+        s.tv(""); // DIMALTMZS
+        s.d.bd(100.0); // DIMMZF
+        s.tv(""); // DIMMZS
+    }
+    s.d.bs(-2); // DIMLWD
+    s.d.bs(-2); // DIMLWE
+    s.d.bit(false);
+    s.hd(5, 0); // xref block
+    s.hd(5, p.style); // DIMTXSTY
+    for _ in 0..4 {
+        s.hd(5, 0); // DIMLDRBLK, DIMBLK, DIMBLK1, DIMBLK2
+    }
+    for _ in 0..3 {
+        s.hd(5, 0); // DIMLTYPE, DIMLTEX1, DIMLTEX2
+    }
+    rec(p.dimstyle, ty::DIMSTYLE, s)
+}
+
+/// The view of the model extents: centre and height.
+fn model_view(p: &Plan) -> ([f64; 2], f64) {
+    let e = p.extents;
+    if e.is_empty() {
+        return ([0.0, 0.0], if p.metric() { 297.0 } else { 9.0 });
+    }
+    let w = e.max[0] - e.min[0];
+    let h = e.max[1] - e.min[1];
+    let height = (h.max(w / 1.5) * 1.1).max(1e-6);
+    (
+        [(e.min[0] + e.max[0]) / 2.0, (e.min[1] + e.max[1]) / 2.0],
+        height,
+    )
+}
+
+fn vport_record(p: &Plan) -> Rec {
+    let metric = p.metric();
+    let (center, height) = model_view(p);
+    let grid = if metric { 10.0 } else { 0.5 };
+    let mut s = record(p, ty::VPORT, p.vport, p.vport_control, "*Active");
+    s.d.bd(height);
+    s.d.bd(height * 1.5);
+    s.d.rd2(center[0], center[1]);
+    s.d.bd3([0.0; 3]);
+    s.d.bd3([0.0, 0.0, 1.0]);
+    s.d.bd(0.0); // twist
+    s.d.bd(50.0); // lens length
+    s.d.bd(0.0); // front clip
+    s.d.bd(0.0); // back clip
+    // View mode bits 0, 1, 2 and the opposite of bit 4.
+    s.d.bit(false);
+    s.d.bit(false);
+    s.d.bit(false);
+    s.d.bit(true);
+    s.d.rc(0); // render mode
+    s.d.bit(true); // default lights
+    s.d.rc(1); // default lighting type
+    s.d.bd(0.0); // brightness
+    s.d.bd(0.0); // contrast
+    s.d.cmc(index_color(250)); // ambient colour
+    s.d.rd2(0.0, 0.0);
+    s.d.rd2(1.0, 1.0);
+    s.d.bit(false); // UCSFOLLOW
+    s.d.bs(1000); // circle zoom
+    s.d.bit(true); // fast zoom
+    s.d.bit(true); // UCSICON bit 0
+    s.d.bit(true); // UCSICON bit 1
+    s.d.bit(false); // grid
+    s.d.rd2(grid, grid);
+    s.d.bit(false); // snap
+    s.d.bit(false); // snap style
+    s.d.bs(0); // snap isopair
+    s.d.bd(0.0); // snap rotation
+    s.d.rd2(0.0, 0.0);
+    s.d.rd2(grid, grid);
+    s.d.bit(false);
+    s.d.bit(true); // UCS per viewport
+    s.d.bd3([0.0; 3]);
+    s.d.bd3([1.0, 0.0, 0.0]);
+    s.d.bd3([0.0, 1.0, 0.0]);
+    s.d.bd(0.0); // UCS elevation
+    s.d.bs(0); // orthographic type
+    s.d.bs(3); // grid flags
+    s.d.bs(5); // grid major
+    s.hd(5, 0); // xref block
+    s.hd(4, 0); // background
+    s.hd(5, 0); // visual style
+    s.hd(3, 0); // sun
+    s.hd(5, 0); // named UCS
+    s.hd(5, 0); // base UCS
+    rec(p.vport, ty::VPORT, s)
+}
+
+fn mlinestyle_object(p: &Plan) -> Rec {
+    let mut s = object(
+        p,
+        ty::MLINESTYLE,
+        p.mlinestyle,
+        p.mlinestyle_dict,
+        &[p.mlinestyle_dict],
+    );
+    s.tv("Standard");
+    s.tv("");
+    s.d.bs(0);
+    s.d.cmc(BY_LAYER_COLOR);
+    s.d.bd(std::f64::consts::FRAC_PI_2);
+    s.d.bd(std::f64::consts::FRAC_PI_2);
+    s.d.rc(2);
+    for offset in [0.5, -0.5] {
+        s.d.bd(offset);
+        s.d.cmc(BY_LAYER_COLOR);
+        if at_least(p.ver, CadVersion::R2018) {
+            s.hd(5, p.ltype_bylayer);
+        } else {
+            // The ByLayer linetype index.
+            s.d.bs(0x7fff);
+        }
+    }
+    rec(p.mlinestyle, ty::MLINESTYLE, s)
+}
+
+fn layout_object(p: &Plan, model: bool) -> Rec {
+    let metric = p.metric();
+    let (h, block, name, tab) = if model {
+        (p.ms.layout, p.ms.record, "Model", 0)
+    } else {
+        (p.ps.layout, p.ps.record, "Layout1", 1)
+    };
+    let limits = if metric { [420.0, 297.0] } else { [12.0, 9.0] };
+    let mut s = object(p, ty::LAYOUT, h, p.layout_dict, &[p.layout_dict]);
+    s.tv(""); // page setup name
+    s.tv("none_device");
+    s.d.bs(if model { 1712 } else { 688 });
+    for m in [7.5, 20.0, 7.5, 20.0] {
+        s.d.bd(m);
+    }
+    s.d.bd(420.0);
+    s.d.bd(297.0);
+    s.tv("ISO_A3_(420.00_x_297.00_MM)");
+    s.d.bd2(0.0, 0.0); // origin
+    s.d.bs(1); // millimetres
+    s.d.bs(0); // rotation
+    s.d.bs(if model { 0 } else { 5 }); // plot the display or the layout
+    s.d.bd2(0.0, 0.0);
+    s.d.bd2(0.0, 0.0);
+    s.d.bd(1.0); // real world units
+    s.d.bd(1.0); // drawing units
+    s.tv(""); // style sheet
+    s.d.bs(if model { 0 } else { 16 }); // scaled to fit, or 1:1
+    s.d.bd(1.0);
+    s.d.bd2(0.0, 0.0);
+    s.d.bs(0); // shade plot mode
+    s.d.bs(2); // shade plot resolution
+    s.d.bs(300); // shade plot dpi
+    s.tv(name);
+    s.d.bl(tab);
+    s.d.bs(1); // PSLTSCALE
+    s.d.bd3([0.0; 3]); // UCS origin
+    s.d.rd2(0.0, 0.0);
+    s.d.rd2(limits[0], limits[1]);
+    s.d.bd3([0.0; 3]); // insertion base
+    s.d.bd3([1.0, 0.0, 0.0]);
+    s.d.bd3([0.0, 1.0, 0.0]);
+    s.d.bd(0.0); // elevation
+    s.d.bs(0); // orthographic view type
+    let (emin, emax) = extents_values(if model { p.extents } else { Bbox::EMPTY });
+    s.d.bd3(emin);
+    s.d.bd3(emax);
+    s.d.bl(0); // viewports
+    s.hd(5, 0); // plot view
+    s.hd(4, 0); // visual style
+    s.hd(4, block);
+    s.hd(4, 0); // last active viewport
+    s.hd(5, 0); // base UCS
+    s.hd(5, 0); // named UCS
+    rec(h, ty::LAYOUT, s)
+}
+
+/// Extents as the header records them: ±1e20 when there is nothing.
+fn extents_values(b: Bbox) -> ([f64; 3], [f64; 3]) {
+    if b.is_empty() {
+        ([1e20; 3], [-1e20; 3])
+    } else {
+        (b.min, b.max)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Sections.
+
+const HEADER_SENTINEL: [u8; 16] = [
+    0xcf, 0x7b, 0x1f, 0x23, 0xfd, 0xde, 0x38, 0xa9, 0x5f, 0x7c, 0x68, 0xb8, 0x4e, 0x6d, 0x33, 0x5f,
+];
+const HEADER_END_SENTINEL: [u8; 16] = [
+    0x30, 0x84, 0xe0, 0xdc, 0x02, 0x21, 0xc7, 0x56, 0xa0, 0x83, 0x97, 0x47, 0xb1, 0x92, 0xcc, 0xa0,
+];
+const CLASSES_SENTINEL: [u8; 16] = [
+    0x8d, 0xa1, 0xc4, 0xb8, 0xc4, 0xa9, 0xf8, 0xc5, 0xc0, 0xdc, 0xf4, 0x5f, 0xe7, 0xcf, 0xb6, 0x8a,
+];
+const CLASSES_END_SENTINEL: [u8; 16] = [
+    0x72, 0x5e, 0x3b, 0x47, 0x3b, 0x56, 0x07, 0x3a, 0x3f, 0x23, 0x0b, 0xa0, 0x18, 0x30, 0x49, 0x75,
+];
+const PREVIEW_SENTINEL: [u8; 16] = [
+    0x1f, 0x25, 0x6d, 0x07, 0xd4, 0x36, 0x28, 0x28, 0x9d, 0x57, 0xca, 0x3f, 0x9d, 0x44, 0x10, 0x2b,
+];
+const PREVIEW_END_SENTINEL: [u8; 16] = [
+    0xe0, 0xda, 0x92, 0xf8, 0x2b, 0xc9, 0xd7, 0xd7, 0x62, 0xa8, 0x35, 0xc0, 0x62, 0xbb, 0xef, 0xd4,
+];
+
+/// A data section as the containers store it.
+#[derive(Debug)]
+struct Section {
+    name: &'static str,
+    data: Vec<u8>,
+    /// The page size (decompressed) of release 2004-style files.
+    page_size: usize,
+    /// The maximum page size of release 2007 files.
+    max_size_21: usize,
+    compressed: bool,
+    /// The release 2007 hash code.
+    hash: u32,
+    /// The release 2007 encoding: 1 plain, 4 interleaved Reed–Solomon.
+    encoding: u32,
+}
+
+/// The sections in the order of the release 2004 section map, and their stream order.
+#[derive(Debug)]
+struct Sections {
+    map: Vec<Section>,
+    stream: Vec<&'static str>,
+}
+
+fn build_sections(p: &Plan, objects: &[Rec]) -> Sections {
+    let (objects_data, map) = objects_section(objects);
+    let s = |name, data, page_size, max_size_21, compressed, hash, encoding| Section {
+        name,
+        data,
+        page_size,
+        max_size_21,
+        compressed,
+        hash,
+        encoding,
+    };
+    Sections {
+        map: vec![
+            s("", Vec::new(), 0x7400, 0x7400, true, 0, 4),
+            s(
+                "AcDb:FileDepList",
+                vec![0; 8],
+                0x80,
+                0x100,
+                false,
+                0x6c42_05ca,
+                1,
+            ),
+            s(
+                "AcDb:Preview",
+                preview_section(),
+                0x400,
+                0x400,
+                false,
+                0x40aa_0473,
+                1,
+            ),
+            s(
+                "AcDb:SummaryInfo",
+                summary_section(p),
+                0x100,
+                0x80,
+                false,
+                0x717a_060f,
+                1,
+            ),
+            s(
+                "AcDb:AcDbObjects",
+                objects_data,
+                0x7400,
+                0xf800,
+                true,
+                0x674c_05a9,
+                4,
+            ),
+            s(
+                "AcDb:Template",
+                template_section(p),
+                0x7400,
+                0x400,
+                true,
+                0x4a14_04ce,
+                4,
+            ),
+            s(
+                "AcDb:Handles",
+                object_map_section(&map),
+                0x7400,
+                0xf800,
+                true,
+                0x3f6e_0450,
+                4,
+            ),
+            s(
+                "AcDb:Classes",
+                classes_section(p, objects),
+                0x7400,
+                0xf800,
+                true,
+                0x3f54_045f,
+                4,
+            ),
+            s(
+                "AcDb:AuxHeader",
+                aux_header_section(p),
+                0x7400,
+                0x800,
+                true,
+                0x54f0_050a,
+                4,
+            ),
+            s(
+                "AcDb:Header",
+                header_section(p),
+                0x7400,
+                0x800,
+                true,
+                0x32b8_03d9,
+                4,
+            ),
+        ],
+        stream: vec![
+            "AcDb:SummaryInfo",
+            "AcDb:Preview",
+            "AcDb:FileDepList",
+            "AcDb:AcDbObjects",
+            "AcDb:Template",
+            "AcDb:Handles",
+            "AcDb:Classes",
+            "AcDb:AuxHeader",
+            "AcDb:Header",
+        ],
+    }
+}
+
+/// The objects section (a leading 0x0dca, then the objects) and each object's handle and
+/// offset in it.
+fn objects_section(objects: &[Rec]) -> (Vec<u8>, Vec<(u64, u32)>) {
+    let mut data = 0x0dcau32.to_le_bytes().to_vec();
+    let mut map = Vec::with_capacity(objects.len());
+    for o in objects {
+        map.push((o.handle, data.len() as u32));
+        data.extend_from_slice(&o.bytes);
+    }
+    (data, map)
+}
+
+/// The object map: runs of at most 2032 bytes, each a big-endian size, handle and offset
+/// deltas as modular chars and a big-endian CRC, closed by an empty run.
+fn object_map_section(map: &[(u64, u32)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    loop {
+        let start = out.len();
+        out.extend_from_slice(&[0, 0]);
+        let (mut last_h, mut last_loc) = (0u64, 0i64);
+        while i < map.len() {
+            let (h, loc) = map[i];
+            let mut pair = modular_char_signed((h - last_h) as i64);
+            pair.extend(modular_char_signed(i64::from(loc) - last_loc));
+            if out.len() - start + pair.len() > 2032 {
+                break;
+            }
+            out.extend(pair);
+            last_h = h;
+            last_loc = i64::from(loc);
+            i += 1;
+        }
+        let size = out.len() - start;
+        out[start..start + 2].copy_from_slice(&(size as u16).to_be_bytes());
+        let crc = crc16(0xc0c1, &out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+        if size == 2 {
+            return out;
+        }
+    }
+}
+
+fn classes_section(p: &Plan, objects: &[Rec]) -> Vec<u8> {
+    let mut st = Streams::new(p.ver);
+    st.d.rl(0);
+    st.d.bs(ty::DICTIONARYWDFLT as i16 + CLASSES.len() as i16 - 1);
+    st.d.rc(0);
+    st.d.rc(0);
+    st.d.bit(true);
+    for (i, c) in CLASSES.iter().enumerate() {
+        let code = ty::DICTIONARYWDFLT + i as u16;
+        st.d.bs(code as i16);
+        st.d.bs(0);
+        st.tv("ObjectDBX Classes");
+        st.tv(c.cpp);
+        st.tv(c.dxf);
+        st.d.bit(false);
+        st.d.bs(if c.entity { 0x1f2 } else { 0x1f3 });
+        st.d.blu(objects.iter().filter(|o| o.type_code == code).count());
+        st.d.bl(0);
+        st.d.bl(0);
+        st.d.bl(0);
+        st.d.bl(0);
+    }
+    framed(p.ver, &CLASSES_SENTINEL, &CLASSES_END_SENTINEL, st)
+}
+
+/// A header or class section: sentinel, size, (2010 and later) the high size, the
+/// streams with their bit size in front, the CRC and the closing sentinel.
+fn framed(v: CadVersion, start: &[u8; 16], end: &[u8; 16], mut st: Streams) -> Vec<u8> {
+    let endbit = st.close_data();
+    st.d.patch_rl(0, endbit as u32);
+    let h = std::mem::take(&mut st.h);
+    st.d.append(&h);
+    st.d.pad_to_byte();
+    let body = st.d.buf;
+    let mut out = start.to_vec();
+    let hi = has_size_hi(v);
+    let size = body.len() + if hi { 4 } else { 0 };
+    out.extend_from_slice(&(size as u32).to_le_bytes());
+    if hi {
+        out.extend_from_slice(&0u32.to_le_bytes());
+    }
+    out.extend_from_slice(&body);
+    let crc = crc16(0xc0c1, &out[16..]);
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(end);
+    out
+}
+
+fn template_section(p: &Plan) -> Vec<u8> {
+    let mut out = 0u16.to_le_bytes().to_vec();
+    out.extend_from_slice(&(p.db.measurement as u16).to_le_bytes());
+    out
+}
+
+fn preview_section() -> Vec<u8> {
+    let mut out = PREVIEW_SENTINEL.to_vec();
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.push(0);
+    out.extend_from_slice(&PREVIEW_END_SENTINEL);
+    out
+}
+
+/// The summary information: eight empty texts, the editing time and the creation and
+/// update dates, no properties.
+fn summary_section(p: &Plan) -> Vec<u8> {
+    let mut out = Vec::new();
+    for _ in 0..8 {
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+    }
+    out.extend_from_slice(&[0; 8]);
+    for _ in 0..2 {
+        out.extend_from_slice(&p.stamp.day.to_le_bytes());
+        out.extend_from_slice(&p.stamp.ms.to_le_bytes());
+    }
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&[0; 8]);
+    out
+}
+
+/// The release code of the auxiliary header.
+fn aux_version(v: CadVersion) -> u16 {
+    match v {
+        CadVersion::R2007 => 27,
+        CadVersion::R2010 => 29,
+        CadVersion::R2013 => 31,
+        CadVersion::R2018 => 33,
+    }
+}
+
+fn aux_header_section(p: &Plan) -> Vec<u8> {
+    let v = aux_version(p.ver);
+    let m = u16::from(maint_version(p.ver));
+    let mut o = vec![0xff, 0x77, 0x01];
+    let rs = |o: &mut Vec<u8>, x: u16| o.extend_from_slice(&x.to_le_bytes());
+    let rl = |o: &mut Vec<u8>, x: u32| o.extend_from_slice(&x.to_le_bytes());
+    rs(&mut o, v);
+    rs(&mut o, m);
+    rl(&mut o, 1); // saves
+    rl(&mut o, u32::MAX);
+    rs(&mut o, 1);
+    rs(&mut o, 0);
+    rl(&mut o, 0);
+    for _ in 0..2 {
+        rs(&mut o, v);
+        rs(&mut o, m);
+    }
+    for x in [5, 0x893, 5, 0x893, 0, 1] {
+        rs(&mut o, x);
+    }
+    for _ in 0..5 {
+        rl(&mut o, 0);
+    }
+    for _ in 0..2 {
+        rl(&mut o, p.stamp.day);
+        rl(&mut o, p.stamp.ms);
+    }
+    rl(
+        &mut o,
+        if p.seed < 0x7fff_ffff {
+            p.seed as u32
+        } else {
+            u32::MAX
+        },
+    );
+    rl(&mut o, 0);
+    rs(&mut o, 0);
+    rs(&mut o, 1);
+    for _ in 0..3 {
+        rl(&mut o, 0);
+    }
+    rl(&mut o, 1);
+    for _ in 0..4 {
+        rl(&mut o, 0);
+    }
+    if at_least(p.ver, CadVersion::R2018) {
+        for _ in 0..3 {
+            rs(&mut o, 0);
+        }
+    }
+    o
+}
+
+/// The header variables.
+#[allow(clippy::too_many_lines)]
+fn header_section(p: &Plan) -> Vec<u8> {
+    let v = p.ver;
+    let metric = p.metric();
+    let db = p.db;
+    let dv = dim_values(metric);
+    let mut st = Streams::new(v);
+    st.d.rl(0); // the bit size, patched
+    if at_least(v, CadVersion::R2013) {
+        st.d.bll_zero(); // REQUIREDVERSIONS
+    }
+    st.d.bd(412_148_564_080.0);
+    st.d.bd(1.0);
+    st.d.bd(1.0);
+    st.d.bd(1.0);
+    for _ in 0..4 {
+        st.tv("");
+    }
+    st.d.bl(24);
+    st.d.bl(0);
+    let bits = [
+        true,  // DIMASO
+        true,  // DIMSHO
+        false, // PLINEGEN
+        false, // ORTHOMODE
+        true,  // REGENMODE
+        true,  // FILLMODE
+        false, // QTEXTMODE
+        true,  // PSLTSCALE
+        false, // LIMCHECK
+        false, // (undocumented)
+        true,  // USRTIMER
+        false, // SKPOLY
+        false, // ANGDIR
+        false, // SPLFRAME
+        false, // MIRRTEXT
+        true,  // WORLDVIEW
+        true,  // TILEMODE
+        false, // PLIMCHECK
+        true,  // VISRETAIN
+        false, // DISPSILH
+        false, // PELLIPSE
+    ];
+    for b in bits {
+        st.d.bit(b);
+    }
+    st.d.bs(1); // PROXYGRAPHICS
+    st.d.bs(3020); // TREEDEPTH
+    st.d.bs(2); // LUNITS
+    st.d.bs(4); // LUPREC
+    st.d.bs(0); // AUNITS
+    st.d.bs(0); // AUPREC
+    st.d.bs(1); // ATTMODE
+    st.d.bs(0); // PDMODE
+    for _ in 0..3 {
+        st.d.bl(0);
+    }
+    for _ in 0..5 {
+        st.d.bs(0); // USERI1-5
+    }
+    st.d.bs(8); // SPLINESEGS
+    st.d.bs(db.surfu);
+    st.d.bs(db.surfv);
+    st.d.bs(6); // SURFTYPE
+    st.d.bs(6); // SURFTAB1
+    st.d.bs(6); // SURFTAB2
+    st.d.bs(6); // SPLINETYPE
+    st.d.bs(3); // SHADEDGE
+    st.d.bs(70); // SHADEDIF
+    st.d.bs(0); // UNITMODE
+    st.d.bs(64); // MAXACTVP
+    st.d.bs(4); // ISOLINES
+    st.d.bs(0); // CMLJUST
+    st.d.bs(50); // TEXTQLTY
+    st.d.bd(1.0); // LTSCALE
+    st.d.bd(if metric { 2.5 } else { 0.2 }); // TEXTSIZE
+    st.d.bd(if metric { 1.0 } else { 0.05 }); // TRACEWID
+    st.d.bd(if metric { 1.0 } else { 0.1 }); // SKETCHINC
+    st.d.bd(0.0); // FILLETRAD
+    st.d.bd(0.0); // THICKNESS
+    st.d.bd(0.0); // ANGBASE
+    st.d.bd(0.0); // PDSIZE
+    st.d.bd(0.0); // PLINEWID
+    for _ in 0..5 {
+        st.d.bd(0.0); // USERR1-5
+    }
+    for _ in 0..4 {
+        st.d.bd(0.0); // CHAMFERA-D
+    }
+    st.d.bd(0.5); // FACETRES
+    st.d.bd(if metric { 20.0 } else { 1.0 }); // CMLSCALE
+    st.d.bd(1.0); // CELTSCALE
+    st.tv("."); // MENUNAME
+    for _ in 0..2 {
+        st.d.bl(p.stamp.day as i32); // TDCREATE, TDUPDATE
+        st.d.bl(p.stamp.ms as i32);
+    }
+    for _ in 0..3 {
+        st.d.bl(0);
+    }
+    for _ in 0..4 {
+        st.d.bl(0); // TDINDWG, TDUSRTIMER
+    }
+    st.d.cmc(BY_LAYER_COLOR); // CECOLOR
+    st.d.handle(0, p.seed); // HANDSEED
+    st.hd(5, p.layers[0]); // CLAYER
+    st.hd(5, p.style); // TEXTSTYLE
+    st.hd(5, p.ltype_bylayer); // CELTYPE
+    st.hd(5, 0); // CMATERIAL
+    st.hd(5, p.dimstyle); // DIMSTYLE
+    st.hd(5, p.mlinestyle); // CMLSTYLE
+    st.d.bd(0.0); // PSVPSCALE
+    let limits = if metric { [420.0, 297.0] } else { [12.0, 9.0] };
+    let ucs_block = |st: &mut Streams, ext: Bbox| {
+        let (emin, emax) = extents_values(ext);
+        st.d.bd3([0.0; 3]); // INSBASE
+        st.d.bd3(emin);
+        st.d.bd3(emax);
+        st.d.rd2(0.0, 0.0); // LIMMIN
+        st.d.rd2(limits[0], limits[1]); // LIMMAX
+        st.d.bd(0.0); // ELEVATION
+        st.d.bd3([0.0; 3]); // UCSORG
+        st.d.bd3([1.0, 0.0, 0.0]); // UCSXDIR
+        st.d.bd3([0.0, 1.0, 0.0]); // UCSYDIR
+        st.hd(5, 0); // UCSNAME
+        st.hd(5, 0); // UCSORTHOREF
+        st.d.bs(0); // UCSORTHOVIEW
+        st.hd(5, 0); // UCSBASE
+        for _ in 0..6 {
+            st.d.bd3([0.0; 3]); // UCSORGTOP .. UCSORGBACK
+        }
+    };
+    ucs_block(&mut st, Bbox::EMPTY);
+    ucs_block(&mut st, p.extents);
+    st.tv(""); // DIMPOST
+    st.tv(""); // DIMAPOST
+    st.d.bd(1.0); // DIMSCALE
+    st.d.bd(dv.asz);
+    st.d.bd(dv.exo);
+    st.d.bd(dv.dli);
+    st.d.bd(dv.exe);
+    st.d.bd(0.0); // DIMRND
+    st.d.bd(0.0); // DIMDLE
+    st.d.bd(0.0); // DIMTP
+    st.d.bd(0.0); // DIMTM
+    st.d.bd(1.0); // DIMFXL
+    st.d.bd(std::f64::consts::FRAC_PI_4); // DIMJOGANG
+    st.d.bs(0); // DIMTFILL
+    st.d.cmc(BY_BLOCK_COLOR); // DIMTFILLCLR
+    st.d.bit(false); // DIMTOL
+    st.d.bit(false); // DIMLIM
+    st.d.bit(dv.tih); // DIMTIH
+    st.d.bit(dv.tih); // DIMTOH
+    st.d.bit(false); // DIMSE1
+    st.d.bit(false); // DIMSE2
+    st.d.bs(dv.tad);
+    st.d.bs(dv.zin);
+    st.d.bs(0); // DIMAZIN
+    st.d.bs(0); // DIMARCSYM
+    st.d.bd(dv.txt);
+    st.d.bd(dv.cen);
+    st.d.bd(0.0); // DIMTSZ
+    st.d.bd(dv.altf);
+    st.d.bd(1.0); // DIMLFAC
+    st.d.bd(0.0); // DIMTVP
+    st.d.bd(1.0); // DIMTFAC
+    st.d.bd(dv.gap);
+    st.d.bd(0.0); // DIMALTRND
+    st.d.bit(false); // DIMALT
+    st.d.bs(dv.altd);
+    st.d.bit(dv.tofl);
+    st.d.bit(false); // DIMSAH
+    st.d.bit(false); // DIMTIX
+    st.d.bit(false); // DIMSOXD
+    st.d.cmc(BY_BLOCK_COLOR); // DIMCLRD
+    st.d.cmc(BY_BLOCK_COLOR); // DIMCLRE
+    st.d.cmc(BY_BLOCK_COLOR); // DIMCLRT
+    st.d.bs(0); // DIMADEC
+    st.d.bs(dv.dec); // DIMDEC
+    st.d.bs(dv.dec); // DIMTDEC
+    st.d.bs(2); // DIMALTU
+    st.d.bs(dv.dec); // DIMALTTD
+    st.d.bs(0); // DIMAUNIT
+    st.d.bs(0); // DIMFRAC
+    st.d.bs(2); // DIMLUNIT
+    st.d.bs(dv.dsep);
+    st.d.bs(0); // DIMTMOVE
+    st.d.bs(0); // DIMJUST
+    st.d.bit(false); // DIMSD1
+    st.d.bit(false); // DIMSD2
+    st.d.bs(dv.tolj);
+    st.d.bs(dv.tzin);
+    st.d.bs(0); // DIMALTZ
+    st.d.bs(0); // DIMALTTZ
+    st.d.bit(false); // DIMUPT
+    st.d.bs(3); // DIMATFIT
+    st.d.bit(false); // DIMFXLON
+    if at_least(v, CadVersion::R2010) {
+        st.d.bit(false); // DIMTXTDIRECTION
+        st.d.bd(100.0); // DIMALTMZF
+        st.tv(""); // DIMALTMZS
+        st.d.bd(100.0); // DIMMZF
+        st.tv(""); // DIMMZS
+    }
+    st.hd(5, p.style); // DIMTXSTY
+    for _ in 0..4 {
+        st.hd(5, 0); // DIMLDRBLK, DIMBLK, DIMBLK1, DIMBLK2
+    }
+    for _ in 0..3 {
+        st.hd(5, 0); // DIMLTYPE, DIMLTEX1, DIMLTEX2
+    }
+    st.d.bs(-2); // DIMLWD
+    st.d.bs(-2); // DIMLWE
+    for h in [
+        p.block_control,
+        p.layer_control,
+        p.style_control,
+        p.ltype_control,
+        p.view_control,
+        p.ucs_control,
+        p.vport_control,
+        p.appid_control,
+        p.dimstyle_control,
+    ] {
+        st.hd(3, h);
+    }
+    st.hd(5, p.group_dict);
+    st.hd(5, p.mlinestyle_dict);
+    st.hd(3, p.nod);
+    st.d.bs(1); // TSTACKALIGN
+    st.d.bs(70); // TSTACKSIZE
+    st.tv(""); // HYPERLINKBASE
+    st.tv(""); // STYLESHEET
+    st.hd(5, p.layout_dict);
+    st.hd(5, p.plotsettings_dict);
+    st.hd(5, p.plotstyle_dict);
+    st.hd(5, p.material_dict);
+    st.hd(5, p.color_dict);
+    st.hd(5, p.visualstyle_dict);
+    if at_least(v, CadVersion::R2013) {
+        st.hd(5, 0);
+    }
+    // CELWEIGHT ByLayer (29), LWDISPLAY off, XEDIT on, EXTNAMES, colour-dependent plot
+    // styles.
+    st.d.bl(29 | 0x200 | 0x800 | 0x2000);
+    st.d.bs(db.insunits);
+    st.d.bs(0); // CEPSNTYPE
+    st.tv(&guid(p.stamp.seed)); // FINGERPRINTGUID
+    st.tv(&guid(p.stamp.seed ^ 0x5555)); // VERSIONGUID
+    st.d.rc(127); // SORTENTS
+    st.d.rc(0); // INDEXCTL
+    st.d.rc(1); // HIDETEXT
+    st.d.rc(0); // XCLIPFRAME
+    st.d.rc(2); // DIMASSOC
+    st.d.rc(0); // HALOGAP
+    st.d.bs(257); // OBSCUREDCOLOR
+    st.d.bs(257); // INTERSECTIONCOLOR
+    st.d.rc(0); // OBSCUREDLTYPE
+    st.d.rc(0); // INTERSECTIONDISPLAY
+    st.tv(""); // PROJECTNAME
+    st.hd(5, p.ps.record);
+    st.hd(5, p.ms.record);
+    st.hd(5, p.ltype_bylayer);
+    st.hd(5, p.ltype_byblock);
+    st.hd(5, p.ltype_continuous);
+    st.d.bit(false); // CAMERADISPLAY
+    st.d.bl(0);
+    st.d.bl(0);
+    st.d.bd(0.0);
+    st.d.bd(2.0); // STEPSPERSEC
+    st.d.bd(if metric { 50.0 } else { 6.0 }); // STEPSIZE
+    st.d.bd(2.0); // 3DDWFPREC
+    st.d.bd(50.0); // LENSLENGTH
+    st.d.bd(0.0); // CAMERAHEIGHT
+    st.d.rc(0); // SOLIDHIST
+    st.d.rc(1); // SHOWHIST
+    st.d.bd(if metric { 5.0 } else { 0.25 }); // PSOLWIDTH
+    st.d.bd(if metric { 80.0 } else { 4.0 }); // PSOLHEIGHT
+    st.d.bd(std::f64::consts::FRAC_PI_2); // LOFTANG1
+    st.d.bd(std::f64::consts::FRAC_PI_2); // LOFTANG2
+    st.d.bd(0.0); // LOFTMAG1
+    st.d.bd(0.0); // LOFTMAG2
+    st.d.bs(7); // LOFTPARAM
+    st.d.rc(1); // LOFTNORMALS
+    st.d.bd(37.795); // LATITUDE
+    st.d.bd(-122.394); // LONGITUDE
+    st.d.bd(0.0); // NORTHDIRECTION
+    st.d.bl(-8000); // TIMEZONE
+    st.d.rc(1); // LIGHTGLYPHDISPLAY
+    st.d.rc(1); // TILEMODELIGHTSYNCH
+    st.d.rc(2); // DWFFRAME
+    st.d.rc(2); // DGNFRAME
+    st.d.bit(true);
+    st.d.cmc(index_color(1)); // INTERFERECOLOR
+    st.hd(5, 0); // INTERFEREOBJVS
+    st.hd(5, 0); // INTERFEREVPVS
+    st.hd(5, 0); // DRAGVS
+    st.d.rc(0); // CSHADOW
+    st.d.bd(0.0); // shadow plane location
+    for _ in 0..4 {
+        st.d.bs(0);
+    }
+    framed(v, &HEADER_SENTINEL, &HEADER_END_SENTINEL, st)
+}
+
+/// The byte sequence release 2004 masks its file header with and fills gaps from.
+fn magic_sequence(n: usize) -> Vec<u8> {
+    let mut seed: u32 = 1;
+    (0..n)
+        .map(|_| {
+            seed = seed.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
+            (seed >> 16) as u8
+        })
+        .collect()
+}
+
+/// The first 0x80 bytes of a file: version, maintenance release, preview and summary
+/// addresses, release and code page.
+fn file_metadata(v: CadVersion, preview: u32, summary: u32) -> Vec<u8> {
+    let mut m = vec![0u8; 0x80];
+    m[..6].copy_from_slice(v.acadver().as_bytes());
+    m[0x0b] = maint_version(v);
+    m[0x0c] = 3;
+    m[0x0d..0x11].copy_from_slice(&preview.to_le_bytes());
+    m[0x11] = v.code();
+    m[0x12] = maint_version(v);
+    m[0x13..0x15].copy_from_slice(&30u16.to_le_bytes());
+    m[0x20..0x24].copy_from_slice(&summary.to_le_bytes());
+    m[0x28..0x2c].copy_from_slice(&0x80u32.to_le_bytes());
+    m
+}
+
+fn round_up(n: usize, to: usize) -> usize {
+    n.div_ceil(to) * to
+}
+
+// ---------------------------------------------------------------------------------------
+// Release 2004 compression.
+
+/// The 2004 LZ77 variant: a first literal run, then matches each followed by its
+/// literal run, closed by 0x11. Matches reach back at most 0x4000 bytes. The input must
+/// be empty or at least four bytes long.
+fn compress18(src: &[u8]) -> Vec<u8> {
+    const MIN_MATCH: usize = 3;
+    const WINDOW: usize = 0x4000;
+    let n = src.len();
+    let mut out = Vec::with_capacity(n / 2 + 16);
+    let mut head = vec![usize::MAX; 1 << 15];
+    let hash = |i: usize| {
+        ((usize::from(src[i]) << 10) ^ (usize::from(src[i + 1]) << 5) ^ usize::from(src[i + 2]))
+            & 0x7fff
+    };
+    let mut pending: Option<(usize, usize)> = None;
+    let mut lit_start = 0;
+    let mut i = 0;
+    while i + MIN_MATCH <= n {
+        let k = hash(i);
+        let cand = head[k];
+        head[k] = i;
+        // The first literal run cannot be 1 to 3 bytes long.
+        let allowed = pending.is_some() || i >= 4;
+        let mut found = None;
+        if allowed && cand != usize::MAX && i - cand <= WINDOW {
+            let mut l = 0;
+            while i + l < n && src[cand + l] == src[i + l] {
+                l += 1;
+            }
+            if l >= MIN_MATCH {
+                found = Some((l, i - cand));
+            }
+        }
+        if let Some((l, d)) = found {
+            emit_run(&mut out, pending, &src[lit_start..i]);
+            pending = Some((l, d));
+            for j in i + 1..(i + l).min(n.saturating_sub(MIN_MATCH - 1)) {
+                head[hash(j)] = j;
+            }
+            i += l;
+            lit_start = i;
+        } else {
+            i += 1;
+        }
+    }
+    emit_run(&mut out, pending, &src[lit_start..]);
+    out.push(0x11);
+    out
+}
+
+/// The 2004 format without matches: one literal run.
+fn compress18_literal(src: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len() + 8);
+    emit_run(&mut out, None, src);
+    out.push(0x11);
+    out
+}
+
+/// A match (or the start of the stream) and the literal run after it.
+fn emit_run(out: &mut Vec<u8>, m: Option<(usize, usize)>, lits: &[u8]) {
+    let n = lits.len();
+    match m {
+        None => {
+            if n > 0 {
+                literal_length(out, n);
+            }
+        }
+        Some((len, dist)) => {
+            let bits = if (1..=3).contains(&n) { n } else { 0 };
+            let t = dist - 1;
+            if len <= 14 && dist <= 0x400 {
+                out.push((((len + 1) << 4) | ((t & 3) << 2) | bits) as u8);
+                out.push((t >> 2) as u8);
+            } else {
+                if len <= 0x21 {
+                    out.push((0x1e + len) as u8);
+                } else {
+                    out.push(0x20);
+                    long_length(out, len - 0x21);
+                }
+                out.push((((t & 0x3f) << 2) | bits) as u8);
+                out.push((t >> 6) as u8);
+            }
+            if bits == 0 && n > 0 {
+                literal_length(out, n);
+            }
+        }
+    }
+    out.extend_from_slice(lits);
+}
+
+/// A literal run length of four or more.
+fn literal_length(out: &mut Vec<u8>, n: usize) {
+    if n <= 0x12 {
+        out.push((n - 3) as u8);
+    } else {
+        out.push(0);
+        let mut m = n - 0x12;
+        while m > 0xff {
+            out.push(0);
+            m -= 0xff;
+        }
+        out.push(m as u8);
+    }
+}
+
+/// A match length of one or more in the long form.
+fn long_length(out: &mut Vec<u8>, v: usize) {
+    if v <= 0xff {
+        out.push(v as u8);
+    } else {
+        out.push(0);
+        let mut m = v - 0xff;
+        while m > 0xff {
+            out.push(0);
+            m -= 0xff;
+        }
+        out.push(m as u8);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The release 2004 container (2010, 2013, 2018).
+
+mod r2004 {
+    use super::{
+        Plan, Sections, compress18, compress18_literal, file_metadata, magic_sequence,
+        page_checksum, round_up,
+    };
+
+    const DATA_PAGE: u32 = 0x4163_043b;
+    const SECTION_MAP: u32 = 0x4163_003b;
+    const PAGE_MAP: u32 = 0x4163_0e3b;
+
+    /// A page of a data section: its page number, stored data size and start offset.
+    struct PageRef {
+        id: u32,
+        size: u32,
+        start: u64,
+    }
+
+    pub(super) fn write_file(p: &Plan, sections: Sections) -> Vec<u8> {
+        let magic = magic_sequence(0x100);
+        let mut file = vec![0u8; 0x100];
+        let count = sections.map.len();
+        // Section ids: the empty section 0, the others descending in map order.
+        let id_of = |i: usize| if i == 0 { 0 } else { (count - i) as u32 };
+        let mut pages: Vec<(u32, u32)> = Vec::new();
+        let mut refs: Vec<Vec<PageRef>> = (0..count).map(|_| Vec::new()).collect();
+        let mut addr_of_first: Vec<u64> = vec![0; count];
+        for name in &sections.stream {
+            let i = sections
+                .map
+                .iter()
+                .position(|s| s.name == *name)
+                .unwrap_or(0);
+            let sec = &sections.map[i];
+            for (k, chunk) in sec.data.chunks(sec.page_size).enumerate() {
+                let mut page = chunk.to_vec();
+                page.resize(sec.page_size, 0);
+                let payload = if sec.compressed {
+                    compress18(&page)
+                } else {
+                    page
+                };
+                let addr = file.len();
+                if k == 0 {
+                    addr_of_first[i] = addr as u64;
+                }
+                let size = round_up(32 + payload.len(), 0x20);
+                let start = (k * sec.page_size) as u64;
+                let data_ck = page_checksum(0, &payload);
+                let mut hdr = [0u8; 32];
+                hdr[0..4].copy_from_slice(&DATA_PAGE.to_le_bytes());
+                hdr[4..8].copy_from_slice(&id_of(i).to_le_bytes());
+                hdr[8..12].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+                hdr[12..16].copy_from_slice(&(size as u32).to_le_bytes());
+                hdr[16..24].copy_from_slice(&start.to_le_bytes());
+                hdr[28..32].copy_from_slice(&data_ck.to_le_bytes());
+                let hdr_ck = page_checksum(data_ck, &hdr);
+                hdr[24..28].copy_from_slice(&hdr_ck.to_le_bytes());
+                let mask = 0x4164_536b ^ addr as u32;
+                for w in hdr.chunks_mut(4) {
+                    let x = u32::from_le_bytes([w[0], w[1], w[2], w[3]]) ^ mask;
+                    w.copy_from_slice(&x.to_le_bytes());
+                }
+                file.extend_from_slice(&hdr);
+                file.extend_from_slice(&payload);
+                fill(&mut file, addr + size, &magic);
+                let id = pages.len() as u32 + 1;
+                pages.push((id, size as u32));
+                refs[i].push(PageRef {
+                    id,
+                    size: payload.len() as u32,
+                    start,
+                });
+            }
+        }
+
+        // The section map.
+        let mut sm = Vec::new();
+        let put = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+        put(&mut sm, count as u32);
+        put(&mut sm, 2);
+        put(&mut sm, 0x7400);
+        put(&mut sm, 0);
+        put(&mut sm, count as u32);
+        for (i, sec) in sections.map.iter().enumerate() {
+            sm.extend_from_slice(&(sec.data.len() as u64).to_le_bytes());
+            put(&mut sm, refs[i].len() as u32);
+            put(&mut sm, sec.page_size as u32);
+            put(&mut sm, 1);
+            put(&mut sm, if sec.compressed { 2 } else { 1 });
+            put(&mut sm, id_of(i));
+            put(&mut sm, 0);
+            let mut name = [0u8; 64];
+            name[..sec.name.len()].copy_from_slice(sec.name.as_bytes());
+            sm.extend_from_slice(&name);
+            for r in &refs[i] {
+                put(&mut sm, r.id);
+                put(&mut sm, r.size);
+                sm.extend_from_slice(&r.start.to_le_bytes());
+            }
+        }
+        let section_map_id = pages.len() as u32 + 1;
+        let sm_size = system_page(&mut file, SECTION_MAP, &sm, compress18(&sm), &magic);
+        pages.push((section_map_id, sm_size));
+
+        // The page map lists every page, itself included; its literal-only encoding has a
+        // size that does not depend on its content.
+        let page_map_id = pages.len() as u32 + 1;
+        let entries = pages.len() + 1;
+        let pm_len = entries * 8;
+        let pm_comp_len = compress18_literal(&vec![0u8; pm_len]).len();
+        let pm_size = round_up(0x14 + pm_comp_len + 0x14, 0x20) as u32;
+        pages.push((page_map_id, pm_size));
+        let mut pm = Vec::with_capacity(pm_len);
+        for &(id, size) in &pages {
+            put(&mut pm, id);
+            put(&mut pm, size);
+        }
+        let page_map_addr = file.len();
+        let written = system_page(&mut file, PAGE_MAP, &pm, compress18_literal(&pm), &magic);
+        debug_assert_eq!(written, pm_size);
+
+        // The file header, at 0x80 and again at the end.
+        let second = file.len() as u64;
+        let mut h = [0u8; 0x6c];
+        h[..12].copy_from_slice(b"AcFssFcAJMB\0");
+        h[0x10..0x14].copy_from_slice(&0x6cu32.to_le_bytes());
+        h[0x14..0x18].copy_from_slice(&4u32.to_le_bytes());
+        h[0x24..0x28].copy_from_slice(&1u32.to_le_bytes());
+        h[0x28..0x2c].copy_from_slice(&page_map_id.to_le_bytes());
+        h[0x2c..0x34].copy_from_slice(&second.to_le_bytes());
+        h[0x34..0x3c].copy_from_slice(&second.to_le_bytes());
+        h[0x40..0x44].copy_from_slice(&(pages.len() as u32).to_le_bytes());
+        h[0x44..0x48].copy_from_slice(&0x20u32.to_le_bytes());
+        h[0x48..0x4c].copy_from_slice(&0x80u32.to_le_bytes());
+        h[0x4c..0x50].copy_from_slice(&0x40u32.to_le_bytes());
+        h[0x50..0x54].copy_from_slice(&page_map_id.to_le_bytes());
+        h[0x54..0x5c].copy_from_slice(&(page_map_addr as u64 - 0x100).to_le_bytes());
+        h[0x5c..0x60].copy_from_slice(&section_map_id.to_le_bytes());
+        h[0x60..0x64].copy_from_slice(&(pages.len() as u32).to_le_bytes());
+        let crc = crc32fast::hash(&h);
+        h[0x68..0x6c].copy_from_slice(&crc.to_le_bytes());
+        for (b, m) in h.iter_mut().zip(&magic) {
+            *b ^= m;
+        }
+        let index = |name: &str| sections.map.iter().position(|s| s.name == name);
+        let first = |name: &str| index(name).map_or(0, |i| addr_of_first[i] as u32 + 0x20);
+        let meta = file_metadata(p.ver, first("AcDb:Preview"), first("AcDb:SummaryInfo"));
+        file[..0x80].copy_from_slice(&meta);
+        file[0x80..0xec].copy_from_slice(&h);
+        file[0xec..0x100].copy_from_slice(&magic[0xec..0x100]);
+        file.extend_from_slice(&h);
+        file
+    }
+
+    /// A system page: its 0x14-byte header, the compressed data, a closing header with the
+    /// sizes and checksum zeroed, padding to 0x20. Returns the page size.
+    fn system_page(file: &mut Vec<u8>, kind: u32, data: &[u8], comp: Vec<u8>, magic: &[u8]) -> u32 {
+        let addr = file.len();
+        let mut hdr = [0u8; 0x14];
+        hdr[0..4].copy_from_slice(&kind.to_le_bytes());
+        hdr[4..8].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        hdr[8..12].copy_from_slice(&(comp.len() as u32).to_le_bytes());
+        hdr[12..16].copy_from_slice(&2u32.to_le_bytes());
+        let ck = page_checksum(page_checksum(0, &hdr), &comp);
+        hdr[16..20].copy_from_slice(&ck.to_le_bytes());
+        file.extend_from_slice(&hdr);
+        file.extend_from_slice(&comp);
+        let mut tail = [0u8; 0x14];
+        tail[0..4].copy_from_slice(&kind.to_le_bytes());
+        tail[12..16].copy_from_slice(&2u32.to_le_bytes());
+        file.extend_from_slice(&tail);
+        let size = round_up(file.len() - addr, 0x20);
+        fill(file, addr + size, magic);
+        size as u32
+    }
+
+    /// Pads the file to a length with bytes of the magic sequence.
+    fn fill(file: &mut Vec<u8>, to: usize, magic: &[u8]) {
+        let mut k = 0;
+        while file.len() < to {
+            file.push(magic[k % magic.len()]);
+            k += 1;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Reed–Solomon coding and the random encoder of release 2007.
+
+/// A Reed–Solomon (255, k) code over GF(256) with a primitive polynomial, generator roots
+/// α¹ … α^(255−k). A block is its k data bytes followed by its parity bytes.
+#[derive(Debug)]
+struct Rs {
+    k: usize,
+    alpha_to: [u8; 256],
+    index_of: [i16; 256],
+    /// The generator polynomial in index form (−1 for a zero coefficient).
+    gen_poly: Vec<i16>,
+}
+
+impl Rs {
+    /// The code of data pages: (255, 251) over x⁸ + x⁴ + x³ + x² + 1.
+    fn data() -> Self {
+        Self::new(0x11d, 251)
+    }
+
+    /// The code of system pages: (255, 239) over x⁸ + x⁶ + x⁵ + x³ + 1.
+    fn system() -> Self {
+        Self::new(0x169, 239)
+    }
+
+    fn new(poly: u16, k: usize) -> Self {
+        let mut alpha_to = [0u8; 256];
+        let mut index_of = [-1i16; 256];
+        let mut x: u16 = 1;
+        for (i, slot) in alpha_to.iter_mut().enumerate().take(255) {
+            *slot = x as u8;
+            index_of[x as usize] = i as i16;
+            x <<= 1;
+            if x & 0x100 != 0 {
+                x ^= poly;
+            }
+        }
+        let r = 255 - k;
+        // g(x) = Π (x − α^i), i = 1..=r, coefficients in polynomial form, lowest first.
+        let mut g = vec![0u8; r + 1];
+        g[0] = 1;
+        for i in 1..=r {
+            let root = alpha_to[i % 255];
+            for j in (1..=i).rev() {
+                g[j] = g[j - 1] ^ gf_mul(&alpha_to, &index_of, g[j], root);
+            }
+            g[0] = gf_mul(&alpha_to, &index_of, g[0], root);
+        }
+        let gen_poly = g.iter().map(|&c| index_of[c as usize]).collect();
+        Self {
+            k,
+            alpha_to,
+            index_of,
+            gen_poly,
+        }
+    }
+
+    fn parity_len(&self) -> usize {
+        255 - self.k
+    }
+
+    /// The parity of k data bytes: the remainder of x^(255−k)·d(x) by g(x), where data
+    /// byte i is the coefficient of x^i.
+    fn parity(&self, data: &[u8]) -> Vec<u8> {
+        let r = self.parity_len();
+        let mut bb = vec![0u8; r];
+        for i in (0..self.k).rev() {
+            let feedback = self.index_of[(data[i] ^ bb[r - 1]) as usize];
+            if feedback >= 0 {
+                for j in (1..r).rev() {
+                    bb[j] = if self.gen_poly[j] >= 0 {
+                        bb[j - 1] ^ self.alpha_to[((self.gen_poly[j] + feedback) % 255) as usize]
+                    } else {
+                        bb[j - 1]
+                    };
+                }
+                bb[0] = self.alpha_to[((self.gen_poly[0] + feedback) % 255) as usize];
+            } else {
+                for j in (1..r).rev() {
+                    bb[j] = bb[j - 1];
+                }
+                bb[0] = 0;
+            }
+        }
+        bb
+    }
+
+    /// Encodes data in blocks of k bytes (the last filled with padding), each followed by
+    /// its parity; interleaved, byte j of block b goes to position j·blocks + b, otherwise
+    /// all data blocks come first and the parity blocks after them.
+    fn encode(&self, data: &[u8], interleave: bool, rnd: &mut Rnd) -> Vec<u8> {
+        let blocks = data.len().div_ceil(self.k).max(1);
+        let r = self.parity_len();
+        let mut words: Vec<Vec<u8>> = Vec::with_capacity(blocks);
+        for b in 0..blocks {
+            let mut d: Vec<u8> =
+                data[(b * self.k).min(data.len())..((b + 1) * self.k).min(data.len())].to_vec();
+            while d.len() < self.k {
+                d.push(rnd.pad_byte());
+            }
+            let par = self.parity(&d);
+            d.extend(par);
+            words.push(d);
+        }
+        let mut out = vec![0u8; blocks * 255];
+        if interleave {
+            for (b, w) in words.iter().enumerate() {
+                for (j, &x) in w.iter().enumerate() {
+                    out[j * blocks + b] = x;
+                }
+            }
+        } else {
+            for (b, w) in words.iter().enumerate() {
+                out[b * self.k..(b + 1) * self.k].copy_from_slice(&w[..self.k]);
+                let base = blocks * self.k + b * r;
+                out[base..base + r].copy_from_slice(&w[self.k..]);
+            }
+        }
+        out
+    }
+}
+
+fn gf_mul(alpha_to: &[u8; 256], index_of: &[i16; 256], a: u8, b: u8) -> u8 {
+    if a == 0 || b == 0 {
+        return 0;
+    }
+    let s = (index_of[a as usize] + index_of[b as usize]) % 255;
+    alpha_to[s as usize]
+}
+
+/// The pseudo-random encoder release 2007 draws CRC seed encodings, check values and
+/// padding from.
+#[derive(Debug)]
+struct Rnd {
+    table: Vec<u32>,
+    index: usize,
+    padding: Vec<u8>,
+    pad_pos: usize,
+}
+
+impl Rnd {
+    fn new(seed: u64) -> Self {
+        let mut table = vec![0u32; 0x270];
+        table[0] = (seed as u32).wrapping_mul(0x343fd).wrapping_add(0x269ec3);
+        table[1] = ((seed >> 32) as u32)
+            .wrapping_mul(0x343fd)
+            .wrapping_add(0x269ec3);
+        let mut value = table[1];
+        for (i, t) in table.iter_mut().enumerate().skip(2) {
+            value = ((value >> 0x1e) ^ value)
+                .wrapping_mul(0x6c07_8965)
+                .wrapping_add(i as u32);
+            *t = value;
+        }
+        let mut index = 0;
+        let mut padding = Vec::with_capacity(0x200);
+        for _ in 0..0x80 {
+            if index >= 0x270 {
+                index = 0;
+            }
+            padding.extend_from_slice(&table[index].to_le_bytes());
+            index += 1;
+        }
+        Self {
+            table,
+            index,
+            padding,
+            pad_pos: 0,
+        }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.index += 2;
+        if self.index >= 0x270 {
+            self.index = 0;
+        }
+        u64::from(self.table[self.index]) | (u64::from(self.table[self.index + 1]) << 32)
+    }
+
+    /// Ten bits of a value spread over 64 random bits.
+    fn encode(&mut self, value: u32) -> u64 {
+        let random = self.next_u64();
+        let mut lo = (random & 0xdf7d_f7df) as u32;
+        let mut hi = ((random >> 32) & 0xf7df_7df7) as u32;
+        let set = |v: u32, bit: u32| v & bit != 0;
+        for (vb, mask) in [
+            (0x200, 0x20),
+            (0x100, 0x800),
+            (0x80, 0x2_0000),
+            (0x40, 0x80_0000),
+            (0x20, 0x2000_0000),
+        ] {
+            if set(value, vb) {
+                lo |= mask;
+            }
+        }
+        for (vb, mask) in [
+            (0x10, 0x08),
+            (0x8, 0x200),
+            (0x4, 0x8000),
+            (0x2, 0x20_0000),
+            (0x1, 0x800_0000),
+        ] {
+            if set(value, vb) {
+                hi |= mask;
+            }
+        }
+        u64::from(lo) | (u64::from(hi) << 32)
+    }
+
+    fn pad_byte(&mut self) -> u8 {
+        let b = self.padding[self.pad_pos % self.padding.len()];
+        self.pad_pos += 1;
+        b
+    }
+}
+
+/// The rotation release 2007 builds its check data with.
+fn rotate_encode(value: u64, control: u64) -> u64 {
+    value.rotate_left((control & 0x1f) as u32)
+}
+
+// ---------------------------------------------------------------------------------------
+// The release 2007 container.
+
+mod r2007 {
+    use super::{
+        Plan, Rnd, Rs, Sections, crc64_mirrored, crc64_normal, file_metadata, r21_checksum,
+        rotate_encode, round_up, update_seed1, update_seed2,
+    };
+
+    /// Where the page map's offsets count from.
+    pub(super) const BASE: usize = 0x480;
+
+    /// A page of a data section as the section map lists it.
+    struct PageInfo {
+        offset: u64,
+        size: u64,
+        id: u64,
+        len: u64,
+        checksum: u64,
+        crc: u64,
+    }
+
+    /// An encoded system page and the values the file header records for it.
+    struct SystemPage {
+        bytes: Vec<u8>,
+        crc_uncompressed: u64,
+        crc_compressed: u64,
+        factor: u64,
+        len: u64,
+    }
+
+    /// The page size of a system page holding `len` bytes: the coded data must fit at least
+    /// twice, and at least 0x400 bytes.
+    pub(super) fn system_page_size(len: usize) -> usize {
+        let aligned = round_up(len, 8);
+        let size = (aligned * 2).div_ceil(239) * 255;
+        if size < 0x400 {
+            0x400
+        } else {
+            round_up(size, 0x20)
+        }
+    }
+
+    /// A system page: CRCs of the data, the data (stored uncompressed) padded to 8 bytes and
+    /// repeated as often as the page allows, Reed–Solomon coded and interleaved, padded.
+    fn system_page(data: &[u8], crc_seed: u64, rs: &Rs, rnd: &mut Rnd) -> SystemPage {
+        let crc = crc64_mirrored(update_seed1(crc_seed, data.len()), data);
+        let mut padded = data.to_vec();
+        padded.resize(round_up(data.len(), 8), 0);
+        let size = system_page_size(data.len());
+        let factor = (size / 255 * 239) / padded.len();
+        let buf: Vec<u8> = padded.repeat(factor);
+        let mut bytes = rs.encode(&buf, true, rnd);
+        while bytes.len() < size {
+            bytes.push(rnd.pad_byte());
+        }
+        SystemPage {
+            bytes,
+            crc_uncompressed: crc,
+            crc_compressed: crc,
+            factor: factor as u64,
+            len: data.len() as u64,
+        }
+    }
+
+    pub(super) fn write_file(p: &Plan, sections: Sections) -> Vec<u8> {
+        let crc_seed = 0u64;
+        let random_seed = super::mix(p.stamp.seed) & 0xffff_ffff;
+        let mut rnd = Rnd::new(random_seed);
+        let data_rs = Rs::data();
+        let sys_rs = Rs::system();
+        let mut body: Vec<u8> = Vec::new();
+        let mut pages: Vec<(u64, u64)> = Vec::new();
+        let mut infos: Vec<Vec<PageInfo>> = sections.map.iter().map(|_| Vec::new()).collect();
+        let mut first_page: Vec<u64> = vec![0; sections.map.len()];
+        for name in &sections.stream {
+            let i = sections
+                .map
+                .iter()
+                .position(|s| s.name == *name)
+                .unwrap_or(0);
+            let sec = &sections.map[i];
+            for (k, chunk) in sec.data.chunks(sec.max_size_21).enumerate() {
+                let checksum = r21_checksum(crc_seed, chunk);
+                let crc = crc64_mirrored(update_seed1(crc_seed, chunk.len()), chunk);
+                let mut padded = chunk.to_vec();
+                padded.resize(round_up(chunk.len(), 8), 0);
+                let coded = data_rs.encode(&padded, sec.encoding == 4, &mut rnd);
+                let size = round_up(coded.len(), 0x20);
+                let offset = body.len() as u64;
+                if k == 0 {
+                    first_page[i] = offset;
+                }
+                body.extend_from_slice(&coded);
+                body.resize(offset as usize + size, 0);
+                let id = pages.len() as u64 + 1;
+                pages.push((size as u64, id));
+                infos[i].push(PageInfo {
+                    offset: (k * sec.max_size_21) as u64,
+                    size: size as u64,
+                    id,
+                    len: chunk.len() as u64,
+                    checksum: u64::from(checksum),
+                    crc,
+                });
+            }
+        }
+
+        // The section map.
+        let mut sm: Vec<u8> = Vec::new();
+        let put = |v: &mut Vec<u8>, x: u64| v.extend_from_slice(&x.to_le_bytes());
+        for (i, sec) in sections.map.iter().enumerate().skip(1) {
+            let name: Vec<u16> = sec.name.encode_utf16().collect();
+            put(&mut sm, sec.data.len() as u64);
+            put(&mut sm, sec.max_size_21 as u64);
+            put(&mut sm, 0);
+            put(&mut sm, u64::from(sec.hash));
+            put(&mut sm, (name.len() as u64 + 1) * 2);
+            put(&mut sm, 0);
+            put(&mut sm, u64::from(sec.encoding));
+            put(&mut sm, infos[i].len() as u64);
+            for u in name {
+                sm.extend_from_slice(&u.to_le_bytes());
+            }
+            sm.extend_from_slice(&[0, 0]);
+            for pg in &infos[i] {
+                put(&mut sm, pg.offset);
+                put(&mut sm, pg.size);
+                put(&mut sm, pg.id);
+                put(&mut sm, pg.len);
+                put(&mut sm, pg.len);
+                put(&mut sm, pg.checksum);
+                put(&mut sm, pg.crc);
+            }
+        }
+        let section_map = system_page(&sm, crc_seed, &sys_rs, &mut rnd);
+        let sm_id = pages.len() as u64 + 1;
+        body.extend_from_slice(&section_map.bytes);
+        pages.push((section_map.bytes.len() as u64, sm_id));
+        let sm2_id = pages.len() as u64 + 1;
+        body.extend_from_slice(&section_map.bytes);
+        pages.push((section_map.bytes.len() as u64, sm2_id));
+
+        // The page map lists every page, its own two copies included.
+        let entries = pages.len() + 2;
+        let pm_size = system_page_size(entries * 16) as u64;
+        let pm_id = pages.len() as u64 + 1;
+        pages.push((pm_size, pm_id));
+        let pm2_id = pages.len() as u64 + 1;
+        pages.push((pm_size, pm2_id));
+        let mut pm = Vec::with_capacity(entries * 16);
+        for &(size, id) in &pages {
+            put(&mut pm, size);
+            put(&mut pm, id);
+        }
+        let page_map = system_page(&pm, crc_seed, &sys_rs, &mut rnd);
+        debug_assert_eq!(page_map.bytes.len() as u64, pm_size);
+        let pm_offset = body.len() as u64;
+        body.extend_from_slice(&page_map.bytes);
+        let pm2_offset = body.len() as u64;
+        body.extend_from_slice(&page_map.bytes);
+        let header2_offset = body.len() as u64;
+        let file_size = (BASE + body.len() + 0x400) as u64;
+
+        // The file header.
+        let mut h = [0u8; 0x110];
+        let mut set = |at: usize, v: u64| h[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        set(0x00, 0x70);
+        set(0x08, file_size);
+        set(0x10, page_map.crc_compressed);
+        set(0x18, page_map.factor);
+        set(0x28, pm2_offset);
+        set(0x30, pm2_id);
+        set(0x38, pm_offset);
+        set(0x40, pm_id);
+        set(0x48, header2_offset);
+        set(0x50, page_map.len);
+        set(0x58, page_map.len);
+        set(0x60, pages.len() as u64);
+        set(0x68, pages.len() as u64);
+        set(0x70, 0x20);
+        set(0x78, 0x40);
+        set(0x80, page_map.crc_uncompressed);
+        set(0x88, 0xf800);
+        set(0x90, 4);
+        set(0x98, 1);
+        set(0xa0, sections.map.len() as u64);
+        set(0xa8, section_map.crc_uncompressed);
+        set(0xb0, section_map.len);
+        set(0xb8, sm2_id);
+        set(0xc0, sm_id);
+        set(0xc8, section_map.len);
+        set(0xd0, section_map.crc_compressed);
+        set(0xd8, section_map.factor);
+        set(0xe8, 0x60100);
+        set(0xf0, crc_seed);
+        set(0x100, random_seed);
+        let sections_seed = rnd.encode(crc_seed as u32);
+        let pages_seed = rnd.encode(crc_seed as u32);
+        let random1 = rnd.next_u64();
+        let random2 = rnd.next_u64();
+        let seed_check = rnd.encode(crc_seed as u32);
+        let normal = check_normal(random1, random2);
+        let mirrored = check_mirrored(random1, random2, normal);
+        let seed_encoded = rnd.encode(crc_seed as u32);
+        let mut set = |at: usize, v: u64| h[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        set(0xe0, sections_seed);
+        set(0x20, pages_seed);
+        set(0xf8, seed_encoded);
+        let header_crc = crc64_normal(update_seed2(0, h.len()), &h);
+        h[0x108..0x110].copy_from_slice(&header_crc.to_le_bytes());
+
+        // The header is stored uncompressed: its size negated.
+        let data_crc = crc64_normal(update_seed2(0, h.len()), &h);
+        let seq1 = rnd.next_u64();
+        let seq2 = rotate_encode(seq1, seq1);
+        let mut seq = seq1.to_le_bytes().to_vec();
+        seq.extend_from_slice(&seq2.to_le_bytes());
+        let seq_crc = crc64_normal(update_seed1(0, 16), &seq);
+        let mut block = Vec::with_capacity(32 + h.len());
+        block.extend_from_slice(&seq_crc.to_le_bytes());
+        block.extend_from_slice(&seq1.to_le_bytes());
+        block.extend_from_slice(&data_crc.to_le_bytes());
+        block.extend_from_slice(&(-(h.len() as i64)).to_le_bytes());
+        block.extend_from_slice(&h);
+        while block.len() % 8 != 0 {
+            block.push(rnd.pad_byte());
+        }
+        let mut pre = Vec::with_capacity(3 * 239);
+        while pre.len() + block.len() <= 3 * 239 {
+            pre.extend_from_slice(&block);
+        }
+        while pre.len() < 3 * 239 {
+            pre.push(rnd.pad_byte());
+        }
+        let mut page = sys_rs.encode(&pre, true, &mut rnd);
+        while page.len() < 0x400 {
+            page.push(rnd.pad_byte());
+        }
+        for (k, v) in [normal, mirrored, random1, random2, seed_check]
+            .into_iter()
+            .enumerate()
+        {
+            page[0x3d8 + k * 8..0x3e0 + k * 8].copy_from_slice(&v.to_le_bytes());
+        }
+
+        let index = |name: &str| sections.map.iter().position(|s| s.name == name);
+        let first = |name: &str| index(name).map_or(0, |i| (BASE as u64 + first_page[i]) as u32);
+        let mut file = file_metadata(p.ver, first("AcDb:Preview"), first("AcDb:SummaryInfo"));
+        file.extend_from_slice(&page);
+        debug_assert_eq!(file.len(), BASE);
+        file.extend_from_slice(&body);
+        file.extend_from_slice(&page);
+        file
+    }
+
+    /// The first check value: a normal CRC over eight rotations of the random values.
+    pub(super) fn check_normal(r1: u64, r2: u64) -> u64 {
+        let mut b = [0u64; 8];
+        b[0] = rotate_encode(r1, r2);
+        b[1] = rotate_encode(b[0], b[0]);
+        b[2] = rotate_encode(r2, b[1]);
+        b[3] = rotate_encode(b[2], b[2]);
+        b[4] = rotate_encode(r1, b[3]);
+        b[5] = rotate_encode(b[4], b[4]);
+        b[6] = rotate_encode(b[5], b[5]);
+        b[7] = rotate_encode(b[6], b[6]);
+        let bytes: Vec<u8> = b.iter().flat_map(|v| v.to_le_bytes()).collect();
+        crc64_normal(!r2, &bytes)
+    }
+
+    /// The second check value: a mirrored CRC mixing in the first.
+    pub(super) fn check_mirrored(r1: u64, r2: u64, normal: u64) -> u64 {
+        let mut b = [0u64; 8];
+        b[0] = rotate_encode(r1, r2);
+        b[1] = rotate_encode(normal, b[0]);
+        b[2] = rotate_encode(r2, b[1]);
+        b[3] = rotate_encode(normal, b[2]);
+        b[4] = rotate_encode(r1, b[3]);
+        b[5] = rotate_encode(normal, b[4]);
+        b[6] = rotate_encode(r2, b[5]);
+        b[7] = rotate_encode(b[6], b[6]);
+        let bytes: Vec<u8> = b.iter().flat_map(|v| v.to_le_bytes()).collect();
+        crc64_mirrored(!r1, &bytes)
+    }
+}
