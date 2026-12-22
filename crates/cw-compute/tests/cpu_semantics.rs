@@ -6,13 +6,8 @@
 
 use cw_compute::ComputeError;
 use cw_compute::cpu;
-use cw_math::{
-    matrix3::Matrix3, matrix4::Matrix4, point::Point3, tolerance::Tolerance, vector::Vector3,
-};
+use cw_math::{matrix3::Matrix3, matrix4::Matrix4, point::Point3, vector::Vector3};
 use proptest::prelude::*;
-
-/// Cell-wise comparison tolerance used for kernel-vs-`cw-math` checks.
-const TOL: Tolerance = Tolerance::GLOBAL;
 
 /// Finite cells in a moderate range (keeps determinants well away from overflow).
 fn cells(n: usize) -> impl Strategy<Value = Vec<f64>> {
@@ -65,14 +60,6 @@ fn vector3(c: &[f64]) -> Vector3 {
     }
 }
 
-/// Every pair of cells differs by at most the equal-vector tolerance.
-fn cells_close(a: &[f64], b: &[f64], tol: Tolerance) -> bool {
-    a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|(x, y)| (x - y).abs() <= tol.equal_vector)
-}
-
 /// Cell-wise bit equality (any two NaNs count as equal).
 fn same_bits(a: &[f64], b: &[f64]) -> bool {
     a.len() == b.len()
@@ -99,21 +86,16 @@ fn cw_math_inverse4(mats: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// Full 3×3 determinant by expansion along the first column, with the sum of the magnitudes
-/// of its terms (the scale its rounding error is measured against).
-fn determinant3_reference(c: &[f64]) -> (f64, f64) {
+/// Full 3×3 determinant by expansion along the first column (gates the identity check of the
+/// inverse tests; the batch determinant kernels report a block determinant instead).
+fn determinant3_reference(c: &[f64]) -> f64 {
     let minor =
         |r1: usize, r2: usize| c[3 * r1 + 1] * c[3 * r2 + 2] - c[3 * r1 + 2] * c[3 * r2 + 1];
-    let terms = [c[0] * minor(1, 2), -c[3] * minor(0, 2), c[6] * minor(0, 1)];
-    let scale = (0..3)
-        .map(|r| (0..3).map(|k| c[3 * r + k].abs()).sum::<f64>())
-        .product::<f64>();
-    (terms.iter().sum(), scale)
+    c[0] * minor(1, 2) - c[3] * minor(0, 2) + c[6] * minor(0, 1)
 }
 
-/// Full 4×4 determinant by cofactor expansion along the first row, with a bound on the
-/// magnitudes of its terms.
-fn determinant4_reference(c: &[f64]) -> (f64, f64) {
+/// Full 4×4 determinant by cofactor expansion along the first row.
+fn determinant4_reference(c: &[f64]) -> f64 {
     let mut det = 0.0;
     for col in 0..4 {
         let mut minor = [0.0f64; 9];
@@ -125,12 +107,9 @@ fn determinant4_reference(c: &[f64]) -> (f64, f64) {
             }
         }
         let sign = if col % 2 == 0 { 1.0 } else { -1.0 };
-        det += sign * c[col] * determinant3_reference(&minor).0;
+        det += sign * c[col] * determinant3_reference(&minor);
     }
-    let scale = (0..4)
-        .map(|r| (0..4).map(|k| c[4 * r + k].abs()).sum::<f64>())
-        .product::<f64>();
-    (det, scale)
+    det
 }
 
 /// True when the determinant is not small against the product of the row lengths (the
@@ -312,7 +291,7 @@ proptest! {
         let mut got = vec![0.0f64; 9];
         cpu::matmul3(&a, &b, &mut got);
         let cells = expect.as_array();
-        prop_assert!(got.iter().zip(cells).all(|(x, y)| (x - y).abs() <= TOL.equal_vector));
+        prop_assert!(same_bits(&got, &cells));
     }
 
     /// `cpu::matmul4` matches `Matrix4::transform_by` (`b.transform_by(&a)` is `a · b`).
@@ -327,35 +306,27 @@ proptest! {
         let mut got = vec![0.0f64; 16];
         cpu::matmul4(&a, &b, &mut got);
         let c = expect.as_array();
-        prop_assert!(cells_close(&got, &c, TOL));
+        prop_assert!(same_bits(&got, &c));
     }
 
-    /// `cpu::determinant3` is the full 3×3 determinant: it agrees with an expansion along the
-    /// first column to rounding.
+    /// `cpu::determinant3` is `Matrix3::determinant` bit for bit: the upper-left 2×2 block.
     #[test]
-    fn determinant3_is_the_full_determinant(mats in cells(9 * 4)) {
-        let n = mats.len() / 9;
-        let mut got = vec![0.0f64; n];
+    fn determinant3_matches_cw_math(mats in cells(9 * 4)) {
+        let mut got = vec![0.0f64; mats.len() / 9];
         cpu::determinant3(&mats, &mut got);
-        for i in 0..n {
-            let c = &mats[9 * i..9 * i + 9];
-            let (expect, scale) = determinant3_reference(c);
-            prop_assert!((got[i] - expect).abs() <= 1e-12 * scale, "{} vs {}", got[i], expect);
-        }
+        let want: Vec<f64> =
+            mats.as_chunks::<9>().0.iter().map(|c| to_matrix3(c).determinant()).collect();
+        prop_assert!(same_bits(&got, &want));
     }
 
-    /// `cpu::determinant4` is the full 4×4 determinant: it agrees with a cofactor expansion
-    /// along the first row to rounding.
+    /// `cpu::determinant4` is `Matrix4::determinant` bit for bit: the upper-left 3×3 block.
     #[test]
-    fn determinant4_is_the_full_determinant(mats in cells(16 * 4)) {
-        let n = mats.len() / 16;
-        let mut got = vec![0.0f64; n];
+    fn determinant4_matches_cw_math(mats in cells(16 * 4)) {
+        let mut got = vec![0.0f64; mats.len() / 16];
         cpu::determinant4(&mats, &mut got);
-        for i in 0..n {
-            let c = &mats[16 * i..16 * i + 16];
-            let (expect, scale) = determinant4_reference(c);
-            prop_assert!((got[i] - expect).abs() <= 1e-12 * scale, "{} vs {}", got[i], expect);
-        }
+        let want: Vec<f64> =
+            mats.as_chunks::<16>().0.iter().map(|c| to_matrix4(c).determinant()).collect();
+        prop_assert!(same_bits(&got, &want));
     }
 
     /// `cpu::inverse3` is `Matrix3::inverse` bit for bit, and a well-conditioned matrix times
@@ -366,8 +337,8 @@ proptest! {
         let mut got = vec![f64::NAN; mats.len()];
         cpu::inverse3(&mats, &mut got);
         prop_assert!(same_bits(&got, &cw_math_inverse3(&mats)));
-        let mut det = vec![0.0f64; n];
-        cpu::determinant3(&mats, &mut det);
+        let det: Vec<f64> =
+            mats.as_chunks::<9>().0.iter().map(|c| determinant3_reference(c)).collect();
         for i in 0..n {
             let m = &mats[9 * i..9 * i + 9];
             if well_conditioned(det[i], m, 3) {
@@ -388,13 +359,12 @@ proptest! {
         // Matrix 1: exact affine bottom row; matrix 2: affine within the tolerance.
         batch[28..32].copy_from_slice(&[0.0, 0.0, 0.0, 1.0]);
         batch[44..48].copy_from_slice(&[nudge[0], nudge[1], nudge[2], 1.0 + nudge[3]]);
-        let n = batch.len() / 16;
         let mut got = vec![f64::NAN; batch.len()];
         cpu::inverse4(&batch, &mut got);
         prop_assert!(same_bits(&got, &cw_math_inverse4(&batch)));
         prop_assert_eq!(&got[28..32], &[0.0, 0.0, 0.0, 1.0]);
-        let mut det = vec![0.0f64; n];
-        cpu::determinant4(&batch, &mut det);
+        let det: Vec<f64> =
+            batch.as_chunks::<16>().0.iter().map(|c| determinant4_reference(c)).collect();
         for i in [0usize, 1] {
             let m = &batch[16 * i..16 * i + 16];
             if well_conditioned(det[i], m, 4) {
@@ -665,12 +635,13 @@ fn gemm_matches_naive_loop() {
     cpu::gemm(&a, &b, &mut dst, M, N, K);
     for i in 0..M {
         for j in 0..N {
-            let mut expect = 0.0;
-            for p in 0..K {
+            let mut expect = a[i * K] * b[j];
+            for p in 1..K {
                 expect += a[i * K + p] * b[p * N + j];
             }
-            assert!(
-                (dst[i * N + j] - expect).abs() <= 1e-12,
+            assert_eq!(
+                dst[i * N + j].to_bits(),
+                expect.to_bits(),
                 "cell ({i},{j}): {} vs {expect}",
                 dst[i * N + j]
             );
@@ -691,7 +662,7 @@ fn gemm_4x4_matches_matrix4_product() {
     cpu::gemm(&a, &b, &mut dst, 4, 4, 4);
     let mut expect = to_matrix4(&b);
     expect.transform_by(&to_matrix4(&a));
-    assert!(cells_close(&dst, &expect.as_array(), TOL));
+    assert!(same_bits(&dst, &expect.as_array()));
 }
 
 /// `gemm` with a zero-width result (`n = 0`) succeeds on the rayon path instead of panicking
@@ -721,4 +692,49 @@ fn gemm_wrapping_dimensions_are_rejected() {
 fn point3_default_is_origin() {
     let p = Point3::default();
     assert_eq!((p.x, p.y, p.z), (0.0, 0.0, 0.0));
+}
+
+/// Products that are all `-0.0` sum to `-0.0` in `gemm`, as in `cw-math`'s matrix product
+/// (the sum starts from the first product, not from `+0.0`); an empty inner dimension gives
+/// `+0.0`.
+#[test]
+fn gemm_keeps_negative_zero_sums() {
+    let a = [
+        -1.0, -1.0, -1.0, -1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let b = [
+        0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let mut dst = vec![f64::NAN; 16];
+    cpu::gemm(&a, &b, &mut dst, 4, 4, 4);
+    let expect = to_matrix4(&a) * to_matrix4(&b);
+    assert!(same_bits(&dst, &expect.as_array()));
+    assert_eq!(
+        dst[0].to_bits(),
+        (-0.0f64).to_bits(),
+        "four (-1)·0 products sum to -0.0"
+    );
+    let mut empty = vec![f64::NAN; 6];
+    cpu::gemm(&[], &[], &mut empty, 2, 3, 0);
+    assert!(empty.iter().all(|x| x.to_bits() == 0.0f64.to_bits()));
+}
+
+/// The batch determinants read only the upper-left block, like `cw-math`: translation,
+/// bottom row and (for 3×3) the last row and column do not change them.
+#[test]
+fn determinants_read_the_upper_left_block() {
+    let m3 = [2.0, 1.0, 99.0, 3.0, 4.0, 99.0, 99.0, 99.0, 99.0];
+    let mut d3 = [0.0f64; 1];
+    cpu::determinant3(&m3, &mut d3);
+    assert_eq!(d3[0], 5.0);
+    let mut m4 = [0.0f64; 16];
+    m4[0] = 2.0;
+    m4[5] = 3.0;
+    m4[10] = 4.0;
+    m4[3] = 7.0;
+    m4[15] = 5.0;
+    m4[12] = 9.0;
+    let mut d4 = [0.0f64; 1];
+    cpu::determinant4(&m4, &mut d4);
+    assert_eq!(d4[0], 24.0);
 }
