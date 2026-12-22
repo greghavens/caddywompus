@@ -294,8 +294,12 @@ impl<W: Write> ZipWriter<W> {
     ///
     /// # Errors
     ///
-    /// As [`Self::add_file`].
+    /// As [`Self::add_file`], plus [`ZipError::Unsupported`] for [`Method::Bzip2`], which is
+    /// read but never written.
     pub fn add_file_with_method(&mut self, name: &str, data: &[u8], method: Method) -> Result<()> {
+        if method == Method::Bzip2 {
+            return Err(ZipError::Unsupported("writing bzip2 members"));
+        }
         self.check_room()?;
         let name = entry_name(name, false)?;
         let name = &*name;
@@ -309,6 +313,7 @@ impl<W: Write> ZipWriter<W> {
                 self.deflater.compress_into(data, &mut scratch)?;
                 &scratch
             }
+            Method::Bzip2 => unreachable!("rejected above"),
             Method::Zstd => {
                 // The context is built once and reused; every frame re-initialises it at the
                 // writer's zstd options, so each member gets the same bytes as a fresh
