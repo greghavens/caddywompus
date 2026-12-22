@@ -232,14 +232,44 @@ impl ParameterRegistry {
     /// expression. The name is `d{next}` with `next` incremented; later allocations never
     /// reuse a deleted parameter's number.
     pub fn allocate(&mut self, role: &'static str, expression: &str) -> ParamId {
-        let name = format!("d{}", self.next);
-        // Finding 14: the numbering is checked — an exhausted counter reports before it
-        // is written, and the index is the store's length checked against the wide
-        // handle, so no allocation can truncate or reissue an existing number.
+        // A number whose name is already taken (by a user parameter named like a model
+        // parameter) is skipped and stays used.
+        let name = loop {
+            let candidate = format!("d{}", self.next);
+            // The numbering is checked: an exhausted counter reports before it is
+            // written, so no allocation can truncate or reissue an existing number.
+            self.next = counter_next(self.next, "parameter number");
+            if !self.is_name_taken(&candidate) {
+                break candidate;
+            }
+        };
+        self.push(ModelParameter::new(name, role, expression.to_owned()))
+    }
+
+    /// Adds a user parameter with a chosen name. Creating it uses up one number of the
+    /// shared counter, so the next model parameter starts one higher. An empty or taken
+    /// name is a caller mistake (code 3).
+    pub fn add_user(&mut self, name: &str, expression: &str) -> Result<ParamId, FeatureError> {
+        if name.is_empty() || self.is_name_taken(name) {
+            return Err(FeatureError::InvalidArgument("name"));
+        }
         self.next = counter_next(self.next, "parameter number");
+        Ok(self.push(ModelParameter::new(
+            name.to_owned(),
+            "",
+            expression.to_owned(),
+        )))
+    }
+
+    /// Whether a live parameter already carries this name.
+    #[must_use]
+    pub fn is_name_taken(&self, name: &str) -> bool {
+        self.live().any(|(_, p)| p.name() == name)
+    }
+
+    fn push(&mut self, parameter: ModelParameter) -> ParamId {
         let index = arena_index(self.params.len());
-        self.params
-            .push(Some(ModelParameter::new(name, role, expression.to_owned())));
+        self.params.push(Some(parameter));
         ParamId(self.owner, index)
     }
 
