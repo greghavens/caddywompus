@@ -20,6 +20,7 @@ use crate::state::State;
 
 /// The configuration operations of the history. Every fresh id is chosen by the caller
 /// so that replaying the history gives the same ids.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ConfigOp {
     /// Creates the top table with its first row and the root component's part-number
