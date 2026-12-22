@@ -39,6 +39,7 @@ use crate::error::TsplineError;
 use crate::limit;
 use crate::manager::{Entity, EntityTarget};
 use crate::symmetry::Symmetry;
+use crate::texture::TextureMapping;
 use crate::tsm::{CapType, TsmSurface, encode_cage, write_tsm};
 
 /// The process-wide serial counter for T-Spline bodies.
@@ -106,6 +107,7 @@ struct BodyState {
     name: String,
     name_is_user_set: bool,
     symmetry: Symmetry,
+    texture_mapping: Option<TextureMapping>,
 }
 
 #[derive(Debug)]
@@ -137,6 +139,13 @@ pub struct TsplineBody {
     /// The injected outcome of the undoable rename request (§4.1: a failed
     /// request is code 2). The default succeeds.
     rename_request: Result<(), String>,
+    /// The texture mapping of the applied appearance (§4.1
+    /// `textureMapControl`); `None` when the appearance has no texture.
+    pub(crate) texture_mapping: Option<TextureMapping>,
+    /// The oriented UVW axes of the body's display mesh, the frame a
+    /// procedural wood mapping fits to. The render layer computes it from
+    /// the tessellated display mesh; without one it is the identity.
+    pub(crate) texture_uvw_axes: Matrix4,
     history: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
 }
@@ -168,6 +177,8 @@ impl TsplineBody {
             derived: None,
             entity_token,
             rename_request: Ok(()),
+            texture_mapping: None,
+            texture_uvw_axes: Matrix4::IDENTITY,
             history: Vec::new(),
             redo: Vec::new(),
         }
@@ -201,6 +212,7 @@ impl TsplineBody {
             name: self.name.clone(),
             name_is_user_set: self.name_is_user_set,
             symmetry: self.symmetry.clone(),
+            texture_mapping: self.texture_mapping.clone(),
         }
     }
 
@@ -210,6 +222,7 @@ impl TsplineBody {
         self.name_is_user_set = state.name_is_user_set;
         self.context.set_body_name(self.serial, &self.name);
         self.symmetry = state.symmetry;
+        self.texture_mapping = state.texture_mapping;
     }
 
     /// Records the current state under a transaction before a change. A body
