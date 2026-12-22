@@ -110,6 +110,54 @@ pub const CAMERA_TEXT: [&str; 3] = [
 /// The graphics presets in menu order.
 pub const PRESET_TEXT: [&str; 3] = ["Performance", "Quality", "Custom"];
 
+/// The four viewports of Multiple Views, in quadrant order: top left, top right, bottom
+/// left, bottom right. The active quadrant uses the document's camera; the others keep
+/// theirs here.
+#[derive(Clone, Debug)]
+pub struct SplitViews {
+    /// The cameras of the quadrants (the active one is a stale copy).
+    pub cameras: [Camera; 4],
+    /// The active quadrant.
+    pub active: usize,
+}
+
+impl SplitViews {
+    /// The default split of `current`: Top at the top left, the current view at the top
+    /// right (active), Front at the bottom left and Right at the bottom right, the three
+    /// fixed views orthographic and fitted like the current one.
+    #[must_use]
+    pub fn new(current: Camera, scene: &SceneOrientation) -> Self {
+        let fixed = |v: ViewOrientation| {
+            let mut c = current;
+            c.set_view_orientation(v, scene);
+            c.camera_type = CameraType::Orthographic;
+            c
+        };
+        Self {
+            cameras: [
+                fixed(ViewOrientation::Top),
+                current,
+                fixed(ViewOrientation::Front),
+                fixed(ViewOrientation::Right),
+            ],
+            active: 1,
+        }
+    }
+
+    /// The quadrant rectangles of `canvas`, split by a one-pixel divider.
+    #[must_use]
+    pub fn rects(canvas: Rect) -> [Rect; 4] {
+        let c = canvas.center();
+        let gap = 0.5;
+        [
+            Rect::from_min_max(canvas.min, pos2(c.x - gap, c.y - gap)),
+            Rect::from_min_max(pos2(c.x + gap, canvas.min.y), pos2(canvas.max.x, c.y - gap)),
+            Rect::from_min_max(pos2(canvas.min.x, c.y + gap), pos2(c.x - gap, canvas.max.y)),
+            Rect::from_min_max(pos2(c.x + gap, c.y + gap), canvas.max),
+        ]
+    }
+}
+
 /// The canvas settings the navigation bar menus change.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -686,7 +734,21 @@ impl Shell {
             "SplitViewWindowSyncCommand" => {
                 self.canvas.synchronize_views = !self.canvas.synchronize_views;
             }
-            "SingleViewCmd" | "SplitViewResetCmd" => {}
+            "MultiViewCmd" => {
+                if self.split_views.is_none()
+                    && let Some(d) = self.app.documents.active()
+                {
+                    self.split_views = Some(SplitViews::new(d.camera, &d.scene));
+                }
+            }
+            "SingleViewCmd" => self.split_views = None,
+            "SplitViewResetCmd" => {
+                if self.split_views.is_some()
+                    && let Some(d) = self.app.documents.active()
+                {
+                    self.split_views = Some(SplitViews::new(d.camera, &d.scene));
+                }
+            }
             "NamedViewCommand" => {
                 let view = match arg {
                     "TOP" => Some(ViewOrientation::Top),
@@ -830,8 +892,8 @@ impl Shell {
     /// The canvas: background, grid, geometry and highlights, then what floats over it.
     pub(crate) fn canvas(&mut self, ui: &mut Ui) {
         let mut acts = Vec::new();
-        let canvas = ui.max_rect();
-        self.viewport(ui, canvas);
+        let full = ui.max_rect();
+        let canvas = self.split_viewports(ui, full);
         let inner = canvas.shrink(size::CANVAS_PADDING);
         if self.chrome.browser {
             self.browser_palette(ui, inner);
@@ -843,6 +905,48 @@ impl Shell {
         self.message_tray(ui, inner);
         self.marking_menu(ui, &mut acts);
         self.apply(acts);
+    }
+
+    /// Draws the viewports: the whole canvas, or with Multiple Views the inactive
+    /// quadrants first and the active one last (it keeps the interaction state). Returns
+    /// the active viewport's rectangle, where the view cube and menus go.
+    fn split_viewports(&mut self, ui: &mut Ui, canvas: Rect) -> Rect {
+        let Some(mut split) = self.split_views.take() else {
+            self.viewport(ui, canvas, 0);
+            return canvas;
+        };
+        let rects = SplitViews::rects(canvas);
+        ui.painter()
+            .rect_filled(canvas, 0.0, self.pal.divider_strong);
+        for (i, r) in rects.iter().enumerate() {
+            if i == split.active {
+                continue;
+            }
+            let Some(d) = self.app.documents.active_mut() else {
+                break;
+            };
+            std::mem::swap(&mut d.camera, &mut split.cameras[i]);
+            let clicked = self.viewport(ui, *r, i);
+            if let Some(d) = self.app.documents.active_mut() {
+                std::mem::swap(&mut d.camera, &mut split.cameras[i]);
+                if clicked {
+                    let a = split.active;
+                    split.cameras[a] = d.camera;
+                    d.camera = split.cameras[i];
+                    split.active = i;
+                }
+            }
+        }
+        let active = rects[split.active];
+        self.viewport(ui, active, split.active);
+        ui.painter().rect_stroke(
+            active,
+            0.0,
+            Stroke::new(1.0, self.pal.accent),
+            egui::StrokeKind::Inside,
+        );
+        self.split_views = Some(split);
+        active
     }
 
     /// Advances a camera transition.
@@ -875,15 +979,16 @@ impl Shell {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn viewport(&mut self, ui: &mut Ui, canvas: Rect) {
+    fn viewport(&mut self, ui: &mut Ui, canvas: Rect, slot: usize) -> bool {
         self.step_transition(ui);
         let theme = self.theme(ui.ctx());
         let env = theme::environment(&self.chrome.environment, theme);
         let response = ui.interact(
             canvas,
-            ui.scope_id().with("canvas"),
+            ui.scope_id().with(("canvas", slot)),
             Sense::click_and_drag(),
         );
+        let pressed = response.is_pointer_button_down_on();
         let painter = ui.painter_at(canvas);
         let origin = canvas.min;
         self.rect = ViewRect {
@@ -934,7 +1039,7 @@ impl Shell {
         }
         let pivot = self.orbit_center;
         let Some(doc) = self.app.documents.active_mut() else {
-            return;
+            return pressed;
         };
         let local = |p: Pos2| [f64::from(p.x - origin.x), f64::from(p.y - origin.y)];
         let mods = ui.input(|i| i.modifiers);
@@ -1217,6 +1322,7 @@ impl Shell {
                 }
             }
         }
+        pressed
     }
 
     // ------------------------------------------------------------------ browser

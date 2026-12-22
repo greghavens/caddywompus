@@ -275,6 +275,8 @@ pub struct Shell {
     pub(crate) marking_sketch: bool,
     /// Whether the cursor was over geometry when the marking menu opened.
     pub(crate) marking_over_geometry: bool,
+    /// The four split viewports, when Multiple Views is on.
+    pub(crate) split_views: Option<crate::canvas::SplitViews>,
     /// The Preferences dialog while open.
     pub(crate) prefs: Option<crate::prefs_dialog::PrefsDialog>,
     /// The window context while a frame is drawn.
@@ -357,6 +359,7 @@ impl Shell {
             transition: None,
             marking_sketch: false,
             marking_over_geometry: false,
+            split_views: None,
             ctx: None,
             prefs: None,
             recovery: None,
