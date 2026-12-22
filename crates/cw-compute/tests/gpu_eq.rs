@@ -713,3 +713,38 @@ fn gpu_non_finite_inputs_take_cpu_branches() {
         );
     });
 }
+
+/// GPU `gemm` seeds each sum with its first product like the CPU, so a row of `-0.0` products
+/// stays `-0.0`; GPU block determinants ignore the cells outside the block like the CPU.
+#[test]
+fn gpu_gemm_negative_zero_and_block_determinants_match_cpu() {
+    let a = [
+        -1.0, -1.0, -1.0, -1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let b = [
+        0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let mut want = vec![f64::NAN; 16];
+    cpu::gemm(&a, &b, &mut want, 4, 4, 4);
+    assert_eq!(want[0].to_bits(), (-0.0f64).to_bits());
+    let m3 = [2.0, 1.0, 99.0, 3.0, 4.0, 99.0, 99.0, 99.0, 99.0];
+    let mut d3 = [f64::NAN; 1];
+    cpu::determinant3(&m3, &mut d3);
+    let mut d4 = [f64::NAN; 1];
+    cpu::determinant4(&a, &mut d4);
+    each_gpu(|selected, client| {
+        let backend = selected.backend;
+        let mut got = vec![f64::NAN; 16];
+        gpu::gemm(client, &a, &b, &mut got, 4, 4, 4).expect("gpu gemm");
+        assert!(
+            cells_same(&got, &want),
+            "{backend:?} gemm {got:?} vs {want:?}"
+        );
+        let mut g3 = [f64::NAN; 1];
+        gpu::determinant3(client, &m3, &mut g3).expect("gpu determinant3");
+        assert!(cells_same(&g3, &d3), "{backend:?} determinant3");
+        let mut g4 = [f64::NAN; 1];
+        gpu::determinant4(client, &a, &mut g4).expect("gpu determinant4");
+        assert!(cells_same(&g4, &d4), "{backend:?} determinant4");
+    });
+}
