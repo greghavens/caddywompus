@@ -748,3 +748,18 @@ fn gpu_gemm_negative_zero_and_block_determinants_match_cpu() {
         assert!(cells_same(&g4, &d4), "{backend:?} determinant4");
     });
 }
+
+/// Probing lists every CUDA device the runtime enumerates: there is no fixed device limit.
+#[cfg(feature = "cuda")]
+#[test]
+fn probe_lists_every_cuda_device() {
+    let probed = cw_compute::probe()
+        .iter()
+        .filter(|d| d.backend == Backend::Cuda)
+        .count();
+    let enumerated = cubecl::Device::enumerate_all()
+        .iter()
+        .filter(|d| matches!(d, cubecl::Device::Cuda(_)))
+        .count();
+    assert_eq!(probed, enumerated);
+}
