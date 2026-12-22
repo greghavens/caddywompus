@@ -229,7 +229,7 @@ pub const SPHERE_AXIS: Vector3 = Vector3::Z;
 pub const PLANE_EVALUATOR_USES_UNIT_DIRECTIONS: bool = true;
 
 /// Representation of a fully unbounded parameter range. Fusion's `parametricRange` is a null
-/// box for a fully unbounded surface (call-path evidence: registry r5; confirmed for the
+/// box for a fully unbounded surface (confirmed for the
 /// plane), but `BoundingBox2` cannot represent null, and cw-math's `fusion_parametric_range`
 /// encodes a direction with no finite end as `[0, 0]`. Current choice: report the degenerate
 /// `[0, 0]` box, with the unbounded flags of `param_anomaly` carrying the information that
@@ -239,7 +239,7 @@ pub const UNBOUNDED_PARAMETRIC_RANGE_IS_ZERO_BOX: bool = true;
 /// True when `half_angle` is a valid cone half-angle. cw-geom performs no half-angle
 /// validation: any value is accepted, including `0`, angles beyond `π/2` and NaN — the
 /// universal acceptance rule attributed to cw-geom. The recorded factory readbacks
-/// (registry; UNCERTAIN item 6) name their inputs: a factory call with `2` returns a cone
+/// (UNCERTAIN item 6) name their inputs: a factory call with `2` returns a cone
 /// whose half-angle reads back `π−2`; `0`, `−1` and `±π/2` round-trip (item 6 enumerates
 /// them).
 /// A zero half-angle is the cylinder of the same radii (a cylinder is a zero-half-angle cone),
@@ -436,7 +436,7 @@ mod tests {
         assert!(cone_half_angle_is_valid(0.3));
         assert!(cone_half_angle_is_valid(-0.3));
         // cw-geom performs no half-angle validation: the predicate accepts every value. The
-        // recorded factory readbacks (registry; UNCERTAIN item 6) name their inputs: a
+        // recorded factory readbacks (UNCERTAIN item 6) name their inputs: a
         // factory call with `2` returns a cone whose half-angle reads back `π−2`; `0` and
         // `±π/2` round-trip.
         assert!(cone_half_angle_is_valid(0.0));
