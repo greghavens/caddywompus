@@ -449,7 +449,7 @@ mod tests {
         assert_eq!(o.geometry_smoothing_features(), 0);
         assert_eq!(o.outside_circle_compression(), 0.254);
         assert_eq!(o.inside_linear_compression(), 0.254);
-        assert_eq!(o.smoothing_max_angle(), 0.785_398_163_397_448_3);
+        assert_eq!(o.smoothing_max_angle(), std::f64::consts::FRAC_PI_4);
         assert_eq!(o.smoothing_min_angle(), 0.017_453_292_519_943_295);
         let m = o.layer_mappings();
         assert_eq!(m.count(), 11);
