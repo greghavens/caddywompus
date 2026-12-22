@@ -409,16 +409,24 @@ impl Document {
         })
     }
 
-    /// Saves the design as a new version of its file.
+    /// Saves the design as a new version of its file. A document unchanged since it was
+    /// last saved or opened succeeds without writing a version or firing an event, and
+    /// returns the current version number.
     ///
     /// # Errors
-    /// Code 3 when the document has no file or the save fails.
+    /// Code 3 when the document was never saved (save as first) or the save fails.
     pub fn save(&mut self, message: &str) -> DesignResult<usize> {
         api(|| {
-            if self.container.is_none() {
+            let Some(c) = &self.container else {
                 return Err(DesignError::bad_call(
                     "the document has no file; use save as",
                 ));
+            };
+            if !self.is_dirty() {
+                return Ok(c
+                    .versions()
+                    .map_err(|e| c3d_error("cannot list the versions", &e))?
+                    .len());
             }
             self.write(message)
         })
