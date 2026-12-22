@@ -234,7 +234,11 @@ fn delete_by_name(design: &mut Design, names: &[Value]) -> Value {
 
 /// Deletes the ordered targets one by one; each failure is one plain-text error.
 /// `word` overrides the type word of the error text (the requested `featureType`).
-fn execute(design: &mut Design, mut targets: Vec<Target>, word: Option<&str>) -> (usize, Vec<Value>) {
+fn execute(
+    design: &mut Design,
+    mut targets: Vec<Target>,
+    word: Option<&str>,
+) -> (usize, Vec<Value>) {
     order(&mut targets);
     let mut deleted = 0;
     let mut errors: Vec<Value> = Vec::new();
@@ -247,7 +251,11 @@ fn execute(design: &mut Design, mut targets: Vec<Target>, word: Option<&str>) ->
                 } else {
                     "feature"
                 };
-                (matches!(design.delete_object(key), Ok(true)), default_word, name)
+                (
+                    matches!(design.delete_object(key), Ok(true)),
+                    default_word,
+                    name,
+                )
             }
             Target::Parameter(key) => {
                 let name = design.parameter_name(key).unwrap_or_default();
