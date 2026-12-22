@@ -270,16 +270,6 @@ pub enum TopologyError {
         /// Raw index of the edge.
         index: u32,
     },
-    /// A vertex at the start or end of a loop co-edge lies off the face's
-    /// surface by more than the modelling resolution
-    /// ([`validity::RESOLUTION`](crate::validity::RESOLUTION)). Crate-owned
-    /// slug `vertex-not-on-face`.
-    VertexNotOnFace {
-        /// Raw index of the vertex.
-        vertex: u32,
-        /// Raw index of the face.
-        face: u32,
-    },
     /// The interior of a loop co-edge leaves the face's surface: of the 21
     /// evenly spaced samples of the edge curve, the farthest from the surface
     /// is more than the modelling resolution away. Crate-owned slug
@@ -349,21 +339,6 @@ pub enum TopologyError {
         /// Raw index of the face.
         face: u32,
     },
-    /// A loop of a planar face crosses or touches itself: two non-adjacent
-    /// boundary segments intersect in the face plane (a bowtie, or a wire
-    /// revisiting a vertex). No crate-owned slug.
-    SelfIntersectingLoop {
-        /// Raw index of the loop.
-        index: u32,
-    },
-    /// Two inner loops (holes) of one planar face intersect or one is nested
-    /// in the other: holes must be disjoint. No crate-owned slug.
-    HolesIntersecting {
-        /// Raw index of one hole.
-        first: u32,
-        /// Raw index of the other hole.
-        second: u32,
-    },
     /// A query on a body that is missing or has no lumps.
     MissingOrEmptyBody {
         /// Raw index of the body.
@@ -414,7 +389,6 @@ impl TopologyError {
             Self::ShellNotConnected { .. } => Some("shell-not-connected"),
             Self::SolidWithoutClosedShell { .. } => Some("solid-without-closed-shell"),
             Self::EdgeWithoutGeometry { .. } => Some("edge-without-geometry"),
-            Self::VertexNotOnFace { .. } => Some("vertex-not-on-face"),
             Self::CoEdgeOffFace { .. } => Some("coedge-off-face"),
             Self::VertexOnEdge { .. } => Some("vertex-on-edge"),
             Self::FaceLoopError { .. } => Some("face-loop-error"),
@@ -438,8 +412,6 @@ impl TopologyError {
             | Self::MissingOrEmptyBody { .. }
             | Self::DanglingReference { .. }
             | Self::HierarchyMismatch { .. }
-            | Self::SelfIntersectingLoop { .. }
-            | Self::HolesIntersecting { .. }
             | Self::ArenaCapacityExceeded { .. } => None,
         }
     }
@@ -497,9 +469,6 @@ impl fmt::Display for TopologyError {
                     "edge {index} has no curve but two different end vertices"
                 )
             }
-            Self::VertexNotOnFace { vertex, face } => {
-                write!(f, "vertex {vertex} is not on the surface of face {face}")
-            }
             Self::CoEdgeOffFace {
                 coedge,
                 face,
@@ -536,12 +505,6 @@ impl fmt::Display for TopologyError {
             }
             Self::FaceLoopOrientation { face } => {
                 write!(f, "face {face} has a loop on the wrong side of another")
-            }
-            Self::SelfIntersectingLoop { index } => {
-                write!(f, "loop {index} crosses or touches itself")
-            }
-            Self::HolesIntersecting { first, second } => {
-                write!(f, "holes {first} and {second} intersect")
             }
             Self::MissingOrEmptyBody { index } => {
                 write!(f, "body {index} is missing or empty")
