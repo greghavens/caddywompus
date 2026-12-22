@@ -1028,29 +1028,30 @@ fn resolve_profile(
             Ok((edges, *closed))
         }
         RuledSurfaceProfile::Edges(refs) => {
-            let mut edges: Vec<RuledEdge> = Vec::with_capacity(refs.len());
-            for r in refs {
-                let mut edge = brep_edge_frame(comp, *r, alternate)?;
-                // Orient the edge to continue the chain.
-                if let Some(prev) = edges.last() {
-                    if same_point(edge.end, prev.end) {
-                        std::mem::swap(&mut edge.start, &mut edge.end);
-                    } else if !same_point(edge.start, prev.end) {
-                        return Err(FeatureError::InternalValidation(
-                            "the ruled-surface edges do not form one chain",
-                        ));
-                    }
-                }
-                edges.push(edge);
-            }
-            // A chain of two or more edges whose first edge runs the wrong way
-            // at the joint is flipped as a whole start.
+            let mut edges: Vec<RuledEdge> = refs
+                .iter()
+                .map(|r| brep_edge_frame(comp, *r, alternate))
+                .collect::<Result<_, _>>()?;
+            // The first edge runs toward the second: flip it when its start
+            // is the end it shares with the second edge.
             if edges.len() >= 2
-                && !same_point(edges[0].end, edges[1].start)
-                && same_point(edges[0].start, edges[1].start)
+                && (same_point(edges[0].start, edges[1].start)
+                    || same_point(edges[0].start, edges[1].end))
             {
                 let first = &mut edges[0];
                 std::mem::swap(&mut first.start, &mut first.end);
+            }
+            // Every later edge continues the chain from the previous end.
+            for i in 1..edges.len() {
+                let tail = edges[i - 1].end;
+                let edge = &mut edges[i];
+                if same_point(edge.end, tail) {
+                    std::mem::swap(&mut edge.start, &mut edge.end);
+                } else if !same_point(edge.start, tail) {
+                    return Err(FeatureError::InternalValidation(
+                        "the ruled-surface edges do not form one chain",
+                    ));
+                }
             }
             let closed = edges.len() >= 2
                 && same_point(edges.last().map_or(edges[0].end, |e| e.end), edges[0].start);
@@ -1787,6 +1788,51 @@ mod tests {
         RuledSurfaceFeature::set_ruled_surface_type(&mut comp, id, 0).unwrap();
         assert!(RuledSurfaceFeature::new(&comp, id).direction().is_none());
         assert!(RuledSurfaceFeature::set_profile(&mut comp, id, Some(profile)).unwrap());
+    }
+
+    #[test]
+    fn an_edge_chain_whose_first_edge_runs_backwards_still_chains() {
+        // The free edges x = −2 and y = 2 of the square patch meet at
+        // (−2, 2); the chain order puts x = −2 first, whatever way the body
+        // stores it, and the second edge is joined at the shared corner.
+        let mut comp = Component::new();
+        let (body, left) = square_patch(&mut comp);
+        let top = comp
+            .body_geometry(body)
+            .unwrap()
+            .edges()
+            .into_iter()
+            .find(|e| {
+                let g = comp.body_geometry(body).unwrap();
+                let edge = g.edge(*e).unwrap();
+                g.vertex(edge.start).unwrap().point.y == 2.0
+                    && g.vertex(edge.end).unwrap().point.y == 2.0
+            })
+            .unwrap();
+        for chain in [vec![left, top], vec![top, left]] {
+            let profile = RuledSurfaceProfile::Edges(
+                chain
+                    .iter()
+                    .map(|&edge| BRepEdgeRef { body, edge })
+                    .collect(),
+            );
+            let mut input = RuledSurfaceFeatures::new(&comp)
+                .create_input(
+                    Some(profile),
+                    Some(ValueInput::Real(1.0)),
+                    Some(ValueInput::Real(0.0)),
+                    0,
+                    None,
+                )
+                .unwrap();
+            input.set_corner_type(1).unwrap();
+            let id = add_ruled_surface(&mut comp, &input).unwrap();
+            let computed = compute_ruled_surface(&comp, id).unwrap();
+            // Two mitered strips of width 1 along edges of length 4: two
+            // trapezoids of area 4.5 each.
+            assert_eq!(computed.strip_faces, 2);
+            assert!((computed.area - 9.0).abs() < 1e-12, "{}", computed.area);
+        }
     }
 
     #[test]
