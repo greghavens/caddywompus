@@ -130,10 +130,7 @@ stating what to compare against Fusion.
    **resolved 2026-12-22**. Confirmed from the native chain (registry
    D5): yes — the normal array length always equals `nodeCount`; the
    backing is recorded at registry D5. The normal-data getter emits one
-   normal per live vertex id, ascending. Creases are not stored in the
-   mesh — a sharp edge needing two
-   normals forces the node to appear twice as distinct vertices, never a
-   longer normal array. Normals transform together
+   normal per live vertex id, ascending. Normals transform together
    with the mesh. The crate addresses normals per node and
    expects `k == nodeCount`; the container matches. Compare: array lengths on
    a cube import with creases (optional runtime differential). Isolated in
@@ -147,8 +144,8 @@ stating what to compare against Fusion.
    slot-write condition are recorded at registry D11, so an ungrouped
    triangle reads 0.
    The getter emits exactly one entry per live triangle in increasing
-   triangle-id order (every layer's pass-through behavior is recorded at
-   registry D11). The crate's store-as-given
+   triangle-id order; the layer handling is recorded at
+   registry D11. The crate's store-as-given
    container matches: a native-filled array carries 0 for ungrouped
    triangles and is never empty for a non-empty mesh. Compare: import a mesh
    with no groups (optional runtime differential). Isolated in `PolygonMesh`;
@@ -224,7 +221,7 @@ stating what to compare against Fusion.
     `PolygonMesh` (§9.5) carries positions, normals and faces only — no
     texture-coordinate storage — the faithful encoding of the fresh-import
     case. Divergences recorded in the registry: the producer-side
-    texture-vertex production from `vt` is recorded in the disposition
+    texture-vertex handling is recorded in the disposition
     subsection (the data does not reach the geometry on the visible path); and the
     `displayMesh`-length half of register 80 stays a Wine-differential item
     outside cw-mesh. Isolated in `readers::obj` / `PolygonMesh`; test
@@ -262,9 +259,8 @@ stating what to compare against Fusion.
     feature instead of a parametric convert feature). The crate returns the
     parametric feature regardless of the operation type. The operation
     type's handling in the convert request context is recorded at
-    registry cw-mesh pin table row 16, so
-    the base-feature routing is command/kernel behavior — Wine-differential
-    parity target. Compare: differential
+    registry cw-mesh pin table row 16; the base-feature routing is a
+    Wine-differential parity target. Compare: differential
     test under Wine. Isolated in `MeshConvertFeatures::add`; test
     `convert_base_feature_mode_returns_parametric`.
 17. **`boundaryTolerance` unit** (register 35) — **pin stands, ignored**. Open: the unit of
@@ -272,7 +268,6 @@ stating what to compare against Fusion.
     `ModelParameter` either way. The face-groups request context's
     boundary-tolerance storage is recorded at registry cw-mesh pin
     table row 17, so
-    cw-mesh pin table row 17), so
     the unit convention is a kernel/consumer question — Wine-differential
     parity target. Compare: check the ModelParameter's unit under
     Wine. Isolated in `MeshGenerateFaceGroupsFeature`; test
@@ -289,8 +284,7 @@ stating what to compare against Fusion.
     are not even documented. Open: the values `add` uses when they are unset.
     The crate leaves the feature parameters unset (`None`). The reduce
     request context's parameter handling is recorded at registry
-    cw-mesh pin table row 19, so
-    unset means "no value carried" and the kernel's use of unset values is
+    cw-mesh pin table row 19; the kernel's use of unset values is
     Wine-differential parity. Compare: create the
     feature without setting them, read the ModelParameters. Isolated in
     `MeshReduceFeature`; test `reduce_unset_parameters_fail_and_stay_unset`.
@@ -321,8 +315,8 @@ stating what to compare against Fusion.
     `aspectRatio`) are unset on the input. Open: the values `add` uses when
     they are unset. The crate leaves the feature parameters unset (`None`).
     The tessellate request context's parameter handling is recorded at
-    registry cw-mesh pin table row 22, so unset means "no value carried"
-    and the kernel's use of unset values is Wine-differential parity. Compare: create a
+    registry cw-mesh pin table row 22; the kernel's use of unset values is
+    Wine-differential parity. Compare: create a
     Custom feature without setting them, read the
     ModelParameters. Isolated in `TessellateFeature`; test
     `tessellate_custom_inputs_stay_unset`.
