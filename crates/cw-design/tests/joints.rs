@@ -316,3 +316,62 @@ fn a_default_joint_name_follows_the_joint_type_and_keeps_its_number() {
     d.set_joint_motion(&j, &InputMotion::Slider(InputDirection::Z), None).unwrap();
     assert_eq!(d.assembly_name(&j).unwrap(), "Hinge");
 }
+
+/// The roles of the model parameters whose role ends with a limit word.
+fn limit_roles(d: &Design) -> Vec<(String, String)> {
+    d.all_parameters()
+        .into_iter()
+        .filter_map(|p| {
+            let role = d.parameter_role(p).ok()??;
+            (role.ends_with("Minimum") || role.ends_with("Maximum") || role.ends_with("Rest"))
+                .then(|| (role, d.parameter_expression(p).unwrap()))
+        })
+        .collect()
+}
+
+#[test]
+fn enabled_limits_become_model_parameters_named_by_motion_and_limit() {
+    let mut d = Design::new_parametric();
+    let (_, _, j) = joined(&mut d, Some(InputMotion::Slider(InputDirection::X)));
+    let mut limits = Limits {
+        minimum: -1.0,
+        maximum: 1.0,
+        minimum_enabled: true,
+        maximum_enabled: true,
+        ..Limits::default()
+    };
+    d.set_joint_limits(&j, 0, limits).unwrap();
+    assert_eq!(
+        limit_roles(&d),
+        vec![
+            ("SlideMinimum".to_owned(), "-10 mm".to_owned()),
+            ("SlideMaximum".to_owned(), "10 mm".to_owned())
+        ]
+    );
+    // Turning the minimum off removes its parameter.
+    limits.minimum_enabled = false;
+    d.set_joint_limits(&j, 0, limits).unwrap();
+    assert_eq!(limit_roles(&d), vec![("SlideMaximum".to_owned(), "10 mm".to_owned())]);
+    assert!(d.joint_limits(&j, 0).unwrap().maximum_enabled);
+}
+
+#[test]
+fn a_rotation_with_one_limit_end_has_no_limit_parameters() {
+    let mut d = Design::new_parametric();
+    let (_, _, j) = joined(&mut d, Some(InputMotion::Revolute(InputDirection::Z)));
+    let mut limits = Limits {
+        minimum: -0.5,
+        rest: 0.25,
+        minimum_enabled: true,
+        rest_enabled: true,
+        ..Limits::default()
+    };
+    d.set_joint_limits(&j, 0, limits).unwrap();
+    assert!(limit_roles(&d).is_empty());
+    limits.maximum = 0.5;
+    limits.maximum_enabled = true;
+    d.set_joint_limits(&j, 0, limits).unwrap();
+    let roles: Vec<String> = limit_roles(&d).into_iter().map(|(r, _)| r).collect();
+    assert_eq!(roles, ["RotateMinimum", "RotateMaximum", "RotateRest"]);
+    assert_eq!(limit_roles(&d)[0].1, "-28.6 deg");
+}
