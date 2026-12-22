@@ -364,7 +364,7 @@ fn batch_evaluation() {
 fn plane_rules() {
     // cw-geom computes U as the unit cross of the least-parallel world axis with the (unit)
     // normal and V = N × U. The table below records the returned directions for all six
-    // axis normals (the differential-harness confirmation lives in the review registry),
+    // axis normals (confirmed by the differential harness),
     // plus the tilted-normal readback below. This test checks the plane's own outputs;
     // the surface side of the reference-direction comparison is `surface_seams` (three
     // axis-aligned seams), and no test pins the oblique comparison.
