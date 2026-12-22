@@ -1535,13 +1535,13 @@ mod tests {
                 1.0,
             )
             .unwrap();
-        // The cylinder's loops all run with the face on their right: each cap circle is
-        // clockwise about the outward cap normal, and the side band uses the same edges
-        // the opposite way, so both its circles also have the band on their right.
+        // The cylinder's loops all run with the face on their left: each cap circle is
+        // counter-clockwise about the outward cap normal, and the side band uses the same
+        // edges the opposite way, so both its circles also have the band on their left.
         let faces = cyl.faces();
-        assert_eq!(loop_senses(&cyl, faces[0]).unwrap(), vec![false, false]);
-        assert_eq!(loop_senses(&cyl, faces[1]).unwrap(), vec![false]);
-        assert_eq!(loop_senses(&cyl, faces[2]).unwrap(), vec![false]);
+        assert_eq!(loop_senses(&cyl, faces[0]).unwrap(), vec![true, true]);
+        assert_eq!(loop_senses(&cyl, faces[1]).unwrap(), vec![true]);
+        assert_eq!(loop_senses(&cyl, faces[2]).unwrap(), vec![true]);
         // Box faces are counter-clockwise about their outward normals.
         let obb = OrientedBoundingBox3D::create(
             Point3::new(0.0, 0.0, 0.0),
