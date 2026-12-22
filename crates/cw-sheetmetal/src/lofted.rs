@@ -31,7 +31,7 @@ use crate::enums::{
     FeatureOperations, FlangeOrientations, LoftedFlangeFacetControlTypes, LoftedFlangeFormingTypes,
 };
 use crate::error::{SheetMetalError, failure};
-use crate::overrides::BendRadiusOverride;
+use crate::overrides::{BendRadiusOverride, OverrideHost};
 use crate::timeline::{CANNOT_BE_EDITED_MSG, NameClass, Timeline, TimelineObject};
 use crate::value::{self, api};
 
@@ -649,22 +649,20 @@ impl LoftedFlangeFeature {
         self.record.borrow().operation
     }
 
-    /// `bendRadiusOverride` (§7.3): the feature-side override.
+    /// `bendRadiusOverride` (§7.3): the feature's override, a live view whose changes
+    /// edit the feature (they need the roll-back, §1.10).
     #[must_use]
     pub fn bend_radius_override(&self) -> BendRadiusOverride {
-        self.record.borrow().bend_radius_override.clone()
-    }
-
-    /// Edits the bend-radius override (§5.2): needs the roll-back (§1.10); the edit is
-    /// applied to a candidate and stored when the gate passes.
-    ///
-    /// # Errors
-    /// The roll-back gate (code 3).
-    pub fn edit_bend_radius_override<R>(
-        &self,
-        edit: impl FnOnce(&mut BendRadiusOverride) -> R,
-    ) -> Result<R, SheetMetalError> {
-        self.edit(|record| Ok(edit(&mut record.bend_radius_override)))
+        let (read, write) = (self.clone(), self.clone());
+        BendRadiusOverride::hosted(OverrideHost::new(
+            move || read.record.borrow().bend_radius_override.clone(),
+            move |change| {
+                write.edit(|record| {
+                    change(&mut record.bend_radius_override);
+                    Ok(())
+                })
+            },
+        ))
     }
 }
 
@@ -1228,7 +1226,8 @@ mod tests {
                 .set_facet_control_by_facet_angle(Some(ValueInput::Real(0.1)))
                 .unwrap_err(),
             feature
-                .edit_bend_radius_override(|o| o.set_override(None).unwrap())
+                .bend_radius_override()
+                .set_override(Some(ValueInput::Real(0.3)))
                 .unwrap_err(),
         ];
         for err in refusals {
