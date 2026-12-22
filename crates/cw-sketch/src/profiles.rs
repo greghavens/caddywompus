@@ -55,7 +55,7 @@ use cw_geom::{Curve3D, Curve3DType};
 use cw_math::{CurveEvaluator, Point3, Vector3};
 use std::f64::consts::{PI, TAU};
 
-/// Fusion's absolute merge tolerance, centimetres (feature map §14; item 69).
+/// Fusion's absolute merge tolerance, centimetres (spec §14; item 69).
 const MERGE_TOL_CM: f64 = 1e-4;
 
 /// The representative-point offset used to place a face's interior test point away
@@ -2267,7 +2267,7 @@ mod tests {
     fn orbit_starting_curve_unconfirmed() {}
 
     /// Item 69 pin: the merge tolerance (1e-4 cm) is Fusion's absolute merge
-    /// tolerance as recorded in the feature map; its exact application in the
+    /// tolerance as recorded in the spec; its exact application in the
     /// profile engine is unrecoverable.
     #[test]
     #[ignore = "needs differential confirmation"]
