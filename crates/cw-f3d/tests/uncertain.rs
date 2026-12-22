@@ -131,7 +131,7 @@ fn image_part_naming() {
 
 /// Compare: the manifest written by a non-English Fusion.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: localization classification in the registry (M3/M4); translation behavior not settled"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: document-type evidence in the registry (M3/M4); translation behavior not settled"]
 fn document_type_names() {
     assert_eq!(DOCUMENT_TYPE_NAME, "Fusion Document");
     assert_eq!(DOCUMENT_TYPE_DESCRIPTION, "A Fusion Document");

@@ -95,9 +95,9 @@ project-owned choices, differential checks and dispositions.
      sample carries; whether Fusion writes translated texts under another language is not
      known. Stored texts are kept. Isolated in `manifest::DOCUMENT_TYPE_NAME` and
      `manifest::DOCUMENT_TYPE_DESCRIPTION`; test `document_type_names`.
-     **Checked (2026-12-21, decompiled):** the literal scan and the resource/localization
-     classifications for the type id and display texts are in the registry (M3/M4); the pin
-     stands. Needs a manifest written by a non-English Fusion.
+     **Checked (2026-12-21, decompiled):** the literal scan and the document-type evidence
+     are in the registry (M3/M4); the pin stands. Needs a manifest written by a non-English
+     Fusion.
 11. **The file-name flag.** The last byte of the document manifest is 1 (no original file name
      follows) or 0 (a file name follows) in the samples. Other values are rejected. Isolated in
      `Manifest::parse`; test `file_name_flag_values`.
