@@ -66,7 +66,9 @@ use crate::enums::{BendReliefShapes, FoldBendLinePositionTypes, TwoBendReliefSha
 use crate::error::{SheetMetalError, failure};
 use crate::flanges::{EffectiveRuleValues, effective_rule};
 use crate::geometry;
-use crate::overrides::{BendRadiusOverride, BendReliefOverride, TwoBendCornerOverride};
+use crate::overrides::{
+    BendRadiusOverride, BendReliefOverride, OverrideHost, TwoBendCornerOverride,
+};
 use crate::rules::{RuleBinding, SheetMetalRule};
 use crate::timeline::{
     BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, NameClass, Timeline, TimelineObject,
@@ -848,59 +850,56 @@ impl FoldFeature {
         })
     }
 
-    /// `bendRadiusOverride` (§12.5): the feature-side override (not temporary —
-    /// §5.2/§1.6); active only when the input override was active at `add`.
+    /// `bendRadiusOverride` (§12.5): the feature's override, a live view whose changes
+    /// edit the feature through the roll-back edit pattern.
     #[must_use]
     pub fn bend_radius_override(&self) -> BendRadiusOverride {
-        self.record.borrow().state.bend_radius_override.clone()
+        let (read, write) = (self.clone(), self.clone());
+        BendRadiusOverride::hosted(OverrideHost::new(
+            move || read.record.borrow().state.bend_radius_override.clone(),
+            move |change| {
+                api(|| {
+                    write.edit(|state| {
+                        change(&mut state.bend_radius_override);
+                        Ok(())
+                    })
+                })
+            },
+        ))
     }
 
-    /// Edits the bend-radius override through the roll-back edit pattern.
-    ///
-    /// # Errors
-    /// [`SheetMetalError::BadApi`] (code 3) for the roll-back gate or a failing
-    /// validation.
-    pub fn edit_bend_radius_override<R>(
-        &self,
-        edit: impl FnOnce(&mut BendRadiusOverride) -> R,
-    ) -> Result<R, SheetMetalError> {
-        api(|| self.edit(|state| Ok(edit(&mut state.bend_radius_override))))
-    }
-
-    /// `bendReliefOverride` (§12.5): the feature-side override (not temporary —
-    /// §5.3/§1.6).
+    /// `bendReliefOverride` (§12.5): the feature's override, a live view.
     #[must_use]
     pub fn bend_relief_override(&self) -> BendReliefOverride {
-        self.record.borrow().state.bend_relief_override.clone()
+        let (read, write) = (self.clone(), self.clone());
+        BendReliefOverride::hosted(OverrideHost::new(
+            move || read.record.borrow().state.bend_relief_override.clone(),
+            move |change| {
+                api(|| {
+                    write.edit(|state| {
+                        change(&mut state.bend_relief_override);
+                        Ok(())
+                    })
+                })
+            },
+        ))
     }
 
-    /// Edits the bend-relief override through the roll-back edit pattern.
-    ///
-    /// # Errors
-    /// As [`Self::edit_bend_radius_override`].
-    pub fn edit_bend_relief_override<R>(
-        &self,
-        edit: impl FnOnce(&mut BendReliefOverride) -> R,
-    ) -> Result<R, SheetMetalError> {
-        api(|| self.edit(|state| Ok(edit(&mut state.bend_relief_override))))
-    }
-
-    /// `twoBendCornerOverride` (§12.5): the feature-side override (not temporary
-    /// — §5.4/§1.6).
+    /// `twoBendCornerOverride` (§12.5): the feature's override, a live view.
     #[must_use]
     pub fn two_bend_corner_override(&self) -> TwoBendCornerOverride {
-        self.record.borrow().state.two_bend_corner_override.clone()
-    }
-
-    /// Edits the two-bend corner override through the roll-back edit pattern.
-    ///
-    /// # Errors
-    /// As [`Self::edit_bend_radius_override`].
-    pub fn edit_two_bend_corner_override<R>(
-        &self,
-        edit: impl FnOnce(&mut TwoBendCornerOverride) -> R,
-    ) -> Result<R, SheetMetalError> {
-        api(|| self.edit(|state| Ok(edit(&mut state.two_bend_corner_override))))
+        let (read, write) = (self.clone(), self.clone());
+        TwoBendCornerOverride::hosted(OverrideHost::new(
+            move || read.record.borrow().state.two_bend_corner_override.clone(),
+            move |change| {
+                api(|| {
+                    write.edit(|state| {
+                        change(&mut state.two_bend_corner_override);
+                        Ok(())
+                    })
+                })
+            },
+        ))
     }
 }
 
