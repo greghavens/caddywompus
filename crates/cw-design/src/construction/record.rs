@@ -853,6 +853,43 @@ impl State {
         }
     }
 
+    /// Fixes the zero-angle frame of an angle plane made without a reference: the line
+    /// (or face axis) direction now and the default zero-angle normal of that direction.
+    /// A recompute then carries that normal with the line instead of choosing it again.
+    pub(crate) fn fix_angle_frame(&self, def: &mut Definition, to_target: Option<&Transform>) {
+        let Definition::Plane(p) = def else {
+            return;
+        };
+        let (line, frame) = match p {
+            PlaneDef::AtAngle {
+                linear,
+                planar: None,
+                frame,
+                ..
+            } => (self.resolve_ref(linear, to_target).and_then(|g| g.line()), frame),
+            PlaneDef::AtAngleOnCurvedFace {
+                face,
+                planar: None,
+                frame,
+                ..
+            } => (
+                match self.resolve_ref(face, to_target) {
+                    Some(Geo::Face { surface, .. }) => surface.axis(),
+                    _ => None,
+                },
+                frame,
+            ),
+            _ => return,
+        };
+        if let Some(line) = line {
+            let d = line.d();
+            *frame = Some(super::definition::AngleFrame {
+                direction: geometry::va(d),
+                normal: geometry::va(compute::default_angle_normal(d)),
+            });
+        }
+    }
+
     /// The values of a definition's slots in internal units.
     pub(crate) fn slot_values(&self, def: &Definition) -> Option<Vec<f64>> {
         def.values()
