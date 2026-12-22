@@ -241,10 +241,14 @@ pub struct Torus {
 
 fn check_torus_radii(major: f64, minor: f64) -> Result<(), GeomError> {
     if !(major.is_finite() && major > 0.0) {
-        return Err(GeomError::InternalValidation("majorRadius must be positive"));
+        return Err(GeomError::InternalValidation(
+            "majorRadius must be positive",
+        ));
     }
     if !(minor.is_finite() && minor > 0.0) {
-        return Err(GeomError::InternalValidation("minorRadius must be positive"));
+        return Err(GeomError::InternalValidation(
+            "minorRadius must be positive",
+        ));
     }
     if !TORUS_ALLOWS_SPINDLE && minor > major {
         return invalid("argument minorRadius is invalid");
