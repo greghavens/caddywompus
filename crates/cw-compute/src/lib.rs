@@ -44,7 +44,7 @@
 //! `transform_points_multi`, `transform_vectors`, `transform_vectors_multi`), `dot`, `cross`,
 //! `normalize` (scales by `1/len` only when `len > 1e-12`, shorter vectors pass through),
 //! `lengths`, `matmul3`/`matmul4`, one `gemm` (`m×k` times `k×n`), `determinant3`/
-//! `determinant4`, `inverse3`/`inverse4` (never failing; singular matrices give non-finite
+//! `determinant4` (upper-left block determinants, as `cw-math`), `inverse3`/`inverse4` (never failing; singular matrices give non-finite
 //! cells), `pair_distances`, `min_distance`, and the NURBS
 //! basis kernels (`find_spans`, `basis_derivatives`).
 //!
@@ -418,7 +418,8 @@ impl Compute {
         }
     }
 
-    /// Determinant of `n` 3×3 matrices into `n` scalars.
+    /// Determinant of `n` 3×3 matrices into `n` scalars: the upper-left 2×2 block, as
+    /// `cw-math`'s `Matrix3::determinant` (see [`cpu::determinant3`]).
     pub fn determinant3(target: Target, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
         match selected.backend {
@@ -441,7 +442,8 @@ impl Compute {
         }
     }
 
-    /// Determinant of `n` 4×4 matrices into `n` scalars.
+    /// Determinant of `n` 4×4 matrices into `n` scalars: the upper-left 3×3 block, as
+    /// `cw-math`'s `Matrix4::determinant` (see [`cpu::determinant4`]).
     pub fn determinant4(target: Target, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
         match selected.backend {
