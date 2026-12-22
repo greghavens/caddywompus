@@ -120,6 +120,7 @@ impl PrefsDialog {
             "API" => self.draft.api = d.api,
             "Compatibility & Troubleshooting" => self.draft.compatibility = d.compatibility,
             "Network" => self.draft.network = d.network,
+            "Design" if self.page == 18 => self.draft.default_units = d.default_units,
             "Design" => self.draft.design = d.design,
             _ => self.draft.general = d.general,
         }
@@ -213,6 +214,11 @@ fn general_page(ui: &mut Ui, p: &mut Preferences, zoom_window_view: &mut bool) -
             .changed()
     });
     let _ = g.set_automatic_recovery_backup_interval(backup);
+    c |= check(
+        ui,
+        "Show Recover Documents on startup",
+        &mut g.is_show_recover_documents_on_startup,
+    );
     let mut orient = g.default_modeling_orientation();
     c |= row(ui, "Default modeling orientation", |ui| {
         combo(ui, "orientation", &mut orient, &[(0, "Y up"), (1, "Z up")])
@@ -383,6 +389,260 @@ fn graphics_page(ui: &mut Ui, p: &mut Preferences) -> bool {
     c
 }
 
+/// The SpaceMouse driver choices: (latest driver, text).
+const SPACE_MOUSE_DRIVERS: [(i32, &str); 2] = [(1, "Latest"), (0, "Legacy")];
+
+fn compatibility_page(ui: &mut Ui, p: &mut Preferences) -> bool {
+    let k = &mut p.compatibility;
+    let mut c = check(
+        ui,
+        "High-DPI Application Scaling",
+        &mut k.is_high_dpi_scaling,
+    );
+    let mut disable = !k.is_accelerated_data_transfer;
+    if check(ui, "Disable data transfer acceleration", &mut disable) {
+        k.is_accelerated_data_transfer = !disable;
+        c = true;
+    }
+    c |= check(
+        ui,
+        "Legacy data transfer compatibility",
+        &mut k.is_compatible_legacy_data_transfer,
+    );
+    c |= check(
+        ui,
+        "Event performance logging",
+        &mut k.is_event_performance_logged,
+    );
+    c |= check(
+        ui,
+        "Cache graphics on document save",
+        &mut k.is_cache_graphics_on_document_save,
+    );
+    let mut driver = i32::from(k.is_use_latest_space_mouse_driver);
+    if row(ui, "SpaceMouse driver", |ui| {
+        combo(ui, "spacemouse", &mut driver, &SPACE_MOUSE_DRIVERS)
+    }) {
+        k.is_use_latest_space_mouse_driver = driver == 1;
+        c = true;
+    }
+    c |= check(
+        ui,
+        "Enforce window parenting for command palettes",
+        &mut k.is_window_parenting_for_palettes_enforced,
+    );
+    c |= check(
+        ui,
+        "Override Chromium GPU Workarounds",
+        &mut k.is_override_gpu_workarounds,
+    );
+    let mut log = k.stored_log_http_bodies();
+    if check(ui, "Log HTTP Request and Response Bodies", &mut log) {
+        k.set_is_log_http_request_and_response_bodies(log);
+        c = true;
+    }
+    let mut scan = k.recover_save_scan_frequency();
+    if row(ui, "Recovery Save Scan Frequency", |ui| {
+        ui.add(egui::DragValue::new(&mut scan).range(1..=u64::from(u32::MAX >> 1)))
+            .changed()
+    }) {
+        let _ = k.set_recover_save_scan_frequency(scan);
+        c = true;
+    }
+    c
+}
+
+/// The Default units for new design choices: (unit system, text).
+const DESIGN_UNIT_SYSTEMS: [(i32, &str); 6] = [
+    (1, "mm"),
+    (2, "cm"),
+    (3, "m"),
+    (4, "in"),
+    (5, "ft"),
+    (0, "Custom"),
+];
+
+/// The custom length units offered, in order.
+const CUSTOM_LENGTHS: [cw_units::DistanceUnits; 10] = {
+    use cw_units::DistanceUnits as D;
+    [
+        D::Millimeter,
+        D::Centimeter,
+        D::Meter,
+        D::Inch,
+        D::Foot,
+        D::Yard,
+        D::Micron,
+        D::Hectometer,
+        D::Mile,
+        D::NauticalMile,
+    ]
+};
+
+/// The custom mass units offered, in order.
+const CUSTOM_MASSES: [cw_units::MassUnits; 6] = {
+    use cw_units::MassUnits as M;
+    [M::Gram, M::Kilogram, M::Pound, M::Ounce, M::Ton, M::Slug]
+};
+
+fn default_units_design_page(ui: &mut Ui, p: &mut Preferences) -> bool {
+    let u = &mut p.default_units;
+    let mut c = false;
+    let mut system = u.default_unit_system() as i32;
+    if row(ui, "Default units for new design", |ui| {
+        combo(ui, "design-units", &mut system, &DESIGN_UNIT_SYSTEMS)
+    }) && let Some(sys) = cw_units::UnitSystem::from_api(system)
+    {
+        let custom = (u.distance_display_units(), u.mass_display_units());
+        *u = cw_design::units::DefaultUnitsPreferences::with_system(sys);
+        if sys == cw_units::UnitSystem::Custom {
+            u.set_distance_display_units(custom.0);
+            u.set_mass_display_units(custom.1);
+        }
+        c = true;
+    }
+    if u.default_unit_system() == cw_units::UnitSystem::Custom {
+        let lengths: Vec<(i32, String)> = CUSTOM_LENGTHS
+            .iter()
+            .map(|d| (*d as i32, d.unit().to_string()))
+            .collect();
+        let items: Vec<(i32, &str)> = lengths.iter().map(|(v, t)| (*v, t.as_str())).collect();
+        let mut length = u.distance_display_units() as i32;
+        if row(ui, "Length", |ui| {
+            combo(ui, "custom-length", &mut length, &items)
+        }) && let Some(d) = cw_units::DistanceUnits::from_api(length)
+        {
+            u.set_distance_display_units(d);
+            c = true;
+        }
+        let masses: Vec<(i32, String)> = CUSTOM_MASSES
+            .iter()
+            .map(|m| (*m as i32, m.unit().to_string()))
+            .collect();
+        let items: Vec<(i32, &str)> = masses.iter().map(|(v, t)| (*v, t.as_str())).collect();
+        let mut mass = u.mass_display_units() as i32;
+        if row(ui, "Mass", |ui| combo(ui, "custom-mass", &mut mass, &items))
+            && let Some(m) = cw_units::MassUnits::from_api(mass)
+        {
+            u.set_mass_display_units(m);
+            c = true;
+        }
+    }
+    c
+}
+
+fn api_page(ui: &mut Ui, p: &mut Preferences) -> bool {
+    let a = &mut p.api;
+    let mut c = check(ui, "Developer Tools", &mut a.is_developer_tools_enabled);
+    let mut port = a.debugging_port();
+    if row(ui, "Debugging Port", |ui| {
+        ui.add(egui::DragValue::new(&mut port).range(0..=65535))
+            .changed()
+    }) {
+        let _ = a.set_debugging_port(port);
+        c = true;
+    }
+    c
+}
+
+/// The PMI standards: stored value and shown name.
+const PMI_STANDARDS: [(&str, &str); 3] = [
+    ("ISOStandard", "ISO"),
+    ("ASMEStandard", "ASME"),
+    ("InferStandard", "Infer from Units"),
+];
+
+/// The general note sizes in order.
+const NOTE_SIZES: [(i32, &str); 4] = [(0, "Small"), (1, "Medium"), (2, "Large"), (3, "Custom")];
+
+fn pmi_page(ui: &mut Ui, p: &mut Preferences) -> bool {
+    let unit = p.default_units.distance_display_units();
+    let decimal_period = p.units.is_period_decimal_point;
+    let one = unit.unit().to_internal(1.0);
+    let m = &mut p.pmi;
+    let mut c = false;
+    // A stored value matching no choice (the default is empty) shows the first choice,
+    // as the product's list does; the empty value still infers the standard.
+    let mut standard = PMI_STANDARDS
+        .iter()
+        .position(|(v, _)| *v == m.standard)
+        .map_or(0, |i| i32::try_from(i).unwrap_or(0));
+    let items: Vec<(i32, &str)> = PMI_STANDARDS
+        .iter()
+        .enumerate()
+        .map(|(i, (_, t))| (i32::try_from(i).unwrap_or(0), *t))
+        .collect();
+    if row(ui, "Default Standard for PMI", |ui| {
+        combo(ui, "pmi-standard", &mut standard, &items)
+    }) && let Some((v, _)) = usize::try_from(standard)
+        .ok()
+        .and_then(|i| PMI_STANDARDS.get(i))
+    {
+        (*v).clone_into(&mut m.standard);
+        c = true;
+    }
+    c |= check(ui, "Use Automatic Size for PMI", &mut m.use_automatic_size);
+    let mut size = m.size_cm / one;
+    let auto = m.use_automatic_size;
+    if row(ui, "Default Size for PMI", |ui| {
+        ui.add_enabled(
+            !auto,
+            egui::DragValue::new(&mut size)
+                .range(0.0..=f64::MAX)
+                .suffix(format!(" {}", unit.unit())),
+        )
+        .changed()
+    }) {
+        m.size_cm = size * one;
+        c = true;
+    }
+    c |= row(ui, "Default Size for General Notes", |ui| {
+        combo(ui, "pmi-note-size", &mut m.general_note_size, &NOTE_SIZES)
+    });
+    let custom = m.general_note_size == 3;
+    c |= row(ui, "Custom Default Size for General Notes", |ui| {
+        ui.add_enabled(
+            custom,
+            egui::DragValue::new(&mut m.custom_general_note_size).range(0.0..=1000.0),
+        )
+        .changed()
+    });
+    let mut tol = m.tolerance_cm / one;
+    if row(ui, "Default Tolerance for PMI", |ui| {
+        ui.add(
+            egui::DragValue::new(&mut tol)
+                .speed(0.01)
+                .range(0.0..=f64::MAX)
+                .suffix(format!(" {}", unit.unit())),
+        )
+        .changed()
+    }) {
+        m.tolerance_cm = tol * one;
+        c = true;
+    }
+    // The product's labels: "0", then "0", the decimal point and the first n digits of
+    // "123456789".
+    let point = if decimal_period { '.' } else { ',' };
+    let precisions: Vec<(i32, String)> = (0..10)
+        .map(|i| {
+            let n = usize::try_from(i).unwrap_or(0);
+            let text = if n == 0 {
+                "0".to_owned()
+            } else {
+                format!("0{point}{}", &"123456789"[..n])
+            };
+            (i, text)
+        })
+        .collect();
+    let items: Vec<(i32, &str)> = precisions.iter().map(|(i, t)| (*i, t.as_str())).collect();
+    c |= row(ui, "Default Precision for PMI", |ui| {
+        combo(ui, "pmi-precision", &mut m.precision, &items)
+    });
+    c |= check(ui, "Default Leading Zero for PMI", &mut m.leading_zero);
+    c |= check(ui, "Default Trailing Zero for PMI", &mut m.trailing_zero);
+    c
+}
+
 fn units_page(ui: &mut Ui, p: &mut Preferences) -> bool {
     let u = &mut p.units;
     let mut c = false;
@@ -466,6 +726,10 @@ impl Shell {
                                     (1, _) => design_page(ui, p, &mut timeline),
                                     (_, "Graphics") => graphics_page(ui, p),
                                     (_, "Unit and Value Display") => units_page(ui, p),
+                                    (_, "Compatibility & Troubleshooting") => compatibility_page(ui, p),
+                                    (_, "API") => api_page(ui, p),
+                                    (18, _) => default_units_design_page(ui, p),
+                                    (2, _) => pmi_page(ui, p),
                                     (_, n) if CLOUD_PAGES.contains(&n) => {
                                         ui.label("These settings belong to the vendor's cloud services, which this application does not use.");
                                         ui.end_row();

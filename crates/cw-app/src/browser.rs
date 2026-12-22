@@ -49,6 +49,8 @@ pub enum NodeKind {
     DocumentSettings,
     /// The units setting.
     Units,
+    /// The design type setting (Part, Assembly or Hybrid Design).
+    DesignType,
     /// The named views folder.
     NamedViews,
     /// A named view.
@@ -144,6 +146,18 @@ pub fn build(design: &Design, document_name: &str, units: &str, named_views: &[S
         "units",
         format!("Units: {units}"),
         NodeKind::Units,
+        None,
+    ));
+    let design_type = match design.design_intent() {
+        cw_design::DesignIntent::Part => "Part Design",
+        cw_design::DesignIntent::Assembly => "Assembly Design",
+        cw_design::DesignIntent::Hybrid => "Hybrid Design",
+    };
+    settings.children.push(Node::new(
+        &settings.key,
+        "type",
+        design_type.to_owned(),
+        NodeKind::DesignType,
         None,
     ));
     node.children.push(settings);

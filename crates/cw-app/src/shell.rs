@@ -197,6 +197,19 @@ impl Prompter for DesktopPrompter {
             == rfd::MessageDialogResult::Yes
     }
 
+    fn close_conflicting_document(&mut self, name: &str) -> bool {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title("Recovery conflicts with open document")
+            .set_description(format!(
+                "The file of {name} is open. Close it so the recovered document can open in \
+                 its place?"
+            ))
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            == rfd::MessageDialogResult::Yes
+    }
+
     fn confirm_delete_recovered(&mut self, names: &[String]) -> bool {
         let (title, text) = if let [one] = names {
             ("Delete recovery document", format!("Delete {one}?"))
@@ -260,6 +273,18 @@ pub struct Shell {
     pub(crate) transition: Option<(Camera, Camera, Option<f64>)>,
     /// The marking menu shows the sketch ring.
     pub(crate) marking_sketch: bool,
+    /// Whether the cursor was over geometry when the marking menu opened.
+    pub(crate) marking_over_geometry: bool,
+    /// The four split viewports, when Multiple Views is on.
+    pub(crate) split_views: Option<crate::canvas::SplitViews>,
+    /// The named views saved per document.
+    pub(crate) saved_views: std::collections::HashMap<DocId, Vec<crate::menu_commands::SavedView>>,
+    /// Change Design Type while open: the chosen type's index.
+    pub(crate) design_type_dialog: Option<usize>,
+    /// The isolated bodies and components per document (selection ids).
+    pub(crate) isolated: std::collections::HashMap<DocId, Vec<String>>,
+    /// The component being renamed and the name typed so far.
+    pub(crate) component_rename: Option<(cw_design::ComponentKey, String)>,
     /// The Preferences dialog while open.
     pub(crate) prefs: Option<crate::prefs_dialog::PrefsDialog>,
     /// The window context while a frame is drawn.
@@ -270,6 +295,16 @@ pub struct Shell {
     pub(crate) recovery_dialog: Option<crate::recovery_ui::RecoveryDialog>,
     /// When the last backup round ran.
     pub(crate) last_backup: Option<std::time::Instant>,
+    /// The ground plane placement (Ground Plane Offset).
+    pub(crate) ground_plane: crate::ground_dialog::GroundPlane,
+    /// The Ground Plane Offset dialog while open.
+    pub(crate) ground_dialog: Option<crate::ground_dialog::GroundPlane>,
+    /// The Change Active Units dialog while open.
+    pub(crate) units_dialog: Option<crate::units_dialog::UnitsDialog>,
+    /// The orbit centre set by Set Orbit Center (none: the camera target).
+    pub(crate) orbit_center: Option<cw_math::Point3>,
+    /// Set Orbit Center waits for a click.
+    pub(crate) picking_orbit_center: bool,
     /// The documents waiting for the Unsaved changes prompt.
     pub(crate) close_prompts: crate::save_prompt::ClosePrompts,
     /// The Grid Settings or Set Increments dialog while open.
@@ -331,6 +366,12 @@ impl Shell {
             canvas: CanvasSettings::default(),
             transition: None,
             marking_sketch: false,
+            marking_over_geometry: false,
+            split_views: None,
+            saved_views: std::collections::HashMap::new(),
+            design_type_dialog: None,
+            isolated: std::collections::HashMap::new(),
+            component_rename: None,
             ctx: None,
             prefs: None,
             recovery: None,
@@ -338,6 +379,11 @@ impl Shell {
             last_backup: None,
             grid_dialog: None,
             close_prompts: crate::save_prompt::ClosePrompts::default(),
+            orbit_center: None,
+            units_dialog: None,
+            ground_plane: crate::ground_dialog::GroundPlane::default(),
+            ground_dialog: None,
+            picking_orbit_center: false,
         }
     }
 
@@ -480,6 +526,7 @@ impl Shell {
                 );
             }
             other if self.run_canvas_command(other, argument) => {}
+            other if self.run_menu_command(other) => {}
             other => {
                 if self.app.definitions.contains(other) {
                     if let Some(doc) = self.app.documents.active_mut() {
@@ -728,6 +775,9 @@ impl Shell {
             .response
             .rect;
         self.grid_dialog_window(&ctx, canvas);
+        self.units_dialog_window(&ctx, canvas);
+        self.ground_dialog_window(&ctx, canvas);
+        self.menu_dialogs(&ctx, canvas);
         self.rename_dialog(&ctx);
         self.preferences_window(&ctx);
         self.recovery_window(&ctx, &mut DesktopPrompter);

@@ -138,7 +138,33 @@ impl Shell {
     /// Opens recovered documents; each one opened is deleted from the recovered list and
     /// backed up again under this session.
     pub(crate) fn recover_entries(&mut self, entries: &[RecoveryEntry]) {
+        self.recover_entries_with(entries, &mut crate::shell::DesktopPrompter);
+    }
+
+    /// As [`Self::recover_entries`], asking `prompter` before closing an open document the
+    /// recovered copy belongs to.
+    pub(crate) fn recover_entries_with(
+        &mut self,
+        entries: &[RecoveryEntry],
+        prompter: &mut dyn Prompter,
+    ) {
         for e in entries {
+            let open = e.original.as_deref().and_then(|path| {
+                self.app
+                    .documents
+                    .iter()
+                    .find(|d| d.doc.path() == Some(path))
+                    .map(crate::documents::OpenDocument::id)
+            });
+            if let Some(doc) = open {
+                if !prompter.close_conflicting_document(&e.name) {
+                    continue;
+                }
+                let r = self.app.close(doc, prompter);
+                if self.report_result("Close", r).is_none() {
+                    continue;
+                }
+            }
             match self.app.recover(e) {
                 Ok(_) => Recovery::delete(e),
                 Err(err) => {
@@ -160,7 +186,7 @@ impl Shell {
         let found = self.recovery.as_ref().and_then(|r| r.recovered_for(path));
         if let Some(entry) = found {
             if prompter.open_recovered_instead(&entry.name) {
-                self.recover_entries(std::slice::from_ref(&entry));
+                self.recover_entries_with(std::slice::from_ref(&entry), prompter);
                 return;
             }
             Recovery::delete(&entry);

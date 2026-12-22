@@ -20,6 +20,8 @@
 
 use std::path::{Path, PathBuf};
 
+use cw_design::units::DefaultUnitsPreferences;
+use cw_units::{DistanceUnits, MassUnits, UnitSystem};
 use serde_json::{Map, Value, json};
 
 use crate::error::{AppError, AppResult, api};
@@ -966,6 +968,13 @@ impl CompatibilityPreferences {
         false
     }
 
+    /// The stored Log HTTP Request and Response Bodies option (what the Preferences page
+    /// shows).
+    #[must_use]
+    pub const fn stored_log_http_bodies(&self) -> bool {
+        self.log_http_bodies
+    }
+
     /// `isLogHTTPRequestAndResponseBodies` setter: stores the option.
     pub fn set_is_log_http_request_and_response_bodies(&mut self, on: bool) -> bool {
         self.log_http_bodies = on;
@@ -1085,6 +1094,109 @@ impl ProductUsageData {
     }
 }
 
+/// The PMI preferences (Preferences → General → Design → PMI): the defaults new PMI
+/// takes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PmiPreferences {
+    /// Default Standard for PMI: `ISOStandard`, `ASMEStandard` or `InferStandard`; empty
+    /// (the default) picks no standard, which infers it from the units.
+    pub standard: String,
+    /// Use Automatic Size for PMI.
+    pub use_automatic_size: bool,
+    /// Default Size for PMI (cm).
+    pub size_cm: f64,
+    /// Default Size for General Notes: 0 Small, 1 Medium, 2 Large, 3 Custom.
+    pub general_note_size: i32,
+    /// Custom Default Size for General Notes (0 to 1000).
+    pub custom_general_note_size: f64,
+    /// Default Tolerance for PMI (cm).
+    pub tolerance_cm: f64,
+    /// Default Precision for PMI: decimal places, 0 to 9.
+    pub precision: i32,
+    /// Default Leading Zero for PMI.
+    pub leading_zero: bool,
+    /// Default Trailing Zero for PMI.
+    pub trailing_zero: bool,
+}
+
+impl Default for PmiPreferences {
+    fn default() -> Self {
+        Self {
+            standard: String::new(),
+            use_automatic_size: true,
+            size_cm: 0.5,
+            general_note_size: 1,
+            custom_general_note_size: 50.0,
+            tolerance_cm: 0.01,
+            precision: 3,
+            leading_zero: true,
+            trailing_zero: false,
+        }
+    }
+}
+
+impl PmiPreferences {
+    fn to_json(&self) -> Value {
+        json!({
+            "DefaultDrawingStandard": self.standard,
+            "UseAutoAnnotationSize": self.use_automatic_size,
+            "DefaultAnnotationSize": self.size_cm,
+            "DefaultGeneralNoteSizeOption": self.general_note_size,
+            "DefaultGeneralNoteCustomSize": self.custom_general_note_size,
+            "DefaultAnnotationTolerance": self.tolerance_cm,
+            "DefaultAnnotationPrecision": self.precision,
+            "DefaultAnnotationLeadingZero": self.leading_zero,
+            "DefaultAnnotationTrailingZero": self.trailing_zero,
+        })
+    }
+
+    fn read_json(&mut self, m: &Map<String, Value>) {
+        if let Some(v) = m.get("DefaultDrawingStandard").and_then(Value::as_str)
+            && ["", "ISOStandard", "ASMEStandard", "InferStandard"].contains(&v)
+        {
+            v.clone_into(&mut self.standard);
+        }
+        if let Some(v) = get_bool(m, "UseAutoAnnotationSize") {
+            self.use_automatic_size = v;
+        }
+        if let Some(v) = m.get("DefaultAnnotationSize").and_then(Value::as_f64)
+            && v > 0.0
+        {
+            self.size_cm = v;
+        }
+        if let Some(v) = m
+            .get("DefaultGeneralNoteSizeOption")
+            .and_then(Value::as_i64)
+            && (0..=3).contains(&v)
+        {
+            self.general_note_size = i32::try_from(v).unwrap_or(1);
+        }
+        if let Some(v) = m
+            .get("DefaultGeneralNoteCustomSize")
+            .and_then(Value::as_f64)
+            && (0.0..=1000.0).contains(&v)
+        {
+            self.custom_general_note_size = v;
+        }
+        if let Some(v) = m.get("DefaultAnnotationTolerance").and_then(Value::as_f64)
+            && v >= 0.0
+        {
+            self.tolerance_cm = v;
+        }
+        if let Some(v) = m.get("DefaultAnnotationPrecision").and_then(Value::as_i64)
+            && (0..=9).contains(&v)
+        {
+            self.precision = i32::try_from(v).unwrap_or(3);
+        }
+        if let Some(v) = get_bool(m, "DefaultAnnotationLeadingZero") {
+            self.leading_zero = v;
+        }
+        if let Some(v) = get_bool(m, "DefaultAnnotationTrailingZero") {
+            self.trailing_zero = v;
+        }
+    }
+}
+
 /// `Preferences`: every preference group of the application.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
@@ -1106,6 +1218,12 @@ pub struct Preferences {
     pub is_layout_grid_lock_enabled: bool,
     /// The design product's preferences (`productPreferences.itemByName("Design")`).
     pub design: cw_design::preferences::ProductPreferences,
+    /// Default Units → Design: the units of new designs.
+    pub default_units: DefaultUnitsPreferences,
+    /// The layout grid and move increments.
+    pub grid: GridPreferences,
+    /// The PMI defaults.
+    pub pmi: PmiPreferences,
 }
 
 impl Default for Preferences {
@@ -1120,8 +1238,192 @@ impl Default for Preferences {
             usage: ProductUsageData,
             is_layout_grid_lock_enabled: true,
             design: cw_design::preferences::ProductPreferences::default(),
+            default_units: DefaultUnitsPreferences::default(),
+            grid: GridPreferences::default(),
+            pmi: PmiPreferences::default(),
         }
     }
+}
+
+/// The units the grid and increment settings are kept for, in order: millimetre,
+/// centimetre, metre, inch, foot, mil.
+pub const GRID_UNITS: [DistanceUnits; 6] = [
+    DistanceUnits::Millimeter,
+    DistanceUnits::Centimeter,
+    DistanceUnits::Meter,
+    DistanceUnits::Inch,
+    DistanceUnits::Foot,
+    DistanceUnits::Mil,
+];
+
+/// The JSON key suffixes of [`GRID_UNITS`].
+const GRID_UNIT_KEYS: [&str; 6] = ["MM", "CM", "M", "IN", "FT", "MIL"];
+
+/// The layout grid and move increment settings (Grid Settings and Set Increments). The
+/// fixed grid's spacing and subdivisions and the fixed distance increment are kept for each
+/// of [`GRID_UNITS`] and shown in the active design's length unit; any other unit uses
+/// the fallback values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridPreferences {
+    /// The adaptive grid (false: the fixed grid).
+    pub adaptive_grid: bool,
+    /// Reference numbers show on the grid.
+    pub reference_numbers: bool,
+    /// Fixed increments (false: adaptive).
+    pub fixed_increments: bool,
+    /// The fixed rotation increment, degrees.
+    pub angle_increment: f64,
+    spacing: [f64; 6],
+    subdivisions: [u32; 6],
+    distance_increment: [f64; 6],
+}
+
+impl Default for GridPreferences {
+    fn default() -> Self {
+        Self {
+            adaptive_grid: true,
+            reference_numbers: true,
+            fixed_increments: false,
+            angle_increment: 5.0,
+            spacing: [250.0, 25.0, 0.25, 5.0, 0.5, 5000.0],
+            subdivisions: [5; 6],
+            distance_increment: [5.0, 0.5, 0.05, 0.5, 0.05, 5.0],
+        }
+    }
+}
+
+/// The fixed grid spacing, subdivisions and distance increment for a unit without stored
+/// values.
+pub const GRID_FALLBACK: (f64, u32, f64) = (100.0, 10, 5.0);
+
+fn grid_slot(unit: DistanceUnits) -> Option<usize> {
+    GRID_UNITS.iter().position(|u| *u == unit)
+}
+
+impl GridPreferences {
+    /// The fixed grid's major spacing in `unit`.
+    #[must_use]
+    pub fn spacing(&self, unit: DistanceUnits) -> f64 {
+        grid_slot(unit).map_or(GRID_FALLBACK.0, |i| self.spacing[i])
+    }
+
+    /// The fixed grid's minor subdivisions for `unit`.
+    #[must_use]
+    pub fn subdivisions(&self, unit: DistanceUnits) -> u32 {
+        grid_slot(unit).map_or(GRID_FALLBACK.1, |i| self.subdivisions[i])
+    }
+
+    /// The fixed distance increment in `unit`.
+    #[must_use]
+    pub fn distance_increment(&self, unit: DistanceUnits) -> f64 {
+        grid_slot(unit).map_or(GRID_FALLBACK.2, |i| self.distance_increment[i])
+    }
+
+    /// Sets the fixed grid for `unit` (ignored for a unit without stored values).
+    pub fn set_fixed_grid(&mut self, unit: DistanceUnits, spacing: f64, subdivisions: u32) {
+        if let Some(i) = grid_slot(unit) {
+            self.spacing[i] = spacing.max(0.0);
+            self.subdivisions[i] = subdivisions.max(1);
+        }
+    }
+
+    /// Sets the fixed distance increment for `unit` (ignored for a unit without stored
+    /// values).
+    pub fn set_distance_increment(&mut self, unit: DistanceUnits, value: f64) {
+        if let Some(i) = grid_slot(unit)
+            && value > 0.0
+        {
+            self.distance_increment[i] = value;
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let mut m = Map::new();
+        m.insert("isAdaptiveGrid".into(), json!(self.adaptive_grid));
+        m.insert(
+            "isGridReferenceNumbersShown".into(),
+            json!(self.reference_numbers),
+        );
+        m.insert("isFixedIncrements".into(), json!(self.fixed_increments));
+        m.insert("fixedAngleIncrement".into(), json!(self.angle_increment));
+        for (i, k) in GRID_UNIT_KEYS.iter().enumerate() {
+            m.insert(format!("fixedGridSpacingIn{k}"), json!(self.spacing[i]));
+            m.insert(
+                format!("fixedGridSubdivisions{k}"),
+                json!(self.subdivisions[i]),
+            );
+            m.insert(
+                format!("fixedDistanceIncrement{k}"),
+                json!(self.distance_increment[i]),
+            );
+        }
+        Value::Object(m)
+    }
+
+    fn read_json(&mut self, m: &Map<String, Value>) {
+        if let Some(v) = get_bool(m, "isAdaptiveGrid") {
+            self.adaptive_grid = v;
+        }
+        if let Some(v) = get_bool(m, "isGridReferenceNumbersShown") {
+            self.reference_numbers = v;
+        }
+        if let Some(v) = get_bool(m, "isFixedIncrements") {
+            self.fixed_increments = v;
+        }
+        if let Some(v) = m.get("fixedAngleIncrement").and_then(Value::as_f64)
+            && v > 0.0
+        {
+            self.angle_increment = v;
+        }
+        for (i, k) in GRID_UNIT_KEYS.iter().enumerate() {
+            if let Some(v) = m
+                .get(&format!("fixedGridSpacingIn{k}"))
+                .and_then(Value::as_f64)
+                && v >= 0.0
+            {
+                self.spacing[i] = v;
+            }
+            if let Some(v) = m
+                .get(&format!("fixedGridSubdivisions{k}"))
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                && v >= 1
+            {
+                self.subdivisions[i] = v;
+            }
+            if let Some(v) = m
+                .get(&format!("fixedDistanceIncrement{k}"))
+                .and_then(Value::as_f64)
+                && v > 0.0
+            {
+                self.distance_increment[i] = v;
+            }
+        }
+    }
+}
+
+fn default_units_json(u: &DefaultUnitsPreferences) -> Value {
+    json!({
+        "defaultUnitSystem": u.default_unit_system() as i32,
+        "distanceDisplayUnits": u.distance_display_units() as i32,
+        "massDisplayUnits": u.mass_display_units() as i32,
+    })
+}
+
+fn read_default_units(m: &Map<String, Value>) -> DefaultUnitsPreferences {
+    let system = get_i32(m, "defaultUnitSystem")
+        .and_then(UnitSystem::from_api)
+        .unwrap_or(cw_design::units::DEFAULT_NEW_DESIGN_SYSTEM);
+    let mut u = DefaultUnitsPreferences::with_system(system);
+    if system == UnitSystem::Custom {
+        if let Some(d) = get_i32(m, "distanceDisplayUnits").and_then(DistanceUnits::from_api) {
+            u.set_distance_display_units(d);
+        }
+        if let Some(w) = get_i32(m, "massDisplayUnits").and_then(MassUnits::from_api) {
+            u.set_mass_display_units(w);
+        }
+    }
+    u
 }
 
 /// The name of the options file in the configuration folder.
@@ -1242,6 +1544,9 @@ impl Preferences {
                 "isWindowParentingForPalettesEnforced": self.compatibility.is_window_parenting_for_palettes_enforced,
             },
             "grid": { "isLayoutGridLockEnabled": self.is_layout_grid_lock_enabled },
+            "gridSettings": self.grid.to_json(),
+            "pmi": self.pmi.to_json(),
+            "defaultUnits": default_units_json(&self.default_units),
             "network": { "networkProxySetting": self.network.proxy_setting },
         })
     }
@@ -1514,6 +1819,11 @@ impl Preferences {
             "isLayoutGridLockEnabled",
             p.is_layout_grid_lock_enabled
         );
+        p.grid.read_json(section("gridSettings"));
+        p.pmi.read_json(section("pmi"));
+        if value.get("defaultUnits").is_some() {
+            p.default_units = read_default_units(section("defaultUnits"));
+        }
         p
     }
 

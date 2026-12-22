@@ -92,6 +92,11 @@ pub trait Prompter {
     fn open_recovered_instead(&mut self, _name: &str) -> bool {
         false
     }
+    /// Asked when a recovered document's file is open: true closes the open document so
+    /// the recovered one can open on its file.
+    fn close_conflicting_document(&mut self, _name: &str) -> bool {
+        false
+    }
     /// Asked before recovered documents are deleted.
     fn confirm_delete_recovered(&mut self, _names: &[String]) -> bool {
         true
@@ -126,6 +131,9 @@ pub struct OpenDocument {
     pub selection: Selections,
     /// Opened from a recovery backup and not saved since.
     pub recovered: bool,
+    /// The file a recovered copy came from, when it could not be reopened there: its
+    /// first save writes to that file instead of asking.
+    pub recovered_from: Option<std::path::PathBuf>,
     steps: Vec<Step>,
     redo_steps: Vec<Step>,
 }
@@ -164,6 +172,7 @@ impl OpenDocument {
             scene,
             selection: Selections::new(),
             recovered: false,
+            recovered_from: None,
             steps: Vec::new(),
             redo_steps: Vec::new(),
         }

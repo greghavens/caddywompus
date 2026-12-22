@@ -198,13 +198,14 @@ impl std::fmt::Debug for Application {
     }
 }
 
-fn new_design_of(direct: bool) -> Design {
+fn new_design_of(direct: bool, units: cw_design::units::DefaultUnitsPreferences) -> Design {
     Design::new(NewDesignOptions {
         design_type: if direct {
             DesignType::Direct
         } else {
             DesignType::Parametric
         },
+        units,
         ..NewDesignOptions::default()
     })
 }
@@ -266,7 +267,10 @@ impl Application {
     /// A new design with the default design type of the design preferences.
     #[must_use]
     pub fn new_design_value(&self) -> Design {
-        new_design_of(self.new_designs_are_direct())
+        new_design_of(
+            self.new_designs_are_direct(),
+            self.preferences.default_units,
+        )
     }
 
     /// File → New Design: a new design, made active in the Design workspace.
@@ -315,14 +319,29 @@ impl Application {
         })
     }
 
-    /// Opens a recovered document as a new, unsaved document named as it was.
+    /// Opens a recovered document, named as it was: on its own file when that file still
+    /// exists and is not open (saving writes a new version there), otherwise unsaved.
     ///
     /// # Errors
     /// The design layer's error when the backup cannot be read.
     pub fn recover(&mut self, entry: &crate::recovery::RecoveryEntry) -> AppResult<DocId> {
         api(|| {
-            let doc = crate::recovery::Recovery::load(entry)?;
+            let mut doc = crate::recovery::Recovery::load(entry)?;
+            // A recovered copy of a file opens on that file, so saving it writes a new
+            // version there; a file that is gone or already open leaves it unsaved.
+            if let Some(path) = entry.original.as_deref()
+                && path.is_file()
+                && !self.documents.iter().any(|d| d.doc.path() == Some(path))
+                && let Ok(mut on_file) = cw_design::Document::open(path)
+            {
+                std::mem::swap(on_file.design_mut(), doc.design_mut());
+                doc = on_file;
+            }
+            let reopened = doc.path().is_some();
             let id = self.documents.add_recovered(doc, &entry.name);
+            if !reopened && let Some(d) = self.documents.get_mut(id) {
+                d.recovered_from.clone_from(&entry.original);
+            }
             self.sync_workspace();
             Ok(id)
         })
@@ -361,9 +380,12 @@ impl Application {
                 return self.documents.save(id, description);
             }
             let name = d.name().to_owned();
-            let path = prompter
-                .save_path(&name)
-                .ok_or_else(|| AppError::bad_call("the save was cancelled"))?;
+            let path = match d.recovered_from.clone() {
+                Some(original) => original,
+                None => prompter
+                    .save_path(&name)
+                    .ok_or_else(|| AppError::bad_call("the save was cancelled"))?,
+            };
             self.save_as(id, &path, description)
         })
     }
@@ -390,9 +412,10 @@ impl Application {
         api(|| {
             let creation = self.documents.get(id).map(|d| d.creation_id().to_owned());
             let direct = self.new_designs_are_direct();
+            let units = self.preferences.default_units;
             let first = self
                 .documents
-                .close(id, true, prompter, &move || new_design_of(direct))?;
+                .close(id, true, prompter, &move || new_design_of(direct, units))?;
             if let (Some(path), Some(cid)) = (first, creation) {
                 let name = path
                     .file_stem()

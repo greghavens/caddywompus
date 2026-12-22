@@ -110,9 +110,57 @@ pub const CAMERA_TEXT: [&str; 3] = [
 /// The graphics presets in menu order.
 pub const PRESET_TEXT: [&str; 3] = ["Performance", "Quality", "Custom"];
 
+/// The four viewports of Multiple Views, in quadrant order: top left, top right, bottom
+/// left, bottom right. The active quadrant uses the document's camera; the others keep
+/// theirs here.
+#[derive(Clone, Debug)]
+pub struct SplitViews {
+    /// The cameras of the quadrants (the active one is a stale copy).
+    pub cameras: [Camera; 4],
+    /// The active quadrant.
+    pub active: usize,
+}
+
+impl SplitViews {
+    /// The default split of `current`: Top at the top left, the current view at the top
+    /// right (active), Front at the bottom left and Right at the bottom right, the three
+    /// fixed views orthographic and fitted like the current one.
+    #[must_use]
+    pub fn new(current: Camera, scene: &SceneOrientation) -> Self {
+        let fixed = |v: ViewOrientation| {
+            let mut c = current;
+            c.set_view_orientation(v, scene);
+            c.camera_type = CameraType::Orthographic;
+            c
+        };
+        Self {
+            cameras: [
+                fixed(ViewOrientation::Top),
+                current,
+                fixed(ViewOrientation::Front),
+                fixed(ViewOrientation::Right),
+            ],
+            active: 1,
+        }
+    }
+
+    /// The quadrant rectangles of `canvas`, split by a one-pixel divider.
+    #[must_use]
+    pub fn rects(canvas: Rect) -> [Rect; 4] {
+        let c = canvas.center();
+        let gap = 0.5;
+        [
+            Rect::from_min_max(canvas.min, pos2(c.x - gap, c.y - gap)),
+            Rect::from_min_max(pos2(c.x + gap, canvas.min.y), pos2(canvas.max.x, c.y - gap)),
+            Rect::from_min_max(pos2(canvas.min.x, c.y + gap), pos2(c.x - gap, canvas.max.y)),
+            Rect::from_min_max(pos2(c.x + gap, c.y + gap), canvas.max),
+        ]
+    }
+}
+
 /// The canvas settings the navigation bar menus change.
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CanvasSettings {
     /// The layout grid shows.
     pub layout_grid: bool,
@@ -124,20 +172,6 @@ pub struct CanvasSettings {
     pub hidden_objects: Vec<String>,
     /// Viewports are synchronized.
     pub synchronize_views: bool,
-    /// Grid Settings: the adaptive grid (false: the fixed grid).
-    pub adaptive_grid: bool,
-    /// Grid Settings: the fixed grid's major spacing, mm.
-    pub grid_spacing_mm: f64,
-    /// Grid Settings: the fixed grid's minor subdivisions.
-    pub grid_subdivisions: u32,
-    /// Grid Settings: reference numbers show on the grid.
-    pub grid_reference_numbers: bool,
-    /// Set Increments: fixed increments (false: adaptive).
-    pub fixed_increments: bool,
-    /// Set Increments: the linear increment, mm.
-    pub linear_increment_mm: f64,
-    /// Set Increments: the rotation increment, degrees.
-    pub rotation_increment_deg: f64,
 }
 
 impl Default for CanvasSettings {
@@ -148,13 +182,6 @@ impl Default for CanvasSettings {
             incremental_move: false,
             hidden_objects: Vec::new(),
             synchronize_views: true,
-            adaptive_grid: true,
-            grid_spacing_mm: 250.0,
-            grid_subdivisions: 5,
-            grid_reference_numbers: true,
-            fixed_increments: false,
-            linear_increment_mm: 5.0,
-            rotation_increment_deg: 5.0,
         }
     }
 }
@@ -336,30 +363,181 @@ pub const SKETCH_RING: [&str; 8] = [
 /// The Design workspace canvas context list in order: command ids, `-` between groups.
 const CONTEXT_LIST: &str = include_str!("../data/context-list.txt");
 
-/// The context-list commands that apply with nothing selected.
-const IDLE_CONTEXT_IDS: [&str; 10] = [
-    "PanCommand",
-    "ZoomCommand",
-    "ConstrainedOrbitCommand",
-    "SetOrbitCenterCommand",
-    "ResetOrbitCenterCommand",
-    "PasteCommand",
-    "ShowAllComponentsCmd",
-    "ShowAllBodiesCmd",
-    "UnisolateAllCmd",
-    "FusionChangeActiveUnitsCommand",
-];
+/// Where a right-click menu was opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuSource {
+    /// The canvas (the marking menu's context list).
+    Canvas,
+    /// A browser node.
+    Browser,
+    /// A timeline item.
+    Timeline,
+}
 
-/// The context-list commands added while something is selected.
-const SELECTION_CONTEXT_IDS: [&str; 2] = ["FusionDeleteCommand", "VisibilityToggleCmd"];
+/// What a right-click menu is opened on: each context-list command decides from this
+/// whether it is offered, as the product's commands do when the menu opens.
+#[derive(Clone, Debug)]
+pub struct MenuContext {
+    /// Where the menu was opened.
+    pub source: MenuSource,
+    /// The categories of each selected entity (filter names, most specific first).
+    pub picks: Vec<Vec<String>>,
+    /// Whether the cursor was over geometry when the canvas menu opened.
+    pub over_geometry: bool,
+    /// Whether the design is in direct modeling (no history).
+    pub direct_modeling: bool,
+    /// Whether the design is a part design.
+    pub part_design: bool,
+    /// Whether an occurrence among the picks is the active edit target.
+    pub active_picked: bool,
+    /// Whether the picked timeline item is suppressed.
+    pub suppressed: bool,
+    /// Whether the picked timeline item is a group.
+    pub group: bool,
+    /// Whether the menu is for the units setting.
+    pub units: bool,
+    /// Whether the menu is for the design type setting.
+    pub design_type: bool,
+    /// Whether the menu is for the named views folder.
+    pub named_views: bool,
+    /// Whether anything is isolated.
+    pub anything_isolated: bool,
+    /// Whether a picked body or component is isolated.
+    pub isolated_picked: bool,
+}
 
-/// The canvas context list's groups: the applicable commands in the list's order, split
-/// where the list has separators, empty groups dropped.
+impl MenuContext {
+    /// A context opened at `source` on nothing in particular.
+    #[must_use]
+    pub const fn new(source: MenuSource) -> Self {
+        Self {
+            source,
+            picks: Vec::new(),
+            over_geometry: false,
+            direct_modeling: false,
+            part_design: false,
+            active_picked: false,
+            suppressed: false,
+            group: false,
+            units: false,
+            design_type: false,
+            named_views: false,
+            anything_isolated: false,
+            isolated_picked: false,
+        }
+    }
+
+    fn any(&self, category: &str) -> bool {
+        self.picks.iter().any(|p| p.iter().any(|c| c == category))
+    }
+
+    fn any_planar_solid_face(&self) -> bool {
+        self.picks
+            .iter()
+            .any(|p| p.iter().any(|c| c == "Faces") && p.iter().any(|c| c == "SolidFaces"))
+    }
+
+    /// Whether the context-list command `id` is offered: each rule is the one the
+    /// product's command applies when a menu opens.
+    #[must_use]
+    pub fn applies(&self, id: &str) -> bool {
+        let picked = !self.picks.is_empty();
+        let canvas = self.source == MenuSource::Canvas;
+        let deletable = picked && !self.units && !self.design_type;
+        match id {
+            "PanCommand" | "ZoomCommand" => canvas && !picked,
+            "ConstrainedOrbitCommand" | "SetOrbitCenterCommand" | "ResetOrbitCenterCommand" => {
+                canvas && !self.over_geometry
+            }
+            "Extrude" => self.any("PlanarFaces") || self.any("Profiles"),
+            "SketchCreate" => self.any("ConstructionPlanes") || self.any("PlanarFaces"),
+            "FusionChamferCommand" => self.any("Edges"),
+            "FusionShellBodyCommand" => self.any_planar_solid_face() || self.any("SolidFaces"),
+            "FusionActivateLocalCompCmd" => self.any("Occurrences") && !self.active_picked,
+            "NewAssemblyFromPartCommand" => self.part_design,
+            "CreateSelectionGroupCmd" | "FusionPropertiesCommand" => deletable,
+            "FusionDeleteCommand" => deletable,
+            "SoftDeleteCommand" => deletable && !self.direct_modeling,
+            "IsolateCmd" => {
+                (self.any("Bodies") || self.any("Occurrences")) && !self.isolated_picked
+            }
+            "UnisolateCmd" => self.isolated_picked,
+            "UnisolateAllCmd" => self.anything_isolated,
+            "AppearanceCommand" => {
+                self.any("Occurrences") || self.any("Bodies") || self.any("Faces")
+            }
+            "SketchActivate" => self.any("Sketches") && !self.direct_modeling,
+            "FusionRollCommand" => self.any("Features"),
+            "FusionSuppressCommand" => self.any("Features") && !self.suppressed,
+            "FusionUnsuppressCommand" => self.any("Features") && self.suppressed,
+            "FusionCreateGroupFeatureCommand" => self.any("Features") && !self.group,
+            "FusionExpandGroupFeatureCommand" => self.any("Features") && self.group,
+            "FusionEditFeatureCommand" | "FusionRenameTimelineEntryCommand" => {
+                self.source == MenuSource::Timeline
+            }
+            "FusionChangeDesignDocTypeCmd" => self.design_type,
+            "FusionChangeActiveUnitsCommand" => self.units,
+            "AddNamedViewCommand" => self.named_views,
+            "VisibilityToggleCmd"
+            | "SelectabilityToggleCmd"
+            | "CopyCommand"
+            | "CutCommand"
+            | "FindInWindow" => deletable && !self.any("Features"),
+            "ShowAllComponentsCmd" | "ShowAllBodiesCmd" => self.any("Occurrences"),
+            "LookAtCommand" => self.any("Sketches") || self.any("ConstructionPlanes"),
+            "FindInBrowser" => picked && self.source != MenuSource::Browser,
+            "FusionFindInTimeline" => {
+                (self.any("Sketches") || self.any("Features"))
+                    && self.source != MenuSource::Timeline
+            }
+            "RenameBrowserCmd" => self.source == MenuSource::Browser && deletable,
+            _ => false,
+        }
+    }
+}
+
+/// The canvas context list's groups for `ctx`.
 #[must_use]
-pub fn context_groups(has_selection: bool) -> Vec<Vec<&'static str>> {
-    let applies = |id: &str| {
-        IDLE_CONTEXT_IDS.contains(&id) || (has_selection && SELECTION_CONTEXT_IDS.contains(&id))
-    };
+pub fn context_groups(ctx: &MenuContext) -> Vec<Vec<&'static str>> {
+    context_menu(&|id: &str| ctx.applies(id))
+}
+
+/// A menu context at `source` for `design` with nothing picked yet.
+#[must_use]
+pub fn design_context(design: &cw_design::Design, source: MenuSource) -> MenuContext {
+    let mut ctx = MenuContext::new(source);
+    ctx.direct_modeling = design.design_type() == cw_design::DesignType::Direct;
+    ctx.part_design = design.design_intent() == cw_design::DesignIntent::Part;
+    ctx
+}
+
+/// The menu context of a browser node: `base` with the node's entity picked, or the
+/// setting or folder it stands for.
+#[must_use]
+pub fn browser_context(
+    base: &MenuContext,
+    kind: &NodeKind,
+    entity: Option<&crate::selection::EntityRef>,
+) -> MenuContext {
+    let mut ctx = base.clone();
+    match kind {
+        NodeKind::Units => ctx.units = true,
+        NodeKind::DesignType => ctx.design_type = true,
+        NodeKind::NamedViews => ctx.named_views = true,
+        NodeKind::Document(_) => ctx.picks.push(vec!["Occurrences".to_owned()]),
+        _ => {}
+    }
+    if let Some(e) = entity {
+        ctx.picks.push(e.categories().to_vec());
+    }
+    ctx
+}
+
+/// A right-click menu from the context list: the commands `applies` accepts, in the list's
+/// order, split where the list has separators, empty groups dropped. The canvas, the
+/// browser and the timeline all draw their menus from the one list.
+#[must_use]
+pub fn context_menu(applies: &dyn Fn(&str) -> bool) -> Vec<Vec<&'static str>> {
     let mut groups: Vec<Vec<&'static str>> = vec![Vec::new()];
     let mut seen = std::collections::BTreeSet::new();
     for line in CONTEXT_LIST.lines().filter(|l| !l.starts_with('#')) {
@@ -539,14 +717,30 @@ impl Shell {
                 _ => self.canvas.snap_to_grid = !self.canvas.snap_to_grid,
             },
             "DefineGridCmd" => {
+                let unit = crate::grid_dialogs::active_unit(self);
                 self.grid_dialog = Some(crate::grid_dialogs::GridDialog::Grid(
-                    crate::grid_dialogs::GridValues::of(&self.canvas),
+                    crate::grid_dialogs::GridValues::of(&self.app.preferences.grid, unit),
                 ));
             }
             "SetSnapValueCmd" => {
+                let unit = crate::grid_dialogs::active_unit(self);
                 self.grid_dialog = Some(crate::grid_dialogs::GridDialog::Increments(
-                    crate::grid_dialogs::GridValues::of(&self.canvas),
+                    crate::grid_dialogs::GridValues::of(&self.app.preferences.grid, unit),
                 ));
+            }
+            "FusionChangeActiveUnitsCommand" | "ChangeActiveUnitsCommand" => {
+                self.open_units_dialog();
+            }
+            "GroundPlaneOffsetCommand" => {
+                self.ground_dialog = Some(self.ground_plane);
+            }
+            "SetOrbitCenterCommand" => {
+                self.picking_orbit_center = true;
+                self.status = "Click the point to orbit about".to_owned();
+            }
+            "ResetOrbitCenterCommand" => {
+                self.orbit_center = None;
+                self.picking_orbit_center = false;
             }
             "ToggleIncrementalMoveCmd" => {
                 self.canvas.incremental_move = !self.canvas.incremental_move;
@@ -554,7 +748,21 @@ impl Shell {
             "SplitViewWindowSyncCommand" => {
                 self.canvas.synchronize_views = !self.canvas.synchronize_views;
             }
-            "SingleViewCmd" | "SplitViewResetCmd" => {}
+            "MultiViewCmd" => {
+                if self.split_views.is_none()
+                    && let Some(d) = self.app.documents.active()
+                {
+                    self.split_views = Some(SplitViews::new(d.camera, &d.scene));
+                }
+            }
+            "SingleViewCmd" => self.split_views = None,
+            "SplitViewResetCmd" => {
+                if self.split_views.is_some()
+                    && let Some(d) = self.app.documents.active()
+                {
+                    self.split_views = Some(SplitViews::new(d.camera, &d.scene));
+                }
+            }
             "NamedViewCommand" => {
                 let view = match arg {
                     "TOP" => Some(ViewOrientation::Top),
@@ -562,14 +770,16 @@ impl Shell {
                     "RIGHT" => Some(ViewOrientation::Right),
                     _ => None,
                 };
+                let saved = self.saved_view(arg);
                 if let Some(d) = self.app.documents.active() {
-                    let to = match view {
-                        Some(v) => {
+                    let to = match (view, saved) {
+                        (_, Some(c)) => c,
+                        (Some(v), None) => {
                             let mut c = d.camera;
                             c.set_view_orientation(v, &d.scene);
                             c
                         }
-                        None => d.home,
+                        (None, None) => d.home,
                     };
                     self.transition_to(to);
                 }
@@ -644,6 +854,21 @@ impl Shell {
         }
     }
 
+    /// The menu context at `source` for the active design and its selection.
+    pub(crate) fn menu_context(&self, source: MenuSource) -> MenuContext {
+        let Some(d) = self.app.documents.active() else {
+            return MenuContext::new(source);
+        };
+        let mut ctx = design_context(d.design(), source);
+        (ctx.anything_isolated, ctx.isolated_picked) = self.isolation_state();
+        ctx.picks = d
+            .selection
+            .iter()
+            .map(|s| s.entity.categories().to_vec())
+            .collect();
+        ctx
+    }
+
     fn look_at_selection(&mut self) {
         let Some(d) = self.app.documents.active() else {
             return;
@@ -684,8 +909,8 @@ impl Shell {
     /// The canvas: background, grid, geometry and highlights, then what floats over it.
     pub(crate) fn canvas(&mut self, ui: &mut Ui) {
         let mut acts = Vec::new();
-        let canvas = ui.max_rect();
-        self.viewport(ui, canvas);
+        let full = ui.max_rect();
+        let canvas = self.split_viewports(ui, full);
         let inner = canvas.shrink(size::CANVAS_PADDING);
         if self.chrome.browser {
             self.browser_palette(ui, inner);
@@ -697,6 +922,48 @@ impl Shell {
         self.message_tray(ui, inner);
         self.marking_menu(ui, &mut acts);
         self.apply(acts);
+    }
+
+    /// Draws the viewports: the whole canvas, or with Multiple Views the inactive
+    /// quadrants first and the active one last (it keeps the interaction state). Returns
+    /// the active viewport's rectangle, where the view cube and menus go.
+    fn split_viewports(&mut self, ui: &mut Ui, canvas: Rect) -> Rect {
+        let Some(mut split) = self.split_views.take() else {
+            self.viewport(ui, canvas, 0);
+            return canvas;
+        };
+        let rects = SplitViews::rects(canvas);
+        ui.painter()
+            .rect_filled(canvas, 0.0, self.pal.divider_strong);
+        for (i, r) in rects.iter().enumerate() {
+            if i == split.active {
+                continue;
+            }
+            let Some(d) = self.app.documents.active_mut() else {
+                break;
+            };
+            std::mem::swap(&mut d.camera, &mut split.cameras[i]);
+            let clicked = self.viewport(ui, *r, i);
+            if let Some(d) = self.app.documents.active_mut() {
+                std::mem::swap(&mut d.camera, &mut split.cameras[i]);
+                if clicked {
+                    let a = split.active;
+                    split.cameras[a] = d.camera;
+                    d.camera = split.cameras[i];
+                    split.active = i;
+                }
+            }
+        }
+        let active = rects[split.active];
+        self.viewport(ui, active, split.active);
+        ui.painter().rect_stroke(
+            active,
+            0.0,
+            Stroke::new(1.0, self.pal.accent),
+            egui::StrokeKind::Inside,
+        );
+        self.split_views = Some(split);
+        active
     }
 
     /// Advances a camera transition.
@@ -729,15 +996,16 @@ impl Shell {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn viewport(&mut self, ui: &mut Ui, canvas: Rect) {
+    fn viewport(&mut self, ui: &mut Ui, canvas: Rect, slot: usize) -> bool {
         self.step_transition(ui);
         let theme = self.theme(ui.ctx());
         let env = theme::environment(&self.chrome.environment, theme);
         let response = ui.interact(
             canvas,
-            ui.scope_id().with("canvas"),
+            ui.scope_id().with(("canvas", slot)),
             Sense::click_and_drag(),
         );
+        let pressed = response.is_pointer_button_down_on();
         let painter = ui.painter_at(canvas);
         let origin = canvas.min;
         self.rect = ViewRect {
@@ -752,19 +1020,42 @@ impl Shell {
         let touchpad = self.app.preferences.general.is_touchpad_used_for_gestures;
         let nav_mode = self.chrome.nav_mode;
         let layout_grid = self.canvas.layout_grid;
-        let fixed_grid = (!self.canvas.adaptive_grid).then(|| {
-            (
-                self.canvas.grid_spacing_mm / 10.0,
-                self.canvas.grid_subdivisions.max(1),
-            )
-        });
+        let fixed_grid = {
+            let g = &self.app.preferences.grid;
+            let unit = crate::grid_dialogs::active_unit(self);
+            (!g.adaptive_grid).then(|| {
+                (
+                    unit.unit().to_internal(g.spacing(unit)),
+                    g.subdivisions(unit).max(1),
+                )
+            })
+        };
         let hidden = self.canvas.hidden_objects.clone();
         if response.secondary_clicked() {
-            self.chrome.marking = response.interact_pointer_pos();
+            let at = response.interact_pointer_pos();
+            self.chrome.marking = at;
             self.marking_sketch = false;
+            self.marking_over_geometry =
+                at.zip(self.app.documents.active()).is_some_and(|(p, d)| {
+                    let prims = viewport::construction_scene(d.design());
+                    let local = [f64::from(p.x - origin.x), f64::from(p.y - origin.y)];
+                    viewport::pick(&prims, &d.camera, rect, local).is_some()
+                });
         }
+        // Set Orbit Center: the next click picks the centre.
+        let picking_center = self.picking_orbit_center;
+        if picking_center
+            && response.clicked_by(egui::PointerButton::Primary)
+            && let Some(p) = response.interact_pointer_pos()
+            && let Some(d) = self.app.documents.active()
+        {
+            let at = [f64::from(p.x - origin.x), f64::from(p.y - origin.y)];
+            self.orbit_center = Some(viewport::point_under(&d.camera, rect, at));
+            self.picking_orbit_center = false;
+        }
+        let pivot = self.orbit_center;
         let Some(doc) = self.app.documents.active_mut() else {
-            return;
+            return pressed;
         };
         let local = |p: Pos2| [f64::from(p.x - origin.x), f64::from(p.y - origin.y)];
         let mods = ui.input(|i| i.modifiers);
@@ -790,7 +1081,7 @@ impl Shell {
                 }
                 Some(NavMode::Orbit) => {
                     let scene = doc.scene;
-                    viewport::orbit(&mut doc.camera, &scene, dx, dy, constrained);
+                    viewport::orbit_about(&mut doc.camera, &scene, dx, dy, constrained, pivot);
                 }
                 Some(NavMode::Pan) => viewport::pan(&mut doc.camera, rect, dx, dy),
                 Some(NavMode::ZoomWindow) | None => {}
@@ -813,7 +1104,7 @@ impl Shell {
                     let (dx, dy) = (f64::from(d.x), f64::from(d.y));
                     if mods.shift {
                         let scene = doc.scene;
-                        viewport::orbit(&mut doc.camera, &scene, dx, dy, constrained);
+                        viewport::orbit_about(&mut doc.camera, &scene, dx, dy, constrained, pivot);
                     } else {
                         viewport::pan(&mut doc.camera, rect, dx, dy);
                     }
@@ -859,7 +1150,7 @@ impl Shell {
         }
         let grid_count = prims.len() - origins.len();
         // Selection.
-        let selecting = nav_mode.is_none();
+        let selecting = nav_mode.is_none() && !picking_center;
         if selecting
             && response.clicked_by(egui::PointerButton::Primary)
             && let Some(p) = response.interact_pointer_pos()
@@ -1047,6 +1338,7 @@ impl Shell {
                 }
             }
         }
+        pressed
     }
 
     // ------------------------------------------------------------------ browser
@@ -1212,10 +1504,7 @@ impl Shell {
         } else {
             "(Unsaved)".to_owned()
         };
-        let views: Vec<String> = browser::DEFAULT_NAMED_VIEWS
-            .iter()
-            .map(|v| (*v).to_owned())
-            .collect();
+        let views = self.named_view_names();
         let tree = browser::build(doc.design(), &name, &units, &views);
         let view = self.browsers.entry(doc_id).or_default();
         let rows: Vec<(usize, browser::Node, bool)> = view
@@ -1229,6 +1518,9 @@ impl Shell {
             .map(|s| s.entity.id().to_owned())
             .collect();
         let prims = viewport::construction_scene(doc.design());
+        let isolated_ids = self.isolated.get(&doc_id).cloned().unwrap_or_default();
+        let mut base_ctx = design_context(doc.design(), MenuSource::Browser);
+        (base_ctx.anything_isolated, _) = self.isolation_state();
         let mut toggle: Option<String> = None;
         let mut bulb: Option<(NodeKind, bool)> = None;
         let mut pick: Option<Selection> = None;
@@ -1326,7 +1618,7 @@ impl Shell {
             let icon = match &node.kind {
                 NodeKind::Document(_) => Icon::Design,
                 NodeKind::DocumentSettings => Icon::Gear,
-                NodeKind::Units => Icon::Feature,
+                NodeKind::Units | NodeKind::DesignType => Icon::Feature,
                 NodeKind::NamedViews | NodeKind::Folder(..) => Icon::Folder,
                 NodeKind::NamedView(_) => Icon::NamedView,
                 NodeKind::Body(_) => Icon::Body,
@@ -1368,18 +1660,24 @@ impl Shell {
             {
                 acts.push(Act::Run("NamedViewCommand".to_owned(), v.clone()));
             }
-            if r.clicked()
+            if (r.clicked() || r.secondary_clicked())
                 && let Some(e) = entity.clone()
             {
                 pick = Some(Selection::new(e, None));
             }
-            let kind = node.kind.clone();
+            let mut node_ctx = browser_context(&base_ctx, &node.kind, entity.as_ref());
+            node_ctx.isolated_picked = entity
+                .as_ref()
+                .is_some_and(|e| isolated_ids.iter().any(|i| i == e.id()));
             r.context_menu(|ui| {
-                for (text, cmd) in browser_menu(&kind) {
-                    if text.is_empty() {
+                for (gi, group) in context_groups(&node_ctx).into_iter().enumerate() {
+                    if gi > 0 {
                         ui.separator();
-                    } else if ui.button(text).clicked() {
-                        acts.push(Act::Run(cmd.to_owned(), String::new()));
+                    }
+                    for cmd in group {
+                        if ui.button(crate::labels::menu_label(cmd)).clicked() {
+                            acts.push(Act::Run(cmd.to_owned(), String::new()));
+                        }
                     }
                 }
             });
@@ -1837,12 +2135,9 @@ impl Shell {
                 }
                 // The context list beside the ring.
                 let list_at = at + vec2(radius + 90.0, -radius / 2.0);
-                let has_selection = self
-                    .app
-                    .documents
-                    .active()
-                    .is_some_and(|d| d.selection.count() > 0);
-                let groups = context_groups(has_selection);
+                let mut ctx = self.menu_context(MenuSource::Canvas);
+                ctx.over_geometry = self.marking_over_geometry;
+                let groups = context_groups(&ctx);
                 let mut y = list_at.y;
                 let width = 200.0;
                 let rows: usize = groups.iter().map(Vec::len).sum();
@@ -1909,57 +2204,6 @@ impl Shell {
             self.chrome.marking = None;
             self.marking_sketch = false;
         }
-    }
-}
-
-/// The right-click items of a browser node: (text, command); an empty text is a separator.
-#[must_use]
-pub fn browser_menu(kind: &NodeKind) -> Vec<(&'static str, &'static str)> {
-    match kind {
-        NodeKind::Document(_) | NodeKind::Occurrence(_) => vec![
-            ("Activate Component", "ActivateComponentCommand"),
-            ("New Component", "FusionCreateComponentCommand"),
-            ("Create Selection Set", "CreateSelectionSetCommand"),
-            ("", ""),
-            ("Show/Hide", "ShowHideCommand"),
-            ("Isolate", "IsolateCommand"),
-            ("Find in Window", "FindInWindowCommand"),
-            ("", ""),
-            ("Properties", "PropertiesCommand"),
-            ("Rename", "RenameCommand"),
-        ],
-        NodeKind::Body(_) => vec![
-            ("Move/Copy", "FusionMoveCommand"),
-            ("Physical Material", "PhysicalMaterialCommand"),
-            ("Appearance", "AppearanceCommand"),
-            (
-                "Create Components from Bodies",
-                "CreateComponentsFromBodiesCommand",
-            ),
-            ("", ""),
-            ("Show/Hide", "ShowHideCommand"),
-            ("Selectable/Unselectable", "SelectableCommand"),
-            ("Find in Window", "FindInWindowCommand"),
-            ("", ""),
-            ("Delete", "FusionDeleteCommand"),
-            ("Remove", "FusionRemoveCommand"),
-        ],
-        NodeKind::Sketch(_) => vec![
-            ("Edit Sketch", "EditSketchCommand"),
-            ("Redefine Sketch Plane", "RedefineSketchPlaneCommand"),
-            ("Show/Hide", "ShowHideCommand"),
-            ("Save as DXF", "SaveAsDXFCommand"),
-            ("", ""),
-            ("Delete", "FusionDeleteCommand"),
-        ],
-        NodeKind::Construction(_) => vec![
-            ("Show/Hide", "ShowHideCommand"),
-            ("Look At", "LookAtCommand"),
-            ("", ""),
-            ("Delete", "FusionDeleteCommand"),
-        ],
-        NodeKind::Units => vec![("Change Active Units", "ChangeActiveUnitsCommand")],
-        _ => Vec::new(),
     }
 }
 
@@ -2031,11 +2275,13 @@ mod tests {
 
     #[test]
     fn browser_menus_by_node() {
-        assert!(
-            browser_menu(&NodeKind::Units)
-                .iter()
-                .any(|(t, _)| *t == "Change Active Units")
+        let base = MenuContext::new(MenuSource::Browser);
+        let units = browser_context(&base, &NodeKind::Units, None);
+        assert_eq!(
+            context_groups(&units),
+            vec![vec!["FusionChangeActiveUnitsCommand"]]
         );
-        assert!(browser_menu(&NodeKind::NamedViews).is_empty());
+        let views = browser_context(&base, &NodeKind::NamedViews, None);
+        assert_eq!(context_groups(&views), vec![vec!["AddNamedViewCommand"]]);
     }
 }

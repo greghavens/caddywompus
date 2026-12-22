@@ -4,66 +4,82 @@
 //! Grid Settings: Adaptive or Fixed; for the fixed grid the Major Grid Spacing (a length, at
 //! least zero) and the Minor Subdivisions (a whole number, at least one); and Reference
 //! Numbers. Set Increments: Adaptive or Fixed; for fixed increments the Linear Increments
-//! (a length) and the Rotation Increments (an angle).
+//! (a length) and the Rotation Increments (an angle). Lengths show in the active design's
+//! unit; the settings are kept in the preferences for each unit.
 
 use eframe::egui;
 
-use crate::canvas::CanvasSettings;
+use crate::preferences::GridPreferences;
 use crate::shell::Shell;
+use cw_units::DistanceUnits;
 
-/// The values a grid dialog edits.
+/// The values a grid dialog edits, lengths in the active design's unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridValues {
+    /// The length unit the values are in.
+    pub unit: DistanceUnits,
     /// Adaptive (true) or fixed.
     pub adaptive_grid: bool,
-    /// Major Grid Spacing, mm.
-    pub spacing_mm: f64,
+    /// Major Grid Spacing.
+    pub spacing: f64,
     /// Minor Subdivisions.
     pub subdivisions: u32,
     /// Reference Numbers.
     pub reference_numbers: bool,
     /// Fixed increments.
     pub fixed_increments: bool,
-    /// Linear Increments, mm.
-    pub linear_mm: f64,
+    /// Linear Increments.
+    pub linear: f64,
     /// Rotation Increments, degrees.
     pub rotation_deg: f64,
 }
 
 impl GridValues {
-    /// The current settings.
+    /// The current settings in `unit`.
     #[must_use]
-    pub const fn of(c: &CanvasSettings) -> Self {
+    pub fn of(g: &GridPreferences, unit: DistanceUnits) -> Self {
         Self {
-            adaptive_grid: c.adaptive_grid,
-            spacing_mm: c.grid_spacing_mm,
-            subdivisions: c.grid_subdivisions,
-            reference_numbers: c.grid_reference_numbers,
-            fixed_increments: c.fixed_increments,
-            linear_mm: c.linear_increment_mm,
-            rotation_deg: c.rotation_increment_deg,
+            unit,
+            adaptive_grid: g.adaptive_grid,
+            spacing: g.spacing(unit),
+            subdivisions: g.subdivisions(unit),
+            reference_numbers: g.reference_numbers,
+            fixed_increments: g.fixed_increments,
+            linear: g.distance_increment(unit),
+            rotation_deg: g.angle_increment,
         }
     }
 
     /// Whether OK may be pressed.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.spacing_mm >= 0.0
+        self.spacing >= 0.0
             && self.subdivisions >= 1
-            && self.linear_mm > 0.0
+            && self.linear > 0.0
             && self.rotation_deg > 0.0
     }
 
     /// Writes the values into the settings.
-    pub const fn apply(&self, c: &mut CanvasSettings) {
-        c.adaptive_grid = self.adaptive_grid;
-        c.grid_spacing_mm = self.spacing_mm;
-        c.grid_subdivisions = self.subdivisions;
-        c.grid_reference_numbers = self.reference_numbers;
-        c.fixed_increments = self.fixed_increments;
-        c.linear_increment_mm = self.linear_mm;
-        c.rotation_increment_deg = self.rotation_deg;
+    pub fn apply(&self, g: &mut GridPreferences) {
+        g.adaptive_grid = self.adaptive_grid;
+        g.set_fixed_grid(self.unit, self.spacing, self.subdivisions);
+        g.reference_numbers = self.reference_numbers;
+        g.fixed_increments = self.fixed_increments;
+        g.set_distance_increment(self.unit, self.linear);
+        g.angle_increment = self.rotation_deg;
     }
+}
+
+/// The active design's length unit (millimetre with no design).
+#[must_use]
+pub fn active_unit(shell: &Shell) -> DistanceUnits {
+    shell
+        .app
+        .documents
+        .active()
+        .map_or(DistanceUnits::Millimeter, |d| {
+            d.design().distance_display_units()
+        })
 }
 
 /// A grid dialog while open.
@@ -105,6 +121,7 @@ impl Shell {
             GridDialog::Increments(v) => ("SetSnapValueCmd", v),
         };
         let grid = title_id == "DefineGridCmd";
+        let suffix = format!(" {}", values.unit.unit());
         let title = crate::labels::label(title_id).to_uppercase();
         let mut ok = false;
         let mut cancel = false;
@@ -125,9 +142,9 @@ impl Shell {
                             row(ui, "Major Grid Spacing", |ui| {
                                 ui.add_enabled(
                                     fixed,
-                                    egui::DragValue::new(&mut values.spacing_mm)
+                                    egui::DragValue::new(&mut values.spacing)
                                         .range(0.0..=f64::MAX)
-                                        .suffix(" mm"),
+                                        .suffix(suffix.as_str()),
                                 );
                             });
                             row(ui, "Minor Subdivisions", |ui| {
@@ -148,9 +165,9 @@ impl Shell {
                             row(ui, "Linear Increments", |ui| {
                                 ui.add_enabled(
                                     fixed,
-                                    egui::DragValue::new(&mut values.linear_mm)
+                                    egui::DragValue::new(&mut values.linear)
                                         .range(f64::MIN_POSITIVE..=f64::MAX)
-                                        .suffix(" mm"),
+                                        .suffix(suffix.as_str()),
                                 );
                             });
                             row(ui, "Rotation Increments", |ui| {
@@ -180,7 +197,7 @@ impl Shell {
             cancel = true;
         }
         if ok {
-            values.apply(&mut self.canvas);
+            values.apply(&mut self.app.preferences.grid);
         } else if !cancel {
             self.grid_dialog = Some(dialog);
         }

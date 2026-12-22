@@ -1188,3 +1188,28 @@ ShowAllBodiesCmd	Show All Bodies
 UnisolateAllCmd	Unisolate All
 FusionChangeActiveUnitsCommand	Change Active Units
 VisibilityToggleCmd	Show/Hide
+FusionActivateLocalCompCmd	Activate Component
+CreateSelectionGroupCmd	Create Selection Set
+FusionPropertiesCommand	Properties
+RenameBrowserCmd	Rename
+SelectabilityToggleCmd	Selectable/Unselectable
+OpacityControlCmd	Opacity Control
+IsolateCmd	Isolate
+UnisolateCmd	Unisolate
+FindInWindow	Find in Window
+FindInBrowser	Find in Browser
+FusionFindInTimeline	Find in Timeline
+FusionChangeDesignDocTypeCmd	Change Design Type
+FusionCreateNewCompCmdFromBody	Create Components from Bodies
+SketchActivate	Edit Sketch
+SketchRedefineCommand	Redefine Sketch Plane
+SketchExportToDXFCommand	Save as DXF
+ShowProfile	Show Profile
+ShowDimension	Show Dimension
+FusionEditFeatureCommand	Edit Feature
+FusionRenameTimelineEntryCommand	Rename
+FusionRollCommand	Roll Timeline Marker Here
+FusionSuppressCommand	Suppress Features
+FusionUnsuppressCommand	Unsuppress Features
+FusionCreateGroupFeatureCommand	Create Group
+FusionExpandGroupFeatureCommand	Expand Group
