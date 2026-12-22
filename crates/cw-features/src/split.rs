@@ -18,9 +18,9 @@
 //   and `SplitBodyFeature.setSplittingTool` (after the rollTo gate, null
 //   tool code 3) both call.
 // - §10.2/§10.3 (the shared classifier): the helper passes the tool through
-//   the splitting-tool classifier, built with an
-//   "allow several tools" flag — false for SplitBody, true for SplitFace. With the flag false an ObjectCollection tool fails
-//   with code 3; with it true each item is classified in turn. Each single
+//   the splitting-tool classifier, built with an "allow several tools"
+//   flag — false for SplitBody, true for SplitFace. With the flag false an
+//   ObjectCollection tool fails with code 3; with it true each item is classified in turn. Each single
 //   entity goes through the per-entity classifier, which tests,
 //   in order: ConstructionPlane, BRepBody (solid or open), SketchCurve of any
 //   kind, BRepFace; any other object — including Profile and
