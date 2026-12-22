@@ -216,12 +216,24 @@ impl EdgeGrid {
         self.remap(self.ny, self.nx, |i, j| (j, ny - 1 - i))
     }
 
-    /// Where `other`'s cell `(0, 0)` lies on this grid when the two grids' centres coincide.
+    /// Where `other`'s cell `(0, 0)` lies on this grid when the two grids' box centres are
+    /// aligned in whole cells: this grid's half width less the other's, each rounded down,
+    /// and the same for the rows.
     fn centred_offset(&self, other: &Self) -> (isize, isize) {
         (
-            (self.nx as isize - other.nx as isize) / 2,
-            (self.ny as isize - other.ny as isize) / 2,
+            (self.nx / 2) as isize - (other.nx / 2) as isize,
+            (self.ny / 2) as isize - (other.ny / 2) as isize,
         )
+    }
+
+    /// Whether every occupied cell of `inner`, whose cell `(0, 0)` lies at `offset` on this
+    /// grid, has an occupied cell of this grid at its place or among its eight neighbours.
+    fn covers(&self, inner: &Self, (ox, oy): (isize, isize)) -> bool {
+        (0..inner.ny).all(|j| {
+            (0..inner.nx).all(|i| {
+                !inner.cells[j * inner.nx + i] || self.near(i as isize + ox, j as isize + oy)
+            })
+        })
     }
 
     /// Whether the two grids are close enough in size to be tested for containment.
@@ -239,14 +251,10 @@ impl EdgeGrid {
         if !self.comparable(inner) {
             return false;
         }
-        inner.orientations().iter().any(|o| {
-            let (ox, oy) = self.centred_offset(o);
-            (0..o.ny).all(|j| {
-                (0..o.nx).all(|i| {
-                    !o.cells[j * o.nx + i] || self.near(i as isize + ox, j as isize + oy)
-                })
-            })
-        })
+        inner
+            .orientations()
+            .iter()
+            .any(|o| self.covers(o, self.centred_offset(o)))
     }
 
     /// The percentage test of two grids, centres aligned, over `b`'s four orientations: the
@@ -299,17 +307,25 @@ pub enum PairMember {
     Second,
 }
 
-/// The containment test of a pair: the second view goes when it lies inside the first, the
-/// first when it lies inside the second (identical grids lose the second).
+/// The containment test of a pair, once the size gate passes: the second grid is tried as
+/// is, mirrored left-right, mirrored top-bottom and both, centres aligned; at the first
+/// orientation where one grid contains the other, the second view goes when the first
+/// contains it (identical grids included), otherwise the first.
 #[must_use]
 pub fn contained_member(first: &EdgeGrid, second: &EdgeGrid) -> Option<PairMember> {
-    if first.contains(second) {
-        Some(PairMember::Second)
-    } else if second.contains(first) {
-        Some(PairMember::First)
-    } else {
-        None
+    if !first.comparable(second) {
+        return None;
     }
+    for o in second.orientations() {
+        let (ox, oy) = first.centred_offset(&o);
+        if first.covers(&o, (ox, oy)) {
+            return Some(PairMember::Second);
+        }
+        if o.covers(first, (-ox, -oy)) {
+            return Some(PairMember::First);
+        }
+    }
+    None
 }
 
 /// The percentage test of a pair: when the smaller one-sided difference is below
