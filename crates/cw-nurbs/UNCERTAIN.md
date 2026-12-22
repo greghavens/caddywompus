@@ -211,8 +211,39 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     fail with `startParam` / `endParam`; on a periodic curve both wrap and an end at or before
     the start runs through the seam. The result is clamped and keeps the original parameter
     values. Where: `EXTRACT_REVERSED_RANGE_FAILS`. Test: `extract_rules`.
+    **Checked (2026-12-21, decompiled):** the kernel trim worker `hardTrimByParams` confirms
+    the mechanics: it first brings both parameters into bounds — on a periodic curve by
+    repeatedly adding or subtracting the period until inside the domain (with a slack of
+    `5 · eps · |end|` at the boundary), on a non-periodic curve not at all — then, for each
+    side whose parameter differs from the domain end knot by more than the curve tolerance,
+    inserts a knot of multiplicity `degree + 1` at that parameter and truncates the knots,
+    control points and weights there. So a trim result is clamped and keeps the original
+    parameter values (no reparameterization), and a physical trim drops periodicity (it calls
+    the non-periodic setter when the flag is set); when both parameters already sit at the
+    domain ends within tolerance only the recorded interval is reset. The worker has NO
+    failure path: a reversed range truncates to a degenerate result, and out-of-range
+    parameters pass through. The two error codes are this crate's validation layer, which
+    rejects those cases before trimming (its acceptance window is a relative slack of
+    `1e-10` on the range ends; Fusion's evaluator-side analogues are an inward nudge of
+    domain-end parameters by at most `1e-8` and the periodic wrap slack above — neither is a
+    validation failure). The pin is un-ignored.
 15. **`reverse` keeps the parameter range**: knot `k` becomes `start + end − k`. Where:
     `reversed_knot`. Test: `reverse_keeps_the_parameter_range`.
+    **Checked (2026-12-21, decompiled):** confirmed exactly for the pinned case. The curve's
+    `reverseParam` rewrites the knots incrementally — `knots[i] = knots[i−1] + (old[count−i] −
+    old[count−i−1])` over a copy of the original knots — which telescopes to
+    `new[i] = (old[0] + old[count−1]) − old[count−1−i]`, i.e. `k → start + end − k` over the
+    reversed array; the first knot is left untouched, which equals `start` for a clamped
+    curve. Control points are reversed in place, and weights are reversed too when the curve
+    is rational; the evaluation data is dropped and fit data rebuilt. The standalone knot
+    vector method does the same mapping directly (reverse the array, then `k → first + last −
+    k`). The crate matches: `reversed_knot(start, end, k)` is `start + end − k` applied to
+    the reversed knots, with points and weights reversed. Two notes: a periodic curve gets an
+    extra re-wrap rotation of the points (rotate left by the degree) in Fusion, which the
+    crate does not model — its reverse is confirmed for non-periodic curves only; and for an
+    UNclamped curve the two differ on the outermost knots (Fusion keeps the full knot span
+    and leaves the first knot fixed, the crate maps every knot through `start + end − k`,
+    preserving the domain), which the pinned claim does not cover. The pin is un-ignored.
 
 ## Conversions
 

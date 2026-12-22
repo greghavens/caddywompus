@@ -205,10 +205,14 @@ fn merge_keeps_gap_and_removes_junction_knots() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn extract_rules() {
-    // Fusion: extract(0.8, 0.2) and extract(-0.5, 0.5) on a [0, 1] curve (both fail here);
-    // extract across the seam of a periodic curve (wraps here).
+    // Confirmed (decompiled): the kernel trim worker has no failure path — it wraps both
+    // parameters on a periodic curve, inserts a knot of multiplicity degree+1 at each trim
+    // parameter and truncates knots/cps/weights there, so the result is clamped and keeps the
+    // original parameter values (the [0.25, 0.25, 0.75, 0.75] below). A reversed range just
+    // truncates to a degenerate result instead of failing, and out-of-range parameters pass
+    // through unclamped; the error codes below are this crate's validation layer, which
+    // rejects those cases before trimming.
     let c = convert::line_segment(p2(0.0, 0.0), p2(1.0, 0.0)).unwrap();
     const { assert!(policy::EXTRACT_REVERSED_RANGE_FAILS) };
     assert_eq!(
@@ -224,10 +228,12 @@ fn extract_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn reverse_keeps_the_parameter_range() {
-    // Fusion: knots of a curve with knots [0, 0, 0, 1, 3, 3, 3] after reverse (here
-    // [0, 0, 0, 2, 3, 3, 3]).
+    // Confirmed (decompiled): the curve's reverse maps knot k to start + end − k over the
+    // reversed knot array (it computes the same values incrementally and leaves the first
+    // knot untouched, which equals start for a clamped curve), reverses the control points
+    // and the weights, and keeps the domain. For a curve with knots [0, 0, 0, 1, 3, 3, 3]
+    // the result is [0, 0, 0, 2, 3, 3, 3].
     let pts = [
         p3(0.0, 0.0, 0.0),
         p3(1.0, 1.0, 0.0),
