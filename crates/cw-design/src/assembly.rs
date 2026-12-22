@@ -607,6 +607,7 @@ impl Design {
                 transform,
                 parent: p,
                 id: Some(random_guid()),
+                ground_to_parent: self.new_ground_to_parent(p, &kind),
                 kind,
                 color: Some(next_cycle_color()),
             }],
