@@ -18,6 +18,8 @@
 //! - [`variant`]: assembly variants;
 //! - [`board`]: elements, board wires and the outline;
 //! - [`frame`]: drawing frames and the frame cell grid (column and row);
+//! - [`primitives`]: wires, circles, rectangles, holes, texts, shapes, splines and
+//!   dimensions of boards, sheets, packages and symbols;
 //! - [`layers`]: layers, grid, net classes and DRC/ERC findings;
 //! - [`stackup`]: design-rule parameters, the layer stack and outline chaining.
 
@@ -35,6 +37,7 @@ pub mod layers;
 pub mod module;
 pub mod names;
 pub mod net;
+pub mod primitives;
 pub mod schematic;
 pub mod stackup;
 pub mod units;
