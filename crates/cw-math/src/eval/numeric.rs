@@ -148,8 +148,9 @@ pub fn arc_length<E: CurveEvaluator + ?Sized>(e: &E, from: f64, to: f64) -> Resu
 /// direction of travel (periodic curves are not bounded). Converges to `1e-12` relative in
 /// length.
 ///
-/// Running past a bounded end is an error rather than a clamp; Fusion's behaviour there is not
-/// confirmed (listed in `UNCERTAIN.md`).
+/// Running past a bounded end is an error rather than a clamp. Fusion's 2D parameter-at-length
+/// clamps at bounded ends instead; the 3D case is unconfirmed (`UNCERTAIN.md` item 20, pin
+/// stands).
 ///
 /// # Errors
 /// [`EvalError::ParameterOutOfRange`] when the requested length runs past a bounded end,

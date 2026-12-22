@@ -408,9 +408,10 @@ pub trait SurfaceEvaluator {
     /// iso curve with the other parameter held at `fixed`, written to `out` (cleared first) in
     /// order. Build each piece with [`IsoCurve::with_span`](crate::eval::IsoCurve::with_span).
     ///
-    /// The provided version is the geometry-evaluator rule: one untrimmed piece over the full
-    /// range ([`untrimmed_iso_curve_span`]). Face evaluators override it to report the pieces
-    /// trimmed to the face, which can be several.
+    /// The provided version is cw-math's geometry-evaluator rule: one untrimmed piece over the
+    /// full range ([`untrimmed_iso_curve_span`]) — a DIVERGENCE from Fusion, whose geometry
+    /// surface evaluators report no iso curve (`UNCERTAIN.md` item 23). Face evaluators
+    /// override it to report the pieces trimmed to the face, which can be several.
     ///
     /// # Errors
     /// When `fixed` is outside the other direction's range, or implementation failures.
