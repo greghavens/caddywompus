@@ -23,7 +23,8 @@ use crate::health::ComputeStatus;
 use crate::journal::{BulbTarget, Op, Seed};
 use crate::params::{ParamOwner, ParamStore, request_error};
 use crate::types::{
-    DesignIntent, DesignType, EntryKey, EntryKind, OccurrenceKey, ParamKey, Transform,
+    DesignIntent, DesignType, EntryKey, EntryKind, OccurrenceKey, ParamKey, SketchDimensionKind,
+    Transform,
     feature_class_from_index,
 };
 use crate::units::DesignUnits;
@@ -230,7 +231,7 @@ fn unit_text(unit: &ComplexUnit) -> String {
 /// The display unit a role's model parameter is created in: the design's default length
 /// or angle unit, or no unit for counts and weights.
 pub(crate) fn role_display_unit(role: &str, context: &UnitContext) -> String {
-    match role_units(role) {
+    match param_role_units(role) {
         "cm" => unit_text(&context.length),
         "rad" => unit_text(&context.angle),
         _ => String::new(),
@@ -239,11 +240,21 @@ pub(crate) fn role_display_unit(role: &str, context: &UnitContext) -> String {
 
 /// The internal-unit literal of a value for the feature layer's registry.
 fn internal_literal(value: f64, role: &str) -> String {
-    let units = role_units(role);
+    let units = param_role_units(role);
     if units.is_empty() {
         format!("{value}")
     } else {
         format!("{value} {units}")
+    }
+}
+
+/// The internal unit of a role: a sketch dimension measures an angle (radians) or a
+/// length (centimetres); every other role is the feature layer's.
+fn param_role_units(role: &str) -> &'static str {
+    match SketchDimensionKind::of_role(role) {
+        Some(kind) if kind.is_angle() => "rad",
+        Some(_) => "cm",
+        None => role_units(role),
     }
 }
 
@@ -258,9 +269,6 @@ fn lost_reference_identifier(supplier: &EntryData, bits: u16) -> &'static str {
         "ENTITY_REFERENCE_LOST"
     }
 }
-
-/// The role of sketch dimension parameters.
-pub(crate) const SKETCH_DIMENSION_ROLE: &str = "SketchDimension";
 
 /// The classes whose default compute adds a body. A base feature holds the bodies put
 /// into it (none when empty); features that only change existing bodies (fillet,
@@ -553,8 +561,12 @@ impl State {
                     &mut events,
                 )?;
             }
-            Op::AddSketchDimension { sketch, expression } => {
-                self.apply_sketch_dimension(*sketch, expression, &mut events)?;
+            Op::AddSketchDimension {
+                sketch,
+                kind,
+                expression,
+            } => {
+                self.apply_sketch_dimension(*sketch, *kind, expression, &mut events)?;
             }
             Op::AddOccurrence { name, transform } => {
                 let component_name = match name {
@@ -965,6 +977,7 @@ impl State {
     fn apply_sketch_dimension(
         &mut self,
         sketch: u64,
+        kind: SketchDimensionKind,
         expression: &str,
         events: &mut Vec<DesignEvent>,
     ) -> DesignResult<()> {
@@ -974,7 +987,23 @@ impl State {
         ) {
             return Err(DesignError::internal("dimension on a non-sketch entry"));
         }
-        let pid = self.component.allocate_param(SKETCH_DIMENSION_ROLE, "0");
+        // The role counts the sketch's dimensions of the same kind, the new one included,
+        // on top of a start of 1: the first linear dimension is `Linear Dimension-2`.
+        let same_kind = self
+            .params
+            .owned_by(sketch)
+            .into_iter()
+            .filter(|i| {
+                matches!(
+                    self.params.record(*i).map(|r| &r.owner),
+                    Some(ParamOwner::Model { role, .. })
+                        if SketchDimensionKind::of_role(role) == Some(kind)
+                )
+            })
+            .count();
+        let role_text = format!("{}-{}", kind.kind_name(), same_kind + 2);
+        let role = intern(&role_text);
+        let pid = self.component.allocate_param(role, "0");
         let name = self
             .component
             .param(pid)
@@ -982,7 +1011,7 @@ impl State {
             .unwrap_or_default();
         let number = name_number(&name);
         self.param_counter = self.param_counter.max(number);
-        let unit = role_display_unit(SKETCH_DIMENSION_ROLE, &self.units.context());
+        let unit = role_display_unit(role, &self.units.context());
         let index = self.alloc();
         if let Err(e) = self.params.add_model(
             index,
@@ -991,7 +1020,7 @@ impl State {
             expression,
             &unit,
             sketch,
-            SKETCH_DIMENSION_ROLE,
+            role,
             Some(pid),
         ) {
             self.component.remove_param(pid);
