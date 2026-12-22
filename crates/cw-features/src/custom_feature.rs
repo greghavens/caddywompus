@@ -4,28 +4,34 @@
 //! This module carries the settled state-layer surface of §22: the
 //! `CustomFeatureDefinition` registration (the process-wide, mutex-guarded
 //! registry the original looks the id up in, `Xl::Fusion::CustomFeatureDefinition::create`
-//! `1803a8f70`), the `customFeatureCompute` event handle (§22.9, §23.1), and
-//! the collection, input, state and feature surfaces (§22.3–§22.5): the
+//! `1803a8f70`), the `customFeatureCompute` event handle (§22.9, §23.1), the
+//! collection, input, state and feature surfaces (§22.3–§22.5): the
 //! `CustomFeatures` collection with its `createInput` factory and `add`, the
 //! `CustomFeatureInput` spec recorder (dependencies, custom parameters,
 //! start/end group spec), the `CustomFeatureState` the parametric `add` path
 //! stores, and the `CustomFeature` readback (definition resolution, grouped
-//! items, regrouping).
+//! items, regrouping). The three per-feature surfaces (§22.6–§22.8) build on
+//! the stored state: `CustomFeatureDependencies`/`CustomFeatureDependency`
+//! (add/item/itemById/count/deleteAll, entity get/set, deleteMe),
+//! `CustomFeatureParameters`/`CustomFeatureParameter` (the §22.7 added
+//! members; the ModelParameter inheritance is deferred, CF-183) and
+//! `CustomNamedValues` (the string map, byte-order index per U-CU1).
 //!
-//! The `dependencies`, `parameters` and `customNamedValues` surfaces (§22.6
-//! –§22.8) build on the stored specs and are the next increment; §22.5's
-//! `nativeObject` is the compute layer's and `createForAssemblyContext` the
-//! assembly layer's.
+//! §22.5's `nativeObject` is the compute layer's and
+//! `createForAssemblyContext` the assembly layer's.
 //!
 //! Open items (pins in `tests/uncertain_pins.rs`, register in `UNCERTAIN.md`):
 //! the icon-folder setter's null semantics (CF-177), the edit-command-id
 //! representation (CF-178), the mixed start/end pair of
-//! `setStartAndEndFeatures` (CF-179) and the instance-naming counter scope
-//! (CF-180). The compute-time dispatch — the UI-thread rule,
-//! `API_ERROR_PARALLEL`, `API_DEFINITION_MISSING` and the internal status value
-//! 2 (§22.9) — is the compute layer's scope.
+//! `setStartAndEndFeatures` (CF-179), the instance-naming counter scope
+//! (CF-180), the dependency-collection duplicate-id site (CF-181), the
+//! unmodelled request-failure sites of the dependency and parameter surfaces
+//! (CF-182) and the deferred ModelParameter inheritance (CF-183). The
+//! compute-time dispatch — the UI-thread rule, `API_ERROR_PARALLEL`,
+//! `API_DEFINITION_MISSING` and the internal status value 2 (§22.9) — is the
+//! compute layer's scope.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use cw_topology::{BodyId, EdgeId, FaceId, VertexId};
@@ -384,8 +390,11 @@ pub enum CustomDependencyEntity {
 /// The owned ModelParameter the original creates for the spec — and the
 /// visibility semantics of `isVisible=false` (hidden from the parameters
 /// dialog and from `ModelParameters`, reachable only through the custom
-/// feature) — are the parameters surface's scope: the state layer stores the
-/// spec, and the feature automatically depends on its own custom parameters.
+/// feature) — are not modelled here (CF-183): the registry's allocation needs
+/// a static role (§24.6 lists no Custom row) and a role-fixed unit string
+/// cannot carry the parameter's own unit. The state layer stores the spec,
+/// the [`CustomFeatureParameter`] view carries the §22.7 added members, and
+/// the feature automatically depends on its own custom parameters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomParameterSpec {
     /// The parameter id: unique within the feature (§22.4).
@@ -410,28 +419,36 @@ pub struct CustomParameterSpec {
 
 /// The stored custom feature state (A-L §22): the definition the feature was
 /// created from, the dependency and custom-parameter specs the input
-/// recorded, and the grouped items. Stored on parametric designs only (§6.3
-/// state pattern); a direct design carries no state, so a custom feature
-/// created there has no group.
+/// recorded, the named-values storage and the grouped items. Stored on
+/// parametric designs only (§6.3 state pattern); a direct design carries no
+/// state, so a custom feature created there has no group and no storage.
 #[derive(Clone, Debug)]
 pub struct CustomFeatureState {
     /// The id of the definition the feature was created from (§22.2). The
     /// `definition` getter resolves it against the registry: `None` when the
     /// owning add-in is not loaded (§22.5).
     definition_id: String,
-    /// The dependency specs recorded on the input (§22.4 `addDependency`):
-    /// `(id, entity)` pairs, the id unique among the feature's dependencies.
-    /// The `CustomFeatureDependencies` surface is the next increment's scope.
+    /// The dependency specs (§22.4 `addDependency`, §22.6): `(id, entity)`
+    /// pairs in add order, the id unique among the feature's dependencies.
+    /// A change triggers a recompute and affects the timeline node's behavior
+    /// (§22.6).
     dependencies: Vec<(String, CustomDependencyEntity)>,
     /// The custom-parameter specs recorded on the input (§22.4
-    /// `addCustomParameter`). The `CustomFeatureParameters` surface and the
-    /// owned ModelParameter allocation are the next increment's scope.
+    /// `addCustomParameter`), in add order. The `CustomFeatureParameters`
+    /// surface reads them; the owned ModelParameter allocation is deferred
+    /// (CF-183).
     custom_parameters: Vec<CustomParameterSpec>,
     /// The grouped items (§22.4/§22.5), resolved at set time: the live
     /// features from start through end inclusive in timeline order. Empty
     /// when the group is empty — null/null moves every item out of the group
     /// (§22.5).
     group_items: Vec<FeatureId>,
+    /// The named-values storage (§22.8): a string map stored with the
+    /// feature; the original never interprets the values. Ordered by
+    /// ascending byte order of the id (U-CU1 resolved: the modeling layer
+    /// keeps a `std::map<std::string, std::string>`; `BTreeMap` orders ids
+    /// identically, UTF-8 byte strings).
+    named_values: BTreeMap<String, String>,
     /// Always empty (§24.6: no role parameters for the family).
     param_ids: Vec<ParamId>,
 }
@@ -446,6 +463,7 @@ impl CustomFeatureState {
             dependencies: input.dependencies.clone(),
             custom_parameters: input.custom_parameters.clone(),
             group_items: Vec::new(),
+            named_values: BTreeMap::new(),
             param_ids: Vec::new(),
         }
     }
@@ -485,6 +503,13 @@ impl CustomFeatureState {
     #[must_use]
     pub fn group_items(&self) -> &[FeatureId] {
         &self.group_items
+    }
+
+    /// The named-values storage (§22.8): ordered by ascending byte order of
+    /// the id (U-CU1).
+    #[must_use]
+    pub fn named_values(&self) -> &BTreeMap<String, String> {
+        &self.named_values
     }
 
     /// The role parameters; always empty (§24.6).
@@ -902,10 +927,11 @@ impl<'a> CustomFeatures<'a> {
 // ---------------------------------------------------------------------------
 
 /// The `CustomFeature` readback surface (§22.5): the definition resolution,
-/// the grouped items and the regrouping setter. The `dependencies`,
-/// `parameters` and `customNamedValues` surfaces (§22.6–§22.8) are the next
-/// increment; `nativeObject` is the compute layer's and
-/// `createForAssemblyContext` the assembly layer's.
+/// the grouped items, the regrouping setter and the three per-feature
+/// surfaces — [`CustomFeature::dependencies`], [`CustomFeature::parameters`]
+/// and [`CustomFeature::custom_named_values`] (§22.6–§22.8).
+/// `nativeObject` is the compute layer's and `createForAssemblyContext` the
+/// assembly layer's.
 #[derive(Clone, Copy, Debug)]
 pub struct CustomFeature<'a> {
     comp: &'a Component,
@@ -960,6 +986,24 @@ impl<'a> CustomFeature<'a> {
             .unwrap_or_default()
     }
 
+    /// `dependencies` (§22.5): the dependency surface (§22.6).
+    #[must_use]
+    pub fn dependencies(&self) -> CustomFeatureDependencies<'a> {
+        CustomFeatureDependencies::new(self.comp, self.feature)
+    }
+
+    /// `parameters` (§22.5): the custom-parameter surface (§22.7).
+    #[must_use]
+    pub fn parameters(&self) -> CustomFeatureParameters<'a> {
+        CustomFeatureParameters::new(self.comp, self.feature)
+    }
+
+    /// `customNamedValues` (§22.5): the named-values storage (§22.8).
+    #[must_use]
+    pub fn custom_named_values(&self) -> CustomNamedValues<'a> {
+        CustomNamedValues::new(self.comp, self.feature)
+    }
+
     /// `setStartAndEndFeatures(start, end) -> bool` (§22.5): regroups the
     /// feature. Null/null moves every item out of the group — the documented
     /// way to edit a contained feature: ungroup, roll and edit, then regroup
@@ -1004,6 +1048,454 @@ impl<'a> CustomFeature<'a> {
             // Mixed nulls: unsettled (CF-179); the model rejects the pair.
             _ => Err(FeatureError::InvalidArgument("startFeature")),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The dependency surface (§22.6)
+// ---------------------------------------------------------------------------
+
+/// The `CustomFeatureDependencies` collection of one custom feature (§22.6):
+/// the dependency specs stored with the feature, in add order. Dependencies
+/// are saved with the feature; a change triggers a recompute and affects the
+/// timeline node's behavior (§22.6).
+#[derive(Clone, Copy, Debug)]
+pub struct CustomFeatureDependencies<'a> {
+    comp: &'a Component,
+    feature: FeatureId,
+}
+
+impl<'a> CustomFeatureDependencies<'a> {
+    pub(crate) const fn new(comp: &'a Component, feature: FeatureId) -> Self {
+        Self { comp, feature }
+    }
+
+    /// `count` (§22.6): the stored dependencies. A feature without state
+    /// (a direct design, §6.3) carries none.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.dep_ids().len()
+    }
+
+    /// The stored dependency specs.
+    fn dep_ids(&self) -> Vec<(String, CustomDependencyEntity)> {
+        self.comp
+            .custom_state(self.feature)
+            .map(|state| state.dependencies().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// `item(index)` (§22.6): index out of range → code 3. §24.7 and the
+    /// sub-collection index rule settle the throw (`CustomFeatureDependencies`
+    /// checks with its own message, all code 3); the header's "null when out
+    /// of range" is the documented deviation.
+    pub fn item(&self, index: usize) -> Result<CustomFeatureDependency<'a>, FeatureError> {
+        if index >= self.count() {
+            return Err(FeatureError::BadIndex);
+        }
+        Ok(CustomFeatureDependency::new(self.comp, self.feature, index))
+    }
+
+    /// `itemById(id)` (§22.6): an unknown id → code 3 (§24.7 lists the
+    /// "unknown id" throw site); the header's "null if not found" is the
+    /// documented deviation.
+    pub fn item_by_id(&self, id: &str) -> Result<CustomFeatureDependency<'a>, FeatureError> {
+        let Some(index) = self.dep_ids().iter().position(|(dep_id, _)| dep_id == id) else {
+            return Err(FeatureError::InvalidArgument("id"));
+        };
+        Ok(CustomFeatureDependency::new(self.comp, self.feature, index))
+    }
+
+    /// `add(id, entity) -> CustomFeatureDependency` (§22.6): records the
+    /// dependency; the id must be unique among the feature's dependencies
+    /// (§22.4). The header documents the assert-on-failure shape — an
+    /// exception in Python instead of a null return; the model signals the
+    /// failure through the error. A successful add triggers a recompute
+    /// (§22.6). On a direct feature the call is accepted and stores nothing
+    /// (§6.3; §24.7 lists no direct-design site for the family), and the
+    /// returned view reads empty.
+    ///
+    /// # Errors
+    /// Code 3 for a null id or entity, then a duplicate id (CF-181: §24.7
+    /// does not list the site; the input side rejects duplicates, and the
+    /// non-null return cannot signal false).
+    pub fn add<'c>(
+        comp: &'c mut Component,
+        feature: FeatureId,
+        id: Option<&str>,
+        entity: Option<CustomDependencyEntity>,
+    ) -> Result<CustomFeatureDependency<'c>, FeatureError> {
+        let Some(id) = id else {
+            return Err(FeatureError::NullArgument("id"));
+        };
+        let Some(entity) = entity else {
+            return Err(FeatureError::NullArgument("entity"));
+        };
+        let index = match comp.custom_state_mut(feature) {
+            Some(state) => {
+                if state.dependencies.iter().any(|(dep_id, _)| dep_id == id) {
+                    return Err(FeatureError::InvalidArgument("id"));
+                }
+                state.dependencies.push((id.to_owned(), entity));
+                state.dependencies.len() - 1
+            }
+            // Direct: accepted, stores nothing (§6.3).
+            None => 0,
+        };
+        // A dependency change triggers a recompute (§22.6).
+        mark_recompute(comp, feature);
+        Ok(CustomFeatureDependency::new(comp, feature, index))
+    }
+
+    /// `deleteAll() -> bool` (§22.6): removes every dependency; the change
+    /// triggers a recompute (§22.6). Always true — no failure site is
+    /// listed (§24.7). On a direct feature the call is accepted and stores
+    /// nothing (§6.3).
+    pub fn delete_all(comp: &mut Component, feature: FeatureId) -> bool {
+        if let Some(state) = comp.custom_state_mut(feature) {
+            state.dependencies.clear();
+        }
+        mark_recompute(comp, feature);
+        true
+    }
+}
+
+/// The `CustomFeatureDependency` (§22.6): one dependency of the custom
+/// feature — the id and entity pair. Its lifetime equals the custom
+/// feature's. The reads go through to the stored state, so a dependency
+/// deleted from the collection reads `None`.
+#[derive(Clone, Copy, Debug)]
+pub struct CustomFeatureDependency<'a> {
+    comp: &'a Component,
+    feature: FeatureId,
+    index: usize,
+}
+
+impl<'a> CustomFeatureDependency<'a> {
+    pub(crate) const fn new(comp: &'a Component, feature: FeatureId, index: usize) -> Self {
+        Self {
+            comp,
+            feature,
+            index,
+        }
+    }
+
+    /// `id` (§22.6): `None` when the slot is stale (deleted or never stored).
+    #[must_use]
+    pub fn id(&self) -> Option<&str> {
+        self.stored().map(|(dep_id, _)| dep_id.as_str())
+    }
+
+    /// `entity` get (§22.6): `None` when the slot is stale.
+    #[must_use]
+    pub fn entity(&self) -> Option<CustomDependencyEntity> {
+        self.stored().map(|(_, entity)| *entity)
+    }
+
+    fn stored(&self) -> Option<&(String, CustomDependencyEntity)> {
+        self.comp
+            .custom_state(self.feature)
+            .and_then(|state| state.dependencies().get(self.index))
+    }
+
+    /// `entity` set (§22.6): replaces the stored entity; the change triggers
+    /// a recompute (§22.6). Not gated — §24.7 lists only the null-entity site
+    /// for the dependency members. A stale index leaves the collection
+    /// unchanged and reports false. On a direct feature the call is accepted
+    /// and stores nothing (§6.3).
+    ///
+    /// # Errors
+    /// Code 3 for a null entity.
+    pub fn set_entity(
+        comp: &mut Component,
+        feature: FeatureId,
+        index: usize,
+        entity: Option<CustomDependencyEntity>,
+    ) -> Result<bool, FeatureError> {
+        let Some(entity) = entity else {
+            return Err(FeatureError::NullArgument("entity"));
+        };
+        let changed = match comp.custom_state_mut(feature) {
+            Some(state) => match state.dependencies.get_mut(index) {
+                Some(slot) => {
+                    slot.1 = entity;
+                    true
+                }
+                // Stale: nothing to change.
+                None => false,
+            },
+            // Direct: accepted, stores nothing (§6.3).
+            None => true,
+        };
+        if changed {
+            mark_recompute(comp, feature);
+        }
+        Ok(changed)
+    }
+
+    /// `deleteMe() -> bool` (§22.6): removes the dependency; the change
+    /// triggers a recompute (§22.6). A stale index has nothing to delete and
+    /// reports false. On a direct feature the call is accepted and stores
+    /// nothing (§6.3). No failure site is listed (§24.7).
+    pub fn delete_me(comp: &mut Component, feature: FeatureId, index: usize) -> bool {
+        let deleted = match comp.custom_state_mut(feature) {
+            Some(state) => {
+                if index < state.dependencies.len() {
+                    state.dependencies.remove(index);
+                    true
+                } else {
+                    false
+                }
+            }
+            // Direct: accepted, stores nothing (§6.3).
+            None => true,
+        };
+        if deleted {
+            mark_recompute(comp, feature);
+        }
+        deleted
+    }
+
+    /// `parentCustomFeature` (§22.6): the owning custom feature.
+    #[must_use]
+    pub fn parent_custom_feature(&self) -> CustomFeature<'a> {
+        CustomFeature::new(self.comp, self.feature)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The parameter surface (§22.7)
+// ---------------------------------------------------------------------------
+
+/// The `CustomFeatureParameters` collection of one custom feature (§22.7):
+/// the custom-parameter specs stored with the feature, in add order.
+#[derive(Clone, Copy, Debug)]
+pub struct CustomFeatureParameters<'a> {
+    comp: &'a Component,
+    feature: FeatureId,
+}
+
+impl<'a> CustomFeatureParameters<'a> {
+    pub(crate) const fn new(comp: &'a Component, feature: FeatureId) -> Self {
+        Self { comp, feature }
+    }
+
+    /// `count` (§22.7): the stored custom parameters. A feature without
+    /// state (a direct design, §6.3) carries none.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.specs().len()
+    }
+
+    /// The stored custom-parameter specs.
+    fn specs(&self) -> Vec<CustomParameterSpec> {
+        self.comp
+            .custom_state(self.feature)
+            .map(|state| state.custom_parameters().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// `item(index)` (§22.7): index out of range → code 3 (the sub-collection
+    /// index rule: `CustomFeatureParameters` checks with its own message).
+    pub fn item(&self, index: usize) -> Result<CustomFeatureParameter<'a>, FeatureError> {
+        if index >= self.count() {
+            return Err(FeatureError::BadIndex);
+        }
+        Ok(CustomFeatureParameter::new(self.comp, self.feature, index))
+    }
+
+    /// `itemById(id)` (§22.7): an unknown id → code 3 (§24.7 lists the
+    /// "unknown id" throw site).
+    pub fn item_by_id(&self, id: &str) -> Result<CustomFeatureParameter<'a>, FeatureError> {
+        let Some(index) = self.specs().iter().position(|spec| spec.id == id) else {
+            return Err(FeatureError::InvalidArgument("id"));
+        };
+        Ok(CustomFeatureParameter::new(self.comp, self.feature, index))
+    }
+}
+
+/// The `CustomFeatureParameter` (§22.7): one custom parameter of the custom
+/// feature. §22.7 derives it from **ModelParameter** with every ModelParameter
+/// member; the inheritance is not modelled here (CF-183): the registry's
+/// allocation needs a static role (§24.6 lists no Custom row) and a
+/// role-fixed unit string cannot carry the parameter's own unit. The view
+/// carries the members §22.7 adds; the recorded label, value and units read
+/// through the stored spec ([`CustomFeatureState::custom_parameters`]). Its
+/// lifetime equals the custom feature's (§22.7).
+#[derive(Clone, Copy, Debug)]
+pub struct CustomFeatureParameter<'a> {
+    comp: &'a Component,
+    feature: FeatureId,
+    index: usize,
+}
+
+impl<'a> CustomFeatureParameter<'a> {
+    pub(crate) const fn new(comp: &'a Component, feature: FeatureId, index: usize) -> Self {
+        Self {
+            comp,
+            feature,
+            index,
+        }
+    }
+
+    /// `id` (§22.7): the parameter id, unique within the feature (§22.4);
+    /// `None` when the slot is stale.
+    #[must_use]
+    pub fn id(&self) -> Option<&str> {
+        self.stored().map(|spec| spec.id.as_str())
+    }
+
+    fn stored(&self) -> Option<&CustomParameterSpec> {
+        self.comp
+            .custom_state(self.feature)
+            .and_then(|state| state.custom_parameters().get(self.index))
+    }
+
+    /// `isVisible` get (§22.7): default true (§22.4). A stale slot reads the
+    /// default.
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        self.stored().is_none_or(|spec| spec.is_visible)
+    }
+
+    /// `isVisible` set (§22.7): always true — §24.7 lists the member's
+    /// request failure (status text, CF-182) and no other site. Not gated
+    /// (§24.7 lists no gate for the family's members); a visibility change is
+    /// not a value change, so it does not mark a recompute. A stale slot
+    /// leaves the collection unchanged.
+    pub fn set_is_visible(
+        comp: &mut Component,
+        feature: FeatureId,
+        index: usize,
+        visible: bool,
+    ) -> bool {
+        if let Some(state) = comp.custom_state_mut(feature)
+            && let Some(spec) = state.custom_parameters.get_mut(index)
+        {
+            spec.is_visible = visible;
+        }
+        true
+    }
+
+    /// `parentCustomFeature` (§22.7): the owning custom feature.
+    #[must_use]
+    pub fn parent_custom_feature(&self) -> CustomFeature<'a> {
+        CustomFeature::new(self.comp, self.feature)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The named-values surface (§22.8)
+// ---------------------------------------------------------------------------
+
+/// The `CustomNamedValues` of one custom feature (§22.8): a string map stored
+/// with the feature; the original never interprets the values. The index
+/// order is the ascending byte order of the id (U-CU1 resolved: the modeling
+/// layer keeps a `std::map<std::string, std::string>` — `BTreeMap` orders ids
+/// identically, so `b` then `a` puts `a` at index 0, and uppercase sorts
+/// before lowercase). Changes do not mark a recompute — the values are pure
+/// storage (§22.8). On a direct feature the storage reads empty and the
+/// mutators are accepted; `remove` reports false because the id does not
+/// exist (§22.8).
+#[derive(Clone, Copy, Debug)]
+pub struct CustomNamedValues<'a> {
+    comp: &'a Component,
+    feature: FeatureId,
+}
+
+impl<'a> CustomNamedValues<'a> {
+    pub(crate) const fn new(comp: &'a Component, feature: FeatureId) -> Self {
+        Self { comp, feature }
+    }
+
+    /// `count` (§22.8): the stored entries.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.map().len()
+    }
+
+    fn map(&self) -> BTreeMap<String, String> {
+        self.comp
+            .custom_state(self.feature)
+            .map(|state| state.named_values().clone())
+            .unwrap_or_default()
+    }
+
+    /// `addOrSetValue(id, value) -> bool` (§22.8): inserts or overwrites.
+    ///
+    /// # Errors
+    /// Code 3 for a null id or value (§24.7).
+    pub fn add_or_set_value(
+        comp: &mut Component,
+        feature: FeatureId,
+        id: Option<&str>,
+        value: Option<&str>,
+    ) -> Result<bool, FeatureError> {
+        let Some(id) = id else {
+            return Err(FeatureError::NullArgument("id"));
+        };
+        let Some(value) = value else {
+            return Err(FeatureError::NullArgument("value"));
+        };
+        if let Some(state) = comp.custom_state_mut(feature) {
+            state.named_values.insert(id.to_owned(), value.to_owned());
+        }
+        Ok(true)
+    }
+
+    /// `isExistingValue(id) -> bool` (§22.8).
+    ///
+    /// # Errors
+    /// Code 3 for a null id (§24.7).
+    pub fn is_existing_value(&self, id: Option<&str>) -> Result<bool, FeatureError> {
+        let Some(id) = id else {
+            return Err(FeatureError::NullArgument("id"));
+        };
+        Ok(self.map().contains_key(id))
+    }
+
+    /// `value(id) -> string` (§22.8): an empty string for a missing id. An
+    /// empty stored value and a missing id look the same — use
+    /// [`CustomNamedValues::is_existing_value`] to tell them apart.
+    ///
+    /// # Errors
+    /// Code 3 for a null id (§24.7).
+    pub fn value(&self, id: Option<&str>) -> Result<String, FeatureError> {
+        let Some(id) = id else {
+            return Err(FeatureError::NullArgument("id"));
+        };
+        Ok(self.map().get(id).cloned().unwrap_or_default())
+    }
+
+    /// `idByIndex(index) -> string` (§22.8): valid range `[0, count-1]`,
+    /// ascending byte order of the id (U-CU1). Out of range → code 3 —
+    /// settled from the `idByIndex_raw` modeling-layer path: the header
+    /// calls it an assertion, the observable behavior is the code-3 failure
+    /// (the C++ wrapper then returns an empty string).
+    pub fn id_by_index(&self, index: usize) -> Result<String, FeatureError> {
+        let map = self.map();
+        match map.keys().nth(index) {
+            Some(id) => Ok(id.clone()),
+            None => Err(FeatureError::BadIndex),
+        }
+    }
+
+    /// `remove(id) -> bool` (§22.8): false when the id does not exist.
+    ///
+    /// # Errors
+    /// Code 3 for a null id (§24.7).
+    pub fn remove(
+        comp: &mut Component,
+        feature: FeatureId,
+        id: Option<&str>,
+    ) -> Result<bool, FeatureError> {
+        let Some(id) = id else {
+            return Err(FeatureError::NullArgument("id"));
+        };
+        let removed = comp
+            .custom_state_mut(feature)
+            .is_some_and(|state| state.named_values.remove(id).is_some());
+        Ok(removed)
     }
 }
 
@@ -1389,6 +1881,7 @@ mod tests {
                 dependencies: Vec::new(),
                 custom_parameters: Vec::new(),
                 group_items: Vec::new(),
+                named_values: BTreeMap::new(),
                 param_ids: Vec::new(),
             },
         );
@@ -1488,5 +1981,424 @@ mod tests {
             CustomFeatures::new(&comp).item(1),
             Err(FeatureError::BadIndex)
         ));
+    }
+
+    // -----------------------------------------------------------------------
+    // 7c-3: dependency, parameter and named-value surfaces (§22.6–§22.8)
+    // -----------------------------------------------------------------------
+
+    /// A parametric custom feature with one dependency and one custom
+    /// parameter recorded on the input.
+    fn feature_with_specs(def_id: &str) -> (Component, FeatureId) {
+        let mut comp = Component::new();
+        let d = def(def_id, "Gear");
+        let mut input = CustomFeatures::create_input(d);
+        input
+            .add_dependency(
+                Some("dep1"),
+                Some(CustomDependencyEntity::BRepBody(BodyId::new(1))),
+            )
+            .unwrap();
+        input
+            .add_custom_parameter(
+                Some("p1"),
+                Some("Length"),
+                Some(ValueInput::Real(5.0)),
+                Some("cm"),
+                true,
+            )
+            .unwrap();
+        let id = add_custom(&mut comp, Some(&input)).unwrap();
+        (comp, id)
+    }
+
+    #[test]
+    fn dependency_surface_reads_input_specs() {
+        // §22.6: the collection reads the stored dependency specs; the view
+        // carries id, entity and parentCustomFeature.
+        let (comp, id) = feature_with_specs("acme.GearTest22");
+        let deps = CustomFeatures::new(&comp).item(0).unwrap().dependencies();
+        assert_eq!(deps.count(), 1);
+        let dep = deps.item(0).unwrap();
+        assert_eq!(dep.id(), Some("dep1"));
+        assert_eq!(
+            dep.entity(),
+            Some(CustomDependencyEntity::BRepBody(BodyId::new(1)))
+        );
+        assert_eq!(dep.parent_custom_feature().id(), id);
+    }
+
+    #[test]
+    fn dependency_item_out_of_range_code_3() {
+        // §22.6/§24.7: index out of range fails code 3 (the header's "null
+        // when out of range" is the documented deviation).
+        let (comp, _id) = feature_with_specs("acme.GearTest23");
+        let deps = CustomFeatures::new(&comp).item(0).unwrap().dependencies();
+        assert_eq!(deps.count(), 1);
+        let err = deps.item(1).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(matches!(err, FeatureError::BadIndex));
+    }
+
+    #[test]
+    fn dependency_item_by_id_found_and_unknown() {
+        // §22.6/§24.7: itemById resolves a known id; an unknown id fails
+        // code 3 (the header's "null if not found" is the deviation).
+        let (comp, _id) = feature_with_specs("acme.GearTest24");
+        let deps = CustomFeatures::new(&comp).item(0).unwrap().dependencies();
+        let dep = deps.item_by_id("dep1").unwrap();
+        assert_eq!(dep.id(), Some("dep1"));
+        let err = deps.item_by_id("nope").unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(matches!(err, FeatureError::InvalidArgument("id")));
+    }
+
+    #[test]
+    fn dependency_add_records_and_marks_recompute() {
+        // §22.6: add records the dependency and triggers a recompute; a null
+        // id or entity fails code 3.
+        let mut comp = Component::new();
+        let d = def("acme.GearTest25", "Gear");
+        let id = add_custom(&mut comp, Some(&CustomFeatures::create_input(d))).unwrap();
+        assert!(!comp.feature(id).unwrap().recompute_pending());
+        let face = CustomDependencyEntity::BRepFace(FaceId::new(1));
+        let dep = CustomFeatureDependencies::add(&mut comp, id, Some("dep1"), Some(face))
+            .expect("the add succeeds");
+        assert_eq!(dep.id(), Some("dep1"));
+        assert_eq!(dep.entity(), Some(face));
+        assert_eq!(
+            CustomFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .dependencies()
+                .count(),
+            1
+        );
+        assert!(comp.feature(id).unwrap().recompute_pending());
+        // Null id / entity: code 3; the count is unchanged.
+        let err = CustomFeatureDependencies::add(&mut comp, id, None, Some(face)).unwrap_err();
+        assert!(matches!(err, FeatureError::NullArgument("id")));
+        let err = CustomFeatureDependencies::add(&mut comp, id, Some("dep2"), None).unwrap_err();
+        assert!(matches!(err, FeatureError::NullArgument("entity")));
+        assert_eq!(
+            CustomFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .dependencies()
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn dependency_add_duplicate_id_code_3() {
+        // CF-181: §24.7 does not list the duplicate site; the model rejects
+        // the duplicate with code 3 (the input side rejects duplicates, and
+        // the non-null return cannot signal false).
+        let (mut comp, id) = feature_with_specs("acme.GearTest26");
+        // dep1 is already recorded on the input.
+        let err = CustomFeatureDependencies::add(
+            &mut comp,
+            id,
+            Some("dep1"),
+            Some(CustomDependencyEntity::BRepBody(BodyId::new(2))),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(matches!(err, FeatureError::InvalidArgument("id")));
+        assert_eq!(
+            CustomFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .dependencies()
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn dependency_delete_all_clears_and_marks_recompute() {
+        // §22.6: deleteAll removes every dependency; the change triggers a
+        // recompute; always true.
+        let (mut comp, id) = feature_with_specs("acme.GearTest27");
+        assert_eq!(
+            CustomFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .dependencies()
+                .count(),
+            1
+        );
+        assert!(CustomFeatureDependencies::delete_all(&mut comp, id));
+        assert_eq!(
+            CustomFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .dependencies()
+                .count(),
+            0
+        );
+        assert!(comp.feature(id).unwrap().recompute_pending());
+    }
+
+    #[test]
+    fn dependency_set_entity_and_delete_me() {
+        // §22.6: the entity setter replaces the stored entity (null fails code
+        // 3) and deleteMe removes the dependency; both trigger a recompute.
+        let (mut comp, id) = feature_with_specs("acme.GearTest28");
+        let err = CustomFeatureDependency::set_entity(&mut comp, id, 0, None).unwrap_err();
+        assert!(matches!(err, FeatureError::NullArgument("entity")));
+        let face = CustomDependencyEntity::BRepFace(FaceId::new(3));
+        assert!(CustomFeatureDependency::set_entity(&mut comp, id, 0, Some(face)).unwrap());
+        let deps = CustomFeatures::new(&comp).item(0).unwrap().dependencies();
+        assert_eq!(deps.item(0).unwrap().entity(), Some(face));
+        assert!(comp.feature(id).unwrap().recompute_pending());
+        // deleteMe removes it; a stale index has nothing to delete.
+        assert!(CustomFeatureDependency::delete_me(&mut comp, id, 0));
+        assert!(!CustomFeatureDependency::delete_me(&mut comp, id, 0));
+        assert!(matches!(
+            CustomFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .dependencies()
+                .item(0),
+            Err(FeatureError::BadIndex)
+        ));
+    }
+
+    #[test]
+    fn per_feature_surfaces_on_direct_feature() {
+        // §6.3: a direct feature carries no state — the surfaces read empty
+        // and the mutators are accepted (§24.7 lists no direct-design site
+        // for the family).
+        let mut comp = Component::new_direct();
+        let d = def("acme.GearTest29", "Gear");
+        let id = add_custom(&mut comp, Some(&CustomFeatures::create_input(d))).unwrap();
+        assert_eq!(
+            CustomFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .dependencies()
+                .count(),
+            0
+        );
+        assert_eq!(
+            CustomFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .parameters()
+                .count(),
+            0
+        );
+        assert_eq!(
+            CustomFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .custom_named_values()
+                .count(),
+            0
+        );
+        assert!(
+            CustomFeatureDependencies::add(
+                &mut comp,
+                id,
+                Some("dep1"),
+                Some(CustomDependencyEntity::BRepBody(BodyId::new(1)))
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            CustomFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .dependencies()
+                .count(),
+            0
+        );
+        // remove reports false: the id does not exist (§22.8).
+        assert!(!CustomNamedValues::remove(&mut comp, id, Some("a")).unwrap());
+    }
+
+    #[test]
+    fn parameter_surface_reads_specs() {
+        // §22.7: the collection reads the stored custom-parameter specs; the
+        // view carries id, isVisible (default true) and parentCustomFeature.
+        let (comp, id) = feature_with_specs("acme.GearTest30");
+        let params = CustomFeatures::new(&comp).item(0).unwrap().parameters();
+        assert_eq!(params.count(), 1);
+        let param = params.item(0).unwrap();
+        assert_eq!(param.id(), Some("p1"));
+        assert!(param.is_visible());
+        assert_eq!(param.parent_custom_feature().id(), id);
+    }
+
+    #[test]
+    fn parameter_item_out_of_range_and_unknown_id() {
+        // §22.7/§24.7: index out of range and unknown id fail code 3.
+        let (comp, _id) = feature_with_specs("acme.GearTest31");
+        let params = CustomFeatures::new(&comp).item(0).unwrap().parameters();
+        let err = params.item(1).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(matches!(err, FeatureError::BadIndex));
+        assert!(params.item_by_id("p1").is_ok());
+        let err = params.item_by_id("nope").unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(matches!(err, FeatureError::InvalidArgument("id")));
+    }
+
+    #[test]
+    fn parameter_set_is_visible() {
+        // §22.7: the setter is always true (§24.7 lists only the
+        // request-failure site, CF-182) and is not a value change, so it does
+        // not mark a recompute.
+        let (mut comp, id) = feature_with_specs("acme.GearTest32");
+        assert!(!comp.feature(id).unwrap().recompute_pending());
+        assert!(CustomFeatureParameter::set_is_visible(
+            &mut comp, id, 0, false
+        ));
+        assert!(
+            !CustomFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .parameters()
+                .item(0)
+                .unwrap()
+                .is_visible()
+        );
+        assert!(CustomFeatureParameter::set_is_visible(
+            &mut comp, id, 0, true
+        ));
+        assert!(
+            CustomFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .parameters()
+                .item(0)
+                .unwrap()
+                .is_visible()
+        );
+        assert!(!comp.feature(id).unwrap().recompute_pending());
+    }
+
+    #[test]
+    fn named_values_add_value_existing_remove() {
+        // §22.8: addOrSetValue inserts or overwrites; isExistingValue and
+        // value read back; remove reports false for a missing id; null id or
+        // value fails code 3 (§24.7).
+        let (mut comp, id) = feature_with_specs("acme.GearTest33");
+        assert_eq!(
+            CustomFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .custom_named_values()
+                .count(),
+            0
+        );
+        assert!(CustomNamedValues::add_or_set_value(&mut comp, id, Some("a"), Some("1")).unwrap());
+        let nv = CustomFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .custom_named_values();
+        assert!(nv.is_existing_value(Some("a")).unwrap());
+        assert_eq!(nv.value(Some("a")).unwrap(), "1");
+        // Overwrite keeps one entry.
+        assert!(CustomNamedValues::add_or_set_value(&mut comp, id, Some("a"), Some("2")).unwrap());
+        let nv = CustomFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .custom_named_values();
+        assert_eq!(nv.value(Some("a")).unwrap(), "2");
+        assert_eq!(nv.count(), 1);
+        // remove: true when present, false when missing.
+        assert!(CustomNamedValues::remove(&mut comp, id, Some("a")).unwrap());
+        assert!(!CustomNamedValues::remove(&mut comp, id, Some("a")).unwrap());
+        assert_eq!(
+            CustomFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .custom_named_values()
+                .count(),
+            0
+        );
+        // Nulls: code 3.
+        assert!(matches!(
+            CustomNamedValues::add_or_set_value(&mut comp, id, None, Some("1")),
+            Err(FeatureError::NullArgument("id"))
+        ));
+        assert!(matches!(
+            CustomNamedValues::add_or_set_value(&mut comp, id, Some("b"), None),
+            Err(FeatureError::NullArgument("value"))
+        ));
+        let nv = CustomFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .custom_named_values();
+        assert!(matches!(
+            nv.value(None),
+            Err(FeatureError::NullArgument("id"))
+        ));
+        assert!(matches!(
+            nv.is_existing_value(None),
+            Err(FeatureError::NullArgument("id"))
+        ));
+        assert!(matches!(
+            CustomNamedValues::remove(&mut comp, id, None),
+            Err(FeatureError::NullArgument("id"))
+        ));
+    }
+
+    #[test]
+    fn named_values_id_by_index_byte_order() {
+        // U-CU1 (resolved): the index order is the ascending byte order of
+        // the id — inserting b then a puts a at index 0; uppercase sorts
+        // before lowercase. Out of range fails code 3 (settled from
+        // CustomNamedValues::idByIndex_raw).
+        let (mut comp, id) = feature_with_specs("acme.GearTest34");
+        assert!(CustomNamedValues::add_or_set_value(&mut comp, id, Some("b"), Some("1")).unwrap());
+        assert!(CustomNamedValues::add_or_set_value(&mut comp, id, Some("a"), Some("2")).unwrap());
+        assert!(
+            CustomNamedValues::add_or_set_value(&mut comp, id, Some("Zed"), Some("3")).unwrap()
+        );
+        let nv = CustomFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .custom_named_values();
+        assert_eq!(nv.count(), 3);
+        assert_eq!(nv.id_by_index(0).unwrap(), "Zed");
+        assert_eq!(nv.id_by_index(1).unwrap(), "a");
+        assert_eq!(nv.id_by_index(2).unwrap(), "b");
+        // Out of range: code 3.
+        let err = nv.id_by_index(3).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(matches!(err, FeatureError::BadIndex));
+    }
+
+    #[test]
+    fn named_values_missing_reads_empty_string() {
+        // §22.8: value(id) is the empty string for a missing id; an empty
+        // stored value looks the same — isExistingValue tells them apart.
+        let (mut comp, id) = feature_with_specs("acme.GearTest35");
+        assert!(CustomNamedValues::add_or_set_value(&mut comp, id, Some("e"), Some("")).unwrap());
+        let nv = CustomFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .custom_named_values();
+        assert_eq!(nv.value(Some("missing")).unwrap(), "");
+        assert!(!nv.is_existing_value(Some("missing")).unwrap());
+        assert_eq!(nv.value(Some("e")).unwrap(), "");
+        assert!(nv.is_existing_value(Some("e")).unwrap());
+    }
+
+    #[test]
+    fn named_values_do_not_mark_recompute() {
+        // §22.8: the original never interprets the values — the storage is
+        // pure; changes do not mark a recompute (contrast §22.6's dependency
+        // changes).
+        let (mut comp, id) = feature_with_specs("acme.GearTest36");
+        assert!(!comp.feature(id).unwrap().recompute_pending());
+        assert!(CustomNamedValues::add_or_set_value(&mut comp, id, Some("a"), Some("1")).unwrap());
+        assert!(!comp.feature(id).unwrap().recompute_pending());
+        assert!(CustomNamedValues::remove(&mut comp, id, Some("a")).unwrap());
+        assert!(!comp.feature(id).unwrap().recompute_pending());
     }
 }

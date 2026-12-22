@@ -4988,3 +4988,150 @@ fn custom_instance_name_counter_scope() {
     let b1 = add_custom(&mut comp, Some(&input3)).unwrap();
     assert!(comp.feature(b1).unwrap().name().starts_with("Gear1"));
 }
+
+/// CF-181: §22.6 `add(id, entity)` with the id unique among the feature's
+/// dependencies (§22.4); the header documents the assert-on-failure shape and
+/// §24.7 lists no duplicate site. The model rejects the duplicate with code 3
+/// — the input side rejects duplicates and the non-null return cannot signal
+/// false.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn custom_dependency_add_duplicate_id() {
+    use cw_features::{
+        Component, CustomDependencyEntity, CustomFeatureDefinition, CustomFeatureDependencies,
+        CustomFeatures, add_custom,
+    };
+
+    let mut comp = Component::new();
+    let def = CustomFeatureDefinition::create("acme.CF181", "Gear", "/icons").unwrap();
+    let mut input = CustomFeatures::create_input(def);
+    input
+        .add_dependency(Some("dep1"), Some(CustomDependencyEntity::Sketch(1)))
+        .unwrap();
+    let id = add_custom(&mut comp, Some(&input)).unwrap();
+
+    // The modelled behaviour: a duplicate id fails code 3.
+    let err = CustomFeatureDependencies::add(
+        &mut comp,
+        id,
+        Some("dep1"),
+        Some(CustomDependencyEntity::Sketch(2)),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    // A distinct id is accepted.
+    assert!(
+        CustomFeatureDependencies::add(
+            &mut comp,
+            id,
+            Some("dep2"),
+            Some(CustomDependencyEntity::Sketch(2))
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        CustomFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .dependencies()
+            .count(),
+        2
+    );
+}
+
+/// CF-182: §24.7 lists request-failure (status text) sites for the custom
+/// row's members. The status values are compute-layer scope and not modelled:
+/// the state-layer mutators report success — they fail only at the listed
+/// null sites — and the recompute effect is the `recompute_pending` flag.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn custom_surface_request_failures_unmodelled() {
+    use cw_features::{
+        Component, CustomDependencyEntity, CustomFeature, CustomFeatureDefinition,
+        CustomFeatureDependencies, CustomFeatureDependency, CustomFeatures, add_custom,
+    };
+
+    let mut comp = Component::new();
+    let def = CustomFeatureDefinition::create("acme.CF182", "Gear", "/icons").unwrap();
+    let input = CustomFeatures::create_input(def);
+    let id = add_custom(&mut comp, Some(&input)).unwrap();
+    CustomFeatureDependencies::add(
+        &mut comp,
+        id,
+        Some("dep1"),
+        Some(CustomDependencyEntity::Sketch(1)),
+    )
+    .unwrap();
+
+    // The modelled behaviour: the dependency mutators report success (the
+    // recompute effect is the flag, not a failure).
+    assert!(
+        CustomFeatureDependency::set_entity(
+            &mut comp,
+            id,
+            0,
+            Some(CustomDependencyEntity::Sketch(2))
+        )
+        .unwrap()
+    );
+    assert!(CustomFeatureDependency::delete_me(&mut comp, id, 0));
+    assert!(comp.feature(id).unwrap().recompute_pending());
+
+    // The ungated regrouping member reports success too.
+    let a = comp.add_feature(FeatureClass::Extrude);
+    assert!(CustomFeature::set_start_and_end_features(&mut comp, id, Some(a), Some(a)).unwrap());
+}
+
+/// CF-183: §22.7 derives CustomFeatureParameter from ModelParameter with
+/// every ModelParameter member; §22.4 states the add creates a ModelParameter
+/// the custom feature owns. The owned allocation is deferred: the view carries
+/// the members §22.7 adds — id, isVisible (default true) — and the recorded
+/// label, value and units read through the stored spec.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn custom_parameter_model_parameter_inheritance_deferred() {
+    use cw_features::{
+        Component, CustomFeatureDefinition, CustomFeatureParameter, CustomFeatures, ValueInput,
+        add_custom,
+    };
+
+    let mut comp = Component::new();
+    let def = CustomFeatureDefinition::create("acme.CF183", "Gear", "/icons").unwrap();
+    let mut input = CustomFeatures::create_input(def);
+    input
+        .add_custom_parameter(
+            Some("p1"),
+            Some("Length"),
+            Some(ValueInput::Real(5.0)),
+            Some("cm"),
+            false,
+        )
+        .unwrap();
+    let id = add_custom(&mut comp, Some(&input)).unwrap();
+
+    // The modelled behaviour: the view carries the §22.7 added members; the
+    // visibility flag is the stored spec's flag (isVisible=false recorded on
+    // the input reads back false).
+    let param = CustomFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .parameters()
+        .item(0)
+        .unwrap();
+    assert_eq!(param.id(), Some("p1"));
+    assert!(!param.is_visible());
+    // The setter round-trips.
+    assert!(CustomFeatureParameter::set_is_visible(
+        &mut comp, id, 0, true
+    ));
+    assert!(
+        CustomFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .parameters()
+            .item(0)
+            .unwrap()
+            .is_visible()
+    );
+}

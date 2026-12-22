@@ -1767,3 +1767,42 @@ two definitions sharing a default name share or separate the series.
 **Needs:** differential confirmation of the counter scope on rename and on a
 shared default name.
 **Pin:** `custom_instance_name_counter_scope`.
+
+### CF-181 — duplicate id on the dependency collection's add
+§22.6 documents `add(id, entity) -> CustomFeatureDependency` with the id
+unique among the feature's dependencies (§22.4); the header documents the
+assert-on-failure shape — an exception in Python instead of a null return.
+§24.7's custom row lists no duplicate-id site for the collection's add. The
+input side records duplicates as `Ok(false)`; the collection's add has a
+non-null return and cannot signal false, so the model rejects the duplicate
+with code 3 (`InvalidArgument("id")`) and leaves the collection unchanged.
+**Needs:** differential confirmation of the duplicate-id behaviour on the
+dependency collection's add.
+**Pin:** `custom_dependency_add_duplicate_id`.
+
+### CF-182 — request-failure sites on the dependency and parameter surfaces
+§24.7 lists request-failure (status text) sites for the custom row's members
+(including `isVisible`), and §22.6 states a dependency change affects the
+timeline node's behavior. The status values are compute-layer scope and are
+not modelled: the state-layer mutators (`setEntity`, `deleteMe`,
+`isVisible` setter, `deleteAll`) report success — they fail only at the
+listed null sites — and the recompute effect is the `recompute_pending`
+flag.
+**Needs:** differential confirmation of the request-failure texts and of the
+timeline-node effect.
+**Pin:** `custom_surface_request_failures_unmodelled`.
+
+### CF-183 — ModelParameter inheritance deferred on CustomFeatureParameter
+§22.7 derives `CustomFeatureParameter` from **ModelParameter** with every
+ModelParameter member, and §22.4 states the add creates a ModelParameter the
+custom feature owns. The crate's parameter registry needs a static role (§24.6
+lists no Custom row) and a role-fixed unit string cannot carry the parameter's
+own unit type; the registry also has no visibility flag. The model stores the
+spec on the feature state and the view carries the members §22.7 adds — `id`,
+`isVisible` (default true) and `parentCustomFeature`; the recorded label,
+value and units read through the stored spec. The owned ModelParameter
+allocation, its name/expression/comment members and the `isVisible=false`
+hiding from `ModelParameters` are not modelled.
+**Needs:** differential confirmation of the owned parameter's identity,
+naming and visibility hiding.
+**Pin:** `custom_parameter_model_parameter_inheritance_deferred`.
