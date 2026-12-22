@@ -418,7 +418,10 @@ fn polygon_mesh_normals_are_per_node() {
     flipped.add_node([1.0, 0.0, 0.0]);
     flipped.add_node([0.0, 1.0, 0.0]);
     flipped.add_face(PolygonFace::Triangle([0, 2, 1]));
-    assert_eq!(flipped.normal_vectors_as_double(), vec![[0.0, 0.0, -1.0]; 3]);
+    assert_eq!(
+        flipped.normal_vectors_as_double(),
+        vec![[0.0, 0.0, -1.0]; 3]
+    );
 }
 
 // ---------------------------------------------------------------------------
