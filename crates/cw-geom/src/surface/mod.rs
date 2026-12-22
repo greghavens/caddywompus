@@ -149,8 +149,13 @@ impl Surface {
 }
 
 /// Distance from `point` to the NURBS surface (infinite for a non-finite point).
+/// The closest point comes from the projection itself: the API parameter lookup fails for
+/// any point off the surface, so it cannot measure a distance.
 pub(crate) fn nurbs_distance(s: &NurbsSurface, point: Point3) -> f64 {
-    match s.parameter_at_point(point).and_then(|uv| s.point_at(uv)) {
+    if !(point.x.is_finite() && point.y.is_finite() && point.z.is_finite()) {
+        return f64::INFINITY;
+    }
+    match s.point_at(s.closest_parameters(point)) {
         Ok(q) => q.distance_to(point),
         Err(_) => f64::INFINITY,
     }
