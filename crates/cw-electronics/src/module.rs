@@ -19,7 +19,7 @@
 use crate::bus::{BusMember, BusSpec};
 use crate::enums::{PortBorderSides, PortDirections};
 use crate::error::EcadError;
-use crate::ids::{
+use crate::ids::{PinId, 
     BusId, ModuleId, ModuleInstanceId, NetId, PartId, PortId, PortInstanceId, SheetId, VariantDefId,
 };
 use crate::names::{module_name_ok, store_upper, strip_module_suffix};
@@ -1419,6 +1419,17 @@ pub struct BoardPart {
     pub populate: bool,
 }
 
+/// One signal of a linked board ([`Schematic::board_signals`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoardSignal {
+    /// The signal name.
+    pub name: String,
+    /// The net class of the top-most net.
+    pub class: usize,
+    /// Every pin of the joined nets, with the module instances placing it.
+    pub pins: Vec<(PinId, Vec<ModuleInstanceId>)>,
+}
+
 /// A part name with a positive offset applied: the trailing digits (at most the
 /// last nine) as a number plus the offset (`R1` → `R101`, `R01` → `R101`); a name
 /// without trailing digits gets the offset appended (`LED` → `LED100`).
@@ -1457,6 +1468,104 @@ impl Schematic {
         let mut out = Vec::new();
         self.collect_board_parts(None, &mut Vec::new(), &mut out);
         out
+    }
+
+    /// The scope (owning module, `None` for the schematic) of a net: the owner of the
+    /// sheet its first segment lies on.
+    fn net_scope(&self, net: NetId) -> Option<Option<ModuleId>> {
+        let seg = self.net_segments(net).into_iter().next()?;
+        Some(self.sheet(seg.sheet).and_then(Sheet::owner))
+    }
+
+    /// Every signal a linked board needs, the schematic flattened through its module
+    /// instances. Each net of the schematic is one node, and each net of a module is
+    /// one node per placement of the module. A module net named like one of the
+    /// module's ports joins the parent net the port's instance connects to. Every
+    /// group of joined nodes becomes one signal named after its top-most node: the
+    /// net name in the schematic, or for a module net the name built from the
+    /// placing instances the way part names are (`AMP1:IN`, or the offset form).
+    #[must_use]
+    pub fn board_signals(&self) -> Vec<BoardSignal> {
+        let mut nodes: Vec<(Vec<ModuleInstanceId>, NetId)> = Vec::new();
+        self.collect_net_nodes(None, &mut Vec::new(), &mut nodes);
+        let mut parent: Vec<usize> = (0..nodes.len()).collect();
+        fn root(p: &mut [usize], mut i: usize) -> usize {
+            while p[i] != i {
+                p[i] = p[p[i]];
+                i = p[i];
+            }
+            i
+        }
+        for i in 0..nodes.len() {
+            let (path, net) = nodes[i].clone();
+            for seg in self.net_segments(net) {
+                for pi in &seg.ports {
+                    let Some(pi) = self.port_instance(*pi) else { continue };
+                    let (Some(port), Some(mi)) =
+                        (self.port(pi.port), self.module_instance(pi.module_instance))
+                    else {
+                        continue;
+                    };
+                    let mut inner_path = path.clone();
+                    inner_path.push(mi.id);
+                    for (j, (p, n)) in nodes.iter().enumerate() {
+                        if *p == inner_path
+                            && self.net(*n).is_some_and(|x| x.name() == port.name)
+                            && self.net_scope(*n) == Some(Some(mi.module))
+                        {
+                            let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                            if a != b {
+                                parent[a.max(b)] = a.min(b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut out: Vec<BoardSignal> = Vec::new();
+        let mut slot: Vec<Option<usize>> = vec![None; nodes.len()];
+        for i in 0..nodes.len() {
+            let r = root(&mut parent, i);
+            let (path, net) = &nodes[i];
+            let pins: Vec<(PinId, Vec<ModuleInstanceId>)> =
+                self.net_pins(*net).into_iter().map(|p| (p, path.clone())).collect();
+            if let Some(k) = slot[r] {
+                out[k].pins.extend(pins);
+                continue;
+            }
+            let Some(n) = self.net(*net) else { continue };
+            let mut name = n.name().to_owned();
+            for mi in path.iter().rev().filter_map(|m| self.module_instance(*m)) {
+                name = hierarchical_part_name(mi, &name);
+            }
+            slot[r] = Some(out.len());
+            out.push(BoardSignal { name, class: n.net_class(), pins });
+        }
+        out
+    }
+
+    fn collect_net_nodes(
+        &self,
+        scope: Option<ModuleId>,
+        path: &mut Vec<ModuleInstanceId>,
+        out: &mut Vec<(Vec<ModuleInstanceId>, NetId)>,
+    ) {
+        for n in self.nets() {
+            if self.net_scope(n.id()) == Some(scope) {
+                out.push((path.clone(), n.id()));
+            }
+        }
+        let placed: Vec<(ModuleInstanceId, ModuleId)> = self
+            .module_instances
+            .iter()
+            .filter(|m| self.sheet(m.sheet).and_then(Sheet::owner) == scope)
+            .map(|m| (m.id, m.module))
+            .collect();
+        for (mi, module) in placed {
+            path.push(mi);
+            self.collect_net_nodes(Some(module), path, out);
+            path.pop();
+        }
     }
 
     fn collect_board_parts(
@@ -1881,6 +1990,51 @@ mod tests {
             .find(|b| b.module_path.len() == 2)
             .unwrap();
         assert_eq!(deep.module_path[0], t);
+    }
+
+    #[test]
+    fn board_signals_flatten_module_nets_through_their_ports() {
+        use crate::schematic::fixtures::place;
+        let (mut sch, s, m) = setup();
+        let ms = sch.module_sheets(m)[0].id();
+        sch.add_port(m, "IN", RIGHT, 0, IO).unwrap();
+        // Inside the module: a resistor pin on net IN and its other pin on net LOCAL.
+        let r = place(&mut sch, ms, "R", 0, 0);
+        let pins: Vec<EcadPoint2D> = sch
+            .instance_pins(r)
+            .iter()
+            .map(|p| sch.pin_position(p.id()).unwrap())
+            .collect();
+        for (pin, name) in [(pins[0], "IN"), (pins[1], "LOCAL")] {
+            sch.add_by_path(
+                ms,
+                &[pin, p(pin.x(), pin.y() + 3 * IN)],
+                name,
+                None,
+                NetMergePolicies::FailOnConflictNetMergePolicy,
+                BendStyles::HorizontalThenVerticalBendStyle,
+            )
+            .unwrap();
+        }
+        let a = sch.add_module_instance(s, m, p(0, 0), "", 0.0, "").unwrap();
+        let tip = sch
+            .port_instance_position(sch.module_instance_ports(a)[0].id())
+            .unwrap();
+        sch.add_by_path(
+            s,
+            &[tip, p(tip.x() + 5 * IN, tip.y())],
+            "SIG",
+            None,
+            NetMergePolicies::FailOnConflictNetMergePolicy,
+            BendStyles::HorizontalThenVerticalBendStyle,
+        )
+        .unwrap();
+        let sigs = sch.board_signals();
+        let names: Vec<&str> = sigs.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["SIG", "AMP1:LOCAL"], "IN joins SIG through the port");
+        assert_eq!(sigs[0].pins.len(), 1);
+        assert_eq!(sigs[0].pins[0].1, [a]);
+        assert_eq!(sigs[1].pins.len(), 1);
     }
 
     #[test]
