@@ -4,7 +4,7 @@
 //! stop at [`MULTI_SIZE_MAX`] because one matrix per point needs 16 cells each (1e7 matrices
 //! would need ~1.3 GB per input). `gemm` is benchmarked at fixed square shapes instead.
 //!
-//! The CPU is noisy on this machine (shared compute job): numbers recorded here were only
+//! The CPU is noisy on this machine (shared background job): numbers recorded here were only
 //! taken on a quiet machine, and the threshold constants below are **provisional and
 //! unmeasured** until then (see README, "Benchmarks").
 //!
