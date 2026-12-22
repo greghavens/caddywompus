@@ -776,7 +776,7 @@ impl ElectronicsBackend for DocumentBackend {
                         ("x", int(e.x)),
                         ("y", int(e.y)),
                         ("layer", int(e.layer)),
-                        ("code", int(e.code.parse::<i64>().unwrap_or(0))),
+                        ("code", int(i64::from(e.code))),
                         ("module_name", text(e.module_name.clone())),
                         ("signature", text(e.signature.clone())),
                         ("state", int(e.state.value())),
