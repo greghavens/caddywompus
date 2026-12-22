@@ -33,9 +33,10 @@ pub enum GeometricConstraint {
     /// they are (coincident, tangent or smooth) is U-32.
     Coincident { first: EntityId, second: EntityId },
     /// A tangent constraint between two curves touching at one point. The fillet creator
-    /// submits exactly two of these per fillet (one per trimmed input pair); the tangent
-    /// point itself is not stored in the record (the request carries it; the verified
-    /// request shape is registered in `UNCERTAIN.md`).
+    /// records exactly two per fillet (one per trimmed input). The reference instead submits
+    /// two type-`1` point-on-curve constraints (`addCoincidentConstraints` @18020a530) and
+    /// the feature map records the result as two tangencies; the tangent point itself is not
+    /// stored in the record (`UNCERTAIN.md` item 17).
     Tangent { first: EntityId, second: EntityId },
     /// A polygon constraint over a chain of lines with its centre point (§11.3, internal
     /// code `0x2000`). The polygon creators submit one of these on the chain's lines;

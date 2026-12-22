@@ -1,7 +1,7 @@
 //! Choices the crate makes where the XLayer bodies leave a behaviour open (see
 //! `UNCERTAIN.md`). Each test pins the current choice and is ignored until a differential run
 //! against Fusion confirms it; the choices with direct evidence (items 3, 4, 11, 12, 14, 15,
-//! 16) are active regressions here.
+//! 16, 17) are active regressions here.
 //!
 //! Four choices are pinned by ignored unit tests inside the crate instead, because the public
 //! API cannot construct them: the legacy-text `is2D` rule (item 2, `entity.rs`), the
@@ -694,4 +694,56 @@ fn fitted_spline_length_and_entry_errors() {
         }
         _ => panic!("not a fitted spline"),
     }
+}
+
+/// §22.1 fixture: fillet AB,BD with hints A,D and radius 0.2 trims at (4.8,1) and (5,1.2),
+/// and adds two tangency constraints (U-42 resolved for the tested pairs). The crate matches:
+/// each input keeps its hint-side endpoint and its corner-side endpoint is replaced by the
+/// tangency point, the arc sits at the inner offset centre, and one Tangent constraint per
+/// input is recorded (the reference submits point-on-curve type-1 pairs instead).
+#[test]
+fn fillet_line_line_trim_and_tangents() {
+    let mut s = sketch();
+    let ab = s
+        .add_line_by_two_points(Some(raw(1.0, 1.0)), Some(raw(5.0, 1.0)))
+        .unwrap();
+    let bd = s
+        .add_line_by_two_points(Some(raw(5.0, 1.0)), Some(raw(5.0, 4.0)))
+        .unwrap();
+    let arc = s
+        .add_fillet(Some(ab), raw(1.0, 1.0), Some(bd), raw(5.0, 4.0), 0.2)
+        .unwrap();
+    // Trims: AB keeps A=(1,1) and trims to (4.8,1); BD trims to (5,1.2) and keeps D=(5,4).
+    let (ab_start, ab_end) = match curve_of(&s, ab).geometry() {
+        CurveGeometry::Line(l) => (l.start(), l.end()),
+        _ => panic!("not a line"),
+    };
+    assert_eq!(ab_start, Point3::new(1.0, 1.0, 0.0));
+    assert!((ab_end.x - 4.8).abs() < 1e-12);
+    assert_eq!(ab_end.y, 1.0);
+    let (bd_start, bd_end) = match curve_of(&s, bd).geometry() {
+        CurveGeometry::Line(l) => (l.start(), l.end()),
+        _ => panic!("not a line"),
+    };
+    assert_eq!(bd_start.x, 5.0);
+    assert!((bd_start.y - 1.2).abs() < 1e-12);
+    assert_eq!(bd_end, Point3::new(5.0, 4.0, 0.0));
+    // The arc: radius 0.2, centre at the inner offset intersection (4.8,1.2).
+    let arc_geom = match curve_of(&s, arc).geometry() {
+        CurveGeometry::Arc(a) => *a,
+        _ => panic!("not an arc"),
+    };
+    assert!((arc_geom.radius() - 0.2).abs() < 1e-12);
+    assert!((arc_geom.center().x - 4.8).abs() < 1e-12);
+    assert!((arc_geom.center().y - 1.2).abs() < 1e-12);
+    // Two tangency constraints, one per trimmed input.
+    let tangents: Vec<(cw_sketch::EntityId, cw_sketch::EntityId)> = s
+        .constraints()
+        .iter()
+        .filter_map(|c| match c {
+            GeometricConstraint::Tangent { first, second } => Some((*first, *second)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tangents, vec![(arc, ab), (arc, bd)]);
 }

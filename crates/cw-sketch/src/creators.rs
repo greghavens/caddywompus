@@ -687,8 +687,13 @@ impl Sketch {
         })
     }
 
-    /// §8.3 fillet: trims/extends both inputs to tangency, stores the tangent arc, adds two
-    /// Tangent constraints. No dimension is added (the radius is not driven).
+    /// §8.3 fillet: trims both inputs at the tangency points (the corner-side endpoint is
+    /// replaced, the hint side kept), stores the tangent arc and records one Tangent
+    /// constraint per trimmed input (§22.1: "adds two tangent constraints"). The reference
+    /// trims via `trimExtendLine` (@180212ec0) and submits two type-`1` point-on-curve
+    /// constraints (`addCoincidentConstraints` @18020a530, raw type 1, enum name not
+    /// visible); it adds no dimension. Line-line pairs only — other pairs are a registered
+    /// simplification (`UNCERTAIN.md` item 17).
     pub fn add_fillet(
         &mut self,
         first_entity: Option<EntityId>,
@@ -712,11 +717,29 @@ impl Sketch {
             second_entity_point,
             ForeignStyle::NotOnSketch,
         )?;
-        let (c1, c2) = match (first_entity, second_entity) {
-            (Some(a), Some(b)) => (self.curve_at(a)?, self.curve_at(b)?),
+        let (id1, id2) = match (first_entity, second_entity) {
+            (Some(a), Some(b)) => (a, b),
             _ => return Err(SketchError::InvalidParameter("firstEntity")),
         };
-        let arc = self.fillet_arc(&c1, side_one, &c2, side_two, radius)?;
+        let (c1, c2) = (self.curve_at(id1)?, self.curve_at(id2)?);
+        let (arc, corner, t1, t2) = self.fillet_arc(&c1, side_one, &c2, side_two, radius)?;
+        // Trim each input at its tangency point: the corner-side endpoint is replaced and
+        // the hint-side portion kept (§22.1 fixture: AB (1,1)→(4.8,1), BD (5,1.2)→(5,4)).
+        self.trim_curve_line_to(id1, corner, t1);
+        self.trim_curve_line_to(id2, corner, t2);
+        // One tangency constraint per trimmed input. The reference submits two type-`1`
+        // point-on-curve constraints (`addCoincidentConstraints` @18020a530) and the feature
+        // map records the result as two tangencies; the crate models the pair at curve level.
+        self.constraints
+            .push(crate::constraints::GeometricConstraint::Tangent {
+                first: arc,
+                second: id1,
+            });
+        self.constraints
+            .push(crate::constraints::GeometricConstraint::Tangent {
+                first: arc,
+                second: id2,
+            });
         Ok(arc)
     }
 
@@ -729,8 +752,10 @@ impl Sketch {
     }
 
     /// The fillet arc: the arc of `radius` tangent to both input curves on the side points'
-    /// side, trimming both inputs to the tangency points (the arc invariant: stored CCW about
-    /// its own normal).
+    /// side (the arc invariant: stored CCW about its own normal). Returns the arc's id with
+    /// the inputs' corner (their intersection, the vertex the fillet cuts) and the two
+    /// tangency points, so the caller can trim the inputs and record the tangency
+    /// constraints.
     fn fillet_arc(
         &mut self,
         c1: &crate::entity::SketchCurve,
@@ -738,10 +763,22 @@ impl Sketch {
         c2: &crate::entity::SketchCurve,
         side_two: Point3,
         radius: f64,
-    ) -> Result<EntityId, SketchError> {
+    ) -> Result<(EntityId, Point3, Point3, Point3), SketchError> {
         let (l1, l2) = match (&c1.curve, &c2.curve) {
             (CurveGeometry::Line(l1), CurveGeometry::Line(l2)) => (*l1, *l2),
             _ => return Err(SketchError::InvalidGeometry("fillet_failed")),
+        };
+        // The corner: the two inputs' intersection — the vertex the fillet cuts (the
+        // reference's `intersectWith`). Parallel inputs fail here as they fail below via
+        // the offset lines.
+        let corner = match line_intersection(
+            l1.start(),
+            l1.end() - l1.start(),
+            l2.start(),
+            l2.end() - l2.start(),
+        ) {
+            Some(p) => p,
+            None => return Err(SketchError::InvalidGeometry("fillet_failed")),
         };
         // The two offset lines (each at `radius` from its input, on the side point's side) and
         // their intersection is the arc centre.
@@ -772,36 +809,34 @@ impl Sketch {
         // inputs.
         let t1 = foot_of_perpendicular(l1.start(), d1, centre);
         let t2 = foot_of_perpendicular(l2.start(), d2, centre);
-        // Trim the inputs to the tangency points (in-place mutation, the mirror-trim pattern).
-        self.trim_curve_line_to(first_side_id(self, c1, side_one), t1);
-        self.trim_curve_line_to(second_side_id(self, c2, side_two), t2);
         // The arc: centre, normal, reference vector, radius, start angle, end angle.
         let start_angle = angle_of(centre, Vector3::X, t1);
         let end_angle = angle_of(centre, Vector3::X, t2);
         let normal = Vector3::Z;
         let reference = Vector3::X;
         match Arc3D::create_by_center(centre, normal, reference, radius, start_angle, end_angle) {
-            Ok(arc) => Ok(push(
-                self,
-                CurveKind::Arc,
-                CurveGeometry::Arc(arc),
-                Vec::new(),
+            Ok(arc) => Ok((
+                push(self, CurveKind::Arc, CurveGeometry::Arc(arc), Vec::new()),
+                corner,
+                t1,
+                t2,
             )),
             Err(_) => Err(SketchError::InvalidGeometry("fillet_failed")),
         }
     }
 
-    /// Trims the line at `id` to the point `p` (the in-place edit the mirror trim uses).
-    fn trim_curve_line_to(&mut self, id: EntityId, p: Point3) {
+    /// Trims (or extends) the line at `id` to the tangency point `trim`: the endpoint nearer
+    /// the corner `corner` is replaced by `trim` and the far endpoint is kept, cutting away
+    /// the corner-side stub and keeping the hint side (§22.1: fillet AB,BD hints A,D r=0.2
+    /// gives AB (1,1)→(4.8,1) and BD (5,1.2)→(5,4)).
+    fn trim_curve_line_to(&mut self, id: EntityId, corner: Point3, trim: Point3) {
         if let Some(crate::entity::SketchEntity::Curve(c)) = self.entities.get_mut(id)
             && let CurveGeometry::Line(l) = &mut c.curve
         {
-            // Keep the end nearer the untouched side: trim from the side away from p.
-            // (The trim direction is the side the input line is kept on.)
-            let kept = if l.start().distance_to(p) < l.end().distance_to(p) {
-                SketchLine::new(l.start(), p)
+            let kept = if l.start().distance_to(corner) <= l.end().distance_to(corner) {
+                SketchLine::new(trim, l.end())
             } else {
-                SketchLine::new(p, l.end())
+                SketchLine::new(l.start(), trim)
             };
             *l = kept;
         }
@@ -1523,17 +1558,6 @@ fn centre_id(sketch: &mut Sketch, arg: PointArg) -> EntityId {
         PointArg::Handle(handle) => handle.id(),
         PointArg::Raw(p) => sketch.add_raw_point(p),
     }
-}
-
-/// The fillet side helpers: the line id whose side point is `side` (the trim target).
-fn first_side_id(sketch: &Sketch, curve: &crate::entity::SketchCurve, side: Point3) -> EntityId {
-    let _ = (sketch, curve, side);
-    0
-}
-
-fn second_side_id(sketch: &Sketch, curve: &crate::entity::SketchCurve, side: Point3) -> EntityId {
-    let _ = (sketch, curve, side);
-    0
 }
 
 /// The standard clamped-uniform knot vector: `p + 1` zeros, interior knots at i/(n − 1),

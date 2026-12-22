@@ -151,13 +151,23 @@ that state what to compare against Fusion.
     non-finite rho — the reference's two comparisons are both false for NaN, so the reference
     lets NaN through. Active regression `conic_rho_boundaries` in `tests/uncertain.rs`.
 
-17. **Fillet constraint set and trim details.** §22.1 verifies the fillet trims inputs to the
-    tangent points and adds two tangent constraints; the §22.1 AB,BD hint shows trims at
-    (4.8,1) and (5,1.2) — the crate computes the same trims for that case. The exact
-    constraint set is U-42 (open): the crate adds two Tangent constraints per the feature
-    map; whether the layer also adds construction geometry or a radius dimension is not
-    verified (the map says the API never adds a radius dimension). Spline-involved fillets
-    (line+spline etc.) are modelled arc-only: the blend geometry for splines is not verified.
+17. **Fillet constraint set and trim details. RESOLVED (verified).** The line-line branch of
+    `FilletSketchRequest::onExecute` (@181762870) computes the corner via `intersectWith`,
+    trims each input with `trimExtendLine` (@180212ec0 — the corner-side end is replaced by
+    the tangency point, keeping the hint side; trims or extends as needed), then submits two
+    type-`1` point-on-curve constraints via `addCoincidentConstraints` @18020a530 (raw type 1
+    per Point3D↔Curve3D pair, enum name not recoverable). The feature map records the result
+    as "two tangencies" (§22.1, U-42 resolved for the tested pairs) and the request never
+    adds a radius dimension. The §22.1 fixture (A=(1,1), B=(5,1), D=(5,4); fillet AB,BD hints
+    A,D r=0.2) trims AB to (1,1)→(4.8,1) and BD to (5,1.2)→(5,4), centre (4.8,1.2); the crate
+    now matches (active regression `fillet_line_line_trim_and_tangents`). Divergences: (a) the
+    crate records curve-level Tangent pairs rather than the reference's point-on-curve type-1
+    constraints; (b) the crate rejects non-line-line pairs with `InvalidGeometry("fillet_failed")`
+    where X14 computes line-arc, arc-arc and spline-plus-any pairs via
+    `SKs::FilletUtil::getFilletArc` and rejects everything else with code 3; (c) the trim rule
+    (replace the corner-side endpoint) is verified on §22.1 only. The previous register text's
+    premises were stale: the crate added no constraints at all and its trim was a no-op (stub
+    side-ids returned entity 0).
 
 18. **Blend-curve geometry, trims, and G2 constraint type.** §22.1 verifies the default blend
     at a spline adds two tangency constraints; the geometry (a tangent arc? a spline?) is not
