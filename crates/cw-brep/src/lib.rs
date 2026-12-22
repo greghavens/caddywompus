@@ -18,6 +18,7 @@ pub mod body;
 pub mod builder;
 pub mod conventions;
 pub mod error;
+pub mod heal;
 pub mod manager;
 
 mod extent;
