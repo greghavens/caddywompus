@@ -12,6 +12,12 @@ use crate::error::DrawingResult;
 use crate::geometry2d::ViewGeometry;
 use crate::settings::{Color, LineAppearance};
 
+/// Length (mm) of a center mark's cross: the short dash of the CENTER2 line type at the
+/// default line-type scale of 0.75 (0.09375 inch).
+pub const CENTER_MARK_CROSS_MM: f64 = 2.38125;
+/// Gap (mm) between a center mark's cross and its arms.
+pub const CENTER_MARK_GAP_MM: f64 = 2.38125;
+
 /// Paper margin between the sheet edge and the border frame (mm).
 #[must_use]
 pub fn border_margin_mm(standard: DrawingStandardTypes) -> f64 {
@@ -499,7 +505,11 @@ impl Drawing {
         let th = p.text_height();
         for v in &s.content.views {
             let breaks = &v.breaks;
+            let shows_hidden = self.effective_style_of(v).shows_hidden();
             for c in &v.curves {
+                if !c.visible && !shows_hidden {
+                    continue;
+                }
                 let (layer, stroke) = if !c.visible {
                     (layers::HIDDEN, &hidden)
                 } else if c.tangent {
@@ -520,48 +530,52 @@ impl Drawing {
             for (a, b) in &v.axis_lines {
                 out.push(line(*a, *b, &center));
             }
-            if let Some((lo, _)) = v.extent_mm() {
-                let label = if v.parent.is_some() || s.content.views.len() > 1 {
-                    format!(
-                        "{} ({})",
-                        v.label,
-                        crate::title_block::format_scale(v.effective_scale)
-                    )
-                } else {
-                    crate::title_block::format_scale(v.effective_scale)
-                };
-                let pos = Point2::new(v.center.x, lo.y - 2.0 * th);
+            // Only auxiliary views carry a label: the letter with the scale under it.
+            if !v.label.is_empty()
+                && let Some((lo, _)) = v.extent_mm()
+            {
                 let color = self
                     .settings
                     .annotation_settings
                     .label_settings
                     .view_label_color;
-                pic.layer(layers::LABELS).push(p.text(
-                    pos,
+                let pos = Point2::new(v.center.x, lo.y - 2.0 * th);
+                let scale = crate::title_block::format_scale(v.effective_scale);
+                let out = pic.layer(layers::LABELS);
+                out.push(p.text(pos, th, 0.0, v.label.clone(), color, TextAnchor::Center));
+                out.push(p.text(
+                    Point2::new(pos.x, pos.y - 1.6 * th),
                     th,
                     0.0,
-                    label,
+                    scale,
                     color,
                     TextAnchor::Center,
                 ));
             }
         }
-        // Center marks.
+        // Center marks: a small solid cross, then four arms from past a gap out beyond the
+        // circle. Arms are left out on circles smaller than the cross plus the gap.
+        let extension = crate::view::center_extension_mm(self.standard());
+        let solid = Stroke {
+            line_type: LineTypes::Continuous,
+            ..center.clone()
+        };
         let out_marks: Vec<Primitive> = s
             .content
             .center_marks
             .iter()
             .flat_map(|m| {
-                let r = m.radius.max(1.0);
-                let ext = r + 2.0;
-                let gap = 1.0;
-                let short = 2.0_f64.min(r * 0.5);
                 let c = m.center;
+                let half = CENTER_MARK_CROSS_MM / 2.0;
                 let mut v = Vec::new();
                 for dir in [Vector2::X, Vector2::Y] {
-                    v.push(line(c - dir * short, c + dir * short, &center));
-                    v.push(line(c + dir * (short + gap), c + dir * ext, &center));
-                    v.push(line(c - dir * (short + gap), c - dir * ext, &center));
+                    v.push(line(c - dir * half, c + dir * half, &solid));
+                    if m.radius >= half + CENTER_MARK_GAP_MM {
+                        let from = half + CENTER_MARK_GAP_MM;
+                        let to = m.radius + extension;
+                        v.push(line(c + dir * from, c + dir * to, &solid));
+                        v.push(line(c - dir * from, c - dir * to, &solid));
+                    }
                 }
                 v
             })
