@@ -1753,7 +1753,7 @@ mod tests {
             )
             .expect_err("the tilted direction fails");
         assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "invalid argument for majorAxis");
+        assert_eq!(err.message(), "argument majorAxis is invalid");
     }
 
     #[test]
@@ -1774,7 +1774,7 @@ mod tests {
             )
             .expect_err("major2 = 0 fails");
         assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "invalid argument for majorRadius");
+        assert_eq!(err.message(), "argument majorRadius is invalid");
         // A minor larger than the major fails the ellipse factory.
         let err = mgr
             .create_elliptical_cylinder_or_cone(
@@ -1786,7 +1786,7 @@ mod tests {
                 Vector3::X,
             )
             .expect_err("minor > major fails");
-        assert_eq!(err.message(), "invalid argument for minorRadius");
+        assert_eq!(err.message(), "argument minorRadius is invalid");
         // A non-positive or non-finite first major radius fails the same factory.
         for r1 in [0.0, -1.0, f64::NAN] {
             let err = mgr
