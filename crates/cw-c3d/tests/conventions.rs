@@ -1,17 +1,16 @@
-//! Conventions whose exact form is not confirmed against the design's alternatives.
-//!
-//! Each item mirrors an entry in `UNCERTAIN.md`. Items 1–6 and 9 are ignored pins
-//! (re-checked 2026-12-21; see the private registry, §4): every pin stands with an
-//! annotation in the ignore string; the doc comment states what to compare against.
-//! Items 7, 8 and 10 are settled by the design draft (blob-reference rule §3,
-//! verify-on-read default §6, non-destructive re-point restore §12.5) and run as active
-//! regression tests.
+//! Container conventions: how sections are split, how versions are addressed and stamped,
+//! how chunks are framed, which header fields are hints, how the writer lock behaves, how
+//! blob references and empty sections are represented, and how restore re-points history.
 
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use cw_c3d::chunk;
-use cw_c3d::{COMMIT_FLAG_RESTORED, Container, HEADER_SIZE, RECORD_GROUP, ZSTD_LEVEL};
+use cw_c3d::chunk::{self, ChunkCodec};
+use cw_c3d::{
+    COMMIT_FLAG_RESTORED, Container, Error, FileView, HEADER_SIZE, RECORD_GROUP, ZSTD_LEVEL,
+};
 
 /// Scratch directory under the maintainer's sanctioned scratch area (never `/tmp`).
 fn scratch(name: &str) -> PathBuf {
@@ -21,25 +20,67 @@ fn scratch(name: &str) -> PathBuf {
     dir.join(name)
 }
 
-/// Item 1. Record groups split by size only: 256 KiB boundaries, no record counting.
-///
-/// Compare against: a mapping layer that splits at record boundaries instead; the
-/// "or N records" alternative.
+fn now_ms() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+/// Byte offset of the little-endian u32 commit count in the header: magic 5 + version 4 +
+/// header size 4 + arena start 8 + latest-commit hint 8.
+const COUNT_AT: usize = 29;
+
+fn header_count(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes[COUNT_AT..COUNT_AT + 4].try_into().unwrap())
+}
+
+/// Record sections split by size only, at 256 KiB, with the remainder last; the container
+/// never counts records.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-1): container stays content-agnostic, so bytes-only splitting is forced and record alignment is the mapping layer's job"]
 fn record_group_split_by_size_only() {
     let data = vec![0xABu8; RECORD_GROUP * 2 + 17];
     let pieces = chunk::split_section("segment/2/records", &data);
     assert_eq!(pieces.len(), 3);
     assert_eq!(pieces[0].len(), RECORD_GROUP);
+    assert_eq!(pieces[1].len(), RECORD_GROUP);
     assert_eq!(pieces[2].len(), 17);
 }
 
-/// Item 2. Versions are addressed by 1-based ordinal, oldest first.
-///
-/// Compare against: addressing by commit hash (stable across compaction).
+/// Record alignment is the mapping layer's: pieces passed through `set_section_chunks` are
+/// stored exactly as given, in order.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-2): design permits ordinal and/or hash addressing; ordinal chosen"]
+fn caller_pieces_are_kept_as_given() {
+    let path = scratch("caller_pieces.c3d");
+    let _ = fs::remove_file(&path);
+    let mut c = Container::create(&path).unwrap();
+    let pieces: Vec<Vec<u8>> = vec![vec![1u8; 10], vec![2u8; 20], vec![3u8; 30]];
+    c.set_section_chunks(
+        "segment/2/records",
+        pieces
+            .iter()
+            .map(|p| (p.clone(), ChunkCodec::Default))
+            .collect(),
+    )
+    .unwrap();
+    let commit = c.save("pieces").unwrap();
+    let refs = &commit.sections["segment/2/records"].refs;
+    let lens: Vec<u64> = refs.iter().map(|r| r.uncomp_len).collect();
+    assert_eq!(lens, vec![10, 20, 30]);
+    assert_eq!(
+        c.read_section(&commit, "segment/2/records").unwrap(),
+        pieces.concat()
+    );
+    drop(c);
+    let _ = fs::remove_file(&path);
+}
+
+/// Versions are addressed by a 1-based ordinal, oldest first. Saves and restores append
+/// ordinal n+1, ordinals survive reopen, and only compaction renumbers (to a single 1).
+#[test]
 fn address_by_ordinal() {
     let path = scratch("address_by_ordinal.c3d");
     let _ = fs::remove_file(&path);
@@ -50,52 +91,77 @@ fn address_by_ordinal() {
     c.save("second").unwrap();
     let versions = c.versions().unwrap();
     assert_eq!(versions[0].message, "first");
+    assert_eq!(versions[0].ordinal, 1);
     assert_eq!(versions[1].message, "second");
     assert_eq!(versions[1].ordinal, 2);
-    assert!(c.commit_at(0).is_err());
-    assert!(c.commit_at(3).is_err());
+    assert!(matches!(
+        c.commit_at(0),
+        Err(Error::NoSuchVersion { ordinal: 0 })
+    ));
+    assert!(matches!(
+        c.commit_at(3),
+        Err(Error::NoSuchVersion { ordinal: 3 })
+    ));
+
+    let restored = c.restore(1).unwrap();
+    assert_eq!(restored.ordinal, 3);
+    assert_eq!(c.head().unwrap().ordinal, 3);
+    let after_restore = c.versions().unwrap();
+    assert_eq!(&after_restore[..2], &versions[..]);
+
+    drop(c);
+    let mut c = Container::open(&path).unwrap();
+    let reopened = c.versions().unwrap();
+    assert_eq!(reopened, after_restore);
+
+    let compacted = c.compact(3).unwrap();
+    assert_eq!(compacted.ordinal, 1);
+    let after_compact = c.versions().unwrap();
+    assert_eq!(after_compact.len(), 1);
+    assert_eq!(after_compact[0].ordinal, 1);
+    assert!(matches!(
+        c.commit_at(2),
+        Err(Error::NoSuchVersion { ordinal: 2 })
+    ));
+    assert_eq!(
+        c.read_section(&after_compact[0], "index/main").unwrap(),
+        b"v1".to_vec()
+    );
+    drop(c);
     let _ = fs::remove_file(&path);
 }
 
-/// Item 3. Wall time is u64 milliseconds since the Unix epoch.
-///
-/// Compare against: epoch seconds or a structured timestamp.
+/// Wall time is u64 milliseconds since the Unix epoch (UTC); order comes from `seq`.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-3): design requires wall time plus a monotonic counter but fixes no unit"]
 fn wall_time_is_epoch_millis() {
     let path = scratch("wall_time.c3d");
     let _ = fs::remove_file(&path);
     let mut c = Container::create(&path).unwrap();
     c.set_section("index/main", b"x").unwrap();
-    let commit = c.save("stamp").unwrap();
-    // Anything after 2001-09-09 in ms is > 1e12; seconds would be < 1e9.
-    assert!(commit.wall_ms > 1_000_000_000_000);
+    let before = now_ms();
+    let first = c.save("stamp").unwrap();
+    let after = now_ms();
+    assert!(before <= first.wall_ms && first.wall_ms <= after);
+    c.set_section("index/main", b"y").unwrap();
+    let second = c.save("stamp again").unwrap();
+    assert!(second.seq > first.seq);
+    assert!(second.wall_ms >= first.wall_ms);
+    drop(c);
     let _ = fs::remove_file(&path);
 }
 
-/// Item 4. zstd frames follow the locked libzstd (1.5.7 via Cargo.lock).
-///
-/// The compression path's level is checked explicitly (`ZSTD_LEVEL`, design section 12.2:
-/// level 3). The emitted frame is then compared byte-for-byte against a golden frame
-/// captured from the locked stack, which covers the emitted bytes for this input — the
-/// golden frame alone cannot detect a level change, because this easy input emits the same
-/// bytes at many levels. Compare against: frames emitted by another libzstd build (still
-/// valid, different bytes) — provenance beyond the locked build stays untested.
+/// Chunks compress in one shot at level 3; with the locked zstd stack the frame bytes are
+/// fixed, which the golden frame below records. A deliberate dependency bump that changes
+/// them updates the golden frame; identity is the BLAKE3 hash, not the frame bytes.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-4): level asserted explicitly and BLAKE3 identity settled by design; the golden frame pins the locked stack's emitted bytes; frame provenance against another libzstd build stays unconfirmed"]
 fn zstd_frames_follow_the_lock() {
-    // The compression path compresses at crate::ZSTD_LEVEL (chunk.rs); the design-required
-    // level is 3 (design section 12.2). The golden-frame comparison below covers the
-    // emitted bytes, not the level: for this input the same bytes arise at many levels,
-    // so the level itself needs this explicit check.
+    // The golden frame cannot detect a level change on its own (this input emits the same
+    // bytes at many levels), so the level is checked explicitly.
     assert_eq!(ZSTD_LEVEL, 3);
     let data: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
     let (comp, flags) = chunk::compress_chunk(&data).unwrap();
     assert_eq!(flags, 0);
-    // Golden frame: the 271 bytes the locked zstd stack (libzstd 1.5.7, level 3) emitted
-    // for this exact input on 2026-12-21. A stack change that alters the emitted bytes
-    // breaks the byte comparison below; a level change can leave them unchanged (hence
-    // the explicit level check above).
+    // The 271 bytes the locked zstd stack (libzstd 1.5.7, level 3) emits for this input.
     const GOLDEN_HEX: &str = concat!(
         "28b52ffd6010262d0800b40f000102030405060708090a0b0c0d0e",
         "0f101112131415161718191a1b1c1d1e1f20212223242526272829",
@@ -113,18 +179,30 @@ fn zstd_frames_follow_the_lock() {
         .step_by(2)
         .map(|i| u8::from_str_radix(&GOLDEN_HEX[i..i + 2], 16).unwrap())
         .collect();
-    assert_eq!(comp.len(), golden.len());
     assert_eq!(comp, golden);
     let hash = *blake3::hash(&data).as_bytes();
     let out = chunk::decompress_chunk(&comp, data.len() as u64, flags, &hash).unwrap();
     assert_eq!(out, data);
 }
 
-/// Item 5. `header.commit_count` is informational and never enforced on read.
-///
-/// Compare against: a reader that rejects a file whose count disagrees with the chain.
+/// The reader accepts any valid single zstd frame, including a streamed one with a content
+/// checksum and no declared content size.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-5): the design's recovery model never consumes the header count; an enforcement policy is unsettled"]
+fn reader_accepts_streamed_frames() {
+    let data: Vec<u8> = (0..50_000u32).map(|i| (i * 7 % 253) as u8).collect();
+    let mut enc = zstd::stream::Encoder::new(Vec::new(), 3).unwrap();
+    enc.include_checksum(true).unwrap();
+    enc.include_contentsize(false).unwrap();
+    enc.write_all(&data).unwrap();
+    let frame = enc.finish().unwrap();
+    let hash = *blake3::hash(&data).as_bytes();
+    let out = chunk::decompress_chunk(&frame, data.len() as u64, 0, &hash).unwrap();
+    assert_eq!(out, data);
+}
+
+/// `header.commit_count` is a hint: readers never enforce it, history comes from the
+/// verified commit chain, and the next save rewrites it with the head's ordinal.
+#[test]
 fn commit_count_is_not_enforced() {
     let path = scratch("commit_count.c3d");
     let _ = fs::remove_file(&path);
@@ -132,46 +210,58 @@ fn commit_count_is_not_enforced() {
     c.set_section("index/main", b"x").unwrap();
     c.save("one").unwrap();
     let bytes = c.bytes().to_vec();
-    // Corrupt only the count field: header magic 5 + version 4 + header size 4 +
-    // arena start 8 = 21, so the commit hint is bytes 21..29 and the count is bytes
-    // 29..33. Byte 29 is the count's low byte.
-    let mut bad = bytes.clone();
-    bad[29] = 0xFF;
-    let bad_path = scratch("commit_count_bad.c3d");
-    fs::write(&bad_path, &bad).unwrap();
-    let reopened = Container::open(&bad_path).unwrap();
-    assert_eq!(reopened.versions().unwrap().len(), 1);
+    drop(c);
+    assert_eq!(header_count(&bytes), 1);
+    for (name, value) in [
+        ("commit_count_high.c3d", 0xFFu8),
+        ("commit_count_zero.c3d", 0),
+    ] {
+        let mut bad = bytes.clone();
+        bad[COUNT_AT] = value;
+        let bad_path = scratch(name);
+        let _ = fs::remove_file(&bad_path);
+        fs::write(&bad_path, &bad).unwrap();
+        let mut reopened = Container::open(&bad_path).unwrap();
+        assert_eq!(reopened.versions().unwrap().len(), 1);
+        reopened.set_section("index/main", b"y").unwrap();
+        reopened.save("two").unwrap();
+        drop(reopened);
+        assert_eq!(header_count(&fs::read(&bad_path).unwrap()), 2);
+        let _ = fs::remove_file(&bad_path);
+    }
     let _ = fs::remove_file(&path);
-    let _ = fs::remove_file(&bad_path);
 }
 
-/// Item 6. One writer per file, enforced by an advisory lock taken at open.
-///
-/// Compare against: a file with no lock, where concurrent writers interleave arena
-/// appends and the torn-tail truncation recovers only the common crash cases.
+/// One writer per file: a second open fails with `Locked` while a handle lives (also after
+/// compaction re-locks the replaced file); lock-free readers are never blocked.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-6): the one-writer advisory-lock model is settled by design; the fail-fast Locked enforcement detail is this crate's"]
 fn writer_lock_is_taken() {
-    let path = scratch("no_lock.c3d");
+    let path = scratch("writer_lock.c3d");
     let _ = fs::remove_file(&path);
     let mut c = Container::create(&path).unwrap();
     c.set_section("index/main", b"x").unwrap();
     c.save("one").unwrap();
-    // A second handle on the same path is refused while the first is alive.
-    assert!(matches!(Container::open(&path), Err(cw_c3d::Error::Locked)));
+    assert!(matches!(Container::open(&path), Err(Error::Locked)));
+
+    let image = fs::read(&path).unwrap();
+    let view = FileView::parse(&image).unwrap();
+    assert_eq!(view.versions().unwrap().len(), 1);
+    assert_eq!(&view.latest().unwrap(), c.head().unwrap());
+
+    c.set_section("index/main", b"y").unwrap();
+    c.save("two").unwrap();
+    c.compact(2).unwrap();
+    assert!(matches!(Container::open(&path), Err(Error::Locked)));
+
     drop(c);
     let second = Container::open(&path).unwrap();
-    assert!(second.versions().is_ok());
+    assert_eq!(second.versions().unwrap().len(), 1);
     drop(second);
     let _ = fs::remove_file(&path);
 }
 
-/// Item 7. Blob references are enforced at least once, not exactly once.
-///
-/// Settled by the design draft §3 (blob-reference rule): a save checks that every `blob/*`
-/// section is referenced at least once and rejects the rest; exactly-once is the mapping
-/// layer's rule, so a duplicate reference is accepted here. Compare against: a save that
-/// also rejects a blob referenced twice, or a mapping layer that counts references itself.
+/// Blob references are enforced at least once: a duplicate reference is accepted, an
+/// unreferenced blob rejects the save. Exactly-once is the mapping layer's rule.
 #[test]
 fn blob_refs_are_at_least_once() {
     let path = scratch("blob_refs.c3d");
@@ -179,27 +269,18 @@ fn blob_refs_are_at_least_once() {
     let mut c = Container::create(&path).unwrap();
     c.set_section("blob/body", b"data").unwrap();
     c.set_section("segment/2/records", b"records").unwrap();
-    // Referencing the same blob twice is accepted (at-least-once, not exactly-once).
     c.reference_blob("blob/body").unwrap();
     c.reference_blob("blob/body").unwrap();
     assert!(c.save("dup ref").is_ok());
-    // An unreferenced blob is rejected.
     drop(c);
     let mut c2 = Container::open(&path).unwrap();
     c2.set_section("blob/orphan", b"orphan").unwrap();
-    assert!(matches!(
-        c2.save("orphan"),
-        Err(cw_c3d::Error::UnreferencedBlob(_))
-    ));
+    assert!(matches!(c2.save("orphan"), Err(Error::UnreferencedBlob(_))));
+    drop(c2);
     let _ = fs::remove_file(&path);
 }
 
-/// Item 8. Chunks are verified when read, not at open; `verify_all` is the full check.
-///
-/// Settled by the design draft §6: verify-on-read for the chunks actually accessed is the
-/// default integrity policy, the full-file check stays an explicit operation, and
-/// [`cw_c3d::Container::open_strict`] is the optional strict mode. Compare against: a reader
-/// that verifies every chunk at open (slow but stricter).
+/// Chunks are verified when read, not at open; `verify_all` is the full check.
 #[test]
 fn chunks_verified_on_read() {
     let path = scratch("verify_on_read.c3d");
@@ -208,45 +289,69 @@ fn chunks_verified_on_read() {
     c.set_section("index/main", b"x").unwrap();
     c.save("one").unwrap();
     c.verify_all().unwrap();
-    // Corrupt one arena byte after the record was written: open still succeeds (records
-    // are intact), but reading the section fails on the hash.
-    let bytes = fs::read(&path).unwrap();
-    let mut bad = bytes;
-    let chunk_off = 256usize;
-    bad[chunk_off] ^= 0xFF;
+    drop(c);
+    // Corrupt the first arena byte (the chunk): open still succeeds because the commit
+    // record is intact, but reading the section fails on the hash.
+    let mut bad = fs::read(&path).unwrap();
+    bad[256] ^= 0xFF;
     let bad_path = scratch("verify_on_read_bad.c3d");
+    let _ = fs::remove_file(&bad_path);
     fs::write(&bad_path, &bad).unwrap();
     let reopened = Container::open(&bad_path).unwrap();
     let head = reopened.head().unwrap().clone();
     assert!(reopened.read_section(&head, "index/main").is_err());
+    assert!(reopened.verify_all().is_err());
+    drop(reopened);
     let _ = fs::remove_file(&path);
     let _ = fs::remove_file(&bad_path);
 }
 
-/// Item 9. An empty section has zero chunk references.
-///
-/// Compare against: one stored empty chunk per empty section.
+/// An empty section is present with zero chunk references and reads back empty; an absent
+/// section is not in the commit and reading it fails. Both survive reopen and restore.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-9): design silent; the mapping layer must distinguish no-content from content"]
 fn empty_section_has_no_chunks() {
     assert!(chunk::split_section("index/main", b"").is_empty());
     let path = scratch("empty_section.c3d");
     let _ = fs::remove_file(&path);
     let mut c = Container::create(&path).unwrap();
-    c.set_section("index/main", b"").unwrap();
+    c.set_section("index/main", b"content").unwrap();
+    c.set_section("index/gone", b"soon removed").unwrap();
+    c.save("full").unwrap();
+
+    let len_before = c.file_len();
+    c.set_section("index/empty", b"").unwrap();
+    c.remove_section("index/gone");
     let commit = c.save("empty").unwrap();
-    assert!(commit.sections["index/main"].refs.is_empty());
-    assert!(c.read_section(&commit, "index/main").unwrap().is_empty());
+    // Nothing but the commit record was appended: an empty section stores no chunk.
+    assert_eq!(commit.offset, len_before);
+    assert!(commit.sections["index/empty"].refs.is_empty());
+    assert!(c.read_section(&commit, "index/empty").unwrap().is_empty());
+    assert!(!commit.sections.contains_key("index/gone"));
+    assert!(c.read_section(&commit, "index/gone").is_err());
+
+    c.set_section("index/main", b"changed").unwrap();
+    c.save("changed").unwrap();
+    let restored = c.restore(2).unwrap();
+    assert!(restored.sections["index/empty"].refs.is_empty());
+    assert!(!restored.sections.contains_key("index/gone"));
+
+    drop(c);
+    let reopened = Container::open(&path).unwrap();
+    let head = reopened.head().unwrap().clone();
+    assert!(head.sections["index/empty"].refs.is_empty());
+    assert!(
+        reopened
+            .read_section(&head, "index/empty")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(reopened.read_section(&head, "index/gone").is_err());
+    drop(reopened);
     let _ = fs::remove_file(&path);
 }
 
-/// Item 10. Restore re-points by copying the target's exact references, not by
-/// re-chunking.
-///
-/// Settled by the design decision of 2026-12-20 (design draft §12.5 "non-destructive
-/// re-point restore", with §2 and §7): this test is an active regression, not a pin.
-/// Compare against: a restore that re-chunks the content (same hashes, possibly
-/// different arena placement) or rewrites earlier records in place.
+/// Restore appends one commit (flagged restored) holding the target's exact ordered chunk
+/// references: nothing is decoded, re-chunked or rewritten.
 #[test]
 fn restore_appends_without_rewriting() {
     let path = scratch("restore.c3d");
@@ -257,14 +362,11 @@ fn restore_appends_without_rewriting() {
     c.set_section("index/main", b"changed").unwrap();
     c.save("v2").unwrap();
     let len_before_restore = c.file_len();
-    // Snapshot the on-disk image before the restore: everything from the end of the
-    // mutable header to the current EOF must come back byte-identical afterwards.
     let disk_before = fs::read(&path).unwrap();
     assert_eq!(disk_before.len() as u64, len_before_restore);
     let restored = c.restore(1).unwrap();
     assert_eq!(restored.flags & COMMIT_FLAG_RESTORED, COMMIT_FLAG_RESTORED);
-    // The arena grew only by the new commit record: the restored commit starts exactly
-    // where the file ended before the restore, and points at the target's references.
+    // The arena grew only by the new commit record, which points at the target's refs.
     assert_eq!(restored.offset, len_before_restore);
     assert_eq!(
         restored.sections["index/main"].refs,
@@ -275,17 +377,13 @@ fn restore_appends_without_rewriting() {
         b"original".to_vec()
     );
     assert_eq!(c.versions().unwrap().len(), 3);
-    // On-disk regression: the restore appended one commit record and rewrote nothing.
-    // Every byte from the end of the mutable header to the pre-restore EOF is unchanged
-    // (the header's latest-commit hint moves, so the header itself is excluded), and the
-    // new record sits exactly after the old EOF.
+    // Every byte after the mutable header and before the old EOF is unchanged.
     let disk_after = fs::read(&path).unwrap();
     assert_eq!(disk_after.len() as u64, restored.end);
     assert_eq!(
         &disk_after[HEADER_SIZE..len_before_restore as usize],
         &disk_before[HEADER_SIZE..len_before_restore as usize]
     );
-    // Reopen from disk: every version is still readable, including the two originals.
     drop(c);
     let reopened = Container::open(&path).unwrap();
     let versions = reopened.versions().unwrap();
@@ -302,5 +400,6 @@ fn restore_appends_without_rewriting() {
         reopened.read_section(&versions[2], "index/main").unwrap(),
         b"original".to_vec()
     );
+    drop(reopened);
     let _ = fs::remove_file(&path);
 }
