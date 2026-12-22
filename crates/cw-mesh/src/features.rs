@@ -27,14 +27,14 @@
 //!   `ModelParameter` objects (read-only getters); Reduce's are named `maxdev`,
 //!   `proportion` and `facecount`, the others use their property identifier;
 //! - enum setters check the ordinal range
-//!   (registry B10; the raw boundary lives in [`from_raw`](crate::enums) and
+//!   (the raw boundary lives in [`from_raw`](crate::enums) and
 //!   is unit-tested there); selection setters reject null or empty (code 3);
 //! - `add` refuses a null input (code 3); a failing execute helper would be
 //!   code 2 — the helpers themselves are not reproduced here (the faceter gap).
 //!
 //! Not modelled (documented only): `nativeObject()`,
-//! `createForAssemblyContext(occurrence)`, the private placeholder slots
-//! (registry D10), and `Feature.bodies`/`faces` returning null on
+//! `createForAssemblyContext(occurrence)`, the private placeholder members,
+//! and `Feature.bodies`/`faces` returning null on
 //! `MeshFeature`. `MeshConvertFeature` derives from
 //! `Feature` directly (§8.4).
 
@@ -477,19 +477,16 @@ pub struct PlaneCutPlane;
 
 /// The local entitlement inputs of the §8.4 Convert method gate: the
 /// settled flag pairs (read as "known and
-/// restricted" [I]) and the feature-pack switch for the organic mesh pack
-/// (the native cache's storage layout, member inventory, the native offsets
-/// and the feature-pack identifier land in registry D1). The cache is filled from
+/// restricted" [I]) and the feature-pack switch for the organic mesh pack.
+/// Fusion fills this cache from
 /// Autodesk's servers (out of scope); the host keeps these local inputs so
 /// tests can drive both branches. Defaults: the restriction flags are "not
 /// restricted" and the organic feature pack is not enabled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ConvertEntitlements {
-    /// The first flag pair is known and restricted
-    /// (registry D1).
+    /// The first flag pair is known and restricted.
     known_and_restricted_pair_a: bool,
-    /// The second flag pair is known and restricted
-    /// (registry D1).
+    /// The second flag pair is known and restricted.
     known_and_restricted_pair_b: bool,
     /// The organic feature pack is enabled.
     organic_mesh_feature_pack_enabled: bool,
@@ -658,7 +655,7 @@ impl MeshCombineFeatureInput {
 
 /// The existing `MeshCombineFeature` (§8.2). Derives from `MeshFeature`;
 /// `nativeObject()`, `createForAssemblyContext(occurrence)`, the private
-/// placeholder slots (registry D10) and `Feature.bodies`/`faces`
+/// placeholder members and `Feature.bodies`/`faces`
 /// returning null are documented, not modelled.
 ///
 /// Every setter calls the §8.1 item 6 marker gate first. `targetBody` and
@@ -1103,10 +1100,8 @@ impl MeshCombineFaceGroupsFeatures {
 
 /// The `MeshConvertFeatureInput` (§8.4). Derives the §8.1 item 9 defaults
 /// **except** the settled ones: accuracy defaults to `Medium` (=1). The
-/// entitlement-gate flag behavior on API-created inputs is recorded at
-/// registry D1; the
-/// local entitlement state lives in [`ConvertEntitlements`] (registry D1;
-/// defaults: not restricted, organic pack not enabled).
+/// local entitlement state lives in [`ConvertEntitlements`] (defaults: not
+/// restricted, organic pack not enabled).
 ///
 /// `numberOfFaces` starts **unset**: its getter returns null **without** an
 /// error (§8.4); the value `add` uses when unset is UNCERTAIN-33.
