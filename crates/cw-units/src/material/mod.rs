@@ -74,8 +74,8 @@ pub enum SymText {
     Text(&'static str),
     /// The en-US text carries a descriptive qualifier in words; only the catalog key is known.
     /// The crate-owned key identifier is used as the default display and parse text. The
-    /// decoded reference displays the en-US translation of the catalog key loaded at install
-    /// time (lookup and alias convention in the registry); this port does not load that
+    /// decoded reference displays the en-US translation of the catalog key (install-time lookup
+    /// and alias convention in the registry); this port does not load that
     /// catalogue and shows the identifier — a documented scope divergence (UNCERTAIN.md item 16).
     Key(&'static str),
     /// The catalog has no en-US text for this key; the crate-owned identifier is used as

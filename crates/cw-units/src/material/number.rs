@@ -1,8 +1,7 @@
 //! Number formats and the numeric formatting core of the material engine.
 //!
 //! A value is first rendered like the C `printf` pattern `%+.*<letter>` in the C locale, then
-//! post-processed: sign inclusion, exponent rewriting, separators, digit grouping and native
-//! digits.
+//! run through the post-processing pipeline (stage order and rules in the registry).
 
 use core::fmt::Write as _;
 

@@ -20,9 +20,9 @@ use super::{DEGREE_ID, DIMENSIONLESS_TAG, DimTag, symbol_rows, unit, unit_index,
 /// precision.
 pub const FLAG_ZERO_PRECISION: u32 = 1;
 
-/// Text placed between a formatted number and its unit symbol. Confirmed: a single space — the
-/// material formatter's own recorded outputs (`12.50 m`, `1.00 metres`) all carry it; resolved
-/// (UNCERTAIN.md item 20).
+/// Text placed between a formatted number and its unit symbol. The material engine's scope
+/// decision: a single space — no material-formatter reference capture exists (the recorded
+/// single-space outputs belong to the parameter engine; UNCERTAIN.md item 20).
 pub const VALUE_SYMBOL_SEPARATOR: &str = " ";
 
 /// Maximum number of parse symbols one input may produce.
@@ -402,10 +402,9 @@ impl UnitsFormatter {
     /// The symbol is the unit's default symbol if set, else symbol kind 1. A symbol without
     /// catalog text displays as the unit's global name. Pattern symbols (feet-inch,
     /// degree-minute-second, bearings) render the value in their layout. On the parse side the
-    /// bare-number chain is confirmed: a bare number uses the default symbol else the kind-1
-    /// fallback (ID construction in the registry), and a symbol that does not implement the
-    /// parse interface makes the parser fail; the display-side fallback to the global name is
-    /// not decoded (UNCERTAIN.md item 17).
+    /// bare-number path is confirmed: the default-symbol-else-kind-1 chain (ID construction in
+    /// the registry), gated by a parse-interface check that makes the parser fail; the
+    /// display-side fallback to the global name is not decoded (UNCERTAIN.md item 17).
     ///
     /// # Errors
     /// [`ErrorCode::NotFound`] for an unknown unit; [`ErrorCode::ParseFailure`] when the
@@ -526,11 +525,11 @@ impl UnitsFormatter {
 
     /// Parses `text` as a quantity and returns it in `unit_id`.
     ///
-    /// The text is split into parse symbols by longest match (numbers, unit symbols, operators,
-    /// spaces, dashes), evaluated against the target unit's dimension tag, and converted into
-    /// the unit. A bare number is accepted as an SI value when the target tag is all zero;
-    /// otherwise it takes the formatter's default unit of the target group (or unit 1 of the
-    /// group) through that unit's default symbol (or symbol kind 1).
+    /// The text is split into parse symbols by longest match (numeric and symbol token classes),
+    /// evaluated against the target unit's dimension tag, and converted into the unit. A bare
+    /// number is accepted as an SI value when the target tag is all zero; otherwise it routes
+    /// through the target group's default unit (default-symbol-else-kind-1 routing in the
+    /// registry).
     ///
     /// # Errors
     /// [`ErrorCode::ParseFailure`] for any failure (including an unknown target unit).
@@ -554,8 +553,8 @@ impl UnitsFormatter {
             .map_err(|_| ErrorCode::ParseFailure)
     }
 
-    /// The symbol parser. Returns the SI value, or the parser's own failure code (1 when the
-    /// bare-number default symbol is not a parse symbol, 2 otherwise).
+    /// The symbol parser. Returns the SI value, or the parser's internal failure codes (code
+    /// meanings in the registry).
     fn parse_core(&self, text: &str, tag: &DimTag, group: Option<GroupId>) -> Result<f64, i32> {
         let mut toks = [Tok::Space; MAX_TOKENS];
         let n = self.tokenize(text.trim(), tag, &mut toks)?;
