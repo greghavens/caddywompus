@@ -1,20 +1,18 @@
 //! §16 spun profile — the input data model with its constructor and setter gates.
 //!
 //! `Sketch.createSpunProfileInput(entities, axis)` (§16.1) only constructs the input: the
-//! constructor runs the two setters, so the gates live in the setters and a gate failure
-//! fails the whole call (code 3, null result). The entity **types** and the
-//! perpendicular-axis rule are checked later, by `createSpunProfile` (§16.3) — not by the
-//! constructor.
+//! constructor stores the defaults and runs the axis setter, then the entities setter, so
+//! a gate failure fails the whole call (code 3, null result) and a bad axis is reported
+//! before bad entities. The entity **types**, null entries and the perpendicular-axis rule
+//! are checked later, by `createSpunProfile` (§16.3) — not by the constructor.
 //!
-//! # Absent: the compute arm
+//! # Not modelled: the compute arm
 //!
-//! `Sketch.createSpunProfile` (§16.3) computes the silhouette (transient curves mapped back
-//! to their source entities) and inserts it the way a projection does. That arm needs the
-//! B-Rep model — BRepBody/BRepFace entities, BRepEdge axes, projection — which cw-sketch
-//! does not carry, so it is registered absent (the item-39 precedent); the
-//! perpendicular-axis rule and `readyToCompute` belong to the absent arm. The argument
-//! enums below carry the spec's type tags; the geometry-carrying variants stand in for
-//! BRep sources.
+//! `Sketch.createSpunProfile` (§16.3) computes the silhouette of bodies and faces and
+//! inserts it the way a projection does. It needs the B-Rep model — BRepBody/BRepFace
+//! entities, BRepEdge axes, projection — which cw-sketch does not carry, so only the input
+//! object lives here. The argument enums below carry the spec's type tags; the
+//! geometry-carrying variants stand in for BRep sources.
 
 use crate::entity::EntityId;
 use crate::error::SketchError;
@@ -29,8 +27,7 @@ pub enum SpunProfileEntityArg {
     Body,
     /// A BRepFace — an accepted type.
     Face,
-    /// A null entry: dropped silently; an array whose entries are all null fails the
-    /// setter (§16.1).
+    /// A null entry: kept in place by the setter; `createSpunProfile` rejects it.
     Null,
     /// An object type the input does not accept — the entity type is checked later, by
     /// `createSpunProfile` (§16.1), not by the constructor.
@@ -70,7 +67,8 @@ pub enum SpunProfileAxisArg {
 /// silhouette approximation.
 pub const DEFAULT_SPUN_TOLERANCE_CM: f64 = 0.001;
 
-/// The setter's lower bound (§16.2): values below 1e-6 cm fail code 3.
+/// The setter's lower bound (§16.2): values not at least 1e-6 cm (NaN included) fail
+/// code 3.
 pub const MIN_SPUN_TOLERANCE_CM: f64 = 1e-6;
 
 /// [`Sketch.createSpunProfileInput`](§16.1)'s input: the spin entities, the axis and
@@ -78,7 +76,7 @@ pub const MIN_SPUN_TOLERANCE_CM: f64 = 1e-6;
 /// gates live in [`SpunProfileInput::set_entities`] and [`SpunProfileInput::set_axis`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpunProfileInput {
-    /// §16.1/§16.2: BRepBody/BRepFace objects; null entries are dropped silently.
+    /// §16.1/§16.2: BRepBody/BRepFace objects, null entries kept in place.
     entities: Vec<SpunProfileEntityArg>,
     /// §16.2: the spin axis; never null after construction (the setter rejects null).
     axis: Option<SpunProfileAxisArg>,
@@ -88,8 +86,8 @@ pub struct SpunProfileInput {
     /// §16.2: the silhouette tolerance in cm (default 0.001; the setter rejects below
     /// 1e-6).
     tolerance: f64,
-    /// §16.2: false (the default, U-77 resolved); true puts the result in the
-    /// half-plane across the axis from the default.
+    /// §16.2: false (the default); true puts the result in the half-plane across the
+    /// axis from the default.
     flip_result: bool,
     /// §16.2: true (the default) closes an open result with a segment along the axis,
     /// so it is ready to revolve.
@@ -97,14 +95,13 @@ pub struct SpunProfileInput {
 }
 
 impl SpunProfileInput {
-    /// `createSpunProfileInput(entities, axis)` (§16.1): constructs the input by
-    /// running the two setters in the constructor's order — entities first, then the
-    /// axis (§16.1's failure list) — so either gate fails the whole call (code 3, null
-    /// result).
+    /// `createSpunProfileInput(entities, axis)` (§16.1): stores the defaults, then runs
+    /// the axis setter and the entities setter in that order, so either gate fails the
+    /// whole call (code 3, null result) and the axis failure wins when both are bad.
     ///
     /// # Errors
-    /// Code 3 when `entities` is empty or all-null (after the silent drop), when
-    /// `axis` is null, or when the axis is a non-linear BRepEdge.
+    /// Code 3 when `axis` is null or a non-linear BRepEdge, then when `entities` is
+    /// empty (an array of nulls is accepted).
     pub fn new(
         entities: Vec<SpunProfileEntityArg>,
         axis: Option<SpunProfileAxisArg>,
@@ -117,33 +114,25 @@ impl SpunProfileInput {
             flip_result: false,
             is_centerline_added: true,
         };
-        input.set_entities(entities)?;
         input.set_axis(axis)?;
+        input.set_entities(entities)?;
         Ok(input)
     }
 
-    /// `entities` setter (§16.2, get/set). Null entries are dropped silently; an empty
-    /// array or one whose entries are all null fails (§16.1). A rejected value leaves
-    /// the input unchanged.
+    /// `entities` setter (§16.2, get/set). Every entry is stored in order, null entries
+    /// included; only an empty array fails. A rejected value leaves the input unchanged.
     ///
     /// # Errors
-    /// Code 3 (`InvalidArgument("entities")`, UNCERTAIN item 77) when nothing remains
-    /// after the silent null drop.
+    /// Code 3 (`InvalidArgument("spun_entities")`) for an empty array.
     pub fn set_entities(&mut self, entities: Vec<SpunProfileEntityArg>) -> Result<(), SketchError> {
-        let mut kept = Vec::with_capacity(entities.len());
-        for entity in entities {
-            if !matches!(entity, SpunProfileEntityArg::Null) {
-                kept.push(entity);
-            }
+        if entities.is_empty() {
+            return Err(SketchError::InvalidArgument("spun_entities"));
         }
-        if kept.is_empty() {
-            return Err(SketchError::InvalidArgument("entities"));
-        }
-        self.entities = kept;
+        self.entities = entities;
         Ok(())
     }
 
-    /// `entities` getter (§16.2): the stored entities after the silent null drop.
+    /// `entities` getter (§16.2): the stored entities, null slots included.
     #[must_use]
     pub fn entities(&self) -> &[SpunProfileEntityArg] {
         &self.entities
@@ -155,14 +144,14 @@ impl SpunProfileInput {
     /// by `createSpunProfile` (§16.1).
     ///
     /// # Errors
-    /// Code 3 (`InvalidParameter("axis")` for null, `InvalidArgument("axis")` for a
-    /// non-linear edge — UNCERTAIN item 77).
+    /// Code 3: `InvalidArgument("spun_axis")` for null, `InvalidArgument
+    /// ("spun_axis_not_linear")` for a non-linear edge.
     pub fn set_axis(&mut self, axis: Option<SpunProfileAxisArg>) -> Result<(), SketchError> {
         let Some(axis) = axis else {
-            return Err(SketchError::InvalidParameter("axis"));
+            return Err(SketchError::InvalidArgument("spun_axis"));
         };
         if matches!(axis, SpunProfileAxisArg::NonLinearEdge) {
-            return Err(SketchError::InvalidArgument("axis"));
+            return Err(SketchError::InvalidArgument("spun_axis_not_linear"));
         }
         self.axis = Some(axis);
         Ok(())
@@ -192,21 +181,21 @@ impl SpunProfileInput {
         self.tolerance
     }
 
-    /// `tolerance` setter (§16.2): values below 1e-6 cm fail code 3 (the message
-    /// names the limit, as the reference's does). A rejected value leaves the
+    /// `tolerance` setter (§16.2): accepted only when at least 1e-6 cm, so NaN fails and
+    /// +∞ passes; the message names the limit as 0.000001. A rejected value leaves the
     /// input unchanged.
     ///
     /// # Errors
-    /// Code 3 (`InvalidArgument("tolerance")`) when `tolerance < 1e-6`.
+    /// Code 3 (`InvalidArgument("spun_tolerance")`) unless `tolerance >= 1e-6`.
     pub fn set_tolerance(&mut self, tolerance: f64) -> Result<(), SketchError> {
-        if tolerance < MIN_SPUN_TOLERANCE_CM {
-            return Err(SketchError::InvalidArgument("tolerance"));
+        if !(tolerance >= MIN_SPUN_TOLERANCE_CM) {
+            return Err(SketchError::InvalidArgument("spun_tolerance"));
         }
         self.tolerance = tolerance;
         Ok(())
     }
 
-    /// `flipResult` getter (§16.2; default false, U-77 resolved).
+    /// `flipResult` getter (§16.2; default false).
     #[must_use]
     pub fn flip_result(&self) -> bool {
         self.flip_result
@@ -241,8 +230,8 @@ mod tests {
         }
     }
 
-    /// §16.2's defaults: isAxisProjected true, tolerance 0.001 cm, flipResult false
-    /// (U-77 resolved), isCenterlineAdded true.
+    /// §16.2's defaults: isAxisProjected true, tolerance 0.001 cm, flipResult false,
+    /// isCenterlineAdded true.
     #[test]
     fn defaults_match_the_table() {
         let input = SpunProfileInput::new(vec![SpunProfileEntityArg::Body], Some(axis())).unwrap();
@@ -255,33 +244,36 @@ mod tests {
         assert_eq!(input.axis(), Some(&axis()));
     }
 
-    /// §16.1's constructor gates: an empty array, an all-null array, a null axis and a
-    /// non-linear BRepEdge axis all fail code 3; a valid pair passes.
+    /// §16.1's constructor gates: the axis first, then the entities; null entries are
+    /// kept in place and an all-null array passes.
     #[test]
     fn constructor_gates() {
         assert_eq!(
-            SpunProfileInput::new(Vec::new(), Some(axis()))
-                .unwrap_err()
-                .code(),
-            SketchErrorCode::BadApiCallError
+            SpunProfileInput::new(Vec::new(), None).unwrap_err(),
+            SketchError::InvalidArgument("spun_axis")
         );
-        assert!(
-            SpunProfileInput::new(
-                vec![SpunProfileEntityArg::Null, SpunProfileEntityArg::Null],
-                Some(axis())
-            )
-            .is_err()
-        );
-        assert!(SpunProfileInput::new(vec![SpunProfileEntityArg::Body], None).is_err());
-        assert!(
+        let err = SpunProfileInput::new(Vec::new(), Some(axis())).unwrap_err();
+        assert_eq!(err, SketchError::InvalidArgument("spun_entities"));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(
             SpunProfileInput::new(
                 vec![SpunProfileEntityArg::Body],
                 Some(SpunProfileAxisArg::NonLinearEdge)
             )
-            .is_err()
+            .unwrap_err(),
+            SketchError::InvalidArgument("spun_axis_not_linear")
         );
-        // The entity types and the perpendicular rule are the absent compute arm's
-        // checks (§16.1), so every entity tag and the Unsupported axis pass here.
+        let nulls = SpunProfileInput::new(
+            vec![SpunProfileEntityArg::Null, SpunProfileEntityArg::Null],
+            Some(axis()),
+        )
+        .unwrap();
+        assert_eq!(
+            nulls.entities(),
+            &[SpunProfileEntityArg::Null, SpunProfileEntityArg::Null]
+        );
+        // The entity types and the perpendicular rule are the compute arm's checks
+        // (§16.1), so every entity tag and the Unsupported axis pass here.
         let input = SpunProfileInput::new(
             vec![
                 SpunProfileEntityArg::Body,
@@ -295,10 +287,9 @@ mod tests {
         assert_eq!(input.axis(), Some(&SpunProfileAxisArg::Unsupported));
     }
 
-    /// Null entries drop silently from the stored vector; a rejected setter leaves the
-    /// previous value in place.
+    /// Null entries stay in their slots; a rejected setter leaves the previous value.
     #[test]
-    fn null_entries_drop_and_rejections_leave_the_input_unchanged() {
+    fn null_entries_stay_and_rejections_leave_the_input_unchanged() {
         let mut input = SpunProfileInput::new(
             vec![
                 SpunProfileEntityArg::Body,
@@ -308,16 +299,23 @@ mod tests {
             Some(axis()),
         )
         .unwrap();
-        assert_eq!(input.entities().len(), 2);
-        assert_eq!(input.entities()[0], SpunProfileEntityArg::Body);
-        assert_eq!(input.entities()[1], SpunProfileEntityArg::Face);
-        assert!(
-            input
-                .set_entities(vec![SpunProfileEntityArg::Null])
-                .is_err()
+        assert_eq!(
+            input.entities(),
+            &[
+                SpunProfileEntityArg::Body,
+                SpunProfileEntityArg::Null,
+                SpunProfileEntityArg::Face
+            ]
         );
-        assert_eq!(input.entities().len(), 2);
-        assert!(input.set_axis(None).is_err());
+        assert_eq!(
+            input.set_entities(Vec::new()).unwrap_err(),
+            SketchError::InvalidArgument("spun_entities")
+        );
+        assert_eq!(input.entities().len(), 3);
+        assert_eq!(
+            input.set_axis(None).unwrap_err(),
+            SketchError::InvalidArgument("spun_axis")
+        );
         assert_eq!(input.axis(), Some(&axis()));
         assert!(
             input
@@ -325,6 +323,8 @@ mod tests {
                 .is_err()
         );
         assert_eq!(input.axis(), Some(&axis()));
+        input.set_entities(vec![SpunProfileEntityArg::Null]).unwrap();
+        assert_eq!(input.entities(), &[SpunProfileEntityArg::Null]);
     }
 
     /// §16.2's tolerance gate: the bound itself passes; below it fails and the value
@@ -339,6 +339,13 @@ mod tests {
         assert_eq!(input.tolerance(), MIN_SPUN_TOLERANCE_CM);
         assert!(input.set_tolerance(0.5).is_ok());
         assert_eq!(input.tolerance(), 0.5);
+        let err = input.set_tolerance(9.99e-7).unwrap_err();
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert!(err.message().contains("0.000001"), "{}", err.message());
+        assert!(input.set_tolerance(f64::NAN).is_err());
+        assert_eq!(input.tolerance(), 0.5);
+        assert!(input.set_tolerance(f64::INFINITY).is_ok());
+        assert_eq!(input.tolerance(), f64::INFINITY);
     }
 
     /// The flag setters round-trip (§16.2).
@@ -354,74 +361,16 @@ mod tests {
         assert!(!input.is_centerline_added());
     }
 
-    /// §16.1/§16.2: every settled gate fails with code 3 through the public entry points,
-    /// and a rejected setter leaves the previously stored value in place.
+    /// The three setter failures carry distinct messages.
     #[test]
-    fn gates_report_code_3_and_keep_the_stored_values() {
-        let code = |r: Result<SpunProfileInput, SketchError>| r.unwrap_err().code();
-        assert_eq!(
-            code(SpunProfileInput::new(Vec::new(), Some(axis()))),
-            SketchErrorCode::BadApiCallError
-        );
-        assert_eq!(
-            code(SpunProfileInput::new(
-                vec![SpunProfileEntityArg::Null],
-                Some(axis())
-            )),
-            SketchErrorCode::BadApiCallError
-        );
-        assert_eq!(
-            code(SpunProfileInput::new(
-                vec![SpunProfileEntityArg::Body],
-                None
-            )),
-            SketchErrorCode::BadApiCallError
-        );
-        assert_eq!(
-            code(SpunProfileInput::new(
-                vec![SpunProfileEntityArg::Body],
-                Some(SpunProfileAxisArg::NonLinearEdge)
-            )),
-            SketchErrorCode::BadApiCallError
-        );
-        let mut input =
-            SpunProfileInput::new(vec![SpunProfileEntityArg::Face], Some(axis())).unwrap();
-        let err = input.set_tolerance(1e-7).unwrap_err();
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        // The rejection names the limit (§16.2: the message carries the lower bound).
-        assert!(err.message().contains("1e-6 cm"), "{}", err.message());
-        assert_eq!(input.tolerance(), DEFAULT_SPUN_TOLERANCE_CM);
-        let err = input
-            .set_entities(vec![SpunProfileEntityArg::Null])
-            .unwrap_err();
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        assert_eq!(input.entities(), &[SpunProfileEntityArg::Face]);
-        let err = input.set_axis(None).unwrap_err();
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        assert_eq!(input.axis(), Some(&axis()));
-    }
-
-    /// Item 77 pin: which argument each constructor gate names is not recorded (§16.1
-    /// records code 3 and the null result only). The crate names the rejected argument;
-    /// compare the reported argument against the reference for each gate.
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn constructor_gate_arguments_unconfirmed() {
-        assert_eq!(
-            SpunProfileInput::new(Vec::new(), Some(axis())).unwrap_err(),
-            SketchError::InvalidArgument("entities")
-        );
-        assert_eq!(
-            SpunProfileInput::new(vec![SpunProfileEntityArg::Body], None).unwrap_err(),
-            SketchError::InvalidParameter("axis")
-        );
-        assert_eq!(
-            SpunProfileInput::new(
-                vec![SpunProfileEntityArg::Body],
-                Some(SpunProfileAxisArg::NonLinearEdge)
-            )
-            .unwrap_err(),
-            SketchError::InvalidArgument("axis")
-        );
+    fn gate_messages_are_distinct() {
+        let messages = [
+            SketchError::InvalidArgument("spun_axis").message(),
+            SketchError::InvalidArgument("spun_axis_not_linear").message(),
+            SketchError::InvalidArgument("spun_entities").message(),
+        ];
+        assert_ne!(messages[0], messages[1]);
+        assert_ne!(messages[1], messages[2]);
+        assert_ne!(messages[0], messages[2]);
     }
 }
