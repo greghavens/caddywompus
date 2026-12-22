@@ -301,25 +301,40 @@ impl RectangularPatternConstraintInput {
     /// length ≠ quantityOne × quantityTwo − 1 → code 3 **and the old array is kept**
     /// (U-67). The quantities are evaluated with the apply-time count rule (`ceil`, §22.4);
     /// an unevaluable expression fails code 3 (item 22). A null array is unrepresentable in
-    /// Rust (noted).
+    /// Rust (noted). A grid beyond the crate's resource limits fails code 3 on the quantity
+    /// that exceeds them.
     pub fn set_suppressed(&mut self, flags: Vec<bool>) -> Result<(), SketchError> {
         let q1 = self.evaluated_count("quantityOne")?;
         let q2 = self.evaluated_count("quantityTwo")?;
-        if flags.len() != q1 * q2 - 1 {
+        let expected = mask_len(q1, q2).ok_or(SketchError::InvalidArgument("quantityTwo"))?;
+        if flags.len() != expected {
             return Err(SketchError::InvalidArgument("isSuppressed"));
         }
-        self.suppressed = flags;
+        self.suppressed = Some(flags);
         Ok(())
     }
 
-    /// `isSuppressed` getter (§12.1).
+    /// `isSuppressed` getter (§12.1): the assigned mask, or — when none was assigned — the
+    /// default all-false mask of the current quantities (§22.4: a 3×2 input starts with five
+    /// false flags). Empty while either quantity is unset or unevaluable (§22.3).
     #[must_use]
-    pub fn suppressed(&self) -> &[bool] {
-        &self.suppressed
+    pub fn suppressed(&self) -> Vec<bool> {
+        if let Some(flags) = &self.suppressed {
+            return flags.clone();
+        }
+        match (
+            self.evaluated_count("quantityOne"),
+            self.evaluated_count("quantityTwo"),
+        ) {
+            (Ok(q1), Ok(q2)) => mask_len(q1, q2).map_or_else(Vec::new, |n| vec![false; n]),
+            _ => Vec::new(),
+        }
     }
 
-    /// Evaluate a stored quantity to its instance count: `Real(v)` with `v ≥ 1` gives
-    /// `ceil(v)` (§22.4: 2.5 → 3); unset, below 1 or unevaluable all fail code 3.
+    /// Evaluate a stored quantity to its instance count with the apply-time rule
+    /// ([`instance_count`]); unset fails code 3 `InvalidParameter`, a value below 1, an
+    /// unevaluable expression or a count above [`MAX_PATTERN_AXIS_COUNT`] fails code 3
+    /// `InvalidArgument`.
     fn evaluated_count(&self, name: &'static str) -> Result<usize, SketchError> {
         let stored = if name == "quantityOne" {
             self.quantity_one.as_ref()
@@ -327,10 +342,10 @@ impl RectangularPatternConstraintInput {
             self.quantity_two.as_ref()
         };
         let stored = stored.ok_or(SketchError::InvalidParameter(name))?;
-        match stored.as_real() {
-            Some(v) if v.is_finite() && v >= 1.0 => Ok(v.ceil() as usize),
-            _ => Err(SketchError::InvalidArgument(name)),
-        }
+        stored
+            .as_real()
+            .and_then(instance_count)
+            .ok_or(SketchError::InvalidArgument(name))
     }
 }
 
