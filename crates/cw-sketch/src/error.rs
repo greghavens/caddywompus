@@ -395,7 +395,6 @@ impl SketchError {
                     "invalid transform, only uniform scaling is supported"
                 }
                 "null_reference_point" => "referencePoint was not supplied",
-                "nonfinite_reference_point" => "referencePoint must be finite",
                 "nonpositive_scale_factor" => "scale factor cannot be zero or negative",
                 "text_entry" => "sketchEntities cannot contain a SketchText",
                 "fixed_entry" => "sketchEntities cannot contain a fixed entity",
