@@ -712,7 +712,7 @@ impl VcssSystem {
         )
     }
 
-    /// The equal-constraint replay entry carrying all six replay inputs (F9).
+    /// The equal-constraint replay entry carrying all six Rust inputs (F9).
     #[allow(clippy::too_many_arguments)]
     pub fn min_movement_solve_for_equal_cons_with(
         &mut self,
@@ -748,7 +748,7 @@ impl VcssSystem {
         disturbance_tolerance: f64,
         restore: bool,
     ) -> bool {
-        // F8/F9: the begin record carries all six replay inputs — typed (P-F8: each
+        // F8/F9: the begin record carries all six Rust inputs — typed (P-F8: each
         // handle, body, flag and number as its own argument) plus the legacy projection.
         // P-F9: the begin record's argument order — handle collection, excluded-body
         // collection, the additional-option input (modelled as disturbed constraint
@@ -1099,8 +1099,8 @@ impl VcssSystem {
     }
 
     /// The single constraint selection (P-F1): active handles in system order,
-    /// optionally minus the excluded handle ids (the VCS replay's exclusion set;
-    /// the native parameter's spelling: registry §11).
+    /// optionally minus the excluded handle ids (the native parameter's
+    /// spelling: registry §11).
     /// Every path that picks the constraints a solve or diagnostic works on goes
     /// through here, so the active/exclusion predicate cannot drift between paths.
     fn active_iter(&self, excluded: &[usize]) -> impl Iterator<Item = (&ConHandle, &Constraint2D)> {
@@ -1498,8 +1498,8 @@ impl VcssSystem {
     }
 
     /// As [`VcssSystem::body_constrained_status_analysis`], with an explicit exclusion set
-    /// of constraint handle ids (the VCS replay accepts one — the native parameter's
-    /// spelling: registry §11): excluded constraints are
+    /// of constraint handle ids (the native parameter's spelling: registry §11): excluded
+    /// constraints are
     /// dropped BEFORE the Jacobian is formed, so they contribute no rows.
     pub fn body_constrained_status_analysis_with_exclusions(
         &self,

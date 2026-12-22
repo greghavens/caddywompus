@@ -218,8 +218,9 @@ impl SketchConstraintSolver {
     /// the outcome with the error code and message (the native abort-site structure —
     /// actions and placement: registry §11). The moved poses are not rolled back here —
     /// the bodies stay at the VCS layer (the native rollback placement: registry §11),
-    /// and the multi-constraint entry reports failure through its status object (its
-    /// abort-site presence: registry §11; UNCERTAIN U-SOL-1).
+    /// and the multi-constraint entry reports failure through its returned
+    /// outcome — the error code and the message (its abort-site presence and the native
+    /// status-object routing: registry §11; UNCERTAIN U-SOL-1).
     pub fn solve(&mut self) -> bool {
         self.transitions.clear();
         self.set_phase(SolvePhase::ENTRY);
@@ -254,9 +255,8 @@ impl SketchConstraintSolver {
     /// (the reference's abort sites — presence, actions, count and placement: registry §11), and
     /// every exit of this entry — success or failure — ends at the `(0,0,0)` phase with
     /// the outcome returned. The entry takes the constraint set it operates on
-    /// (modelled signature: a vector of constraint pointers plus a status object;
-    /// the native signature: registry §11);
-    /// the crate models the set as handles and fails closed on an unknown id —
+    /// (the crate models the set as the handle slice `cons: &[usize]`; the native
+    /// signature: registry §11) and fails closed on an unknown id —
     /// the crate's handle-validation convention — before the solve. The VCS-level
     /// effect of a non-empty set on the solved subset is unverified (U-SOL-1):
     /// the modelled solve covers the whole system.
@@ -346,8 +346,8 @@ impl SketchConstraintSolver {
     }
 
     /// `checkFullyConstrainedLight` with an explicit exclusion set of constraint handle
-    /// ids — the VCS replay accepts one (F7; the native parameter's spelling:
-    /// registry §11). Excluded constraints are dropped BEFORE
+    /// ids (F7; the native parameter's spelling: registry §11). Excluded constraints are
+    /// dropped BEFORE
     /// the Jacobian is formed, so they contribute no rows.
     #[must_use]
     pub fn check_fully_constrained_light_excluding(&self, excluded: &[usize]) -> bool {
@@ -494,8 +494,8 @@ impl VCSInterface {
         self.min_movement_solve_with(&[], &[], true, &[], 0.0002, true)
     }
 
-    /// Carries the replay inputs through both entries (F9: the bridge used to
-    /// hardcode them with no way to carry the replay inputs). The replay returns true
+    /// Carries the six Rust inputs through both entries (F9: the bridge used to
+    /// hardcode them with no way to carry the inputs). The replay returns true
     /// unconditionally (status-check mechanics: registry §11); false only when the system is
     /// null.
     #[allow(clippy::too_many_arguments)]
@@ -522,7 +522,7 @@ impl VCSInterface {
     }
 
     /// `minMovementSolveForEqualCons`: the equal-constraint replay entry, forwarding
-    /// the replay inputs (P-F9: the bridge used to forward only the ordinary variant,
+    /// the six Rust inputs (P-F9: the bridge used to forward only the ordinary variant,
     /// so the test claiming both entries exercised one). The replay returns true
     /// unconditionally (status-check mechanics: registry §11); false only when the system is
     /// null.

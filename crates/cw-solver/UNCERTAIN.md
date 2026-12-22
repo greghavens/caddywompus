@@ -25,9 +25,9 @@ statuses reset" is the VCS-level observable the model records.
 **Unresolved — multi-cons set effect:** the crate's `solve_transitions`
 records the multi-cons entry's ordered trace `(1,0,0)` → `(1,1,0)` → `(0,0,0)`;
 the abort-site presence for this entry: registry §11 — a failure
-ends at `(0,0,0)` with no status re-set and is reported via the status object
-with the VCS solving-failed error code (native symbols
-and source lines: registry §11). What a non-empty
+ends at `(0,0,0)` with no status re-set; the entry returns false
+with a non-zero error code and the failure text (the native status-object routing,
+symbols and source lines: registry §11). What a non-empty
 constraint set does to the solved subset at the VCS level is still
 unverified (the reference's set handling: registry §11).
 **Modelled (recorded transition shapes):** the single-constraint path enters
@@ -38,8 +38,8 @@ exit ends at `(0,0,0)`. The multi-constraint path enters `(1,0,0)` → `(1,1,0)`
 (entered-transition write placement: registry §11) —
 the abort-site presence for this entry: registry §11 — a failure ends at
 `(0,0,0)` with no status re-set. The entry
-takes a constraint set (modelled signature: constraint pointers plus a status
-object; the native signature: registry §11); the crate models it as handles and fails closed on an unknown id (its
+takes a constraint set (the crate models it as the handle slice
+`cons: &[usize]`; the native signature: registry §11) and fails closed on an unknown id (its
 handle-validation convention) before the solve; the modelled solve covers the
 whole system. Both entry points clear and record their transition sequence
 (`solve_transitions`). Bodies and constraints stay in place (no pose rollback).
@@ -74,9 +74,10 @@ touching the body must cover its DOF count — was the superseded convention). T
 `M = diag(w)²` (P-F4): the unscaled step's eigenvalues can fall outside (0, 2),
 so the modelled weighted iteration is not guaranteed to converge — observed:
 the hub-at-last ordering (weight 0.5) diverges to the iteration cap, hub-first
-orderings converge. The light variant additionally takes the replay's
-explicit exclusion set (native parameter spelling: registry §11): excluded
-handles drop out before the Jacobian is formed. Native parity of the
+orderings converge. The light variant additionally takes an optional
+exclusion set of constraint handle ids: excluded
+handles drop out before the Jacobian is formed (the native parameter's
+spelling: registry §11). Native parity of the
 rank-wise reading stays open (Unknown above).
 **Pins:** `pin_convergence_report_shape`, `pin_light_status_analysis_is_projected_motion`
 
@@ -85,11 +86,11 @@ rank-wise reading stays open (Unknown above).
 **Resolved (2026-12-21) — transcript record shape:** the crate's journal
 records (`JournalRecord`) carry the call name plus the complete argument
 list (`JournalArg`) — the DOF records carry named arguments (body handle,
-grounded body, constraint handles). The native record sourcing behind that
-shape (native replay function names, the read mechanism and the field
-offset: registry §11). The record shape (name + arguments) is the crate's
-journaling convention; the wire format / binary serialization of the typed
-records remains unverified (P-F8).
+grounded body, constraint handles). The record shape (name + arguments) is
+the crate's journaling convention. The native record sourcing — native replay
+function names, the read mechanism and the field offset: registry §11. The
+wire format / binary serialization of the typed records remains unverified
+(P-F8).
 **Checked 2026-12-21 — status enum (revised on review):** the status
 formatter maps the status enum to strings, with a fixed
 fallback string for unrecognized values (the dispatch mechanism and case
@@ -99,10 +100,11 @@ relationship across the status consumers: registry §11), so the earlier
 "per-constraint vs system-level" framing was a false choice. The crate's four states are a projection of the native
 enum; the full enum stays unverified against crate behaviour, and the
 pin below remains ignored.
-**Checked 2026-12-21 — DOF-mode encoding (stands):** the four DOF entry points
-are separate replay calls in the replay evidence (above), but the exact DOF-mode encoding
-behind `setDOFMode` is not captured; the accumulate-removals model is a crate
-convention consistent with separate per-DOF-kind calls.
+**Checked 2026-12-21 — DOF-mode encoding (stands):** the crate models the DOF
+entry points as separate per-DOF-kind operations whose removals accumulate
+(removing translation after rotation fixes the body), but the exact DOF-mode
+encoding behind `setDOFMode` is not captured. The native sourcing — four
+separate replay calls: registry §11.
 **Checked 2026-12-21 — error codes (stands):** the crate's 0–4 code
 strings are crate-assigned and not verified against the native error-code
 container (its location and component: registry §11).
@@ -129,7 +131,7 @@ classes.
 **Checked 2026-12-21 — replay shape (stands; restore mechanism refined on
 review):** both replays take the modelled input lists below —
 the crate models the min-movement replay as taking the constraint handles,
-excluded bodies, the additional-option slot, the redundancy-check flag, the
+excluded bodies, the additional-option input, the redundancy-check flag, the
 disturbance tolerance and the restore flag (restore-on is the crate convenience
 wrapper's default); the native read list and the call destination are
 internal (argument shape and ABI position: registry §11). The crate models the equal-cons replay as taking the two
@@ -150,11 +152,14 @@ constraint handles) selects.
 **Modelled:** the min-movement replay carries all six Rust inputs
 (`new_cons`, `excluded_bodies`, `check_redundancy`, `disturbed_cons`,
 `disturbance_tolerance`, `restore`;
-new constraint handles, excluded bodies, disturbed
-constraint handles, redundancy-check flag, disturbance tolerance, restore
-flag) and the begin journal record writes them in that order. The option field is the
-crate's model of the additional-option slot (the `disturbed_cons` field carries the
-slot's value: field-to-slot mapping registry §11); the crate
+new constraint handles, excluded bodies, redundancy-check
+flag, disturbed constraint handles, disturbance tolerance, restore
+flag) and the begin journal record writes them in the order new constraint
+handles, excluded bodies, disturbed constraint handles, redundancy-check
+flag, disturbance tolerance, restore flag (the journal write order; native
+read order: registry §11). The option input is the
+crate's model of the additional-option slot (the `disturbed_cons` field-to-slot
+correspondence: registry §11); the crate
 models it as disturbed constraint handles. The crate models the
 assembly-side path as passing the option as 0 (the assembly wrapper's native
 argument list: registry §11), and the slot call's argument shape
@@ -203,10 +208,10 @@ crate convention; further binary version-string evidence: registry §11.
 **Resolved (2026-12-21):** the linear tolerance starts at `1e-5`, the angular
 tolerance at `1e-4` (native storage, field identity and slot
 offsets: registry §11). The `linTol` / `angTol` getters return the current
-tolerance values and `setTol` updates them — the observable update behavior
-(sharing one pair of fields between the getters and `setTol`; getter read order
+tolerance values and `setTol` updates them — the observable update behavior:
+the getters and `setTol` share one pair of fields (the getter read order
 and `setTol` write order: registry §11). The native transcript
-field order and read order behind it, the native tolerance access and the
+field order and read order, the native tolerance access and the
 internal writer path: registry §11 (read timing, mechanism and provenance).
 **Modelled:** `lin = 1e-5`, `ang = 1e-4` (corrected from the earlier kernel-typical
 1e-7 pair, which the verified defaults contradict).
