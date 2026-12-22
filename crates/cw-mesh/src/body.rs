@@ -10,7 +10,7 @@
 //! format detection, the unit factor table, one body for STL, several for a
 //! multi-object OBJ, code 2 when the body count did not grow);
 //! [`MeshBodies::add_by_triangle_mesh_data`] reproduces `addByTriangleMeshData`
-//! (the settled native details of §7.1: argument checks each code 3, normals
+//! (the settled details of §7.1: argument checks each code 3, normals
 //! ignored after validation, unreferenced nodes dropped and renumbered,
 //! coordinates narrowed to `f32` and interpreted as cm, index count not checked
 //! for multiple-of-3, non-finite coordinates not checked). The native
@@ -195,7 +195,7 @@ impl MeshBodies {
 
     /// Imports a mesh file (§7.1 `add(fullFilename, units, baseOrFormFeature)`).
     ///
-    /// The settled behavior, in order (native evidence: registry B1–B3, B6–B9):
+    /// The settled behavior, in order (registry B1–B3, B6–B9):
     ///
     /// 1. a null filename is an error (code 3);
     /// 2. the format is chosen **by file extension only**: the extension is
@@ -208,7 +208,7 @@ impl MeshBodies {
     ///    is treated as millimetres (factor 1), not rejected**;
     /// 4. STL always produces exactly **one** body; a multi-object OBJ can
     ///    produce several; a 3MF that declares its own units ignores `units`
-    ///    (step 8: the Lib3MF unit table drives the scale);
+    ///    (step 8: the file's own unit table drives the scale);
     /// 5. the result list is the bodies appended to the component by this call;
     ///    **if the count did not grow, the call fails (code 2)**;
     /// 6. any import failure returns null (encoded here as code 2).
@@ -238,7 +238,7 @@ impl MeshBodies {
             ))
         })?;
         self.last_units = Some(units);
-        // Step 3: the factor the import request receives (mm per file unit).
+        // Step 3: the mm-per-file-unit factor for this import.
         let mm_per_unit = MeshUnits::millimetres_per_unit_from_raw(units);
         let before = self.list.count();
         let bodies = add_mesh_file(filename, format, mm_per_unit)?;
@@ -251,7 +251,7 @@ impl MeshBodies {
         }
         let mut produced = Vec::with_capacity(bodies.len());
         for mut body in bodies {
-            // Step 4/6: the request re-parents any mesh base feature it created;
+            // Step 4/6: this call re-parents any mesh base feature it created;
             // `baseOrFormFeature` is the as-if-inside-startEdit case.
             if base_or_form_feature.is_some() {
                 body.set_base_or_form_feature(base_or_form_feature);
@@ -274,7 +274,7 @@ impl MeshBodies {
     /// normalIndexList)`).
     ///
     /// `coordinates` is a flat xyz list (`double[3n]`); indices are 0-based and
-    /// taken in threes. The settled native behavior:
+    /// taken in threes. The settled behavior:
     ///
     /// 1. argument checks, each an error with **code 3** and no body created:
     ///    a null `coordinates` pointer (an empty list is passed as null, so an
@@ -294,8 +294,7 @@ impl MeshBodies {
     ///    fallback the header describes is not implemented), so the request
     ///    produces no body and the call fails with **code 2**;
     /// 4. coordinates are **narrowed to 32-bit floats** before they are stored;
-    ///    coordinates are interpreted as **cm** (the request receives scale
-    ///    factor 10, i.e. mm per cm);
+    ///    coordinates are interpreted as **cm** (scale factor 10, i.e. mm per cm);
     /// 5. the index count is **not** checked for being a multiple of 3, and
     ///    non-finite coordinates are **not** checked (UNCERTAIN-77 resolved
     ///    2026-12-22: the kernel's triangle count is floor(indexCount/3), so

@@ -5,8 +5,8 @@
 //! (§3 preamble); [`TriangleMeshQualityOptions`] is the exception — its values are
 //! explicit because the value *is* the LOD exponent (§3.2).
 //!
-//! The input/feature enum setters check the ordinal range (registry B10),
-//! so negative values are refused too
+//! The input/feature enum setters check the ordinal range (registry B10);
+//! negative values are refused too
 //! (§8.1 item 9). The accepted
 //! count per enum is stated on each variant set; [`valid_raw`] applies it.
 
@@ -65,7 +65,7 @@ impl MeshUnits {
         }
     }
 
-    /// The factor the native import request receives for any raw integer (§7.1
+    /// The mm-per-file-unit factor for any raw integer (§7.1
     /// step 3): the declared factor for 0..=4 and **millimetres (1) for any other
     /// integer**, which is not rejected.
     #[must_use]
@@ -343,9 +343,9 @@ pub enum TriangleMeshQualityOptions {
     VeryHighQuality = 15,
 }
 
-/// The unsigned-comparison ordinal check the enum setters apply (§8.1 item 9):
+/// The ordinal check the enum setters apply (§8.1 item 9):
 /// `Some(())` when `value` lies in `0..=max`, `None` (code 3) otherwise. Negative
-/// values fail because the comparison is unsigned.
+/// values fail the lower bound.
 #[must_use]
 pub fn valid_raw(value: i32, max: i32) -> Option<()> {
     (value >= 0 && value <= max).then_some(())
@@ -353,8 +353,8 @@ pub fn valid_raw(value: i32, max: i32) -> Option<()> {
 
 // ---------------------------------------------------------------------------
 // Raw-ordinal boundaries of the §8 feature setters: `from_raw` applies the
-// settled unsigned comparison (§8.1 item 9) — negative values fail because the
-// comparison is unsigned. Ranges equal the declared values for every enum, so
+// settled ordinal check (§8.1 item 9) — negative values fail the lower
+// bound. Ranges equal the declared values for every enum, so
 // a accepted raw always maps to a declared variant.
 // ---------------------------------------------------------------------------
 
@@ -619,7 +619,7 @@ mod tests {
         assert_eq!(MeshUnits::millimetres_per_unit_from_raw(3), 25.4);
     }
 
-    /// §8.1 item 9: the setter range per enum (unsigned comparison).
+    /// §8.1 item 9: the setter range per enum (ordinal check).
     #[test]
     fn setter_ranges() {
         assert!(valid_raw(3, 3).is_some());

@@ -1,12 +1,12 @@
 //! The 3MF reader (§7.1 step 8).
 //!
-//! Settled native behavior reproduced:
+//! Settled behavior reproduced:
 //!
 //! - the file is read with a zip reader and a model reader (a read failure
 //!   fails the whole import — code 2 here; registry C3);
 //! - the **build items** are walked in document order; each item contributes
 //!   its results in iterator order, so the bodies are one per mesh leaf in
-//!   build-item document order (settled 2026-12-21 from the decompiled walk);
+//!   build-item document order (settled 2026-12-21 against the settled walk);
 //! - for a mesh object the reader takes the item's transform, the mesh, and
 //!   the model's **unit**, and turns the unit into a scale to cm (settled
 //!   table below);
@@ -297,7 +297,7 @@ fn parse_model(text: &str) -> Result<ParsedModel, MeshError> {
 
 /// The model `unit` attribute → settled ordinal (spec enumeration order:
 /// micron, millimeter, centimeter, inch, foot, meter). An unrecognised value
-/// falls back to the spec default (millimetre); the settled native behaviour
+/// falls back to the spec default (millimetre); the settled behaviour
 /// for malformed unit values is UNCERTAIN.
 fn unit_ordinal(name: &str) -> usize {
     match name {
@@ -354,8 +354,8 @@ fn compose(parent: &cw_math::Matrix4, local: &cw_math::Matrix4) -> cw_math::Matr
 /// expanded through the recursive helper carrying the accumulated transform
 /// (the settled per-item routine — registry C5); at each mesh leaf the same
 /// unit scale is applied. The `depth` guard breaks cyclic component references
-/// — a deliberate divergence: the native walk has no cycle guard (registry
-/// C5).
+/// — a deliberate divergence: the settled counterpart has no cycle guard
+/// (registry C5).
 fn emit_leaves(
     object: &ObjectResource,
     accumulated: &cw_math::Matrix4,
@@ -662,7 +662,7 @@ mod tests {
 
     /// Settled (2026-12-21): a reference to a missing object — from a build
     /// item or from a component — fails the whole import with code 2 (the
-    /// native exception disposition — registry C3).
+    /// settled disposition — registry C3).
     #[test]
     fn missing_object_reference_fails_import() {
         let model = r#"<?xml version="1.0" encoding="UTF-8"?>

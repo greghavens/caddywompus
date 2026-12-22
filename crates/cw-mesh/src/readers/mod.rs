@@ -4,8 +4,8 @@
 //! The unit scaling settled by §7.1: STL and OBJ are unitless files whose
 //! coordinates the `units` argument scales into cm (cm ×1, mm ×0.1, m ×100,
 //! in ×2.54, ft ×30.48); a 3MF that declares its own units
-//! **ignores** `units` and uses the Lib3MF unit table (step 8). The settled
-//! native scaling chain is recorded in the registry (B6-B7).
+//! **ignores** `units` and uses the file's own unit table (step 8). The settled
+//! scaling chain is recorded in the registry (B6-B7).
 
 use std::fs;
 
@@ -39,7 +39,7 @@ pub enum ImportFormat {
 /// file, an unrecognised STL (§7.1 step 7: "a file that passes neither test is
 /// not recognised"), or any parser failure. The settled error **texts** are not
 /// recorded (UNCERTAIN-01); the texts here are this crate's own. The settled
-/// native dispatch chain is recorded in the registry (B7).
+/// dispatch chain is recorded in the registry (B7).
 pub fn add_mesh_file(
     filename: &str,
     format: ImportFormat,

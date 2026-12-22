@@ -12,7 +12,7 @@
 //!   the exception: parametric-only, returning one feature per input body in
 //!   input order (direct mode: UNCERTAIN-38);
 //! - every setter on the 14 existing-feature classes calls the marker gate
-//!   first: code 3 unless the timeline marker sits immediately before the
+//!   first: code 3 unless the timeline marker sits at or before the
 //!   feature (`isRolledBack`; adjacency not tested), and code 3 when that
 //!   feature is suppressed;
 //! - reading the *selection* properties also requires the marker position
@@ -33,8 +33,8 @@
 //!   code 2 — the helpers themselves are not reproduced here (the faceter gap).
 //!
 //! Not modelled (documented only): `nativeObject()`,
-//! `createForAssemblyContext(occurrence)`, the private vtable placeholder
-//! slots of `MeshFeature` (count: registry D10), and `Feature.bodies`/`faces`
+//! `createForAssemblyContext(occurrence)`, the private placeholder slots
+//! of `MeshFeature` (count: registry D10), and `Feature.bodies`/`faces`
 //! returning null on `MeshFeature`. `MeshConvertFeature` derives from
 //! `Feature` directly (§8.4).
 
@@ -364,10 +364,9 @@ impl MeshTimeline {
     }
 }
 
-/// The §8.1 item 6 gate (the native implementation's edit check): code 3
-/// unless the feature's timeline reports `isRolledBack` (the marker is
-/// before the feature), and code 3 when that rolled-back feature is
-/// suppressed.
+/// The §8.1 item 6 gate: code 3 unless the feature's timeline reports
+/// `isRolledBack` (the marker is at or before the feature), and code 3
+/// when that rolled-back feature is suppressed.
 fn check_feature_edit(timeline: &MeshTimeline, index: usize) -> Result<(), MeshError> {
     if !timeline.is_rolled_back(index) {
         return Err(MeshError::validation_message(
@@ -477,8 +476,8 @@ impl MeshSelection {
 pub struct PlaneCutPlane;
 
 /// The local entitlement inputs of the §8.4 Convert method gate. The native
-/// local entitlement cache holds two flag pairs (pair A and pair B,
-/// read as "known and restricted" [I]; the storage layout and the native
+/// local entitlement cache holds flag pairs A and B (read as "known and
+/// restricted" [I]; the storage layout and the native
 /// offsets land in registry
 /// D1) and the feature-pack switch for the organic mesh pack (the native
 /// feature-pack identifier lands in registry D1). The cache is filled from
@@ -660,7 +659,7 @@ impl MeshCombineFeatureInput {
 
 /// The existing `MeshCombineFeature` (§8.2). Derives from `MeshFeature`;
 /// `nativeObject()`, `createForAssemblyContext(occurrence)`, the private
-/// vtable placeholder slots (count: registry D10) and `Feature.bodies`/`faces`
+/// placeholder slots (count: registry D10) and `Feature.bodies`/`faces`
 /// returning null are documented, not modelled.
 ///
 /// Every setter calls the §8.1 item 6 marker gate first. `targetBody` and
@@ -1105,7 +1104,7 @@ impl MeshCombineFaceGroupsFeatures {
 
 /// The `MeshConvertFeatureInput` (§8.4). Derives the §8.1 item 9 defaults
 /// **except** the settled ones: accuracy defaults to `Medium` (=1). The
-/// entitlement-gate flag is always set on API-created inputs (constructor
+/// entitlement-gate flag is set on API-created inputs (constructor
 /// settled [N]), so the method setter's checks 2a/2b run for every input; the
 /// local entitlement state lives in [`ConvertEntitlements`] (registry D1;
 /// defaults: not restricted, organic pack not enabled).
@@ -1146,7 +1145,7 @@ impl MeshConvertFeatureInput {
     /// `meshConvertMethodType` (rw). The settled §8.4 check order, all code 3
     /// with the stored value unchanged on refusal:
     ///
-    /// 1. a value outside 0..=2 (unsigned comparison — the raw boundary is
+    /// 1. a value outside 0..=2 (the raw boundary is
     ///    [`MeshConvertMethodTypes::from_raw`], unrepresentable here);
     ///
     /// 2a. any non-zero value (Prismatic or Organic) is refused when either

@@ -1,6 +1,6 @@
 //! The OBJ reader (§7.1 step 6).
 //!
-//! Settled native behavior reproduced:
+//! Settled behavior reproduced:
 //!
 //! - `v` lines add vertices; `vn` lines add vertex normals; `vt` lines add
 //!   texture coordinates; `f` lines add faces referencing them with the
@@ -31,7 +31,7 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
         .map_err(|e| MeshError::internal(format!("obj: invalid UTF-8: {e}")))?;
 
     // Accumulated lists for the whole file (indices are file-global in the
-    // settled native behavior).
+    // settled behavior).
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
     // Faces collected per group; the group name is the body name.
@@ -86,7 +86,7 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
             }
             "l" | "p" => {
                 // Lines and patches: modelled as polygons with the referenced
-                // vertices (settled native behavior: n-gon data survives import).
+                // vertices (settled behavior: n-gon data survives import).
                 if let Some(face) = parse_face(&mut tokens, &positions, &normals) {
                     current.push(face);
                 }
@@ -147,7 +147,7 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
 /// (UNCERTAIN-80), so a malformed texture reference does not fail the face.
 /// A normal reference that fails validation — a non-numeric token or an
 /// out-of-range index against the collected `vn` list — fails the whole face
-/// while parsing continues (the settled native disposition: the offending
+/// while parsing continues (the settled disposition: the offending
 /// face is skipped, registry E1).
 fn parse_face<'a, I>(
     tokens: &mut std::iter::Peekable<I>,

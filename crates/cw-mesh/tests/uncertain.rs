@@ -42,11 +42,11 @@ fn scratch_dir(tag: &str) -> PathBuf {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 1: import failure error texts are the crate's own (register 01).
-// Settled 2026-12-22 from the decompiled import-add throw-sites (registry
-// holds the addresses and verbatim strings): the failure codes split in two —
-// code 3 for an unsupported
+// Settled 2026-12-22 from the import-add throw-sites recorded in the registry
+// (the registry holds the addresses and verbatim strings): the failure codes
+// split in two — code 3 for an unsupported
 // extension or bad filename parameter, code 2 for content/validation/execute
-// failures. The native throw-site texts are request-internal strings, not
+// failures. The native throw-site texts are internal strings, not
 // user-facing file-naming texts, and the binding surfaces carry no
 // import-failure texts, so the crate's own texts are what is observed. The
 // exact native user-facing text mapping stays a Wine getLastError differential
@@ -210,7 +210,7 @@ const UNIT_MODEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 #[test]
 fn tmf_build_items_and_components_pinned() {
     // Active regression since 2026-12-21: the build-item walk order and the
-    // recursive component expansion are confirmed from the decompiled walk
+    // recursive component expansion are confirmed against the settled walk
     // (registry C6).
     let dir = scratch_dir("tmf_components");
     // The component object expands recursively: its two references each
@@ -232,8 +232,8 @@ fn tmf_build_items_and_components_pinned() {
     assert_eq!(bodies.len(), 3, "leaf first, then the two component bodies");
     assert_eq!(bodies[0].name(), "leaf");
 
-    // A reference to a missing object fails the whole import (the native
-    // walk's throw disposition — settled 2026-12-21, registry C3).
+    // A reference to a missing object fails the whole import (the settled
+    // walk's disposition — settled 2026-12-21, registry C3).
     let missing = COMPONENT_MODEL.replace(
         r#"<build><item objectid="2"/></build>"#,
         r#"<build><item objectid="99"/></build>"#,
@@ -296,7 +296,7 @@ fn obj_groups_in_file_order() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 5 (disposition alignment): a face whose normal reference is out
-// of range is skipped whole while parsing continues — the settled native
+// of range is skipped whole while parsing continues — the settled
 // disposition (registry E1). Covers the ordinary out-of-range index and the
 // minimum `i64` normal index (the bounds check must skip it, not overflow).
 // Driven through MeshBodies::add: the malformed
@@ -399,10 +399,10 @@ fn calculator_default_tolerance_is_unset() {
 // ---------------------------------------------------------------------------
 // UNCERTAIN 8: PolygonMesh normals per node (register 46) — settled
 // 2026-12-22 from the decompiled chain (registry D5). The native `nodeCount`
-// getter and the normal count are one shared counter, so the
+// getter and the normal count read from the same counter, so the
 // normal array length always equals `nodeCount`; storage holds exactly one
 // normal per vertex (the normal-data getter emits one normal per live
-// vertex id, ascending), and creases exist only in the selection tool — a
+// vertex id, ascending), and creases are not in mesh storage — a
 // sharp edge needing two normals forces node duplication, never a longer
 // normal array. Normals transform with the mesh.
 // ---------------------------------------------------------------------------
@@ -427,9 +427,9 @@ fn polygon_mesh_normals_are_per_node() {
 // 2026-12-22 from the native mesh-comparison library (not decompiled;
 // registry D11). Face-group ids are 1-based with 0 for "no group"
 // (the native assignment/clear paths land in registry D11).
-// The per-triangle record area is zero-initialized, so ungrouped triangles
+// The per-triangle record area starts zeroed, so ungrouped triangles
 // read 0. Internal group-id validity scans (registry D10a) accept only
-// 1 <= id <= 0x7ffffffe (signed `0 < v && v != 0x7fffffff`); the per-triangle
+// 1 <= id <= 0x7ffffffe; the per-triangle
 // getter passes values through verbatim, and the setter stores whatever it
 // is given (0, negative values included).
 // ---------------------------------------------------------------------------
@@ -453,12 +453,13 @@ fn ungrouped_temp_ids_stored_as_given() {
 // UNCERTAIN 10: wall thickness direction and no-hit value (register 48) —
 // settled 2026-12-22 from the decompiled chain (registry D10a records the
 // ray-ring layout). The thickness kernel is local to the decompiled mesh
-// bodies: rays fan around the flipped (inward) vertex normal in a 20-ray
+// bodies: rays fan around the flipped (inward) vertex normal in a fixed
 // cone, origins inset along the normal as a self-hit guard, values are
-// unsigned min ray-hit distances propagated to hit faces' vertices; no-hit
+// unsigned min ray-hit distances propagated to hit faces' vertices (the
+// propagation rule: registry cw-mesh pin table row 10); no-hit
 // vertices keep FLT_MAX ("infinitely thick"), never 0. The API array is the
-// per-vertex value vector copied verbatim; the call's 1.0 float feeds
-// coloring/defect thresholds only (registry D4). The crate stores as given.
+// per-vertex value vector copied verbatim; the call's fixed float argument
+// feeds coloring/defect thresholds only (registry D4). The crate stores as given.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -475,9 +476,9 @@ fn wall_thickness_round_trips() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 11: convex hull (register 49) — resolved 2026-12-22. The kernel
-// is the public GeometricTools `ConvexHull3<float>` port (single-threaded,
-// registry A1; provenance established against the public upstream source —
-// registry A1-A17). The wrapper widens each vertex
+// is the public GeometricTools `ConvexHull3<float>` port (registry A1;
+// provenance established against the public upstream source —
+// registry A1-A17). This port widens each vertex
 // f32→f64, applies the caller's transform, narrows back to f32, and fails
 // with code 2 when there are no vertices. Degenerate hulls (dimension below
 // 3) are discarded with code 2. Vertices emit in ascending sparse-id order
@@ -557,7 +558,7 @@ fn convex_hull_contract() {
 // ---------------------------------------------------------------------------
 // UNCERTAIN 12: TextureImage is a placeholder (register 50) — settled
 // 2026-12-22 from the decompiled surfaces. TextureImage is a declared but
-// unreachable interface stub (type and interface-query exports only —
+// unreachable interface stub (stub exports only —
 // registry cw-mesh pin table row 12) whose sole data member is the
 // getter-only `transform` (a Matrix2D-class object); no factory, collection
 // or getter on any class produces an instance. The workspace has no Matrix2D
@@ -590,7 +591,7 @@ fn obj_texture_coordinates_are_dropped() {
     // face parses (references validated), but the crate carries no
     // texture-coordinate storage on the import path at all — "the file's vt
     // lines never reach the geometry" is a structural fact of the container,
-    // not an observed array; the texture-store feed behind the fresh-import
+    // not an observed array; the store feed behind the fresh-import
     // outcome is a settled registry finding, recorded in UNCERTAIN.md item
     // 13 (resolved 2026-12-22; the registry holds the chain).
     assert_eq!(bodies.len(), 1);

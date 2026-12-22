@@ -1,14 +1,14 @@
 //! The 3-D convex-hull kernel (§9.5 `convexHull`).
 //!
 //! Port of the public GeometricTools hull kernel `ConvexHull3<float>`
-//! (Eberly, Boost license), invoked single-threaded (registry A1) — with the
+//! (Eberly, Boost license) — with the
 //! same lexicographic sort +
 //! dimension detection (Hull0/1/2/3), the planar-hull projection through the
 //! 2-D divide-and-conquer hull (`ConvexHull2`) and incremental
 //! visible-triangle insertion. Provenance established against the public
 //! upstream source (2026-12-22); the native-binary-specific mechanics
-//! (asserts, sort stability, map iteration, diagnostics) are recorded in
-//! the registry (A3-A16).
+//! (single-threaded invocation, asserts, sort stability, map iteration,
+//! diagnostics) are recorded in the registry (A1, A3-A16).
 //! Predicates: the public kernel blends float interval arithmetic
 //! (`SWInterval`) with an exact rational (`BSNumber`) fallback when the
 //! interval is indeterminate (registry A15); this port's 3-D side tests use exact
@@ -20,7 +20,7 @@
 //! `f64` (products exact; the collinear tie-breakers likewise), diverging
 //! from the native rational fallback in the same near-degenerate regime.
 //!
-//! Ordering contract (UNCERTAIN-49): the native wrapper records hull vertices
+//! Ordering contract (UNCERTAIN-49): this port records hull vertices
 //! under **explicit sparse ids equal to the GTE input indices** (gaps where
 //! non-hull vertices are), and triangles under sequential ids; the consumer
 //! emits vertices in ascending sparse-id order (widened to `double`) and
@@ -62,8 +62,8 @@ pub struct ConvexHull {
 /// The 3-D convex hull of `points` (already narrowed to float, as the
 /// native consumer does before the call).
 ///
-/// Empty input has no hull; the caller guards it (native asserts non-empty;
-/// registry A3). Duplicate points collapse to the lowest input index (stable
+/// Empty input has no hull; the caller guards it (the native assert is
+/// recorded at registry A3). Duplicate points collapse to the lowest input index (stable
 /// sort + unique; the native sort leaves the survivor among equals
 /// implementation-defined — registry A3).
 #[must_use]
@@ -326,9 +326,9 @@ fn hull3(points: &[[f32; 3]], sorted: &[u32], hull: &[u32], start: usize, mesh: 
             }
         }
         if seed == NO_ADJ {
-            // Native asserts a non-empty visible set; release builds skip
-            // the removal/insertion step (registry A7) — the port degrades
-            // gracefully.
+            // The native nonempty assert and the release-build skip of the
+            // removal/insertion step are recorded at registry A7 — the port
+            // degrades gracefully.
             h0 = h1;
             continue;
         }
@@ -686,7 +686,7 @@ impl Mesh {
     }
 
     /// Insert `<v0,v1,v2>`; false when the triangle already exists or the
-    /// mesh would become non-manifold (native: null return + `LogErrors`
+    /// mesh would become non-manifold (native: null return + a named
     /// diagnostic — registry A11; hull inputs never trigger it).
     fn insert(&mut self, v0: u32, v1: u32, v2: u32) -> bool {
         let key = tri_key(&[v0, v1, v2]);
