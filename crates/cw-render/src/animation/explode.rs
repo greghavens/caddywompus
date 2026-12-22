@@ -507,20 +507,29 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(i, x)| {
-                let b = BoundingBlock::axis_aligned(Point3::new(x, 0.0, 0.0), Point3::new(x + 1.0, 1.0, 1.0));
+                let b = BoundingBlock::axis_aligned(
+                    Point3::new(x, 0.0, 0.0),
+                    Point3::new(x + 1.0, 1.0, 1.0),
+                );
                 a.add(&asm, 10 + i as u64, occ(Some(b))).unwrap()
             })
             .collect();
         let mut m = AnimationManager::new();
-        m.set_playback_host(Some(Box::new(TestUi(Rc::new(RefCell::new(UiLog::default()))))));
+        m.set_playback_host(Some(Box::new(TestUi(Rc::new(RefCell::new(
+            UiLog::default(),
+        ))))));
         let id = m.item(0).unwrap().id().to_owned();
         let mut i = AnimationExplodeInput::new(&a, Some(&asm)).unwrap();
         for l in &leaves {
-            i.set_manual_explode_direction(&a, Some(l), Vector3::Z).unwrap();
+            i.set_manual_explode_direction(&a, Some(l), Vector3::Z)
+                .unwrap();
         }
         i.set_explosion_type(1).unwrap();
         let ids = m.manual_explode(&id, &a, &i).unwrap();
         let sb = m.storyboard(&id).unwrap();
-        assert_eq!(sb.action(ids[0]).unwrap().actor(), &ActorKey::Component(leaves[0].clone()));
+        assert_eq!(
+            sb.action(ids[0]).unwrap().actor(),
+            &ActorKey::Component(leaves[0].clone())
+        );
     }
 }

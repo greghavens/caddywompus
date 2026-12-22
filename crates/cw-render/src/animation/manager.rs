@@ -1550,4 +1550,140 @@ pub(crate) mod tests {
             );
         }
     }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn pin_storyboard_collection_rules() {
+        // U-ANI-1 and U-ANI-6: one default storyboard, names from a counter. U-ANI-2: the
+        // root's recording mode. U-ANI-8: deleting the active storyboard activates its
+        // successor, else the new last. U-ANI-10: the playhead is not clamped.
+        // U-RND-ANI-END: an empty storyboard ends at 0.
+        let mut m = AnimationManager::new();
+        assert_eq!(m.count(), 1);
+        assert_eq!(m.item(0).unwrap().name(), "Storyboard1");
+        assert_eq!(m.recording_mode(), RecordingMode::OverlappedByHalfSeconds);
+        let s2 = m.add(true);
+        let s3 = m.add(true);
+        assert_eq!(m.storyboard(&s2).unwrap().name(), "Storyboard2");
+        m.activate(&s2).unwrap();
+        m.delete(&s2).unwrap();
+        assert_eq!(m.active_storyboard().id(), s3);
+        m.delete(&s3).unwrap();
+        assert_eq!(m.active_storyboard().name(), "Storyboard1");
+        let id = m.active_storyboard().id().to_owned();
+        m.set_playhead(&id, -5.0).unwrap();
+        assert_eq!(m.active_storyboard().playhead(), -5.0);
+        assert_eq!(m.active_storyboard().end(), 0.0);
+    }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn pin_evaluation_rules() {
+        // U-ANI-13: actors in the order of their first action. U-ANI-14: the animation
+        // transform applies after the design transform. U-ANI-16: overlapping moves
+        // accumulate. U-ANI-20: a visibility change with a duration takes effect at its end.
+        let (mut s, [a, b, ..]) = three_levels();
+        s.get_mut(&a).unwrap().transform = Matrix4::from_translation(Vector3::new(5.0, 0.0, 0.0));
+        let mut m = AnimationManager::new();
+        let id = m.active_storyboard().id().to_owned();
+        m.move_component(
+            &id,
+            &s,
+            Some(&b),
+            Vector3::new(1.0, 0.0, 0.0),
+            0.0,
+            2.0,
+            false,
+        )
+        .unwrap();
+        m.move_component(
+            &id,
+            &s,
+            Some(&b),
+            Vector3::new(0.0, 1.0, 0.0),
+            1.0,
+            3.0,
+            false,
+        )
+        .unwrap();
+        let quarter = Matrix4::rotation_about_unit_axis(
+            std::f64::consts::FRAC_PI_2,
+            Vector3::new(0.0, 0.0, 1.0),
+        );
+        m.rotate_component(&id, &s, Some(&a), quarter, 1.0, 2.0, false)
+            .unwrap();
+        let sb = m.active_storyboard();
+        assert_eq!(
+            sb.actors(),
+            vec![
+                ActorKey::Component(b.clone()),
+                ActorKey::Component(a.clone())
+            ]
+        );
+        let t = sb
+            .transform_at(&s, &a, 2.0)
+            .transform_point(cw_math::Point3::ORIGIN);
+        assert!((t.x).abs() < 1e-12 && (t.y - 5.0).abs() < 1e-12, "{t:?}");
+        let mid = sb.animation_transform(&b, 1.5).translation();
+        assert!((mid.x - 0.75).abs() < 1e-12 && (mid.y - 0.25).abs() < 1e-12);
+        let hide = m.actor_show_hide(&id, &s, &b, 1.0).unwrap();
+        m.set_action_transition(&id, hide, false, 1.0, 3.0).unwrap();
+        let sb = m.active_storyboard();
+        assert!(sb.visibility_at(&s, &b, 2.9));
+        assert!(!sb.visibility_at(&s, &b, 3.0));
+    }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn pin_continuing_storyboard_and_reverse_payloads() {
+        // U-RND-ANI-INIT: a non-clean storyboard starts where the last one ends, as a
+        // scratch-zone action. U-ANI-9: reversing negates a move.
+        let (s, [a, ..]) = three_levels();
+        let mut m = AnimationManager::new();
+        let id = m.active_storyboard().id().to_owned();
+        m.move_component(
+            &id,
+            &s,
+            Some(&a),
+            Vector3::new(2.0, 0.0, 0.0),
+            0.0,
+            1.0,
+            false,
+        )
+        .unwrap();
+        let next = m.add(false);
+        let seeded = m.storyboard(&next).unwrap().all_actions().to_vec();
+        assert_eq!(seeded.len(), 1);
+        assert_eq!((seeded[0].start, seeded[0].end), (-1.0, 0.0));
+        assert_eq!(
+            seeded[0].final_transform().translation(),
+            Vector3::new(2.0, 0.0, 0.0)
+        );
+        m.reverse(&id, &s).unwrap();
+        let reversed = m.storyboard(&id).unwrap();
+        let moves: Vec<_> = reversed
+            .all_actions()
+            .iter()
+            .filter(|x| x.start >= 0.0)
+            .map(|x| x.payload.clone())
+            .collect();
+        assert!(moves.contains(&ActionPayload::Move {
+            translation: Vector3::new(-2.0, 0.0, 0.0)
+        }));
+    }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn pin_publish_video_needs_no_animation_workspace() {
+        // U-ANI-3: with a user interface, publishing does not require the Animation
+        // workspace to be active.
+        let log = Rc::new(RefCell::new(UiLog::default()));
+        let mut m = AnimationManager::new();
+        m.set_playback_host(Some(Box::new(TestUi(log.clone()))));
+        assert!(!log.borrow().active);
+        let mut input = crate::animation::AnimationVideoInput::new();
+        input.set_file_name("clip");
+        input.set_local_folder("out");
+        assert!(m.publish_video(Some(&input)).is_ok());
+    }
 }
