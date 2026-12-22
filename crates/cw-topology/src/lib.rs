@@ -5,9 +5,8 @@
 //!
 //! The topology layer is a new crate rather than an extension of `cw-geom`.
 //! `cw-geom` holds pure geometry — analytic and NURBS curves and surfaces with
-//! evaluators and intersections (the kernel's geometry classes). The topology
-//! entities (`BODY`, `LUMP`, `SHELL`, `FACE`, `LOOP`, `COEDGE`, `EDGE`,
-//! `VERTEX`) are the kernel's entity model, and the topology tools sit above
+//! evaluators and intersections. The topology entities (body, lump, shell, face,
+//! loop, co-edge, edge, vertex) are the solid model's structure, and the topology tools sit above
 //! it; the dependency runs one way only: topology entities bind `cw-geom`
 //! `Curve3D` and `Surface` values as their edge and face geometry, while
 //! geometry knows nothing about topology. A later SAB/SMB reader or
@@ -16,14 +15,14 @@
 //!
 //! # Model
 //!
-//! The hierarchy follows the B-Rep construction spec (section 6): a body owns
+//! The hierarchy matches the public B-Rep object model (`BRepBody` down to
+//! `BRepVertex`): a body owns
 //! lumps, a lump owns shells, a shell owns faces, a face owns loops (first is
 //! the outer loop, the rest are holes), a loop owns an ordered list of
 //! co-edges, and a co-edge is one face's directed use of an edge. Edges carry
 //! the 3D curve geometry and their two end vertices; vertices carry points;
 //! faces carry the untrimmed surface. Collections are append-only and their
-//! order is the kernel's natural order (the order entities were added in), as
-//! in the spec's collection rules; back-references (edge to co-edges) are
+//! order is insertion order (the order entities were added in); back-references (edge to co-edges) are
 //! maintained by the constructors and rebuilt by [`Topology::from_parts`].
 //!
 //! Units are centimetres and radians, as everywhere in caddywompus.
