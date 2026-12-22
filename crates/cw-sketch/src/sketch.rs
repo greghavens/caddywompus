@@ -749,7 +749,7 @@ impl Sketch {
             center_arg,
             ForeignStyle::Internal,
         )?;
-        let circle = Circle3D::create_by_center(center, Vector3::Z, radius)
+        let circle = Circle3D::create_proper(center, Vector3::Z, radius)
             .map_err(|_| SketchError::InvalidGeometry("circle"))?;
         let center_id = self.point_for(center_shared, center);
         Ok(self.push_curve(
@@ -811,7 +811,7 @@ impl Sketch {
             // the given start (angle 0).
             (sweep_angle, 0.0)
         };
-        let arc = Arc3D::create_by_center(
+        let arc = Arc3D::create_proper(
             center,
             Vector3::Z,
             reference,
@@ -947,9 +947,8 @@ impl Sketch {
         } else {
             (t_end, 0.0)
         };
-        let arc =
-            Arc3D::create_by_center(center, normal, reference, radius, start_angle, end_angle)
-                .map_err(|_| SketchError::InvalidGeometry("arc"))?;
+        let arc = Arc3D::create_proper(center, normal, reference, radius, start_angle, end_angle)
+            .map_err(|_| SketchError::InvalidGeometry("arc"))?;
         // Point refs in geometric order — [centre, stored start, stored end] along the
         // arc's own CCW traversal. Fresh points are created in input order (centre, given
         // start, arc end); the stored order follows the swap. The arc's end position shares
@@ -1484,7 +1483,7 @@ impl Sketch {
                 if from_start <= tol || sweep - from_start <= tol {
                     return Ok(vec![]); // endpoint: degenerate piece (DT registered)
                 }
-                let original = Arc3D::create_by_center(
+                let original = Arc3D::create_proper(
                     arc.center(),
                     normal,
                     reference,
@@ -1493,7 +1492,7 @@ impl Sketch {
                     t,
                 )
                 .map_err(|_| SketchError::InvalidGeometry("arc"))?;
-                let new_arc = Arc3D::create_by_center(
+                let new_arc = Arc3D::create_proper(
                     arc.center(),
                     normal,
                     reference,
@@ -3766,13 +3765,13 @@ mod tests {
     use cw_geom::{Ellipse3D, EllipticalArc3D};
 
     fn push_ellipse(s: &mut Sketch, centre: Point3) -> EntityId {
-        let el =
-            Ellipse3D::create(centre, Vector3::Z, Vector3::X, 3.0, 2.0).expect("valid ellipse");
+        let el = Ellipse3D::create_proper(centre, Vector3::Z, Vector3::X, 3.0, 2.0)
+            .expect("valid ellipse");
         s.push_curve(CurveKind::Ellipse, CurveGeometry::Ellipse(el), Vec::new())
     }
 
     fn push_elliptical_arc(s: &mut Sketch, centre: Point3) -> EntityId {
-        let ea = EllipticalArc3D::create(
+        let ea = EllipticalArc3D::create_proper(
             centre,
             Vector3::Z,
             Vector3::X,
