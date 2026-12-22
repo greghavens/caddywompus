@@ -99,7 +99,10 @@ impl TemplateOperation {
     /// Number of geometry indices (parameters carrying geometry).
     #[must_use]
     pub fn geometry_index_count(&self) -> usize {
-        self.parameters.iter().filter(|p| !p.cad_objects.is_empty()).count()
+        self.parameters
+            .iter()
+            .filter(|p| !p.cad_objects.is_empty())
+            .count()
     }
 }
 
@@ -185,7 +188,11 @@ impl CamTemplate {
         for &id in ids {
             match doc.object(id)?.kind {
                 ObjectKind::Operation | ObjectKind::Folder | ObjectKind::Pattern => {}
-                _ => return Err(CamError::bad_call("templates hold operations, folders and patterns")),
+                _ => {
+                    return Err(CamError::bad_call(
+                        "templates hold operations, folders and patterns",
+                    ));
+                }
             }
             for op in doc.expand(&[id]) {
                 if !ops.contains(&op) {
@@ -194,14 +201,18 @@ impl CamTemplate {
             }
         }
         if ops.is_empty() {
-            return Err(CamError::bad_call("there are no operations for the template"));
+            return Err(CamError::bad_call(
+                "there are no operations for the template",
+            ));
         }
         let mut t = CamTemplate::default();
         for op in ops {
             let setup = doc.parent_setup(op)?;
             if let Some(s) = setup {
                 if doc.object(s)?.kind == ObjectKind::Setup(OperationTypes::AdditiveOperation) {
-                    return Err(CamError::bad_call("operations of additive setups cannot go into a template"));
+                    return Err(CamError::bad_call(
+                        "operations of additive setups cannot go into a template",
+                    ));
                 }
             }
             let o = doc.object(op)?;
@@ -218,10 +229,12 @@ impl CamTemplate {
                             cad_objects: names,
                         })
                     } else {
-                        (p.expression() != p.system_default_expression()).then(|| TemplateParameter {
-                            name: p.name().to_string(),
-                            expression: p.expression().to_string(),
-                            cad_objects: Vec::new(),
+                        (p.expression() != p.system_default_expression()).then(|| {
+                            TemplateParameter {
+                                name: p.name().to_string(),
+                                expression: p.expression().to_string(),
+                                cad_objects: Vec::new(),
+                            }
                         })
                     }
                 })
@@ -254,7 +267,11 @@ impl CamTemplate {
     /// [`CamTemplate::from_operations`].
     pub fn hole_template_from_operations(doc: &CamDocument, ids: &[ObjectId]) -> CamResult<Self> {
         let mut t = Self::from_operations(doc, ids)?;
-        if let Some(bad) = t.operations.iter().find(|o| !o.strategy.is_hole_template_strategy()) {
+        if let Some(bad) = t
+            .operations
+            .iter()
+            .find(|o| !o.strategy.is_hole_template_strategy())
+        {
             return Err(CamError::bad_call(format!(
                 "strategy '{}' is not allowed in a hole template",
                 bad.strategy.name
@@ -280,7 +297,12 @@ impl CamTemplate {
         if !self.attributes.is_empty() {
             let mut a = Element::new("attributes");
             for (g, n, v) in &self.attributes {
-                a = a.child(Element::new("attribute").attr("group", g).attr("name", n).attr("value", v));
+                a = a.child(
+                    Element::new("attribute")
+                        .attr("group", g)
+                        .attr("name", n)
+                        .attr("value", v),
+                );
             }
             root = root.child(a);
         }
@@ -291,7 +313,14 @@ impl CamTemplate {
             root = root.child(Element::new("priority").attr("value", fmt_num(p)));
         }
         if self.is_hole_template {
-            root = root.child(Element::new("doubleSided").attr("value", if self.is_double_sided { "true" } else { "false" }));
+            root = root.child(Element::new("doubleSided").attr(
+                "value",
+                if self.is_double_sided {
+                    "true"
+                } else {
+                    "false"
+                },
+            ));
             if let Some(sig) = &self.hole_signature {
                 root = root.child(Element::new("holeSignature").child(sig.clone()));
             }
@@ -314,7 +343,8 @@ impl CamTemplate {
     /// Code 3 for invalid XML, another root element or namespace, an unknown strategy or an
     /// invalid tool.
     pub fn from_xml(text: &str) -> CamResult<Self> {
-        let root = xml::parse(text).map_err(|e| CamError::bad_call(format!("the template XML does not parse: {e}")))?;
+        let root = xml::parse(text)
+            .map_err(|e| CamError::bad_call(format!("the template XML does not parse: {e}")))?;
         if root.name != "template-document" || root.namespace.as_deref() != Some(NAMESPACE) {
             return Err(CamError::bad_call("the XML is not a CAM template"));
         }
@@ -325,7 +355,10 @@ impl CamTemplate {
             notes: text_of("user-notes"),
             icon_id: text_of("iconID"),
             display_color: text_of("displayColor"),
-            priority: root.find("priority").and_then(|p| p.get("value")).and_then(|v| v.parse().ok()),
+            priority: root
+                .find("priority")
+                .and_then(|p| p.get("value"))
+                .and_then(|v| v.parse().ok()),
             ..CamTemplate::default()
         };
         if let Some(a) = root.find("attributes") {
@@ -415,8 +448,11 @@ fn read_tool(e: Option<&Element>) -> CamResult<Option<Tool>> {
 
 fn read_operation(e: &Element) -> CamResult<TemplateOperation> {
     let internal = e.get("strategy").unwrap_or_default();
-    let strategy = Strategy::from_internal(internal)
-        .ok_or_else(|| CamError::bad_call(format!("the template names an unknown strategy '{internal}'")))?;
+    let strategy = Strategy::from_internal(internal).ok_or_else(|| {
+        CamError::bad_call(format!(
+            "the template names an unknown strategy '{internal}'"
+        ))
+    })?;
     let parameters = e
         .find_all("parameter")
         .map(|p| TemplateParameter {
@@ -473,15 +509,24 @@ impl CamDocument {
         if template.operations.is_empty() {
             return Err(CamError::bad_call("the template has no operations"));
         }
-        if !matches!(self.object(container)?.kind, ObjectKind::Setup(_) | ObjectKind::Folder) {
-            return Err(CamError::bad_call("templates are created in a setup or folder"));
+        if !matches!(
+            self.object(container)?.kind,
+            ObjectKind::Setup(_) | ObjectKind::Folder
+        ) {
+            return Err(CamError::bad_call(
+                "templates are created in a setup or folder",
+            ));
         }
         let mut created = Vec::new();
         for op in &template.operations {
             let mut input = self.create_operation_input(op.strategy.name)?;
             for p in op.parameters.iter().filter(|p| p.cad_objects.is_empty()) {
                 if input.parameters.item_by_name(&p.name).is_some() {
-                    input.parameters.set_expression(&p.name, &p.expression, EditContext::default())?;
+                    input.parameters.set_expression(
+                        &p.name,
+                        &p.expression,
+                        EditContext::default(),
+                    )?;
                 }
             }
             if let Some(t) = &op.tool {
@@ -528,7 +573,8 @@ mod tests {
         let folder = doc.add_folder(s, "F").unwrap();
         let input = doc.create_operation_input("contour3d").unwrap();
         let a = doc.add_operation(folder, input, &model).unwrap();
-        doc.set_parameter_expression(a, "stepover", "1.5 mm").unwrap();
+        doc.set_parameter_expression(a, "stepover", "1.5 mm")
+            .unwrap();
         let mut tool = Tool::new("g1", ToolType::BallEndMill);
         tool.number = 4;
         doc.set_tool(a, tool).unwrap();
@@ -539,14 +585,20 @@ mod tests {
         t.priority = Some(2.5);
         t.attributes.push(("g".into(), "k".into(), "v".into()));
         let text = t.to_xml();
-        assert!(text.contains("strategy=\"contour_new\""), "templates store internal names");
+        assert!(
+            text.contains("strategy=\"contour_new\""),
+            "templates store internal names"
+        );
         let back = CamTemplate::from_xml(&text).unwrap();
         assert_eq!(back, t);
-        assert_eq!(back.operations[0].parameters, [TemplateParameter {
-            name: "stepover".into(),
-            expression: "1.5 mm".into(),
-            cad_objects: Vec::new(),
-        }]);
+        assert_eq!(
+            back.operations[0].parameters,
+            [TemplateParameter {
+                name: "stepover".into(),
+                expression: "1.5 mm".into(),
+                cad_objects: Vec::new(),
+            }]
+        );
 
         let created = doc
             .create_from_template(s, &back, AutomaticGenerationModes::ForceGeneration, &model)
@@ -555,10 +607,16 @@ mod tests {
         let o = doc.object(created[0]).unwrap();
         assert_eq!(o.strategy, "contour3d");
         assert_eq!(o.tool.as_ref().unwrap().number, 4);
-        assert_eq!(o.parameters.item_by_name("stepover").unwrap().expression(), "1.5 mm");
+        assert_eq!(
+            o.parameters.item_by_name("stepover").unwrap().expression(),
+            "1.5 mm"
+        );
         assert_eq!(o.notes, "note");
         assert!(doc.is_toolpath_valid(created[0]));
-        let path = std::env::temp_dir().join(format!("cw-cam-template-{}.{EXTENSION}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "cw-cam-template-{}.{EXTENSION}",
+            std::process::id()
+        ));
         back.save(&path).unwrap();
         assert_eq!(CamTemplate::from_file(&path).unwrap(), back);
         std::fs::remove_file(&path).unwrap();
@@ -567,8 +625,14 @@ mod tests {
     #[test]
     fn refusals() {
         let (mut doc, model, s) = setup();
-        assert_eq!(CamTemplate::from_operations(&doc, &[s]).unwrap_err().code, ErrorCode::BadApiCall);
-        assert_eq!(CamTemplate::from_operations(&doc, &[]).unwrap_err().code, ErrorCode::BadApiCall);
+        assert_eq!(
+            CamTemplate::from_operations(&doc, &[s]).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
+        assert_eq!(
+            CamTemplate::from_operations(&doc, &[]).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
         let input = doc.create_operation_input("face").unwrap();
         let f = doc.add_operation(s, input, &model).unwrap();
         assert!(CamTemplate::hole_template_from_operations(&doc, &[f]).is_err());
@@ -587,8 +651,18 @@ mod tests {
         assert_eq!(plain.hole_signature_xml(), "");
         assert!(CamTemplate::from_xml("<template-document/>").is_err());
         assert!(CamTemplate::from_xml("not xml").is_err());
-        let bad = h.to_xml().replace("strategy=\"drill\"", "strategy=\"nope\"");
+        let bad = h
+            .to_xml()
+            .replace("strategy=\"drill\"", "strategy=\"nope\"");
         assert!(CamTemplate::from_xml(&bad).is_err());
-        assert!(doc.create_from_template(s, &CamTemplate::default(), AutomaticGenerationModes::SkipGeneration, &model).is_err());
+        assert!(
+            doc.create_from_template(
+                s,
+                &CamTemplate::default(),
+                AutomaticGenerationModes::SkipGeneration,
+                &model
+            )
+            .is_err()
+        );
     }
 }

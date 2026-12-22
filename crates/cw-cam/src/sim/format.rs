@@ -82,7 +82,8 @@ impl<'a> LineCursor<'a> {
     }
 
     fn skip_blanks(&mut self) {
-        while self.pos < self.bytes.len() && matches!(self.bytes[self.pos], 0x09 | 0x0B | 0x0D | b' ')
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], 0x09 | 0x0B | 0x0D | b' ')
         {
             self.pos += 1;
         }
@@ -121,7 +122,10 @@ impl<'a> LineCursor<'a> {
                             b'0'..=b'7' => {
                                 let mut v = u32::from(e - b'0');
                                 let mut n = 1;
-                                while n < 3 && self.pos < b.len() && (b'0'..=b'7').contains(&b[self.pos]) {
+                                while n < 3
+                                    && self.pos < b.len()
+                                    && (b'0'..=b'7').contains(&b[self.pos])
+                                {
                                     v = v * 8 + u32::from(b[self.pos] - b'0');
                                     self.pos += 1;
                                     n += 1;
@@ -303,7 +307,10 @@ mod tests {
         assert!(c.at_end());
         // A backslash at the end of the line ends the string; octal is taken modulo 256.
         assert_eq!(LineCursor::new(b"\"ab\\").read_string(), b"ab");
-        assert_eq!(LineCursor::new(b"\"\\777\"").read_string(), vec![0o777u32 as u8]);
+        assert_eq!(
+            LineCursor::new(b"\"\\777\"").read_string(),
+            vec![0o777u32 as u8]
+        );
     }
 
     #[test]

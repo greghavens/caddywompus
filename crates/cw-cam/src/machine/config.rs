@@ -159,7 +159,9 @@ impl MachineConfiguration {
     /// outside 0-2, a fourth rotary axis.
     pub fn add_axis(&mut self, axis: Axis) -> Result<(), ScriptError> {
         if !axis.is_valid() {
-            return Err(ScriptError::AxisInvalid(axis.status_description().to_string()));
+            return Err(ScriptError::AxisInvalid(
+                axis.status_description().to_string(),
+            ));
         }
         if self.axis_count() > 5 {
             return Err(ScriptError::TooManyAxes);
@@ -322,10 +324,22 @@ impl MachineConfiguration {
                     None => ([0.0; 2], [0.0; 2]),
                     Some((t1, t2)) => {
                         let full = Range::new(-PI, PI, Actuator::Rotational);
-                        let ur = if u.range.is_non_range() { &full } else { &u.range };
-                        let vr = if v.range.is_non_range() { &full } else { &v.range };
+                        let ur = if u.range.is_non_range() {
+                            &full
+                        } else {
+                            &u.range
+                        };
+                        let vr = if v.range.is_non_range() {
+                            &full
+                        } else {
+                            &v.range
+                        };
                         let (t1, t2) = (wrap(t1, TAU, ur), wrap(t2, TAU, ur));
-                        let (tf, ts) = if t2.abs() < t1.abs() { (t2, t1) } else { (t1, t2) };
+                        let (tf, ts) = if t2.abs() < t1.abs() {
+                            (t2, t1)
+                        } else {
+                            (t1, t2)
+                        };
                         let first = if dot(s, t) >= k {
                             [0.0, 0.0]
                         } else {
@@ -382,7 +396,11 @@ impl MachineConfiguration {
         let mut order = Vec::new();
         let mut dist = 0i64;
         while start + dist <= n_max || start - dist >= n_min {
-            for i in if dist == 0 { vec![start] } else { vec![start + dist, start - dist] } {
+            for i in if dist == 0 {
+                vec![start]
+            } else {
+                vec![start + dist, start - dist]
+            } {
                 if (n_min..=n_max).contains(&i) {
                     order.push(i);
                 }
@@ -394,13 +412,18 @@ impl MachineConfiguration {
             Preference::Negative => i <= 0,
             Preference::None => true,
         };
-        let (mut first, rest): (Vec<i64>, Vec<i64>) = order.into_iter().partition(|&i| preferred(i));
+        let (mut first, rest): (Vec<i64>, Vec<i64>) =
+            order.into_iter().partition(|&i| preferred(i));
         first.extend(rest);
         Ok(first.into_iter().map(|i| i as f64 * res).collect())
     }
 
     fn three_axis(&self, s: V3, t: V3, k: f64) -> Result<(V3, V3), ScriptError> {
-        let (u, v, w) = (self.rotary_slot(0)?, self.rotary_slot(1)?, self.rotary_slot(2)?);
+        let (u, v, w) = (
+            self.rotary_slot(0)?,
+            self.rotary_slot(1)?,
+            self.rotary_slot(2)?,
+        );
         let ew = unit(w.effective_axis());
         let pack = |x: [f64; 3]| {
             let mut abc = [0.0; 3];
@@ -424,9 +447,17 @@ impl MachineConfiguration {
                 if t2 < -PI {
                     t2 += TAU;
                 }
-                let (tf, ts) = if t2.abs() < t1.abs() { (t2, t1) } else { (t1, t2) };
+                let (tf, ts) = if t2.abs() < t1.abs() {
+                    (t2, t1)
+                } else {
+                    (t1, t2)
+                };
                 let vfor = |th: f64| {
-                    if dot(rotate(s, a, th), t) >= k { 0.0 } else { v_angle(s, t, a, b, th) }
+                    if dot(rotate(s, a, th), t) >= k {
+                        0.0
+                    } else {
+                        v_angle(s, t, a, b, th)
+                    }
                 };
                 (pack([tf, vfor(tf), wv]), pack([ts, vfor(ts), wv]))
             };
@@ -527,7 +558,11 @@ impl MachineConfiguration {
         let (a, b) = self.get_abc_by_direction_both(self.get_direction(abc))?;
         let a = self.remap_to_abc(a, current);
         let b = self.remap_to_abc(b, current);
-        Ok(if dist(b, current) < dist(a, current) { b } else { a })
+        Ok(if dist(b, current) < dist(a, current) {
+            b
+        } else {
+            a
+        })
     }
 
     /// Applies the axis preferences of a two-rotary-axis machine with perpendicular axes.
@@ -724,7 +759,8 @@ mod tests {
             Some(Range::new(-2.0, 2.0, Actuator::Rotational)),
         ))
         .unwrap();
-        m.add_axis(Axis::rotary(true, [0.0, 0.0, 1.0], 2, None)).unwrap();
+        m.add_axis(Axis::rotary(true, [0.0, 0.0, 1.0], 2, None))
+            .unwrap();
         m
     }
 
@@ -744,7 +780,8 @@ mod tests {
             Err(ScriptError::AxisInvalid(_))
         ));
         for c in 0..3 {
-            m.add_axis(Axis::rotary(true, [0.0, 0.0, 1.0], c, None)).unwrap();
+            m.add_axis(Axis::rotary(true, [0.0, 0.0, 1.0], c, None))
+                .unwrap();
         }
         assert_eq!(
             m.add_axis(Axis::rotary(true, [0.0, 0.0, 1.0], 0, None)),
@@ -780,18 +817,36 @@ mod tests {
         m.rotary.iter_mut().flatten().for_each(|a| a.tcp = false);
         assert_eq!(m.interpolation_mode(), 1);
         assert_eq!(MachineConfiguration::empty().interpolation_mode(), 1);
-        assert_eq!(T::MachineTCPInterpolationMode_SynchronizedAxes.to_internal(), 1);
-        assert_eq!(T::MachineTCPInterpolationMode_IndependentAxes.to_internal(), 0);
-        assert_eq!(T::from_internal(2), Some(T::MachineTCPInterpolationMode_ToolTip));
+        assert_eq!(
+            T::MachineTCPInterpolationMode_SynchronizedAxes.to_internal(),
+            1
+        );
+        assert_eq!(
+            T::MachineTCPInterpolationMode_IndependentAxes.to_internal(),
+            0
+        );
+        assert_eq!(
+            T::from_internal(2),
+            Some(T::MachineTCPInterpolationMode_ToolTip)
+        );
         assert_eq!(T::from_internal(3), None);
-        assert_eq!(N::MachineNonTCPInterpolationMode_IndependentAxes.to_internal(), 0);
-        assert_eq!(N::from_internal(1), Some(N::MachineNonTCPInterpolationMode_SynchronizedAxes));
+        assert_eq!(
+            N::MachineNonTCPInterpolationMode_IndependentAxes.to_internal(),
+            0
+        );
+        assert_eq!(
+            N::from_internal(1),
+            Some(N::MachineNonTCPInterpolationMode_SynchronizedAxes)
+        );
     }
 
     #[test]
     fn no_rotary_axis_only_reaches_the_spindle() {
         let m = MachineConfiguration::default();
-        assert_eq!(m.get_abc_by_direction_both([0.0, 0.0, 1.0]), Ok(([0.0; 3], [0.0; 3])));
+        assert_eq!(
+            m.get_abc_by_direction_both([0.0, 0.0, 1.0]),
+            Ok(([0.0; 3], [0.0; 3]))
+        );
         assert_eq!(
             m.get_abc_by_direction_both([1.0, 0.0, 0.0]),
             Err(ScriptError::DirectionNotSupported)
@@ -802,7 +857,10 @@ mod tests {
     fn two_axis_aligned_and_second_solution() {
         let m = table_ac();
         // Already aligned: both solutions are zero.
-        assert_eq!(m.get_abc_by_direction_both([0.0, 0.0, 1.0]), Ok(([0.0; 3], [0.0; 3])));
+        assert_eq!(
+            m.get_abc_by_direction_both([0.0, 0.0, 1.0]),
+            Ok(([0.0; 3], [0.0; 3]))
+        );
         // A W axis enabled next to U and V is a three-axis machine; disabling V is refused.
         let mut bad = MachineConfiguration::default();
         bad.rotary[1] = Some(Axis::rotary(true, [0.0, 0.0, 1.0], 2, None));
@@ -869,7 +927,8 @@ mod tests {
     #[test]
     fn single_axis_ik() {
         let mut m = MachineConfiguration::default();
-        m.add_axis(Axis::rotary(true, [0.0, 1.0, 0.0], 1, None)).unwrap();
+        m.add_axis(Axis::rotary(true, [0.0, 1.0, 0.0], 1, None))
+            .unwrap();
         let d = m.get_direction([0.0, 0.7, 0.0]);
         let (a, _) = m.get_abc_by_direction_both(d).unwrap();
         assert!((a[1] - 0.7).abs() < 1e-12);

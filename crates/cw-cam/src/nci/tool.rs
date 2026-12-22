@@ -90,7 +90,8 @@ pub fn is_extension_tag(t: u32) -> bool {
 }
 
 /// Prefix of the tool string parameter names.
-pub const STRING_PREFIX: &str = "http://www.cimco-software.com/namespace/nc/format/compact-nci/parameter/";
+pub const STRING_PREFIX: &str =
+    "http://www.cimco-software.com/namespace/nc/format/compact-nci/parameter/";
 
 /// Names of the frames a tool can carry, by id.
 pub const FRAME_NAMES: [&str; 16] = [
@@ -137,7 +138,15 @@ impl ToolExtensions {
         macro_rules! take {
             ($($f:ident),+) => { $( if other.$f.is_some() { self.$f = other.$f; } )+ };
         }
-        take!(gauge_lengths, second_taper, thread, profile, shoulder_diameter, max_cutter_diameter, chamfer);
+        take!(
+            gauge_lengths,
+            second_taper,
+            thread,
+            profile,
+            shoulder_diameter,
+            max_cutter_diameter,
+            chamfer
+        );
     }
 }
 
@@ -776,8 +785,13 @@ impl NciWriter {
         ] {
             self.wide_param(n, v)?;
         }
-        if !b.machine_side_connection.is_empty() && b.machine_side_connection != UNSPECIFIED_CONNECTION {
-            self.wide_param("tool-block-machine-side-connection", &b.machine_side_connection)?;
+        if !b.machine_side_connection.is_empty()
+            && b.machine_side_connection != UNSPECIFIED_CONNECTION
+        {
+            self.wide_param(
+                "tool-block-machine-side-connection",
+                &b.machine_side_connection,
+            )?;
         }
         Ok(())
     }
@@ -877,7 +891,9 @@ impl NciWriter {
         }
         match &t.tool_block {
             Some(b) => self.write_tool_block(b)?,
-            None if t.core.tool_type == TOOL_BLOCK_ONLY_TYPE => self.write_tool_block(&ToolBlock::default())?,
+            None if t.core.tool_type == TOOL_BLOCK_ONLY_TYPE => {
+                self.write_tool_block(&ToolBlock::default())?
+            }
             None => {}
         }
         let s = &t.strings;
@@ -907,7 +923,11 @@ impl NciWriter {
 pub const UNSPECIFIED_CONNECTION: &str = "Unspecified";
 
 /// Reads one extension record into the staging values (applied to the next tool).
-pub(super) fn stage_extension(t: u32, c: &mut Cursor<'_>, e: &mut ToolExtensions) -> Result<(), NciError> {
+pub(super) fn stage_extension(
+    t: u32,
+    c: &mut Cursor<'_>,
+    e: &mut ToolExtensions,
+) -> Result<(), NciError> {
     match t {
         tag::EXT_GAUGE => e.gauge_lengths = Some((c.f64()?, c.f64()?)),
         tag::EXT_SECOND_TAPER => e.second_taper = Some((c.f64()?, c.f64()?)),
@@ -1128,7 +1148,9 @@ fn read_mesh(c: &mut Cursor<'_>) -> Result<ToolMesh, NciError> {
 }
 
 fn apply_string(t: &mut NciTool, name: &str, value: String) {
-    let Some(key) = name.strip_prefix(STRING_PREFIX) else { return };
+    let Some(key) = name.strip_prefix(STRING_PREFIX) else {
+        return;
+    };
     let s = &mut t.strings;
     let slot = match key {
         "tool-description" => &mut s.description,
@@ -1141,7 +1163,9 @@ fn apply_string(t: &mut NciTool, name: &str, value: String) {
         "tool-holder-product-id" => &mut s.holder_product_id,
         "tool-aggregate-id" => &mut s.aggregate_id,
         _ => {
-            let Some(b) = t.tool_block.as_mut() else { return };
+            let Some(b) = t.tool_block.as_mut() else {
+                return;
+            };
             match key {
                 "tool-block-description" => &mut b.description,
                 "tool-block-comment" => &mut b.comment,
@@ -1182,7 +1206,11 @@ fn read_tail(c: &mut Cursor<'_>, tool: &mut NciTool) -> Result<(), NciError> {
 ///
 /// Types above 0x30 (modern tags) or 0x14 (legacy tags) are replaced by a milling type picked
 /// from the geometry. Turning blocks follow only modern tags and 0x406, for turning types.
-pub(super) fn read_tool(t: u32, c: &mut Cursor<'_>, staging: &mut ToolExtensions) -> Result<NciTool, NciError> {
+pub(super) fn read_tool(
+    t: u32,
+    c: &mut Cursor<'_>,
+    staging: &mut ToolExtensions,
+) -> Result<NciTool, NciError> {
     let mut kind_block = KindBlock::default();
     let mut depositing = DepositingBlock::default();
     let mut jet = JetBlock::default();
@@ -1278,7 +1306,11 @@ fn read_legacy_body(t: u32, c: &mut Cursor<'_>) -> Result<NciTool, NciError> {
     };
     let (shafts, holders);
     if t == tag::LEGACY_F32 || t == tag::LEGACY_F32_TYPED {
-        let typed = if t == tag::LEGACY_F32_TYPED { Some(c.u32()?) } else { None };
+        let typed = if t == tag::LEGACY_F32_TYPED {
+            Some(c.u32()?)
+        } else {
+            None
+        };
         let mut g = [0.0f64; 7];
         for v in &mut g {
             *v = f64::from(c.f32()?);
@@ -1326,7 +1358,11 @@ fn read_legacy_body(t: u32, c: &mut Cursor<'_>) -> Result<NciTool, NciError> {
         core.length_offset = c.u32()?;
         core.coolant = c.u32()?;
         core.flutes = c.u32()?;
-        shafts = if matches!(t, tag::LEGACY_F64_SHAFT | tag::LEGACY_FULL) { c.u32()? as usize } else { 0 };
+        shafts = if matches!(t, tag::LEGACY_F64_SHAFT | tag::LEGACY_FULL) {
+            c.u32()? as usize
+        } else {
+            0
+        };
         holders = c.u32()? as usize;
         core.capabilities = c.u32()?;
         core.unit = c.u32()?;
@@ -1388,7 +1424,14 @@ mod tests {
         t.tool_id.clear();
         t.kind_block.max_spindle_speed = 1.0;
         assert_eq!(t.kind_tag(), tag::EXTENDED);
-        for (ty, want) in [(0x16, tag::TURNING), (0x1a, tag::TURNING), (0x27, tag::DEPOSITING), (0x29, tag::DEPOSITING), (0x1d, tag::JET), (0x24, tag::JET)] {
+        for (ty, want) in [
+            (0x16, tag::TURNING),
+            (0x1a, tag::TURNING),
+            (0x27, tag::DEPOSITING),
+            (0x29, tag::DEPOSITING),
+            (0x1d, tag::JET),
+            (0x24, tag::JET),
+        ] {
             assert_eq!(NciTool::new(core(ty)).kind_tag(), want, "type {ty}");
         }
     }
@@ -1416,7 +1459,10 @@ mod tests {
         let (bytes, r) = round_trip(&t);
         // Extensions come before the kind tag.
         let after_header = NAMESPACE_LEN + 4 + 3;
-        assert_eq!(u32::from_le_bytes(bytes[after_header..after_header + 4].try_into().unwrap()), tag::EXT_THREAD);
+        assert_eq!(
+            u32::from_le_bytes(bytes[after_header..after_header + 4].try_into().unwrap()),
+            tag::EXT_THREAD
+        );
         assert_eq!(r.source_tag, tag::PLAIN);
         assert_eq!(r.core, t.core);
         assert_eq!(r.shaft, t.shaft);
@@ -1468,7 +1514,10 @@ mod tests {
         .iter()
         .map(|n| 4 + 4 + STRING_PREFIX.len() + n.len() + 4)
         .sum();
-        assert_eq!(bytes.len(), NAMESPACE_LEN + 7 + 4 + 0x68 + 0x9c + TURNING_BLOCK_FULL + strings + 4);
+        assert_eq!(
+            bytes.len(),
+            NAMESPACE_LEN + 7 + 4 + 0x68 + 0x9c + TURNING_BLOCK_FULL + strings + 4
+        );
     }
 
     #[test]
@@ -1533,7 +1582,10 @@ mod tests {
             attached: true,
             station: 3,
             gear_ratio: 2.0,
-            frames: vec![("TOOL_BLOCK_REFERENCE".into(), [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])],
+            frames: vec![(
+                "TOOL_BLOCK_REFERENCE".into(),
+                [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            )],
             description: "block".into(),
             machine_side_connection: UNSPECIFIED_CONNECTION.into(),
             ..ToolBlock::default()
@@ -1548,7 +1600,14 @@ mod tests {
 
         let mut t2 = t.clone();
         t2.tool_block.as_mut().unwrap().machine_side_connection = "HSK63".into();
-        assert_eq!(round_trip(&t2).1.tool_block.unwrap().machine_side_connection, "HSK63");
+        assert_eq!(
+            round_trip(&t2)
+                .1
+                .tool_block
+                .unwrap()
+                .machine_side_connection,
+            "HSK63"
+        );
 
         // The tool-block-only type always carries a block.
         let (_, r) = round_trip(&NciTool::new(core(TOOL_BLOCK_ONLY_TYPE)));
@@ -1558,7 +1617,8 @@ mod tests {
     #[test]
     fn tool_block_frame_count_must_match() {
         let mut w = NciWriter::new();
-        w.write(&NciRecord::Tool(Box::new(NciTool::new(core(5))))).unwrap();
+        w.write(&NciRecord::Tool(Box::new(NciTool::new(core(5)))))
+            .unwrap();
         let mut bytes = w.into_bytes();
         // Append a tool-block record announcing one frame but followed by a section end.
         bytes.extend_from_slice(&tag::TOOL_BLOCK.to_le_bytes());
@@ -1590,7 +1650,11 @@ mod tests {
                     segments: vec![MeshSegment {
                         class: 0,
                         sub_kind: 2,
-                        facets: vec![[[0.0, 0.0, 1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 1.0, 0.0]]],
+                        facets: vec![[
+                            [0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+                            [0.0, 0.0, 1.0, 1.0, 0.0, 0.0],
+                            [0.0, 0.0, 1.0, 0.0, 1.0, 0.0],
+                        ]],
                     }],
                     frames: vec![(7, [0.0; 9])],
                 },
@@ -1611,7 +1675,10 @@ mod tests {
         empty.meshes[0].name.clear();
         let mut w = NciWriter::new();
         w.write(&NciRecord::Tool(Box::new(empty))).unwrap();
-        assert_eq!(read(&w.into_bytes()), Err(NciError::BadValue(tag::GEOMETRY)));
+        assert_eq!(
+            read(&w.into_bytes()),
+            Err(NciError::BadValue(tag::GEOMETRY))
+        );
     }
 
     #[test]
@@ -1630,7 +1697,9 @@ mod tests {
         .unwrap();
         let recs = read(&w.into_bytes()).unwrap();
         assert_eq!(recs.len(), 1);
-        let NciRecord::Tool(r) = &recs[0] else { panic!() };
+        let NciRecord::Tool(r) = &recs[0] else {
+            panic!()
+        };
         assert_eq!(r.extensions.shoulder_diameter, Some(5.5));
     }
 
@@ -1681,19 +1750,34 @@ mod tests {
             (tag::LEGACY_FULL, 0x80),
         ] {
             let body = legacy_f64_bytes(t, 5, 1, 2);
-            let pairs = if matches!(t, tag::LEGACY_F64_SHAFT | tag::LEGACY_FULL) { 3 } else { 2 };
-            let body = if pairs == 2 { legacy_f64_bytes(t, 5, 0, 2) } else { body };
+            let pairs = if matches!(t, tag::LEGACY_F64_SHAFT | tag::LEGACY_FULL) {
+                3
+            } else {
+                2
+            };
+            let body = if pairs == 2 {
+                legacy_f64_bytes(t, 5, 0, 2)
+            } else {
+                body
+            };
             assert_eq!(body.len(), 4 + size + pairs * 8, "tag {t:#x}");
             let recs = read(&stream(&body)).unwrap();
-            let NciRecord::Tool(r) = &recs[0] else { panic!() };
+            let NciRecord::Tool(r) = &recs[0] else {
+                panic!()
+            };
             assert_eq!(r.tool_id, "T4");
             assert_eq!(r.core.cutter_diameter, 10.0);
             assert_eq!(r.holder.len(), 2);
-            assert_eq!(r.core.compensation_offset, if t == tag::LEGACY_FULL { 4 } else { 0 });
+            assert_eq!(
+                r.core.compensation_offset,
+                if t == tag::LEGACY_FULL { 4 } else { 0 }
+            );
         }
         // Legacy types above 0x14 come from the geometry (r = 1 < d/2: bull nose).
         let recs = read(&stream(&legacy_f64_bytes(tag::LEGACY_F64, 0x15, 0, 0))).unwrap();
-        let NciRecord::Tool(r) = &recs[0] else { panic!() };
+        let NciRecord::Tool(r) = &recs[0] else {
+            panic!()
+        };
         assert_eq!(r.core.tool_type, 7);
     }
 
@@ -1711,7 +1795,9 @@ mod tests {
         }
         assert_eq!(b.len(), 4 + 0x40);
         let recs = read(&stream(&b)).unwrap();
-        let NciRecord::Tool(r) = &recs[0] else { panic!() };
+        let NciRecord::Tool(r) = &recs[0] else {
+            panic!()
+        };
         assert_eq!(r.core.tool_type, 6);
         assert_eq!(r.core.coolant, 0, "coolant 9 and above reads as 0");
         assert_eq!(r.tool_id, "T9");

@@ -408,9 +408,9 @@ impl Tool {
     /// Code 3 for an index out of range.
     pub fn preset_mut(&mut self, index: usize) -> CamResult<&mut ToolPreset> {
         let n = self.presets.len();
-        self.presets
-            .get_mut(index)
-            .ok_or_else(|| CamError::bad_call(format!("preset index {index} is out of range (count {n})")))
+        self.presets.get_mut(index).ok_or_else(|| {
+            CamError::bad_call(format!("preset index {index} is out of range (count {n})"))
+        })
     }
 
     /// Preset with that id.
@@ -450,10 +450,14 @@ impl Tool {
     /// Code 3 for a bad index or when it is the last preset.
     pub fn remove_preset(&mut self, index: usize) -> CamResult<()> {
         if index >= self.presets.len() {
-            return Err(CamError::bad_call(format!("preset index {index} is out of range")));
+            return Err(CamError::bad_call(format!(
+                "preset index {index} is out of range"
+            )));
         }
         if self.presets.len() == 1 {
-            return Err(CamError::bad_call("a tool always keeps at least one preset"));
+            return Err(CamError::bad_call(
+                "a tool always keeps at least one preset",
+            ));
         }
         self.presets.remove(index);
         Ok(())
@@ -473,7 +477,12 @@ impl Tool {
     #[must_use]
     pub fn summary(&self) -> String {
         let d_mm = self.geometry.cutter_diameter * 10.0;
-        let mut s = format!("T{} D{}mm {}", self.number, trim_float(d_mm), self.tool_type.type_name());
+        let mut s = format!(
+            "T{} D{}mm {}",
+            self.number,
+            trim_float(d_mm),
+            self.tool_type.type_name()
+        );
         if !self.description.is_empty() {
             s.push_str(" - ");
             s.push_str(&self.description);
@@ -501,18 +510,42 @@ impl Tool {
         } else {
             put(&mut geometry, "TA", json!(g.taper_angle));
         }
-        put(&mut geometry, "tip-length", json!(u.from_cm(g.second_length)));
+        put(
+            &mut geometry,
+            "tip-length",
+            json!(u.from_cm(g.second_length)),
+        );
         put(&mut geometry, "LCF", json!(u.from_cm(g.flute_length)));
-        put(&mut geometry, "shoulder-length", json!(u.from_cm(g.shoulder_length)));
-        put(&mut geometry, "shoulder-diameter", json!(u.from_cm(g.shoulder_diameter)));
+        put(
+            &mut geometry,
+            "shoulder-length",
+            json!(u.from_cm(g.shoulder_length)),
+        );
+        put(
+            &mut geometry,
+            "shoulder-diameter",
+            json!(u.from_cm(g.shoulder_diameter)),
+        );
         put(&mut geometry, "SFDM", json!(u.from_cm(g.shaft_diameter)));
         put(&mut geometry, "LB", json!(u.from_cm(g.body_length)));
         put(&mut geometry, "OAL", json!(u.from_cm(g.overall_length)));
         put(&mut geometry, "NOF", json!(g.number_of_flutes));
-        put(&mut geometry, "tip-diameter", json!(u.from_cm(g.tip_diameter)));
-        put(&mut geometry, "thread-profile-angle", json!(g.thread_profile_angle));
+        put(
+            &mut geometry,
+            "tip-diameter",
+            json!(u.from_cm(g.tip_diameter)),
+        );
+        put(
+            &mut geometry,
+            "thread-profile-angle",
+            json!(g.thread_profile_angle),
+        );
         put(&mut geometry, "TP", json!(u.from_cm(g.thread_pitch)));
-        put(&mut geometry, "upper-radius", json!(u.from_cm(g.upper_radius)));
+        put(
+            &mut geometry,
+            "upper-radius",
+            json!(u.from_cm(g.upper_radius)),
+        );
         if self.tool_type == ToolType::FaceMill {
             put(&mut geometry, "DCX", json!(u.from_cm(g.maximum_diameter)));
         }
@@ -624,7 +657,11 @@ impl Tool {
         let unit = match obj.get("unit").and_then(Json::as_str) {
             Some("inches") => ToolUnit::Inches,
             Some("millimeters") => ToolUnit::Millimeters,
-            _ => return Err(CamError::bad_call("the tool unit must be millimeters or inches")),
+            _ => {
+                return Err(CamError::bad_call(
+                    "the tool unit must be millimeters or inches",
+                ));
+            }
         };
         let mut extra = obj.clone();
         let take_str = |m: &mut Map<String, Json>, key: &str| -> String {
@@ -648,7 +685,8 @@ impl Tool {
                 .map_or(default, |v| if length { unit.to_cm(v) } else { v })
         };
         let segments = |m: &mut Map<String, Json>| -> Vec<Segment> {
-            let len = |s: &Json, k: &str| unit.to_cm(s.get(k).and_then(Json::as_f64).unwrap_or(0.0));
+            let len =
+                |s: &Json, k: &str| unit.to_cm(s.get(k).and_then(Json::as_f64).unwrap_or(0.0));
             m.remove("segments")
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default()
@@ -847,7 +885,10 @@ impl ToolLibrary {
             .get("data")
             .and_then(Json::as_array)
             .ok_or_else(|| CamError::bad_call("the library JSON has no tool list"))?;
-        let tools = data.iter().map(Tool::from_json).collect::<CamResult<Vec<_>>>()?;
+        let tools = data
+            .iter()
+            .map(Tool::from_json)
+            .collect::<CamResult<Vec<_>>>()?;
         Ok(ToolLibrary { tools, url: None })
     }
 
@@ -975,7 +1016,10 @@ mod tests {
         }
         assert!(ToolType::Probe.is_probe());
         assert!(ToolType::TurningBoring.is_turning());
-        assert_eq!(ToolType::from_type_name("ball end mill"), Some(ToolType::BallEndMill));
+        assert_eq!(
+            ToolType::from_type_name("ball end mill"),
+            Some(ToolType::BallEndMill)
+        );
     }
 
     #[test]
@@ -989,8 +1033,16 @@ mod tests {
             upper_diameter: 1.2,
         }];
         t.geometry.holder_sections = vec![
-            Segment { height: 1.0, lower_diameter: 2.0, upper_diameter: 3.0 },
-            Segment { height: 4.0, lower_diameter: 3.0, upper_diameter: 3.0 },
+            Segment {
+                height: 1.0,
+                lower_diameter: 2.0,
+                upper_diameter: 3.0,
+            },
+            Segment {
+                height: 4.0,
+                lower_diameter: 3.0,
+                upper_diameter: 3.0,
+            },
         ];
         t.number = 7;
         t.description = "bull".into();
@@ -1024,33 +1076,64 @@ mod tests {
 
     #[test]
     fn angles_defaults_and_units() {
-        let drill = Tool::from_json_text(r#"{"type":"drill","unit":"millimeters","geometry":{"SIG":118,"TA":5}}"#).unwrap();
+        let drill = Tool::from_json_text(
+            r#"{"type":"drill","unit":"millimeters","geometry":{"SIG":118,"TA":5}}"#,
+        )
+        .unwrap();
         assert_eq!(drill.geometry.taper_angle, 118.0);
-        let center = Tool::from_json_text(r#"{"type":"center drill","unit":"millimeters","geometry":{"SIG":118,"TA":60}}"#).unwrap();
-        assert_eq!((center.geometry.taper_angle, center.geometry.second_taper_angle), (118.0, 60.0));
-        let chamfer = Tool::from_json_text(r#"{"type":"chamfer mill","unit":"millimeters","geometry":{"SIG":118,"TA":45}}"#).unwrap();
+        let center = Tool::from_json_text(
+            r#"{"type":"center drill","unit":"millimeters","geometry":{"SIG":118,"TA":60}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                center.geometry.taper_angle,
+                center.geometry.second_taper_angle
+            ),
+            (118.0, 60.0)
+        );
+        let chamfer = Tool::from_json_text(
+            r#"{"type":"chamfer mill","unit":"millimeters","geometry":{"SIG":118,"TA":45}}"#,
+        )
+        .unwrap();
         assert_eq!(chamfer.geometry.taper_angle, 45.0);
         assert_eq!(chamfer.to_json()["geometry"]["TA"], 45.0);
         assert!(chamfer.to_json()["geometry"].get("SIG").is_none());
-        let face = Tool::from_json_text(r#"{"type":"face mill","unit":"millimeters","geometry":{"DC":50,"DCX":63}}"#).unwrap();
+        let face = Tool::from_json_text(
+            r#"{"type":"face mill","unit":"millimeters","geometry":{"DC":50,"DCX":63}}"#,
+        )
+        .unwrap();
         assert!((face.geometry.maximum_diameter - 6.3).abs() < 1e-12);
-        let flat = Tool::from_json_text(r#"{"type":"flat end mill","unit":"millimeters","geometry":{"DCX":63}}"#).unwrap();
+        let flat = Tool::from_json_text(
+            r#"{"type":"flat end mill","unit":"millimeters","geometry":{"DCX":63}}"#,
+        )
+        .unwrap();
         assert_eq!(flat.geometry.maximum_diameter, 0.0);
         // Missing values read as 0, offsets do not fall back to the number.
-        let bare = Tool::from_json_text(r#"{"type":"flat end mill","unit":"inches","post-process":{"number":5}}"#).unwrap();
+        let bare = Tool::from_json_text(
+            r#"{"type":"flat end mill","unit":"inches","post-process":{"number":5}}"#,
+        )
+        .unwrap();
         assert_eq!(bare.geometry.number_of_flutes, 0);
         assert_eq!(bare.geometry.thread_profile_angle, 0.0);
-        assert_eq!((bare.number, bare.length_offset, bare.diameter_offset), (5, 0, 0));
+        assert_eq!(
+            (bare.number, bare.length_offset, bare.diameter_offset),
+            (5, 0, 0)
+        );
         assert!(Tool::from_json_text(r#"{"type":"drill","unit":"Millimeters"}"#).is_err());
         assert!(Tool::from_json_text(r#"{"type":"drill"}"#).is_err());
-        let lib = ToolLibrary::from_json_text(&format!("{{\"data\":[{}]}}", drill.to_json())).unwrap();
+        let lib =
+            ToolLibrary::from_json_text(&format!("{{\"data\":[{}]}}", drill.to_json())).unwrap();
         let v: Json = serde_json::from_str(&lib.to_json_text()).unwrap();
         assert_eq!(v["version"], 36);
     }
 
     #[test]
     fn json_errors() {
-        assert_eq!(Tool::from_json_text("").unwrap_err().code, ErrorCode::BadApiCall);
+        assert_eq!(
+            Tool::from_json_text("").unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
         assert!(Tool::from_json_text("{").is_err());
         assert!(Tool::from_json_text("{}").is_err());
         assert!(Tool::from_json_text(r#"{"type":"spork"}"#).is_err());

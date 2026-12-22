@@ -535,11 +535,20 @@ mod tests {
         assert_eq!(ev("'a' != true"), Value::Bool(true));
         assert_eq!(ev("true == 1"), Value::Bool(false));
         assert_eq!(ev("'a' < 'b'"), Value::Bool(true));
-        assert_eq!(ev("true < false").error_code(), Some(ExprCode::IncompatibleTypes));
-        assert_eq!(ev("true >= false").error_code(), Some(ExprCode::IncompatibleTypes));
+        assert_eq!(
+            ev("true < false").error_code(),
+            Some(ExprCode::IncompatibleTypes)
+        );
+        assert_eq!(
+            ev("true >= false").error_code(),
+            Some(ExprCode::IncompatibleTypes)
+        );
         assert_eq!(ev("[1;2]").error_code(), Some(ExprCode::InvalidValueData));
         assert_eq!(ev("[1;2]+1").error_code(), Some(ExprCode::InvalidValueData));
-        assert_eq!(ev("[nowhere]").error_code(), Some(ExprCode::InvalidValueData));
+        assert_eq!(
+            ev("[nowhere]").error_code(),
+            Some(ExprCode::InvalidValueData)
+        );
         assert_eq!(ev("NaN >= 1"), Value::Bool(true));
         assert_eq!(ev("NaN < 1"), Value::Bool(false));
         assert_eq!(ev("1 == 1.0"), Value::Bool(true));
@@ -555,8 +564,14 @@ mod tests {
         assert_eq!(ev("true || nope"), Value::Bool(true));
         // A tag-0 error on the right keeps its own code and symbol.
         assert_eq!(ev("true && nope").missing_symbol_name(), Some("nope"));
-        assert_eq!(ev("true && 1").error_code(), Some(ExprCode::IncompatibleTypes));
-        assert_eq!(ev("1 && true").error_code(), Some(ExprCode::IncompatibleTypes));
+        assert_eq!(
+            ev("true && 1").error_code(),
+            Some(ExprCode::IncompatibleTypes)
+        );
+        assert_eq!(
+            ev("1 && true").error_code(),
+            Some(ExprCode::IncompatibleTypes)
+        );
         assert_eq!(ev("true ? 1 : 2"), Value::Int(1));
         assert_eq!(ev("!true"), Value::Bool(false));
     }
@@ -577,7 +592,10 @@ mod tests {
         assert_eq!(ev("1rad"), Value::Double(57.295_779_513_082_32));
         assert_eq!(ev("212F"), Value::Double((212.0 - 32.0) * 0.555_556));
         assert_eq!(ev("50 percent"), Value::Int(50));
-        assert_eq!(ev("2in\u{b2}").error_code(), Some(ExprCode::InvalidValueData));
+        assert_eq!(
+            ev("2in\u{b2}").error_code(),
+            Some(ExprCode::InvalidValueData)
+        );
         assert_eq!(ev("3HRC"), Value::Int(3));
         assert_eq!(evaluate_str("2", Some(Unit::In)), Value::Double(50.8));
     }
@@ -597,7 +615,10 @@ mod tests {
         assert_eq!(ev("Util.toString('x')"), Value::Str("x".into()));
         assert_eq!(ev("Util.featureFlagEnabled('any')"), Value::Bool(false));
         assert_eq!(ev("roundToSignificant(1234.5;2)"), Value::Double(1200.0));
-        assert_eq!(ev("roundToSignificant(1234.5;2.0)").error_code(), Some(ExprCode::IncompatibleTypes));
+        assert_eq!(
+            ev("roundToSignificant(1234.5;2.0)").error_code(),
+            Some(ExprCode::IncompatibleTypes)
+        );
         assert_eq!(ev("Math.nope(1)").missing_symbol_name(), Some("Math.nope"));
         assert_eq!(ev("PI"), Value::Double(std::f64::consts::PI));
         assert_eq!(ev("Math.PI"), Value::Double(std::f64::consts::PI));
@@ -608,13 +629,22 @@ mod tests {
     #[test]
     fn cusp_functions_follow_the_branch_formulas() {
         assert!(cusp_to_dist(1.0, -0.1, 1.0).is_nan());
-        assert_eq!(cusp_to_dist(0.0, 0.5, 1.0), round_cusp((0.25f64 + 0.25).sqrt()));
+        assert_eq!(
+            cusp_to_dist(0.0, 0.5, 1.0),
+            round_cusp((0.25f64 + 0.25).sqrt())
+        );
         let s = (1.0f64.powf(2.0) - (1.0f64 - 0.1).powf(2.0)).sqrt();
-        assert_eq!(cusp_to_dist(1.0, 0.1, 0.7), round_cusp(0.7f64.sin() * (s + s)));
+        assert_eq!(
+            cusp_to_dist(1.0, 0.1, 0.7),
+            round_cusp(0.7f64.sin() * (s + s))
+        );
         let big = std::f64::consts::SQRT_2 * 3.0 - (std::f64::consts::SQRT_2 - 2.0) * 1.0;
         assert_eq!(cusp_to_dist(1.0, 3.0, 0.7), round_cusp(big));
         assert!(dist_to_cusp(1.0, f64::NAN, 1.0).is_nan());
-        assert_eq!(dist_to_cusp(0.0, 2.0, 1.0), round_cusp(2.0 / std::f64::consts::SQRT_2));
+        assert_eq!(
+            dist_to_cusp(0.0, 2.0, 1.0),
+            round_cusp(2.0 / std::f64::consts::SQRT_2)
+        );
         // Results land on the 1e-5 grid.
         let v = cusp_to_dist(0.3, 0.01, 1.2);
         assert!(((v / 1e-5) - (v / 1e-5).round()).abs() < 1e-6);

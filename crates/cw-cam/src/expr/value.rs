@@ -275,7 +275,10 @@ mod tests {
         let v = Value::default();
         assert_eq!(v.tag(), 0);
         assert_eq!(v.error_code(), Some(ExprCode::InvalidValueData));
-        assert_eq!(Value::Circular(vec!["a".into()]).error_code(), Some(ExprCode::Circular));
+        assert_eq!(
+            Value::Circular(vec!["a".into()]).error_code(),
+            Some(ExprCode::Circular)
+        );
         assert_eq!(Value::Int(1).error_code(), None);
     }
 

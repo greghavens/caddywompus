@@ -203,7 +203,12 @@ impl ParameterDef {
 
     /// A boolean parameter.
     pub fn boolean(name: &str, title: &str, default: bool) -> Self {
-        Self::new(name, title, ParameterKind::Boolean, if default { "true" } else { "false" })
+        Self::new(
+            name,
+            title,
+            ParameterKind::Boolean,
+            if default { "true" } else { "false" },
+        )
     }
 
     /// An integer parameter.
@@ -572,7 +577,12 @@ impl CamParameters {
     ///
     /// # Errors
     /// Code 3 for each failed check.
-    pub fn set_expression(&mut self, name: &str, expression: &str, ctx: EditContext<'_>) -> CamResult<()> {
+    pub fn set_expression(
+        &mut self,
+        name: &str,
+        expression: &str,
+        ctx: EditContext<'_>,
+    ) -> CamResult<()> {
         let i = self.index_of(name)?;
         let p = &self.items[i];
         if ctx.owner_protected {
@@ -581,7 +591,9 @@ impl CamParameters {
             ));
         }
         if p.def.is_deprecated {
-            return Err(CamError::bad_call(format!("parameter '{name}' is deprecated")));
+            return Err(CamError::bad_call(format!(
+                "parameter '{name}' is deprecated"
+            )));
         }
         if p.def.is_api_read_only {
             return Err(CamError::bad_call(format!(
@@ -691,7 +703,12 @@ impl CamParameters {
     /// # Errors
     /// As [`CamParameters::set_expression`], plus code 3 for a value of the wrong kind or a
     /// choice outside the list.
-    pub fn set_value(&mut self, name: &str, value: ParameterValue, ctx: EditContext<'_>) -> CamResult<()> {
+    pub fn set_value(
+        &mut self,
+        name: &str,
+        value: ParameterValue,
+        ctx: EditContext<'_>,
+    ) -> CamResult<()> {
         let i = self.index_of(name)?;
         let expression = match (&self.items[i].def.kind, value) {
             (ParameterKind::Boolean, ParameterValue::Boolean(b)) => b.to_string(),
@@ -773,11 +790,17 @@ impl CamParameters {
     ///
     /// # Errors
     /// Code 3 for a deprecated parameter or one without user-default support.
-    pub fn save_expression_as_user_default(&self, name: &str, user: &mut UserDefaults) -> CamResult<bool> {
+    pub fn save_expression_as_user_default(
+        &self,
+        name: &str,
+        user: &mut UserDefaults,
+    ) -> CamResult<bool> {
         let i = self.index_of(name)?;
         let p = &self.items[i];
         if p.def.is_deprecated {
-            return Err(CamError::bad_call(format!("parameter '{name}' is deprecated")));
+            return Err(CamError::bad_call(format!(
+                "parameter '{name}' is deprecated"
+            )));
         }
         if self.is_nc_program || !p.def.supports_user_default {
             return Err(CamError::bad_call(
@@ -791,7 +814,10 @@ impl CamParameters {
 
 fn default_unit_name(kind: &ParameterKind) -> String {
     match kind {
-        ParameterKind::Float(ty) => ty.base_unit().map(|u| u.short_name().to_string()).unwrap_or_default(),
+        ParameterKind::Float(ty) => ty
+            .base_unit()
+            .map(|u| u.short_name().to_string())
+            .unwrap_or_default(),
         _ => String::new(),
     }
 }
@@ -809,7 +835,9 @@ fn typed(kind: &ParameterKind, v: &Value) -> Option<ParameterValue> {
             value_type: *ty,
         },
         (ParameterKind::String, Value::Str(s)) => ParameterValue::String(s.clone()),
-        (ParameterKind::Choice(choices), Value::Str(s)) if choices.iter().any(|c| &c.value == s) => {
+        (ParameterKind::Choice(choices), Value::Str(s))
+            if choices.iter().any(|c| &c.value == s) =>
+        {
             ParameterValue::Choice(s.clone())
         }
         _ => return None,
@@ -841,7 +869,12 @@ mod tests {
                 ),
                 ParameterDef::boolean("doRamp", "Ramp", true),
                 ParameterDef::integer("numberOfStepdowns", "Stepdowns", 3),
-                ParameterDef::choice("compensationType", "Compensation", &["computer", "control", "wear"], "computer"),
+                ParameterDef::choice(
+                    "compensationType",
+                    "Compensation",
+                    &["computer", "control", "wear"],
+                    "computer",
+                ),
                 ParameterDef::string("operation-comment", "Comment", "a 'quoted' note"),
                 ParameterDef::length("old", "Old", "1").deprecated(),
                 ParameterDef::length("locked", "Locked", "1").api_read_only(),
@@ -860,7 +893,10 @@ mod tests {
         assert_eq!(p.boolean("doRamp", &[]), Some(true));
         assert_eq!(p.integer("numberOfStepdowns", &[]), Some(3));
         assert_eq!(p.text("compensationType", &[]).as_deref(), Some("computer"));
-        assert_eq!(p.text("operation-comment", &[]).as_deref(), Some("a 'quoted' note"));
+        assert_eq!(
+            p.text("operation-comment", &[]).as_deref(),
+            Some("a 'quoted' note")
+        );
         assert_eq!(p.item(99).unwrap_err().code, ErrorCode::BadApiCall);
         assert!(p.item_by_name("nope").is_none());
     }
@@ -874,8 +910,15 @@ mod tests {
         assert!((p.float("stepover", &[]).unwrap() - 0.24).abs() < 1e-12);
         let mut setup = Table::new();
         setup.set("stockSides", "2", "mm");
-        p.set_expression("stepover", "stockSides + 1", EditContext { owner_protected: false, parents: &[&setup] })
-            .unwrap();
+        p.set_expression(
+            "stepover",
+            "stockSides + 1",
+            EditContext {
+                owner_protected: false,
+                parents: &[&setup],
+            },
+        )
+        .unwrap();
         assert!((p.float("stepover", &[&setup]).unwrap() - 0.3).abs() < 1e-12);
     }
 
@@ -887,13 +930,32 @@ mod tests {
             owner_protected: true,
             parents: &[],
         };
-        assert_eq!(p.set_expression("old", "1", protected).unwrap_err().code, ErrorCode::BadApiCall);
-        assert!(p.set_expression("old", "1", EditContext::default()).unwrap_err().message.contains("deprecated"));
-        assert!(p.set_expression("locked", "1", EditContext::default()).unwrap_err().message.contains("read-only"));
-        assert!(p.set_expression("compensationType", "'bogus'", EditContext::default()).is_err());
-        p.set_expression("compensationType", "'wear'", EditContext::default()).unwrap();
+        assert_eq!(
+            p.set_expression("old", "1", protected).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
+        assert!(
+            p.set_expression("old", "1", EditContext::default())
+                .unwrap_err()
+                .message
+                .contains("deprecated")
+        );
+        assert!(
+            p.set_expression("locked", "1", EditContext::default())
+                .unwrap_err()
+                .message
+                .contains("read-only")
+        );
+        assert!(
+            p.set_expression("compensationType", "'bogus'", EditContext::default())
+                .is_err()
+        );
+        p.set_expression("compensationType", "'wear'", EditContext::default())
+            .unwrap();
         // An attached parameter whose expression fails to evaluate is code 3, stays stored.
-        let e = p.set_expression("stepover", "nope * 2", EditContext::default()).unwrap_err();
+        let e = p
+            .set_expression("stepover", "nope * 2", EditContext::default())
+            .unwrap_err();
         assert_eq!(e.code, ErrorCode::BadApiCall);
         assert_eq!(p.item_by_name("stepover").unwrap().expression(), "nope * 2");
         assert!(!p.item_by_name("stepover").unwrap().error.is_empty());
@@ -902,7 +964,8 @@ mod tests {
     #[test]
     fn detached_inputs_store_without_evaluating() {
         let mut p = sample();
-        p.set_expression("stepover", "nope * 2", EditContext::default()).unwrap();
+        p.set_expression("stepover", "nope * 2", EditContext::default())
+            .unwrap();
         assert!(p.float("stepover", &[]).is_none());
         assert!(p.reset_to_system_defaults());
         assert_eq!(p.float("stepover", &[]), Some(0.1));
@@ -921,11 +984,21 @@ mod tests {
             EditContext::default(),
         )
         .unwrap();
-        assert_eq!(p.item_by_name("tool_diameter").unwrap().expression(), "12.7 mm");
+        assert_eq!(
+            p.item_by_name("tool_diameter").unwrap().expression(),
+            "12.7 mm"
+        );
         assert!((p.float("tool_diameter", &[]).unwrap() - 1.27).abs() < 1e-12);
-        assert!(p.set_value("doRamp", ParameterValue::Integer(1), EditContext::default()).is_err());
-        p.set_value("compensationType", ParameterValue::Choice("control".into()), EditContext::default())
-            .unwrap();
+        assert!(
+            p.set_value("doRamp", ParameterValue::Integer(1), EditContext::default())
+                .is_err()
+        );
+        p.set_value(
+            "compensationType",
+            ParameterValue::Choice("control".into()),
+            EditContext::default(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -933,28 +1006,50 @@ mod tests {
         let mut user = UserDefaults::default();
         let mut p = sample();
         p.attach();
-        p.set_expression("stepover", "2mm", EditContext::default()).unwrap();
+        p.set_expression("stepover", "2mm", EditContext::default())
+            .unwrap();
         assert_eq!(p.user_default_expression("stepover", &user).unwrap(), "1mm");
-        assert!(p.save_expression_as_user_default("stepover", &mut user).unwrap());
+        assert!(
+            p.save_expression_as_user_default("stepover", &mut user)
+                .unwrap()
+        );
         assert_eq!(p.user_default_expression("stepover", &user).unwrap(), "2mm");
         assert!(p.save_expression_as_user_default("old", &mut user).is_err());
-        let fresh = CamParameters::new("contour2d", vec![ParameterDef::length("stepover", "S", "1")], Some(&user));
+        let fresh = CamParameters::new(
+            "contour2d",
+            vec![ParameterDef::length("stepover", "S", "1")],
+            Some(&user),
+        );
         assert_eq!(fresh.item_by_name("stepover").unwrap().expression(), "2mm");
-        let nc = CamParameters::new("ncprogram", vec![ParameterDef::string("nc_program_name", "N", "1001")], None);
-        assert!(nc.user_default_expression("nc_program_name", &user).is_err());
+        let nc = CamParameters::new(
+            "ncprogram",
+            vec![ParameterDef::string("nc_program_name", "N", "1001")],
+            None,
+        );
+        assert!(
+            nc.user_default_expression("nc_program_name", &user)
+                .is_err()
+        );
     }
 
     #[test]
     fn geometry_parameters_apply_whole_payloads() {
         let mut p = sample();
-        assert!(p.set_expression("contours", "1", EditContext::default()).is_err());
+        assert!(
+            p.set_expression("contours", "1", EditContext::default())
+                .is_err()
+        );
         let mut sel = CurveSelections::new();
         sel.create_new_chain_selection();
-        p.apply_geometry("contours", GeometryValue::Contours(sel)).unwrap();
+        p.apply_geometry("contours", GeometryValue::Contours(sel))
+            .unwrap();
         match p.evaluate("contours", &[]).unwrap() {
             ParameterValue::Geometry(GeometryValue::Contours(c)) => assert_eq!(c.count(), 1),
             other => panic!("unexpected {other:?}"),
         }
-        assert!(p.apply_geometry("contours", GeometryValue::Objects(vec![])).is_err());
+        assert!(
+            p.apply_geometry("contours", GeometryValue::Objects(vec![]))
+                .is_err()
+        );
     }
 }

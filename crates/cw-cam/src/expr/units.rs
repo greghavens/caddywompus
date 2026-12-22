@@ -330,7 +330,11 @@ pub fn conversion_factor(from: Unit, to: Unit) -> f64 {
 #[must_use]
 pub fn to_unit(spelling: &str) -> Option<Unit> {
     use Unit::*;
-    if let Some(u) = Unit::ALL.iter().copied().find(|u| u.short_name() == spelling) {
+    if let Some(u) = Unit::ALL
+        .iter()
+        .copied()
+        .find(|u| u.short_name() == spelling)
+    {
         return Some(u);
     }
     Some(match spelling {
@@ -384,22 +388,43 @@ mod tests {
 
     #[test]
     fn pinned_factors_are_bit_exact() {
-        assert_eq!(conversion_factor(Unit::In, Unit::Mm).to_bits(), 25.4f64.to_bits());
+        assert_eq!(
+            conversion_factor(Unit::In, Unit::Mm).to_bits(),
+            25.4f64.to_bits()
+        );
         assert_eq!(
             conversion_factor(Unit::Ft, Unit::Mm).to_bits(),
             304.799_999_999_999_95f64.to_bits()
         );
         assert_ne!(conversion_factor(Unit::Ft, Unit::Mm), 304.8);
-        assert_eq!(conversion_factor(Unit::Mm, Unit::In), 0.039_370_078_740_157_48);
-        assert_eq!(conversion_factor(Unit::Rad, Unit::Deg), 57.295_779_513_082_32);
-        assert_eq!(conversion_factor(Unit::Deg, Unit::Rad), 0.017_453_292_519_943_295);
+        assert_eq!(
+            conversion_factor(Unit::Mm, Unit::In),
+            0.039_370_078_740_157_48
+        );
+        assert_eq!(
+            conversion_factor(Unit::Rad, Unit::Deg),
+            57.295_779_513_082_32
+        );
+        assert_eq!(
+            conversion_factor(Unit::Deg, Unit::Rad),
+            0.017_453_292_519_943_295
+        );
         assert_eq!(conversion_factor(Unit::Lb, Unit::Kg), 0.453_592_37);
         assert_eq!(conversion_factor(Unit::Hp, Unit::W), 745.699_872);
-        assert_eq!(conversion_factor(Unit::Fahrenheit, Unit::Celsius), 0.555_556);
+        assert_eq!(
+            conversion_factor(Unit::Fahrenheit, Unit::Celsius),
+            0.555_556
+        );
         assert_eq!(conversion_offset(Unit::Fahrenheit), 32.0);
         assert_eq!(conversion_factor(Unit::Celsius, Unit::Fahrenheit), 1.8);
-        assert_eq!(conversion_factor(Unit::Psi, Unit::Bar), 0.068_947_572_931_783_07);
-        assert_eq!(conversion_factor(Unit::FtLb, Unit::Nm), 1.355_817_947_002_838_9);
+        assert_eq!(
+            conversion_factor(Unit::Psi, Unit::Bar),
+            0.068_947_572_931_783_07
+        );
+        assert_eq!(
+            conversion_factor(Unit::FtLb, Unit::Nm),
+            1.355_817_947_002_838_9
+        );
         assert_eq!(
             conversion_factor(Unit::Ft3PerMin, Unit::LPerMin),
             28.316_846_591_999_987

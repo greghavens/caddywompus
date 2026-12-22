@@ -611,7 +611,9 @@ impl MachineTCPInterpolationMode {
     pub fn from_internal(m: u32) -> Option<Self> {
         match m {
             interpolation::SYNCHRONIZED => Some(Self::MachineTCPInterpolationMode_SynchronizedAxes),
-            interpolation::UNSYNCHRONIZED => Some(Self::MachineTCPInterpolationMode_IndependentAxes),
+            interpolation::UNSYNCHRONIZED => {
+                Some(Self::MachineTCPInterpolationMode_IndependentAxes)
+            }
             interpolation::TOOL_TIP => Some(Self::MachineTCPInterpolationMode_ToolTip),
             _ => None,
         }
@@ -632,7 +634,9 @@ impl MachineNonTCPInterpolationMode {
     #[must_use]
     pub fn from_internal(m: u32) -> Option<Self> {
         match m {
-            interpolation::SYNCHRONIZED => Some(Self::MachineNonTCPInterpolationMode_SynchronizedAxes),
+            interpolation::SYNCHRONIZED => {
+                Some(Self::MachineNonTCPInterpolationMode_SynchronizedAxes)
+            }
             interpolation::UNSYNCHRONIZED => {
                 Some(Self::MachineNonTCPInterpolationMode_IndependentAxes)
             }
@@ -963,7 +967,10 @@ mod tests {
         assert_eq!(SetupStockModes::PreviousSetupStock.value(), 7);
         assert_eq!(CAMEventState::CAMEventStateErrorOther.value(), 8);
         assert_eq!(CAMEventState::from_value(3), None);
-        assert_eq!(MachineCoolant::MachineCoolant_FLOOD_THROUGH_TOOL.post_value(), 8);
+        assert_eq!(
+            MachineCoolant::MachineCoolant_FLOOD_THROUGH_TOOL.post_value(),
+            8
+        );
         assert_eq!(
             MultiAxisFeedMode::MultiAxisFeedMode_ProgrammerdFeedrate.name(),
             "MultiAxisFeedMode_ProgrammerdFeedrate"
@@ -976,7 +983,10 @@ mod tests {
         assert_eq!(to_engine(SETUP_SHEET), engine::SETUP_SHEET);
         assert_eq!(to_engine(MACHINE_SIMULATION | MILLING), 512 | 1);
         assert_eq!(from_engine(engine::WIRE), 0);
-        assert_eq!(from_engine(engine::ADDITIVE | engine::TURNING), ADDITIVE | TURNING);
+        assert_eq!(
+            from_engine(engine::ADDITIVE | engine::TURNING),
+            ADDITIVE | TURNING
+        );
         for bit in 0..9 {
             let api = 1u32 << bit;
             assert_eq!(from_engine(to_engine(api)), api);

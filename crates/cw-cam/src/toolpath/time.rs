@@ -122,9 +122,21 @@ mod tests {
         let a = path(10.0, 50.0);
         let b = path(5.0, 0.0);
         let ops = [
-            TimedOperation { tool: Some(1), toolpath: &a, instances: 1 },
-            TimedOperation { tool: Some(1), toolpath: &b, instances: 2 },
-            TimedOperation { tool: Some(2), toolpath: &b, instances: 1 },
+            TimedOperation {
+                tool: Some(1),
+                toolpath: &a,
+                instances: 1,
+            },
+            TimedOperation {
+                tool: Some(1),
+                toolpath: &b,
+                instances: 2,
+            },
+            TimedOperation {
+                tool: Some(2),
+                toolpath: &b,
+                instances: 1,
+            },
         ];
         let t = calculate(&ops, &MachiningTimeOptions::default());
         assert_eq!(t.feed_distance, 25.0);
@@ -142,8 +154,16 @@ mod tests {
     fn same_number_is_no_change_and_non_positive_divisors_give_zero() {
         let a = path(10.0, 50.0);
         let ops = [
-            TimedOperation { tool: Some(3), toolpath: &a, instances: 1 },
-            TimedOperation { tool: Some(3), toolpath: &a, instances: 1 },
+            TimedOperation {
+                tool: Some(3),
+                toolpath: &a,
+                instances: 1,
+            },
+            TimedOperation {
+                tool: Some(3),
+                toolpath: &a,
+                instances: 1,
+            },
         ];
         let opts = MachiningTimeOptions {
             feed_ratio: 0.0,

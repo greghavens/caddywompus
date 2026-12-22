@@ -399,7 +399,10 @@ mod tests {
         let start = w.buf.len();
         w.write(&NciRecord::Context(c.clone())).unwrap();
         let b = w.into_bytes();
-        (u32::from_le_bytes(b[start..start + 4].try_into().unwrap()), b.len() - start - 4)
+        (
+            u32::from_le_bytes(b[start..start + 4].try_into().unwrap()),
+            b.len() - start - 4,
+        )
     }
 
     #[test]
@@ -431,7 +434,11 @@ mod tests {
     #[test]
     fn pending_force_flag_raises_the_level_and_is_written() {
         let mut w = NciWriter::new();
-        w.write(&NciRecord::ParamInt(super::super::FORCE_TOOL_CHANGE.into(), 1)).unwrap();
+        w.write(&NciRecord::ParamInt(
+            super::super::FORCE_TOOL_CHANGE.into(),
+            1,
+        ))
+        .unwrap();
         w.write(&NciRecord::Context(NciContext::default())).unwrap();
         let recs = read(&w.into_bytes()).unwrap();
         match &recs[1] {
@@ -479,11 +486,15 @@ mod tests {
         b.extend_from_slice(&0x14u32.to_le_bytes());
         b.extend_from_slice(&1u32.to_le_bytes());
         b.extend_from_slice(&0u32.to_le_bytes());
-        for v in [1.0f32, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] {
+        for v in [
+            1.0f32, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+        ] {
             b.extend_from_slice(&v.to_le_bytes());
         }
         let recs = read(&b).unwrap();
-        let NciRecord::Context(c) = &recs[0] else { panic!() };
+        let NciRecord::Context(c) = &recs[0] else {
+            panic!()
+        };
         assert_eq!(c.unit, 1);
         assert_eq!(c.work_origin, [1.0, 2.0, 3.0]);
         assert_eq!(c.wcs_plane, IDENTITY);
@@ -508,7 +519,10 @@ mod tests {
         assert_eq!(m.wcs_origin, [0.0; 3]);
         assert_eq!(m.wcs_plane, IDENTITY);
         assert_eq!(m.work_origin, [-2.0, 0.0, 0.0]);
-        assert_eq!(m.work_plane, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        assert_eq!(
+            m.work_plane,
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        );
         assert_eq!(m.dynamic_wcs_plane, IDENTITY);
         let (o, t) = c.model_frame();
         assert_eq!(o, [-10.0, -0.0, -0.0]);

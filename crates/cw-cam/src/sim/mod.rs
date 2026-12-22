@@ -265,7 +265,10 @@ pub const ISSUE_DEFAULT_WARNING: i32 = 19;
 pub const ISSUE_RETRACT_WITHOUT_LIMITS: i32 = 23;
 
 fn pts(v: &[f64]) -> String {
-    v.iter().map(|x| format_g17(*x)).collect::<Vec<_>>().join(" ")
+    v.iter()
+        .map(|x| format_g17(*x))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl Record {
@@ -293,7 +296,11 @@ impl Record {
             }
             Record::Command(c) => format!("Command: 1 {c}"),
             Record::Issue { code, text } => {
-                let kw = if severity_of_issue(*code) == 2 { "Warning:" } else { "Error:" };
+                let kw = if severity_of_issue(*code) == 2 {
+                    "Warning:"
+                } else {
+                    "Error:"
+                };
                 format!("{kw} 1 {code} {}", escape(text.as_bytes()))
             }
             Record::Helical {
@@ -409,7 +416,9 @@ pub fn write_file(path: &Path, records: &[Record]) -> io::Result<()> {
     if ok {
         Ok(())
     } else {
-        Err(io::Error::other("the simulation stream could not be written"))
+        Err(io::Error::other(
+            "the simulation stream could not be written",
+        ))
     }
 }
 
@@ -516,7 +525,11 @@ impl StreamReader {
             let mut list = Vec::new();
             for _ in 0..n {
                 let name = c.read_text();
-                let part = if version == 2 { c.read_text() } else { String::new() };
+                let part = if version == 2 {
+                    c.read_text()
+                } else {
+                    String::new()
+                };
                 list.push((name, part));
             }
             self.axis_count = list.len();
@@ -1024,7 +1037,10 @@ Command: 1 4\n";
             r.records,
             vec![
                 Record::Section(SectionType::Operation),
-                Record::AxisOrdering(vec![("X".into(), String::new()), ("Y".into(), String::new())]),
+                Record::AxisOrdering(vec![
+                    ("X".into(), String::new()),
+                    ("Y".into(), String::new())
+                ]),
                 Record::AxisValues(vec![1.5, 0.0]),
             ]
         );
@@ -1032,7 +1048,8 @@ Command: 1 4\n";
 
     #[test]
     fn invalid_frame_reads_as_identity() {
-        let text = b"TextFileSimulationStream: 1 0\nTaggedFrame: 1 \"WorkCS\" \"\" 1 2 3 1 0 0 1 1 0\n";
+        let text =
+            b"TextFileSimulationStream: 1 0\nTaggedFrame: 1 \"WorkCS\" \"\" 1 2 3 1 0 0 1 1 0\n";
         let r = read_stream(&text[..]);
         assert_eq!(
             r.records,
@@ -1049,7 +1066,10 @@ Command: 1 4\n";
     #[test]
     fn motion_settings() {
         for m in 0..32 {
-            assert_eq!(MotionSettings::movement_of(MotionSettings::movement_flags(m)), m);
+            assert_eq!(
+                MotionSettings::movement_of(MotionSettings::movement_flags(m)),
+                m
+            );
         }
         let mut s = MotionSettings(0);
         s.set_interpolation_mode(2);

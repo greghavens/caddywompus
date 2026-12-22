@@ -9,7 +9,6 @@ use cw_math::{BoundingBox3, Point3};
 
 use crate::selection::ArrangeSelection;
 
-
 /// A build platform (`AdditivePlatformMachineElement`), in cm.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Platform {
@@ -145,7 +144,11 @@ pub fn arrange(
         placed.push(Placement {
             part: p.id.clone(),
             instance: inst,
-            translation: [x - p.bounds.min.x, y - p.bounds.min.y, room.min.z - p.bounds.min.z],
+            translation: [
+                x - p.bounds.min.x,
+                y - p.bounds.min.y,
+                room.min.z - p.bounds.min.z,
+            ],
         });
         x += w + c;
         row_h = row_h.max(d);
@@ -160,7 +163,10 @@ mod tests {
     fn part(id: &str, w: f64, d: f64, h: f64) -> Part {
         Part {
             id: id.into(),
-            bounds: BoundingBox3::new(Point3::new(5.0, 5.0, 2.0), Point3::new(5.0 + w, 5.0 + d, 2.0 + h)),
+            bounds: BoundingBox3::new(
+                Point3::new(5.0, 5.0, 2.0),
+                Point3::new(5.0 + w, 5.0 + d, 2.0 + h),
+            ),
         }
     }
 
@@ -185,7 +191,11 @@ mod tests {
         let sel = sel.clone();
         let (placed, failed) = arrange(
             &p,
-            &[(big.clone(), None), (small.clone(), Some(&sel)), (tall, None)],
+            &[
+                (big.clone(), None),
+                (small.clone(), Some(&sel)),
+                (tall, None),
+            ],
             1,
         );
         assert_eq!(failed, vec!["tall".to_string()]);
@@ -193,7 +203,11 @@ mod tests {
         assert_eq!(placed[0].part, "big");
         assert_eq!(placed[0].translation, [-5.0, -5.0, -2.0]);
         // The second small part goes to the next row after the first fills the row.
-        let small_y: Vec<f64> = placed.iter().filter(|q| q.part == "small").map(|q| q.translation[1] + 5.0).collect();
+        let small_y: Vec<f64> = placed
+            .iter()
+            .filter(|q| q.part == "small")
+            .map(|q| q.translation[1] + 5.0)
+            .collect();
         assert_eq!(small_y[0], 0.0);
         assert!((small_y[1] - 10.5).abs() < 1e-12);
         for q in &placed {

@@ -15,7 +15,8 @@ pub use tool::NciTool;
 /// Format namespace written in the header.
 pub const NAMESPACE: &str = "http://www.cimco-software.com/namespace/nc/format/compact-nci";
 /// Parameter URI that sets the writer's force-tool-change flag.
-pub const FORCE_TOOL_CHANGE: &str = "http://www.cimco-software.com/namespace/nc/parameter/force-tool-change";
+pub const FORCE_TOOL_CHANGE: &str =
+    "http://www.cimco-software.com/namespace/nc/parameter/force-tool-change";
 /// Longest string the writer accepts (in units).
 pub const MAX_STRING: usize = 0x20000;
 
@@ -419,7 +420,11 @@ impl NciWriter {
             NciRecord::Context(c) => self.write_context(c),
             NciRecord::Tool(t) => self.write_tool(t)?,
             NciRecord::ParamStr { name, value, wide } => {
-                self.u32(if *wide { tag::PARAM_WSTR } else { tag::PARAM_STR });
+                self.u32(if *wide {
+                    tag::PARAM_WSTR
+                } else {
+                    tag::PARAM_STR
+                });
                 self.narrow(name)?;
                 self.text(value, *wide)?;
             }
@@ -550,7 +555,13 @@ impl NciWriter {
                 self.f32(*feed);
                 self.u32(*flags);
             }
-            NciRecord::Rapid5DFrame { end, z, x, n, flags } => {
+            NciRecord::Rapid5DFrame {
+                end,
+                z,
+                x,
+                n,
+                flags,
+            } => {
                 self.u32(tag::RAPID_5D_FRAME);
                 for v in [end, z, x, n] {
                     self.v3f(*v);
@@ -602,7 +613,11 @@ impl NciWriter {
                 extrusion,
                 flags,
             } => {
-                self.u32(if *cw { tag::CW_ARC_EXTRUDE } else { tag::CCW_ARC_EXTRUDE });
+                self.u32(if *cw {
+                    tag::CW_ARC_EXTRUDE
+                } else {
+                    tag::CCW_ARC_EXTRUDE
+                });
                 self.v3f(*end);
                 self.v3f(*center);
                 self.v3f(*normal);
@@ -611,7 +626,11 @@ impl NciWriter {
                 self.u32(*flags);
             }
             NciRecord::PassThrough(t, wide) => {
-                self.u32(if *wide { tag::WPASS_THROUGH } else { tag::PASS_THROUGH });
+                self.u32(if *wide {
+                    tag::WPASS_THROUGH
+                } else {
+                    tag::PASS_THROUGH
+                });
                 self.text(t, *wide)?;
             }
             NciRecord::Group(uri) => {
@@ -634,7 +653,11 @@ impl NciWriter {
                     self.f64(*x);
                 }
             }
-            NciRecord::Frame { tag: t, base, frame } => {
+            NciRecord::Frame {
+                tag: t,
+                base,
+                frame,
+            } => {
                 self.u32(tag::FRAME);
                 self.narrow(t)?;
                 self.narrow(base)?;
@@ -687,16 +710,22 @@ impl Cursor<'_> {
         Ok(s)
     }
     fn u32(&mut self) -> Result<u32, NciError> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().map_err(|_| NciError::Truncated)?))
+        Ok(u32::from_le_bytes(
+            self.take(4)?.try_into().map_err(|_| NciError::Truncated)?,
+        ))
     }
     fn i32(&mut self) -> Result<i32, NciError> {
         Ok(self.u32()? as i32)
     }
     fn f32(&mut self) -> Result<f32, NciError> {
-        Ok(f32::from_le_bytes(self.take(4)?.try_into().map_err(|_| NciError::Truncated)?))
+        Ok(f32::from_le_bytes(
+            self.take(4)?.try_into().map_err(|_| NciError::Truncated)?,
+        ))
     }
     fn f64(&mut self) -> Result<f64, NciError> {
-        Ok(f64::from_le_bytes(self.take(8)?.try_into().map_err(|_| NciError::Truncated)?))
+        Ok(f64::from_le_bytes(
+            self.take(8)?.try_into().map_err(|_| NciError::Truncated)?,
+        ))
     }
     fn v3f(&mut self) -> Result<[f32; 3], NciError> {
         Ok([self.f32()?, self.f32()?, self.f32()?])
@@ -711,7 +740,10 @@ impl Cursor<'_> {
     fn wide(&mut self) -> Result<String, NciError> {
         let n = self.u32()? as usize;
         let raw = self.take(n * 2)?;
-        let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = raw
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
         Ok(String::from_utf16_lossy(&units))
     }
 }
@@ -745,7 +777,11 @@ pub fn read(bytes: &[u8]) -> Result<Vec<NciRecord>, NciError> {
             continue;
         }
         if tool::is_tool_tag(t) {
-            out.push(NciRecord::Tool(Box::new(tool::read_tool(t, &mut c, &mut staging)?)));
+            out.push(NciRecord::Tool(Box::new(tool::read_tool(
+                t,
+                &mut c,
+                &mut staging,
+            )?)));
             continue;
         }
         if context::is_context_tag(t) {
@@ -933,7 +969,10 @@ mod tests {
                 feed: 1000.0,
                 flags: 0x2_0000,
             },
-            NciRecord::Dwell { time: 2.0, flags: 0 },
+            NciRecord::Dwell {
+                time: 2.0,
+                flags: 0,
+            },
             NciRecord::SpindleSpeed(12000.0),
             NciRecord::Coolant(1, 0),
             NciRecord::Arc {
@@ -1072,16 +1111,25 @@ mod tests {
         assert_eq!(read(&mk(NAMESPACE, 1, [2, 5, 0])), Err(NciError::BadHeader));
         assert_eq!(read(&mk(NAMESPACE, 1, [3, 0, 0])), Err(NciError::BadHeader));
         assert_eq!(read(&mk(NAMESPACE, 2, [2, 4, 0])), Err(NciError::BadHeader));
-        assert_eq!(read(&mk("urn:other", 1, [2, 4, 0])), Err(NciError::BadHeader));
+        assert_eq!(
+            read(&mk("urn:other", 1, [2, 4, 0])),
+            Err(NciError::BadHeader)
+        );
         let mut b = mk(NAMESPACE, 1, [2, 4, 0]);
         b.extend_from_slice(&0x0du32.to_le_bytes());
         b.extend_from_slice(&1u32.to_le_bytes());
         b.push(b'f');
         b.extend_from_slice(&0.5f32.to_le_bytes());
-        assert_eq!(read(&b).unwrap(), vec![NciRecord::ParamDouble("f".into(), 0.5)]);
+        assert_eq!(
+            read(&b).unwrap(),
+            vec![NciRecord::ParamDouble("f".into(), 0.5)]
+        );
         b.extend_from_slice(&0x9999u32.to_le_bytes());
         assert_eq!(read(&b), Err(NciError::UnknownTag(0x9999)));
         let mut w = NciWriter::new();
-        assert!(w.write(&NciRecord::Comment("x".repeat(MAX_STRING + 1), false)).is_err());
+        assert!(
+            w.write(&NciRecord::Comment("x".repeat(MAX_STRING + 1), false))
+                .is_err()
+        );
     }
 }

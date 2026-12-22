@@ -129,10 +129,12 @@ fn split_unit(s: &str) -> (&str, &str) {
         .find(|(i, c)| {
             !(c.is_ascii_digit()
                 || *c == '.'
-                || ((*c == '-' || *c == '+') && (*i == 0 || matches!(s.as_bytes()[i - 1], b'e' | b'E')))
+                || ((*c == '-' || *c == '+')
+                    && (*i == 0 || matches!(s.as_bytes()[i - 1], b'e' | b'E')))
                 || ((*c == 'e' || *c == 'E')
                     && *i > 0
-                    && s[i + 1..].starts_with(|d: char| d.is_ascii_digit() || d == '-' || d == '+')))
+                    && s[i + 1..]
+                        .starts_with(|d: char| d.is_ascii_digit() || d == '-' || d == '+')))
         })
         .map_or(s.len(), |(i, _)| i);
     let rest = &s[end..];
@@ -149,7 +151,12 @@ fn quantity(s: &str, q: Q, what: &str) -> R<f64> {
     let bad = || MachineXmlError(format!("invalid unit '{unit}' of {what}"));
     let feed = |lin: bool| -> R<f64> {
         let (num_u, den_u) = unit.split_once('/').ok_or_else(bad)?;
-        let n = if lin { length_factor(num_u) } else { angle_factor(num_u) }.ok_or_else(bad)?;
+        let n = if lin {
+            length_factor(num_u)
+        } else {
+            angle_factor(num_u)
+        }
+        .ok_or_else(bad)?;
         let d = time_factor(den_u).ok_or_else(bad)?;
         Ok(n / d)
     };
@@ -294,7 +301,11 @@ fn read_axis(e: &Element) -> R<AxisSpec> {
     // Positions of a rotary axis are angles (default degrees, stored in radians), of a linear
     // axis lengths (default mm); feeds of a rotary axis default to degrees per minute.
     let pos = if rotary { Q::Angle } else { Q::Length };
-    let feed = if rotary { Q::AngularFeed } else { Q::LinearFeed };
+    let feed = if rotary {
+        Q::AngularFeed
+    } else {
+        Q::LinearFeed
+    };
     let range = match e.get("range") {
         Some(s) => {
             let v = numbers(s, 2, pos, &format!("range of axis {id}"))?;
@@ -310,7 +321,12 @@ fn read_axis(e: &Element) -> R<AxisSpec> {
     if let Some(r) = non_negative_q(e, "resolution", pos, &format!("resolution of axis {id}"))? {
         axis.resolution = r;
     }
-    if let Some(f) = non_negative_q(e, "maximumFeed", feed, &format!("maximum feed of axis {id}"))? {
+    if let Some(f) = non_negative_q(
+        e,
+        "maximumFeed",
+        feed,
+        &format!("maximum feed of axis {id}"),
+    )? {
         axis.maximum_feed = f;
     }
     if let Some(f) = non_negative_q(e, "rapidFeed", feed, &format!("rapid feed of axis {id}"))? {
@@ -371,7 +387,10 @@ pub fn read_machine_file(path: &std::path::Path) -> R<LegacyMachine> {
     fn load(path: &std::path::Path, depth: usize) -> R<LegacyMachine> {
         let text = std::fs::read_to_string(path)
             .map_err(|_| MachineXmlError(format!("file not found: {}", path.display())))?;
-        let dir = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        let dir = path
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
         let parent = |name: &str, d: usize| load(&dir.join(name), d);
         read_depth(&text, Some(&parent), depth)
     }
@@ -460,7 +479,11 @@ fn apply(root: &Element, m: &mut LegacyMachine) -> R<()> {
     for tag in ["dimensions", "capacities"] {
         if let Some(e) = root.find(tag) {
             for (i, key) in ["width", "depth", "height", "weight"].iter().enumerate() {
-                let units: &[&str] = if *key == "weight" { &["kg", "lb"] } else { LENGTH };
+                let units: &[&str] = if *key == "weight" {
+                    &["kg", "lb"]
+                } else {
+                    LENGTH
+                };
                 if let Some(v) = non_negative(e, key, units, &format!("{tag} {key}"))? {
                     if tag == "dimensions" {
                         c.dimensions[i] = v;
@@ -506,8 +529,14 @@ fn apply(root: &Element, m: &mut LegacyMachine) -> R<()> {
     if let Some(e) = root.find("capabilities") {
         m.maximum_feedrate = non_negative(e, "maximumFeedrate", FEED, "maximum feed")?;
         non_negative(e, "maximumCuttingFeedrate", FEED, "maximum cutting feed")?;
-        non_negative(e, "maximumBlockProcessingSpeed", &[], "block processing speed")?;
-        m.work_offsets = non_negative(e, "workOffsets", &[], "number of work offsets")?.map(|v| v as u32);
+        non_negative(
+            e,
+            "maximumBlockProcessingSpeed",
+            &[],
+            "block processing speed",
+        )?;
+        m.work_offsets =
+            non_negative(e, "workOffsets", &[], "number of work offsets")?.map(|v| v as u32);
     }
     if let Some(e) = root.find("simulation") {
         if let Some(v) = yes_no(e, "retractOnIndexing", "retract on indexing")? {
@@ -551,7 +580,12 @@ fn apply(root: &Element, m: &mut LegacyMachine) -> R<()> {
             c.maximum_spindle_speed = v;
         }
         non_negative(e, "minimumSpeed", &["rpm"], "minimum spindle speed")?;
-        non_negative(e, "maximumPower", &["kW", "W", "hp"], "maximum spindle power")?;
+        non_negative(
+            e,
+            "maximumPower",
+            &["kW", "W", "hp"],
+            "maximum spindle power",
+        )?;
     }
     if let Some(e) = root.find("multiAxis") {
         for key in [
@@ -615,7 +649,10 @@ fn apply(root: &Element, m: &mut LegacyMachine) -> R<()> {
                     b.axis.actuator == a.axis.actuator && b.axis.coordinate == a.axis.coordinate
                 })
             {
-                return err(format!("coordinate of axis {} is used by more than one axis", a.id));
+                return err(format!(
+                    "coordinate of axis {} is used by more than one axis",
+                    a.id
+                ));
             }
         }
         let mut cfg = MachineConfiguration::empty();
@@ -687,31 +724,66 @@ mod tests {
         assert!(read_machine_xml(&BASE.replace("version=\"1.0\" uuid", "uuid")).is_ok());
         fails("version=\"1.0\" uuid", "version=\"7\" uuid", "unsupported");
         fails("version=\"1.0\" uuid", "version=\"1\" uuid", "unsupported");
-        fails("version=\"1.0\" uuid", "version=\"1.00\" uuid", "unsupported");
+        fails(
+            "version=\"1.0\" uuid",
+            "version=\"1.00\" uuid",
+            "unsupported",
+        );
         // A milling machine needs X, Y and Z; a lathe does not.
         fails("<axis id=\"Y\"", "<axiz id=\"Y\"", "too few axes");
         let lathe_caps = BASE
             .replace("turning=\"no\"", "turning=\"yes\"")
             .replace("<axis id=\"Y\"", "<axiz id=\"Y\"");
         assert!(read_machine_xml(&lathe_caps).is_ok());
-        fails("range=\"-300 300\"", "range=\"-300furlong 300\"", "invalid unit");
-        let lathe = BASE.replace("<machine xmlns", "<lathe xmlns").replace("</machine>", "</lathe>");
-        assert!(read_machine_xml(&lathe).unwrap_err().0.contains("not a machine"));
+        fails(
+            "range=\"-300 300\"",
+            "range=\"-300furlong 300\"",
+            "invalid unit",
+        );
+        let lathe = BASE
+            .replace("<machine xmlns", "<lathe xmlns")
+            .replace("</machine>", "</lathe>");
+        assert!(
+            read_machine_xml(&lathe)
+                .unwrap_err()
+                .0
+                .contains("not a machine")
+        );
         fails("id=\"V\"", "id=\"W\"", "W is defined without axis V");
         fails("id=\"U\"", "id=\"V\"", "defined twice");
         fails("coordinate=\"1\"", "coordinate=\"0\"", "more than one axis");
         fails("range=\"-200 200\"", "range=\"200 -200\"", "invalid range");
         fails("axis=\"0 1 0\"", "axis=\"0 1 0 0\"", "too many components");
         fails("link=\"head\"", "link=\"arm\"", "invalid link");
-        fails("maximumFeed=\"20000mm/min\"", "maximumFeed=\"-1mm/min\"", "negative");
-        fails("preference=\"negative\"", "preference=\"sideways\"", "invalid preference");
+        fails(
+            "maximumFeed=\"20000mm/min\"",
+            "maximumFeed=\"-1mm/min\"",
+            "negative",
+        );
+        fails(
+            "preference=\"negative\"",
+            "preference=\"sideways\"",
+            "invalid preference",
+        );
         fails("reset=\"rewind\"", "reset=\"sometimes\"", "invalid reset");
         fails("milling=\"yes\"", "milling=\"maybe\"", "milling capability");
         fails("weight=\"3000kg\"", "weight=\"-3kg\"", "negative");
-        fails("toolChangeTime=\"7s\"", "toolChangeTime=\"7parsecs\"", "tool change time");
-        fails("axis=\"0 0 1\" maximumSpeed", "axis=\"0 0 0\" maximumSpeed", "spindle axis");
+        fails(
+            "toolChangeTime=\"7s\"",
+            "toolChangeTime=\"7parsecs\"",
+            "tool change time",
+        );
+        fails(
+            "axis=\"0 0 1\" maximumSpeed",
+            "axis=\"0 0 0\" maximumSpeed",
+            "spindle axis",
+        );
         fails("FLOOD THROUGH_TOOL", "FLOOD LAVA", "coolant");
-        fails("numberOfTools=\"24\"", "numberOfTools=\"many\"", "number of tools");
+        fails(
+            "numberOfTools=\"24\"",
+            "numberOfTools=\"many\"",
+            "number of tools",
+        );
     }
 
     #[test]
@@ -776,14 +848,22 @@ mod tests {
             )
         };
         for depth in 0..65 {
-            std::fs::write(dir.join(format!("c{depth}.machine")), link(&format!("c{}.machine", depth + 1)))
-                .unwrap();
+            std::fs::write(
+                dir.join(format!("c{depth}.machine")),
+                link(&format!("c{}.machine", depth + 1)),
+            )
+            .unwrap();
         }
         std::fs::write(dir.join("c65.machine"), BASE).unwrap();
         let e = read_machine_file(&dir.join("c0.machine")).unwrap_err();
         assert!(e.0.contains("too deeply"), "{}", e.0);
         assert!(read_machine_file(&dir.join("c1.machine")).is_ok());
-        assert!(read_machine_file(&dir.join("missing.machine")).unwrap_err().0.contains("not found"));
+        assert!(
+            read_machine_file(&dir.join("missing.machine"))
+                .unwrap_err()
+                .0
+                .contains("not found")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

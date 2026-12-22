@@ -83,13 +83,19 @@ impl std::fmt::Display for MachineFileError {
             MachineFileError::Spindle(m) => write!(f, "invalid spindle: {m}"),
             MachineFileError::ToolStation(m) => write!(f, "invalid tool station: {m}"),
             MachineFileError::AttachFrame(p) => {
-                write!(f, "the attach frame of part '{p}' needs perpendicular non-zero directions")
+                write!(
+                    f,
+                    "the attach frame of part '{p}' needs perpendicular non-zero directions"
+                )
             }
             MachineFileError::Controller(c) => {
                 write!(f, "controller configuration '{c}' has no \"parts\" node")
             }
             MachineFileError::NewerVersion(v) => {
-                write!(f, "the machine file needs revision {v}, newer than this reader")
+                write!(
+                    f,
+                    "the machine file needs revision {v}, newer than this reader"
+                )
             }
             MachineFileError::InteractionPair(i) => {
                 write!(f, "interaction pair {i} must list exactly two solids")
@@ -152,13 +158,23 @@ impl PartType {
     /// The file keyword.
     #[must_use]
     pub fn name(self) -> &'static str {
-        Self::NAMES.iter().find(|(_, t)| *t == self).map_or("", |(n, _)| *n)
+        Self::NAMES
+            .iter()
+            .find(|(_, t)| *t == self)
+            .map_or("", |(n, _)| *n)
     }
 }
 
 /// Part control kinds accepted by the reader (exact case); a linear or rotary part must name
 /// one.
-pub const CONTROLS: [&str; 6] = ["driven", "secondary", "ancillary", "link", "subordinate", "manual"];
+pub const CONTROLS: [&str; 6] = [
+    "driven",
+    "secondary",
+    "ancillary",
+    "link",
+    "subordinate",
+    "manual",
+];
 
 /// Coolant names a tool station may list.
 pub const COOLANTS: [&str; 8] = [
@@ -523,13 +539,20 @@ fn parse_part(v: &Json, path: &str) -> R<Part> {
                 max_tool_diameter: get_num(t, "max_tool_diameter", &path)?.unwrap_or(0.0),
                 max_tool_length: get_num(t, "max_tool_length", &path)?.unwrap_or(0.0),
                 tool_interface: match t.get("tool_interface") {
-                    Some(v) => string_array(v, &format!("{path}.tool_interface"))
-                        .map_err(|_| MachineFileError::ToolStation("tool_interface must be an array of strings".into()))?,
+                    Some(v) => {
+                        string_array(v, &format!("{path}.tool_interface")).map_err(|_| {
+                            MachineFileError::ToolStation(
+                                "tool_interface must be an array of strings".into(),
+                            )
+                        })?
+                    }
                     None => Vec::new(),
                 },
             };
             if d.max_tool_length < 0.0 {
-                return Err(MachineFileError::ToolStation("maximum tool length is negative".into()));
+                return Err(MachineFileError::ToolStation(
+                    "maximum tool length is negative".into(),
+                ));
             }
             if d.max_tool_diameter < 0.0 {
                 return Err(MachineFileError::ToolStation(
@@ -544,7 +567,9 @@ fn parse_part(v: &Json, path: &str) -> R<Part> {
         Some(t) => {
             let n = get_num(t, "index_count", &path)?.unwrap_or(0.0);
             if n < 0.0 {
-                return Err(MachineFileError::ToolStation("turret index count is negative".into()));
+                return Err(MachineFileError::ToolStation(
+                    "turret index count is negative".into(),
+                ));
             }
             Some(n as i64)
         }
@@ -650,9 +675,14 @@ fn parse_interactions(root: &Json) -> R<Vec<InteractPair>> {
             .filter(|s| s.len() == 2)
             .ok_or(MachineFileError::InteractionPair(i))?;
         let solid = |s: &Json| -> R<InteractSolid> {
-            let kind = s.get("type").and_then(Json::as_str).unwrap_or("machine_part");
+            let kind = s
+                .get("type")
+                .and_then(Json::as_str)
+                .unwrap_or("machine_part");
             if !SOLID_TYPES.contains(&kind) {
-                return Err(MachineFileError::Interaction(format!("unknown solid type '{kind}'")));
+                return Err(MachineFileError::Interaction(format!(
+                    "unknown solid type '{kind}'"
+                )));
             }
             Ok(InteractSolid {
                 id: s.get("id").and_then(Json::as_str).unwrap_or("").to_string(),
@@ -691,7 +721,11 @@ impl MachineDefinition {
         user: crate::toolpath::time::MachiningTimeOptions,
     ) -> crate::toolpath::time::MachiningTimeOptions {
         let mut o = user;
-        if let Some(r) = self.controllers.get("default").and_then(|c| c.max_normal_speed) {
+        if let Some(r) = self
+            .controllers
+            .get("default")
+            .and_then(|c| c.max_normal_speed)
+        {
             if r > 0.0 {
                 o.rapid_feed = r;
             }
@@ -727,7 +761,10 @@ impl MachineDefinition {
     /// The first definition problem found.
     pub fn from_json(root: Json) -> R<MachineDefinition> {
         let empty = Map::new();
-        let general = root.get("general").and_then(Json::as_object).unwrap_or(&empty);
+        let general = root
+            .get("general")
+            .and_then(Json::as_object)
+            .unwrap_or(&empty);
         if let Some(rev) = get_num(general, "minimumRevision", "general")? {
             // Read as an integer and compared unsigned: a negative revision is refused too.
             let rev = rev.trunc() as i64;
@@ -1045,7 +1082,10 @@ pub(crate) mod tests {
             d.interactions[0].setting.debug_description(),
             "[check collisions: true] [cut stock: false]"
         );
-        assert_eq!(d.controllers["default"].tcp_rapid_interpolation_mode, Some(2));
+        assert_eq!(
+            d.controllers["default"].tcp_rapid_interpolation_mode,
+            Some(2)
+        );
         let again = MachineDefinition::from_json_text(&d.to_json_text()).unwrap();
         assert_eq!(again.raw["connection"]["default"]["ethernet"]["port"], 1);
     }
@@ -1071,7 +1111,10 @@ pub(crate) mod tests {
         assert!(c.is_cyclic());
         assert_eq!(m.number_of_tools, 100);
         assert_eq!(m.maximum_spindle_speed, 12000.0);
-        assert_eq!(m.coolants, vec!["flood".to_string(), "through_tool".to_string()]);
+        assert_eq!(
+            m.coolants,
+            vec!["flood".to_string(), "through_tool".to_string()]
+        );
         assert_eq!(m.tool_change_time, 12.0);
     }
 
@@ -1082,25 +1125,85 @@ pub(crate) mod tests {
 
     #[test]
     fn validation_failures() {
-        assert!(matches!(with("\"mm\"", "\"in\""), Err(MachineFileError::Units(_))));
-        assert!(matches!(with("\"degrees\"", "\"rad\""), Err(MachineFileError::Units(_))));
-        assert!(matches!(with("right-handed", "sideways"), Err(MachineFileError::Rotation(_))));
-        assert!(matches!(with("\"type\": \"table\"", "\"type\": \"pallet\""), Err(MachineFileError::PartType(_))));
-        assert!(matches!(with("\"driven\"", "\"automatic\""), Err(MachineFileError::Control(_))));
-        assert!(matches!(with("\"direction\": [0,1,0]", "\"direction\": [0,1]"), Err(MachineFileError::ExpectedTriple(_))));
-        assert!(matches!(with("\"min\": -300", "\"min\": \"low\""), Err(MachineFileError::ExpectedNumber(_))));
-        assert!(matches!(with("\"name\": \"X\"", "\"name\": 5"), Err(MachineFileError::ExpectedString(_))));
-        assert!(matches!(with("\"peak_torque_speed\": 3000", "\"peak_torque_speed\": 30000"), Err(MachineFileError::Spindle(_))));
-        assert!(matches!(with("\"min_speed\": 0", "\"min_speed\": -1"), Err(MachineFileError::Spindle(_))));
-        assert!(matches!(with("\"max_tool_length\": 200", "\"max_tool_length\": -2"), Err(MachineFileError::ToolStation(_))));
-        assert!(matches!(with("\"parts\": {\"a\"", "\"partz\": {\"a\""), Err(MachineFileError::Controller(_))));
-        assert!(matches!(with("45805", "45806"), Err(MachineFileError::NewerVersion(_))));
-        assert!(matches!(with("45805", "-1"), Err(MachineFileError::NewerVersion(_))));
+        assert!(matches!(
+            with("\"mm\"", "\"in\""),
+            Err(MachineFileError::Units(_))
+        ));
+        assert!(matches!(
+            with("\"degrees\"", "\"rad\""),
+            Err(MachineFileError::Units(_))
+        ));
+        assert!(matches!(
+            with("right-handed", "sideways"),
+            Err(MachineFileError::Rotation(_))
+        ));
+        assert!(matches!(
+            with("\"type\": \"table\"", "\"type\": \"pallet\""),
+            Err(MachineFileError::PartType(_))
+        ));
+        assert!(matches!(
+            with("\"driven\"", "\"automatic\""),
+            Err(MachineFileError::Control(_))
+        ));
+        assert!(matches!(
+            with("\"direction\": [0,1,0]", "\"direction\": [0,1]"),
+            Err(MachineFileError::ExpectedTriple(_))
+        ));
+        assert!(matches!(
+            with("\"min\": -300", "\"min\": \"low\""),
+            Err(MachineFileError::ExpectedNumber(_))
+        ));
+        assert!(matches!(
+            with("\"name\": \"X\"", "\"name\": 5"),
+            Err(MachineFileError::ExpectedString(_))
+        ));
+        assert!(matches!(
+            with(
+                "\"peak_torque_speed\": 3000",
+                "\"peak_torque_speed\": 30000"
+            ),
+            Err(MachineFileError::Spindle(_))
+        ));
+        assert!(matches!(
+            with("\"min_speed\": 0", "\"min_speed\": -1"),
+            Err(MachineFileError::Spindle(_))
+        ));
+        assert!(matches!(
+            with("\"max_tool_length\": 200", "\"max_tool_length\": -2"),
+            Err(MachineFileError::ToolStation(_))
+        ));
+        assert!(matches!(
+            with("\"parts\": {\"a\"", "\"partz\": {\"a\""),
+            Err(MachineFileError::Controller(_))
+        ));
+        assert!(matches!(
+            with("45805", "45806"),
+            Err(MachineFileError::NewerVersion(_))
+        ));
+        assert!(matches!(
+            with("45805", "-1"),
+            Err(MachineFileError::NewerVersion(_))
+        ));
         assert!(with("45805", "45805.9").is_ok());
-        assert!(matches!(with("\"type\": \"table\"", "\"type\": \"turret\""), Err(MachineFileError::PartType(_))));
-        assert!(matches!(with("\"type\": \"table\"", "\"kind\": \"table\""), Err(MachineFileError::ExpectedString(_))));
-        assert!(matches!(with("\"name\": \"Y\", \"control\": \"driven\", ", "\"name\": \"Y\", "), Err(MachineFileError::ExpectedString(_))));
-        assert!(matches!(with("\"driven\"", "\"Driven\""), Err(MachineFileError::Control(_))));
+        assert!(matches!(
+            with("\"type\": \"table\"", "\"type\": \"turret\""),
+            Err(MachineFileError::PartType(_))
+        ));
+        assert!(matches!(
+            with("\"type\": \"table\"", "\"kind\": \"table\""),
+            Err(MachineFileError::ExpectedString(_))
+        ));
+        assert!(matches!(
+            with(
+                "\"name\": \"Y\", \"control\": \"driven\", ",
+                "\"name\": \"Y\", "
+            ),
+            Err(MachineFileError::ExpectedString(_))
+        ));
+        assert!(matches!(
+            with("\"driven\"", "\"Driven\""),
+            Err(MachineFileError::Control(_))
+        ));
         let d = with("45805", "45805").unwrap();
         assert!(d.to_json_text().contains("\"minimumRevision\": 45805"));
         assert!(matches!(
@@ -1108,9 +1211,15 @@ pub(crate) mod tests {
             Err(MachineFileError::InteractionPair(1))
         ));
         assert!(matches!(
-            with("{\"id\": \"table\", \"type\": \"table\"}", "{\"id\": \"table\", \"type\": \"table\", \"attach_frame\": {\"x_direction\": [1,0,0], \"z_direction\": [1,0,0]}}"),
+            with(
+                "{\"id\": \"table\", \"type\": \"table\"}",
+                "{\"id\": \"table\", \"type\": \"table\", \"attach_frame\": {\"x_direction\": [1,0,0], \"z_direction\": [1,0,0]}}"
+            ),
             Err(MachineFileError::AttachFrame(_))
         ));
-        assert!(matches!(MachineDefinition::from_json_text("{"), Err(MachineFileError::Syntax(_))));
+        assert!(matches!(
+            MachineDefinition::from_json_text("{"),
+            Err(MachineFileError::Syntax(_))
+        ));
     }
 }

@@ -9,7 +9,9 @@
 //! for a retract to limit without linear limits. Overtravel is not an issue: the solver stage
 //! collects it separately.
 
-use super::{ISSUE_RETRACT_WITHOUT_LIMITS, ISSUE_SOLVE_FAILED, Record, SectionType, severity_of_issue};
+use super::{
+    ISSUE_RETRACT_WITHOUT_LIMITS, ISSUE_SOLVE_FAILED, Record, SectionType, severity_of_issue,
+};
 use crate::machine::solver::MachineSolver;
 
 /// A tilted work plane started while TCP is active.
@@ -152,7 +154,10 @@ fn offset_segment(a: [f64; 3], b: [f64; 3], d: f64) -> ([f64; 3], [f64; 3]) {
 }
 
 fn line_intersection(p1: [f64; 3], p2: [f64; 3], q1: [f64; 3], q2: [f64; 3]) -> Option<[f64; 2]> {
-    let (r, s) = ([p2[0] - p1[0], p2[1] - p1[1]], [q2[0] - q1[0], q2[1] - q1[1]]);
+    let (r, s) = (
+        [p2[0] - p1[0], p2[1] - p1[1]],
+        [q2[0] - q1[0], q2[1] - q1[1]],
+    );
     let den = r[0] * s[1] - r[1] * s[0];
     if den.abs() < 1e-12 {
         return None;
@@ -229,8 +234,8 @@ impl Stage for RadiusCompensation {
                 };
                 let (s, e) = offset_segment(from, to, self.signed());
                 if let Some((prev, ps, pe)) = self.pending.take() {
-                    let corner = line_intersection(ps, pe, s, e)
-                        .map_or(pe, |c| [c[0], c[1], pe[2]]);
+                    let corner =
+                        line_intersection(ps, pe, s, e).map_or(pe, |c| [c[0], c[1], pe[2]]);
                     out.push(Event::Record(with_target(prev, corner)));
                 }
                 self.pending = Some((r, s, e));
@@ -376,7 +381,13 @@ impl Stage for SolverStage {
                 }
             }
             Event::RetractAlongToolAxisToLimit => {
-                if self.solver.limits().iter().take(3).all(|l| l.range.is_non_range()) {
+                if self
+                    .solver
+                    .limits()
+                    .iter()
+                    .take(3)
+                    .all(|l| l.range.is_non_range())
+                {
                     out.push(issue(
                         ISSUE_RETRACT_WITHOUT_LIMITS,
                         "retracting to the machine limit needs limits on every linear axis; add them to the machine or change the post",
@@ -394,7 +405,9 @@ impl Stage for SolverStage {
                 if let (Some(target), Some(_)) = (target_of(r), motion_direction(r)) {
                     if !self.ordering_sent {
                         self.ordering_sent = true;
-                        out.push(Event::Record(Record::AxisOrdering(self.solver.axis_ordering())));
+                        out.push(Event::Record(Record::AxisOrdering(
+                            self.solver.axis_ordering(),
+                        )));
                     }
                     match self.solver.solve(target, &self.rotary) {
                         Ok(pose) => {
@@ -657,7 +670,9 @@ mod tests {
     fn tilted_plane_with_tcp_is_an_error() {
         let mut c = ProcessingChain::new(None, "C");
         c.push(Event::TcpMode(true));
-        c.push(Event::TiltedWorkPlane(TiltedWorkPlane::ByEulerAngles([0.0; 3])));
+        c.push(Event::TiltedWorkPlane(TiltedWorkPlane::ByEulerAngles(
+            [0.0; 3],
+        )));
         let out = c.finish();
         assert_eq!(c.issues.simulation_error_range().len(), 1);
         assert!(matches!(out[0], Record::Issue { code: 14, .. }));
@@ -678,7 +693,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(codes, vec![ISSUE_TCP_DURING_COMPENSATION, ISSUE_TWP_DURING_COMPENSATION]);
+        assert_eq!(
+            codes,
+            vec![ISSUE_TCP_DURING_COMPENSATION, ISSUE_TWP_DURING_COMPENSATION]
+        );
     }
 
     #[test]
@@ -727,8 +745,12 @@ mod tests {
         for c in 0..3 {
             let mut v = [0.0; 3];
             v[c as usize] = 1.0;
-            m.add_axis(Axis::linear(c, v, Some(Range::new(-50.0, 50.0, Actuator::Linear))))
-                .unwrap();
+            m.add_axis(Axis::linear(
+                c,
+                v,
+                Some(Range::new(-50.0, 50.0, Actuator::Linear)),
+            ))
+            .unwrap();
         }
         let solver = MachineSolver::new(&m).unwrap();
         let mut c = ProcessingChain::new(Some(solver), "C");
@@ -743,7 +765,10 @@ mod tests {
         c.push(Event::RetractAlongToolAxisToLimit);
         let out = c.finish();
         assert!(out.contains(&Record::Command(9)));
-        assert!(out.iter().any(|r| matches!(r, Record::AxisOrdering(l) if l.len() == 3)));
+        assert!(
+            out.iter()
+                .any(|r| matches!(r, Record::AxisOrdering(l) if l.len() == 3))
+        );
         assert!(out.contains(&Record::AxisValues(vec![1.0, 2.0, 3.0])));
         // Overtravel is collected by the solver stage, not reported as an issue.
         assert!(c.issues.simulation_error_range().is_empty());
@@ -754,7 +779,8 @@ mod tests {
         assert_eq!(motions[1].feed, Some(100.0));
         // Without linear limits a retract to the limit is reported with code 23.
         let mut free = MachineConfiguration::default();
-        free.add_axis(Axis::rotary(true, [0.0, 0.0, 1.0], 2, None)).unwrap();
+        free.add_axis(Axis::rotary(true, [0.0, 0.0, 1.0], 2, None))
+            .unwrap();
         let mut c = ProcessingChain::new(Some(MachineSolver::new(&free).unwrap()), "C");
         c.push(Event::RetractAlongToolAxisToLimit);
         assert!(matches!(c.finish()[0], Record::Issue { code: 23, .. }));

@@ -237,7 +237,11 @@ impl Node {
                 right.to_expression()
             ),
             Node::Sign { negative, operand } => {
-                format!("{}{}", if *negative { "-" } else { "+" }, operand.to_expression())
+                format!(
+                    "{}{}",
+                    if *negative { "-" } else { "+" },
+                    operand.to_expression()
+                )
             }
             Node::Not(o) => format!("!{}", o.to_expression()),
             Node::IfThenElse {
@@ -473,7 +477,12 @@ impl Scanner {
         if self.peek().is_some_and(units::starts_unit) {
             let start = self.pos;
             let mut end = start;
-            while self.chars.get(end).copied().is_some_and(units::continues_unit) {
+            while self
+                .chars
+                .get(end)
+                .copied()
+                .is_some_and(units::continues_unit)
+            {
                 end += 1;
             }
             // Longest prefix that is a known spelling; otherwise the letters read are an
@@ -827,7 +836,9 @@ mod tests {
         fn walk(n: &Node, out: &mut Vec<Option<Unit>>) {
             match n {
                 Node::Number { unit, .. } => out.push(*unit),
-                Node::Call { args, .. } | Node::List(args) => args.iter().for_each(|a| walk(a, out)),
+                Node::Call { args, .. } | Node::List(args) => {
+                    args.iter().for_each(|a| walk(a, out))
+                }
                 Node::Binary { left, right, .. } => {
                     walk(left, out);
                     walk(right, out);
@@ -868,7 +879,10 @@ mod tests {
         assert_eq!(units_of("2 ", Unit::In), vec![i]);
         assert_eq!(units_of("1*2 + 3", Unit::In), vec![i, i, i]);
         assert_eq!(units_of("1 * 2 + 3", Unit::In), vec![None, i, i]);
-        assert_eq!(parse("1?2:3", Some(Unit::In)).unwrap_err().0, ExprCode::SyntaxError);
+        assert_eq!(
+            parse("1?2:3", Some(Unit::In)).unwrap_err().0,
+            ExprCode::SyntaxError
+        );
         assert_eq!(parse("2.5?a:b", None).unwrap_err().0, ExprCode::SyntaxError);
         assert_eq!(units_of("2mm*3", Unit::In), vec![Some(Unit::Mm), i]);
         // A group followed by whitespace and a sign takes the unit in every literal.

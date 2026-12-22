@@ -330,19 +330,26 @@ pub fn parse_engine_args(args: &[String]) -> Result<EngineArgs, String> {
             "--interrogationVersion" => e.mode = RunMode::InterrogationVersion,
             "--merge" => e.mode = RunMode::Merge,
             "--encrypt" | "--decrypt" => {
-                e.mode = if a == "--encrypt" { RunMode::Encrypt } else { RunMode::Decrypt };
+                e.mode = if a == "--encrypt" {
+                    RunMode::Encrypt
+                } else {
+                    RunMode::Decrypt
+                };
                 e.password = Some(ops[0].clone());
             }
             "--property" => {
                 e.properties.insert(ops[0].clone(), ops[1].clone());
             }
             "--cascadingProperty" => {
-                e.cascading_properties.insert(ops[0].clone(), ops[1].clone());
+                e.cascading_properties
+                    .insert(ops[0].clone(), ops[1].clone());
             }
             "--properties" => e.properties_file = Some(ops[0].clone()),
             "--sandbox" => e.security = 1000,
             "--security" => {
-                e.security = ops[0].parse().map_err(|_| format!("invalid security level '{}'", ops[0]))?;
+                e.security = ops[0]
+                    .parse()
+                    .map_err(|_| format!("invalid security level '{}'", ops[0]))?;
             }
             "--quiet" => e.verbosity = 0,
             "--time" => e.verbosity = 2,
@@ -353,7 +360,11 @@ pub fn parse_engine_args(args: &[String]) -> Result<EngineArgs, String> {
             "--debugreallyall" => e.verbosity = 7,
             "--timeout" => e.timeout_us = Some(parse_timeout(&ops[0])?),
             "--shorten" => {
-                e.shorten = Some(ops[0].parse().map_err(|_| format!("invalid block count '{}'", ops[0]))?);
+                e.shorten = Some(
+                    ops[0]
+                        .parse()
+                        .map_err(|_| format!("invalid block count '{}'", ops[0]))?,
+                );
             }
             "--allowui" => e.allow_ui = true,
             "--nointeraction" => e.no_interaction = true,
@@ -414,8 +425,8 @@ pub fn merge_property_file(
     explicit: &BTreeMap<String, String>,
     file_json: &str,
 ) -> Result<BTreeMap<String, String>, String> {
-    let v: serde_json::Value =
-        serde_json::from_str(file_json).map_err(|e| format!("the property file does not parse: {e}"))?;
+    let v: serde_json::Value = serde_json::from_str(file_json)
+        .map_err(|e| format!("the property file does not parse: {e}"))?;
     let obj = v
         .as_object()
         .ok_or_else(|| "the property file must hold an object".to_string())?;
@@ -495,7 +506,11 @@ pub fn run_engine(engine: &Path, settings: &PostRunSettings) -> std::io::Result<
     let code = status.code().unwrap_or(exit::FAILURE);
     Ok(PostOutcome {
         exit_code: code,
-        message: if code == 0 { String::new() } else { exit_code_message(code).to_string() },
+        message: if code == 0 {
+            String::new()
+        } else {
+            exit_code_message(code).to_string()
+        },
     })
 }
 
@@ -531,9 +546,26 @@ mod tests {
         assert_eq!(
             command_line(&r),
             [
-                "--allowui", "--locale", "loc.xml", "--property", "programName", "'1001'", "--property",
-                "a", "1", "--sim", "out/p.sim", "--noeditor", "--log", "post.log", "--lang", "de",
-                "--sandbox", "post.cps", "in.cnc", "out.nc"
+                "--allowui",
+                "--locale",
+                "loc.xml",
+                "--property",
+                "programName",
+                "'1001'",
+                "--property",
+                "a",
+                "1",
+                "--sim",
+                "out/p.sim",
+                "--noeditor",
+                "--log",
+                "post.log",
+                "--lang",
+                "de",
+                "--sandbox",
+                "post.cps",
+                "in.cnc",
+                "out.nc"
             ]
         );
     }
@@ -545,8 +577,20 @@ mod tests {
     #[test]
     fn engine_parser() {
         let e = parse_engine_args(&args(&[
-            "--allowui", "--property", "x", "1", "--property", "x", "2", "--sandbox", "--verbose",
-            "--interrogate", "--merge", "c.cps", "i.cnc", "o.nc",
+            "--allowui",
+            "--property",
+            "x",
+            "1",
+            "--property",
+            "x",
+            "2",
+            "--sandbox",
+            "--verbose",
+            "--interrogate",
+            "--merge",
+            "c.cps",
+            "i.cnc",
+            "o.nc",
         ]))
         .unwrap();
         assert_eq!(e.properties["x"], "2");
@@ -590,7 +634,10 @@ mod tests {
         assert_eq!(m["e"], "");
         assert_eq!(m["f"], "");
         assert!(!m.contains_key("machineDefinedFor"));
-        assert_eq!(check_property_values(&m), Err((exit::INIT, "e".to_string())));
+        assert_eq!(
+            check_property_values(&m),
+            Err((exit::INIT, "e".to_string()))
+        );
         assert_eq!(check_property_values(&explicit), Ok(()));
         assert!(merge_property_file(&explicit, "[1]").is_err());
         assert_eq!(property_literal(&serde_json::json!("it's")), "\"it's\"");
@@ -623,7 +670,10 @@ mod tests {
 
     #[test]
     fn exit_messages() {
-        assert_eq!(exit_code_message(0), "post processing failed with an unknown error");
+        assert_eq!(
+            exit_code_message(0),
+            "post processing failed with an unknown error"
+        );
         assert_eq!(exit_code_message(502), "post processing timed out");
         assert_eq!(exit_code_message(-3), exit_code_message(999));
     }

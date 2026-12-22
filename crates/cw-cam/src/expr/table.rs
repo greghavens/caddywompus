@@ -81,7 +81,9 @@ impl Table {
                 revision: self.next_revision,
             },
         );
-        if code.value() <= 2 && value_in_chain(&[self], name).error_code() == Some(ExprCode::Circular) {
+        if code.value() <= 2
+            && value_in_chain(&[self], name).error_code() == Some(ExprCode::Circular)
+        {
             return ExprCode::Circular;
         }
         code
@@ -221,7 +223,9 @@ impl Resolver for ChainResolver<'_> {
     }
 
     fn defines(&self, name: &str) -> bool {
-        self.chain[self.level..].iter().any(|t| t.entries.contains_key(name))
+        self.chain[self.level..]
+            .iter()
+            .any(|t| t.entries.contains_key(name))
     }
 }
 
@@ -272,7 +276,10 @@ mod tests {
         assert_eq!(t.set("PI", "3", ""), ExprCode::Constant);
         assert_eq!(t.value("PI"), Value::Double(std::f64::consts::PI));
         assert_eq!(t.set("loop", "loop + 1", ""), ExprCode::Circular);
-        assert_eq!(t.value("nowhere").error_code(), Some(ExprCode::VariableExists));
+        assert_eq!(
+            t.value("nowhere").error_code(),
+            Some(ExprCode::VariableExists)
+        );
         assert_eq!(t.value("nowhere").missing_symbol_name(), Some("nowhere"));
         // A table entry named Math replaces the library object.
         t.set("s", "sin(0)", "");

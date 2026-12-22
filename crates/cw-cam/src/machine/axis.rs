@@ -100,7 +100,11 @@ pub struct Axis {
 
 fn normalize(v: [f64; 3]) -> [f64; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if l == 0.0 { v } else { [v[0] / l, v[1] / l, v[2] / l] }
+    if l == 0.0 {
+        v
+    } else {
+        [v[0] / l, v[1] / l, v[2] / l]
+    }
 }
 
 impl Axis {
@@ -146,7 +150,14 @@ impl Axis {
     /// A rotary axis.
     #[must_use]
     pub fn rotary(table: bool, vector: [f64; 3], coordinate: i32, range: Option<Range>) -> Self {
-        Axis::new(Actuator::Rotational, table, vector, [0.0; 3], coordinate, range)
+        Axis::new(
+            Actuator::Rotational,
+            table,
+            vector,
+            [0.0; 3],
+            coordinate,
+            range,
+        )
     }
 
     /// Effective axis: the vector for table axes, reversed for head axes.
@@ -399,7 +410,11 @@ pub fn wrap(v: f64, period: f64, range: &Range) -> f64 {
         k += 1.0;
     }
     let w = v + k * period;
-    if range.within(w) { w } else { snap(w, period, range) }
+    if range.within(w) {
+        w
+    } else {
+        snap(w, period, range)
+    }
 }
 
 const RANGE_TOL: f64 = super::range::RANGE_TOLERANCE;
@@ -451,7 +466,10 @@ mod tests {
         assert!(!bad.is_valid());
         assert_eq!(bad.remap_to_range(1.0), Err(ScriptError::InvalidAxis));
         let lin = Axis::linear(0, [1.0, 0.0, 0.0], None);
-        assert_eq!(lin.remap_to_range(1.0), Err(ScriptError::RotationalRequired));
+        assert_eq!(
+            lin.remap_to_range(1.0),
+            Err(ScriptError::RotationalRequired)
+        );
         assert_eq!(lin.remap_to_range_no_exception(1.0), 1.0);
         assert!(!lin.is_cyclic());
     }
@@ -460,7 +478,10 @@ mod tests {
     fn remap_wraps_and_applies_preference() {
         let a = rot(-120.0, 120.0);
         assert!((a.remap_to_range(deg(350.0)).unwrap() - deg(-10.0)).abs() < 1e-12);
-        assert_eq!(a.remap_to_range(deg(180.0)), Err(ScriptError::RotationNotPossible));
+        assert_eq!(
+            a.remap_to_range(deg(180.0)),
+            Err(ScriptError::RotationNotPossible)
+        );
         let mut c = rot(-360.0, 360.0);
         c.preference = Preference::Positive;
         assert!((c.remap_to_range(deg(-10.0)).unwrap() - deg(350.0)).abs() < 1e-12);

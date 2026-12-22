@@ -18,10 +18,10 @@ use crate::enums::{
 use crate::error::{CamError, CamResult};
 use crate::machine::MachineDefinition;
 use crate::model::{DesignModel, EntityRef};
+use crate::params::FloatParameterValueTypes as Fv;
 use crate::params::{
     CamParameters, EditContext, GeometryValue, ParameterDef, ParameterKind, UserDefaults,
 };
-use crate::params::FloatParameterValueTypes as Fv;
 use crate::strategy::{Family, Strategy};
 use crate::tool::{Tool, ToolLibrary};
 use crate::toolpath::Toolpath;
@@ -316,8 +316,18 @@ pub fn operation_parameter_defs() -> Vec<ParameterDef> {
         ParameterDef::length("bottomHeight_offset", "Bottom height", "0"),
         ParameterDef::length("stockToLeave", "Stock to leave", "0"),
         ParameterDef::length("peckDepth", "Peck depth", "0"),
-        ParameterDef::float("tool_feedCutting", "Cutting feed", Fv::LinearVelocityValueType, "1000"),
-        ParameterDef::float("tool_feedPlunge", "Plunge feed", Fv::LinearVelocityValueType, "333"),
+        ParameterDef::float(
+            "tool_feedCutting",
+            "Cutting feed",
+            Fv::LinearVelocityValueType,
+            "1000",
+        ),
+        ParameterDef::float(
+            "tool_feedPlunge",
+            "Plunge feed",
+            Fv::LinearVelocityValueType,
+            "333",
+        ),
         ParameterDef::float(
             "tool_spindleSpeed",
             "Spindle speed",
@@ -345,7 +355,11 @@ pub fn nc_program_parameter_defs() -> Vec<ParameterDef> {
             "DocumentUnit",
         ),
         ParameterDef::string("nc_program_post", "Post", ""),
-        ParameterDef::boolean("nc_program_useMachineConfig", "Use machine configuration", false),
+        ParameterDef::boolean(
+            "nc_program_useMachineConfig",
+            "Use machine configuration",
+            false,
+        ),
         ParameterDef::boolean("nc_program_createInBrowser", "Create in browser", true),
         ParameterDef::string("nc_program_nc_extension", "Extension", ".nc"),
     ]
@@ -429,7 +443,13 @@ impl CamDocument {
         id
     }
 
-    fn blank(&mut self, kind: ObjectKind, name: String, strategy: &str, parameters: CamParameters) -> ObjectId {
+    fn blank(
+        &mut self,
+        kind: ObjectKind,
+        name: String,
+        strategy: &str,
+        parameters: CamParameters,
+    ) -> ObjectId {
         let id = self.alloc();
         let mut parameters = parameters;
         parameters.attach();
@@ -601,7 +621,9 @@ impl CamDocument {
     }
 
     fn collect_ops(&self, id: ObjectId, out: &mut Vec<ObjectId>) {
-        let Some(o) = self.objects.get(&id) else { return };
+        let Some(o) = self.objects.get(&id) else {
+            return;
+        };
         if o.kind == ObjectKind::Operation {
             out.push(id);
         }
@@ -663,9 +685,7 @@ impl CamDocument {
     }
 
     fn all_names(&self) -> impl Iterator<Item = &str> {
-        self.objects
-            .values()
-            .map(|o| o.name.as_str())
+        self.objects.values().map(|o| o.name.as_str())
     }
 
     fn is_name_used(&self, name: &str) -> bool {
@@ -740,7 +760,11 @@ impl CamDocument {
             fixture_enabled: false,
             fixtures: Vec::new(),
             machine: None,
-            parameters: CamParameters::new("setup", setup_parameter_defs(), Some(&self.user_defaults)),
+            parameters: CamParameters::new(
+                "setup",
+                setup_parameter_defs(),
+                Some(&self.user_defaults),
+            ),
             is_using_previous_setup_data: false,
         }
     }
@@ -752,7 +776,12 @@ impl CamDocument {
             input.name.clone()
         };
         let previous = self.setups().last().copied();
-        let id = self.blank(ObjectKind::Setup(input.operation_type), name, "setup", input.parameters);
+        let id = self.blank(
+            ObjectKind::Setup(input.operation_type),
+            name,
+            "setup",
+            input.parameters,
+        );
         let (prev_machine, prev_mode) = match previous.and_then(|p| self.objects.get(&p)) {
             Some(p) if input.is_using_previous_setup_data => {
                 (p.machine, Some(SetupStockModes::PreviousSetupStock))
@@ -822,10 +851,19 @@ impl CamDocument {
                 _ => return Err(bad(format!("object {s} is not an ungrouped setup"))),
             }
         }
-        let name = if name.is_empty() { self.next_default_name("setupgroup", "Setup Group") } else { name.to_string() };
+        let name = if name.is_empty() {
+            self.next_default_name("setupgroup", "Setup Group")
+        } else {
+            name.to_string()
+        };
         let machine = self.store_machine(machine);
         let params = CamParameters::new("setup", setup_parameter_defs(), Some(&self.user_defaults));
-        let g = self.blank(ObjectKind::SetupGroup(operation_type), name, "setupgroup", params);
+        let g = self.blank(
+            ObjectKind::SetupGroup(operation_type),
+            name,
+            "setupgroup",
+            params,
+        );
         let pos = setups
             .iter()
             .filter_map(|s| self.roots.iter().position(|r| r == s))
@@ -920,7 +958,11 @@ impl CamDocument {
         {
             return Err(bad(format!("a folder named '{name}' already exists")));
         }
-        let name = if name.is_empty() { self.next_default_name("folder", "Folder") } else { name.to_string() };
+        let name = if name.is_empty() {
+            self.next_default_name("folder", "Folder")
+        } else {
+            name.to_string()
+        };
         let params = CamParameters::new("folder", Vec::new(), None);
         let id = self.blank(ObjectKind::Folder, name, "folder", params);
         self.attach_child(container, id, None);
@@ -931,9 +973,18 @@ impl CamDocument {
     ///
     /// # Errors
     /// Code 3 when the target is not a container.
-    pub fn add_pattern(&mut self, container: ObjectId, name: &str, instances: u32) -> CamResult<ObjectId> {
+    pub fn add_pattern(
+        &mut self,
+        container: ObjectId,
+        name: &str,
+        instances: u32,
+    ) -> CamResult<ObjectId> {
         self.check_container(container)?;
-        let name = if name.is_empty() { self.next_default_name("pattern", "Pattern") } else { name.to_string() };
+        let name = if name.is_empty() {
+            self.next_default_name("pattern", "Pattern")
+        } else {
+            name.to_string()
+        };
         let params = CamParameters::new("pattern", Vec::new(), None);
         let id = self.blank(ObjectKind::Pattern, name, "pattern", params);
         self.objects.get_mut(&id).expect("new").pattern_instances = instances.max(1);
@@ -958,14 +1009,21 @@ impl CamDocument {
         }
         let name = match t {
             CAMAdditiveContainerTypes::SupportCAMAdditiveContainerType => "Supports",
-            CAMAdditiveContainerTypes::OptimizedOrientationCAMAdditiveContainerType => "Orientations",
+            CAMAdditiveContainerTypes::OptimizedOrientationCAMAdditiveContainerType => {
+                "Orientations"
+            }
             CAMAdditiveContainerTypes::BodyPresetCAMAdditiveContainerType => "Body presets",
             CAMAdditiveContainerTypes::AdditiveProcessSimulationCAMAdditiveContainerType => {
                 "Process simulation"
             }
         };
         let params = CamParameters::new("container", Vec::new(), None);
-        let id = self.blank(ObjectKind::AdditiveContainer(t), name.to_string(), "container", params);
+        let id = self.blank(
+            ObjectKind::AdditiveContainer(t),
+            name.to_string(),
+            "container",
+            params,
+        );
         self.attach_child(setup, id, None);
         Ok(id)
     }
@@ -1000,7 +1058,11 @@ impl CamDocument {
         }
         Ok(OperationInput {
             strategy: s,
-            parameters: CamParameters::new(s.name, operation_parameter_defs(), Some(&self.user_defaults)),
+            parameters: CamParameters::new(
+                s.name,
+                operation_parameter_defs(),
+                Some(&self.user_defaults),
+            ),
             tool: None,
             tool_preset_id: None,
             reference_tool: None,
@@ -1023,14 +1085,20 @@ impl CamDocument {
         let target = self.object(container)?.kind;
         if !matches!(
             target,
-            ObjectKind::Setup(_) | ObjectKind::Folder | ObjectKind::Pattern | ObjectKind::AdditiveContainer(_)
+            ObjectKind::Setup(_)
+                | ObjectKind::Folder
+                | ObjectKind::Pattern
+                | ObjectKind::AdditiveContainer(_)
         ) {
             return Err(bad("operations go into a setup, folder or pattern"));
         }
         let setup_type = self
             .setup_type_of(container)
             .ok_or_else(|| bad("the container is not inside a setup"))?;
-        if !input.strategy.is_allowed_in(setup_type, self.additive_ready(container)) {
+        if !input
+            .strategy
+            .is_allowed_in(setup_type, self.additive_ready(container))
+        {
             return Err(bad(format!(
                 "strategy '{}' is not allowed in this kind of setup",
                 input.strategy.name
@@ -1050,7 +1118,12 @@ impl CamDocument {
         } else {
             input.display_name.clone()
         };
-        let id = self.blank(ObjectKind::Operation, name, input.strategy.name, input.parameters);
+        let id = self.blank(
+            ObjectKind::Operation,
+            name,
+            input.strategy.name,
+            input.parameters,
+        );
         if let Some(t) = &input.tool {
             self.remember_tool(t);
         }
@@ -1080,7 +1153,10 @@ impl CamDocument {
         let t = self
             .setup_type_of(container)
             .ok_or_else(|| bad("the container is not inside a setup"))?;
-        Ok(crate::strategy::compatible_strategies(t, self.additive_ready(container)))
+        Ok(crate::strategy::compatible_strategies(
+            t,
+            self.additive_ready(container),
+        ))
     }
 
     fn remember_tool(&mut self, t: &Tool) {
@@ -1116,7 +1192,10 @@ impl CamDocument {
     pub fn set_tool_preset_id(&mut self, id: ObjectId, preset: &str) -> CamResult<()> {
         self.require_operation(id)?;
         let o = self.object_mut(id)?;
-        let tool = o.tool.clone().ok_or_else(|| bad("the operation has no tool"))?;
+        let tool = o
+            .tool
+            .clone()
+            .ok_or_else(|| bad("the operation has no tool"))?;
         if preset.is_empty() || tool.preset_by_id(preset).is_none() {
             return Err(bad("the preset is not one of the tool's presets"));
         }
@@ -1169,11 +1248,19 @@ impl CamDocument {
     ///
     /// # Errors
     /// The parameter setter's code 3 checks.
-    pub fn set_parameter_expression(&mut self, id: ObjectId, name: &str, expression: &str) -> CamResult<()> {
+    pub fn set_parameter_expression(
+        &mut self,
+        id: ObjectId,
+        name: &str,
+        expression: &str,
+    ) -> CamResult<()> {
         let protected = self.is_effectively_protected(id);
         let parents = self.parent_tables(id);
         let parent_refs: Vec<&crate::expr::table::Table> = parents.iter().collect();
-        let o = self.objects.get_mut(&id).ok_or_else(|| bad("unknown object"))?;
+        let o = self
+            .objects
+            .get_mut(&id)
+            .ok_or_else(|| bad("unknown object"))?;
         let r = o.parameters.set_expression(
             name,
             expression,
@@ -1182,7 +1269,11 @@ impl CamDocument {
                 parents: &parent_refs,
             },
         );
-        if r.is_ok() || o.parameters.item_by_name(name).is_some_and(|p| p.expression() == expression) {
+        if r.is_ok()
+            || o.parameters
+                .item_by_name(name)
+                .is_some_and(|p| p.expression() == expression)
+        {
             o.valid = false;
         }
         r
@@ -1215,7 +1306,9 @@ impl CamDocument {
         self.check_flag_target(id)?;
         let body_preset = std::iter::once(id).chain(self.ancestors(id)).any(|i| {
             self.objects[&i].kind
-                == ObjectKind::AdditiveContainer(CAMAdditiveContainerTypes::BodyPresetCAMAdditiveContainerType)
+                == ObjectKind::AdditiveContainer(
+                    CAMAdditiveContainerTypes::BodyPresetCAMAdditiveContainerType,
+                )
         });
         if body_preset {
             return Err(bad("body presets cannot be protected"));
@@ -1227,10 +1320,14 @@ impl CamDocument {
     /// Whether the object can be suppressed (`isSuppressible`).
     #[must_use]
     pub fn is_suppressible(&self, id: ObjectId) -> bool {
-        let Some(o) = self.objects.get(&id) else { return false };
+        let Some(o) = self.objects.get(&id) else {
+            return false;
+        };
         match o.kind {
             ObjectKind::NcProgram | ObjectKind::Setup(OperationTypes::AdditiveOperation) => false,
-            ObjectKind::Operation => Strategy::from_name(&o.strategy).is_ok_and(|s| s.is_suppressible()),
+            ObjectKind::Operation => {
+                Strategy::from_name(&o.strategy).is_ok_and(|s| s.is_suppressible())
+            }
             _ => true,
         }
     }
@@ -1317,7 +1414,11 @@ impl CamDocument {
         let mut doomed = Vec::new();
         self.subtree(id, &mut doomed);
         if let Some(p) = self.objects[&id].parent {
-            self.objects.get_mut(&p).expect("parent").children.retain(|c| *c != id);
+            self.objects
+                .get_mut(&p)
+                .expect("parent")
+                .children
+                .retain(|c| *c != id);
         }
         self.roots.retain(|r| *r != id);
         self.nc_programs.retain(|r| *r != id);
@@ -1343,7 +1444,12 @@ impl CamDocument {
     }
 
     /// Where an object would go relative to `anchor` (before/after) or into a container.
-    fn placement(&self, id: ObjectId, anchor: ObjectId, how: Place) -> CamResult<(Option<ObjectId>, usize)> {
+    fn placement(
+        &self,
+        id: ObjectId,
+        anchor: ObjectId,
+        how: Place,
+    ) -> CamResult<(Option<ObjectId>, usize)> {
         let moving = self.object(id)?.kind;
         let (parent, index) = match how {
             Place::Into => {
@@ -1356,20 +1462,27 @@ impl CamDocument {
                     Some(p) => &self.objects[&p].children,
                     None => &self.roots,
                 };
-                let i = siblings.iter().position(|s| *s == anchor).unwrap_or(siblings.len());
+                let i = siblings
+                    .iter()
+                    .position(|s| *s == anchor)
+                    .unwrap_or(siblings.len());
                 (a.parent, if how == Place::After { i + 1 } else { i })
             }
         };
         match (moving, parent) {
             (ObjectKind::Setup(_), None) => {}
-            (ObjectKind::Setup(_), Some(p)) if matches!(self.objects[&p].kind, ObjectKind::SetupGroup(_)) => {}
+            (ObjectKind::Setup(_), Some(p))
+                if matches!(self.objects[&p].kind, ObjectKind::SetupGroup(_)) => {}
             (ObjectKind::Setup(_) | ObjectKind::SetupGroup(_), _) => {
                 return Err(bad("a setup cannot be placed inside another object"));
             }
             (_, None) => return Err(bad("only setups can be placed at the top level")),
             (_, Some(p)) => {
                 let pk = self.objects[&p].kind;
-                if !matches!(pk, ObjectKind::Setup(_) | ObjectKind::Folder | ObjectKind::Pattern) {
+                if !matches!(
+                    pk,
+                    ObjectKind::Setup(_) | ObjectKind::Folder | ObjectKind::Pattern
+                ) {
                     return Err(bad("the target is not a setup, folder or pattern"));
                 }
                 // No moving a container into itself.
@@ -1470,7 +1583,11 @@ impl CamDocument {
         for c in src.children {
             let nc = self.clone_subtree(c, map);
             self.objects.get_mut(&nc).expect("copy").parent = Some(new_id);
-            self.objects.get_mut(&new_id).expect("copy").children.push(nc);
+            self.objects
+                .get_mut(&new_id)
+                .expect("copy")
+                .children
+                .push(nc);
         }
         new_id
     }
@@ -1539,7 +1656,11 @@ impl CamDocument {
     #[must_use]
     pub fn create_nc_program_input(&self) -> NcProgramInput {
         NcProgramInput {
-            parameters: CamParameters::new("ncprogram", nc_program_parameter_defs(), Some(&self.user_defaults)),
+            parameters: CamParameters::new(
+                "ncprogram",
+                nc_program_parameter_defs(),
+                Some(&self.user_defaults),
+            ),
             operations: Vec::new(),
             display_name: String::new(),
         }
@@ -1588,7 +1709,10 @@ impl CamDocument {
     /// The first NC program with that name in order.
     #[must_use]
     pub fn nc_program_by_name(&self, name: &str) -> Option<ObjectId> {
-        self.nc_programs.iter().copied().find(|n| self.objects[n].name == name)
+        self.nc_programs
+            .iter()
+            .copied()
+            .find(|n| self.objects[n].name == name)
     }
 
     /// The operations an NC program posts: its operations and containers expanded, minus
@@ -1604,7 +1728,8 @@ impl CamDocument {
         }
         let mut ops = self.expand(&o.nc_operations);
         ops.retain(|op| {
-            !self.is_effectively_suppressed(*op) && self.operation_state(*op).ok() == Some(OperationStates::IsValidOperationState)
+            !self.is_effectively_suppressed(*op)
+                && self.operation_state(*op).ok() == Some(OperationStates::IsValidOperationState)
         });
         if o.parameters.boolean("nc_program_orderByTool", &[]) == Some(true) {
             let mut order: Vec<Option<String>> = Vec::new();
@@ -1670,7 +1795,9 @@ impl CamDocument {
     /// Toolpath present and not invalidated (`isToolpathValid`).
     #[must_use]
     pub fn is_toolpath_valid(&self, id: ObjectId) -> bool {
-        self.objects.get(&id).is_some_and(|o| o.toolpath.is_some() && o.valid)
+        self.objects
+            .get(&id)
+            .is_some_and(|o| o.toolpath.is_some() && o.valid)
     }
 
     /// `CAM.generateToolpath`: an empty argument is refused, so is a single protected object
@@ -1706,7 +1833,11 @@ impl CamDocument {
 
     /// `CAM.generateAllToolpaths`; `skip_valid` regenerates only operations that are not
     /// valid.
-    pub fn generate_all_toolpaths(&mut self, skip_valid: bool, model: &dyn DesignModel) -> GenerateToolpathFuture {
+    pub fn generate_all_toolpaths(
+        &mut self,
+        skip_valid: bool,
+        model: &dyn DesignModel,
+    ) -> GenerateToolpathFuture {
         let ops = self.all_operations(None);
         let done = self.run_generation(&ops, skip_valid, model);
         GenerateToolpathFuture {
@@ -1717,7 +1848,12 @@ impl CamDocument {
         }
     }
 
-    fn run_generation(&mut self, ops: &[ObjectId], skip_valid: bool, model: &dyn DesignModel) -> usize {
+    fn run_generation(
+        &mut self,
+        ops: &[ObjectId],
+        skip_valid: bool,
+        model: &dyn DesignModel,
+    ) -> usize {
         self.check_validity(model);
         self.generate_ids(ops, skip_valid, model);
         ops.len()
@@ -1726,7 +1862,12 @@ impl CamDocument {
     /// The kernel generation pass over ids: unknown ids are skipped; each found object is
     /// stamped with the current counter and generated; the counter is incremented after the
     /// pass. Returns true when any object reported success.
-    pub fn generate_ids(&mut self, ids: &[ObjectId], skip_valid: bool, model: &dyn DesignModel) -> bool {
+    pub fn generate_ids(
+        &mut self,
+        ids: &[ObjectId],
+        skip_valid: bool,
+        model: &dyn DesignModel,
+    ) -> bool {
         let mut any = false;
         for &id in ids {
             if !self.objects.contains_key(&id) {
@@ -1763,7 +1904,8 @@ impl CamDocument {
         let result = if strategy.family == Family::Additive {
             Ok(Toolpath::default())
         } else {
-            self.generation_input(id, strategy, model).and_then(|i| generate(&i).map_err(|e| e.to_string()))
+            self.generation_input(id, strategy, model)
+                .and_then(|i| generate(&i).map_err(|e| e.to_string()))
         };
         let revision = model.revision();
         let o = self.objects.get_mut(&id).expect("found");
@@ -1784,7 +1926,12 @@ impl CamDocument {
         }
     }
 
-    fn generation_input(&mut self, id: ObjectId, strategy: Strategy, model: &dyn DesignModel) -> Result<GenerationInput, String> {
+    fn generation_input(
+        &mut self,
+        id: ObjectId,
+        strategy: Strategy,
+        model: &dyn DesignModel,
+    ) -> Result<GenerationInput, String> {
         let setup = self
             .parent_setup(id)
             .ok()
@@ -1888,10 +2035,9 @@ impl CamDocument {
             self.object(i)?;
         }
         self.check_validity(model);
-        Ok(self
-            .expand(ids)
-            .iter()
-            .all(|op| self.operation_state(*op).ok() == Some(OperationStates::IsValidOperationState)))
+        Ok(self.expand(ids).iter().all(|op| {
+            self.operation_state(*op).ok() == Some(OperationStates::IsValidOperationState)
+        }))
     }
 
     /// `CAM.getMachiningTime`. The feed scale, rapid feed and tool change time arguments do
@@ -1912,9 +2058,11 @@ impl CamDocument {
         _tool_change_time: f64,
     ) -> CamResult<MachiningTime> {
         let mut ops: Vec<(ObjectId, u32)> = Vec::new();
-        let nc_selected = ids
-            .iter()
-            .any(|i| self.objects.get(i).is_some_and(|o| o.kind == ObjectKind::NcProgram));
+        let nc_selected = ids.iter().any(|i| {
+            self.objects
+                .get(i)
+                .is_some_and(|o| o.kind == ObjectKind::NcProgram)
+        });
         for &sel in ids {
             let o = self.object(sel)?;
             let roots: Vec<ObjectId> = if o.kind == ObjectKind::NcProgram {
@@ -1929,7 +2077,11 @@ impl CamDocument {
                     if ops.iter().any(|(x, _)| *x == op) {
                         continue;
                     }
-                    let instances = if nc_selected { 1 } else { self.instances_below(op, r) };
+                    let instances = if nc_selected {
+                        1
+                    } else {
+                        self.instances_below(op, r)
+                    };
                     ops.push((op, instances));
                 }
             }
@@ -1990,13 +2142,18 @@ mod tests {
     use crate::tool::ToolType;
 
     fn machine(capability: &str) -> MachineDefinition {
-        let text = crate::machine::mch::tests::SAMPLE.replace("[\"milling\"]", &format!("[\"{capability}\"]"));
+        let text = crate::machine::mch::tests::SAMPLE
+            .replace("[\"milling\"]", &format!("[\"{capability}\"]"));
         MachineDefinition::from_json_text(&text).unwrap()
     }
 
     fn doc_with_box() -> (CamDocument, InMemoryModel, ObjectId) {
         let mut model = InMemoryModel::new();
-        let body = model.add_box_body("body", Point3::new(0.0, 0.0, 0.0), Point3::new(10.0, 6.0, 2.0));
+        let body = model.add_box_body(
+            "body",
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(10.0, 6.0, 2.0),
+        );
         let mut doc = CamDocument::new();
         let mut input = doc.create_setup_input(OperationTypes::MillingOperation);
         input.models = vec![body];
@@ -2004,7 +2161,12 @@ mod tests {
         (doc, model, setup)
     }
 
-    fn op(doc: &mut CamDocument, container: ObjectId, strategy: &str, model: &InMemoryModel) -> ObjectId {
+    fn op(
+        doc: &mut CamDocument,
+        container: ObjectId,
+        strategy: &str,
+        model: &InMemoryModel,
+    ) -> ObjectId {
         let input = doc.create_operation_input(strategy).unwrap();
         doc.add_operation(container, input, model).unwrap()
     }
@@ -2013,10 +2175,14 @@ mod tests {
     fn default_names_use_titles_and_a_counter_that_only_goes_up() {
         let (mut doc, model, s1) = doc_with_box();
         assert_eq!(doc.object(s1).unwrap().name, "Setup1");
-        let s2 = doc.add_setup(doc.create_setup_input(OperationTypes::MillingOperation)).unwrap();
+        let s2 = doc
+            .add_setup(doc.create_setup_input(OperationTypes::MillingOperation))
+            .unwrap();
         assert_eq!(doc.object(s2).unwrap().name, "Setup2");
         doc.delete(s1).unwrap();
-        let s3 = doc.add_setup(doc.create_setup_input(OperationTypes::MillingOperation)).unwrap();
+        let s3 = doc
+            .add_setup(doc.create_setup_input(OperationTypes::MillingOperation))
+            .unwrap();
         assert_eq!(doc.object(s3).unwrap().name, "Setup3");
         let a = op(&mut doc, s2, "adaptive2d", &model);
         assert_eq!(doc.object(a).unwrap().name, "2D Adaptive Roughing1");
@@ -2068,18 +2234,33 @@ mod tests {
         let mut input = doc.create_setup_input(OperationTypes::MillingOperation);
         input.is_using_previous_setup_data = true;
         let s3 = doc.add_setup(input).unwrap();
-        assert_eq!(doc.all_machines().len(), 1, "a shared stored machine is one entry");
+        assert_eq!(
+            doc.all_machines().len(),
+            1,
+            "a shared stored machine is one entry"
+        );
         assert!(doc.machine(s3).is_some());
-        assert_eq!(doc.object(s3).unwrap().stock_mode, SetupStockModes::PreviousSetupStock);
+        assert_eq!(
+            doc.object(s3).unwrap().stock_mode,
+            SetupStockModes::PreviousSetupStock
+        );
 
         let g = doc
-            .add_setup_group("", OperationTypes::MillingOperation, &[s1, s2], Some(machine("milling")))
+            .add_setup_group(
+                "",
+                OperationTypes::MillingOperation,
+                &[s1, s2],
+                Some(machine("milling")),
+            )
             .unwrap();
         assert_eq!(doc.object(g).unwrap().name, "Setup Group1");
         assert_eq!(doc.all_machines().len(), 2);
         assert_eq!(doc.setups(), [s1, s2, s3]);
         assert_eq!(doc.parent_setup(s1).unwrap(), Some(s1));
-        assert_eq!(doc.parent_setup(g).unwrap_err().code, ErrorCode::InternalValidation);
+        assert_eq!(
+            doc.parent_setup(g).unwrap_err().code,
+            ErrorCode::InternalValidation
+        );
         let nc = doc.add_nc_program(doc.create_nc_program_input()).unwrap();
         assert_eq!(doc.parent_setup(nc).unwrap(), None);
         assert!(!doc.setup_group_add_setup(g, s3));
@@ -2091,27 +2272,49 @@ mod tests {
     fn creation_checks() {
         let (mut doc, model, s) = doc_with_box();
         doc.add_folder(s, "F").unwrap();
-        assert_eq!(doc.add_folder(s, "F").unwrap_err().code, ErrorCode::BadApiCall);
+        assert_eq!(
+            doc.add_folder(s, "F").unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
         let input = doc.create_operation_input("turning_face").unwrap();
-        assert_eq!(doc.add_operation(s, input, &model).unwrap_err().code, ErrorCode::BadApiCall);
+        assert_eq!(
+            doc.add_operation(s, input, &model).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
         assert!(doc.create_operation_input("folder").is_err());
 
         let additive = doc.create_setup_input(OperationTypes::AdditiveOperation);
-        assert_eq!(doc.add_setup(additive).unwrap_err().code, ErrorCode::BadApiCall);
+        assert_eq!(
+            doc.add_setup(additive).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
         let mut plain = doc.create_setup_input(OperationTypes::AdditiveOperation);
         plain.machine = Some(machine("milling"));
         let not_ready = doc.add_setup(plain).unwrap();
-        let names: Vec<&str> = doc.compatible_strategies(not_ready).unwrap().iter().map(|s| s.name).collect();
+        let names: Vec<&str> = doc
+            .compatible_strategies(not_ready)
+            .unwrap()
+            .iter()
+            .map(|s| s.name)
+            .collect();
         assert_eq!(names, ["feature_construction"]);
         let mut am = doc.create_setup_input(OperationTypes::AdditiveOperation);
         am.machine = Some(machine("additive"));
         let ready = doc.add_setup(am).unwrap();
-        assert!(doc.compatible_strategies(ready).unwrap().iter().any(|s| s.name == "bar_support"));
+        assert!(
+            doc.compatible_strategies(ready)
+                .unwrap()
+                .iter()
+                .any(|s| s.name == "bar_support")
+        );
         let arrange = op(&mut doc, ready, "additive_arrange", &model);
         assert_eq!(doc.object(arrange).unwrap().name, "Additive Arrange");
         // Additive setups come with their body-preset and process-simulation containers.
         let preset = doc
-            .additive_container_by_type(ready, CAMAdditiveContainerTypes::BodyPresetCAMAdditiveContainerType)
+            .additive_container_by_type(
+                ready,
+                CAMAdditiveContainerTypes::BodyPresetCAMAdditiveContainerType,
+            )
             .unwrap()
             .unwrap();
         assert_eq!(doc.delete(preset).unwrap_err().code, ErrorCode::BadApiCall);
@@ -2123,9 +2326,19 @@ mod tests {
         let f = op(&mut doc, s, "face", &model);
         doc.generate_toolpath(&[f], &model).unwrap();
         assert!(doc.is_toolpath_valid(f));
-        let e = doc.set_parameter_expression(f, "stepover", "1 +").unwrap_err();
+        let e = doc
+            .set_parameter_expression(f, "stepover", "1 +")
+            .unwrap_err();
         assert_eq!(e.code, ErrorCode::BadApiCall);
-        assert_eq!(doc.object(f).unwrap().parameters.item_by_name("stepover").unwrap().expression(), "1 +");
+        assert_eq!(
+            doc.object(f)
+                .unwrap()
+                .parameters
+                .item_by_name("stepover")
+                .unwrap()
+                .expression(),
+            "1 +"
+        );
         assert!(!doc.is_toolpath_valid(f));
     }
 
@@ -2134,10 +2347,19 @@ mod tests {
         let (mut doc, mut model, s) = doc_with_box();
         let f = op(&mut doc, s, "face", &model);
         let p = op(&mut doc, s, "pocket2d", &model);
-        assert_eq!(doc.generate_toolpath(&[], &model).unwrap_err().code, ErrorCode::BadApiCall);
+        assert_eq!(
+            doc.generate_toolpath(&[], &model).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
         doc.set_protected(p, true).unwrap();
-        assert_eq!(doc.generate_toolpath(&[p], &model).unwrap_err().code, ErrorCode::BadApiCall);
-        assert_eq!(doc.generate_toolpath(&[f, p], &model).unwrap_err().code, ErrorCode::BadApiCall);
+        assert_eq!(
+            doc.generate_toolpath(&[p], &model).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
+        assert_eq!(
+            doc.generate_toolpath(&[f, p], &model).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
         // Through the setup the protected operation is skipped and the call succeeds.
         let before = doc.generation_counter;
         let fut = doc.generate_toolpath(&[s], &model).unwrap();
@@ -2146,12 +2368,25 @@ mod tests {
         assert_eq!(doc.generation_counter, before + 1);
         assert!(doc.is_toolpath_valid(f));
         assert!(doc.toolpath(p).is_none());
-        assert_eq!(doc.operation_state(f).unwrap(), OperationStates::IsValidOperationState);
-        assert_eq!(doc.operation_state(p).unwrap(), OperationStates::NoToolpathOperationState);
+        assert_eq!(
+            doc.operation_state(f).unwrap(),
+            OperationStates::IsValidOperationState
+        );
+        assert_eq!(
+            doc.operation_state(p).unwrap(),
+            OperationStates::NoToolpathOperationState
+        );
         // A design change invalidates generated toolpaths.
-        model.add_box_body("other", Point3::new(20.0, 0.0, 0.0), Point3::new(21.0, 1.0, 1.0));
+        model.add_box_body(
+            "other",
+            Point3::new(20.0, 0.0, 0.0),
+            Point3::new(21.0, 1.0, 1.0),
+        );
         assert!(!doc.check_toolpath(&[f], &model).unwrap());
-        assert_eq!(doc.operation_state(f).unwrap(), OperationStates::IsInvalidOperationState);
+        assert_eq!(
+            doc.operation_state(f).unwrap(),
+            OperationStates::IsInvalidOperationState
+        );
         let fut = doc.generate_all_toolpaths(true, &model);
         assert_eq!(fut.number_of_operations(), 2);
         assert!(doc.check_toolpath(&[f], &model).unwrap());
@@ -2159,13 +2394,18 @@ mod tests {
         assert!(doc.toolpath(f).is_none());
         // Suppressed operations are reported as such.
         doc.set_suppressed(f, true).unwrap();
-        assert_eq!(doc.operation_state(f).unwrap(), OperationStates::SuppressedOperationState);
+        assert_eq!(
+            doc.operation_state(f).unwrap(),
+            OperationStates::SuppressedOperationState
+        );
     }
 
     #[test]
     fn moves_copies_and_deletes() {
         let (mut doc, model, s) = doc_with_box();
-        let s2 = doc.add_setup(doc.create_setup_input(OperationTypes::MillingOperation)).unwrap();
+        let s2 = doc
+            .add_setup(doc.create_setup_input(OperationTypes::MillingOperation))
+            .unwrap();
         let folder = doc.add_folder(s, "F").unwrap();
         let f = op(&mut doc, s, "face", &model);
         let c = op(&mut doc, s, "contour2d", &model);
@@ -2174,8 +2414,14 @@ mod tests {
         assert_eq!(doc.parent(f).unwrap(), Some(folder));
         doc.move_before(c, folder).unwrap();
         assert_eq!(doc.children(s).unwrap(), [c, folder]);
-        assert_eq!(doc.move_into(s2, folder).unwrap_err().code, ErrorCode::BadApiCall);
-        assert_eq!(doc.move_into(folder, folder).unwrap_err().code, ErrorCode::BadApiCall);
+        assert_eq!(
+            doc.move_into(s2, folder).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
+        assert_eq!(
+            doc.move_into(folder, folder).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
         let copy = doc.copy_into(folder, s2).unwrap();
         assert_eq!(doc.all_operations(Some(copy)).len(), 1);
         assert_ne!(doc.all_operations(Some(copy))[0], f);
@@ -2190,7 +2436,8 @@ mod tests {
     #[test]
     fn nc_program_takes_setup_program_name_and_orders_by_tool() {
         let (mut doc, model, s) = doc_with_box();
-        doc.set_parameter_expression(s, "job_programName", "'4711'").unwrap();
+        doc.set_parameter_expression(s, "job_programName", "'4711'")
+            .unwrap();
         let mut t1 = Tool::new("t1", ToolType::FlatEndMill);
         t1.number = 1;
         let mut t2 = Tool::new("t2", ToolType::FlatEndMill);
@@ -2207,9 +2454,13 @@ mod tests {
         input.operations = vec![s];
         let nc = doc.add_nc_program(input).unwrap();
         let p = &doc.object(nc).unwrap().parameters;
-        assert_eq!(p.item_by_name("nc_program_name").unwrap().expression(), "'4711'");
+        assert_eq!(
+            p.item_by_name("nc_program_name").unwrap().expression(),
+            "'4711'"
+        );
         assert_eq!(doc.nc_program_filtered_operations(nc).unwrap(), [a, b, c]);
-        doc.set_parameter_expression(nc, "nc_program_orderByTool", "true").unwrap();
+        doc.set_parameter_expression(nc, "nc_program_orderByTool", "true")
+            .unwrap();
         assert_eq!(doc.nc_program_filtered_operations(nc).unwrap(), [a, c, b]);
         let second = doc.add_nc_program(doc.create_nc_program_input()).unwrap();
         doc.set_name(second, "NCProgram1").unwrap();
@@ -2241,13 +2492,18 @@ mod tests {
         doc.object_mut(s).unwrap().machine = id;
         let fast = doc.machining_time(&[f], 9.0, 9.0, 9.0).unwrap();
         assert!((fast.total_feed_time * 2.0 - once.total_feed_time).abs() < 1e-9);
-        assert_eq!(doc.machining_time(&[], 1.0, 1.0, 1.0).unwrap_err().code, ErrorCode::BadApiCall);
+        assert_eq!(
+            doc.machining_time(&[], 1.0, 1.0, 1.0).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
     }
 
     #[test]
     fn setup_events() {
         let (mut doc, _model, s1) = doc_with_box();
-        let s2 = doc.add_setup(doc.create_setup_input(OperationTypes::MillingOperation)).unwrap();
+        let s2 = doc
+            .add_setup(doc.create_setup_input(OperationTypes::MillingOperation))
+            .unwrap();
         doc.activate(s1).unwrap();
         doc.activate(s2).unwrap();
         doc.delete(s2).unwrap();
@@ -2255,7 +2511,17 @@ mod tests {
         use SetupEventKind as K;
         assert_eq!(
             kinds,
-            [K::Created, K::Created, K::Activating, K::Activated, K::Deactivating, K::Deactivated, K::Activating, K::Activated, K::Destroying]
+            [
+                K::Created,
+                K::Created,
+                K::Activating,
+                K::Activated,
+                K::Deactivating,
+                K::Deactivated,
+                K::Activating,
+                K::Activated,
+                K::Destroying
+            ]
         );
         assert_eq!(doc.active(), None);
     }

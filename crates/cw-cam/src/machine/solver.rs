@@ -42,9 +42,9 @@ pub enum SolveError {
 impl std::fmt::Display for SolveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SolveError::UnsupportedMachine => {
-                f.write_str("the solver failed, probably because the machine's linear axes are not independent")
-            }
+            SolveError::UnsupportedMachine => f.write_str(
+                "the solver failed, probably because the machine's linear axes are not independent",
+            ),
             SolveError::Orientation(e) => write!(f, "the solver failed: {e}"),
             SolveError::NotFinite => {
                 f.write_str("the solver failed: the linear axes cannot reach the position")
@@ -151,7 +151,11 @@ impl MachineSolver {
             .map(|((name, part_id), a)| AxisLimit {
                 name,
                 part_id,
-                range: if a.is_cyclic() { Range::default() } else { a.range },
+                range: if a.is_cyclic() {
+                    Range::default()
+                } else {
+                    a.range
+                },
             })
             .collect()
     }
@@ -171,7 +175,10 @@ impl MachineSolver {
     #[must_use]
     pub fn forward(&self, l: &[f64], r: &[f64]) -> [f64; 3] {
         let turn = |p: [f64; 3], a: &Axis, ang: f64| {
-            add(rotate(sub(p, a.offset), unit(a.effective_axis()), ang), a.offset)
+            add(
+                rotate(sub(p, a.offset), unit(a.effective_axis()), ang),
+                a.offset,
+            )
         };
         let mut p = self.tool_tip;
         for (a, ang) in self.rotary.iter().zip(r).filter(|(a, _)| !a.table) {
@@ -225,7 +232,11 @@ impl MachineSolver {
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 fn unit(a: [f64; 3]) -> [f64; 3] {
@@ -240,7 +251,11 @@ fn solve3(c: [[f64; 3]; 3], b: [f64; 3]) -> [f64; 3] {
             + c2[0] * (a[1] * b2[2] - a[2] * b2[1])
     };
     let d = det(c[0], c[1], c[2]);
-    [det(b, c[1], c[2]) / d, det(c[0], b, c[2]) / d, det(c[0], c[1], b) / d]
+    [
+        det(b, c[1], c[2]) / d,
+        det(c[0], b, c[2]) / d,
+        det(c[0], c[1], b) / d,
+    ]
 }
 
 #[cfg(test)]
@@ -253,8 +268,12 @@ mod tests {
         for c in 0..3 {
             let mut v = [0.0; 3];
             v[c as usize] = 1.0;
-            m.add_axis(Axis::linear(c, v, Some(Range::new(-100.0, 100.0, Actuator::Linear))))
-                .unwrap();
+            m.add_axis(Axis::linear(
+                c,
+                v,
+                Some(Range::new(-100.0, 100.0, Actuator::Linear)),
+            ))
+            .unwrap();
         }
         m
     }
@@ -316,7 +335,10 @@ mod tests {
         m.add_axis(Axis::linear(1, [1.0, 0.0, 0.0], None)).unwrap();
         m.add_axis(Axis::linear(2, [0.0, 0.0, 1.0], None)).unwrap();
         let s = MachineSolver::new(&m).unwrap();
-        assert_eq!(s.solve([1.0, 1.0, 1.0], &[]).unwrap_err(), SolveError::NotFinite);
+        assert_eq!(
+            s.solve([1.0, 1.0, 1.0], &[]).unwrap_err(),
+            SolveError::NotFinite
+        );
     }
 
     #[test]
@@ -324,7 +346,8 @@ mod tests {
         let mut m = MachineConfiguration::empty();
         m.add_axis(Axis::linear(0, [1.0, 0.0, 0.0], None)).unwrap();
         m.add_axis(Axis::linear(2, [0.0, 0.0, 1.0], None)).unwrap();
-        m.add_axis(Axis::rotary(true, [0.0, 0.0, 1.0], 2, None)).unwrap();
+        m.add_axis(Axis::rotary(true, [0.0, 0.0, 1.0], 2, None))
+            .unwrap();
         let s = MachineSolver::new(&m).unwrap();
         assert_eq!(s.kind(), SolverKind::TwoLinearPlus);
         // X is a plain displacement; the out-of-plane part is dropped; C is the given value.

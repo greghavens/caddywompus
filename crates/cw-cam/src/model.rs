@@ -147,7 +147,12 @@ impl InMemoryModel {
     pub fn add_box_body(&mut self, path: &str, min: Point3, max: Point3) -> EntityRef {
         let body = EntityRef::new(EntityKind::BRepBody, path);
         let bbox = BoundingBox3::new(min, max);
-        let outline = vec![(min.x, min.y), (max.x, min.y), (max.x, max.y), (min.x, max.y)];
+        let outline = vec![
+            (min.x, min.y),
+            (max.x, min.y),
+            (max.x, max.y),
+            (min.x, max.y),
+        ];
         self.insert(
             body.clone(),
             ModelEntity {
@@ -162,10 +167,7 @@ impl InMemoryModel {
         self.insert(
             EntityRef::new(EntityKind::BRepFace, format!("{path}/top")),
             ModelEntity {
-                bounding_box: Some(BoundingBox3::new(
-                    Point3::new(min.x, min.y, max.z),
-                    max,
-                )),
+                bounding_box: Some(BoundingBox3::new(Point3::new(min.x, min.y, max.z), max)),
                 loops: vec![PlanarLoop {
                     points: outline,
                     z: max.z,
@@ -249,7 +251,11 @@ mod tests {
     #[test]
     fn box_body_has_a_top_face() {
         let mut m = InMemoryModel::new();
-        let b = m.add_box_body("part", Point3::new(0.0, 0.0, 0.0), Point3::new(4.0, 2.0, 1.0));
+        let b = m.add_box_body(
+            "part",
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(4.0, 2.0, 1.0),
+        );
         assert!(m.contains(&b));
         let top = EntityRef::new(EntityKind::BRepFace, "part/top");
         assert_eq!(m.planar_normal(&top), Some(Vector3::new(0.0, 0.0, 1.0)));
@@ -288,6 +294,9 @@ mod tests {
         ));
         let mut m = InMemoryModel::new();
         let r = m.add_brep_body("brep", &body);
-        assert_eq!(m.bounding_box(&r).unwrap().min, Point3::new(-1.0, -1.0, 0.0));
+        assert_eq!(
+            m.bounding_box(&r).unwrap().min,
+            Point3::new(-1.0, -1.0, 0.0)
+        );
     }
 }

@@ -109,7 +109,11 @@ pub fn calculate_overtravels(
         return (outside(to).then_some((0.0, 1.0)), None);
     }
     let (t_min, t_max) = crossings(r, from, to);
-    let (t_enter, t_leave) = if to > from { (t_min, t_max) } else { (t_max, t_min) };
+    let (t_enter, t_leave) = if to > from {
+        (t_min, t_max)
+    } else {
+        (t_max, t_min)
+    };
     let start = outside(from).then_some((0.0, t_enter));
     let end = outside(to).then_some((t_leave, 1.0));
     (start, end)
@@ -193,9 +197,18 @@ mod tests {
     #[test]
     fn overtravel_intervals() {
         let l = x(0.0, 100.0);
-        assert_eq!(calculate_overtravels(&l, -10.0, 90.0), (Some((0.0, 0.1)), None));
-        assert_eq!(calculate_overtravels(&l, 50.0, 150.0), (None, Some((0.5, 1.0))));
-        assert_eq!(calculate_overtravels(&l, 150.0, 150.0), (Some((0.0, 1.0)), None));
+        assert_eq!(
+            calculate_overtravels(&l, -10.0, 90.0),
+            (Some((0.0, 0.1)), None)
+        );
+        assert_eq!(
+            calculate_overtravels(&l, 50.0, 150.0),
+            (None, Some((0.5, 1.0)))
+        );
+        assert_eq!(
+            calculate_overtravels(&l, 150.0, 150.0),
+            (Some((0.0, 1.0)), None)
+        );
         let (s, e) = calculate_overtravels(&l, 110.0, -10.0);
         assert_eq!(s, Some((0.0, 10.0 / 120.0)));
         assert!((e.unwrap().0 - 110.0 / 120.0).abs() < 1e-12);
@@ -205,7 +218,10 @@ mod tests {
     fn move_and_all_axes() {
         let l = x(0.0, 100.0);
         assert!(compute_move_violation(&l, 10.0, 90.0).is_none());
-        assert_eq!(compute_move_violation(&l, 10.0, 130.0).unwrap().amount, 30.0);
+        assert_eq!(
+            compute_move_violation(&l, 10.0, 130.0).unwrap().amount,
+            30.0
+        );
         let limits = [x(0.0, 100.0), x(0.0, 10.0)];
         let w = find_worst_violation(&limits, &[0.0, 0.0], &[101.0, 15.0]).unwrap();
         assert_eq!(w.amount, 5.0);

@@ -39,10 +39,10 @@ pub mod params;
 pub mod post;
 pub mod selection;
 pub mod sim;
-pub mod xml;
 pub mod strategy;
 pub mod template;
 pub mod tool;
 pub mod toolpath;
+pub mod xml;
 
 pub use error::{CamError, CamResult, ErrorCode};

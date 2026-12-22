@@ -173,11 +173,16 @@ pub fn signed_area(p: &[[f64; 2]]) -> f64 {
 pub fn offset_polygon(p: &[[f64; 2]], d: f64) -> Option<Vec<[f64; 2]>> {
     let mut pts: Vec<[f64; 2]> = Vec::new();
     for q in p {
-        if pts.last().is_none_or(|l: &[f64; 2]| (l[0] - q[0]).hypot(l[1] - q[1]) > 1e-12) {
+        if pts
+            .last()
+            .is_none_or(|l: &[f64; 2]| (l[0] - q[0]).hypot(l[1] - q[1]) > 1e-12)
+        {
             pts.push(*q);
         }
     }
-    if pts.len() > 1 && (pts[0][0] - pts[pts.len() - 1][0]).hypot(pts[0][1] - pts[pts.len() - 1][1]) <= 1e-12 {
+    if pts.len() > 1
+        && (pts[0][0] - pts[pts.len() - 1][0]).hypot(pts[0][1] - pts[pts.len() - 1][1]) <= 1e-12
+    {
         pts.pop();
     }
     let n = pts.len();
@@ -235,9 +240,17 @@ fn closed_ring(b: &mut Builder, ring: &[[f64; 2]], z: f64, i: &GenerationInput, 
     if clearance {
         b.reposition(first, i.clearance_height, i.retract_height);
     } else {
-        b.feed([first[0], first[1], b.pos[2]], i.cutting_feed, movement::LINK_DIRECT);
+        b.feed(
+            [first[0], first[1], b.pos[2]],
+            i.cutting_feed,
+            movement::LINK_DIRECT,
+        );
     }
-    b.feed([first[0], first[1], z], i.plunge_feed.max(1e-9), movement::PLUNGE);
+    b.feed(
+        [first[0], first[1], z],
+        i.plunge_feed.max(1e-9),
+        movement::PLUNGE,
+    );
     for p in ring.iter().skip(1).chain(std::iter::once(&first)) {
         b.feed([p[0], p[1], z], i.cutting_feed, movement::CUTTING);
     }
@@ -247,7 +260,11 @@ fn face(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
     let s = &i.stock;
     let r = i.tool_diameter / 2.0;
     let (x0, x1) = (s.min.x - r, s.max.x + r);
-    let mut b = Builder::new([x0, s.min.y, i.clearance_height], i.tool_axis, i.spindle_speed);
+    let mut b = Builder::new(
+        [x0, s.min.y, i.clearance_height],
+        i.tool_axis,
+        i.spindle_speed,
+    );
     for z in levels(i.top_height, i.bottom_height, i.stepdown) {
         let mut y = s.min.y + r - i.stepover;
         let mut forward = true;
@@ -277,9 +294,17 @@ fn contour2d(i: &GenerationInput, kerf_only: bool) -> Result<Toolpath, Generatio
     if i.contours.is_empty() {
         return Err(GenerationError::NoGeometry);
     }
-    let r = if kerf_only { i.tool_diameter / 2.0 } else { i.tool_diameter / 2.0 + i.stock_to_leave };
+    let r = if kerf_only {
+        i.tool_diameter / 2.0
+    } else {
+        i.tool_diameter / 2.0 + i.stock_to_leave
+    };
     let mut b = Builder::new([0.0, 0.0, i.clearance_height], i.tool_axis, i.spindle_speed);
-    let zs = if kerf_only { vec![i.bottom_height] } else { levels(i.top_height, i.bottom_height, i.stepdown) };
+    let zs = if kerf_only {
+        vec![i.bottom_height]
+    } else {
+        levels(i.top_height, i.bottom_height, i.stepdown)
+    };
     for c in &i.contours {
         let pts = contour_xy(c);
         if c.closed {
@@ -291,7 +316,11 @@ fn contour2d(i: &GenerationInput, kerf_only: bool) -> Result<Toolpath, Generatio
         } else if pts.len() >= 2 {
             for z in &zs {
                 b.reposition(pts[0], i.clearance_height, i.retract_height);
-                b.feed([pts[0][0], pts[0][1], *z], i.plunge_feed.max(1e-9), movement::PLUNGE);
+                b.feed(
+                    [pts[0][0], pts[0][1], *z],
+                    i.plunge_feed.max(1e-9),
+                    movement::PLUNGE,
+                );
                 for p in &pts[1..] {
                     b.feed([p[0], p[1], *z], i.cutting_feed, movement::CUTTING);
                 }
@@ -342,7 +371,10 @@ fn pocket(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
 
 fn centroid(p: &[[f64; 2]]) -> [f64; 2] {
     let n = p.len() as f64;
-    [p.iter().map(|q| q[0]).sum::<f64>() / n, p.iter().map(|q| q[1]).sum::<f64>() / n]
+    [
+        p.iter().map(|q| q[0]).sum::<f64>() / n,
+        p.iter().map(|q| q[1]).sum::<f64>() / n,
+    ]
 }
 
 fn drill(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
@@ -364,9 +396,17 @@ fn drill(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
             peck: i.peck,
             retract: i.retract_height - i.top_height,
         });
-        let pecks = if i.peck > 0.0 { levels(i.top_height, i.bottom_height, i.peck) } else { vec![i.bottom_height] };
+        let pecks = if i.peck > 0.0 {
+            levels(i.top_height, i.bottom_height, i.peck)
+        } else {
+            vec![i.bottom_height]
+        };
         for z in pecks {
-            b.feed([at[0], at[1], z], i.plunge_feed.max(i.cutting_feed), movement::CUTTING);
+            b.feed(
+                [at[0], at[1], z],
+                i.plunge_feed.max(i.cutting_feed),
+                movement::CUTTING,
+            );
             b.rapid([at[0], at[1], i.retract_height]);
         }
     }
@@ -392,7 +432,8 @@ fn z_level(i: &GenerationInput, roughing: bool) -> Result<Toolpath, GenerationEr
     let model = i.model.ok_or(GenerationError::NoGeometry)?;
     let r = i.tool_diameter / 2.0 + i.stock_to_leave;
     let inner = offset_polygon(&rect(&model), r).ok_or(GenerationError::EmptyToolpath)?;
-    let outer_limit = (i.stock.max.x - i.stock.min.x).max(i.stock.max.y - i.stock.min.y) + i.tool_diameter;
+    let outer_limit =
+        (i.stock.max.x - i.stock.min.x).max(i.stock.max.y - i.stock.min.y) + i.tool_diameter;
     let mut rings = vec![inner.clone()];
     if roughing {
         let mut d = i.stepover;
@@ -420,16 +461,29 @@ fn z_level(i: &GenerationInput, roughing: bool) -> Result<Toolpath, GenerationEr
 fn turning(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
     let model = i.model.ok_or(GenerationError::NoGeometry)?;
     let stock_r = (i.stock.max.x - i.stock.min.x).max(i.stock.max.y - i.stock.min.y) / 2.0;
-    let model_r = (model.max.x - model.min.x).max(model.max.y - model.min.y) / 2.0 + i.stock_to_leave;
+    let model_r =
+        (model.max.x - model.min.x).max(model.max.y - model.min.y) / 2.0 + i.stock_to_leave;
     let (z_front, z_back) = (i.stock.max.z, model.min.z);
-    let mut b = Builder::new([stock_r + i.retract_height - i.top_height, 0.0, z_front + 0.5], [0.0, 0.0, 1.0], i.spindle_speed);
+    let mut b = Builder::new(
+        [
+            stock_r + i.retract_height - i.top_height,
+            0.0,
+            z_front + 0.5,
+        ],
+        [0.0, 0.0, 1.0],
+        i.spindle_speed,
+    );
     let mut x = stock_r;
     while x > model_r + 1e-12 {
         x = (x - i.stepdown).max(model_r);
         b.rapid([x + i.stepdown, 0.0, z_front + 0.5]);
         b.rapid([x, 0.0, z_front + 0.5]);
         b.feed([x, 0.0, z_back], i.cutting_feed, movement::CUTTING);
-        b.feed([x + i.stepdown, 0.0, z_back], i.cutting_feed, movement::LEAD_OUT);
+        b.feed(
+            [x + i.stepdown, 0.0, z_back],
+            i.cutting_feed,
+            movement::LEAD_OUT,
+        );
     }
     b.rapid([stock_r + i.stepdown, 0.0, z_front + 0.5]);
     if b.tp.moves.iter().all(|m| m.kind == MoveKind::Rapid) {
@@ -452,9 +506,17 @@ fn probe(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
         ([c.x, m.max.y + r + 1.0], [c.x, m.max.y + r]),
     ] {
         b.reposition(approach, i.clearance_height, i.retract_height);
-        b.feed([approach[0], approach[1], z], i.plunge_feed.max(i.cutting_feed), movement::PLUNGE);
+        b.feed(
+            [approach[0], approach[1], z],
+            i.plunge_feed.max(i.cutting_feed),
+            movement::PLUNGE,
+        );
         b.feed([touch[0], touch[1], z], i.cutting_feed, movement::CUTTING);
-        b.feed([approach[0], approach[1], z], i.cutting_feed, movement::LEAD_OUT);
+        b.feed(
+            [approach[0], approach[1], z],
+            i.cutting_feed,
+            movement::LEAD_OUT,
+        );
     }
     b.rapid([b.pos[0], b.pos[1], i.clearance_height]);
     Ok(b.tp)
@@ -500,7 +562,10 @@ mod tests {
             plunge_feed: 300.0,
             spindle_speed: 10000.0,
             stock: BoundingBox3::new(Point3::new(0.0, 0.0, -2.0), Point3::new(10.0, 5.0, 0.0)),
-            model: Some(BoundingBox3::new(Point3::new(2.0, 1.0, -2.0), Point3::new(8.0, 4.0, -0.2))),
+            model: Some(BoundingBox3::new(
+                Point3::new(2.0, 1.0, -2.0),
+                Point3::new(8.0, 4.0, -0.2),
+            )),
             contours: vec![square(2.0, 2.0, 6.0, 4.0)],
             peck: 0.0,
             tool_axis: [0.0, 0.0, 1.0],
@@ -520,7 +585,11 @@ mod tests {
     }
 
     fn feed_points(tp: &Toolpath) -> Vec<[f64; 3]> {
-        tp.moves.iter().filter(|m| m.kind != MoveKind::Rapid).map(|m| m.target).collect()
+        tp.moves
+            .iter()
+            .filter(|m| m.kind != MoveKind::Rapid)
+            .map(|m| m.target)
+            .collect()
     }
 
     #[test]
@@ -554,7 +623,11 @@ mod tests {
     #[test]
     fn contour_stays_one_radius_outside() {
         let tp = generate(&input("contour2d")).unwrap();
-        let cut: Vec<_> = tp.moves.iter().filter(|m| m.movement == movement::CUTTING).collect();
+        let cut: Vec<_> = tp
+            .moves
+            .iter()
+            .filter(|m| m.movement == movement::CUTTING)
+            .collect();
         for m in &cut {
             let p = m.target;
             let dx = (1.5 - p[0]).max(p[0] - 6.5);
@@ -562,7 +635,8 @@ mod tests {
             assert!(dx.abs() < 1e-9 || dy.abs() < 1e-9, "{p:?}");
         }
         // Two depth levels.
-        let zs: std::collections::BTreeSet<i64> = cut.iter().map(|m| (m.target[2] * 1e6) as i64).collect();
+        let zs: std::collections::BTreeSet<i64> =
+            cut.iter().map(|m| (m.target[2] * 1e6) as i64).collect();
         assert_eq!(zs.len(), 2);
         let mut none = input("contour2d");
         none.contours.clear();
@@ -573,7 +647,13 @@ mod tests {
     fn pocket_stays_inside() {
         let tp = generate(&input("pocket2d")).unwrap();
         for p in feed_points(&tp) {
-            assert!(p[0] >= 2.5 - 1e-9 && p[0] <= 5.5 + 1e-9 && p[1] >= 2.5 - 1e-9 && p[1] <= 3.5 + 1e-9, "{p:?}");
+            assert!(
+                p[0] >= 2.5 - 1e-9
+                    && p[0] <= 5.5 + 1e-9
+                    && p[1] >= 2.5 - 1e-9
+                    && p[1] <= 3.5 + 1e-9,
+                "{p:?}"
+            );
         }
         assert!(tp.feed_distance() > 0.0);
     }
@@ -587,7 +667,13 @@ mod tests {
         assert_eq!(tp.cycles.len(), 2);
         assert_eq!(tp.cycles[0].position, [1.5, 1.5, 0.0]);
         assert_eq!(tp.cycles[0].depth, 1.0);
-        assert_eq!(tp.moves.iter().filter(|m| m.movement == movement::CUTTING).count(), 6);
+        assert_eq!(
+            tp.moves
+                .iter()
+                .filter(|m| m.movement == movement::CUTTING)
+                .count(),
+            6
+        );
     }
 
     #[test]
@@ -603,7 +689,14 @@ mod tests {
         let turn = generate(&input("turning_face")).unwrap();
         assert!(turn.feed_distance() > 0.0);
         let probe = generate(&input("probe")).unwrap();
-        assert_eq!(probe.moves.iter().filter(|m| m.movement == movement::CUTTING).count(), 4);
+        assert_eq!(
+            probe
+                .moves
+                .iter()
+                .filter(|m| m.movement == movement::CUTTING)
+                .count(),
+            4
+        );
         assert!(generate(&input("additive_arrange")).unwrap().is_empty());
     }
 
@@ -614,7 +707,10 @@ mod tests {
         assert_eq!(generate(&i), Err(GenerationError::NoTool));
         let mut i = input("face");
         i.bottom_height = 1.0;
-        assert!(matches!(generate(&i), Err(GenerationError::InvalidParameter(_))));
+        assert!(matches!(
+            generate(&i),
+            Err(GenerationError::InvalidParameter(_))
+        ));
         let mut i = input("face");
         i.stepover = -1.0;
         assert!(generate(&i).is_err());

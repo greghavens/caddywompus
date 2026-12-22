@@ -391,7 +391,10 @@ pub fn read_factory_configuration(
             let t = int_attr(f, "id").or_else(|| int_attr(f, "entity_type"))?;
             Some((
                 u32::try_from(t).ok()?,
-                f.children.iter().map(|o| (o.name.clone(), o.attrs.clone())).collect(),
+                f.children
+                    .iter()
+                    .map(|o| (o.name.clone(), o.attrs.clone()))
+                    .collect(),
             ))
         })
         .collect())
@@ -401,7 +404,10 @@ pub fn read_factory_configuration(
 #[must_use]
 pub fn choice_visible(attrs: &[(String, String)], n: u32) -> bool {
     let key = format!("visible_{n}");
-    attrs.iter().find(|(k, _)| *k == key).is_none_or(|(_, v)| v.trim() == "1")
+    attrs
+        .iter()
+        .find(|(k, _)| *k == key)
+        .is_none_or(|(_, v)| v.trim() == "1")
 }
 
 #[cfg(test)]
@@ -432,7 +438,16 @@ mod tests {
             enabled: false,
             attrs: vec![("value".into(), "4".into())],
         });
-        a.face_groups = vec![FaceGroup { id: 3, collection: 1 }, FaceGroup { id: 7, collection: 0 }];
+        a.face_groups = vec![
+            FaceGroup {
+                id: 3,
+                collection: 1,
+            },
+            FaceGroup {
+                id: 7,
+                collection: 0,
+            },
+        ];
         s.add_action(action::EDGE).unwrap().enabled = false;
         assert!(s.add_action(8).is_none());
         let text = s.to_xml("2026-12-22 09:30");
@@ -463,11 +478,18 @@ mod tests {
         assert_eq!(types, vec![0, 1, 2]);
         assert_eq!(s.actions[0].serial, 9);
         assert!(!s.actions[1].enabled && s.actions[2].enabled);
-        let ro = SupportScript::from_xml(r#"<supportscript caption="c" origin="3" readonly="0"/>"#, &all).unwrap();
+        let ro = SupportScript::from_xml(
+            r#"<supportscript caption="c" origin="3" readonly="0"/>"#,
+            &all,
+        )
+        .unwrap();
         assert!(ro.read_only);
         assert_eq!(ro.origin, 3);
-        let plain = SupportScript::from_xml(r#"<supportscript caption="c" readonly="true" copyable="1"/>"#, &all)
-            .unwrap();
+        let plain = SupportScript::from_xml(
+            r#"<supportscript caption="c" readonly="true" copyable="1"/>"#,
+            &all,
+        )
+        .unwrap();
         assert!(!plain.read_only && plain.copyable && plain.origin == 2);
         assert!(SupportScript::from_xml("<nothing/>", &all).is_err());
     }
@@ -480,7 +502,9 @@ mod tests {
         let bars = &read.iter().find(|(t, _)| *t == 1).unwrap().1;
         assert_eq!(bars.len(), 21);
         let (_, contur) = bars.iter().find(|(n, _)| n == "bar_contur").unwrap();
-        assert!(choice_visible(contur, 0) && choice_visible(contur, 1) && choice_visible(contur, 5));
+        assert!(
+            choice_visible(contur, 0) && choice_visible(contur, 1) && choice_visible(contur, 5)
+        );
         let group = &bars.iter().find(|(n, _)| n == "bar_pad_group").unwrap().1;
         assert_eq!(group.len(), 1);
         assert!(!choice_visible(&[("visible_2".into(), "0".into())], 2));

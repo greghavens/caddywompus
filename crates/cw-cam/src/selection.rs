@@ -155,9 +155,11 @@ impl CurveSelectionKind {
             CurveSelectionKind::FaceContour { .. } | CurveSelectionKind::Pocket { .. } => {
                 &[EntityKind::BRepFace]
             }
-            CurveSelectionKind::PocketRecognition(_) | CurveSelectionKind::Silhouette { .. } => {
-                &[EntityKind::BRepBody, EntityKind::MeshBody, EntityKind::Occurrence]
-            }
+            CurveSelectionKind::PocketRecognition(_) | CurveSelectionKind::Silhouette { .. } => &[
+                EntityKind::BRepBody,
+                EntityKind::MeshBody,
+                EntityKind::Occurrence,
+            ],
             CurveSelectionKind::Sketch { .. } => &[EntityKind::Sketch],
         }
     }
@@ -184,7 +186,11 @@ pub struct Contour {
 
 fn loop_to_contour(l: &PlanarLoop) -> Contour {
     Contour {
-        points: l.points.iter().map(|&(x, y)| Point3::new(x, y, l.z)).collect(),
+        points: l
+            .points
+            .iter()
+            .map(|&(x, y)| Point3::new(x, y, l.z))
+            .collect(),
         closed: true,
     }
 }
@@ -259,7 +265,9 @@ impl CurveSelection {
 
     fn chain_extension(&mut self, length: f64, start: bool) -> CamResult<()> {
         let CurveSelectionKind::Chain(c) = &mut self.kind else {
-            return Err(CamError::bad_call("extension lengths belong to chain selections"));
+            return Err(CamError::bad_call(
+                "extension lengths belong to chain selections",
+            ));
         };
         if !c.is_open || c.extension_type != ExtensionTypes::DistanceExtensionType {
             return Err(CamError::bad_call(
@@ -306,7 +314,11 @@ impl CurveSelection {
             self.diagnostics.error = format!(
                 "{} selected entit{} no longer exist in the design",
                 missing.len(),
-                if missing.len() == 1 { "y does" } else { "ies do" }
+                if missing.len() == 1 {
+                    "y does"
+                } else {
+                    "ies do"
+                }
             );
         }
         let present: Vec<&EntityRef> = self
@@ -330,7 +342,8 @@ impl CurveSelection {
                 if points.is_empty() {
                     return Vec::new();
                 }
-                let closed_input = points.len() > 2 && points[0].is_equal_to(*points.last().unwrap());
+                let closed_input =
+                    points.len() > 2 && points[0].is_equal_to(*points.last().unwrap());
                 if closed_input {
                     points.pop();
                 }
@@ -394,7 +407,9 @@ impl CurveSelections {
     /// # Errors
     /// Code 3 for an index out of range.
     pub fn item(&self, index: usize) -> CamResult<&CurveSelection> {
-        self.items.get(index).ok_or_else(|| index_error(index, self.items.len()))
+        self.items
+            .get(index)
+            .ok_or_else(|| index_error(index, self.items.len()))
     }
 
     /// Mutable selection at `index`.
@@ -403,7 +418,9 @@ impl CurveSelections {
     /// Code 3 for an index out of range.
     pub fn item_mut(&mut self, index: usize) -> CamResult<&mut CurveSelection> {
         let n = self.items.len();
-        self.items.get_mut(index).ok_or_else(|| index_error(index, n))
+        self.items
+            .get_mut(index)
+            .ok_or_else(|| index_error(index, n))
     }
 
     /// All selections.
@@ -434,11 +451,10 @@ impl CurveSelections {
     /// # Errors
     /// Code 3 when it is not a member.
     pub fn remove_by_object(&mut self, id: u32) -> CamResult<()> {
-        let pos = self
-            .items
-            .iter()
-            .position(|s| s.id == id)
-            .ok_or_else(|| CamError::bad_call("the selection is not a member of this container"))?;
+        let pos =
+            self.items.iter().position(|s| s.id == id).ok_or_else(|| {
+                CamError::bad_call("the selection is not a member of this container")
+            })?;
         self.items.remove(pos);
         Ok(())
     }
@@ -503,7 +519,10 @@ impl CurveSelections {
 
     /// Resolves every selection (in order) to contours.
     pub fn resolve(&mut self, model: &dyn DesignModel) -> Vec<Contour> {
-        self.items.iter_mut().flat_map(|s| s.resolve(model)).collect()
+        self.items
+            .iter_mut()
+            .flat_map(|s| s.resolve(model))
+            .collect()
     }
 }
 
@@ -677,7 +696,9 @@ impl MachineAvoidGroups {
     /// # Errors
     /// Code 3 for an index out of range.
     pub fn item(&self, index: usize) -> CamResult<&MachineAvoidGroup> {
-        self.items.get(index).ok_or_else(|| index_error(index, self.items.len()))
+        self.items
+            .get(index)
+            .ok_or_else(|| index_error(index, self.items.len()))
     }
 
     /// Mutable group at `index`.
@@ -686,7 +707,9 @@ impl MachineAvoidGroups {
     /// Code 3 for an index out of range.
     pub fn item_mut(&mut self, index: usize) -> CamResult<&mut MachineAvoidGroup> {
         let n = self.items.len();
-        self.items.get_mut(index).ok_or_else(|| index_error(index, n))
+        self.items
+            .get_mut(index)
+            .ok_or_else(|| index_error(index, n))
     }
 
     /// The default group of a type (at most one), if present.
@@ -699,13 +722,18 @@ impl MachineAvoidGroups {
 
     /// Removes every direct group (default groups stay).
     pub fn clear(&mut self) {
-        self.items.retain(|g| matches!(g.source, GroupSource::Default(_)));
+        self.items
+            .retain(|g| matches!(g.source, GroupSource::Default(_)));
     }
 
     /// Appends a new direct-selection group.
     pub fn create_new_machine_avoid_direct_selection_group(&mut self) -> &mut MachineAvoidGroup {
         self.next_id += 1;
-        let g = MachineAvoidGroup::new(self.next_id, GroupSource::Direct(Vec::new()), self.holes_option);
+        let g = MachineAvoidGroup::new(
+            self.next_id,
+            GroupSource::Direct(Vec::new()),
+            self.holes_option,
+        );
         self.items.push(g);
         self.items.last_mut().unwrap()
     }
@@ -790,7 +818,8 @@ impl ArrangeSelection {
             using_custom_rotation: [false, false, true],
             custom_quantity: 1,
             is_using_custom_quantity: false,
-            custom_multi_axis_rotation_type: MultiAxisRotationTypes::MultiAxisRotationType_SingleAxis,
+            custom_multi_axis_rotation_type:
+                MultiAxisRotationTypes::MultiAxisRotationType_SingleAxis,
             is_using_custom_multi_axis_rotation_type: false,
         }
     }
@@ -897,7 +926,9 @@ impl ArrangeSelections {
     /// # Errors
     /// Code 3 for an index out of range.
     pub fn item(&self, index: usize) -> CamResult<&ArrangeSelection> {
-        self.items.get(index).ok_or_else(|| index_error(index, self.items.len()))
+        self.items
+            .get(index)
+            .ok_or_else(|| index_error(index, self.items.len()))
     }
 
     /// Mutable selection at `index`.
@@ -906,7 +937,9 @@ impl ArrangeSelections {
     /// Code 3 for an index out of range.
     pub fn item_mut(&mut self, index: usize) -> CamResult<&mut ArrangeSelection> {
         let n = self.items.len();
-        self.items.get_mut(index).ok_or_else(|| index_error(index, n))
+        self.items
+            .get_mut(index)
+            .ok_or_else(|| index_error(index, n))
     }
 
     /// Removes every selection.
@@ -929,11 +962,10 @@ impl ArrangeSelections {
     /// # Errors
     /// Code 3 when not a member.
     pub fn remove_by_object(&mut self, id: u32) -> CamResult<()> {
-        let pos = self
-            .items
-            .iter()
-            .position(|s| s.id == id)
-            .ok_or_else(|| CamError::bad_call("the selection is not a member of this container"))?;
+        let pos =
+            self.items.iter().position(|s| s.id == id).ok_or_else(|| {
+                CamError::bad_call("the selection is not a member of this container")
+            })?;
         self.items.remove(pos);
         Ok(())
     }
@@ -979,7 +1011,9 @@ impl ScratchPolygonSelection {
     /// Code 3 for fewer than two points.
     pub fn set_points(&mut self, points: Vec<Point3>) -> CamResult<()> {
         if points.len() < 2 {
-            return Err(CamError::bad_call("a scratch polygon needs at least two points"));
+            return Err(CamError::bad_call(
+                "a scratch polygon needs at least two points",
+            ));
         }
         self.points = points;
         Ok(())
@@ -1029,7 +1063,9 @@ impl ScratchPolygonSelections {
     /// # Errors
     /// Code 3 for an index out of range.
     pub fn item(&self, index: usize) -> CamResult<&ScratchPolygonSelection> {
-        self.items.get(index).ok_or_else(|| index_error(index, self.items.len()))
+        self.items
+            .get(index)
+            .ok_or_else(|| index_error(index, self.items.len()))
     }
 
     /// Mutable polygon at `index`.
@@ -1038,7 +1074,9 @@ impl ScratchPolygonSelections {
     /// Code 3 for an index out of range.
     pub fn item_mut(&mut self, index: usize) -> CamResult<&mut ScratchPolygonSelection> {
         let n = self.items.len();
-        self.items.get_mut(index).ok_or_else(|| index_error(index, n))
+        self.items
+            .get_mut(index)
+            .ok_or_else(|| index_error(index, n))
     }
 
     /// Removes every polygon.
@@ -1061,11 +1099,10 @@ impl ScratchPolygonSelections {
     /// # Errors
     /// Code 3 when not a member.
     pub fn remove_by_object(&mut self, id: u32) -> CamResult<()> {
-        let pos = self
-            .items
-            .iter()
-            .position(|s| s.id == id)
-            .ok_or_else(|| CamError::bad_call("the polygon is not a member of this container"))?;
+        let pos =
+            self.items.iter().position(|s| s.id == id).ok_or_else(|| {
+                CamError::bad_call("the polygon is not a member of this container")
+            })?;
         self.items.remove(pos);
         Ok(())
     }
@@ -1097,7 +1134,10 @@ mod tests {
         assert_eq!(s.item(5).unwrap_err().code, ErrorCode::BadApiCall);
         assert_eq!(s.remove(2).unwrap_err().code, ErrorCode::BadApiCall);
         s.remove_by_object(id).unwrap();
-        assert_eq!(s.remove_by_object(id).unwrap_err().code, ErrorCode::BadApiCall);
+        assert_eq!(
+            s.remove_by_object(id).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
         assert!(matches!(
             s.item(0).unwrap().kind(),
             CurveSelectionKind::FaceContour {
@@ -1187,7 +1227,10 @@ mod tests {
     #[test]
     fn machine_avoid_groups() {
         let mut g = MachineAvoidGroups::new(false);
-        g.sync(&[DefaultGroupType::Fixture_GroupType, DefaultGroupType::Model_GroupType]);
+        g.sync(&[
+            DefaultGroupType::Fixture_GroupType,
+            DefaultGroupType::Model_GroupType,
+        ]);
         let d = g.create_new_machine_avoid_direct_selection_group();
         d.machine_mode = MachiningMode::Machine_MachiningMode;
         d.set_radial_offset(0.05);
@@ -1209,7 +1252,10 @@ mod tests {
     fn arrange_defaults_and_flags() {
         let mut a = ArrangeSelections::default();
         let s = a.create_new_arrange_selection();
-        assert_eq!(s.priority_type, ArrangePriorityTypes::MediumArrangePriorityType);
+        assert_eq!(
+            s.priority_type,
+            ArrangePriorityTypes::MediumArrangePriorityType
+        );
         assert_eq!(s.custom_rotation(0), 45.0);
         assert!(!s.is_using_custom_rotation(0));
         assert!(s.is_using_custom_rotation(2));
@@ -1226,7 +1272,8 @@ mod tests {
         let p = s.create_new_scratch_polygon_selection();
         assert!(p.is_empty());
         assert!(p.set_points(vec![Point3::ORIGIN]).is_err());
-        p.set_points(vec![Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)]).unwrap();
+        p.set_points(vec![Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)])
+            .unwrap();
         assert!(p.set_view_direction(Vector3::new(0.0, 0.0, 0.0)).is_err());
     }
 }

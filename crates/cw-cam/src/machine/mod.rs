@@ -48,7 +48,9 @@ impl std::fmt::Display for ScriptError {
             ScriptError::RangeNotInitialized => "the range has not been initialized",
             ScriptError::InvalidAxis => "the axis is not valid",
             ScriptError::RotationalRequired => "the axis must be rotational",
-            ScriptError::RotationNotPossible => "the rotation is not possible within the axis range",
+            ScriptError::RotationNotPossible => {
+                "the rotation is not possible within the axis range"
+            }
             ScriptError::AxisInvalid(why) => return write!(f, "the axis is not valid: {why}"),
             ScriptError::TooManyAxes => "the configuration has too many axes",
             ScriptError::AxisAlreadyAdded => "an axis for this coordinate was already added",
