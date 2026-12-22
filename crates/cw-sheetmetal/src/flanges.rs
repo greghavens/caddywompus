@@ -3,8 +3,8 @@
 //! §6.10 and the flange-angle test of §6.11.
 //!
 //! The [`FlangeFeatures`] collection owns the three factories (§6.1) and `add`; the input
-//! objects are plain value objects (Fusion's null-on-failure factories are this crate's
-//! [`Result`], and the message is the one Fusion logs). The created
+//! objects are plain value objects (a factory that fails returns an error [`Result`]
+//! carrying its message and code, and logs them as the last error). The created
 //! [`FlangeFeature`] keeps the input snapshot; Fusion's ModelParameters (U-4, U-30) are
 //! not modeled here — parameter naming is registered in `UNCERTAIN.md`.
 //!
@@ -470,7 +470,7 @@ impl ContourFlangeInput {
     }
 
     /// `bendRadiusOverride` (§6.4): never null; default off. The contour input supports
-    /// only this override (§5.6: "Contour flanges only support bendRadiusOverride").
+    /// only this override (§5.6): the other three are refused.
     #[must_use]
     pub fn bend_radius_override(&self) -> &BendRadiusOverride {
         &self.bend_radius_override
