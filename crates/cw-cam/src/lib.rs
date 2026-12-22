@@ -19,6 +19,8 @@
 //! - [`nci`]: the Compact NCI intermediate stream writer and reader.
 //! - [`post`]: post engine command line, option parser, exit codes and properties.
 //! - [`additive`]: build platform, arranging, and support generation.
+//! - [`document`]: the CAM product tree, generation, validity and machining time.
+//! - [`template`]: CAM templates and their XML.
 //! - [`enums`]: the public CAM enumerations with their integer values.
 //!
 //! Units follow the CAM conventions: lengths in centimetres, angles in radians, except where a
@@ -39,6 +41,7 @@ pub mod selection;
 pub mod sim;
 pub mod xml;
 pub mod strategy;
+pub mod template;
 pub mod tool;
 pub mod toolpath;
 

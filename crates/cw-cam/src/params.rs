@@ -288,6 +288,18 @@ pub enum GeometryValue {
     Arrange(ArrangeSelections),
 }
 
+impl GeometryValue {
+    /// Reference paths of directly selected entities (templates keep geometry only by name);
+    /// selections built from curves, groups or polygons give none.
+    #[must_use]
+    pub fn entity_names(&self) -> Vec<String> {
+        match self {
+            GeometryValue::Objects(list) => list.iter().map(|e| e.path.clone()).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// A typed parameter value in internal units.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ParameterValue {

@@ -179,7 +179,9 @@ impl ToolUnit {
             .unwrap_or(c)
     }
 
-    fn name(self) -> &'static str {
+    /// The unit's file name (`millimeters` or `inches`).
+    #[must_use]
+    pub fn name(self) -> &'static str {
         match self {
             ToolUnit::Millimeters => "millimeters",
             ToolUnit::Inches => "inches",
