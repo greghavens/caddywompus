@@ -7,7 +7,7 @@
 //! then `SketchTexts.add` creates the [`SketchText`](crate::entity::SketchText) entity. The
 //! retired `createInput` form needs no definition and yields legacy single-line text.
 //!
-//! Fusion's `add` also creates a text `ModelParameter` and a height `ModelParameter`
+//! The original's `add` also creates a text `ModelParameter` and a height `ModelParameter`
 //! (except on the retired `createInput`); those live in the parameter table the crate does
 //! not model (the §6.4 BRep / request-dispatch precedent). The entity keeps the input's
 //! height, font, angle, flips and layout ([`TextFormat`]). Glyph layout, font resolution,
@@ -23,7 +23,7 @@ use crate::sketch::Sketch;
 use cw_math::{Matrix4, Point3, Vector3};
 
 /// Horizontal text alignment (§4.2, the public `HorizontalAlignments` enum): Left = 0,
-/// Center = 1, Right = 2. The typed enum makes Fusion's code-3 rejection of an alignment
+/// Center = 1, Right = 2. The typed enum makes the original's code-3 rejection of an alignment
 /// outside the enum unrepresentable (the §12.1 null-vs-value precedent).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HorizontalAlignments {
@@ -44,7 +44,7 @@ pub enum VerticalAlignments {
 /// The layout definition a `setAs*` call selects (§9.2). `None` until one succeeds; reading
 /// the unset definition raises code 2 in Python (§9.2), which the crate's `Option` models.
 ///
-/// The path is a `SketchCurve` of the sketch the text is added to; Fusion also accepts a
+/// The path is a `SketchCurve` of the sketch the text is added to; the original also accepts a
 /// `BRepEdge`, which the crate does not model (the §6.4 absence precedent). The created
 /// entity keeps the definition as a [`TextLayout`], with the path as a live curve id.
 #[derive(Clone, Debug)]
@@ -182,11 +182,11 @@ pub const DEFAULT_FONT_NAME: &str = "Arial";
 
 /// The default stored height of a new input before the `createInput*` height argument
 /// overwrites it (§9.2: 0.1 cm). The crate stores the height argument directly; this constant
-/// documents Fusion's default.
+/// documents the original's default.
 pub const DEFAULT_INPUT_HEIGHT_CM: f64 = 0.1;
 
 /// §9.2 `SketchTextInput`. The three constructors mirror `createInput` / `createInput2` /
-/// `createInput3`; Fusion's null-argument rejections (null text, null position, null
+/// `createInput3`; the original's null-argument rejections (null text, null position, null
 /// expression, null height) are unrepresentable through the crate's owned-value inputs and
 /// are listed in the constructor docs rather than modelled.
 #[derive(Clone, Debug)]
@@ -207,7 +207,7 @@ pub struct SketchTextInput {
 
 impl SketchTextInput {
     /// §9.1 (retired): `createInput(formattedText, height, position)` — plain single-line
-    /// text; `height` in cm; `position` on X-Y (z ignored and forced to 0). Fusion fails
+    /// text; `height` in cm; `position` on X-Y (z ignored and forced to 0). The original fails
     /// code 3 for a null text, `height ≤ 0`, or a null position; the crate checks the height
     /// (the null arms are unrepresentable). Yields legacy single-line text — no `setAs*`
     /// definition required.
@@ -235,7 +235,7 @@ impl SketchTextInput {
 
     /// §9.1 (retired): `createInput2(formattedText, height)` — the text may be plain, or an
     /// expression whose literal parts are single-quoted; the kind must then be chosen with a
-    /// `setAs*` method. Fusion fails code 3 for a null text or `height ≤ 0`; an empty text is
+    /// `setAs*` method. The original fails code 3 for a null text or `height ≤ 0`; an empty text is
     /// accepted.
     ///
     /// # Errors
@@ -261,7 +261,7 @@ impl SketchTextInput {
     /// §9.1: `createInput3(expression, height)` — `expression` becomes the text parameter's
     /// expression (literal text single-quoted and joined with `+`); `height` becomes the
     /// height parameter (a real in cm, or a length expression). One of `setAsFitOnPath`,
-    /// `setAsAlongPath` or `setAsMultiLine` must be called before `add`. Fusion fails
+    /// `setAsAlongPath` or `setAsMultiLine` must be called before `add`. The original fails
     /// code 3 for a null expression or a null height; there is no `height ≤ 0` check here
     /// (§22.2: `h = -1` and `1e-6` both produce the box lines).
     ///
@@ -282,9 +282,9 @@ impl SketchTextInput {
         })
     }
 
-    /// §9.2 `setAsFitOnPath(path, isAbovePath)`. Fusion fails code 3 for a null or
+    /// §9.2 `setAsFitOnPath(path, isAbovePath)`. The original fails code 3 for a null or
     /// unusable path; the crate's `SketchCurve` input cannot carry null, and "unusable" is
-    /// Fusion's layout check (absent — §9.5), so the definition is recorded directly.
+    /// the original's layout check (absent — §9.5), so the definition is recorded directly.
     pub fn set_as_fit_on_path(&mut self, path: SketchCurve, is_above_path: bool) {
         self.definition = Some(TextDefinition::FitOnPath {
             path,
@@ -293,7 +293,7 @@ impl SketchTextInput {
     }
 
     /// §9.2 `setAsAlongPath(path, isAbovePath, horizontalAlignment, characterSpacing)`. The
-    /// Fusion fails code 3 for a null/unusable path or an alignment outside the enum; the
+    /// original fails code 3 for a null/unusable path or an alignment outside the enum; the
     /// crate's typed enum and value inputs make those unrepresentable.
     pub fn set_as_along_path(
         &mut self,
@@ -577,7 +577,7 @@ impl Sketch {
 }
 
 impl Sketch {
-    /// §9.1 `SketchTexts.add(input) → SketchText`. Creates the text entity. Fusion also
+    /// §9.1 `SketchTexts.add(input) → SketchText`. Creates the text entity. The original also
     /// creates a text `ModelParameter` and a height `ModelParameter` (except on the retired
     /// `createInput`); those live in the parameter table the crate does not model, so this
     /// records the entity only (the §6.4 / §9.5 absence precedent).
