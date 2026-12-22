@@ -287,9 +287,12 @@ fn reorder_before_the_item_ahead_of_a_supplier_is_refused() {
 
 // ------------------------------------------------------------------ deletion
 
+/// The status identifiers of each compute, in compute order.
+type StatusLog = Rc<RefCell<Vec<(EntryKey, Vec<String>)>>>;
+
 /// Records the statuses of every compute.
 #[derive(Debug, Default)]
-struct Statuses(Rc<RefCell<Vec<(EntryKey, Vec<String>)>>>);
+struct Statuses(StatusLog);
 
 impl FeatureComputer for Statuses {
     fn compute(&mut self, input: &ComputeInput<'_>) -> ComputeOutput {
@@ -308,7 +311,7 @@ impl FeatureComputer for Statuses {
     }
 }
 
-fn last_statuses(log: &Rc<RefCell<Vec<(EntryKey, Vec<String>)>>>, k: EntryKey) -> Vec<String> {
+fn last_statuses(log: &StatusLog, k: EntryKey) -> Vec<String> {
     log.borrow()
         .iter()
         .rev()
