@@ -6,4 +6,5 @@ pub mod extra;
 pub mod limit;
 pub mod part_number;
 pub mod rules;
+pub mod snaps;
 pub mod table;
