@@ -34,6 +34,7 @@ pub mod board;
 pub mod bus;
 pub mod command;
 pub mod copper;
+pub mod drcpoly;
 pub mod document;
 pub mod enums;
 pub mod error;
