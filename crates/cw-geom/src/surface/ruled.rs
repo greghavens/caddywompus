@@ -361,7 +361,7 @@ pub struct Cylinder {
 ruled_evaluator!(Cylinder);
 
 /// Message condition of the cylinder radius assertion.
-const CYLINDER_RADIUS: &str = "radius >= 0";
+const CYLINDER_RADIUS: &str = "radius must be >= 0";
 
 impl Cylinder {
     /// Creates the cylinder.
@@ -1035,7 +1035,7 @@ mod tests {
         let uv = c.parameter_at_point(Point3::new(0.0, 0.0, -5.0)).unwrap();
         assert!((uv.y + 1.0).abs() < 1e-15);
         // cw-geom performs no half-angle validation: a zero half-angle (a cylinder) is
-        // accepted (the native no-validation decision is recorded in the registry).
+        // accepted (the native decision is recorded in the registry).
         assert!(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, 0.0).is_ok());
         assert_eq!(
             Cone::create(Point3::ORIGIN, Vector3::Z, -1.0, 0.1).unwrap_err(),

@@ -87,7 +87,7 @@ fn zero_radius_is_rejected() {
         Sphere::create(Point3::ORIGIN, 0.0).unwrap_err(),
         bad("invalid argument for radius")
     );
-    // A cylinder of radius 0 is accepted (its check is `radius >= 0`).
+    // A cylinder of radius 0 is accepted (its check is `radius must be >= 0`).
     assert!(Cylinder::create(Point3::ORIGIN, Vector3::Z, 0.0).is_ok());
 }
 
@@ -134,7 +134,7 @@ fn arc_angles_round_trip() {
 #[test]
 fn cone_half_angle_range() {
     // cw-geom performs no half-angle validation: every value is accepted (the native
-    // no-validation decision is recorded in the registry).
+    // decision is recorded in the registry).
     for h in [0.0, FRAC_PI_2, -FRAC_PI_2, 2.0, -1.5, f64::NAN] {
         assert!(cone_half_angle_is_valid(h));
         assert!(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, h).is_ok());
@@ -374,15 +374,15 @@ fn circle_parameter_origin() {
         c(-Vector3::Z).point_at(0.0).unwrap(),
         p3(-1.0, 0.0, 0.0)
     ));
-    // (0.01, 0.01, 1) normalised selects the (z, 0, −x) branch of the rule (the threshold
-    // comparison and both branch recipes: registry §14 M4).
+    // (0.01, 0.01, 1) normalised selects cw-geom's (z, 0, −x) branch of the rule (the
+    // threshold comparison and both branch recipes: registry §14 M4).
     let n = v3(0.01, 0.01, 1.0).normalized();
     let expect = v3(n.z, 0.0, -n.x).normalized();
     assert!(near3(c(n).point_at(0.0).unwrap(), Point3::ORIGIN + expect));
     // The check that separates the two readings of the rule: the same direction given with
-    // length 2. As given, it selects (−y, x, 0) = +Y; normalised first, it would select
-    // (z, 0, −x) ≈ +X. cw-geom applies the rule to the raw components, so +Y wins (branch
-    // thresholds: registry §14 M4).
+    // length 2. cw-geom's raw-components rule selects (−y, x, 0) = +Y as given; the
+    // normalise-first reading would select (z, 0, −x) ≈ +X, so +Y wins (branch thresholds:
+    // registry §14 M4).
     let scaled = c(v3(0.02, 0.0, 2.0)).point_at(0.0).unwrap();
     assert!(near3(scaled, p3(0.0, 1.0, 0.0)), "{scaled:?}");
     let t =
@@ -1087,9 +1087,9 @@ fn tracer_loop_order_and_start() {
 #[ignore = "needs differential confirmation"]
 fn tracer_fit_tolerance() {
     assert_eq!(TRACER_FIT_TOLERANCE, 1e-6);
-    // Every point of the traced oblique section lies within the fit tolerance of both the
-    // torus and the plane (the refinement targets a quarter of the tolerance at span
-    // midpoints, so the true error stays under it).
+    // The pin checks 201 samples per curve (equally spaced over the curve's parameter
+    // range): every sampled point lies within the fit tolerance of both the torus and the
+    // plane. Sampling does not bound the true error between samples.
     let n = v3(0.0, 1.0, 1.0);
     let t = Surface::Torus(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap());
     let plane = Plane::create(Point3::ORIGIN, n).unwrap();

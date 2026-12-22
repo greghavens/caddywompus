@@ -254,7 +254,8 @@ fn huge_axes_are_normalised() {
     assert!(k0.distance_to(p3(0.0, 1.0, 0.0)) < 1e-12, "{k0:?}");
     let e = Ellipse2D::create(Point2::ORIGIN, Vector2::new(0.0, 1e300), 2.0, 1.0).unwrap();
     assert_eq!(e.major_axis(), Vector2::Y);
-    // Plane: the rule is applied to the normal as given, then the axes are normalised.
+    // Plane: `axes_from_normal` guarded-normalises the normal before choosing the world
+    // axis, so the huge +Z normal reads back the +Z frame: u = X, v = Y, normal = Z.
     let p = Plane::create(Point3::ORIGIN, Vector3::new(0.0, 0.0, 1e300)).unwrap();
     assert_eq!(p.u_direction(), Vector3::X);
     assert_eq!(p.v_direction(), Vector3::Y);

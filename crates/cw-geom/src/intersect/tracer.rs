@@ -10,9 +10,10 @@
 //! section are refined by projecting their midpoint onto the section (Newton on the plane
 //! constraint and the closest-point condition) and re-fitting; the loop also stops early on
 //! stagnating insertions or on the round cap. A separate sampled acceptance check re-measures
-//! every span midpoint of the fitted curves and reports the section as an error rather than a
-//! loose fit when the worst deviation is over [`TRACER_FIT_TOLERANCE`]; a bulge between the
-//! sampled points can still escape it.
+//! every span midpoint of the fitted curves — spans whose midpoint already sits in the upper
+//! half of the tolerance are re-checked at that span's quarter points — and reports the section
+//! as an error rather than a loose fit when the worst deviation is over
+//! [`TRACER_FIT_TOLERANCE`]; a bulge between the sampled points can still escape it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -781,9 +782,10 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
                 .ok_or(GeomError::InternalValidation("tracer: curve fit failed"))?;
         }
     }
-    // The loop can end on its target, on stagnating insertions or on the round cap; only
-    // this final check enforces the documented fit tolerance, so a fit that never
-    // converged is an error instead of a silently loose section.
+    // The loop can end on its target, on stagnating insertions or on the round cap; a fit
+    // that exited before reaching the target can still pass this separate acceptance check,
+    // the only enforcement of the documented fit tolerance: a fit over the tolerance is an
+    // error instead of a silently loose section.
     validate_fit(&measure, &loops, &curves)?;
     Ok(curves)
 }

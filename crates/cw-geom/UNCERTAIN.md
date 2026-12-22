@@ -69,9 +69,8 @@ needed and remove the `#[ignore]`.
 14. **`Line3D.asInfiniteLine` keeps the direction unnormalised** (`end − start`). Confirmed by
     the public call path (call-path evidence: registry §14 L7): the parameter-1 endpoint — the
     point at parameter 1 is the segment's end point — and the unnormalised direction are the
-    observed readings (the raw-storage inference behind them is recorded in §14 L7); the spec's
-    normalised direction is the unit-vector getter reading. Where: `AS_INFINITE_LINE_NORMALIZES`.
-    Test: `as_infinite_line_direction`.
+    observed readings; the spec's normalised direction is the unit-vector getter reading.
+    Where: `AS_INFINITE_LINE_NORMALIZES`. Test: `as_infinite_line_direction`.
 15. **`isCircular` compares translated points**: cw-geom checks exact radii first (the
     translated-point comparison overflows for huge radii), then translates the centre along the
     major axis by each radius to get two points, and reads the arc as circular when they agree

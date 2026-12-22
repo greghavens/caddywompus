@@ -97,7 +97,7 @@ fn curve_factory_messages() {
     let mut a = Arc3D::create_by_center(o3, Vector3::Z, Vector3::X, 1.0, 0.0, 1.0).unwrap();
     assert_eq!(
         a.set_axes(Vector3::ZERO, Vector3::X).unwrap_err(),
-        bad("Invalid argument normal")
+        bad("Invalid argument for normal")
     );
     assert!(a.set_axes(Vector3::X, Vector3::X).is_err());
     a.set_axes(Vector3::X, Vector3::Y).unwrap();

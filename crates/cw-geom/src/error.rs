@@ -52,9 +52,9 @@ pub enum GeomError {
     /// An internal validation check failed. The payload describes the failed condition. Code
     /// [`ErrorCode::InternalValidationError`].
     InternalValidation(&'static str),
-    /// The parallel-plane failure of `Plane.intersectWithSurface`: the native call surfaces a
-    /// null result through its result collection (collection sequence recorded in the
-    /// registry). Code [`ErrorCode::BadApiCallError`].
+    /// The parallel-plane failure of `Plane.intersectWithSurface`: the call reports the
+    /// failure with a null result item (collection sequence recorded in the registry). Code
+    /// [`ErrorCode::BadApiCallError`].
     NullCollectionItem,
     /// A failure reported by the NURBS layer (for example a NURBS curve or surface that a
     /// transform would make invalid). Code [`ErrorCode::BadApiCallError`].
@@ -135,9 +135,12 @@ mod tests {
         assert_eq!(e.code(), ErrorCode::BadApiCallError);
         assert_eq!(e.code() as i32, 3);
         assert_eq!(e.to_string(), "invalid argument for axisVector");
-        let e = GeomError::InternalValidation("radius >= 0");
+        let e = GeomError::InternalValidation("radius must be >= 0");
         assert_eq!(e.code() as i32, 2);
-        assert_eq!(e.to_string(), "InternalValidationError : radius >= 0");
+        assert_eq!(
+            e.to_string(),
+            "InternalValidationError : radius must be >= 0"
+        );
         assert_eq!(GeomError::NullCollectionItem.code() as i32, 3);
         assert_eq!(
             GeomError::from(MathError::ZeroLengthParallelTest).code() as i32,

@@ -60,11 +60,13 @@ impl Frame3 {
     }
 }
 
-/// `(u, v)` as cw-geom's `axes_from_normal` derives them from a normal given as is. The normal
-/// is normalised first (scaled normals give the same frame); `w` is the world axis least
-/// parallel to it — the one minimising `|n · axis|`, ties going to the higher index (Z > Y > X);
-/// then `u = unit(w × n)` and `v = n × u`, so `u × v = n` (right-handed). Confirmed by the
-/// differential harness for all six axis normals and a tilted normal.
+/// `(u, v)` as cw-geom's `axes_from_normal` derives them from a normal given as is. The helper
+/// applies guarded normalisation first — the normal is kept as is at or below the equal-vector
+/// tolerance, otherwise scaled to unit length, so scaled normals above the tolerance give the
+/// same frame — and only then chooses the world axis: `w` is the one least parallel to it, the
+/// minimiser of `|n · axis|`, ties going to the higher index (Z > Y > X); then `u = unit(w × n)`
+/// and `v = n × u`, so `u × v = n` (right-handed). Confirmed by the differential harness for all
+/// six axis normals and a tilted normal.
 #[inline]
 fn axes_from_normal(normal: Vector3) -> (Vector3, Vector3) {
     let n = normalized_guarded3(normal);
@@ -120,8 +122,9 @@ impl Plane {
         self.frame = Frame3::of(u, v);
     }
 
-    /// Creates the plane through `origin` with the given normal (used as given, without
-    /// normalisation, to derive the U and V directions).
+    /// Creates the plane through `origin` with the given normal; the U and V directions derive
+    /// from it through [`axes_from_normal`], which applies guarded normalisation before
+    /// choosing the world axis.
     ///
     /// # Errors
     /// `invalid argument for origin` / `invalid argument for normal` for non-finite input;

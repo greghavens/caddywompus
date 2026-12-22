@@ -285,7 +285,7 @@ impl Arc3D {
     /// Creates the arc.
     ///
     /// # Errors
-    /// `invalid argument for center` (non-finite), `Invalid argument normal` (zero-length or
+    /// `invalid argument for center` (non-finite), `Invalid argument for normal` (zero-length or
     /// non-finite), `invalid argument for referenceVector` (zero-length, non-finite
     /// or not perpendicular to the normal under the global tolerance), `invalid argument for radius`,
     /// and
@@ -301,7 +301,7 @@ impl Arc3D {
         if !finite_p3(center) {
             return invalid("invalid argument for center");
         }
-        let (n, r) = check_axes(normal, reference_vector, "Invalid argument normal")?;
+        let (n, r) = check_axes(normal, reference_vector, "Invalid argument for normal")?;
         if !curve_radius_is_valid(radius) {
             return invalid("invalid argument for radius");
         }
@@ -381,7 +381,7 @@ impl Arc3D {
     /// Replaces both axes; they must be perpendicular.
     ///
     /// # Errors
-    /// `Invalid argument normal` for a zero-length or non-finite normal,
+    /// `Invalid argument for normal` for a zero-length or non-finite normal,
     /// `invalid argument for referenceVector` for a bad or non-perpendicular reference vector;
     /// unchanged on error.
     pub fn set_axes(
@@ -389,7 +389,7 @@ impl Arc3D {
         normal: Vector3,
         reference_vector: Vector3,
     ) -> Result<(), GeomError> {
-        let (n, r) = check_axes(normal, reference_vector, "Invalid argument normal")?;
+        let (n, r) = check_axes(normal, reference_vector, "Invalid argument for normal")?;
         self.normal = n;
         self.reference = r;
         Ok(())
@@ -647,7 +647,7 @@ mod tests {
         let mut b = a;
         assert_eq!(
             b.set_axes(Vector3::ZERO, Vector3::X).unwrap_err(),
-            GeomError::InvalidArgument("Invalid argument normal")
+            GeomError::InvalidArgument("Invalid argument for normal")
         );
         assert_eq!(b, a);
         let t = Arc3D::create_by_three_points(
