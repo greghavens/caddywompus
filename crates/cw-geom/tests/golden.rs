@@ -1017,11 +1017,13 @@ fn polylines() {
     }
 
     // Repeated vertices are accepted (two and three copies of the same point succeed);
-    // a fully degenerate polyline has no NURBS form (knot multiplicity above the degree).
+    // a fully degenerate polyline still converts (the NURBS constructor has no knot
+    // multiplicity rule).
     let rep = Polyline3D::create(vec![p3(1.0, 2.0, 3.0); 3]).unwrap();
     assert_eq!(rep.point_count(), 3);
     assert!((rep.length()).abs() < 1e-15);
-    assert!(rep.as_nurbs_curve().is_err());
+    let n = rep.as_nurbs_curve().unwrap();
+    assert_eq!(n.control_points(), vec![p3(1.0, 2.0, 3.0); 3]);
 
     // transformBy translates every vertex and rebuilds the knots.
     let mut pl = Polyline3D::create(pts).unwrap();
