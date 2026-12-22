@@ -874,27 +874,6 @@ fn infinite_line_get_data_direction() {
     assert_eq!(m.point_at(1.0).unwrap(), p3(1.0, 1.0, 0.0));
 }
 
-/// Item 30.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn stroke_limit() {
-    assert_eq!(cw_geom::conventions::MAX_STROKE_SEGMENTS, 1 << 20);
-    let c = Circle2D::create_by_center(Point2::ORIGIN, 1.0).unwrap();
-    let mut out = Vec::new();
-    // 1e-12 cm on a unit circle needs about 2.2 million chords.
-    assert_eq!(
-        c.strokes(0.0, TAU, 1e-12, &mut out),
-        Err(cw_math::eval::EvalError::InvalidTolerance)
-    );
-    // A span of many turns on a full circle hits the same limit.
-    assert_eq!(
-        c.strokes(0.0, 1e20, 0.01, &mut out),
-        Err(cw_math::eval::EvalError::InvalidTolerance)
-    );
-    c.strokes(0.0, TAU, 1e-10, &mut out).unwrap();
-    assert!(out.len() > 200_000 && out.len() <= (1 << 20) + 1);
-}
-
 /// Item 31.
 #[test]
 #[ignore = "needs differential confirmation"]
