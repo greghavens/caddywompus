@@ -1289,6 +1289,9 @@ fn schematic_rows(s: &Schematic, class: &str) -> Vec<Row> {
                     .and_then(|v| s.variant_def(v))
                     .map(|v| v.name().to_owned())
                     .unwrap_or_default();
+                let cell = s
+                    .module_instance_cell(mi.id())
+                    .unwrap_or_else(|| ("?".to_owned(), "?".to_owned()));
                 row([
                     ("object_id", id(mi.id().value())),
                     ("sheet_object_id", id(mi.sheet().value())),
@@ -1305,6 +1308,8 @@ fn schematic_rows(s: &Schematic, class: &str) -> Vec<Row> {
                     ("module_object_id", id(mi.module().value())),
                     ("module_variant", text(variant)),
                     ("offset", int(mi.offset())),
+                    ("column", text(cell.0)),
+                    ("row", text(cell.1)),
                 ])
             })
             .collect(),
@@ -1703,8 +1708,9 @@ mod tests {
         assert_eq!(nets[0]["object_id"], net);
         assert_eq!(nets[0]["name"], "SIG");
         assert_eq!(nets[0]["sheet_object_id"], sheet_id);
-        assert_eq!(nets[0]["column"], "?");
-        assert_eq!(nets[0]["row"], "?");
+        // Both ends of the net are outside any frame.
+        assert_eq!(nets[0]["column"], "? ?");
+        assert_eq!(nets[0]["row"], "? ?");
         assert_eq!(nets[0]["net_class_number"], 0);
         let segments = call(&b, json!({"entity_type": "electronics.Segment"})).unwrap();
         let segments = segments["items"].as_array().unwrap();
@@ -1962,6 +1968,7 @@ mod tests {
         assert_eq!(
             board_row["items"][0],
             json!({
+                "object_id": 0,
                 "name": "b",
                 "description": "",
                 "headline": "",
@@ -1987,7 +1994,7 @@ mod tests {
         assert_eq!(elements[0]["mirror"], false);
         assert_eq!(elements[0]["spin"], false);
         assert_eq!(elements[0]["smashed"], false);
-        assert_eq!(elements[0]["populate"], false);
+        assert_eq!(elements[0]["populate"], true);
         assert_eq!(elements[0]["locked"], false);
         assert_eq!(elements[0]["editable"], true);
         assert_eq!(elements[0]["column"], "?");
@@ -2038,6 +2045,7 @@ mod tests {
         assert_eq!(
             value["items"][0],
             json!({
+                "objectId": 0,
                 "name": "s",
                 "description": "",
                 "headline": "",
