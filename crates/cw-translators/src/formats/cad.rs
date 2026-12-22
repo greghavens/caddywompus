@@ -379,6 +379,55 @@ pub fn from_ocs(p: Point3, normal: Vector3) -> Point3 {
 }
 
 // ---------------------------------------------------------------------------------------
+// The classes of the objects without a fixed type number, shared by the DXF and DWG
+// writers.
+
+/// A class a drawing declares: its DXF name, C++ class name, application name, proxy
+/// capability flags and whether its objects are entities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CadClass {
+    /// The DXF record name.
+    pub dxf: &'static str,
+    /// The C++ class name.
+    pub cpp: &'static str,
+    /// The application that defines the class.
+    pub app: &'static str,
+    /// What a proxy of the class may do.
+    pub proxy_flags: i16,
+    /// Whether the class makes entities.
+    pub entity: bool,
+}
+
+const fn object_class(dxf: &'static str, cpp: &'static str, proxy_flags: i16) -> CadClass {
+    CadClass {
+        dxf,
+        cpp,
+        app: "ObjectDBX Classes",
+        proxy_flags,
+        entity: false,
+    }
+}
+
+/// The classes the writers declare, in the order the DWG writer numbers them from 500.
+pub const DRAWING_CLASSES: [CadClass; 9] = [
+    object_class("ACDBDICTIONARYWDFLT", "AcDbDictionaryWithDefault", 0),
+    object_class("ACDBPLACEHOLDER", "AcDbPlaceHolder", 0),
+    object_class("LAYOUT", "AcDbLayout", 0),
+    object_class("MATERIAL", "AcDbMaterial", 1153),
+    object_class("VISUALSTYLE", "AcDbVisualStyle", 4095),
+    object_class("SCALE", "AcDbScale", 1153),
+    object_class("TABLESTYLE", "AcDbTableStyle", 4095),
+    CadClass {
+        dxf: "MLEADERSTYLE",
+        cpp: "AcDbMLeaderStyle",
+        app: "ACDB_MLEADERSTYLE_CLASS",
+        proxy_flags: 4095,
+        entity: false,
+    },
+    object_class("DICTIONARYVAR", "AcDbDictionaryVar", 0),
+];
+
+// ---------------------------------------------------------------------------------------
 // The style objects of a new drawing, shared by the DXF and DWG writers.
 
 /// The materials every drawing has.
@@ -530,6 +579,10 @@ pub struct TableStyleDef {
     pub data_height: f64,
     /// Text height of the title row.
     pub title_height: f64,
+    /// Cell alignment of the data rows (2 top centre).
+    pub data_alignment: i16,
+    /// Cell alignment of the title and header rows (5 middle centre).
+    pub label_alignment: i16,
 }
 
 /// The table style of a new drawing, metric or imperial.
@@ -542,6 +595,8 @@ pub fn standard_table_style(metric: bool) -> TableStyleDef {
             vertical_margin: 1.5,
             data_height: 4.5,
             title_height: 6.0,
+            data_alignment: 2,
+            label_alignment: 5,
         }
     } else {
         TableStyleDef {
@@ -550,6 +605,8 @@ pub fn standard_table_style(metric: bool) -> TableStyleDef {
             vertical_margin: 0.06,
             data_height: 0.18,
             title_height: 0.25,
+            data_alignment: 2,
+            label_alignment: 5,
         }
     }
 }
