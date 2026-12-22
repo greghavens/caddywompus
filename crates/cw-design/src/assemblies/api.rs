@@ -310,7 +310,7 @@ impl Design {
         all.extend(a.links.iter().filter(|(_, r)| r.component == component).map(|(i, _)| *i));
         all.extend(a.tangents.iter().filter(|(_, r)| r.component == component).map(|(i, _)| *i));
         all.retain(|i| a.kind(*i).is_some_and(|k| kinds.contains(&k)) && self.assembly_live(*i));
-        all.sort_by_key(|i| self.state.pos(*i).unwrap_or(usize::MAX).min(usize::MAX - 1).max(0));
+        all.sort_by_key(|i| self.state.pos(*i).unwrap_or(usize::MAX));
         if !self.state.parametric() {
             all.sort_unstable();
         }
