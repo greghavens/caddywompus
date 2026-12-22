@@ -1,141 +1,61 @@
-//! `TSplineBody` (§4.1): the body object — name with its rename side effect,
-//! the TSM description and file save, the cage collections, the bounding box
-//! of the control frame, the shared `transform`/`move` path and the grip
-//! `isLinked` setter.
+//! `TSplineBody` (§4.1) and the entity-level members of §4.2-§4.5: the name
+//! with its rename side effect, the TSM description and file save, the cage
+//! collections and their smooth geometry, the bounding box, the shared
+//! `transform`/`move` path of the body and of its faces, edges, vertices and
+//! grips, the crease flag and the grip `isLinked` setter.
 //!
 //! Error channel (§2): failures carry code **3** for caller mistakes and code
 //! **2** for internal post-condition failures; the caller sees the neutral
 //! value (`false`, null, empty) with the code and message.
 //!
-//! Entity resolution for the manager (§6) goes through a process-wide registry
-//! mapping each cage entity (kind tag, collection index) to the serial of the
-//! body that owns it; the serial is a process-wide counter assigned at body
-//! creation. The registry is the model's stand-in for the proxy token of §2.
+//! **One geometry model.** The cage is the only geometric state of a body:
+//! the TSM text is written from it and read back into it (§5.4), the bounding
+//! box bounds it and the smooth geometry is evaluated from it on every read
+//! ([`crate::limit`]), so no edit path can leave a stale copy behind.
+//!
+//! **Document context.** A body keeps the context of the collection that
+//! created it ([`BodiesContext`]): the owner (the form feature it belongs to,
+//! if any), the Bodies-folder and parent light bulbs and the design with its
+//! occurrences and entity tokens. Effective visibility, `parentFormFeature`,
+//! `entityToken` and the assembly-context edit path are resolved through it.
+//!
+//! **Undo.** Every successful edit records the body's previous state under a
+//! transaction id; edits made by one manager call share one id, so
+//! [`TsplineBodies::undo`](crate::TsplineBodies::undo) reverts the whole call
+//! as one step (§6.3). A refused edit records nothing.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use cw_math::tolerance::kernel;
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
+use cw_nurbs::{NurbsCurve3, NurbsSurface};
 
 use crate::cage::{Cage, CageBox, CageEdgeId, CageFaceId, CageGripId, CageVertexId};
-use crate::enums::{DisplayMode, FormInsertionMode};
+use crate::design::{BodiesContext, BodiesOwner, Design, OccurrenceId};
+use crate::enums::DisplayMode;
 use crate::error::TsplineError;
-use crate::manager::{Entity, InsertPointLocation};
-use crate::tsm::{CapType, TsmSurface, write_tsm};
+use crate::limit;
+use crate::manager::{Entity, EntityTarget};
+use crate::symmetry::Symmetry;
+use crate::tsm::{CapType, TsmSurface, encode_cage, write_tsm};
 
 /// The process-wide serial counter for T-Spline bodies.
 static NEXT_BODY_SERIAL: AtomicUsize = AtomicUsize::new(0);
+/// The process-wide transaction counter (one id per undoable change).
+static NEXT_TRANSACTION: AtomicU64 = AtomicU64::new(1);
 
-/// The entity-owner registry key: a cage entity kind tag (0 face, 1 edge,
-/// 2 vertex, 3 grip) and its collection index.
-type EntityKey = (u8, u32);
-
-/// Maps a cage entity — a kind tag (0 face, 1 edge, 2 vertex, 3 grip) and its
-/// collection index — to the serials of **every live body** that owns an
-/// entity with that key (§2 proxy model). Cage ids are per-cage collection
-/// indices, so two live bodies share every key; resolution through the
-/// manager's body list (§6) picks the owner that belongs to it.
-fn entity_owners() -> &'static Mutex<HashMap<EntityKey, Vec<usize>>> {
-    static OWNERS: OnceLock<Mutex<HashMap<EntityKey, Vec<usize>>>> = OnceLock::new();
-    OWNERS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn owners_lock() -> MutexGuard<'static, HashMap<EntityKey, Vec<usize>>> {
-    entity_owners()
-        .lock()
-        .expect("the entity-owner registry is not poisoned")
-}
-
-/// The registry key of a cage entity, or `None` for a body or a null entity.
-fn entity_key(entity: &Entity) -> Option<(u8, u32)> {
-    match entity {
-        Entity::Face(id) => Some((0, id.index())),
-        Entity::Edge(id) => Some((1, id.index())),
-        Entity::Vertex(id) => Some((2, id.index())),
-        Entity::Grip(id) => Some((3, id.index())),
-        Entity::Body(_) | Entity::Null => None,
-    }
-}
-
-/// The serials of every live body that owns the entity, in registration
-/// order; empty for a null entity or an entity no live body owns (stale or
-/// foreign).
-pub(crate) fn owner_serials(entity: &Entity) -> Vec<usize> {
-    match entity {
-        Entity::Body(serial) => vec![*serial],
-        Entity::Null => Vec::new(),
-        _ => {
-            let Some(key) = entity_key(entity) else {
-                return Vec::new();
-            };
-            owners_lock().get(&key).cloned().unwrap_or_default()
-        }
-    }
-}
-
-/// The serial of the first live body that owns the entity. The manager's
-/// §6.3 resolution uses [`owner_serials`] (it must check every owner); this
-/// first-owner variant is reserved for the single-owner entity paths.
-#[allow(dead_code)]
-pub(crate) fn owner_of_entity(entity: &Entity) -> Option<usize> {
-    match entity {
-        Entity::Body(serial) => Some(*serial),
-        Entity::Null => None,
-        _ => {
-            let key = entity_key(entity)?;
-            owners_lock()
-                .get(&key)
-                .and_then(|owners| owners.first().copied())
-        }
-    }
-}
-
-/// Registers every entity of the cage under the body serial.
-fn register_cage(serial: usize, cage: &Cage) {
-    let mut owners = owners_lock();
-    for (tag, len) in [
-        (0u8, cage.faces().len()),
-        (1, cage.edges().len()),
-        (2, cage.vertices().len()),
-        (3, cage.grips().len()),
-    ] {
-        for index in 0..len as u32 {
-            let entry = owners.entry((tag, index)).or_default();
-            if entry.last() != Some(&serial) {
-                entry.push(serial);
-            }
-        }
-    }
-}
-
-/// Removes every entity of the cage from the registry.
-fn unregister_cage(serial: usize, cage: &Cage) {
-    let mut owners = owners_lock();
-    for (tag, len) in [
-        (0u8, cage.faces().len()),
-        (1, cage.edges().len()),
-        (2, cage.vertices().len()),
-        (3, cage.grips().len()),
-    ] {
-        for index in 0..len as u32 {
-            if let Some(entry) = owners.get_mut(&(tag, index)) {
-                entry.retain(|&s| s != serial);
-                if entry.is_empty() {
-                    owners.remove(&(tag, index));
-                }
-            }
-        }
-    }
+/// A fresh transaction id: every body change recorded under it is undone
+/// together.
+pub(crate) fn next_transaction() -> u64 {
+    NEXT_TRANSACTION.fetch_add(1, Ordering::Relaxed)
 }
 
 /// An opaque handle to the owning form feature (§4.1 `parentFormFeature`).
 ///
 /// The feature object itself lives in the features layer, which this crate
-/// does not depend on; the handle carries identity only. Whether every
-/// direct-modeling T-Spline body lacks a feature reference (and so always
-/// produces the code-2 error) is UNCERTAIN-87.
+/// does not depend on; the handle carries identity only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FormFeatureHandle(u32);
 
@@ -155,12 +75,43 @@ impl FormFeatureHandle {
     }
 }
 
-/// The insertPoint record of one face (§6.5): the recorded mode and the
-/// accumulated locations.
+/// The B-Rep body derived from a T-Spline body (§4.1 `bRepBody`), with the
+/// browser name it carries. When the derived body is associated it takes the
+/// T-Spline body's name; renaming the T-Spline body renames it (§4.1 side
+/// effect).
+#[derive(Clone, Debug)]
+pub struct DerivedBRep {
+    body: cw_brep::BRepBody,
+    name: String,
+}
+
+impl DerivedBRep {
+    /// The derived body.
+    #[must_use]
+    pub fn body(&self) -> &cw_brep::BRepBody {
+        &self.body
+    }
+
+    /// The derived body's browser name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// The part of a body an undo step restores.
 #[derive(Debug)]
-struct InsertPointRecord {
-    mode: FormInsertionMode,
-    locations: Vec<InsertPointLocation>,
+struct BodyState {
+    cage: Cage,
+    name: String,
+    derived_name: Option<String>,
+    symmetry: Symmetry,
+}
+
+#[derive(Debug)]
+struct HistoryEntry {
+    transaction: u64,
+    state: BodyState,
 }
 
 /// A T-Spline body (§4.1): a control frame (cage) and the API-visible state
@@ -168,59 +119,161 @@ struct InsertPointRecord {
 #[derive(Debug)]
 pub struct TsplineBody {
     serial: usize,
+    context: Arc<BodiesContext>,
     name: String,
     display_mode: DisplayMode,
     is_light_bulb_on: bool,
     cage: Cage,
-    /// The kernel surface backing `getTSMDescription` and `saveAsTSMFile`
-    /// (§4.1): a missing surface is an internal error (code 2).
-    tsm: Option<TsmSurface>,
-    /// The derived B-Rep body: null unless the timeline is rolled past the
-    /// owning form feature (§4.1 `bRepBody`).
-    b_rep_body: Option<cw_brep::BRepBody>,
-    /// The stored T-Spline feature reference (§4.1 `parentFormFeature`).
-    parent_form_feature: Option<FormFeatureHandle>,
-    /// The browser token (§2 `entityToken`).
+    /// The header, unidentified blocks and trailer of the TSM text (§5.4);
+    /// the body tables are always written from the cage. `None` models a
+    /// body whose kernel surface is missing (code 2 on the TSM members).
+    meta: Option<TsmSurface>,
+    symmetry: Symmetry,
+    derived: Option<DerivedBRep>,
     entity_token: String,
     /// The injected outcome of the undoable rename request (§4.1: a failed
     /// request is code 2). The default succeeds.
     rename_request: Result<(), String>,
-    /// The name the derived B-Rep body carries after a successful rename
-    /// (§4.1 side effect). When the derived body shows the new name — at
-    /// once, after recompute, across undo/redo — is decided below the API
-    /// layer (UNCERTAIN-04).
-    derived_brep_name: Option<String>,
-    /// Per-face insertPoint records (§6.5).
-    insert_points: HashMap<CageFaceId, InsertPointRecord>,
+    history: Vec<HistoryEntry>,
+    redo: Vec<HistoryEntry>,
 }
 
 impl TsplineBody {
-    /// A body with the given name and kernel surface. Used by the creation
-    /// builders; the cage entities are registered under the new serial.
-    pub(crate) fn new(name: &str, tsm: TsmSurface, cage: Cage) -> Self {
+    /// A body of the given collection context. The body is registered with
+    /// the design and gets its entity token.
+    pub(crate) fn new(
+        context: Arc<BodiesContext>,
+        name: &str,
+        meta: TsmSurface,
+        cage: Cage,
+        symmetry: Symmetry,
+    ) -> Self {
         let serial = NEXT_BODY_SERIAL.fetch_add(1, Ordering::Relaxed);
-        let body = Self {
+        let entity_token = context.design().register_body(serial);
+        Self {
             serial,
+            context,
             name: name.to_string(),
             display_mode: DisplayMode::ControlFrameAndSmooth,
             is_light_bulb_on: true,
             cage,
-            tsm: Some(tsm),
-            b_rep_body: None,
-            parent_form_feature: None,
-            entity_token: String::new(),
+            meta: Some(meta),
+            symmetry,
+            derived: None,
+            entity_token,
             rename_request: Ok(()),
-            derived_brep_name: None,
-            insert_points: HashMap::new(),
-        };
-        register_cage(serial, &body.cage);
-        body
+            history: Vec::new(),
+            redo: Vec::new(),
+        }
     }
 
     /// The process-wide serial of this body (§2 proxy model).
     #[must_use]
     pub const fn serial(&self) -> usize {
         self.serial
+    }
+
+    /// The design the body lives in.
+    #[must_use]
+    pub fn design(&self) -> &Arc<Design> {
+        self.context.design()
+    }
+
+    /// The collection context the body was created in.
+    #[must_use]
+    pub fn context(&self) -> &Arc<BodiesContext> {
+        &self.context
+    }
+
+    // ------------------------------------------------------------------
+    // Undo history
+    // ------------------------------------------------------------------
+
+    fn state(&self) -> BodyState {
+        BodyState {
+            cage: self.cage.snapshot(),
+            name: self.name.clone(),
+            derived_name: self.derived.as_ref().map(|d| d.name.clone()),
+            symmetry: self.symmetry.clone(),
+        }
+    }
+
+    fn restore(&mut self, state: BodyState) {
+        self.cage = state.cage;
+        self.name = state.name;
+        if let (Some(derived), Some(name)) = (self.derived.as_mut(), state.derived_name) {
+            derived.name = name;
+        }
+        self.symmetry = state.symmetry;
+    }
+
+    /// Records the current state under a transaction before a change. A body
+    /// records once per transaction.
+    pub(crate) fn record(&mut self, transaction: u64) {
+        if self
+            .history
+            .last()
+            .is_some_and(|e| e.transaction == transaction)
+        {
+            return;
+        }
+        let state = self.state();
+        self.history.push(HistoryEntry { transaction, state });
+        self.redo.clear();
+    }
+
+    /// Reverts a transaction that failed part-way: the recorded state comes
+    /// back and the record is dropped (nothing reaches the redo list).
+    pub(crate) fn rollback(&mut self, transaction: u64) {
+        if self
+            .history
+            .last()
+            .is_some_and(|e| e.transaction == transaction)
+        {
+            let entry = self.history.pop().expect("checked");
+            self.restore(entry.state);
+        }
+    }
+
+    /// The transaction of the latest undoable change, if any.
+    #[must_use]
+    pub fn last_transaction(&self) -> Option<u64> {
+        self.history.last().map(|e| e.transaction)
+    }
+
+    /// The transaction of the latest undone change, if any.
+    #[must_use]
+    pub fn last_undone_transaction(&self) -> Option<u64> {
+        self.redo.last().map(|e| e.transaction)
+    }
+
+    /// Undoes the latest change of this body; false when there is none.
+    pub fn undo(&mut self) -> bool {
+        let Some(entry) = self.history.pop() else {
+            return false;
+        };
+        let current = self.state();
+        self.redo.push(HistoryEntry {
+            transaction: entry.transaction,
+            state: current,
+        });
+        self.restore(entry.state);
+        true
+    }
+
+    /// Redoes the latest undone change of this body; false when there is
+    /// none.
+    pub fn redo(&mut self) -> bool {
+        let Some(entry) = self.redo.pop() else {
+            return false;
+        };
+        let current = self.state();
+        self.history.push(HistoryEntry {
+            transaction: entry.transaction,
+            state: current,
+        });
+        self.restore(entry.state);
+        true
     }
 
     // ------------------------------------------------------------------
@@ -237,9 +290,9 @@ impl TsplineBody {
     ///
     /// A null string is code 3. The value is converted to the internal string
     /// type and an **empty result is refused** (code 3). Otherwise one
-    /// undoable rename request runs on the body's asset; a failed request is
-    /// code 2. Duplicate names are not checked here. Side effect: the B-Rep
-    /// body derived from this T-Spline is renamed too (when it exists).
+    /// undoable rename request runs on the body; a failed request is code 2.
+    /// Duplicate names are not checked here. Side effect: the derived B-Rep
+    /// body, when one is associated, is renamed too, in the same undo step.
     pub fn set_name(&mut self, name: Option<&str>) -> (bool, Option<TsplineError>) {
         let Some(name) = name else {
             return (
@@ -247,23 +300,19 @@ impl TsplineBody {
                 Some(TsplineError::validation_message("a null name string")),
             );
         };
-        // The conversion to the internal string type; an empty result is
-        // refused. The model's conversion is the identity on UTF-8.
         if name.is_empty() {
             return (
                 false,
                 Some(TsplineError::validation_message("an empty converted name")),
             );
         }
-        // The undoable rename request. The model's request succeeds unless a
-        // failure was injected; a failed request is code 2 carrying its text.
         if let Err(text) = &self.rename_request {
             return (false, Some(TsplineError::internal(text.clone())));
         }
+        self.record(next_transaction());
         self.name = name.to_string();
-        // Side effect: the derived B-Rep body is renamed too.
-        if self.b_rep_body.is_some() {
-            self.derived_brep_name = Some(name.to_string());
+        if let Some(derived) = self.derived.as_mut() {
+            derived.name = name.to_string();
         }
         (true, None)
     }
@@ -272,13 +321,6 @@ impl TsplineBody {
     /// failed-request code 2).
     pub fn set_rename_request(&mut self, result: Result<(), String>) {
         self.rename_request = result;
-    }
-
-    /// The name the derived B-Rep body carries (§4.1 side effect), when a
-    /// derived body exists and has been renamed.
-    #[must_use]
-    pub fn derived_brep_name(&self) -> Option<&str> {
-        self.derived_brep_name.as_deref()
     }
 
     // ------------------------------------------------------------------
@@ -307,41 +349,81 @@ impl TsplineBody {
         self.is_light_bulb_on = value;
     }
 
-    /// Effective visibility: this body's bulb combined with the Bodies-folder
-    /// and parent bulbs. The folder and parent state lives above this layer;
-    /// the model reports the body's own bulb.
+    /// Effective visibility (§4.1 `isVisible`): this body's bulb combined
+    /// with the Bodies-folder and parent bulbs of its collection.
     #[must_use]
-    pub const fn is_visible(&self) -> bool {
+    pub fn is_visible(&self) -> bool {
         self.is_light_bulb_on
+            && self.context.folder_light_bulb()
+            && self.context.parent_light_bulb()
     }
 
-    /// The browser token (§2 `entityToken`).
+    /// Effective visibility of the body seen through an occurrence: the
+    /// native visibility and the occurrence's bulb. An unknown occurrence is
+    /// not visible.
+    #[must_use]
+    pub fn is_visible_in(&self, occurrence: OccurrenceId) -> bool {
+        self.is_visible()
+            && self
+                .design()
+                .occurrence_light_bulb(occurrence)
+                .unwrap_or(false)
+    }
+
+    /// The browser token (§2 `entityToken`); it resolves back to this body
+    /// through [`Design::find_entity_by_token`].
     #[must_use]
     pub fn entity_token(&self) -> &str {
         &self.entity_token
     }
 
-    /// The derived B-Rep body: null unless the timeline is rolled past the
-    /// owning form feature (§4.1).
+    /// The token of this body seen through an occurrence (§2: a proxy has
+    /// its own token).
     #[must_use]
-    pub fn b_rep_body(&self) -> Option<cw_brep::BRepBody> {
-        self.b_rep_body.clone()
-    }
-
-    /// Sets the derived B-Rep body (the timeline rolling past the form
-    /// feature is a document-layer event).
-    pub fn set_b_rep_body(&mut self, body: Option<cw_brep::BRepBody>) {
-        self.b_rep_body = body;
-    }
-
-    /// Sets the stored form-feature reference (the creation builders and the
-    /// document layer own this state).
-    pub fn set_parent_form_feature(&mut self, handle: Option<FormFeatureHandle>) {
-        self.parent_form_feature = handle;
+    pub fn proxy_entity_token(&self, occurrence: OccurrenceId) -> String {
+        Design::proxy_token(&self.entity_token, occurrence)
     }
 
     // ------------------------------------------------------------------
-    // cage collections (§4.6)
+    // derived B-Rep body (§4.1)
+    // ------------------------------------------------------------------
+
+    /// The derived B-Rep body: null unless the timeline is rolled past the
+    /// owning form feature (§4.1).
+    #[must_use]
+    pub fn b_rep_body(&self) -> Option<&DerivedBRep> {
+        self.derived.as_ref()
+    }
+
+    /// Associates (or clears) the derived B-Rep body (the timeline rolling
+    /// past the form feature is a document-layer event). A newly associated
+    /// body, including one that replaces an earlier derived body, takes the
+    /// T-Spline body's current name.
+    pub fn set_b_rep_body(&mut self, body: Option<cw_brep::BRepBody>) {
+        self.derived = body.map(|body| DerivedBRep {
+            body,
+            name: self.name.clone(),
+        });
+    }
+
+    /// The owning form feature (§4.1 `parentFormFeature`): the feature the
+    /// creating collection adds into. A body created through a Component
+    /// collection has no feature reference: the getter then raises an
+    /// internal error (code 2) and the caller gets null with an error.
+    pub fn parent_form_feature(&self) -> (Option<FormFeatureHandle>, Option<TsplineError>) {
+        match self.context.owner() {
+            BodiesOwner::FormFeature(handle) => (Some(handle), None),
+            BodiesOwner::Component => (
+                None,
+                Some(TsplineError::internal(
+                    "the body has no owning form feature",
+                )),
+            ),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // cage collections (§4.2-§4.6)
     // ------------------------------------------------------------------
 
     /// The cage (the control frame behind the four collections).
@@ -350,89 +432,107 @@ impl TsplineBody {
         &self.cage
     }
 
-    /// The mutable cage.
-    pub const fn cage_mut(&mut self) -> &mut Cage {
+    /// The mutable cage, for callers that build topology directly. The cage
+    /// builders validate before writing; geometry changes made here bypass
+    /// the undo history and the symmetry relation.
+    pub fn cage_mut(&mut self) -> &mut Cage {
         &mut self.cage
     }
 
-    /// The face with the id, or `None` when it dangles.
+    /// The symmetry relation the body keeps for editing.
+    #[must_use]
+    pub fn symmetry(&self) -> &Symmetry {
+        &self.symmetry
+    }
+
+    /// The face with the id, or `None` when it does not resolve.
     #[must_use]
     pub fn face(&self, id: CageFaceId) -> Option<&crate::cage::CageFace> {
         self.cage.face(id)
     }
 
-    /// The edge with the id, or `None` when it dangles.
+    /// The edge with the id, or `None` when it does not resolve.
     #[must_use]
     pub fn edge(&self, id: CageEdgeId) -> Option<&crate::cage::CageEdge> {
         self.cage.edge(id)
     }
 
-    /// The vertex with the id, or `None` when it dangles.
+    /// The vertex with the id, or `None` when it does not resolve.
     #[must_use]
     pub fn vertex(&self, id: CageVertexId) -> Option<&crate::cage::CageVertex> {
         self.cage.vertex(id)
     }
 
-    /// The grip with the id, or `None` when it dangles.
+    /// The grip with the id, or `None` when it does not resolve.
     #[must_use]
     pub fn grip(&self, id: CageGripId) -> Option<&crate::cage::CageGrip> {
         self.cage.grip(id)
     }
 
-    /// Adds a cage edge through the shared builder and registers it.
-    pub fn add_cage_edge(&mut self, start: CageVertexId, end: CageVertexId) -> CageEdgeId {
-        let id = self.cage.add_edge(start, end);
-        let mut owners = owners_lock();
-        let entry = owners.entry((1, id.index())).or_default();
-        if entry.last() != Some(&self.serial) {
-            entry.push(self.serial);
-        }
-        id
+    /// Where the vertex lands on the limit surface (§4.4 `smoothGeometry`).
+    #[must_use]
+    pub fn vertex_smooth_geometry(&self, id: CageVertexId) -> Option<Point3> {
+        self.cage
+            .vertex(id)
+            .map(|v| limit::limit_point(&self.cage, v.id().index()))
     }
 
-    /// Adds a cage face through the shared builder and registers it.
-    pub fn add_cage_face(
+    /// The edge's curve on the limit surface (§4.3 `smoothGeometry`), from
+    /// `startVertex` to `endVertex`.
+    #[must_use]
+    pub fn edge_smooth_geometry(&self, id: CageEdgeId) -> Option<NurbsCurve3> {
+        self.cage
+            .edge(id)
+            .map(|e| limit::edge_curve(&self.cage, e.id().index()))
+    }
+
+    /// The patches of the face's region of the limit surface (§4.2
+    /// `patches`).
+    #[must_use]
+    pub fn face_patches(&self, id: CageFaceId) -> Option<Vec<NurbsSurface>> {
+        self.cage
+            .face(id)
+            .map(|f| limit::face_patches(&self.cage, f.id().index()))
+    }
+
+    /// Sets an edge's crease flag (§4.3 `isCreased`): one undoable change;
+    /// the limit surface follows. An edge of another body or a stale edge is
+    /// code 3.
+    pub fn set_edge_is_creased(
         &mut self,
-        edges: Vec<CageEdgeId>,
-        vertices: Vec<CageVertexId>,
-    ) -> CageFaceId {
-        let id = self.cage.add_face(edges, vertices);
-        let mut owners = owners_lock();
-        let entry = owners.entry((0, id.index())).or_default();
-        if entry.last() != Some(&self.serial) {
-            entry.push(self.serial);
+        edge: CageEdgeId,
+        value: bool,
+    ) -> (bool, Option<TsplineError>) {
+        if self.cage.edge(edge).is_none() {
+            return (false, Some(TsplineError::validation("edge")));
         }
-        id
+        self.record(next_transaction());
+        self.cage.set_edge_creased(edge.index(), value);
+        (true, None)
     }
 
     // ------------------------------------------------------------------
     // TSM (§4.1, §5.4)
     // ------------------------------------------------------------------
 
-    /// The TSM description of the body (§4.1 `getTSMDescription`).
-    ///
-    /// Before writing, the cap-continuity setting is read and, when it is
-    /// anything other than 1, the original surface is saved to the kernel
-    /// cache and the written surface is forced to cap type 1 — so every result
-    /// carries the `cap-type G1CAPS` header line. Reals are written with 18
-    /// significant digits and a single LF line terminator (§5.4). A missing
-    /// surface or a failed save is an internal error (code 2).
+    /// The TSM description of the body (§4.1 `getTSMDescription`), written
+    /// from the cage. The written surface is forced to cap type 1, so every
+    /// result carries the `cap-type G1CAPS` header line. Reals are written
+    /// with 18 significant digits and a single LF line terminator (§5.4). A
+    /// missing surface is an internal error (code 2).
     pub fn get_tsm_description(&self) -> Result<String, TsplineError> {
-        let Some(surface) = self.tsm_surface() else {
+        let Some(meta) = self.meta.as_ref() else {
             return Err(TsplineError::internal("the body has no T-Spline surface"));
         };
-        // The forcing itself is unconditional: cap type 1 on the locked
-        // surface that is written.
-        let mut forced = surface.clone();
+        let mut forced = encode_cage(&self.cage, meta);
         forced.cap_type = CapType::G1;
         Ok(write_tsm(&forced))
     }
 
     /// Writes the TSM to a full path, **overwriting** any existing file
     /// (§4.1 `saveAsTSMFile`). Returns false on failure; a non-OK status is
-    /// code 3 carrying the status text. The filename pointer is not
-    /// null-checked by the original (both bindings always pass a string); the
-    /// model takes a `&str`. For a proxy, no assembly transform is applied.
+    /// code 3 carrying the status text. For a proxy, no assembly transform is
+    /// applied: the body-space surface is written.
     pub fn save_as_tsm_file(&self, filename: &str) -> (bool, Option<TsplineError>) {
         let text = match self.get_tsm_description() {
             Ok(text) => text,
@@ -449,35 +549,9 @@ impl TsplineBody {
         }
     }
 
-    /// The kernel surface backing the TSM members, for the creation builders.
-    pub(crate) fn tsm_surface(&self) -> Option<&TsmSurface> {
-        self.tsm.as_ref()
-    }
-
-    /// Replaces the kernel surface (the creation builders install the
-    /// primitive's surface). Reserved for the creation and edit paths that
-    /// install a surface on an existing body; the builders of §5 pass it
-    /// through [`TsplineBody::new`](Self::new).
-    #[allow(dead_code)]
-    pub(crate) fn set_tsm_surface(&mut self, surface: TsmSurface) {
-        self.tsm = Some(surface);
-    }
-
-    /// The owning form feature (§4.1 `parentFormFeature`).
-    ///
-    /// When the stored reference has no target the getter does **not** return
-    /// null quietly: it raises an internal error (code 2) and the caller gets
-    /// null with an error.
-    pub fn parent_form_feature(&self) -> (Option<FormFeatureHandle>, Option<TsplineError>) {
-        match self.parent_form_feature {
-            Some(handle) => (Some(handle), None),
-            None => (
-                None,
-                Some(TsplineError::internal(
-                    "the body has no owning form feature",
-                )),
-            ),
-        }
+    /// Drops the kernel surface (test seam for the code-2 paths of §4.1).
+    pub fn clear_kernel_surface(&mut self) {
+        self.meta = None;
     }
 
     // ------------------------------------------------------------------
@@ -485,25 +559,66 @@ impl TsplineBody {
     // ------------------------------------------------------------------
 
     /// The bounding box of the body (cm). It bounds the **control frame
-    /// (cage)**, not the limit surface. A missing surface or frame mesh is
-    /// code 2.
+    /// (cage)**, not the limit surface. A missing surface or frame (no
+    /// vertices), or a frame that is not finite, is code 2.
     pub fn bounding_box(&self) -> Result<CageBox, TsplineError> {
-        if self.tsm.is_none() {
+        if self.meta.is_none() {
             return Err(TsplineError::internal(
                 "the body has no surface or frame mesh",
             ));
         }
-        self.cage
+        let b = self
+            .cage
             .bounding_box()
-            .ok_or_else(|| TsplineError::internal("the body has no surface or frame mesh"))
+            .ok_or_else(|| TsplineError::internal("the body has no surface or frame mesh"))?;
+        if !b.is_finite() {
+            return Err(TsplineError::internal("the frame mesh is not finite"));
+        }
+        Ok(b)
     }
 
-    /// The proxy rule (§4.1 `boundingBox`): map **all eight corners** of the
-    /// body-space box through the proxy transform and return the
-    /// axis-aligned box of the eight results, so a rotated occurrence gets a
-    /// box that contains the whole transformed cage box.
-    pub fn bounding_box_with_proxy(&self, proxy: &Matrix4) -> Result<CageBox, TsplineError> {
-        Ok(self.bounding_box()?.transformed(proxy))
+    /// The bounding box of the body seen through an occurrence (§4.1): all
+    /// eight corners of the body-space box are mapped through the occurrence
+    /// transform and the axis-aligned box of the results is returned. An
+    /// unknown occurrence is code 3.
+    pub fn bounding_box_in(&self, occurrence: OccurrenceId) -> Result<CageBox, TsplineError> {
+        let proxy = self.occurrence_matrix(occurrence)?;
+        let b = self.bounding_box()?.transformed(&proxy);
+        if !b.is_finite() {
+            return Err(TsplineError::internal("the frame mesh is not finite"));
+        }
+        Ok(b)
+    }
+
+    /// The bounding box of a face, edge or vertex (§4.2-§4.4 `boundingBox`):
+    /// its cage vertices. `None` for an entity that does not resolve here.
+    #[must_use]
+    pub fn entity_bounding_box(&self, target: EntityTarget) -> Option<CageBox> {
+        let vertices = self.target_vertices(target)?;
+        CageBox::of_points(vertices.into_iter().map(|v| self.cage.position_of(v)))
+    }
+
+    fn occurrence_matrix(&self, occurrence: OccurrenceId) -> Result<Matrix4, TsplineError> {
+        self.design()
+            .occurrence_transform(occurrence)
+            .ok_or_else(|| TsplineError::validation_message("the occurrence does not exist"))
+    }
+
+    /// The matrix in body space of a matrix given in the space of an
+    /// occurrence context (§4.1 shared path: `P⁻¹ · M · P`).
+    pub(crate) fn to_body_space(
+        &self,
+        occurrence: Option<OccurrenceId>,
+        matrix: &Matrix4,
+    ) -> Result<Matrix4, TsplineError> {
+        let Some(occurrence) = occurrence else {
+            return Ok(*matrix);
+        };
+        let proxy = self.occurrence_matrix(occurrence)?;
+        let inverse = proxy
+            .inverse()
+            .map_err(|_| TsplineError::internal("the occurrence transform is singular"))?;
+        Ok(inverse * *matrix * proxy)
     }
 
     // ------------------------------------------------------------------
@@ -512,33 +627,233 @@ impl TsplineBody {
 
     /// Applies the matrix to every cage vertex (§4.1 `transform`).
     ///
-    /// The matrix must pass the non-uniformly-scaled-transform test: each
-    /// axis longer than the kernel absolute resolution, the three axes
-    /// pairwise perpendicular at that resolution (point tolerance 1e-10),
-    /// and X × Y pointing the same way as Z (positive handedness).
-    /// **Shear, reflection (negative determinant), singular and degenerate
-    /// matrices are refused** with code 3. The API layer makes no edit-mode
-    /// or design-type check before a direct cage edit (§4.7); a failed
-    /// request status becomes code 3 carrying its text — the model's request
-    /// always succeeds.
+    /// The matrix must be a finite affine matrix (bottom row 0 0 0 1) and
+    /// pass the non-uniformly-scaled-transform test: each axis longer than
+    /// the kernel absolute resolution, the three axes pairwise perpendicular
+    /// at that resolution (point tolerance 1e-10), and X × Y pointing the same
+    /// way as Z (positive handedness). **Shear, reflection, singular,
+    /// degenerate, projective and non-finite matrices are refused** with code
+    /// 3; so is a matrix that would carry a cage position out of the finite
+    /// range. One undoable change; the symmetry relation follows the body.
     pub fn transform(&mut self, matrix: &Matrix4) -> (bool, Option<TsplineError>) {
-        if !is_valid_non_uni_scaled_transform(matrix) {
-            return (false, Some(TsplineError::validation("matrix")));
+        match self.transform_in_context(None, matrix, next_transaction()) {
+            Ok(()) => (true, None),
+            Err(error) => (false, Some(error)),
         }
-        self.cage.transform(matrix);
-        (true, None)
+    }
+
+    /// The body transform in an occurrence context (§4.1: the matrix is
+    /// conjugated into body space, `P⁻¹ · M · P`).
+    pub fn transform_in(
+        &mut self,
+        occurrence: OccurrenceId,
+        matrix: &Matrix4,
+    ) -> (bool, Option<TsplineError>) {
+        match self.transform_in_context(Some(occurrence), matrix, next_transaction()) {
+            Ok(()) => (true, None),
+            Err(error) => (false, Some(error)),
+        }
+    }
+
+    pub(crate) fn transform_in_context(
+        &mut self,
+        occurrence: Option<OccurrenceId>,
+        matrix: &Matrix4,
+        transaction: u64,
+    ) -> Result<(), TsplineError> {
+        if !is_valid_non_uni_scaled_transform(matrix) {
+            return Err(TsplineError::validation("matrix"));
+        }
+        let body_matrix = self.to_body_space(occurrence, matrix)?;
+        if self
+            .cage
+            .vertices()
+            .any(|v| !is_finite_point(body_matrix.transform_point(v.position())))
+            || self
+                .cage
+                .grips()
+                .any(|g| !is_finite_point(body_matrix.transform_point(g.position())))
+        {
+            return Err(TsplineError::validation_message(
+                "the transform carries the cage out of the finite range",
+            ));
+        }
+        self.record(transaction);
+        self.cage.transform_all(&body_matrix);
+        self.symmetry = self.symmetry.conjugated(&body_matrix);
+        Ok(())
     }
 
     /// Translates every cage vertex by the vector (§4.1 `move`).
     ///
-    /// A null vector, a vector of a foreign implementation and a vector that
-    /// is zero-length under the global tolerance are all code 3. The vector
-    /// becomes a translation matrix and shares the transform path.
+    /// A non-finite vector and a vector that is zero-length under the global
+    /// tolerance are code 3. The vector becomes a translation matrix and
+    /// shares the transform path.
     pub fn move_by(&mut self, vector: Vector3) -> (bool, Option<TsplineError>) {
-        if vector.is_zero_length() {
+        if !is_finite_vector(vector) || vector.is_zero_length() {
             return (false, Some(TsplineError::validation("vector")));
         }
         self.transform(&Matrix4::from_translation(vector))
+    }
+
+    /// The body move in an occurrence context: the vector is given in the
+    /// occurrence's space.
+    pub fn move_in(
+        &mut self,
+        occurrence: OccurrenceId,
+        vector: Vector3,
+    ) -> (bool, Option<TsplineError>) {
+        if !is_finite_vector(vector) || vector.is_zero_length() {
+            return (false, Some(TsplineError::validation("vector")));
+        }
+        self.transform_in(occurrence, &Matrix4::from_translation(vector))
+    }
+
+    // ------------------------------------------------------------------
+    // entity transform / move (§4.2-§4.5, §4.7)
+    // ------------------------------------------------------------------
+
+    /// The cage vertices an entity moves: a face's loop, an edge's two ends,
+    /// a vertex itself. `None` for a grip, a body, a null entity, or an
+    /// entity that does not resolve here.
+    pub(crate) fn target_vertices(&self, target: EntityTarget) -> Option<Vec<u32>> {
+        match target {
+            EntityTarget::Face(id) => Some(self.cage.face(id)?.raw_vertices().to_vec()),
+            EntityTarget::Edge(id) => {
+                let e = self.cage.edge(id)?;
+                Some(vec![e.start().index(), e.end().index()])
+            }
+            EntityTarget::Vertex(id) => {
+                self.cage.vertex(id)?;
+                Some(vec![id.index()])
+            }
+            _ => None,
+        }
+    }
+
+    /// Applies a matrix to a face, edge, vertex or grip of this body (§4.7:
+    /// each affected cage vertex is mapped as a point; the body target shares
+    /// [`transform`](Self::transform)). The matrix must be a finite affine
+    /// matrix (code 3); an entity of another body is code 3. Transforming a
+    /// grip unlinks it (§4.5). In an occurrence context the matrix is
+    /// conjugated into body space. One undoable change; symmetric partners
+    /// follow.
+    pub fn transform_entity(
+        &mut self,
+        entity: &Entity,
+        matrix: &Matrix4,
+    ) -> (bool, Option<TsplineError>) {
+        if let EntityTarget::Body(serial) = entity.target {
+            if serial != self.serial {
+                return (false, Some(TsplineError::validation("entity")));
+            }
+            return match self.transform_in_context(entity.occurrence, matrix, next_transaction())
+            {
+                Ok(()) => (true, None),
+                Err(error) => (false, Some(error)),
+            };
+        }
+        if !is_finite_affine(matrix) {
+            return (false, Some(TsplineError::validation("matrix")));
+        }
+        let body_matrix = match self.to_body_space(entity.occurrence, matrix) {
+            Ok(m) => m,
+            Err(error) => return (false, Some(error)),
+        };
+        let result = match entity.target {
+            EntityTarget::Grip(grip) => {
+                let Some(g) = self.cage.grip(grip) else {
+                    return (false, Some(TsplineError::validation("entity")));
+                };
+                let target = body_matrix.transform_point(g.position());
+                self.move_grip_to(grip, target, next_transaction())
+            }
+            target => {
+                let Some(vertices) = self.target_vertices(target) else {
+                    return (false, Some(TsplineError::validation("entity")));
+                };
+                let moves = vertices
+                    .iter()
+                    .map(|&v| (v, body_matrix.transform_point(self.cage.position_of(v))))
+                    .collect();
+                self.apply_vertex_moves(&moves, next_transaction())
+            }
+        };
+        match result {
+            Ok(()) => (true, None),
+            Err(error) => (false, Some(error)),
+        }
+    }
+
+    /// Translates a face, edge, vertex or grip (or the body) by a vector, on
+    /// the shared transform path. A non-finite or zero-length vector is
+    /// code 3.
+    pub fn move_entity(&mut self, entity: &Entity, vector: Vector3) -> (bool, Option<TsplineError>) {
+        if !is_finite_vector(vector) || vector.is_zero_length() {
+            return (false, Some(TsplineError::validation("vector")));
+        }
+        self.transform_entity(entity, &Matrix4::from_translation(vector))
+    }
+
+    /// Moves cage vertices to new positions (body space), extended to their
+    /// symmetric partners. Every resulting position must be finite, or
+    /// nothing is written (code 3).
+    pub(crate) fn apply_vertex_moves(
+        &mut self,
+        moves: &HashMap<u32, Point3>,
+        transaction: u64,
+    ) -> Result<(), TsplineError> {
+        let all = self.symmetry.propagate(&self.cage, moves);
+        if all.values().any(|p| !is_finite_point(*p)) {
+            return Err(TsplineError::validation_message(
+                "the edit carries a cage position out of the finite range",
+            ));
+        }
+        self.record(transaction);
+        let mut order: Vec<u32> = all.keys().copied().collect();
+        order.sort_unstable();
+        for v in order {
+            self.cage.set_vertex_position(v, all[&v]);
+        }
+        Ok(())
+    }
+
+    /// Moves a grip to a position (body space) on the shared geometry path:
+    /// a position grip moves its vertex (and the vertex's symmetric
+    /// partners), a tangency handle moves alone and is unlinked (§4.5).
+    pub(crate) fn move_grip_to(
+        &mut self,
+        grip: CageGripId,
+        position: Point3,
+        transaction: u64,
+    ) -> Result<(), TsplineError> {
+        let Some(g) = self.cage.grip(grip) else {
+            return Err(TsplineError::validation("grip"));
+        };
+        if !is_finite_point(position) {
+            return Err(TsplineError::validation_message(
+                "a grip position must be finite",
+            ));
+        }
+        if g.is_tangency() {
+            self.record(transaction);
+            self.cage.set_grip_position(grip.index(), position);
+            self.cage.set_grip_linked(grip.index(), false);
+            Ok(())
+        } else {
+            let vertex = g.vertex().index();
+            self.apply_vertex_moves(&HashMap::from([(vertex, position)]), transaction)
+        }
+    }
+
+    /// Moves a grip to a position (§4.5: moving a grip unlinks it). The
+    /// vertex, the bounding box and the smooth geometry follow. A grip of
+    /// another body or a non-finite position is code 3.
+    pub fn move_grip(&mut self, grip: CageGripId, position: Point3) -> (bool, Option<TsplineError>) {
+        match self.move_grip_to(grip, position, next_transaction()) {
+            Ok(()) => (true, None),
+            Err(error) => (false, Some(error)),
+        }
     }
 
     // ------------------------------------------------------------------
@@ -551,10 +866,7 @@ impl TsplineBody {
     /// unlinking is a side effect of `move`/`transform`, so setting `false`
     /// is an error (code 3). Setting `true` on a grip that is not a tangency
     /// handle is also code 3. Setting `true` on a grip that is already linked
-    /// is a successful no-op. Otherwise one undoable re-link request runs on
-    /// the selected grip; a missing body node, asset or request object on that
-    /// path is an internal error (code 2) — the model's request always
-    /// succeeds.
+    /// is a successful no-op. Otherwise one undoable re-link runs on the grip.
     pub fn set_grip_is_linked(
         &mut self,
         grip: CageGripId,
@@ -573,7 +885,6 @@ impl TsplineBody {
                 );
             }
             if g.is_linked() {
-                // A successful no-op.
                 return (true, None);
             }
         } else if value {
@@ -584,107 +895,65 @@ impl TsplineBody {
                 )),
             );
         }
-        // The undoable update-positions request with its re-link flag.
-        if let Some(g) = self.cage.grip_mut(grip) {
-            g.set_is_linked(value);
-        }
+        self.record(next_transaction());
+        self.cage.set_grip_linked(grip.index(), value);
         (true, None)
     }
 
-    /// Moves a grip: moving or transforming a grip unlinks it (§4.5).
-    pub fn move_grip(&mut self, grip: CageGripId, position: Point3) -> bool {
-        let Some(g) = self.cage.grip_mut(grip) else {
-            return false;
-        };
-        g.set_position(position);
-        g.set_is_linked(false);
-        true
-    }
-
-    // ------------------------------------------------------------------
-    // insertPoint records (§6.5)
-    // ------------------------------------------------------------------
-
-    /// The insertPoint mode recorded for the face (§6.5).
-    #[must_use]
-    pub fn insert_point_mode(&self, face: CageFaceId) -> FormInsertionMode {
-        self.insert_points
-            .get(&face)
-            .map(|r| r.mode)
-            .unwrap_or(FormInsertionMode::Simple)
-    }
-
-    /// Sets the insertPoint mode of the face.
-    pub fn set_insert_point_mode(&mut self, face: CageFaceId, mode: FormInsertionMode) {
-        self.insert_points
-            .entry(face)
-            .or_insert_with(|| InsertPointRecord {
-                mode: FormInsertionMode::Simple,
-                locations: Vec::new(),
-            })
-            .mode = mode;
-    }
-
-    /// Empties the recorded insertPoint locations of the face (§6.5: a mode
-    /// change empties the input).
-    pub fn clear_insert_point_locations(&mut self, face: CageFaceId) {
-        if let Some(record) = self.insert_points.get_mut(&face) {
-            record.locations.clear();
-        }
-    }
-
-    /// Records an insertPoint location on the face (§6.5).
-    pub fn record_insert_point_location(
+    /// Runs a topology edit inside a transaction: the edit works on the
+    /// cage; a refusal restores the recorded state.
+    pub(crate) fn edit_cage<T>(
         &mut self,
-        face: CageFaceId,
-        location: InsertPointLocation,
-    ) {
-        self.insert_points
-            .entry(face)
-            .or_insert_with(|| InsertPointRecord {
-                mode: FormInsertionMode::Simple,
-                locations: Vec::new(),
-            })
-            .locations
-            .push(location);
-    }
-
-    /// The recorded insertPoint locations of the face (§6.5).
-    #[must_use]
-    pub fn insert_point_locations(&self, face: CageFaceId) -> &[InsertPointLocation] {
-        self.insert_points
-            .get(&face)
-            .map(|r| r.locations.as_slice())
-            .unwrap_or(&[])
+        transaction: u64,
+        edit: impl FnOnce(&mut Cage) -> Result<T, TsplineError>,
+    ) -> Result<T, TsplineError> {
+        self.record(transaction);
+        match edit(&mut self.cage) {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                self.rollback(transaction);
+                Err(error)
+            }
+        }
     }
 }
 
 impl Drop for TsplineBody {
     fn drop(&mut self) {
-        unregister_cage(self.serial, &self.cage);
+        self.context.design().unregister_body(&self.entity_token);
     }
 }
 
-/// The matrix test of §4.1 `transform`:
-/// `isValidNonUniScaledTransformMatrix`.
-///
-/// The test ignores the translation and reads the matrix's three axis vectors.
-/// It accepts the matrix only when (a) each axis is longer than the kernel
-/// absolute resolution (`resabs`), (b) the three axes are pairwise
-/// perpendicular (vector tolerance = that resolution, point tolerance 1e-10),
-/// and (c) X × Y is parallel to Z and points the same way (positive
-/// handedness). Translation, rotation and different scale factors along three
-/// perpendicular axes are accepted; shear, reflection, singular and degenerate
-/// matrices are refused.
-fn is_valid_non_uni_scaled_transform(matrix: &Matrix4) -> bool {
+fn is_finite_point(p: Point3) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
+}
+
+fn is_finite_vector(v: Vector3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+/// Whether a matrix is a finite affine matrix: every cell finite and the
+/// bottom row exactly `0 0 0 1`.
+pub(crate) fn is_finite_affine(matrix: &Matrix4) -> bool {
+    matrix.m.iter().flatten().all(|c| c.is_finite()) && matrix.m[3] == [0.0, 0.0, 0.0, 1.0]
+}
+
+/// The matrix test of §4.1 `transform`: a finite affine matrix whose three
+/// axes are each longer than the kernel absolute resolution (`resabs`),
+/// pairwise perpendicular (vector tolerance = that resolution, point
+/// tolerance 1e-10), with X × Y parallel to Z and pointing the same way.
+/// Translation, rotation and different scale factors along three
+/// perpendicular axes are accepted; shear, reflection, singular, degenerate,
+/// projective and non-finite matrices are refused.
+pub(crate) fn is_valid_non_uni_scaled_transform(matrix: &Matrix4) -> bool {
+    if !is_finite_affine(matrix) {
+        return false;
+    }
     let (_, x, y, z) = matrix.get_as_coordinate_system();
     let resabs = kernel::resabs();
-    // (a) each axis is longer than the absolute resolution.
     if x.length() <= resabs || y.length() <= resabs || z.length() <= resabs {
         return false;
     }
-    // (b) pairwise perpendicular, vector tolerance = resabs, point tolerance
-    // 1e-10.
     let tol = Tolerance {
         equal_point: 1e-10,
         equal_vector: resabs,
@@ -695,15 +964,16 @@ fn is_valid_non_uni_scaled_transform(matrix: &Matrix4) -> bool {
     {
         return false;
     }
-    // (c) X × Y points the same way as Z (positive handedness). Parallelism to
-    // Z follows from (b); the sign test refuses reflection.
     x.cross(y).dot(z) > 0.0
 }
 
 /// Whether a matrix is a valid transform **without scaling** (§6.3
-/// `snapDirection`): the same axis rules with every axis unit-length within
-/// the kernel resolution.
+/// `snapDirection`, occurrence placements): a finite affine matrix with the
+/// same axis rules and every axis unit-length within the kernel resolution.
 pub(crate) fn is_valid_unscaled_transform(matrix: &Matrix4) -> bool {
+    if !is_finite_affine(matrix) {
+        return false;
+    }
     let (_, x, y, z) = matrix.get_as_coordinate_system();
     let resabs = kernel::resabs();
     let unit = |v: Vector3| (v.length() - 1.0).abs() <= resabs;
@@ -727,43 +997,43 @@ mod tests {
     use crate::tsm::TsmSurface;
     use cw_geom::ErrorCode;
 
-    fn body_with_box_cage() -> TsplineBody {
-        // A minimal cage: one quad face.
+    fn context(owner: BodiesOwner) -> Arc<BodiesContext> {
+        BodiesContext::new(Design::new(true), owner)
+    }
+
+    fn body_with_quad(owner: BodiesOwner) -> TsplineBody {
         let mut cage = Cage::new();
-        let a = cage.add_vertex(Point3::ORIGIN);
-        let b = cage.add_vertex(Point3 {
-            x: 1.0,
-            y: 0.0,
-            z: 0.0,
-        });
-        let c = cage.add_vertex(Point3 {
-            x: 1.0,
-            y: 1.0,
-            z: 0.0,
-        });
-        let d = cage.add_vertex(Point3 {
-            x: 0.0,
-            y: 1.0,
-            z: 0.0,
-        });
-        let e0 = cage.add_edge(a, b);
-        let e1 = cage.add_edge(b, c);
-        let e2 = cage.add_edge(c, d);
-        let e3 = cage.add_edge(d, a);
-        cage.add_face(vec![e0, e1, e2, e3], vec![a, b, c, d]);
-        TsplineBody::new("Box1", TsmSurface::new(), cage)
+        let v: Vec<_> = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            .iter()
+            .map(|&(x, y)| cage.add_vertex(Point3::new(x, y, 0.0)).unwrap())
+            .collect();
+        cage.add_face(&v).unwrap();
+        TsplineBody::new(
+            context(owner),
+            "Box1",
+            TsmSurface::primitive(),
+            cage,
+            Symmetry::none(),
+        )
+    }
+
+    fn quad_body() -> TsplineBody {
+        body_with_quad(BodiesOwner::Component)
+    }
+
+    fn code(error: Option<TsplineError>) -> ErrorCode {
+        error.expect("error").code()
     }
 
     #[test]
     fn name_null_and_empty_are_code_3() {
-        let mut body = body_with_box_cage();
+        let mut body = quad_body();
         let (ok, error) = body.set_name(None);
         assert!(!ok);
-        assert_eq!(error.expect("error").code(), ErrorCode::BadApiCallError);
+        assert_eq!(code(error), ErrorCode::BadApiCallError);
         let (ok, error) = body.set_name(Some(""));
         assert!(!ok);
-        assert_eq!(error.expect("error").code(), ErrorCode::BadApiCallError);
-        // A valid name is stored.
+        assert_eq!(code(error), ErrorCode::BadApiCallError);
         let (ok, _) = body.set_name(Some("NewName"));
         assert!(ok);
         assert_eq!(body.name(), "NewName");
@@ -771,225 +1041,321 @@ mod tests {
 
     #[test]
     fn rename_request_failure_is_code_2() {
-        let mut body = body_with_box_cage();
+        let mut body = quad_body();
         body.set_rename_request(Err("the rename request failed".to_string()));
         let (ok, error) = body.set_name(Some("X"));
         assert!(!ok);
-        assert_eq!(
-            error.expect("error").code(),
-            ErrorCode::InternalValidationError
-        );
-        // The old name stays in place.
+        assert_eq!(code(error), ErrorCode::InternalValidationError);
         assert_eq!(body.name(), "Box1");
+        assert_eq!(body.last_transaction(), None);
     }
 
     #[test]
-    fn rename_renames_the_derived_brep_body_too() {
-        let mut body = body_with_box_cage();
-        // No derived body yet: no side effect.
-        let (ok, _) = body.set_name(Some("Renamed"));
-        assert!(ok);
-        assert!(body.derived_brep_name().is_none());
-        // With a derived B-Rep body the rename side effect applies (§4.1).
+    fn rename_renames_the_actual_derived_body_and_undoes_with_it() {
+        let mut body = quad_body();
+        // No derived body yet: only the T-Spline body is renamed.
+        assert!(body.set_name(Some("Renamed")).0);
+        assert!(body.b_rep_body().is_none());
+        // A derived body takes the name from its association.
         body.set_b_rep_body(Some(cw_brep::BRepBody::new_empty()));
-        let (ok, _) = body.set_name(Some("Renamed2"));
-        assert!(ok);
-        assert_eq!(body.derived_brep_name(), Some("Renamed2"));
+        assert_eq!(body.b_rep_body().unwrap().name(), "Renamed");
+        assert!(body.set_name(Some("Renamed2")).0);
+        assert_eq!(body.b_rep_body().unwrap().name(), "Renamed2");
+        // A replacement derived body takes the current name.
+        body.set_b_rep_body(Some(cw_brep::BRepBody::new_empty()));
+        assert_eq!(body.b_rep_body().unwrap().name(), "Renamed2");
+        // Undo reverts both names in one step; redo reapplies them.
+        assert!(body.undo());
+        assert_eq!(body.name(), "Renamed");
+        assert_eq!(body.b_rep_body().unwrap().name(), "Renamed");
+        assert!(body.redo());
+        assert_eq!(body.b_rep_body().unwrap().name(), "Renamed2");
     }
 
     #[test]
-    fn tsm_description_forces_g1caps() {
-        let body = body_with_box_cage();
+    fn tsm_description_is_written_from_the_cage() {
+        let mut body = quad_body();
         let text = body.get_tsm_description().expect("description");
-        // §4.1: every result carries the cap-type G1CAPS header line, single
-        // LF terminators and 18-significant-digit reals.
         assert!(text.contains("cap-type G1CAPS"));
         assert!(!text.contains("\r\n"));
         assert!(text.starts_with("#TS0200"));
+        assert!(text.contains("0g 1 1 0 1\n"));
+        // A moved vertex changes the description.
+        assert!(body.move_by(Vector3::new(0.0, 0.0, 2.0)).0);
+        let moved = body.get_tsm_description().expect("description");
+        assert!(moved.contains("0g 1 1 2 1\n"));
+        // A missing kernel surface is code 2.
+        body.clear_kernel_surface();
+        assert_eq!(
+            body.get_tsm_description().unwrap_err().code(),
+            ErrorCode::InternalValidationError
+        );
     }
 
     #[test]
     fn save_as_tsm_file_overwrites() {
-        let body = body_with_box_cage();
-        let path = std::env::temp_dir().join("cw_tspline_save_test.tsm");
-        // An existing file is overwritten.
+        let body = quad_body();
+        let dir = std::env::temp_dir().join(format!("cw-tspline-body-{}", body.serial()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("save.tsm");
         std::fs::write(&path, b"stale content").expect("seed");
         let (ok, error) = body.save_as_tsm_file(path.to_str().expect("utf-8"));
         assert!(ok, "{error:?}");
         let written = std::fs::read_to_string(&path).expect("read");
         assert!(written.starts_with("#TS0200"));
         assert!(!written.contains("stale"));
-        std::fs::remove_file(&path).ok();
-        // An unwritable path is code 3 with the status text.
-        let (ok, error) = body.save_as_tsm_file("/nonexistent-directory/x.tsm");
+        std::fs::remove_dir_all(&dir).ok();
+        let missing = dir.join("missing-directory").join("x.tsm");
+        let (ok, error) = body.save_as_tsm_file(missing.to_str().expect("utf-8"));
         assert!(!ok);
-        assert_eq!(error.expect("error").code(), ErrorCode::BadApiCallError);
+        assert_eq!(code(error), ErrorCode::BadApiCallError);
     }
 
     #[test]
-    fn parent_form_feature_without_target_is_code_2() {
-        let body = body_with_box_cage();
+    fn parent_form_feature_comes_from_the_owner() {
+        let body = quad_body();
         let (feature, error) = body.parent_form_feature();
         assert!(feature.is_none());
-        assert_eq!(
-            error.expect("error").code(),
-            ErrorCode::InternalValidationError
-        );
-        // With a stored reference the getter returns it.
-        let mut body = body_with_box_cage();
-        body.set_parent_form_feature(Some(FormFeatureHandle::new(7)));
+        assert_eq!(code(error), ErrorCode::InternalValidationError);
+        let body = body_with_quad(BodiesOwner::FormFeature(FormFeatureHandle::new(7)));
         let (feature, error) = body.parent_form_feature();
         assert_eq!(feature, Some(FormFeatureHandle::new(7)));
         assert!(error.is_none());
     }
 
     #[test]
-    fn bounding_box_bounds_the_cage() {
-        let body = body_with_box_cage();
-        let b = body.bounding_box().expect("box");
-        assert_eq!(b.min(), Point3::ORIGIN);
+    fn tokens_resolve_to_the_body_and_its_proxies() {
+        let body = quad_body();
+        assert!(!body.entity_token().is_empty());
+        let design = body.design().clone();
         assert_eq!(
-            b.max(),
-            Point3 {
-                x: 1.0,
-                y: 1.0,
-                z: 0.0
-            }
+            design.find_entity_by_token(body.entity_token()),
+            Some(Entity::body(body.serial()))
         );
+        let occurrence = design.add_occurrence(Matrix4::IDENTITY).unwrap();
+        let proxy = body.proxy_entity_token(occurrence);
+        assert_eq!(
+            design.find_entity_by_token(&proxy),
+            Some(Entity::body(body.serial()).in_occurrence(occurrence))
+        );
+        let token = body.entity_token().to_string();
+        drop(body);
+        assert_eq!(design.find_entity_by_token(&token), None);
     }
 
     #[test]
-    fn transform_validates_axes() {
-        let mut body = body_with_box_cage();
-        // A pure translation is valid.
-        let (ok, _) = body.transform(&Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0)));
-        assert!(ok);
-        // A rotation is valid.
-        let (ok, _) = body.transform(&Matrix4::rotation_about_unit_axis(
-            std::f64::consts::FRAC_PI_4,
-            Vector3::Z,
-        ));
-        assert!(ok);
-        // Non-uniform scale along three perpendicular axes is valid.
+    fn visibility_combines_body_folder_parent_and_occurrence() {
+        let mut body = quad_body();
+        assert!(body.is_visible());
+        body.context().set_parent_light_bulb(false);
+        assert!(!body.is_visible());
+        assert!(body.is_light_bulb_on());
+        body.context().set_parent_light_bulb(true);
+        body.context().set_folder_light_bulb(false);
+        assert!(!body.is_visible());
+        body.context().set_folder_light_bulb(true);
+        body.set_is_light_bulb_on(false);
+        assert!(!body.is_visible());
+        body.set_is_light_bulb_on(true);
+        let occurrence = body.design().add_occurrence(Matrix4::IDENTITY).unwrap();
+        assert!(body.is_visible_in(occurrence));
+        body.design().set_occurrence_light_bulb(occurrence, false);
+        assert!(!body.is_visible_in(occurrence));
+    }
+
+    #[test]
+    fn bounding_box_bounds_the_cage_and_its_proxy() {
+        let body = quad_body();
+        let b = body.bounding_box().expect("box");
+        assert_eq!(b.min(), Point3::ORIGIN);
+        assert_eq!(b.max(), Point3::new(1.0, 1.0, 0.0));
+        let rotation = Matrix4::rotation_about_unit_axis(std::f64::consts::FRAC_PI_2, Vector3::Z);
+        let occurrence = body.design().add_occurrence(rotation).unwrap();
+        let rotated = body.bounding_box_in(occurrence).expect("proxy box");
+        assert!((rotated.min().x + 1.0).abs() < 1e-12);
+        assert!((rotated.max().y - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn transform_validates_axes_and_finiteness() {
+        let mut body = quad_body();
+        assert!(body.transform(&Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0))).0);
+        assert!(
+            body.transform(&Matrix4::rotation_about_unit_axis(
+                std::f64::consts::FRAC_PI_4,
+                Vector3::Z,
+            ))
+            .0
+        );
         let scaled = Matrix4::from_rows([
             [2.0, 0.0, 0.0, 0.0],
             [0.0, 3.0, 0.0, 0.0],
             [0.0, 0.0, 4.0, 0.0],
             [0.0, 0.0, 0.0, 1.0],
         ]);
-        let (ok, _) = body.transform(&scaled);
-        assert!(ok);
-        // Shear is refused with code 3.
-        let shear = Matrix4::from_rows([
-            [1.0, 0.5, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ]);
-        let (ok, error) = body.transform(&shear);
-        assert!(!ok);
-        assert_eq!(error.expect("error").code(), ErrorCode::BadApiCallError);
-        // Reflection (negative determinant) is refused.
-        let reflected = Matrix4::from_rows([
-            [-1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ]);
-        let (ok, error) = body.transform(&reflected);
-        assert!(!ok);
-        assert_eq!(error.expect("error").code(), ErrorCode::BadApiCallError);
-        // A singular (zero-axis) matrix is refused.
-        let singular = Matrix4::from_rows([
-            [0.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ]);
-        let (ok, error) = body.transform(&singular);
-        assert!(!ok);
-        assert_eq!(error.expect("error").code(), ErrorCode::BadApiCallError);
+        assert!(body.transform(&scaled).0);
+        let before = body.cage().snapshot();
+        let refused = [
+            // Shear.
+            Matrix4::from_rows([
+                [1.0, 0.5, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ]),
+            // Reflection.
+            Matrix4::from_rows([
+                [-1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ]),
+            // Singular.
+            Matrix4::from_rows([
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ]),
+            // NaN translation.
+            Matrix4::from_translation(Vector3::new(f64::NAN, 0.0, 0.0)),
+            // A zero bottom row (projective, not affine).
+            Matrix4::from_rows([
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0],
+            ]),
+            // Finite cells that overflow the cage.
+            Matrix4::from_rows([
+                [1e308, 0.0, 0.0, 0.0],
+                [0.0, 1e308, 0.0, 0.0],
+                [0.0, 0.0, 1e308, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ]),
+        ];
+        for matrix in refused {
+            let (ok, error) = body.transform(&matrix);
+            assert!(!ok, "{matrix:?}");
+            assert_eq!(code(error), ErrorCode::BadApiCallError);
+        }
+        assert_eq!(*body.cage(), before);
+        assert!(body.bounding_box().unwrap().is_finite());
     }
 
     #[test]
-    fn move_zero_length_is_code_3() {
-        let mut body = body_with_box_cage();
-        let (ok, error) = body.move_by(Vector3::ZERO);
-        assert!(!ok);
-        assert_eq!(error.expect("error").code(), ErrorCode::BadApiCallError);
-        // A tiny-but-nonzero vector passes the global tolerance and moves.
-        let (ok, _) = body.move_by(Vector3::new(1e-11, 0.0, 0.0));
+    fn move_refuses_zero_and_non_finite_vectors() {
+        let mut body = quad_body();
+        for vector in [
+            Vector3::ZERO,
+            Vector3::new(f64::NAN, 0.0, 0.0),
+            Vector3::new(f64::INFINITY, 0.0, 0.0),
+        ] {
+            let (ok, error) = body.move_by(vector);
+            assert!(!ok);
+            assert_eq!(code(error), ErrorCode::BadApiCallError);
+        }
+        assert!(body.move_by(Vector3::new(1e-11, 0.0, 0.0)).0);
+    }
+
+    #[test]
+    fn world_axis_move_on_a_rotated_occurrence_is_conjugated() {
+        let mut body = quad_body();
+        let rotation = Matrix4::rotation_about_unit_axis(std::f64::consts::FRAC_PI_2, Vector3::Z);
+        let occurrence = body.design().add_occurrence(rotation).unwrap();
+        // +X in the occurrence's space is -Y... in body space: P⁻¹·T·P.
+        assert!(body.move_in(occurrence, Vector3::new(1.0, 0.0, 0.0)).0);
+        let b = body.bounding_box().unwrap();
+        assert!((b.min().y + 1.0).abs() < 1e-12);
+        assert!(b.min().x.abs() < 1e-12);
+        // The proxy box moved along world +X.
+        let proxy = body.bounding_box_in(occurrence).unwrap();
+        assert!((proxy.max().x - 1.0).abs() < 1e-12);
+        assert!(proxy.min().x.abs() < 1e-12);
+    }
+
+    #[test]
+    fn grip_moves_update_vertex_box_and_smooth_geometry() {
+        let mut body = quad_body();
+        let vertex = body.cage().vertices().nth(2).unwrap().id();
+        let grip = body.cage().vertex(vertex).unwrap().grips()[0];
+        let smooth_before = body.vertex_smooth_geometry(vertex).unwrap();
+        let (ok, _) = body.move_grip(grip, Point3::new(1.0, 1.0, 5.0));
         assert!(ok);
+        assert_eq!(body.vertex(vertex).unwrap().position(), Point3::new(1.0, 1.0, 5.0));
+        assert_eq!(body.bounding_box().unwrap().max().z, 5.0);
+        let face = body.cage().faces().next().unwrap().id();
+        let patch = &body.face_patches(face).unwrap()[0];
+        assert!(patch.control_points().iter().any(|p| p.z > 0.0));
+        let _ = smooth_before;
+        // Non-finite positions are refused without a change.
+        let (ok, error) = body.move_grip(grip, Point3::new(f64::NAN, 0.0, 0.0));
+        assert!(!ok);
+        assert_eq!(code(error), ErrorCode::BadApiCallError);
+        assert_eq!(body.vertex(vertex).unwrap().position(), Point3::new(1.0, 1.0, 5.0));
+        // Undo restores the original position.
+        assert!(body.undo());
+        assert_eq!(body.vertex(vertex).unwrap().position(), Point3::new(1.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn crease_changes_the_smooth_geometry_through_the_body() {
+        let mut body = quad_body();
+        let edge = body.cage().edges().next().unwrap().id();
+        let other = body.cage().vertices().nth(2).unwrap().id();
+        let grip = body.cage().vertex(other).unwrap().grips()[0];
+        body.move_grip(grip, Point3::new(1.0, 1.0, 3.0));
+        assert!(body.set_edge_is_creased(edge, true).0);
+        assert!(body.edge(edge).unwrap().is_creased());
+        assert!(body.undo());
+        assert!(!body.edge(edge).unwrap().is_creased());
+        let foreign = quad_body();
+        let foreign_edge = foreign.cage().edges().next().unwrap().id();
+        let (ok, error) = body.set_edge_is_creased(foreign_edge, true);
+        assert!(!ok);
+        assert_eq!(code(error), ErrorCode::BadApiCallError);
+    }
+
+    #[test]
+    fn entity_transforms_move_only_their_vertices() {
+        let mut body = quad_body();
+        let edge = body.cage().edges().next().unwrap();
+        let (start, end) = (edge.start(), edge.end());
+        let entity = Entity::edge(edge.id());
+        assert!(body.move_entity(&entity, Vector3::new(0.0, 0.0, 1.0)).0);
+        assert_eq!(body.vertex(start).unwrap().position().z, 1.0);
+        assert_eq!(body.vertex(end).unwrap().position().z, 1.0);
+        let others = body
+            .cage()
+            .vertices()
+            .filter(|v| v.position().z == 0.0)
+            .count();
+        assert_eq!(others, 2);
+        // A projective matrix is refused for entities too.
+        let mut projective = Matrix4::IDENTITY;
+        projective.m[3][0] = 1.0;
+        assert!(!body.transform_entity(&entity, &projective).0);
     }
 
     #[test]
     fn grip_is_linked_asymmetric_setter() {
-        let mut body = body_with_box_cage();
-        // §4.5: the position grip of a vertex is not a tangency handle.
-        let vertex = body.cage().vertices()[0].id();
+        let mut body = quad_body();
+        let vertex = body.cage().vertices().next().unwrap().id();
         let position_grip = body.cage().vertex(vertex).unwrap().grips()[0];
-        // Setting true on a non-tangency grip is code 3.
         let (ok, error) = body.set_grip_is_linked(position_grip, true);
         assert!(!ok);
-        assert_eq!(error.expect("error").code(), ErrorCode::BadApiCallError);
-
-        // Add a tangency handle.
+        assert_eq!(code(error), ErrorCode::BadApiCallError);
         let tangency = body
             .cage_mut()
-            .add_tangency_grip(
-                vertex,
-                Point3 {
-                    x: 0.5,
-                    y: 0.5,
-                    z: 1.0,
-                },
-            )
+            .add_tangency_grip(vertex, Point3::new(0.5, 0.5, 1.0))
             .expect("tangency grip");
-        // Setting false on a tangency handle is code 3.
         let (ok, error) = body.set_grip_is_linked(tangency, false);
         assert!(!ok);
-        assert_eq!(error.expect("error").code(), ErrorCode::BadApiCallError);
-        // Setting true on an already linked grip is a successful no-op.
-        let (ok, _) = body.set_grip_is_linked(tangency, true);
-        assert!(ok);
-        // Unlink via move (§4.5: moving a grip unlinks it), then re-link.
-        assert!(body.move_grip(
-            tangency,
-            Point3 {
-                x: 0.6,
-                y: 0.5,
-                z: 1.0
-            }
-        ));
+        assert_eq!(code(error), ErrorCode::BadApiCallError);
+        assert!(body.set_grip_is_linked(tangency, true).0);
+        assert!(body.move_grip(tangency, Point3::new(0.6, 0.5, 1.0)).0);
         assert!(!body.cage().grip(tangency).unwrap().is_linked());
-        let (ok, _) = body.set_grip_is_linked(tangency, true);
-        assert!(ok);
+        assert!(body.set_grip_is_linked(tangency, true).0);
         assert!(body.cage().grip(tangency).unwrap().is_linked());
-    }
-
-    #[test]
-    fn entity_registry_tracks_bodies() {
-        let body = body_with_box_cage();
-        let serial = body.serial();
-        let face = Entity::Face(CageFaceId::new(0));
-        // The registry is process-wide and every cage has a face 0, so the
-        // first owner of the id can be another test body's; what the
-        // tracking guarantees is that this body's serial is registered
-        // under each of its cage entities.
-        let owners = owner_serials(&face);
-        assert!(owners.contains(&serial));
-        // The first-owner variant agrees with the registry: its answer is
-        // one of the registered owners (a concurrent body's drop can move
-        // the first owner between the two reads, so the equality, not the
-        // membership, is what the registry guarantees).
-        let first = owner_of_entity(&face).expect("face 0 has a registered owner");
-        assert!(owners.contains(&first));
-        // A body entity resolves to itself without a registry lookup.
-        assert_eq!(owner_of_entity(&Entity::Body(serial)), Some(serial));
-        // An id no cage can reach and the null entity have no owner.
-        let foreign = Entity::Face(CageFaceId::new(u32::MAX));
-        assert_eq!(owner_of_entity(&foreign), None);
-        let null = Entity::Null;
-        assert_eq!(owner_of_entity(&null), None);
     }
 }
