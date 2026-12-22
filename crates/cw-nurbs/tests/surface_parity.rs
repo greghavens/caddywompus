@@ -230,7 +230,8 @@ fn collapsed_edge() -> NurbsSurface {
 fn normals_and_curvature_never_fail() {
     let s = collapsed_edge();
     let at_edge = Point2::new(0.0, 0.5);
-    assert_eq!(s.normal_at_parameter(at_edge).unwrap(), Vector3::ZERO);
+    // Su × Sv vanishes on the collapsed edge: the normal is its limit from inside.
+    assert_eq!(s.normal_at_parameter(at_edge).unwrap(), Vector3::Z);
     let d = s.evaluate(at_edge, 2).unwrap();
     assert_eq!(d.du, Vector3::new(1.0, 0.5, 0.0));
     assert_eq!(d.dv, Vector3::ZERO);
@@ -248,6 +249,82 @@ fn normals_and_curvature_never_fail() {
         assert_eq!(k.max_tangent, Vector3::ZERO);
         assert_eq!((k.max_curvature, k.min_curvature), (-1e12, -1e12));
     }
+}
+
+#[test]
+fn a_cone_apex_takes_the_first_order_limit_normal() {
+    let o = p3(0.0, 0.0, 0.0);
+    let s = NurbsSurface::create(
+        1,
+        2,
+        2,
+        3,
+        &[
+            o,
+            o,
+            o,
+            p3(1.0, 0.0, 1.0),
+            p3(1.0, 1.0, 1.0),
+            p3(0.0, 1.0, 1.0),
+        ],
+        &K,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    let a = -0.48507125007266594;
+    let expected = Vector3::new(a, a, 0.7276068751089989);
+    let n = s.normal_at_parameter(Point2::new(0.0, 0.5)).unwrap();
+    assert!((n - expected).length() < 1e-15, "{n:?}");
+    let inside = s.normal_at_parameter(Point2::new(0.5, 0.5)).unwrap();
+    assert!((inside - expected).length() < 1e-15, "{inside:?}");
+}
+
+#[test]
+fn near_equal_knots_merge_and_count_together() {
+    let pts: Vec<Point3> = (0..4)
+        .flat_map(|i| (0..2).map(move |j| p3(f64::from(i), f64::from(j), 0.0)))
+        .collect();
+    let e = 0.5 + 5e-11;
+    // Degree 1: the interior run 0.5, 0.5 + 5e-11 reaches degree + 1 and is refused.
+    let s = NurbsSurface::create(
+        1,
+        1,
+        4,
+        2,
+        &pts,
+        &[0.0, 0.0, 0.5, e, 1.0, 1.0],
+        &K,
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    assert!(s.is_empty());
+    assert_eq!(s.point_at(Point2::new(e, 0.5)).unwrap(), Point3::ORIGIN);
+    // Degree 2: the same run is allowed and stored merged.
+    let pts: Vec<Point3> = (0..5)
+        .flat_map(|i| (0..2).map(move |j| p3(f64::from(i), f64::from(j), 0.0)))
+        .collect();
+    let s = NurbsSurface::create(
+        2,
+        1,
+        5,
+        2,
+        &pts,
+        &[0.0, 0.0, 0.0, 0.5, e, 1.0, 1.0, 1.0],
+        &K,
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    assert_eq!(
+        s.get_data().knots_u,
+        vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]
+    );
 }
 
 // ----- transform -----
@@ -287,6 +364,32 @@ fn transform_keeps_a_rigid_motion_and_a_uniform_scale() {
             p3(2.0, 0.0, 0.0),
             p3(2.0, 2.0, 0.0)
         ]
+    );
+
+    // Only the normalised column directions and the first column's length count.
+    let mut s = bilinear(&unit_square());
+    let mut x2 = Matrix4::IDENTITY;
+    x2.m[0][0] = 2.0;
+    s.transform_by(&x2).unwrap();
+    assert_eq!(s.control_points()[3], p3(2.0, 2.0, 0.0));
+
+    // Shear with a scale other than 1 is not a similarity: nothing changes.
+    let mut sheared_scale = Matrix4::IDENTITY;
+    sheared_scale.m[0][0] = 2.0;
+    sheared_scale.m[0][1] = 1.0;
+    let mut s = bilinear(&unit_square());
+    s.transform_by(&sheared_scale).unwrap();
+    assert_eq!(s.control_points(), &unit_square());
+
+    // A reflection keeps the mirrored control net and reverses the reported normal.
+    let mut mirror = Matrix4::IDENTITY;
+    mirror.m[2][2] = -1.0;
+    let mut s = bilinear(&unit_square());
+    s.transform_by(&mirror).unwrap();
+    assert_eq!(s.control_points(), &unit_square());
+    assert_eq!(
+        s.normal_at_parameter(Point2::new(0.5, 0.5)).unwrap(),
+        -Vector3::Z
     );
 
     let mut shear = Matrix4::IDENTITY;
