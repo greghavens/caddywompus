@@ -505,6 +505,33 @@ mod tests {
         assert_eq!(bodies.count(), 1);
     }
 
+    /// §7.1 items 3-4: the body's original mesh is populated, nodes keep their
+    /// original relative order after compaction (not first-reference order),
+    /// the connectivity is remapped, and the display mesh is derived from the
+    /// same data.
+    #[test]
+    fn triangle_mesh_data_keeps_original_node_order() {
+        let mut bodies = MeshBodies::new();
+        let coords = [
+            0.0_f64, 0.0, 0.0, // node 0
+            1.0, 0.0, 0.0, // node 1
+            7.0, 7.0, 7.0, // node 2 (unreferenced)
+            0.0, 1.0, 0.0, // node 3
+        ];
+        let body = bodies
+            .add_by_triangle_mesh_data(&coords, &[3, 0, 1], &[], &[])
+            .expect("valid");
+        let expected_nodes = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let mesh = body.mesh();
+        assert_eq!(mesh.node_count(), 3);
+        assert_eq!(mesh.node_coordinates_as_double(), expected_nodes);
+        assert_eq!(mesh.triangle_count(), 1);
+        assert_eq!(mesh.triangle_node_indices(), vec![2, 0, 1]);
+        let display = body.display_meshes().item(0).expect("display mesh");
+        assert_eq!(display.node_coordinates_as_double(), expected_nodes);
+        assert_eq!(display.node_indices(), &[2, 0, 1]);
+    }
+
     /// §7.1 item 5: the index count is NOT checked for multiple-of-3 — a
     /// trailing partial triple is accepted here; the kernel reads
     /// floor(indexCount/3) triples, so the trailing partial triple is never
