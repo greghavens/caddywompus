@@ -3573,22 +3573,38 @@ mod tests {
     }
 
     #[test]
-    fn least_motion_solve_returns_true_regardless_of_status() {
+    fn least_motion_solve_reports_its_status() {
+        // A new distance between free bodies is moved in: Solved.
         let mut s = two_bodies();
-        // A constraint that cannot be met (negative distance) still returns true.
-        s.add_constraint(Constraint2D::PointPointDistance {
-            geom: BodyPair {
-                body_a: Some(0),
-                body_b: Some(1),
-            },
-            local1: Local::pt(0.0, 0.0),
-            local2: Local::pt(0.0, 0.0),
-            value: -5.0,
-            signed: false,
-            dir: Local::pt(1.0, 0.0),
-        })
-        .unwrap();
-        assert!(s.least_motion_solve(0.0002, true));
+        let h = s
+            .add_constraint(Constraint2D::PointPointDistance {
+                geom: BodyPair {
+                    body_a: Some(0),
+                    body_b: Some(1),
+                },
+                local1: Local::pt(0.0, 0.0),
+                local2: Local::pt(0.0, 0.0),
+                value: 10.0,
+                signed: false,
+                dir: Local::pt(1.0, 0.0),
+            })
+            .unwrap();
+        assert_eq!(
+            s.least_motion_solve(Some(h.id), 0.0002, true),
+            ConstraintStatus::Solved
+        );
+        assert!(s.all_constraints_met());
+        // Between two grounded bodies the same constraint cannot be met: Inconsistent,
+        // nothing moves.
+        let mut g = two_bodies();
+        g.set_grounded(0, true).unwrap();
+        g.set_grounded(1, true).unwrap();
+        let hg = g.add_constraint(s.constraint(h.id).unwrap().clone()).unwrap();
+        assert_eq!(
+            g.least_motion_solve(Some(hg.id), 0.0002, true),
+            ConstraintStatus::Inconsistent
+        );
+        assert_eq!((g.body(1).unwrap().x, g.body(1).unwrap().y), (3.0, 4.0));
     }
 
     #[test]
@@ -4435,25 +4451,27 @@ mod tests {
         );
     }
 
-    /// The begin record's typed arguments in journal order: new constraint handles,
-    /// excluded bodies, disturbed constraint handles, redundancy flag, tolerance, restore
-    /// flag.
+    /// The begin record's typed arguments in order: the new constraint, the excluded
+    /// bodies, the mode word, the redundancy-check flag, the disturbed-constraint output
+    /// slot, the disturbance tolerance and the restore flag.
     #[test]
-    fn least_motion_begin_record_arguments_follow_the_journal_order() {
+    fn least_motion_begin_record_arguments_follow_the_call_order() {
         let mut s = two_bodies();
         s.set_journaling(true);
-        assert!(s.least_motion_solve_with(&[0], &[1], true, &[0], 0.0002, false));
+        let _ = s.least_motion_solve_with(Some(0), &[1], 4, true, true, 0.0002, false);
         let t = s.transcript();
-        assert_eq!(t.len(), 1);
-        let r = &t[0];
-        assert_eq!(r.call, "least_motion_solve");
+        let r = t
+            .iter()
+            .find(|r| r.call == "least_motion_solve" && r.kind == RecordKind::Begin)
+            .expect("begin record");
         assert_eq!(
             r.args,
             vec![
                 JournalArg::Handle(0),
                 JournalArg::Body(1),
-                JournalArg::Handle(0),
+                JournalArg::Integer(4),
                 JournalArg::Flag(true),
+                JournalArg::Output,
                 JournalArg::Number(0.0002),
                 JournalArg::Flag(false),
             ]
@@ -4525,7 +4543,7 @@ mod tests {
         // the rank itself: disabled means rank 0, not rank 1.
         assert!(s.all_constraints_met());
         assert_eq!(
-            s.jacobian_rank().unwrap(),
+            s.rank_of(&s.active_constraints()).unwrap(),
             0,
             "disabled row leaked into rank"
         );
@@ -4533,7 +4551,7 @@ mod tests {
         // Re-enabling restores the solve and the rank.
         s.set_handle_active(h.id, true).unwrap();
         s.solve().unwrap();
-        assert_eq!(s.jacobian_rank().unwrap(), 1);
+        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 1);
         let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
         let d = (b1.x - b0.x).hypot(b1.y - b0.y);
         assert!((d - 10.0).abs() < 1e-6, "distance {d}");
@@ -4572,20 +4590,20 @@ mod tests {
                 value: 0.0,
             })
             .unwrap();
-        assert_eq!(s.jacobian_rank().unwrap(), 3);
+        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 3);
         assert!(s.is_fully_constrained().unwrap());
         // Disable the last independent row: rank drops to 2, the check flips.
         s.set_handle_active(h_angle.id, false).unwrap();
-        assert_eq!(s.jacobian_rank().unwrap(), 2);
+        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 2);
         assert!(!s.is_fully_constrained().unwrap());
         // Disable the coincidence and re-enable the angle: the angle row alone has rank 1.
         s.set_handle_active(h_coincident.id, false).unwrap();
         s.set_handle_active(h_angle.id, true).unwrap();
-        assert_eq!(s.jacobian_rank().unwrap(), 1);
+        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 1);
         assert!(!s.is_fully_constrained().unwrap());
         // No active rows at all: rank 0.
         s.set_handle_active(h_angle.id, false).unwrap();
-        assert_eq!(s.jacobian_rank().unwrap(), 0);
+        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 0);
         assert!(!s.is_fully_constrained().unwrap());
     }
 
@@ -4794,15 +4812,12 @@ mod tests {
     }
 
     #[test]
-    fn max_abs_residual_is_nan_terminal() {
-        // `f64::max` returns the non-NaN operand, so the old fold erased a NaN as
-        // soon as a later finite row arrived (max_abs_residual([NaN, 0]) == 0.0) and
-        // reported a finite residual for a poisoned pose. A NaN is now terminal; an
-        // infinity dominates every finite maximum.
-        assert!(max_abs_residual(&[f64::NAN, 0.0]).is_nan());
-        assert!(max_abs_residual(&[0.0, f64::NAN, 3.0]).is_nan());
-        assert_eq!(max_abs_residual(&[1.0, 2.0, 3.0]), 3.0);
-        assert_eq!(max_abs_residual(&[f64::INFINITY, 1.0]), f64::INFINITY);
+    fn residual_norm_is_nan_terminal() {
+        // A NaN row makes the norm NaN wherever it sits; an infinity dominates.
+        assert!(l2_norm(&[f64::NAN, 0.0]).is_nan());
+        assert!(l2_norm(&[0.0, f64::NAN, 3.0]).is_nan());
+        assert_eq!(l2_norm(&[3.0, 4.0]), 5.0);
+        assert_eq!(l2_norm(&[f64::INFINITY, 1.0]), f64::INFINITY);
     }
 
     #[test]
@@ -4870,28 +4885,27 @@ mod tests {
         // A successful solve marks every satisfied active constraint Met.
         let mut s = two_bodies();
         let h = s.add_constraint(f7_dist(10.0)).unwrap();
-        assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::Unsolved);
+        assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::NotSolved);
         s.solve().unwrap();
-        assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::Met);
+        assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::Solved);
 
-        // A failed solve records the unsatisfied constraint as Conflict at the system
-        // level (the crate's recorded abort outcome resets statuses — the abort
-        // boundary).
+        // A failed solve marks the unmet constraint Inconsistent; nothing resets it.
         let mut bad = two_bodies();
-        let hb = bad.add_constraint(f7_dist(-5.0)).unwrap();
+        bad.set_grounded(0, true).unwrap();
+        bad.set_grounded(1, true).unwrap();
+        let hb = bad.add_constraint(f7_dist(10.0)).unwrap();
         assert!(bad.solve().is_err());
         assert_eq!(
             bad.handle(hb.id).unwrap().status,
-            ConstraintStatus::Conflict
+            ConstraintStatus::Inconsistent
         );
     }
 
     #[test]
     fn freedom_report_uses_active_constraints_and_exclusions() {
-        // The analysis counts INDEPENDENT rows from ACTIVE, non-excluded
-        // constraints. Body 0 is grounded so the counts stay body-local; the distance
-        // and the coincidence address the same point pair, so the distance row is a radial
-        // combination of the coincidence rows and counts as ONE dependent row, not two.
+        // The analysis reads ACTIVE, non-excluded constraints. Body 0 is grounded; the
+        // coincidence pins body 1 (translation 0, rotation left), the distance at the
+        // same point pair removes nothing more.
         let mut s = two_bodies();
         s.body_mut(0).unwrap().set_grounded(true);
         let h_coincident = s
@@ -4906,20 +4920,21 @@ mod tests {
             .unwrap();
         let h_dist = s.add_constraint(f7_dist(10.0)).unwrap();
         let full = s.body_freedom_report(false).unwrap();
-        // coincidence rank 2 (the dist row adds nothing) -> 1 DOF of motion retained.
-        assert_eq!(full[1].independent_constraints, 2);
-        assert!(!full[1].constrained);
-        // An inactive constraint contributes no rows.
+        let dof = |r: &FreedomReport| (r.bodies[1].rotation_dof, r.bodies[1].translation_dof);
+        assert_eq!(dof(&full), (1, 0));
+        assert!(!full.bodies[1].constrained);
+        // An inactive constraint removes nothing: the distance alone takes one
+        // translational freedom.
         s.set_handle_active(h_coincident.id, false).unwrap();
         let after = s.body_freedom_report(true).unwrap();
-        assert_eq!(after[1].independent_constraints, 1);
-        assert!(!after[1].constrained); // distance alone leaves 2 DOF
-        // Exclusions drop the same rows.
+        assert_eq!(dof(&after), (1, 1));
+        assert!(!after.bodies[1].constrained);
+        // Exclusions drop the same constraints.
         s.set_handle_active(h_coincident.id, true).unwrap();
         let excluded = s.body_freedom_report_excluding(&[h_coincident.id]).unwrap();
-        assert_eq!(excluded[1].independent_constraints, 1);
+        assert_eq!(dof(&excluded), (1, 1));
         let excluded_dist = s.body_freedom_report_excluding(&[h_dist.id]).unwrap();
-        assert_eq!(excluded_dist[1].independent_constraints, 2);
+        assert_eq!(dof(&excluded_dist), (1, 0));
     }
 
     #[test]
@@ -4997,10 +5012,9 @@ mod tests {
     }
 
     #[test]
-    fn redundant_rows_do_not_count_as_independent_constraints() {
-        // Three copies of one satisfied distance mark a free 3-DOF body
-        // constrained under the old row count; rank-wise the three identical rows
-        // are ONE independent constraint and the body keeps 2 DOF.
+    fn repeated_distances_remove_one_freedom() {
+        // Three copies of one satisfied distance: the first takes one translational
+        // freedom, the repeats nothing more, so the body keeps two.
         let mut s = ConstraintSystem::new();
         let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
         anchored.set_grounded(true);
@@ -5011,9 +5025,12 @@ mod tests {
         }
         let full = s.body_freedom_report(false).unwrap();
         let quick = s.body_freedom_report(true).unwrap();
-        assert_eq!(full, quick); // both modes share the rank computation
-        assert_eq!(full[1].independent_constraints, 1);
-        assert!(!full[1].constrained);
+        assert_eq!(full.bodies, quick.bodies);
+        assert_eq!(
+            (full.bodies[1].rotation_dof, full.bodies[1].translation_dof),
+            (1, 1)
+        );
+        assert!(!full.bodies[1].constrained);
         // The same system through retained_motion agrees: 2 DOF retained.
         assert_eq!(s.retained_motion(1).unwrap(), Some(2));
     }
@@ -5036,9 +5053,12 @@ mod tests {
         })
         .unwrap();
         let statuses = s.body_freedom_report(false).unwrap();
-        assert!(!statuses[0].constrained);
-        assert!(!statuses[1].constrained);
-        assert_eq!(statuses[0].independent_constraints, 0);
+        assert!(!statuses.bodies[0].constrained);
+        assert!(!statuses.bodies[1].constrained);
+        assert_eq!(
+            (statuses.bodies[0].rotation_dof, statuses.bodies[0].translation_dof),
+            (1, 2)
+        );
         assert_eq!(s.retained_motion(0).unwrap(), Some(3));
         assert_eq!(s.retained_motion(1).unwrap(), Some(3));
     }
