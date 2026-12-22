@@ -112,7 +112,7 @@ pub const PRESET_TEXT: [&str; 3] = ["Performance", "Quality", "Custom"];
 
 /// The canvas settings the navigation bar menus change.
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CanvasSettings {
     /// The layout grid shows.
     pub layout_grid: bool,
@@ -124,20 +124,6 @@ pub struct CanvasSettings {
     pub hidden_objects: Vec<String>,
     /// Viewports are synchronized.
     pub synchronize_views: bool,
-    /// Grid Settings: the adaptive grid (false: the fixed grid).
-    pub adaptive_grid: bool,
-    /// Grid Settings: the fixed grid's major spacing, mm.
-    pub grid_spacing_mm: f64,
-    /// Grid Settings: the fixed grid's minor subdivisions.
-    pub grid_subdivisions: u32,
-    /// Grid Settings: reference numbers show on the grid.
-    pub grid_reference_numbers: bool,
-    /// Set Increments: fixed increments (false: adaptive).
-    pub fixed_increments: bool,
-    /// Set Increments: the linear increment, mm.
-    pub linear_increment_mm: f64,
-    /// Set Increments: the rotation increment, degrees.
-    pub rotation_increment_deg: f64,
 }
 
 impl Default for CanvasSettings {
@@ -148,13 +134,6 @@ impl Default for CanvasSettings {
             incremental_move: false,
             hidden_objects: Vec::new(),
             synchronize_views: true,
-            adaptive_grid: true,
-            grid_spacing_mm: 250.0,
-            grid_subdivisions: 5,
-            grid_reference_numbers: true,
-            fixed_increments: false,
-            linear_increment_mm: 5.0,
-            rotation_increment_deg: 5.0,
         }
     }
 }
@@ -539,13 +518,15 @@ impl Shell {
                 _ => self.canvas.snap_to_grid = !self.canvas.snap_to_grid,
             },
             "DefineGridCmd" => {
+                let unit = crate::grid_dialogs::active_unit(self);
                 self.grid_dialog = Some(crate::grid_dialogs::GridDialog::Grid(
-                    crate::grid_dialogs::GridValues::of(&self.canvas),
+                    crate::grid_dialogs::GridValues::of(&self.app.preferences.grid, unit),
                 ));
             }
             "SetSnapValueCmd" => {
+                let unit = crate::grid_dialogs::active_unit(self);
                 self.grid_dialog = Some(crate::grid_dialogs::GridDialog::Increments(
-                    crate::grid_dialogs::GridValues::of(&self.canvas),
+                    crate::grid_dialogs::GridValues::of(&self.app.preferences.grid, unit),
                 ));
             }
             "ToggleIncrementalMoveCmd" => {
@@ -752,12 +733,16 @@ impl Shell {
         let touchpad = self.app.preferences.general.is_touchpad_used_for_gestures;
         let nav_mode = self.chrome.nav_mode;
         let layout_grid = self.canvas.layout_grid;
-        let fixed_grid = (!self.canvas.adaptive_grid).then(|| {
-            (
-                self.canvas.grid_spacing_mm / 10.0,
-                self.canvas.grid_subdivisions.max(1),
-            )
-        });
+        let fixed_grid = {
+            let g = &self.app.preferences.grid;
+            let unit = crate::grid_dialogs::active_unit(self);
+            (!g.adaptive_grid).then(|| {
+                (
+                    unit.unit().to_internal(g.spacing(unit)),
+                    g.subdivisions(unit).max(1),
+                )
+            })
+        };
         let hidden = self.canvas.hidden_objects.clone();
         if response.secondary_clicked() {
             self.chrome.marking = response.interact_pointer_pos();
