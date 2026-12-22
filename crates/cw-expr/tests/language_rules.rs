@@ -541,14 +541,24 @@ fn a_change_that_breaks_a_dependent_is_accepted() {
     let mut t = ParameterTable::new(mm());
     let n = t.add("n", "2", "", "").unwrap();
     let a = t.add("a", "(3 mm)^n", "mm^2", "").unwrap();
+    let b = t.add("b", "1 / (n - 3)", "", "").unwrap();
     close(t.value(a).unwrap(), 0.09);
+    // Units are judged when a text is compiled: the dependent re-evaluates with the new value.
     t.set_expression(n, "3").unwrap();
     assert_eq!(t.get(a).unwrap().expression(), "( 3 mm ) ^ n");
-    assert!(t.get(a).unwrap().error().is_some());
-    close(t.value(a).unwrap(), 0.09);
-    // It recovers once the change is undone.
-    t.set_expression(n, "2").unwrap();
     assert!(t.get(a).unwrap().error().is_none());
+    close(t.value(a).unwrap(), 0.027);
+    // A dependent that no longer evaluates keeps its text and last good value, in error.
+    assert_eq!(t.get(b).unwrap().expression(), "1 / ( n - 3 )");
+    assert_eq!(t.value(b).unwrap(), -1.0);
+    assert_eq!(
+        t.get(b).unwrap().error().unwrap().kind,
+        ErrorKind::DivisionByZero
+    );
+    // It recovers with the next change.
+    t.set_expression(n, "4").unwrap();
+    assert!(t.get(b).unwrap().error().is_none());
+    assert_eq!(t.value(b).unwrap(), 1.0);
 }
 
 #[test]
