@@ -88,7 +88,11 @@ pub mod rule {
 pub fn round_half_away(v: f64) -> i32 {
     // Geometry values stay well inside i32.
     #[allow(clippy::cast_possible_truncation)]
-    let r = if v >= 0.0 { (v + 0.5).floor() } else { (v - 0.5).ceil() } as i32;
+    let r = if v >= 0.0 {
+        (v + 0.5).floor()
+    } else {
+        (v - 0.5).ceil()
+    } as i32;
     r
 }
 
@@ -136,7 +140,14 @@ pub fn segment_count(radius: f64, selector: i32) -> i32 {
 /// circle; its first vertex lies half a step after `start` radians and the vertices
 /// are listed in the order the four quarter-turn copies are written.
 #[must_use]
-pub fn circle(cx: i32, cy: i32, d: i32, selector: i32, start: f64, multiple: i32) -> Vec<(i32, i32)> {
+pub fn circle(
+    cx: i32,
+    cy: i32,
+    d: i32,
+    selector: i32,
+    start: f64,
+    multiple: i32,
+) -> Vec<(i32, i32)> {
     let d = d.max(4);
     let mut n = segment_count(f64::from(d / 2), selector);
     if multiple != 0 {
@@ -191,7 +202,10 @@ pub fn signature_key(polygons: &[Vec<(i32, i32)>], sub: i16) -> u64 {
 /// The signature text: `type,layer,key`.
 #[must_use]
 pub fn signature(type_number: i32, layer: u16, polygons: &[Vec<(i32, i32)>], sub: i16) -> String {
-    format!("{type_number},{layer},{:016x}", signature_key(polygons, sub))
+    format!(
+        "{type_number},{layer},{:016x}",
+        signature_key(polygons, sub)
+    )
 }
 
 /// The bounding box (min x, min y, max x, max y) of a finding's polygons.
@@ -221,7 +235,10 @@ mod tests {
     fn rule_type_numbers_index_the_name_table() {
         assert_eq!(RULE_TYPES[rule::DRILL_SIZE as usize], "Drill Size");
         assert_eq!(RULE_TYPES[rule::COPPER_WIDTH as usize], "Copper Width");
-        assert_eq!(RULE_TYPES[rule::COPPER_CLEARANCE as usize], "Copper Clearance");
+        assert_eq!(
+            RULE_TYPES[rule::COPPER_CLEARANCE as usize],
+            "Copper Clearance"
+        );
         assert_eq!(RULE_TYPES[rule::OVERLAP as usize], "Overlap");
         assert_eq!(RULE_TYPES[rule::AIR_WIRE as usize], "Air Wire");
     }
@@ -257,7 +274,10 @@ mod tests {
         assert_eq!(signature_key(&one, 0), (2u64.rotate_left(8)) ^ 1);
         let neg = vec![vec![(-1, 0)]];
         assert_eq!(signature_key(&neg, 0), u64::MAX);
-        assert_eq!(signature_key(&[], 1), 2u64.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        assert_eq!(
+            signature_key(&[], 1),
+            2u64.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        );
         assert_eq!(signature(5, 1, &one, 0), "5,1,0000000000000201");
     }
 
