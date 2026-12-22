@@ -43,17 +43,19 @@ against Fusion.
    approximation: for kernel 229.10 `history_units` gives 30.0 while the recovered members
    store 100.0. Pin stays ignored with the settled divergence recorded.
 4. **String form for long strings.** Every string in the samples is shorter than 256 bytes and
-   uses the 1-byte-length form. For new strings the writer picks the smallest form that fits
-   (2-byte length up to 65,535 bytes, 4-byte above). Strings that were read keep their form.
+   uses the 1-byte-length form. `StrForm::for_len` — the crate's own dispatch — picks the
+   smallest form that fits for new strings: lengths ≤255 use the 1-byte form, lengths
+   ≤65,535 use the 2-byte form, longer strings use the 4-byte form. Strings that were read
+   keep their form.
    Isolated in `StrForm::for_len`; test `string_form_for_long_strings`.
    RESOLVED WITH DIVERGENCE: the native writer emits tag 7 (1-byte length), tag 8 (2-byte
    length) and tag 9 (stream-width length); the reader's accepted-tag dispatch and rejection
    rule, and the 0x12 classification — the native selection, rejection and classification
    sites are in the registry.
-   The crate diverges: its long form is tag 0x12 + u32 length, a different tag
-   from the kernel's tag-9 string form; its thresholds are ≤255 for the 1-byte form and
-   ≤65,535 for the 2-byte form; and its reader returns `UnknownTag(9)` for the native
-   tag-9 form. Pin stays ignored with the settled divergence recorded.
+   The crate diverges on the wire: its long form is tag 0x12 + u32 length, a different tag
+   and length encoding from the kernel's tag-9 string form, and its reader returns
+   `UnknownTag(9)` for the native tag-9 form. Pin stays ignored with the settled divergence
+   recorded.
 5. **Index space of history records.** Records between the history markers are numbered from 0
    on their own; the records after the history section continue the numbering of those before
    it. In the recovered samples, pointers in entity records stay below the number of entity
