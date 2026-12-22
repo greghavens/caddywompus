@@ -98,10 +98,33 @@ feature map (section 12) where an item exists there.
     `primaryAxis` reports the core code 100 from `isPerpendicularTo` or its own code 3 is open;
     the crate propagates the core error (code 100). Isolated in `sampler::set_plane_sampling`;
     test `uncertain_plane_sampling_zero_axis`.
+    **Resolved (2026-12-21, decompiled): code 100 propagates unwrapped.**
+    `setPlaneSampling_raw` (180065050) copies the axis (`copy_raw` 180163b80) and normalises
+    the copy — `normalize_raw` (180164920) ignores the kernel's failure, so a zero-length copy
+    stays zero-length. The null/`isValid` guards pass a zero-length axis: `isValid` is the
+    proxy-state check (`Base::isValid_raw` 180197330 → `IProxy::isValid` 1801a4110), not a
+    magnitude check. The perpendicularity call (vtable slot 0x108 = `isPerpendicularTo_raw`
+    180164670, XLayer10) throws code 100 "Vectors of zero length cannot be tested for being
+    perpendicular" for either zero-length vector, and the call site has no try/catch — the
+    exception escapes `setPlaneSampling_raw`. The host's code-3 "Primary axis not orthogonal
+    to plane normal." branch (source line 0xc1) is only reached for non-zero non-perpendicular
+    axes. The crate's `ZeroLengthPerpendicularTest` (code 100) matches; the pin is un-ignored.
 12. **U-64b — NaN or overflowing `elementSize`.** A NaN `elementSize` is not refused by the
     `≤ 0` check; the huge count passes the `≥ 2` test and the point allocation fails. The crate
     saturates the quotient and fails the allocation with code 2; the observable original result is
     open. Isolated in `sampler::set_bounding_box_sampling`; test `uncertain_nan_element_size`.
+    **Mechanism traced (2026-12-21, decompiled); the original's surfaced code stands open.**
+    `setBoundingBoxSampling_raw` (1800649a0): the `elementSize ≤ 0` test is false for NaN; each
+    `extent / elementSize` quotient is NaN and its int64 conversion (cvttsd2si) yields INT64_MIN,
+    which passes the unsigned `1 < count` test; the three-count product wraps to 0 (2^126 mod
+    2^64), so the vector-reserve helper (180064180) is called with 0 and does nothing; the
+    existing points are cleared first (end = begin), and the fill loop — bounded by 2^63 per
+    axis — ends in an escaping std::bad_alloc that the function does not catch (the reserve
+    helper's length guard is unreachable before the allocation fails). The crate's code-2
+    allocation failure (POINT_BUDGET + checked product) is a local model with no original
+    counterpart; the host's logging of an escaping non-Xl exception (its bridge model: code 1,
+    UnexpectedError) is runtime-only. The pin stands; the same mechanism applies to
+    `setPlaneSampling_raw` (180065050).
 13. **Output-node identity.** The built-in output nodes are instances of the hidden channel node
     types (`ScalarChannel`/`VectorChannel`/`ColorChannel`, confirmed by the type assertions in
     `VolumetricXLayer10` output-channel assertion strings, section 13); their names in `GraphNodes` and

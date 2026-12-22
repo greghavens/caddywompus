@@ -804,9 +804,15 @@ mod tests {
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_nan_element_size() {
-        // UNCERTAIN item 12 (U-64b): a NaN element size is not refused by the `≤ 0` check;
-        // the saturated quotient passes the `≥ 2` test and the point allocation fails with
-        // code 2. Isolated in `sampler::set_bounding_box_sampling`.
+        // UNCERTAIN item 12 (U-64b): a NaN element size is not refused by the `≤ 0` check
+        // (`NaN <= 0` is false); the quotient saturates to INT64_MIN under the unsigned
+        // `≥ 2` count test, the three-count product wraps to 0 (2^126 mod 2^64), and the
+        // fill loop — bounded by 2^63 per axis — ends in an escaping std::bad_alloc that
+        // `setBoundingBoxSampling_raw` (0x1800_649a0) does not catch. The crate's code-2
+        // allocation failure is a local model (POINT_BUDGET); what code the host logs for
+        // the escaping allocation exception (its bridge model suggests 1, UnexpectedError)
+        // is runtime-only. Isolated in `sampler::set_bounding_box_sampling`; the same
+        // mechanism applies to `set_plane_sampling`.
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
         let mut s = VolumetricSampler::new(&model);
         let bbox = BoundingBox3 {
@@ -926,11 +932,16 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
     fn uncertain_plane_sampling_zero_axis() {
-        // UNCERTAIN item 11 (U-86): a zero-length `primaryAxis` reaches the core
-        // `isPerpendicularTo` test, which raises the core code 100; whether the host wraps
-        // it as its own code 3 is open. Isolated in `sampler::set_plane_sampling`.
+        // UNCERTAIN item 11 (U-86, settled): a zero-length `primaryAxis` reaches the core
+        // `isPerpendicularTo` test and its code 100 propagates out of
+        // `setPlaneSampling_raw` (0x1800_65050) unwrapped — the call site (vtable slot
+        // 0x108 = `isPerpendicularTo_raw` 0x1801_64670) has no try/catch. The host's
+        // null/`isValid` guards pass a zero-length axis (`isValid` is the proxy-state
+        // check, not a magnitude check), and the normalised copy of the axis stays
+        // zero-length (`normalize_raw` ignores the kernel's failure), so the test runs on
+        // the zero vector. The host's code-3 "not orthogonal" branch is only reached for
+        // non-zero non-perpendicular axes. Isolated in `sampler::set_plane_sampling`.
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
         let mut s = VolumetricSampler::new(&model);
         let plane = SamplingPlane::new(Point3D::ORIGIN, Vector3D::Z);
