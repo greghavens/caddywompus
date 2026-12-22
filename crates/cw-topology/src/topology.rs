@@ -12,6 +12,7 @@
 use std::collections::HashSet;
 
 use cw_geom::Curve3D;
+use cw_math::eval::CurveEvaluator;
 use cw_math::{Interval, Point3};
 
 use crate::entities::{
@@ -136,7 +137,32 @@ impl Topology {
         start: VertexId,
         end: VertexId,
     ) -> Result<EdgeId, TopologyError> {
-        self.push_edge(Edge::new(curve, start, end))
+        let mut edge = Edge::new(curve, start, end);
+        self.bound_by_vertices(&mut edge);
+        self.push_edge(edge)
+    }
+
+    /// An edge on a curve with no bounded range (an infinite line) uses the
+    /// stretch between its vertices: the range runs between the vertices'
+    /// parameters on the curve, reversed when the end vertex comes first.
+    /// Vertices that do not resolve or do not project leave the edge as it is.
+    fn bound_by_vertices(&self, edge: &mut Edge) {
+        let Some(curve) = edge.curve.as_ref() else {
+            return;
+        };
+        if curve.parameter_range().is_bounded() {
+            return;
+        }
+        let parameter = |v: VertexId| {
+            self.parts
+                .vertices
+                .get(v.index() as usize)
+                .and_then(|vertex| curve.parameter_at_point(vertex.point).ok())
+        };
+        if let (Some(t0), Some(t1)) = (parameter(edge.start), parameter(edge.end)) {
+            edge.range = Some(Interval::new(t0.min(t1), t0.max(t1)));
+            edge.reversed = t1 < t0;
+        }
     }
 
     /// Adds an edge over the curve parameters `range` (low to high), running
