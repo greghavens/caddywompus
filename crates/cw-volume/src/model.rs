@@ -1,16 +1,14 @@
-//! `model`: `VolFieldModel` — the document model of one volumetric model
-//! (section 10.1).
+//! `model`: `VolFieldModel` — the document model of one volumetric model.
 //!
 //! The model belongs to one component and holds a **primary graph** and a **cell graph**;
 //! both always exist. It carries the model type (`getModelType`), the feature owner and
 //! timeline-marker position the edit preconditions read, the light bulb and the effective
 //! visibility, the boundary body handle, the [`AvkRefStore`] reference store behind
 //! `registerCustomSDFCallback`/`unregisterCustomSDFCallback`, and the occurrence-transform
-//! registry the transform-reference property reads at evaluation time (U-81, pinned).
+//! registry the transform-reference property reads at evaluation time (`UNCERTAIN.md` item 9).
 //!
-//! `registerCustomSDFCallback` delegates to the reference store: the id lookup finds the
-//! existing entry (recorded in the registry), so a
-//! duplicate id silently rebinds and the call returns true. The call has **no
+//! `registerCustomSDFCallback` with an id that is already registered succeeds and returns
+//! true; the new handler replaces the old one. The call has **no
 //! timeline-marker precondition** and only fails through internal errors (code 2), which
 //! the local model does not produce. `unregisterCustomSDFCallback` returns false for an
 //! unknown id — not an error.
@@ -61,7 +59,7 @@ impl VolFieldModel {
     /// nodes. The crate's defaults: the light bulb is on, no boundary body, no parent
     /// component, no registered occurrences, and the model belongs to a
     /// `VolumetricCustomFeature` with the timeline marker immediately after it (the
-    /// editable state; the original's defaults are not settled).
+    /// editable state; Fusion's defaults are not confirmed).
     #[must_use]
     pub fn new(model_type: VolFieldModelType) -> Self {
         Self {
@@ -195,12 +193,10 @@ impl VolFieldModel {
     }
 
     /// `registerCustomSDFCallback(id, callback)`: registers a client-implemented SDF
-    /// provider under the id in the model's reference store. A duplicate id **silently
-    /// rebinds** — the new handler replaces the old one on the existing entry (recorded in the
-    /// registry) — and the call returns true. The
-    /// client must keep the handler alive until it is unregistered (the handler storage
-    /// recorded in the registry; modelled by the `'static` handler
-    /// bound). Registration is per model, not global, and this method
+    /// provider under the id. Registering an id that is already registered **succeeds**: the
+    /// new handler replaces the old one and the call returns true. The client must keep the
+    /// handler alive until it is unregistered (modelled by the `'static` handler bound).
+    /// Registration is per model, not global, and this method
     /// has **no timeline-marker precondition**; it only fails through internal errors
     /// (code 2), which the local model does not produce.
     pub fn register_custom_sdf_callback(
@@ -217,7 +213,7 @@ impl VolFieldModel {
         self.ref_store.remove_ref_from_custom_callback(id)
     }
 
-    /// `canEvaluateGraph`: runs the recursive input check of section 10.3 over both graphs
+    /// `canEvaluateGraph`: runs the recursive input check over both graphs
     /// with this model's type. The required channels can span both graphs.
     pub fn can_evaluate(&self) -> Result<bool, VolumeError> {
         Graph::can_evaluate_graph(&self.graphs(), self.model_type)
@@ -226,7 +222,7 @@ impl VolFieldModel {
     /// The structural source of the boundary SDF channel: the node whose output feeds the
     /// BoundarySDF output node's required `channel_value` input.
     ///
-    /// Settled in the crate (UNCERTAIN item 16): **nothing synthesizes the boundary from
+    /// The crate's behaviour (`UNCERTAIN.md` item 16): **nothing synthesizes the boundary from
     /// the boundary body** — when nothing is connected to the BoundarySDF output node, the
     /// evaluation fails with code 3 ([`VolumeError::MissingRequiredInput`], the required
     /// input is unconnected). Open (pinned): whether Fusion fills `boundary_sdf` from the
@@ -262,9 +258,8 @@ impl VolFieldModel {
     }
 
     /// The occurrence's current transform — what a transform-reference node reads at
-    /// evaluation time (U-81: the crate reads the occurrence's current transform at
-    /// evaluation time; when an evaluation picks up an occurrence move and what happens
-    /// if the occurrence is deleted are open, pinned). `None` for an unknown or removed
+    /// evaluation time (`UNCERTAIN.md` item 9: the crate reads the occurrence's current
+    /// transform at evaluation time).
     /// occurrence.
     #[must_use]
     pub fn occurrence_transform(&self, occurrence: &str) -> Option<&Matrix4> {
@@ -284,8 +279,8 @@ impl VolFieldModel {
     }
 
     /// `createSampler`: a fresh sampler over this model — no points, rank 0. The sampler
-    /// borrows the model, so it can never be created without one (the original's missing-
-    /// model failure, code 2, is unrepresentable in Rust).
+    /// borrows the model, so it can never be created without one (Fusion's missing-model
+    /// failure, code 2, cannot occur here).
     #[must_use]
     pub fn create_sampler(&self) -> crate::sampler::VolumetricSampler<'_> {
         crate::sampler::VolumetricSampler::new(self)
@@ -345,7 +340,7 @@ mod tests {
                 .register_custom_sdf_callback("cb", first.clone())
                 .unwrap()
         );
-        // Local model: a duplicate id silently rebinds — the entry is reused, one id stays registered.
+        // Crate behaviour: re-registering an id succeeds and one id stays registered.
         assert!(
             model
                 .register_custom_sdf_callback("cb", second.clone())
@@ -353,7 +348,7 @@ mod tests {
         );
         assert_eq!(model.ref_store().len(), 1);
         assert_eq!(model.ref_store().ids(), vec!["cb"]);
-        // Local model: the new handler replaced the old one on the entry.
+        // Crate behaviour: the new handler replaced the old one.
         let found = model.ref_store().get("cb").unwrap();
         assert!(Arc::ptr_eq(found, &second));
     }
@@ -502,7 +497,7 @@ mod tests {
 
     #[test]
     fn boundary_sdf_source_without_a_source_fails_code_3() {
-        // Settled (item 16): nothing synthesizes the boundary from the boundary body —
+        // Crate behaviour (`UNCERTAIN.md` item 16): nothing synthesizes the boundary from the boundary body —
         // with nothing connected to the BoundarySDF output node, evaluation fails with
         // code 3 (the required input is unconnected).
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
@@ -558,19 +553,14 @@ mod tests {
         assert!(model.occurrence_transform("o1").is_none());
     }
 
-    // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
+    // --- UNCERTAIN pins -------------------------------
 
-    /// U-81 (item 9): the pickup mechanism is settled; the eval-time behaviour stands.
-    /// Settled (2026-12-21): occurrence transforms are not read live at
-    /// evaluation. The recompute revalidates the transform references: an empty path
-    /// gives false, a dead path leaf resolves to a nil UUID, and the recompute ends on a
-    /// notification. Without a volumetric model the original reports a no-model
-    /// diagnostic. Moves are therefore picked up at the design-capture recompute
-    /// boundary, and a deleted occurrence fails the liveness check (its UUID maps to an
-    /// empty object path). Setting a transform reference fails a null model ref with a
-    /// transform-ref diagnostic and throws code 3 on a request error. Open: what evaluation does with a
-    /// nil/stale ref, and the exact timing of a move pickup relative to a given evaluation.
-    /// The crate reads the occurrence's current transform at evaluation time and a removed
+    /// `UNCERTAIN.md` item 9. Settled: Fusion picks up an occurrence move when the design
+    /// recomputes, not when a field is evaluated; after the occurrence is deleted the reference
+    /// is empty from the next recompute on; setting a transform reference with no model fails,
+    /// and a failed request gives code 3. Open: what evaluation returns for an emptied
+    /// reference, and whether a move is visible before the next recompute. The crate reads the
+    /// occurrence's current transform at evaluation time and a removed
     /// occurrence is unknown. Compare against Fusion: move an occurrence between two
     /// evaluations and check when the new transform is picked up, then delete the
     /// occurrence and check what evaluation does.
@@ -585,19 +575,16 @@ mod tests {
         // The crate's answer for a removed occurrence: unknown (None).
         assert!(model.remove_occurrence("o1"));
         assert!(model.occurrence_transform("o1").is_none());
-        // Open part: when the original picks up a move and what a deleted occurrence does
+        // Open part: when Fusion picks up a move and what a deleted occurrence does
         // at evaluation time.
     }
 
     /// Item 16 (structural half): what fills `boundary_sdf` when nothing is connected to
     /// the BoundarySDF output node. Settled in the crate: evaluation fails with code 3
     /// (no synthesis from the boundary body, which would need the geometry crates).
-    /// Settled (2026-12-21; UNCERTAIN.md item 16): Fusion does wire a
-    /// geometry reference into the channel — setting the boundary body stores it as a
-    /// geometry reference and wires that reference to the channel; the body is also fed
-    /// to the model as a reference (object path + transform). Open: which model updates
-    /// re-run that wiring is not determined, and the
-    /// body's own SDF is computed in the geometry kernel. Compare against Fusion with a
+    /// Settled (`UNCERTAIN.md` item 16): setting the boundary body connects it to the
+    /// `boundary_sdf` channel in Fusion. Open: whether the level-set samples follow the body
+    /// when the BoundarySDF output is unconnected. Compare against Fusion with a
     /// boundary body and an unconnected BoundarySDF output node: evaluate the level set
     /// and check whether the body's SDF fills the channel.
     #[test]
@@ -607,6 +594,6 @@ mod tests {
         // Settled part: with no source, the crate fails with code 3.
         let err = model.boundary_sdf_source().unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
-        // Open part: what the original fills boundary_sdf with in this case.
+        // Open part: what Fusion's level set samples in this case.
     }
 }
