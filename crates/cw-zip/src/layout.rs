@@ -250,7 +250,7 @@ impl<'d> ArchiveBuilder<'d> {
     /// [`ZipError::InvalidName`](crate::ZipError::InvalidName) for a malformed name.
     pub fn add_folder(&mut self, name: &'d str) -> Result<()> {
         let name = entry_name(name, true)?;
-        self.add_parents(&name);
+        self.add_parents(name.clone());
         if !self.index.contains_key(&name) {
             self.push(name, None);
         }
@@ -269,22 +269,22 @@ impl<'d> ArchiveBuilder<'d> {
             self.members[i].data = Some(data);
             return Ok(());
         }
-        self.add_parents(&name);
+        self.add_parents(name.clone());
         self.push(name, Some(data));
         Ok(())
     }
 
-    fn add_parents(&mut self, name: &Cow<'d, str>) {
+    fn add_parents(&mut self, name: Cow<'d, str>) {
         // Every folder present already has all its parents, so only the missing tail of the
         // chain (deepest first, until a present folder) needs adding, shallowest first.
-        let body = name.strip_suffix('/').unwrap_or(name);
+        let body = name.strip_suffix('/').unwrap_or(&name);
         let missing: Vec<usize> = body
             .rmatch_indices('/')
             .map(|(i, _)| i)
             .take_while(|&i| !self.index.contains_key(&name[..=i]))
             .collect();
         for &i in missing.iter().rev() {
-            let parent = match name {
+            let parent = match &name {
                 Cow::Borrowed(s) => Cow::Borrowed(&s[..=i]),
                 Cow::Owned(s) => Cow::Owned(s[..=i].to_owned()),
             };
