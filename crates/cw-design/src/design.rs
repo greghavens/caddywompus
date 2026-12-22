@@ -16,10 +16,10 @@ use std::fmt;
 
 use cw_expr::is_valid_parameter_name;
 use cw_features::{Component, FeatureClass, FeatureId};
-use cw_units::{DEFAULT_DISTANCE, DistanceUnits, MassUnits, UnitContext, UnitSystem};
+use cw_units::{DistanceUnits, MassUnits, UnitContext, UnitSystem};
 
 use crate::components::NewComponentKind;
-use crate::error::{DesignError, DesignResult, api};
+use crate::error::{DesignError, DesignResult, ErrorCode, api};
 use crate::events::{DesignEvent, EventBus, SubscriptionId};
 use crate::health::{DefaultCatalog, MessageCatalog, error_or_warning_message};
 use crate::journal::{BulbTarget, Op, ParamEdit, Seed, Transaction, UserParamSource};
@@ -2012,19 +2012,28 @@ impl Design {
                     return Err(DesignError::bad_call("a boolean value is not supported"));
                 }
                 ValueInput::Real(v) => UserParamSource::Value(*v),
+                // Empty units: the text is passed on as typed, neither parsed nor evaluated
+                // here; the new parameter reads it as a unitless value.
+                ValueInput::Expression(text) if units.is_empty() => {
+                    UserParamSource::Expression(text.clone())
+                }
+                // With units, the text is standardized in them (parsed, then evaluated); a
+                // failure of either step is an expression error.
                 ValueInput::Expression(text) => {
-                    let std_units = if units.is_empty() {
-                        DEFAULT_DISTANCE
-                    } else {
-                        units
-                    };
                     let standardized = cw_expr::standardize_expression(
                         text,
-                        std_units,
+                        units,
                         &self.state.units.context(),
                         self.params().table(),
                     )
-                    .map_err(|e| DesignError::bad_call(e.to_string()))?;
+                    .map_err(|e| {
+                        let code = if text.is_empty() {
+                            ErrorCode::BadApiCall
+                        } else {
+                            ErrorCode::Expression
+                        };
+                        DesignError::new(code, e.to_string())
+                    })?;
                     UserParamSource::Expression(standardized)
                 }
             };
@@ -2032,7 +2041,10 @@ impl Design {
             let mut probe = self.params().clone();
             probe
                 .add_user(u64::MAX, 0, name, &source, units, comment)
-                .map_err(|e| request_error(&e))?;
+                .map_err(|e| {
+                    let code = ErrorCode::from_value(e.add_api_code(units));
+                    DesignError::new(code, e.to_string())
+                })?;
             let before = self.state.next_index;
             self.commit(
                 "add parameter",
