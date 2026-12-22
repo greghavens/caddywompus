@@ -491,9 +491,13 @@ fn pin_default_tolerances() {
 /// U-CRT-1 (resolved): the modelled creator inventory — every variant's row
 /// count and the body lists covering the per-variant body fields (P-F11: the
 /// pin used to exercise five of the ten modelled variants). Checked
-/// 2026-12-21: the modelled inventory matches the `create2d*` export table
-/// exactly through the `tests/uncertain_gaps.rs` mapping (86 exports,
-/// six implemented families + four palette-side variants).
+/// 2026-12-21: with the `tests/uncertain_gaps.rs` checks, the active
+/// inventory verifies the export counts (86 total: 7 implemented + 79 gaps),
+/// the implemented/palette-side partition of the modelled inventory (six
+/// implemented families + four palette-side variants) and one representative
+/// spelling per gap family — the counts, the partition and the
+/// representatives, not an exact match against the full export table (the
+/// exact 86-entry classification: registry §11).
 #[test]
 fn pin_modelled_creator_inventory() {
     let dpl = Constraint2D::DistPtLn {

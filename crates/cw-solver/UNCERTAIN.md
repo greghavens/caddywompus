@@ -248,21 +248,23 @@ spheres, tori, surfaces, joints) and the BRep/external-geometry handles
 placeholders until the 3D creators land. `pin_3d_operations_are_identity`
 stands.
 **Unknown (expanded against the full `create2d*` export inventory — 86 variant
-names in the VCS export table):** the remaining 2D families — `DistLnLn`; the
-signed forms (`SignedDistPtLn`, `SignedDistLnLn`, `SignedDistCirCir`/`2`/`3`);
-the on-curve mates (`MatePtBSCur`, `MatePtCir`/`2`, `MatePtCur`, `MatePtEll`/`2`,
-`MatePtPolyline`); curve/ellipse perpendicularity (`PerpLnBSCur`, `PerpLnCur`,
-`PerpLnEll`/`2`); the other symmetry families (`SymmBodyBodyLn`,
-`SymmCirCirLn`/`2`/`3`, `SymmEllEllLn`/`2`/`3`, `SymmLnLnLn`, `SymmVecVecLn`);
-the tangency families beyond the modelled circle pair (`TanLn*`, `TanCir*`
-variants `2`–`6`, `TanCirCur*`, `TanCirEll*`, `TanEll*`, `TanBs*`, `TanCurCur`);
-`GearCon`; `OffsetCon1`/`2`; the curvature families (`Curvature*`); the pattern
-families (`Bodies*`/`Pts*` × Circular/Rectangular/Rectangular2, `Vectors*` ×
-Circular/Rectangular — the export table has no `VectorsRectangularPattern2`);
-`VariableCircle`/`VariableEllipse`/`VariableBSplineCurve`; and `EqualEllEll`.
-The whole 3D set (`create3d*`: planes, cylinders, cones, spheres, tori,
-surfaces, joints), the variable-radius handles (`VCSVarGeomHandle`) and the
-BRep/external-geometry handles (`VCSExt*`) remain unmodelled as before.
+names in the VCS export table):** the remaining 2D families, in geometry terms:
+line-line distance; the signed distance forms (point-line, line-line and the
+circle-circle variants); the point-on-curve mates (B-spline-curve, plain-curve,
+ellipse and polyline variants); curve/ellipse perpendicularity against lines;
+the remaining symmetry families (body-body, circle-circle and ellipse-ellipse
+over a line, line-line-line and vector-vector-line); the tangency families
+beyond the modelled circle pair (line, curve, circle, ellipse and B-spline
+combinations, including the numbered variants); gear and offset constraints;
+the curvature families; the pattern families (body sets and point sets ×
+circular/rectangular patterns, plus vector patterns — the export table has no
+rectangular pattern-2 of the vector kind); the variable-radius creators; and
+ellipse-ellipse equality. The exact spellings and suffix sequences of every
+gap family — and the full 86-entry classification: registry §11; the public
+pin carries one representative spelling per gap family. The whole 3D set
+(`create3d*`: planes, cylinders, cones, spheres, tori, surfaces, joints), the
+variable-radius handles (`VCSVarGeomHandle`) and the BRep/external-geometry
+handles (`VCSExt*`) remain unmodelled as before.
 **Notes:** `EqualEllEll` (ellipse-ellipse equality) cannot be represented by the
 crate's `EqualRadii` — one scalar radius per body, no ellipse geometry — so the
 `EqualRadii` family covers `EqualCirCir` only. Four modelled families have no
