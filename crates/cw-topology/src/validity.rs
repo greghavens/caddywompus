@@ -1018,17 +1018,12 @@ fn check_face_loops(
             }
         }
     }
-    if !outer_with_separation && separations.len() > 2 {
-        fail(FaceLoopProblem::TooManySeparationLoops);
-    } else if !outer_with_separation && separations.len() == 2 {
-        let (a, b) = (separations[0], separations[1]);
-        if !a.contains_loop(b)
-            || !b.contains_loop(a)
-            || holes
-                .iter()
-                .any(|h| !a.contains_loop(h) || !b.contains_loop(h))
-        {
-            fail(FaceLoopProblem::SeparationContainment);
+    let mut lone_rim = false;
+    if outers.is_empty() && !separations.is_empty() {
+        match separation_rules(face, &separations, &holes) {
+            SeparationVerdict::Pass => {}
+            SeparationVerdict::Fail(problem) => fail(problem),
+            SeparationVerdict::LoneRim => lone_rim = true,
         }
     }
     let all_unknown = built
@@ -1052,7 +1047,10 @@ fn check_face_loops(
             )
         });
     }
-    let passed = failed.is_empty();
+    let passed = failed.is_empty() && !lone_rim;
+    if lone_rim && failed.is_empty() {
+        problems.push(TopologyError::ConeApexMissing { face: face_index });
+    }
     for problem in failed {
         problems.push(TopologyError::FaceLoopError {
             face: face_index,
@@ -1062,27 +1060,188 @@ fn check_face_loops(
     passed
 }
 
-/// Every pair of a face's loops lies each on the other's material side;
-/// a face with a loop that does not is reported once.
+/// The outcome of the rules for a face's separating loops.
+enum SeparationVerdict {
+    Pass,
+    Fail(FaceLoopProblem),
+    /// A cylinder face bounded by a single rim: reported as a missing apex.
+    LoneRim,
+}
+
+/// The rules for a face with separating loops and no outer loop. A spline
+/// face may not have one. At most two loops separate in a single direction
+/// (loops separating in both directions are not counted). On a torus the
+/// rules depend on the direction (below). Elsewhere a cylinder face needs
+/// two rims, every rim must hold every hole on its material side, and two
+/// rims must each lie on the other's material side by the pair test.
+///
+/// On a torus a loop separating in u runs around the axis and one
+/// separating in v runs around the tube. One such loop alone fails, except
+/// a loop around the axis lying on the torus's singular circle. Two loops
+/// around the tube fail on a degenerate torus; otherwise their pair tests
+/// must agree, and when both fail the face may hold no hole. Two loops
+/// around the axis must both pass the pair test on a degenerate torus and
+/// agree otherwise.
+fn separation_rules(
+    face: &crate::entities::Face,
+    separations: &[&UvLoop],
+    holes: &[&UvLoop],
+) -> SeparationVerdict {
+    use SeparationVerdict::{Fail, LoneRim, Pass};
+    if matches!(face.surface, Surface::Nurbs(_)) {
+        return Fail(FaceLoopProblem::SeparationOnSpline);
+    }
+    let of = |kind: LoopType| -> Vec<&UvLoop> {
+        separations
+            .iter()
+            .copied()
+            .filter(|s| s.kind == kind)
+            .collect()
+    };
+    let (in_u, in_v) = (of(LoopType::SeparationU), of(LoopType::SeparationV));
+    if in_u.len() + in_v.len() > 2 {
+        return Fail(FaceLoopProblem::TooManySeparationLoops);
+    }
+    if let Surface::Torus(_) = &face.surface {
+        let degenerate = is_degenerate_torus(&face.surface);
+        return match (in_u.len(), in_v.len()) {
+            (1, 0) if in_u[0].lies_on_singular_line(&face.surface) => Pass,
+            (1, 0) | (0, 1) => Fail(FaceLoopProblem::LoneSeparation),
+            (0, 2) => {
+                let (x, y) = in_v[0].pair_test(in_v[1]);
+                if degenerate || x != y || (!x && !holes.is_empty()) {
+                    Fail(FaceLoopProblem::SeparationContainment)
+                } else {
+                    Pass
+                }
+            }
+            (2, 0) => {
+                let (x, y) = in_u[0].pair_test(in_u[1]);
+                let ok = if degenerate { x && y } else { x == y };
+                if ok {
+                    Pass
+                } else {
+                    Fail(FaceLoopProblem::SeparationContainment)
+                }
+            }
+            _ => Pass,
+        };
+    }
+    // Elsewhere the rims are the loops separating in u (around the axis).
+    if matches!(
+        face.surface,
+        Surface::Cylinder(_) | Surface::EllipticalCylinder(_)
+    ) && in_u.len() == 1
+    {
+        return LoneRim;
+    }
+    if in_u
+        .iter()
+        .any(|rim| holes.iter().any(|h| !rim.contains_loop(h)))
+    {
+        return Fail(FaceLoopProblem::SeparationContainment);
+    }
+    if in_u.len() == 2 {
+        let (x, y) = in_u[0].pair_test(in_u[1]);
+        if !(x && y) {
+            return Fail(FaceLoopProblem::SeparationContainment);
+        }
+    }
+    Pass
+}
+
+/// Every pair of a face's loops lies each on the other's material side,
+/// judged at a single point of the contained loop; one problem is reported
+/// for each loop that fails to hold another, all naming the face.
 fn check_loop_orientations(
     topo: &Topology,
     face_index: u32,
     face: &crate::entities::Face,
     problems: &mut Problems,
 ) {
-    let built: Vec<UvLoop> = face
+    let built: Vec<(LoopId, UvLoop)> = face
         .loops
         .iter()
-        .filter_map(|&l| UvLoop::build(topo, l))
+        .filter_map(|&l| UvLoop::build(topo, l).map(|uv| (l, uv)))
         .collect();
-    for i in 0..built.len() {
-        for j in i + 1..built.len() {
-            if !built[i].contains_loop(&built[j]) || !built[j].contains_loop(&built[i]) {
-                problems.push(TopologyError::FaceLoopOrientation { face: face_index });
-                return;
-            }
+    for (a, a_uv) in &built {
+        let holds_all = built
+            .iter()
+            .filter(|(b, _)| b != a)
+            .all(|(b, _)| loop_holds_point_of(topo, face, *a, a_uv, *b));
+        if !holds_all {
+            problems.push(TopologyError::FaceLoopOrientation { face: face_index });
         }
     }
+}
+
+/// Whether loop `a` holds loop `b` on its material side, judged at one
+/// point of `b`: the start of `b`'s first co-edge not starting at a vertex
+/// of `a`, then that co-edge's middle; a point on `a`'s boundary or one
+/// that cannot be judged counts as held.
+fn loop_holds_point_of(
+    topo: &Topology,
+    face: &crate::entities::Face,
+    a: LoopId,
+    a_uv: &UvLoop,
+    b: LoopId,
+) -> bool {
+    if a_uv.is_point_loop() {
+        return true;
+    }
+    let a_vertices: Vec<VertexId> = topo
+        .loop_coedges(a)
+        .iter()
+        .filter_map(|&c| topo.coedge(c).and_then(|c| topo.edge(c.edge)))
+        .flat_map(|e| [e.start, e.end])
+        .collect();
+    let b_coedges = topo.loop_coedges(b);
+    let chosen = b_coedges
+        .iter()
+        .copied()
+        .find(|&c| coedge_start(topo, c).is_some_and(|v| !a_vertices.contains(&v)))
+        .or_else(|| b_coedges.last().copied());
+    let Some(coedge) = chosen.and_then(|c| topo.coedge(c)) else {
+        return true;
+    };
+    let Some(edge) = topo.edge(coedge.edge) else {
+        return true;
+    };
+    let surface = &face.surface;
+    let start_uv = match &coedge.pcurve {
+        Some(p) => p.point_at(p.parameter_range().start).ok(),
+        None => coedge_start(topo, chosen.unwrap_or(CoEdgeId::new(0)))
+            .and_then(|v| topo.vertex(v))
+            .and_then(|v| surface.parameter_at_point(v.point).ok()),
+    };
+    if let Some(answer) = start_uv.and_then(|uv| a_uv.classify_point(uv)) {
+        return answer;
+    }
+    let Some(curve) = edge.curve.as_ref() else {
+        return true;
+    };
+    let mid_uv = match &coedge.pcurve {
+        Some(p) => {
+            let r = p.parameter_range();
+            p.point_at(0.5 * (r.start + r.end)).ok()
+        }
+        None => edge.vertex_parameters().and_then(|(t0, t1)| {
+            curve
+                .point_at(0.5 * (t0 + t1))
+                .ok()
+                .and_then(|q| surface.parameter_at_point(q).ok())
+        }),
+    };
+    mid_uv
+        .and_then(|uv| a_uv.classify_point(uv))
+        .unwrap_or(true)
+}
+
+/// The vertex a co-edge starts at.
+fn coedge_start(topo: &Topology, id: CoEdgeId) -> Option<VertexId> {
+    let c = topo.coedge(id)?;
+    let e = topo.edge(c.edge)?;
+    Some(if c.forward { e.start } else { e.end })
 }
 
 /// The vertices at the ends of a loop's co-edges.
