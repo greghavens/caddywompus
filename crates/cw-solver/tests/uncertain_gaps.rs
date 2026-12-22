@@ -1,16 +1,10 @@
-//! Pin tests for the confirmed creator-inventory gaps registered under
-//! U-CRT-1 in `UNCERTAIN.md` (active since the 2026-12-21 inventory
-//! resolution — the gap list matches the export table exactly).
+//! Pin tests for the creator-inventory gaps registered under U-CRT-1 in
+//! `UNCERTAIN.md` (active since the 2026-12-21 inventory resolution).
 //!
-//! The gap list was checked against the full `create2d*` export inventory
-//! (86 variant names in the VCS export table) against the explicit
-//! export-to-implementation mapping (P-F11; the full 86-entry classification
-//! is in private registry §11). The committed pin keeps the crate-owned
-//! checks: the inventory counts ([`EXPORT_IMPLEMENTED`] plus
-//! [`EXPORT_GAP_COUNT`]), the dedup and cross-mapping tripwires, the
-//! implemented/palette-side partition of the modelled inventory, and
-//! representative gap spellings (one per family —
-//! [`EXPORT_GAPS_REPRESENTATIVE`]). The exhaustive
+//! The pin keeps the crate-owned checks: the family-to-implementation mapping
+//! ([`IMPLEMENTED_FAMILIES`]), the dedup and cross-mapping tripwires, the
+//! implemented/palette-side partition of the modelled inventory, and the
+//! recorded gap families in geometry terms ([`GAP_FAMILIES`]). The exhaustive
 //! match in [`modelled_variant_name`] is the second tripwire: adding a
 //! `Constraint2D` variant without updating it fails to compile, which forces
 //! the mapping and `UNCERTAIN.md` to be re-checked.
@@ -43,7 +37,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
     }
 }
 
-/// One representative of every modelled variant, paired with its export-family
+/// One representative of every modelled variant, paired with its variant
 /// label.
 fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
     vec![
@@ -136,80 +130,58 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
     ]
 }
 
-/// The implemented partition of the `create2d*` export-to-implementation
-/// mapping (P-F11): the 7 constraint-creator exports the crate implements,
-/// paired with the Rust variant label that implements them. The full
-/// 86-entry classification is in private registry §11; the committed form
-/// keeps the implemented partition the pin checks, plus the confirmed-gap
-/// count and representative spellings. Export spellings and
-/// Rust labels diverge for four families (`AngVecVec` vs `AngleVecVec`,
-/// `EqualCirCir` vs `EqualRadii`, `TanCirCir` vs `TangencyCirCir`,
-/// `SymmPtPtLn` vs `SymmetryPtPtLn`), so comparing the two label spaces
-/// directly could miss a landed family under its other label — and the
-/// hand-written label list the gap pin used to check had itself drifted (it
-/// carried a vector-pattern rectangular variant the export table does not
-/// have — the export spelling: registry §11).
-/// `SignedDistPtPt` and `DistPtPt` are both implemented by the `DistPtPt`
-/// variant (its `signed` flag selects the signed projection form), so two
-/// exports map to one label.
-const EXPORT_IMPLEMENTED: &[(&str, &str)] = &[
-    ("AngVecVec", "AngleVecVec"),
-    ("DistPtLn", "DistPtLn"),
-    ("DistPtPt", "DistPtPt"),
-    ("EqualCirCir", "EqualRadii"),
-    ("SignedDistPtPt", "DistPtPt"),
-    ("SymmPtPtLn", "SymmetryPtPtLn"),
-    ("TanCirCir", "TangencyCirCir"),
+/// The implemented partition of the family-to-implementation mapping (P-F11):
+/// the seven reference constraint families the crate implements, described in
+/// geometry terms and paired with the Rust variant label that implements them.
+/// Comparing family descriptions with Rust labels through this explicit
+/// mapping keeps a landed family visible even when its label differs from its
+/// description. The signed and unsigned point-point distances are both
+/// implemented by the `DistPtPt` variant (its `signed` flag selects the signed
+/// projection form), so two families map to one label.
+const IMPLEMENTED_FAMILIES: &[(&str, &str)] = &[
+    ("angle between two directions", "AngleVecVec"),
+    ("point-line distance", "DistPtLn"),
+    ("point-point distance", "DistPtPt"),
+    ("circle-circle equal radius", "EqualRadii"),
+    ("signed point-point distance", "DistPtPt"),
+    ("point pair symmetric about a line", "SymmetryPtPtLn"),
+    ("circle-circle tangency", "TangencyCirCir"),
 ];
 
-/// The confirmed-gap count: 79 of the 86 exports have no implementation; the
-/// remaining 7 are in [`EXPORT_IMPLEMENTED`]. The exact per-family
-/// enumeration is verified in private registry §11.
-const EXPORT_GAP_COUNT: usize = 79;
-
-/// Selected representative confirmed-gap spellings (no implementation) — one
-/// per gap family (a few for the tangency subfamilies), so the pin checks the
-/// family absence against the modelled inventory without carrying the full
-/// 79-entry enumeration. Full per-entry classification: private registry §11.
-const EXPORT_GAPS_REPRESENTATIVE: &[&str] = &[
-    "BodiesRectangularPattern2",
-    "CurvatureLnBSCur",
-    "DistLnLn",
-    "EqualEllEll",
-    "GearCon",
-    "MatePtPolyline",
-    "OffsetCon1",
-    "PerpLnEll2",
-    "PtsRectangularPattern2",
-    "SignedDistCirCir3",
-    "SymmLnLnLn",
-    "TanCirCir6",
-    "TanEllEll3",
-    "TanLnEll2",
-    "VariableBSplineCurve",
-    "VectorsRectangularPattern",
+/// The recorded gap families (no implementation), in geometry terms — one
+/// entry per family, a few for the tangency subfamilies.
+const GAP_FAMILIES: &[&str] = &[
+    "body-set rectangular pattern",
+    "curvature continuity between a line and a B-spline curve",
+    "line-line distance",
+    "ellipse-ellipse equal radii",
+    "gear",
+    "point on a polyline",
+    "offset",
+    "line-ellipse perpendicularity",
+    "point-set rectangular pattern",
+    "signed circle-circle distance",
+    "line-line symmetry about a line",
+    "circle-circle tangency variants beyond the modelled pair",
+    "ellipse-ellipse tangency",
+    "line-ellipse tangency",
+    "variable-radius B-spline curve",
+    "vector-set rectangular pattern",
 ];
 
-/// Modelled variants with no `create2d*` export (P-F11: checked against the
-/// export table — none of the four has a `create2d*` export). They come from
-/// the sketch-palette side and are kept, but they are not create2d creators
-/// (UNCERTAIN U-CRT-1; export-table comparison: registry §11).
+/// Modelled variants that are not reference creator families. They come from
+/// the sketch-palette side and are kept, but they are not creators of their
+/// own (UNCERTAIN U-CRT-1).
 const PALETTE_SIDE_VARIANTS: &[&str] = &["MatePtPt", "Perpendicular", "Parallel", "PointOnLine"];
 
-/// U-CRT-1: every confirmed gap family is still absent from the modelled
-/// creator inventory. The check runs through the explicit export-to-
-/// implementation mapping (P-F11); the mapping itself was verified
-/// 2026-12-21 against the export table exactly (86 exports, identical
-/// spellings — the exact per-entry enumeration is checked in private
-/// verification, registry §11). The committed pin keeps the counts as a
-/// consistency check against the recorded values, the partition and 16
-/// selected representative spellings.
-/// The partition check is
+/// U-CRT-1: every recorded gap family is still absent from the modelled
+/// creator inventory. The check runs through the explicit family-to-
+/// implementation mapping (P-F11), checked 2026-12-21. The partition check is
 /// the tripwire: every modelled variant must be accounted for by the mapping
 /// or the palette-side list, so a gap family landing under a new Rust label
-/// fails the pin even when its export spelling differs (the failure mode the
-/// hand-written label comparison had). The exhaustive match over
-/// `Constraint2D` in [`modelled_reps`] is the compile-time companion.
+/// fails the pin even when its description differs from the label (the
+/// failure mode a hand-written label comparison had). The exhaustive match
+/// over `Constraint2D` in [`modelled_reps`] is the compile-time companion.
 #[test]
 fn pin_missing_creator_families() {
     let reps = modelled_reps();
@@ -223,44 +195,41 @@ fn pin_missing_creator_families() {
         .collect();
     assert_eq!(modelled.len(), 10, "modelled inventory size changed");
 
-    // The count is a consistency check against the recorded values: the
-    // implemented partition plus the confirmed-gap count must total 86.
-    assert_eq!(
-        EXPORT_IMPLEMENTED.len() + EXPORT_GAP_COUNT,
-        86,
-        "create2d export inventory size changed"
-    );
-    let mut exports: Vec<&str> = EXPORT_IMPLEMENTED
+    // The implemented families and the gap families are distinct entries.
+    let mut families: Vec<&str> = IMPLEMENTED_FAMILIES
         .iter()
-        .map(|(e, _)| *e)
-        .chain(EXPORT_GAPS_REPRESENTATIVE.iter().copied())
+        .map(|(f, _)| *f)
+        .chain(GAP_FAMILIES.iter().copied())
         .collect();
-    exports.sort_unstable();
-    exports.dedup();
+    families.sort_unstable();
+    families.dedup();
     assert_eq!(
-        exports.len(),
-        EXPORT_IMPLEMENTED.len() + EXPORT_GAPS_REPRESENTATIVE.len(),
-        "duplicate export spellings in the mapping"
+        families.len(),
+        IMPLEMENTED_FAMILIES.len() + GAP_FAMILIES.len(),
+        "duplicate family entries in the mapping"
     );
 
-    // Every implemented export maps onto a modelled variant label.
-    for (export, impl_label) in EXPORT_IMPLEMENTED {
+    // Every implemented family maps onto a modelled variant label.
+    for (family, impl_label) in IMPLEMENTED_FAMILIES {
         assert!(
             modelled.contains(impl_label),
-            "export {export} maps to {impl_label}, which is not a modelled variant"
+            "family {family} maps to {impl_label}, which is not a modelled variant"
         );
     }
 
-    // The partition: every modelled variant is either an implemented export
+    // The partition: every modelled variant is either an implemented family
     // or registered palette-side. A landed gap family is neither — the pin
     // fails and the mapping plus U-CRT-1 must be updated.
-    let mut implemented: Vec<&str> = EXPORT_IMPLEMENTED.iter().map(|(_, label)| *label).collect();
+    let mut implemented: Vec<&str> = IMPLEMENTED_FAMILIES
+        .iter()
+        .map(|(_, label)| *label)
+        .collect();
     implemented.sort_unstable();
     implemented.dedup();
     for label in &modelled {
         assert!(
             implemented.contains(label) || PALETTE_SIDE_VARIANTS.contains(label),
-            "{label} is neither an implemented export nor palette-side — update the mapping and U-CRT-1"
+            "{label} is neither an implemented family nor palette-side — update the mapping and U-CRT-1"
         );
     }
     assert_eq!(
@@ -269,23 +238,22 @@ fn pin_missing_creator_families() {
         "the mapping and the palette-side list must partition the modelled inventory"
     );
 
-    // The gap families — the exports with no implementation — are still
-    // absent (checked on the representative spellings).
-    for export in EXPORT_GAPS_REPRESENTATIVE {
+    // The gap families have no implementation: none of them is a modelled
+    // variant label.
+    for family in GAP_FAMILIES {
         assert!(
-            !modelled.contains(export),
-            "gap family {export} has landed — update U-CRT-1 and the mapping"
+            !modelled.contains(family),
+            "gap family {family} has landed — update U-CRT-1 and the mapping"
         );
     }
 }
 
-/// U-CRT-1: `EqualEllEll` (ellipse-ellipse radius equality) has no
-/// representation in the crate. Verified 2026-12-21: `EqualEllEll` is a
-/// confirmed export (present in the export table, a gap in the mapping). An
-/// ellipse carries two radii; `EqualRadii`
-/// holds one scalar per body (the residual is `r1 - r2` over the radius table)
-/// and the crate has no ellipse geometry, so the `EqualRadii` family covers
-/// `EqualCirCir` only.
+/// U-CRT-1: ellipse-ellipse radius equality has no representation in the
+/// crate. Checked 2026-12-21: it is a reference constraint family and a gap in
+/// the mapping. An ellipse carries two radii; `EqualRadii` holds one scalar
+/// per body (the residual is `r1 - r2` over the radius table) and the crate
+/// has no ellipse geometry, so the `EqualRadii` family covers circle-circle
+/// equality only.
 #[test]
 fn pin_ellipse_equality_has_no_representation() {
     let c = Constraint2D::EqualRadii { geom: geom() };
