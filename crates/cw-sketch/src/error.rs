@@ -133,6 +133,17 @@ impl SketchError {
                 "firstEntityPoint" => "Invalid parameter firstEntityPoint",
                 "secondEntity" => "Invalid parameter secondEntity",
                 "secondEntityPoint" => "Invalid parameter secondEntityPoint",
+                // The §11.2 add* members' null-argument names. The null rejection's code 3 is
+                // verified (§11.2); the message follows the same "Invalid parameter <name>"
+                // interpolation pattern verified at the §8 throw sites.
+                "lineOne" => "Invalid parameter lineOne",
+                "lineTwo" => "Invalid parameter lineTwo",
+                "line" => "Invalid parameter line",
+                "curve" => "Invalid parameter curve",
+                "curveOne" => "Invalid parameter curveOne",
+                "curveTwo" => "Invalid parameter curveTwo",
+                "entityOne" => "Invalid parameter entityOne",
+                "entityTwo" => "Invalid parameter entityTwo",
                 _ => "Invalid parameter",
             },
             Self::NotOnSketch(name) => match *name {

@@ -247,3 +247,39 @@ that state what to compare against Fusion.
     constraints (the stub adds nothing); when the solver lands it must build a spline and
     submit the continuity constraints, not an arc. Active regression
     `blend_curve_validation_and_stub` in `tests/uncertain.rs`.
+
+19. **§11.2 kind-gate rejection strings.** The §11.2 add* kind gates are verified as code-3
+    failures (`addConcentric` rejects a non-circle-family entity; `addEqual` rejects mismatched
+    kinds; `addPerpendicular2` rejects an unsupported curve kind), but the decompiled bodies do
+    not record their message strings. The creators use the literals `"not_a_line"`,
+    `"unsupported_curve_kind"`, `"kind_mismatch"` and `"entity_not_a_curve"`; differential
+    confirmation should replace them with the reference strings. The null-argument messages
+    (`"Invalid parameter <name>"`) follow the interpolation pattern verified at the §8 throw
+    sites; the §11.2 names are added to the `message()` table on that convention. Pinned by
+    `constraint_rejection_strings_unconfirmed` (ignored, `constraint_creators.rs`); the crate's
+    current behavior is guarded by the active tests in the same module.
+
+20. **Constraint creators record without moving geometry.** Creating a constraint runs the
+    solver in the reference, so geometry moves to satisfy it (§11.2; which entity moves is
+    U-63, and API-created constraints solve with no temporary grounding — §11.2 [S]). The
+    crate's sketch layer has no solver, so the add* creators only record the constraint and
+    the geometry stays put. Pinned by `constraint_creators_record_without_moving_geometry`
+    (ignored, `constraint_creators.rs`), which states the comparison; when the solver lands,
+    the creators must solve (and the pin must be re-run against the reference's moved
+    geometry).
+
+21. **PointOn/OnSurface/Axis/Lock have no API producer.** The four re-added variants have no
+    API class and no `add*` member in the decompiled build: strings.txt lists no
+    `addEndpointOnCurve`, `addPointOnCurve`, `addPointOnSurface`, `addAxis` or `addLock`
+    (closest real members: `addCoincidentToSurface`, `addPerpendicularToSurface`); §11.2
+    records "There is no API to create a 'fix' constraint; use `SketchEntity.isFixed`" (the
+    crate's entities carry `is_fixed`); the OnSurface family (`addCoincidentToSurface`,
+    `addLineOnPlanarSurface`, `addLineParallelToPlanarSurface`,
+    `addPerpendicularToSurface`; internal code `0x1` shared with coincident) all take a `Base`
+    surface (BRepFace or ConstructionPlane) the crate has no representation for, so
+    `OnSurface` records the point only. PointOn's raw solver type is `1` (item 17's fillet
+    submission); its class name is not recoverable. The record shapes are inferred from the
+    lost WIP and the reference class names; differential confirmation against the reference's
+    raw solver records should replace them. Active regression
+    `creator_less_variants_report_their_entities` guards the `entities()` wiring; pinned by
+    `lost_variant_shapes_are_inferred` (ignored, `constraints.rs`).

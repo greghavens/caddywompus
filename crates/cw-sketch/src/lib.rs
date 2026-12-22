@@ -8,6 +8,7 @@
 //! leave a behaviour open, the crate registers it in `UNCERTAIN.md` with an ignored pin test.
 
 pub mod collections;
+pub mod constraint_creators;
 pub mod constraints;
 pub mod creators;
 pub mod entity;
