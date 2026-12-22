@@ -1,8 +1,7 @@
 //! The 2D constraint set: each constraint is one or more
 //! residual equations over the system variables, with the residual evaluated from the current
-//! body poses. The Jacobian rows are differentiated numerically by the system (central
-//! differences), which keeps the equation set exact and the code small; Newton convergence is
-//! unaffected because the fixed point is the exact residual zero.
+//! body poses. The equations are written over the [`Real`] scalar, so the system takes their
+//! exact derivatives for the Jacobian by evaluating them over dual numbers.
 //!
 //! Constraints modelled: point-point distance (unsigned and signed), point-line distance,
 //! the angle between two directions, equal radii, coincident points, perpendicular and
@@ -16,8 +15,96 @@
 //! ([`Constraint2D::equations`]) the numeric solver drives to zero, which stay smooth where
 //! a residual has a kink.
 
+use crate::geom::V2;
+use crate::real::Real;
 use crate::rigid::RigidBody;
 use crate::system::SolverError;
+
+/// A body pose as the solver holds it: the 2×2 rotation part `[[a00, a01], [a10, a11]]`
+/// (a rotation times the length of the rotation unknowns, which the solve keeps at one
+/// through a normalisation row but never re-orthonormalises) and the translation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose<R> {
+    pub a00: R,
+    pub a01: R,
+    pub a10: R,
+    pub a11: R,
+    pub tx: R,
+    pub ty: R,
+}
+
+impl<R: Real> Pose<R> {
+    /// The pose of rotation unknowns `(p0, p1)` (`p0 = cos θ`, `p1 = −sin θ` for a unit
+    /// rotation by θ) and translation `(tx, ty)`.
+    #[must_use]
+    pub fn from_unknowns(p0: R, p1: R, tx: R, ty: R) -> Self {
+        Self {
+            a00: p0,
+            a01: p1,
+            a10: -p1,
+            a11: p0,
+            tx,
+            ty,
+        }
+    }
+
+    /// The pose of a body at `(x, y)` turned by `angle`, with rotation length `norm`.
+    #[must_use]
+    pub fn from_angle(x: f64, y: f64, angle: f64, norm: f64) -> Self {
+        Self::from_unknowns(
+            R::c(norm * angle.cos()),
+            R::c(-norm * angle.sin()),
+            R::c(x),
+            R::c(y),
+        )
+    }
+
+    /// A body-local point in global coordinates.
+    #[must_use]
+    pub fn point(&self, l: Local) -> V2<R> {
+        V2::new(
+            self.a00 * l.x + self.a01 * l.y + self.tx,
+            self.a10 * l.x + self.a11 * l.y + self.ty,
+        )
+    }
+
+    /// A body-local direction in global coordinates, normalised to unit length (a zero
+    /// direction stays zero).
+    #[must_use]
+    pub fn dir(&self, l: Local) -> V2<R> {
+        V2::new(
+            self.a00 * l.x + self.a01 * l.y,
+            self.a10 * l.x + self.a11 * l.y,
+        )
+        .unit()
+    }
+
+    /// The body origin in global coordinates.
+    #[must_use]
+    pub fn origin(&self) -> V2<R> {
+        V2::new(self.tx, self.ty)
+    }
+}
+
+/// What a constraint is evaluated against: the body poses and the circle radii, over a
+/// [`Real`] scalar.
+pub trait Ctx<R: Real> {
+    /// The pose of `body`.
+    fn pose(&self, body: usize) -> Pose<R>;
+    /// The radius of the circle carried by `body`.
+    fn radius(&self, body: usize) -> R;
+}
+
+/// A pose closure `body -> (x, y, angle, radius)` is a plain-value context.
+impl<F: Fn(usize) -> (f64, f64, f64, f64)> Ctx<f64> for F {
+    fn pose(&self, body: usize) -> Pose<f64> {
+        let (x, y, a, _) = self(body);
+        Pose::from_angle(x, y, a, 1.0)
+    }
+    fn radius(&self, body: usize) -> f64 {
+        self(body).3
+    }
+}
 
 /// Which bodies a constraint touches (the constraint handle's body pair).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -292,19 +379,17 @@ impl Constraint2D {
         out
     }
 
-    /// Evaluate the residual rows ([`Self::rows`]) the met test reads, given a pose
-    /// function. `pose(body)` returns `(x, y, angle, radius)`.
+    /// Evaluate the residual rows ([`Self::rows`]) the met test reads, given an evaluation
+    /// context (a pose closure `body -> (x, y, angle, radius)` is one).
     ///
-    /// Unchecked fast path: `row_offset` must not overflow `rows()` and the pose closure
-    /// must answer every body index in [`Self::bodies`] (the contract insertion validation
+    /// Unchecked fast path: `row_offset` must not overflow `rows()` and the context must
+    /// answer every body index in [`Self::bodies`] (the contract insertion validation
     /// and deletion remapping enforce). Public callers that cannot guarantee that should
     /// use [`Self::try_residuals`], which reports violations as [`SolverError::InvalidHandle`]
     /// instead of panicking.
-    pub fn residuals<F>(&self, row_offset: usize, pose: F, out: &mut Vec<f64>)
-    where
-        F: Fn(usize) -> (f64, f64, f64, f64),
-    {
-        self.eval(row_offset, pose, out, false);
+    pub fn residuals<C: Ctx<f64>>(&self, row_offset: usize, ctx: C, out: &mut Vec<f64>) {
+        out.resize(row_offset + self.rows(), 0.0);
+        self.eval(&ctx, &mut out[row_offset..], false);
     }
 
     /// Evaluate the equation rows ([`Self::eq_rows`]) the numeric solver drives to zero.
@@ -316,51 +401,37 @@ impl Constraint2D {
     ///   target on the side the directions currently lie, wrapped into [-π, π);
     /// - coincidence: the two coordinate differences;
     /// - every other kind: the residual row itself.
-    pub fn equations<F>(&self, row_offset: usize, pose: F, out: &mut Vec<f64>)
-    where
-        F: Fn(usize) -> (f64, f64, f64, f64),
-    {
-        self.eval(row_offset, pose, out, true);
+    pub fn equations<C: Ctx<f64>>(&self, row_offset: usize, ctx: C, out: &mut Vec<f64>) {
+        out.resize(row_offset + self.eq_rows(), 0.0);
+        self.eval(&ctx, &mut out[row_offset..], true);
     }
 
-    fn eval<F>(&self, row_offset: usize, pose: F, out: &mut Vec<f64>, equations: bool)
-    where
-        F: Fn(usize) -> (f64, f64, f64, f64),
-    {
+    /// The equation rows over any [`Real`] (the solver evaluates them over dual numbers
+    /// for the exact Jacobian). `out` must hold at least [`Self::eq_rows`] entries.
+    pub fn equations_in<R: Real, C: Ctx<R>>(&self, ctx: &C, out: &mut [R]) {
+        self.eval(ctx, out, true);
+    }
+
+    fn eval<R: Real, C: Ctx<R>>(&self, ctx: &C, out: &mut [R], equations: bool) {
         let n = if equations {
             self.eq_rows()
         } else {
             self.rows()
         };
-        out.resize(row_offset + n, 0.0);
         // A missing geometry operand poisons every row with NaN (which the solver's
         // NaN-propagating residual scan turns into a failed solve) instead of panicking on
         // an unwrap. Insertion-time validation keeps well-formed systems off this path;
         // only a directly constructed constraint can reach it. Body indices must be valid
-        // for the pose closure — the same contract insertion validation enforces.
+        // for the context — the same contract insertion validation enforces.
         if !self.pair_operands_present() {
-            out[row_offset..row_offset + n].fill(f64::NAN);
+            out[..n].fill(R::c(f64::NAN));
             return;
         }
-        let pt = |body: usize, l: Local| {
-            let (x, y, a, _) = pose(body);
-            let (cos, sin) = (a.cos(), a.sin());
-            (x + cos * l.x - sin * l.y, y + sin * l.x + cos * l.y)
-        };
-        let dir = |body: usize, l: Local| {
-            let (_, _, a, _) = pose(body);
-            let (cos, sin) = (a.cos(), a.sin());
-            let mut dx = cos * l.x - sin * l.y;
-            let mut dy = sin * l.x + cos * l.y;
-            let len = (dx * dx + dy * dy).sqrt();
-            if len > 0.0 {
-                dx /= len;
-                dy /= len;
-            }
-            (dx, dy)
-        };
+        let pt = |body: usize, l: Local| ctx.pose(body).point(l);
+        let dir = |body: usize, l: Local| ctx.pose(body).dir(l);
         let pi = std::f64::consts::PI;
         let two_pi = 2.0 * pi;
+        let abs_if = |e: R| if equations { e } else { e.abs() };
         match self {
             Self::PointPointDistance {
                 geom,
@@ -370,20 +441,22 @@ impl Constraint2D {
                 signed,
                 dir: d,
             } => {
-                let (p1x, p1y) = pt(geom.body_a.unwrap(), *local1);
-                let (p2x, p2y) = pt(geom.body_b.unwrap(), *local2);
-                out[row_offset] = if *signed {
+                let p1 = pt(geom.body_a.unwrap(), *local1);
+                let p2 = pt(geom.body_b.unwrap(), *local2);
+                let dv = p2.sub(p1);
+                out[0] = if *signed {
                     // The distance carries the side of point 1 the reference direction
                     // puts point 2 on: a negative target asks for the opposite side.
-                    let (dx, dy) = (p2x - p1x, p2y - p1y);
-                    let side = if dx * d.x + dy * d.y < 0.0 { -1.0 } else { 1.0 };
-                    let e = side * dx.hypot(dy) - *value;
-                    if equations { e } else { e.abs() }
+                    let side = if dv.x.v() * d.x + dv.y.v() * d.y < 0.0 {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    abs_if(dv.len() * side - *value)
                 } else {
                     // The target compares by absolute value: a negative target names
                     // the same distance as its magnitude.
-                    let e = (p2x - p1x).hypot(p2y - p1y) - value.abs();
-                    if equations { e } else { e.abs() }
+                    abs_if(dv.len() - value.abs())
                 };
             }
             Self::PointLineDistance {
@@ -396,19 +469,18 @@ impl Constraint2D {
                 value,
                 ..
             } => {
-                let (px, py) = pt(*point_body, *point);
-                let (l1x, l1y) = pt(*line1_body, *line1);
-                let (l2x, l2y) = pt(*line2_body, *line2);
-                let (dx, dy) = (l2x - l1x, l2y - l1y);
-                let len = dx.hypot(dy);
-                let measured = if len > 0.0 {
-                    ((px - l1x) * dy - (py - l1y) * dx).abs() / len
+                let p = pt(*point_body, *point);
+                let l1 = pt(*line1_body, *line1);
+                let l2 = pt(*line2_body, *line2);
+                let d = l2.sub(l1);
+                let len = d.len();
+                let measured = if len.v() > 0.0 {
+                    p.sub(l1).cross(d).abs() / len
                 } else {
-                    (px - l1x).hypot(py - l1y)
+                    p.sub(l1).len()
                 };
                 // The target compares by absolute value, like the point-point distance.
-                let e = measured - value.abs();
-                out[row_offset] = if equations { e } else { e.abs() };
+                out[0] = abs_if(measured - value.abs());
             }
             Self::DirectionAngle {
                 geom,
@@ -416,10 +488,8 @@ impl Constraint2D {
                 dir2,
                 value,
             } => {
-                let (d1x, d1y) = dir(geom.body_a.unwrap(), *dir1);
-                let (d2x, d2y) = dir(geom.body_b.unwrap(), *dir2);
-                let cross = d1x * d2y - d1y * d2x;
-                let dot = d1x * d2x + d1y * d2y;
+                let d1 = dir(geom.body_a.unwrap(), *dir1);
+                let d2 = dir(geom.body_b.unwrap(), *dir2);
                 // The target is normalised into (-π, π] and compared by magnitude with
                 // the unsigned angle between the directions: the sense of the turn
                 // does not matter.
@@ -428,56 +498,60 @@ impl Constraint2D {
                     target = pi;
                 }
                 let target = target.abs();
-                let signed_angle = cross.atan2(dot);
-                out[row_offset] = if equations {
+                let signed_angle = d1.cross(d2).atan2(d1.dot(d2));
+                out[0] = if equations {
                     // Smooth form: the signed angle against the target on the side the
                     // directions lie on, wrapped so a full turn is no error.
-                    let side = if signed_angle < 0.0 { -1.0 } else { 1.0 };
+                    let side = if signed_angle.v() < 0.0 { -1.0 } else { 1.0 };
                     let e = signed_angle - side * target;
-                    (e + pi).rem_euclid(two_pi) - pi
+                    let wrapped = (e.v() + pi).rem_euclid(two_pi) - pi;
+                    e + (wrapped - e.v())
                 } else {
                     signed_angle.abs() - target
                 };
             }
             Self::EqualRadii { geom } => {
-                let (_, _, _, r1) = pose(geom.body_a.unwrap());
-                let (_, _, _, r2) = pose(geom.body_b.unwrap());
-                out[row_offset] = if equations { r1 - r2 } else { (r1 - r2).abs() };
+                let r1 = ctx.radius(geom.body_a.unwrap());
+                let r2 = ctx.radius(geom.body_b.unwrap());
+                out[0] = abs_if(r1 - r2);
             }
             Self::CoincidentPoints {
                 geom,
                 local1,
                 local2,
             } => {
-                let (p1x, p1y) = pt(geom.body_a.unwrap(), *local1);
-                let (p2x, p2y) = pt(geom.body_b.unwrap(), *local2);
+                let p1 = pt(geom.body_a.unwrap(), *local1);
+                let p2 = pt(geom.body_b.unwrap(), *local2);
+                let d = p2.sub(p1);
                 if equations {
-                    out[row_offset] = p2x - p1x;
-                    out[row_offset + 1] = p2y - p1y;
+                    out[0] = d.x;
+                    out[1] = d.y;
                 } else {
-                    out[row_offset] = (p2x - p1x).hypot(p2y - p1y);
+                    out[0] = d.len();
                 }
             }
             Self::Perpendicular {
                 geom, dir1, dir2, ..
             } => {
-                let (d1x, d1y) = dir(geom.body_a.unwrap(), *dir1);
-                let (d2x, d2y) = dir(geom.body_b.unwrap(), *dir2);
-                out[row_offset] = d1x * d2x + d1y * d2y;
+                let d1 = dir(geom.body_a.unwrap(), *dir1);
+                let d2 = dir(geom.body_b.unwrap(), *dir2);
+                out[0] = d1.dot(d2);
             }
             Self::Parallel {
                 geom, dir1, dir2, ..
             } => {
-                let (d1x, d1y) = dir(geom.body_a.unwrap(), *dir1);
-                let (d2x, d2y) = dir(geom.body_b.unwrap(), *dir2);
-                out[row_offset] = d1x * d2y - d1y * d2x;
+                let d1 = dir(geom.body_a.unwrap(), *dir1);
+                let d2 = dir(geom.body_b.unwrap(), *dir2);
+                out[0] = d1.cross(d2);
             }
             Self::TangentCircles { geom, internal } => {
-                let (c1x, c1y, _, r1) = pose(geom.body_a.unwrap());
-                let (c2x, c2y, _, r2) = pose(geom.body_b.unwrap());
-                let dist = (c2x - c1x).hypot(c2y - c1y);
+                let (a, b) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let c1 = ctx.pose(a).origin();
+                let c2 = ctx.pose(b).origin();
+                let (r1, r2) = (ctx.radius(a), ctx.radius(b));
+                let dist = c2.sub(c1).len();
                 let target = if *internal { (r1 - r2).abs() } else { r1 + r2 };
-                out[row_offset] = dist - target;
+                out[0] = dist - target;
             }
             Self::PointOnLine {
                 geom,
@@ -485,15 +559,15 @@ impl Constraint2D {
                 line1,
                 line2,
             } => {
-                let (px, py) = pt(geom.body_a.unwrap(), *point);
-                let (l1x, l1y) = pt(geom.body_b.unwrap(), *line1);
-                let (l2x, l2y) = pt(geom.body_b.unwrap(), *line2);
-                let (dx, dy) = (l2x - l1x, l2y - l1y);
-                let len = dx.hypot(dy);
-                out[row_offset] = if len > 0.0 {
-                    ((px - l1x) * dy - (py - l1y) * dx) / len
+                let p = pt(geom.body_a.unwrap(), *point);
+                let l1 = pt(geom.body_b.unwrap(), *line1);
+                let l2 = pt(geom.body_b.unwrap(), *line2);
+                let d = l2.sub(l1);
+                let len = d.len();
+                out[0] = if len.v() > 0.0 {
+                    p.sub(l1).cross(d) / len
                 } else {
-                    (px - l1x).hypot(py - l1y)
+                    p.sub(l1).len()
                 };
             }
             Self::MirroredPoints {
@@ -505,22 +579,21 @@ impl Constraint2D {
                 line2,
                 line2_body,
             } => {
-                let (p1x, p1y) = pt(geom.body_a.unwrap(), *local1);
-                let (p2x, p2y) = pt(geom.body_b.unwrap(), *local2);
-                let (l1x, l1y) = pt(*line1_body, *line1);
-                let (l2x, l2y) = pt(*line2_body, *line2);
-                let mx = (p1x + p2x) / 2.0;
-                let my = (p1y + p2y) / 2.0;
-                let (dx, dy) = (l2x - l1x, l2y - l1y);
-                let len = dx.hypot(dy);
-                if len > 0.0 {
+                let p1 = pt(geom.body_a.unwrap(), *local1);
+                let p2 = pt(geom.body_b.unwrap(), *local2);
+                let l1 = pt(*line1_body, *line1);
+                let l2 = pt(*line2_body, *line2);
+                let m = p1.add(p2).scale(R::c(0.5));
+                let d = l2.sub(l1);
+                let len = d.len();
+                if len.v() > 0.0 {
                     // Midpoint on the line.
-                    out[row_offset] = ((mx - l1x) * dy - (my - l1y) * dx) / len;
+                    out[0] = m.sub(l1).cross(d) / len;
                     // Segment perpendicular to the line.
-                    out[row_offset + 1] = (p2x - p1x) * dx + (p2y - p1y) * dy;
+                    out[1] = p2.sub(p1).dot(d);
                 } else {
-                    out[row_offset] = mx - l1x;
-                    out[row_offset + 1] = my - l1y;
+                    out[0] = m.x - l1.x;
+                    out[1] = m.y - l1.y;
                 }
             }
         }
