@@ -84,8 +84,8 @@ fn check_member(m: &Member, totals: &mut Totals) {
     let data = &m.data[..];
     let file = SabFile::parse(data).unwrap_or_else(|e| panic!("{}: {e}", m.name));
     let h = file.header();
-    // The recovered corpus is kernel 229.10 throughout; revision-1 facts hold only there.
-    let recovered_kernel = h
+    // The sample corpus is kernel 229.10 throughout; revision-1 facts hold only there.
+    let sample_kernel = h
         .kernel_version
         .as_str()
         .unwrap_or("")
@@ -98,7 +98,7 @@ fn check_member(m: &Member, totals: &mut Totals) {
     totals.identical_items += usize::from(rewrite_by_items(&file) == data);
     totals.identical_records += usize::from(rewrite_by_records(&file) == data);
 
-    // Header facts checked against the recovered corpus.
+    // Header facts checked against the sample corpus.
     assert!(
         matches!(h.format(), Format::LE4 | Format::LE8),
         "{}: {:?}",
@@ -112,12 +112,12 @@ fn check_member(m: &Member, totals: &mut Totals) {
         "{}: history section",
         m.name
     );
-    // Ground truth (every recovered member, kernel 229.10): revision 1. The writer stores the
+    // Ground truth (every sample member, kernel 229.10): revision 1. The writer stores the
     // writing kernel's save file-format version in flags bits 1-7, so the value tracks the
     // writing kernel rather than a fixed constant.
-    // Scoped to the recovered kernel: a valid member from another kernel may carry another
+    // Scoped to that kernel: a valid member from another kernel may carry another
     // revision without failing the lossless round trip.
-    if recovered_kernel {
+    if sample_kernel {
         assert_eq!(h.format_revision(), 1, "{}", m.name);
     }
     assert_eq!(h.record_count, 0, "{}", m.name);
@@ -129,12 +129,12 @@ fn check_member(m: &Member, totals: &mut Totals) {
     );
     assert_eq!(h.resabs, FUSION_RESABS, "{}", m.name);
     assert_eq!(h.resnor, FUSION_RESNOR, "{}", m.name);
-    // Ground truth (kernel 229.10): the recovered history bodies (.smbh) store 100.0 and the
-    // recovered ordinary bodies (.smb) store 10.0 — the writing kernel's minor version × 10.0
+    // Ground truth (kernel 229.10): the sample history bodies (.smbh) store 100.0 and the
+    // sample ordinary bodies (.smb) store 10.0 — the writing kernel's minor version × 10.0
     // for history bodies, as `history_units` gives, and 10.0 for ordinary ones.
-    // Scoped to the recovered kernel: a valid member from another kernel may store another
+    // Scoped to that kernel: a valid member from another kernel may store another
     // units value without failing the lossless round trip.
-    if recovered_kernel {
+    if sample_kernel {
         let units = if m.history {
             history_units(h.kernel_version.bytes)
         } else {
@@ -159,7 +159,7 @@ fn check_member(m: &Member, totals: &mut Totals) {
         m.name
     );
     // full_version folds the revision in, so it carries the same kernel scope.
-    if recovered_kernel {
+    if sample_kernel {
         assert_eq!(h.full_version(), h.version * 100 + 1);
     }
 
