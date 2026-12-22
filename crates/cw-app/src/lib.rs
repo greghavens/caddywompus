@@ -13,6 +13,7 @@ pub mod commands;
 pub mod documents;
 pub mod error;
 pub mod events;
+pub mod icons;
 pub mod ids;
 pub mod inputs;
 pub mod preferences;
