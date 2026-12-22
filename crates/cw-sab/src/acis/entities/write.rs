@@ -781,7 +781,7 @@ fn bs3_curve(n: &NurbsCurve3, f: &mut Vec<F>) {
         f.push(lit(Field::Real(p.x)));
         f.push(lit(Field::Real(p.y)));
         f.push(lit(Field::Real(p.z)));
-        if let Some(w) = w {
+        if let Some(w) = &w {
             f.push(lit(Field::Real(w[i])));
         }
         f.push(lit(Field::Newline));
