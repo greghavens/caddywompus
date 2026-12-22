@@ -8,7 +8,7 @@
 //! (§11@1661) is unrepresentable in Rust (the input is passed by reference); registered in
 //! `UNCERTAIN.md` item 22's notes.
 //!
-//! Placement rules verified against the sketch feature map evidence:
+//! Placement rules checked against the spec's evidence:
 //! - direction one is the line entity's geometry; `null` is the sketch X axis (§12.1).
 //! - direction two (used only when set): `null` is perpendicular to direction one (§12.1;
 //!   the perpendicular's sign is unverified — item 24).
@@ -86,8 +86,8 @@ pub struct RectangularPatternConstraintInput {
     /// before this is set to non-null, otherwise code 3.
     direction_two: Option<SketchLine>,
     /// §12.1: counts include the original. Stored unevaluated; the range check runs at
-    /// apply time (§12.1@1759: "on the existing constraint, the quantity is evaluated and
-    /// must be ≥ 1").
+    /// apply time (§12.1@1759: the quantity is evaluated on the constraint and must be at
+    /// least 1).
     quantity_one: Option<ValueInput>,
     quantity_two: Option<ValueInput>,
     /// §12.1: meaning depends on `distanceType` (extent or spacing).
