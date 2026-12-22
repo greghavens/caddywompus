@@ -523,6 +523,56 @@ mod tests {
     }
 
     #[test]
+    fn view_layout_defaults_depend_on_the_measurement_system() {
+        use crate::enums::DrawingUnitTypes;
+        let p = AutomationPreferences::default();
+        let l = p.view_layout_preferences;
+        assert_eq!(l.kept_projections(DrawingUnitTypes::Millimeter), 9);
+        assert_eq!(l.kept_projections(DrawingUnitTypes::Inch), 6);
+        assert_eq!(
+            l.isometric_corner(DrawingUnitTypes::Millimeter),
+            IsometricCornerTypes::TopRight
+        );
+        assert_eq!(
+            l.isometric_corner(DrawingUnitTypes::Inch),
+            IsometricCornerTypes::TopRight
+        );
+        assert_eq!(l.nest_target, NestTargetTypes::MiddleCenter);
+        assert_eq!(
+            IsometricCornerTypes::from_raw(2),
+            Some(IsometricCornerTypes::BottomLeft)
+        );
+        assert_eq!(IsometricCornerTypes::from_raw(4), None);
+        assert_eq!(IsometricCornerTypes::BottomRight.signs(), (1, -1));
+        assert_eq!(IsometricCornerTypes::TopLeft.signs(), (-1, 1));
+        // Isometric views are off for components and folded models on this path; the
+        // flat-pattern sheet's bend table is on, top-right; auto-break is off.
+        assert!(
+            !p.component_preferences
+                .sheet_view_preferences
+                .is_isometric_view_added
+        );
+        assert!(
+            !p.folded_model_preferences
+                .sheet_view_preferences
+                .is_isometric_view_added
+        );
+        let f = p.flat_pattern_preferences.orthogonal_view_sheet_preferences;
+        assert!(!f.is_folded_model_isometric_view_added);
+        assert!(f.is_bend_table_included);
+        assert_eq!(f.bend_table_location, TableLocationTypes::TopRight);
+        assert!(!AutoDimensionPreferences::default().is_auto_break_enabled);
+        // Preferences stored before the layout existed read back with the defaults.
+        let mut stored = serde_json::to_value(&p).unwrap();
+        stored
+            .as_object_mut()
+            .unwrap()
+            .remove("view_layout_preferences");
+        let back: AutomationPreferences = serde_json::from_value(stored).unwrap();
+        assert_eq!(back, p);
+    }
+
+    #[test]
     fn setters_check_their_values() {
         let mut g = GlobalPreferences::default();
         assert!(g.set_omit_components_with_keywords("").is_err());
