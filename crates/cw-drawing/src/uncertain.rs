@@ -32,3 +32,6 @@
 //! | U-53 file format | Drawings and templates are ZIP archives holding one JSON document. | `drawing_files_are_zip_archives` |
 //! | Revision zones | The zone-update option is stored; there are no revision markers to take zones from. | `revision_zone_option_is_stored` |
 //! | U-46 edge majority | The per-symbol majority flag is stored; how it combines with the document setting is not modelled. | none (no read-back API) |
+//! | U-35 linear direction | A non-aligned linear dimension is horizontal or vertical by where its placement lies between the points ([`crate::dimension::linear_is_horizontal`]). | `linear_direction_follows_the_placement` |
+//! | Title-block attributes | A batch stops at the first entry the block refuses and keeps the entries before it; reserved default blocks refuse every batch. | `reserved_title_blocks_refuse_attributes` |
+//! | U-34 associativity | Dimensions and center marks refer to view curves and follow a design update. | `dimensions_follow_a_design_update` |
