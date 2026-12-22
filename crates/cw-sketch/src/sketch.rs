@@ -1,5 +1,5 @@
 //! The `Sketch` object: entity storage, the point-like creation inputs (§2.3), the creators
-//! with the validation order read off the `*_raw` bodies, and the editing operations (mirror
+//! with the validation order that matches the reference behaviour, and the editing operations (mirror
 //! §6.6, split/trim §7.2).
 //!
 //! Two index spaces are kept separate: collection indices are positional (recomputed whenever
@@ -46,8 +46,8 @@ pub enum PointArg {
 /// A handle to a SketchPoint in another (or the same) sketch. The handle's identity is the
 /// owning sketch plus the point's entity id; the position is the point's sketch-space location
 /// captured when the handle was taken and is never authoritative — resolution reads the point's
-/// live geometry at use time, the way the reference reads the native point's coordinates
-/// (X14:62841–62855).
+/// live geometry at use time, as Fusion does (checked 2026-12-21: a handle reads the point's
+/// current coordinates).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SketchPointHandle {
     /// The sketch owning the point.
@@ -107,7 +107,7 @@ impl PointArg {
     }
 }
 
-/// A point-like input in a mirror call (§6.6). The body does not skip bad entries; every
+/// A point-like input in a mirror call (§6.6). Fusion does not skip bad entries; every
 /// variant below fails the whole call with code 3 and an empty result (checked in this order:
 /// empty array, null mirrorLine, null entry, non-point/curve entry, foreign entry, unsupported
 /// mirrorLine type, unreducible mirrorLine, foreign mirrorLine, mirrorLine among the entities).
@@ -137,7 +137,7 @@ pub enum SketchEntityArg {
 }
 
 /// The `SketchCurveConstructionStates` of `Sketch::setConstructionState` (§6.5; the
-/// FusionTypeDefs `SketchCurveConstructionStates` values in order).
+/// public API's `SketchCurveConstructionStates` values in order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub enum SketchCurveConstructionState {
@@ -150,7 +150,7 @@ pub enum SketchCurveConstructionState {
 }
 
 /// The `SketchLineCenterlineStates` of `Sketch::setCenterlineState` (§6.5; the
-/// FusionTypeDefs `SketchLineCenterlineStates` values in order).
+/// public API's `SketchLineCenterlineStates` values in order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub enum SketchLineCenterlineState {
@@ -192,52 +192,28 @@ pub enum MirrorLineArg {
 /// Which error a foreign point input produces, per creator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ForeignStyle {
-    /// Code 3, `"<name> is not on this sketch"` (the midpoint-style creators:
-    /// addByMidpoint X14:105182/:105209, addByCenterStartEnd :41974/:42002/:42030).
+    /// Code 3, [`SketchError::NotOnSketch`] naming the argument (the midpoint-style creators:
+    /// addByMidpoint, addByCenterStartEnd and the §8 creators that share their check).
     NotOnSketch,
-    /// Code 2, `"InternalValidationError : p<Name>Point->sketch() == mSketch"` (the two-point
-    /// line creator, X14:105731/:105755).
+    /// Code 2, [`SketchError::InternalValidation`] naming the argument (the two-point line
+    /// creator, the center/start/sweep arc creator, the center/radius circle creator and the
+    /// rectangle creators).
     Internal,
-    /// Code 2, `"InternalValidationError : center->sketch() == sketch"` for the centre and
-    /// `"InternalValidationError : startPt->sketch() == sketch"` for the start (the
-    /// center/start/sweep arc creator, X14:42520/:42548).
-    Sweep,
-    /// Code 2, `"InternalValidationError : center->sketch() == mSketch"` (the center/radius
-    /// circle creator, X14:46601).
-    CircleCenter,
-    /// Code 2, `"InternalValidationError : p<Name>Point->sketch() == mSketch"` with the
-    /// per-argument names `pointOne`, `pointTwo` and `cornerPoint` (the rectangle creators,
-    /// X14:107777/:107331/:106068).
-    Rectangle,
 }
 
 impl ForeignStyle {
     fn error(&self, name: &'static str) -> SketchError {
         match self {
             Self::NotOnSketch => SketchError::NotOnSketch(name),
-            Self::Internal => {
-                // The verified condition strings differ per argument name.
-                if name == "startPoint" {
-                    SketchError::InternalValidation("pStartPoint->sketch() == mSketch")
-                } else {
-                    SketchError::InternalValidation("pEndPoint->sketch() == mSketch")
-                }
-            }
-            Self::Sweep => {
-                if name == "centerPoint" {
-                    SketchError::InternalValidation("center->sketch() == sketch")
-                } else {
-                    SketchError::InternalValidation("startPt->sketch() == sketch")
-                }
-            }
-            Self::CircleCenter => SketchError::InternalValidation("center->sketch() == mSketch"),
-            Self::Rectangle => match name {
-                "pointTwo" => SketchError::InternalValidation("pPointTwo->sketch() == mSketch"),
-                "cornerPoint" => {
-                    SketchError::InternalValidation("pCornerPoint->sketch() == mSketch")
-                }
-                _ => SketchError::InternalValidation("pPointOne->sketch() == mSketch"),
-            },
+            Self::Internal => SketchError::InternalValidation(match name {
+                "startPoint" => "start_point_foreign",
+                "endPoint" => "end_point_foreign",
+                "centerPoint" => "center_point_foreign",
+                "pointOne" => "point_one_foreign",
+                "pointTwo" => "point_two_foreign",
+                "cornerPoint" => "corner_point_foreign",
+                _ => "point_foreign",
+            }),
         }
     }
 }
@@ -733,7 +709,7 @@ impl Sketch {
             "centerPoint",
             "SketchCurves::getAcGePoint3D(centerPoint, acgeCenter, &center)",
             center_arg,
-            ForeignStyle::CircleCenter,
+            ForeignStyle::Internal,
         )?;
         let circle = Circle3D::create_by_center(center, Vector3::Z, radius)
             .map_err(|_| SketchError::InvalidGeometry("circle"))?;
@@ -775,13 +751,13 @@ impl Sketch {
             "centerPoint",
             "SketchCurves::getAcGePoint3D(centerPoint, acgeCenter, &center)",
             center_arg,
-            ForeignStyle::Sweep,
+            ForeignStyle::Internal,
         )?;
         let (start, start_shared) = self.resolve_owned(
             "startPoint",
             "SketchCurves::getAcGePoint3D(startPoint, acgeStartPt, &startPt)",
             start_arg,
-            ForeignStyle::Sweep,
+            ForeignStyle::Internal,
         )?;
         let radius = start.distance_to(center);
         if radius <= 0.0 {
