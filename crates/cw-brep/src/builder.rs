@@ -1472,7 +1472,7 @@ fn seat_circle(
     let x = circle.reference_vector().normalized();
     let turn = frame_angle(at, center, x, n.cross(x), 1.0, 1.0);
     if turn.abs() > END_PARAM_TOL {
-        let m = Matrix4::rotation(turn, n, center).ok()?;
+        let m = Matrix4::rotation(turn, n, center);
         circle.transform_by(&m).ok()?;
     }
     Some(circle)
