@@ -23,6 +23,11 @@ x max, y max; a solid (non bend-lines-body) edge passed to `getBendInfo` raises 
 cosmetic-bend lines return success with the supplied direction flag, and the reported
 angles are the input angle for PressBrake and π/2 for Crease; after deleting the flat
 pattern, immediate component flat-pattern access raises code 2.
+**Checked (2026-12-21, decompiled):** the TypeScript-bridge `getBendInfo` (180933090) is a
+V8 wrapper that unwraps the object and delegates through a virtual call on the flat-pattern
+instance; the ordering and sign conventions live in the kernel-side implementation the
+bridge delegates to, not in any dumped Fusion-layer body. No dumped body answers the
+ordering question.
 **Needs:** multi-bend fixtures with holes, both bend directions, stationary face on each side.
 **Pin:** `flat_pattern_layout_is_per_bend`.
 
@@ -128,6 +133,12 @@ kernel `resabs` and the destructor restores them. `cw-math` models the global to
 compile-time constant (`Tolerance::GLOBAL`) with no runtime store, so the guard models the
 window as a value pair rather than a live global swap.
 **Modeled:** the window's installed values (point = vector = `resabs`) and the restore pair.
+**Checked (2026-12-21, decompiled):** the constructor (1800bb110) saves the current global
+pair (`gTol_exref` point + vector slots) into the guard, then installs `ASM::get_resabs()`
+into both slots; the destructor (1800bb170) writes the saved pair back — exactly the modeled
+installed values and restore pair. What decompilation does **not** answer is the register's
+open point: which predicates inside a sheet-metal callback observe the swapped global during
+the window.
 **Needs:** confirmation that no predicate inside a sheet-metal callback observes a changed
 global (the brep-geometry map lists the same open point).
 **Pin:** `sheet_metal_tol_window_values`.
@@ -137,8 +148,15 @@ global (the brep-geometry map lists the same open point).
 accepted inside a rule value (which `Thickness` self-reference forms fail: text longer than
 eight characters containing `Thickness`) is modelled from the decompiled description.
 **Modeled:** the eight-character self-reference guard.
-**Needs:** oracle sweep of `Thickness`-referencing expressions per value kind.
-**Pin:** `rule_value_expression_checks`.
+**Confirmed (2026-12-21, decompiled):** the guard sits in the Thickness-kind branch of the
+shared set routine only — a single literal `"\"Thickness\" cannot be used in Thickness param"`
+(180b15338), a single call site, tested as `len > 8 && contains "Thickness"`; every other
+kind branch evaluates `Thickness`-referencing expressions freely. The scope binds the name
+case-sensitively, so lower-case `thickness` skips the guard and fails at evaluation with
+`"Invalid expression"` (0xb5). The pin test `rule_value_expression_checks` runs active.
+**Needs:** nothing further for the modeled guard; an oracle sweep of other
+`Thickness`-referencing forms per kind remains optional regression, not an open question.
+**Pin:** `rule_value_expression_checks` (active regression test, no longer ignored).
 
 ### SM-9 — override value survival across shape changes (map U-21)
 If an override is set with shape Tear and `shape` later changes to Straight, where width,
@@ -146,6 +164,11 @@ depth and remnant come from (rule values, last given values, or zero) is not set
 two-bend size/placement through Round → Tear → Round and three-bend radius through
 RoundWithRadius → FullRound → RoundWithRadius.
 **Modeled:** values given to `setOverride` survive a shape change (kept in the record).
+**Checked (2026-12-21, decompiled):** the XLayer override surface is three raw accessor
+bridges — `bendReliefOverride()`, `twoBendCornerOverride()`, `threeBendCornerOverride()` on
+the flange feature (their `*_raw` member names are in the string table); the shape-change
+record semantics they delegate to are not visible in any dumped Fusion-layer body. No dumped
+body answers the survival question.
 **Needs:** shape-transition fixtures in and out of feature context.
 **Pin:** `override_values_survive_shape_change`.
 
@@ -153,6 +176,10 @@ RoundWithRadius → FullRound → RoundWithRadius.
 The order in which parameter names are allocated for each sheet-metal feature type, and
 whether `set*`/redefine creates, replaces or edits parameters in place.
 **Modeled:** no name allocation (the crate stores raw values, not named parameters).
+**Checked (2026-12-21, decompiled):** no sheet-metal parameter-allocation surface exists in
+the decompiled export tables — the only `AllocateParameters` matches are the V8 engine's own
+compiler internals; name allocation is an Ns::Parameters concern reached through feature
+creation, and no dumped body fixes the per-feature-type order.
 **Needs:** parameter dump after each `add` per feature type.
 **Pin:** `no_parameter_allocation_model`.
 
@@ -162,20 +189,36 @@ WithChecks` refreshes the dependent rule parameters; if the refresh fails the ca
 `"Thickness set failed: "` plus a report. The report literal is not in the dumped string table,
 and whether the refresh re-checks bounds on the dependents (e.g. relief width vs. the new
 thickness) is unsettled.
-**Modeled:** the report is the fixed literal `"dependent rule parameters failed to update"`
-(`THICKNESS_REFRESH_REPORT`); the refresh re-evaluates every non-thickness expression against
-the new thickness and does **not** re-check bounds; a refresh failure fails the call and
-changes nothing. The failure path is unreachable through the public API (every set-time check
-keeps stored expressions evaluatable), so the literal is source-pinned only.
-**Needs:** oracle capture of a real thickness set whose dependent refresh fails (corrupt
-expression), and a dependent value that goes out of bounds under the new thickness.
-**Pin:** `thickness_refresh_report_text`.
+**Confirmed (2026-12-21, decompiled):** the refresh `updateSMRuleParametersForThicknessChange
+WithChecks` (181d6efa0) takes `(asset, rule)` and returns a report string; it evaluates each
+dependent expression against the new thickness and re-checks the evaluated value against that
+parameter's bound, short-circuiting at the first violation. Check order: miter gap, bend
+radius, relief depth, relief width, remnant, two-bend size, three-bend radius. The bounds are
+strict (`value < min` fails) — unlike the at-or-below set-time check — and the bend radius
+additionally fails within 1e-6 of its 0.001 bound. Each site's report is the dynamic literal
+`"<name> %1% < %2% min"` (1822fb7d8, 1822fb7f0, 1822fb810, 1822fb830, 1822fb850, 1822fb878,
+1822fb8a0); on success the re-evaluated values are written back to the rule. The XLayer caller
+(18075c480) runs the refresh **before** the whole-rule Round relief check (the model had the
+order reversed), throws `"Thickness set failed: " + report` on a non-empty report (code 3,
+throw line 0xaf), and the success path commits the rule through one settings request —
+failures leave the live rule untouched. The model now carries the dynamic per-parameter
+reports, the strict-< re-checks and the corrected ordering; `THICKNESS_REFRESH_REPORT`
+survives only as the unreachable evaluation-failure fallback.
+**Needs:** nothing further; the reachable failure (e.g. bend radius `"Thickness / 2"` at
+thickness 0.0015 cm) is asserted by the active pin.
+**Pin:** `thickness_refresh_report_text` (active regression test, no longer ignored).
 
 ### SM-12 — empty-rename message
 §22.1: an empty rename fails with code 3 and preserves the name; the message is not in the
 dumped string table (the null-name literal `"Invalid sheetmetalrule name"` is a different
 throw site).
 **Modeled:** the null-check literal `"Invalid name"` (code 3).
+**Checked (2026-12-21, decompiled):** no empty-name validation exists anywhere in the dumped
+rename chain — the raw name path (180758db0) throws only on a NULL name (`"Invalid name"`,
+code 3, line 0x40) and on duplicates; the by-name lookup returns null for `""`; the Na-side
+`ruleName` setter (1812a72c0) copies unconditionally. §22.1's "empty rename fails code 3" is
+not reproducible from the dumped bodies; the working hypothesis is that an empty string
+arrives as NULL through the JSON bridge. The pin stands on the modeled null-check literal.
 **Needs:** oracle capture of the empty-rename message.
 **Pin:** `empty_rename_message`.
 
@@ -184,20 +227,35 @@ throw site).
 the preference (or clears it) is unsettled.
 **Modeled:** rename leaves the preference untouched; `defaultRule` then reads `None` for the
 renamed rule (the stored active name no longer matches).
-**Needs:** oracle: rename the active library rule, re-read `defaultRule`.
-**Pin:** `rename_keeps_default_preference`.
+**Confirmed (2026-12-21, decompiled):** the active-rule preference is stored by **name** —
+`getActiveRule` (1814ec450) is `getRuleByName(getActiveRuleName())`, and `setActiveRule`
+(1814ed790) takes a rule name; nothing on the rename path updates the stored name. After
+renaming the active rule the preference still names the old name, so `defaultRule` reads
+None. The pin test `rename_keeps_default_preference` runs active.
+**Needs:** nothing further.
+**Pin:** `rename_keeps_default_preference` (active regression test, no longer ignored).
 
 ### SM-14 — rename-to-self excluded from the uniqueness check
 Whether setting a rule's name to its own current name passes the
 `"Invalid name, rule already exists"` check is unsettled.
 **Modeled:** the uniqueness check excludes the rule itself; rename-to-self succeeds.
-**Needs:** oracle: rename a rule to its own name.
-**Pin:** `rename_to_self_ok`.
+**Refuted (2026-12-21, decompiled):** the duplicate check is the collection's name lookup —
+vtable slot 0xd0 of the rule collection (`itemByName_raw`, 1807609f0): a pure name match
+with **no self-exclusion** — so renaming a rule to its own current name fails with
+`"Invalid name, rule already exists"` (code 3). The model's self-exclusion was dropped and
+the pin rewritten as `rename_to_self_fails`, active.
+**Needs:** nothing further.
+**Pin:** `rename_to_self_fails` (active regression test; replaces `rename_to_self_ok`).
 
 ### SM-15 — localized built-in rule names
 §4.4: the built-in rule display names may be localized (LOCID keys); the dumped table gives
 the English literals only.
 **Modeled:** the English literals as LOCID keys; no localization table exists in the crate.
+**Checked (2026-12-21, decompiled):** the built-in-rule loader `initADSKProvidedRules`
+(1814ec9c0) disables the locale fix and switches to the classic locale before reading
+`SheetMetalADSKRules.xml`, and the dumped corpus carries the English literals only — both
+consistent with the names staying English regardless of UI locale. Whether a localized rule
+table can still override them elsewhere is not answered by the dumped bodies.
 **Needs:** oracle under a non-English locale: read the built-in rule names.
 **Pin:** `built_in_names_are_locid_keys`.
 
@@ -207,6 +265,10 @@ model surfaces as `InternalValidationError : ruleValue`. The condition literal i
 the path is unreachable through the public API (setters keep every stored expression
 evaluatable).
 **Modeled:** `"ruleValue"` (code 2).
+**Checked (2026-12-21, decompiled):** the literal `"ruleValue"` is absent from every string
+table under the decompiled native tree — no dumped throw site carries it. The pin stands on
+the modeled literal until an oracle capture of a corrupted-document read failure names the
+real condition text.
 **Needs:** oracle capture of a corrupted-document read failure.
 **Pin:** `rule_value_internal_literal`.
 

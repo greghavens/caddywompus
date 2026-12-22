@@ -23,12 +23,13 @@ use cw_sheetmetal::rules::{SheetMetalRule, SheetMetalRules};
 use cw_topology::EdgeId;
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rule_value_expression_checks() {
-    // SM-8: the modeled Thickness self-reference guard — text longer than eight characters
-    // containing `Thickness` is rejected pre-evaluation with the verified literal (code 3);
-    // lower-case `thickness` skips the guard (the scope is case-sensitive) and fails at
-    // evaluation instead.
+    // SM-8 settled 2026-12-21: the Thickness self-reference guard lives in the
+    // Thickness-kind branch of the shared set routine only — text longer than eight
+    // characters containing `Thickness` is rejected pre-evaluation with the verified
+    // literal (code 3, 180b15338); other kinds evaluate Thickness expressions freely.
+    // Lower-case `thickness` skips the guard (the check is case-sensitive) and fails at
+    // evaluation with "Invalid expression" (0xb5).
     let library = SheetMetalRules::library();
     let rule = library.item(0).expect("ADSKRule1");
     let err = rule
@@ -104,23 +105,38 @@ fn no_parameter_allocation_model() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn thickness_refresh_report_text() {
-    // SM-11: the modeled refresh-failure report is the fixed literal
-    // "dependent rule parameters failed to update" (source-pinned in rules.rs; the failure
-    // path is unreachable through the public API because every set-time check keeps stored
-    // expressions evaluatable). What is reachable and verified: a below-minimum thickness
-    // set carries the "Thickness set failed: " prefix (code 3); and on a successful set the
-    // modeled refresh re-evaluates every dependent expression against the new thickness.
+    // SM-11 settled 2026-12-21: the refresh `updateSMRuleParametersForThicknessChangeWithChecks`
+    // (181d6efa0) re-checks every dependent expression against the new thickness — strict `<`
+    // bounds, short-circuit at the first violation — and its dynamic report
+    // "<name> %1% < %2% min" is appended to "Thickness set failed: " by the XLayer caller
+    // (code 3, throw line 0xaf). The refresh runs before the whole-rule Round relief check.
     let library = SheetMetalRules::library();
     let rule = library.item(0).expect("ADSKRule1");
+    // Set-time Thickness minimum: below 1e-6 cm fails with the set-time message.
     let err = rule.thickness().set_value(-1.0).expect_err("below minimum");
     assert!(err.message().starts_with("Thickness set failed: "));
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
+    // Reachable refresh failure: at thickness 0.0015 cm the expression "Thickness / 2"
+    // evaluates to 0.00075 cm — below the 0.001 bend-radius refresh bound. The miter-gap
+    // check runs first and passes (0.0015 >= 1e-5), so the report names Bend Radius.
     rule.bend_radius()
         .set_expression("Thickness / 2")
         .expect("valid expression");
+    let err = rule
+        .thickness()
+        .set_value(0.0015)
+        .expect_err("refresh bound violation");
+    assert_eq!(
+        err.message(),
+        "Thickness set failed: Bend Radius 0.00075 < 0.001 min"
+    );
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    // The failed set changes nothing: thickness keeps its prior expression.
+    assert_eq!(rule.thickness().expression(), "2.50 mm");
+
+    // Successful set: the refresh passes and dependents evaluate against the new thickness.
     rule.thickness().set_value(0.5).expect("thickness set");
     assert!((rule.bend_radius().value().expect("evaluates") - 0.25).abs() < 1e-12);
 }
@@ -143,11 +159,11 @@ fn empty_rename_message() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rename_keeps_default_preference() {
-    // SM-13: the modeled reading — renaming does not move the library default preference:
-    // the stored preference name still points at the old name, and `defaultRule` then
-    // reads None because the name no longer matches any rule.
+    // SM-13 settled 2026-12-21: the active-rule preference is stored by **name** —
+    // getActiveRule is getRuleByName(getActiveRuleName()) and setActiveRule takes a name;
+    // renaming never updates the stored name. After renaming the active rule the
+    // preference still names the old name, so defaultRule reads None.
     let library = SheetMetalRules::library();
     assert_eq!(library.default_rule().expect("default").name(), "ADSKRule1");
     let rule = library.item(0).expect("ADSKRule1");
@@ -157,16 +173,19 @@ fn rename_keeps_default_preference() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn rename_to_self_ok() {
-    // SM-14: the modeled reading — the uniqueness check excludes the rule itself, so
-    // renaming a rule to its own current name succeeds.
+fn rename_to_self_fails() {
+    // SM-14 settled 2026-12-21: the duplicate check is the collection's name lookup — a
+    // pure name match with no self-exclusion — so renaming a rule to its own current name
+    // fails with "Invalid name, rule already exists" (code 3).
     let library = SheetMetalRules::library();
     let design = SheetMetalRules::design("TestDesign");
     let rule = design
         .add_by_copy(&library.item(0).expect("ADSKRule1"), "R")
         .expect("added");
-    rule.set_name("R").expect("same name");
+    let err = rule.set_name("R").expect_err("rename-to-self fails");
+    assert_eq!(err.message(), "Invalid name, rule already exists");
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    // The failed rename changes nothing.
     assert_eq!(rule.name(), "R");
 }
 

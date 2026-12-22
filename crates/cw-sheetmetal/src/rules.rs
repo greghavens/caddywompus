@@ -144,11 +144,26 @@ pub struct UnfoldMethod {
     pub spline_factor: f64,
 }
 
-/// The report text `updateSMRuleParametersForThicknessChangeWithChecks` carries when the
-/// thickness refresh fails (§4.3 thickness row: the call fails with `"Thickness set failed: "`
-/// plus the report). The exact literal is not in the dumped string table; modelled as a fixed
-/// description and pinned in UNCERTAIN.md (SM-11).
+/// Fallback report for the refresh's evaluation-failure branch. The settled body of
+/// `updateSMRuleParametersForThicknessChangeWithChecks` carries one dynamic report per
+/// dependent parameter — `"<name> %1% < %2% min"` at the first bound violation — and no
+/// literal for an evaluation failure; every stored expression is evaluatable by construction
+/// (set-time checks evaluate every write), so this branch is unreachable through the public
+/// API (UNCERTAIN.md SM-11, settled 2026-12-21).
 const THICKNESS_REFRESH_REPORT: &str = "dependent rule parameters failed to update";
+
+/// The dependent-parameter check order of `updateSMRuleParametersForThicknessChangeWithChecks`:
+/// miter gap, bend radius, relief depth, relief width, remnant, then the two corner-relief
+/// sizes. The first violation short-circuits and its message becomes the report.
+const REFRESH_CHECK_ORDER: [RuleValueKind; 7] = [
+    RuleValueKind::Gap,
+    RuleValueKind::BendRadius,
+    RuleValueKind::ReliefDepth,
+    RuleValueKind::ReliefWidth,
+    RuleValueKind::ReliefRemnant,
+    RuleValueKind::TwoBendSize,
+    RuleValueKind::ThreeBendRadius,
+];
 
 /// Everything a rule stores. Cloning produces an independent copy (`addByCopy`, §4.1).
 #[derive(Clone, Debug)]
@@ -307,10 +322,44 @@ fn set_rule_value(
     // 3. The per-kind lower bound on the evaluated value in cm.
     check_bound(kind.bits(), thickness)?;
 
-    // 4. The whole-rule Round relief check (§4.3 step 4, validateRoundBendReliefInputs):
-    //    with the new value in the rule, a Round relief needs depth >= 0.5 * width (equality
-    //    allowed), whichever value is being set. For a thickness set, the dependent values
-    //    are evaluated against the **new** thickness (the copy carries it).
+    // 4. The thickness refresh (§4.3 thickness row): `updateSMRuleParametersForThicknessChangeWithChecks`
+    //    re-evaluates every dependent expression against the new thickness and re-checks each
+    //    evaluated value against its bound, short-circuiting at the first violation. The report
+    //    is that parameter's `"<name> %1% < %2% min"` message; a non-empty report fails the set
+    //    with `"Thickness set failed: " + report`. The refresh bounds are strict (`value < min`
+    //    fails), unlike the at-or-below set-time check, and the bend radius additionally
+    //    rejects values within 1e-6 of its 0.001 bound. On success the re-evaluated values are
+    //    written back; that write-back is not observable here because the model evaluates
+    //    expressions on demand. A failure fails the call and changes nothing.
+    if kind == RuleValueKind::Thickness {
+        for &dependent in &REFRESH_CHECK_ORDER {
+            let Ok(value) = evaluate_with(&data, dependent, thickness) else {
+                return Err(SheetMetalError::ThicknessUpdateFailed(
+                    THICKNESS_REFRESH_REPORT.to_owned(),
+                ));
+            };
+            let (name, min) = bound_of(dependent);
+            let below = if dependent == RuleValueKind::BendRadius {
+                value < min || (value - min).abs() <= 1e-6
+            } else {
+                value < min
+            };
+            if below {
+                return Err(SheetMetalError::ThicknessUpdateFailed(format!(
+                    "{name} {} < {} min",
+                    fmt6(value),
+                    fmt6(min)
+                )));
+            }
+        }
+    }
+
+    // 5. The whole-rule Round relief check (§4.3 step 5, validateRoundBendReliefInputs): the
+    //    decompiled switch runs it for every kind after the kind-specific work — for a
+    //    thickness set, after the refresh above. With the new value in the rule, a Round relief
+    //    needs depth >= 0.5 * width (equality allowed), whichever value is being set. For a
+    //    thickness set, the dependent values are evaluated against the **new** thickness (the
+    //    copy carries it).
     if data.relief_shape == BendReliefShapes::Round {
         let scope_thickness = if kind == RuleValueKind::Thickness {
             thickness
@@ -329,24 +378,6 @@ fn set_rule_value(
         };
         if depth < 0.5 * width {
             return Err(SheetMetalError::BadApi("Invalid bend relief inputs"));
-        }
-    }
-
-    // 5. The thickness refresh (§4.3 thickness row): after the value passes, the dependent
-    //    rule parameters are refreshed for the new thickness; modelled as re-evaluating every
-    //    other value against it. A failure fails the call and changes nothing. Whether the
-    //    refresh also re-checks bounds on the dependents is unsettled (UNCERTAIN.md SM-11).
-    if kind == RuleValueKind::Thickness {
-        let scope = RuleScope { thickness };
-        for (index, expression) in data.values.iter().enumerate() {
-            if index == RuleValueKind::Thickness.index() {
-                continue;
-            }
-            if evaluate_expression(expression, &data.units, &unit_context(), &scope).is_err() {
-                return Err(SheetMetalError::ThicknessUpdateFailed(
-                    THICKNESS_REFRESH_REPORT.to_owned(),
-                ));
-            }
         }
     }
 
@@ -578,12 +609,15 @@ impl SheetMetalRule {
         self.data.borrow().name.clone()
     }
 
-    /// `name` setter (§4.2, §1.10): rejects a name already used by **another** rule of the
-    /// owning collection (`"Invalid name, rule already exists"`, code 3). An empty rename
-    /// fails with code 3 and preserves the name (§22.1); its exact message is not in the
-    /// dumped string table, so it is modelled with the null-check literal and pinned
-    /// (UNCERTAIN.md SM-12). Renaming a library rule does **not** move the default
-    /// preference in this model (residue of §4.2; pinned, UNCERTAIN.md SM-13).
+    /// `name` setter (§4.2, §1.10): rejects a name already used by **any** rule of the
+    /// owning collection, itself included (`"Invalid name, rule already exists"`, code 3;
+    /// the duplicate check is a pure name lookup with no self-exclusion — UNCERTAIN.md
+    /// SM-14). An empty rename fails with code 3 and preserves the name (§22.1); its exact
+    /// message is not in the dumped string table, so it is modelled with the null-check
+    /// literal and pinned (UNCERTAIN.md SM-12). Renaming a rule never moves the library
+    /// default preference: it is stored by **name**, so after renaming the rule the
+    /// preference still names the old name and `defaultRule` reads None (UNCERTAIN.md
+    /// SM-13, settled 2026-12-21).
     pub fn set_name(&self, name: &str) -> Result<(), SheetMetalError> {
         let Some(shared) = self.collection.upgrade() else {
             let err = SheetMetalError::InternalValidation("parentRuleCollection_");
@@ -595,17 +629,21 @@ impl SheetMetalRule {
             log(&err);
             return Err(err);
         }
-        let mut data = self.data.borrow_mut();
+        // The duplicate check is the collection's name lookup (`itemByName`): a pure name
+        // match with no self-exclusion, so renaming a rule to its own name fails
+        // (UNCERTAIN.md SM-14, settled 2026-12-21). The check runs before the write, as in
+        // the decompiled order.
         let duplicate = shared
             .borrow()
             .rules
             .iter()
-            .any(|rule| !Rc::ptr_eq(rule, &self.data) && rule.borrow().name == name);
+            .any(|rule| rule.borrow().name == name);
         if duplicate {
             let err = SheetMetalError::BadApi("Invalid name, rule already exists");
             log(&err);
             return Err(err);
         }
+        let mut data = self.data.borrow_mut();
         data.name = name.to_owned();
         data.change_version += 1;
         Ok(())
@@ -1047,8 +1085,8 @@ impl SheetMetalRuleValue {
     }
 
     /// `expression` setter (§4.3, §1.10): runs the shared set-time routine
-    /// `FUN_18075c480` (existence, evaluation, per-kind bound, whole-rule Round check,
-    /// thickness refresh, one rule-update request). A failure logs its message and code to the
+    /// `FUN_18075c480` (existence, evaluation, per-kind bound, thickness refresh, whole-rule
+    /// Round check, one rule-update request). A failure logs its message and code to the
     /// thread's last-error record.
     pub fn set_expression(&self, text: &str) -> Result<(), SheetMetalError> {
         set_rule_value(&self.rule, self.kind, text).inspect_err(log)
@@ -1427,9 +1465,11 @@ mod tests {
         let err = rule.set_name("R2").expect_err("taken by another");
         assert_eq!(err.message(), "Invalid name, rule already exists");
         assert_eq!(rule.name(), "R");
-        // Renaming to the same name: the uniqueness check excludes self (modelled, pinned
-        // in UNCERTAIN.md).
-        rule.set_name("R").expect("same name");
+        // Renaming to the same name: the uniqueness check is a pure name lookup with no
+        // self-exclusion, so it fails with the duplicate literal (UNCERTAIN.md SM-14).
+        let err = rule.set_name("R").expect_err("rename-to-self fails");
+        assert_eq!(err.message(), "Invalid name, rule already exists");
+        assert_eq!(rule.name(), "R");
         // Empty rename fails with code 3 and preserves the name (§22.1).
         let err = rule.set_name("").expect_err("empty");
         assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
