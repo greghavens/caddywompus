@@ -376,7 +376,7 @@ fn polyline_conversion_uses_chord_length_knots() {
 }
 
 #[test]
-#[ignore = "no confirmation found: the core projection evaluator is not in the reference corpus (UNCERTAIN.md item 18)"]
+#[ignore = "no confirmation found: Fusion's off-curve projection rule is not determined (UNCERTAIN.md item 18)"]
 fn off_geometry_projection() {
     // Fusion: getParameterAtPoint for a point equidistant from two curve points (the centre
     // of a full circle: here any circle point may be returned, whichever seed converges best)
@@ -455,7 +455,7 @@ fn editing_a_periodic_curve_drops_periodicity() {
 }
 
 #[test]
-#[ignore = "no confirmation found: the corpus 'singularity' bodies are legacy property bitmasks, not this rule (UNCERTAIN.md item 19)"]
+#[ignore = "no confirmation found: Fusion's singularity reporting rule is not determined (UNCERTAIN.md item 19)"]
 fn singularities_are_reported_only_at_range_ends() {
     // Fusion: getParamAnomaly on a bilinear surface S(u, v) = (u, (u − 0.5) v, 0), whose
     // iso curve at u = 0.5 collapses to a point while both U boundaries are regular.
@@ -487,7 +487,7 @@ fn singularities_are_reported_only_at_range_ends() {
 }
 
 #[test]
-#[ignore = "no confirmation found: no NURBS stroker or inverse-length body in the corpus (UNCERTAIN.md items 20-21)"]
+#[ignore = "no confirmation found: Fusion's NURBS stroking and inverse-length rules are not determined (UNCERTAIN.md items 20-21)"]
 fn strokes_and_inverse_length_rules() {
     // Fusion: getStrokes on a unit-radius full circle (NurbsCurve2D from Circle2D) at
     // tolerance 1e-3: compare the point count; then getParameterAtLength on a curve that is
@@ -506,7 +506,7 @@ fn strokes_and_inverse_length_rules() {
 }
 
 #[test]
-#[ignore = "no confirmation found: no NURBS-to-Bezier conversion API in the public corpus (UNCERTAIN.md item 22)"]
+#[ignore = "no confirmation found: Fusion has no public NURBS-to-Bezier conversion API (UNCERTAIN.md item 22)"]
 fn bezier_decomposition_convention() {
     // Item 22: one polygon per nonempty span of the active domain [knots[degree], knots[N]],
     // in knot order, with the curve's own degree and knot vector. Sol's example: quadratic X
@@ -579,7 +579,7 @@ fn bezier_decomposition_convention() {
 }
 
 #[test]
-#[ignore = "no confirmation found: legacy storage has no homogeneous tuples; the modern getData is not in the corpus (UNCERTAIN.md item 23)"]
+#[ignore = "no confirmation found: legacy storage has no homogeneous tuples; the modern getData storage is not determined (UNCERTAIN.md item 23)"]
 fn homogeneous_cache_is_authoritative() {
     // Fusion: after a projective transformBy, does getData report the dehomogenised stored
     // tuples (which can leave the finite range) while evaluation keeps using the finite
