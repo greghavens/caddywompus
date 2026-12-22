@@ -1116,7 +1116,7 @@ pub fn read_dxf(bytes: &[u8]) -> crate::error::Result<(CadDatabase, DxfReadRepor
 }
 
 /// The sections of a file: name and body, in order.
-fn sections(pairs: &[DxfPair]) -> Vec<(&str, &[DxfPair])> {
+pub(crate) fn sections(pairs: &[DxfPair]) -> Vec<(&str, &[DxfPair])> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < pairs.len() {
@@ -1138,7 +1138,7 @@ fn sections(pairs: &[DxfPair]) -> Vec<(&str, &[DxfPair])> {
 }
 
 /// Whether a block is a layout's own (model or paper space) rather than a definition.
-fn is_layout_block(name: &str) -> bool {
+pub(crate) fn is_layout_block(name: &str) -> bool {
     // Release 12 files mark them with `$` instead of `*`.
     let n = name.to_ascii_lowercase();
     n.strip_prefix(['*', '$'])
@@ -1147,7 +1147,7 @@ fn is_layout_block(name: &str) -> bool {
 
 /// The value of the first group with a code in the object starting at `from` (up to the
 /// next group 0).
-fn group(body: &[DxfPair], from: usize, code: i32) -> Option<String> {
+pub(crate) fn group(body: &[DxfPair], from: usize, code: i32) -> Option<String> {
     body[from.min(body.len())..]
         .iter()
         .take_while(|p| p.code != 0)
@@ -1161,7 +1161,7 @@ struct ReadCx<'a> {
 }
 
 /// The objects of a section body: each object's kind and its groups after the 0 group.
-fn objects_of(body: &[DxfPair]) -> Vec<(&str, &[DxfPair])> {
+pub(crate) fn objects_of(body: &[DxfPair]) -> Vec<(&str, &[DxfPair])> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < body.len() {
@@ -1178,14 +1178,14 @@ fn objects_of(body: &[DxfPair]) -> Vec<(&str, &[DxfPair])> {
     out
 }
 
-fn num(groups: &[DxfPair], code: i32) -> Option<f64> {
+pub(crate) fn num(groups: &[DxfPair], code: i32) -> Option<f64> {
     groups
         .iter()
         .find(|p| p.code == code)
         .and_then(|p| p.value.parse().ok())
 }
 
-fn int(groups: &[DxfPair], code: i32) -> Option<i64> {
+pub(crate) fn int(groups: &[DxfPair], code: i32) -> Option<i64> {
     groups.iter().find(|p| p.code == code).and_then(|p| {
         p.value
             .parse::<i64>()
@@ -1194,14 +1194,14 @@ fn int(groups: &[DxfPair], code: i32) -> Option<i64> {
     })
 }
 
-fn text(groups: &[DxfPair], code: i32) -> Option<&str> {
+pub(crate) fn text(groups: &[DxfPair], code: i32) -> Option<&str> {
     groups
         .iter()
         .find(|p| p.code == code)
         .map(|p| p.value.as_str())
 }
 
-fn point(groups: &[DxfPair], code: i32) -> Point3 {
+pub(crate) fn point(groups: &[DxfPair], code: i32) -> Point3 {
     Point3::new(
         num(groups, code).unwrap_or(0.0),
         num(groups, code + 10).unwrap_or(0.0),
@@ -1209,7 +1209,7 @@ fn point(groups: &[DxfPair], code: i32) -> Point3 {
     )
 }
 
-fn extrusion(groups: &[DxfPair]) -> Vector3 {
+pub(crate) fn extrusion(groups: &[DxfPair]) -> Vector3 {
     let n = Vector3::new(
         num(groups, 210).unwrap_or(0.0),
         num(groups, 220).unwrap_or(0.0),
@@ -1502,7 +1502,7 @@ fn read_kind(kind: &str, g: &[DxfPair], vertices: &[&[DxfPair]], cx: &ReadCx) ->
 }
 
 /// All points of a coordinate group in order (X codes start a point).
-fn coords(g: &[DxfPair], code: i32) -> Vec<Point3> {
+pub(crate) fn coords(g: &[DxfPair], code: i32) -> Vec<Point3> {
     let mut out: Vec<Point3> = Vec::new();
     for p in g {
         let v: f64 = p.value.parse().unwrap_or(0.0);

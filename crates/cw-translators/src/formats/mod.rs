@@ -6,6 +6,7 @@ pub mod drawing;
 pub mod dxf;
 pub mod exchange;
 pub mod export2d;
+pub mod fst;
 pub mod iges;
 pub mod mesh;
 pub mod obj;
