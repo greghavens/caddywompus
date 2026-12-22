@@ -1033,8 +1033,8 @@ fn kernel_refusal() -> TsplineError {
 }
 
 /// The plane kernel checks (§5.3): the symmetry/count minimums first,
-/// then the 1,024 cap. A size that is not finite cannot be
-/// built and is refused here too (this crate's rule).
+/// then the 1,024 cap. Sizes are not checked here: an infinite size is
+/// built into a cage that is not finite.
 fn kernel_limits_plane(input: &PlaneInput) -> Result<(), TsplineError> {
     if (input.base.is_x_symmetric && input.x_face_count < 2)
         || (input.base.is_y_symmetric && input.y_face_count < 2)
@@ -1046,15 +1046,12 @@ fn kernel_limits_plane(input: &PlaneInput) -> Result<(), TsplineError> {
     if input.x_face_count > 1024 || input.y_face_count > 1024 {
         return Err(kernel_refusal());
     }
-    if !input.x_size.is_finite() || !input.y_size.is_finite() {
-        return Err(kernel_refusal());
-    }
     Ok(())
 }
 
-/// The box kernel checks (§5.3): a zero count or a count above 128. A size
-/// that is not finite cannot be built and is refused too (this
-/// crate's rule).
+/// The box kernel checks (§5.3): a zero count or a count above 128. Sizes
+/// are not checked here: an infinite size is built into a cage that is not
+/// finite.
 fn kernel_limits_box(input: &BoxInput) -> Result<(), TsplineError> {
     if input.x_face_count == 0
         || input.y_face_count == 0
@@ -1063,9 +1060,6 @@ fn kernel_limits_box(input: &BoxInput) -> Result<(), TsplineError> {
         || input.y_face_count > 128
         || input.z_face_count > 128
     {
-        return Err(kernel_refusal());
-    }
-    if !input.x_size.is_finite() || !input.y_size.is_finite() || !input.z_size.is_finite() {
         return Err(kernel_refusal());
     }
     Ok(())
@@ -1896,8 +1890,10 @@ impl TsplineBodies {
     /// input fails with code 3 and a status text). The cage and its symmetry
     /// relation are built in the placement frame's local coordinates — X is
     /// xDirection, Y is yDirection and Z is X × Y (right-handed), both
-    /// directions normalised — and mapped into the frame. A cage that would
-    /// not be finite in the frame is refused like a kernel limit.
+    /// directions normalised — and mapped into the frame. Nothing checks
+    /// that the result is finite: an infinite box or plane size gives a cage
+    /// with infinite and NaN positions (an index 0 grid point is 0 · ∞), and
+    /// the body is created all the same.
     pub fn add_by_shape_input(
         &mut self,
         input: Option<&ShapeInput>,
@@ -1914,13 +1910,7 @@ impl TsplineBodies {
         let z = x.cross(y);
         let frame = Matrix4::from_coordinate_system(input.base().origin, x, y, z);
         let (mut cage, symmetry) = build_cage(input);
-        if !cage.is_finite() {
-            return Err(kernel_refusal());
-        }
         cage.transform_all(&frame);
-        if !cage.is_finite() {
-            return Err(kernel_refusal());
-        }
         let symmetry = symmetry.conjugated(&frame);
         let body = TsplineBody::new(
             self.context.clone(),
@@ -2587,12 +2577,25 @@ mod tests {
         assert_refused(&mut collection, ShapeInput::Cylinder(cyl));
         let cyl = CylinderInput::new(origin, x, y, 2e8, 5.0).expect("valid");
         assert_refused(&mut collection, ShapeInput::Cylinder(cyl));
-        // An infinite box or plane size cannot be built.
+        // An infinite box or plane size is not checked: the body is created
+        // with a cage that is not finite (0 · ∞ is NaN at index 0, and the
+        // frame mapping spreads it), and its bounding box is an internal error.
         let b = BoxInput::new(origin, x, y, f64::INFINITY, 1.0, 1.0).expect("valid");
-        assert_refused(&mut collection, ShapeInput::Box(b));
+        let body = collection
+            .add_by_shape_input(Some(&ShapeInput::Box(b)))
+            .expect("created");
+        assert!(!body.cage().is_finite());
+        assert!(body.cage().vertices().any(|v| v.position().x.is_nan()));
+        assert_eq!(
+            body.bounding_box().unwrap_err().code(),
+            GenericErrorCode::InternalValidationError
+        );
         let plane = PlaneInput::new(origin, x, y, 1.0, f64::INFINITY).expect("valid");
-        assert_refused(&mut collection, ShapeInput::Plane(plane));
-        // Finite sizes and origin whose placed cage overflows.
+        let body = collection
+            .add_by_shape_input(Some(&ShapeInput::Plane(plane)))
+            .expect("created");
+        assert!(!body.cage().is_finite());
+        // A finite size whose placed cage overflows is created as well.
         let b = BoxInput::new(
             Some(Point3::new(f64::MAX, 0.0, 0.0)),
             x,
@@ -2602,7 +2605,10 @@ mod tests {
             1.0,
         )
         .expect("valid");
-        assert_refused(&mut collection, ShapeInput::Box(b));
+        let body = collection
+            .add_by_shape_input(Some(&ShapeInput::Box(b)))
+            .expect("created");
+        assert!(!body.cage().is_finite());
         // A huge finite size builds a finite grid (no i·size overflow).
         let mut b = BoxInput::new(origin, x, y, f64::MAX / 2.0, 1.0, 1.0).expect("valid");
         b.x_face_count = 4;
