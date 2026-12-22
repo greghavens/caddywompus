@@ -27,7 +27,7 @@ pub fn reverse_loop(topo: &mut Topology, id: LoopId) {
     for &coedge in &loop_.coedges {
         let slot = coedge.index() as usize;
         if let Some(c) = topo.parts().coedges.get(slot)
-            && c.in_loop == id
+            && c.in_loop() == Some(id)
             && !members.contains(&slot)
         {
             members.push(slot);
@@ -108,9 +108,9 @@ pub fn weld_vertices(topo: &Topology, tolerance: f64) -> Topology {
         .edges
         .iter()
         .map(|edge| Edge {
-            curve: edge.curve.clone(),
             start: remapped(edge.start),
             end: remapped(edge.end),
+            ..edge.clone()
         })
         .collect();
     Topology::from_parts(TopologyParts {
@@ -118,6 +118,7 @@ pub fn weld_vertices(topo: &Topology, tolerance: f64) -> Topology {
         edges,
         coedges: parts.coedges.clone(),
         loops: parts.loops.clone(),
+        wires: parts.wires.clone(),
         faces: parts.faces.clone(),
         shells: parts.shells.clone(),
         lumps: parts.lumps.clone(),
