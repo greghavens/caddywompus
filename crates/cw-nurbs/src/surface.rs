@@ -119,20 +119,6 @@ impl Axis {
             closed: false,
         }
     }
-
-    /// Multiplicity of the end knot at the start (`end = false`) or the end of the knots.
-    fn end_multiplicity(&self, end: bool) -> usize {
-        let k = &self.ev_knots;
-        if k.is_empty() {
-            return 0;
-        }
-        if end {
-            let last = k[k.len() - 1];
-            k.iter().rev().take_while(|&&x| x == last).count()
-        } else {
-            k.iter().take_while(|&&x| x == k[0]).count()
-        }
-    }
 }
 
 /// A NURBS surface (Fusion's `NurbsSurface`).
@@ -256,7 +242,7 @@ fn kernel_knots_ok(knots: &[f64], degree: usize) -> bool {
     let mut i = 0;
     while i < m {
         let mut j = i + 1;
-        while j < m && (knots[j] - knots[i]).abs() < SURFACE_KNOT_TOLERANCE {
+        while j < m && (knots[j] - knots[j - 1]).abs() < SURFACE_KNOT_TOLERANCE {
             j += 1;
         }
         let mult = j - i;
@@ -700,17 +686,14 @@ impl NurbsSurface {
         }
     }
 
-    /// True when boundary row `row` of `dir` collapses to a point: the end knot there has
-    /// multiplicity at least the degree and consecutive control points of the row lie within
-    /// a squared distance of `1e-12`.
-    fn row_collapsed(&self, dir: Direction, at_end: bool) -> bool {
+    /// True when the boundary row of `dir` at the start or end collapses to a point: its
+    /// consecutive control points lie within a squared distance of `1e-12` (weights
+    /// ignored).
+    pub(crate) fn row_collapsed(&self, dir: Direction, at_end: bool) -> bool {
         let (axis, other) = match dir {
             Direction::U => (&self.u, &self.v),
             Direction::V => (&self.v, &self.u),
         };
-        if axis.end_multiplicity(at_end) < axis.degree {
-            return false;
-        }
         let row = if at_end { axis.count - 1 } else { 0 };
         (0..other.count.saturating_sub(1)).all(|k| {
             let a = self.points[self.row_point(dir, row, k)];
@@ -726,7 +709,7 @@ impl NurbsSurface {
     /// weight counted as a fourth coordinate), neither boundary row may be collapsed, and at
     /// five parameters across the other direction (both ends included, skipping an end whose
     /// boundary row is collapsed) the unit derivatives along `dir` at the two ends must be
-    /// parallel or opposite: `|T₀ × T₁|² < (100·1e-10)²`.
+    /// parallel or opposite (or vanish): `|T₀ × T₁|² <= (100·1e-10)²`.
     fn detect_periodic(&self, dir: Direction) -> bool {
         let (axis, other) = match dir {
             Direction::U => (&self.u, &self.v),
@@ -785,7 +768,7 @@ impl NurbsSurface {
                 t0[2] * t1[0] - t0[0] * t1[2],
                 t0[0] * t1[1] - t0[1] * t1[0],
             ];
-            c[0] * c[0] + c[1] * c[1] + c[2] * c[2] < limit
+            c[0] * c[0] + c[1] * c[1] + c[2] * c[2] <= limit
         })
     }
 
@@ -1043,8 +1026,10 @@ impl NurbsSurface {
     /// `√((y² + x²) + z²)` when it exceeds `1e-12`. The scale `s` is the length of the first
     /// column, or exactly 1 when that length exceeds 0.5 and the column differs from its unit
     /// vector by a squared length of at most `1e-24`. Each control point becomes
-    /// `s·((y·Y + x·X) + z·Z) + T`, with `T` the fourth column. A determinant of the upper 3×3
-    /// below `1e-10` flips the reported normal and one below 0 flips it back.
+    /// `s·((y·Y + x·X) + z·Z) + T`, with `T` the fourth column. When `|s − 1| > 1e-11` the
+    /// scaled axes must form a similarity (pairwise orthogonal within `1e-10`, equal lengths
+    /// within `1e-11`, length at least `1e-11`); otherwise the control points are left as they
+    /// are. A determinant of the upper 3×3 below `1e-10` reverses the reported normal.
     ///
     /// # Errors
     /// Never; the `Result` keeps the shape of the other geometry types' transforms.
@@ -1054,9 +1039,6 @@ impl NurbsSurface {
             - (a[0][1] * a[2][2] - a[0][2] * a[2][1]) * a[1][0]
             + (a[0][1] * a[1][2] - a[0][2] * a[1][1]) * a[2][0];
         if det < 1e-10 {
-            self.normal_flip = !self.normal_flip;
-        }
-        if det < 0.0 {
             self.normal_flip = !self.normal_flip;
         }
         if self.empty {
@@ -1103,6 +1085,20 @@ impl NurbsSurface {
             l0
         };
         let t = col(3);
+        if (s - 1.0).abs() > 1e-11 {
+            let rows = [x, y, z].map(|c| c.map(|v| v * s));
+            let lens = rows.map(len);
+            let dot = |a: [f64; 3], b: [f64; 3]| (a[1] * b[1] + a[0] * b[0]) + a[2] * b[2];
+            let orthogonal = [(0, 1), (0, 2), (1, 2)]
+                .iter()
+                .all(|&(i, j)| dot(rows[i], rows[j]).abs() <= 1e-10 * lens[i] * lens[j]);
+            let equal = [(0, 1), (0, 2), (1, 2)]
+                .iter()
+                .all(|&(i, j)| (lens[i] - lens[j]).abs() <= 1e-11);
+            if !(orthogonal && equal && lens[0] >= 1e-11) {
+                return self.points.clone();
+            }
+        }
         self.points
             .iter()
             .map(|p| {
