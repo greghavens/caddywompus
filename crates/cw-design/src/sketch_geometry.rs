@@ -409,6 +409,26 @@ impl State {
     }
 }
 
+/// Drives every sketch dimension whose model parameter's value changed: the sketch
+/// geometry follows the parameter, the sketch's constraints held. A value the sketch
+/// cannot reach leaves that sketch's geometry as it was.
+pub(crate) fn drive_sketch_dimensions(state: &mut State) {
+    let params = &state.params;
+    for g in state.sketches.sketches.values_mut() {
+        for (dim, param) in g.dimensions.clone() {
+            let Some(value) = params.value(param) else {
+                continue;
+            };
+            let Some(current) = g.sketch.dimension_by_id(dim).map(|d| d.value()) else {
+                continue;
+            };
+            if (current - value).abs() > f64::EPSILON * value.abs().max(1.0) {
+                let _ = g.sketch.set_dimension_value(dim, value);
+            }
+        }
+    }
+}
+
 impl Design {
     fn placed_sketch(&self, sketch: EntryKey) -> DesignResult<(u64, &SketchGeometry)> {
         let index = self.entry_index(sketch)?;
