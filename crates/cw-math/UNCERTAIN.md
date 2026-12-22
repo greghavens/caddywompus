@@ -73,8 +73,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 7. **`getCell`/`setCell` out of range** fail with an index error. Test:
    `matrix_cell_out_of_range`.
    CONFIRMED-DIVERGENT. Fusion never range-checks a cell: the V8 wrappers validate only argument
-   count and type, and the reference cell setter does unchecked pointer arithmetic on
-   cell0[(col + row*4)*8]. cw-math keeps `IndexOutOfRange` as the safe-Rust equivalent.
+   count and type, and the reference cell setter does unchecked pointer arithmetic at the
+   row-major cell offset stated in item 6 (base pointer and expression in the review registry).
+   cw-math keeps `IndexOutOfRange` as the safe-Rust equivalent — it rejects out-of-range cell
+   indices.
 
 8. **`isEqualTo`** compares cell by cell with the equal-vector tolerance (`|Δ| <= 1e-12`).
    Where: `matrix_cells_equal`. Test: `matrix_is_equal_tolerance`.
@@ -212,7 +214,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     invalid-argument error per parameter) then delegates to the kernel curve length — both are
     pure virtual dispatch handles, so the sign convention of length(from, to) is not statically
     recoverable. Parameter-at-length: the 3D body checks the on-curve test then delegates to the
-    virtual paramAtLength (flag true) — overrun behaviour unrecoverable; the 2D body DOES clamp:
+    kernel's virtual parameter-at-length routine (name and call flag in the review registry) —
+    3D overrun behaviour remains unverified; the 2D body DOES clamp:
     when the requested length exceeds the remaining length to a bounded end it returns that end
     (upper/lowerBound) with success, no error. The 2D clamp structure also implies a DIRECTIONAL
     (signed) length: the lower-bound branch compares requested < length(from, lowerBound) and
