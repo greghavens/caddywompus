@@ -488,6 +488,61 @@ impl RuleSet {
         }
     }
 
+    /// Moves one rule of a kind (by its identity) as the change-rule command does
+    /// when it changes a single rule's priority: an explicit priority (a negative
+    /// one counts as 0), first (0), or last and automatic (the last rule's
+    /// priority). The rules in between shift by one and the list is put in
+    /// priority order; with the automatic placement the list is put in its
+    /// automatic order and renumbered instead. Returns false when no rule of the
+    /// kind has the identity.
+    pub fn change_priority(&mut self, kind: RuleKind, id: i32, placement: Placement) -> bool {
+        let Some(list) = self.lists.get_mut(&kind.0) else {
+            return false;
+        };
+        let Some(at) = list.iter().position(|r| r.id == id) else {
+            return false;
+        };
+        let last = list.last().map_or(0, |r| r.priority);
+        let new = match placement {
+            Placement::Priority(p) => p.max(0),
+            Placement::First => 0,
+            Placement::Last | Placement::Auto => last,
+        };
+        let old = list[at].priority;
+        if new == old {
+            return true;
+        }
+        if placement == Placement::Auto {
+            list[at].priority = new;
+            list.sort_by(|a, b| {
+                if auto_order(a, b) {
+                    std::cmp::Ordering::Less
+                } else if auto_order(b, a) {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            });
+            for (i, r) in list.iter_mut().enumerate() {
+                r.priority = i32::try_from(i).unwrap_or(i32::MAX);
+            }
+            return true;
+        }
+        let (lo, hi, step) = if old < new {
+            (old + 1, new, -1)
+        } else {
+            (new, old - 1, 1)
+        };
+        for r in list.iter_mut() {
+            if r.id != id && (lo..=hi).contains(&r.priority) {
+                r.priority += step;
+            }
+        }
+        list[at].priority = new;
+        list.sort_by_key(|r| r.priority);
+        true
+    }
+
     /// Deletes the user rules of a kind that `matches` selects. A rule that is kept
     /// but `blocks` reports the deletion as built-in-only. With nothing deleted the
     /// result is `blocks`'s report, else `NothingMatched`; with anything deleted the
@@ -849,5 +904,51 @@ mod tests {
             .map(|r| r.name.as_str())
             .collect();
         assert_eq!(got, vec!["big", "same", "base", "same-signal", "small"]);
+    }
+
+    #[test]
+    fn changing_a_priority_shifts_the_rules_between() {
+        let mut set = RuleSet::default();
+        for n in ["a", "b", "c", "d"] {
+            set.add(Rule::new(RuleKind(0), false), Placement::Last, Some(n));
+        }
+        let id_of = |set: &RuleSet, n: &str| {
+            set.rules(RuleKind(0))
+                .iter()
+                .find(|r| r.name == n)
+                .unwrap()
+                .id
+        };
+        let order = |set: &RuleSet| {
+            set.rules(RuleKind(0))
+                .iter()
+                .map(|r| (r.name.clone(), r.priority))
+                .collect::<Vec<_>>()
+        };
+        let a = id_of(&set, "a");
+        assert!(set.change_priority(RuleKind(0), a, Placement::Priority(2)));
+        assert_eq!(
+            order(&set),
+            vec![
+                ("b".into(), 0),
+                ("c".into(), 1),
+                ("a".into(), 2),
+                ("d".into(), 3)
+            ]
+        );
+        let d = id_of(&set, "d");
+        assert!(set.change_priority(RuleKind(0), d, Placement::First));
+        assert_eq!(
+            order(&set),
+            vec![
+                ("d".into(), 0),
+                ("b".into(), 1),
+                ("c".into(), 2),
+                ("a".into(), 3)
+            ]
+        );
+        assert!(set.change_priority(RuleKind(0), d, Placement::Last));
+        assert_eq!(order(&set)[3].0, "d");
+        assert!(!set.change_priority(RuleKind(0), -7, Placement::First));
     }
 }
