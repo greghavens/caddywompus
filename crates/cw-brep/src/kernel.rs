@@ -1,5 +1,5 @@
 //! The kernel boundary (§8): the operations `TemporaryBRepManager` delegates to, read
-//! from the decompiled `Ns::ASMInterface` / `SMI_*` call sets. Every function here works
+//! from the reference kernel call sets. Every function here works
 //! on whole topologies (the kernel's own bodies) and never mutates its inputs: the
 //! manager copies first (`copyBody`) exactly as the implementation does.
 //!
@@ -30,7 +30,7 @@ const POINT_EQUALITY_TOL_SQ: f64 = POINT_EQUALITY_TOL * POINT_EQUALITY_TOL;
 /// self-intersection check (64 spans per curve).
 const POLYLINE_SAMPLES: usize = 65;
 
-/// `ASMInterface::copyBody`: the full copy of a body (§8 `copy`). The copy is a new
+/// `copyBody`: the full copy of a body (§8 `copy`). The copy is a new
 /// temporary body; the input is never touched. The transient flags are forced on (a
 /// copied body is temporary whatever the source was), the assembly-context transform
 /// and the extent ride along.
@@ -136,7 +136,7 @@ pub fn copy_edge_entity(body: &BRepBody, edge: EdgeId) -> Result<BRepBody, BRepE
     Ok(finish(out))
 }
 
-/// `ASMInterface::transformBody`: applies the 4×4 homogeneous `matrix` to every vertex,
+/// `transformBody`: applies the 4×4 homogeneous `matrix` to every vertex,
 /// edge curve and face surface of the body, in place (§8 `transform`). The identity matrix
 /// is skipped (the interface layer skips it before the kernel call). Scale, reflection and
 /// shear are all accepted — the layer makes no rigidity check. The body is left unchanged
@@ -169,7 +169,7 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
     Ok(())
 }
 
-/// `ASMInterface::createBlock` (then transform, which here is the oriented box itself):
+/// `createBlock` (then transform, which here is the oriented box itself):
 /// the temporary solid box of §8 `createBox`. The faces are added in the recorded order
 /// (+height, −height, −width, −length, +width, +length) and every edge is referenced by
 /// exactly the two faces it bounds, so the single shell is closed and the body is a
