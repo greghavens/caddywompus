@@ -94,7 +94,7 @@ fn mesh_rules() {
     mesh.set_vertex_index_list(Some(&[0, 1, 2])).unwrap();
     mesh.set_normal_index_list(Some(&[0, 0, 0])).unwrap();
     assert_eq!(mesh.corner_normals(), vec![[-Vector3::Z; 3]]);
-    let bb = g.bounding_box(m).unwrap().unwrap();
+    let bb = g.bounding_box(m).unwrap();
     assert_eq!(
         (bb.min, bb.max),
         (Point3::ORIGIN, Point3::new(1.0, 1.0, 0.0))
@@ -143,8 +143,14 @@ fn curves() {
     assert_eq!(g.group_item(a, 1).unwrap(), c2);
     assert_eq!(g.group_item(a, 0).unwrap(), other);
     assert!(g.attributes(c).is_err());
-    let bb = g.bounding_box(c2).unwrap().unwrap();
+    let bb = g.bounding_box(c2).unwrap();
     assert!((bb.max.x - 1.0).abs() < 1e-9 && (bb.min.y + 1.0).abs() < 0.01);
+    // An arc shares the circle's display class: changed in place.
+    let arc = Curve3D::Arc(
+        cw_geom::Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, 1.0, 0.0, 1.0)
+            .unwrap(),
+    );
+    assert_eq!(g.set_curve(c2, Some(&arc)).unwrap(), c2);
 }
 
 #[test]
@@ -231,7 +237,7 @@ fn text_and_colour_need_the_host() {
         )
         .unwrap();
     assert_eq!(g.text_extents(t).unwrap(), (4.0, 2.0));
-    let bb = g.bounding_box(t).unwrap().unwrap();
+    let bb = g.bounding_box(t).unwrap();
     assert_eq!(
         (bb.min, bb.max),
         (Point3::new(1.0, -2.0, 0.0), Point3::new(5.0, 0.0, 0.0))
@@ -265,9 +271,9 @@ fn bodies_are_copied() {
         Point3::ORIGIN,
         Point3::new(9.0, 9.0, 9.0),
     ));
-    let bb = g.bounding_box(e).unwrap().unwrap();
+    let bb = g.bounding_box(e).unwrap();
     assert!((bb.max.x - 2.0).abs() < 1e-9);
-    let gb = g.bounding_box(a).unwrap().unwrap();
+    let gb = g.bounding_box(a).unwrap();
     assert_eq!(gb.max, bb.max);
 }
 
@@ -296,7 +302,7 @@ fn transforms_compose_down_the_tree() {
         .add_point_set(a, Some(&coords(2)), &[], PointType::PointCloud, Some(""))
         .unwrap();
     g.attributes_mut(p).unwrap().transform = Matrix4::from_translation(Vector3::new(0.0, 5.0, 0.0));
-    let bb = g.bounding_box(p).unwrap().unwrap();
+    let bb = g.bounding_box(p).unwrap();
     assert_eq!(
         (bb.min, bb.max),
         (Point3::new(10.0, 5.0, 0.0), Point3::new(11.0, 6.0, 0.0))
@@ -344,16 +350,17 @@ fn unchecked_buffers_and_defaults() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn infinite_line_assignment_and_screen_boxes() {
-    // U-CG-12: assigning an unbounded line to a curve entity fails in the rebuild.
+    // An infinite line is another display class, so the entity is rebuilt, and the rebuild
+    // fails with code 2.
     let mut g = CustomGraphicsGroups::new(None);
     let a = g.add();
     let line = Curve3D::Line(Line3D::create(Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0)).unwrap());
     let c = g.add_curve(a, Some(&line)).unwrap();
     let inf = Curve3D::InfiniteLine(InfiniteLine3D::create(Point3::ORIGIN, Vector3::X).unwrap());
     assert_eq!(g.set_curve(c, Some(&inf)).unwrap_err().code_value(), 2);
-    // U-RND-CG-BOX: a view-placed entity bounds in pixels.
+    // The box ignores view placement and view scale; an empty group gives a zero box at
+    // the origin.
     let at = g.attributes_mut(c).unwrap();
     at.view_placement = Some(
         ViewPlacement::create(
@@ -364,11 +371,14 @@ fn infinite_line_assignment_and_screen_boxes() {
         .unwrap(),
     );
     at.view_scale = Some(ViewScale::create(10.0, Point3::ORIGIN).unwrap());
-    let bb = g.bounding_box(c).unwrap().unwrap();
+    let bb = g.bounding_box(c).unwrap();
     assert_eq!(
         (bb.min, bb.max),
-        (Point3::new(5.0, 5.0, 0.0), Point3::new(25.0, 5.0, 0.0))
+        (Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0))
     );
+    let empty = g.add_group(a).unwrap();
+    let eb = g.bounding_box(empty).unwrap();
+    assert_eq!((eb.min, eb.max), (Point3::ORIGIN, Point3::ORIGIN));
 }
 
 #[test]

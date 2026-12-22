@@ -605,16 +605,20 @@ impl std::fmt::Debug for CustomGraphicsGroups {
     }
 }
 
+/// The display class of a curve: circles and arcs share one, as do ellipses and
+/// elliptical arcs; `None` for a kind the display cannot draw.
+const fn curve_class(c: &Curve3D) -> Option<u8> {
+    match c {
+        Curve3D::Arc(_) | Curve3D::Circle(_) => Some(0),
+        Curve3D::Ellipse(_) | Curve3D::EllipticalArc(_) => Some(1),
+        Curve3D::Line(_) => Some(2),
+        Curve3D::Nurbs(_) => Some(3),
+        _ => None,
+    }
+}
+
 fn is_accepted_curve(c: &Curve3D) -> bool {
-    matches!(
-        c,
-        Curve3D::Arc(_)
-            | Curve3D::Circle(_)
-            | Curve3D::Ellipse(_)
-            | Curve3D::EllipticalArc(_)
-            | Curve3D::Line(_)
-            | Curve3D::Nurbs(_)
-    )
+    curve_class(c).is_some()
 }
 
 /// Whether a string reads as a URI (`scheme:` with a letter first and then letters,
@@ -1093,21 +1097,21 @@ impl CustomGraphicsGroups {
         )
     }
 
-    /// `CustomGraphicsCurve.curve` (set): any kind. A curve of the same kind changes the
-    /// entity in place; another kind rebuilds it as a new entity at the end of the same
-    /// group with the old attributes, and the old one is removed. Returns the entity that
-    /// now shows the curve.
+    /// `CustomGraphicsCurve.curve` (set): a curve of the same display class (circle or arc,
+    /// ellipse or elliptical arc, line segment, NURBS) changes the entity in place; another
+    /// class rebuilds it as a new entity at the end of the same group with the old
+    /// attributes, and the old one is removed. Returns the entity that now shows the curve.
     ///
     /// # Errors
-    /// Code 3 for a missing curve or a non-curve entity; code 2 for a curve kind the display
-    /// cannot draw (`UNCERTAIN.md` U-CG-12).
+    /// Code 3 for a missing curve or a non-curve entity; code 2 when the rebuild fails for a
+    /// curve kind the display cannot draw.
     pub fn set_curve(&mut self, id: GraphicsId, curve: Option<&Curve3D>) -> ApiResult<GraphicsId> {
         let curve = curve.ok_or_else(|| ApiError::bad_call("the curve is missing"))?;
         let node = self.node(id)?;
         let Drawable::Curve(old) = &node.kind else {
             return Err(ApiError::bad_call("not a curve entity"));
         };
-        if std::mem::discriminant(&old.curve) == std::mem::discriminant(curve) {
+        if curve_class(&old.curve).is_some() && curve_class(&old.curve) == curve_class(curve) {
             if let Drawable::Curve(c) = &mut self.node_mut(id)?.kind {
                 c.curve = curve.clone();
             }
@@ -1225,19 +1229,25 @@ impl CustomGraphicsGroups {
         })
     }
 
-    /// `boundingBox`: world-axis aligned. Model-space entities give cm; an entity with a
-    /// view placement gives pixels with z = 0: its geometry scaled by the view scale (1 px
-    /// per cm without one) about the scale anchor, offset by the view point
-    /// (`UNCERTAIN.md` U-RND-CG-BOX). A group bounds its children. `None` when empty.
+    /// `boundingBox`: world-axis aligned, in cm. The extent of the entity's own geometry is
+    /// taken first and its eight corners are then carried through the transform; a view
+    /// placement or view scale does not change it. A group bounds its children. Empty
+    /// geometry gives a zero box at the origin.
     ///
     /// # Errors
     /// Code 4 for a deleted entity; code 3 for text without an application host.
-    pub fn bounding_box(&self, id: GraphicsId) -> ApiResult<Option<BoundingBox3>> {
+    pub fn bounding_box(&self, id: GraphicsId) -> ApiResult<BoundingBox3> {
+        Ok(self
+            .geometry_box(id)?
+            .unwrap_or_else(|| BoundingBox3::new(Point3::ORIGIN, Point3::ORIGIN)))
+    }
+
+    fn geometry_box(&self, id: GraphicsId) -> ApiResult<Option<BoundingBox3>> {
         let node = self.node(id)?;
         if let Drawable::Group { children, .. } = &node.kind {
             let mut acc: Option<BoundingBox3> = None;
             for c in children {
-                if let Ok(Some(b)) = self.bounding_box(*c) {
+                if let Ok(Some(b)) = self.geometry_box(*c) {
                     acc = Some(acc.map_or(b, |mut a| {
                         a.combine(&b);
                         a
@@ -1246,26 +1256,15 @@ impl CustomGraphicsGroups {
             }
             return Ok(acc);
         }
+        let Some(local) = BoundingBox3::from_points(&self.local_points(node)?) else {
+            return Ok(None);
+        };
         let world = self.world_transform(id)?;
-        let mut pts: Vec<Point3> = self
-            .local_points(node)?
+        let corners: Vec<Point3> = box_corners(&local)
             .into_iter()
             .map(|p| world.transform_point(p))
             .collect();
-        if let Some(vp) = node.attrs.view_placement {
-            let (scale, anchor) = node.attrs.view_scale.map_or((1.0, Point3::ORIGIN), |s| {
-                (s.pixel_scale(), s.anchor_point())
-            });
-            let off = vp.view_point();
-            for p in &mut pts {
-                *p = Point3::new(
-                    (p.x - anchor.x) * scale + anchor.x + off.x,
-                    (p.y - anchor.y) * scale + anchor.y + off.y,
-                    0.0,
-                );
-            }
-        }
-        Ok(BoundingBox3::from_points(&pts))
+        Ok(BoundingBox3::from_points(&corners))
     }
 }
 
