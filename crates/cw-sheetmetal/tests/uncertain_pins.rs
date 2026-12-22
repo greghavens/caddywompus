@@ -467,12 +467,11 @@ fn unrepresentable_factory_literals() {
     }
 }
 
-/// SM-25: the lofted-flange pair check — the collection cannot inspect `ProfileId`
-/// geometry, so the both-open/both-closed check is modeled as a pure helper and the
-/// setter itself accepts any non-null pair (the kernel rejects a mixed pair at set time
-/// with its message).
+/// SM-25: the lofted-flange pair check (§7.2) — the factory and the profiles setter resolve
+/// the two profiles in the component and reject a mixed pair at set time with its
+/// message, before anything changes. Active regression; whether `add` re-runs the check
+/// stays open in UNCERTAIN SM-25.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn lofted_pair_check_deferred_to_geometry() {
     use cw_sheetmetal::lofted::{LoftedFlangeFeatures, lofted_pair_check};
     let mut component = Component::new();
@@ -501,15 +500,20 @@ fn lofted_pair_check_deferred_to_geometry() {
         lofted_pair_check(true, false),
         Some("All profiles must be of the same type: either both open or both closed")
     );
-    // The setter cannot resolve closedness: it accepts the mixed pair.
+    // The factory rejects a mixed pair (code 3).
     let mut features = LoftedFlangeFeatures::new();
-    let mut input = features.create_input(closed, closed);
-    assert!(
-        input
-            .set_profiles(Some(vec![Some(closed), Some(open)]))
-            .unwrap()
+    let err = features.create_input(&component, closed, open).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    // The setter rejects a mixed pair and keeps the stored pair.
+    let mut input = features.create_input(&component, closed, closed).unwrap();
+    let err = input
+        .set_profiles(&component, Some(vec![Some(closed), Some(open)]))
+        .unwrap_err();
+    assert_eq!(
+        err.message(),
+        "All profiles must be of the same type: either both open or both closed"
     );
-    // And add succeeds with the mixed pair (geometry is never inspected at add).
+    assert_eq!(input.profiles(), &[closed, closed][..]);
     input.set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)));
     assert!(features.add(input).is_ok());
 }
@@ -539,7 +543,7 @@ fn lofted_input_facet_null_and_expression() {
         },
     });
     let mut features = LoftedFlangeFeatures::new();
-    let mut input = features.create_input(start, end);
+    let mut input = features.create_input(&component, start, end).unwrap();
     assert!(input.set_facet_control_by_facet_number(Some(ValueInput::Real(8.0))));
     // Null → false, the previous value survives (the logged literal is unverified).
     assert!(!input.set_facet_control_by_facet_number(None));
@@ -552,8 +556,8 @@ fn lofted_input_facet_null_and_expression() {
 }
 
 /// SM-27: the `facetControlParameter` ModelParameter integration and the U-69 residue —
-/// modeled as a lightweight value+units struct (null for DieForm and for expression
-/// values); the feature-side facet setters accept DieForm unconditionally (the
+/// modeled as a lightweight value+units struct (null for DieForm; an expression is evaluated
+/// in its role'"'"'s unit context); the feature-side facet setters accept DieForm unconditionally (the
 /// edit-request/roll-back semantics of a live feature are not modeled).
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -578,7 +582,7 @@ fn lofted_facet_parameter_modeling() {
         },
     });
     let mut features = LoftedFlangeFeatures::new();
-    let mut input = features.create_input(start, end);
+    let mut input = features.create_input(&component, start, end).unwrap();
     input.set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)));
     let mut feature = features.add(input).unwrap();
     // A real value reads back as value + role units; the real ModelParameter's `d<N>`
@@ -600,11 +604,11 @@ fn lofted_facet_parameter_modeling() {
         feature.facet_control(),
         LoftedFlangeFacetControlTypes::ChordTolerance
     );
-    // An expression facet value has no standalone value here → null.
+    // An expression facet value is evaluated in its role'"'"'s unit context.
     feature.set_forming_type(LoftedFlangeFormingTypes::BrakeForm);
     let _ =
         feature.set_facet_control_by_facet_number(Some(ValueInput::Expression("2 * 4".to_owned())));
-    assert!(feature.facet_control_parameter().is_none());
+    assert_eq!(feature.facet_control_parameter().unwrap().value(), 8.0);
 }
 
 /// SM-28: the Undefined-type add rejection literal is unverified (the modeled candidate
