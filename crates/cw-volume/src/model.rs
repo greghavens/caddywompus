@@ -561,7 +561,7 @@ mod tests {
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
     /// U-81 (item 9): the pickup mechanism is settled; the eval-time behaviour stands.
-    /// Settled (2026-12-21, decompiled): occurrence transforms are not read live at
+    /// Settled (2026-12-21): occurrence transforms are not read live at
     /// evaluation. The recompute runs a revalidation (the transform-ref-list
     /// revalidation, compute entry point and call chain recorded in the
     /// registry): an empty path gives false, a dead path leaf resolves to a
@@ -596,7 +596,7 @@ mod tests {
     /// Item 16 (structural half): what fills `boundary_sdf` when nothing is connected to
     /// the BoundarySDF output node. Settled in the crate: evaluation fails with code 3
     /// (no synthesis from the boundary body, which would need the geometry crates).
-    /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): Fusion does wire a
+    /// Settled (2026-12-21; UNCERTAIN.md item 16): Fusion does wire a
     /// geometry reference into the channel — `setBoundaryBodyDesc` (BaseModelDesc /
     /// VolumetricModelDesc) stores the boundary body as a `GeomRefDesc` wired to the
     /// channel (the store-then-wire sequence and the wiring helper recorded
