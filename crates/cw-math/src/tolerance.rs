@@ -13,10 +13,9 @@
 //!    tolerance, `1e-3`) and `resmch` (machine-level zero, `1e-11`). These are used by B-Rep
 //!    modelling operations, not by the transient value types.
 //!
-//! Fusion's documented application "point tolerance" is `1e-6` cm
-//! ([`APPLICATION_POINT_TOLERANCE`]); the accessors and storage lifetimes behind
-//! [`application_point_tolerance`] are cw-math's own. It is *not* what the transient
-//! predicates use.
+//! The application point tolerance is `1e-6` cm ([`APPLICATION_POINT_TOLERANCE`]); the live
+//! value comes from [`application_point_tolerance`]. It is *not* what the transient predicates
+//! use.
 
 /// A pair of tolerances used by geometric predicates.
 ///
@@ -79,13 +78,12 @@ impl Default for Tolerance {
     }
 }
 
-/// Fusion's documented application point tolerance: `1e-6` cm. The live value is
+/// The application point tolerance: `1e-6` cm. The live value is
 /// [`application_point_tolerance`], served by cw-math's thread-local `resabs` storage
 /// (default [`kernel::RESABS_DEFAULT`]).
 pub const APPLICATION_POINT_TOLERANCE: f64 = 1e-6;
 
-/// Fusion's application-point tolerance (cm), implemented by cw-math's thread-local kernel
-/// `resabs` accessor.
+/// The application point tolerance (cm): the thread-local kernel `resabs` value.
 ///
 /// `1e-6` unless the thread changed it with [`kernel::set_resabs`].
 #[inline]
@@ -94,8 +92,7 @@ pub fn application_point_tolerance() -> f64 {
     kernel::resabs()
 }
 
-/// Fusion's vector-angle tolerance (radians), implemented by cw-math's process-wide kernel
-/// `resnor` accessor.
+/// The application vector-angle tolerance (radians): the process-wide kernel `resnor` value.
 ///
 /// `1e-10` unless changed with [`kernel::set_resnor`].
 #[inline]
