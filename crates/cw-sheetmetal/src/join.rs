@@ -22,7 +22,7 @@
 //!   missing entitlement).
 //!
 //! The compute: without a valid compute context the feature fails with
-//! `JoinByBendComputeUtil.InvalidContext`; otherwise the passes run in order:
+//! `JOIN_CONTEXT_MISSING`; otherwise the passes run in order:
 //! the two selected edges (a failure ends the compute), the bend radius, the
 //! face-extension choice and the bend relief, then the bend itself; any failure
 //! is reported the same way. The modelable
@@ -37,8 +37,8 @@
 //! the successful distinct-body branch; the original first body survives; the
 //! joining bend's geometry (which edge moves, bend angle sign) and the feature's
 //! created parameters are unsettled (U-41), and the request-level failure strings
-//! (`JOIN_BY_BEND_BODY_SPLIT`, `JOIN_BY_BEND_EDGE_REFERENCE_LOST`,
-//! `SM_BEND_GEOMETRY_ELIMINATES_PLATE`, `SM_BEND_JUNCTION_INTERSECTION_FAILED`)
+//! (`JOIN_BODY_SPLIT`, `JOIN_EDGE_LOST`,
+//! `JOIN_BEND_CONSUMES_PLATE`, `JOIN_MERGE_FAILED`)
 //! need real bodies — all unmodeled (UNCERTAIN SM-39). The edge order is part of
 //! the request identity, modeled here as the `edge_one`/`edge_two` fields.
 //!
@@ -91,7 +91,7 @@ const FAILED_EDIT_EDGE_PREFIX: &str = "the join edge could not be changed: ";
 #[allow(dead_code)]
 const ENTITLEMENT_MSG: &str = "joins are not available";
 /// §11 the join compute's radius floor (cm) — an effective radius below it, or
-/// not finite, fails with `JoinByBendComputeUtil.InvalidBendRadius`.
+/// not finite, fails with `JOIN_RADIUS_TOO_SMALL`.
 const MIN_JOIN_BEND_RADIUS_CM: f64 = 0.001;
 /// §11: the fixed relief depth handed to the toolkit for the **Tear** shape
 /// (internal value 1) — `0.001` cm replaces the relief depth.
@@ -166,12 +166,12 @@ impl Default for JoinBendComputeValues {
 /// need the component; the relief side is modeled by
 /// [`join_toolkit_relief_depth`] and [`join_toolkit_relief_check`]. Without a
 /// valid compute context the feature fails with
-/// `JoinByBendComputeUtil.InvalidContext` — unrepresentable standalone
+/// `JOIN_CONTEXT_MISSING` — unrepresentable standalone
 /// (UNCERTAIN SM-39).
 #[must_use]
 pub fn join_bend_compute_check(values: &JoinBendComputeValues) -> Option<&'static str> {
     if !values.bend_radius.is_finite() || values.bend_radius < MIN_JOIN_BEND_RADIUS_CM {
-        return Some(failure::JOIN_BY_BEND_INVALID_BEND_RADIUS);
+        return Some(failure::JOIN_RADIUS_TOO_SMALL);
     }
     None
 }
@@ -311,7 +311,7 @@ fn join_compute(
     let mut effective = EffectiveRuleValues::from_rule(rule)?;
     effective
         .apply_bend_radius(bend_radius_override)
-        .map_err(|_| SheetMetalError::BadApi(failure::JOIN_BY_BEND_INVALID_BEND_RADIUS))?;
+        .map_err(|_| SheetMetalError::BadApi(failure::JOIN_RADIUS_TOO_SMALL))?;
     let values = JoinBendComputeValues {
         bend_radius: effective.bend_radius,
         relief_shape: effective.relief_shape,
@@ -353,11 +353,11 @@ impl ComputeStep for JoinStep {
                 effective_rule(shared.borrow().active_rule.rule())
             });
         let radius = join_compute(&radius_override, &rule)?;
-        let lost = || SheetMetalError::Compute(failure::JOIN_BY_BEND_EDGE_REFERENCE_LOST);
+        let lost = || SheetMetalError::Compute(failure::JOIN_EDGE_LOST);
         bodies.body_of_edge(one).ok_or_else(lost)?;
         let other = bodies.body_of_edge(two).ok_or_else(lost)?.clone();
         if one.body() == two.body() {
-            return Err(SheetMetalError::Compute(failure::SM_BEND_SAME_BODY));
+            return Err(SheetMetalError::Compute(failure::JOIN_SAME_BODY));
         }
         let mut body = bodies.take_copy(one.body()).ok_or_else(lost)?;
         geometry::join_by_bend(
@@ -536,7 +536,7 @@ impl JoinByBendFeatures {
     /// (`INVALID_EDGE_ONE_MSG` checked first, then
     /// `INVALID_EDGE_TWO_MSG`, code 3). Both must be straight
     /// sheet-metal edges and `edgeTwo` must be on a **different body** from
-    /// `edgeOne` (`SM_BEND_SAME_BODY` is the matching failure) — the
+    /// `edgeOne` (`JOIN_SAME_BODY` is the matching failure) — the
     /// straightness and the body resolution are geometric and unmodeled
     /// (UNCERTAIN SM-39), so arbitrary edge ids pass.
     ///
@@ -574,7 +574,7 @@ impl JoinByBendFeatures {
     /// The compute's radius pass then runs over the effective radius (the active
     /// override's evaluated value, otherwise the rule's): a radius below 0.001 cm, or
     /// one that does not evaluate, fails with
-    /// `JoinByBendComputeUtil.InvalidBendRadius` (code 3) and nothing is added.
+    /// `JOIN_RADIUS_TOO_SMALL` (code 3) and nothing is added.
     ///
     /// The feature keeps feature-side copies of the input's overrides (`isTemporary`
     /// false, §1.6) and goes into the timeline at the marker.
@@ -761,14 +761,14 @@ mod tests {
     #[test]
     fn radius_check_boundaries() {
         // §11: below 0.001 cm or non-finite fails with
-        // JoinByBendComputeUtil.InvalidBendRadius; 0.001 itself passes.
+        // JOIN_RADIUS_TOO_SMALL; 0.001 itself passes.
         let values = JoinBendComputeValues {
             bend_radius: 0.0,
             ..Default::default()
         };
         assert_eq!(
             join_bend_compute_check(&values),
-            Some(failure::JOIN_BY_BEND_INVALID_BEND_RADIUS)
+            Some(failure::JOIN_RADIUS_TOO_SMALL)
         );
         let values = JoinBendComputeValues {
             bend_radius: 1e-6,
@@ -776,7 +776,7 @@ mod tests {
         };
         assert_eq!(
             join_bend_compute_check(&values),
-            Some(failure::JOIN_BY_BEND_INVALID_BEND_RADIUS)
+            Some(failure::JOIN_RADIUS_TOO_SMALL)
         );
         let values = JoinBendComputeValues {
             bend_radius: 0.001,
@@ -789,7 +789,7 @@ mod tests {
         };
         assert_eq!(
             join_bend_compute_check(&values),
-            Some(failure::JOIN_BY_BEND_INVALID_BEND_RADIUS)
+            Some(failure::JOIN_RADIUS_TOO_SMALL)
         );
         let values = JoinBendComputeValues {
             bend_radius: f64::INFINITY,
@@ -797,7 +797,7 @@ mod tests {
         };
         assert_eq!(
             join_bend_compute_check(&values),
-            Some(failure::JOIN_BY_BEND_INVALID_BEND_RADIUS)
+            Some(failure::JOIN_RADIUS_TOO_SMALL)
         );
     }
 
@@ -864,7 +864,7 @@ mod tests {
             .set_override(Some(real(0.0005)));
         let err = features.add(input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), failure::JOIN_BY_BEND_INVALID_BEND_RADIUS);
+        assert_eq!(err.message(), failure::JOIN_RADIUS_TOO_SMALL);
         assert_eq!(features.count(), 0);
         let mut input = features
             .create_join_by_bend_feature_input(Some(one), Some(two))
@@ -919,7 +919,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             features.add(input).unwrap_err().message(),
-            failure::SM_BEND_SAME_BODY
+            failure::JOIN_SAME_BODY
         );
     }
 
