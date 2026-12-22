@@ -12,7 +12,6 @@ pub mod bbox;
 pub mod body;
 pub mod builder;
 pub mod conventions;
-pub mod coordinate_system;
 pub mod error;
 pub mod manager;
 
@@ -32,6 +31,5 @@ pub use conventions::{
     POINT_EQUALITY_TOL, VECTOR_EQUALITY_TOL, points_equal, vectors_equal, vectors_parallel,
     vectors_perpendicular,
 };
-pub use coordinate_system::CoordinateSystem3D;
 pub use error::{BRepError, GenericErrorCode};
 pub use manager::{ImprintOutput, TemporaryBRepManager};
