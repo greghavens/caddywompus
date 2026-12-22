@@ -13,7 +13,7 @@ use cw_sab::{Format, Item, SabFile, Section, Token, Tokenizer, Writer};
 
 /// Rewrites `file` item by item, decoding and re-encoding every token of every record.
 fn rewrite_by_records(file: &SabFile<'_>) -> Vec<u8> {
-    let magic = file.header().magic;
+    let word = file.header().marker_word();
     let mut w = Writer::for_header(file.header()).unwrap();
     for item in file.items() {
         match item.unwrap() {
@@ -21,8 +21,10 @@ fn rewrite_by_records(file: &SabFile<'_>) -> Vec<u8> {
                 let fields = r.fields().map(Result::unwrap);
                 w.record(r.type_name().parts(), fields).unwrap();
             }
-            Item::Marker(m, _) => w.marker(m, magic).unwrap(),
-            Item::End(_) => w.end_marker(magic).unwrap(),
+            Item::Marker(m, _) => w.marker(m, word).unwrap(),
+            Item::Skipped(name, _) => w.raw(name.bytes()),
+            Item::End(_) => w.end_marker(word).unwrap(),
+            Item::Stop(_) => w.raw(file.ignored_tail()),
         }
     }
     w.into_inner()
@@ -30,17 +32,23 @@ fn rewrite_by_records(file: &SabFile<'_>) -> Vec<u8> {
 
 /// Rewrites `file` item by item, copying record bytes.
 fn rewrite_by_items(file: &SabFile<'_>) -> Vec<u8> {
-    let magic = file.header().magic;
+    let word = file.header().marker_word();
     let mut w = Writer::for_header(file.header()).unwrap();
     for item in file.items() {
-        w.item(&item.unwrap(), magic).unwrap();
+        w.item(&item.unwrap(), word).unwrap();
     }
     w.into_inner()
 }
 
 fn tag_name(token: &Token<'_>) -> &'static str {
     match token {
+        Token::Byte(_) => "byte",
+        Token::Char(_) => "char",
+        Token::Short(_) => "short",
         Token::Int(_) => "int",
+        Token::Int64(_) => "int64",
+        Token::Text(_) => "text",
+        Token::ParamPosition(_) => "parameter position",
         Token::Float(_) => "float",
         Token::Double(_) => "double",
         Token::Str(_) => "string",
@@ -142,7 +150,8 @@ fn check_member(m: &Member, totals: &mut Totals) {
         "",
         h.entity_count,
         m.history,
-    );
+    )
+    .unwrap();
     assert_eq!(
         (fresh.version, fresh.flags, fresh.units.to_bits()),
         (h.version, h.flags, h.units.to_bits()),
@@ -172,7 +181,59 @@ fn check_member(m: &Member, totals: &mut Totals) {
     );
 
     // Records: subtype blocks balance, and pointers in entity records stay inside the entity
-    // index space.
+    // index space; entity records before the history section point only below their own
+    // count. In the history records, the `delta_state` pointers stay below the number of
+    // `delta_state` records and the `history_stream` pointers below that of
+    // `history_stream` records.
+    let index = file.index();
+    let mut before = file.entity_record_count();
+    let mut max_pointer = -1i64;
+    for item in file.items() {
+        if let Item::Marker(cw_sab::Marker::BeginHistory, _) = item.unwrap() {
+            before = file
+                .records()
+                .take_while(|r| r.section == Section::Entities)
+                .count();
+            break;
+        }
+    }
+    for r in file.records() {
+        let fields: Vec<_> = r.fields().map(Result::unwrap).collect();
+        let pointers: Vec<i64> = fields
+            .iter()
+            .filter_map(|t| match t {
+                Token::Pointer(p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        max_pointer = max_pointer.max(pointers.iter().copied().max().unwrap_or(-1));
+        let deltas = index.delta_states.len() as i64;
+        let streams = index.history_streams.len() as i64;
+        match r.section {
+            Section::Entities if r.index < before => {
+                assert!(pointers.iter().all(|&p| p < before as i64), "{}", m.name);
+            }
+            Section::HistoryStreams => {
+                assert!(pointers[..3].iter().all(|&p| p < deltas), "{}", m.name);
+                // A history attribute, or null (negative or past the last record).
+                if let Some(target) = index.entity(pointers[3]) {
+                    assert!(target.type_name().is("history-attrib"), "{}", m.name);
+                }
+            }
+            Section::DeltaStates => {
+                assert!(pointers[..4].iter().all(|&p| p < deltas), "{}", m.name);
+                assert!(pointers[4] < streams, "{}", m.name);
+            }
+            Section::Entities => {}
+        }
+    }
+    // The pointer space reaches exactly the last entity record.
+    assert_eq!(
+        max_pointer,
+        file.entity_record_count() as i64 - 1,
+        "{}",
+        m.name
+    );
     for r in file.records() {
         let mut depth = 0i32;
         for token in r.fields() {
@@ -184,7 +245,7 @@ fn check_member(m: &Member, totals: &mut Totals) {
                 }
                 Token::Pointer(p) if r.section == Section::Entities => {
                     assert!(
-                        (-1..file.entity_record_count() as i64).contains(&p),
+                        p < file.entity_record_count() as i64,
                         "{}: record {} points to {p}",
                         m.name,
                         r.index
