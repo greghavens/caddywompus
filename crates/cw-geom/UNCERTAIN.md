@@ -206,9 +206,6 @@ needed and remove the `#[ignore]`.
 29. **`InfiniteLine3D.getData` returns the unit direction** (as the `direction` getter does),
     so `set` with it keeps the line but makes its parameter measure distance. Where:
     `InfiniteLine3D::get_data`. Test: `infinite_line_get_data_direction`.
-30. **Stroke limit**: a circle or circular arc needing more than `2^20` chords for the requested
-    span and tolerance fails with `InvalidTolerance`. Where: `MAX_STROKE_SEGMENTS`. Test:
-    `stroke_limit`.
 
 31. **`asNurbsCurve` of circles, arcs and ellipses** keeps the curve's own parameter range as
     its knot range (segment joints at the curve angles of the joints; a clockwise 2D arc runs
