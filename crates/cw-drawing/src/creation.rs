@@ -1054,12 +1054,7 @@ impl Drawing {
                 self.layout_sheet_metal(&root, &mut used)?;
             } else if g.is_component_sheet_generated {
                 let prefs = self.automation.component_preferences.clone();
-                self.layout_part(
-                    &prefs,
-                    AutoDimensionModelType::Component,
-                    &root,
-                    &mut used,
-                )?;
+                self.layout_part(&prefs, AutoDimensionModelType::Component, &root, &mut used)?;
             }
         } else {
             if g.is_main_assembly_sheet_generated {
@@ -1248,7 +1243,9 @@ mod tests {
             // Top, middle: along Z.
             v.push(bx(at(2.0, k), 6.0, 0.8, t, e, 2.4));
         }
-        for y in [0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 4.95, 5.1, 5.25, 5.4, 5.55, 5.7] {
+        for y in [
+            0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 4.95, 5.1, 5.25, 5.4, 5.55, 5.7,
+        ] {
             // Back, rim: along X.
             v.push(bx(0.5, y, -e, 7.0, t, e));
         }
@@ -1373,7 +1370,10 @@ mod tests {
         let d = create(part(), |i| i.set_units(0).unwrap());
         assert_eq!(zones(&d, d.sheet_ids()[0]), [(-2, 0), (0, -2)]);
         // A 10 x 6 x 2 block: front, right and top.
-        let d = create(model_of("Block", vec![bx(0.0, 0.0, 0.0, 10.0, 6.0, 2.0)]), |_| {});
+        let d = create(
+            model_of("Block", vec![bx(0.0, 0.0, 0.0, 10.0, 6.0, 2.0)]),
+            |_| {},
+        );
         assert_eq!(zones(&d, d.sheet_ids()[0]), [(0, 2), (2, 0)]);
     }
 
@@ -1411,7 +1411,8 @@ mod tests {
             views
                 .iter()
                 .find(|v| {
-                    v.id() != base.id() && (v.center_mm().x - (base.center_mm().x + k * w)).abs() < 1e-6
+                    v.id() != base.id()
+                        && (v.center_mm().x - (base.center_mm().x + k * w)).abs() < 1e-6
                 })
                 .unwrap()
         };
@@ -1548,10 +1549,26 @@ mod tests {
                 ..comp("MotorKit", "MotorKit:1", 1)
             };
             StaticModel::new("Root")
-                .with_body(ModelBody::new("a", "Plate", bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0)))
-                .with_body(ModelBody::new("b", "Housing", bx(7.0, 0.0, 0.0, 3.0, 3.0, 3.0)))
-                .with_body(ModelBody::new("c", "Shaft", bx(11.0, 0.0, 0.0, 1.0, 1.0, 5.0)))
-                .with_body(ModelBody::new("d", "Spacer", bx(13.0, 0.0, 0.0, 2.0, 2.0, 0.5)))
+                .with_body(ModelBody::new(
+                    "a",
+                    "Plate",
+                    bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0),
+                ))
+                .with_body(ModelBody::new(
+                    "b",
+                    "Housing",
+                    bx(7.0, 0.0, 0.0, 3.0, 3.0, 3.0),
+                ))
+                .with_body(ModelBody::new(
+                    "c",
+                    "Shaft",
+                    bx(11.0, 0.0, 0.0, 1.0, 1.0, 5.0),
+                ))
+                .with_body(ModelBody::new(
+                    "d",
+                    "Spacer",
+                    bx(13.0, 0.0, 0.0, 2.0, 2.0, 0.5),
+                ))
                 .with_component(comp("Plate", "Plate:1", 1))
                 .with_component(linked)
                 .with_component(comp("Housing", "Housing:1", 2))
@@ -1570,7 +1587,13 @@ mod tests {
         assert_eq!(
             names(&d),
             [
-                "Root", "Root_2", "Plate", "MotorKit", "MotorKit_2", "Housing", "Shaft",
+                "Root",
+                "Root_2",
+                "Plate",
+                "MotorKit",
+                "MotorKit_2",
+                "Housing",
+                "Shaft",
                 "Spacer"
             ]
         );
@@ -1581,8 +1604,16 @@ mod tests {
                 ..comp("Scan", "Scan:1", 1)
             };
             StaticModel::new("Root")
-                .with_body(ModelBody::new("a", "Plate", bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0)))
-                .with_body(ModelBody::new("s", "Scan", bx(7.0, 0.0, 0.0, 2.0, 2.0, 2.0)))
+                .with_body(ModelBody::new(
+                    "a",
+                    "Plate",
+                    bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0),
+                ))
+                .with_body(ModelBody::new(
+                    "s",
+                    "Scan",
+                    bx(7.0, 0.0, 0.0, 2.0, 2.0, 2.0),
+                ))
                 .with_component(comp("Plate", "Plate:1", 1))
                 .with_component(mesh)
         };
@@ -1623,7 +1654,11 @@ mod tests {
         assert!(root(&d, d.sheet_ids()[0]).breaks().is_empty());
         // The main assembly's isometric sheet runs no automatic step: never broken.
         let asm = StaticModel::new("Asm")
-            .with_body(ModelBody::new("b", "Bar", bx(0.0, 0.0, 0.0, 40.0, 4.0, 2.0)))
+            .with_body(ModelBody::new(
+                "b",
+                "Bar",
+                bx(0.0, 0.0, 0.0, 40.0, 4.0, 2.0),
+            ))
             .with_component(comp("Bar", "Bar:1", 1));
         let d = create(asm, |_| {});
         assert!(root(&d, sheet_named(&d, "Asm")).breaks().is_empty());
@@ -1713,7 +1748,13 @@ mod tests {
             .unwrap();
         assert!(iso.parent().is_none() && iso.breaks().is_empty());
         assert!(sheet.content.dimensions.iter().all(|x| x.view != iso.id()));
-        assert!(sheet.content.dimensions.iter().any(|x| x.view == root(&d, fp).id()));
+        assert!(
+            sheet
+                .content
+                .dimensions
+                .iter()
+                .any(|x| x.view == root(&d, fp).id())
+        );
         assert!(iso.center_mm().x > root(&d, fp).center_mm().x);
         assert!(iso.center_mm().y > root(&d, fp).center_mm().y);
     }
@@ -1825,7 +1866,11 @@ mod tests {
             false,
         );
         let base = root(&d, s);
-        assert!(base.effective_scale() < first, "{} {first}", base.effective_scale());
+        assert!(
+            base.effective_scale() < first,
+            "{} {first}",
+            base.effective_scale()
+        );
         assert!(d.sheet_views_fit(s).unwrap());
         let boxes: Vec<(Point2, Point2)> = sh
             .content
@@ -1833,8 +1878,12 @@ mod tests {
             .iter()
             .filter_map(crate::view::View::extent_mm)
             .collect();
-        let lo = boxes.iter().fold(boxes[0].0, |a, b| Point2::new(a.x.min(b.0.x), a.y.min(b.0.y)));
-        let hi = boxes.iter().fold(boxes[0].1, |a, b| Point2::new(a.x.max(b.1.x), a.y.max(b.1.y)));
+        let lo = boxes.iter().fold(boxes[0].0, |a, b| {
+            Point2::new(a.x.min(b.0.x), a.y.min(b.0.y))
+        });
+        let hi = boxes.iter().fold(boxes[0].1, |a, b| {
+            Point2::new(a.x.max(b.1.x), a.y.max(b.1.y))
+        });
         // The final nest found a place: the group is clear of the title block.
         let def = d.sheet_title_block(s).unwrap().unwrap();
         let o = d.title_block_origin(s, def).unwrap();
@@ -1942,7 +1991,11 @@ mod tests {
         let model = StaticModel::new("Asm")
             .with_body(ModelBody::new("p1", "P1", bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0)))
             .with_body(ModelBody::new("p2", "P2", bx(8.0, 0.0, 0.0, 3.0, 2.0, 1.0)))
-            .with_body(ModelBody::new("sm", "SM", bx(12.0, 0.0, 0.0, 4.0, 4.0, 0.2)))
+            .with_body(ModelBody::new(
+                "sm",
+                "SM",
+                bx(12.0, 0.0, 0.0, 4.0, 4.0, 0.2),
+            ))
             .with_component(comp("P1", "P1:1", 1))
             .with_component(comp("P2", "P2:1", 1))
             .with_component(comp("SM", "SM:1", 1))
@@ -1969,7 +2022,11 @@ mod tests {
         let mut t = create(part(), |_| {});
         let (dir, file) = template_from(&mut t, "no-parts");
         let nested = StaticModel::new("Root")
-            .with_body(ModelBody::new("x", "PartX", bx(0.0, 0.0, 0.0, 2.0, 2.0, 2.0)))
+            .with_body(ModelBody::new(
+                "x",
+                "PartX",
+                bx(0.0, 0.0, 0.0, 2.0, 2.0, 2.0),
+            ))
             .with_component(comp("SubA", "SubA:1", 1))
             .with_component(comp("PartX", "PartX:1", 2));
         let d = manual(&file, nested.clone()).drawing;
@@ -1995,7 +2052,11 @@ mod tests {
                     "Cover",
                     bx(8.0, 0.0, 0.0, 3.0, 3.0, 1.0),
                 ))
-                .with_body(ModelBody::new("k", "Knob", bx(12.0, 0.0, 0.0, 1.0, 1.0, 1.0)))
+                .with_body(ModelBody::new(
+                    "k",
+                    "Knob",
+                    bx(12.0, 0.0, 0.0, 1.0, 1.0, 1.0),
+                ))
                 .with_component(comp("Bracket", "Bracket:1", 1))
                 .with_component(comp("Cover", "Cover:1", 1))
                 .with_component(comp("Lid", "Lid:1", 1))
@@ -2019,12 +2080,7 @@ mod tests {
         );
         let (dir, file) = template_from(&mut t, "assembly");
         let d = manual(&file, target()).drawing;
-        assert_eq!(
-            names(&d),
-            [
-                "Machine", "Lid", "Machine_2", "Lid_2", "Cover"
-            ]
-        );
+        assert_eq!(names(&d), ["Machine", "Lid", "Machine_2", "Lid_2", "Cover"]);
         assert_eq!(root(&d, sheet_named(&d, "Machine_2")).components, None);
         assert_eq!(
             d.view_model_type(root(&d, sheet_named(&d, "Machine_2")).id())
@@ -2058,7 +2114,11 @@ mod tests {
     fn mixed_template_sheets_stay_as_they_are() {
         // A sheet with an assembly view and a component view is untyped: kept, not repeated.
         let asm = StaticModel::new("Asm")
-            .with_body(ModelBody::new("a", "Base", bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0)))
+            .with_body(ModelBody::new(
+                "a",
+                "Base",
+                bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0),
+            ))
             .with_component(comp("Base", "Base:1", 1));
         let mut t = create(asm.clone(), |_| {});
         let ortho = t.sheet_ids()[1];
