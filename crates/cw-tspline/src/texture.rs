@@ -505,7 +505,7 @@ impl TextureMapControl {
             if frame.is_equal_to(&Matrix4::IDENTITY) {
                 frame = axis_frame(axis);
             }
-            r = r * frame;
+            r *= frame;
         }
         let mut result = frame * r;
         let translation = result.translation();
