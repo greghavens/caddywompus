@@ -83,7 +83,7 @@ pub enum SolveErrorCode {
     NullSystem,
     /// A constraint or body handle does not exist.
     InvalidHandle,
-    /// A non-finite value reached the numerical core (N2: kept distinct from
+    /// A non-finite value reached the numerical core (kept distinct from
     /// NonConvergent and from a legitimate rank-deficient result).
     Numerical,
 }
@@ -102,7 +102,7 @@ impl SolveErrorCode {
         }
     }
 
-    /// String key of the observable failure class (F8: the crate's `error_key` accessor
+    /// String key of the observable failure class (the crate's `error_key` accessor
     /// returns this string; the keys are the crate-assigned class names, and parity with
     /// the reference keys is unverified, U-SOL-3).
     #[must_use]
@@ -191,7 +191,7 @@ impl SketchSolveBridge {
         self.error_code.as_i32()
     }
 
-    /// The typed failure class of the last recorded error (P-F8: the bridge exposed
+    /// The typed failure class of the last recorded error (the bridge exposed
     /// only the numeric view; the crate's error classes are observable through this
     /// accessor — the numeric code stays the protocol-facing one).
     #[must_use]
@@ -291,7 +291,7 @@ impl SketchSolveBridge {
     }
 
     /// Drags a body to the target pose while the rest of the system follows.
-    /// The code and the message are always updated together (F8: the drag path used to
+    /// The code and the message are always updated together (the drag path used to
     /// update the code and leave the message stale).
     pub fn drag(&mut self, body: usize, target: (f64, f64, f64)) -> bool {
         match self.system.drag(body, target) {
@@ -307,7 +307,7 @@ impl SketchSolveBridge {
         self.error_code == SolveErrorCode::Ok
     }
 
-    /// String-valued diagnostic: the key of the observable failure class (F8 — a
+    /// String-valued diagnostic: the key of the observable failure class (a
     /// string-returning error accessor; keys are crate-assigned, U-SOL-3).
     #[must_use]
     pub fn error_key(&self) -> &'static str {
@@ -334,7 +334,7 @@ impl SketchSolveBridge {
     }
 
     /// The quick fully-constrained check with an explicit exclusion set of constraint
-    /// handle ids (F7). Excluded constraints are
+    /// handle ids. Excluded constraints are
     /// dropped BEFORE
     /// the Jacobian is formed, so they contribute no rows.
     #[must_use]
@@ -643,7 +643,7 @@ mod tests {
 
     #[test]
     fn constraint_overload_has_its_own_entered_transition() {
-        // F5: the subset path has its own recorded phase sequence — entry,
+        // The subset path has its own recorded phase sequence — entry,
         // entered, then the (0,0,0) terminus — with no abort-boundary re-set, and
         // every exit of this entry ends at the (0,0,0) phase.
         let mut s = solver_with_distance(10.0);
@@ -723,7 +723,7 @@ mod tests {
             })
             .unwrap();
         assert!(s.verify_fully_constrained());
-        // The quick check agrees on this configuration: since P-F7 both checks are
+        // The quick check agrees on this configuration: both checks are
         // rank-based over the same Jacobian and the same numerical-rank policy
         // ("every body retains no motion" <=> "full column rank"), so they agree by
         // construction.
