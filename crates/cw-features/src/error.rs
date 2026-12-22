@@ -13,8 +13,9 @@
 //! record has code 3 and the new code is not 3, the code-3 record is kept — so an inner
 //! setter's code-3 failure survives an outer member's own internal code-2 error.
 //!
-//! The message wording below is the product diagnostic; the exact English literals of the
-//! original are a harness capture item (registered in `UNCERTAIN.md`).
+//! The stored description is the failure's message verbatim (no code prefix, no source
+//! location). Code-2 sites use the `InternalValidationError : <condition>` shape; code-3
+//! sites carry a short sentence naming the bad argument or state. The wording is our own.
 
 use std::cell::{Cell, RefCell};
 
@@ -297,8 +298,8 @@ impl FeatureError {
         }
     }
 
-    /// The English diagnostic. The exact literals of the original are a capture item
-    /// (`UNCERTAIN.md`); the codes and failing conditions are settled.
+    /// The English diagnostic, in our own wording. Code-2 failures carry the
+    /// `InternalValidationError : <condition>` shape.
     #[must_use]
     pub fn message(&self) -> String {
         match self {
