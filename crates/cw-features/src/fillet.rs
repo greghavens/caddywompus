@@ -10,7 +10,7 @@
 //! - [`FilletEdgeSetInput`] and its four kinds (§7.3–7.4): the settled continuity
 //!   setter (accepts exactly Tangent/Curvature), the tangency-weight setter (rejects
 //!   only null), the variable-radius `setMidRadii` sorted insert (the off-by-one of
-//!   `FUN_18059dfd0`, m-z §16.4) and the string-position code-100 comparison;
+//!   the reference's insert, m-z §16.4) and the string-position code-100 comparison;
 //! - [`FilletState`]: the per-feature stored state (edge sets with their §24.6
 //!   parameters, full-round face sets, rule settings);
 //! - [`FilletFeature`] / [`FilletFeatures`]: the typed handle and collection.
@@ -69,7 +69,7 @@ impl FilletFeatureTypes {
 
 /// `SurfaceContinuityTypes` (§2): the blend continuity of an edge set. The input
 /// setter accepts exactly Tangent (1) and Curvature (2) and rejects Connected (0)
-/// and everything else with code 3 (`FUN_18042d9b0`, §7.4); it does **not** check
+/// and everything else with code 3 (§7.4); it does **not** check
 /// the edge-set kind (Curvature is stored on an asymmetric input too, U-FI6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(i32)]
@@ -152,7 +152,7 @@ impl RuleFilletTopologyTypes {
     }
 
     /// Builds the enum from the raw API integer; the setter accepts only 0, 1, 2 and
-    /// fails with code 3 otherwise (m-z §9.6, setter `18050c710`).
+    /// fails with code 3 otherwise (m-z §9.6).
     #[must_use]
     pub const fn from_api_value(value: i32) -> Option<Self> {
         match value {
@@ -203,8 +203,8 @@ pub enum FilletEdgeSetKind {
 // ---------------------------------------------------------------------------
 
 /// The sorted-insert comparison value of a position (`ValueInput`): a real reads as
-/// itself; a string raises the code-100 `ClassSpecificError` (`realValue_raw` @
-/// `1800d1010`, m-z §16.4) and reads as its initial `-1.0`, so it orders ahead of
+/// itself; a string raises the code-100 `ClassSpecificError` (m-z §16.4) and
+/// reads as its initial `-1.0`, so it orders ahead of
 /// every real position.
 fn position_order_value(pos: &ValueInput) -> f64 {
     match pos {
@@ -213,7 +213,7 @@ fn position_order_value(pos: &ValueInput) -> f64 {
     }
 }
 
-/// The sorted-insert helper `FUN_18059dfd0` (m-z §16.4), shared by `setMidRadii`
+/// The sorted-insert helper (m-z §16.4), shared by `setMidRadii`
 /// and the feature's `addMidPosition`. The first pair is appended; a later pair is
 /// inserted just before the first stored position whose value is not smaller than
 /// the new one (a duplicate goes before its equal). **Off-by-one (settled):** when
@@ -337,8 +337,8 @@ impl FilletEdgeSetInput {
     }
 
     /// `continuity` (set, §7.4): accepts exactly Tangent (1) and Curvature (2);
-    /// Connected (0) and every other value fail with code 3
-    /// (`FUN_18042d9b0`). No edge-set-kind check: Curvature is stored on an
+    /// Connected (0) and every other value fail with code 3.
+    /// No edge-set-kind check: Curvature is stored on an
     /// asymmetric input too (U-FI6).
     pub fn set_continuity(&mut self, value: SurfaceContinuityTypes) -> Result<(), FeatureError> {
         match value {
@@ -483,7 +483,7 @@ impl FilletEdgeSetInput {
         &self.mid_positions
     }
 
-    /// `setMidRadii(radii, positions)` (VariableRadius, m-z §16.4, `18059e7f0`):
+    /// `setMidRadii(radii, positions)` (VariableRadius, m-z §16.4):
     /// null **or empty** radii fails with code 3, then the same for positions, then
     /// a length mismatch fails with code 3 (nothing changes). Otherwise the stored
     /// lists are cleared and the pairs are added one by one, in array order, with
@@ -853,7 +853,7 @@ pub struct RuleFilletState {
 
 impl RuleFilletState {
     /// A fresh rule state: AllEdges, constant radius, no data (the input
-    /// constructor `180509e90` shape).
+    /// constructor's shape).
     fn new() -> Self {
         Self {
             rule_type: RuleFilletRuleTypes::default(),
@@ -1162,7 +1162,7 @@ impl FilletEdgeSetInputs {
 #[derive(Clone, Debug)]
 pub struct FilletFeatureInput {
     edge_set_inputs: FilletEdgeSetInputs,
-    // U-FI3: default **true** (ctor `180437160` initializes it to 1).
+    // U-FI3: default **true** (the constructor initializes it to true).
     is_rolling_ball_corner: bool,
     // Retired legacy flags (§7.2): isG2 default false, isTangentChain default true.
     legacy_is_g2: bool,
@@ -1293,7 +1293,7 @@ impl FullRoundFilletFeatureInput {
 }
 
 /// `RuleFilletFeatureInput` (m-z §9.6): created from the `FilletFeatures` side; the
-/// constructor (`180509e90`) zeroes `topologyType` and `isRollingBallCorner` and
+/// constructor zeroes `topologyType` and `isRollingBallCorner` and
 /// starts `ruleType` at `AllEdges` (0). `radius` and both asymmetric offsets start
 /// null and their getters return null without an error.
 #[derive(Clone, Debug)]
@@ -1396,7 +1396,7 @@ impl RuleFilletFeatureInput {
     }
 
     /// `topologyType` (get/set, m-z §9.6): the setter accepts only 0, 1 or 2 and
-    /// fails with code 3 otherwise (`18050c710`).
+    /// fails with code 3 otherwise.
     #[must_use]
     pub const fn topology_type(&self) -> RuleFilletTopologyTypes {
         self.topology_type
@@ -1912,8 +1912,8 @@ impl FilletEdgeSet {
 
     /// m-z §16.3 `addMidPosition(position, radius)` **[RB]** (variable-radius
     /// sets only): null position or radius fails code 3; the gate runs; an index
-    /// past the edge-set list or a non-variable set fails code 2 (the helper
-    /// `FUN_180437850`); the pair is stored by the sorted-insert helper (the
+    /// past the edge-set list or a non-variable set fails code 2 (the edge-set
+    /// lookup); the pair is stored by the sorted-insert helper (the
     /// settled off-by-one); **no range or duplicate check** at the API layer.
     /// The model allocates the new point's `MidRadius`/`MidParams` parameters
     /// (UNCERTAIN.md CF-45: the edit-path parameter allocation is registered).
@@ -1961,7 +1961,7 @@ impl FilletEdgeSet {
             ));
         };
         // The sorted insert with the shared helper: a string position raises the
-        // code-100 record (realValue_raw) and orders as -1.0 (m-z §16.4).
+        // code-100 record and orders as -1.0 (m-z §16.4).
         let insert_at =
             sorted_insert_mid(&mut set.mid_positions, &mut set.mid_radii, position, radius);
         set.mid_radius_params.insert(insert_at, radius_pid);
@@ -2063,7 +2063,7 @@ impl RuleFilletState {
     }
 
     /// m-z §9.6 `topologyType` (set **[RB]**): the typed enum covers exactly the
-    /// accepted values 0, 1, 2 (the raw setter `18050c710` rejects others with
+    /// accepted values 0, 1, 2 (the raw setter rejects others with
     /// code 3 — [`RuleFilletTopologyTypes::from_api_value`] reports that).
     pub fn set_topology_type(
         comp: &mut Component,
@@ -2080,8 +2080,7 @@ impl RuleFilletState {
     }
 
     /// m-z §9.6 `setByAllEdges(facesOrFeatures)` **[RB]**: switches `ruleType` to
-    /// AllEdges (the header states no rollTo requirement, but the gate runs —
-    /// `18050e700`).
+    /// AllEdges (the header states no rollTo requirement, but the gate runs).
     pub fn set_by_all_edges(
         comp: &mut Component,
         feature: FeatureId,
@@ -2098,7 +2097,7 @@ impl RuleFilletState {
     }
 
     /// m-z §9.6 `setByBetweenFacesOrFeatures(one, two)` **[RB]**: switches
-    /// `ruleType` to BetweenFacesOrFeatures (`18050e940`).
+    /// `ruleType` to BetweenFacesOrFeatures.
     pub fn set_by_between_faces_or_features(
         comp: &mut Component,
         feature: FeatureId,
@@ -2427,7 +2426,7 @@ impl<'a> FilletFeatures<'a> {
         FullRoundFilletFeatureInput::new()
     }
 
-    /// §7.1 `createRuleFilletInput()` (m-z §9.6: `18043b2d0` only constructs it).
+    /// §7.1 `createRuleFilletInput()` (m-z §9.6: it only constructs it).
     pub fn create_rule_fillet_input() -> RuleFilletFeatureInput {
         RuleFilletFeatureInput::new()
     }
