@@ -125,21 +125,25 @@ fn check_member(m: &Member, totals: &mut Totals) {
     // recovered ordinary bodies (.smb) store 10.0. Registry-backed relationships (the native
     // save-path sites are recorded in the registry): history bodies store the writing kernel's
     // minor version × 10.0 and ordinary bodies 10.0.
-    // `history_units`'s coarse 226/227-era rule gives 30.0 for 229.10 and is not the stored
-    // contract.
-    let units = if m.history {
-        let version = h.kernel_version.as_str().unwrap_or("");
-        let minor = version
-            .split(' ')
-            .nth(1)
-            .and_then(|v| v.split('.').nth(1))
-            .and_then(|part| part.parse::<f64>().ok())
-            .unwrap_or(0.0);
-        minor * 10.0
-    } else {
-        10.0
-    };
-    assert_eq!(h.units, units, "{}", m.name);
+    // `history_units`'s rule (`227.2.x`→20.0, else→30.0) gives 30.0 for this kernel and is
+    // not the stored contract.
+    // Scoped to the recovered kernel: a valid member from another kernel may store another
+    // units value without failing the lossless round trip.
+    if recovered_kernel {
+        let units = if m.history {
+            let version = h.kernel_version.as_str().unwrap_or("");
+            let minor = version
+                .split(' ')
+                .nth(1)
+                .and_then(|v| v.split('.').nth(1))
+                .and_then(|part| part.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            minor * 10.0
+        } else {
+            10.0
+        };
+        assert_eq!(h.units, units, "{}", m.name);
+    }
     // full_version folds the revision in, so it carries the same kernel scope.
     if recovered_kernel {
         assert_eq!(h.full_version(), h.version * 100 + 1);

@@ -52,8 +52,8 @@ against Fusion.
    sites are in the registry, together with the writer's exact cutoffs and the reader's
    accepted-tag set.
    The crate diverges three ways: its long form is tag 0x12 + u32 length, a different tag
-   from the kernel's tag-9 string form; its thresholds are ≤255/≤65,535 rather than the
-   native cutoffs (in the registry); and its reader returns `UnknownTag(9)` for the native
+   from the kernel's tag-9 string form; its thresholds are ≤255 for the 1-byte form and
+   ≤65,535 for the 2-byte form; and its reader returns `UnknownTag(9)` for the native
    tag-9 form. Pin stays ignored with the settled divergence recorded.
 5. **Index space of history records.** Records between the history markers are numbered from 0
    on their own; the records after the history section continue the numbering of those before
