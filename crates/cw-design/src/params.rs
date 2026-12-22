@@ -153,17 +153,6 @@ impl ParamStore {
         })
     }
 
-    /// The parameter indices that depend on `index`, transitively.
-    pub fn transitive_dependents(&self, index: u64) -> Vec<u64> {
-        self.records.get(&index).map_or_else(Vec::new, |r| {
-            self.table
-                .transitive_dependents(r.table_id)
-                .into_iter()
-                .filter_map(|id| self.index_of(id))
-                .collect()
-        })
-    }
-
     /// Whether nothing references `index`.
     pub fn is_unreferenced(&self, index: u64) -> bool {
         self.records
