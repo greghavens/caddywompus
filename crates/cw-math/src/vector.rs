@@ -536,7 +536,7 @@ impl Vector3 {
     /// not normalised) — the raw-component choice is cw-math's (UNCERTAIN.md item 13). The
     /// Fusion comparison covers only the returned antiparallel rotation: for antiparallel
     /// vectors the reference rotation is a π rotation about an arbitrary perpendicular of
-    /// `from` (details in the review registry).
+    /// `from`.
     #[inline]
     #[must_use]
     pub fn arbitrary_perpendicular(self) -> Vector3 {
