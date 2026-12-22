@@ -232,8 +232,11 @@ fn parse_member(name: &str, data: &[u8], members: &[(String, Vec<u8>)]) {
             }
         }
         f if f.ends_with(".png") => exercise_png(data),
-        f if f.ends_with(".smb") || f.ends_with(".smbh") => {
-            let _ = cw_f3d::blob::parse_body(data);
+        f if f.ends_with(".smb") => {
+            let _ = cw_f3d::blob::parse_body(data, cw_f3d::blob::BlobKind::Body);
+        }
+        f if f.ends_with(".smbh") => {
+            let _ = cw_f3d::blob::parse_body(data, cw_f3d::blob::BlobKind::BodyHistory);
         }
         _ => {}
     }
