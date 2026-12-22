@@ -452,30 +452,59 @@ impl RectangularPatternConstraint {
 }
 
 /// The instance count of a real quantity (§22.4): `v ≥ 1.0` gives `ceil(v)` (2.5 → 3);
-/// below 1, non-finite or an unevaluable expression all fail (the callers map to code 3).
+/// below 1, non-finite, an unevaluable expression or a count above
+/// [`MAX_PATTERN_AXIS_COUNT`] all fail (the callers map to code 3). The bound is checked on
+/// the float before the conversion, so a huge finite quantity never saturates to
+/// `usize::MAX`.
 fn instance_count(v: f64) -> Option<usize> {
-    if v.is_finite() && v >= 1.0 {
+    if v.is_finite() && v >= 1.0 && v.ceil() <= MAX_PATTERN_AXIS_COUNT as f64 {
         Some(v.ceil() as usize)
     } else {
         None
     }
 }
 
-/// The offsets of one pattern axis (§22.6/§22.4): non-symmetric `{0 .. n−1} · step`;
-/// symmetric `−floor((n−1)/2)` consecutive steps (n = 3 → {−1, 0, +1}; n = 4 →
-/// {−1, 0, +1, +2}).
-fn axis_offsets(count: usize, step: f64, symmetric: bool) -> Vec<f64> {
+/// The step multipliers of one pattern axis (§22.6/§22.4): non-symmetric `0 .. n−1`;
+/// symmetric `−floor((n−1)/2)` and the following consecutive integers (n = 3 →
+/// {−1, 0, +1}; n = 4 → {−1, 0, +1, +2}). Every set contains 0, the original's position.
+fn axis_multipliers(count: usize, symmetric: bool) -> Vec<i64> {
+    let count = i64::try_from(count).unwrap_or(i64::MAX);
     let start = if symmetric {
-        -(((count.saturating_sub(1)) as f64) / 2.0).floor()
+        -(count.saturating_sub(1) / 2)
     } else {
-        0.0
+        0
     };
-    (0..count).map(|k| (start + k as f64) * step).collect()
+    (0..count).map(|k| start + k).collect()
 }
 
-/// The grid cells in creation/suppression order: a row-major scan (outer = axis-two
-/// offsets, inner = axis-one offsets) skipping the (0, 0) cell (§12.1 suppression rule,
-/// §22.6). Returns `(offset_one, offset_two)` pairs.
+/// The offsets of one pattern axis: the multipliers of [`axis_multipliers`] times `step`.
+fn axis_offsets(count: usize, step: f64, symmetric: bool) -> Vec<f64> {
+    axis_multipliers(count, symmetric)
+        .into_iter()
+        .map(|k| k as f64 * step)
+        .collect()
+}
+
+/// The grid cells in creation/suppression order: a row-major scan (outer = axis two,
+/// inner = axis one) skipping the original's cell (§12.1 suppression rule, §22.6). Returns
+/// `(multiplier_one, multiplier_two)` pairs. Callers bound the grid with [`mask_len`]
+/// first.
+fn grid_cells(q1: usize, q2: usize, symmetric1: bool, symmetric2: bool) -> Vec<(i64, i64)> {
+    let m1 = axis_multipliers(q1, symmetric1);
+    let m2 = axis_multipliers(q2, symmetric2);
+    let mut cells = Vec::with_capacity(q1.saturating_mul(q2).saturating_sub(1));
+    for &k2 in &m2 {
+        for &k1 in &m1 {
+            if k1 == 0 && k2 == 0 {
+                continue;
+            }
+            cells.push((k1, k2));
+        }
+    }
+    cells
+}
+
+/// The grid cells as `(offset_one, offset_two)` pairs for the given steps.
 fn pattern_cells(
     q1: usize,
     q2: usize,
@@ -484,18 +513,10 @@ fn pattern_cells(
     symmetric1: bool,
     symmetric2: bool,
 ) -> Vec<(f64, f64)> {
-    let offs1 = axis_offsets(q1, step1, symmetric1);
-    let offs2 = axis_offsets(q2, step2, symmetric2);
-    let mut cells = Vec::with_capacity(q1.saturating_mul(q2).saturating_sub(1));
-    for &o2 in &offs2 {
-        for &o1 in &offs1 {
-            if o1 == 0.0 && o2 == 0.0 {
-                continue;
-            }
-            cells.push((o1, o2));
-        }
-    }
-    cells
+    grid_cells(q1, q2, symmetric1, symmetric2)
+        .into_iter()
+        .map(|(k1, k2)| (k1 as f64 * step1, k2 as f64 * step2))
+        .collect()
 }
 
 /// Translate one entity by `delta` with fresh flags (the mirror precedent: copies get
