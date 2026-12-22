@@ -241,11 +241,7 @@ impl ScaleFeatureInput {
         let x = x.ok_or(FeatureError::NullArgument("xScale"))?;
         let y = y.ok_or(FeatureError::NullArgument("yScale"))?;
         let z = z.ok_or(FeatureError::NullArgument("zScale"))?;
-        if self
-            .input_entities
-            .iter()
-            .any(|e| e.blocks_non_uniform())
-        {
+        if self.input_entities.iter().any(|e| e.blocks_non_uniform()) {
             return Ok(false);
         }
         self.axis_factors = Some([x, y, z]);
@@ -476,10 +472,7 @@ fn check_scale_input(comp: &Component, input: &ScaleFeatureInput) -> Result<(), 
         .collect();
     comp.check_occurrence_inputs(&occurrences)?;
     if comp.is_parametric_component()
-        && input
-            .input_entities
-            .iter()
-            .any(|e| !e.parametric_allowed())
+        && input.input_entities.iter().any(|e| !e.parametric_allowed())
     {
         return Err(FeatureError::InvalidArgument("inputEntities"));
     }
@@ -551,12 +544,9 @@ fn create_scale(
         )
     };
     let id = comp.add_feature_with_roles(FeatureClass::Scale, roles);
-    let params: Vec<ParamId> = comp
-        .feature(id)
-        .map(|f| f.parameters().to_vec())
-        .ok_or(FeatureError::InternalValidation(
-            "the fresh scale feature is not live",
-        ))?;
+    let params: Vec<ParamId> = comp.feature(id).map(|f| f.parameters().to_vec()).ok_or(
+        FeatureError::InternalValidation("the fresh scale feature is not live"),
+    )?;
     for (pid, value) in params.iter().zip(values) {
         if let Some(param) = comp.param_mut(*pid) {
             param.set_expression(&value_text(value));
@@ -872,10 +862,12 @@ pub fn compute_scale(comp: &Component, feature: FeatureId) -> Result<ScaleComput
             _ => None,
         })
         .collect();
-    let others = state
-        .input_entities
-        .iter()
-        .any(|e| matches!(e, ScaleInputEntity::Sketch(_) | ScaleInputEntity::TSplineBody(_)));
+    let others = state.input_entities.iter().any(|e| {
+        matches!(
+            e,
+            ScaleInputEntity::Sketch(_) | ScaleInputEntity::TSplineBody(_)
+        )
+    });
     if resolving.is_empty() && !others {
         return Err(FeatureError::RequestFailed("NO_TARGET_BODY"));
     }
@@ -1044,10 +1036,7 @@ mod tests {
             input.set_point(None),
             Err(FeatureError::NullArgument("point"))
         ));
-        for blocked in [
-            ScaleInputEntity::Sketch(3),
-            ScaleInputEntity::RootComponent,
-        ] {
+        for blocked in [ScaleInputEntity::Sketch(3), ScaleInputEntity::RootComponent] {
             input.set_input_entities(Some(vec![blocked])).unwrap();
             assert!(!input.set_to_non_uniform(r(2.0), r(3.0), r(4.0)).unwrap());
         }
@@ -1156,7 +1145,12 @@ mod tests {
         let mut comp = Component::new();
         let body = box_body(&mut comp);
         let vertex = comp.body_geometry(body).unwrap().vertices()[0];
-        let at = comp.body_geometry(body).unwrap().vertex(vertex).unwrap().point;
+        let at = comp
+            .body_geometry(body)
+            .unwrap()
+            .vertex(vertex)
+            .unwrap()
+            .point;
         let point = ScalePoint::BRepVertex { body, vertex };
         assert_eq!(point.position(&comp), Some(at));
         let missing = ScalePoint::BRepVertex {
@@ -1290,7 +1284,10 @@ mod tests {
             )
             .unwrap()
         );
-        assert_eq!(ScaleFeature::new(&comp, id).input_entities(), body.as_slice());
+        assert_eq!(
+            ScaleFeature::new(&comp, id).input_entities(),
+            body.as_slice()
+        );
         assert!(ScaleFeature::set_to_uniform(&mut comp, id, r(1.0)).unwrap());
         assert!(
             ScaleFeature::set_input_entities(
