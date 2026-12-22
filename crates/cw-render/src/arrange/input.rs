@@ -90,18 +90,13 @@ impl ArrangeDefinitionInput {
         Ok(self.global_rotation)
     }
 
-    /// `globalRotation` (set, 2D). `GlobalArrangeRotationType` names the global setting
-    /// itself and is refused here (`UNCERTAIN.md` U-ARR-3).
+    /// `globalRotation` (set, 2D). Every value is accepted; `GlobalArrangeRotationType` leaves
+    /// the components that defer to the global setting without any rotation.
     ///
     /// # Errors
-    /// Code 3 on a 3D definition or for the global rotation type.
+    /// Code 3 on a 3D definition.
     pub fn set_global_rotation(&mut self, rotation: ArrangeRotationType) -> ApiResult<()> {
         self.require_2d()?;
-        if rotation == ArrangeRotationType::Global {
-            return Err(ApiError::bad_call(
-                "the global rotation cannot refer to itself",
-            ));
-        }
         self.global_rotation = rotation;
         Ok(())
     }

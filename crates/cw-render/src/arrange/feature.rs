@@ -287,19 +287,14 @@ impl ArrangeFeature {
         Ok(self.settings_2d)
     }
 
-    /// `Arrange2DDefinition.globalRotation` (set); recomputes. The global type itself is
-    /// refused as on the input (`UNCERTAIN.md` U-ARR-3).
+    /// `Arrange2DDefinition.globalRotation` (set); recomputes. Every value is accepted, the
+    /// global type included.
     ///
     /// # Errors
-    /// Code 3 when not rolled back, for a 3D feature, or for the global type.
+    /// Code 3 when not rolled back or for a 3D feature.
     pub fn set_global_rotation(&mut self, rotation: ArrangeRotationType) -> ApiResult<()> {
         self.require_rolled_back()?;
         self.require_2d()?;
-        if rotation == ArrangeRotationType::Global {
-            return Err(ApiError::bad_call(
-                "the global rotation cannot refer to itself",
-            ));
-        }
         self.settings_2d.global_rotation = rotation;
         self.recompute_pending = true;
         Ok(())
