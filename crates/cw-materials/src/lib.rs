@@ -17,11 +17,11 @@
 //! assert_ne!(hash, cw_materials::checksum::checksum(b"some stored segment beyts"));
 //! ```
 
-pub mod matlib;
 pub mod atom;
 pub mod checksum;
 pub mod document;
 pub mod error;
+pub mod matlib;
 pub mod migrator;
 pub mod model;
 pub mod physical;
