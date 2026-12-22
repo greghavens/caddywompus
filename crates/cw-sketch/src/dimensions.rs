@@ -81,7 +81,7 @@ pub enum DimensionKind {
     },
     /// `SketchOffsetCurvesDimension`: created automatically by the offset creators (§13.2:
     /// it has no creator of its own). `offset_constraint` is the index into the sketch's offset
-    /// store (offsets are append-only, so the index is stable).
+    /// store; retiring an offset renumbers the later dimensions, so the index stays valid.
     OffsetCurves { offset_constraint: usize },
     /// `SketchTangentDistanceDimension`: `entity_one` is a SketchPoint, SketchLine,
     /// SketchCircle or SketchArc; `entity_two` is a SketchCircle or SketchArc. The creation
