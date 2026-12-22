@@ -494,6 +494,7 @@ impl Drawing {
         for id in ids {
             self.regenerate_view(id)?;
         }
+        self.refresh_dimension_values();
         Ok(())
     }
 
