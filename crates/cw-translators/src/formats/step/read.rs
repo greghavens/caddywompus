@@ -22,6 +22,9 @@ use crate::formats::exchange::{
 };
 use crate::units::AtfUnit;
 
+#[path = "read_pmi.rs"]
+pub mod pmi;
+
 fn bad(msg: impl Into<String>) -> TranslatorError {
     TranslatorError::file(FileErrorCode::InvalidFile, msg)
 }
@@ -1919,6 +1922,9 @@ pub struct ReadOptions {
     pub validation_properties: bool,
     /// Read user-defined attributes into the property database (the producer option).
     pub user_defined_attributes: bool,
+    /// Read semantic PMI into the semantic extension data of each part (on when the
+    /// consumer accepts it and constructive geometry is wanted).
+    pub semantic_pmi: bool,
 }
 
 /// Reads a STEP file into a universe with the default options.
@@ -2206,6 +2212,9 @@ pub fn read_with_options(
         bodies: &'s mut usize,
         item_nodes: HashMap<u64, Vec<NodeId>>,
         instances: HashMap<u64, Vec<NodeId>>,
+        /// Face entity -> (body persistent id, face sub-entity id).
+        faces: HashMap<u64, (String, String)>,
+        key: &'s str,
         parts: HashMap<u64, NodeId>,
     }
     /// The style node of a colour, made once per name and colour.
@@ -2275,6 +2284,13 @@ pub fn read_with_options(
                 },
             );
             n.face_styles = face_styles;
+            // Sub-entity ids: the file name and the entity number of the body and faces.
+            n.persistent_id = Some(format!("{}-{it}", st.key));
+            for (fe, fid) in face_ids.iter().zip(&walk) {
+                let sub = format!("{}-{fe}", st.key);
+                n.sub_entities.push((*fid, sub.clone()));
+                st.faces.insert(*fe, (format!("{}-{it}", st.key), sub));
+            }
             n
         } else if MESH_ITEMS.contains(&kind.as_str()) {
             match st.rd.mesh(it) {
@@ -2476,6 +2492,8 @@ pub fn read_with_options(
         item_nodes: HashMap::new(),
         instances: HashMap::new(),
         parts: HashMap::new(),
+        faces: HashMap::new(),
+        key: name,
     };
     let root = u.root();
     match roots.as_slice() {
@@ -2562,6 +2580,9 @@ pub fn read_with_options(
     }
     if options.user_defined_attributes {
         attach_user_attributes(&mut u, &ex, &links, name);
+    }
+    if options.semantic_pmi {
+        pmi::attach(&mut u, &rd, &links, &st.faces, name);
     }
     drop(st);
     if bodies == 0 {
@@ -3277,6 +3298,7 @@ END-ISO-10303-21;
         let options = ReadOptions {
             validation_properties: true,
             user_defined_attributes: true,
+            semantic_pmi: false,
         };
         let u = read_with_options(text, "f", &options, &mut ev).unwrap();
         let find = |name: &str, part: bool| {
@@ -3387,5 +3409,353 @@ END-ISO-10303-21;
                 },
             ]
         );
+    }
+
+    #[test]
+    fn semantic_pmi_round_trip() {
+        use crate::atf::extension::{ExtensionData, ExtensionDataContent};
+        use crate::ext::pmi::{
+            GeometricTolerance, Measure, MeasureWithTolerance, PlusMinusTolerance, PmiObject,
+            PmiObjectKind, ProjectedToleranceZone, SemanticExtensionData, SubEntityRef,
+            ToleranceCharacteristic, ToleranceZoneForm,
+        };
+        let mut prims = wt::primitives();
+        prims.truncate(1);
+        let mut u = wt::universe(prims, AtfUnit::Millimeter);
+        let body_node = u.node(u.root()).data.children()[0];
+        let walk = {
+            let AtfData::Brep { body, .. } = &u.node(body_node).data else {
+                panic!()
+            };
+            face_walk(body)
+        };
+        {
+            let n = u.node_mut(body_node);
+            n.persistent_id = Some("b1".into());
+            for (k, f) in walk.iter().take(3).enumerate() {
+                n.sub_entities.push((*f, format!("s{k}")));
+            }
+        }
+        let face = |s: &str| SubEntityRef {
+            path: vec!["b1".into()],
+            sub_entity_id: s.into(),
+        };
+        let mm = |v: f64| Measure::length(v, AtfUnit::Millimeter);
+        let obj = |id: &str, name: &str, kind| PmiObject {
+            id: id.into(),
+            name: name.into(),
+            description: String::new(),
+            attributes: Vec::new(),
+            kind,
+        };
+        let mut d = SemanticExtensionData::default();
+        d.add_object(obj(
+            "sa1",
+            "Holes",
+            PmiObjectKind::ShapeAspect {
+                items: vec![face("s0"), face("s1")],
+                whole_component: false,
+            },
+        ));
+        d.add_object(obj(
+            "sa2",
+            "Top",
+            PmiObjectKind::ShapeAspect {
+                items: vec![face("s2")],
+                whole_component: false,
+            },
+        ));
+        d.add_object(obj(
+            "df1",
+            "DF A",
+            PmiObjectKind::DatumFeature {
+                target_id: "sa2".into(),
+            },
+        ));
+        d.add_object(obj(
+            "dA",
+            "",
+            PmiObjectKind::Datum {
+                label: "A".into(),
+                feature_id: "df1".into(),
+            },
+        ));
+        d.add_object(obj(
+            "sz1",
+            "",
+            PmiObjectKind::DimensionalSize {
+                subtype: Some(1),
+                target_id: "sa1".into(),
+                value: MeasureWithTolerance {
+                    value: mm(10.0),
+                    tolerance: Some(PlusMinusTolerance {
+                        lower: -0.1,
+                        upper: 0.2,
+                    }),
+                },
+            },
+        ));
+        d.add_object(obj(
+            "loc1",
+            "",
+            PmiObjectKind::DimensionalLocation {
+                subtype: Some(4),
+                relating_id: "sa1".into(),
+                related_id: "sa2".into(),
+                value: MeasureWithTolerance {
+                    value: mm(25.4),
+                    tolerance: None,
+                },
+                in_hole_pattern: false,
+            },
+        ));
+        d.add_object(obj(
+            "gt1",
+            "Pos",
+            PmiObjectKind::GeometricTolerance(GeometricTolerance {
+                characteristic: ToleranceCharacteristic::Position,
+                magnitude: Some(mm(0.05)),
+                max_upper: None,
+                displacement: None,
+                length_unit: None,
+                area_unit: None,
+                zone_form: Some(ToleranceZoneForm::CylindricalOrCircular),
+                projected: Some(ProjectedToleranceZone {
+                    length: Some(mm(5.0)),
+                    origin_id: "sa2".into(),
+                }),
+                toleranced_id: "sa1".into(),
+                datum_references: vec!["dA".into()],
+            }),
+        ));
+        d.add_object(obj(
+            "gt2",
+            "Flat",
+            PmiObjectKind::GeometricTolerance(GeometricTolerance {
+                characteristic: ToleranceCharacteristic::Flatness,
+                magnitude: Some(mm(0.01)),
+                max_upper: Some(mm(0.02)),
+                displacement: None,
+                length_unit: Some(mm(25.0)),
+                area_unit: None,
+                zone_form: None,
+                projected: None,
+                toleranced_id: "sa2".into(),
+                datum_references: Vec::new(),
+            }),
+        ));
+        d.add_object(obj(
+            "n1",
+            "",
+            PmiObjectKind::SimpleNote {
+                text: "Deburr".into(),
+                target_id: "sa1".into(),
+                anchor: Point3::ORIGIN,
+            },
+        ));
+        for (id, t) in [("n2", "First"), ("n3", "Second")] {
+            d.add_object(obj(
+                id,
+                "",
+                PmiObjectKind::SimpleNote {
+                    text: t.into(),
+                    target_id: String::new(),
+                    anchor: Point3::ORIGIN,
+                },
+            ));
+        }
+        d.add_object(obj(
+            "g1",
+            "",
+            PmiObjectKind::GeneralNote {
+                items: vec!["n2".into(), "n3".into()],
+            },
+        ));
+        let root = u.root();
+        u.node_mut(root).extensions.push(ExtensionDataContent::new(
+            SemanticExtensionData::TYPE_ID,
+            d.to_bytes(),
+        ));
+        let options = StepConsumerOptions {
+            application_protocol: 3,
+            want_semantic_pmi: true,
+            ..StepConsumerOptions::default()
+        };
+        let mut ev = EventManager::default();
+        let text = write(
+            &u,
+            "p.stp",
+            &options,
+            Some(AtfUnit::Millimeter),
+            "t",
+            &mut ev,
+        )
+        .unwrap();
+        for needle in [
+            "ID_ATTRIBUTE('sz1',",
+            "DATUM_SYSTEM('DatumSystem.1','',",
+            "ID_ATTRIBUTE('DatumSystem.1',",
+            "SHAPE_ASPECT_RELATIONSHIP('ShapeAspectRelationship.1',",
+            "DIMENSIONAL_SIZE(",
+            "'diameter')",
+            "DIMENSIONAL_LOCATION('linear distance outer outer',",
+            "TOLERANCE_ZONE_FORM('cylindrical or circular')",
+            "PROJECTED_ZONE_DEFINITION(",
+            "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE(",
+            "GENERAL_PROPERTY('','semantic text','')",
+            "DESCRIPTIVE_REPRESENTATION_ITEM('','Second')",
+        ] {
+            assert!(text.contains(needle), "{needle}");
+        }
+        // Without the option (or in AP214) nothing is written.
+        let plain = write(
+            &u,
+            "p.stp",
+            &StepConsumerOptions {
+                application_protocol: 3,
+                ..StepConsumerOptions::default()
+            },
+            Some(AtfUnit::Millimeter),
+            "t",
+            &mut ev,
+        )
+        .unwrap();
+        assert!(!plain.contains("DIMENSIONAL_SIZE"));
+
+        let back = read_with_options(
+            text.as_bytes(),
+            "k",
+            &ReadOptions {
+                semantic_pmi: true,
+                ..ReadOptions::default()
+            },
+            &mut ev,
+        )
+        .unwrap();
+        let part = back.node(back.root());
+        let data = SemanticExtensionData::from_bytes(
+            &part.extension(SemanticExtensionData::TYPE_ID).unwrap().data,
+        )
+        .unwrap();
+        let body = back
+            .nodes()
+            .iter()
+            .find(|n| matches!(n.data, AtfData::Brep { .. }))
+            .unwrap();
+        let pid = body.persistent_id.clone().unwrap();
+        // The positions (in the face walk) of an aspect's faces.
+        let positions = |id: &str| -> Vec<usize> {
+            let Some(PmiObjectKind::ShapeAspect { items, .. }) =
+                data.query_object(id).map(|o| &o.kind)
+            else {
+                panic!("{id}")
+            };
+            items
+                .iter()
+                .map(|i| {
+                    assert_eq!(i.path, std::slice::from_ref(&pid));
+                    body.sub_entities
+                        .iter()
+                        .position(|(_, s)| *s == i.sub_entity_id)
+                        .unwrap()
+                })
+                .collect()
+        };
+        let find = |pred: &dyn Fn(&PmiObjectKind) -> bool| {
+            data.objects()
+                .filter(|o| pred(&o.kind))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let sizes = find(&|k| matches!(k, PmiObjectKind::DimensionalSize { .. }));
+        let [size] = sizes.as_slice() else { panic!() };
+        let PmiObjectKind::DimensionalSize {
+            subtype,
+            target_id,
+            value,
+        } = &size.kind
+        else {
+            panic!()
+        };
+        assert_eq!(*subtype, Some(1));
+        assert_eq!(positions(target_id), [0, 1]);
+        assert_eq!(value.value, mm(10.0));
+        assert_eq!(
+            value.tolerance,
+            Some(PlusMinusTolerance {
+                lower: -0.1,
+                upper: 0.2
+            })
+        );
+        let locs = find(&|k| matches!(k, PmiObjectKind::DimensionalLocation { .. }));
+        let PmiObjectKind::DimensionalLocation {
+            subtype,
+            related_id,
+            value,
+            ..
+        } = &locs[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(*subtype, Some(4));
+        assert_eq!(positions(related_id), [2]);
+        assert_eq!(value.value, mm(25.4));
+        let datums = find(&|k| matches!(k, PmiObjectKind::Datum { .. }));
+        let PmiObjectKind::Datum { label, feature_id } = &datums[0].kind else {
+            panic!()
+        };
+        assert_eq!(label, "A");
+        let Some(PmiObjectKind::DatumFeature { target_id }) =
+            data.query_object(feature_id).map(|o| &o.kind)
+        else {
+            panic!()
+        };
+        assert_eq!(positions(target_id), [2]);
+        let tols = find(&|k| matches!(k, PmiObjectKind::GeometricTolerance(_)));
+        assert_eq!(tols.len(), 2);
+        for t in &tols {
+            let PmiObjectKind::GeometricTolerance(g) = &t.kind else {
+                panic!()
+            };
+            match g.characteristic {
+                ToleranceCharacteristic::Position => {
+                    assert_eq!(t.name, "Pos");
+                    assert_eq!(g.magnitude, Some(mm(0.05)));
+                    assert_eq!(g.datum_references, [datums[0].id.clone()]);
+                    assert_eq!(g.zone_form, Some(ToleranceZoneForm::CylindricalOrCircular));
+                    let p = g.projected.as_ref().unwrap();
+                    assert_eq!(p.length, Some(mm(5.0)));
+                    assert_eq!(positions(&p.origin_id), [2]);
+                    assert_eq!(positions(&g.toleranced_id), [0, 1]);
+                }
+                ToleranceCharacteristic::Flatness => {
+                    assert_eq!(g.max_upper, Some(mm(0.02)));
+                    assert_eq!(g.length_unit, Some(mm(25.0)));
+                    assert!(g.datum_references.is_empty());
+                }
+                c => panic!("{c:?}"),
+            }
+        }
+        let notes = find(&|k| matches!(k, PmiObjectKind::SimpleNote { .. }));
+        let texts: Vec<(&str, &str)> = notes
+            .iter()
+            .map(|n| match &n.kind {
+                PmiObjectKind::SimpleNote {
+                    text, target_id, ..
+                } => (text.as_str(), target_id.as_str()),
+                _ => unreachable!(),
+            })
+            .collect();
+        let deburr = texts.iter().find(|t| t.0 == "Deburr").unwrap();
+        assert_eq!(positions(deburr.1), [0, 1]);
+        let generals = find(&|k| matches!(k, PmiObjectKind::GeneralNote { .. }));
+        let PmiObjectKind::GeneralNote { items } = &generals[0].kind else {
+            panic!()
+        };
+        let general_texts: Vec<&str> = items
+            .iter()
+            .map(|i| texts[notes.iter().position(|n| n.id == *i).unwrap()].0)
+            .collect();
+        assert_eq!(general_texts, ["First", "Second"]);
     }
 }

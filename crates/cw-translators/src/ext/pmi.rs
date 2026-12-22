@@ -250,13 +250,57 @@ pub struct GeometricTolerance {
     pub datum_references: Vec<String>,
 }
 
+/// `PBPathWithSubEntId`: a B-Rep sub-entity (a face) named by the path of ids leading
+/// to its body (the body node's persistent id last) and its sub-entity id within the
+/// body (the body node's `sub_entities` table).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SubEntityRef {
+    /// The id path to the body.
+    pub path: Vec<String>,
+    /// The sub-entity id.
+    pub sub_entity_id: String,
+}
+
+impl SubEntityRef {
+    fn to_json(&self) -> Json {
+        let mut o = JsonMap::new();
+        if !self.path.is_empty() {
+            o.insert("path".into(), json!({ "id": self.path }));
+        }
+        if !self.sub_entity_id.is_empty() {
+            o.insert("subEntityId".into(), json!(self.sub_entity_id));
+        }
+        Json::Object(o)
+    }
+
+    fn from_json(v: &Json) -> Self {
+        Self {
+            path: v
+                .pointer("/path/id")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Json::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            sub_entity_id: v
+                .get("subEntityId")
+                .and_then(Json::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        }
+    }
+}
+
 /// The semantic PMI object kinds (the subset carried locally).
 #[derive(Clone, Debug, PartialEq)]
 pub enum PmiObjectKind {
     /// `ShapeAspect`: B-Rep sub-entity references.
     ShapeAspect {
-        /// The referenced items (`PathWithSubEntId` strings).
-        items: Vec<String>,
+        /// The referenced B-Rep sub-entities.
+        items: Vec<SubEntityRef>,
         /// `IsWholeComponent`.
         whole_component: bool,
     },
@@ -834,7 +878,7 @@ fn object_json(o: &PmiObject) -> Json {
                 "base".into(),
                 base_json(o, None, &[(WHOLE_COMPONENT_ATTRIBUTE, *whole_component)]),
             );
-            let paths: Vec<Json> = items.iter().map(|i| json!({ "subEntityId": i })).collect();
+            let paths: Vec<Json> = items.iter().map(SubEntityRef::to_json).collect();
             if !paths.is_empty() {
                 b.insert("paths".into(), Json::Array(paths));
             }
@@ -958,16 +1002,7 @@ fn read_object(set: usize, key: &str, v: &Json) -> Option<PmiObject> {
             let items = v
                 .get("paths")
                 .and_then(Json::as_array)
-                .map(|a| {
-                    a.iter()
-                        .map(|p| {
-                            p.get("subEntityId")
-                                .and_then(Json::as_str)
-                                .unwrap_or_default()
-                                .to_string()
-                        })
-                        .collect()
-                })
+                .map(|a| a.iter().map(SubEntityRef::from_json).collect())
                 .unwrap_or_default();
             let whole = b.flags.iter().any(|f| f == WHOLE_COMPONENT_ATTRIBUTE);
             Some(with(
@@ -1356,7 +1391,10 @@ mod tests {
         let mut sa = obj(
             "sa1",
             PmiObjectKind::ShapeAspect {
-                items: vec!["f1".into()],
+                items: vec![SubEntityRef {
+                    path: vec!["body1".into()],
+                    sub_entity_id: "f1".into(),
+                }],
                 whole_component: true,
             },
         );

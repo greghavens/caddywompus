@@ -10,12 +10,16 @@ use cw_math::{Matrix4, Point3, Vector3};
 use cw_nurbs::NurbsSurface;
 
 use super::p21::{Writer, logical, r, real, reals, refs, string};
+use crate::atf::extension::ExtensionData;
 use crate::atf::model::{AtfData, AtfMesh, NodeId, RenderStyle, Universe};
 use crate::atf::processor::EventManager;
 use crate::error::Result;
 use crate::formats::exchange::{XBody, XEdge, XFace, face_walk, from_body, surface_as_nurbs};
 use crate::options::{StepConsumerOptions, StepProtocol};
 use crate::units::AtfUnit;
+
+#[path = "write_pmi.rs"]
+pub mod pmi;
 
 /// The `FILE_SCHEMA` name of a protocol.
 #[must_use]
@@ -653,6 +657,9 @@ struct Ctx<'u> {
     styled: Vec<u64>,
     invisible: Vec<u64>,
     done: HashMap<NodeId, Product>,
+    /// Whether semantic PMI is written (AP242 with the option on).
+    semantic_pmi: bool,
+    pmi: pmi::Counters,
 }
 
 impl Ctx<'_> {
@@ -723,6 +730,8 @@ fn product(o: &mut Out<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<Product> {
     let mut meshes = Vec::new();
     let mut curve_sets = Vec::new();
     let mut geoset = Vec::new();
+    // (body key, sub-entity id, face entity, in a solid) of the faces PMI may name.
+    let mut pmi_faces: Vec<(String, String, u64, bool)> = Vec::new();
     let mut stack: Vec<NodeId> = node.data.children().iter().rev().copied().collect();
     let mut nauo_n = 0;
     while let Some(ch) = stack.pop() {
@@ -802,6 +811,25 @@ fn product(o: &mut Out<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<Product> {
                     c.invisible.extend(styled_here.iter().copied());
                 }
                 c.styled.extend(styled_here);
+                if c.semantic_pmi && !child.sub_entities.is_empty() {
+                    let walk = face_walk(body);
+                    let key = child
+                        .persistent_id
+                        .clone()
+                        .unwrap_or_else(|| child.name.clone());
+                    for (fid, sub) in &child.sub_entities {
+                        if let Some(k) = walk.iter().position(|f| f == fid)
+                            && let Some(Some(face)) = out.faces.get(k)
+                        {
+                            pmi_faces.push((
+                                key.clone(),
+                                sub.clone(),
+                                *face,
+                                !out.solids.is_empty(),
+                            ));
+                        }
+                    }
+                }
                 solids.extend(out.solids);
                 sheets.extend(out.sheets);
             }
@@ -899,6 +927,8 @@ fn product(o: &mut Out<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<Product> {
         }
     }
     let ctx = o.ctx;
+    let mut solid_rep = None;
+    let mut sheet_rep = None;
     for (kind, list) in [
         ("ADVANCED_BREP_SHAPE_REPRESENTATION", &solids),
         ("SHAPE_REPRESENTATION", &sheets),
@@ -913,6 +943,11 @@ fn product(o: &mut Out<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<Product> {
             its.remove(0);
         }
         let rep = o.w.add(format!("{kind}('',{},{})", refs(&its), r(ctx)));
+        match kind {
+            "ADVANCED_BREP_SHAPE_REPRESENTATION" => solid_rep = Some(rep),
+            "SHAPE_REPRESENTATION" => sheet_rep = Some(rep),
+            _ => {}
+        }
         o.w.add(format!(
             "SHAPE_REPRESENTATION_RELATIONSHIP('','',{},{})",
             r(sr),
@@ -960,6 +995,31 @@ fn product(o: &mut Out<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<Product> {
             r(sr),
             r(rep)
         ));
+    }
+    // Semantic PMI of the part (AP242).
+    if c.semantic_pmi
+        && let Some(ext) = node.extension(crate::ext::pmi::SemanticExtensionData::TYPE_ID)
+    {
+        match crate::ext::pmi::SemanticExtensionData::from_bytes(&ext.data) {
+            Ok(data) => {
+                let faces: Vec<pmi::FaceRef> = pmi_faces
+                    .iter()
+                    .filter_map(|(key, sub, face, solid)| {
+                        let rep = if *solid { solid_rep } else { sheet_rep }?;
+                        Some(pmi::FaceRef {
+                            key: key.clone(),
+                            sub: sub.clone(),
+                            face: *face,
+                            rep,
+                        })
+                    })
+                    .collect();
+                pmi::write(o, &mut c.pmi, &data, pd, pds, &faces);
+            }
+            Err(e) => o
+                .events
+                .warning(format!("the PMI of {} is unreadable: {e}", node.name)),
+        }
     }
     // Material: the name and the density as property definitions.
     if let Some(mid) = node.material
@@ -1131,6 +1191,8 @@ pub fn write_admitted(
         styled: Vec::new(),
         invisible: Vec::new(),
         done: HashMap::new(),
+        semantic_pmi: protocol == StepProtocol::Ap242 && options.want_semantic_pmi,
+        pmi: pmi::Counters::default(),
     };
     product(&mut o, &mut c, u.root())?;
     if !c.styled.is_empty() {

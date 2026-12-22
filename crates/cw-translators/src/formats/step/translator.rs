@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use super::read::{ReadOptions, read_with_options};
 use super::write::write_admitted;
-use crate::atf::extension::ExtensionIdSet;
+use crate::atf::extension::{ExtensionData, ExtensionIdSet};
 use crate::atf::model::{NodeId, Universe};
 use crate::atf::processor::{
     ConsumeContext, Consumer, ConsumptionReturn, EventManager, Producer, Severity,
@@ -228,6 +228,10 @@ impl Producer for StepProducer {
                 .accepted
                 .contains(crate::ext::step::VALIDATION_PROPERTIES_TYPE_ID),
             user_defined_attributes: self.options.want_user_defined_attributes,
+            semantic_pmi: self.options.want_constructive_geometry
+                && self
+                    .accepted
+                    .contains(crate::ext::pmi::SemanticExtensionData::TYPE_ID),
         };
         read_with_options(&text, &name, &options, events)
     }

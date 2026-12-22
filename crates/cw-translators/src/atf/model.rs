@@ -545,6 +545,9 @@ pub struct AtfNode {
     /// Render styles of single faces of a B-Rep body (face id in the body's topology,
     /// style node); a face style wins over the body's style.
     pub face_styles: Vec<(cw_topology::FaceId, NodeId)>,
+    /// Sub-entity ids of single faces of a B-Rep body (face id, sub-entity id), the names
+    /// semantic PMI uses to refer to the faces.
+    pub sub_entities: Vec<(cw_topology::FaceId, String)>,
     /// The physical material of the object, when any.
     pub material: Option<NodeId>,
     /// Persistent id (`PersistentIdSet`), when the producer exports one.
@@ -567,6 +570,7 @@ impl AtfNode {
             visible: true,
             style: None,
             face_styles: Vec::new(),
+            sub_entities: Vec::new(),
             material: None,
             persistent_id: None,
             attributes: Vec::new(),
