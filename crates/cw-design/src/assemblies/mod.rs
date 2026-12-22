@@ -8,3 +8,4 @@ pub mod geometry;
 pub mod input;
 pub mod motion;
 pub mod solve;
+pub mod store;
