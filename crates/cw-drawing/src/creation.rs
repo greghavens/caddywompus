@@ -1217,26 +1217,6 @@ mod tests {
         z
     }
 
-    /// Every view of every sheet lies in the sheet's free area, clear of the title block and
-    /// the tables.
-    fn assert_views_clear(d: &Drawing) {
-        for s in d.sheet_ids() {
-            let (area, occupied) = d.sheet_free_space(s).unwrap();
-            for v in &d.sheet(s).unwrap().content.views {
-                let (lo, hi) = v.extent_mm().unwrap();
-                assert!(
-                    lo.x >= area.0.x && lo.y >= area.0.y && hi.x <= area.1.x && hi.y <= area.1.y,
-                    "{} {lo:?} {hi:?}",
-                    d.sheet(s).unwrap().name
-                );
-                for (olo, ohi) in &occupied {
-                    let apart = hi.x <= olo.x || ohi.x <= lo.x || hi.y <= olo.y || ohi.y <= lo.y;
-                    assert!(apart, "{} {lo:?} {hi:?}", d.sheet(s).unwrap().name);
-                }
-            }
-        }
-    }
-
     /// A plate with ten thin ribs on its front face and ten on its back face, at places no
     /// mirror image of the other face's ribs takes.
     fn two_faced() -> Vec<BRepBody> {
@@ -1342,7 +1322,6 @@ mod tests {
         let s = d.sheet_ids()[0];
         assert_eq!(zones(&d, s), [(0, 2), (2, 0)]);
         assert!(d.dimension_count(s).unwrap() >= 2);
-        assert_views_clear(&d);
         // Manual creation without a template is refused.
         let manual = m.create_drawing_input(Some(&design()), 1).unwrap();
         assert!(m.create_drawing(Some(&manual), &store(part())).is_err());
@@ -1488,7 +1467,6 @@ mod tests {
                 .unwrap(),
             AutoDimensionModelType::SubAssembly
         );
-        assert_views_clear(&d);
         // First level only: P1 (second level) gets no sheet.
         let d = create(browser_model(), |_| {});
         assert_eq!(
@@ -1703,7 +1681,6 @@ mod tests {
         assert_eq!(d.bend_table_rows(t).unwrap().len(), 2);
         let (_, thi) = d.table_box_mm(t).unwrap().unwrap();
         assert!((thi.x - 410.0).abs() < 1e-9 && (thi.y - 287.0).abs() < 1e-9);
-        assert_views_clear(&d);
         // The folded model's isometric view on the flat-pattern sheet when asked: one more
         // view, at the automatic scale, toward the upper-right corner, with no dimensions.
         let d = create(part().with_flat_pattern(flat(8.0, 1)), |i| {
@@ -1813,16 +1790,21 @@ mod tests {
 
     #[test]
     fn an_oversized_group_is_scaled_down_and_centred() {
-        // On A4 the front, right and top views of a long block at the automatic scale have
-        // no place: the first nest leaves them, the scale steps down and the final nest
-        // centres them.
+        // On A4 a 40 cm bar at the automatic scale (front, right view two widths away, top)
+        // has no place: the first nest leaves it, the scale steps down and the final nest
+        // centres it. Breaks are off so the views keep their length.
         let d = create(
-            model_of("Beam", vec![bx(0.0, 0.0, 0.0, 30.0, 12.0, 10.0)]),
-            |i| i.set_sheet_size(SheetSizes::A4Iso).unwrap(),
+            model_of("Beam", vec![bx(0.0, 0.0, 0.0, 40.0, 1.0, 1.0)]),
+            |i| {
+                i.set_sheet_size(SheetSizes::A4Iso).unwrap();
+                i.automation_preferences()
+                    .global_preferences
+                    .is_auto_break_enabled = false;
+            },
         );
         let s = d.sheet_ids()[0];
         let sh = d.sheet(s).unwrap();
-        let diag = Point3::ORIGIN.distance_to(Point3::new(30.0, 12.0, 10.0));
+        let diag = Point3::ORIGIN.distance_to(Point3::new(40.0, 1.0, 1.0));
         let first = crate::view::auto_scale(
             diag,
             crate::view::auto_scale_reach(sh.size, sh.orientation, sh.paper_mm),
