@@ -323,8 +323,9 @@ fn error_kinds_of_syntax_errors() {
 }
 
 #[test]
+#[ignore = "settled with divergence — re-checked 2026-12-21: native gates unit adoption on a per-class vtable predicate that only numeric-constant nodes pass (the constant node's gate always returns true, the variable node's gate always returns false), so a unitless variable cannot adopt the sibling's unit; the adoption call's failure is ignored, the variable re-evaluates unitless, the dimensional-equivalence check fails and n + 1 mm has no value in native (no rescue follows — rescue requires a successful unit evaluation), while cw's unify adopts mm onto n and returns 4 mm = 0.4 cm internal; pin stands"]
 fn unitless_parameter_next_to_length() {
-    // With unitless n = 3: "n + 1 mm" is 4 mm (n is read in mm).
+    // With unitless n = 3: "n + 1 mm" is 4 mm (n is read in mm) in cw; native errors.
     let mut t = ParameterTable::new(mm());
     t.add("n", "3", "", "").unwrap();
     let id = t.add("a", "n + 1 mm", "mm", "").unwrap();

@@ -235,18 +235,22 @@ and each has a test in `tests/uncertain.rs` marked
     and a quotient). The test is active.
 21. **Unitless parameters next to dimensioned values** are read in the sibling's unit like a
     bare number (`n + 1 mm`). Compiler `unify`; test `unitless_parameter_next_to_length`.
-    RESOLVED: the additive unit path unit-evaluates both operands and requires both to be
+    RESOLVED WITH DIVERGENCE (corrects the earlier RESOLVED annotation, which had the gate
+    backwards): the additive unit path unit-evaluates both operands and requires both to be
     numbers; when exactly one side is unitless, the unitless side adopts the dimensioned
-    sibling's unit — but the adoption entry point is gated on variable-ness, so only a
-    variable node can adopt. Adoption assigns the document's default unit for that dimension,
-    marks the node to convert to its default unit and invalidates the unit-evaluation cache;
-    the adopted node then re-evaluates as a number in the adopted unit (the normal unit hook
-    is short-circuited), the dimensional-equivalence check passes and the result carries the
-    unified unit. The value follows the same unit through the convert-to-default-unit mark
-    (item 20): for a unitless parameter n in a millimetre document, `n + 1 mm` reads n as
-    3 mm and the sum is 4 mm = 0.4 cm internal — cw's unify applies the same adoption. A
-    unitless non-variable (a bare literal) cannot adopt: it re-evaluates unitless, the
-    equivalence check fails and the expression fails unit evaluation. The test is active.
+    sibling's unit — but the adoption entry point is gated on a per-class vtable predicate,
+    and only a numeric-constant node passes it: the constant node's gate always returns true,
+    the variable node's gate always returns false. Adoption (constant path) assigns the
+    document's default unit for that dimension, marks the node to convert to its default
+    unit and invalidates the unit-evaluation cache; the adopted node then re-evaluates as a
+    number in the adopted unit (the normal unit hook is short-circuited), the
+    dimensional-equivalence check passes and the result carries the unified unit — so
+    `3 + 1 mm` is 4 mm = 0.4 cm internal in both. A unitless variable cannot adopt: the
+    adoption call's failure is ignored, the variable re-evaluates unitless, the equivalence
+    check fails and the whole expression fails unit evaluation with no value — so `n + 1 mm`
+    (n unitless = 3) errors in Fusion, where cw's unify adopts mm onto n and returns 4 mm
+    = 0.4. No rescue follows (rescue requires a successful unit evaluation). Pin stays
+    ignored.
 22. **Booleans and conditions.** Booleans act as 1 and 0 in arithmetic; a dimensionless number
     is a condition (non-zero is true). `policy::BOOLEANS_AS_NUMBERS`,
     `policy::NUMBERS_AS_CONDITIONS`; test `booleans_and_conditions`.
