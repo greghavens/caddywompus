@@ -10,6 +10,8 @@ cw-c3d = { path = "../cw-c3d" }
 cw-expr = { path = "../cw-expr" }
 cw-f3d = { path = "../cw-f3d" }
 cw-features = { path = "../cw-features" }
+cw-geom = { path = "../cw-geom" }
+cw-math = { path = "../cw-math" }
 cw-units = { path = "../cw-units" }
 # The persisted design payload (journal and structure snapshot) is JSON; the same serde
 # versions cw-f3d already uses, so the lock file gains no new package.
