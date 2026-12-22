@@ -24,11 +24,12 @@ use cw_mesh::{
 /// A single-triangle body used as the input for the §8 pins.
 fn triangle_body() -> MeshBody {
     let mut body = MeshBody::new("tri");
-    let mesh = body.mesh_mut();
+    let mut mesh = PolygonMesh::new();
     mesh.add_node([0.0, 0.0, 0.0]);
     mesh.add_node([1.0, 0.0, 0.0]);
     mesh.add_node([0.0, 1.0, 0.0]);
     mesh.add_face(PolygonFace::Triangle([0, 1, 2]));
+    body.set_mesh(mesh);
     body
 }
 
