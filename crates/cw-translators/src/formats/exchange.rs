@@ -384,9 +384,9 @@ pub fn finish_body(t: Topology, points: &[Point3]) -> BRepBody {
         bb.expand(*p);
     }
     out.set_bounding_box(bb);
-    // Curved faces bulge past their edges: the extent comes from a coarse facet (a
-    // fiftieth of the edge box's diagonal), grown by that chord so it still holds the
-    // surface.
+    // Curved faces bulge past their edges: when a coarse facet (a fiftieth of the edge
+    // box's diagonal) reaches outside the box, the extent takes it in, grown by that chord
+    // so it still holds the surface. Planar bodies keep the box of their vertices.
     const COARSE: f64 = 0.02;
     let coarse = crate::atf::settings::TessellationSettings {
         surface_tolerance: COARSE,
@@ -396,6 +396,7 @@ pub fn finish_body(t: Topology, points: &[Point3]) -> BRepBody {
     let diagonal = bb.min.distance_to(bb.max);
     if let Ok(mesh) = crate::tess::tessellate_body(&out, &coarse)
         && let Some(mb) = mesh.bounding_box()
+        && !(bb.contains(mb.min) && bb.contains(mb.max))
     {
         let grow = if diagonal.is_finite() {
             COARSE * diagonal
