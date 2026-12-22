@@ -597,19 +597,23 @@ pub fn build_elliptical_cylinder_or_cone(
 ) -> Result<BRepBody, BRepError> {
     let delta = point_two - point_one;
     let sep = delta.length();
-    if !(sep >= KERNEL_POINT_TOL) {
+    if sep.is_nan() || sep < KERNEL_POINT_TOL {
         return Err(BRepError::internal("the two end points coincide"));
     }
-    if !(major_radius_one >= KERNEL_POINT_TOL) || !(minor_radius_one >= KERNEL_POINT_TOL) {
+    if major_radius_one.is_nan()
+        || major_radius_one < KERNEL_POINT_TOL
+        || minor_radius_one.is_nan()
+        || minor_radius_one < KERNEL_POINT_TOL
+    {
         return Err(BRepError::internal("the first end radii must be positive"));
     }
-    if !(major_radius_two >= -KERNEL_POINT_TOL) || !major_radius_two.is_finite() {
+    if !major_radius_two.is_finite() || major_radius_two < -KERNEL_POINT_TOL {
         return Err(BRepError::internal("the second end radius is negative"));
     }
     let major_radius_two = major_radius_two.abs();
     let axis = delta / sep;
     let projected = major_axis_direction - axis * major_axis_direction.dot(axis);
-    if !(projected.length() >= KERNEL_POINT_TOL) {
+    if projected.length().is_nan() || projected.length() < KERNEL_POINT_TOL {
         return Err(BRepError::internal(
             "the major axis direction has no component across the axis",
         ));
@@ -795,7 +799,7 @@ pub fn build_wire_from_curves(
         .map(|c| {
             let range = c.parameter_range();
             c.length_between(range.start, range.end)
-                .map_or(true, |len| !(len > POINT_EQUALITY_TOL))
+                .map_or(true, |len| len.is_nan() || len <= POINT_EQUALITY_TOL)
         })
         .collect();
     if degenerate.iter().all(|d| *d) {
@@ -2690,7 +2694,7 @@ pub fn build_helix_wire(
     if !taper_angle.is_finite() {
         return Err(BRepError::validation("taperAngle"));
     }
-    if !(axis_vector.length() > POINT_EQUALITY_TOL) {
+    if axis_vector.length().is_nan() || axis_vector.length() <= POINT_EQUALITY_TOL {
         return Err(BRepError::validation_message(
             "the helix axis has no direction",
         ));
@@ -2699,15 +2703,15 @@ pub fn build_helix_wire(
     let w = start_point - axis_point;
     let w_perp = w - axis * w.dot(axis);
     let r0 = w_perp.length();
-    if !(r0 > KERNEL_POINT_TOL) {
+    if r0.is_nan() || r0 <= KERNEL_POINT_TOL {
         return Err(BRepError::validation_message(
             "the helix start point lies on its axis",
         ));
     }
-    if !(pitch.abs() > KERNEL_POINT_TOL) {
+    if pitch.is_nan() || pitch.abs() <= KERNEL_POINT_TOL {
         return Err(BRepError::validation_message("the helix pitch is zero"));
     }
-    if !(turns >= KERNEL_POINT_TOL) || !turns.is_finite() {
+    if !turns.is_finite() || turns < KERNEL_POINT_TOL {
         return Err(BRepError::validation_message(
             "the helix needs a positive number of turns",
         ));
@@ -3024,9 +3028,10 @@ pub fn plane_intersection(body: &BRepBody, plane: &Plane) -> Result<BRepBody, BR
                     let mut oriented = curve.clone();
                     if let Ok(d) = curve.evaluate(mid, 1)
                         && let Ok(m) = surface.normal_at_point(d.point)
-                            && d.d1.dot(n.cross(m)) < 0.0 {
-                                oriented = reverse_curve(curve)?;
-                            }
+                        && d.d1.dot(n.cross(m)) < 0.0
+                    {
+                        oriented = reverse_curve(curve)?;
+                    }
                     emit(&mut topo, oriented)?;
                 }
             }
@@ -3266,10 +3271,10 @@ fn wire_plane(points: &[Point3]) -> Option<(Point3, Vector3)> {
         let p = points[i];
         let q = points[(i + 1) % n];
         normal += Vector3::new(
-                (p.y - q.y) * (p.z + q.z),
-                (p.z - q.z) * (p.x + q.x),
-                (p.x - q.x) * (p.y + q.y),
-            );
+            (p.y - q.y) * (p.z + q.z),
+            (p.z - q.z) * (p.x + q.x),
+            (p.x - q.x) * (p.y + q.y),
+        );
         sum += Vector3::new(p.x, p.y, p.z);
     }
     let normal = normal.try_normalized()?;
@@ -4945,9 +4950,10 @@ fn face_degenerate_vertices(body: &BRepBody, face_id: FaceId) -> Vec<Point3> {
                 continue;
             };
             if edge.is_degenerate()
-                && let Some(v) = topo.vertex(edge.start) {
-                    out.push(v.point);
-                }
+                && let Some(v) = topo.vertex(edge.start)
+            {
+                out.push(v.point);
+            }
         }
     }
     out
@@ -5032,7 +5038,7 @@ pub fn silhouette_wire_body(curves: Vec<Curve3D>) -> Result<BRepBody, BRepError>
 pub(crate) fn outline_effective_tolerance(tolerance: f64, diagonal: f64) -> f64 {
     let floor = 2e-6f64.max(1e-5 * diagonal);
     let default = diagonal / 1000.0;
-    if !(tolerance > 0.0) || tolerance < floor {
+    if tolerance.is_nan() || tolerance <= 0.0 || tolerance < floor {
         default
     } else {
         tolerance
