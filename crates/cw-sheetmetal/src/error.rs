@@ -218,7 +218,7 @@ pub mod failure {
     pub const JOIN_BEND_CONSUMES_PLATE: &str = "join_bend_consumes_plate";
     /// Join by bend (§11): the junction body union failed.
     pub const JOIN_MERGE_FAILED: &str = "join_merge_failed";
-    /// Join by bend (§11): the request split the body collection.
+    /// Join by bend (§11): the join left the sheet in more than one body.
     pub const JOIN_BODY_SPLIT: &str = "join_body_split";
     /// Join by bend (§11): a stored edge reference no longer resolves.
     pub const JOIN_EDGE_LOST: &str = "join_edge_lost";
