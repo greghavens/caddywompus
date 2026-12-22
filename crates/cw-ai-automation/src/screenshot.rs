@@ -17,7 +17,7 @@ pub const IMAGE_TYPE: &str = "image";
 pub const MIME_TYPE: &str = "image/png";
 
 /// The capture seam (§3.10): the graphics view the screenshot queries against. The
-/// renderer lives outside this crate, so the trait is the pin; the capture returns
+/// renderer lives outside this crate and implements the trait; the capture returns
 /// RGBA pixels (8 bits per channel, alpha last).
 pub trait GraphicsView {
     /// The current camera direction; `None` when the view does not report one.
