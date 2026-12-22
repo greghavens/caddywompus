@@ -22,7 +22,7 @@ use cw_f3d::manifest::{
     FORMAT_CONSTANT_2707, SubAssetManifest,
 };
 use cw_f3d::meta::{
-    BASE_ENTITY_TYPE, HEADER_CONSTANT_A, HEADER_CONSTANT_A_2707, HEADER_CONSTANT_B, NIL_GUID,
+    BASE_ENTITY_TYPE, BUILD_VERSION_2707, NIL_GUID, STREAM_REVISION_2707, STREAM_REVISION_OLD,
 };
 use cw_f3d::prefix::{Grammar, RecordPrefix};
 use cw_f3d::preview::{
@@ -142,7 +142,7 @@ fn check_design(
     // Every record body starts with its subjects and name/value map, which decode completely
     // and encode back to the same bytes.
     let grammar = Grammar {
-        stream_revision: h.constant_a,
+        stream_revision: h.revision,
         manifest_revision: sm.format_constant,
     };
     for r in design.records() {
@@ -176,27 +176,23 @@ fn check_design(
             "Fusion"
         };
         h.segment_type == seg.segment_type
-            && h.constant_a == HEADER_CONSTANT_A_2707
-            && h.constant_b == 0
-            && h.module == Some(want_module.into())
-            && h.segment_number == Some(1)
-            && h.format_words == Some([38, 0x2A4C_0040])
-            && h.uuids.as_ref().is_some_and(Vec::is_empty)
+            && h.revision == STREAM_REVISION_2707
+            && h.add_in == want_module
+            && h.build_version == Some(BUILD_VERSION_2707)
     } else {
-        // The old grammar: the segment type is the segment name, constants 4 and 1, and none
-        // of the 2707-only words.
+        // The older revision: the segment type is the segment name, no add-in and no build
+        // version.
         h.segment_type == DESIGN_SEGMENT
-            && h.constant_a == HEADER_CONSTANT_A
-            && h.constant_b == HEADER_CONSTANT_B
-            && h.module.is_none()
-            && h.segment_number.is_none()
-            && h.format_words.is_none()
-            && h.uuids.is_none()
+            && h.revision == STREAM_REVISION_OLD
+            && h.add_in.is_empty()
+            && h.build_version.is_none()
     };
     if !header_ok
         || h.segment_name != DESIGN_SEGMENT
         || h.segment_guid != NIL_GUID
-        || (h.reserved_a, h.reserved_b, h.reserved_c) != (0, 0, 0)
+        || h.segment_id != 0
+        || h.neutron_type != 1
+        || !h.version_ids.is_empty()
     {
         return Err(format!("unexpected stream header {h:?}"));
     }

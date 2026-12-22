@@ -322,9 +322,7 @@ fn preview_row_filter() {
 #[test]
 fn meta_2707_uuid_list() {
     let mut header = MetaHeader::design_2707(0);
-    header.uuids = Some(vec![WideString::from(
-        "{035D3711-1234-5678-9ABC-DEF012345678}",
-    )]);
+    header.version_ids = vec![WideString::from("{035D3711-1234-5678-9ABC-DEF012345678}")];
     let m = MetaStream {
         header,
         types: vec![],
@@ -337,8 +335,7 @@ fn meta_2707_uuid_list() {
     let bytes = m.to_vec().unwrap();
     let canonical = "035d3711-1234-5678-9abc-def012345678";
     let p = MetaStream::parse(&bytes).unwrap();
-    assert_eq!(p.header.uuids, Some(vec![WideString::from(canonical)]));
-    assert_eq!(p.header.reserved_c, 0);
+    assert_eq!(p.header.version_ids, vec![WideString::from(canonical)]);
     assert_eq!(p.to_vec().unwrap(), bytes);
     // A stored id that is not a UUID makes the stream unreadable.
     let utf16: Vec<u8> = canonical
@@ -354,11 +351,11 @@ fn meta_2707_uuid_list() {
     let mut bad = bytes.clone();
     bad[at] = b'g';
     let p = MetaStream::parse(&bad).unwrap();
-    assert_eq!(p.header.uuids, Some(vec![WideString::from(NIL_GUID)]));
+    assert_eq!(p.header.version_ids, vec![WideString::from(NIL_GUID)]);
     let mut invalid = m;
-    invalid.header.uuids = Some(vec![WideString::from("not-a-uuid")]);
+    invalid.header.version_ids = vec![WideString::from("not-a-uuid")];
     let written = MetaStream::parse(&invalid.to_vec().unwrap()).unwrap();
-    assert_eq!(written.header.uuids, Some(vec![WideString::from(NIL_GUID)]));
+    assert_eq!(written.header.version_ids, vec![WideString::from(NIL_GUID)]);
 }
 
 /// 2707 stores members of at most 4 bytes and compresses every larger one with zstd, size
