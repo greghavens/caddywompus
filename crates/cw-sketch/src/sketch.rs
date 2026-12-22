@@ -4223,7 +4223,7 @@ mod tests {
     }
 
     #[test]
-    fn move_raw_translates_points_and_curves() {
+    fn move_entities_translates_points_and_curves() {
         let mut s = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         s.move_entities(&[SketchEntityArg::Entity(id)], &translation(10.0, 20.0))
@@ -4236,7 +4236,7 @@ mod tests {
     }
 
     #[test]
-    fn move_raw_rotates_curves() {
+    fn move_entities_rotates_curves() {
         let mut s = sketch();
         let id = line_at(&mut s, 1.0, 0.0, 2.0, 0.0);
         s.move_entities(&[SketchEntityArg::Entity(id)], &rotation_z_90())
@@ -4250,7 +4250,7 @@ mod tests {
     }
 
     #[test]
-    fn move_raw_rejects_empty_collection_and_non_similarity() {
+    fn move_entities_rejects_empty_collection_and_non_similarity() {
         let mut s = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         assert_eq!(
@@ -4286,7 +4286,7 @@ mod tests {
     }
 
     #[test]
-    fn move_raw_filters_unusable_entries_and_moves_text() {
+    fn move_entities_filters_unusable_entries_and_moves_text() {
         let mut s = sketch();
         let other = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
@@ -4330,7 +4330,7 @@ mod tests {
     }
 
     #[test]
-    fn move_raw_fails_when_nothing_usable_remains() {
+    fn move_entities_fails_when_nothing_usable_remains() {
         let mut s = sketch();
         let other = sketch();
         assert_eq!(
@@ -4347,7 +4347,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_raw_duplicates_with_transform_and_remaps_constraints() {
+    fn copy_entities_duplicates_with_transform_and_remaps_constraints() {
         let mut s = sketch();
         let a = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         let b = line_at(&mut s, 0.0, 0.0, 0.0, 1.0);
@@ -4385,7 +4385,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_raw_rejects_null_foreign_and_non_similarity() {
+    fn copy_entities_rejects_null_foreign_and_non_similarity() {
         let mut s = sketch();
         let other = sketch();
         let a = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
@@ -4426,7 +4426,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_raw_into_target_sketch_leaves_source_untouched() {
+    fn copy_entities_into_target_sketch_leaves_source_untouched() {
         let mut s = sketch();
         let mut other = sketch();
         let a = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
@@ -4455,7 +4455,7 @@ mod tests {
     }
 
     #[test]
-    fn scale_raw_scales_about_reference_point() {
+    fn scale_entities_scales_about_reference_point() {
         let mut s = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
         // Scale 2 about (2, 0): (0, 0) ↦ (2, 0) + 2·(−2, 0) = (−2, 0); (2, 0) stays.
@@ -4469,7 +4469,7 @@ mod tests {
     }
 
     #[test]
-    fn scale_raw_rejects_bad_inputs_in_order() {
+    fn scale_entities_rejects_bad_inputs_in_order() {
         let mut s = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         let zero = Point3::new(0.0, 0.0, 0.0);
@@ -4500,7 +4500,7 @@ mod tests {
     }
 
     #[test]
-    fn scale_raw_rejects_text_and_fixed_entries() {
+    fn scale_entities_rejects_text_and_fixed_entries() {
         let mut s = sketch();
         // A SketchText entry is rejected.
         let tid = s.alloc();
