@@ -26,8 +26,8 @@ fn unconfirmed_unit_spellings() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn magnitude_prefix_support_set() {
-    // Decoded mechanism: the per-class true/false split is not readable from the export table
-    // (dispatch mechanism in the registry). The expectation is SI-style units only (not inch/foot/degree), which is the
+    // Decoded mechanism: the true/false split is not readable from the export table
+    // (the dispatch mechanism is recorded in the registry). The expectation is SI-style units only (not inch/foot/degree), which is the
     // set below. For every simple unit, evaluate "1 k<symbol>" and "1 m<symbol>": the set that
     // parses must equal the units marked as accepting prefixes here.
     let with: Vec<_> = SimpleUnit::ALL
@@ -47,10 +47,10 @@ fn magnitude_prefix_support_set() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn case_plural_and_juxtaposition_rules() {
-    // Decoded contract: the search's step order, table list and return rule are recorded in the
+    // Decoded contract: the search's resolution order is recorded in the
     // registry; there is NO binding rule between a prefix form
-    // (long/short) and a unit form (name/symbol). A second fallback parses "INCH" and "FT"
-    // (units without magnitudes) but not "MM" (its rule and branch outcomes are recorded in
+    // (long/short) and a unit form (name/symbol). The reference parses "INCH" and "FT"
+    // (units without magnitudes) but not "MM" (recorded in
     // the registry). So the reference parses "kilom" (long prefix + symbol), where this port rejects it:
     // the assertion below records that known divergence. MM, inches and "N m" failures are confirmed.
     assert!(parse_unit("MM").is_err());
@@ -77,10 +77,9 @@ fn canonical_spacing_matches_format_units() {
 
 #[test]
 fn temperature_offset_in_compound_units() {
-    // Confirmed: the offset path applies only when the numerator is a single factor to the
-    // first power and the denominator is empty, so C/s converts by difference while a lone
-    // unprefixed C keeps its offset (the offset-free conversion's chain structure and operation
-    // order are recorded in the registry).
+    // Confirmed: the offset path applies only under the branch rule recorded in the
+    // registry, so C/s converts by difference while a lone
+    // unprefixed C keeps its offset.
     assert_eq!(convert(1.0, "C/s", "K/s", None).unwrap(), 1.0);
     assert_eq!(convert(1.0, "C", "K", None).unwrap(), 274.15);
 }
@@ -90,8 +89,8 @@ fn temperature_offset_in_compound_units() {
 fn independent_dimensions() {
     // Confirmed: angle, solid angle, currency, percentage and pieces are separate unit types, so
     // % and rad are not compatible with a plain number. Unconfirmed: the exposure value's
-    // quantity assignment (its class entry shows conversion 1.0 / offset 0 only; its
-    // pool-layout evidence is recorded in the registry). Check whether percent, pieces, currency and angle
+    // quantity assignment (the decoded reference shows conversion 1.0 / offset 0 for it; the
+    // supporting evidence is recorded in the registry). Check whether percent, pieces, currency and angle
     // are compatible with a plain number (evaluateExpression("50 %", "") and ("1 rad", "")) and
     // where EV sits. Here they are independent.
     let pct = parse_unit("%").unwrap().dimensions();
@@ -109,9 +108,8 @@ fn independent_dimensions() {
 #[test]
 fn prefixed_factor_rounding() {
     // Confirmed: a unit's base factor is the product of its conversion value raised to its power
-    // times the prefix factor; the expression factor is evaluated as a chain (the chain
-    // structure is recorded in the registry), without
-    // cancelling equal factors first. So 1 mm is bit-identical to 0.1
+    // times the prefix factor; the expression factor's evaluation chain is recorded in the
+    // registry. So 1 mm is bit-identical to 0.1
     // internal units, and in^3 is 2.54 multiplied three times.
     assert_eq!(convert(1.0, "mm", "internalUnits", None).unwrap(), 0.1);
     assert_eq!(

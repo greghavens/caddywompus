@@ -1,8 +1,7 @@
 //! Number formats and the numeric formatting core of the material engine.
 //!
-//! A value goes through `printf`-style rendering in the C locale (exact pattern and
-//! locale rules in the registry) and a post-processing pipeline (stage order and rules in the
-//! registry).
+//! A value goes through `printf`-style rendering in the C locale and a post-processing
+//! pipeline (both recorded in the registry).
 
 use core::fmt::Write as _;
 
