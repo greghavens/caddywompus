@@ -53,7 +53,7 @@ pub enum GeomError {
     /// [`ErrorCode::InternalValidationError`].
     InternalValidation(&'static str),
     /// The parallel-plane failure of `Plane.intersectWithSurface`: the call reports the
-    /// failure with a null result item (registry). Code
+    /// failure with a null result item. Code
     /// [`ErrorCode::BadApiCallError`].
     NullCollectionItem,
     /// A failure reported by the NURBS layer (for example a NURBS curve or surface that a
