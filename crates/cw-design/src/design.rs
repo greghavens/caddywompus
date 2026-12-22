@@ -245,6 +245,26 @@ impl Design {
             self.rebuild()?;
             return Err(e);
         }
+        // Configuration rules follow every change: their corrections and statuses are
+        // part of the same step.
+        let follow = self.rules_follow_up();
+        let mut ops = ops;
+        if !follow.is_empty() {
+            for op in &follow {
+                match self.state.apply(op) {
+                    Ok(ev) => events.extend(ev),
+                    Err(e) => {
+                        self.rebuild()?;
+                        return Err(e);
+                    }
+                }
+            }
+            if let Err(e) = compute_minimum(&mut self.state, self.computer.as_mut(), &mut events) {
+                self.rebuild()?;
+                return Err(e);
+            }
+            ops.extend(follow);
+        }
         self.journal.push(Transaction {
             label: label.to_owned(),
             undoable,
