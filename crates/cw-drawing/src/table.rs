@@ -1592,7 +1592,6 @@ mod tests {
                     cw_math::Point3::new(0.0, 0.0, 1.0),
                     1.0,
                 )
-                .unwrap()
                 .unwrap();
             with_view(StaticModel::new("P").with_body(ModelBody::new("b", "c", cyl)))
         };
