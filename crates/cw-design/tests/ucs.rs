@@ -58,14 +58,14 @@ fn a_parametric_system_on_the_origin_point_turns_x_then_y_then_z() {
     assert_eq!(g.origin(), Some([0.0; 3]));
     let mut input = d.create_ucs_input(root(&d), Some(&g)).unwrap();
     for (which, v) in [
-        (UcsValue::OffsetX, 1.0),
-        (UcsValue::OffsetY, 2.0),
-        (UcsValue::OffsetZ, 3.0),
-        (UcsValue::AngleX, 0.2),
-        (UcsValue::AngleY, 0.4),
-        (UcsValue::AngleZ, 0.8),
+        (UcsValue::OffsetX, "1 cm"),
+        (UcsValue::OffsetY, "2 cm"),
+        (UcsValue::OffsetZ, "3 cm"),
+        (UcsValue::AngleX, "11.5 deg"),
+        (UcsValue::AngleY, "22.9 deg"),
+        (UcsValue::AngleZ, "45.8 deg"),
     ] {
-        input.set_value(&d, which, &ValueInput::Real(v)).unwrap();
+        input.set_value(&d, which, &ValueInput::Expression(v.into())).unwrap();
     }
     let before = d.timeline_count().unwrap();
     let u = d.add_ucs(Some(&input)).unwrap();
@@ -78,7 +78,7 @@ fn a_parametric_system_on_the_origin_point_turns_x_then_y_then_z() {
         -0.122_908_553, 0.412_359_107, 0.902_692_336, 3.0, //
         0.0, 0.0, 0.0, 1.0,
     ];
-    assert!(close(&d.ucs_transform(&u).unwrap(), &expected));
+    assert!(close(&d.ucs_transform(&u).unwrap(), &expected), "{:?}", d.ucs_transform(&u).unwrap());
     // Six model parameters with their roles.
     let roles: Vec<String> = [
         UcsValue::OffsetX,
