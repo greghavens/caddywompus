@@ -212,7 +212,7 @@ what to compare against Fusion.
 
 20. **Constraint creators record without moving geometry.** Creating a constraint runs the
     solver in the reference, so geometry moves to satisfy it (§11.2; which entity moves is
-    U-63, and API-created constraints solve with no temporary grounding — §11.2 [S]). The
+    U-63, and API-created constraints solve with no temporary grounding — §11.2). The
     crate's sketch layer has no solver, so the add* creators only record the constraint and
     the geometry stays put. Pinned by `constraint_creators_record_without_moving_geometry`
     (ignored, `constraint_creators.rs`), which states the comparison; when the solver lands,
@@ -240,11 +240,11 @@ what to compare against Fusion.
     kept as given yet yields three instances, which is ambiguous whether 2.5 is stored as an
     expression or a value; the crate stores what the caller passes and evaluates a real with
     `ceil` (§22.4: 2.5 → 3 instances). §22.4's "2 mm" unit rejection is unrepresentable in a
-    unitless `f64`. The §11@1661 null-input rejection of `addRectangularPattern` is likewise
+    unitless `f64`. The code-3 rejection of an absent `addRectangularPattern` input is likewise
     unrepresentable (the input is passed by reference). Pinned by
     `pattern_expression_quantities_are_unconfirmed` (ignored, `patterns.rs`).
 
-23. **The extent-mode step is inferred.** §12@454 records only that in Extent mode the distance
+23. **The extent-mode step is inferred.** §12.1 records only that in Extent mode the distance
     spans the first to the last instance; nothing records how the span converts to a pitch.
     The crate infers step = extent/(n−1) for quantity n > 1 (n ≤ 1 creates no copies on that
     axis). Pinned by `pattern_extent_step_is_inferred` (ignored, `patterns.rs`).
@@ -443,14 +443,14 @@ what to compare against Fusion.
     conventions.
 
 48. **The retired `Sketch.offset`'s side convention.** The spec records the side only as the
-    side `directionPoint` indicates (§6.5@738) — no formula. The crate takes the direction
+    side `directionPoint` indicates (§6.5) — no formula. The crate takes the direction
     point's side of the FIRST input curve's flow (a line's right-of-flow; an arc/circle's
     radial side — farther than its radius = outward), which is well-defined only when the
     chain is seed-dominated by the first curve; multi-curve chains and non-line arcs are not
     checked. Pinned by `retired_offset_side_unconfirmed` (ignored, `offsets.rs`).
 
 49. **The retired `Sketch.offset`'s offset-0 distance.** With `offset` 0 or omitted the
-    distance comes from the direction point (§6.5@738) — the recorded rule, but not its
+    distance comes from the direction point (§6.5) — the recorded rule, but not its
     formula: the crate takes the direction point's minimum distance to any input curve
     (line segments clamp, arcs fall back to endpoints outside the sweep, circles use the
     in-plane radial distance; the unsupported variants are not measured). The
