@@ -2480,7 +2480,7 @@ mod tests {
         assert_eq!(feature.definition().hem_edge(), hem_edge);
         assert!(
             feature
-                .edit_bend_radius_override(|o| o.set_override(Some(real(0.1))))
+                .edit_bend_radius_override(|o| o.set_override(Some(real(0.1))).unwrap())
                 .is_err()
         );
         // A second feature added after it puts the first behind the marker.
@@ -2527,7 +2527,8 @@ mod tests {
             .unwrap();
         input
             .bend_radius_override_mut()
-            .set_override(Some(real(0.1)));
+            .set_override(Some(real(0.1)))
+            .unwrap();
         let mut features = plate_features();
         let err = features.add(input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
@@ -2545,7 +2546,8 @@ mod tests {
         let mut input = flat_input();
         input
             .bend_radius_override_mut()
-            .set_override(Some(real(0.1)));
+            .set_override(Some(real(0.1)))
+            .unwrap();
         let feature = features.add(input).unwrap();
         let override_ = feature.bend_radius_override().unwrap();
         assert!(!override_.is_temporary());
