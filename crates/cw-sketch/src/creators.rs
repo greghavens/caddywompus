@@ -1308,10 +1308,10 @@ impl Sketch {
     /// with curvature enabled creates two SmoothConstraints; the default adds two
     /// tangencies) — and the inputs are not trimmed.
     ///
-    /// The spline's fit points are the two ends and, between them, one handle point per end
-    /// on the end's outward tangent at a tenth of the end-to-end distance (the same
-    /// magnitude at both ends, so the G1 tangents are equal). The blend shares the inputs'
-    /// end points when they have sketch points there.
+    /// The spline's fit points are the two ends; its shape comes from a tangent condition at
+    /// each end along the joined curve (see `blend_conditions`), with the joined curve's
+    /// curvature at each end too under G2. The blend shares the inputs' end points when they
+    /// have sketch points there.
     ///
     /// Every failure is code 3 and adds nothing: a null curve or point, the same curve twice,
     /// a curve that is not of this sketch, a closed curve (circles, ellipses, and any curve
@@ -1345,28 +1345,27 @@ impl Sketch {
         if id1 == id2 {
             return Err(SketchError::InvalidGeometry("blend_curves_must_differ"));
         }
-        let (e1, t1) = blend_end(&c1, side_one)?;
-        let (e2, t2) = blend_end(&c2, side_two)?;
-        let span = e1.distance_to(e2);
+        let j1 = blend_joint(&c1, side_one)?;
+        let j2 = blend_joint(&c2, side_two)?;
+        let span = j1.point.distance_to(j2.point);
         if !is_finite(span) || span <= GEOMETRY_TOL {
             return Err(SketchError::InvalidGeometry("blend_failed"));
         }
-        let handle = span / 10.0;
-        let fit_points = vec![e1, e1 + t1 * handle, e2 + t2 * handle, e2];
+        let conditions = blend_conditions(&j1, &j2, is_curvature_continuity)
+            .ok_or(SketchError::InvalidGeometry("blend_failed"))?;
+        let geometry = CurveGeometry::FittedSpline {
+            degree: crate::spline_fit::FIT_DEGREE as u32,
+            fit_points: vec![j1.point, j2.point],
+            conditions,
+            curve: None,
+        };
+        if crate::spline_fit::fitted_spline_curve(&geometry).is_none() {
+            return Err(SketchError::InvalidGeometry("blend_failed"));
+        }
         // Plan done: create the points and the spline.
-        let r1 = self.end_point_ref(&c1, e1);
-        let mid1 = self.add_raw_point(fit_points[1]);
-        let mid2 = self.add_raw_point(fit_points[2]);
-        let r2 = self.end_point_ref(&c2, e2);
-        let blend = push(
-            self,
-            CurveKind::FittedSpline,
-            CurveGeometry::FittedSpline {
-                degree: crate::spline_fit::FIT_DEGREE as u32,
-                fit_points,
-            },
-            vec![r1, mid1, mid2, r2],
-        );
+        let r1 = self.end_point_ref(&c1, j1.point);
+        let r2 = self.end_point_ref(&c2, j2.point);
+        let blend = push(self, CurveKind::FittedSpline, geometry, vec![r1, r2]);
         for input in [id1, id2] {
             self.constraints.push(if is_curvature_continuity {
                 crate::constraints::GeometricConstraint::Smooth {
@@ -1523,6 +1522,8 @@ impl Sketch {
         let geometry = CurveGeometry::FittedSpline {
             degree: crate::spline_fit::FIT_DEGREE as u32,
             fit_points: resolved.iter().map(|(p, _)| *p).collect(),
+            conditions: Vec::new(),
+            curve: None,
         };
         let refs = self.spline_point_refs(&resolved);
         Ok(push(self, CurveKind::FittedSpline, geometry, refs))
@@ -1785,75 +1786,89 @@ fn edge_polygon_vertices(
 /// The blend end of an open curve: its endpoint nearer `hint` and the unit tangent there,
 /// pointing out of the curve. Closed curves and ends without a tangent fail
 /// (`blend_failed`). A fitted spline's end tangent is taken along its end fit-point chord
-/// (the crate does not model Fusion's fit).
-fn blend_end(
-    curve: &crate::entity::SketchCurve,
-    hint: Point3,
-) -> Result<(Point3, Vector3), SketchError> {
+/// Where a blend meets one of its curves.
+struct BlendJoint {
+    /// The joint: the curve's end nearer the blend point.
+    point: Point3,
+    /// The curve's own unit direction at the joint.
+    direction: Vector3,
+    /// True when the joint is the curve's start.
+    at_start: bool,
+    /// The curve's curvature vector at the joint.
+    curvature: Vector3,
+}
+
+/// The joint of an open curve nearer `hint`. Closed curves, curves whose ends meet and ends
+/// without a tangent fail (code 3, `blend_failed`).
+fn blend_joint(curve: &crate::entity::SketchCurve, hint: Point3) -> Result<BlendJoint, SketchError> {
     let failed = SketchError::InvalidGeometry("blend_failed");
-    // (start, end, outward tangent at start, outward tangent at end)
-    let (start, end, out_start, out_end) = match &curve.curve {
-        CurveGeometry::Line(l) => (l.start(), l.end(), l.start() - l.end(), l.end() - l.start()),
-        CurveGeometry::Arc(a) => {
-            let n = a.normal();
-            let (s, e) = (a.start_point(), a.end_point());
-            (s, e, -n.cross(s - a.center()), n.cross(e - a.center()))
-        }
-        CurveGeometry::EllipticalArc(ea) => {
-            let m = ea.major_axis();
-            let minor = ea.normal().cross(m).normalized();
-            let at = |t: f64| {
-                ea.center()
-                    + m * (ea.major_radius() * t.cos())
-                    + minor * (ea.minor_radius() * t.sin())
-            };
-            let d =
-                |t: f64| m * (-ea.major_radius() * t.sin()) + minor * (ea.minor_radius() * t.cos());
-            let t0 = ea.start_angle();
-            let t1 = t0 + ea.sweep();
-            (at(t0), at(t1), -d(t0), d(t1))
-        }
-        CurveGeometry::Conic { control_points, .. }
-        | CurveGeometry::ControlPointSpline { control_points, .. }
-        | CurveGeometry::FixedSpline { control_points, .. } => {
-            let n = control_points.len();
-            if n < 2 {
-                return Err(failed);
-            }
-            (
-                control_points[0],
-                control_points[n - 1],
-                control_points[0] - control_points[1],
-                control_points[n - 1] - control_points[n - 2],
-            )
-        }
-        CurveGeometry::FittedSpline { fit_points, .. } => {
-            let n = fit_points.len();
-            if n < 2 {
-                return Err(failed);
-            }
-            (
-                fit_points[0],
-                fit_points[n - 1],
-                fit_points[0] - fit_points[1],
-                fit_points[n - 1] - fit_points[n - 2],
-            )
-        }
-        CurveGeometry::Circle(_) | CurveGeometry::Ellipse(_) => return Err(failed),
-    };
+    if matches!(
+        curve.curve,
+        CurveGeometry::Circle(_) | CurveGeometry::Ellipse(_)
+    ) {
+        return Err(failed);
+    }
+    let shape = crate::trim::Shape::of(&curve.curve).ok_or(failed.clone())?;
+    let (lo, hi) = shape.domain();
+    let (start, end) = (shape.point(lo), shape.point(hi));
     if start.distance_to(end) <= GEOMETRY_TOL {
         return Err(failed);
     }
-    let (point, tangent) = if hint.distance_to(start) <= hint.distance_to(end) {
-        (start, out_start)
-    } else {
-        (end, out_end)
-    };
-    let length = tangent.length();
-    if !is_finite(length) || length <= GEOMETRY_TOL {
+    let at_start = hint.distance_to(start) <= hint.distance_to(end);
+    let t = if at_start { lo } else { hi };
+    let (point, d1) = shape.eval(t);
+    if d1.length() <= GEOMETRY_TOL {
         return Err(failed);
     }
-    Ok((point, tangent * (1.0 / length)))
+    Ok(BlendJoint {
+        point,
+        direction: d1.normalized(),
+        at_start,
+        curvature: shape.curvature(t),
+    })
+}
+
+/// The tangent (and, under G2, curvature) conditions of a blend from `first` to `second`.
+///
+/// G1: from the straight two-point fit, the start's handle-space tangent length sets the
+/// start condition along the first curve; the curve fitted with it gives the end's tangent
+/// length, which sets the end condition along the second curve (its own direction, turned
+/// round at its end); both then take the mean of the two lengths. G2: both tangents are
+/// unit vectors and each end also takes its curve's curvature vector — the start's before
+/// the first fit, the end's before the last.
+fn blend_conditions(
+    first: &BlendJoint,
+    second: &BlendJoint,
+    curvature: bool,
+) -> Option<Vec<crate::entity::FitCondition>> {
+    use crate::entity::FitCondition;
+    use crate::spline_fit::{fitted_curve, fitted_curve_with, handle_tangent};
+    let points = [first.point, second.point];
+    // The first curve's direction, turned round when the joint is its start; the second
+    // curve's, turned round when the joint is its end.
+    let out_of_first = if first.at_start { -first.direction } else { first.direction };
+    let into_second = if second.at_start { second.direction } else { -second.direction };
+    let straight = fitted_curve(&points)?;
+    let t0 = handle_tangent(&points, &straight, 0)?.length();
+    let start = |length: f64| FitCondition {
+        index: 0,
+        tangent: out_of_first * length,
+        curvature: curvature.then_some(first.curvature),
+    };
+    let end = |length: f64| FitCondition {
+        index: 1,
+        tangent: into_second * length,
+        curvature: curvature.then_some(second.curvature),
+    };
+    let start_length = if curvature { 1.0 } else { t0 };
+    let partial = fitted_curve_with(&points, &[start(start_length)])?;
+    let t1 = handle_tangent(&points, &partial, 1)?.length();
+    if curvature {
+        Some(vec![start(1.0), end(1.0)])
+    } else {
+        let mean = (t0 + t1) / 2.0;
+        Some(vec![start(mean), end(mean)])
+    }
 }
 
 /// The tangent-circle creators' failure when no circle results (code 2).
