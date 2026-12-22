@@ -193,6 +193,9 @@ pub struct Component {
     /// The geometry of construction planes the geometry layer registered: the
     /// to-entity extents terminate on them.
     plane_geometries: HashMap<crate::extent::PlaneId, cw_geom::Plane>,
+    /// The plane normals of sketches the sketch layer registered: a hole on a sketch
+    /// point drills against its sketch's normal.
+    sketch_normals: HashMap<crate::hole::SketchRef, cw_math::Vector3>,
     /// The stored states of the sketch-driven families (M-Z §9.1-§9.5),
     /// indexed by [`FeatureId`]; `None` for other features, deleted ones and
     /// direct features (§6.3 state pattern).
@@ -437,6 +440,7 @@ impl Component {
             bodies: HashSet::new(),
             body_geometries: HashMap::new(),
             plane_geometries: HashMap::new(),
+            sketch_normals: HashMap::new(),
             sketch_driven_states: Vec::new(),
             mesh_bodies: HashSet::new(),
             volumetric_models: HashSet::new(),
@@ -2688,6 +2692,22 @@ impl Component {
     #[must_use]
     pub fn plane_geometry(&self, plane: crate::extent::PlaneId) -> Option<&cw_geom::Plane> {
         self.plane_geometries.get(&plane)
+    }
+
+    /// Registers the plane normal of a sketch (the sketch layer's sketch-creation
+    /// event).
+    pub fn register_sketch_normal(
+        &mut self,
+        sketch: crate::hole::SketchRef,
+        normal: cw_math::Vector3,
+    ) {
+        self.sketch_normals.insert(sketch, normal);
+    }
+
+    /// The registered plane normal of a sketch.
+    #[must_use]
+    pub fn sketch_normal(&self, sketch: crate::hole::SketchRef) -> Option<cw_math::Vector3> {
+        self.sketch_normals.get(&sketch).copied()
     }
 
     /// The bodies with geometry that resolve in the current timeline state, in
