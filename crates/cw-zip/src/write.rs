@@ -1,15 +1,22 @@
 //! Writing archives byte-identical to the ones Fusion saves.
 //!
 //! Every entry gets: "version made by" Unix / 4.6; "version needed" 1.0 for directories and 2.0
-//! for files; the archive's general-purpose flags; the save time; CRC and sizes in the local
-//! header (no data descriptor); no extra field; no comment; internal attributes 0; the Unix mode
-//! in the high half of the external attributes, plus the MS-DOS directory bit on directories.
-//! Directories are Stored with size 0 and CRC 0. Files are Stored or Deflated according to
-//! [`method_for_size`]; deflate is zlib level 6 raw deflate. Zstandard members (method 93) are
-//! written on request with [`ZipWriter::add_file_with_method`] at [`ZstdOptions`], whose default
-//! is the parameter set the sample zstd members recompress byte-exactly with. The central directory
-//! follows the last member and the end record has no comment.
+//! for files, whatever their method; the archive's general-purpose flags; the save time; CRC
+//! and sizes in the local header (no data descriptor); no comment; internal attributes 0; the
+//! Unix mode in the high half of the external attributes, plus the MS-DOS directory bit on
+//! directories. Names are written as their UTF-8 bytes with backslashes turned into `/`; a
+//! name outside ASCII also gets a Unicode Path extra field in both headers (see
+//! [`crate::names`]), every other entry has no extra field.
+//!
+//! Directories are Stored with size 0 and CRC 0. Files of up to [`STORED_MAX_SIZE`] bytes are
+//! Stored, larger ones are compressed with the archive's method ([`ZipWriter::set_method`]),
+//! even when compression makes them larger: Deflate (zlib level 6 raw deflate) by default, or
+//! Zstandard (method 93) at [`ZstdOptions`], whose default is Fusion's parameter set. Fusion
+//! picks zstd for `.f3d`, `.f2d` and `.f2t` files and Deflate for every other package
+//! ([`archive_method_for_extension`]). The central directory follows the last member and the
+//! end record has no comment.
 
+use std::borrow::Cow;
 use std::io::Write;
 
 use crate::deflate::Deflater;
@@ -20,16 +27,19 @@ use crate::format::{
     END_OF_CENTRAL_DIRECTORY_SIGNATURE, FLAG_UTF8, LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE,
     Method, VERSION_MADE_BY, VERSION_NEEDED_DIRECTORY, VERSION_NEEDED_FILE,
 };
+use crate::names::{UNICODE_PATH_OVERHEAD, unicode_path_extra};
 use crate::zstd::{ZstdDeflater, ZstdOptions};
 
-/// Largest member size that is Stored rather than Deflated.
+/// Largest file size that is Stored whatever the archive's method.
 ///
-/// Fusion stores members of 2 and 4 bytes and deflates members of 6 bytes and more; the cut-off
-/// for 5-byte members is not established. Not yet confirmed against the current build.
+/// Fusion's writer stores every file shorter than 5 bytes, the empty file included, and
+/// compresses every longer one with the archive's method, without checking whether that makes
+/// it smaller. Member kind and folder play no part.
 pub const STORED_MAX_SIZE: u64 = 4;
 
-/// General-purpose flags written by default: 0 (no UTF-8 flag), as in the newer saves.
-/// Not yet confirmed against the current build, which might set the UTF-8 flag (0x0800).
+/// General-purpose flags written by default: 0. Fusion never sets the UTF-8 flag (names
+/// outside ASCII get a Unicode Path extra field instead), never writes a data descriptor and
+/// sets no deflate option bits at level 6.
 pub const DEFAULT_FLAGS: u16 = 0;
 
 /// General-purpose flag bits the writer can honour: only the UTF-8 name flag. Every other bit
@@ -41,11 +51,35 @@ pub const WRITABLE_FLAGS: u16 = FLAG_UTF8;
 /// archive, which this crate neither writes nor reads.
 pub const MAX_ENTRIES: usize = u16::MAX as usize - 1;
 
-/// The compression method Fusion chooses for a file member of `size` bytes.
+/// File extensions (lower case) whose packages Fusion compresses with zstd.
+pub const ZSTD_EXTENSIONS: [&str; 3] = ["f3d", "f2d", "f2t"];
+
+/// The method Fusion compresses a file of `size` bytes with in an archive whose method is
+/// `archive_method`: Stored up to [`STORED_MAX_SIZE`] bytes, `archive_method` above.
 #[must_use]
-pub const fn method_for_size(size: u64) -> Method {
+pub const fn method_for(size: u64, archive_method: Method) -> Method {
     if size <= STORED_MAX_SIZE {
         Method::Stored
+    } else {
+        archive_method
+    }
+}
+
+/// The method Fusion chooses for a file of `size` bytes in a Deflate archive.
+#[must_use]
+pub const fn method_for_size(size: u64) -> Method {
+    method_for(size, Method::Deflated)
+}
+
+/// The method of an archive Fusion writes to a file with extension `extension` (without the
+/// dot, any case): zstd for `.f3d`, `.f2d` and `.f2t`, Deflate for everything else.
+#[must_use]
+pub fn archive_method_for_extension(extension: &str) -> Method {
+    if ZSTD_EXTENSIONS
+        .iter()
+        .any(|e| e.eq_ignore_ascii_case(extension))
+    {
+        Method::Zstd
     } else {
         Method::Deflated
     }
@@ -100,6 +134,7 @@ pub struct ZipWriter<W: Write> {
     options: WriterOptions,
     zstd_options: ZstdOptions,
     zstd_deflater: Option<ZstdDeflater>,
+    method: Method,
     offset: u64,
     entries: u16,
     central: Vec<u8>,
@@ -115,6 +150,7 @@ impl<W: Write> ZipWriter<W> {
             options,
             zstd_options: ZstdOptions::default(),
             zstd_deflater: None,
+            method: Method::Deflated,
             offset: 0,
             entries: 0,
             central: Vec::new(),
@@ -136,11 +172,24 @@ impl<W: Write> ZipWriter<W> {
     }
 
     /// Set the zstd parameters for members added from here on with [`Method::Zstd`]. The
-    /// default is the parameter set the sample zstd members recompress byte-exactly with (see
+    /// default is Fusion's parameter set (see
     /// [`ZstdOptions::default`]).
     pub fn set_zstd_options(&mut self, options: ZstdOptions) {
         self.zstd_options = options;
         self.zstd_deflater = None;
+    }
+
+    /// The method files longer than [`STORED_MAX_SIZE`] bytes are compressed with by
+    /// [`Self::add_file`]: Deflate unless set otherwise.
+    #[must_use]
+    pub const fn method(&self) -> Method {
+        self.method
+    }
+
+    /// Set the archive's method for files added from here on with [`Self::add_file`]
+    /// ([`archive_method_for_extension`] gives Fusion's choice for a file name).
+    pub fn set_method(&mut self, method: Method) {
+        self.method = method;
     }
 
     /// Number of entries written so far.
@@ -170,7 +219,8 @@ impl<W: Write> ZipWriter<W> {
     /// [`WRITABLE_FLAGS`], or [`ZipError::Io`].
     pub fn add_directory(&mut self, name: &str) -> Result<()> {
         self.check_room()?;
-        check_name(name, true)?;
+        let name = entry_name(name, true)?;
+        let name = &*name;
         let header = Header {
             version_needed: VERSION_NEEDED_DIRECTORY,
             method: Method::Stored,
@@ -182,13 +232,13 @@ impl<W: Write> ZipWriter<W> {
         self.write_entry(name, &header, &[])
     }
 
-    /// Add a file, Stored or Deflated according to [`method_for_size`].
+    /// Add a file, Stored or compressed with the archive's method according to [`method_for`].
     ///
     /// # Errors
     ///
     /// As [`Self::add_directory`].
     pub fn add_file(&mut self, name: &str, data: &[u8]) -> Result<()> {
-        self.add_file_with_method(name, data, method_for_size(data.len() as u64))
+        self.add_file_with_method(name, data, method_for(data.len() as u64, self.method))
     }
 
     /// Add a file with an explicit method.
@@ -198,7 +248,8 @@ impl<W: Write> ZipWriter<W> {
     /// As [`Self::add_file`].
     pub fn add_file_with_method(&mut self, name: &str, data: &[u8], method: Method) -> Result<()> {
         self.check_room()?;
-        check_name(name, false)?;
+        let name = entry_name(name, false)?;
+        let name = &*name;
         let size = to_u32(data.len() as u64, "member size")?;
         let crc32 = crc32fast::hash(data);
         let mut scratch = std::mem::take(&mut self.scratch);
@@ -250,7 +301,8 @@ impl<W: Write> ZipWriter<W> {
         raw: &[u8],
     ) -> Result<()> {
         self.check_room()?;
-        check_name(name, false)?;
+        let name = entry_name(name, false)?;
+        let name = &*name;
         let header = Header {
             version_needed: VERSION_NEEDED_FILE,
             method,
@@ -294,22 +346,27 @@ impl<W: Write> ZipWriter<W> {
         put32(&mut local, 18, h.compressed_size);
         put32(&mut local, 22, h.size);
         put16(&mut local, 26, name_len);
-        // Extra field length (offset 28) stays 0.
+        // A name outside ASCII gets the Unicode Path extra field in both headers; `entry_name`
+        // checked that it fits the 16-bit length.
+        let extra = unicode_path_extra(name);
+        put16(&mut local, 28, extra.len() as u16);
 
         let mut central = [0u8; CENTRAL_HEADER_LEN];
         put32(&mut central, 0, CENTRAL_HEADER_SIGNATURE);
         put16(&mut central, 4, VERSION_MADE_BY);
-        central[6..30].copy_from_slice(&local[4..28]);
-        // Extra length, comment length, disk number, internal attributes stay 0.
+        central[6..32].copy_from_slice(&local[4..30]);
+        // Comment length, disk number, internal attributes stay 0.
         put32(&mut central, 38, h.external_attributes);
         put32(&mut central, 42, local_offset);
 
         self.out.write_all(&local)?;
         self.out.write_all(name.as_bytes())?;
+        self.out.write_all(&extra)?;
         self.out.write_all(data)?;
-        self.offset += (LOCAL_HEADER_LEN + name.len() + data.len()) as u64;
+        self.offset += (LOCAL_HEADER_LEN + name.len() + extra.len() + data.len()) as u64;
         self.central.extend_from_slice(&central);
         self.central.extend_from_slice(name.as_bytes());
+        self.central.extend_from_slice(&extra);
         self.entries += 1;
         Ok(())
     }
@@ -335,8 +392,22 @@ impl<W: Write> ZipWriter<W> {
     }
 }
 
-/// Check a member name: non-empty, at most 65535 bytes, relative, `/` separators only, a
-/// trailing `/` exactly for directories, and no empty, `.` or `..` path component.
+/// The name written for `name`: backslashes turned into `/`, as Fusion's writer does, then
+/// checked with [`check_name`].
+pub(crate) fn entry_name(name: &str, directory: bool) -> Result<Cow<'_, str>> {
+    let name = if name.contains('\\') {
+        Cow::Owned(name.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(name)
+    };
+    check_name(&name, directory)?;
+    Ok(name)
+}
+
+/// Check a member name (after backslashes were turned into `/`): non-empty, at most 65535
+/// bytes — fewer for a name outside ASCII, whose Unicode Path extra field must fit 65535
+/// bytes too — relative, a trailing `/` exactly for directories, and no empty, `.` or `..`
+/// path component.
 pub(crate) fn check_name(name: &str, directory: bool) -> Result<()> {
     let invalid = |why: &str| Err(ZipError::InvalidName(format!("{name:?}: {why}")));
     if name.is_empty() {
@@ -344,6 +415,9 @@ pub(crate) fn check_name(name: &str, directory: bool) -> Result<()> {
     }
     if name.len() > usize::from(u16::MAX) {
         return invalid("longer than 65535 bytes");
+    }
+    if !name.is_ascii() && name.len() + UNICODE_PATH_OVERHEAD > usize::from(u16::MAX) {
+        return invalid("too long for the Unicode Path extra field of a name outside ASCII");
     }
     if name.contains('\\') {
         return invalid("contains a backslash");
