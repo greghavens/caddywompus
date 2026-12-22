@@ -1,6 +1,6 @@
-PanCommand
 # The Design workspace canvas context list (the marking menu's overflow) in order: one
 # command id per line, "-" for a separator.
+PanCommand
 ZoomCommand
 ConstrainedOrbitCommand
 SetOrbitCenterCommand
