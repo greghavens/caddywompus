@@ -189,12 +189,13 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     element** (earlier writes remain; contract stated in the body and in `run_batch`), and an
     empty batch succeeds. Where: `run_batch`, `check_batch`.
     Test: `evaluator_out_of_range_fails`.
-    CONFIRMED-DIVERGENT. The reference single-point body checks the curve's own range test and
-    throws; the batch bodies validate every parameter in the batch (the same range test per
+    CONFIRMED-DIVERGENT. The reference single-point body range-checks its parameter and
+    throws; the batch bodies validate every parameter in the batch (the same range check per
     element) and an empty batch never validates. The 2D bodies follow the same pattern. Two
-    scope notes: the cited range check is the curve's own on-curve test (call path in the
-    review registry) — it establishes fail-not-extrapolate but does NOT establish cw-math's
-    relative `1e-10` slack (a cw-math design choice); and the reference throw discards every
+    scope notes: the cited range check is the curve's own validation (call path and test
+    identity in the review registry) — it establishes fail-not-extrapolate but does NOT
+    establish cw-math's relative `1e-10` slack (a cw-math design choice); and the reference
+    throw discards every
     provided batch method's output, so its batch publishes nothing on failure, while cw-math's
     `run_batch` writes each
     successful result directly into the caller's slice and stops at the first error — earlier
@@ -215,16 +216,16 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     Test: `length_sign_and_overrun`.
     PINNED (the bodies did not answer the 3D case). What was checked: the reference
     length-at-parameter validates BOTH parameters, throwing an invalid-argument error per
-    parameter (call paths and the on-curve test identity in the review registry), so the sign
+    parameter (call paths and test identity in the review registry), so the sign
     convention of length(from, to) is not statically recoverable. Parameter-at-length: the 3D
-    body validates before dispatching to a kernel parameter-at-length routine (name, call flag
-    and the on-curve check in the review registry) — 3D overrun behaviour remains unverified;
+    body validates its parameters before delegating to the kernel routine (name, call flag
+    and validation details in the review registry) — 3D overrun behaviour remains unverified;
     the 2D body DOES clamp:
     when the requested length exceeds the remaining length to a bounded end it returns that end
     (upper or lower bound) with success, no error. The 2D clamp structure also implies a DIRECTIONAL
-    (signed) length: the clamp compares the requested length against the signed length toward
-    the bound, which only makes sense if that length is negative when the bound lies before
-    the parameter (branch comparison in the review registry).
+    (signed) length: the clamp's comparison against the signed length toward the bound only
+    makes sense if that length is negative when the bound lies before the parameter (the exact
+    branch comparison is in the review registry).
     cw-math's "never negative" + "fail on overrun" likely diverges from the 2D contract, but the
     pin's scenario is a 3D curve whose path has no recoverable behaviour. Pin stands.
 
@@ -234,7 +235,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     `numeric::adaptive_strokes`. Test: `strokes_point_counts`.
     PINNED (point count not recoverable). What was checked: the reference stroker rejects
     `tolerance <= 0` with an invalid-argument error in both the 2D and 3D bodies, and validates
-    from/to with the on-curve test — cw-math's `Err(InvalidTolerance)` for tol 0 matches. The
+    from/to (test identity in the review registry) — cw-math's `Err(InvalidTolerance)` for
+    tol 0 matches. The
     exact point count depends on the kernel sampling, which is not statically
     recoverable; the pin's 9-point expectation is a cw-math sampler value, not a Fusion value.
     Pin stands.
@@ -254,7 +256,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     reference fixture — `+1/r` is cw-math's own convention (sign = -1), and the sphere test is
     kept as a local regression of it, together with the local umbilic fallback (max tangent =
     unit `du`). EDGE DIVERGENCE: at an umbilic the reference's tangent candidates can both
-    degenerate — Fusion diverges there (normalisation mechanics in the review registry) while
+    degenerate — Fusion diverges there (candidate selection and normalisation mechanics in
+    the review registry) while
     cw-math falls back to du. Model kept.
 
 23. **Iso curves**: the U-direction flag set to true means the curve runs along U with V fixed,
@@ -293,8 +296,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     exactly zero, gets the limit normal). Where: `surface_normal`,
     `SURFACE_NORMAL_RELATIVE_TOLERANCE`. Test: `surface_normal_degeneracy_rule`.
     PINNED (generic rule not recoverable). What was checked: the reference normal export
-    validates its parameter argument before dispatch (validation target and delegation call
-    path in the review registry); the normal comes from the surface's OWN evaluation — not from
+    validates its parameter argument (validation target and delegation call path in the
+    review registry); the normal comes from the surface's OWN evaluation — not from
     a du x dv cross product with a tolerance. The sphere's analytic normal path likely never
     fails at the poles, but the generic degenerate-partials case is surface-specific and not
     statically recoverable;
