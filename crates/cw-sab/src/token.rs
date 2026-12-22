@@ -96,7 +96,7 @@ impl StrForm {
         }
     }
 
-    /// The longest string this form can hold.
+    /// The longest string a read of this form accepts.
     pub const fn max_len(self) -> usize {
         match self {
             Self::Short => u8::MAX as usize,
@@ -105,23 +105,61 @@ impl StrForm {
         }
     }
 
-    /// The form the kernel's writer uses for a new string of `len` bytes: the 1-byte form
-    /// below 255 bytes, the 2-byte form from 255 to 32,766 bytes, and the stream-width form
-    /// from 32,767 bytes on. A string of exactly 255 bytes therefore takes the 2-byte form,
-    /// although the 1-byte form could hold it.
-    ///
-    /// `None` when `len` exceeds [`MAX_WIDE_LEN`].
-    pub const fn for_len(len: usize) -> Option<Self> {
-        if len < u8::MAX as usize {
-            Some(Self::Short)
-        } else if len < i16::MAX as usize {
-            Some(Self::Medium)
-        } else if len <= Self::Long.max_len() {
-            Some(Self::Long)
+    /// The form the kernel's writer uses for a new string of `len` bytes, chosen from the
+    /// length it works with ([`written_len`]): the 1-byte form below 255, the 2-byte form from
+    /// 255 to 32,766, and the stream-width form from 32,767 on. A string of exactly 255 bytes
+    /// therefore takes the 2-byte form, although the 1-byte form could hold it; a length whose
+    /// low 32 bits read as a negative value takes the 1-byte form.
+    pub const fn for_len(len: usize) -> Self {
+        let t = written_len(len);
+        if t < u8::MAX as i32 {
+            Self::Short
+        } else if t < i16::MAX as i32 {
+            Self::Medium
+        } else {
+            Self::Long
+        }
+    }
+
+    /// The longest string a write of this form encodes whole: 255 bytes, 32,767 bytes, or
+    /// `i32::MAX` bytes for the stream-width form (the writer has no other limit).
+    pub const fn max_written_len(self) -> usize {
+        match self {
+            Self::Short => u8::MAX as usize,
+            Self::Medium => i16::MAX as usize,
+            Self::Long | Self::Text { .. } => i32::MAX as usize,
+        }
+    }
+
+    /// How many of a string's `len` bytes a write in this form puts out: all of them when the
+    /// form holds `len`; otherwise, in the form the kernel picks for `len` ([`StrForm::for_len`]),
+    /// the kernel's [`written_len`] when it is not negative (the string is cut short). `None`
+    /// when the write fails: another form too small for `len`, or a negative written length
+    /// (the kernel's output stream then fails and none of the string is written).
+    pub const fn written_count(self, len: usize) -> Option<usize> {
+        if len <= self.max_written_len() {
+            return Some(len);
+        }
+        let t = written_len(len);
+        if t >= 0
+            && matches!(
+                (self, Self::for_len(len)),
+                (Self::Short, Self::Short)
+                    | (Self::Medium, Self::Medium)
+                    | (Self::Long, Self::Long)
+            )
+        {
+            Some(t as usize)
         } else {
             None
         }
     }
+}
+
+/// The length the kernel's writer works with for a string of `len` bytes: the low 32 bits of
+/// `len`, read as a signed value. It differs from `len` only from 2^31 bytes on.
+pub const fn written_len(len: usize) -> i32 {
+    len as u32 as i32
 }
 
 /// A string token's bytes (borrowed from the stream) and the form it is encoded in.
@@ -139,12 +177,11 @@ pub struct Str<'a> {
 
 impl<'a> Str<'a> {
     /// A string in the form [`StrForm::for_len`] picks for its length.
-    ///
-    /// # Panics
-    /// If `bytes` is longer than [`MAX_WIDE_LEN`].
-    pub fn new(bytes: &'a [u8]) -> Self {
-        let form = StrForm::for_len(bytes.len()).expect("string longer than MAX_WIDE_LEN bytes");
-        Self { form, bytes }
+    pub const fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            form: StrForm::for_len(bytes.len()),
+            bytes,
+        }
     }
 
     /// The content as `&str` when it is valid UTF-8.
@@ -263,8 +300,13 @@ impl Token<'_> {
             Self::Int(_) | Self::Pointer(_) | Self::Enum(_) => width as usize,
             Self::Float(_) => 4,
             Self::Double(_) | Self::Int64(_) => 8,
+            // The bytes a write puts out (all of them, unless the write cuts or fails).
             Self::Str(s) => {
-                s.bytes.len()
+                let count = match s.form.written_count(s.bytes.len()) {
+                    Some(n) => n,
+                    None => s.bytes.len(),
+                };
+                count
                     + match s.form {
                         StrForm::Short => 1,
                         StrForm::Medium => 2,
@@ -273,7 +315,11 @@ impl Token<'_> {
             }
             Self::Text(b) => width as usize + b.len(),
             Self::Ident(b) | Self::SubIdent(b) => 1 + b.len(),
-            Self::Bool(_) | Self::SubtypeOpen | Self::SubtypeClose | Self::EndRecord | Self::Unknown(_) => 0,
+            Self::Bool(_)
+            | Self::SubtypeOpen
+            | Self::SubtypeClose
+            | Self::EndRecord
+            | Self::Unknown(_) => 0,
             Self::ParamPosition(_) => 16,
             Self::Position(_) | Self::Vector(_) => 24,
         }
