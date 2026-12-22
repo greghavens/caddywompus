@@ -7,7 +7,7 @@ mod common;
 use common::{close, compile_any, ev, kind, mm};
 use cw_expr::{
     Constant, ErrorKind, NoVariables, ParameterEdit, ParameterError, ParameterTable, parse,
-    set_random_seed, standardize_error_code, standardize_expression,
+    standardize_error_code, standardize_expression,
 };
 
 /// Runs `f` on a thread with a 2 MiB stack (the default for spawned threads and tests).
@@ -18,16 +18,6 @@ fn on_small_stack(f: impl FnOnce() + Send + 'static) {
         .unwrap()
         .join()
         .unwrap();
-}
-
-/// The generator behind `random()` is process-global (`set_random_seed` stores into one
-/// process-wide state), and the tests of one binary run in parallel threads. The three tests
-/// here that seed it take this lock, so one test's seed and draws cannot interleave with
-/// another seeded test's (a re-seed landing mid-test makes the draws repeat or change).
-static RNG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn lock_rng_test() -> std::sync::MutexGuard<'static, ()> {
-    RNG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[test]
@@ -291,33 +281,32 @@ fn batch_keeps_a_failed_dependent_in_error() {
 
 #[test]
 fn empty_batch_succeeds_and_recomputes() {
-    let _rng = lock_rng_test();
     let mut t = ParameterTable::new(mm());
-    set_random_seed(7);
     let r = t.add("r", "random()", "", "").unwrap();
     let before = t.value(r).unwrap();
-    t.modify(&[]).unwrap();
-    assert_ne!(t.value(r).unwrap(), before);
+    // Each empty batch recomputes, so the value is drawn again (two equal draws in a row
+    // are possible, three are not seen in practice).
+    let changed = (0..3).any(|_| {
+        t.modify(&[]).unwrap();
+        t.value(r).unwrap() != before
+    });
+    assert!(changed);
 }
 
 #[test]
 fn failed_rename_changes_nothing() {
-    let _rng = lock_rng_test();
     // `area`'s unit depends on `n`'s value. A full recompute that moves `n` to 3 (a random
     // value) re-evaluates `area`'s stored program (units are not checked again); renaming
     // `n` recompiles `area`, which no longer fits its unit, so the rename fails and must
     // leave every name and expression as it was.
     let mut t = ParameterTable::new(mm());
-    let mut seed = 0;
     let (n, area) = loop {
-        set_random_seed(seed);
         let n = t.add("n", "if(random() > 0.5; 2; 3)", "", "").unwrap();
         if t.value(n).unwrap() == 2.0 {
             let area = t.add("area", "(3 cm)^n", "cm^2", "").unwrap();
             break (n, area);
         }
         t.delete(n).unwrap();
-        seed += 1;
     };
     while t.value(n).unwrap() != 3.0 {
         assert_eq!(t.recompute_all(), 0);
@@ -390,20 +379,16 @@ fn standardized_text_reads_back_the_same_value() {
 
 #[test]
 fn full_recompute_recompiles_a_unit_that_moved_with_a_value() {
-    let _rng = lock_rng_test();
     // `ratio` is unitless whatever `n` is; when a full recompute moves `n` from 2 to 3 the
     // ratio follows (9 to 27) instead of keeping a stale value.
     let mut t = ParameterTable::new(mm());
-    let mut seed = 0;
     let (n, ratio) = loop {
-        set_random_seed(seed);
         let n = t.add("n", "if(random() > 0.5; 2; 3)", "", "").unwrap();
         if t.value(n).unwrap() == 2.0 {
             let ratio = t.add("ratio", "(3 cm)^n / (1 cm)^n", "", "").unwrap();
             break (n, ratio);
         }
         t.delete(n).unwrap();
-        seed += 1;
     };
     close(t.value(ratio).unwrap(), 9.0);
     while t.value(n).unwrap() == 2.0 {
