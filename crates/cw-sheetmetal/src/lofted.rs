@@ -1,38 +1,44 @@
 //! §7 Lofted flange: the [`LoftedFlangeFeatures`] collection, the
-//! [`LoftedFlangeFeatureInput`] the factory produces, the created
-//! [`LoftedFlangeFeature`], the U-35 facet gate and the U-33 compute gate.
+//! [`LoftedFlangeFeatureInput`] the factory produces and the created
+//! [`LoftedFlangeFeature`].
 //!
-//! `createInput` takes exactly two profiles (start, then end); the input's `profiles`
-//! setter (shared with the feature's) checks up front: exactly two entries, none null,
-//! and a matching pair (two open or both closed). The U-35 executor gate makes `add`
-//! fail unless one of the four `setFacetControlBy*` setters was called: a new input has
-//! type ChordTolerance and **no** value, and the executor throws
-//! `FACET_GATE_MSG` (code 3) while that holds.
+//! `createInput` takes exactly two profiles (start, then end), resolved in their
+//! component: both open or both closed. The `profiles` setters check for a null array, a
+//! count other than two, null entries and a mixed pair, in that order. `add` fails with
+//! code 3 until one of the four `setFacetControlBy*` setters has run on a brake-formed
+//! input: a new input has the chord-tolerance control and no value.
 //!
-//! The facet setters take a nullable `ValueInput`. On the input they check only for null
-//! and store type and value, ignoring the forming type (U-35, §7.2); on the feature they
-//! fail with their "Invalid … argument" messages (§7.3) and delegate through the
-//! input's setters. A facet number given as a real is truncated to an
-//! integer before the kernel sees it; the kernel does not range-check it (0 and 1001
-//! both compute, §22.1).
+//! The facet setters take a nullable `ValueInput`. On the input they refuse null and
+//! otherwise store the control and the value as given, whatever the forming type; `add`
+//! resolves the value in its role's unit context and truncates a facet number toward
+//! zero. The count has no upper bound (1001 computes, §22.1) and 0 counts as one
+//! full-turn facet; a negative count, or a tolerance, distance or angle not above zero,
+//! fails the build.
 //!
-//! Unlike base and contour flanges, Join/Cut/Intersect operations **succeed** for a
-//! lofted flange (§22.1 measured) — there is no operation rejection on this input.
+//! `add` builds the flange at once ([`crate::geometry`] holds the shapes): flat facets
+//! joined by bends for a brake-formed flange, one smooth surface for a die-formed one,
+//! with the active rule's thickness and bend radius. Unlike base and contour flanges,
+//! every operation is accepted on this input (§22.1).
 //!
 //! Units: lengths in cm, angles in radians (§1.5).
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::cell::{OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 
-use cw_features::extrude::{ProfileId, ProfileShape};
+use cw_features::extrude::{ProfileGeometry, ProfileId, ProfileShape};
 use cw_features::{Component, ValueInput};
 
 use crate::enums::{
     FeatureOperations, FlangeOrientations, LoftedFlangeFacetControlTypes, LoftedFlangeFormingTypes,
 };
 use crate::error::{SheetMetalError, failure};
+use crate::flanges::EffectiveRuleValues;
+use crate::geometry::{self, LoftFacets, LoftSpec};
 use crate::overrides::{BendRadiusOverride, OverrideHost};
-use crate::timeline::{CANNOT_BE_EDITED_MSG, NameClass, Timeline, TimelineObject};
+use crate::rules::{RuleBinding, SheetMetalRule};
+use crate::timeline::{
+    BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, NameClass, Timeline, TimelineObject,
+};
 use crate::value::{self, api};
 
 /// §7.2: the null-array literal of the profiles setter.
@@ -43,7 +49,7 @@ const PROFILES_COUNT_MSG: &str = "a lofted flange takes exactly two profiles";
 const PROFILES_NULL_ENTRY_MSG: &str = "a lofted flange profile is missing";
 /// §7.2: the mixed-pair literal of the pair check.
 const PROFILES_MIXED_MSG: &str = "the two profiles must both be open or both be closed";
-/// §7.2 (U-35): the executor gate literal of `add`.
+/// §7.2: `add` on a brake-formed input whose facet control has no value.
 const FACET_GATE_MSG: &str = "choose how the lofted flange is faceted before adding it";
 /// §7.3: the null-check literals of the feature facet setters.
 const CHORD_TOLERANCE_MSG: &str = "the chord tolerance needs a value";
@@ -75,14 +81,16 @@ impl LoftedFlangeId {
     }
 }
 
-/// §7.1/§7.2 the profiles pair check the kernel runs on the two resolved profiles: the
-/// pair must be two open or two closed; a mixed pair is rejected with the mixed-pair
+/// §7.1/§7.2 the profiles pair check on the two resolved profiles: the pair must be two
+/// open or two closed; a mixed pair is rejected with the mixed-pair
 /// literal. `start_closed`/`end_closed` come from the profile geometry (a `Circle`
 /// profile is closed; an open polygon is open; §7.1). Returns the literal for a mixed
 /// pair, `None` for a matching pair.
 ///
 /// The factory and the profiles setters resolve the closedness through the component and
-/// run this check before anything changes.
+/// run this check: the factory before it makes an input, the input's setter once the pair
+/// is stored (a refused pair stays stored), the feature's setter on a copy (a refused
+/// edit changes nothing).
 #[must_use]
 pub fn lofted_pair_check(start_closed: bool, end_closed: bool) -> Option<&'static str> {
     (start_closed != end_closed).then_some(PROFILES_MIXED_MSG)
@@ -114,31 +122,20 @@ fn resolved_pair_check(
         .map_or(Ok(()), |message| Err(SheetMetalError::BadApi(message)))
 }
 
-/// §7.1 U-33: the lofted-flange body build proceeds only when it
-/// receives **exactly two** profile bodies; any other count — or a profile body that
-/// yields no wire — adds [`failure::LOFT_TOO_FEW_PROFILES`] and the feature fails
-/// to compute. Three or more profiles can never produce a lofted flange, whatever the
-/// API setters accept. The two-circle case computes (§22.1).
-///
-/// The same build step shifts the loft's thickness offset by half the thickness
-/// when the thickness location is the centered value — compute behaviour, not modeled.
+/// §7.1: a lofted flange is built from **exactly two** profiles; any other count fails
+/// to compute with [`failure::LOFT_TOO_FEW_PROFILES`]. Three or more profiles can never
+/// produce a lofted flange, whatever the setters accept.
 #[must_use]
 pub fn loft_min_profiles_check(profile_body_count: usize) -> Option<&'static str> {
     (profile_body_count != 2).then_some(failure::LOFT_TOO_FEW_PROFILES)
 }
 
-/// The facet-control value the request carries: a facet number given as a real is
-/// **truncated** to an integer when the request is built (§7.2).
-/// The kernel does not range-check the count, so the documented 1..1000 range is not
-/// enforced at set time (0 and 1001 both compute, §22.1). A real that is not finite, or
-/// whose truncation does not fit the integer count, is not a facet number (`None`). An
-/// expression is stored untruncated — whether the kernel truncates after evaluating it is
-/// unverified (UNCERTAIN SM-26).
 /// Resolves a facet value the way the feature keeps it: a facet number is evaluated as a
 /// unitless count and truncated toward zero (`2.7` → 2, `-2.7` → -2; strings too), and
 /// must be finite and fit an integer count; the expression text is not kept. A chord
 /// tolerance or facet distance must evaluate as a length and a facet angle as an angle;
-/// they are kept as given.
+/// they are kept as given. The range is the build's to check: a negative count, or a
+/// tolerance, distance or angle not above zero, fails there.
 fn resolve_facet(
     control: LoftedFlangeFacetControlTypes,
     value: &ValueInput,
@@ -160,14 +157,15 @@ fn resolve_facet(
     Ok(ValueInput::Real(count))
 }
 
-/// The profiles-setter checks (§7.2), in this order: null array → wrong count →
-/// matching pair → null elements. A null array, a wrong count or a mixed (or
-/// unresolvable) pair of two present profiles is rejected before anything changes;
-/// otherwise the stored list is cleared and refilled entry by entry, so a null entry
-/// leaves the already-refilled prefix stored (§1.10).
+/// The profiles-setter checks (§7.2), in this order: null array → wrong count → null
+/// elements → matching pair. A null array or a wrong count is rejected before anything
+/// changes; otherwise the stored list is cleared and refilled entry by entry, so a null
+/// entry leaves the already-refilled prefix stored (§1.10). A full pair is stored and
+/// then checked: a mixed (or unresolvable) pair is refused but stays stored.
 fn profiles_set_check(
     component: &Component,
     target: &mut Vec<ProfileId>,
+    geometry: &mut Vec<ProfileGeometry>,
     profiles: &Option<Vec<Option<ProfileId>>>,
 ) -> Result<(), SheetMetalError> {
     let Some(profiles) = profiles else {
@@ -176,17 +174,24 @@ fn profiles_set_check(
     if profiles.len() != 2 {
         return Err(SheetMetalError::BadApi(PROFILES_COUNT_MSG));
     }
-    if let [Some(start), Some(end)] = profiles[..] {
-        resolved_pair_check(component, start, end)?;
-    }
     target.clear();
+    geometry.clear();
     for entry in profiles {
         match entry {
-            Some(id) => target.push(*id),
+            Some(id) => {
+                target.push(*id);
+                geometry.extend(component.profile(*id).cloned());
+            }
             None => return Err(SheetMetalError::BadApi(PROFILES_NULL_ENTRY_MSG)),
         }
     }
-    Ok(())
+    // The pair is checked once stored: a refused pair stays stored.
+    resolved_pair_check(component, target[0], target[1])
+}
+
+/// The geometry of a profile in `component`, as the input keeps it.
+fn profile_geometry(component: &Component, id: ProfileId) -> Option<ProfileGeometry> {
+    component.profile(id).cloned()
 }
 
 /// §7.3 `facetControlParameter`: the parameter a lofted-flange feature exposes for its
@@ -194,8 +199,7 @@ fn profiles_set_check(
 /// `facetControlType`: chord distance (cm), facet angle (rad), facet edge length (cm)
 /// or facet count (unitless integer; documented 1..1000, not enforced).
 ///
-/// Fusion exposes this as a `ModelParameter` — a named (`d<N>`) registry-owned object;
-/// this crate models the value and its role units only (UNCERTAIN SM-27).
+/// The parameter carries the value and the units of its role.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoftedFacetParameter {
     value: f64,
@@ -235,11 +239,13 @@ fn facet_units(control: LoftedFlangeFacetControlTypes) -> &'static str {
 ///
 /// Defaults on the new input (§6.1 pattern, §7.2): `orientation` = SideOne,
 /// `formingType` = BrakeForm, `facetControlType` = ChordTolerance **with no value** (a
-/// `setFacetControlBy*` call is required before `add`, U-35), `operation` = NewBody,
+/// `setFacetControlBy*` call is required before `add`), `operation` = NewBody,
 /// bend-radius override off.
 #[derive(Clone, Debug)]
 pub struct LoftedFlangeFeatureInput {
     profiles: Vec<ProfileId>,
+    /// The geometry of the profiles, resolved in their component when they were set.
+    geometry: Vec<ProfileGeometry>,
     orientation: FlangeOrientations,
     forming_type: LoftedFlangeFormingTypes,
     facet_control: LoftedFlangeFacetControlTypes,
@@ -253,9 +259,14 @@ impl LoftedFlangeFeatureInput {
     /// a matching pair (two open or two closed), each on its own plane. The typed
     /// signature cannot express a wrong count or a null element; the collection factory
     /// runs the pair check.
-    fn new(profile_start: ProfileId, profile_end: ProfileId) -> Self {
+    fn new(
+        profile_start: ProfileId,
+        profile_end: ProfileId,
+        geometry: Vec<ProfileGeometry>,
+    ) -> Self {
         Self {
             profiles: vec![profile_start, profile_end],
+            geometry,
             orientation: FlangeOrientations::SideOne,
             forming_type: LoftedFlangeFormingTypes::BrakeForm,
             facet_control: LoftedFlangeFacetControlTypes::ChordTolerance,
@@ -274,16 +285,16 @@ impl LoftedFlangeFeatureInput {
     /// `setProfiles` (§7.2): the null array, the wrong count and the null entries are
     /// rejected with their messages, in that order; a null array or a wrong
     /// count leaves the stored list unchanged, a null entry leaves the refilled
-    /// prefix stored (§1.10). The pair check resolves the two profiles in `component` and
-    /// rejects a mixed or unresolvable pair before anything changes. A null array, a one-entry array and an array with a
-    /// null element all fail with code 3.
+    /// prefix stored (§1.10). The pair check then resolves the two stored profiles in
+    /// `component`: a mixed or unresolvable pair is refused but stays stored. Every
+    /// refusal is code 3.
     pub fn set_profiles(
         &mut self,
         component: &Component,
         profiles: Option<Vec<Option<ProfileId>>>,
     ) -> Result<bool, SheetMetalError> {
         api(|| {
-            profiles_set_check(component, &mut self.profiles, &profiles)?;
+            profiles_set_check(component, &mut self.profiles, &mut self.geometry, &profiles)?;
             Ok(true)
         })
     }
@@ -294,8 +305,7 @@ impl LoftedFlangeFeatureInput {
         self.orientation
     }
 
-    /// `setOrientation` (§7.2). The enum cannot represent out-of-range values; no
-    /// message is confirmed for them (UNCERTAIN SM-24 covers the flange family).
+    /// `setOrientation` (§7.2). The typed enum cannot hold an out-of-range value.
     pub const fn set_orientation(&mut self, orientation: FlangeOrientations) -> bool {
         self.orientation = orientation;
         true
@@ -320,9 +330,8 @@ impl LoftedFlangeFeatureInput {
         self.facet_control
     }
 
-    /// The stored facet value, when a `setFacetControlBy*` setter ran (U-35: a new
-    /// input has none, which is what the executor gate of [`LoftedFlangeFeatures::add`]
-    /// rejects).
+    /// The stored facet value, when a `setFacetControlBy*` setter ran (a new input has
+    /// none, which [`LoftedFlangeFeatures::add`] refuses on a brake-formed input).
     #[must_use]
     pub fn facet_value(&self) -> Option<&ValueInput> {
         self.facet_value.as_ref()
@@ -345,7 +354,7 @@ impl LoftedFlangeFeatureInput {
     }
 
     /// `setFacetControlByChordTolerance(chordTolerance)` (§7.2): a length; the input
-    /// ignores the forming type (U-35).
+    /// ignores the forming type.
     ///
     /// # Errors
     /// A null value (code 3).
@@ -391,7 +400,8 @@ impl LoftedFlangeFeatureInput {
     }
 
     /// `setFacetControlByFacetNumber(facetNumber)` (§7.2): a unitless count, stored as
-    /// given; add truncates it (no range check: 0 and 1001 both compute).
+    /// given; add truncates it toward zero (0 and 1001 both compute, a negative count fails
+    /// the build).
     ///
     /// # Errors
     /// A null value (code 3).
@@ -445,6 +455,7 @@ struct LoftedFlangeRecord {
     name: String,
     timeline: TimelineObject,
     profiles: Vec<ProfileId>,
+    geometry: Vec<ProfileGeometry>,
     orientation: FlangeOrientations,
     forming_type: LoftedFlangeFormingTypes,
     facet_control: LoftedFlangeFacetControlTypes,
@@ -458,8 +469,7 @@ struct LoftedFlangeRecord {
 /// every clone see the same state.
 ///
 /// The feature's setters edit an existing feature (§1.4, §1.10): the feature must be
-/// rolled back to (code 3 otherwise), and a failed edit changes nothing (UNCERTAIN SM-27
-/// covers the DieForm residue of U-69).
+/// rolled back to (code 3 otherwise), and a failed edit changes nothing.
 #[derive(Clone, Debug)]
 pub struct LoftedFlangeFeature {
     record: Rc<RefCell<LoftedFlangeRecord>>,
@@ -523,7 +533,11 @@ impl LoftedFlangeFeature {
         profiles: Option<Vec<Option<ProfileId>>>,
     ) -> Result<bool, SheetMetalError> {
         self.edit(|record| {
-            profiles_set_check(component, &mut record.profiles, &profiles)?;
+            // Checked on a copy: a refused edit changes nothing.
+            let (mut ids, mut geometry) = (record.profiles.clone(), record.geometry.clone());
+            profiles_set_check(component, &mut ids, &mut geometry, &profiles)?;
+            record.profiles = ids;
+            record.geometry = geometry;
             Ok(true)
         })
     }
@@ -627,9 +641,7 @@ impl LoftedFlangeFeature {
     }
 
     /// `setFacetControlByChordTolerance(chordTolerance)` (§7.3): roll-back edit; a null
-    /// argument fails with its message (code 3). The call delegates through the
-    /// input's setter; the DieForm residue of U-69 is registered in
-    /// UNCERTAIN SM-27.
+    /// argument fails with its message (code 3).
     ///
     /// # Errors
     /// The roll-back gate or the null-argument literal (code 3).
@@ -675,7 +687,7 @@ impl LoftedFlangeFeature {
     }
 
     /// `setFacetControlByFacetNumber(facetNumber)` (§7.3): roll-back edit; the real is
-    /// truncated before the kernel sees it (§7.2). Null, or a real that is not finite or
+    /// truncated toward zero (§7.2). Null, or a real that is not finite or
     /// does not fit the integer count, fails with the facet-number message (code 3) and
     /// changes nothing.
     ///
@@ -730,6 +742,8 @@ impl LoftedFlangeFeature {
 pub struct LoftedFlangeFeatures {
     records: Vec<Rc<RefCell<LoftedFlangeRecord>>>,
     timeline: Timeline,
+    /// The rule the flanges are built with (thickness and bend radius).
+    rule: Rc<RefCell<RuleBinding>>,
 }
 
 impl LoftedFlangeFeatures {
@@ -752,6 +766,15 @@ impl LoftedFlangeFeatures {
     #[must_use]
     pub fn timeline(&self) -> Timeline {
         self.timeline.clone()
+    }
+
+    /// Sets the rule the flanges are built with (the component's active rule): its
+    /// thickness and bend radius. `None` falls back to the fail-safe rule (§4.4).
+    ///
+    /// While set, the rule is used by the component: its `isUsed` reads true and its
+    /// `deleteMe` is refused (§4.2).
+    pub fn set_active_rule(&mut self, rule: Option<SheetMetalRule>) {
+        self.rule.borrow_mut().set(rule);
     }
 
     /// `count` (§7.1).
@@ -792,23 +815,31 @@ impl LoftedFlangeFeatures {
     ) -> Result<LoftedFlangeFeatureInput, SheetMetalError> {
         api(|| {
             resolved_pair_check(component, profile_start, profile_end)?;
-            Ok(LoftedFlangeFeatureInput::new(profile_start, profile_end))
+            let geometry = [profile_start, profile_end]
+                .into_iter()
+                .filter_map(|id| profile_geometry(component, id))
+                .collect();
+            Ok(LoftedFlangeFeatureInput::new(
+                profile_start,
+                profile_end,
+                geometry,
+            ))
         })
     }
 
-    /// `add(input)` (§7.1): the U-35 facet gate is the only known add-time check —
-    /// `BadApiCallError` `FACET_GATE_MSG` (code 3) while
-    /// the facet control is still the default ChordTolerance with no value. Join/Cut/
-    /// Intersect operations succeed (§22.1, unlike base/contour). The geometry failures
-    /// (`LOFT_OUTLINE_NOT_BUILT`, `LoftedFlangeInvalidSelection`,
-    /// `LoftedFlangeUnableToMergeSketchProfiles`) are compute status IDs; the count
-    /// gate is [`loft_min_profiles_check`].
+    /// `add(input)` (§7.1). The checks, in order, all code 3: exactly two profiles (a
+    /// profiles setter that failed on a null entry leaves a one-profile prefix), then for
+    /// a brake-formed input a facet value that has been set and resolves in its role's
+    /// unit context. The flange is then built and goes into the timeline at the marker;
+    /// when it cannot be built `add` fails with the compute failure
+    /// ([`failure::LOFT_TOO_FEW_PROFILES`], [`failure::LOFT_SELECTION_UNUSABLE`] for a
+    /// mixed pair, [`failure::LOFT_OUTLINE_NOT_BUILT`] for a shape that cannot be lofted,
+    /// [`failure::LOFT_BOOLEAN_NOT_SUPPORTED`] for a Cut or Intersect that reaches a
+    /// body) and nothing is kept. The created feature keeps a feature-side copy of the
+    /// bend-radius override (`isTemporary` false, §1.6).
     ///
-    /// The profile count is re-checked first: a profiles setter that failed on a null
-    /// entry leaves a one-profile prefix stored (§1.10), and such an input fails with the
-    /// wrong-count message (code 3) whatever its facet control. The created feature keeps
-    /// a feature-side copy of the bend-radius override (`isTemporary` false, §1.6) and goes
-    /// into the timeline at the marker.
+    /// # Errors
+    /// The checks above.
     pub fn add(
         &mut self,
         input: LoftedFlangeFeatureInput,
@@ -823,7 +854,7 @@ impl LoftedFlangeFeatures {
         if input.profiles.len() != 2 {
             return Err(SheetMetalError::BadApi(PROFILES_COUNT_MSG));
         }
-        // U-35: a brake-formed flange needs its facet control set; a die-formed one skips
+        // A brake-formed flange needs its facet control set; a die-formed one skips
         // the facet value altogether.
         let mut facet_value = input.facet_value;
         if input.forming_type == LoftedFlangeFormingTypes::BrakeForm {
@@ -832,6 +863,21 @@ impl LoftedFlangeFeatures {
             };
             facet_value = Some(resolve_facet(input.facet_control, value)?);
         }
+        let definition = LoftDefinition {
+            geometry: input.geometry,
+            orientation: input.orientation,
+            forming_type: input.forming_type,
+            facet_control: input.facet_control,
+            facet_value,
+            operation: input.operation,
+            bend_radius_override: input.bend_radius_override.materialized(),
+        };
+        let step = Rc::new(LoftStep {
+            record: OnceCell::new(),
+            initial: definition.clone(),
+            rule: Rc::downgrade(&self.rule),
+        });
+        let timeline = self.timeline.add_step(step.clone())?;
         let name = format!(
             "LoftedFlange{}",
             self.timeline.take_name_number(NameClass::Flange)
@@ -839,23 +885,151 @@ impl LoftedFlangeFeatures {
         let record = Rc::new(RefCell::new(LoftedFlangeRecord {
             id: LoftedFlangeId::new(self.records.len() as u32),
             name,
-            timeline: self.timeline.insert(),
+            timeline,
             profiles: input.profiles,
-            orientation: input.orientation,
-            forming_type: input.forming_type,
-            facet_control: input.facet_control,
-            facet_value,
-            operation: input.operation,
-            bend_radius_override: input.bend_radius_override.materialized(),
+            geometry: definition.geometry,
+            orientation: definition.orientation,
+            forming_type: definition.forming_type,
+            facet_control: definition.facet_control,
+            facet_value: definition.facet_value,
+            operation: definition.operation,
+            bend_radius_override: definition.bend_radius_override,
         }));
+        let _ = step.record.set(Rc::downgrade(&record));
         self.records.push(Rc::clone(&record));
         Ok(LoftedFlangeFeature { record })
     }
 }
 
 // ---------------------------------------------------------------------------
-// Tests: settled behaviors (§7.1/§7.2 defaults, the profiles setter order, the U-35
-// facet gate, facet-number truncation, the feature literals, the U-33 compute gate)
+// The lofted flange's geometric step
+// ---------------------------------------------------------------------------
+
+/// What a lofted flange is built from: the record's values, or the input's until the
+/// record exists.
+#[derive(Clone, Debug)]
+struct LoftDefinition {
+    geometry: Vec<ProfileGeometry>,
+    orientation: FlangeOrientations,
+    forming_type: LoftedFlangeFormingTypes,
+    facet_control: LoftedFlangeFacetControlTypes,
+    facet_value: Option<ValueInput>,
+    operation: FeatureOperations,
+    bend_radius_override: BendRadiusOverride,
+}
+
+impl LoftDefinition {
+    fn of(record: &LoftedFlangeRecord) -> Self {
+        Self {
+            geometry: record.geometry.clone(),
+            orientation: record.orientation,
+            forming_type: record.forming_type,
+            facet_control: record.facet_control,
+            facet_value: record.facet_value.clone(),
+            operation: record.operation,
+            bend_radius_override: record.bend_radius_override.clone(),
+        }
+    }
+
+    /// The facet control the builder uses: the stored value in its role's unit context
+    /// (a facet count truncated). A die-formed flange has none.
+    fn facets(&self) -> Result<LoftFacets, SheetMetalError> {
+        if self.forming_type == LoftedFlangeFormingTypes::DieForm {
+            return Ok(LoftFacets::Count(0));
+        }
+        let value = self
+            .facet_value
+            .as_ref()
+            .ok_or(SheetMetalError::BadApi(FACET_GATE_MSG))?;
+        let resolved = resolve_facet(self.facet_control, value)?;
+        let units = match self.facet_control {
+            LoftedFlangeFacetControlTypes::ChordTolerance
+            | LoftedFlangeFacetControlTypes::FacetDistance => value::LENGTH,
+            LoftedFlangeFacetControlTypes::FacetAngle => value::ANGLE,
+            LoftedFlangeFacetControlTypes::FacetNumber => value::UNITLESS,
+        };
+        let number = value::evaluate(&resolved, units)
+            .ok_or(SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT))?;
+        Ok(match self.facet_control {
+            LoftedFlangeFacetControlTypes::ChordTolerance => LoftFacets::ChordTolerance(number),
+            LoftedFlangeFacetControlTypes::FacetDistance => LoftFacets::FacetDistance(number),
+            LoftedFlangeFacetControlTypes::FacetAngle => LoftFacets::FacetAngle(number),
+            // `resolve_facet` keeps the count within the integer range.
+            LoftedFlangeFacetControlTypes::FacetNumber => LoftFacets::Count(number as i64),
+        })
+    }
+}
+
+/// The geometric step of a lofted flange (§7.1): exactly two profiles, both open or both
+/// closed, lofted with the rule's thickness and bend radius (or the active override).
+///
+/// NewBody, Join and NewComponent add the flange as a new body (it has no bodies to join
+/// to). Cut and Intersect apply it to the bodies it reaches and keep no body of their
+/// own: when it reaches none, the flange computes and leaves the bodies unchanged; when
+/// it reaches one, the step fails, because cutting or intersecting a sheet body with
+/// it is not supported.
+struct LoftStep {
+    record: OnceCell<Weak<RefCell<LoftedFlangeRecord>>>,
+    initial: LoftDefinition,
+    rule: Weak<RefCell<RuleBinding>>,
+}
+
+impl ComputeStep for LoftStep {
+    fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError> {
+        let definition = match self.record.get().and_then(Weak::upgrade) {
+            Some(record) => LoftDefinition::of(&record.borrow()),
+            None => self.initial.clone(),
+        };
+        if let Some(failure) = loft_min_profiles_check(definition.geometry.len()) {
+            return Err(SheetMetalError::Compute(failure));
+        }
+        let rule = self
+            .rule
+            .upgrade()
+            .and_then(|binding| binding.borrow().rule().cloned())
+            .unwrap_or_else(SheetMetalRule::fail_safe);
+        let thickness = rule.thickness().value()?;
+        let mut effective = EffectiveRuleValues::from_rule(&rule)?;
+        effective
+            .apply_bend_radius(&definition.bend_radius_override)
+            .map_err(SheetMetalError::Compute)?;
+        let spec = LoftSpec {
+            thickness,
+            radius: effective.bend_radius,
+            die_form: definition.forming_type == LoftedFlangeFormingTypes::DieForm,
+            side: definition.orientation,
+            facets: definition.facets()?,
+        };
+        let key = bodies.new_key();
+        let body =
+            geometry::lofted_flange(key, &definition.geometry[0], &definition.geometry[1], &spec)?;
+        match definition.operation {
+            FeatureOperations::Cut | FeatureOperations::Intersect => {
+                let reach = body.bounding_box();
+                let touches = bodies.all().iter().any(|other| {
+                    let b = other.bounding_box();
+                    b.min.x <= reach.max.x
+                        && reach.min.x <= b.max.x
+                        && b.min.y <= reach.max.y
+                        && reach.min.y <= b.max.y
+                        && b.min.z <= reach.max.z
+                        && reach.min.z <= b.max.z
+                });
+                if touches {
+                    return Err(SheetMetalError::Compute(
+                        failure::LOFT_BOOLEAN_NOT_SUPPORTED,
+                    ));
+                }
+                Ok(())
+            }
+            _ => bodies.insert(body).map(|_| ()),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests: §7.1/§7.2 defaults, the profiles setter order, the facet gate, facet-number
+// truncation, the feature messages, the profile count, the built body
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -864,19 +1038,6 @@ mod tests {
     use cw_features::extrude::{ProfileGeometry, ProfileShape};
     use cw_features::{Component, FeatureErrorCode};
     use cw_math::{Point3, Vector3};
-
-    /// Real profile ids through `Component::add_profile` (ProfileId has no public
-    /// constructor outside `cw-features`).
-    fn closed_profile(component: &mut Component) -> ProfileId {
-        component.add_profile(ProfileGeometry {
-            normal: Vector3::new(0.0, 0.0, 1.0),
-            origin: Point3::ORIGIN,
-            shape: ProfileShape::Circle {
-                center: Point3::ORIGIN,
-                radius: 1.0,
-            },
-        })
-    }
 
     fn open_profile(component: &mut Component) -> ProfileId {
         component.add_profile(ProfileGeometry {
@@ -889,11 +1050,22 @@ mod tests {
         })
     }
 
-    /// A component with two closed profiles.
+    /// A circle profile of `radius` centred at (15, 3, `z`) in a plane normal to z.
+    fn circle_at(component: &mut Component, z: f64, radius: f64) -> ProfileId {
+        let center = Point3::new(15.0, 3.0, z);
+        component.add_profile(ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: center,
+            shape: ProfileShape::Circle { center, radius },
+        })
+    }
+
+    /// A component with the measured pair of closed profiles: radius 2 at z = 0, radius
+    /// 1 at z = 5.
     fn two_profiles() -> (Component, ProfileId, ProfileId) {
         let mut component = Component::new();
-        let start = closed_profile(&mut component);
-        let end = closed_profile(&mut component);
+        let start = circle_at(&mut component, 0.0, 2.0);
+        let end = circle_at(&mut component, 5.0, 1.0);
         (component, start, end)
     }
 
@@ -912,8 +1084,10 @@ mod tests {
     fn input_defaults() {
         // §7.1/§7.2 defaults: SideOne, BrakeForm, ChordTolerance with no value,
         // NewBody, override off.
-        let (_component, start, end) = two_profiles();
-        let input = LoftedFlangeFeatureInput::new(start, end);
+        let (component, start, end) = two_profiles();
+        let input = LoftedFlangeFeatures::new()
+            .create_input(&component, start, end)
+            .unwrap();
         assert_eq!(input.orientation(), FlangeOrientations::SideOne);
         assert_eq!(input.forming_type(), LoftedFlangeFormingTypes::BrakeForm);
         assert_eq!(
@@ -928,8 +1102,7 @@ mod tests {
 
     #[test]
     fn facet_gate_blocks_add_until_a_setter_runs() {
-        // U-35: a new input has ChordTolerance and no value; add throws the gate
-        // literal (code 3).
+        // A new input has ChordTolerance and no value; add refuses it (code 3).
         let (component, start, end) = two_profiles();
         let mut features = LoftedFlangeFeatures::new();
         let input = features.create_input(&component, start, end).unwrap();
@@ -993,16 +1166,15 @@ mod tests {
     }
 
     #[test]
-    fn facet_number_is_truncated_at_add_and_not_range_checked() {
+    fn facet_number_is_truncated_at_add_and_must_not_be_negative() {
         // §7.2: the input keeps the facet number as given; add evaluates it as a unitless
         // count and truncates it toward zero, strings too, losing the text. 0 and 1001
-        // both compute (§22.1), so nothing range-checks it.
+        // both compute (§22.1); only a negative count fails.
         let (component, start, end) = two_profiles();
         let mut features = LoftedFlangeFeatures::new();
         for (given, kept) in [
             (ValueInput::Real(3.7), 3.0),
-            (ValueInput::Real(-2.7), -2.0),
-            (ValueInput::Expression("2.7".to_owned()), 2.0),
+            (ValueInput::Expression("3.7".to_owned()), 3.0),
             (ValueInput::Real(0.0), 0.0),
             (ValueInput::Real(1001.0), 1001.0),
         ] {
@@ -1016,6 +1188,22 @@ mod tests {
             let feature = features.add(input).unwrap();
             assert_eq!(feature.facet_value(), Some(ValueInput::Real(kept)));
         }
+        // -0.5 truncates to 0, which builds; -2.7 truncates to -2, a negative count that
+        // fails the build, so add fails (code 3) and keeps nothing.
+        let count = features.count();
+        let mut input = features.create_input(&component, start, end).unwrap();
+        input
+            .set_facet_control_by_facet_number(Some(ValueInput::Real(-0.5)))
+            .unwrap();
+        assert!(features.add(input).is_ok());
+        let mut input = features.create_input(&component, start, end).unwrap();
+        input
+            .set_facet_control_by_facet_number(Some(ValueInput::Real(-2.7)))
+            .unwrap();
+        let err = features.add(input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), failure::LOFT_FACET_VALUE_NOT_POSITIVE);
+        assert_eq!(features.count(), count + 1);
     }
 
     #[test]
@@ -1062,6 +1250,95 @@ mod tests {
         assert_eq!(input.profiles(), &[a, b][..]);
     }
 
+    /// A design rule with the measured values, a 0.25 cm sheet with 0.25 cm bends, and
+    /// the design's rules that own it.
+    fn measured_rule() -> (crate::rules::SheetMetalRules, SheetMetalRule) {
+        use crate::rules::SheetMetalRules;
+        let library = SheetMetalRules::library();
+        let design = SheetMetalRules::design("LoftDesign");
+        let rule = design
+            .add_by_copy(&library.item(0).unwrap(), "Loft")
+            .unwrap();
+        rule.thickness().set_value(0.25).unwrap();
+        rule.bend_radius().set_value(0.25).unwrap();
+        (design, rule)
+    }
+
+    #[test]
+    fn add_builds_the_lofted_body() {
+        // The measured pair at 8 facets: the outer bend face reaches x = 17.2249174668.
+        let mut features = LoftedFlangeFeatures::new();
+        let (_design, rule) = measured_rule();
+        features.set_active_rule(Some(rule));
+        features.add(ready_input()).unwrap();
+        let bodies = features.timeline().bodies();
+        assert_eq!(bodies.len(), 1);
+        let x = bodies[0].bounding_box().max.x;
+        assert!((x - 17.224_917_466_8).abs() < 1e-9, "{x}");
+        // Die-formed, the same pair is a smooth cone.
+        let (component, start, end) = two_profiles();
+        let mut input = features.create_input(&component, start, end).unwrap();
+        input.set_forming_type(LoftedFlangeFormingTypes::DieForm);
+        features.add(input).unwrap();
+        let bodies = features.timeline().bodies();
+        assert_eq!(bodies.len(), 2);
+        let x = bodies[1].bounding_box().max.x;
+        assert!((x - 17.245_145_168_9).abs() < 1e-8, "{x}");
+    }
+
+    #[test]
+    fn edits_rebuild_the_body_and_a_failed_compute_is_reported() {
+        let mut features = LoftedFlangeFeatures::new();
+        let (_design, rule) = measured_rule();
+        features.set_active_rule(Some(rule));
+        let feature = features.add(ready_input()).unwrap();
+        // A count of 0 runs as one facet, raised to 3 for a closed section.
+        assert!(feature.timeline_object().roll_to(true));
+        feature
+            .set_facet_control_by_facet_number(Some(ValueInput::Real(0.0)))
+            .unwrap();
+        assert!(feature.timeline_object().roll_to(false));
+        let x = features.timeline().bodies()[0].bounding_box().max.x;
+        assert!((x - 16.248_759_297_6).abs() < 1e-9, "{x}");
+        // Two profiles in one plane cannot be lofted: add fails and keeps nothing.
+        let (mut component, start, _) = two_profiles();
+        let same_plane = circle_at(&mut component, 0.0, 1.0);
+        let mut input = features
+            .create_input(&component, start, same_plane)
+            .unwrap();
+        input
+            .set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)))
+            .unwrap();
+        let err = features.add(input).unwrap_err();
+        assert_eq!(
+            err,
+            SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT)
+        );
+        assert_eq!(features.count(), 1);
+    }
+
+    #[test]
+    fn cut_and_intersect_keep_no_body_of_their_own() {
+        // Nothing to cut: the flange computes and adds no body.
+        let mut features = LoftedFlangeFeatures::new();
+        let (_design, rule) = measured_rule();
+        features.set_active_rule(Some(rule));
+        let mut input = ready_input();
+        input.set_operation(FeatureOperations::Cut);
+        features.add(input).unwrap();
+        assert!(features.timeline().bodies().is_empty());
+        // A body in reach: cutting a sheet body with a lofted flange is not supported.
+        features.add(ready_input()).unwrap();
+        let mut input = ready_input();
+        input.set_operation(FeatureOperations::Intersect);
+        let err = features.add(input).unwrap_err();
+        assert_eq!(
+            err,
+            SheetMetalError::Compute(failure::LOFT_BOOLEAN_NOT_SUPPORTED)
+        );
+        assert_eq!(features.timeline().bodies().len(), 1);
+    }
+
     #[test]
     fn pair_and_min_profiles_checks() {
         // §7.2 pair check: a mixed pair is rejected, a matching pair accepted.
@@ -1069,7 +1346,7 @@ mod tests {
         assert_eq!(lofted_pair_check(true, true), None);
         assert_eq!(lofted_pair_check(false, false), None);
 
-        // §7.1 U-33: exactly two profile bodies compute.
+        // §7.1: exactly two profiles compute.
         assert_eq!(loft_min_profiles_check(2), None);
         assert_eq!(loft_min_profiles_check(1), Some("loft_too_few_profiles"));
         assert_eq!(loft_min_profiles_check(3), Some("loft_too_few_profiles"));
@@ -1189,9 +1466,11 @@ mod tests {
         assert_eq!(second.id().index(), 1);
     }
     #[test]
-    fn mixed_or_foreign_pairs_are_rejected_before_anything_changes() {
+    fn mixed_or_foreign_pairs_are_rejected() {
         // §7.1/§7.2: the factory and both profiles setters resolve the profiles in the
-        // component and reject a mixed pair (code 3) without changing anything.
+        // component and reject a mixed pair (code 3). The factory makes no input, the
+        // input's setter keeps the refused pair stored, the feature's setter changes
+        // nothing.
         let (mut component, a, b) = two_profiles();
         let open = open_profile(&mut component);
         let mut features = LoftedFlangeFeatures::new();
@@ -1203,7 +1482,10 @@ mod tests {
             .set_profiles(&component, Some(vec![Some(open), Some(b)]))
             .unwrap_err();
         assert_eq!(err.message(), PROFILES_MIXED_MSG);
-        assert_eq!(input.profiles(), &[a, b][..]);
+        assert_eq!(input.profiles(), &[open, b][..]);
+        input
+            .set_profiles(&component, Some(vec![Some(a), Some(b)]))
+            .unwrap();
         // Two open profiles are a matching pair.
         let open_two = open_profile(&mut component);
         assert!(features.create_input(&component, open, open_two).is_ok());
