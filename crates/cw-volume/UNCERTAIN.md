@@ -82,12 +82,9 @@ the volumetric feature map (section 12) where an item exists there.
    stride (0.5,0.5,0.5), fractal depth 1, persistence 0.35, seed 0 (the seed default is not
    confirmed). The crate runs value noise with a quintic fade, weight persistence^d,
    frequency 2^d/stride and defaults stride 1, persistence 0.5. Voronoi: the original gathers
-   jittered feature points from the cell neighbourhood (the neighbourhood scan
-   recorded in the registry) and selects the n-th smallest distance
-   (the selection algorithm recorded in the registry) (FNumber = distance to the n-th closest feature point),
-   Euclidean mode returns the raw distance (the accumulation and square-root
-   order recorded in the registry), Manhattan mode
-   returns the raw L1 sum, octave weight (2p)^i, output amplitude·sum of
+   jittered feature points from the cell neighbourhood and selects the n-th smallest
+   distance (FNumber = distance to the n-th closest feature point), Euclidean mode returns
+   the raw distance, Manhattan mode returns the raw L1 sum, octave weight (2p)^i, output amplitude·sum of
    distances with no range mapping; persistence default 0.35. The crate maps the
    distance onto [-1, 1] via 1 − 2·min(1, dist/cell), reads FNumber as features per axis
    (cell side Stride/2^d/FNumber) and defaults persistence 0.5. SmoothMinimum: the original's
