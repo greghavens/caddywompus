@@ -1,0 +1,1063 @@
+//! Created PMI: hole/thread notes and leader line notes, their creation inputs, and what
+//! they need from the design ([`PmiGeometryHost`]).
+
+use cw_math::Point3;
+
+use super::hole_text::{HoleNoteTextParameters, UserText, generate_hole_note};
+use super::segments::PmiSegment;
+use super::values::{DisplaySettings, GeometricValue, GeometricValueTolerance, PmiSettings};
+use crate::enums::{
+    HoleType, HorizontalAlignment, LeaderLineNotePlaneType, PmiStandardType, PmiSymbolType,
+    VerticalAlignment,
+};
+use crate::error::{ApiError, ApiResult};
+use crate::host::EntityRef;
+use crate::image::PlaneFrame;
+
+/// Thread description of a threaded hole or boss.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThreadInfo {
+    /// Thread type (table name).
+    pub thread_type: String,
+    /// Thread size.
+    pub size: String,
+    /// Designation; must be non-empty for downstream consumers to see the thread.
+    pub designation: String,
+    /// Class.
+    pub class: String,
+    /// Left-handed.
+    pub is_left_handed: bool,
+}
+
+/// What the design measures on a set of hole or boss faces (cm, rad).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HoleFacts {
+    /// Hole (else boss).
+    pub is_hole: bool,
+    /// Hole type.
+    pub hole_type: Option<HoleType>,
+    /// Conical segment of a complex hole.
+    pub is_conical_part: bool,
+    /// Number of holes or bosses referenced.
+    pub quantity: i32,
+    /// Diameter.
+    pub diameter: Option<f64>,
+    /// Depth (boss height); `None` for through holes.
+    pub depth: Option<f64>,
+    /// Through hole.
+    pub is_through: bool,
+    /// Bottom radius.
+    pub radius: Option<f64>,
+    /// Modeled thread.
+    pub thread: Option<ThreadInfo>,
+    /// Threaded through.
+    pub is_threaded_through: bool,
+    /// Thread depth.
+    pub thread_depth: Option<f64>,
+    /// Counterbore diameter.
+    pub counterbore_diameter: Option<f64>,
+    /// Counterbore depth.
+    pub counterbore_depth: Option<f64>,
+    /// Counterbore radius.
+    pub counterbore_radius: Option<f64>,
+    /// Countersink diameter.
+    pub countersink_diameter: Option<f64>,
+    /// Countersink angle.
+    pub countersink_angle: Option<f64>,
+    /// Default annotation plane.
+    pub plane: Option<PlaneFrame>,
+    /// Default text point.
+    pub text_point: Option<Point3>,
+}
+
+/// Why a face set cannot carry a hole/thread note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceSetProblem {
+    /// An entry is not a usable face.
+    Invalid,
+    /// A face is in a read-only component.
+    ReadOnlyComponent,
+    /// The faces come from different component instances.
+    MixedInstances,
+    /// The faces are not equivalent holes or bosses.
+    NotHoleOrBoss,
+}
+
+/// The kind of geometry a leader line note points at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LeaderGeometryKind {
+    /// A planar face.
+    PlanarFace,
+    /// A cylindrical or conical face.
+    CylinderOrConeFace,
+    /// Any other face.
+    OtherFace,
+    /// A straight edge.
+    LinearEdge,
+    /// A circular edge.
+    CircularEdge,
+    /// An elliptical edge.
+    EllipticalEdge,
+    /// A vertex at this point.
+    Vertex(Point3),
+}
+
+/// What PMI needs from the design.
+pub trait PmiGeometryHost {
+    /// Analyses a face set for a hole/thread note.
+    ///
+    /// # Errors
+    /// The problem that makes the set unusable.
+    fn analyze_hole_faces(&self, faces: &[EntityRef]) -> Result<HoleFacts, FaceSetProblem>;
+    /// The kind of a face, edge or vertex a leader line note may point at; `None` for other
+    /// entities and other edge kinds.
+    fn leader_geometry(&self, entity: &EntityRef) -> Option<LeaderGeometryKind>;
+    /// The default target point on the geometry.
+    fn default_target_point(&self, entity: &EntityRef) -> Point3;
+    /// Whether a point lies on the geometry.
+    fn is_point_on(&self, entity: &EntityRef, point: Point3) -> bool;
+    /// Whether a face is planar.
+    fn is_planar_face(&self, face: &EntityRef) -> bool;
+    /// The planar faces adjacent to the geometry.
+    fn adjacent_planar_faces(&self, entity: &EntityRef) -> Vec<EntityRef>;
+    /// The annotation plane of a plane type through a target point.
+    fn annotation_plane(
+        &self,
+        kind: LeaderLineNotePlaneType,
+        geometry: &EntityRef,
+        face: Option<&EntityRef>,
+        target: Point3,
+    ) -> Option<PlaneFrame>;
+    /// Whether the current entitlement enables this annotation kind.
+    fn annotation_entitled(&self) -> bool;
+}
+
+fn finite(p: Point3) -> ApiResult<Point3> {
+    if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
+        Ok(p)
+    } else {
+        Err(ApiError::bad_call("invalid point"))
+    }
+}
+
+/// Members shared by `PMIInput` and `PMICreatedAnnotation`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnotationLayout {
+    /// `isPerpendicularLine`.
+    pub is_perpendicular_line: bool,
+    /// `horizontalAlignment`.
+    pub horizontal_alignment: HorizontalAlignment,
+    /// `verticalAlignment`.
+    pub vertical_alignment: VerticalAlignment,
+    plane: Option<PlaneFrame>,
+    text_point: Option<Point3>,
+    /// `leaderLineExtension` (cm).
+    pub leader_line_extension: f64,
+    segments: Vec<PmiSegment>,
+    show_imported_geometry: bool,
+    has_imported_geometry: bool,
+}
+
+impl Default for AnnotationLayout {
+    fn default() -> Self {
+        Self {
+            is_perpendicular_line: false,
+            horizontal_alignment: HorizontalAlignment::Left,
+            vertical_alignment: VerticalAlignment::Middle,
+            plane: None,
+            text_point: None,
+            leader_line_extension: 0.0,
+            segments: Vec::new(),
+            show_imported_geometry: false,
+            has_imported_geometry: false,
+        }
+    }
+}
+
+impl AnnotationLayout {
+    /// `plane`.
+    ///
+    /// # Errors
+    /// Code 3 when no plane is set.
+    pub fn plane(&self) -> ApiResult<PlaneFrame> {
+        self.plane
+            .ok_or_else(|| ApiError::bad_call("the annotation plane is not set"))
+    }
+
+    /// `annotationTextPoint`.
+    #[must_use]
+    pub const fn annotation_text_point(&self) -> Option<Point3> {
+        self.text_point
+    }
+
+    /// `annotationTextPoint` (set).
+    ///
+    /// # Errors
+    /// Code 3 for a non-finite point.
+    pub fn set_annotation_text_point(&mut self, p: Point3) -> ApiResult<bool> {
+        self.text_point = Some(finite(p)?);
+        Ok(true)
+    }
+
+    /// `segments`.
+    #[must_use]
+    pub fn segments(&self) -> &[PmiSegment] {
+        &self.segments
+    }
+
+    /// `segments` (set): replaces the text.
+    pub fn set_segments(&mut self, s: Vec<PmiSegment>) -> bool {
+        self.segments = s;
+        true
+    }
+
+    /// `plainText`.
+    #[must_use]
+    pub fn plain_text(&self) -> String {
+        super::segments::plain_text(&self.segments)
+    }
+
+    /// `hasImportedGeometry`.
+    #[must_use]
+    pub const fn has_imported_geometry(&self) -> bool {
+        self.has_imported_geometry
+    }
+
+    /// Marks the annotation as made by conversion.
+    pub fn mark_converted(&mut self) {
+        self.has_imported_geometry = true;
+    }
+
+    /// `isShowImportedGeometry`.
+    #[must_use]
+    pub const fn is_show_imported_geometry(&self) -> bool {
+        self.show_imported_geometry
+    }
+
+    /// `isShowImportedGeometry` (set): the entitlement is checked first, for both values;
+    /// turning it on needs imported geometry.
+    ///
+    /// # Errors
+    /// Code 3 when not entitled, or when turning it on without imported geometry.
+    pub fn set_show_imported_geometry(
+        &mut self,
+        host: &dyn PmiGeometryHost,
+        v: bool,
+    ) -> ApiResult<bool> {
+        if !host.annotation_entitled() {
+            return Err(ApiError::bad_call("this annotation is not enabled"));
+        }
+        if v && !self.has_imported_geometry {
+            return Err(ApiError::bad_call(
+                "the annotation has no imported geometry",
+            ));
+        }
+        self.show_imported_geometry = v;
+        Ok(true)
+    }
+}
+
+/// Splits a hole-note template into segments: `<br/>` becomes a line break, drafting
+/// characters become symbol segments, escaped tokens are shown as `<NAME>`.
+#[must_use]
+pub fn template_segments(template: &str) -> Vec<PmiSegment> {
+    let glyph = |c: char| match c {
+        '\u{2300}' => Some(PmiSymbolType::Diameter),
+        '\u{2334}' => Some(PmiSymbolType::Counterbore),
+        '\u{2335}' => Some(PmiSymbolType::Countersink),
+        '\u{21A7}' => Some(PmiSymbolType::Depth),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for (i, line) in template.split("<br/>").enumerate() {
+        if i > 0 {
+            out.push(PmiSegment::LineBreak);
+        }
+        let text = line.replace("&lt;", "<").replace("&gt;", ">");
+        let mut buf = String::new();
+        for c in text.chars() {
+            if let Some(s) = glyph(c) {
+                if !buf.is_empty() {
+                    out.push(PmiSegment::Text(std::mem::take(&mut buf)));
+                }
+                out.push(PmiSegment::Symbol(s));
+            } else {
+                buf.push(c);
+            }
+        }
+        if !buf.is_empty() {
+            out.push(PmiSegment::Text(buf));
+        }
+    }
+    out
+}
+
+/// The semantic data of a hole/thread note, shared by the input and the note.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HoleNoteData {
+    existing: bool,
+    standard: PmiStandardType,
+    facts: HoleFacts,
+    faces: Vec<EntityRef>,
+    /// `isWantSelectAllMatchingHoles`.
+    pub is_want_select_all_matching_holes: bool,
+    /// `primaryDisplaySettings`.
+    pub primary_display_settings: DisplaySettings,
+    has_secondary: bool,
+    secondary: DisplaySettings,
+    want_quantity: bool,
+    diameter: GeometricValue,
+    shaft_tolerance: GeometricValueTolerance,
+    is_through: bool,
+    depth: GeometricValue,
+    radius: GeometricValue,
+    is_threaded: bool,
+    thread_info: Option<ThreadInfo>,
+    is_threaded_through: bool,
+    thread_depth: GeometricValue,
+    counterbore_diameter: GeometricValue,
+    counterbore_depth: GeometricValue,
+    counterbore_radius: GeometricValue,
+    countersink_diameter: GeometricValue,
+    countersink_angle: GeometricValue,
+    /// `isFlipHoleNormal`.
+    pub is_flip_hole_normal: bool,
+    /// Layout members.
+    pub layout: AnnotationLayout,
+    user_text: UserText,
+}
+
+fn modeled(v: Option<f64>) -> GeometricValue {
+    v.map_or_else(GeometricValue::create, GeometricValue::modeled)
+}
+
+fn problem_error(p: FaceSetProblem) -> ApiError {
+    ApiError::bad_call(match p {
+        FaceSetProblem::Invalid => "the faces are not valid",
+        FaceSetProblem::ReadOnlyComponent => "a face is in a read-only component",
+        FaceSetProblem::MixedInstances => "the faces come from different component instances",
+        FaceSetProblem::NotHoleOrBoss => "the faces are not equivalent holes or bosses",
+    })
+}
+
+impl HoleNoteData {
+    fn from_facts(faces: Vec<EntityRef>, facts: HoleFacts, settings: &PmiSettings) -> Self {
+        let mut layout = AnnotationLayout {
+            plane: facts.plane,
+            text_point: facts.text_point,
+            ..AnnotationLayout::default()
+        };
+        layout.segments.clear();
+        let mut d = Self {
+            existing: false,
+            standard: settings.standard,
+            faces,
+            is_want_select_all_matching_holes: false,
+            primary_display_settings: DisplaySettings::create(settings),
+            has_secondary: false,
+            secondary: DisplaySettings::create(settings),
+            want_quantity: facts.quantity > 1,
+            diameter: modeled(facts.diameter),
+            shaft_tolerance: GeometricValueTolerance::create(),
+            is_through: facts.is_through,
+            depth: modeled(facts.depth),
+            radius: modeled(facts.radius),
+            is_threaded: facts.thread.is_some(),
+            thread_info: facts.thread.clone(),
+            is_threaded_through: facts.is_threaded_through,
+            thread_depth: modeled(facts.thread_depth),
+            counterbore_diameter: modeled(facts.counterbore_diameter),
+            counterbore_depth: modeled(facts.counterbore_depth),
+            counterbore_radius: modeled(facts.counterbore_radius),
+            countersink_diameter: modeled(facts.countersink_diameter),
+            countersink_angle: modeled(facts.countersink_angle),
+            is_flip_hole_normal: false,
+            layout,
+            user_text: UserText::new(),
+            facts,
+        };
+        d.regenerate();
+        d
+    }
+
+    /// The template parameters of the current data.
+    #[must_use]
+    pub fn text_parameters(&self) -> HoleNoteTextParameters {
+        let model_type = self.facts.hole_type.map_or(1, |t| t.value() + 1);
+        HoleNoteTextParameters {
+            hole_type: model_type,
+            want_quantity: self.want_quantity,
+            has_nominal_diameter: self.diameter.has_value(),
+            has_tolerances: self.diameter.tolerance.has_tolerances(),
+            is_through: self.is_through,
+            has_depth: self.depth.has_value() && !self.is_through,
+            has_depth_tolerances: self.depth.tolerance.has_tolerances(),
+            has_radius: self.radius.has_value(),
+            has_radius_tolerances: self.radius.tolerance.has_tolerances(),
+            has_counterbore_diameter: self.counterbore_diameter.has_value(),
+            has_counterbore_depth: self.counterbore_depth.has_value(),
+            has_counterbore_radius: self.counterbore_radius.has_value(),
+            has_counterbore_radius_tolerances: self.counterbore_radius.tolerance.has_tolerances(),
+            has_countersink_angle: self.countersink_angle.has_value(),
+            has_countersink_diameter: self.countersink_diameter.has_value(),
+            is_threaded: self.is_threaded && self.thread_info.is_some(),
+            is_threaded_through: self.is_threaded_through,
+            has_thread_depth: self.thread_depth.has_value() && !self.is_threaded_through,
+            has_thread_depth_tolerances: self.thread_depth.tolerance.has_tolerances(),
+            is_conical_part: self.facts.is_conical_part,
+        }
+    }
+
+    /// Regenerates the segments from the semantic data, keeping user text.
+    pub fn regenerate(&mut self) {
+        let t = generate_hole_note(self.standard, &self.text_parameters(), &self.user_text);
+        self.layout.segments = template_segments(&t);
+    }
+
+    /// The user-typed text kept around the tokens.
+    pub fn user_text_mut(&mut self) -> &mut UserText {
+        &mut self.user_text
+    }
+
+    /// `faces` (input).
+    #[must_use]
+    pub fn faces(&self) -> &[EntityRef] {
+        &self.faces
+    }
+
+    /// `faces` (set, input): re-analyses the set.
+    ///
+    /// # Errors
+    /// Code 3 for an empty or unusable set.
+    pub fn set_faces(
+        &mut self,
+        host: &dyn PmiGeometryHost,
+        faces: &[EntityRef],
+    ) -> ApiResult<bool> {
+        if faces.is_empty() {
+            return Err(ApiError::bad_call("no faces were given"));
+        }
+        let facts = host.analyze_hole_faces(faces).map_err(problem_error)?;
+        self.faces = faces.to_vec();
+        self.facts = facts;
+        Ok(true)
+    }
+
+    /// `isHoleAnnotation`.
+    #[must_use]
+    pub const fn is_hole_annotation(&self) -> bool {
+        self.facts.is_hole
+    }
+
+    /// `holeType`.
+    #[must_use]
+    pub const fn hole_type(&self) -> Option<HoleType> {
+        self.facts.hole_type
+    }
+
+    /// `quantity`.
+    #[must_use]
+    pub const fn quantity(&self) -> i32 {
+        self.facts.quantity
+    }
+
+    /// `hasSecondaryDisplaySettings`.
+    #[must_use]
+    pub const fn has_secondary_display_settings(&self) -> bool {
+        self.has_secondary
+    }
+
+    /// `hasSecondaryDisplaySettings` (set).
+    pub fn set_has_secondary_display_settings(&mut self, v: bool) -> bool {
+        self.has_secondary = v;
+        true
+    }
+
+    /// `secondaryDisplaySettings`.
+    #[must_use]
+    pub const fn secondary_display_settings(&self) -> &DisplaySettings {
+        &self.secondary
+    }
+
+    /// `secondaryDisplaySettings` (set): also turns dual dimensioning on.
+    pub fn set_secondary_display_settings(&mut self, v: DisplaySettings) -> bool {
+        self.secondary = v;
+        self.has_secondary = true;
+        true
+    }
+
+    /// `isWantQuantityNote`.
+    #[must_use]
+    pub const fn is_want_quantity_note(&self) -> bool {
+        self.want_quantity
+    }
+
+    /// `isWantQuantityNote` (set): resets the segments.
+    pub fn set_want_quantity_note(&mut self, v: bool) -> bool {
+        self.want_quantity = v;
+        self.regenerate();
+        true
+    }
+
+    /// A value with `hasValue` and 0 asks for the measured value when there is one.
+    fn resolve(v: GeometricValue, measured: Option<f64>) -> GeometricValue {
+        if v.has_value()
+            && v.value() == 0.0
+            && let Some(x) = measured
+        {
+            let mut m = GeometricValue::modeled(x);
+            m.tolerance = v.tolerance;
+            return m;
+        }
+        v
+    }
+
+    /// `diameter`.
+    #[must_use]
+    pub const fn diameter(&self) -> &GeometricValue {
+        &self.diameter
+    }
+
+    /// `diameter` (set): a value of 0 with `hasValue` uses the measured diameter; on the
+    /// input a shaft fit carried in the value's tolerance replaces `shaftTolerance`.
+    /// Resets the segments.
+    ///
+    /// # Errors
+    /// Code 3 for geometry without a diameter.
+    pub fn set_diameter(&mut self, v: GeometricValue) -> ApiResult<bool> {
+        if self.facts.diameter.is_none() {
+            return Err(ApiError::bad_call("the geometry has no diameter"));
+        }
+        if !self.existing && v.tolerance.has_shaft_tolerance_class() {
+            self.shaft_tolerance = v.tolerance.clone();
+        }
+        self.diameter = Self::resolve(v, self.facts.diameter);
+        self.regenerate();
+        Ok(true)
+    }
+
+    /// `shaftTolerance`.
+    #[must_use]
+    pub const fn shaft_tolerance(&self) -> &GeometricValueTolerance {
+        &self.shaft_tolerance
+    }
+
+    /// `shaftTolerance` (set): does not reset the segments.
+    pub fn set_shaft_tolerance(&mut self, v: GeometricValueTolerance) -> bool {
+        self.shaft_tolerance = v;
+        true
+    }
+
+    /// `isThrough`.
+    #[must_use]
+    pub const fn is_through(&self) -> bool {
+        self.is_through
+    }
+
+    /// `isThrough` (set): `true` removes the depth; `false` on a note restores the measured
+    /// depth without tolerance, on an input passes the depth on. Resets the segments.
+    pub fn set_through(&mut self, v: bool) -> bool {
+        self.is_through = v;
+        if v {
+            self.depth = GeometricValue::create();
+        } else if self.existing {
+            self.depth = modeled(self.facts.depth);
+        }
+        self.regenerate();
+        true
+    }
+
+    /// `depth`.
+    #[must_use]
+    pub const fn depth(&self) -> &GeometricValue {
+        &self.depth
+    }
+
+    /// `depth` (set): resets the segments.
+    ///
+    /// # Errors
+    /// Code 3 for geometry without a depth.
+    pub fn set_depth(&mut self, v: GeometricValue) -> ApiResult<bool> {
+        if self.facts.depth.is_none() {
+            return Err(ApiError::bad_call("the geometry has no depth"));
+        }
+        self.depth = Self::resolve(v, self.facts.depth);
+        self.regenerate();
+        Ok(true)
+    }
+
+    /// `radius`.
+    #[must_use]
+    pub const fn radius(&self) -> &GeometricValue {
+        &self.radius
+    }
+
+    /// `radius` (set): holes that are not through only. Resets the segments.
+    ///
+    /// # Errors
+    /// Code 3 on a through hole.
+    pub fn set_radius(&mut self, v: GeometricValue) -> ApiResult<bool> {
+        if self.facts.is_through || self.is_through {
+            return Err(ApiError::bad_call("a through hole has no bottom radius"));
+        }
+        self.radius = Self::resolve(v, self.facts.radius);
+        self.regenerate();
+        Ok(true)
+    }
+
+    fn no_conical(&self) -> ApiResult<()> {
+        if self.facts.is_conical_part {
+            Err(ApiError::bad_call("a conical segment has no thread"))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// `isThreaded`.
+    #[must_use]
+    pub const fn is_threaded(&self) -> bool {
+        self.is_threaded
+    }
+
+    /// `isThreaded` (set): on a note `false` removes the thread; on an input it is ignored
+    /// until `true`, which needs `threadInfo` at `add`. Resets the segments.
+    ///
+    /// # Errors
+    /// Code 3 on a conical segment.
+    pub fn set_threaded(&mut self, v: bool) -> ApiResult<bool> {
+        self.no_conical()?;
+        self.is_threaded = v;
+        if !v && self.existing {
+            self.thread_info = None;
+        }
+        self.regenerate();
+        Ok(true)
+    }
+
+    /// `threadInfo`: `None` when not threaded.
+    #[must_use]
+    pub fn thread_info(&self) -> Option<&ThreadInfo> {
+        if self.is_threaded {
+            self.thread_info.as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// `threadInfo` (set): resets the segments.
+    ///
+    /// # Errors
+    /// Code 3 on a conical segment.
+    pub fn set_thread_info(&mut self, v: Option<ThreadInfo>) -> ApiResult<bool> {
+        self.no_conical()?;
+        self.thread_info = v;
+        self.regenerate();
+        Ok(true)
+    }
+
+    /// `isThreadedThrough`.
+    #[must_use]
+    pub const fn is_threaded_through(&self) -> bool {
+        self.is_threaded_through
+    }
+
+    /// `isThreadedThrough` (set): `true` removes the thread depth. Resets the segments.
+    ///
+    /// # Errors
+    /// Code 3 on a conical segment.
+    pub fn set_threaded_through(&mut self, v: bool) -> ApiResult<bool> {
+        self.no_conical()?;
+        self.is_threaded_through = v;
+        if v {
+            self.thread_depth = GeometricValue::create();
+        }
+        self.regenerate();
+        Ok(true)
+    }
+
+    /// `threadDepth`.
+    #[must_use]
+    pub const fn thread_depth(&self) -> &GeometricValue {
+        &self.thread_depth
+    }
+
+    /// `threadDepth` (set): resets the segments.
+    ///
+    /// # Errors
+    /// Code 3 on a conical segment.
+    pub fn set_thread_depth(&mut self, v: GeometricValue) -> ApiResult<bool> {
+        self.no_conical()?;
+        self.thread_depth = Self::resolve(v, self.facts.thread_depth);
+        self.regenerate();
+        Ok(true)
+    }
+
+    fn need_kind(&self, kind: HoleType) -> ApiResult<()> {
+        let ok = self.facts.hole_type == Some(kind)
+            || (kind == HoleType::Countersink && self.facts.is_conical_part);
+        if ok {
+            Ok(())
+        } else {
+            Err(ApiError::bad_call("the hole does not have this feature"))
+        }
+    }
+
+    /// Counterbore values: 0 diameter, 1 depth, 2 radius.
+    #[must_use]
+    pub const fn counterbore(&self, which: usize) -> &GeometricValue {
+        match which {
+            0 => &self.counterbore_diameter,
+            1 => &self.counterbore_depth,
+            _ => &self.counterbore_radius,
+        }
+    }
+
+    /// Sets a counterbore value (0 diameter, 1 depth, 2 radius); resets the segments.
+    ///
+    /// # Errors
+    /// Code 3 when the hole is not a counterbore hole.
+    pub fn set_counterbore(&mut self, which: usize, v: GeometricValue) -> ApiResult<bool> {
+        self.need_kind(HoleType::Counterbore)?;
+        let (slot, measured) = match which {
+            0 => (
+                &mut self.counterbore_diameter,
+                self.facts.counterbore_diameter,
+            ),
+            1 => (&mut self.counterbore_depth, self.facts.counterbore_depth),
+            _ => (&mut self.counterbore_radius, self.facts.counterbore_radius),
+        };
+        *slot = Self::resolve(v, measured);
+        self.regenerate();
+        Ok(true)
+    }
+
+    /// `countersinkDiameter`.
+    #[must_use]
+    pub const fn countersink_diameter(&self) -> &GeometricValue {
+        &self.countersink_diameter
+    }
+
+    /// `countersinkDiameter` (set): resets the segments.
+    ///
+    /// # Errors
+    /// Code 3 when the hole is not a countersink hole.
+    pub fn set_countersink_diameter(&mut self, v: GeometricValue) -> ApiResult<bool> {
+        self.need_kind(HoleType::Countersink)?;
+        self.countersink_diameter = Self::resolve(v, self.facts.countersink_diameter);
+        self.regenerate();
+        Ok(true)
+    }
+
+    /// `countersinkAngle` (rad).
+    #[must_use]
+    pub const fn countersink_angle(&self) -> &GeometricValue {
+        &self.countersink_angle
+    }
+
+    /// `countersinkAngle` (set): the tolerance is dropped. Resets the segments.
+    ///
+    /// # Errors
+    /// Code 3 when the hole is not a countersink hole.
+    pub fn set_countersink_angle(&mut self, mut v: GeometricValue) -> ApiResult<bool> {
+        self.need_kind(HoleType::Countersink)?;
+        v.tolerance = GeometricValueTolerance::create();
+        self.countersink_angle = Self::resolve(v, self.facts.countersink_angle);
+        self.regenerate();
+        Ok(true)
+    }
+}
+
+/// `PMIHoleThreadNoteInput`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HoleThreadNoteInput {
+    /// The note data.
+    pub data: HoleNoteData,
+}
+
+impl HoleThreadNoteInput {
+    /// `PMIHoleThreadNotes.createInput(faces)`.
+    ///
+    /// # Errors
+    /// Code 3 for an empty or unusable face set.
+    pub fn new(
+        host: &dyn PmiGeometryHost,
+        settings: &PmiSettings,
+        faces: &[EntityRef],
+    ) -> ApiResult<Self> {
+        if faces.is_empty() {
+            return Err(ApiError::bad_call("no faces were given"));
+        }
+        let facts = host.analyze_hole_faces(faces).map_err(problem_error)?;
+        Ok(Self {
+            data: HoleNoteData::from_facts(faces.to_vec(), facts, settings),
+        })
+    }
+
+    /// The note data `add` makes from this input.
+    ///
+    /// # Errors
+    /// Code 3 when threading was asked for without thread information.
+    pub fn into_note_data(&self) -> ApiResult<HoleNoteData> {
+        if self.data.is_threaded && self.data.thread_info.is_none() {
+            return Err(ApiError::bad_call(
+                "a threaded note needs thread information",
+            ));
+        }
+        let mut d = self.data.clone();
+        d.existing = true;
+        d.faces.clear();
+        Ok(d)
+    }
+}
+
+/// The leader-line part of a leader line note or its input.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaderNoteData {
+    geometries: Vec<EntityRef>,
+    kind: LeaderGeometryKind,
+    target: Option<Point3>,
+    plane_type: LeaderLineNotePlaneType,
+    plane_face: Option<EntityRef>,
+    /// Layout members.
+    pub layout: AnnotationLayout,
+}
+
+/// The default plane type of a geometry kind.
+#[must_use]
+pub const fn default_plane_type(kind: LeaderGeometryKind) -> LeaderLineNotePlaneType {
+    match kind {
+        LeaderGeometryKind::CircularEdge => LeaderLineNotePlaneType::NormalToCircularEdge,
+        LeaderGeometryKind::CylinderOrConeFace => LeaderLineNotePlaneType::AxisCylinderAndCone,
+        _ => LeaderLineNotePlaneType::PrincipalXY,
+    }
+}
+
+impl LeaderNoteData {
+    /// `PMILeaderLineNotes.createInput(entity)`: sets the default plane and target point.
+    ///
+    /// # Errors
+    /// Code 3 for an entity that is not an accepted face, edge or vertex.
+    pub fn new(host: &dyn PmiGeometryHost, entity: &EntityRef) -> ApiResult<Self> {
+        let mut d = Self {
+            geometries: Vec::new(),
+            kind: LeaderGeometryKind::OtherFace,
+            target: None,
+            plane_type: LeaderLineNotePlaneType::Unknown,
+            plane_face: None,
+            layout: AnnotationLayout::default(),
+        };
+        d.set_geometries(host, std::slice::from_ref(entity))?;
+        Ok(d)
+    }
+
+    /// `geometries`.
+    #[must_use]
+    pub fn geometries(&self) -> &[EntityRef] {
+        &self.geometries
+    }
+
+    /// `geometry` (the first element).
+    #[must_use]
+    pub fn geometry(&self) -> Option<&EntityRef> {
+        self.geometries.first()
+    }
+
+    /// `geometries` (set) / `setGeometries`: every element must be an accepted face, edge or
+    /// vertex; the first recomputes the default plane and target point.
+    ///
+    /// # Errors
+    /// Code 3 for an empty array or an unaccepted element.
+    pub fn set_geometries(
+        &mut self,
+        host: &dyn PmiGeometryHost,
+        g: &[EntityRef],
+    ) -> ApiResult<bool> {
+        if g.is_empty() {
+            return Err(ApiError::bad_call("no geometry was given"));
+        }
+        let mut kinds = Vec::with_capacity(g.len());
+        for e in g {
+            if !matches!(
+                e,
+                EntityRef::Face(_) | EntityRef::Edge(_) | EntityRef::Vertex(_)
+            ) {
+                return Err(ApiError::bad_call(
+                    "the geometry must be a face, edge or vertex",
+                ));
+            }
+            kinds.push(
+                host.leader_geometry(e)
+                    .ok_or_else(|| ApiError::bad_call("this geometry is not accepted"))?,
+            );
+        }
+        let first = g[0].clone();
+        let kind = kinds[0];
+        let target = host.default_target_point(&first);
+        let plane_type = default_plane_type(kind);
+        let plane = host.annotation_plane(plane_type, &first, None, target);
+        self.geometries = g.to_vec();
+        self.kind = kind;
+        self.target = Some(target);
+        self.plane_type = plane_type;
+        self.plane_face = None;
+        self.layout.plane = plane;
+        Ok(true)
+    }
+
+    /// `annotationTargetPoint`.
+    #[must_use]
+    pub const fn annotation_target_point(&self) -> Option<Point3> {
+        self.target
+    }
+
+    /// `annotationTargetPoint` (set) / `setAnnotationTargetPoint`: the point must lie on the
+    /// geometry (on a vertex: coincide with it).
+    ///
+    /// # Errors
+    /// Code 3 for an invalid point, no geometry, or a point off the geometry.
+    pub fn set_annotation_target_point(
+        &mut self,
+        host: &dyn PmiGeometryHost,
+        p: Point3,
+    ) -> ApiResult<bool> {
+        let p = finite(p)?;
+        let g = self
+            .geometries
+            .first()
+            .cloned()
+            .ok_or_else(|| ApiError::bad_call("no geometry is set"))?;
+        let on = match self.kind {
+            LeaderGeometryKind::Vertex(v) => (v - p).length() <= 1e-10,
+            _ => host.is_point_on(&g, p),
+        };
+        if !on {
+            return Err(ApiError::bad_call("the point is not on the geometry"));
+        }
+        self.target = Some(p);
+        self.layout.plane = host.annotation_plane(self.plane_type, &g, self.plane_face.as_ref(), p);
+        Ok(true)
+    }
+
+    /// `supportedAnnotationPlaneTypes`, in enumeration order.
+    ///
+    /// # Errors
+    /// Code 3 when no geometry is set.
+    pub fn supported_annotation_plane_types(
+        &self,
+        host: &dyn PmiGeometryHost,
+    ) -> ApiResult<Vec<LeaderLineNotePlaneType>> {
+        let g = self
+            .geometries
+            .first()
+            .ok_or_else(|| ApiError::bad_call("no geometry is set"))?;
+        let mut v = Vec::new();
+        if !host.adjacent_planar_faces(g).is_empty() {
+            v.push(LeaderLineNotePlaneType::NormalToFace);
+        }
+        v.push(LeaderLineNotePlaneType::NormalToCustomFace);
+        if self.kind == LeaderGeometryKind::CircularEdge {
+            v.push(LeaderLineNotePlaneType::NormalToCircularEdge);
+        }
+        if self.kind == LeaderGeometryKind::CylinderOrConeFace {
+            v.push(LeaderLineNotePlaneType::AxisCylinderAndCone);
+        }
+        v.extend([
+            LeaderLineNotePlaneType::PrincipalXY,
+            LeaderLineNotePlaneType::PrincipalYZ,
+            LeaderLineNotePlaneType::PrincipalZX,
+        ]);
+        Ok(v)
+    }
+
+    /// `adjacentPlanarFaces`.
+    ///
+    /// # Errors
+    /// Code 3 when no geometry is set.
+    pub fn adjacent_planar_faces(&self, host: &dyn PmiGeometryHost) -> ApiResult<Vec<EntityRef>> {
+        let g = self
+            .geometries
+            .first()
+            .ok_or_else(|| ApiError::bad_call("no geometry is set"))?;
+        Ok(host.adjacent_planar_faces(g))
+    }
+
+    /// `annotationPlaneType`.
+    #[must_use]
+    pub const fn annotation_plane_type(&self) -> LeaderLineNotePlaneType {
+        self.plane_type
+    }
+
+    /// `annotationPlaneReferencedFace`: for the two face-based plane types.
+    ///
+    /// # Errors
+    /// Code 3 for a plane type without a referenced face.
+    pub fn annotation_plane_referenced_face(&self) -> ApiResult<&EntityRef> {
+        self.plane_face
+            .as_ref()
+            .ok_or_else(|| ApiError::bad_call("the plane type has no referenced face"))
+    }
+
+    /// `setAnnotationPlane(planeType, face)` with a raw integer.
+    ///
+    /// # Errors
+    /// Code 3 without geometry, for the unknown type, a value outside the enumeration, a
+    /// type the geometry does not support, a missing or non-planar custom face, or a missing
+    /// or non-adjacent face for the normal-to-face type.
+    pub fn set_annotation_plane(
+        &mut self,
+        host: &dyn PmiGeometryHost,
+        kind: i32,
+        face: Option<&EntityRef>,
+    ) -> ApiResult<bool> {
+        let g = self
+            .geometries
+            .first()
+            .cloned()
+            .ok_or_else(|| ApiError::bad_call("no geometry is set"))?;
+        let kind = LeaderLineNotePlaneType::from_value(kind)
+            .filter(|k| *k != LeaderLineNotePlaneType::Unknown)
+            .ok_or_else(|| ApiError::bad_call("invalid plane type"))?;
+        let face = match kind {
+            LeaderLineNotePlaneType::NormalToCustomFace => {
+                let f = face.ok_or_else(|| ApiError::bad_call("a face is required"))?;
+                if !host.is_planar_face(f) {
+                    return Err(ApiError::bad_call("the face must be planar"));
+                }
+                Some(f.clone())
+            }
+            LeaderLineNotePlaneType::NormalToFace => {
+                let f = face.ok_or_else(|| ApiError::bad_call("a face is required"))?;
+                if !host.adjacent_planar_faces(&g).contains(f) {
+                    return Err(ApiError::bad_call(
+                        "the face must be an adjacent planar face",
+                    ));
+                }
+                Some(f.clone())
+            }
+            _ => None,
+        };
+        if !self.supported_annotation_plane_types(host)?.contains(&kind) {
+            return Err(ApiError::bad_call(
+                "the plane type is not supported for this geometry",
+            ));
+        }
+        let target = self
+            .target
+            .ok_or_else(|| ApiError::bad_call("the target point is not set"))?;
+        self.layout.plane = host.annotation_plane(kind, &g, face.as_ref(), target);
+        self.plane_type = kind;
+        self.plane_face = face;
+        Ok(true)
+    }
+
+    /// `plane`.
+    ///
+    /// # Errors
+    /// Code 3 when the plane or the target point is not set.
+    pub fn plane(&self) -> ApiResult<PlaneFrame> {
+        if self.target.is_none() {
+            return Err(ApiError::bad_call("the target point is not set"));
+        }
+        self.layout.plane()
+    }
+}

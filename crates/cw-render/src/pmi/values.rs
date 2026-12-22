@@ -1,0 +1,693 @@
+//! PMI value objects: `PMIGeometricValue`, `PMIGeometricValueTolerance`,
+//! `PMIDisplaySettings` and the document-level `PMISettings`.
+
+use super::iso286;
+use crate::enums::{PmiStandardType, PmiToleranceType, PmiUnitType};
+use crate::error::{ApiError, ApiResult};
+
+/// A fit class split into deviation letters and grade (`H` + `7`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToleranceClass {
+    /// Deviation letters.
+    pub deviation: String,
+    /// Grade digits.
+    pub grade: String,
+}
+
+impl ToleranceClass {
+    /// Splits a fit at the first digit: the letters before it are the deviation, the rest
+    /// the grade.
+    #[must_use]
+    pub fn split(fit: &str) -> Self {
+        let at = fit.find(|c: char| c.is_ascii_digit()).unwrap_or(fit.len());
+        Self {
+            deviation: fit[..at].to_owned(),
+            grade: fit[at..].to_owned(),
+        }
+    }
+
+    /// Deviation and grade joined.
+    #[must_use]
+    pub fn value(&self) -> String {
+        format!("{}{}", self.deviation, self.grade)
+    }
+
+    fn is_set(&self) -> bool {
+        !self.deviation.is_empty() || !self.grade.is_empty()
+    }
+}
+
+/// `PMIGeometricValueTolerance`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GeometricValueTolerance {
+    /// `hasTolerances`.
+    has_tolerances: bool,
+    has_lower: bool,
+    lower: f64,
+    has_upper: bool,
+    upper: f64,
+    has_class: bool,
+    class: ToleranceClass,
+    has_shaft_class: bool,
+    shaft_class: ToleranceClass,
+    has_type: bool,
+    tolerance_type: i32,
+}
+
+/// The value a fit-class side resolves to.
+enum FitSide {
+    Skip,
+    Values(f64, f64),
+}
+
+impl GeometricValueTolerance {
+    /// `create()`: no tolerances.
+    #[must_use]
+    pub fn create() -> Self {
+        Self::default()
+    }
+
+    /// `hasTolerances`.
+    #[must_use]
+    pub const fn has_tolerances(&self) -> bool {
+        self.has_tolerances
+    }
+
+    /// `hasTolerances` (set): turning it off clears every tolerance, the type included.
+    pub fn set_has_tolerances(&mut self, v: bool) -> bool {
+        if v {
+            self.has_tolerances = true;
+        } else {
+            *self = Self::default();
+        }
+        true
+    }
+
+    /// `hasLowerTolerance`.
+    #[must_use]
+    pub const fn has_lower_tolerance(&self) -> bool {
+        self.has_lower
+    }
+
+    /// `lowerTolerance` (cm, 0 when absent).
+    #[must_use]
+    pub fn lower_tolerance(&self) -> f64 {
+        if self.has_lower { self.lower } else { 0.0 }
+    }
+
+    /// `hasUpperTolerance`.
+    #[must_use]
+    pub const fn has_upper_tolerance(&self) -> bool {
+        self.has_upper
+    }
+
+    /// `upperTolerance` (cm, 0 when absent).
+    #[must_use]
+    pub fn upper_tolerance(&self) -> f64 {
+        if self.has_upper { self.upper } else { 0.0 }
+    }
+
+    /// `hasToleranceClass`.
+    #[must_use]
+    pub const fn has_tolerance_class(&self) -> bool {
+        self.has_class
+    }
+
+    /// `toleranceClassDeviation`.
+    #[must_use]
+    pub fn tolerance_class_deviation(&self) -> &str {
+        &self.class.deviation
+    }
+
+    /// `toleranceClassGrade`.
+    #[must_use]
+    pub fn tolerance_class_grade(&self) -> &str {
+        &self.class.grade
+    }
+
+    /// `hasShaftToleranceClass`.
+    #[must_use]
+    pub const fn has_shaft_tolerance_class(&self) -> bool {
+        self.has_shaft_class
+    }
+
+    /// `shaftToleranceClassDeviation`.
+    #[must_use]
+    pub fn shaft_tolerance_class_deviation(&self) -> &str {
+        &self.shaft_class.deviation
+    }
+
+    /// `shaftToleranceClassGrade`.
+    #[must_use]
+    pub fn shaft_tolerance_class_grade(&self) -> &str {
+        &self.shaft_class.grade
+    }
+
+    /// `hasToleranceType`.
+    #[must_use]
+    pub const fn has_tolerance_type(&self) -> bool {
+        self.has_type
+    }
+
+    /// `toleranceType`.
+    #[must_use]
+    pub fn tolerance_type(&self) -> Option<PmiToleranceType> {
+        if self.has_type {
+            PmiToleranceType::from_value(self.tolerance_type)
+        } else {
+            None
+        }
+    }
+
+    fn set_type(&mut self, t: PmiToleranceType) {
+        self.has_tolerances = true;
+        self.has_type = true;
+        self.tolerance_type = t.value();
+    }
+
+    fn set_limits(&mut self, lower: f64, upper: f64) {
+        self.has_lower = true;
+        self.lower = lower;
+        self.has_upper = true;
+        self.upper = upper;
+    }
+
+    /// `setSymmetric(t)`: upper `+t`, lower `−t`.
+    pub fn set_symmetric(&mut self, t: f64) -> bool {
+        self.set_limits(-t, t);
+        self.set_type(PmiToleranceType::Symmetric);
+        true
+    }
+
+    /// `setDeviation(upper, lower)`: stored as given.
+    pub fn set_deviation(&mut self, upper: f64, lower: f64) -> bool {
+        self.set_limits(lower, upper);
+        self.set_type(PmiToleranceType::Deviation);
+        true
+    }
+
+    /// `setLimitsStacked(min, max)`: the limits are stored as given (lower = min,
+    /// upper = max).
+    pub fn set_limits_stacked(&mut self, min: f64, max: f64) -> bool {
+        self.set_limits(min, max);
+        self.set_type(PmiToleranceType::LimitsStacked);
+        true
+    }
+
+    /// `setLimitsLinear(min, max)`.
+    pub fn set_limits_linear(&mut self, min: f64, max: f64) -> bool {
+        self.set_limits(min, max);
+        self.set_type(PmiToleranceType::LimitsLinear);
+        true
+    }
+
+    /// `setMAX()`.
+    pub fn set_max(&mut self) -> bool {
+        self.set_type(PmiToleranceType::Max);
+        true
+    }
+
+    /// `setMIN()`.
+    pub fn set_min(&mut self) -> bool {
+        self.set_type(PmiToleranceType::Min);
+        true
+    }
+
+    /// `setBasic()`.
+    pub fn set_basic(&mut self) -> bool {
+        self.set_type(PmiToleranceType::Basic);
+        true
+    }
+
+    fn reset_for_fit(&mut self) {
+        *self = Self {
+            has_tolerances: true,
+            ..Self::default()
+        };
+    }
+
+    fn resolve_side(class: &ToleranceClass, size_mm: f64, hole: bool) -> Option<FitSide> {
+        let value = class.value();
+        let valid = if hole {
+            iso286::is_valid_hole_tolerance(&value, size_mm)
+        } else {
+            iso286::is_valid_shaft_tolerance(&value, size_mm)
+        };
+        if valid {
+            let (lo, hi) = if hole {
+                (
+                    iso286::hole_lower_tolerance(&value, size_mm),
+                    iso286::hole_upper_tolerance(&value, size_mm),
+                )
+            } else {
+                (
+                    iso286::shaft_lower_tolerance(&value, size_mm),
+                    iso286::shaft_upper_tolerance(&value, size_mm),
+                )
+            };
+            Some(FitSide::Values(lo, hi))
+        } else if value == "N/A" {
+            Some(FitSide::Skip)
+        } else {
+            None
+        }
+    }
+
+    /// Resolves the class strings at `size` (cm): shaft first, then hole (a hole result
+    /// overwrites the shaft's); `N/A` skips a side; results stored in cm.
+    fn update_from_tolerance_class(&mut self, size_cm: f64) -> bool {
+        let hole_set = self.class.is_set();
+        let shaft_set = self.shaft_class.is_set();
+        if !hole_set && !shaft_set {
+            return true;
+        }
+        let size_mm = size_cm * 10.0;
+        let mut result = None;
+        if shaft_set {
+            match Self::resolve_side(&self.shaft_class, size_mm, false) {
+                Some(FitSide::Values(lo, hi)) => result = Some((lo, hi)),
+                Some(FitSide::Skip) => {}
+                None => return false,
+            }
+            self.has_shaft_class = true;
+        }
+        if hole_set {
+            match Self::resolve_side(&self.class, size_mm, true) {
+                Some(FitSide::Values(lo, hi)) => result = Some((lo, hi)),
+                Some(FitSide::Skip) => {}
+                None => return false,
+            }
+            self.has_class = true;
+        }
+        match result {
+            None => {
+                self.has_lower = false;
+                self.has_upper = false;
+            }
+            Some((lo, hi)) => self.set_limits(lo / 10.0, hi / 10.0),
+        }
+        true
+    }
+
+    fn set_fit(
+        &mut self,
+        size: f64,
+        hole_fit: Option<&str>,
+        shaft_fit: Option<&str>,
+        t: PmiToleranceType,
+    ) -> ApiResult<bool> {
+        self.reset_for_fit();
+        let hole_fit = hole_fit.ok_or_else(|| ApiError::bad_call("the hole fit is missing"))?;
+        let shaft_fit = shaft_fit.ok_or_else(|| ApiError::bad_call("the shaft fit is missing"))?;
+        if !hole_fit.is_empty() {
+            self.class = ToleranceClass::split(hole_fit);
+        }
+        if !shaft_fit.is_empty() {
+            self.shaft_class = ToleranceClass::split(shaft_fit);
+        }
+        let mut probe = self.clone();
+        if !probe.update_from_tolerance_class(size) {
+            return Err(ApiError::bad_call("the fit is not defined for this size"));
+        }
+        probe.set_type(t);
+        *self = probe;
+        Ok(true)
+    }
+
+    /// `setLimitsFitsStacked(size, holeFit, shaftFit)`: the state is reset first; null fits
+    /// and fits not defined at `size` (cm) fail, leaving the reset state plus the class
+    /// strings — the call is not atomic. An empty fit skips that side.
+    ///
+    /// # Errors
+    /// Code 3 for a null fit or a fit not defined at the size.
+    pub fn set_limits_fits_stacked(
+        &mut self,
+        size: f64,
+        hole_fit: Option<&str>,
+        shaft_fit: Option<&str>,
+    ) -> ApiResult<bool> {
+        self.set_fit(
+            size,
+            hole_fit,
+            shaft_fit,
+            PmiToleranceType::LimitsFitsStacked,
+        )
+    }
+
+    /// `setLimitsFitsLinear(size, holeFit, shaftFit)`.
+    ///
+    /// # Errors
+    /// As [`Self::set_limits_fits_stacked`].
+    pub fn set_limits_fits_linear(
+        &mut self,
+        size: f64,
+        hole_fit: Option<&str>,
+        shaft_fit: Option<&str>,
+    ) -> ApiResult<bool> {
+        self.set_fit(
+            size,
+            hole_fit,
+            shaft_fit,
+            PmiToleranceType::LimitsFitsLinear,
+        )
+    }
+
+    /// `setLimitsFitsSizeLimits(size, holeFit, shaftFit)`.
+    ///
+    /// # Errors
+    /// As [`Self::set_limits_fits_stacked`].
+    pub fn set_limits_fits_size_limits(
+        &mut self,
+        size: f64,
+        hole_fit: Option<&str>,
+        shaft_fit: Option<&str>,
+    ) -> ApiResult<bool> {
+        self.set_fit(
+            size,
+            hole_fit,
+            shaft_fit,
+            PmiToleranceType::LimitsFitsSizeLimits,
+        )
+    }
+
+    /// `setLimitsFitsTolerance(size, holeFit, shaftFit)`.
+    ///
+    /// # Errors
+    /// As [`Self::set_limits_fits_stacked`].
+    pub fn set_limits_fits_tolerance(
+        &mut self,
+        size: f64,
+        hole_fit: Option<&str>,
+        shaft_fit: Option<&str>,
+    ) -> ApiResult<bool> {
+        self.set_fit(
+            size,
+            hole_fit,
+            shaft_fit,
+            PmiToleranceType::LimitsFitsTolerance,
+        )
+    }
+}
+
+/// `PMIGeometricValue`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GeometricValue {
+    has_value: bool,
+    is_overridden: bool,
+    value: f64,
+    /// `tolerance`.
+    pub tolerance: GeometricValueTolerance,
+}
+
+impl GeometricValue {
+    /// `create()`: no value, 0, no tolerances.
+    #[must_use]
+    pub fn create() -> Self {
+        Self::default()
+    }
+
+    /// A value carried by the model (not overridden).
+    #[must_use]
+    pub fn modeled(value: f64) -> Self {
+        Self {
+            has_value: true,
+            is_overridden: false,
+            value,
+            tolerance: GeometricValueTolerance::default(),
+        }
+    }
+
+    /// `hasValue`.
+    #[must_use]
+    pub const fn has_value(&self) -> bool {
+        self.has_value
+    }
+
+    /// `hasValue` (set): leaves `value` as it is.
+    pub fn set_has_value(&mut self, v: bool) -> bool {
+        self.has_value = v;
+        true
+    }
+
+    /// `isOverriddenValue`.
+    #[must_use]
+    pub const fn is_overridden_value(&self) -> bool {
+        self.is_overridden
+    }
+
+    /// `value` (cm or rad).
+    #[must_use]
+    pub const fn value(&self) -> f64 {
+        self.value
+    }
+
+    /// `value` (set): also sets `hasValue` and `isOverriddenValue`.
+    pub fn set_value(&mut self, v: f64) -> bool {
+        self.value = v;
+        self.has_value = true;
+        self.is_overridden = true;
+        true
+    }
+}
+
+/// Checks a precision value.
+///
+/// # Errors
+/// Code 3 outside 0..9.
+pub fn check_precision(v: i32) -> ApiResult<i32> {
+    if (0..=9).contains(&v) {
+        Ok(v)
+    } else {
+        Err(ApiError::bad_call("the precision must be between 0 and 9"))
+    }
+}
+
+/// `PMIDisplaySettings`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplaySettings {
+    /// `unitType`.
+    pub unit_type: PmiUnitType,
+    precision: i32,
+    /// `hasLeadingZeros`.
+    pub has_leading_zeros: bool,
+    /// `hasTrailingZeros`.
+    pub has_trailing_zeros: bool,
+    /// `hasUnitAbbreviation`.
+    pub has_unit_abbreviation: bool,
+}
+
+impl DisplaySettings {
+    /// `create()`: document units, the document's precision and trailing-zero setting
+    /// copied now, leading zeros on, no unit abbreviation.
+    #[must_use]
+    pub fn create(document: &PmiSettings) -> Self {
+        Self {
+            unit_type: PmiUnitType::UseDocumentUnit,
+            precision: document.default_precision(),
+            has_leading_zeros: true,
+            has_trailing_zeros: document.is_trailing_zero_shown,
+            has_unit_abbreviation: false,
+        }
+    }
+
+    /// `precision`.
+    #[must_use]
+    pub const fn precision(&self) -> i32 {
+        self.precision
+    }
+
+    /// `precision` (set).
+    ///
+    /// # Errors
+    /// Code 3 outside 0..9.
+    pub fn set_precision(&mut self, v: i32) -> ApiResult<bool> {
+        self.precision = check_precision(v)?;
+        Ok(true)
+    }
+}
+
+/// `Design.pmiSettings`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PmiSettings {
+    /// `pmiStandardType`.
+    pub standard: PmiStandardType,
+    annotation_size: f64,
+    default_tolerance: f64,
+    default_precision: i32,
+    /// `isLeadingZeroShown`.
+    pub is_leading_zero_shown: bool,
+    /// `isTrailingZeroShown`.
+    pub is_trailing_zero_shown: bool,
+}
+
+impl Default for PmiSettings {
+    fn default() -> Self {
+        Self {
+            standard: PmiStandardType::Asme,
+            annotation_size: 0.35,
+            default_tolerance: 0.01,
+            default_precision: 2,
+            is_leading_zero_shown: true,
+            is_trailing_zero_shown: false,
+        }
+    }
+}
+
+impl PmiSettings {
+    /// `annotationSize` (cm).
+    #[must_use]
+    pub const fn annotation_size(&self) -> f64 {
+        self.annotation_size
+    }
+
+    /// `annotationSize` (set).
+    ///
+    /// # Errors
+    /// Code 3 for a size that is not positive.
+    pub fn set_annotation_size(&mut self, v: f64) -> ApiResult<bool> {
+        if !(v > 0.0) {
+            return Err(ApiError::bad_call("the annotation size must be positive"));
+        }
+        self.annotation_size = v;
+        Ok(true)
+    }
+
+    /// `defaultTolerance` (cm).
+    #[must_use]
+    pub const fn default_tolerance(&self) -> f64 {
+        self.default_tolerance
+    }
+
+    /// `defaultTolerance` (set).
+    ///
+    /// # Errors
+    /// Code 3 for a tolerance that is not positive.
+    pub fn set_default_tolerance(&mut self, v: f64) -> ApiResult<bool> {
+        if !(v > 0.0) {
+            return Err(ApiError::bad_call("the default tolerance must be positive"));
+        }
+        self.default_tolerance = v;
+        Ok(true)
+    }
+
+    /// `defaultPrecision`.
+    #[must_use]
+    pub const fn default_precision(&self) -> i32 {
+        self.default_precision
+    }
+
+    /// `defaultPrecision` (set).
+    ///
+    /// # Errors
+    /// Code 3 outside 0..9.
+    pub fn set_default_precision(&mut self, v: i32) -> ApiResult<bool> {
+        self.default_precision = check_precision(v)?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn geometric_value() {
+        let mut v = GeometricValue::create();
+        assert!(!v.has_value() && v.value() == 0.0 && !v.tolerance.has_tolerances());
+        v.set_has_value(true);
+        assert!(!v.is_overridden_value());
+        v.set_value(1.5);
+        assert!(v.has_value() && v.is_overridden_value());
+    }
+
+    #[test]
+    fn plain_tolerances() {
+        let mut t = GeometricValueTolerance::create();
+        t.set_symmetric(0.01);
+        assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (-0.01, 0.01));
+        assert_eq!(t.tolerance_type(), Some(PmiToleranceType::Symmetric));
+        t.set_deviation(0.02, -0.01);
+        assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (-0.01, 0.02));
+        t.set_limits_linear(1.0, 1.1);
+        assert_eq!(t.tolerance_type(), Some(PmiToleranceType::LimitsLinear));
+        t.set_has_tolerances(false);
+        assert!(!t.has_tolerance_type() && !t.has_lower_tolerance());
+        assert_eq!(t.lower_tolerance(), 0.0);
+        t.set_max();
+        assert!(t.has_tolerances());
+    }
+
+    #[test]
+    fn fits_resolve_in_cm() {
+        let mut t = GeometricValueTolerance::create();
+        // 1 cm = 10 mm: H7 → 0 .. +0.015 mm → 0 .. 0.0015 cm.
+        t.set_limits_fits_stacked(1.0, Some("H7"), Some("g6"))
+            .unwrap();
+        assert!((t.upper_tolerance() - 0.0015).abs() < 1e-12);
+        assert_eq!(t.lower_tolerance(), 0.0);
+        assert_eq!(
+            (t.tolerance_class_deviation(), t.tolerance_class_grade()),
+            ("H", "7")
+        );
+        assert_eq!(
+            (
+                t.shaft_tolerance_class_deviation(),
+                t.shaft_tolerance_class_grade()
+            ),
+            ("g", "6")
+        );
+        assert!(t.has_tolerance_class() && t.has_shaft_tolerance_class());
+        assert_eq!(
+            t.tolerance_type(),
+            Some(PmiToleranceType::LimitsFitsStacked)
+        );
+        // Shaft only.
+        t.set_limits_fits_linear(1.0, Some(""), Some("h6")).unwrap();
+        assert!((t.lower_tolerance() + 0.0009).abs() < 1e-12);
+        assert!(!t.has_tolerance_class());
+        // N/A skips a side; nothing resolved clears the limits.
+        t.set_limits_fits_tolerance(1.0, Some("N/A"), Some(""))
+            .unwrap();
+        assert!(!t.has_lower_tolerance() && !t.has_upper_tolerance());
+    }
+
+    #[test]
+    fn failed_fits_are_not_atomic() {
+        let mut t = GeometricValueTolerance::create();
+        t.set_symmetric(0.5);
+        assert_eq!(
+            t.set_limits_fits_stacked(1.0, Some("Q7"), Some("h6"))
+                .unwrap_err()
+                .code_value(),
+            3
+        );
+        assert!(t.has_tolerances());
+        assert!(!t.has_tolerance_type() && !t.has_lower_tolerance());
+        assert_eq!(t.tolerance_class_deviation(), "Q");
+        assert_eq!(t.shaft_tolerance_class_deviation(), "h");
+        let mut u = GeometricValueTolerance::create();
+        u.set_symmetric(0.5);
+        assert!(
+            u.set_limits_fits_size_limits(1.0, None, Some("h6"))
+                .is_err()
+        );
+        assert!(!u.has_tolerance_type() && u.has_tolerances());
+        assert_eq!(u.shaft_tolerance_class_deviation(), "");
+    }
+
+    #[test]
+    fn settings_ranges() {
+        let mut s = PmiSettings::default();
+        assert!(s.set_annotation_size(0.0).is_err());
+        assert!(s.set_default_tolerance(-1.0).is_err());
+        assert!(s.set_default_precision(10).is_err());
+        s.set_default_precision(4).unwrap();
+        s.is_trailing_zero_shown = true;
+        let mut d = DisplaySettings::create(&s);
+        assert_eq!(d.precision(), 4);
+        assert!(d.has_trailing_zeros && d.has_leading_zeros && !d.has_unit_abbreviation);
+        assert_eq!(d.unit_type, PmiUnitType::UseDocumentUnit);
+        assert!(d.set_precision(-1).is_err());
+        d.set_precision(9).unwrap();
+    }
+}

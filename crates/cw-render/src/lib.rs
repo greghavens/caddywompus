@@ -29,6 +29,7 @@ pub mod error;
 pub mod graphics;
 pub mod host;
 pub mod image;
+pub mod pmi;
 pub mod render;
 
 pub use error::{ApiError, ApiResult, ErrorCode, call};
