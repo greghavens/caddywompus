@@ -1273,8 +1273,8 @@ impl Design {
         })
     }
 
-    /// `TimelineObject.isDeletable`: false for an entry hidden in a collapsed group, a
-    /// snapshot, a group's own object and an entry other entries consume.
+    /// `TimelineObject.isDeletable`: false for a snapshot and a group's own object. An
+    /// entry other entries consume is deletable: its consumers stay and fail.
     ///
     /// # Errors
     /// Code 3 for a stale or foreign object.
@@ -1289,17 +1289,12 @@ impl Design {
         let Some(e) = self.state.entry(index) else {
             return false;
         };
-        if matches!(e.data, EntryData::Snapshot { .. } | EntryData::Group { .. }) {
-            return false;
-        }
-        if !self.state.is_represented(index) {
-            return false;
-        }
-        self.state.consumers_of(index).is_empty()
+        !matches!(e.data, EntryData::Snapshot { .. } | EntryData::Group { .. })
     }
 
     /// `TimelineObject.deleteObject`: false without an error when the object is not
-    /// deletable.
+    /// deletable. Only the entry goes: the entries that consume it stay and recompute
+    /// into error health, each reporting the reference it lost.
     ///
     /// # Errors
     /// Code 3 for a stale or foreign object.
