@@ -8,9 +8,12 @@
 //!
 //! The side comes from bits 7 and 8 of each motion's flags (0x80 left, 0x100 right, anything
 //! else off). A side change flushes first; switching on, or changing side, recomputes the radius:
-//! half the tool diameter (0 below 1e-9) converted from the tool's unit to millimetres, clamped
-//! at 0. A tool record recomputes the radius from the tool held so far and only then keeps the
-//! new tool.
+//! the nose radius in a turning context (type 1), half the alternative width in context type 3,
+//! else half the tool diameter; 0 below 1e-9, converted from the tool's unit into the context's,
+//! clamped at 0. A tool record recomputes the radius from the tool held so far and only then
+//! keeps the new tool. A section works in the plane of the context in force when it starts: XY,
+//! or Z/X (Y as height) for turning, where the turning origin shift (the turning origin, less
+//! the nose centre unless the origin is the tip centre) is added to every compensated move.
 //!
 //! Compensated lines and rapids are offset by the radius to the left or right of travel. After
 //! a flush the first move runs from the uncompensated point to its offset end (a lead-in); the
@@ -40,15 +43,70 @@ const CORNER_CROSS: f64 = 0.017453292519943295;
 /// Turn (as a cross product) that a trim needs.
 const TRIM_CROSS: f64 = 0.01745;
 
-/// A tool as the tool-insertion stage gives it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// The NC context of the coming section, as the post sends it (`NCContext`); the default is
+/// milling in millimetres.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SimContext {
+    /// Context type: 0 milling (default), 1 turning; types 2 and 3 are passed on as given.
+    pub kind: i32,
+    /// True for inch units (unit 0), false for millimetres (unit 1, the default).
+    pub inches: bool,
+}
+
+/// A tool as the post (or the read-side tool insertion) sends it (`NCTool`). Lengths are in the
+/// tool's unit.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SimTool {
     /// Tool number.
     pub number: i32,
-    /// Diameter in the tool's unit.
-    pub diameter: f64,
+    /// Tool type.
+    pub tool_type: crate::tool::ToolType,
     /// True when the tool is in inches.
     pub inches: bool,
+    /// Cutter diameter.
+    pub diameter: f64,
+    /// Turning nose radius.
+    pub nose_radius: f64,
+    /// The alternative width (its half is the radius in context type 3).
+    pub alternative_width: f64,
+    /// Thread pitch.
+    pub thread_pitch: f64,
+    /// Live (driven) tool.
+    pub live: bool,
+    /// Turning origin (X, Z).
+    pub turning_origin: [f64; 2],
+    /// Turning nose centre (X, Z).
+    pub nose_center: [f64; 2],
+    /// True when the tool origin is the tip centre.
+    pub origin_at_tip_center: bool,
+}
+
+impl Default for SimTool {
+    fn default() -> Self {
+        SimTool {
+            number: 0,
+            tool_type: crate::tool::ToolType::Unspecified,
+            inches: false,
+            diameter: 0.0,
+            nose_radius: 0.0,
+            alternative_width: 0.0,
+            thread_pitch: 0.0,
+            live: true,
+            turning_origin: [0.0; 2],
+            nose_center: [0.0; 2],
+            origin_at_tip_center: false,
+        }
+    }
+}
+
+/// Factor taking a tool length into the context's unit.
+#[must_use]
+pub fn unit_factor(tool_inches: bool, context_inches: bool) -> f64 {
+    match (tool_inches, context_inches) {
+        (true, false) => 25.4,
+        (false, true) => 1.0 / 25.4,
+        _ => 1.0,
+    }
 }
 
 /// Compensation side.
@@ -275,6 +333,12 @@ pub struct RadiusCompensation {
     side: Side,
     radius: f64,
     tool: Option<SimTool>,
+    context: SimContext,
+    /// Context type of the running section (fixes the plane).
+    plane_kind: i32,
+    /// Turning origin shift (X, Z in the compensation frame, context unit) added to the moves
+    /// a turning section compensates.
+    shift: [f64; 2],
     /// Programmed current point (engine frame).
     current: [f64; 3],
     /// Compensated current point (engine frame).
@@ -299,6 +363,9 @@ impl Default for RadiusCompensation {
             side: Side::Off,
             radius: 0.0,
             tool: None,
+            context: SimContext::default(),
+            plane_kind: 0,
+            shift: [0.0; 2],
             current: [0.0; 3],
             comp_current: [0.0; 3],
             last_dir: [1.0, 0.0],
@@ -324,29 +391,60 @@ impl RadiusCompensation {
         self.side != Side::Off
     }
 
-    /// The current compensation radius (millimetres).
+    /// The current compensation radius (in the context's unit).
     #[must_use]
     pub fn radius(&self) -> f64 {
         self.radius
     }
 
-    fn tool_radius(&self) -> f64 {
+    /// Recomputes the radius (and, for turning, the origin shift) from the tool held: the nose
+    /// radius in a turning context, half the alternative width in context type 3, else half the
+    /// diameter; 0 below 1e-9; converted into the context's unit; clamped at 0.
+    fn recompute_radius(&mut self) {
         let Some(t) = self.tool else {
-            return 0.0;
+            self.radius = 0.0;
+            return;
         };
-        let mut r = t.diameter / 2.0;
+        let mut r = match self.context.kind {
+            1 => t.nose_radius,
+            3 => t.alternative_width / 2.0,
+            _ => t.diameter / 2.0,
+        };
         if r < 1e-9 {
             r = 0.0;
         }
-        let factor = if t.inches { 25.4 } else { 1.0 };
-        (r * factor).max(0.0)
+        let k = unit_factor(t.inches, self.context.inches);
+        self.radius = (r * k).max(0.0);
+        if self.context.kind == 1 {
+            let (o, c) = (t.turning_origin, t.nose_center);
+            let s = if t.origin_at_tip_center {
+                o
+            } else {
+                [o[0] - c[0], o[1] - c[1]]
+            };
+            self.shift = [s[0] * k, s[1] * k];
+        }
+    }
+
+    /// The map from compensation-frame coordinates to the engine plane: the identity for XY,
+    /// and (x, y, z) to (z, x, y) for a turning section, which works in Z/X with Y as height.
+    fn plane(&self) -> Rigid {
+        if self.plane_kind == 1 {
+            Rigid {
+                r: [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                t: [0.0; 3],
+            }
+        } else {
+            Rigid::IDENTITY
+        }
     }
 
     fn rebuild_transforms(&mut self) {
         let f = |i: usize| self.frames[i].map_or(Rigid::IDENTITY, |f| Rigid::from_frame(&f));
-        // UserTableAttach placed on PartReference (table-attach to model), then model to TPCS.
+        // UserTableAttach placed on PartReference (table-attach to model), then model to TPCS,
+        // then into the engine plane.
         let active = f(1).then_inner(&f(0).inverse());
-        self.forward = f(2).inverse().then_inner(&active);
+        self.forward = self.plane().then_inner(&f(2).inverse().then_inner(&active));
         self.back = self.forward.inverse();
     }
 
@@ -391,7 +489,13 @@ impl RadiusCompensation {
 
     fn emit(&mut self, e: Ent, out: &mut Vec<Event>) {
         let flags = e.flags & !FLAG_SIDE_MASK;
-        let end = self.back.apply(e.end);
+        let shift = if self.plane_kind == 1 {
+            self.plane()
+                .apply_vector([self.shift[0], 0.0, self.shift[1]])
+        } else {
+            [0.0; 3]
+        };
+        let end = self.back.apply(add(e.end, shift));
         let rec = match e.kind {
             Kind::Line => Record::Linear {
                 target: end,
@@ -406,7 +510,7 @@ impl RadiusCompensation {
                     [0.0, 0.0, -1.0]
                 });
                 Record::Helical {
-                    helix: output_helix(self.back.apply(center), self.last_out, end, n),
+                    helix: output_helix(self.back.apply(add(center, shift)), self.last_out, end, n),
                     end,
                     feed: e.feed,
                     flags,
@@ -928,7 +1032,7 @@ impl RadiusCompensation {
         self.flush(out);
         self.side = side;
         if side != Side::Off {
-            self.radius = self.tool_radius();
+            self.recompute_radius();
         }
         was_off && side != Side::Off
     }
@@ -1111,9 +1215,13 @@ impl Stage for RadiusCompensation {
     fn process(&mut self, ev: Event, out: &mut Vec<Event>) {
         match ev {
             Event::NcTool(t) => {
-                self.radius = self.tool_radius();
+                self.recompute_radius();
                 self.tool = Some(t);
                 out.push(Event::NcTool(t));
+            }
+            Event::NcContext(c) => {
+                self.context = c;
+                out.push(Event::NcContext(c));
             }
             Event::Record(Record::TaggedFrame { tag, base, frame }) => {
                 let slot = match (tag.as_str(), base.as_str()) {
@@ -1134,6 +1242,8 @@ impl Stage for RadiusCompensation {
                     self.first_motion = true;
                     self.current = [0.0; 3];
                     self.resend = true;
+                    self.plane_kind = self.context.kind;
+                    self.rebuild_transforms();
                 }
                 out.push(Event::Record(Record::Section(t)));
             }
@@ -1202,6 +1312,7 @@ mod tests {
             number: 1,
             diameter: d,
             inches,
+            ..SimTool::default()
         })
     }
 
@@ -1240,6 +1351,89 @@ mod tests {
         ]);
         assert!((s.radius() - 6.35).abs() < 1e-12);
         assert!(s.is_compensating());
+    }
+
+    fn ctx(kind: i32, inches: bool) -> Event {
+        Event::NcContext(SimContext { kind, inches })
+    }
+
+    fn lin3(target: [f64; 3], flags: u32) -> Event {
+        Event::Record(Record::Linear {
+            target,
+            feed: 50.0,
+            flags,
+        })
+    }
+
+    #[test]
+    fn radius_follows_the_context_type_and_unit() {
+        let t = SimTool {
+            diameter: 25.4,
+            nose_radius: 0.8,
+            alternative_width: 4.0,
+            ..SimTool::default()
+        };
+        let radius = |kind, inches| {
+            let (s, _) = run(vec![
+                ctx(kind, inches),
+                section(),
+                Event::NcTool(t),
+                lin(0.0, 0.0, 0),
+                lin(5.0, 0.0, FLAG_LEFT),
+            ]);
+            s.radius()
+        };
+        assert_eq!(radius(0, false), 12.7);
+        // A millimetre tool in an inch context.
+        assert!((radius(0, true) - 0.5).abs() < 1e-12);
+        assert_eq!(radius(1, false), 0.8);
+        assert_eq!(radius(3, false), 2.0);
+        assert_eq!(radius(2, false), 12.7);
+        assert_eq!(unit_factor(true, true), 1.0);
+        assert_eq!(unit_factor(true, false), 25.4);
+    }
+
+    #[test]
+    fn turning_works_in_z_x_and_adds_the_origin_shift() {
+        let t = SimTool {
+            nose_radius: 0.8,
+            turning_origin: [0.5, 0.2],
+            nose_center: [0.1, 0.1],
+            ..SimTool::default()
+        };
+        let program = |t: SimTool| {
+            run(vec![
+                ctx(1, false),
+                section(),
+                Event::NcTool(t),
+                lin3([0.0; 3], 0),
+                lin3([0.0, 0.0, 10.0], FLAG_LEFT),
+                lin3([0.0, 0.0, 20.0], 0),
+                end(),
+            ])
+            .1
+        };
+        // Along +Z with the left side, the offset is +X in the Z/X plane; the shift (origin less
+        // nose centre) is added to the compensated move only.
+        let t1 = targets(&program(t));
+        assert!(close(t1[1], [1.2, 0.0, 10.1]), "{t1:?}");
+        assert!(close(t1[2], [0.0, 0.0, 20.0]), "{t1:?}");
+        // With the origin at the tip centre the shift is the turning origin itself.
+        let t2 = targets(&program(SimTool {
+            origin_at_tip_center: true,
+            ..t
+        }));
+        assert!(close(t2[1], [1.3, 0.0, 10.2]), "{t2:?}");
+        // A milling section keeps the XY plane, where the same move is a pure Z move that keeps
+        // the current XY point and gets no shift.
+        let (_, r) = run(vec![
+            section(),
+            Event::NcTool(t),
+            lin3([0.0; 3], 0),
+            lin3([0.0, 0.0, 10.0], FLAG_LEFT),
+            end(),
+        ]);
+        assert!(close(targets(&r)[1], [0.0, 0.0, 10.0]));
     }
 
     #[test]
