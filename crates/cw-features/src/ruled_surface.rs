@@ -59,6 +59,7 @@ use crate::extent::{PlaneId, ValueInput};
 use crate::extrude::{FeatureOperations, ProfileId, ProfileShape, value_text};
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::parameter::{ModelParameter, ParamId};
+use crate::sketch_driven::SketchDrivenState;
 use crate::polyhedral::{
     POINT_TOL, PlanarFace, Segment, ShellSpec, build_topology, newell, same_point, signed_area,
 };
@@ -540,6 +541,33 @@ impl RuledSurfaceState {
     #[must_use]
     pub const fn new_component_occurrence(&self) -> Option<OccurrenceId> {
         self.new_component_occurrence
+    }
+}
+
+impl Component {
+    /// The stored state of a live parametric ruled-surface feature.
+    #[must_use]
+    pub fn ruled_surface_state(&self, id: FeatureId) -> Option<&RuledSurfaceState> {
+        match self.sketch_driven_state(id)? {
+            SketchDrivenState::RuledSurface(state) => Some(state),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
+    pub(crate) fn ruled_surface_state_mut(
+        &mut self,
+        id: FeatureId,
+    ) -> Option<&mut RuledSurfaceState> {
+        match self.sketch_driven_state_mut(id)? {
+            SketchDrivenState::RuledSurface(state) => Some(state),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_ruled_surface_state(&mut self, id: FeatureId, state: RuledSurfaceState) {
+        self.set_sketch_driven_state(id, SketchDrivenState::RuledSurface(state));
     }
 }
 
