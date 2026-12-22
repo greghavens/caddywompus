@@ -135,6 +135,9 @@ impl Writer {
     #[inline]
     fn str(&mut self, s: Str<'_>) -> Result<()> {
         let len = s.bytes.len();
+        if matches!(s.form, StrForm::Text { .. }) {
+            return Err(self.error(ErrorKind::Misplaced("a string read from a text block")));
+        }
         if len > s.form.max_len() {
             return Err(self.error(ErrorKind::StringTooLong {
                 tag: s.form.tag(),
@@ -147,7 +150,7 @@ impl Writer {
             StrForm::Short => self.out.push(len as u8),
             StrForm::Medium => self.u16(len as u16),
             // At most `MAX_WIDE_LEN`, which fits every width.
-            StrForm::Long => self.int(len as i64)?,
+            StrForm::Long | StrForm::Text { .. } => self.int(len as i64)?,
         }
         self.out.extend_from_slice(s.bytes);
         Ok(())
@@ -226,6 +229,13 @@ impl Writer {
             Token::Short(v) => {
                 self.out.push(tag::SHORT);
                 self.u16(v.cast_unsigned());
+                Ok(())
+            }
+            Token::Unknown(t) if (tag::BYTE..=tag::INT64).contains(&t) => Err(
+                self.error(ErrorKind::Misplaced("an unknown token with a token tag")),
+            ),
+            Token::Unknown(t) => {
+                self.out.push(t);
                 Ok(())
             }
             Token::Int64(v) => {
