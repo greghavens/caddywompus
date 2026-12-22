@@ -1235,6 +1235,17 @@ fn add_face_keeps_the_corner_order() {
         .filter(|e| (e.start() == vo && e.end() == vx) || (e.start() == vx && e.end() == vo))
         .count();
     assert_eq!(joining, 2);
+    // The face's vertices were appended as 4 to 7; the two welded onto the
+    // plane's corners leave free slots 4 and 5, written as bare lines.
+    let text = collection.item(0).unwrap().get_tsm_description().unwrap();
+    let vertex_lines: Vec<&str> = text
+        .lines()
+        .filter(|l| *l == "v" || l.starts_with("v "))
+        .collect();
+    assert_eq!(vertex_lines.len(), 8);
+    assert_eq!((vertex_lines[4], vertex_lines[5]), ("v", "v"));
+    assert!(vertex_lines[6].starts_with("v ") && vertex_lines[7].starts_with("v "));
+    assert_eq!(text.lines().filter(|l| l.starts_with("e ")).count(), 8);
     assert!(cage.edges().all(|e| e.faces().len() == 1));
 
     let (collection, face) = corners_of([x, o, om, xm], [true, true, false, false]);
