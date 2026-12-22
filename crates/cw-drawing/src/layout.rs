@@ -40,6 +40,10 @@ pub const FALLBACK_PRINTABLE_MM: (f64, f64) = (420.0, 297.0);
 /// A paper rectangle: lower-left and upper-right corners.
 pub type Rect = (Point2, Point2);
 
+/// What a sheet's nesting moves: the group's views, then each isometric view with the
+/// corner it goes to.
+type NestEntries = (Vec<ViewId>, Vec<(ViewId, NestTargetTypes)>);
+
 const EPS: f64 = 1e-9;
 
 fn union(rects: &[Rect]) -> Option<Rect> {
@@ -249,7 +253,7 @@ impl NestGrid {
                 if free {
                     run.push(j);
                 }
-                if run.len() >= rows + 1 {
+                if run.len() > rows {
                     any = true;
                 }
                 let short = run.len() <= rows + 1;
@@ -421,10 +425,10 @@ impl NestGrid {
                 return Some(first);
             }
             for corner in others {
-                if let Some(at) = self.first_fit(&fit, corner, direction) {
-                    if self.toward_corner(at, rows, cols, corner) {
-                        return Some(at);
-                    }
+                if let Some(at) = self.first_fit(&fit, corner, direction)
+                    && self.toward_corner(at, rows, cols, corner)
+                {
+                    return Some(at);
                 }
             }
             return Some(first);
@@ -1077,10 +1081,7 @@ impl Drawing {
     /// another base view, isometric base views. An isometric view goes to the corner of its
     /// zone (a projection's diagonal side, or a base view's side of the sheet's first other
     /// base view) unless the preferences force a corner.
-    fn nest_entries(
-        &self,
-        sheet: SheetId,
-    ) -> DrawingResult<(Vec<ViewId>, Vec<(ViewId, NestTargetTypes)>)> {
+    fn nest_entries(&self, sheet: SheetId) -> DrawingResult<NestEntries> {
         let views = &self.sheet(sheet)?.content.views;
         let first_flat = views
             .iter()
