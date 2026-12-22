@@ -581,9 +581,7 @@ const MIN_CLUSTER_SECONDS: f64 = 0.0001;
 fn cluster_seconds(state: &State, entries: &[u64]) -> f64 {
     let total: f64 = entries
         .iter()
-        .filter(|i| {
-            !state.is_rolled_back(**i) && state.entry(**i).is_some_and(|e| !e.suppressed)
-        })
+        .filter(|i| !state.is_rolled_back(**i) && state.entry(**i).is_some_and(|e| !e.suppressed))
         .filter_map(|i| state.results.get(i))
         .map(|r| r.compute_seconds)
         .sum();
