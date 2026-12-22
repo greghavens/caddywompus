@@ -1,0 +1,486 @@
+//! The recompute engine (design-structure.md §5 and the recompute sections of the units,
+//! expressions, solvers and recompute specification).
+//!
+//! Nodes are the design parameters and the timeline entries. Edges carry dependency bits:
+//! a parameter referenced by another parameter, a model parameter feeding its owning
+//! entry ([`DEP_PARAMETER`]), and recorded entry-to-entry dependencies (any bits; the
+//! default is [`DEP_GEOMETRY`]).
+//!
+//! 1. **Sort.** Entries are sorted topologically; a timeline group stands for its members
+//!    while sorting and its members are sorted inside it. Ties keep timeline order. A
+//!    cycle aborts the operation that would create it.
+//! 2. **Propagate edits.** One visited set serves the whole pass. The node list is walked
+//!    in order (parameters in evaluation order, then entries in timeline order); every node
+//!    that is edited, not suppressed, not disabled, not a zombie and active seeds a
+//!    last-in-first-out walk that marks each reached node edited and pushes its
+//!    successors whose edge bits intersect the selector mask (selector 6 for edit
+//!    propagation). A node already visited from an earlier seed is not expanded again.
+//! 3. **Compute.** Parameters first, then the edited entries in sorted order, each between
+//!    a pre- and a post-compute hook. Entries the marker rolls back stay edited and are
+//!    computed when the marker moves past them. Compute-all marks every node edited
+//!    first and reports completion regardless of the entries' health.
+
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
+use std::cmp::Reverse;
+
+use cw_features::{Component, FeatureId};
+
+use crate::error::{DesignError, DesignResult};
+use crate::events::DesignEvent;
+use crate::health::{ComputeStatus, derive_health};
+use crate::params::ParamOwner;
+use crate::state::{BODY_CLASSES, EntryData, EntryResult, Node, State};
+use crate::types::{EntryKey, EntryKind, HealthState};
+
+/// The dependency bit of parameter edges (reference and ownership).
+pub const DEP_PARAMETER: u16 = 0x0001;
+/// The default dependency bit of a recorded entry-to-entry dependency.
+pub const DEP_GEOMETRY: u16 = 0x0002;
+/// The successor masks of selectors 1 to 6.
+pub const SUCCESSOR_SELECTOR_MASKS: [u16; 6] = [0xd7bf, 0x73fd, 0x711d, 0x5001, 0xfbff, 0xcfff];
+/// The selector edit propagation uses.
+pub const EDIT_PROPAGATION_SELECTOR: u32 = 6;
+
+/// The successor mask of a selector: selectors 1 to 6 use their table entry, every other
+/// selector admits all bits.
+#[must_use]
+pub const fn supported_dependencies(selector: u32) -> u16 {
+    match selector {
+        1..=6 => SUCCESSOR_SELECTOR_MASKS[(selector - 1) as usize],
+        _ => 0xffff,
+    }
+}
+
+/// The dependency graph of a state.
+#[derive(Debug, Default)]
+pub(crate) struct DependencyMap {
+    succ: BTreeMap<Node, BTreeMap<Node, u16>>,
+}
+
+impl DependencyMap {
+    fn add(&mut self, from: Node, to: Node, bits: u16) {
+        *self.succ.entry(from).or_default().entry(to).or_insert(0) |= bits;
+    }
+
+    /// Builds the graph of `state`.
+    pub fn build(state: &State) -> Self {
+        let mut map = Self::default();
+        for p in state.params.indices() {
+            for d in state.params.dependencies(p) {
+                map.add(Node::Param(d), Node::Param(p), DEP_PARAMETER);
+            }
+            if let Some(owner) = state.param_owner_entry(p) {
+                map.add(Node::Param(p), Node::Entry(owner), DEP_PARAMETER);
+            }
+        }
+        for d in &state.deps {
+            map.add(Node::Entry(d.supplier), Node::Entry(d.consumer), d.bits);
+        }
+        map
+    }
+
+    /// The successors of `node` whose edge bits intersect `mask`, in node order.
+    pub fn successors(&self, node: Node, mask: u16) -> Vec<Node> {
+        self.succ.get(&node).map_or_else(Vec::new, |m| {
+            m.iter()
+                .filter(|(_, bits)| *bits & mask != 0)
+                .map(|(n, _)| *n)
+                .collect()
+        })
+    }
+}
+
+impl State {
+    /// Whether a node exists.
+    fn node_alive(&self, node: Node) -> bool {
+        match node {
+            Node::Param(i) => self.params.record(i).is_some(),
+            Node::Entry(i) => self.entry(i).is_some(),
+        }
+    }
+
+    /// Whether a node may seed edit propagation: edited, not suppressed, not disabled, not
+    /// a zombie, active.
+    fn seeds_propagation(&self, node: Node) -> bool {
+        if !self.edited.contains(&node) {
+            return false;
+        }
+        match node {
+            Node::Param(i) => {
+                // A model parameter whose owner was deleted is a zombie.
+                !matches!(
+                    self.params.record(i).map(|r| &r.owner),
+                    Some(ParamOwner::Model { entry: None, .. }) | None
+                )
+            }
+            Node::Entry(i) => self
+                .entry(i)
+                .is_some_and(|e| !e.suppressed && !self.is_rolled_back(i)),
+        }
+    }
+
+    /// The entry-level dependency edges (recorded and parameter-induced), as
+    /// `(supplier, consumer)`.
+    fn entry_edges(&self) -> BTreeSet<(u64, u64)> {
+        let mut edges = BTreeSet::new();
+        for e in &self.entries {
+            for s in self.suppliers_of(e.index) {
+                edges.insert((s, e.index));
+            }
+        }
+        edges
+    }
+
+    /// The health of an entry.
+    pub fn entry_health(&self, index: u64) -> HealthState {
+        let Some(e) = self.entry(index) else {
+            return HealthState::UnknownFeatureHealthState;
+        };
+        let statuses = self
+            .results
+            .get(&index)
+            .map_or(&[][..], |r| r.statuses.as_slice());
+        derive_health(
+            !e.is_group(),
+            e.suppressed,
+            self.is_rolled_back(index),
+            statuses,
+        )
+    }
+}
+
+/// Marks every node reached from the qualifying seeds edited (step 2) and returns the
+/// visit order. With `parameters_only` the walk neither marks nor expands entries.
+pub(crate) fn propagate_edited(state: &mut State, parameters_only: bool) -> Vec<Node> {
+    let map = DependencyMap::build(state);
+    let mask = supported_dependencies(EDIT_PROPAGATION_SELECTOR);
+    let mut visited: HashSet<Node> = HashSet::new();
+    let mut order = Vec::new();
+    for seed in state.node_list() {
+        if !state.seeds_propagation(seed) {
+            continue;
+        }
+        let mut stack = vec![seed];
+        while let Some(node) = stack.pop() {
+            if !state.node_alive(node) {
+                continue;
+            }
+            if parameters_only && !matches!(node, Node::Param(_)) {
+                continue;
+            }
+            if !visited.insert(node) {
+                continue;
+            }
+            state.edited.insert(node);
+            order.push(node);
+            stack.extend(map.successors(node, mask));
+        }
+    }
+    order
+}
+
+/// Kahn's algorithm over `units` with `edges`; ties go to the smaller key. Returns the
+/// order, or the units left on a cycle.
+fn kahn(units: &[(usize, u64)], edges: &BTreeSet<(u64, u64)>) -> Result<Vec<u64>, Vec<u64>> {
+    let keys: BTreeMap<u64, usize> = units.iter().map(|(k, u)| (*u, *k)).collect();
+    let mut indegree: BTreeMap<u64, usize> = units.iter().map(|(_, u)| (*u, 0)).collect();
+    let mut succ: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for (a, b) in edges {
+        if a == b || !keys.contains_key(a) || !keys.contains_key(b) {
+            continue;
+        }
+        succ.entry(*a).or_default().push(*b);
+        *indegree.entry(*b).or_insert(0) += 1;
+    }
+    let mut heap: BinaryHeap<Reverse<(usize, u64)>> = indegree
+        .iter()
+        .filter(|(_, d)| **d == 0)
+        .map(|(u, _)| Reverse((keys[u], *u)))
+        .collect();
+    let mut out = Vec::with_capacity(units.len());
+    while let Some(Reverse((_, u))) = heap.pop() {
+        out.push(u);
+        for v in succ.get(&u).cloned().unwrap_or_default() {
+            let d = indegree.get_mut(&v).expect("unit");
+            *d -= 1;
+            if *d == 0 {
+                heap.push(Reverse((keys[&v], v)));
+            }
+        }
+    }
+    if out.len() == units.len() {
+        Ok(out)
+    } else {
+        Err(indegree
+            .into_iter()
+            .filter(|(_, d)| *d > 0)
+            .map(|(u, _)| u)
+            .collect())
+    }
+}
+
+/// Step 1: the entries (groups excluded) in dependency order, with groups standing for
+/// their members. `Err` lists the entries on a cycle.
+pub(crate) fn sort_entries(state: &State) -> Result<Vec<u64>, Vec<u64>> {
+    let edges = state.entry_edges();
+    let unit_of = |index: u64| -> u64 {
+        state
+            .entry(index)
+            .and_then(|e| e.parent_group)
+            .filter(|g| state.entry(*g).is_some())
+            .unwrap_or(index)
+    };
+    let mut units: Vec<(usize, u64)> = Vec::new();
+    let mut members: BTreeMap<u64, Vec<(usize, u64)>> = BTreeMap::new();
+    for (pos, e) in state.entries.iter().enumerate() {
+        if e.is_group() {
+            continue;
+        }
+        let u = unit_of(e.index);
+        if !units.iter().any(|(_, x)| *x == u) {
+            let key = state.pos(u).unwrap_or(pos);
+            units.push((key, u));
+        }
+        members.entry(u).or_default().push((pos, e.index));
+    }
+    let unit_edges: BTreeSet<(u64, u64)> = edges
+        .iter()
+        .map(|(a, b)| (unit_of(*a), unit_of(*b)))
+        .filter(|(a, b)| a != b)
+        .collect();
+    let order = kahn(&units, &unit_edges).map_err(|cycle| {
+        cycle
+            .into_iter()
+            .flat_map(|u| members.get(&u).cloned().unwrap_or_default())
+            .map(|(_, i)| i)
+            .collect::<Vec<u64>>()
+    })?;
+    let mut out = Vec::new();
+    for u in order {
+        let m = members.get(&u).cloned().unwrap_or_default();
+        if m.len() == 1 {
+            out.push(m[0].1);
+            continue;
+        }
+        let inner: BTreeSet<(u64, u64)> = edges
+            .iter()
+            .filter(|(a, b)| m.iter().any(|(_, x)| x == a) && m.iter().any(|(_, x)| x == b))
+            .copied()
+            .collect();
+        out.extend(kahn(&m, &inner)?);
+    }
+    Ok(out)
+}
+
+/// Whether recording `supplier -> consumer` would close a cycle.
+pub(crate) fn would_cycle(state: &State, supplier: u64, consumer: u64) -> bool {
+    if supplier == consumer {
+        return true;
+    }
+    let edges = state.entry_edges();
+    let mut stack = vec![consumer];
+    let mut seen = BTreeSet::new();
+    while let Some(n) = stack.pop() {
+        if n == supplier {
+            return true;
+        }
+        if seen.insert(n) {
+            stack.extend(edges.iter().filter(|(a, _)| *a == n).map(|(_, b)| *b));
+        }
+    }
+    false
+}
+
+/// What a compute sees of one entry.
+#[derive(Debug)]
+pub struct ComputeInput<'a> {
+    /// The entry.
+    pub entry: EntryKey,
+    /// What it is.
+    pub kind: EntryKind,
+    /// Its name.
+    pub name: &'a str,
+    /// Its model parameters' roles and values (internal units), in creation order.
+    pub parameters: &'a [(String, f64)],
+    /// The root component of the feature layer.
+    pub component: &'a Component,
+    /// The feature, for feature entries.
+    pub feature: Option<FeatureId>,
+}
+
+/// What a compute reports for one entry.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComputeOutput {
+    /// The status codes (empty when healthy).
+    pub statuses: Vec<ComputeStatus>,
+    /// The bodies the entry produces.
+    pub bodies: u32,
+}
+
+/// The per-entry compute and its hooks. The geometry compute of each feature class plugs
+/// in here; the design layer orders, gates and records the computes.
+pub trait FeatureComputer {
+    /// Computes one entry.
+    fn compute(&mut self, input: &ComputeInput<'_>) -> ComputeOutput;
+
+    /// Runs before an entry's compute.
+    fn pre_compute(&mut self, _entry: EntryKey) {}
+
+    /// Runs after an entry's compute with its output.
+    fn post_compute(&mut self, _entry: EntryKey, _output: &ComputeOutput) {}
+}
+
+/// The built-in compute: checks that every model parameter of the entry has a finite
+/// value and reports one body for the body-creating classes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DefaultComputer;
+
+/// The status identifier of a parameter without a finite value.
+pub const PARAMETER_VALUE_NOT_FINITE: &str = "PARAMETER_VALUE_NOT_FINITE";
+
+impl FeatureComputer for DefaultComputer {
+    fn compute(&mut self, input: &ComputeInput<'_>) -> ComputeOutput {
+        let mut out = ComputeOutput::default();
+        if input.parameters.iter().any(|(_, v)| !v.is_finite()) {
+            out.statuses
+                .push(ComputeStatus::error(PARAMETER_VALUE_NOT_FINITE));
+            return out;
+        }
+        if let EntryKind::Feature(class) = input.kind
+            && BODY_CLASSES.contains(&class)
+        {
+            out.bodies = 1;
+        }
+        out
+    }
+}
+
+/// Computes the edited entries the marker does not roll back, in sorted order.
+fn compute_edited(
+    state: &mut State,
+    computer: &mut dyn FeatureComputer,
+    events: &mut Vec<DesignEvent>,
+) -> DesignResult<()> {
+    events.push(DesignEvent::ComputeStarted);
+    // Parameters first: the table settles every value in evaluation order.
+    state.params.recompute_all();
+    state.write_through();
+    state.edited.retain(|n| !matches!(n, Node::Param(_)));
+    let order = sort_entries(state).map_err(|cycle| {
+        let names: Vec<String> = cycle
+            .iter()
+            .filter_map(|i| state.entry(*i).map(|e| state.entry_name(e)))
+            .collect();
+        DesignError::bad_call(format!(
+            "circular dependency between {}",
+            names.join(", ")
+        ))
+    })?;
+    for index in order {
+        if !state.edited.contains(&Node::Entry(index)) || state.is_rolled_back(index) {
+            continue;
+        }
+        let Some(entry) = state.entry(index).cloned() else {
+            continue;
+        };
+        if entry.suppressed {
+            // A suppressed entry is not computed; unsuppressing marks it edited again.
+            state.edited.remove(&Node::Entry(index));
+            continue;
+        }
+        let parameters = state.entry_parameters(index);
+        let name = state.entry_name(&entry);
+        let key = state.entry_key(index);
+        let feature = match entry.data {
+            EntryData::Feature { fid, .. } => Some(fid),
+            _ => None,
+        };
+        computer.pre_compute(key);
+        let output = computer.compute(&ComputeInput {
+            entry: key,
+            kind: entry.kind(),
+            name: &name,
+            parameters: &parameters,
+            component: &state.component,
+            feature,
+        });
+        computer.post_compute(key, &output);
+        let r = state.results.entry(index).or_insert_with(EntryResult::default);
+        r.statuses = output.statuses;
+        r.bodies = output.bodies;
+        r.values = parameters;
+        r.computations += 1;
+        state.edited.remove(&Node::Entry(index));
+        events.push(DesignEvent::EntryComputed {
+            entry: key,
+            health: state.entry_health(index),
+        });
+    }
+    events.push(DesignEvent::ComputeFinished);
+    Ok(())
+}
+
+/// The recompute after a change: propagate the edits, then compute what they reached.
+pub(crate) fn compute_minimum(
+    state: &mut State,
+    computer: &mut dyn FeatureComputer,
+    events: &mut Vec<DesignEvent>,
+) -> DesignResult<()> {
+    if !state.parametric() {
+        state.edited.clear();
+        return Ok(());
+    }
+    propagate_edited(state, false);
+    compute_edited(state, computer, events)
+}
+
+/// Compute all: every node is marked edited (the dependency map is rebuilt on every
+/// pass), cycles are checked, and every live entry is computed. Returns true when the
+/// compute ran to completion, whatever the entries' health; a direct design skips the
+/// compute and reports true.
+pub(crate) fn compute_all(
+    state: &mut State,
+    computer: &mut dyn FeatureComputer,
+    events: &mut Vec<DesignEvent>,
+) -> DesignResult<bool> {
+    if !state.parametric() {
+        return Ok(true);
+    }
+    for node in state.node_list() {
+        state.edited.insert(node);
+    }
+    compute_edited(state, computer, events)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selector_masks_filter_edge_bits() {
+        assert_eq!(supported_dependencies(6), 0xcfff);
+        assert_eq!(supported_dependencies(1), 0xd7bf);
+        assert_eq!(supported_dependencies(0), 0xffff);
+        assert_eq!(supported_dependencies(7), 0xffff);
+        let m = supported_dependencies(EDIT_PROPAGATION_SELECTOR);
+        for bits in [0x1000u16, 0x2000, 0x3000] {
+            assert_eq!(bits & m, 0, "{bits:#x}");
+        }
+        assert_ne!(0x3001 & m, 0);
+        // Every mask admits the parameter bit and the default geometry bit.
+        for s in 1..=6 {
+            assert_ne!(supported_dependencies(s) & DEP_PARAMETER, 0);
+            assert_ne!(supported_dependencies(s) & DEP_GEOMETRY, 0);
+        }
+    }
+
+    #[test]
+    fn kahn_breaks_ties_by_key_and_reports_cycles() {
+        let units = [(0, 10), (1, 11), (2, 12)];
+        let edges: BTreeSet<(u64, u64)> = [(12, 10)].into_iter().collect();
+        assert_eq!(kahn(&units, &edges).unwrap(), vec![11, 12, 10]);
+        let cyc: BTreeSet<(u64, u64)> = [(10, 11), (11, 10)].into_iter().collect();
+        assert_eq!(kahn(&units, &cyc).unwrap_err(), vec![10, 11]);
+    }
+}
