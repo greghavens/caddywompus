@@ -424,7 +424,8 @@ fn plane_torus(plane: &Plane, n: Vector3, t: &Torus) -> Result<SurfaceHits, Geom
     // The torus reaches `R·|n⊥| + r` from its centre along the plane normal (n⊥ the part of
     // the normal perpendicular to the axis), at `centre ± (R·m + r·n)` with `m` the unit n⊥.
     // A plane beyond that misses it, and a plane at that distance touches it at one point;
-    // only the remaining oblique sections need curves this crate cannot represent.
+    // the remaining oblique sections have no closed form here and are traced numerically
+    // and fitted as cubic NURBS curves (the branch below).
     let nz = n.dot(f.z);
     let n_perp = n - f.z * nz;
     let reach = big * n_perp.length() + r;

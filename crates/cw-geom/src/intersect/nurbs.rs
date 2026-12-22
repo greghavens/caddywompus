@@ -17,9 +17,13 @@
 //! descends), cells whose bounds exclude zero are dropped, and survivors are split at
 //! midpoints until they are leaves, whose corners are contoured to seed a 2×2 Newton
 //! iteration on the cross-product system. The parameter-domain boundary edges are
-//! swept explicitly, so a boundary root is found in either line orientation. A converged point
-//! is accepted when its perpendicular residual with the unit direction is within
-//! [`INTERSECTION_TOLERANCE`]. A contained line makes the Jacobian singular everywhere along
+//! swept explicitly, so a boundary root is found in either line orientation, with one known
+//! miss: a transverse corner contact is reported in one direction only (UNCERTAIN item 45).
+//! Acceptance is the final checks on the final iterate — on the step-size break or on budget
+//! exhaustion alike: the perpendicular residual with the unit direction is within
+//! [`INTERSECTION_TOLERANCE`] (plus the distant-origin noise floor of
+//! [`DISTANT_ORIGIN_NOISE_ULPS`]), and the direction is not classified as a tangency
+//! ([`TANGENCY_COS_REL`]). A contained line makes the Jacobian singular everywhere along
 //! it, so every seed is rejected and nothing is reported, matching
 //! [`OVERLAP_REPORTS_NOTHING`](crate::conventions::OVERLAP_REPORTS_NOTHING); a tangency is
 //! singular at its contact point and is not reported (UNCERTAIN items 23 and 24).
@@ -65,9 +69,9 @@ const SURFACE_EDGE_SAMPLES: usize = 256;
 /// tangency, whose perpendicular residual is already within tolerance, and report the contact.
 const SINGULAR_JACOBIAN_REL: f64 = 1e-6;
 
-/// Cosine of the angle between the line direction and the surface normal at a converged root
-/// below which the root is classified as a tangency and not reported: the iteration can stall
-/// at a double root a distance short of a tangency with the perpendicular residual already
+/// Cosine of the angle between the line direction and the surface normal at the returned
+/// root below which the root is classified as a tangency and not reported: the iteration can
+/// stall at a double root a distance short of a tangency, the perpendicular residual already
 /// within tolerance (the measured stall cosine is ~1e-8), while a transversal crossing keeps a
 /// cosine of order one even when the parameter columns are badly scaled.
 const TANGENCY_COS_REL: f64 = 1e-6;
@@ -300,15 +304,19 @@ fn sign_of(x: f64) -> i32 {
     if x < 0.0 { -1 } else { 1 }
 }
 
-/// Newton-polishes the seed `uv` onto the line through the surface, returning the surface
-/// point when the iteration converges to a point on the line within tolerance.
+/// Newton-polishes the seed `uv` onto the line through the surface. The loop ends on the
+/// step-size break or on its 40-iteration budget, and the final iterate — on either ending —
+/// is returned when it passes the post-loop checks: the perpendicular residual with the
+/// unit direction within [`INTERSECTION_TOLERANCE`] (plus the distant-origin noise floor of
+/// [`DISTANT_ORIGIN_NOISE_ULPS`]), and the direction not classified as a tangency
+/// ([`TANGENCY_COS_REL`]). Acceptance is the final checks, not the iteration's convergence.
 ///
 /// The system is the two cross-product components with the largest minor of `d` (at a root of
 /// both the third component vanishes too, the cross product being perpendicular to `d`). A
 /// singular Jacobian — a tangency, or a contained line — rejects the seed, judged by the sine
 /// of the angle between the component-gradient columns ([`SINGULAR_JACOBIAN_REL`]), which is
 /// invariant to parameter-column scaling; a double root the iteration stops short of is
-/// rejected by the tangency classification of the converged root ([`TANGENCY_COS_REL`]).
+/// rejected by the tangency classification of the returned root ([`TANGENCY_COS_REL`]).
 fn newton_on_line(
     surface: &Surface,
     line: &LineRef,
@@ -379,7 +387,7 @@ fn newton_on_line(
         }
         return None;
     }
-    // Tangency classification at the converged root: a double root the iteration stalls at
+    // Tangency classification at the returned root: a double root the iteration stalls at
     // keeps a perpendicular residual within tolerance, but there the direction lies in the
     // tangent plane, so the cosine between the direction and the surface normal collapses; a
     // transversal crossing keeps a cosine of order one.
@@ -657,7 +665,8 @@ pub(crate) fn line_nurbs_surface(line: &LineRef, surface: &Surface) -> PointHits
         }
     }
 
-    // Contour crossings seed the Newton iteration; converged points on the line are kept.
+    // Contour crossings seed the Newton iteration; points the iteration returns (past the
+    // final checks) are kept.
     let mut hits: Vec<(f64, Point3)> = Vec::new();
     for uv in seeds.iter() {
         if let Some(p) = newton_on_line(surface, line, axes, *uv, ur, vr) {

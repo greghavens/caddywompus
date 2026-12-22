@@ -351,8 +351,11 @@ fn axes(
 
 /// A circular cylinder (Fusion's `Cylinder`), unbounded along its axis.
 ///
-/// `S(u, v) = origin + r·(cos u·X + sin u·Y) + v·Z` with `X` the arbitrary perpendicular of the
-/// axis (see [`surface_reference_direction`](crate::conventions::surface_reference_direction)).
+/// `S(u, v) = origin + r·(cos u·X + sin u·Y) + v·Z` with `Z` the unit axis and `X` the
+/// arbitrary perpendicular derived from it (see
+/// [`surface_reference_direction`](crate::conventions::surface_reference_direction)); the
+/// constructors and `set_axis` normalise the axis first, so a scaled oblique axis selects
+/// the perpendicular of its unit direction, not of the raw argument.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cylinder {
     core: RuledCore,

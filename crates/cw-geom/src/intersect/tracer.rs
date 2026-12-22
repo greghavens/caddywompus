@@ -8,9 +8,9 @@
 //! ordered loops, and fitted with a C1 cubic Hermite NURBS. Spans whose sampled midpoint
 //! measures further than the refinement target — a quarter of [`TRACER_FIT_TOLERANCE`] —
 //! under the fallback-aware deviation measure (the distance to the returned projection
-//! iterate where that converges, the larger of the plane and surface distances otherwise) are
-//! refined by projecting their midpoint onto the section (Newton on the plane constraint and
-//! the closest-point condition) and re-fitting; the loop also stops early on
+//! iterate when the projection returns a point, the larger of the plane and surface distances
+//! otherwise) are refined by projecting their midpoint onto the section (Newton on the plane
+//! constraint and the closest-point condition) and re-fitting; the loop also stops early on
 //! stagnating insertions or on the round cap. A separate sampled acceptance check re-measures
 //! every span midpoint of the fitted curves — spans whose midpoint already sits in the upper
 //! half of the tolerance are re-checked at that span's quarter points — and reports the section
@@ -257,8 +257,8 @@ fn hermite_fit(points: &[Point3], closed: bool) -> Option<NurbsCurve3> {
     NurbsCurve3::create_non_rational(&cps, 3, &knots, false).ok()
 }
 
-/// Trace the section of the plane `{o + s·n}` against `surface`, as one closed or open cubic
-/// NURBS curve per component, in the order their first crossing is found by the
+/// Trace the section of the plane `n · (p − o) = 0` against `surface`, as one closed or open
+/// cubic NURBS curve per component, in the order their first crossing is found by the
 /// marching-squares scan. The fit error is the distance from a fitted point to the returned
 /// projection iterate when the projection returns a point; when the projection returns no
 /// point it falls back to the larger of the point's distance to the plane and its distance
@@ -698,8 +698,8 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
     // leave the span and the final return checks only the plane residual, so the iterate is
     // not certified to be the section's closest point; proximity to the plane and to the
     // surface separately can greatly understate the distance to their intersection when the
-    // two meet at a shallow angle; a projection that cannot converge falls back to the larger
-    // of those two weaker bounds rather than certify nothing.
+    // two meet at a shallow angle; when the projection returns no point the measure falls back
+    // to the larger of those two weaker bounds rather than certify nothing.
     let measure = |p: Point3| -> f64 {
         let fallback = normal.dot(p - origin).abs().max(distance(p));
         let projected = surface
@@ -712,9 +712,10 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
         }
     };
     // Refine: for every span whose fitted midpoint measures further than the refinement
-    // target under `measure` (the distance to the returned projection iterate where it
-    // converges, the larger of the plane and surface distances otherwise), insert the point
-    // the projection of the span's fitted midpoint — the evaluated point the error was
+    // target under `measure` (the distance to the returned projection iterate when the
+    // projection returns a point, the larger of the plane and surface distances otherwise),
+    // insert the point the projection of the span's fitted midpoint — the evaluated point
+    // the error was
     // measured at — reaches, and re-fit; when that projection fails, the surface point at the
     // seed `S(mid)` projected from the same seed is the fallback (the call site below spells
     // both paths out). The projection is seeded at the span's parameter midpoint (unwrapped
@@ -811,9 +812,9 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
 
 /// Re-measures every span of every fitted curve — the caller's `measure` gives a point's
 /// deviation, which for the tracer's own measure is the distance to the returned projection
-/// iterate where that converges and the larger of the plane and surface distances
-/// otherwise — and requires the worst deviation to sit within [`TRACER_FIT_TOLERANCE`]. A span
-/// whose midpoint already sits in
+/// iterate when the projection returns a point and the larger of the plane and surface
+/// distances otherwise — and requires the worst deviation to sit within
+/// [`TRACER_FIT_TOLERANCE`]. A span whose midpoint already sits in
 /// the upper half of the tolerance is re-checked at its quarter points. The check is a
 /// sampled acceptance criterion: a bulge between the sampled points can still escape it. The
 /// refinement loop stops on its (tighter) target, on stagnating insertions or on the round

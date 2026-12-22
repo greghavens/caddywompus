@@ -209,8 +209,11 @@ pub const SPHERE_LATITUDE_RANGE: (f64, f64) = (-FRAC_PI_2, FRAC_PI_2);
 /// reaches the rule (item 13) — so the same input direction can select a different rule
 /// branch before normalisation. Note this is *not* the least-parallel-axis rule the
 /// plane's U direction uses: cw-geom computes the two rules separately. The returned
-/// reference directions agree on every axis normal but can differ for oblique axes
-/// (confirmed by the harness).
+/// reference directions agree on every axis normal but can differ for oblique axes —
+/// cw-geom's own rule behaviour: `plane_rules` records the plane side (six axis normals
+/// plus a tilted normal), `surface_seams` the surface side (three axis-aligned seams),
+/// the two agreeing on the axes both cover; no fixture compares the two rules on an
+/// oblique axis.
 #[inline]
 #[must_use]
 pub fn surface_reference_direction(axis: Vector3) -> Vector3 {
@@ -331,12 +334,13 @@ pub const VILLARCEAU_CENTRE_TOLERANCE: f64 = Tolerance::DEFAULT_EQUAL_POINT;
 /// plane normal perpendicular to the torus axis. Current choice: 1e-12.
 pub const VILLARCEAU_ANGLE_TOLERANCE: f64 = 1e-12;
 
-/// A point's deviation is the distance to the returned projection iterate where the
-/// projection converges — the Newton updates can leave the span and the final return checks
-/// only the plane residual — and the larger of its plane and surface distances otherwise, a
-/// deviation that can understate the distance to their intersection. A traced section curve is
-/// accepted when the largest such deviation, over samples of the fitted curve — every span
-/// midpoint, plus the conditional quarter-point re-checks — is at or below this tolerance.
+/// A point's deviation is the distance to the returned projection iterate when the
+/// projection returns a point — the Newton updates can leave the span and the final return
+/// checks only the plane residual — and the larger of its plane and surface distances
+/// otherwise — a deviation that can understate the distance to their intersection. A traced
+/// section curve is accepted when the largest such deviation, over samples of the fitted
+/// curve — every span midpoint, plus the conditional quarter-point re-checks — is at or
+/// below this tolerance.
 /// Current choice: 1e-6 cm.
 pub const TRACER_FIT_TOLERANCE: f64 = 1e-6;
 

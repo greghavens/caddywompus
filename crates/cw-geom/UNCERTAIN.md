@@ -327,8 +327,9 @@ ignored pending differential confirmation of that path.
     direction the solver reports the hit; in the `−X` direction both selected residual
     components are nonnegative everywhere, so neither the leaves nor the boundary sweep
     produce a seed and the same geometric crossing goes unreported. Whether Fusion reports a
-    transverse corner contact, and in which directions, is untested. Where:
-    `line_nurbs_surface` (boundary sweep). Tests:
+    transverse corner contact, and in which directions, is untested. The module doc of the
+    NURBS intersection module qualifies the either-orientation boundary sweep with this miss.
+    Where: `line_nurbs_surface` (boundary sweep). Tests:
     `corner_contact_hit_is_direction_dependent` (ignored pin).
 46. **Fine refinement cannot merge crossings across a periodic seam**: the coarse pass keys
     crossing nodes by grid line and remaps the seam cell's far edge onto the first line, so a

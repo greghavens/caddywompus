@@ -457,6 +457,9 @@ fn colinear_rule() {
 /// Item 17.
 #[test]
 fn surface_seams() {
+    // The surface side of the reference-direction comparison: the three axis-aligned
+    // seams read back their reference directions (`plane_rules` records the plane side;
+    // no test pins the oblique comparison).
     assert_eq!(SURFACE_ANGLE_START, 0.0);
     let c = Cylinder::create(Point3::ORIGIN, Vector3::Z, 2.0).unwrap();
     assert_eq!(c.reference_direction(), Vector3::X);
