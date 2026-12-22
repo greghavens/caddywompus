@@ -312,6 +312,7 @@ pub fn wire_coedges(topo: &Topology, wire: WireId) -> Vec<CoEdgeId> {
     result
 }
 
+/// The faces next to `face` across its edges, in traversal order, deduplicated
 /// and excluding the face itself. Every co-edge of the face's loops contributes
 /// all the edge's other co-edges, so a non-manifold edge (more than two uses)
 /// contributes every face using it, not just the first partner; the same set of
