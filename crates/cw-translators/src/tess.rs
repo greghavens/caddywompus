@@ -1082,6 +1082,121 @@ pub fn welded(mesh: &AtfMesh) -> AtfMesh {
     out
 }
 
+/// For each loop of `face` (in kernel order): true when the face lies to the left of the
+/// loop as its co-edges run, seen against the surface normal (the sense a STEP face bound
+/// records). Closed loops: the loop enclosing the largest parameter area is the outer
+/// one and must run counter-clockwise, the others clockwise. Loops that wind around a
+/// periodic direction: the face lies towards the other winding loop, or towards the
+/// pole a single winding loop closes against. Degenerate (single-point) loops report true.
+///
+/// # Errors
+/// A loop point that cannot be mapped to the surface.
+pub fn loop_senses(body: &BRepBody, face: FaceId) -> Result<Vec<bool>> {
+    let topo = body.topology();
+    let f = topo
+        .face(face)
+        .ok_or_else(|| TranslatorError::invalid("dangling face"))?;
+    let surface = &f.surface;
+    let (pu, pv) = (surface.period_u(), surface.period_v());
+    let s = FacetSettings {
+        chord_tolerance: 1e-2,
+        normal_tolerance: 0.0,
+        max_edge_length: 0.0,
+    };
+    let mut strokes: HashMap<EdgeId, Vec<Point3>> = HashMap::new();
+    for &l in topo.face_loops(face) {
+        for &ce in topo.loop_coedges(l) {
+            if let Some(co) = topo.coedge(ce)
+                && let std::collections::hash_map::Entry::Vacant(e) = strokes.entry(co.edge)
+            {
+                e.insert(stroke_edge(body, co.edge, &s)?);
+            }
+        }
+    }
+    // Per loop: (signed area, winding u, winding v, mean u, mean v), or None for a point.
+    let mut info: Vec<Option<(f64, i64, i64, f64, f64)>> = Vec::new();
+    let mut poles: Vec<Point2> = Vec::new();
+    for &l in topo.face_loops(face) {
+        let pts = loop_points(body, l, &strokes);
+        if pts.len() < 2 {
+            if let Some(p) = pts.first()
+                && let Ok(uv) = surface.parameter_at_point(*p)
+            {
+                poles.push(uv);
+            }
+            info.push(None);
+            continue;
+        }
+        let mut us = Vec::with_capacity(pts.len());
+        let mut vs = Vec::with_capacity(pts.len());
+        for &p in &pts {
+            let uv = surface
+                .parameter_at_point(p)
+                .map_err(|e| TranslatorError::failed(format!("surface parameter: {e:?}")))?;
+            us.push(uv.x);
+            vs.push(uv.y);
+        }
+        let wu = unwrap(&mut us, pu);
+        let wv = unwrap(&mut vs, pv);
+        let n = us.len();
+        let mut area = 0.0;
+        for i in 0..n {
+            let j = (i + 1) % n;
+            area += us[i] * vs[j] - us[j] * vs[i];
+        }
+        let mu = us.iter().sum::<f64>() / n as f64;
+        let mv = vs.iter().sum::<f64>() / n as f64;
+        info.push(Some((area / 2.0, wu, wv, mu, mv)));
+    }
+    let outer = (0..info.len())
+        .filter(|&i| info[i].is_some_and(|x| x.1 == 0 && x.2 == 0))
+        .max_by(|&a, &b| {
+            let aa = info[a].map_or(0.0, |x| x.0.abs());
+            let bb = info[b].map_or(0.0, |x| x.0.abs());
+            aa.total_cmp(&bb)
+        });
+    let winding: Vec<usize> = (0..info.len())
+        .filter(|&i| info[i].is_some_and(|x| x.1 != 0 || x.2 != 0))
+        .collect();
+    let mut out = Vec::with_capacity(info.len());
+    for (i, x) in info.iter().enumerate() {
+        let Some((area, wu, wv, mu, mv)) = *x else {
+            out.push(true);
+            continue;
+        };
+        if wu == 0 && wv == 0 {
+            let is_outer = winding.is_empty() && Some(i) == outer;
+            out.push((area > 0.0) == is_outer);
+            continue;
+        }
+        let in_u = wu != 0;
+        let (w, c_self) = if in_u { (wu, mv) } else { (wv, mu) };
+        // Where the face lies across the winding direction.
+        let other = winding
+            .iter()
+            .find(|&&k| k != i)
+            .and_then(|&k| info[k].map(|y| if in_u { y.4 } else { y.3 }))
+            .or_else(|| poles.first().map(|p| if in_u { p.y } else { p.x }))
+            .or_else(|| {
+                let r = if in_u {
+                    surface.v_range()
+                } else {
+                    surface.u_range()
+                };
+                [r.start, r.end]
+                    .into_iter()
+                    .filter(|c| c.is_finite())
+                    .min_by(|a, b| (a - c_self).abs().total_cmp(&(b - c_self).abs()))
+            })
+            .unwrap_or(c_self + 1.0);
+        let face_higher = other > c_self;
+        // Increasing u has +v on its left; increasing v has -u on its left.
+        let left_is_higher = if in_u { w > 0 } else { w < 0 };
+        out.push(face_higher == left_is_higher);
+    }
+    Ok(out)
+}
+
 /// The enclosed volume of a closed, consistently wound mesh (divergence theorem).
 #[must_use]
 pub fn mesh_volume(mesh: &AtfMesh) -> f64 {
@@ -1269,6 +1384,41 @@ mod tests {
             let r = p.x.hypot(p.y);
             let centre = Point3::new(p.x / r * major, p.y / r * major, 0.0);
             assert!((*p - centre).dot(*n) > 0.0);
+        }
+    }
+
+    #[test]
+    fn loop_senses_of_the_kernel_primitives() {
+        let m = TemporaryBRepManager::get();
+        let cyl = m
+            .create_cylinder_or_cone(
+                Point3::new(0.0, 0.0, 0.0),
+                1.0,
+                Point3::new(0.0, 0.0, 2.0),
+                1.0,
+            )
+            .unwrap()
+            .unwrap();
+        // The cylinder's loops all run with the face on their right: each cap circle is
+        // clockwise about the outward cap normal, and the side band uses the same edges
+        // the opposite way, so both its circles also have the band on their right.
+        let faces = cyl.faces();
+        assert_eq!(loop_senses(&cyl, faces[0]).unwrap(), vec![false, false]);
+        assert_eq!(loop_senses(&cyl, faces[1]).unwrap(), vec![false]);
+        assert_eq!(loop_senses(&cyl, faces[2]).unwrap(), vec![false]);
+        // Box faces are counter-clockwise about their outward normals.
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            1.0,
+            1.0,
+            1.0,
+        )
+        .unwrap();
+        let bx = m.create_box(&obb).unwrap();
+        for f in bx.faces() {
+            assert_eq!(loop_senses(&bx, f).unwrap(), vec![true]);
         }
     }
 

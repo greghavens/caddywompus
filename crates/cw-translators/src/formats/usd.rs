@@ -78,10 +78,11 @@ pub fn has_file_name_valid_ascii_chars(path: &str) -> bool {
 /// check of the whole path.
 #[must_use]
 pub fn is_valid_path_name(path: &Path) -> bool {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() && !parent.is_dir() {
-            return false;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.is_dir()
+    {
+        return false;
     }
     has_file_name_valid_ascii_chars(&path.to_string_lossy())
 }
