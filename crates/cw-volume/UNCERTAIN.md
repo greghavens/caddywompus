@@ -178,13 +178,12 @@ the volumetric feature map (section 12) where an item exists there.
     `≤ 0` check; the huge count passes it and the point allocation fails. The crate
     saturates the quotient and fails the allocation with code 2; the observable original result is
     open. Isolated in `sampler::set_bounding_box_sampling`; test `uncertain_nan_element_size`.
-    **Mechanism traced (2026-12-21); the original's surfaced code stands open.**
+    **Mechanism settled (2026-12-21); the original's surfaced code stands open.**
     `setBoundingBoxSampling`: the `elementSize ≤ 0` test is false for NaN; the fill ends
-    in an escaping allocation exception that the function does not catch (the path
-    recorded in the registry). The crate's code-2
+    in an escaping allocation exception that the function does not catch. The crate's code-2
     allocation failure (POINT_BUDGET + checked product) is a local model with no original
-    counterpart; the host's logging of an escaping non-Xl exception (its bridge model: code 1,
-    UnexpectedError) is runtime-only. The pin stands; the same mechanism applies to
+    counterpart; how the host reports an escaping exception that is not a validation
+    exception (code 1, UnexpectedError, by its API model) is runtime-only. The pin stands; the same mechanism applies to
     `setPlaneSampling`.
 13. **Output-node identity.** The built-in output nodes are instances of the hidden channel node
     types (`ScalarChannel`/`VectorChannel`/`ColorChannel`, confirmed by the type assertions in
