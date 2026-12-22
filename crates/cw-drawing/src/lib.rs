@@ -15,6 +15,7 @@ pub mod enums;
 pub mod error;
 pub mod geometry2d;
 pub mod model;
+pub mod preferences;
 pub mod projection;
 pub mod settings;
 pub mod units;

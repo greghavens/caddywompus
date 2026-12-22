@@ -1,0 +1,359 @@
+//! Automatic-drawing preferences (drawing spec §6): plain value holders created with a
+//! [`CreateDrawingInput`](crate::creation::CreateDrawingInput). They only influence automatic
+//! creation.
+
+use crate::enums::{
+    DEFAULT_OMIT_KEYWORDS, DefaultOriginTypes, DimensionStrategyTypes, DrawingViewStyleTypes,
+    HolePreferencesTypes, TableLocationTypes, TangentEdgeDisplayTypes,
+};
+use crate::error::{DrawingError, DrawingResult};
+use crate::settings::{CenterLineOptions, CenterMarkOptions};
+
+/// Sheet generation switches and omission rules (§6.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct GlobalPreferences {
+    omit_keywords: String,
+    pub is_detect_and_omit_fasteners: bool,
+    pub is_main_assembly_sheet_generated: bool,
+    pub is_sub_assembly_sheet_generated: bool,
+    pub is_animation_sheet_generated: bool,
+    pub is_component_sheet_generated: bool,
+    pub is_folded_model_sheet_generated: bool,
+    pub is_flat_pattern_sheet_generated: bool,
+    pub is_auto_dimension_enabled: bool,
+}
+
+impl Default for GlobalPreferences {
+    fn default() -> Self {
+        Self {
+            omit_keywords: DEFAULT_OMIT_KEYWORDS.to_string(),
+            is_detect_and_omit_fasteners: false,
+            is_main_assembly_sheet_generated: true,
+            is_sub_assembly_sheet_generated: true,
+            is_animation_sheet_generated: false,
+            is_component_sheet_generated: true,
+            is_folded_model_sheet_generated: true,
+            is_flat_pattern_sheet_generated: true,
+            is_auto_dimension_enabled: true,
+        }
+    }
+}
+
+impl GlobalPreferences {
+    /// Comma-separated keywords of components left out of automatic sheets.
+    #[must_use]
+    pub fn omit_components_with_keywords(&self) -> &str {
+        &self.omit_keywords
+    }
+
+    /// Sets the keywords (stored as given); the list cannot be cleared.
+    pub fn set_omit_components_with_keywords(&mut self, value: &str) -> DrawingResult<()> {
+        if value.is_empty() {
+            return Err(DrawingError::bad_call(
+                "the argument value must not be empty",
+            ));
+        }
+        self.omit_keywords = value.to_string();
+        Ok(())
+    }
+
+    /// Whether a component name is omitted: a keyword (trimmed, compared without letter
+    /// case) occurring anywhere in the name.
+    #[must_use]
+    pub fn omits(&self, component_name: &str) -> bool {
+        let name = component_name.to_lowercase();
+        self.omit_keywords
+            .split(',')
+            .map(|k| k.trim().to_lowercase())
+            .filter(|k| !k.is_empty())
+            .any(|k| name.contains(&k))
+    }
+}
+
+/// One generated assembly sheet (§6.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct AssemblySheetPreferences {
+    pub is_parts_list_included: bool,
+    pub parts_list_location_type: TableLocationTypes,
+    pub is_sheet_created: bool,
+}
+
+/// Auto-dimension switches (§6.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct AutoDimensionPreferences {
+    pub is_auto_dimension_enabled: bool,
+    pub dimension_strategy_type: DimensionStrategyTypes,
+    pub hole_preferences_type: HolePreferencesTypes,
+    /// Component preferences only.
+    pub default_origin_type: DefaultOriginTypes,
+    /// Component preferences only.
+    pub is_circular_pattern_dimensions_included: bool,
+}
+
+impl Default for AutoDimensionPreferences {
+    fn default() -> Self {
+        Self {
+            is_auto_dimension_enabled: true,
+            dimension_strategy_type: DimensionStrategyTypes::Overall,
+            hole_preferences_type: HolePreferencesTypes::HoleAndThreadNote,
+            default_origin_type: DefaultOriginTypes::ModelOrigin,
+            is_circular_pattern_dimensions_included: true,
+        }
+    }
+}
+
+/// View defaults of one generated sheet kind (§6.8).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawingViewPreferences {
+    style: DrawingViewStyleTypes,
+    tangent: TangentEdgeDisplayTypes,
+    /// Interference edges.
+    pub is_show_interference_edges: bool,
+    /// Thread edges.
+    pub is_show_thread_edges: bool,
+    /// Automatic center marks.
+    pub center_mark_options: CenterMarkOptions,
+    /// Automatic center lines.
+    pub center_line_options: CenterLineOptions,
+    /// Bend extents (flat-pattern preferences only).
+    pub is_show_bend_extents: bool,
+}
+
+impl DrawingViewPreferences {
+    fn new(marks: bool) -> Self {
+        Self {
+            style: DrawingViewStyleTypes::VisibleEdges,
+            tangent: TangentEdgeDisplayTypes::Off,
+            is_show_interference_edges: true,
+            is_show_thread_edges: true,
+            center_mark_options: CenterMarkOptions::with_flag(marks),
+            center_line_options: CenterLineOptions::with_flag(marks),
+            is_show_bend_extents: false,
+        }
+    }
+
+    fn flat_pattern() -> Self {
+        Self {
+            style: DrawingViewStyleTypes::VisibleAndHiddenEdges,
+            tangent: TangentEdgeDisplayTypes::Shortened,
+            is_show_interference_edges: false,
+            is_show_thread_edges: false,
+            center_mark_options: CenterMarkOptions::with_flag(true),
+            center_line_options: CenterLineOptions::with_flag(true),
+            is_show_bend_extents: true,
+        }
+    }
+
+    /// Display style.
+    #[must_use]
+    pub fn style(&self) -> DrawingViewStyleTypes {
+        self.style
+    }
+
+    /// Sets the display style (the four concrete styles only).
+    pub fn set_style(&mut self, style: DrawingViewStyleTypes) -> DrawingResult<()> {
+        if matches!(
+            style,
+            DrawingViewStyleTypes::FromParent | DrawingViewStyleTypes::Unknown
+        ) {
+            return Err(crate::error::rejected_value());
+        }
+        self.style = style;
+        Ok(())
+    }
+
+    /// Tangent-edge display.
+    #[must_use]
+    pub fn tangent_edges_type(&self) -> TangentEdgeDisplayTypes {
+        self.tangent
+    }
+
+    /// Sets the tangent-edge display (not `Unknown`).
+    pub fn set_tangent_edges_type(&mut self, value: TangentEdgeDisplayTypes) -> DrawingResult<()> {
+        if value == TangentEdgeDisplayTypes::Unknown {
+            return Err(crate::error::rejected_value());
+        }
+        self.tangent = value;
+        Ok(())
+    }
+}
+
+/// Main or sub-assembly preferences (§6.3).
+#[derive(Clone, Debug, PartialEq)]
+#[allow(missing_docs)]
+pub struct AssemblyPreferences {
+    pub iso_view_sheet_preferences: AssemblySheetPreferences,
+    pub orthogonal_view_sheet_preferences: AssemblySheetPreferences,
+    pub auto_dimension_preferences: AutoDimensionPreferences,
+    pub drawing_view_preferences: DrawingViewPreferences,
+}
+
+impl Default for AssemblyPreferences {
+    fn default() -> Self {
+        Self {
+            iso_view_sheet_preferences: AssemblySheetPreferences {
+                is_parts_list_included: true,
+                parts_list_location_type: TableLocationTypes::TopRight,
+                is_sheet_created: true,
+            },
+            orthogonal_view_sheet_preferences: AssemblySheetPreferences {
+                is_parts_list_included: false,
+                parts_list_location_type: TableLocationTypes::TopLeft,
+                is_sheet_created: true,
+            },
+            auto_dimension_preferences: AutoDimensionPreferences::default(),
+            drawing_view_preferences: DrawingViewPreferences::new(false),
+        }
+    }
+}
+
+/// Which views a part sheet gets (§6.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct ComponentSheetViewPreferences {
+    pub is_orthogonal_view_added: bool,
+    pub is_isometric_view_added: bool,
+}
+
+/// Part or folded-model preferences (§6.5).
+#[derive(Clone, Debug, PartialEq)]
+#[allow(missing_docs)]
+pub struct ComponentPreferences {
+    pub sheet_view_preferences: ComponentSheetViewPreferences,
+    pub auto_dimension_preferences: AutoDimensionPreferences,
+    pub drawing_view_preferences: DrawingViewPreferences,
+}
+
+impl Default for ComponentPreferences {
+    fn default() -> Self {
+        Self {
+            sheet_view_preferences: ComponentSheetViewPreferences {
+                is_orthogonal_view_added: true,
+                is_isometric_view_added: false,
+            },
+            auto_dimension_preferences: AutoDimensionPreferences::default(),
+            drawing_view_preferences: DrawingViewPreferences::new(true),
+        }
+    }
+}
+
+/// Flat-pattern sheet contents (§6.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct FlatPatternOrthogonalViewPreferences {
+    pub is_folded_model_isometric_view_added: bool,
+    pub is_bend_table_included: bool,
+    pub bend_table_location: TableLocationTypes,
+}
+
+/// Flat-pattern preferences (§6.6).
+#[derive(Clone, Debug, PartialEq)]
+#[allow(missing_docs)]
+pub struct FlatPatternPreferences {
+    pub orthogonal_view_sheet_preferences: FlatPatternOrthogonalViewPreferences,
+    pub auto_dimension_preferences: AutoDimensionPreferences,
+    pub drawing_view_preferences: DrawingViewPreferences,
+}
+
+impl Default for FlatPatternPreferences {
+    fn default() -> Self {
+        Self {
+            orthogonal_view_sheet_preferences: FlatPatternOrthogonalViewPreferences {
+                is_folded_model_isometric_view_added: false,
+                is_bend_table_included: true,
+                bend_table_location: TableLocationTypes::TopLeft,
+            },
+            auto_dimension_preferences: AutoDimensionPreferences::default(),
+            drawing_view_preferences: DrawingViewPreferences::flat_pattern(),
+        }
+    }
+}
+
+/// The preference hub (§6.1).
+#[derive(Clone, Debug, PartialEq)]
+#[allow(missing_docs)]
+pub struct AutomationPreferences {
+    pub global_preferences: GlobalPreferences,
+    pub main_assembly_preferences: AssemblyPreferences,
+    pub sub_assembly_preferences: AssemblyPreferences,
+    /// Animation sheets: view defaults only.
+    pub animation_preferences: DrawingViewPreferences,
+    pub component_preferences: ComponentPreferences,
+    pub folded_model_preferences: ComponentPreferences,
+    pub flat_pattern_preferences: FlatPatternPreferences,
+}
+
+impl Default for AutomationPreferences {
+    fn default() -> Self {
+        Self {
+            global_preferences: GlobalPreferences::default(),
+            main_assembly_preferences: AssemblyPreferences::default(),
+            sub_assembly_preferences: AssemblyPreferences::default(),
+            animation_preferences: DrawingViewPreferences::new(false),
+            component_preferences: ComponentPreferences::default(),
+            folded_model_preferences: ComponentPreferences::default(),
+            flat_pattern_preferences: FlatPatternPreferences::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_follow_the_spec() {
+        let p = AutomationPreferences::default();
+        assert_eq!(
+            p.global_preferences.omit_components_with_keywords(),
+            DEFAULT_OMIT_KEYWORDS
+        );
+        assert!(!p.global_preferences.is_animation_sheet_generated);
+        assert!(
+            p.main_assembly_preferences
+                .iso_view_sheet_preferences
+                .is_parts_list_included
+        );
+        assert!(
+            !p.main_assembly_preferences
+                .orthogonal_view_sheet_preferences
+                .is_parts_list_included
+        );
+        assert!(
+            !p.main_assembly_preferences
+                .drawing_view_preferences
+                .center_mark_options
+                .is_applied_to_holes
+        );
+        let c = &p.component_preferences.drawing_view_preferences;
+        assert!(c.center_mark_options.is_applied_to_holes);
+        assert!(!c.center_mark_options.is_applied_to_fillets);
+        let f = &p.flat_pattern_preferences.drawing_view_preferences;
+        assert_eq!(f.style(), DrawingViewStyleTypes::VisibleAndHiddenEdges);
+        assert_eq!(f.tangent_edges_type(), TangentEdgeDisplayTypes::Shortened);
+        assert!(!f.is_show_thread_edges);
+        assert!(f.is_show_bend_extents);
+    }
+
+    #[test]
+    fn setters_check_their_values() {
+        let mut g = GlobalPreferences::default();
+        assert!(g.set_omit_components_with_keywords("").is_err());
+        g.set_omit_components_with_keywords("Pin, Clip").unwrap();
+        assert!(g.omits("Dowel pin 4"));
+        assert!(g.omits("CLIP-2"));
+        assert!(!g.omits("Bolt"));
+        let mut v = DrawingViewPreferences::new(true);
+        assert!(v.set_style(DrawingViewStyleTypes::FromParent).is_err());
+        assert!(
+            v.set_tangent_edges_type(TangentEdgeDisplayTypes::Unknown)
+                .is_err()
+        );
+        v.set_style(DrawingViewStyleTypes::ShadedVisibleEdges)
+            .unwrap();
+        assert_eq!(v.style(), DrawingViewStyleTypes::ShadedVisibleEdges);
+    }
+}
