@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 
 use cw_translators::error::ErrorKind;
 use cw_translators::formats::acis;
-use cw_translators::formats::exchange::to_body;
 
 const SAMPLE_DIR_VAR: &str = "CW_TEST_F3D_DIR";
 
@@ -96,7 +95,7 @@ fn corpus_bodies_build() {
                     }
                     Err(e) => failures.push(format!("{label}: {e}")),
                     Ok(x) if x.lumps.is_empty() => empty += 1,
-                    Ok(x) => match to_body(&x) {
+                    Ok(x) => match acis::to_body(&x) {
                         Ok(_) => {
                             built += 1;
                             if x.is_solid() {
