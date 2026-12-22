@@ -1232,6 +1232,27 @@ mod tests {
     }
 
     #[test]
+    fn entry_points_need_a_body_and_check_indices() {
+        let m = Mock { faces: Vec::new() };
+        let e = recognize_holes(&m, &[None, None], None).unwrap_err();
+        assert_eq!(e.code, crate::error::ErrorCode::BadApiCall);
+        assert!(recognize_hole_groups(&m, &[], None).is_err());
+        assert!(
+            recognize_holes(&m, &[None, Some(0)], None)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            recognize_hole_groups(&m, &[Some(0)], None)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(item(&[1, 2], 2).is_err());
+        assert_eq!(*item(&[1, 2], 1).unwrap(), 2);
+        assert!(RecognizedHolesInput::default().are_partial_holes_filtered);
+    }
+
+    #[test]
     fn a_plain_through_hole() {
         // Face 0: top plane, face 1: bottom plane, face 2: the wall (r = 0.5 cm, z 0..-2).
         let m = Mock {
@@ -1493,4 +1514,95 @@ mod tests {
         assert_eq!(holes[0].segments[1].kind, SegmentKind::Flat);
         assert_eq!(holes[0].segments[1].radial_change, RadialChange::Decreasing);
     }
+}
+
+/// `RecognizedHole.recognizeHolesWithInput`: the holes of the bodies as a sorted flat list.
+/// Entries that do not resolve to a body (`None`) are skipped; the retired call without an
+/// input uses the default input (partial holes filtered).
+///
+/// # Errors
+/// Code 3 when no body is left.
+pub fn recognize_holes(
+    model: &dyn HoleModel,
+    bodies: &[Option<usize>],
+    input: Option<RecognizedHolesInput>,
+) -> crate::error::CamResult<Vec<RecognizedHole>> {
+    let resolved: Vec<usize> = bodies.iter().flatten().copied().collect();
+    if resolved.is_empty() {
+        return Err(crate::error::CamError::bad_call(
+            "no bodies to recognise holes in",
+        ));
+    }
+    let mut holes = build_holes(model, &resolved, input.unwrap_or_default());
+    super::signature::sort_holes(&mut holes);
+    Ok(holes.iter().map(|h| RecognizedHole::of(h, model)).collect())
+}
+
+/// A recognised hole group (`RecognizedHoleGroup`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecognizedHoleGroup {
+    /// Holes in group order.
+    pub holes: Vec<RecognizedHole>,
+    /// The signature trees of the holes (from the raw holes).
+    pub raw: Vec<Hole>,
+}
+
+impl RecognizedHoleGroup {
+    /// Any hole has warnings.
+    #[must_use]
+    pub fn has_warnings(&self) -> bool {
+        self.holes.iter().any(|h| h.has_warnings)
+    }
+
+    /// Any hole has errors.
+    #[must_use]
+    pub fn has_errors(&self) -> bool {
+        self.holes.iter().any(|h| h.has_errors)
+    }
+
+    /// The hole at an index (`item`).
+    ///
+    /// # Errors
+    /// Code 3 for an index at or past the count.
+    pub fn item(&self, index: usize) -> crate::error::CamResult<&RecognizedHole> {
+        self.holes
+            .get(index)
+            .ok_or_else(|| crate::error::CamError::bad_call(format!("there is no hole {index}")))
+    }
+}
+
+/// `RecognizedHoleGroup.recognizeHoleGroupsWithInput`: the holes of the bodies grouped by
+/// signature.
+///
+/// # Errors
+/// Code 3 when no body is left.
+pub fn recognize_hole_groups(
+    model: &dyn HoleModel,
+    bodies: &[Option<usize>],
+    input: Option<RecognizedHolesInput>,
+) -> crate::error::CamResult<Vec<RecognizedHoleGroup>> {
+    let resolved: Vec<usize> = bodies.iter().flatten().copied().collect();
+    if resolved.is_empty() {
+        return Err(crate::error::CamError::bad_call(
+            "no bodies to recognise holes in",
+        ));
+    }
+    let holes = build_holes(model, &resolved, input.unwrap_or_default());
+    Ok(super::signature::group_holes(model, holes)
+        .into_iter()
+        .map(|g| RecognizedHoleGroup {
+            holes: g.iter().map(|h| RecognizedHole::of(h, model)).collect(),
+            raw: g,
+        })
+        .collect())
+}
+
+/// The item of a collection (`RecognizedHoles.item`, `RecognizedHoleGroups.item`).
+///
+/// # Errors
+/// Code 3 for an index at or past the count.
+pub fn item<T>(items: &[T], index: usize) -> crate::error::CamResult<&T> {
+    items
+        .get(index)
+        .ok_or_else(|| crate::error::CamError::bad_call(format!("there is no item {index}")))
 }
