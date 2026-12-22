@@ -1,5 +1,5 @@
 //! `TSplineBody` (§4.1) and the entity-level members of §4.2-§4.5: the name
-//! with its rename side effect, the TSM description and file save, the cage
+//! and the derived body's name, the TSM description and file save, the cage
 //! collections and their smooth geometry, the bounding box, the shared
 //! `transform`/`move` path of the body and of its faces, edges, vertices and
 //! grips, the crease flag and the grip `isLinked` setter.
@@ -76,9 +76,9 @@ impl FormFeatureHandle {
 }
 
 /// The B-Rep body derived from a T-Spline body (§4.1 `bRepBody`), with the
-/// browser name it carries. When the derived body is associated it takes the
-/// T-Spline body's name; renaming the T-Spline body renames it (§4.1 side
-/// effect).
+/// browser name it carries. The name is pushed from the T-Spline body only
+/// when the form feature computes (see [`TsplineBody::set_b_rep_body`]) and
+/// only when the user has set the T-Spline body's name.
 #[derive(Clone, Debug)]
 pub struct DerivedBRep {
     body: cw_brep::BRepBody,
@@ -104,7 +104,7 @@ impl DerivedBRep {
 struct BodyState {
     cage: Cage,
     name: String,
-    derived_name: Option<String>,
+    name_is_user_set: bool,
     symmetry: Symmetry,
 }
 
@@ -121,6 +121,9 @@ pub struct TsplineBody {
     serial: usize,
     context: Arc<BodiesContext>,
     name: String,
+    /// Whether the name was set through `name` (a default name is not
+    /// pushed to the derived body).
+    name_is_user_set: bool,
     display_mode: DisplayMode,
     is_light_bulb_on: bool,
     cage: Cage,
@@ -150,10 +153,13 @@ impl TsplineBody {
     ) -> Self {
         let serial = NEXT_BODY_SERIAL.fetch_add(1, Ordering::Relaxed);
         let entity_token = context.design().register_body(serial);
+        let name = context.unique_body_name(serial, name);
+        context.set_body_name(serial, &name);
         Self {
             serial,
             context,
-            name: name.to_string(),
+            name,
+            name_is_user_set: false,
             display_mode: DisplayMode::ControlFrameAndSmooth,
             is_light_bulb_on: true,
             cage,
@@ -193,7 +199,7 @@ impl TsplineBody {
         BodyState {
             cage: self.cage.snapshot(),
             name: self.name.clone(),
-            derived_name: self.derived.as_ref().map(|d| d.name.clone()),
+            name_is_user_set: self.name_is_user_set,
             symmetry: self.symmetry.clone(),
         }
     }
@@ -201,9 +207,8 @@ impl TsplineBody {
     fn restore(&mut self, state: BodyState) {
         self.cage = state.cage;
         self.name = state.name;
-        if let (Some(derived), Some(name)) = (self.derived.as_mut(), state.derived_name) {
-            derived.name = name;
-        }
+        self.name_is_user_set = state.name_is_user_set;
+        self.context.set_body_name(self.serial, &self.name);
         self.symmetry = state.symmetry;
     }
 
@@ -285,9 +290,14 @@ impl TsplineBody {
     ///
     /// A null string is code 3. The value is converted to the internal string
     /// type and an **empty result is refused** (code 3). Otherwise one
-    /// undoable rename request runs on the body; a failed request is code 2.
-    /// Duplicate names are not checked here. Side effect: the derived B-Rep
-    /// body, when one is associated, is renamed too, in the same undo step.
+    /// The name is taken exactly as given (no trimming, so a whitespace-only
+    /// name is accepted). Setting the current name again is a successful
+    /// no-op. Otherwise one undoable rename request runs on the body; a
+    /// failed request is code 2. A name another body of the collection
+    /// already carries is accepted and stored made unique, as `"name (k)"`
+    /// with the smallest free `k` from 1; the call still succeeds. The
+    /// derived B-Rep body is not renamed here: it takes the name at the form
+    /// feature's next compute ([`Self::set_b_rep_body`]).
     pub fn set_name(&mut self, name: Option<&str>) -> (bool, Option<TsplineError>) {
         let Some(name) = name else {
             return (
@@ -301,14 +311,16 @@ impl TsplineBody {
                 Some(TsplineError::validation_message("an empty converted name")),
             );
         }
+        if name == self.name {
+            return (true, None);
+        }
         if let Err(text) = &self.rename_request {
             return (false, Some(TsplineError::internal(text.clone())));
         }
         self.record(next_transaction());
-        self.name = name.to_string();
-        if let Some(derived) = self.derived.as_mut() {
-            derived.name = name.to_string();
-        }
+        self.name = self.context.unique_body_name(self.serial, name);
+        self.name_is_user_set = true;
+        self.context.set_body_name(self.serial, &self.name);
         (true, None)
     }
 
@@ -383,22 +395,35 @@ impl TsplineBody {
     // derived B-Rep body (§4.1)
     // ------------------------------------------------------------------
 
-    /// The derived B-Rep body: null unless the timeline is rolled past the
-    /// owning form feature (§4.1).
+    /// The derived B-Rep body: the form feature's last computed output for
+    /// this body (§4.1), null before the first compute and for a
+    /// direct-modeling body (no error). Reading it never computes, so after a
+    /// cage edit it stays the earlier output until the feature computes again.
     #[must_use]
     pub fn b_rep_body(&self) -> Option<&DerivedBRep> {
         self.derived.as_ref()
     }
 
-    /// Associates (or clears) the derived B-Rep body (the timeline rolling
-    /// past the form feature is a document-layer event). A newly associated
-    /// body, including one that replaces an earlier derived body, takes the
-    /// T-Spline body's current name.
+    /// Records the form feature's computed output for this body (or clears
+    /// it): the feature computes on a recompute or when the edit finishes,
+    /// which is a document-layer event. On every compute the derived body
+    /// takes the T-Spline body's name when the user has set that name; a body
+    /// still on its default name pushes nothing, so the derived body keeps
+    /// the name it had, and a first derived body takes the next default name
+    /// of the owning component's counter.
     pub fn set_b_rep_body(&mut self, body: Option<cw_brep::BRepBody>) {
-        self.derived = body.map(|body| DerivedBRep {
-            body,
-            name: self.name.clone(),
-        });
+        let Some(body) = body else {
+            self.derived = None;
+            return;
+        };
+        let name = if self.name_is_user_set {
+            self.name.clone()
+        } else if let Some(previous) = &self.derived {
+            previous.name.clone()
+        } else {
+            self.context.next_default_body_name()
+        };
+        self.derived = Some(DerivedBRep { body, name });
     }
 
     /// The owning form feature (§4.1 `parentFormFeature`): the feature the
@@ -976,6 +1001,7 @@ impl TsplineBody {
 
 impl Drop for TsplineBody {
     fn drop(&mut self) {
+        self.context.remove_body_name(self.serial);
         self.context.design().unregister_body(&self.entity_token);
     }
 }
@@ -1105,6 +1131,13 @@ mod tests {
         let (ok, _) = body.set_name(Some("NewName"));
         assert!(ok);
         assert_eq!(body.name(), "NewName");
+        // Whitespace-only names are kept exactly; the current name again is
+        // a successful no-op that records nothing.
+        assert!(body.set_name(Some("  ")).0);
+        assert_eq!(body.name(), "  ");
+        let before = body.last_transaction();
+        assert_eq!(body.set_name(Some("  ")), (true, None));
+        assert_eq!(body.last_transaction(), before);
     }
 
     #[test]
@@ -1119,25 +1152,32 @@ mod tests {
     }
 
     #[test]
-    fn rename_renames_the_actual_derived_body_and_undoes_with_it() {
+    fn derived_body_takes_a_user_set_name_at_the_next_compute() {
         let mut body = quad_body();
-        // No derived body yet: only the T-Spline body is renamed.
+        // A first compute on the default name: the derived body takes the
+        // next default name of the counter, not the T-Spline body's name.
+        let default_name = body.name().to_string();
+        body.set_b_rep_body(Some(cw_brep::BRepBody::new_empty()));
+        let derived_default = body.b_rep_body().unwrap().name().to_string();
+        assert_ne!(derived_default, default_name);
+        assert!(derived_default.starts_with("Body"));
+        // A recompute on the default name still pushes nothing.
+        body.set_b_rep_body(Some(cw_brep::BRepBody::new_empty()));
+        assert_eq!(body.b_rep_body().unwrap().name(), derived_default);
+        // A rename does not touch the derived body until the next compute.
         assert!(body.set_name(Some("Renamed")).0);
-        assert!(body.b_rep_body().is_none());
-        // A derived body takes the name from its association.
+        assert_eq!(body.b_rep_body().unwrap().name(), derived_default);
         body.set_b_rep_body(Some(cw_brep::BRepBody::new_empty()));
         assert_eq!(body.b_rep_body().unwrap().name(), "Renamed");
-        assert!(body.set_name(Some("Renamed2")).0);
-        assert_eq!(body.b_rep_body().unwrap().name(), "Renamed2");
-        // A replacement derived body takes the current name.
-        body.set_b_rep_body(Some(cw_brep::BRepBody::new_empty()));
-        assert_eq!(body.b_rep_body().unwrap().name(), "Renamed2");
-        // Undo reverts both names in one step; redo reapplies them.
+        // Undo reverts the T-Spline name only; redo reapplies it.
         assert!(body.undo());
-        assert_eq!(body.name(), "Renamed");
+        assert_eq!(body.name(), default_name);
         assert_eq!(body.b_rep_body().unwrap().name(), "Renamed");
         assert!(body.redo());
-        assert_eq!(body.b_rep_body().unwrap().name(), "Renamed2");
+        assert_eq!(body.name(), "Renamed");
+        // Clearing the output gives null again.
+        body.set_b_rep_body(None);
+        assert!(body.b_rep_body().is_none());
     }
 
     #[test]
