@@ -51,9 +51,9 @@ whole system. Both entry points clear and record their transition sequence
 
 **Checked 2026-12-21 — iteration cap (stands):** the cap of 100 is not
 attributable to the constraint Newton loop. The `< 100` iteration loops found
-in the solver library look like specialized solvers; a
-third candidate loop is a double-argument math helper, not
-confirmed as the main constraint Newton loop. The cap stays a crate convention.
+in the solver library are classified (loop identities and classifications:
+registry §11); none is confirmed as the main constraint Newton loop. The cap
+stays a crate convention.
 **Checked 2026-12-21 — status analysis / dependency ordering (stands):** no
 new evidence this wave for the full `bodyConstrainedStatusAnalysis` variant or
 the parametric dependency ordering.
@@ -107,9 +107,8 @@ are verified as separate replay calls (above), but the exact DOF-mode encoding
 behind `setDOFMode` is not captured; the accumulate-removals model is a crate
 convention consistent with separate per-DOF-kind calls.
 **Checked 2026-12-21 — error codes (stands):** the native error-code
-container lives in the
-component library (NsComponent10 exports), not the solver library; the crate's
-0–4 code strings are not verified against it.
+container lives outside the solver library (component: registry §11); the
+crate's 0–4 code strings are not verified against it.
 **Unknown (stands):** the preference enum behind `setSolvePreference`; the
 wire format / binary serialization of the typed transcript records (P-F8: how
 VCS serializes a replay record is not verified).
@@ -203,9 +202,8 @@ success or failure, and records its local transition sequence separately.
 **Resolved (2026-12-21):** `VCSSystem::versionNumber` is a static getter
 returning a fixed build string (native literal: registry §11) — the crate's
 default is its own package version (`env!("CARGO_PKG_VERSION")`). The second
-version-like string sits inside the SDK telemetry string cluster
-(identifiers: registry §11) and is referenced by no solver
-body: it is the SDK API version, not a solver-version role. The export table carries no
+version-like string is referenced by no solver body and carries no
+solver-version role (its identity: registry §11). The export table carries no
 version setter, so the host-settable round trip stays a crate convention.
 **Pins:** `pin_version_string_roundtrip` (active).
 

@@ -152,9 +152,8 @@ fn pin_multi_cons_set_effect_unverified() {
 /// U-SOL-2: the convergence report is observable (iterations within the cap,
 /// residual within the linear tolerance); a system that cannot converge reports
 /// the iteration cap. Checked 2026-12-21: the cap of 100 is not attributable to
-/// the constraint Newton loop — the `< 100` loops found are specialized solvers
-/// or a math helper — so it stays a crate
-/// convention.
+/// the constraint Newton loop (loop classifications: registry §11) — so it stays
+/// a crate convention.
 #[test]
 #[ignore = "U-SOL-2: convergence internals unverified"]
 fn pin_convergence_report_shape() {
@@ -328,9 +327,8 @@ fn pin_transcript_records_structured_calls() {
 }
 
 /// U-SOL-3: the error codes reported through `errorCode` map to 0–4. Checked
-/// 2026-12-21: `VCSErrorCodes` lives in the component library (NsComponent10
-/// exports), not the solver library; the 0–4 strings are not verified against
-/// it.
+/// 2026-12-21: the native error-code container lives outside the solver library
+/// (component: registry §11); the 0–4 strings are not verified against it.
 #[test]
 #[ignore = "U-SOL-3: error code set unverified"]
 fn pin_error_code_mapping() {
@@ -419,8 +417,8 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
 
 /// U-SOL-8 (resolved): the version number defaults to the crate's own package
 /// version (`env!("CARGO_PKG_VERSION")`); the native build-string literal is
-/// in registry §11. The second version-like string is confirmed to be an
-/// unrelated SDK telemetry version, so the override value is just an arbitrary
+/// in registry §11. The second version-like string carries no solver-version
+/// role (its identity: registry §11), so the override value is just an arbitrary
 /// crate-owned string. The host-settable round trip
 /// stays a crate convention: the export table carries no version setter.
 #[test]
