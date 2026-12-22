@@ -326,6 +326,10 @@ impl Design {
                         id: Some(crate::document::random_guid()),
                         kind: crate::components::NewComponentKind::Local,
                         color: Some(crate::components::next_cycle_color()),
+                        ground_to_parent: self.new_ground_to_parent(
+                            crate::components::ROOT,
+                            &crate::components::NewComponentKind::Local,
+                        ),
                     },
                     crate::journal::Op::AddSolidBodies(component, solids),
                 ],
