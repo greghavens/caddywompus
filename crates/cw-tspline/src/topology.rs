@@ -552,3 +552,138 @@ impl TsplineBody {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use cw_math::Vector3;
+
+    use super::*;
+    use crate::cage::Cage;
+    use crate::design::{BodiesContext, BodiesOwner, Design};
+    use crate::symmetry::Symmetry;
+    use crate::tsm::TsmSurface;
+
+    /// One quad face on the unit square in the XY plane.
+    fn quad_body() -> TsplineBody {
+        let mut cage = Cage::new();
+        let v: Vec<_> = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            .iter()
+            .map(|&(x, y)| cage.add_vertex(Point3::new(x, y, 0.0)).unwrap())
+            .collect();
+        cage.add_face(&v).unwrap();
+        let context: Arc<BodiesContext> =
+            BodiesContext::new(Design::new(true), BodiesOwner::Component);
+        TsplineBody::new(
+            context,
+            "Body1",
+            TsmSurface::primitive(),
+            cage,
+            Symmetry::none(),
+        )
+    }
+
+    #[test]
+    fn collections_follow_the_cage_order() {
+        let body = quad_body();
+        assert_eq!(body.faces().count(), 1);
+        assert_eq!(body.edges().count(), 4);
+        assert_eq!(body.vertices().count(), 4);
+        assert_eq!(body.grips().count(), 4);
+        let cage_edges: Vec<_> = body.cage().edges().map(|e| e.id()).collect();
+        let edges: Vec<_> = body.edges().to_vec().iter().map(TsplineEdge::id).collect();
+        assert_eq!(edges, cage_edges);
+        assert_eq!(body.edges().item(2).map(|e| e.id()), Some(cage_edges[2]));
+        assert!(body.edges().item(4).is_none());
+    }
+
+    #[test]
+    fn topology_queries_walk_the_cage() {
+        let body = quad_body();
+        let face = body.faces().item(0).unwrap();
+        assert_eq!(face.side_count(), 4);
+        assert_eq!(face.edges().len(), 4);
+        let corners: Vec<_> = face
+            .vertices()
+            .iter()
+            .map(|v| v.geometry().unwrap())
+            .collect();
+        assert_eq!(corners[0], Point3::ORIGIN);
+        assert_eq!(corners[2], Point3::new(1.0, 1.0, 0.0));
+        let edge = face.edges()[0];
+        assert_eq!(edge.faces().len(), 1);
+        assert_eq!(
+            edge.start_vertex().unwrap().geometry(),
+            Some(Point3::ORIGIN)
+        );
+        assert!(!edge.is_creased());
+        assert!(!edge.is_degenerate());
+        let vertex = face.vertices()[0];
+        assert_eq!(vertex.edges().len(), 2);
+        assert_eq!(vertex.faces().len(), 1);
+        let grip = vertex.grips()[0];
+        assert!(!grip.is_tangency());
+        assert_eq!(grip.parent_vertex().unwrap().id(), vertex.id());
+        assert_eq!(grip.geometry(), vertex.geometry());
+        assert!(std::ptr::eq(face.parent_body(), &body));
+    }
+
+    #[test]
+    fn a_proxy_reports_geometry_in_the_occurrence_space() {
+        let body = quad_body();
+        let shift = Vector3::new(10.0, 0.0, 0.0);
+        let occurrence = body
+            .design()
+            .add_occurrence(Matrix4::from_translation(shift))
+            .unwrap();
+        let native = body.vertices().item(1).unwrap();
+        assert!(native.native_object().is_none());
+        assert_eq!(native.assembly_context(), None);
+        let proxy = native.create_for_assembly_context(occurrence).unwrap();
+        assert_eq!(proxy.assembly_context(), Some(occurrence));
+        assert!(proxy.create_for_assembly_context(occurrence).is_none());
+        assert_eq!(proxy.native_object().unwrap().assembly_context(), None);
+        assert_eq!(proxy.geometry(), Some(native.geometry().unwrap() + shift));
+        let smooth = native.smooth_geometry().unwrap();
+        assert_eq!(proxy.smooth_geometry(), Some(smooth + shift));
+        assert_eq!(proxy.entity().occurrence, Some(occurrence));
+        // Handles reached from a proxy stay in its context.
+        assert!(
+            proxy
+                .edges()
+                .iter()
+                .all(|e| e.assembly_context() == Some(occurrence))
+        );
+        let face = body.faces_in(occurrence).unwrap().item(0).unwrap();
+        let b = face.bounding_box().unwrap();
+        assert_eq!(b.min(), Point3::new(10.0, 0.0, 0.0));
+        assert_eq!(b.max(), Point3::new(11.0, 1.0, 0.0));
+        let native_patch = &body.faces().item(0).unwrap().patches()[0];
+        let proxy_patch = &face.patches()[0];
+        for (p, q) in native_patch
+            .control_points()
+            .iter()
+            .zip(proxy_patch.control_points())
+        {
+            assert!((*q - (*p + shift)).length() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn a_removed_entity_reads_as_neutral() {
+        let mut body = quad_body();
+        let face = body.cage().faces().next().unwrap().id();
+        body.cage_mut().remove_face(face.index());
+        let handle = TsplineFace {
+            body: &body,
+            id: face,
+            occurrence: None,
+        };
+        assert!(!handle.is_valid());
+        assert_eq!(handle.side_count(), 0);
+        assert!(handle.edges().is_empty());
+        assert!(handle.patches().is_empty());
+        assert!(handle.bounding_box().is_none());
+    }
+}
