@@ -1317,7 +1317,7 @@ const TESSELLATION_MAX_SUBDIVISIONS: usize = 1 << 18;
 /// The edge's curve tessellated into interior chord points on the plane, in
 /// traversal order, excluding both junctions: the caller emits each junction
 /// once from the topology vertex. Returns `None` when the edge is not a
-/// curved type, is degenerate (a pole's curve is a stand-in), its parameter
+/// curved type, has no curve (a degenerate edge), its edge parameter
 /// range is unbounded, or any evaluation fails or is non-finite — the caller
 /// then contributes only the junction vertex.
 ///
@@ -1330,36 +1330,37 @@ const TESSELLATION_MAX_SUBDIVISIONS: usize = 1 << 18;
 /// For a bounded edge the chords run junction → first interior → … → last
 /// interior → the next co-edge's junction, and for a periodic edge the
 /// closing chord runs from the last interior sample back to the start
-/// junction. Exact trimmed-curve evaluation is deferred.
+/// junction.
 fn tessellate_edge(
     edge: &crate::entities::Edge,
     forward: bool,
     plane: &cw_geom::Plane,
 ) -> Option<Vec<planar::Pt>> {
+    let curve = edge.curve.as_ref()?;
     let curved = matches!(
-        edge.curve,
+        curve,
         Curve3D::Circle(_)
             | Curve3D::Ellipse(_)
             | Curve3D::Arc(_)
             | Curve3D::EllipticalArc(_)
             | Curve3D::Nurbs(_)
     );
-    if !curved || edge.is_degenerate() {
+    if !curved {
         return None;
     }
-    let range = edge.curve.parameter_range();
+    let range = edge.parameter_range()?;
     if !range.is_bounded() {
         return None;
     }
-    let pa = edge.curve.point_at(range.start).ok()?;
-    let pb = edge.curve.point_at(range.end).ok()?;
+    let pa = curve.point_at(range.start).ok()?;
+    let pb = curve.point_at(range.end).ok()?;
     if !point_is_finite(pa) || !point_is_finite(pb) {
         return None;
     }
     let mut sampled = Vec::new();
     let mut budget = TESSELLATION_MAX_SUBDIVISIONS;
     tessellate_interval(
-        &edge.curve,
+        curve,
         range.start,
         pa,
         range.end,
@@ -1369,7 +1370,10 @@ fn tessellate_edge(
         &mut sampled,
         &mut budget,
     );
-    if !forward {
+    // The samples run up the curve's parameters; the traversal runs along
+    // the co-edge, which follows the curve only when the co-edge's and the
+    // edge's senses agree.
+    if forward == edge.reversed {
         sampled.reverse();
     }
     Some(sampled)
