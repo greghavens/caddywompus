@@ -48,8 +48,8 @@
 //! positional tolerance `resabs`, default **1e-6** (geometry-kernel
 //! §tolerances); the model takes it as a parameter.
 //!
-//! Naming by the flange/hem convention (first plain `Fold`, nth `Fold{n}`) —
-//! unmeasured for folds (UNCERTAIN SM-42). The standard feature members
+//! Folds are numbered on the design's fold counter from 1 (`Fold1`, `Fold2`, ...).
+//! The standard feature members
 //! (`nativeObject`, `createForAssemblyContext`) are not modeled, mirroring the
 //! crate's other feature types. Fusion's ModelParameters are not modeled (U-4,
 //! U-30): the `bendAngle` ModelParameter getter of §12.4 is unmodeled.
@@ -68,7 +68,9 @@ use crate::flanges::{EffectiveRuleValues, effective_rule};
 use crate::geometry;
 use crate::overrides::{BendRadiusOverride, BendReliefOverride, TwoBendCornerOverride};
 use crate::rules::{RuleBinding, SheetMetalRule};
-use crate::timeline::{BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, Timeline, TimelineObject};
+use crate::timeline::{
+    BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, NameClass, Timeline, TimelineObject,
+};
 use crate::value::{self, api};
 
 /// The null-stationary-face message (createInput and the input's setter).
@@ -739,7 +741,6 @@ struct FoldRecord {
 #[derive(Debug, Default)]
 struct FoldShared {
     records: Vec<Rc<RefCell<FoldRecord>>>,
-    count: u32,
     active_rule: RuleBinding,
 }
 
@@ -781,7 +782,7 @@ impl FoldFeature {
         self.record.borrow().id
     }
 
-    /// The timeline name (modeled by convention — UNCERTAIN SM-42).
+    /// The timeline name.
     #[must_use]
     pub fn name(&self) -> String {
         self.record.borrow().name.clone()
@@ -1034,14 +1035,7 @@ impl FoldFeatures {
             });
             let timeline = self.timeline.add_step(step.clone())?;
             let mut shared = self.shared.borrow_mut();
-            shared.count += 1;
-            // Naming by the flange/hem convention (first plain, nth "Fold{n}") —
-            // unmeasured for folds (UNCERTAIN SM-42).
-            let name = if shared.count <= 1 {
-                "Fold".to_owned()
-            } else {
-                format!("Fold{}", shared.count)
-            };
+            let name = format!("Fold{}", self.timeline.take_name_number(NameClass::Fold));
             let record = Rc::new(RefCell::new(FoldRecord {
                 id: FoldId::new(shared.records.len() as u32),
                 name,
@@ -1458,7 +1452,7 @@ mod tests {
     #[test]
     fn add_success_naming_and_transfer() {
         // §12.1/§12.5: the feature carries the input snapshot; naming by
-        // convention (UNCERTAIN SM-42); the overrides transfer.
+        // the fold counter; the overrides transfer.
         let mut features = plate_folds();
         let stationary = face(1);
         let mut input = one_line_input(&features);
@@ -1480,7 +1474,7 @@ mod tests {
         ));
         input.set_is_use_corner_relief(false);
         let feature = features.add(input).unwrap();
-        assert_eq!(feature.name(), "Fold");
+        assert_eq!(feature.name(), "Fold1");
         assert_eq!(feature.id(), FoldId::new(0));
         assert_eq!(feature.stationary_face(), Some(stationary));
         assert!(!feature.is_use_corner_relief());
