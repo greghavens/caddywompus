@@ -668,7 +668,12 @@ impl Drawing {
             } else {
                 prefs.auto_dimension_preferences
             };
-            self.finish_layout_sheet(sheet, Some(base), &dims)?;
+            let kind = if components.is_none() {
+                AutoDimensionModelType::MainAssembly
+            } else {
+                AutoDimensionModelType::SubAssembly
+            };
+            self.finish_layout_sheet(sheet, Some(base), &dims, kind)?;
         }
         Ok(())
     }
