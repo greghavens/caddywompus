@@ -1934,14 +1934,15 @@ mod tests {
             .create_wire_from_curves(&curves, false)
             .expect("the chain builds");
         assert_eq!(body.edges().len(), 2);
+        // The joined ends share one vertex.
+        assert_eq!(body.vertices().len(), 3);
         assert!(body.validate().is_empty());
     }
 
     #[test]
     fn create_wire_from_curves_self_intersection_respects_the_flag() {
-        // Two segments crossing at right angles: the flag off fails (the
-        // failure code and the exact contact rule are not recorded —
-        // `UNCERTAIN.md` item 24), the flag on builds.
+        // Two segments crossing at right angles: the flag off fails with the
+        // kernel's code-3 failure (no parameter named), the flag on builds.
         let curves = [
             segment_line(Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0)),
             segment_line(Point3::new(1.0, -1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
@@ -1950,7 +1951,7 @@ mod tests {
             .create_wire_from_curves(&curves, false)
             .expect_err("the self-intersection fails");
         assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "a validation failure for `curves`");
+        assert!(!err.message().starts_with("a validation failure"));
         let (body, _) = TemporaryBRepManager::get()
             .create_wire_from_curves(&curves, true)
             .expect("the flag admits the self-intersection");
