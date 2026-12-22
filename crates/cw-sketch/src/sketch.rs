@@ -3982,10 +3982,10 @@ mod tests {
         // Every point of the piece lies on the original conic.
         for i in 0..=8 {
             let t = i as f64 / 8.0;
-            let d = nurbs.eval_mapped(t, 0)[0];
+            let d = nurbs.eval_at(t, 0)[0];
             let p = Point3::new(d[0], d[1], d[2]);
             let u = original.closest_parameter(p);
-            let q = original.eval_mapped(u, 0)[0];
+            let q = original.eval_at(u, 0)[0];
             assert!(p.distance_to(Point3::new(q[0], q[1], q[2])) < 1e-9);
         }
     }
@@ -4163,7 +4163,7 @@ mod tests {
                 // The §22.5 rational quadratic form is preserved: ρ = 0.5 gives the weight
                 // ρ/(1−ρ) = 1 and the clamped knots repeat each endpoint three times.
                 assert_eq!(nurbs.degree(), 2);
-                assert_eq!(nurbs.weights(), Some([1.0, 1.0, 1.0].as_slice()));
+                assert_eq!(nurbs.weights(), Some(vec![1.0, 1.0, 1.0]));
                 assert_eq!(nurbs.knots(), &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
             }
             other => panic!("expected a conic, got {other:?}"),
