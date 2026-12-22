@@ -129,12 +129,14 @@ impl Matrix4 {
         Ok(Self { m })
     }
 
-    /// Replaces all cells from 16 row-major values; unchanged on error.
+    /// Replaces all cells from the first 16 row-major values; any further values are ignored.
+    /// Unchanged on error.
     ///
     /// # Errors
-    /// `InvalidArgument("cells")` unless the slice has exactly 16 values.
+    /// `InvalidArgument("cells")` when the slice has fewer than 16 values.
     pub fn set_with_array(&mut self, cells: &[f64]) -> Result<(), MathError> {
-        *self = Self::from_array(cells)?;
+        let prefix = cells.get(..16).ok_or(MathError::InvalidArgument("cells"))?;
+        *self = Self::from_array(prefix)?;
         Ok(())
     }
 
