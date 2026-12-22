@@ -2,8 +2,8 @@
 //!
 //! Every rejected call carries a `GenericErrors` code and a message: code 3 for argument and
 //! state rejection, 2 for broken internal invariants, 4 for a proxy whose drawing has gone and
-//! 5 for an unimplemented member. Setters return `Err` where the reference returns `false`;
-//! factories return `Err` where it returns null. A rejected set leaves the previous value in
+//! 5 for an unimplemented member. Setters return `Err` where the public API reports `false`;
+//! factories return `Err` where it reports null. A rejected set leaves the previous value in
 //! place.
 //!
 //! The messages are written in our own words. The engine-status mapping of §23.6.2 is
@@ -35,7 +35,7 @@ impl DrawingError {
     }
 
     /// A broken internal invariant (code 2). The message is the condition that failed,
-    /// prefixed as the reference does: `InternalValidationError : <condition>`.
+    /// prefixed with the code name: `InternalValidationError : <condition>`.
     pub fn internal(condition: &str) -> Self {
         Self {
             code: ErrorCode::InternalValidationError,
