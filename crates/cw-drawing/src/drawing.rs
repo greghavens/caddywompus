@@ -998,6 +998,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn automatic_sheet_names_are_cleaned_and_made_unique() {
+        assert_eq!(automatic_sheet_name("A/B:1"), "A_B");
+        assert_eq!(automatic_sheet_name("Bracket:12"), "Bracket");
+        assert_eq!(
+            automatic_sheet_name("a<b>c\\d\"e;f?g*h|i,j=k'l"),
+            "a_b_c_d_e_f_g_h_i_j_k_l"
+        );
+        assert_eq!(automatic_sheet_name("  Plate  "), "Plate");
+        assert_eq!(automatic_sheet_name(":1"), "____");
+        assert_eq!(automatic_sheet_name("   "), "____");
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let first = d.active_sheet();
+        // The sheet being named does not count as taken.
+        assert_eq!(d.unique_automatic_sheet_name("Sheet1", Some(first)), "Sheet1");
+        d.set_sheet_name(first, "Root").unwrap();
+        assert_eq!(d.unique_automatic_sheet_name("Root", None), "Root_2");
+        assert_eq!(d.unique_automatic_sheet_name("ROOT:2", None), "ROOT_2");
+        let second = d
+            .add_sheet(&SheetInput {
+                name: "root_2".into(),
+            })
+            .unwrap();
+        assert_eq!(d.unique_automatic_sheet_name("Root", None), "Root_3");
+        assert_eq!(d.unique_automatic_sheet_name("Root", Some(second)), "Root_2");
+    }
+
+    #[test]
     fn new_drawings_follow_the_standard() {
         let iso = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
         let s = iso.sheet(iso.active_sheet()).unwrap();
