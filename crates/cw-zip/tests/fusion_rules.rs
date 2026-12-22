@@ -23,8 +23,8 @@ use cw_zip::names::UNICODE_PATH_EXTRA_ID;
 use cw_zip::{
     ArchiveBuilder, Clock, DEFLATE_LEVEL, Deflater, DosDateTime, FLAGS, Inflater, MEM_LEVEL,
     Method, STORED_MAX_SIZE, SeekArchive, WINDOW_BITS, WriterOptions, ZSTD_WINDOW_LOG_MAX,
-    ZipArchive, ZipError, ZipWriter, ZstdDeflater, archive_method_for_extension, method_for,
-    method_for_size,
+    ZipArchive, ZipError, ZipWriter, ZstdDeflater, archive_method_for_extension,
+    archive_method_for_path, method_for, method_for_size, path_extension,
 };
 
 fn options() -> WriterOptions {
@@ -270,6 +270,41 @@ fn the_archive_method_follows_the_file_extension() {
     assert_eq!(w.method(), Method::Deflated);
     w.set_method(archive_method_for_extension("f3d"));
     assert_eq!(w.method(), Method::Zstd);
+}
+
+#[test]
+fn the_archive_method_follows_the_written_path() {
+    // The extension is taken from the file name after the last "/" or "\", from its last
+    // dot (a leading one included); only A-Z are folded.
+    for path in [
+        "a/.F3D",
+        "a\\B.F2T",
+        "C:design.f3d",
+        "C:\\Users\\x\\Part.f2d",
+        "dir.zip/name.F3d",
+    ] {
+        assert_eq!(archive_method_for_path(path), Method::Zstd, "{path}");
+    }
+    for path in [
+        "a.f3d/b",
+        "dir.f3d\\name",
+        "a.f3d.",
+        "a.f3d/",
+        "a.f3d.tmp",
+        "design.f3d.tmp",
+        "f3d",
+        ".",
+        "..",
+        "a.f3z",
+        "a.\u{ff26}3d",
+    ] {
+        assert_eq!(archive_method_for_path(path), Method::Deflated, "{path}");
+    }
+    assert_eq!(path_extension("a/.f3d"), ".f3d");
+    assert_eq!(path_extension("x."), ".");
+    assert_eq!(path_extension("dir.f3d\\name"), "");
+    assert_eq!(path_extension("a.f3d/"), "");
+    assert_eq!(path_extension("archive.tar.gz"), ".gz");
 }
 
 #[test]
