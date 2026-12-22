@@ -608,6 +608,64 @@ mod tests {
     }
 
     #[test]
+    fn changing_a_box_width_resizes_its_rectangle_and_keeps_it_closed() {
+        let mut design = Design::new(NewDesignOptions::default());
+        let mut tokens = TokenCache::new();
+        let value = create_box(
+            &mut design,
+            &json!({"length": "4cm", "width": "2cm", "height": "1cm"}),
+            &mut tokens,
+        );
+        assert_eq!(value["success"], true, "{value}");
+        let sketch = (0..design.timeline_count().expect("count"))
+            .filter_map(|i| design.timeline_item(i).ok().flatten())
+            .find(|k| design.entry_name(*k).as_deref() == Ok("Sketch1"))
+            .expect("sketch");
+        let ends = |design: &Design| -> Vec<([f64; 3], [f64; 3])> {
+            (0..4)
+                .map(
+                    |k| match design.sketch_curve_entity(sketch, k).expect("side") {
+                        cw_design::construction::ConstructionEntity::SketchCurve(c) => {
+                            match c.curve {
+                                cw_design::construction::CurveGeometry::Line { start, end } => {
+                                    (start, end)
+                                }
+                                other => panic!("not a line: {other:?}"),
+                            }
+                        }
+                        other => panic!("not a sketch curve: {other:?}"),
+                    },
+                )
+                .collect()
+        };
+        let len = |(a, b): ([f64; 3], [f64; 3])| {
+            ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+        };
+        let before: Vec<f64> = ends(&design).into_iter().map(len).collect();
+        let width = design.entry_parameters(sketch)[0];
+        design
+            .set_parameter_expression(width, "3 cm")
+            .expect("new width");
+        let sides = ends(&design);
+        let after: Vec<f64> = sides.iter().copied().map(len).collect();
+        // Two opposite sides took the new width; the other two kept their length.
+        assert_eq!(after.iter().filter(|l| (**l - 3.0).abs() < 1e-9).count(), 2);
+        assert_eq!(
+            before
+                .iter()
+                .zip(&after)
+                .filter(|(b, a)| (*b - *a).abs() < 1e-9)
+                .count(),
+            2
+        );
+        for k in 0..4 {
+            let (_, end) = sides[k];
+            let (start, _) = sides[(k + 1) % 4];
+            assert!(len((end, start)) < 1e-9, "corner {k} opened");
+        }
+    }
+
+    #[test]
     fn a_box_off_the_origin_planes_sketches_on_a_plane_along_a_construction_line() {
         let mut design = Design::new(NewDesignOptions::default());
         let mut tokens = TokenCache::new();

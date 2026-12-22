@@ -569,6 +569,7 @@ pub(crate) fn compute_minimum(
         state.edited.clear();
         return Ok(());
     }
+    crate::sketch_geometry::drive_sketch_dimensions(state);
     propagate_edited(state, false);
     compute_edited(state, computer, events)
 }
@@ -636,6 +637,7 @@ pub(crate) fn compute_all(
     if !state.parametric() {
         return true;
     }
+    crate::sketch_geometry::drive_sketch_dimensions(state);
     for node in state.node_list() {
         state.edited.insert(node);
     }

@@ -245,12 +245,14 @@ impl Server {
         };
         let mut document = document.lock().expect("design lock poisoned");
         let before = document.design().undo_labels().len();
+        document.design_mut().begin_transaction(LABEL_CREATE);
         let value = create::run(
             document.design_mut(),
             arguments,
             &mut self.state.tokens,
             &self.state.buffers,
         );
+        end_transaction(document.design_mut(), value["success"] == true);
         self.track_new_transactions(document.design(), before);
         value
     }
@@ -271,12 +273,21 @@ impl Server {
         };
         let mut document = document.lock().expect("design lock poisoned");
         let before = document.design().undo_labels().len();
+        let feature_type = arguments.get("featureType").and_then(Value::as_str);
+        let grouped = !feature_type.is_some_and(|t| UPDATE_UNGROUPED.contains(&t));
+        if grouped {
+            document.design_mut().begin_transaction(LABEL_UPDATE);
+        }
         let mut value = update::run(
             document.design_mut(),
             arguments,
             &mut self.state.tokens,
             &self.state.buffers,
         );
+        // The update tool keeps what a call did whether or not it succeeded.
+        if grouped {
+            end_transaction(document.design_mut(), true);
+        }
         // §5.10: `canRedo` reports the redo history after the call.
         match arguments.get("featureType").and_then(Value::as_str) {
             Some("undo") => {
@@ -305,7 +316,10 @@ impl Server {
         };
         let mut document = document.lock().expect("design lock poisoned");
         let before = document.design().undo_labels().len();
+        // The delete tool keeps what a call did whether or not it succeeded.
+        document.design_mut().begin_transaction(LABEL_DELETE);
         let value = delete::run(document.design_mut(), arguments);
+        end_transaction(document.design_mut(), true);
         self.track_new_transactions(document.design(), before);
         value
     }
@@ -326,11 +340,21 @@ impl Server {
             return failure_object("no active design");
         };
         let mut document = document.lock().expect("design lock poisoned");
+        let grouped = !arguments
+            .get("featureType")
+            .and_then(Value::as_str)
+            .is_some_and(|t| EXECUTE_UNGROUPED.contains(&t));
+        if grouped {
+            document.design_mut().begin_transaction(LABEL_EXECUTE);
+        }
         let value = execute::run(
             &mut document,
             arguments,
             self.state.scripting.as_deref_mut(),
         );
+        if grouped {
+            end_transaction(document.design_mut(), value["success"] == true);
+        }
         // §7.2: a successful close releases the active design.
         if value["success"] == true
             && arguments.get("featureType").and_then(Value::as_str) == Some("document")
@@ -347,6 +371,46 @@ impl Server {
     /// The electronics tool (§8): it reads the open electronics document.
     fn electronics_read(&mut self, arguments: &Value) -> Value {
         electronics::run_tool(arguments, self.state.electronics.as_deref())
+    }
+}
+
+/// The undo labels of the modifying tools: each call is one undo step.
+const LABEL_CREATE: &str = "MCP Create";
+/// See [`LABEL_CREATE`].
+const LABEL_UPDATE: &str = "MCP Update";
+/// See [`LABEL_CREATE`].
+const LABEL_DELETE: &str = "MCP Delete";
+/// See [`LABEL_CREATE`].
+const LABEL_EXECUTE: &str = "MCP Execute";
+
+/// The update types that run outside the call's transaction: the component operations
+/// keep their own, and undo and redo act on the history itself.
+const UPDATE_UNGROUPED: [&str; 5] = [
+    "replaceComponent",
+    "componentDelete",
+    "componentInsert",
+    "undo",
+    "redo",
+];
+
+/// The execute types that run outside the call's transaction.
+const EXECUTE_UNGROUPED: [&str; 6] = [
+    "document",
+    "purchase",
+    "editImage",
+    "generatePowerpoint",
+    "powerpointSchema",
+    "previewImage",
+];
+
+/// Ends a tool call's transaction: kept when `keep`, otherwise withdrawn.
+fn end_transaction(design: &mut cw_design::Design, keep: bool) {
+    if keep {
+        design.commit_transaction();
+    } else {
+        // A history that no longer replays leaves the design as the call left it; the
+        // call's own failure is what the caller is told.
+        let _ = design.abort_transaction();
     }
 }
 
@@ -486,6 +550,13 @@ mod tests {
         let value = server.dispatch(registry::TOOL_UPDATE, &json!({"featureType": "undo"}));
         assert_eq!(value["success"], true);
         assert_eq!(value["canRedo"], true);
+        // The call was one undo step: its sketches, extrude and dimensions all go.
+        {
+            let document = server.state.design.clone().unwrap();
+            let document = document.lock().unwrap();
+            assert!(document.design().entries().is_empty());
+            assert_eq!(value["canUndo"], false);
+        }
         let value = server.dispatch(registry::TOOL_UPDATE, &json!({"featureType": "redo"}));
         assert_eq!(value["success"], true);
         assert_eq!(value["canRedo"], false);

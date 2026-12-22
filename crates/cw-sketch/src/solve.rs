@@ -246,8 +246,92 @@ impl Sketch {
                 let b = centre_of(&self.planned_curve(plan, *second)?.curve)?;
                 Some(a.distance_to(b) <= SOLVE_TOL)
             }
+            GeometricConstraint::Coincident { first, second } => {
+                let p = self.planned_point(plan, *first)?;
+                let on = self.coincident_target(plan, *second, p)?;
+                Some(p.distance_to(on) <= SOLVE_TOL)
+            }
             _ => None,
         }
+    }
+
+    /// Where a point coincident with the entity `id` belongs, given its position `p`: the
+    /// point itself for a sketch point, the nearest point of a line's infinite extension,
+    /// or the nearest point of a circle or arc's full circle. `None` for kinds the crate
+    /// does not evaluate.
+    fn coincident_target(&self, plan: &EditPlan, id: EntityId, p: Point3) -> Option<Point3> {
+        match plan.current(self, id)? {
+            SketchEntity::Point(q) => Some(q.point),
+            SketchEntity::Curve(c) => match &c.curve {
+                CurveGeometry::Line(l) => {
+                    let d = l.direction();
+                    if d.length() <= SOLVE_TOL {
+                        return None;
+                    }
+                    let d = d.normalized();
+                    Some(l.start() + d * (p - l.start()).dot(d))
+                }
+                g => {
+                    let centre = centre_of(g)?;
+                    let r = radius_of(g)?;
+                    let v = p - centre;
+                    if v.length() <= SOLVE_TOL {
+                        return None;
+                    }
+                    Some(centre + v.normalized() * r)
+                }
+            },
+            SketchEntity::Text(_) => None,
+        }
+    }
+
+    /// Keep every coincident constraint held under the plan: a point coincident with a
+    /// point the plan moves follows it, and a point coincident with a curve the plan
+    /// reshapes moves onto the new curve. Repeats until nothing more moves, so chains of
+    /// coincident points travel together.
+    pub(crate) fn propagate_coincident(&self, plan: &mut EditPlan) -> Result<(), SketchError> {
+        // Each pass moves at least one more point, so the passes are bounded by the
+        // number of constraints.
+        for _ in 0..=self.constraints.len() {
+            let mut changed = false;
+            for c in &self.constraints {
+                let GeometricConstraint::Coincident { first, second } = c else {
+                    continue;
+                };
+                let Some(p) = self.planned_point(plan, *first) else {
+                    continue;
+                };
+                let second_is_point =
+                    matches!(plan.current(self, *second), Some(SketchEntity::Point(_)));
+                if second_is_point {
+                    let Some(q) = self.planned_point(plan, *second) else {
+                        continue;
+                    };
+                    if p.distance_to(q) <= 0.0 {
+                        continue;
+                    }
+                    match (plan.moves_point(*first), plan.moves_point(*second)) {
+                        (true, false) => plan.move_point(self, *second, p)?,
+                        (false, true) => plan.move_point(self, *first, q)?,
+                        _ => continue,
+                    }
+                    changed = true;
+                } else if plan.planned(*second).is_some() && !plan.moves_point(*first) {
+                    let Some(on) = self.coincident_target(plan, *second, p) else {
+                        continue;
+                    };
+                    if p.distance_to(on) <= SOLVE_TOL {
+                        continue;
+                    }
+                    plan.move_point(self, *first, on)?;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return Ok(());
+            }
+        }
+        Ok(())
     }
 
     /// Plan the geometry change that satisfies `c` (the second entity moves).
@@ -348,6 +432,17 @@ impl Sketch {
                 let b = centre_of(&self.planned_curve(plan, *second).ok_or(conflict())?.curve)
                     .ok_or(conflict())?;
                 self.plan_curve_transform(plan, *second, &Matrix4::from_translation(a - b))
+            }
+            GeometricConstraint::Coincident { first, second } => {
+                // Two points: the second joins the first. A point and a curve: the point
+                // moves onto the curve.
+                let p = self.planned_point(plan, *first).ok_or(conflict())?;
+                if matches!(plan.current(self, *second), Some(SketchEntity::Point(_))) {
+                    self.plan_point(plan, *second, p)
+                } else {
+                    let on = self.coincident_target(plan, *second, p).ok_or(conflict())?;
+                    self.plan_point(plan, *first, on)
+                }
             }
             _ => Ok(()),
         }

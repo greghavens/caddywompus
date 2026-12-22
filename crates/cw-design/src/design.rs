@@ -71,6 +71,11 @@ pub struct Design {
     seed: Seed,
     journal: Vec<Transaction>,
     redo: Vec<Transaction>,
+    /// The open transaction groups, innermost last: the journal length and the redo
+    /// stack when each was begun.
+    groups: Vec<(usize, Vec<Transaction>)>,
+    /// The undo label of the outermost open group.
+    group_label: String,
     computer: Box<dyn FeatureComputer>,
     catalog: Box<dyn MessageCatalog>,
     events: EventBus,
@@ -159,6 +164,8 @@ impl Design {
             seed,
             journal: Vec::new(),
             redo: Vec::new(),
+            groups: Vec::new(),
+            group_label: String::new(),
             computer: Box::new(DefaultComputer),
             catalog: Box::new(DefaultCatalog),
             events: EventBus::default(),
@@ -320,12 +327,70 @@ impl Design {
         Ok(())
     }
 
+    /// Begins a transaction group: every transaction committed until the group ends
+    /// becomes one transaction under `label`, so the whole group is one undo step.
+    /// Groups nest; only the outermost one merges.
+    pub fn begin_transaction(&mut self, label: &str) {
+        self.groups.push((self.journal.len(), self.redo.clone()));
+        if self.groups.len() == 1 {
+            self.group_label = label.to_owned();
+        }
+    }
+
+    /// Ends the innermost transaction group and keeps its changes. The outermost group's
+    /// transactions are merged into one, undoable when any of them is. A group that
+    /// committed nothing leaves no transaction. False when no group is open.
+    pub fn commit_transaction(&mut self) -> bool {
+        let Some((mark, _)) = self.groups.pop() else {
+            return false;
+        };
+        if self.groups.is_empty() && self.journal.len() > mark {
+            let parts: Vec<Transaction> = self.journal.drain(mark..).collect();
+            let undoable = parts.iter().any(|t| t.undoable);
+            let ops = parts.into_iter().flat_map(|t| t.ops).collect();
+            self.journal.push(Transaction {
+                label: std::mem::take(&mut self.group_label),
+                undoable,
+                ops,
+            });
+        }
+        true
+    }
+
+    /// Ends the innermost transaction group and withdraws every transaction committed in
+    /// it: the design and the redo history return to the state the group began in.
+    ///
+    /// # Errors
+    /// Code 2 when the remaining history does not replay.
+    pub fn abort_transaction(&mut self) -> DesignResult<bool> {
+        let Some((mark, redo)) = self.groups.pop() else {
+            return Ok(false);
+        };
+        self.redo = redo;
+        if self.journal.len() > mark {
+            self.journal.truncate(mark);
+            self.rebuild()?;
+        }
+        Ok(true)
+    }
+
+    /// Whether a transaction group is open.
+    #[must_use]
+    pub fn in_transaction(&self) -> bool {
+        !self.groups.is_empty()
+    }
+
     /// Undoes the latest undoable transaction. False when there is nothing to undo.
     ///
     /// # Errors
     /// Code 2 when the remaining history does not replay.
     pub fn undo(&mut self) -> DesignResult<bool> {
         api(|| {
+            if self.in_transaction() {
+                return Err(DesignError::bad_call(
+                    "undo is not possible inside a transaction",
+                ));
+            }
             let Some(i) = self.journal.iter().rposition(|t| t.undoable) else {
                 return Ok(false);
             };
@@ -344,6 +409,11 @@ impl Design {
     /// The transaction's own failure when it no longer applies.
     pub fn redo(&mut self) -> DesignResult<bool> {
         api(|| {
+            if self.in_transaction() {
+                return Err(DesignError::bad_call(
+                    "redo is not possible inside a transaction",
+                ));
+            }
             let Some(t) = self.redo.pop() else {
                 return Ok(false);
             };

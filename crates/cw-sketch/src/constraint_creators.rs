@@ -341,6 +341,52 @@ mod tests {
         assert!(s.add_coincident(Some(one), Some(start)).is_err());
     }
 
+    #[test]
+    fn a_rectangle_joined_by_coincident_corners_resizes_when_its_width_is_driven() {
+        let mut s = sketch();
+        let corners = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+            Point3::new(4.0, 2.0, 0.0),
+            Point3::new(0.0, 2.0, 0.0),
+        ];
+        let sides: Vec<EntityId> = (0..4)
+            .map(|k| {
+                s.add_line_by_two_points(
+                    Some(PointArg::Raw(corners[k])),
+                    Some(PointArg::Raw(corners[(k + 1) % 4])),
+                )
+                .expect("side")
+            })
+            .collect();
+        for k in 0..4 {
+            let end = point_ref(&s, sides[k], 1);
+            let start = point_ref(&s, sides[(k + 1) % 4], 0);
+            s.add_coincident(Some(end), Some(start))
+                .expect("coincident");
+        }
+        s.add_parallel(Some(sides[0]), Some(sides[2]))
+            .expect("parallel");
+        s.add_parallel(Some(sides[1]), Some(sides[3]))
+            .expect("parallel");
+        s.add_perpendicular(Some(sides[0]), Some(sides[1]))
+            .expect("perpendicular");
+        let width = s
+            .add_offset_dimension(sides[0], sides[2], Point3::new(5.0, 1.0, 0.0), true)
+            .expect("width");
+        s.set_dimension_value(width.id(), 3.0).expect("drive width");
+        // The far side moved out and the two sides joining it stretched with it.
+        let (p, q) = curve_line_endpoints(&s, sides[2]);
+        assert!(close(p, Point3::new(4.0, 3.0, 0.0)) && close(q, Point3::new(0.0, 3.0, 0.0)));
+        assert!((length(&s, sides[1]) - 3.0).abs() < 1e-9);
+        assert!((length(&s, sides[3]) - 3.0).abs() < 1e-9);
+        for k in 0..4 {
+            let (_, end) = curve_line_endpoints(&s, sides[k]);
+            let (start, _) = curve_line_endpoints(&s, sides[(k + 1) % 4]);
+            assert!(close(end, start), "corner {k} opened");
+        }
+    }
+
     fn point_ref(s: &Sketch, curve: EntityId, slot: usize) -> EntityId {
         match s.entity_by_id(curve) {
             Some(SketchEntity::Curve(c)) => c.point_refs()[slot],
