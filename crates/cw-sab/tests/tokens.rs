@@ -4,7 +4,7 @@ mod common;
 
 use common::history::{delta_state_fields, history_stream_fields};
 use cw_sab::format::{LEGACY_MAGIC, MAGIC_LEN};
-use cw_sab::header::FUSION_PRODUCT_ID;
+use cw_sab::header::PRODUCT_ID;
 use cw_sab::record::{BEGIN_HISTORY_MARKER, END_HISTORY_MARKER, END_MARKER};
 use cw_sab::token::{MAX_WIDE_LEN, tag, written_len};
 use cw_sab::{
@@ -244,7 +244,7 @@ fn header_layout() {
     assert_eq!(&bytes[23..27], &3i32.to_le_bytes());
     assert_eq!(&bytes[27..31], &4i32.to_le_bytes());
     assert_eq!(bytes[31], tag::STR_SHORT);
-    assert_eq!(usize::from(bytes[32]), FUSION_PRODUCT_ID.len());
+    assert_eq!(usize::from(bytes[32]), PRODUCT_ID.len());
     assert_eq!(bytes.len(), h.encoded_len());
     let (back, len) = Header::parse(&bytes).unwrap();
     assert_eq!(len, bytes.len());
