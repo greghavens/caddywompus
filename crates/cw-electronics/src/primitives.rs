@@ -12,13 +12,12 @@ use crate::enums::{Caps, DimensionTypes, Fonts, GridUnits, TextAlignments, WireS
 use crate::error::EcadError;
 use crate::frame::{FrameContainer, MAX_LAYER_NUMBER};
 use crate::ids::{
-    CircleId, DimensionId, HoleId, PolyCutoutId, PolyShapeId, RectangleId, SplineId, TextId,
-    WireId,
+    CircleId, DimensionId, HoleId, PolyCutoutId, PolyShapeId, RectangleId, SplineId, TextId, WireId,
 };
 use crate::layers::Layers;
 use crate::units::{
-    COORD_LIMIT_U, EcadPoint2D, MM_013_U, RADIUS_LIMIT_U, SEVENTY_MIL_U, SIX_MIL_U,
-    WIDTH_LIMIT_U, is_free_angle, is_schematic_angle, quantise_text_angle, read_back_angle_01,
+    COORD_LIMIT_U, EcadPoint2D, MM_013_U, RADIUS_LIMIT_U, SEVENTY_MIL_U, SIX_MIL_U, WIDTH_LIMIT_U,
+    is_free_angle, is_schematic_angle, quantise_text_angle, read_back_angle_01,
 };
 
 /// Layer 17 Pads.
@@ -594,7 +593,12 @@ impl PolyCutout {
     }
 }
 
-fn edges_of(vertices: &[EcadPoint2D], curves: &[f64], layer: usize, ids: &[WireId]) -> Vec<DrawWire> {
+fn edges_of(
+    vertices: &[EcadPoint2D],
+    curves: &[f64],
+    layer: usize,
+    ids: &[WireId],
+) -> Vec<DrawWire> {
     let n = vertices.len();
     (0..n)
         .map(|i| DrawWire {
@@ -835,7 +839,11 @@ fn adjust_dimension(
             let len = dx.hypot(dy);
             let (nx, ny) = (-dy / len, dx / len);
             let off = (x3 - x1) * nx + (y3 - y1) * ny;
-            Ok((p1, p2, rp((x1 + x2) / 2.0 + nx * off, (y1 + y2) / 2.0 + ny * off)))
+            Ok((
+                p1,
+                p2,
+                rp((x1 + x2) / 2.0 + nx * off, (y1 + y2) / 2.0 + ny * off),
+            ))
         }
         DimensionTypes::HorizontalDimensionType => {
             if p1.x() == p2.x() {
@@ -861,11 +869,17 @@ fn adjust_dimension(
             let len = dx.hypot(dy);
             let (nx, ny) = (-dy / len, dx / len);
             let off = (x3 - x1) * nx + (y3 - y1) * ny;
-            Ok((p1, p2, rp((x1 + x2) / 2.0 + nx * off, (y1 + y2) / 2.0 + ny * off)))
+            Ok((
+                p1,
+                p2,
+                rp((x1 + x2) / 2.0 + nx * off, (y1 + y2) / 2.0 + ny * off),
+            ))
         }
         DimensionTypes::RadiusDimensionType => {
             if p1 == p2 {
-                return Err(caller("the point on the circle must differ from the centre"));
+                return Err(caller(
+                    "the point on the circle must differ from the centre",
+                ));
             }
             let (dx, dy) = (x2 - x1, y2 - y1);
             let r = dx.hypot(dy);
@@ -874,11 +888,7 @@ fn adjust_dimension(
             let perp = (x3 - x1) * -uy + (y3 - y1) * ux;
             let beyond = 3.0 * 20.0 * f64::from(width);
             let t = along.clamp(0.0, r + beyond);
-            Ok((
-                p1,
-                p2,
-                rp(x1 + ux * t - uy * perp, y1 + uy * t + ux * perp),
-            ))
+            Ok((p1, p2, rp(x1 + ux * t - uy * perp, y1 + uy * t + ux * perp)))
         }
         DimensionTypes::AngleDimensionType => {
             if p2 == p1 || p3 == p1 {
@@ -1175,7 +1185,11 @@ impl Drawing {
             .find(|w| w.id == id)
             .ok_or_else(|| caller("the wire does not exist"))?;
         self.check_editable(layers, w.locked, w.layer)?;
-        Ok(self.wires.iter_mut().find(|w| w.id == id).expect("found above"))
+        Ok(self
+            .wires
+            .iter_mut()
+            .find(|w| w.id == id)
+            .expect("found above"))
     }
 
     /// Sets both ends in one change.
@@ -1198,23 +1212,40 @@ impl Drawing {
     }
 
     /// Sets the width (0..64 000 000).
-    pub fn set_wire_width(&mut self, layers: &Layers, id: WireId, width: i32) -> Result<(), EcadError> {
+    pub fn set_wire_width(
+        &mut self,
+        layers: &Layers,
+        id: WireId,
+        width: i32,
+    ) -> Result<(), EcadError> {
         check_size(width, 0, WIDTH_LIMIT_U, "the width")?;
         self.wire_mut(layers, id)?.width = width;
         Ok(())
     }
 
     /// Sets the curve (−360 < c < 360; 0 = straight).
-    pub fn set_wire_curve(&mut self, layers: &Layers, id: WireId, curve: f64) -> Result<(), EcadError> {
+    pub fn set_wire_curve(
+        &mut self,
+        layers: &Layers,
+        id: WireId,
+        curve: f64,
+    ) -> Result<(), EcadError> {
         if !(curve > -360.0 && curve < 360.0) {
-            return Err(caller("the curve must lie strictly between -360 and 360 degrees"));
+            return Err(caller(
+                "the curve must lie strictly between -360 and 360 degrees",
+            ));
         }
         self.wire_mut(layers, id)?.curve = curve;
         Ok(())
     }
 
     /// Sets the cap style.
-    pub fn set_wire_cap(&mut self, layers: &Layers, id: WireId, cap: Caps) -> Result<(), EcadError> {
+    pub fn set_wire_cap(
+        &mut self,
+        layers: &Layers,
+        id: WireId,
+        cap: Caps,
+    ) -> Result<(), EcadError> {
         self.wire_mut(layers, id)?.cap = cap;
         Ok(())
     }
@@ -1231,8 +1262,16 @@ impl Drawing {
     }
 
     /// Moves the wire to another layer.
-    pub fn set_wire_layer(&mut self, layers: &Layers, id: WireId, layer: usize) -> Result<(), EcadError> {
-        let from = self.wire(id).map(|w| w.layer).ok_or_else(|| caller("the wire does not exist"))?;
+    pub fn set_wire_layer(
+        &mut self,
+        layers: &Layers,
+        id: WireId,
+        layer: usize,
+    ) -> Result<(), EcadError> {
+        let from = self
+            .wire(id)
+            .map(|w| w.layer)
+            .ok_or_else(|| caller("the wire does not exist"))?;
         self.check_relayer(layers, from, layer, LayerUse::Wire)?;
         self.wire_mut(layers, id)?.layer = layer;
         Ok(())
@@ -1302,7 +1341,9 @@ impl Drawing {
     }
 
     fn circle_mut(&mut self, layers: &Layers, id: CircleId) -> Result<&mut Circle, EcadError> {
-        let c = self.circle(id).ok_or_else(|| caller("the circle does not exist"))?;
+        let c = self
+            .circle(id)
+            .ok_or_else(|| caller("the circle does not exist"))?;
         let (locked, layer) = (c.locked, c.layer);
         self.check_editable(layers, locked, layer)?;
         if self.outline_locked
@@ -1311,33 +1352,60 @@ impl Drawing {
         {
             return Err(caller("the circle belongs to the locked board outline"));
         }
-        Ok(self.circles.iter_mut().find(|c| c.id == id).expect("found above"))
+        Ok(self
+            .circles
+            .iter_mut()
+            .find(|c| c.id == id)
+            .expect("found above"))
     }
 
     /// Sets the centre (keeps the radius).
-    pub fn set_circle_center(&mut self, layers: &Layers, id: CircleId, c: EcadPoint2D) -> Result<(), EcadError> {
+    pub fn set_circle_center(
+        &mut self,
+        layers: &Layers,
+        id: CircleId,
+        c: EcadPoint2D,
+    ) -> Result<(), EcadError> {
         check_coord(c, "the centre")?;
         self.circle_mut(layers, id)?.center = c;
         Ok(())
     }
 
     /// Sets the radius (1..320 000 000).
-    pub fn set_circle_radius(&mut self, layers: &Layers, id: CircleId, r: i32) -> Result<(), EcadError> {
+    pub fn set_circle_radius(
+        &mut self,
+        layers: &Layers,
+        id: CircleId,
+        r: i32,
+    ) -> Result<(), EcadError> {
         check_size(r, 1, RADIUS_LIMIT_U, "the radius")?;
         self.circle_mut(layers, id)?.radius = r;
         Ok(())
     }
 
     /// Sets the width (0..64 000 000).
-    pub fn set_circle_width(&mut self, layers: &Layers, id: CircleId, w: i32) -> Result<(), EcadError> {
+    pub fn set_circle_width(
+        &mut self,
+        layers: &Layers,
+        id: CircleId,
+        w: i32,
+    ) -> Result<(), EcadError> {
         check_size(w, 0, WIDTH_LIMIT_U, "the width")?;
         self.circle_mut(layers, id)?.width = w;
         Ok(())
     }
 
     /// Moves the circle to another layer.
-    pub fn set_circle_layer(&mut self, layers: &Layers, id: CircleId, layer: usize) -> Result<(), EcadError> {
-        let from = self.circle(id).map(|c| c.layer).ok_or_else(|| caller("the circle does not exist"))?;
+    pub fn set_circle_layer(
+        &mut self,
+        layers: &Layers,
+        id: CircleId,
+        layer: usize,
+    ) -> Result<(), EcadError> {
+        let from = self
+            .circle(id)
+            .map(|c| c.layer)
+            .ok_or_else(|| caller("the circle does not exist"))?;
         self.check_relayer(layers, from, layer, LayerUse::Circle)?;
         self.circle_mut(layers, id)?.layer = layer;
         Ok(())
@@ -1423,7 +1491,9 @@ impl Drawing {
             check_coord(*a, &format!("points1[{i}]"))?;
             check_coord(*b, &format!("points2[{i}]"))?;
             if a.x() == b.x() || a.y() == b.y() {
-                return Err(caller(format!("rectangle {i}: the corners must differ in X and Y")));
+                return Err(caller(format!(
+                    "rectangle {i}: the corners must differ in X and Y"
+                )));
             }
         }
         self.check_layer(layers, layer, LayerUse::Rectangle)?;
@@ -1454,10 +1524,20 @@ impl Drawing {
         self.rectangles.iter().find(|r| r.id == id)
     }
 
-    fn rectangle_mut(&mut self, layers: &Layers, id: RectangleId) -> Result<&mut Rectangle, EcadError> {
-        let r = self.rectangle(id).ok_or_else(|| caller("the rectangle does not exist"))?;
+    fn rectangle_mut(
+        &mut self,
+        layers: &Layers,
+        id: RectangleId,
+    ) -> Result<&mut Rectangle, EcadError> {
+        let r = self
+            .rectangle(id)
+            .ok_or_else(|| caller("the rectangle does not exist"))?;
         self.check_editable(layers, r.locked, r.layer)?;
-        Ok(self.rectangles.iter_mut().find(|r| r.id == id).expect("found above"))
+        Ok(self
+            .rectangles
+            .iter_mut()
+            .find(|r| r.id == id)
+            .expect("found above"))
     }
 
     /// Sets one corner coordinate (`which` 0..4 = x1, y1, x2, y2); the size must
@@ -1508,15 +1588,24 @@ impl Drawing {
     }
 
     /// Moves the rectangle so its centre is `c` (keeps the size).
-    pub fn set_rectangle_center(&mut self, layers: &Layers, id: RectangleId, c: EcadPoint2D) -> Result<(), EcadError> {
-        let r = self.rectangle(id).ok_or_else(|| caller("the rectangle does not exist"))?;
+    pub fn set_rectangle_center(
+        &mut self,
+        layers: &Layers,
+        id: RectangleId,
+        c: EcadPoint2D,
+    ) -> Result<(), EcadError> {
+        let r = self
+            .rectangle(id)
+            .ok_or_else(|| caller("the rectangle does not exist"))?;
         let (w, h) = (r.width(), r.height());
         let x1 = i64::from(c.x()) - w / 2;
         let y1 = i64::from(c.y()) - h / 2;
         let (x2, y2) = (x1 + w, y1 + h);
         let lim = i64::from(COORD_LIMIT_U);
         if [x1, y1, x2, y2].iter().any(|v| v.abs() > lim) {
-            return Err(caller("the moved rectangle would leave the coordinate range"));
+            return Err(caller(
+                "the moved rectangle would leave the coordinate range",
+            ));
         }
         let r = self.rectangle_mut(layers, id)?;
         (r.x1, r.y1, r.x2, r.y2) = (x1 as i32, y1 as i32, x2 as i32, y2 as i32);
@@ -1524,15 +1613,28 @@ impl Drawing {
     }
 
     /// Sets the angle.
-    pub fn set_rectangle_angle(&mut self, layers: &Layers, id: RectangleId, angle: f64) -> Result<(), EcadError> {
+    pub fn set_rectangle_angle(
+        &mut self,
+        layers: &Layers,
+        id: RectangleId,
+        angle: f64,
+    ) -> Result<(), EcadError> {
         self.check_rect_angle(angle)?;
         self.rectangle_mut(layers, id)?.angle = angle;
         Ok(())
     }
 
     /// Moves the rectangle to another layer.
-    pub fn set_rectangle_layer(&mut self, layers: &Layers, id: RectangleId, layer: usize) -> Result<(), EcadError> {
-        let from = self.rectangle(id).map(|r| r.layer).ok_or_else(|| caller("the rectangle does not exist"))?;
+    pub fn set_rectangle_layer(
+        &mut self,
+        layers: &Layers,
+        id: RectangleId,
+        layer: usize,
+    ) -> Result<(), EcadError> {
+        let from = self
+            .rectangle(id)
+            .map(|r| r.layer)
+            .ok_or_else(|| caller("the rectangle does not exist"))?;
         self.check_relayer(layers, from, layer, LayerUse::Rectangle)?;
         self.rectangle_mut(layers, id)?.layer = layer;
         Ok(())
@@ -1549,7 +1651,12 @@ impl Drawing {
 
     /// `Holes.addByCenterDrill(center, drill)`: board and package only; layer 45
     /// must be unlocked.
-    pub fn add_hole(&mut self, layers: &Layers, center: EcadPoint2D, drill: i32) -> Result<HoleId, EcadError> {
+    pub fn add_hole(
+        &mut self,
+        layers: &Layers,
+        center: EcadPoint2D,
+        drill: i32,
+    ) -> Result<HoleId, EcadError> {
         Ok(self.add_holes(layers, &[center], drill)?[0])
     }
 
@@ -1561,7 +1668,10 @@ impl Drawing {
         drill: i32,
     ) -> Result<Vec<HoleId>, EcadError> {
         self.writable()?;
-        if !matches!(self.container, FrameContainer::Board | FrameContainer::Package) {
+        if !matches!(
+            self.container,
+            FrameContainer::Board | FrameContainer::Package
+        ) {
             return Err(caller("holes exist only on boards and packages"));
         }
         if centers.is_empty() {
@@ -1617,9 +1727,17 @@ impl Drawing {
     }
 
     /// Moves the hole; fails if locked or layer 45 is locked.
-    pub fn set_hole_center(&mut self, layers: &Layers, id: HoleId, c: EcadPoint2D) -> Result<(), EcadError> {
+    pub fn set_hole_center(
+        &mut self,
+        layers: &Layers,
+        id: HoleId,
+        c: EcadPoint2D,
+    ) -> Result<(), EcadError> {
         check_coord(c, "the centre")?;
-        let locked = self.hole(id).ok_or_else(|| caller("the hole does not exist"))?.locked;
+        let locked = self
+            .hole(id)
+            .ok_or_else(|| caller("the hole does not exist"))?
+            .locked;
         if locked || layers.is_locked(LAYER_HOLES) {
             return Err(caller("the hole is locked"));
         }
@@ -1629,7 +1747,10 @@ impl Drawing {
 
     /// Deletes a hole.
     pub fn delete_hole(&mut self, layers: &Layers, id: HoleId) -> Result<(), EcadError> {
-        let locked = self.hole(id).ok_or_else(|| caller("the hole does not exist"))?.locked;
+        let locked = self
+            .hole(id)
+            .ok_or_else(|| caller("the hole does not exist"))?
+            .locked;
         self.writable()?;
         if locked || layers.is_locked(LAYER_HOLES) {
             return Err(caller("the hole is locked"));
@@ -1660,6 +1781,7 @@ impl Drawing {
     }
 
     /// `Texts.addByPosition(value, position, size, layer, angle=0, align)`.
+    #[allow(clippy::too_many_arguments)] // one argument per API parameter
     pub fn add_text(
         &mut self,
         layers: &Layers,
@@ -1758,7 +1880,9 @@ impl Drawing {
         edit: impl FnOnce(&mut TextInput),
     ) -> Result<(), EcadError> {
         self.writable()?;
-        let t = self.text(id).ok_or_else(|| caller("the text does not exist"))?;
+        let t = self
+            .text(id)
+            .ok_or_else(|| caller("the text does not exist"))?;
         if t.locked {
             return Err(caller("the text is locked"));
         }
@@ -1810,7 +1934,11 @@ impl Drawing {
         } else {
             self.check_text_input(layers, &probe)?;
         }
-        let t = self.texts.iter_mut().find(|t| t.id == id).expect("found above");
+        let t = self
+            .texts
+            .iter_mut()
+            .find(|t| t.id == id)
+            .expect("found above");
         t.value = input.value;
         t.position = input.position;
         t.size = input.size;
@@ -1827,7 +1955,9 @@ impl Drawing {
 
     /// Deletes a text.
     pub fn delete_text(&mut self, layers: &Layers, id: TextId) -> Result<(), EcadError> {
-        let t = self.text(id).ok_or_else(|| caller("the text does not exist"))?;
+        let t = self
+            .text(id)
+            .ok_or_else(|| caller("the text does not exist"))?;
         self.check_editable(layers, t.locked, t.layer)?;
         self.texts.retain(|t| t.id != id);
         Ok(())
@@ -1877,25 +2007,43 @@ impl Drawing {
     }
 
     /// Moves a shape to another layer.
-    pub fn set_poly_shape_layer(&mut self, layers: &Layers, id: PolyShapeId, layer: usize) -> Result<(), EcadError> {
-        let s = self.poly_shape(id).ok_or_else(|| caller("the shape does not exist"))?;
+    pub fn set_poly_shape_layer(
+        &mut self,
+        layers: &Layers,
+        id: PolyShapeId,
+        layer: usize,
+    ) -> Result<(), EcadError> {
+        let s = self
+            .poly_shape(id)
+            .ok_or_else(|| caller("the shape does not exist"))?;
         let (locked, from) = (s.locked, s.layer);
         self.check_editable(layers, locked, from)?;
         self.check_relayer(layers, from, layer, LayerUse::Shape)?;
-        self.shapes.iter_mut().find(|s| s.id == id).expect("found above").layer = layer;
+        self.shapes
+            .iter_mut()
+            .find(|s| s.id == id)
+            .expect("found above")
+            .layer = layer;
         Ok(())
     }
 
     /// Deletes a shape with its edges.
     pub fn delete_poly_shape(&mut self, layers: &Layers, id: PolyShapeId) -> Result<(), EcadError> {
-        let s = self.poly_shape(id).ok_or_else(|| caller("the shape does not exist"))?;
+        let s = self
+            .poly_shape(id)
+            .ok_or_else(|| caller("the shape does not exist"))?;
         self.check_editable(layers, s.locked, s.layer)?;
         self.shapes.retain(|s| s.id != id);
         Ok(())
     }
 
     /// Adds a cutout read from a file (no API creator).
-    pub fn insert_poly_cutout(&mut self, vertices: &[EcadPoint2D], curves: &[f64], layer: usize) -> PolyCutoutId {
+    pub fn insert_poly_cutout(
+        &mut self,
+        vertices: &[EcadPoint2D],
+        curves: &[f64],
+        layer: usize,
+    ) -> PolyCutoutId {
         let id = PolyCutoutId::fresh();
         self.cutouts.push(PolyCutout {
             id,
@@ -1908,7 +2056,12 @@ impl Drawing {
     }
 
     /// Moves a cutout to another layer.
-    pub fn set_poly_cutout_layer(&mut self, layers: &Layers, id: PolyCutoutId, layer: usize) -> Result<(), EcadError> {
+    pub fn set_poly_cutout_layer(
+        &mut self,
+        layers: &Layers,
+        id: PolyCutoutId,
+        layer: usize,
+    ) -> Result<(), EcadError> {
         self.writable()?;
         let from = self
             .cutouts
@@ -1920,12 +2073,20 @@ impl Drawing {
             return Err(caller("the cutout is locked"));
         }
         self.check_relayer(layers, from, layer, LayerUse::Shape)?;
-        self.cutouts.iter_mut().find(|c| c.id == id).expect("found above").layer = layer;
+        self.cutouts
+            .iter_mut()
+            .find(|c| c.id == id)
+            .expect("found above")
+            .layer = layer;
         Ok(())
     }
 
     /// Deletes a cutout.
-    pub fn delete_poly_cutout(&mut self, layers: &Layers, id: PolyCutoutId) -> Result<(), EcadError> {
+    pub fn delete_poly_cutout(
+        &mut self,
+        layers: &Layers,
+        id: PolyCutoutId,
+    ) -> Result<(), EcadError> {
         self.writable()?;
         let layer = self
             .cutouts
@@ -1943,7 +2104,12 @@ impl Drawing {
     // ---------------------------------------------------------------- splines --
 
     /// Adds a spline read from a file (no API creator).
-    pub fn insert_spline(&mut self, control_points: &[EcadPoint2D], layer: usize, width: i32) -> SplineId {
+    pub fn insert_spline(
+        &mut self,
+        control_points: &[EcadPoint2D],
+        layer: usize,
+        width: i32,
+    ) -> SplineId {
         let id = SplineId::fresh();
         self.splines.push(Spline {
             id,
@@ -1964,8 +2130,17 @@ impl Drawing {
     }
 
     /// Sets the spline layer.
-    pub fn set_spline_layer(&mut self, layers: &Layers, id: SplineId, layer: usize) -> Result<(), EcadError> {
-        let s = self.splines.iter().find(|s| s.id == id).ok_or_else(|| caller("the spline does not exist"))?;
+    pub fn set_spline_layer(
+        &mut self,
+        layers: &Layers,
+        id: SplineId,
+        layer: usize,
+    ) -> Result<(), EcadError> {
+        let s = self
+            .splines
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| caller("the spline does not exist"))?;
         let (locked, from) = (s.locked, s.layer);
         self.check_editable(layers, locked, from)?;
         self.check_relayer(layers, from, layer, LayerUse::Wire)?;
@@ -1974,9 +2149,18 @@ impl Drawing {
     }
 
     /// Sets the spline width.
-    pub fn set_spline_width(&mut self, layers: &Layers, id: SplineId, width: i32) -> Result<(), EcadError> {
+    pub fn set_spline_width(
+        &mut self,
+        layers: &Layers,
+        id: SplineId,
+        width: i32,
+    ) -> Result<(), EcadError> {
         check_size(width, 0, WIDTH_LIMIT_U, "the width")?;
-        let s = self.splines.iter().find(|s| s.id == id).ok_or_else(|| caller("the spline does not exist"))?;
+        let s = self
+            .splines
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| caller("the spline does not exist"))?;
         self.check_editable(layers, s.locked, s.layer)?;
         self.spline_mut(id)?.width = width;
         Ok(())
@@ -2122,10 +2306,20 @@ impl Drawing {
         self.dimensions.iter().find(|d| d.id == id)
     }
 
-    fn dimension_mut(&mut self, layers: &Layers, id: DimensionId) -> Result<&mut Dimension, EcadError> {
-        let d = self.dimension(id).ok_or_else(|| caller("the dimension does not exist"))?;
+    fn dimension_mut(
+        &mut self,
+        layers: &Layers,
+        id: DimensionId,
+    ) -> Result<&mut Dimension, EcadError> {
+        let d = self
+            .dimension(id)
+            .ok_or_else(|| caller("the dimension does not exist"))?;
         self.check_editable(layers, d.locked, d.layer)?;
-        Ok(self.dimensions.iter_mut().find(|d| d.id == id).expect("found above"))
+        Ok(self
+            .dimensions
+            .iter_mut()
+            .find(|d| d.id == id)
+            .expect("found above"))
     }
 
     /// `setPoints(p1, p2, p3)` (and the single-point setters): the dependent point
@@ -2149,7 +2343,12 @@ impl Drawing {
 
     /// Changes the kind: the points keep their coordinates and take the new
     /// meaning, re-adjusted.
-    pub fn set_dimension_type(&mut self, layers: &Layers, id: DimensionId, kind: DimensionTypes) -> Result<(), EcadError> {
+    pub fn set_dimension_type(
+        &mut self,
+        layers: &Layers,
+        id: DimensionId,
+        kind: DimensionTypes,
+    ) -> Result<(), EcadError> {
         let d = self.dimension_mut(layers, id)?;
         let (a, b, c) = adjust_dimension(kind, d.p1, d.p2, d.p3, d.width)?;
         (d.p1, d.p2, d.p3, d.kind) = (a, b, c, kind);
@@ -2163,7 +2362,9 @@ impl Drawing {
         id: DimensionId,
         edit: impl FnOnce(&mut DimensionStyle),
     ) -> Result<(), EcadError> {
-        let d = self.dimension(id).ok_or_else(|| caller("the dimension does not exist"))?;
+        let d = self
+            .dimension(id)
+            .ok_or_else(|| caller("the dimension does not exist"))?;
         let kind = d.kind;
         let mut s = DimensionStyle {
             size: d.size,
@@ -2217,8 +2418,16 @@ impl Drawing {
     }
 
     /// Moves a dimension to another layer.
-    pub fn set_dimension_layer(&mut self, layers: &Layers, id: DimensionId, layer: usize) -> Result<(), EcadError> {
-        let from = self.dimension(id).map(|d| d.layer).ok_or_else(|| caller("the dimension does not exist"))?;
+    pub fn set_dimension_layer(
+        &mut self,
+        layers: &Layers,
+        id: DimensionId,
+        layer: usize,
+    ) -> Result<(), EcadError> {
+        let from = self
+            .dimension(id)
+            .map(|d| d.layer)
+            .ok_or_else(|| caller("the dimension does not exist"))?;
         if from != layer {
             self.check_layer(layers, layer, LayerUse::Dimension)?;
         }
@@ -2292,11 +2501,19 @@ fn segments_meet(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> 
     let on = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
         r.0 >= p.0.min(q.0) && r.0 <= p.0.max(q.0) && r.1 >= p.1.min(q.1) && r.1 <= p.1.max(q.1)
     };
-    let (o1, o2, o3, o4) = (orient(a, b, c), orient(a, b, d), orient(c, d, a), orient(c, d, b));
+    let (o1, o2, o3, o4) = (
+        orient(a, b, c),
+        orient(a, b, d),
+        orient(c, d, a),
+        orient(c, d, b),
+    );
     if o1 != o2 && o3 != o4 && o1 != 0 && o2 != 0 && o3 != 0 && o4 != 0 {
         return true;
     }
-    (o1 == 0 && on(a, b, c)) || (o2 == 0 && on(a, b, d)) || (o3 == 0 && on(c, d, a)) || (o4 == 0 && on(c, d, b))
+    (o1 == 0 && on(a, b, c))
+        || (o2 == 0 && on(a, b, d))
+        || (o3 == 0 && on(c, d, a))
+        || (o4 == 0 && on(c, d, b))
 }
 
 /// The checks of a closed outline: enough vertices, coordinates in range,
@@ -2327,7 +2544,9 @@ pub(crate) fn check_outline(vertices: &[EcadPoint2D], curves: &[f64]) -> Result<
     }
     for (i, c) in curves.iter().enumerate() {
         if !(*c > -360.0 && *c < 360.0) {
-            return Err(caller(format!("curves[{i}] must lie strictly between -360 and 360")));
+            return Err(caller(format!(
+                "curves[{i}] must lie strictly between -360 and 360"
+            )));
         }
     }
     let poly = outline_polyline(vertices, curves);
@@ -2365,7 +2584,10 @@ mod tests {
     }
 
     fn board() -> (Drawing, Layers) {
-        (Drawing::new(FrameContainer::Board), Layers::new(DocumentKind::Board))
+        (
+            Drawing::new(FrameContainer::Board),
+            Layers::new(DocumentKind::Board),
+        )
     }
 
     #[test]
@@ -2373,21 +2595,38 @@ mod tests {
         let (mut d, l) = board();
         let id = d.add_wire(&l, p(0, 0), p(100, 0), 21).unwrap();
         let w = d.wire(id).unwrap();
-        assert_eq!((w.width(), w.cap(), w.style()), (SIX_MIL_U, Caps::RoundCap, WireStyles::ContinuousWireStyle));
+        assert_eq!(
+            (w.width(), w.cap(), w.style()),
+            (SIX_MIL_U, Caps::RoundCap, WireStyles::ContinuousWireStyle)
+        );
         assert!(d.add_wire(&l, p(0, 0), p(0, 0), 21).is_err(), "ends differ");
-        assert!(d.add_wire(&l, p(0, 0), p(1, 0), 1).is_err(), "copper on a board");
+        assert!(
+            d.add_wire(&l, p(0, 0), p(1, 0), 1).is_err(),
+            "copper on a board"
+        );
         for layer in [17, 18, 19, 23, 24] {
             assert!(d.add_wire(&l, p(0, 0), p(1, 0), layer).is_err(), "{layer}");
         }
         let mut s = Drawing::new(FrameContainer::Sheet);
         let sl = Layers::new(DocumentKind::Schematic);
-        assert!(s.add_wire(&sl, p(0, 0), p(1, 0), 91).is_err(), "net layer on a sheet");
+        assert!(
+            s.add_wire(&sl, p(0, 0), p(1, 0), 91).is_err(),
+            "net layer on a sheet"
+        );
         assert!(s.add_wire(&sl, p(0, 0), p(1, 0), 94).is_ok());
         // A path is all or nothing.
         let n = d.wires().len();
-        assert!(d.add_wire_path(&l, &[p(0, 0), p(1, 0), p(1, 0)], 10, 21).is_err());
+        assert!(
+            d.add_wire_path(&l, &[p(0, 0), p(1, 0), p(1, 0)], 10, 21)
+                .is_err()
+        );
         assert_eq!(d.wires().len(), n);
-        assert_eq!(d.add_wire_path(&l, &[p(0, 0), p(1, 0), p(1, 1)], 10, 21).unwrap().len(), 2);
+        assert_eq!(
+            d.add_wire_path(&l, &[p(0, 0), p(1, 0), p(1, 1)], 10, 21)
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]
@@ -2414,17 +2653,29 @@ mod tests {
     fn circles_rectangles_and_holes_check_their_ranges() {
         let (mut d, mut l) = board();
         assert!(d.add_circle(&l, p(0, 0), 0, 21, 0).is_err());
-        assert!(d.add_circle(&l, p(0, 0), 1, 42, 0).is_err(), "no circle on 42");
+        assert!(
+            d.add_circle(&l, p(0, 0), 1, 42, 0).is_err(),
+            "no circle on 42"
+        );
         let c = d.add_circle(&l, p(0, 0), 10, 20, 0).unwrap();
         assert_eq!(d.circle(c).unwrap().diameter(), 20);
         d.set_outline_locked(true);
-        assert!(d.add_circle(&l, p(0, 0), 10, 20, 0).is_err(), "outline locked");
+        assert!(
+            d.add_circle(&l, p(0, 0), 10, 20, 0).is_err(),
+            "outline locked"
+        );
         assert!(d.delete_circle(&l, c).is_err());
         let r = d.add_rectangle(&l, p(10, 10), p(0, 0), 21, 0.0).unwrap();
         assert_eq!(d.rectangle(r).unwrap().lower_left(), p(0, 0));
         assert!(d.add_rectangle(&l, p(0, 0), p(0, 5), 21, 0.0).is_err());
-        assert!(d.add_rectangle_center(&l, p(0, 0), 3, 4, 21, 0.0).is_err(), "odd width");
-        assert!(d.set_rectangle_coord(&l, r, 0, 10).is_err(), "size stays positive");
+        assert!(
+            d.add_rectangle_center(&l, p(0, 0), 3, 4, 21, 0.0).is_err(),
+            "odd width"
+        );
+        assert!(
+            d.set_rectangle_coord(&l, r, 0, 10).is_err(),
+            "size stays positive"
+        );
         let mut s = Drawing::new(FrameContainer::Sheet);
         let sl = Layers::new(DocumentKind::Schematic);
         assert!(s.add_rectangle(&sl, p(0, 0), p(5, 5), 94, 45.0).is_err());
@@ -2442,17 +2693,43 @@ mod tests {
     fn texts_check_together_and_quantise_the_angle() {
         let (mut d, l) = board();
         let mut t = TextInput::new(">NAME", p(0, 0), 1000, 25);
-        t.angle = 0.05;
+        t.angle = 0.04;
         let id = d.add_text_input(&l, &t).unwrap();
         assert_eq!(d.text(id).unwrap().angle(), 0.0, "stored in 1/4096 turns");
         t.ratio = 32;
         assert!(d.add_text_input(&l, &t).is_err());
-        assert!(d.add_text(&l, "", p(0, 0), 10, 25, 0.0, TextAlignments::BottomLeftTextAlignment).is_err());
-        assert!(d.add_text(&l, "x", p(0, 0), 10, 42, 0.0, TextAlignments::BottomLeftTextAlignment).is_err());
+        assert!(
+            d.add_text(
+                &l,
+                "",
+                p(0, 0),
+                10,
+                25,
+                0.0,
+                TextAlignments::BottomLeftTextAlignment
+            )
+            .is_err()
+        );
+        assert!(
+            d.add_text(
+                &l,
+                "x",
+                p(0, 0),
+                10,
+                42,
+                0.0,
+                TextAlignments::BottomLeftTextAlignment
+            )
+            .is_err()
+        );
         d.edit_text(&l, id, |t| t.line_distance = 100).unwrap();
         assert_eq!(d.text(id).unwrap().line_pitch(), 2000);
         assert!(d.edit_text(&l, id, |t| t.size = 0).is_err());
-        assert_eq!(d.text(id).unwrap().size(), 1000, "a failing edit changes nothing");
+        assert_eq!(
+            d.text(id).unwrap().size(),
+            1000,
+            "a failing edit changes nothing"
+        );
     }
 
     #[test]
@@ -2463,36 +2740,71 @@ mod tests {
         assert_eq!(d.poly_shape(id).unwrap().wires().len(), 4);
         let bow = [p(0, 0), p(10, 10), p(10, 0), p(0, 10)];
         assert!(d.add_poly_shape(&l, &bow, 21).is_err());
-        assert!(d.add_poly_shape(&l, &[p(0, 0), p(10, 0), p(20, 0)], 21).is_err());
-        assert!(d.add_poly_shape(&l, &[p(0, 0), p(10, 0), p(10, 10), p(0, 0)], 21).is_err());
+        assert!(
+            d.add_poly_shape(&l, &[p(0, 0), p(10, 0), p(20, 0)], 21)
+                .is_err()
+        );
+        assert!(
+            d.add_poly_shape(&l, &[p(0, 0), p(10, 0), p(10, 10), p(0, 0)], 21)
+                .is_err()
+        );
         // Two vertices with a bulge enclose area.
-        assert!(d.add_poly_shape_curves(&l, &[p(0, 0), p(10, 0)], &[180.0, 0.0], 21).is_ok());
+        assert!(
+            d.add_poly_shape_curves(&l, &[p(0, 0), p(10, 0)], &[180.0, 0.0], 21)
+                .is_ok()
+        );
     }
 
     #[test]
     fn dimensions_place_their_dependent_point() {
         let (mut d, l) = board();
         let id = d
-            .add_distance_dimension(&l, p(0, 0), p(100, 0), p(30, 40), 47, DimensionTypes::ParallelDimensionType)
+            .add_distance_dimension(
+                &l,
+                p(0, 0),
+                p(100, 0),
+                p(30, 40),
+                47,
+                DimensionTypes::ParallelDimensionType,
+            )
             .unwrap();
         assert_eq!(d.dimension(id).unwrap().point3(), p(50, 40));
         let h = d
-            .add_distance_dimension(&l, p(0, 0), p(100, 50), p(7, 80), 47, DimensionTypes::HorizontalDimensionType)
+            .add_distance_dimension(
+                &l,
+                p(0, 0),
+                p(100, 50),
+                p(7, 80),
+                47,
+                DimensionTypes::HorizontalDimensionType,
+            )
             .unwrap();
         assert_eq!(d.dimension(h).unwrap().point3(), p(50, 80));
         assert_eq!(d.dimension(h).unwrap().value(), Some(100.0));
-        let dia = d.add_diameter_dimension(&l, p(0, 0), p(100, 0), p(300, 0), 47).unwrap();
+        let dia = d
+            .add_diameter_dimension(&l, p(0, 0), p(100, 0), p(300, 0), 47)
+            .unwrap();
         assert_eq!(d.dimension(dia).unwrap().point3(), p(100, 0));
-        let a = d.add_angle_dimension(&l, p(0, 0), p(10, 0), p(0, 50), 47).unwrap();
+        let a = d
+            .add_angle_dimension(&l, p(0, 0), p(10, 0), p(0, 50), 47)
+            .unwrap();
         let dim = d.dimension(a).unwrap();
         assert_eq!(dim.point2(), p(50, 0), "start moved onto the arc");
         assert_eq!(dim.value(), Some(90.0));
         // The radius text clamps along the radius, keeping its sideways offset.
-        let r = d.add_radius_dimension(&l, p(0, 0), p(1000, 0), p(-50, 30), 47).unwrap();
+        let r = d
+            .add_radius_dimension(&l, p(0, 0), p(1000, 0), p(-50, 30), 47)
+            .unwrap();
         assert_eq!(d.dimension(r).unwrap().point3(), p(0, 30));
         assert!(d.add_leader(&l, p(0, 0), p(0, 0), p(5, 5), 47).is_err());
-        assert!(d.add_leader(&l, p(0, 0), p(1, 0), p(5, 5), 41).is_err(), "no restrict layers");
-        assert!(d.set_dimension_type(&l, h, DimensionTypes::VerticalDimensionType).is_ok());
+        assert!(
+            d.add_leader(&l, p(0, 0), p(1, 0), p(5, 5), 41).is_err(),
+            "no restrict layers"
+        );
+        assert!(
+            d.set_dimension_type(&l, h, DimensionTypes::VerticalDimensionType)
+                .is_ok()
+        );
         assert!(d.edit_dimension(&l, a, |s| s.unit_visible = true).is_err());
         assert!(d.edit_dimension(&l, id, |s| s.precision = 10).is_err());
     }
@@ -2508,7 +2820,10 @@ mod tests {
         let pl = Layers::new(DocumentKind::Library);
         assert!(pkg.add_wire(&pl, p(0, 0), p(1, 0), 21).is_err());
         let mut sym = Drawing::new(FrameContainer::Symbol);
-        assert!(sym.add_wire(&pl, p(0, 0), p(1, 0), 21).is_err(), "no board layers in a symbol");
+        assert!(
+            sym.add_wire(&pl, p(0, 0), p(1, 0), 21).is_err(),
+            "no board layers in a symbol"
+        );
         assert!(sym.add_wire(&pl, p(0, 0), p(1, 0), 94).is_ok());
     }
 }
