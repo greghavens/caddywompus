@@ -22,9 +22,9 @@ pub enum IsoDirection {
 ///
 /// Reading: `true` means the curve runs in the U direction (V fixed). Confirmed-divergent
 /// (UNCERTAIN.md item 23), geometry evaluators only: Fusion's geometry surface evaluator always
-/// reports no iso curve, so the flag semantics are unobservable there; the FACE evaluator is a
-/// separate implementation that uses the flag (curves are trimmed to the face and there can be
-/// several pieces), and cw-math's true→U mapping agrees with that behaviour. This function is
+/// reports no iso curve, so the flag semantics are unobservable there; the FACE evaluator
+/// uses the flag (curves are trimmed to the face and there can be several pieces), and
+/// cw-math's true→U mapping agrees with that behaviour. This function is
 /// the single place that decides the mapping.
 #[inline]
 #[must_use]

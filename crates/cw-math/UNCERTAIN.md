@@ -97,9 +97,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
    internal paths, one with no singularity check and one with guards (closed-form
    identification, branch conditions, pivot behavior and guard value in the review registry);
    the reference singular test is not a determinant test (its predicate is in the review
-   registry). cw-math's absolute
-   `|det| <= 1e-12` rejection is stricter; kept (the cw-compute consumers keep compiling
-   unchanged).
+   registry). cw-math's absolute `|det| <= 1e-12` rejection is stricter; kept (the cw-compute
+   consumers keep compiling unchanged).
 
 10. **Non-orthogonal coordinate systems** are accepted as given by the coordinate-system
     setter, and the align-coordinate-systems operation uses the general inverse of the "from"
@@ -215,16 +214,16 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     Test: `length_sign_and_overrun`.
     PINNED (the bodies did not answer the 3D case). What was checked: the reference
     length-at-parameter validates BOTH parameters with the on-curve test (throwing an
-    invalid-argument error per parameter) then delegates to the kernel curve length (call paths
-    in the review registry), so the sign convention of length(from, to) is not statically
-    recoverable. Parameter-at-length: the 3D body checks the on-curve test then delegates to the
-    kernel's parameter-at-length routine (name and call flag in the review registry) —
-    3D overrun behaviour remains unverified; the 2D body DOES clamp:
+    invalid-argument error per parameter) before the kernel curve length computes the result
+    (call paths in the review registry), so the sign convention of length(from, to) is not
+    statically recoverable. Parameter-at-length: the 3D body checks the on-curve test before a
+    kernel parameter-at-length routine computes the result (name and call flag in the review
+    registry) — 3D overrun behaviour remains unverified; the 2D body DOES clamp:
     when the requested length exceeds the remaining length to a bounded end it returns that end
     (upper or lower bound) with success, no error. The 2D clamp structure also implies a DIRECTIONAL
-    (signed) length: the lower-bound branch compares the requested length against the signed
-    length toward the bound and clamps, which only makes sense if that length is negative when
-    the bound lies before the parameter (branch comparison in the review registry).
+    (signed) length: the clamp compares the requested length against the signed length toward
+    the bound, which only makes sense if that length is negative when the bound lies before
+    the parameter (branch comparison in the review registry).
     cw-math's "never negative" + "fail on overrun" likely diverges from the 2D contract, but the
     pin's scenario is a 3D curve whose path has no recoverable behaviour. Pin stands.
 
@@ -254,7 +253,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     reference fixture — `+1/r` is cw-math's own convention (sign = -1), and the sphere test is
     kept as a local regression of it, together with the local umbilic fallback (max tangent =
     unit `du`). EDGE DIVERGENCE: at an umbilic the reference's tangent candidates can both
-    degenerate — Fusion skips normalisation there while cw-math falls back to du. Model kept.
+    degenerate — Fusion diverges there (normalisation mechanics in the review registry) while
+    cw-math falls back to du. Model kept.
 
 23. **Iso curves**: the U-direction flag set to true means the curve runs along U with V fixed,
     and geometry evaluators do return an (untrimmed) curve. Where: `iso_direction_from_flag`,
@@ -263,7 +263,7 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     validates the surface and then ALWAYS reports no iso curve (implementation-count evidence,
     body-index notes and wrapper behaviour in the review registry).
     The flag semantics are therefore unobservable THROUGH THE GEOMETRY API. The FACE evaluator
-    is a SEPARATE implementation that USES the flag: the flag selects the u-parameter line
+    USES the flag: the flag selects the u-parameter line
     (true) or the v-parameter line (false) before curves are trimmed to the face (forwarding
     call in the review registry), and there can be several pieces (on the top XY face of a box,
     true runs along +X and false along +Y). cw-math's true→U mapping already agrees with

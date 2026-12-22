@@ -375,8 +375,8 @@ fn strokes_point_counts() {
 
 #[test]
 fn surface_curvature_sign() {
-    // Confirmed-divergent (mechanism): the reference core requests the normal through surface
-    // evaluation and negates the normal-curvature quotient; exact sphere/umbilic parity is OPEN
+    // Confirmed-divergent (mechanism): the reference core derives the sign from the surface's
+    // own normal (mechanism in the review registry); exact sphere/umbilic parity is OPEN
     // pending a reference fixture. These sphere assertions are local regressions of cw-math's
     // own convention: the +1/r value AND the umbilic max-tangent fallback (a sphere is umbilic
     // everywhere, so the max tangent must be the unit du). Item 22.
@@ -394,7 +394,7 @@ fn surface_curvature_sign() {
 #[test]
 fn iso_curve_flag_and_support() {
     // Confirmed-divergent (geometry evaluators only): Fusion's geometry surface evaluator ALWAYS
-    // reports no iso curve; the face evaluator is a separate implementation that USES the flag
+    // reports no iso curve; the face evaluator USES the flag
     // (trimmed pieces, can be several). cw-math's true→U mapping agrees with the face behaviour;
     // its untrimmed IsoCurve on geometry is the extension. Item 23.
     assert_eq!(iso_direction_from_flag(true), IsoDirection::U);
