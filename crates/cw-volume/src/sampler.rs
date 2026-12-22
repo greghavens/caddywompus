@@ -15,15 +15,16 @@
 //! `VolumetricColorSample`) map to the variants of [`SampleValue`].
 //!
 //! Error conventions: the API's coded failures map to the crate's error variants (the code
-//! is [`VolumeError::code`]); the API's `bool` return is the `Ok` arm. The "missing model"
-//! failure (code 2 in Fusion) cannot occur here: the sampler borrows
-//! its model for its lifetime, created only through
-//! [`VolFieldModel::create_sampler`](crate::model::VolFieldModel::create_sampler).
+//! is [`VolumeError::code`]); the API's `bool` return is the `Ok` arm. A sampler keeps its
+//! model object alive; once the document deletes the model, the four evaluation methods fail
+//! with code 4 while the layout methods and getters keep working.
+
+use std::sync::{Arc, RwLockReadGuard};
 
 use crate::error::VolumeError;
 use crate::evaluator;
 use crate::graph::{GraphNode, PinRef};
-use crate::model::VolFieldModel;
+use crate::model::{SharedModel, VolFieldModel};
 use crate::types::{
     Color, FieldValue, GraphOutputNodeTypes, GraphTypes, Point3D, Vector3D, VolFieldModelType,
 };
@@ -146,20 +147,35 @@ fn fill_grid(
 /// `VolumetricSampler`: the sampler of a [`VolFieldModel`] — its points, its (un)structured
 /// layout and its evaluation methods.
 #[derive(Debug)]
-pub struct VolumetricSampler<'a> {
-    model: &'a VolFieldModel,
+pub struct VolumetricSampler {
+    model: SharedModel,
     points: Vec<Point3D>,
     layout: Option<StructuredLayout>,
 }
 
-impl<'a> VolumetricSampler<'a> {
-    /// A fresh sampler over `model` with no points (rank 0).
+impl VolumetricSampler {
+    /// A fresh sampler over `model` with no points (rank 0). It keeps the model object alive;
+    /// once the document deletes the model, the evaluation methods fail with code 4 while
+    /// the layout methods and getters keep working.
     #[must_use]
-    pub fn new(model: &'a VolFieldModel) -> Self {
+    pub fn new(model: &SharedModel) -> Self {
         Self {
-            model,
+            model: Arc::clone(model),
             points: Vec::new(),
             layout: None,
+        }
+    }
+
+    /// Read access to the sampler's model: code 4 once the document deleted it.
+    fn live_model(&self) -> Result<RwLockReadGuard<'_, VolFieldModel>, VolumeError> {
+        let model = self
+            .model
+            .read()
+            .map_err(|_| VolumeError::Unexpected("the model lock is poisoned"))?;
+        if model.is_valid() {
+            Ok(model)
+        } else {
+            Err(VolumeError::ObjectDeleted)
         }
     }
 
@@ -387,17 +403,15 @@ impl<'a> VolumetricSampler<'a> {
     }
 
     /// `evaluate`: one sample per point, evaluating the node's output pin (or input pin,
-    /// when `is_output` is false) at `index`. Errors, all code 3 unless noted: the node is
-    /// not present in either graph of the sampler's model (the null node, a node from
-    /// another API layer and a node of neither graph all land here — the node ids restart
-    /// at 1 in each graph, so the node's own graph type picks the graph); a negative
-    /// `index`; `index` not below the pin count; an evaluator that cannot be built — an
-    /// unconnected input pin of any kind (the defaults and the sample position apply only
-    /// when a node's output is evaluated) or a failed input walk below the evaluated node
-    /// (outcomes 1, 20, 22, 24, see [`crate::graph::Graph::node_has_good_inputs`]). A custom
-    /// SDF handler that panics during evaluation is code 1. Fusion's missing-model failure
-    /// (code 2) cannot occur here: the sampler borrows its model. No check on the number of
-    /// sample points exists, so a sampler with zero points returns an empty array.
+    /// when `is_output` is false) at `index`. Check order: a negative `index` (code 3); the
+    /// sampler's model deleted (code 4); the node no longer in its graph (code 2); a node of
+    /// another model (code 3); `index` not below the pin count (code 3); an evaluator that
+    /// cannot be built (code 3) — an unconnected input pin of any kind (the defaults and the
+    /// sample position apply only when a node's output is evaluated) or a failed input walk
+    /// below the evaluated node (outcomes 1, 20, 22, 24, see
+    /// [`crate::graph::Graph::node_has_good_inputs`]). A custom SDF handler that panics during
+    /// evaluation is code 1. No check on the number of sample points exists, so a sampler
+    /// with zero points returns an empty array.
     pub fn evaluate(
         &self,
         node: &GraphNode,
@@ -407,7 +421,14 @@ impl<'a> VolumetricSampler<'a> {
         if index < 0 {
             return Err(VolumeError::PinIndexOutOfRange);
         }
-        let graph = self.model.get_graph(node.graph_type());
+        let model = self.live_model()?;
+        if !node.is_alive() {
+            return Err(VolumeError::StaleNode);
+        }
+        if node.model_id() != model.id() {
+            return Err(VolumeError::NodeNotPresent);
+        }
+        let graph = model.get_graph(node.graph_type())?;
         let node = graph
             .node_by_id(node.id())
             .ok_or(VolumeError::NodeNotPresent)?;
@@ -422,7 +443,7 @@ impl<'a> VolumetricSampler<'a> {
         }
         let pin_type = pins[index].value_type();
         let pin = pins[index].pin_ref(node.graph_type());
-        let env = self.model.reference_env();
+        let env = model.reference_env();
         let walk_from = if is_output {
             node.id()
         } else {
@@ -453,11 +474,11 @@ impl<'a> VolumetricSampler<'a> {
     /// from the node feeding it. A missing channel node, an unconnected channel input or a
     /// failed walk cannot be resolved: code 3.
     fn channel_pin(
-        &self,
+        model: &VolFieldModel,
         graph_type: GraphTypes,
         output: GraphOutputNodeTypes,
     ) -> Result<PinRef, VolumeError> {
-        let graph = self.model.get_graph(graph_type);
+        let graph = model.get_graph(graph_type)?;
         let pin = graph
             .output_node(output)
             .and_then(|node| node.input_pins().first())
@@ -469,30 +490,30 @@ impl<'a> VolumetricSampler<'a> {
             .map(|c| c.source.node)
             .ok_or(VolumeError::MissingRequiredInput)?;
         graph
-            .node_has_good_inputs(source, &self.model.reference_env())
+            .node_has_good_inputs(source, &model.reference_env())
             .map_err(build_failure)?;
         Ok(pin)
     }
 
     /// The value of a resolved channel pin at `position`.
     fn channel_at(
-        &self,
+        model: &VolFieldModel,
         graph_type: GraphTypes,
         pin: PinRef,
         position: Vector3D,
     ) -> Result<FieldValue, VolumeError> {
-        let graph = self.model.get_graph(graph_type);
-        evaluator::evaluate_pin(graph, pin, position, &self.model.reference_env())
+        let graph = model.get_graph(graph_type)?;
+        evaluator::evaluate_pin(graph, pin, position, &model.reference_env())
     }
 
     /// A scalar channel value at `position`.
     fn scalar_at(
-        &self,
+        model: &VolFieldModel,
         graph_type: GraphTypes,
         pin: PinRef,
         position: Vector3D,
     ) -> Result<f64, VolumeError> {
-        self.channel_at(graph_type, pin, position)?
+        Self::channel_at(model, graph_type, pin, position)?
             .as_scalar()
             .ok_or(VolumeError::EvaluatorCannotBeBuilt)
     }
@@ -502,10 +523,12 @@ impl<'a> VolumetricSampler<'a> {
         &self,
         output: GraphOutputNodeTypes,
     ) -> Result<Vec<VolumetricSample>, VolumeError> {
-        let pin = self.channel_pin(GraphTypes::Primary, output)?;
+        let guard = self.live_model()?;
+        let model = &*guard;
+        let pin = Self::channel_pin(model, GraphTypes::Primary, output)?;
         let mut samples = Vec::with_capacity(self.points.len());
         for &point in &self.points {
-            let value = self.channel_at(GraphTypes::Primary, pin, point.as_vector())?;
+            let value = Self::channel_at(model, GraphTypes::Primary, pin, point.as_vector())?;
             if value.value_type() != output.value_type() {
                 return Err(VolumeError::EvaluatorCannotBeBuilt);
             }
@@ -551,7 +574,9 @@ impl<'a> VolumetricSampler<'a> {
     pub fn evaluate_level_set(&self) -> Result<Vec<VolumetricSample>, VolumeError> {
         use GraphOutputNodeTypes as O;
         use GraphTypes::{Cell, Primary};
-        let model_type = self.model.model_type();
+        let guard = self.live_model()?;
+        let model = &*guard;
+        let model_type = model.model_type()?;
         let lattice = matches!(
             model_type,
             VolFieldModelType::Lattice | VolFieldModelType::TexturedLattice
@@ -560,14 +585,14 @@ impl<'a> VolumetricSampler<'a> {
             model_type,
             VolFieldModelType::Textured | VolFieldModelType::TexturedLattice
         );
-        let boundary = self.channel_pin(Primary, O::BoundarySdf)?;
+        let boundary = Self::channel_pin(model, Primary, O::BoundarySdf)?;
         let term = |enabled: bool, density, mapping, shape| -> Result<_, VolumeError> {
             if !enabled {
                 return Ok(None);
             }
-            let shape = self.channel_pin(Cell, shape)?;
-            let mapping = self.channel_pin(Primary, mapping)?;
-            let density = self.channel_pin(Primary, density)?;
+            let shape = Self::channel_pin(model, Cell, shape)?;
+            let mapping = Self::channel_pin(model, Primary, mapping)?;
+            let density = Self::channel_pin(model, Primary, density)?;
             Ok(Some((density, mapping, shape)))
         };
         let lattice_pins = term(
@@ -585,12 +610,11 @@ impl<'a> VolumetricSampler<'a> {
         // The cell shape at the fractional part of the cell mapping.
         let cell_shape =
             |mapping: PinRef, shape: PinRef, p: Vector3D| -> Result<f64, VolumeError> {
-                let m = self
-                    .channel_at(Primary, mapping, p)?
+                let m = Self::channel_at(model, Primary, mapping, p)?
                     .as_vector()
                     .ok_or(VolumeError::EvaluatorCannotBeBuilt)?;
                 let q = Vector3D::new(m.x - m.x.floor(), m.y - m.y.floor(), m.z - m.z.floor());
-                self.scalar_at(Cell, shape, q)
+                Self::scalar_at(model, Cell, shape, q)
             };
         // Below 0 gives 0, above 1 gives 1, and NaN gives 1.
         let clamp = |x: f64| {
@@ -605,15 +629,15 @@ impl<'a> VolumetricSampler<'a> {
         let mut samples = Vec::with_capacity(self.points.len());
         for &point in &self.points {
             let p = point.as_vector();
-            let mut v = self.scalar_at(Primary, boundary, p)?;
+            let mut v = Self::scalar_at(model, Primary, boundary, p)?;
             if let Some((density, mapping, shape)) = texture_pins {
                 let s = cell_shape(mapping, shape, p)?;
-                let d = self.scalar_at(Primary, density, p)?;
+                let d = Self::scalar_at(model, Primary, density, p)?;
                 v += d * s;
             }
             if let Some((density, mapping, shape)) = lattice_pins {
                 let s = cell_shape(mapping, shape, p)?;
-                let d = self.scalar_at(Primary, density, p)?;
+                let d = Self::scalar_at(model, Primary, density, p)?;
                 let l = (1.0 - clamp(s)) - clamp(d);
                 if l > v || l.is_nan() || v.is_nan() {
                     v = l;
@@ -660,8 +684,16 @@ mod tests {
         EditContext::editable()
     }
 
-    /// A sampler over `model` seeded with `points` (unstructured, rank 0).
-    fn seeded<'a>(model: &'a VolFieldModel, points: &[Point3D]) -> VolumetricSampler<'a> {
+    /// Shares `model` and returns it with a sampler over it seeded with `points`
+    /// (unstructured, rank 0).
+    fn seeded(model: VolFieldModel, points: &[Point3D]) -> (SharedModel, VolumetricSampler) {
+        let model = model.shared();
+        let s = seeded_shared(&model, points);
+        (model, s)
+    }
+
+    /// A sampler over a shared model seeded with `points` (unstructured, rank 0).
+    fn seeded_shared(model: &SharedModel, points: &[Point3D]) -> VolumetricSampler {
         let mut s = VolumetricSampler::new(model);
         let pts: Vec<Option<Point3D>> = points.iter().copied().map(Some).collect();
         s.set_sample_points(Some(&pts)).unwrap();
@@ -672,6 +704,7 @@ mod tests {
     fn add(model: &mut VolFieldModel, graph: GraphTypes, name: &str, ty: &str) -> NodeId {
         model
             .get_graph_mut(graph)
+            .unwrap()
             .add_node(Some(name), Some(ty), &ctx())
             .unwrap()
             .id()
@@ -687,6 +720,7 @@ mod tests {
     ) {
         model
             .get_graph_mut(graph)
+            .unwrap()
             .node_by_id_mut(id)
             .unwrap()
             .properties_mut()
@@ -706,7 +740,7 @@ mod tests {
         output: GraphOutputNodeTypes,
         source: NodeId,
     ) {
-        let g = model.get_graph_mut(graph);
+        let g = model.get_graph_mut(graph).unwrap();
         let target = g.output_node(output).unwrap().input_pins()[0].pin_ref(graph);
         let source = g.node_by_id(source).unwrap().output_pins()[0].pin_ref(graph);
         g.connect(source, target, &ctx()).unwrap();
@@ -717,7 +751,7 @@ mod tests {
     #[test]
     fn set_sample_points_null_array_clears_then_fails() {
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
-        let mut s = seeded(&model, &[Point3D::ORIGIN]);
+        let (_model, mut s) = seeded(model, &[Point3D::ORIGIN]);
         // The old points are cleared first, then the null array is refused.
         let err = s.set_sample_points(None).unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
@@ -727,7 +761,7 @@ mod tests {
 
     #[test]
     fn set_sample_points_null_entry_keeps_earlier_points() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let model = VolFieldModel::new(VolFieldModelType::Lattice).shared();
         let mut s = VolumetricSampler::new(&model);
         let pts = [
             Some(Point3D::new(1.0, 0.0, 0.0)),
@@ -743,7 +777,7 @@ mod tests {
     #[test]
     fn set_sample_points_empty_list_succeeds_with_zero_points() {
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
-        let mut s = seeded(&model, &[Point3D::ORIGIN]);
+        let (_model, mut s) = seeded(model, &[Point3D::ORIGIN]);
         s.set_sample_points(Some(&[])).unwrap();
         assert_eq!(s.sample_point_count(), 0);
         assert_eq!(s.structured_sampling_rank(), 0);
@@ -752,7 +786,7 @@ mod tests {
     #[test]
     fn add_sample_points_null_array_changes_nothing() {
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
-        let mut s = seeded(&model, &[Point3D::ORIGIN]);
+        let (_model, mut s) = seeded(model, &[Point3D::ORIGIN]);
         // The null array is rejected before anything changes.
         let err = s.add_sample_points(None).unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
@@ -761,7 +795,7 @@ mod tests {
 
     #[test]
     fn add_sample_points_drops_structured_layout_even_when_empty() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let model = VolFieldModel::new(VolFieldModelType::Lattice).shared();
         let mut s = VolumetricSampler::new(&model);
         let bbox = BoundingBox3 {
             min: Point3D::ORIGIN,
@@ -777,7 +811,7 @@ mod tests {
 
     #[test]
     fn add_sample_points_null_entry_keeps_layout_dropped_and_earlier_points() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let model = VolFieldModel::new(VolFieldModelType::Lattice).shared();
         let mut s = VolumetricSampler::new(&model);
         let bbox = BoundingBox3 {
             min: Point3D::ORIGIN,
@@ -800,7 +834,7 @@ mod tests {
     #[test]
     fn clear_sample_points_is_always_true() {
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
-        let mut s = seeded(&model, &[Point3D::ORIGIN]);
+        let (_model, mut s) = seeded(model, &[Point3D::ORIGIN]);
         assert!(s.clear_sample_points());
         assert_eq!(s.sample_point_count(), 0);
         assert_eq!(s.structured_sampling_rank(), 0);
@@ -810,7 +844,7 @@ mod tests {
 
     #[test]
     fn box_sampling_fills_the_box_with_a_regular_grid() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let model = VolFieldModel::new(VolFieldModelType::Lattice).shared();
         let mut s = VolumetricSampler::new(&model);
         let bbox = BoundingBox3 {
             min: Point3D::new(1.0, 2.0, 3.0),
@@ -831,7 +865,7 @@ mod tests {
     #[test]
     fn box_sampling_below_two_per_axis_fails_and_leaves_the_sampler_unchanged() {
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
-        let mut s = seeded(&model, &[Point3D::ORIGIN]);
+        let (_model, mut s) = seeded(model, &[Point3D::ORIGIN]);
         let bbox = BoundingBox3 {
             min: Point3D::ORIGIN,
             max: Point3D::new(4.0, 4.0, 4.0),
@@ -845,7 +879,7 @@ mod tests {
 
     #[test]
     fn box_sampling_rejects_null_box_and_bad_element_size() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let model = VolFieldModel::new(VolFieldModelType::Lattice).shared();
         let mut s = VolumetricSampler::new(&model);
         let bbox = BoundingBox3 {
             min: Point3D::ORIGIN,
@@ -878,7 +912,7 @@ mod tests {
 
     #[test]
     fn grid_counts_truncate_the_quotient() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let model = VolFieldModel::new(VolFieldModelType::Lattice).shared();
         let mut s = VolumetricSampler::new(&model);
         s.set_bounding_box_sampling(0.5, Some(&unit_box())).unwrap();
         assert_eq!(s.sample_dimensions(), &[2, 2, 2]);
@@ -907,7 +941,7 @@ mod tests {
 
     #[test]
     fn unallocatable_grids_fail_with_code_1_keeping_the_layout() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let model = VolFieldModel::new(VolFieldModelType::Lattice).shared();
         let mut s = VolumetricSampler::new(&model);
         // A NaN element size passes the `≤ 0` test; every count is 2⁶³ and the grid cannot
         // be allocated.
@@ -963,7 +997,7 @@ mod tests {
 
     #[test]
     fn plane_sampling_fills_the_rectangle() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let model = VolFieldModel::new(VolFieldModelType::Lattice).shared();
         let mut s = VolumetricSampler::new(&model);
         let plane = SamplingPlane::new(Point3D::ORIGIN, Vector3D::Z);
         // Primary X, size 3 by secondary size 2 at element size 1: 3 × 2 points.
@@ -983,7 +1017,7 @@ mod tests {
 
     #[test]
     fn plane_sampling_check_order() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let model = VolFieldModel::new(VolFieldModelType::Lattice).shared();
         let mut s = VolumetricSampler::new(&model);
         let plane = SamplingPlane::new(Point3D::ORIGIN, Vector3D::Z);
         // Null plane, then null axis, then the sizes — all code 3.
@@ -1038,7 +1072,7 @@ mod tests {
 
     #[test]
     fn plane_sampling_missing_plane_fields_is_code_2() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let model = VolFieldModel::new(VolFieldModelType::Lattice).shared();
         let mut s = VolumetricSampler::new(&model);
         // A missing origin or normal is the code-2 internal failure.
         let no_origin = SamplingPlane {
@@ -1065,7 +1099,7 @@ mod tests {
 
     #[test]
     fn plane_sampling_rejects_a_zero_axis_with_code_3() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let model = VolFieldModel::new(VolFieldModelType::Lattice).shared();
         let mut s = VolumetricSampler::new(&model);
         let plane = SamplingPlane::new(Point3D::ORIGIN, Vector3D::Z);
         for axis in [
@@ -1106,7 +1140,7 @@ mod tests {
 
     #[test]
     fn fresh_sampler_is_unstructured() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let model = VolFieldModel::new(VolFieldModelType::Lattice).shared();
         let s = VolumetricSampler::new(&model);
         assert_eq!(s.structured_sampling_rank(), 0);
         assert!(s.sample_dimensions().is_empty());
@@ -1122,11 +1156,16 @@ mod tests {
     fn evaluate_samples_the_node_output_pin() {
         let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
         let id = add(&mut model, GraphTypes::Primary, "s", "SphereSDF");
-        let s = seeded(
-            &model,
+        let (model, s) = seeded(
+            model,
             &[Point3D::new(2.0, 0.0, 0.0), Point3D::new(0.5, 0.0, 0.0)],
         );
-        let node = model.get_graph(GraphTypes::Primary).node_by_id(id).unwrap();
+        let guard = model.read().unwrap();
+        let node = guard
+            .get_graph(GraphTypes::Primary)
+            .unwrap()
+            .node_by_id(id)
+            .unwrap();
         let samples = s.evaluate(node, true, 0).unwrap();
         // Default sphere: radius 1 at the origin; outside positive, inside negative.
         assert_eq!(samples.len(), 2);
@@ -1140,8 +1179,9 @@ mod tests {
         let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
         let sphere = add(&mut model, GraphTypes::Primary, "s", "SphereSDF");
         let shell = add(&mut model, GraphTypes::Primary, "sh", "ShellSDF");
-        let s = seeded(&model, &[Point3D::new(1.0, 2.0, 3.0)]);
-        let g = model.get_graph(GraphTypes::Primary);
+        let (model, s) = seeded(model, &[Point3D::new(1.0, 2.0, 3.0)]);
+        let guard = model.read().unwrap();
+        let g = guard.get_graph(GraphTypes::Primary).unwrap();
         // Position, optional and required pins alike: their defaults apply only when the
         // node's output is evaluated.
         for (node, index) in [(sphere, 0), (shell, 0), (shell, 1)] {
@@ -1158,14 +1198,16 @@ mod tests {
         set_scalar(&mut model, GraphTypes::Primary, c, "value", 0.5);
         let shell = add(&mut model, GraphTypes::Primary, "sh", "ShellSDF");
         {
-            let g = model.get_graph_mut(GraphTypes::Primary);
+            let g = model.get_graph_mut(GraphTypes::Primary).unwrap();
             let src = g.node_by_id(c).unwrap().output_pins()[0].pin_ref(GraphTypes::Primary);
             let dst = g.node_by_id(shell).unwrap().input_pins()[0].pin_ref(GraphTypes::Primary);
             g.connect(src, dst, &ctx()).unwrap();
         }
-        let s = seeded(&model, &[Point3D::ORIGIN]);
-        let node = model
+        let (model, s) = seeded(model, &[Point3D::ORIGIN]);
+        let guard = model.read().unwrap();
+        let node = guard
             .get_graph(GraphTypes::Primary)
+            .unwrap()
             .node_by_id(shell)
             .unwrap();
         assert_eq!(
@@ -1183,16 +1225,26 @@ mod tests {
             "f",
             "FunctionVectorToScalar",
         );
-        let s = seeded(&model, &[Point3D::ORIGIN]);
+        let (model, s) = seeded(model, &[Point3D::ORIGIN]);
         // The fresh formula is empty: outcome 22.
-        let node = model.get_graph(GraphTypes::Primary).node_by_id(f).unwrap();
+        let guard = model.read().unwrap();
+        let node = guard
+            .get_graph(GraphTypes::Primary)
+            .unwrap()
+            .node_by_id(f)
+            .unwrap();
         let err = s.evaluate(node, true, 0).unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
         // A required input missing below the node: outcome 20.
         let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
         let m = add(&mut model, GraphTypes::Primary, "m", "MultiplyScalar");
-        let s = seeded(&model, &[Point3D::ORIGIN]);
-        let node = model.get_graph(GraphTypes::Primary).node_by_id(m).unwrap();
+        let (model, s) = seeded(model, &[Point3D::ORIGIN]);
+        let guard = model.read().unwrap();
+        let node = guard
+            .get_graph(GraphTypes::Primary)
+            .unwrap()
+            .node_by_id(m)
+            .unwrap();
         let err = s.evaluate(node, true, 0).unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
     }
@@ -1224,6 +1276,7 @@ mod tests {
         );
         if let Some(NodePropertyValue::Geometry(g)) = model
             .get_graph_mut(GraphTypes::Primary)
+            .unwrap()
             .node_by_id_mut(r)
             .unwrap()
             .properties_mut()
@@ -1231,8 +1284,13 @@ mod tests {
         {
             g.set_custom_sdf_callback_id(Some("cb"), &ctx()).unwrap();
         }
-        let s = seeded(&model, &[Point3D::ORIGIN]);
-        let node = model.get_graph(GraphTypes::Primary).node_by_id(r).unwrap();
+        let (model, s) = seeded(model, &[Point3D::ORIGIN]);
+        let guard = model.read().unwrap();
+        let node = guard
+            .get_graph(GraphTypes::Primary)
+            .unwrap()
+            .node_by_id(r)
+            .unwrap();
         let err = s.evaluate(node, true, 0).unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::UnexpectedError);
     }
@@ -1241,8 +1299,13 @@ mod tests {
     fn evaluate_rejects_bad_indexes_and_foreign_nodes() {
         let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
         let id = add(&mut model, GraphTypes::Primary, "s", "SphereSDF");
-        let s = seeded(&model, &[Point3D::ORIGIN]);
-        let node = model.get_graph(GraphTypes::Primary).node_by_id(id).unwrap();
+        let (model, s) = seeded(model, &[Point3D::ORIGIN]);
+        let guard = model.read().unwrap();
+        let node = guard
+            .get_graph(GraphTypes::Primary)
+            .unwrap()
+            .node_by_id(id)
+            .unwrap();
         // A negative index and an index beyond the pin count are both code 3.
         assert_eq!(
             s.evaluate(node, true, -1).unwrap_err().code(),
@@ -1280,8 +1343,14 @@ mod tests {
             c,
         );
         let id = add(&mut model, GraphTypes::Primary, "s", "SphereSDF");
+        let model = model.shared();
         let s = VolumetricSampler::new(&model);
-        let node = model.get_graph(GraphTypes::Primary).node_by_id(id).unwrap();
+        let guard = model.read().unwrap();
+        let node = guard
+            .get_graph(GraphTypes::Primary)
+            .unwrap()
+            .node_by_id(id)
+            .unwrap();
         assert!(s.evaluate(node, true, 0).unwrap().is_empty());
         assert!(s.evaluate_density().unwrap().is_empty());
         assert!(s.evaluate_color().unwrap().is_empty());
@@ -1315,7 +1384,7 @@ mod tests {
             GraphOutputNodeTypes::Color,
             c,
         );
-        let s = seeded(&model, &[Point3D::ORIGIN]);
+        let (model, s) = seeded(model, &[Point3D::ORIGIN]);
         let density = s.evaluate_density().unwrap();
         assert_eq!(density[0].value, SampleValue::Scalar(0.25));
         let color = s.evaluate_color().unwrap();
@@ -1328,7 +1397,7 @@ mod tests {
     #[test]
     fn unconnected_channel_fails_with_code_3() {
         let model = VolFieldModel::new(VolFieldModelType::Textured);
-        let s = seeded(&model, &[Point3D::ORIGIN]);
+        let (model, s) = seeded(model, &[Point3D::ORIGIN]);
         // evaluateDensity reads the lattice density channel whatever the model type.
         let err = s.evaluate_density().unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
@@ -1409,8 +1478,8 @@ mod tests {
         model
     }
 
-    fn level_set(model: &VolFieldModel) -> Result<f64, VolumeError> {
-        let s = seeded(model, &[Point3D::ORIGIN]);
+    fn level_set(model: VolFieldModel) -> Result<f64, VolumeError> {
+        let (_model, s) = seeded(model, &[Point3D::ORIGIN]);
         match s.evaluate_level_set()?[0].value {
             SampleValue::Scalar(v) => Ok(v),
             other => panic!("{other:?}"),
@@ -1432,7 +1501,7 @@ mod tests {
         ];
         for (b, d, sh, want) in cases {
             let model = level_set_model(VolFieldModelType::Lattice, &Channels::lattice(b, d, sh));
-            let v = level_set(&model).unwrap();
+            let v = level_set(model).unwrap();
             assert!((v - want).abs() < 1e-15, "{b} {d} {sh}: {v}");
         }
     }
@@ -1449,7 +1518,7 @@ mod tests {
                 texture_mapping: Some(Vector3D::ZERO),
             },
         );
-        assert_eq!(level_set(&model).unwrap(), 1.125);
+        assert_eq!(level_set(model).unwrap(), 1.125);
         let model = level_set_model(
             VolFieldModelType::TexturedLattice,
             &Channels {
@@ -1460,7 +1529,7 @@ mod tests {
                 texture_mapping: Some(Vector3D::ZERO),
             },
         );
-        assert_eq!(level_set(&model).unwrap(), 0.125);
+        assert_eq!(level_set(model).unwrap(), 0.125);
     }
 
     #[test]
@@ -1485,7 +1554,7 @@ mod tests {
         );
         to_channel(&mut model, GraphTypes::Cell, O::CellLatticeShape, sphere);
         // q = (0.25, 0.5, 0): s = 0.30901699437494745, L = 0.44098300562505255.
-        let v = level_set(&model).unwrap();
+        let v = level_set(model).unwrap();
         assert!((v - 0.440_983_005_625_052_55).abs() < 1e-15, "{v}");
     }
 
@@ -1496,7 +1565,7 @@ mod tests {
         c.lattice_mapping = None;
         let model = level_set_model(VolFieldModelType::Lattice, &c);
         assert_eq!(
-            level_set(&model).unwrap_err().code(),
+            level_set(model).unwrap_err().code(),
             VolumeErrorCode::BadApiCallError
         );
         // An unusable node feeding a channel.
@@ -1517,7 +1586,7 @@ mod tests {
             f,
         );
         assert_eq!(
-            level_set(&model).unwrap_err().code(),
+            level_set(model).unwrap_err().code(),
             VolumeErrorCode::BadApiCallError
         );
         // The texture channels are not read by a lattice model.
@@ -1525,7 +1594,7 @@ mod tests {
             VolFieldModelType::Lattice,
             &Channels::lattice(0.0, 0.5, 0.5),
         );
-        assert!(level_set(&model).is_ok());
+        assert!(level_set(model).is_ok());
     }
 
     #[test]
@@ -1547,9 +1616,115 @@ mod tests {
                 },
             );
             assert_eq!(
-                level_set(&model).unwrap_err().code(),
+                level_set(model).unwrap_err().code(),
                 VolumeErrorCode::BadApiCallError
             );
         }
+    }
+
+    #[test]
+    fn evaluate_tells_foreign_and_stale_nodes_apart() {
+        let mut a = VolFieldModel::new(VolFieldModelType::Lattice);
+        let mut b = VolFieldModel::new(VolFieldModelType::Lattice);
+        let ida = add(&mut a, GraphTypes::Primary, "c", "ConstantScalar");
+        let idb = add(&mut b, GraphTypes::Primary, "c", "ConstantScalar");
+        // The node ids coincide, the models differ.
+        assert_eq!(ida, idb);
+        let foreign = b
+            .get_graph(GraphTypes::Primary)
+            .unwrap()
+            .node_by_id(idb)
+            .unwrap()
+            .clone();
+        let stale = a
+            .get_graph(GraphTypes::Primary)
+            .unwrap()
+            .node_by_id(ida)
+            .unwrap()
+            .clone();
+        a.get_graph_mut(GraphTypes::Primary)
+            .unwrap()
+            .delete_node(ida, &ctx())
+            .unwrap();
+        let (_a, s) = seeded(a, &[Point3D::ORIGIN]);
+        // A live node of another model: code 3, no samples.
+        let err = s.evaluate(&foreign, true, 0).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
+        // A deleted node: code 2.
+        assert!(!stale.is_alive());
+        let err = s.evaluate(&stale, true, 0).unwrap_err();
+        assert_eq!(err, VolumeError::StaleNode);
+        assert_eq!(err.code(), VolumeErrorCode::InternalValidationError);
+        // A negative index is checked first.
+        let err = s.evaluate(&stale, true, -1).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
+    }
+
+    #[test]
+    fn a_deleted_model_fails_evaluation_with_code_4_only() {
+        let model = level_set_model(
+            VolFieldModelType::Lattice,
+            &Channels::lattice(0.0, 0.5, 0.5),
+        );
+        let id = model.get_graph(GraphTypes::Primary).unwrap().nodes()[0].id();
+        let node = model.get_graph(GraphTypes::Primary).unwrap().nodes()[0].clone();
+        assert_eq!(node.id(), id);
+        let (model, mut s) = seeded(model, &[Point3D::ORIGIN]);
+        assert!(s.evaluate_density().is_ok());
+        model.write().unwrap().delete();
+        for result in [
+            s.evaluate_density(),
+            s.evaluate_color(),
+            s.evaluate_level_set(),
+            s.evaluate(&node, true, 0),
+        ] {
+            assert_eq!(
+                result.unwrap_err().code(),
+                VolumeErrorCode::UnderlyingObjectDeletedError
+            );
+        }
+        // The layout methods and getters keep working.
+        assert_eq!(s.sample_point_count(), 1);
+        let bbox = BoundingBox3 {
+            min: Point3D::ORIGIN,
+            max: Point3D::new(1.0, 1.0, 1.0),
+        };
+        s.set_bounding_box_sampling(0.5, Some(&bbox)).unwrap();
+        assert_eq!(s.sample_point_count(), 8);
+        // The model's members report code 4; its nodes no longer exist.
+        let guard = model.read().unwrap();
+        assert!(!guard.is_valid());
+        assert_eq!(
+            guard.get_graph(GraphTypes::Primary).unwrap_err(),
+            VolumeError::ObjectDeleted
+        );
+        assert_eq!(guard.model_type().unwrap_err(), VolumeError::ObjectDeleted);
+        assert!(!node.is_alive());
+        drop(guard);
+        assert_eq!(
+            VolFieldModel::create_sampler(&model).unwrap_err().code(),
+            VolumeErrorCode::UnderlyingObjectDeletedError
+        );
+    }
+
+    #[test]
+    fn create_sampler_returns_the_held_sampler() {
+        let model = VolFieldModel::new(VolFieldModelType::Lattice).shared();
+        let first = VolFieldModel::create_sampler(&model).unwrap();
+        first
+            .lock()
+            .unwrap()
+            .set_sample_points(Some(&[Some(Point3D::ORIGIN)]))
+            .unwrap();
+        // While the first sampler is held, the same sampler (with its points) comes back.
+        let second = VolFieldModel::create_sampler(&model).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(second.lock().unwrap().sample_point_count(), 1);
+        // Once released, a fresh sampler with no points.
+        drop(first);
+        drop(second);
+        let third = VolFieldModel::create_sampler(&model).unwrap();
+        assert_eq!(third.lock().unwrap().sample_point_count(), 0);
+        assert_eq!(third.lock().unwrap().structured_sampling_rank(), 0);
     }
 }
