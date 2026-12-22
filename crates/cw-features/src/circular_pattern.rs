@@ -4,8 +4,8 @@
 // Circular pattern features (A-L §9) — the model layer of the API surface: the
 // collection factory and members (§9.1), the input members and the request builder
 // (§9.2), the settled state a committed CircularPatternFeature stores and the
-// feature readback surface (§9.3 + the §28 vtables), and the compute-time
-// validation of §9.2 (DcCircularPattern::compute).
+// feature readback surface (§9.3 + the §28 member listing), and the
+// compute-time validation of §9.2.
 //
 // Modelled exactly from the ground truth:
 //
@@ -20,26 +20,26 @@
 // - §9.2 (input): the constructor leaves `quantity` and `totalAngle` UNSET —
 //   reading either right after `createInput` fails with code 2 (internal check on
 //   the empty value) and returns null. At `add` the request builder
-//   (`CircularPatternFeatureInput::executeRequest`) uses count **3** and angle
+//   uses count **3** and angle
 //   **2π rad** (the double 6.283185307179586) while a member is still unset; a set
 //   value is evaluated as an integer parameter (parametric) or straight to an
 //   integer (direct). `isSymmetric` defaults false; its setter stores the value
-//   and then returns **false** even though it succeeded (18038e8f0 — a port must
+//   and then returns **false** even though it succeeded (a port must
 //   return false for parity). `patternComputeOption` defaults AdjustPatternCompute
 //   (2, shared pattern-input constructor); the input setter fails with code 3 for
 //   a value above 2. Negative total angle reverses the direction.
 // - The request builder copies the suppressed element ids, resolves the axis to a
 //   point and direction in world space (the axis path must resolve, else code 2 —
 //   geometry resolution is not modelled at this layer), passes point, direction,
-//   count, isSymmetric and total angle to `CircularPatternRequest::setCircularPatternData`,
+//   count, isSymmetric and total angle to the pattern request,
 //   executes the request, and raises code 3 with the request's status text on
 //   failure (unlike combine's code 2). In a direct design the created features are
 //   collected from the request (code 2 if none).
-// - §9.2 compute-time validation (DcCircularPattern::compute): a negative element
+// - §9.2 compute-time validation: a negative element
 //   count is an error (status key `InvalidPatternCount`) but only for features
 //   whose creation compute version ("birthday") is above 219 — older features skip
 //   the check. A total angle that is essentially zero (magnitude strictly below
-//   1e-8, `Ns::Utility::essentiallyZero`; exactly 1e-8 is not zero) or whose
+//   1e-8; exactly 1e-8 is not zero) or whose
 //   magnitude is strictly greater than 2π is an error (health key
 //   `INVALID_CIRCULAR_PATTERN_ANGLE`) but only above birthday 246; exactly ±2π is
 //   accepted. The count check runs first and a negative count ends the compute at
@@ -60,8 +60,8 @@
 //   is a no-op in a direct design, otherwise checks the value (code 3 above 2) and
 //   then the roll-back gate.
 // - §23.3: the default-name key is `FeatureCircularPattern` (display "Circular
-//   Pattern"); §24.6 roles: `TotalAngle` (DcCircularPatternData) plus the shared
-//   pattern-base role `countU` (DcPatternBaseData).
+//   Pattern"); §24.6 roles: `TotalAngle` (the circular-pattern data) plus the
+//   shared pattern-base role `countU`.
 // - `resultFeatures` is null for EVERY parametric pattern (M-Z §22 item 4: only
 //   direct-modeling patterns return a collection).
 
@@ -79,14 +79,14 @@ use crate::pattern_elements::PatternElements;
 use crate::sweep::ConstructionAxisId;
 
 /// The default total angle the request builder uses while `totalAngle` is unset:
-/// 2π rad, the double at `180a04730` (§9.2).
+/// 2π rad (§9.2).
 pub const DEFAULT_TOTAL_ANGLE: f64 = std::f64::consts::TAU;
 
 /// The default element count the request builder uses while `quantity` is unset:
 /// **3**, including the original (§9.2).
 pub const DEFAULT_QUANTITY: i64 = 3;
 
-/// `essentiallyZero` (`Ns::Utility::essentiallyZero`): magnitude strictly below
+/// The essentially-zero test: magnitude strictly below
 /// 1e-8 (radians; exactly 1e-8 is not zero, §9.2).
 pub const ESSENTIALLY_ZERO: f64 = 1e-8;
 
@@ -257,7 +257,7 @@ pub struct CircularPatternFeatureInput {
 impl CircularPatternFeatureInput {
     /// The input constructor: tangent defaults per §9.2 — quantity and totalAngle
     /// unset, isSymmetric false, patternComputeOption AdjustPatternCompute (2,
-    /// shared pattern-input constructor `PatternFeatureInput` @ `1804c8050`).
+    /// the shared pattern-input constructor).
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -344,8 +344,8 @@ impl CircularPatternFeatureInput {
         self.is_symmetric
     }
 
-    /// `isSymmetric` (set). Quirk, confirmed in the disassembly
-    /// (`18038e8f0`): the setter stores the value and then returns **false**
+    /// `isSymmetric` (set). Quirk, confirmed against the reference
+    /// behaviour: the setter stores the value and then returns **false**
     /// even though it succeeded (no error is recorded). A port must return false
     /// from this setter for parity.
     pub fn set_is_symmetric(&mut self, symmetric: bool) -> bool {
@@ -504,7 +504,7 @@ impl<'a> CircularPatternFeatures<'a> {
     }
 
     /// The raw path (§9.1): a null axis fails with code 3 **first**, then a null
-    /// entity collection with code 3 (`XLayerCircularPatternFeatures.cpp`).
+    /// entity collection with code 3.
     pub fn create_input_raw(
         entities: Option<Vec<CircularPatternEntity>>,
         axis: Option<PatternAxis>,
@@ -525,7 +525,7 @@ impl<'a> CircularPatternFeatures<'a> {
     }
 
     /// `add(input)` (§9.1): builds and executes the request builder
-    /// (`CircularPatternFeatureInput::executeRequest`, §9.2). See
+    /// (§9.2). See
     /// [`add_circular_pattern`].
     pub fn add(
         comp: &mut Component,
@@ -656,7 +656,7 @@ impl CircularPatternState {
     }
 }
 
-/// The `CircularPatternFeature` readback surface (§9.3 + the §28 vtables).
+/// The `CircularPatternFeature` readback surface (§9.3 + the §28 member listing).
 #[derive(Clone, Copy, Debug)]
 pub struct CircularPatternFeature<'a> {
     comp: &'a Component,
@@ -735,10 +735,10 @@ impl<'a> CircularPatternFeature<'a> {
     }
 
     /// `resultFeatures -> ObjectCollection` (§9.3, M-Z §22 item 4): **null when
-    /// parametric** — the shared implementation (`PatternFeatureImp::resultFeatures_raw`)
+    /// parametric** — the shared pattern implementation
     /// returns null for every parametric pattern. A direct-modeling pattern returns
-    /// a new collection of every sub-feature of that pattern
-    /// (`Na::PatternFeature::allSubFeatures`); the sub-features are kernel output and
+    /// a new collection of every sub-feature of that pattern;
+    /// the sub-features are kernel output and
     /// are not modelled at this layer, so a direct design also reads `None` here
     /// (pin, `UNCERTAIN.md`).
     #[must_use]
@@ -921,19 +921,19 @@ fn require_circular_pattern(comp: &Component, feature: FeatureId) -> Result<(), 
 }
 
 /// The §24.6 circular-pattern role parameters, in the fixed source order the
-/// `DcCircularPattern::make` routine uses: `TotalAngle` (DcCircularPatternData)
-/// plus the shared pattern-base role `countU` (DcPatternBaseData). The order of
+/// circular-pattern creation uses: `TotalAngle` (the circular-pattern data)
+/// plus the shared pattern-base role `countU`. The order of
 /// the two is not settled by a fixture (capture item, `UNCERTAIN.md`).
 const CIRCULAR_PATTERN_ROLES: &[&str] = &["countU", "TotalAngle"];
 
-/// `CircularPatternFeatures.add` (§9.2 request builder
-/// `CircularPatternFeatureInput::executeRequest`): creates the pattern request
+/// `CircularPatternFeatures.add` (§9.2 request builder):
+/// creates the pattern request
 /// (direct-modeling feature-count limit check switched off) in a direct design,
 /// otherwise a parametric one; copies the suppressed element ids, resolves the
 /// axis to a point and direction in world space (geometry resolution is not
 /// modelled at this layer — the axis path must resolve, else code 2), passes the
 /// point, direction, count (default 3), `isSymmetric` and total angle (default
-/// 2π) to `CircularPatternRequest::setCircularPatternData`, executes the request,
+/// 2π) to the pattern request, executes the request,
 /// and raises code 3 with the request's status text on failure (unlike combine's
 /// code 2). In a direct design the created features are collected from the request
 /// (code 2 if none).
@@ -973,7 +973,7 @@ fn create_circular_pattern(
     input: &CircularPatternFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
     // The request builder's settled values: a still-unset member falls back to the
-    // builder defaults — count 3, angle 2π (the double at 180a04730).
+    // builder defaults — count 3, angle 2π.
     let quantity = match &input.quantity {
         Some(ValueInput::Real(v)) => {
             // The conversion check (finding 5): the settled integer conversion —
@@ -1030,7 +1030,7 @@ fn create_circular_pattern(
 }
 
 // ---------------------------------------------------------------------------
-// Compute-time validation (§9.2, DcCircularPattern::compute @ 180c35e10)
+// Compute-time validation (§9.2)
 // ---------------------------------------------------------------------------
 
 /// The settled compute result of a circular pattern: the element rotation angles
@@ -1303,7 +1303,7 @@ mod tests {
 
     #[test]
     fn the_is_symmetric_setter_returns_false_even_on_success() {
-        // §9.2 quirk (18038e8f0): the setter stores the value and returns
+        // §9.2 quirk: the setter stores the value and returns
         // false even though it succeeded.
         let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
         assert!(!input.set_is_symmetric(true));
