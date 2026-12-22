@@ -44,7 +44,8 @@ fn numeric_details_are_kept() {
 fn precedence_and_associativity() {
     assert_eq!(ev_any("2+3*4"), 14.0);
     assert_eq!(ev_any("(2+3)*4"), 20.0);
-    assert_eq!(ev_any("2^3^2"), 64.0);
+    // `^` is right-associative.
+    assert_eq!(ev_any("2^3^2"), 512.0);
     assert_eq!(ev_any("10-4-3"), 3.0);
     assert_eq!(ev_any("8/4/2"), 1.0);
     assert_eq!(ev_any("7%3"), 1.0);
@@ -52,9 +53,9 @@ fn precedence_and_associativity() {
     assert_eq!(ev_any("2*3^2"), 18.0);
     assert_eq!(ev_any("2^-1"), 0.5);
     assert_eq!(ev_any("--2"), 2.0);
-    // A leading unary plus is a syntax error (the missing dispatch case is recorded in the
-    // private registry).
-    assert!(parse("+2").is_err());
+    // A unary plus is dropped.
+    assert_eq!(ev_any("+2"), 2.0);
+    assert_eq!(ev_any("2 * +3"), 6.0);
     assert_eq!(ev_any("3 - -2"), 5.0);
     // Comparisons bind looser than arithmetic, `and` tighter than `or`.
     assert_eq!(ev_any("1 + 1 == 2"), 1.0);
@@ -79,35 +80,36 @@ fn empty_expression() {
 }
 
 #[test]
-fn abrupt_termination() {
-    let e = ev("(1 + 2", "mm").unwrap_err();
-    assert_eq!(e.kind, ErrorKind::AbruptTermination);
-    assert_eq!(e.position, 6);
-    assert_eq!(kind("max(1; 2", "mm"), ErrorKind::AbruptTermination);
-    assert_eq!(kind("max(1;", "mm"), ErrorKind::AbruptTermination);
-    assert_eq!(kind("'abc", "Text"), ErrorKind::AbruptTermination);
+fn unclosed_groups_fail_at_the_end() {
+    // Every dead end is a syntax error at a token; an unclosed group fails at the end.
+    let at = |s: &str, units: &str| {
+        let e = ev(s, units).unwrap_err();
+        (e.kind, e.position)
+    };
+    assert_eq!(at("(1 + 2", "mm"), (ErrorKind::FailedToParse, 6));
+    assert_eq!(at("max(1; 2", "mm"), (ErrorKind::FailedToParse, 8));
+    assert_eq!(at("max(1;", "mm"), (ErrorKind::FailedToParse, 6));
+    // An unterminated quote is not text: it fails at the quote.
+    assert_eq!(at("'abc", "Text"), (ErrorKind::FailedToParse, 0));
 }
 
 #[test]
-fn incomplete_expression() {
-    let e = ev("1 +", "mm").unwrap_err();
-    assert_eq!(e.kind, ErrorKind::IncompleteExpression);
-    assert_eq!(e.position, 3);
-    assert_eq!(kind("* 2", "mm"), ErrorKind::IncompleteExpression);
-    assert_eq!(kind("1 + * 2", "mm"), ErrorKind::IncompleteExpression);
-    assert_eq!(kind("1 and", "mm"), ErrorKind::IncompleteExpression);
-    // An operator right before a closing delimiter still lacks its operand.
-    let e = ev("(1 +)", "mm").unwrap_err();
-    assert_eq!((e.kind, e.position), (ErrorKind::IncompleteExpression, 4));
-    let e = ev("max(1 +; 2)", "mm").unwrap_err();
-    assert_eq!((e.kind, e.position), (ErrorKind::IncompleteExpression, 7));
-    let e = ev("1 + )", "mm").unwrap_err();
-    assert_eq!((e.kind, e.position), (ErrorKind::IncompleteExpression, 4));
-    // Without an operator before it, a delimiter where an operand belongs is a syntax error.
-    let e = ev("()", "mm").unwrap_err();
-    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 1));
-    let e = ev("max(;2)", "mm").unwrap_err();
-    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 4));
+fn missing_operands() {
+    let at = |s: &str| {
+        let e = ev(s, "mm").unwrap_err();
+        (e.kind, e.position)
+    };
+    assert_eq!(at("1 +"), (ErrorKind::FailedToParse, 3));
+    assert_eq!(at("* 2"), (ErrorKind::FailedToParse, 0));
+    assert_eq!(at("1 + * 2"), (ErrorKind::FailedToParse, 4));
+    assert_eq!(at("1 and"), (ErrorKind::FailedToParse, 5));
+    assert_eq!(at("(1 +)"), (ErrorKind::FailedToParse, 4));
+    assert_eq!(at("max(1 +; 2)"), (ErrorKind::FailedToParse, 7));
+    assert_eq!(at("1 + )"), (ErrorKind::FailedToParse, 4));
+    assert_eq!(at("()"), (ErrorKind::FailedToParse, 1));
+    assert_eq!(at("max(;2)"), (ErrorKind::FailedToParse, 4));
+    // A lone `(` left over is the one incomplete expression.
+    assert_eq!(at("2 ("), (ErrorKind::IncompleteExpression, 2));
 }
 
 #[test]
@@ -121,12 +123,14 @@ fn failed_to_parse_positions() {
     // Character, not byte, positions.
     let e = ev("'é' 1", "Text").unwrap_err();
     assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 4));
-    // `=` is only the equation separator.
-    assert_eq!(kind("1 = 1", "mm"), ErrorKind::FailedToParse);
-    // `!=` and `!` are not operators.
-    assert_eq!(kind("1 != 2", ""), ErrorKind::FailedToParse);
+    // `=` is only the assignment of a value input: two leftover tokens leave no result.
+    assert_eq!(kind("1 = 1", "mm"), ErrorKind::NoResult);
+    // `!=` and `!` are not operators: the rest of the text is one unknown token.
+    let e = ev("1 != 2", "").unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 2));
     // Braces are not grouping.
-    assert_eq!(kind("{1}", "mm"), ErrorKind::FailedToParse);
+    let e = ev("{1}", "mm").unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 0));
     // Wrong argument counts.
     assert_eq!(kind("pow(2)", ""), ErrorKind::FailedToParse);
     assert_eq!(kind("sin(1; 2)", ""), ErrorKind::FailedToParse);
@@ -135,14 +139,16 @@ fn failed_to_parse_positions() {
     assert_eq!(kind("random(1)", ""), ErrorKind::FailedToParse);
     // A side-by-side quantity needs its own unit.
     assert_eq!(kind("1 ft 2", "in"), ErrorKind::FailedToParse);
-    // A constant cannot follow a number.
-    assert_eq!(kind("2 PI", ""), ErrorKind::FailedToParse);
+    // A name that is not a unit cannot follow a number.
+    let e = ev("2 PI", "").unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 2));
 }
 
 #[test]
 fn comma_is_not_a_separator() {
+    // `1,` is the number 1; then `;` was required.
     let e = ev("max(1, 2)", "").unwrap_err();
-    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 5));
+    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 7));
 }
 
 #[test]
@@ -155,7 +161,8 @@ fn deep_nesting_fails_cleanly() {
 
 #[test]
 fn function_names_need_parentheses() {
-    assert_eq!(kind("sin", ""), ErrorKind::InvalidVariable);
+    let e = ev("sin", "").unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 3));
     // `min` without parentheses after a number is the minute.
     assert_eq!(ev("2 min", "s").unwrap(), 120.0);
     assert_eq!(ev("min(2 min; 3 s)", "s").unwrap(), 3.0);
@@ -164,8 +171,8 @@ fn function_names_need_parentheses() {
 #[test]
 fn keywords_are_case_sensitive() {
     assert_eq!(kind("TRUE", ""), ErrorKind::InvalidVariable);
-    // An unknown function name is a name followed by a parenthesis.
-    assert_eq!(kind("Sin(1)", ""), ErrorKind::FailedToParse);
+    // Function names are case-sensitive: `Sin` is an unknown name.
+    assert_eq!(kind("Sin(1)", ""), ErrorKind::InvalidVariable);
     assert_eq!(kind("pi", ""), ErrorKind::InvalidVariable);
 }
 
@@ -187,7 +194,8 @@ fn value_inputs_naming_a_new_parameter() {
 
 #[test]
 fn ast_names() {
+    // A unit standing alone (`s`) is a unit, not a name.
     let a = parse("width * 2 + height / s + width").unwrap();
-    assert_eq!(a.names(), ["width", "height", "s"]);
+    assert_eq!(a.names(), ["width", "height"]);
     assert_eq!(a.parameter_names(), ["width", "height"]);
 }
