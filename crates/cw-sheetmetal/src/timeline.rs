@@ -289,14 +289,9 @@ impl Timeline {
         read(&self.state.borrow().bodies)
     }
 
-    /// The number the next feature of `class` takes in its default name: one more than the
-    /// last one given out, starting at 1. Only [`Self::take_name_number`] uses it up, so an
-    /// add that fails leaves it for the next one.
-    pub(crate) fn next_name_number(&self, class: NameClass) -> u32 {
-        self.state.borrow().name_numbers[class as usize] + 1
-    }
-
-    /// Gives out the next number of `class` (see [`Self::next_name_number`]).
+    /// Gives out the next number of `class` for a default name: one more than the last
+    /// one, starting at 1. A feature takes its number only once its add has succeeded, so
+    /// a failed add leaves the number to the next one.
     pub(crate) fn take_name_number(&self, class: NameClass) -> u32 {
         let mut state = self.state.borrow_mut();
         state.name_numbers[class as usize] += 1;
