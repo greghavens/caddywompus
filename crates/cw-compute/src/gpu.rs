@@ -7,7 +7,7 @@
 //!
 //! Expression order inside each kernel mirrors [`crate::cpu`], and every product is kept from
 //! fusing into a multiply-add (see `mul`), so every kernel writes the same bits as the CPU
-//! reference: values, singular indices, knot spans and basis rows. There is no tolerance
+//! reference: values, inverses, knot spans and basis rows. There is no tolerance
 //! between backends. Reductions (`min_distance`) pick the same pair as the CPU fold, ties to
 //! the smallest index.
 
@@ -284,91 +284,147 @@ fn k_det4(m: &[f64], out: &mut [f64], n: usize, one: f64) {
             + mul(s5, c0, one);
     }
 }
+
+/// Batch 3×3 inverse, mirroring [`crate::cpu::inverse3`] (and `cw-math`) cell for cell.
 #[cube(launch_unchecked)]
-fn k_inverse3(m: &[f64], out: &mut [f64], flags: &mut [f64], n: usize, one: f64) {
+fn k_inverse3(m: &[f64], out: &mut [f64], n: usize, one: f64) {
     let i = ABSOLUTE_POS;
     if i < n {
         let o = 9 * i;
-        let c00 = mul(m[o + 4], m[o + 8], one) - mul(m[o + 5], m[o + 7], one);
-        let c01 = mul(m[o + 5], m[o + 6], one) - mul(m[o + 3], m[o + 8], one);
-        let c02 = mul(m[o + 3], m[o + 7], one) - mul(m[o + 4], m[o + 6], one);
-        let det = mul(m[o], c00, one) + mul(m[o + 1], c01, one) + mul(m[o + 2], c02, one);
-        // Singular: |det| <= 1e-12 or non-finite, matching the CPU reference.
-        // NaN and ±inf use the dedicated checks: GPU compilers may fold a self-comparison such
-        // as `det - det != 0` to false. The determinant is bit-identical to the CPU reference
-        // (see `mul`), so both classify every matrix alike.
-        let bad = det.is_nan() || det.is_inf();
-        let ad = if det < 0.0 { -det } else { det };
-        if bad || ad <= 1e-12 {
-            flags[i] = 1.0;
-            terminate!();
-        }
-        flags[i] = 0.0;
-        let k = 1.0 / det;
-        out[o] = c00 * k;
-        out[o + 1] = (mul(m[o + 2], m[o + 7], one) - mul(m[o + 1], m[o + 8], one)) * k;
-        out[o + 2] = (mul(m[o + 1], m[o + 5], one) - mul(m[o + 2], m[o + 4], one)) * k;
-        out[o + 3] = c01 * k;
-        out[o + 4] = (mul(m[o], m[o + 8], one) - mul(m[o + 2], m[o + 6], one)) * k;
-        out[o + 5] = (mul(m[o + 2], m[o + 3], one) - mul(m[o], m[o + 5], one)) * k;
-        out[o + 6] = c02 * k;
-        out[o + 7] = (mul(m[o + 1], m[o + 6], one) - mul(m[o], m[o + 7], one)) * k;
-        out[o + 8] = (mul(m[o], m[o + 4], one) - mul(m[o + 1], m[o + 3], one)) * k;
+        let m00 = m[o];
+        let m01 = m[o + 1];
+        let m02 = m[o + 2];
+        let m10 = m[o + 3];
+        let m11 = m[o + 4];
+        let m12 = m[o + 5];
+        let m20 = m[o + 6];
+        let m21 = m[o + 7];
+        let m22 = m[o + 8];
+        let a = mul(m11, m22, one) - mul(m12, m21, one);
+        let b = mul(m10, m22, one) - mul(m20, m12, one);
+        let c = mul(m10, m21, one) - mul(m20, m11, one);
+        let r = 1.0 / ((mul(a, m00, one) - mul(b, m01, one)) + mul(c, m02, one));
+        out[o] = r * a;
+        out[o + 1] = (-(mul(m01, m22, one) - mul(m02, m21, one))) * r;
+        out[o + 2] = (mul(m01, m12, one) - mul(m02, m11, one)) * r;
+        out[o + 3] = (-b) * r;
+        out[o + 4] = (mul(m00, m22, one) - mul(m02, m20, one)) * r;
+        out[o + 5] = (-(mul(m00, m12, one) - mul(m02, m10, one))) * r;
+        out[o + 6] = r * c;
+        out[o + 7] = (-(mul(m00, m21, one) - mul(m01, m20, one))) * r;
+        out[o + 8] = (mul(m00, m11, one) - mul(m01, m10, one)) * r;
     }
 }
 
-/// One cell of the 4×4 adjugate: `a·x - b·y + c·z`, with the products rounded on their own.
-#[cube]
-#[allow(clippy::too_many_arguments)]
-fn adj(a: f64, x: f64, b: f64, y: f64, c: f64, z: f64, one: f64) -> f64 {
-    mul(a, x, one) - mul(b, y, one) + mul(c, z, one)
-}
-
+/// Batch 4×4 inverse, mirroring [`crate::cpu::inverse4`] (and `cw-math`) cell for cell: the
+/// affine closed form when the bottom row is within 1e-10 of `(0, 0, 0, 1)`, else Gauss-Jordan
+/// elimination with partial pivoting.
 #[cube(launch_unchecked)]
-fn k_inverse4(m: &[f64], out: &mut [f64], flags: &mut [f64], n: usize, one: f64) {
+fn k_inverse4(m: &[f64], out: &mut [f64], n: usize, one: f64) {
     let i = ABSOLUTE_POS;
     if i < n {
         let o = 16 * i;
-        let s0 = mul(m[o], m[o + 5], one) - mul(m[o + 4], m[o + 1], one);
-        let s1 = mul(m[o], m[o + 6], one) - mul(m[o + 4], m[o + 2], one);
-        let s2 = mul(m[o], m[o + 7], one) - mul(m[o + 4], m[o + 3], one);
-        let s3 = mul(m[o + 1], m[o + 6], one) - mul(m[o + 5], m[o + 2], one);
-        let s4 = mul(m[o + 1], m[o + 7], one) - mul(m[o + 5], m[o + 3], one);
-        let s5 = mul(m[o + 2], m[o + 7], one) - mul(m[o + 6], m[o + 3], one);
-        let c0 = mul(m[o + 8], m[o + 13], one) - mul(m[o + 12], m[o + 9], one);
-        let c1 = mul(m[o + 8], m[o + 14], one) - mul(m[o + 12], m[o + 10], one);
-        let c2 = mul(m[o + 8], m[o + 15], one) - mul(m[o + 12], m[o + 11], one);
-        let c3 = mul(m[o + 9], m[o + 14], one) - mul(m[o + 13], m[o + 10], one);
-        let c4 = mul(m[o + 9], m[o + 15], one) - mul(m[o + 13], m[o + 11], one);
-        let c5 = mul(m[o + 10], m[o + 15], one) - mul(m[o + 14], m[o + 11], one);
-        let det = mul(s0, c5, one) - mul(s1, c4, one) + mul(s2, c3, one) + mul(s3, c2, one)
-            - mul(s4, c1, one)
-            + mul(s5, c0, one);
-        // Singular: |det| <= 1e-12 or non-finite (see `k_inverse3`).
-        let bad = det.is_nan() || det.is_inf();
-        let ad = if det < 0.0 { -det } else { det };
-        if bad || ad <= 1e-12 {
-            flags[i] = 1.0;
-            terminate!();
+        let affine = f64::abs(m[o + 12]) <= 1e-10
+            && f64::abs(m[o + 13]) <= 1e-10
+            && f64::abs(m[o + 14]) <= 1e-10
+            && f64::abs(1.0 - m[o + 15]) <= 1e-10;
+        if affine {
+            let m00 = m[o];
+            let m01 = m[o + 1];
+            let m02 = m[o + 2];
+            let m03 = m[o + 3];
+            let m10 = m[o + 4];
+            let m11 = m[o + 5];
+            let m12 = m[o + 6];
+            let m13 = m[o + 7];
+            let m20 = m[o + 8];
+            let m21 = m[o + 9];
+            let m22 = m[o + 10];
+            let m23 = m[o + 11];
+            let a = mul(m11, m22, one) - mul(m21, m12, one);
+            let b = mul(m01, m22, one) - mul(m21, m02, one);
+            let c = mul(m01, m12, one) - mul(m11, m02, one);
+            let d = mul(m10, m22, one) - mul(m20, m12, one);
+            let e = mul(m00, m22, one) - mul(m20, m02, one);
+            let f = mul(m00, m12, one) - mul(m10, m02, one);
+            let g = mul(m10, m21, one) - mul(m11, m20, one);
+            let h = mul(m00, m21, one) - mul(m20, m01, one);
+            let k = mul(m00, m11, one) - mul(m10, m01, one);
+            let r = 1.0 / ((mul(a, m00, one) - mul(b, m10, one)) + mul(c, m20, one));
+            out[o] = r * a;
+            out[o + 1] = (-b) * r;
+            out[o + 2] = r * c;
+            out[o + 3] = ((mul(b, m13, one) - mul(a, m03, one)) - mul(c, m23, one)) * r;
+            out[o + 4] = (-d) * r;
+            out[o + 5] = r * e;
+            out[o + 6] = (-f) * r;
+            out[o + 7] = ((mul(d, m03, one) - mul(e, m13, one)) + mul(f, m23, one)) * r;
+            out[o + 8] = r * g;
+            out[o + 9] = (-h) * r;
+            out[o + 10] = r * k;
+            out[o + 11] = ((mul(h, m13, one) - mul(g, m03, one)) - mul(k, m23, one)) * r;
+            out[o + 12] = 0.0;
+            out[o + 13] = 0.0;
+            out[o + 14] = 0.0;
+            out[o + 15] = 1.0;
+        } else {
+            let mut a = Array::<f64>::new(16usize);
+            let mut r = Array::<f64>::new(16usize);
+            for j in 0..16usize {
+                a[j] = m[o + j];
+                r[j] = 0.0;
+            }
+            r[0] = 1.0;
+            r[5] = 1.0;
+            r[10] = 1.0;
+            r[15] = 1.0;
+            for k in 0..4usize {
+                let mut p = k;
+                for i2 in k + 1..4usize {
+                    // A strictly larger magnitude takes the pivot, and so does a NaN (on either
+                    // side); the NaN tests are explicit because a GPU compiler may assume
+                    // ordered comparisons never meet one.
+                    let x = f64::abs(a[4 * i2 + k]);
+                    let y = f64::abs(a[4 * p + k]);
+                    if x > y || x.is_nan() || y.is_nan() {
+                        p = i2;
+                    }
+                }
+                if p != k {
+                    for j in 0..4usize {
+                        let ta = a[4 * k + j];
+                        a[4 * k + j] = a[4 * p + j];
+                        a[4 * p + j] = ta;
+                        let tr = r[4 * k + j];
+                        r[4 * k + j] = r[4 * p + j];
+                        r[4 * p + j] = tr;
+                    }
+                }
+                let d = 1.0 / a[4 * k + k];
+                for j in k + 1..4usize {
+                    a[4 * k + j] = mul(a[4 * k + j], d, one);
+                }
+                for j in 0..4usize {
+                    r[4 * k + j] = mul(r[4 * k + j], d, one);
+                }
+                for i2 in 0..4usize {
+                    if i2 != k {
+                        let f = a[4 * i2 + k];
+                        if f64::abs(f) > 1e-10 {
+                            for j in k + 1..4usize {
+                                a[4 * i2 + j] = a[4 * i2 + j] - mul(a[4 * k + j], f, one);
+                            }
+                            for j in 0..4usize {
+                                r[4 * i2 + j] = r[4 * i2 + j] - mul(f, r[4 * k + j], one);
+                            }
+                        }
+                    }
+                }
+            }
+            for j in 0..16usize {
+                out[o + j] = r[j];
+            }
         }
-        flags[i] = 0.0;
-        let k = 1.0 / det;
-        out[o] = adj(m[o + 5], c5, m[o + 6], c4, m[o + 7], c3, one) * k;
-        out[o + 1] = adj(-m[o + 1], c5, -m[o + 2], c4, -m[o + 3], c3, one) * k;
-        out[o + 2] = adj(m[o + 13], s5, m[o + 14], s4, m[o + 15], s3, one) * k;
-        out[o + 3] = adj(-m[o + 9], s5, -m[o + 10], s4, -m[o + 11], s3, one) * k;
-        out[o + 4] = adj(-m[o + 4], c5, -m[o + 6], c2, -m[o + 7], c1, one) * k;
-        out[o + 5] = adj(m[o], c5, m[o + 2], c2, m[o + 3], c1, one) * k;
-        out[o + 6] = adj(-m[o + 12], s5, -m[o + 14], s2, -m[o + 15], s1, one) * k;
-        out[o + 7] = adj(m[o + 8], s5, m[o + 10], s2, m[o + 11], s1, one) * k;
-        out[o + 8] = adj(m[o + 4], c4, m[o + 5], c2, m[o + 7], c0, one) * k;
-        out[o + 9] = adj(-m[o], c4, -m[o + 1], c2, -m[o + 3], c0, one) * k;
-        out[o + 10] = adj(m[o + 12], s4, m[o + 13], s2, m[o + 15], s0, one) * k;
-        out[o + 11] = adj(-m[o + 8], s4, -m[o + 9], s2, -m[o + 11], s0, one) * k;
-        out[o + 12] = adj(-m[o + 4], c3, -m[o + 5], c1, -m[o + 6], c0, one) * k;
-        out[o + 13] = adj(m[o], c3, m[o + 1], c1, m[o + 2], c0, one) * k;
-        out[o + 14] = adj(-m[o + 12], s3, -m[o + 13], s1, -m[o + 14], s0, one) * k;
-        out[o + 15] = adj(m[o + 8], s3, m[o + 9], s1, m[o + 10], s0, one) * k;
     }
 }
 
@@ -1068,90 +1124,58 @@ pub fn determinant4(client: &Client, mats: &[f64], dst: &mut [f64]) -> Result<()
     copy_out(client, oh, dst, "determinant4")
 }
 
-/// Launch an inverse batch, read back the inverse and the per-matrix singular flags, copy the
-/// non-singular matrices into `dst` (leaving singular `dst` cells untouched, as on CPU) and
-/// return the singular indices.
-fn inverse_batch(
-    client: &Client,
-    mats: &[f64],
-    dst: &mut [f64],
-    cells: usize,
-    three_arg: bool,
-) -> Result<Vec<usize>, ComputeError> {
-    let n = mats.len() / cells;
-    if n == 0 {
-        return Ok(Vec::new());
-    }
-    let mh = client.create_from_slice(f64::as_bytes(mats));
-    let oh = client.empty(n * cells * 8);
-    let fh = client.empty(n * 8);
-    unsafe {
-        if three_arg {
-            k_inverse3::launch_unchecked(
-                client,
-                grid(n),
-                dim(),
-                BufferArg::from_raw_parts(mh, n * cells),
-                BufferArg::from_raw_parts(oh.clone(), n * cells),
-                BufferArg::from_raw_parts(fh.clone(), n),
-                n,
-                ONE,
-            )
-        } else {
-            k_inverse4::launch_unchecked(
-                client,
-                grid(n),
-                dim(),
-                BufferArg::from_raw_parts(mh, n * cells),
-                BufferArg::from_raw_parts(oh.clone(), n * cells),
-                BufferArg::from_raw_parts(fh.clone(), n),
-                n,
-                ONE,
-            )
-        }
-    };
-    let inv = f64::from_bytes(&client.read_one(oh).map_err(|e| read_err("inverse", e))?).to_vec();
-    let flags = f64::from_bytes(
-        &client
-            .read_one(fh)
-            .map_err(|e| read_err("inverse flags", e))?,
-    )
-    .to_vec();
-    let mut singular = Vec::new();
-    for i in 0..n {
-        if flags[i] == 1.0 {
-            singular.push(i);
-        } else {
-            dst[i * cells..(i + 1) * cells].copy_from_slice(&inv[i * cells..(i + 1) * cells]);
-        }
-    }
-    Ok(singular)
-}
-
-/// Launch the batch 3×3 cofactor-inverse kernel on `client`; returns the singular indices.
+/// Launch the batch 3×3 inverse kernel on `client`.
 ///
-/// Mirrors [`crate::cpu::inverse3`]; `client` may be shared across calls.
-pub fn inverse3(
-    client: &Client,
-    mats: &[f64],
-    dst: &mut [f64],
-) -> Result<Vec<usize>, ComputeError> {
+/// Mirrors [`crate::cpu::inverse3`] bit for bit and, like it, never fails: a singular matrix
+/// gives infinite or NaN cells. `client` may be shared across calls.
+pub fn inverse3(client: &Client, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
     assert_eq!(mats.len() % 9, 0, "inverse3: mats not a multiple of 9");
     assert_eq!(dst.len(), mats.len(), "inverse3: dst length differs");
-    inverse_batch(client, mats, dst, 9, true)
+    let n = mats.len() / 9;
+    if n == 0 {
+        return Ok(());
+    }
+    let mh = client.create_from_slice(f64::as_bytes(mats));
+    let oh = client.empty(n * 9 * 8);
+    unsafe {
+        k_inverse3::launch_unchecked(
+            client,
+            grid(n),
+            dim(),
+            BufferArg::from_raw_parts(mh, 9 * n),
+            BufferArg::from_raw_parts(oh.clone(), 9 * n),
+            n,
+            ONE,
+        )
+    };
+    copy_out(client, oh, dst, "inverse3")
 }
 
-/// Launch the batch 4×4 cofactor-inverse kernel on `client`; returns the singular indices.
+/// Launch the batch 4×4 inverse kernel on `client`.
 ///
-/// Mirrors [`crate::cpu::inverse4`]; `client` may be shared across calls.
-pub fn inverse4(
-    client: &Client,
-    mats: &[f64],
-    dst: &mut [f64],
-) -> Result<Vec<usize>, ComputeError> {
+/// Mirrors [`crate::cpu::inverse4`] bit for bit and, like it, never fails: a singular matrix
+/// gives infinite or NaN cells. `client` may be shared across calls.
+pub fn inverse4(client: &Client, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
     assert_eq!(mats.len() % 16, 0, "inverse4: mats not a multiple of 16");
     assert_eq!(dst.len(), mats.len(), "inverse4: dst length differs");
-    inverse_batch(client, mats, dst, 16, false)
+    let n = mats.len() / 16;
+    if n == 0 {
+        return Ok(());
+    }
+    let mh = client.create_from_slice(f64::as_bytes(mats));
+    let oh = client.empty(n * 16 * 8);
+    unsafe {
+        k_inverse4::launch_unchecked(
+            client,
+            grid(n),
+            dim(),
+            BufferArg::from_raw_parts(mh, 16 * n),
+            BufferArg::from_raw_parts(oh.clone(), 16 * n),
+            n,
+            ONE,
+        )
+    };
+    copy_out(client, oh, dst, "inverse4")
 }
 
 /// Launch the batch point-pair distance kernel on `client`.
