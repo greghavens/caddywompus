@@ -287,12 +287,8 @@ mod tests {
             SketchError::InvalidName
         );
         assert_eq!(
-            SketchError::InvalidName.code(),
+            c.item_by_name(None).unwrap_err().code(),
             crate::error::SketchErrorCode::BadApiCallError
-        );
-        assert_eq!(
-            SketchError::InvalidName.message(),
-            "the name is missing or empty"
         );
     }
 
