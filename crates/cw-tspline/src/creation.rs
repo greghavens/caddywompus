@@ -38,9 +38,11 @@ use std::sync::Arc;
 
 use crate::cage::{Cage, Mirror, Radial};
 use crate::design::{BodiesContext, BodiesOwner, Design};
+use crate::fbx::{mesh_cages, read_fbx_meshes};
 use crate::manager::{Manager, ManagerOwner};
 use crate::symmetry::Symmetry;
 use crate::tsm::{TsmSurface, VertexDirection, decode_cage, read_tsm, read_tsm_file};
+use crate::tss::read_tss_file;
 use crate::{TsplineBody, TsplineError};
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 
@@ -2442,10 +2444,17 @@ impl TsplineBodies {
         Ok(self.bodies.last().expect("the body was just pushed"))
     }
 
-    /// `addByTSMFile` (§5.1): reads a TSM file and creates a body. A null
-    /// path is code 3; a read or parse failure is null with code 3. The
-    /// reader checks the version tag before anything else and reads at most
-    /// the size the format allows.
+    /// `addByTSMFile` (§5.1): imports a file chosen by its extension,
+    /// case-insensitively, and returns the last body it created; every body
+    /// it creates stays in the collection.
+    ///
+    /// * `.tsm`: one TSM text, read with the bounds of [`read_tsm_file`];
+    /// * `.tss`: a TSS container, one body per surface that loads;
+    /// * `.fbx`: one body per connected piece of every polygon mesh that
+    ///   converts (see [`crate::fbx`]).
+    ///
+    /// A null path, any other extension, a file that cannot be read and an
+    /// import that creates no body are code 3.
     pub fn add_by_tsm_file(
         &mut self,
         tsm_filename: Option<&str>,
@@ -2456,10 +2465,50 @@ impl TsplineBodies {
         let Some(path) = tsm_filename else {
             return Err(TsplineError::validation("tsmFilename"));
         };
-        let surface = read_tsm_file(path).map_err(|error| {
-            TsplineError::validation_message(format!("TSM read failed: {}", error.message()))
-        })?;
-        self.import_surface(&surface)
+        let extension = std::path::Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        let failed = |message: &str| {
+            TsplineError::validation_message(format!(
+                "the file could not be converted to a T-Spline: {message}"
+            ))
+        };
+        match extension.as_deref() {
+            Some("tsm") => {
+                let surface = read_tsm_file(path).map_err(|e| failed(e.message()))?;
+                self.import_surface(&surface)
+            }
+            Some("tss") => {
+                let surfaces = read_tss_file(path).map_err(|e| failed(e.message()))?;
+                let before = self.bodies.len();
+                for surface in &surfaces {
+                    // A surface whose tables do not describe a cage is skipped.
+                    let _ = self.import_surface(surface);
+                }
+                if self.bodies.len() == before {
+                    return Err(failed("no surface of the container is a valid cage"));
+                }
+                Ok(self.bodies.last().expect("a body was created"))
+            }
+            Some("fbx") => {
+                let bytes = std::fs::read(path).map_err(|e| failed(&e.to_string()))?;
+                let meshes = read_fbx_meshes(&bytes).map_err(|e| failed(e.message()))?;
+                let before = self.bodies.len();
+                for mesh in &meshes {
+                    for cage in mesh_cages(mesh) {
+                        self.push_imported(TsmSurface::primitive(), cage);
+                    }
+                }
+                if self.bodies.len() == before {
+                    return Err(failed("the file holds no mesh that converts"));
+                }
+                Ok(self.bodies.last().expect("a body was created"))
+            }
+            _ => Err(TsplineError::validation_message(
+                "the file is not a TSM, TSS or FBX file",
+            )),
+        }
     }
 
     /// `addByTSMDescription` (§5.1): creates a body from in-memory TSM text.
@@ -2481,9 +2530,10 @@ impl TsplineBodies {
         self.import_surface(&surface)
     }
 
-    /// The import shared by both TSM entry points: the cage is decoded from
+    /// The import shared by the TSM entry points: the cage is decoded from
     /// the body tables (a table that does not describe a valid cage is code
-    /// 3) and the header and trailer are kept for the next write.
+    /// 3), the header and trailer are kept for the next write, and the
+    /// symmetry records the text carries give the body its symmetry.
     fn import_surface(&mut self, surface: &TsmSurface) -> Result<&TsplineBody, TsplineError> {
         let cage = decode_cage(surface).map_err(|error| {
             TsplineError::validation_message(format!("TSM parse failed: {}", error.message()))
@@ -2493,16 +2543,51 @@ impl TsplineBodies {
                 "TSM parse failed: a position is not finite",
             ));
         }
+        Ok(self.push_imported(surface.without_tables(), cage))
+    }
+
+    /// Adds an imported body over a cage, its symmetry from the cage's
+    /// symmetry records.
+    fn push_imported(&mut self, surface: TsmSurface, cage: Cage) -> &TsplineBody {
+        let symmetry = symmetry_of_records(&cage);
         let body = TsplineBody::new(
             self.context.clone(),
             &self.next_body_name(),
-            surface.without_tables(),
+            surface,
             cage,
-            Symmetry::none(),
+            symmetry,
         );
         self.bodies.push(body);
-        Ok(self.bodies.last().expect("the body was just pushed"))
+        self.bodies.last().expect("the body was just pushed")
     }
+}
+
+/// The symmetry relation the symmetry records of a cage describe: circular
+/// about the radial record's frame Z axis (X × Y) with its segment count,
+/// otherwise mirror about each mirror record's plane (normal first axis ×
+/// second axis). A record with a degenerate frame is ignored.
+fn symmetry_of_records(cage: &Cage) -> Symmetry {
+    let point = |p: &[f64]| Point3::new(p[0], p[1], p[2]);
+    let vector = |p: &[f64]| Vector3::new(p[0], p[1], p[2]);
+    let normal = |plane: &[f64; 12]| {
+        let n = vector(&plane[4..8]).cross(vector(&plane[8..12]));
+        let length = n.length();
+        (length > 0.0 && length.is_finite()).then(|| n * (1.0 / length))
+    };
+    if let Some(radial) = cage.radial() {
+        return match normal(&radial.plane) {
+            Some(axis) if radial.segments > 1 => {
+                Symmetry::circular(point(&radial.plane[..4]), axis, radial.segments as u32)
+            }
+            _ => Symmetry::none(),
+        };
+    }
+    let planes: Vec<(Point3, Vector3)> = cage
+        .mirrors()
+        .iter()
+        .filter_map(|m| Some((point(&m.plane[..4]), normal(&m.plane)?)))
+        .collect();
+    Symmetry::mirror(&planes)
 }
 
 #[cfg(test)]
@@ -3395,5 +3480,99 @@ mod tests {
         let mut collection = bodies();
         let error = collection.add_by_shape_input(None).unwrap_err();
         assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
+    }
+
+    /// A scratch file path unique to one test.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("cw-tspline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    #[test]
+    fn an_import_takes_its_symmetry_from_the_records() {
+        let (_, x, y) = frame();
+        let origin = Some(Point3::new(1.0, 2.0, 3.0));
+        let mut mirrored = BoxInput::new(origin, x, y, 2.0, 3.0, 4.0).unwrap();
+        mirrored.base.is_x_symmetric = true;
+        let mut cylinder = CylinderInput::new(origin, x, y, 5.0, 4.0).unwrap();
+        cylinder.is_circular_symmetry = true;
+        cylinder.symmetric_face_count = 1;
+        for input in [ShapeInput::Box(mirrored), ShapeInput::Cylinder(cylinder)] {
+            let mut collection = bodies();
+            let made = collection.add_by_shape_input(Some(&input)).unwrap();
+            let order = made.symmetry().order();
+            assert!(order > 1);
+            let text = made.get_tsm_description().unwrap();
+            let imported = collection.add_by_tsm_description(Some(&text)).unwrap();
+            assert_eq!(imported.symmetry().order(), order);
+            assert!(imported.symmetry().holds_for(imported.cage()));
+        }
+        let mut collection = bodies();
+        let plain = collection
+            .add_by_shape_input(Some(&ShapeInput::Box(box_input())))
+            .unwrap()
+            .get_tsm_description()
+            .unwrap();
+        let imported = collection.add_by_tsm_description(Some(&plain)).unwrap();
+        assert!(imported.symmetry().is_none());
+    }
+
+    #[test]
+    fn a_file_import_dispatches_on_the_extension() {
+        let mut collection = bodies();
+        let text = collection
+            .add_by_shape_input(Some(&ShapeInput::Box(box_input())))
+            .unwrap()
+            .get_tsm_description()
+            .unwrap();
+        let surface = read_tsm(&text).unwrap();
+        // .tsm, any letter case.
+        let tsm = scratch("box.TSM");
+        std::fs::write(&tsm, &text).unwrap();
+        let body = collection.add_by_tsm_file(tsm.to_str()).unwrap();
+        assert_eq!(body.get_tsm_description().unwrap(), text);
+        assert_eq!(collection.count(), 2);
+        // .tss: one body per surface; the last one is returned.
+        let tss = scratch("two.tss");
+        std::fs::write(&tss, crate::tss::write_tss(&[surface.clone(), surface])).unwrap();
+        let last = collection
+            .add_by_tsm_file(tss.to_str())
+            .unwrap()
+            .name()
+            .to_string();
+        assert_eq!(collection.count(), 4);
+        assert_eq!(collection.item(3).unwrap().name(), last);
+        // .fbx: one body per mesh piece.
+        let fbx = scratch("quads.fbx");
+        std::fs::write(
+            &fbx,
+            "Objects: {\n Geometry: 1, \"Geometry::A\", \"Mesh\" {\n  Vertices: *24 {\n   a: 0,0,0,1,0,0,1,1,0,0,1,0,5,0,0,6,0,0,6,1,0,5,1,0\n  }\n  PolygonVertexIndex: *8 {\n   a: 0,1,2,-4,4,5,6,-8\n  }\n }\n Model: 2, \"Model::A\", \"Mesh\" {\n }\n}\nConnections: {\n C: \"OO\",2,0\n C: \"OO\",1,2\n}\n",
+        )
+        .unwrap();
+        let body = collection.add_by_tsm_file(fbx.to_str()).unwrap();
+        assert_eq!(body.cage().face_count(), 1);
+        assert_eq!(collection.count(), 6);
+        let quad = &collection.bodies()[4];
+        assert_eq!(
+            quad.cage().vertices().next().unwrap().position(),
+            Point3::ORIGIN
+        );
+        // Refusals: code 3 and nothing created.
+        let empty = scratch("empty.fbx");
+        std::fs::write(&empty, "Objects: {\n}\n").unwrap();
+        let other = scratch("box.obj");
+        std::fs::write(&other, &text).unwrap();
+        let missing = scratch("missing.tsm");
+        for path in [&empty, &other, &missing] {
+            let error = collection.add_by_tsm_file(path.to_str()).unwrap_err();
+            assert_eq!(error.code(), GenericErrorCode::BadApiCallError, "{path:?}");
+        }
+        assert_eq!(
+            collection.add_by_tsm_file(None).unwrap_err().code(),
+            GenericErrorCode::BadApiCallError
+        );
+        assert_eq!(collection.count(), 6);
+        std::fs::remove_dir_all(tsm.parent().unwrap()).unwrap();
     }
 }
