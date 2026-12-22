@@ -7,7 +7,7 @@
 //! Directories are Stored with size 0 and CRC 0. Files are Stored or Deflated according to
 //! [`method_for_size`]; deflate is zlib level 6 raw deflate. Zstandard members (method 93) are
 //! written on request with [`ZipWriter::add_file_with_method`] at [`ZstdOptions`], whose default
-//! is the parameter set Fusion's zstd members are byte-identical to. The central directory
+//! is the parameter set the sample zstd members recompress byte-exactly with. The central directory
 //! follows the last member and the end record has no comment.
 
 use std::io::Write;
@@ -136,7 +136,7 @@ impl<W: Write> ZipWriter<W> {
     }
 
     /// Set the zstd parameters for members added from here on with [`Method::Zstd`]. The
-    /// default is the parameter set Fusion's zstd members are byte-identical to (see
+    /// default is the parameter set the sample zstd members recompress byte-exactly with (see
     /// [`ZstdOptions::default`]).
     pub fn set_zstd_options(&mut self, options: ZstdOptions) {
         self.zstd_options = options;
