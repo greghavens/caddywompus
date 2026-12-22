@@ -14,15 +14,19 @@ use crate::util::{check_affine4, finite_p3, finite3, normalized_guarded3, unit_s
 /// cw-geom stores a point and two in-plane vectors `u`, `v`; its [`create`](Self::create)
 /// derives them from the supplied normal through cw-geom's guarded normalisation first — `n`
 /// is the supplied vector kept as is at or below the equal-vector tolerance, otherwise scaled
-/// to unit length — then `u` is the arbitrary perpendicular of `n` and `v = n × u` (both cross
-/// products through guarded normalisation), so `(u, v, n)` is a right-handed unit frame
+/// to unit length — then `u` is the perpendicular of `n` that cw-geom's `axes_from_normal`
+/// derives from the least-parallel world axis (not the arbitrary-perpendicular rule used for
+/// circles, which can give a different U direction for oblique inputs) and `v = n × u` (both
+/// cross products through guarded normalisation), so `(u, v, n)` is a right-handed unit frame
 /// whenever the supplied normal is above the equal-vector tolerance — the frame is on the
 /// normalised direction, not the supplied vector, so an input of `2·Z` gives the unit frame
 /// on `Z`);
 /// [`create_using_directions`](Self::create_using_directions) stores them as given. The
-/// getters normalise on the way out through cw-geom's guarded normalisation (skipped at or
-/// below the equal-vector tolerance; registry):
-/// `normal = unit(u × v)`, `uDirection = unit(u)`, `vDirection = unit(normal × u)`.
+/// getters normalise on the way out through cw-geom's guarded normalisation: the scaling is
+/// skipped at or below the equal-vector tolerance.
+/// `normal = unit(u × v)`, `uDirection = unit(u)`, `vDirection = unit(normal × u)` — each
+/// returned vector is unit-length above the tolerance and the input vector unchanged at or
+/// below it (registry).
 ///
 /// Evaluator: `S(s, t) = origin + s·U + t·V` with the unit directions (see
 /// [`PLANE_EVALUATOR_USES_UNIT_DIRECTIONS`](crate::conventions::PLANE_EVALUATOR_USES_UNIT_DIRECTIONS)),
@@ -219,8 +223,8 @@ impl Plane {
 
     /// Replaces the normal. The origin is kept and U, V are recomputed from the new normal as
     /// in [`create`](Self::create), discarding the old U. A zero normal is accepted: cw-geom's
-    /// setter does not check the length. The plane then stores zero U and V, and every
-    /// direction reads back as the zero vector (registry).
+    /// setter does not check the length. The plane then stores zero U and V. Every direction
+    /// reads back as the zero vector (registry).
     ///
     /// # Errors
     /// `invalid argument for value` for a non-finite vector; the plane is unchanged.

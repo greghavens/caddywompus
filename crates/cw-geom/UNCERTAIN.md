@@ -238,15 +238,15 @@ ignored pending differential confirmation of that path.
     `src/intersect/tracer.rs`, `TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER`,
     `TRACER_SECTION_KNOT_RANGE`. Test: `tracer_loop_order_and_start`.
 
-39. **Tracer fit tolerance**: a traced section is accepted when the largest sampled deviation
-    from the true section is at most `TRACER_FIT_TOLERANCE` (1e-6 cm), measured at the
-    midpoints of the fitted-curve spans and — for a span whose midpoint already sits in the
-    upper half of the tolerance — at that span's quarter points, taken at the quarter
-    parameters of the span itself (not halved); refinement targets a quarter of it at the
-    midpoints. Where the projection onto the section cannot converge, a point's deviation
-    falls back to the larger of its plane and surface distances, which can understate the
-    distance to their intersection. Sampling does not bound the true maximum error: a bulge
-    between samples can escape detection. Where: `src/intersect/tracer.rs`,
+39. **Tracer fit tolerance**: a point's deviation from the true section is the projection
+    distance onto the section where that converges and the larger of its plane and surface
+    distances otherwise — a deviation that can understate the distance to their intersection. A
+    traced section is accepted when the largest such sampled deviation is at most
+    `TRACER_FIT_TOLERANCE` (1e-6 cm), measured at the midpoints of the fitted-curve spans and —
+    for a span whose midpoint already sits in the upper half of the tolerance — at that span's
+    quarter points, taken at the quarter parameters of the span itself (not halved); refinement
+    targets a quarter of it at the midpoints. Sampling does not bound the true maximum error: a
+    bulge between samples can escape detection. Where: `src/intersect/tracer.rs`,
     `TRACER_FIT_TOLERANCE`. Test: `tracer_fit_tolerance`.
 
 ## Polylines

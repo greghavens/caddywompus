@@ -144,9 +144,11 @@ fn oblique_torus_planes_that_miss_or_touch() {
         h.iter()
             .all(|hit| matches!(hit, SurfaceIntersection::Curve(Curve3D::Nurbs(_))))
     );
-    // Geometric accuracy: every sample of both loops lies on the torus and in the cutting
-    // plane. Observed worst deviations are ~2.3e-7 (torus) and ~7.8e-13 (plane); the bounds
-    // are deliberately loose — they catch structural breakage (a broken tracer misses by
+    // Geometric accuracy: the assertions bound two residuals independently — the distance of
+    // every sample of both loops from the torus, and the height of every sample off the cutting
+    // plane; their worst values stay below 1e-5 and 1e-9 respectively. Observed worst
+    // deviations are ~2.3e-7 (torus) and ~7.8e-13 (plane); the bounds are deliberately loose —
+    // they catch structural breakage (a broken tracer misses by
     // O(1)) without tying the regression to the unconfirmed fit-tolerance convention
     // (UNCERTAIN item 39, pinned by the ignored `tracer_fit_tolerance`).
     let mut worst_surf: f64 = 0.0;
@@ -173,8 +175,8 @@ fn oblique_torus_planes_that_miss_or_touch() {
 fn tiny_plane_directions_still_make_a_plane() {
     let p = Plane::create_using_directions(p3(0.0, 0.0, 1.0), Vector3::X * 1e-8, Vector3::Y * 1e-8)
         .unwrap();
-    // cw-geom's getter keeps the guarded normalisation — scaled only above the equal-vector
-    // tolerance, unchanged below it (registry) ...
+    // cw-geom's getter scales only above the equal-vector tolerance. The directions are
+    // 1e-8-scale, so the normal reads back as the raw cross product, unchanged (registry) ...
     assert_eq!(p.normal(), Vector3::new(0.0, 0.0, 1e-8 * 1e-8));
     // ... while the geometry uses a unit normal.
     assert_eq!(p.unit_normal(), Vector3::Z);

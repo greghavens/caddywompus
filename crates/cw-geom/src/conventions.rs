@@ -321,12 +321,12 @@ pub const VILLARCEAU_CENTRE_TOLERANCE: f64 = Tolerance::DEFAULT_EQUAL_POINT;
 /// plane normal perpendicular to the torus axis. Current choice: 1e-12.
 pub const VILLARCEAU_ANGLE_TOLERANCE: f64 = 1e-12;
 
-/// Maximum sampled deviation (cm) at or below which a traced section curve is accepted: the
-/// largest deviation, over samples of the fitted curve — every span midpoint, plus the
-/// conditional quarter-point re-checks — from the true section; where the projection onto the
-/// section cannot converge, a point's deviation falls back to the larger of its plane and
-/// surface distances, which can understate the distance to their intersection. Current choice:
-/// 1e-6 cm.
+/// A point's deviation from the true section is the projection distance onto the section
+/// where that converges and the larger of its plane and surface distances otherwise — a
+/// deviation that can understate the distance to their intersection. A traced section curve is
+/// accepted when the largest such deviation, over samples of the fitted curve — every span
+/// midpoint, plus the conditional quarter-point re-checks — is at or below this tolerance.
+/// Current choice: 1e-6 cm.
 pub const TRACER_FIT_TOLERANCE: f64 = 1e-6;
 
 /// Knot range of the NURBS section curve the tracer produces. Current choice: `[0, 1]`.
