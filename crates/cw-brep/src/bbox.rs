@@ -250,7 +250,27 @@ impl OrientedBoundingBox3D {
 
 impl From<MathError> for BRepError {
     fn from(e: MathError) -> Self {
-        Self::with_code(e.to_string(), ErrorCode::BadApiCallError)
+        match e {
+            // cw-math names the failing argument after its own parameter (snake_case) and its
+            // Display form quotes it; the reference message template is unquoted and spells the
+            // two OBB direction labels camel-case (registry mapping).
+            MathError::InvalidArgument(name) => Self::with_code(
+                format!("invalid argument {}", reference_argument_name(name)),
+                ErrorCode::BadApiCallError,
+            ),
+            other => Self::with_code(other.to_string(), ErrorCode::BadApiCallError),
+        }
+    }
+}
+
+/// Translate a cw-math argument name to the reference-facing spelling: the OBB direction
+/// labels are camel-case in the reference message (`lengthDirection` / `widthDirection`);
+/// every other name passes through unchanged.
+fn reference_argument_name(name: &str) -> &str {
+    match name {
+        "length_direction" => "lengthDirection",
+        "width_direction" => "widthDirection",
+        _ => name,
     }
 }
 
