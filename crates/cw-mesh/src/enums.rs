@@ -1,4 +1,4 @@
-//! The mesh enumerations of §3.2 (`adsk::fusion` enums used by meshes) plus
+//! The mesh enumerations of §3.2 (the API enums used by meshes) plus
 //! [`MeshUnits`], with the exact ordinals that cross the API boundary.
 //!
 //! Ordinals are implicit C++ values that start at 0 unless a value is stated
