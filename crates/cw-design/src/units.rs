@@ -9,21 +9,21 @@
 //! before the design has a custom system first creates one in its own undo step, so that
 //! selection can take two undo steps.
 
-use serde::{Deserialize, Serialize};
-
 use cw_units::{DistanceUnits, MassUnits, UnitContext, UnitSystem};
 
 use crate::error::{DesignError, DesignResult};
 
-/// The persisted units of one design.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The units of one design. The fields are typed, so a design never holds a unit value
+/// outside the known systems and display units: values from the API or a saved history are
+/// checked when they are converted (an unknown value is refused there).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DesignUnits {
-    /// The active system's API value.
-    system: i32,
-    /// The distance display unit's API value.
-    distance: i32,
-    /// The mass display unit's API value.
-    mass: i32,
+    /// The active system.
+    system: UnitSystem,
+    /// The distance display unit.
+    distance: DistanceUnits,
+    /// The mass display unit.
+    mass: MassUnits,
     /// Whether the design's unit-system set already holds a custom system.
     custom_defined: bool,
 }
@@ -33,29 +33,29 @@ impl DesignUnits {
     #[must_use]
     pub fn for_new_design(preferences: &DefaultUnitsPreferences) -> Self {
         Self {
-            system: preferences.default_unit_system.api_value(),
-            distance: preferences.distance_display_units.unit_api(),
-            mass: preferences.mass_display_units.unit_api(),
+            system: preferences.default_unit_system,
+            distance: preferences.distance_display_units,
+            mass: preferences.mass_display_units,
             custom_defined: preferences.default_unit_system == UnitSystem::Custom,
         }
     }
 
     /// The active unit system.
     #[must_use]
-    pub fn system(&self) -> UnitSystem {
-        UnitSystem::from_api(self.system).unwrap_or(UnitSystem::Custom)
+    pub const fn system(&self) -> UnitSystem {
+        self.system
     }
 
     /// The distance display unit.
     #[must_use]
-    pub fn distance(&self) -> DistanceUnits {
-        DistanceUnits::from_api(self.distance).unwrap_or(DistanceUnits::Centimeter)
+    pub const fn distance(&self) -> DistanceUnits {
+        self.distance
     }
 
     /// The mass display unit.
     #[must_use]
-    pub fn mass(&self) -> MassUnits {
-        MassUnits::from_api(self.mass).unwrap_or(MassUnits::Gram)
+    pub const fn mass(&self) -> MassUnits {
+        self.mass
     }
 
     /// Whether a custom system exists in the design's unit-system set.
@@ -64,14 +64,15 @@ impl DesignUnits {
         self.custom_defined
     }
 
-    /// The unit context expressions of this design are read in.
+    /// The unit context expressions of this design are read in. A custom system is
+    /// defined by its distance and mass display units, the only units a design's custom
+    /// system sets (§4.3); every other quantity keeps its base unit.
     #[must_use]
     pub fn context(&self) -> UnitContext {
-        let system = self.system();
-        if system == UnitSystem::Custom {
-            UnitContext::custom(self.distance().unit(), self.mass().unit())
+        if self.system == UnitSystem::Custom {
+            UnitContext::custom(self.distance.unit(), self.mass.unit())
         } else {
-            UnitContext::for_system(system)
+            UnitContext::for_system(self.system)
         }
     }
 
@@ -82,30 +83,30 @@ impl DesignUnits {
 
     /// Makes `system` active; a predefined system sets both display units.
     pub(crate) fn activate(&mut self, system: UnitSystem) {
-        self.system = system.api_value();
+        self.system = system;
         if system == UnitSystem::Custom {
             self.custom_defined = true;
             return;
         }
         if let Some(d) = distance_of(system) {
-            self.distance = d.unit_api();
+            self.distance = d;
         }
         if let Some(m) = mass_of(system) {
-            self.mass = m.unit_api();
+            self.mass = m;
         }
     }
 
     /// Sets the distance display unit; the system becomes Custom.
     pub(crate) fn set_distance(&mut self, units: DistanceUnits) {
-        self.distance = units.unit_api();
-        self.system = UnitSystem::Custom.api_value();
+        self.distance = units;
+        self.system = UnitSystem::Custom;
         self.custom_defined = true;
     }
 
     /// Sets the mass display unit; the system becomes Custom.
     pub(crate) fn set_mass(&mut self, units: MassUnits) {
-        self.mass = units.unit_api();
-        self.system = UnitSystem::Custom.api_value();
+        self.mass = units;
+        self.system = UnitSystem::Custom;
         self.custom_defined = true;
     }
 }
@@ -133,30 +134,13 @@ fn mass_of(system: UnitSystem) -> Option<MassUnits> {
     }
 }
 
-/// The API value of a display-unit enum.
-trait UnitApi {
-    fn unit_api(self) -> i32;
-}
-
-impl UnitApi for DistanceUnits {
-    fn unit_api(self) -> i32 {
-        self as i32
-    }
-}
-
-impl UnitApi for MassUnits {
-    fn unit_api(self) -> i32 {
-        self as i32
-    }
-}
-
-/// Validates a unit-system API value for the setter: a sheet-metal flat-pattern units
-/// manager refuses every change (units are changed on the main design), then a value
+/// Validates a unit-system value for the setter: the units of a sheet-metal flat pattern
+/// cannot be set on their own (they follow the design that owns the pattern), then a value
 /// outside 0..=5 is refused. Both are code 3.
 pub(crate) fn check_unit_system(value: i32, flat_pattern: bool) -> DesignResult<UnitSystem> {
     if flat_pattern {
         return Err(DesignError::bad_call(
-            "units of a flat pattern are changed on the main design",
+            "a flat pattern takes its units from the design it belongs to",
         ));
     }
     UnitSystem::from_api(value)
@@ -181,7 +165,7 @@ pub struct DefaultUnitsPreferences {
 }
 
 impl Default for DefaultUnitsPreferences {
-    /// The out-of-box preference: millimetre and gram, as in the reference application.
+    /// The out-of-box preference: millimetre and gram.
     fn default() -> Self {
         Self::with_system(DEFAULT_NEW_DESIGN_SYSTEM)
     }
