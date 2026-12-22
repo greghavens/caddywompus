@@ -41,7 +41,9 @@ use crate::overrides::{
     BendRadiusOverride, BendReliefOverride, ThreeBendCornerOverride, TwoBendCornerOverride,
 };
 use crate::rules::{RuleBinding, SheetMetalRule};
-use crate::timeline::{BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, Timeline, TimelineObject};
+use crate::timeline::{
+    BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, NameClass, Timeline, TimelineObject,
+};
 use crate::value::{self, api};
 
 /// Identity of a created flange feature, allocated by [`FlangeFeatures::add`].
@@ -1054,6 +1056,8 @@ impl FlangeFeatureInput {
 #[derive(Debug)]
 struct FlangeRecord {
     id: FlangeId,
+    /// The number of the feature's default name, kept through type changes.
+    number: u32,
     name: String,
     kind: FlangeFeatureDefinitionTypes,
     input: FlangeFeatureInput,
@@ -1068,19 +1072,8 @@ struct FlangeRecord {
 #[derive(Debug, Default)]
 struct FlangeShared {
     records: Vec<Rc<RefCell<FlangeRecord>>>,
-    /// The naming counter per definition kind (index = kind as usize; UNCERTAIN SM-21).
-    kind_counts: [u32; 4],
     /// The component's active rule; `None` validates against the fail-safe rule.
     active_rule: RuleBinding,
-}
-
-impl FlangeShared {
-    /// The next name of a `kind` flange.
-    fn next_name(&mut self, kind: FlangeFeatureDefinitionTypes) -> String {
-        let index = kind as usize;
-        self.kind_counts[index] += 1;
-        kind_name(kind, self.kind_counts[index])
-    }
 }
 
 /// §6.6 FlangeFeature: the created feature — a handle onto the one record the collection
@@ -1161,10 +1154,10 @@ impl FlangeFeature {
             let mut shared = self.shared.borrow_mut();
             validate_input(&input, &effective_rule(shared.active_rule.rule()))?;
             let kind = input.definition_type();
-            // Re-name through the target kind's counter (measured `BaseFlange2`; the exact
-            // semantics are UNCERTAIN SM-21).
-            let name = shared.next_name(kind);
+            // The feature keeps its number and takes the new kind's base word (§22.1: the
+            // second flange becomes `BaseFlange2`).
             let mut record = self.record.borrow_mut();
+            let name = kind_name(kind, record.number);
             record.kind = kind;
             record.definition = input.clone();
             record.input = input.materialized();
@@ -1467,8 +1460,7 @@ pub fn validate_rule_overrides(values: &EffectiveRuleValues) -> Option<&'static 
 // §6.1 FlangeFeatures (collection)
 // ---------------------------------------------------------------------------
 
-/// The default name of each flange kind (§22.1 measured: the first edge flange is
-/// `EdgeFlange`; the naming counter beyond that is UNCERTAIN SM-21).
+/// The base word of each flange kind's default name.
 fn kind_base_name(kind: FlangeFeatureDefinitionTypes) -> &'static str {
     match kind {
         FlangeFeatureDefinitionTypes::Base => "BaseFlange",
@@ -1478,16 +1470,11 @@ fn kind_base_name(kind: FlangeFeatureDefinitionTypes) -> &'static str {
     }
 }
 
-/// The modeled name of the nth flange of a kind: the plain name for the first, the base
-/// name plus the counter for the rest (measured `EdgeFlange`, then `BaseFlange2` after a
-/// type change — the exact counter semantics are UNCERTAIN SM-21).
-fn kind_name(kind: FlangeFeatureDefinitionTypes, count: u32) -> String {
-    let base = kind_base_name(kind);
-    if count <= 1 {
-        base.to_owned()
-    } else {
-        format!("{base}{count}")
-    }
+/// The default name of a `kind` flange with `number`: the kind's base word followed by
+/// the number, which flanges, lofted flanges and hems of one design share (§22.1: a base
+/// flange then an edge flange are `BaseFlange1` and `EdgeFlange2`).
+pub(crate) fn kind_name(kind: FlangeFeatureDefinitionTypes, number: u32) -> String {
+    format!("{}{number}", kind_base_name(kind))
 }
 
 /// The add-time angle test for an edge flange input (§6.11, §22.1 measured: angle π fails
@@ -2024,10 +2011,11 @@ impl FlangeFeatures {
             let timeline = self.timeline.add_step(step.clone())?;
             let mut shared = self.shared.borrow_mut();
             let kind = input.definition_type();
-            let name = shared.next_name(kind);
+            let number = self.timeline.take_name_number(NameClass::Flange);
             let record = Rc::new(RefCell::new(FlangeRecord {
                 id: FlangeId::new(shared.records.len() as u32),
-                name,
+                number,
+                name: kind_name(kind, number),
                 kind,
                 input,
                 definition,
@@ -2375,7 +2363,7 @@ mod tests {
         let mut input = plate_edge_input(&timeline);
         input.set_angle(ValueInput::Real(std::f64::consts::PI));
         let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
-        assert_eq!(err.message(), "FLANGE_PROFILE_REJECTED");
+        assert_eq!(err.message(), "flange_profile_rejected");
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(features.count(), 0);
 
@@ -2523,27 +2511,28 @@ mod tests {
 
     #[test]
     fn collection_order_and_lookup() {
-        // §22.1 measured: the collection lists features in creation order; a lower-case
+        // §22.1 measured: the collection lists features in creation order, numbered by one
+        // counter from 1 (base then edge: `BaseFlange1`, `EdgeFlange2`); a lower-case
         // itemByName lookup returns null.
         let timeline = Timeline::new();
         let mut features = FlangeFeatures::with_timeline(&timeline);
         let base = features
             .add(FlangeFeatureInput::Base(base_input()))
             .unwrap();
-        assert_eq!(base.name(), "BaseFlange");
+        assert_eq!(base.name(), "BaseFlange1");
         let edge = features
             .add(FlangeFeatureInput::Edge(EdgeFlangeInput::new(
                 vec![crate::testing::straight_outline_edge(&timeline)],
                 Some(ValueInput::Real(2.0)),
             )))
             .unwrap();
-        assert_eq!(edge.name(), "EdgeFlange");
+        assert_eq!(edge.name(), "EdgeFlange2");
         assert_eq!(features.count(), 2);
         assert_eq!(features.item(0).unwrap().id(), base.id());
         assert_eq!(features.item(1).unwrap().id(), edge.id());
         assert!(features.item(2).is_none());
-        assert!(features.item_by_name("BaseFlange").is_some());
-        assert!(features.item_by_name("baseflange").is_none());
+        assert!(features.item_by_name("BaseFlange1").is_some());
+        assert!(features.item_by_name("baseflange1").is_none());
     }
 
     #[test]
@@ -2776,13 +2765,14 @@ mod tests {
                 .is_err()
         );
         let stored = features.item(0).unwrap();
-        assert_eq!(stored.name(), "EdgeFlange");
+        assert_eq!(stored.name(), "EdgeFlange2");
         assert_eq!(stored.definition_type(), FlangeFeatureDefinitionTypes::Edge);
         let FlangeFeatureInput::Edge(stored_input) = stored.input() else {
             panic!("unchanged edge input");
         };
         assert_eq!(stored_input.edge_definitions().len(), 1);
-        // A valid replacement still applies.
+        // A valid replacement still applies, and keeps the feature's number (§22.1: the
+        // second flange becomes `BaseFlange2`).
         assert!(
             features
                 .change_flange_type(feature.id(), FlangeFeatureInput::Base(base_input()))
@@ -2797,7 +2787,7 @@ mod tests {
             feature.definition_type(),
             FlangeFeatureDefinitionTypes::Base
         );
-        assert_eq!(feature.name(), "BaseFlange");
+        assert_eq!(feature.name(), "BaseFlange2");
     }
 
     #[test]
