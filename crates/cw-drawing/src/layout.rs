@@ -790,34 +790,35 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        // A square standing on a corner, as wide (4 cm) as the disc.
-        let side = 2.0 * std::f64::consts::SQRT_2;
-        let diamond = cw_brep::OrientedBoundingBox3D::create(
-            Point3::new(40.0, 0.0, 0.5),
-            cw_math::Vector3::new(1.0, 1.0, 0.0) * std::f64::consts::FRAC_1_SQRT_2,
-            cw_math::Vector3::new(-1.0, 1.0, 0.0) * std::f64::consts::FRAC_1_SQRT_2,
-            side,
-            side,
-            1.0,
-        )
-        .unwrap();
-        let diamond = TemporaryBRepManager::get().create_box(&diamond).unwrap();
+        // Two thin upright bars as far apart as the disc is wide (4 cm).
+        let bar = |x: f64| {
+            let b = cw_brep::OrientedBoundingBox3D::create(
+                Point3::new(x + 0.1, 2.0, 0.5),
+                cw_math::Vector3::X,
+                cw_math::Vector3::Y,
+                0.2,
+                4.0,
+                1.0,
+            )
+            .unwrap();
+            TemporaryBRepManager::get().create_box(&b).unwrap()
+        };
         let (mut d, s) = drawing(
             StaticModel::new("A")
                 .with_body(ModelBody::new("b", "Block", block(6.0, 4.0, 1.0)))
                 .with_body(ModelBody::new("c", "Disc", cylinder))
-                .with_body(ModelBody::new("d", "Diamond", diamond)),
+                .with_body(ModelBody::new("l", "Bars", bar(40.0)))
+                .with_body(ModelBody::new("r", "Bars", bar(43.8))),
         );
         let front = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
         let back = base(&mut d, s, (300.0, 100.0), 1.0, ViewOrientationTypes::Back);
         let disc = base(&mut d, s, (300.0, 220.0), 1.0, ViewOrientationTypes::Front);
-        let diamond = base(&mut d, s, (100.0, 220.0), 1.0, ViewOrientationTypes::Front);
+        let bars = base(&mut d, s, (100.0, 220.0), 1.0, ViewOrientationTypes::Front);
         for v in [front, back] {
             d.set_view_components(v, Some(vec!["Block".into()])).unwrap();
         }
         d.set_view_components(disc, Some(vec!["Disc".into()])).unwrap();
-        d.set_view_components(diamond, Some(vec!["Diamond".into()]))
-            .unwrap();
+        d.set_view_components(bars, Some(vec!["Bars".into()])).unwrap();
         // The back of a block is its front mirrored: nothing added either way; on the tie the
         // preferred view stays.
         let (a, b) = view_difference(d.view(front).unwrap(), d.view(back).unwrap()).unwrap();
