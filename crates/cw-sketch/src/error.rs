@@ -287,8 +287,7 @@ impl SketchError {
                 // code 3 — UNCERTAIN item 52).
                 "invalid_text_box_point" => "the text box corner or diagonal point is not usable",
                 "text_path_not_in_sketch" => "the text path is not a curve of this sketch",
-                // The §6.3–6.4 helper failures (items 35–38).
-                "sketch_placement_not_invertible" => "the sketch placement cannot be inverted",
+                // The §6.3–6.4 helper failures.
                 "project_unsupported_entity" => "this entity kind cannot be projected",
                 "project_curve_not_in_plane" => {
                     "the curve to project does not lie in the sketch plane"
