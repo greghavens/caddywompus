@@ -1,0 +1,2285 @@
+//! The `Design` product (design-structure.md §4–§6): design type and intent, units,
+//! object visibility, the ground plane, the timeline with groups and snapshots, the
+//! parameters, bulk light-bulb and suppression edits, compute-all, undo and redo, and
+//! the local events.
+//!
+//! Every public member runs at the API boundary: an outermost call clears the last error,
+//! and a failure records *(code, message)* into the shared last-error sink while the
+//! member returns `Err`. A member the reference reports as "null" or "false" with an
+//! error returns `Err`; a documented false without an error returns `Ok(false)`.
+//!
+//! Every change is committed as one transaction of history operations, followed by the
+//! minimum recompute; the design is a pure function of its history, so undo removes the
+//! latest undoable transaction and rebuilds.
+
+use std::fmt;
+
+use cw_expr::is_valid_parameter_name;
+use cw_features::{Component, FeatureClass, FeatureId};
+use cw_units::{DEFAULT_DISTANCE, DistanceUnits, MassUnits, UnitContext, UnitSystem};
+
+use crate::error::{DesignError, DesignResult, ErrorCode, api};
+use crate::events::{DesignEvent, EventBus, SubscriptionId};
+use crate::health::{DefaultCatalog, MessageCatalog, error_or_warning_message};
+use crate::journal::{BulbTarget, Op, ParamEdit, Seed, Transaction, UserParamSource};
+use crate::params::{ParamOwner, ParamStore, is_text, request_error, setter_error};
+use crate::recompute::{
+    DEP_GEOMETRY, DefaultComputer, FeatureComputer, compute_all, compute_minimum, would_cycle,
+};
+use crate::state::{EntryData, State};
+use crate::types::{
+    DesignIntent, DesignType, Entity, EntryKey, EntryKind, HealthState, OccurrenceKey, ParamKey,
+    ParameterValueType, Transform, ValueInput, VisibilityFlag, next_design_uid,
+};
+use crate::units::{DefaultUnitsPreferences, check_unit_system};
+
+/// The options of a new design.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewDesignOptions {
+    /// Direct or parametric.
+    pub design_type: DesignType,
+    /// The design intent of the new design.
+    pub intent: DesignIntent,
+    /// The units of new designs.
+    pub units: DefaultUnitsPreferences,
+}
+
+/// The intent of a new design under the out-of-box settings (registered in
+/// `UNCERTAIN.md`).
+pub const DEFAULT_NEW_DESIGN_INTENT: DesignIntent = DesignIntent::Hybrid;
+
+impl Default for NewDesignOptions {
+    fn default() -> Self {
+        Self {
+            design_type: DesignType::Parametric,
+            intent: DEFAULT_NEW_DESIGN_INTENT,
+            units: DefaultUnitsPreferences::default(),
+        }
+    }
+}
+
+/// A design.
+pub struct Design {
+    state: State,
+    seed: Seed,
+    journal: Vec<Transaction>,
+    redo: Vec<Transaction>,
+    computer: Box<dyn FeatureComputer>,
+    catalog: Box<dyn MessageCatalog>,
+    events: EventBus,
+}
+
+impl fmt::Debug for Design {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Design")
+            .field("uid", &self.state.uid)
+            .field("design_type", &self.state.design_type)
+            .field("entries", &self.state.entries.len())
+            .field("transactions", &self.journal.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Design {
+    fn default() -> Self {
+        Self::new(NewDesignOptions::default())
+    }
+}
+
+impl Design {
+    // =================================================================== creation
+
+    /// A new, empty design.
+    #[must_use]
+    pub fn new(options: NewDesignOptions) -> Self {
+        let seed = Seed {
+            design_type: options.design_type,
+            intent: options.intent,
+            has_experience: true,
+            unit_system: options.units.default_unit_system().api_value(),
+            distance_units: options.units.distance_display_units() as i32,
+            mass_units: options.units.mass_display_units() as i32,
+        };
+        Self::from_seed(seed)
+    }
+
+    /// A new, empty parametric design with the out-of-box settings.
+    #[must_use]
+    pub fn new_parametric() -> Self {
+        Self::new(NewDesignOptions::default())
+    }
+
+    /// A new, empty direct design with the out-of-box settings.
+    #[must_use]
+    pub fn new_direct() -> Self {
+        Self::new(NewDesignOptions {
+            design_type: DesignType::Direct,
+            ..NewDesignOptions::default()
+        })
+    }
+
+    fn from_seed(seed: Seed) -> Self {
+        let uid = next_design_uid();
+        Self {
+            state: State::new(uid, &seed),
+            seed,
+            journal: Vec::new(),
+            redo: Vec::new(),
+            computer: Box::new(DefaultComputer),
+            catalog: Box::new(DefaultCatalog),
+            events: EventBus::default(),
+        }
+    }
+
+    /// Rebuilds a design from its seed and history (the loader's path).
+    ///
+    /// # Errors
+    /// Code 2 when an operation of the history does not apply.
+    pub fn from_history(seed: Seed, journal: Vec<Transaction>) -> DesignResult<Self> {
+        Self::from_history_with(seed, journal, Box::new(DefaultComputer))
+    }
+
+    /// Rebuilds a design from its seed and history with a compute.
+    ///
+    /// # Errors
+    /// Code 2 when an operation of the history does not apply.
+    pub fn from_history_with(
+        seed: Seed,
+        journal: Vec<Transaction>,
+        computer: Box<dyn FeatureComputer>,
+    ) -> DesignResult<Self> {
+        let mut d = Self::from_seed(seed);
+        d.computer = computer;
+        d.journal = journal;
+        d.rebuild()?;
+        Ok(d)
+    }
+
+    /// The seed of the history.
+    #[must_use]
+    pub const fn seed(&self) -> &Seed {
+        &self.seed
+    }
+
+    /// The committed history, oldest first.
+    #[must_use]
+    pub fn history(&self) -> &[Transaction] {
+        &self.journal
+    }
+
+    /// Replaces the per-entry compute and recomputes everything.
+    pub fn set_computer(&mut self, computer: Box<dyn FeatureComputer>) {
+        self.computer = computer;
+        let mut events = Vec::new();
+        let _ = compute_all(&mut self.state, self.computer.as_mut(), &mut events);
+        self.events.deliver(&events);
+    }
+
+    /// Replaces the message catalog of health messages.
+    pub fn set_catalog(&mut self, catalog: Box<dyn MessageCatalog>) {
+        self.catalog = catalog;
+    }
+
+    /// The root component of the feature layer (read-only: every change goes through the
+    /// design so it is captured in the history).
+    #[must_use]
+    pub const fn root_component(&self) -> &Component {
+        &self.state.component
+    }
+
+    // =================================================================== transactions
+
+    /// Applies and records one transaction, then recomputes and delivers the events.
+    fn commit(&mut self, label: &str, undoable: bool, ops: Vec<Op>) -> DesignResult<()> {
+        let mut events = Vec::new();
+        for op in &ops {
+            match self.state.apply(op) {
+                Ok(ev) => events.extend(ev),
+                Err(e) => {
+                    self.rebuild()?;
+                    return Err(e);
+                }
+            }
+        }
+        if let Err(e) = compute_minimum(&mut self.state, self.computer.as_mut(), &mut events) {
+            self.rebuild()?;
+            return Err(e);
+        }
+        self.journal.push(Transaction {
+            label: label.to_owned(),
+            undoable,
+            ops,
+        });
+        if undoable {
+            self.redo.clear();
+        }
+        events.push(DesignEvent::TransactionCommitted {
+            label: label.to_owned(),
+        });
+        self.events.deliver(&events);
+        Ok(())
+    }
+
+    /// Rebuilds the state from the seed and the history: each transaction is applied and
+    /// followed by its recompute, exactly as when it was committed.
+    fn rebuild(&mut self) -> DesignResult<()> {
+        let mut state = State::new(self.state.uid, &self.seed);
+        let mut sink = Vec::new();
+        for t in &self.journal {
+            for op in &t.ops {
+                state.apply(op).map_err(|e| {
+                    DesignError::internal(format!(
+                        "history does not replay at '{}': {}",
+                        t.label,
+                        e.message()
+                    ))
+                })?;
+            }
+            compute_minimum(&mut state, self.computer.as_mut(), &mut sink).map_err(|e| {
+                DesignError::internal(format!("history recompute failed: {}", e.message()))
+            })?;
+            sink.clear();
+        }
+        self.state = state;
+        Ok(())
+    }
+
+    /// Undoes the latest undoable transaction. False when there is nothing to undo.
+    ///
+    /// # Errors
+    /// Code 2 when the remaining history does not replay.
+    pub fn undo(&mut self) -> DesignResult<bool> {
+        api(|| {
+            let Some(i) = self.journal.iter().rposition(|t| t.undoable) else {
+                return Ok(false);
+            };
+            let t = self.journal.remove(i);
+            self.rebuild()?;
+            let label = t.label.clone();
+            self.redo.push(t);
+            self.events.deliver(&[DesignEvent::Undone { label }]);
+            Ok(true)
+        })
+    }
+
+    /// Redoes the latest undone transaction. False when there is nothing to redo.
+    ///
+    /// # Errors
+    /// The transaction's own failure when it no longer applies.
+    pub fn redo(&mut self) -> DesignResult<bool> {
+        api(|| {
+            let Some(t) = self.redo.pop() else {
+                return Ok(false);
+            };
+            let label = t.label.clone();
+            let redo = std::mem::take(&mut self.redo);
+            let result = self.commit(&t.label, t.undoable, t.ops);
+            self.redo = redo;
+            result?;
+            self.events.deliver(&[DesignEvent::Redone { label }]);
+            Ok(true)
+        })
+    }
+
+    /// The undo labels of the undoable transactions, oldest first.
+    #[must_use]
+    pub fn undo_labels(&self) -> Vec<String> {
+        self.journal
+            .iter()
+            .filter(|t| t.undoable)
+            .map(|t| t.label.clone())
+            .collect()
+    }
+
+    // =================================================================== events
+
+    /// Subscribes a handler to every design event.
+    pub fn subscribe(&mut self, handler: impl FnMut(&DesignEvent) + 'static) -> SubscriptionId {
+        self.events.subscribe(Box::new(handler))
+    }
+
+    /// Removes a subscription; false when it was not subscribed.
+    pub fn unsubscribe(&mut self, id: SubscriptionId) -> bool {
+        self.events.unsubscribe(id)
+    }
+
+    pub(crate) fn deliver(&mut self, events: &[DesignEvent]) {
+        self.events.deliver(events);
+    }
+
+    // =================================================================== handle checks
+
+    fn entry_index(&self, key: EntryKey) -> DesignResult<u64> {
+        if key.design != self.state.uid {
+            return Err(DesignError::bad_call("the object belongs to another design"));
+        }
+        if self.state.entry(key.index).is_none() {
+            return Err(DesignError::bad_call("the timeline object no longer exists"));
+        }
+        Ok(key.index)
+    }
+
+    fn param_index(&self, key: ParamKey) -> DesignResult<u64> {
+        if key.design != self.state.uid {
+            return Err(DesignError::bad_call("the parameter belongs to another design"));
+        }
+        if self.state.params.record(key.index).is_none() {
+            return Err(DesignError::bad_call("the parameter no longer exists"));
+        }
+        Ok(key.index)
+    }
+
+    fn occurrence_index(&self, key: OccurrenceKey) -> DesignResult<u64> {
+        if key.design != self.state.uid {
+            return Err(DesignError::bad_call("the occurrence belongs to another design"));
+        }
+        if !self.state.occurrences.contains_key(&key.index) {
+            return Err(DesignError::bad_call("the occurrence no longer exists"));
+        }
+        Ok(key.index)
+    }
+
+    /// `Design.timeline` availability: a direct design has no timeline (code 3).
+    fn timeline_check(&self) -> DesignResult<()> {
+        if self.state.parametric() {
+            Ok(())
+        } else {
+            Err(DesignError::bad_call("the design is not parametric"))
+        }
+    }
+
+    // =================================================================== design type / intent
+
+    /// `designType`.
+    #[must_use]
+    pub fn design_type(&self) -> DesignType {
+        self.state.design_type
+    }
+
+    /// `designType` setter. Parametric to direct deletes the timeline and all history;
+    /// direct to parametric starts capturing (one base feature when the design has
+    /// bodies). Setting the current type changes nothing.
+    ///
+    /// # Errors
+    /// None in this model; the member reports success.
+    pub fn set_design_type(&mut self, design_type: DesignType) -> DesignResult<bool> {
+        api(|| {
+            if design_type == self.state.design_type {
+                return Ok(true);
+            }
+            self.commit(
+                "change design type",
+                true,
+                vec![Op::SetDesignType(design_type)],
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// `designIntent`: the stored intent, or Hybrid for a design without a
+    /// design-experience record.
+    #[must_use]
+    pub fn design_intent(&self) -> DesignIntent {
+        if self.state.has_experience {
+            self.state.intent
+        } else {
+            DesignIntent::Hybrid
+        }
+    }
+
+    /// `designIntent` setter: a value outside 0–2 is code 3; the current value is a no-op;
+    /// a change to Part from Assembly or Hybrid needs a design without child components
+    /// (code 3 otherwise). Part to Assembly keeps modeling enabled when the root
+    /// component has bodies; every other route into Assembly starts with modeling
+    /// disabled. One undo step.
+    ///
+    /// # Errors
+    /// Code 3 as above.
+    pub fn set_design_intent(&mut self, value: i32) -> DesignResult<bool> {
+        api(|| {
+            let target = DesignIntent::from_api(value).ok_or_else(|| {
+                DesignError::bad_call(format!("design intent value {value} out of range"))
+            })?;
+            if self.state.has_experience && target == self.state.intent {
+                return Ok(true);
+            }
+            if target == DesignIntent::Part && self.state.child_component_count() > 0 {
+                return Err(DesignError::bad_call(
+                    "a design with child components cannot become a part design",
+                ));
+            }
+            self.commit(target.label(), true, vec![Op::SetIntent(target)])?;
+            Ok(true)
+        })
+    }
+
+    /// `isModelingInAssemblyEnabled`.
+    ///
+    /// # Errors
+    /// Code 3 when the intent is not Assembly.
+    pub fn is_modeling_in_assembly_enabled(&self) -> DesignResult<bool> {
+        api(|| {
+            if self.design_intent() != DesignIntent::Assembly {
+                return Err(DesignError::bad_call(
+                    "modeling in an assembly applies to assembly designs only",
+                ));
+            }
+            Ok(self.state.modeling_in_assembly)
+        })
+    }
+
+    /// `isModelingInAssemblyEnabled` setter: one undo step, even for the current value.
+    ///
+    /// # Errors
+    /// Code 3 when the intent is not Assembly.
+    pub fn set_modeling_in_assembly_enabled(&mut self, on: bool) -> DesignResult<bool> {
+        api(|| {
+            if self.design_intent() != DesignIntent::Assembly {
+                return Err(DesignError::bad_call(
+                    "modeling in an assembly applies to assembly designs only",
+                ));
+            }
+            let label = if on {
+                "enable modeling in assembly"
+            } else {
+                "disable modeling in assembly"
+            };
+            self.commit(label, true, vec![Op::SetModelingInAssembly(on)])?;
+            Ok(true)
+        })
+    }
+
+    // =================================================================== units
+
+    /// `FusionUnitsManager.unitSystem` (API value).
+    #[must_use]
+    pub fn unit_system(&self) -> UnitSystem {
+        self.state.units.system()
+    }
+
+    /// `FusionUnitsManager.unitSystem` setter: out of range is code 3; selecting Custom
+    /// when the design has no custom system creates one first in its own undo step.
+    /// Setting the active value still runs the change.
+    ///
+    /// # Errors
+    /// Code 3 as above.
+    pub fn set_unit_system(&mut self, value: i32) -> DesignResult<bool> {
+        api(|| {
+            let system = check_unit_system(value, false)?;
+            if system == UnitSystem::Custom && !self.state.units.custom_defined() {
+                self.commit(
+                    "create custom unit system",
+                    true,
+                    vec![Op::CreateCustomUnitSystem],
+                )?;
+            }
+            self.commit("change units", true, vec![Op::SetUnitSystem(value)])?;
+            Ok(true)
+        })
+    }
+
+    /// `distanceDisplayUnits`.
+    #[must_use]
+    pub fn distance_display_units(&self) -> DistanceUnits {
+        self.state.units.distance()
+    }
+
+    /// `distanceDisplayUnits` setter; the unit system becomes Custom.
+    ///
+    /// # Errors
+    /// Code 3 for a value outside the enumeration.
+    pub fn set_distance_display_units(&mut self, value: i32) -> DesignResult<bool> {
+        api(|| {
+            DistanceUnits::from_api(value).ok_or_else(|| {
+                DesignError::bad_call(format!("distance unit value {value} out of range"))
+            })?;
+            self.commit("change units", true, vec![Op::SetDistanceUnits(value)])?;
+            Ok(true)
+        })
+    }
+
+    /// `massDisplayUnits`.
+    #[must_use]
+    pub fn mass_display_units(&self) -> MassUnits {
+        self.state.units.mass()
+    }
+
+    /// `massDisplayUnits` setter; the unit system becomes Custom.
+    ///
+    /// # Errors
+    /// Code 3 for a value outside the enumeration.
+    pub fn set_mass_display_units(&mut self, value: i32) -> DesignResult<bool> {
+        api(|| {
+            MassUnits::from_api(value).ok_or_else(|| {
+                DesignError::bad_call(format!("mass unit value {value} out of range"))
+            })?;
+            self.commit("change units", true, vec![Op::SetMassUnits(value)])?;
+            Ok(true)
+        })
+    }
+
+    /// The unit context expressions are read in.
+    #[must_use]
+    pub fn unit_context(&self) -> UnitContext {
+        self.state.units.context()
+    }
+
+    // =================================================================== visibility, ground
+
+    /// One object-visibility filter.
+    #[must_use]
+    pub fn is_visible(&self, flag: VisibilityFlag) -> bool {
+        self.state.visibility[flag.index()]
+    }
+
+    /// Sets one object-visibility filter.
+    ///
+    /// # Errors
+    /// None in this model.
+    pub fn set_visible(&mut self, flag: VisibilityFlag, on: bool) -> DesignResult<bool> {
+        api(|| {
+            self.commit("object visibility", false, vec![Op::SetVisibility(flag, on)])?;
+            Ok(true)
+        })
+    }
+
+    /// `isAllObjectsVisible`: true only when every filter is on.
+    #[must_use]
+    pub fn is_all_objects_visible(&self) -> bool {
+        self.state.visibility.iter().all(|v| *v)
+    }
+
+    /// `isAllObjectsVisible` setter: sets every filter to the value.
+    ///
+    /// # Errors
+    /// None in this model.
+    pub fn set_all_objects_visible(&mut self, on: bool) -> DesignResult<bool> {
+        api(|| {
+            self.commit("object visibility", false, vec![Op::SetAllVisible(on)])?;
+            Ok(true)
+        })
+    }
+
+    /// `isAdaptiveGroundPlane`.
+    #[must_use]
+    pub const fn is_adaptive_ground_plane(&self) -> bool {
+        self.state.adaptive_ground
+    }
+
+    /// `isAdaptiveGroundPlane` setter.
+    ///
+    /// # Errors
+    /// None in this model.
+    pub fn set_adaptive_ground_plane(&mut self, on: bool) -> DesignResult<bool> {
+        api(|| {
+            self.commit("ground plane", false, vec![Op::SetAdaptiveGround(on)])?;
+            Ok(true)
+        })
+    }
+
+    /// The ground plane's offset from its reference position (cm, positive toward the
+    /// geometry).
+    #[must_use]
+    pub const fn ground_plane_offset(&self) -> f64 {
+        self.state.ground_offset
+    }
+
+    /// `setGroundPlaneOffset`: moves the plane **relative** to its current position and
+    /// turns adaptive off.
+    ///
+    /// # Errors
+    /// Code 3 for a non-finite offset.
+    pub fn set_ground_plane_offset(&mut self, offset: f64) -> DesignResult<bool> {
+        api(|| {
+            if !offset.is_finite() {
+                return Err(DesignError::bad_call("the offset must be finite"));
+            }
+            self.commit("ground plane", false, vec![Op::OffsetGround(offset)])?;
+            Ok(true)
+        })
+    }
+
+    // =================================================================== content
+
+    /// Adds a feature of `class` with the class's initial parameter roles and the given
+    /// initial expressions (missing ones are `0`). The feature lands at the marker and is
+    /// live; in a direct design it has no timeline object and the result is `None`.
+    ///
+    /// # Errors
+    /// Code 3 when there are more expressions than roles or an expression does not fit
+    /// its role.
+    pub fn add_feature(
+        &mut self,
+        class: FeatureClass,
+        expressions: &[&str],
+    ) -> DesignResult<Option<EntryKey>> {
+        let roles: Vec<&str> = class.initial_parameter_roles().to_vec();
+        self.add_feature_with_roles(class, &roles, expressions)
+    }
+
+    /// Adds a feature with an explicit role list (the class's options decide which roles
+    /// exist).
+    ///
+    /// # Errors
+    /// As [`Design::add_feature`].
+    pub fn add_feature_with_roles(
+        &mut self,
+        class: FeatureClass,
+        roles: &[&str],
+        expressions: &[&str],
+    ) -> DesignResult<Option<EntryKey>> {
+        api(|| {
+            if expressions.len() > roles.len() {
+                return Err(DesignError::bad_call("more expressions than parameter roles"));
+            }
+            let parametric = self.state.parametric();
+            let before = self.state.next_index;
+            self.commit(
+                &format!("create {}", class.default_name()),
+                true,
+                vec![Op::AddFeature {
+                    class: class.index(),
+                    roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+                    expressions: expressions.iter().map(|e| (*e).to_owned()).collect(),
+                }],
+            )?;
+            if !parametric {
+                return Ok(None);
+            }
+            Ok(self
+                .state
+                .entries
+                .iter()
+                .find(|e| e.index >= before && matches!(e.data, EntryData::Feature { .. }))
+                .map(|e| self.state.entry_key(e.index)))
+        })
+    }
+
+    /// Adds a sketch at the marker.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design; code 3 for an empty explicit name.
+    pub fn add_sketch(&mut self, name: Option<&str>) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if name.is_some_and(str::is_empty) {
+                return Err(DesignError::bad_call("a sketch name must not be empty"));
+            }
+            let before = self.state.next_index;
+            self.commit(
+                "create sketch",
+                true,
+                vec![Op::AddSketch(name.map(str::to_owned))],
+            )?;
+            Ok(self.state.entry_key(before))
+        })
+    }
+
+    /// Adds a driving dimension to a sketch: a model parameter owned by the sketch.
+    ///
+    /// # Errors
+    /// Code 3 for a stale or non-sketch entry, or an expression that does not evaluate
+    /// to a length.
+    pub fn add_sketch_dimension(
+        &mut self,
+        sketch: EntryKey,
+        expression: &str,
+    ) -> DesignResult<ParamKey> {
+        api(|| {
+            let index = self.entry_index(sketch)?;
+            if !matches!(
+                self.state.entry(index).map(|e| &e.data),
+                Some(EntryData::Sketch { .. })
+            ) {
+                return Err(DesignError::bad_call("the entry is not a sketch"));
+            }
+            let before = self.state.next_index;
+            self.commit(
+                "add dimension",
+                true,
+                vec![Op::AddSketchDimension {
+                    sketch: index,
+                    expression: expression.to_owned(),
+                }],
+            )?;
+            Ok(self.state.param_key(before))
+        })
+    }
+
+    /// Creates an occurrence of a new child component at a placement. In a parametric
+    /// design the creation is a timeline entry.
+    ///
+    /// # Errors
+    /// Code 3 for a non-finite placement or an empty explicit name.
+    pub fn add_occurrence(
+        &mut self,
+        name: Option<&str>,
+        transform: Transform,
+    ) -> DesignResult<OccurrenceKey> {
+        api(|| {
+            if transform.iter().any(|v| !v.is_finite()) {
+                return Err(DesignError::bad_call("the placement must be finite"));
+            }
+            if name.is_some_and(str::is_empty) {
+                return Err(DesignError::bad_call("a component name must not be empty"));
+            }
+            let before = self.state.next_index;
+            self.commit(
+                "new component",
+                true,
+                vec![Op::AddOccurrence {
+                    name: name.map(str::to_owned),
+                    transform,
+                }],
+            )?;
+            Ok(self.state.occurrence_key(before))
+        })
+    }
+
+    /// Records that `consumer` consumes `supplier` (default bits [`DEP_GEOMETRY`]).
+    ///
+    /// # Errors
+    /// As [`Design::add_dependency_with_bits`].
+    pub fn add_dependency(&mut self, supplier: EntryKey, consumer: EntryKey) -> DesignResult<()> {
+        self.add_dependency_with_bits(supplier, consumer, DEP_GEOMETRY)
+    }
+
+    /// Records that `consumer` consumes `supplier` with these dependency bits. The
+    /// supplier must come first in the timeline, and the dependency must not close a
+    /// cycle.
+    ///
+    /// # Errors
+    /// Code 3 for stale handles, a group, zero bits, a supplier after the consumer, or a
+    /// cycle.
+    pub fn add_dependency_with_bits(
+        &mut self,
+        supplier: EntryKey,
+        consumer: EntryKey,
+        bits: u16,
+    ) -> DesignResult<()> {
+        api(|| {
+            let s = self.entry_index(supplier)?;
+            let c = self.entry_index(consumer)?;
+            if bits == 0 {
+                return Err(DesignError::bad_call("a dependency needs at least one bit"));
+            }
+            if self.state.entry(s).is_some_and(crate::state::Entry::is_group)
+                || self.state.entry(c).is_some_and(crate::state::Entry::is_group)
+            {
+                return Err(DesignError::bad_call("a timeline group has no dependencies"));
+            }
+            if would_cycle(&self.state, s, c) {
+                return Err(DesignError::bad_call("the dependency would form a cycle"));
+            }
+            if self.state.pos(s) > self.state.pos(c) {
+                return Err(DesignError::bad_call(
+                    "a consumed entry must come before its consumer",
+                ));
+            }
+            self.commit(
+                "add dependency",
+                true,
+                vec![Op::AddDependency {
+                    supplier: s,
+                    consumer: c,
+                    bits,
+                }],
+            )
+        })
+    }
+
+    // =================================================================== entry views
+
+    /// Every timeline node in timeline order (group nodes included).
+    #[must_use]
+    pub fn entries(&self) -> Vec<EntryKey> {
+        self.state
+            .entries
+            .iter()
+            .map(|e| self.state.entry_key(e.index))
+            .collect()
+    }
+
+    /// What an entry is.
+    #[must_use]
+    pub fn entry_kind(&self, key: EntryKey) -> Option<EntryKind> {
+        self.entry_index(key)
+            .ok()
+            .and_then(|i| self.state.entry(i))
+            .map(crate::state::Entry::kind)
+    }
+
+    /// The feature-layer feature behind a feature entry.
+    #[must_use]
+    pub fn feature_id(&self, key: EntryKey) -> Option<FeatureId> {
+        let i = self.entry_index(key).ok()?;
+        match self.state.entry(i)?.data {
+            EntryData::Feature { fid, .. } => Some(fid),
+            _ => None,
+        }
+    }
+
+    /// The model parameters an entry owns, in creation order.
+    #[must_use]
+    pub fn entry_parameters(&self, key: EntryKey) -> Vec<ParamKey> {
+        self.entry_index(key)
+            .map(|i| {
+                self.state
+                    .params
+                    .owned_by(i)
+                    .into_iter()
+                    .map(|p| self.state.param_key(p))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The parameter roles and values (internal units) of an entry at its last compute,
+    /// and how many times it was computed.
+    #[must_use]
+    pub fn computed_values(&self, key: EntryKey) -> Option<(Vec<(String, f64)>, u64)> {
+        let i = self.entry_index(key).ok()?;
+        self.state
+            .results
+            .get(&i)
+            .map(|r| (r.values.clone(), r.computations))
+    }
+
+    /// Whether the root component has bodies at the current marker.
+    #[must_use]
+    pub fn has_bodies(&self) -> bool {
+        self.state.has_bodies()
+    }
+
+    // =================================================================== timeline
+
+    /// `Timeline.count`: the represented items.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design.
+    pub fn timeline_count(&self) -> DesignResult<usize> {
+        api(|| {
+            self.timeline_check()?;
+            Ok(self.state.represented().len())
+        })
+    }
+
+    /// `Timeline.item(index)`: `None` out of range.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design.
+    pub fn timeline_item(&self, index: usize) -> DesignResult<Option<EntryKey>> {
+        api(|| {
+            self.timeline_check()?;
+            Ok(self
+                .state
+                .represented()
+                .get(index)
+                .map(|i| self.state.entry_key(*i)))
+        })
+    }
+
+    /// `Timeline.markerPosition`.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design.
+    pub fn marker_position(&self) -> DesignResult<usize> {
+        api(|| {
+            self.timeline_check()?;
+            Ok(self.state.marker_position())
+        })
+    }
+
+    /// `Timeline.markerPosition` setter: negative or above `count` is code 3; the current
+    /// position returns true without a change.
+    ///
+    /// # Errors
+    /// Code 3 as above, or in a direct design.
+    pub fn set_marker_position(&mut self, value: i64) -> DesignResult<bool> {
+        api(|| {
+            self.timeline_check()?;
+            if value < 0 {
+                return Err(DesignError::bad_call("the marker position is negative"));
+            }
+            let position = usize::try_from(value).unwrap_or(usize::MAX);
+            if position > self.state.represented().len() {
+                return Err(DesignError::bad_call("the marker position is past the end"));
+            }
+            if position == self.state.marker_position() {
+                return Ok(true);
+            }
+            let flat = self
+                .state
+                .flat_marker_for(position)
+                .ok_or_else(|| DesignError::internal("marker target not found"))?;
+            self.commit("roll timeline", true, vec![Op::SetMarker(flat)])?;
+            Ok(true)
+        })
+    }
+
+    fn step_marker(&mut self, to: Option<usize>) -> DesignResult<bool> {
+        let Some(to) = to else {
+            return Ok(false);
+        };
+        self.set_marker_position(i64::try_from(to).unwrap_or(i64::MAX))
+    }
+
+    /// `Timeline.moveToBeginning`.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design.
+    pub fn move_to_beginning(&mut self) -> DesignResult<bool> {
+        api(|| {
+            self.timeline_check()?;
+            self.step_marker(Some(0))
+        })
+    }
+
+    /// `Timeline.moveToEnd`.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design.
+    pub fn move_to_end(&mut self) -> DesignResult<bool> {
+        api(|| {
+            self.timeline_check()?;
+            let count = self.state.represented().len();
+            self.step_marker(Some(count))
+        })
+    }
+
+    /// `Timeline.movetoNextStep`: false at the end.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design.
+    pub fn move_to_next_step(&mut self) -> DesignResult<bool> {
+        api(|| {
+            self.timeline_check()?;
+            let p = self.state.marker_position();
+            let count = self.state.represented().len();
+            self.step_marker((p < count).then_some(p + 1))
+        })
+    }
+
+    /// `Timeline.moveToPreviousStep`: false at the beginning.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design.
+    pub fn move_to_previous_step(&mut self) -> DesignResult<bool> {
+        api(|| {
+            self.timeline_check()?;
+            let p = self.state.marker_position();
+            self.step_marker(p.checked_sub(1))
+        })
+    }
+
+    /// `Timeline.play`: steps the marker forward to the end, one item at a time.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design.
+    pub fn play(&mut self) -> DesignResult<bool> {
+        api(|| {
+            self.timeline_check()?;
+            while self.state.marker_position() < self.state.represented().len() {
+                self.move_to_next_step()?;
+            }
+            Ok(true)
+        })
+    }
+
+    /// `Timeline.deleteAllAfterMarker`.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design.
+    pub fn delete_all_after_marker(&mut self) -> DesignResult<bool> {
+        api(|| {
+            self.timeline_check()?;
+            let doomed: Vec<u64> = self.state.entries[self.state.marker..]
+                .iter()
+                .rev()
+                .map(|e| e.index)
+                .collect();
+            if doomed.is_empty() {
+                return Ok(true);
+            }
+            self.commit("delete", true, vec![Op::DeleteEntries(doomed)])?;
+            Ok(true)
+        })
+    }
+
+    // -------------------------------------------------------------- TimelineObject
+
+    /// `TimelineObject.index`: −1 when not represented.
+    ///
+    /// # Errors
+    /// Code 3 for a stale or foreign object.
+    pub fn entry_item_index(&self, key: EntryKey) -> DesignResult<i64> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            Ok(self.state.item_index(i))
+        })
+    }
+
+    /// `TimelineObject.isGroup`.
+    ///
+    /// # Errors
+    /// Code 3 for a stale or foreign object.
+    pub fn is_group(&self, key: EntryKey) -> DesignResult<bool> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            Ok(self.state.entry(i).is_some_and(crate::state::Entry::is_group))
+        })
+    }
+
+    /// `TimelineObject.isRolledBack`.
+    ///
+    /// # Errors
+    /// Code 3 for a stale or foreign object.
+    pub fn is_rolled_back(&self, key: EntryKey) -> DesignResult<bool> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            Ok(self.state.is_rolled_back(i))
+        })
+    }
+
+    /// `TimelineObject.isSuppressed`.
+    ///
+    /// # Errors
+    /// Code 3 for a stale or foreign object.
+    pub fn is_suppressed(&self, key: EntryKey) -> DesignResult<bool> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            Ok(self.state.entry(i).is_some_and(|e| e.suppressed))
+        })
+    }
+
+    /// `TimelineObject.isSuppressed` setter; a group's object suppresses every entry in
+    /// the group. The current state changes nothing.
+    ///
+    /// # Errors
+    /// Code 3 for a stale or foreign object.
+    pub fn set_entry_suppressed(&mut self, key: EntryKey, suppressed: bool) -> DesignResult<bool> {
+        self.set_suppressed(&[Entity::TimelineObject(key)], suppressed)
+    }
+
+    /// `TimelineObject.name` (shared with the entity).
+    ///
+    /// # Errors
+    /// Code 3 for a stale or foreign object.
+    pub fn entry_name(&self, key: EntryKey) -> DesignResult<String> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            Ok(self
+                .state
+                .entry(i)
+                .map(|e| self.state.entry_name(e))
+                .unwrap_or_default())
+        })
+    }
+
+    /// `TimelineObject.name` setter: renames the entry and its entity. A feature name
+    /// already in use is replaced by a unique one.
+    ///
+    /// # Errors
+    /// Code 3 for an empty name or a stale object.
+    pub fn set_entry_name(&mut self, key: EntryKey, name: &str) -> DesignResult<bool> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            if name.is_empty() {
+                return Err(DesignError::bad_call("a name must not be empty"));
+            }
+            self.commit("rename", true, vec![Op::RenameEntry(i, name.to_owned())])?;
+            Ok(true)
+        })
+    }
+
+    /// `TimelineObject.healthState`: Unknown for groups.
+    ///
+    /// # Errors
+    /// Code 3 for a stale or foreign object.
+    pub fn health_state(&self, key: EntryKey) -> DesignResult<HealthState> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            Ok(self.state.entry_health(i))
+        })
+    }
+
+    /// `TimelineObject.errorOrWarningMessage`.
+    ///
+    /// # Errors
+    /// Code 3 for a stale or foreign object.
+    pub fn error_or_warning_message(&self, key: EntryKey) -> DesignResult<String> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            let statuses = self
+                .state
+                .results
+                .get(&i)
+                .map(|r| r.statuses.clone())
+                .unwrap_or_default();
+            Ok(error_or_warning_message(
+                self.state.entry_health(i),
+                &statuses,
+                self.catalog.as_ref(),
+            ))
+        })
+    }
+
+    /// `TimelineObject.parentGroup`.
+    ///
+    /// # Errors
+    /// Code 3 for a stale or foreign object.
+    pub fn parent_group(&self, key: EntryKey) -> DesignResult<Option<EntryKey>> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            Ok(self
+                .state
+                .entry(i)
+                .and_then(|e| e.parent_group)
+                .map(|g| self.state.entry_key(g)))
+        })
+    }
+
+    /// `TimelineObject.rollTo(rollBefore)`: moves the marker just before or just after
+    /// the item.
+    ///
+    /// # Errors
+    /// Code 3 for an expanded group, an entry hidden in a collapsed group, or a stale
+    /// object.
+    pub fn roll_to(&mut self, key: EntryKey, before: bool) -> DesignResult<bool> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            if !self.state.is_represented(i) {
+                return Err(DesignError::bad_call(
+                    "the object is not shown in the timeline",
+                ));
+            }
+            let target = self
+                .state
+                .roll_target(i, before)
+                .ok_or_else(|| DesignError::internal("roll target not found"))?;
+            if target == self.state.marker {
+                return Ok(true);
+            }
+            self.commit("roll timeline", true, vec![Op::SetMarker(target)])?;
+            Ok(true)
+        })
+    }
+
+    /// `TimelineObject.canReorder(beforeIndex)`: −1 is the end.
+    ///
+    /// # Errors
+    /// Code 3 for an expanded group or a stale object.
+    pub fn can_reorder(&self, key: EntryKey, before_index: i64) -> DesignResult<bool> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            self.reorder_check(i, before_index).map(|t| t.is_some())
+        })
+    }
+
+    /// The reorder target when the move is legal: `Some(None)` for the end.
+    fn reorder_check(&self, index: u64, before_index: i64) -> DesignResult<Option<Option<usize>>> {
+        if !self.state.is_represented(index) {
+            return Err(DesignError::bad_call(
+                "the object is not shown in the timeline",
+            ));
+        }
+        let count = self.state.represented().len();
+        let Some((lower, upper)) = self.state.reorder_window(index) else {
+            return Ok(None);
+        };
+        let before = match before_index {
+            -1 => count,
+            b if b < -1 => return Ok(None),
+            b => usize::try_from(b).unwrap_or(usize::MAX),
+        };
+        if before > count || before < lower || before > upper {
+            return Ok(None);
+        }
+        Ok(Some((before < count).then_some(before)))
+    }
+
+    /// `TimelineObject.reorder(beforeIndex)`: false when the dependencies forbid the move.
+    ///
+    /// # Errors
+    /// Code 3 for an expanded group or a stale object.
+    pub fn reorder(&mut self, key: EntryKey, before_index: i64) -> DesignResult<bool> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            let Some(target) = self.reorder_check(i, before_index)? else {
+                return Ok(false);
+            };
+            let before = self.state.reorder_target(target);
+            self.commit("reorder", true, vec![Op::Reorder { entry: i, before }])?;
+            Ok(true)
+        })
+    }
+
+    /// `TimelineObject.isDeletable`: false for an entry hidden in a collapsed group, a
+    /// snapshot, a group's own object and an entry other entries consume.
+    ///
+    /// # Errors
+    /// Code 3 for a stale or foreign object.
+    pub fn is_deletable(&self, key: EntryKey) -> DesignResult<bool> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            Ok(self.deletable(i))
+        })
+    }
+
+    fn deletable(&self, index: u64) -> bool {
+        let Some(e) = self.state.entry(index) else {
+            return false;
+        };
+        if matches!(e.data, EntryData::Snapshot { .. } | EntryData::Group { .. }) {
+            return false;
+        }
+        if !self.state.is_represented(index) {
+            return false;
+        }
+        self.state.consumers_of(index).is_empty()
+    }
+
+    /// `TimelineObject.deleteObject`: false without an error when the object is not
+    /// deletable.
+    ///
+    /// # Errors
+    /// Code 3 for a stale or foreign object.
+    pub fn delete_object(&mut self, key: EntryKey) -> DesignResult<bool> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            if !self.deletable(i) {
+                return Ok(false);
+            }
+            self.commit("delete", true, vec![Op::DeleteEntries(vec![i])])?;
+            Ok(true)
+        })
+    }
+
+    /// The edit gate of timeline-based objects (§2.4): the marker is never moved here.
+    /// A suppressed entry is code 3; an object without a timeline entry (or in a direct
+    /// design) is code 2; an entry the marker does not roll back is code 3. "Rolled
+    /// back" means the marker is anywhere before the entry.
+    ///
+    /// # Errors
+    /// As above.
+    pub fn edit_gate(&self, key: EntryKey) -> DesignResult<()> {
+        api(|| {
+            if key.design != self.state.uid || !self.state.parametric() {
+                return Err(DesignError::internal("the object has no timeline entry"));
+            }
+            let Some(e) = self.state.entry(key.index) else {
+                return Err(DesignError::internal("the object has no timeline entry"));
+            };
+            if e.suppressed {
+                return Err(DesignError::bad_call("the object is suppressed"));
+            }
+            if !self.state.is_rolled_back(key.index) {
+                return Err(DesignError::bad_call(
+                    "roll the timeline back before the object to edit it",
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    // -------------------------------------------------------------- groups
+
+    /// `TimelineGroups.count`.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design.
+    pub fn timeline_groups_count(&self) -> DesignResult<usize> {
+        api(|| {
+            self.timeline_check()?;
+            Ok(self.state.groups().len())
+        })
+    }
+
+    /// `TimelineGroups.item(index)`, in creation order; `None` out of range.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design.
+    pub fn timeline_group(&self, index: usize) -> DesignResult<Option<EntryKey>> {
+        api(|| {
+            self.timeline_check()?;
+            Ok(self
+                .state
+                .groups()
+                .get(index)
+                .map(|g| self.state.entry_key(*g)))
+        })
+    }
+
+    /// `TimelineGroups.itemByName`: every group with the name (an empty array when none
+    /// matches; an empty name is a plain miss).
+    ///
+    /// # Errors
+    /// Code 3 for a null name or in a direct design.
+    pub fn timeline_groups_by_name(&self, name: Option<&str>) -> DesignResult<Vec<EntryKey>> {
+        api(|| {
+            self.timeline_check()?;
+            let name = name.ok_or_else(|| DesignError::bad_call("invalid argument name"))?;
+            Ok(self
+                .state
+                .groups()
+                .into_iter()
+                .filter(|g| {
+                    self.state
+                        .entry(*g)
+                        .is_some_and(|e| self.state.entry_name(e) == name)
+                })
+                .map(|g| self.state.entry_key(g))
+                .collect())
+        })
+    }
+
+    /// `TimelineGroups.add(startIndex, endIndex)`: groups the items from start to end
+    /// (inclusive). Check order: a negative start or an end before the start is code 3; an
+    /// index with no item, or an item that is a group, is code 2; then the request needs
+    /// every collected item live (not rolled back) and at least two items (code 3). An
+    /// existing group in the range is not checked; an item already in a group keeps its
+    /// group. The new group is collapsed.
+    ///
+    /// # Errors
+    /// As above; code 3 in a direct design.
+    pub fn add_timeline_group(&mut self, start: i64, end: i64) -> DesignResult<EntryKey> {
+        api(|| {
+            if start < 0 {
+                return Err(DesignError::bad_call("startIndex is negative"));
+            }
+            if end < start {
+                return Err(DesignError::bad_call("endIndex is before startIndex"));
+            }
+            self.timeline_check()?;
+            let items = self.state.represented();
+            let mut collected = Vec::new();
+            for k in start..=end {
+                let item = usize::try_from(k)
+                    .ok()
+                    .and_then(|k| items.get(k).copied())
+                    .ok_or_else(|| DesignError::internal("no timeline entry at the index"))?;
+                if self.state.entry(item).is_some_and(crate::state::Entry::is_group) {
+                    return Err(DesignError::internal(
+                        "the timeline entry is not a design feature",
+                    ));
+                }
+                collected.push(item);
+            }
+            if collected.is_empty() {
+                return Err(DesignError::internal("nothing to group"));
+            }
+            if collected.iter().any(|i| self.state.is_rolled_back(*i)) {
+                return Err(DesignError::bad_call(
+                    "cannot group features that are rolled back",
+                ));
+            }
+            if collected.len() < 2 {
+                return Err(DesignError::bad_call("a group needs at least two features"));
+            }
+            let before = self.state.next_index;
+            self.commit("create group", true, vec![Op::AddGroup(collected)])?;
+            Ok(self.state.entry_key(before))
+        })
+    }
+
+    fn group_index(&self, key: EntryKey) -> DesignResult<u64> {
+        let i = self.entry_index(key)?;
+        if !self.state.entry(i).is_some_and(crate::state::Entry::is_group) {
+            return Err(DesignError::bad_call("the object is not a timeline group"));
+        }
+        Ok(i)
+    }
+
+    fn group_data(&self, index: u64) -> (Vec<u64>, bool) {
+        match self.state.entry(index).map(|e| &e.data) {
+            Some(EntryData::Group {
+                members, collapsed, ..
+            }) => (members.clone(), *collapsed),
+            _ => (Vec::new(), false),
+        }
+    }
+
+    /// `TimelineGroup.isCollapsed`.
+    ///
+    /// # Errors
+    /// Code 3 for a stale group.
+    pub fn is_collapsed(&self, key: EntryKey) -> DesignResult<bool> {
+        api(|| {
+            let g = self.group_index(key)?;
+            Ok(self.group_data(g).1)
+        })
+    }
+
+    /// `TimelineGroup.isCollapsed` setter: the current state returns true without a
+    /// transaction.
+    ///
+    /// # Errors
+    /// Code 3 for a stale group.
+    pub fn set_collapsed(&mut self, key: EntryKey, collapsed: bool) -> DesignResult<bool> {
+        api(|| {
+            let g = self.group_index(key)?;
+            if self.group_data(g).1 == collapsed {
+                return Ok(true);
+            }
+            let label = if collapsed {
+                "collapse group"
+            } else {
+                "expand group"
+            };
+            self.commit(label, true, vec![Op::SetGroupCollapsed(g, collapsed)])?;
+            Ok(true)
+        })
+    }
+
+    /// `TimelineGroup.count`: the entries the group collected.
+    ///
+    /// # Errors
+    /// Code 3 for a stale group.
+    pub fn group_count(&self, key: EntryKey) -> DesignResult<usize> {
+        api(|| {
+            let g = self.group_index(key)?;
+            Ok(self.group_data(g).0.len())
+        })
+    }
+
+    /// `TimelineGroup.item(index)`; `None` out of range.
+    ///
+    /// # Errors
+    /// Code 3 for a stale group.
+    pub fn group_item(&self, key: EntryKey, index: usize) -> DesignResult<Option<EntryKey>> {
+        api(|| {
+            let g = self.group_index(key)?;
+            Ok(self
+                .group_data(g)
+                .0
+                .get(index)
+                .map(|m| self.state.entry_key(*m)))
+        })
+    }
+
+    /// `TimelineGroup.deleteMe(deleteGroupAndContents)`: only a collapsed group can be
+    /// deleted. True deletes the group and its contents in one request; false removes the
+    /// group and leaves the contents, ungrouped, in place.
+    ///
+    /// # Errors
+    /// Code 2 for an expanded group; code 3 for a stale group.
+    pub fn delete_group(&mut self, key: EntryKey, contents: bool) -> DesignResult<bool> {
+        api(|| {
+            let g = self.group_index(key)?;
+            let (members, collapsed) = self.group_data(g);
+            if !collapsed {
+                return Err(DesignError::internal("only a collapsed group can be deleted"));
+            }
+            if contents {
+                let mut doomed: Vec<u64> = members
+                    .into_iter()
+                    .filter(|m| self.state.entry(*m).is_some())
+                    .collect();
+                doomed.push(g);
+                self.commit("delete", true, vec![Op::DeleteEntries(doomed)])?;
+            } else {
+                self.commit("ungroup", true, vec![Op::Ungroup(g)])?;
+            }
+            Ok(true)
+        })
+    }
+
+    // -------------------------------------------------------------- snapshots
+
+    /// `Snapshots.hasPendingSnapshot`: there are position changes to capture.
+    #[must_use]
+    pub fn has_pending_snapshot(&self) -> bool {
+        self.state.parametric() && self.state.has_pending()
+    }
+
+    /// `Snapshots.add`: captures the pending position changes in a snapshot entry at
+    /// the marker.
+    ///
+    /// # Errors
+    /// Code 3 without a pending change or in a direct design.
+    pub fn add_snapshot(&mut self) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if !self.state.has_pending() {
+                return Err(DesignError::bad_call("there are no position changes to capture"));
+            }
+            let before = self.state.next_index;
+            self.commit("snapshot", true, vec![Op::AddSnapshot])?;
+            Ok(self.state.entry_key(before))
+        })
+    }
+
+    /// `Snapshots.revertPendingSnapshot`: discards the pending position changes.
+    ///
+    /// # Errors
+    /// Code 3 without a pending change.
+    pub fn revert_pending_snapshot(&mut self) -> DesignResult<bool> {
+        api(|| {
+            if !self.has_pending_snapshot() {
+                return Err(DesignError::bad_call("there are no position changes to revert"));
+            }
+            self.commit("revert positions", true, vec![Op::RevertPendingSnapshot])?;
+            Ok(true)
+        })
+    }
+
+    /// `Snapshot.deleteMe`.
+    ///
+    /// # Errors
+    /// Code 3 for a stale object or an entry that is not a snapshot.
+    pub fn delete_snapshot(&mut self, key: EntryKey) -> DesignResult<bool> {
+        api(|| {
+            let i = self.entry_index(key)?;
+            if !matches!(
+                self.state.entry(i).map(|e| &e.data),
+                Some(EntryData::Snapshot { .. })
+            ) {
+                return Err(DesignError::bad_call("the object is not a snapshot"));
+            }
+            self.commit("delete snapshot", true, vec![Op::DeleteEntries(vec![i])])?;
+            Ok(true)
+        })
+    }
+
+    // -------------------------------------------------------------- occurrences
+
+    /// The occurrences that exist at the current marker, in creation order.
+    #[must_use]
+    pub fn occurrences(&self) -> Vec<OccurrenceKey> {
+        self.state
+            .occurrences
+            .keys()
+            .filter(|i| self.state.occurrence_live(**i))
+            .map(|i| self.state.occurrence_key(*i))
+            .collect()
+    }
+
+    /// The occurrence's name (`<component>:1`).
+    ///
+    /// # Errors
+    /// Code 3 for a stale or foreign occurrence.
+    pub fn occurrence_name(&self, key: OccurrenceKey) -> DesignResult<String> {
+        api(|| {
+            let i = self.occurrence_index(key)?;
+            Ok(format!("{}:1", self.state.occurrences[&i].component_name))
+        })
+    }
+
+    /// The occurrence's placement: a pending move, or the placement the live snapshots
+    /// give.
+    ///
+    /// # Errors
+    /// Code 3 for a stale or foreign occurrence.
+    pub fn occurrence_transform(&self, key: OccurrenceKey) -> DesignResult<Transform> {
+        api(|| {
+            let i = self.occurrence_index(key)?;
+            let o = &self.state.occurrences[&i];
+            Ok(o.pending
+                .or_else(|| self.state.computed_transform(i))
+                .unwrap_or(o.base))
+        })
+    }
+
+    /// Moves an occurrence. In a parametric design the move is pending until a snapshot
+    /// captures it.
+    ///
+    /// # Errors
+    /// Code 3 for a stale occurrence, one the marker rolls back, or a non-finite
+    /// placement.
+    pub fn set_occurrence_transform(
+        &mut self,
+        key: OccurrenceKey,
+        transform: Transform,
+    ) -> DesignResult<bool> {
+        api(|| {
+            let i = self.occurrence_index(key)?;
+            if transform.iter().any(|v| !v.is_finite()) {
+                return Err(DesignError::bad_call("the placement must be finite"));
+            }
+            if !self.state.occurrence_live(i) {
+                return Err(DesignError::bad_call("the occurrence is rolled back"));
+            }
+            self.commit(
+                "move",
+                true,
+                vec![Op::SetOccurrenceTransform(i, transform)],
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// `isLightBulbOn` of an occurrence or a sketch.
+    ///
+    /// # Errors
+    /// Code 3 for an entity without a light bulb.
+    pub fn is_light_bulb_on(&self, entity: Entity) -> DesignResult<bool> {
+        api(|| {
+            let target = self.bulb_target(entity)?;
+            self.state
+                .bulb(target)
+                .ok_or_else(|| DesignError::bad_call("the entity has no light bulb"))
+        })
+    }
+
+    fn bulb_target(&self, entity: Entity) -> DesignResult<BulbTarget> {
+        match entity {
+            Entity::Occurrence(o) => Ok(BulbTarget::Occurrence(self.occurrence_index(o)?)),
+            Entity::TimelineObject(k) | Entity::Feature(k) => {
+                let i = self.entry_index(k)?;
+                match self.state.entry(i).map(|e| &e.data) {
+                    Some(EntryData::Sketch { .. }) => Ok(BulbTarget::Sketch(i)),
+                    _ => Err(DesignError::bad_call("the entity has no light bulb")),
+                }
+            }
+            Entity::Parameter(_) => Err(DesignError::bad_call("the entity has no light bulb")),
+        }
+    }
+
+    /// `Design.setLightBulbOn(entities, on)`: all-or-nothing (any entity without a light
+    /// bulb or from another design changes nothing), entities already in the state are
+    /// skipped, one undo step for the rest.
+    ///
+    /// # Errors
+    /// Code 3 as above.
+    pub fn set_light_bulb_on(&mut self, entities: &[Entity], on: bool) -> DesignResult<bool> {
+        api(|| {
+            let mut items = Vec::new();
+            for e in entities {
+                let t = self.bulb_target(*e)?;
+                if self.state.bulb(t) != Some(on) && !items.iter().any(|(x, _)| *x == t) {
+                    items.push((t, on));
+                }
+            }
+            if items.is_empty() {
+                return Ok(true);
+            }
+            self.commit("change visibility", true, vec![Op::SetLightBulbs(items)])?;
+            Ok(true)
+        })
+    }
+
+    /// `Design.setSuppressed(entities, suppressed)`: features, timeline objects (a group
+    /// suppresses every entry in it) and occurrences (through the entry that created
+    /// them); parametric only; all-or-nothing; unchanged entities are skipped; one
+    /// recompute.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design or for an entity that cannot be suppressed.
+    pub fn set_suppressed(&mut self, entities: &[Entity], suppressed: bool) -> DesignResult<bool> {
+        api(|| {
+            if !self.state.parametric() {
+                return Err(DesignError::bad_call("suppression needs a parametric design"));
+            }
+            let mut targets: Vec<u64> = Vec::new();
+            for e in entities {
+                let entries = match e {
+                    Entity::TimelineObject(k) | Entity::Feature(k) => {
+                        let i = self.entry_index(*k)?;
+                        match self.state.entry(i).map(|e| &e.data) {
+                            Some(EntryData::Group { members, .. }) => members.clone(),
+                            _ => vec![i],
+                        }
+                    }
+                    Entity::Occurrence(o) => {
+                        let i = self.occurrence_index(*o)?;
+                        vec![self.state.occurrences[&i].entry.ok_or_else(|| {
+                            DesignError::bad_call("the occurrence has no timeline entry")
+                        })?]
+                    }
+                    Entity::Parameter(_) => {
+                        return Err(DesignError::bad_call("a parameter cannot be suppressed"));
+                    }
+                };
+                for t in entries {
+                    if self.state.entry(t).is_some_and(|e| e.suppressed != suppressed)
+                        && !targets.contains(&t)
+                    {
+                        targets.push(t);
+                    }
+                }
+            }
+            if targets.is_empty() {
+                return Ok(true);
+            }
+            let label = if suppressed { "suppress" } else { "unsuppress" };
+            self.commit(label, true, vec![Op::SetSuppressed(targets, suppressed)])?;
+            Ok(true)
+        })
+    }
+
+    // =================================================================== compute
+
+    /// `Design.computeAll`: recomputes the whole design. True when the compute finished;
+    /// it says nothing about the entries' health.
+    ///
+    /// # Errors
+    /// Code 3 when the dependencies form a cycle.
+    pub fn compute_all(&mut self) -> DesignResult<bool> {
+        api(|| {
+            let mut events = Vec::new();
+            let r = compute_all(&mut self.state, self.computer.as_mut(), &mut events);
+            self.events.deliver(&events);
+            r
+        })
+    }
+
+    /// `Design.findEntityByToken`: the entries whose feature carries the token.
+    ///
+    /// # Errors
+    /// Code 3 for a null or empty token.
+    pub fn find_entity_by_token(&self, token: Option<&str>) -> DesignResult<Vec<EntryKey>> {
+        api(|| {
+            let token = token
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| DesignError::bad_call("invalid argument entityToken"))?;
+            Ok(self
+                .state
+                .entries
+                .iter()
+                .filter(|e| match e.data {
+                    EntryData::Feature { fid, .. } => self
+                        .state
+                        .component
+                        .feature(fid)
+                        .is_some_and(|f| f.entity_token() == token),
+                    _ => false,
+                })
+                .map(|e| self.state.entry_key(e.index))
+                .collect())
+        })
+    }
+
+    /// The entity token of a feature entry.
+    #[must_use]
+    pub fn entity_token(&self, key: EntryKey) -> Option<String> {
+        let fid = self.feature_id(key)?;
+        self.state
+            .component
+            .feature(fid)
+            .map(|f| f.entity_token().to_owned())
+    }
+
+    // =================================================================== parameters
+
+    fn params(&self) -> &ParamStore {
+        &self.state.params
+    }
+
+    /// `Design.userParameters`, in creation order.
+    #[must_use]
+    pub fn user_parameters(&self) -> Vec<ParamKey> {
+        self.params()
+            .indices()
+            .filter(|i| matches!(self.params().record(*i).map(|r| &r.owner), Some(ParamOwner::User)))
+            .map(|i| self.state.param_key(i))
+            .collect()
+    }
+
+    /// The model parameters of the root component, in creation order.
+    #[must_use]
+    pub fn model_parameters(&self) -> Vec<ParamKey> {
+        self.params()
+            .indices()
+            .filter(|i| {
+                matches!(
+                    self.params().record(*i).map(|r| &r.owner),
+                    Some(ParamOwner::Model { .. })
+                )
+            })
+            .map(|i| self.state.param_key(i))
+            .collect()
+    }
+
+    /// `Design.allParameters`: user and model parameters, in creation order.
+    #[must_use]
+    pub fn all_parameters(&self) -> Vec<ParamKey> {
+        self.params()
+            .indices()
+            .map(|i| self.state.param_key(i))
+            .collect()
+    }
+
+    fn by_name(&self, name: Option<&str>, user: bool) -> DesignResult<Option<ParamKey>> {
+        let name = name
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| DesignError::bad_call("invalid argument name"))?;
+        Ok(self
+            .params()
+            .index_by_name(name)
+            .filter(|i| {
+                matches!(self.params().record(*i).map(|r| &r.owner), Some(ParamOwner::User)) == user
+            })
+            .map(|i| self.state.param_key(i)))
+    }
+
+    /// `UserParameters.itemByName`.
+    ///
+    /// # Errors
+    /// Code 3 for a null or empty name.
+    pub fn user_parameter_by_name(&self, name: Option<&str>) -> DesignResult<Option<ParamKey>> {
+        api(|| self.by_name(name, true))
+    }
+
+    /// `ModelParameters.itemByName`.
+    ///
+    /// # Errors
+    /// Code 3 for a null or empty name.
+    pub fn model_parameter_by_name(&self, name: Option<&str>) -> DesignResult<Option<ParamKey>> {
+        api(|| self.by_name(name, false))
+    }
+
+    /// `UserParameters.add(name, value, units, comment)`: a real value is in the internal
+    /// unit of the unit's type; a string is standardized as an expression with bare
+    /// numbers in `units` (the default length unit when `units` is empty); `""` makes a
+    /// unitless parameter and `Text` a text parameter. The name allocation consumes one
+    /// parameter number.
+    ///
+    /// # Errors
+    /// Code 3 for a boolean value, an invalid or duplicate name, a bad unit, or an
+    /// expression that does not standardize or does not fit the unit.
+    pub fn add_user_parameter(
+        &mut self,
+        name: &str,
+        value: &ValueInput,
+        units: &str,
+        comment: &str,
+    ) -> DesignResult<ParamKey> {
+        api(|| {
+            if !is_valid_parameter_name(name) {
+                return Err(DesignError::bad_call("invalid parameter name"));
+            }
+            if self.params().index_by_name(name).is_some() {
+                return Err(DesignError::bad_call("parameter name already used"));
+            }
+            let source = match value {
+                ValueInput::Boolean(_) => {
+                    return Err(DesignError::bad_call("a boolean value is not supported"));
+                }
+                ValueInput::Real(v) => UserParamSource::Value(*v),
+                ValueInput::Expression(text) => {
+                    let std_units = if units.is_empty() {
+                        DEFAULT_DISTANCE
+                    } else {
+                        units
+                    };
+                    let standardized = cw_expr::standardize_expression(
+                        text,
+                        std_units,
+                        &self.state.units.context(),
+                        self.params().table(),
+                    )
+                    .map_err(|e| DesignError::bad_call(e.to_string()))?;
+                    UserParamSource::Expression(standardized)
+                }
+            };
+            // Dry run, so the request's failure is reported without a history rebuild.
+            let mut probe = self.params().clone();
+            probe
+                .add_user(u64::MAX, 0, name, &source, units, comment)
+                .map_err(|e| request_error(&e))?;
+            let before = self.state.next_index;
+            self.commit(
+                "add parameter",
+                true,
+                vec![Op::AddUserParameter {
+                    name: name.to_owned(),
+                    source,
+                    unit: units.to_owned(),
+                    comment: comment.to_owned(),
+                }],
+            )?;
+            Ok(self.state.param_key(before))
+        })
+    }
+
+    /// Commits a single-parameter edit after a dry run that reports the setter's code.
+    fn edit_parameter(&mut self, index: u64, edit: ParamEdit, label: &str) -> DesignResult<bool> {
+        let mut probe = self.params().clone();
+        probe
+            .modify(&[(index, edit.clone())])
+            .map_err(|e| setter_error(&e))?;
+        self.commit(label, true, vec![Op::ModifyParameters(vec![(index, edit)])])?;
+        Ok(true)
+    }
+
+    /// `Parameter.name`.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn parameter_name(&self, key: ParamKey) -> DesignResult<String> {
+        api(|| {
+            let i = self.param_index(key)?;
+            Ok(self.params().param(i).map(|p| p.name().to_owned()).unwrap_or_default())
+        })
+    }
+
+    /// `Parameter.name` setter: unique among all parameters of the design; references
+    /// follow the rename.
+    ///
+    /// # Errors
+    /// Code 3 for an invalid or duplicate name.
+    pub fn set_parameter_name(&mut self, key: ParamKey, name: &str) -> DesignResult<bool> {
+        api(|| {
+            let i = self.param_index(key)?;
+            let mut probe = self.params().clone();
+            probe.rename(i, name).map_err(|e| setter_error(&e))?;
+            self.commit(
+                "rename parameter",
+                true,
+                vec![Op::RenameParameter(i, name.to_owned())],
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// `Parameter.expression`.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn parameter_expression(&self, key: ParamKey) -> DesignResult<String> {
+        api(|| {
+            let i = self.param_index(key)?;
+            Ok(self
+                .params()
+                .param(i)
+                .map(|p| p.expression().to_owned())
+                .unwrap_or_default())
+        })
+    }
+
+    /// `Parameter.expression` setter: bare numbers take the design's default unit of the
+    /// parameter's unit type; dependents recompute.
+    ///
+    /// # Errors
+    /// Code 200 for a cyclic reference, 6 for another expression failure, 3 for a stale
+    /// parameter.
+    pub fn set_parameter_expression(&mut self, key: ParamKey, expression: &str) -> DesignResult<bool> {
+        api(|| {
+            let i = self.param_index(key)?;
+            self.edit_parameter(i, ParamEdit::Expression(expression.to_owned()), "edit parameter")
+        })
+    }
+
+    /// `Parameter.value` (internal units).
+    ///
+    /// # Errors
+    /// Code 3 for a text or stale parameter.
+    pub fn parameter_value(&self, key: ParamKey) -> DesignResult<f64> {
+        api(|| {
+            let i = self.param_index(key)?;
+            self.params()
+                .value(i)
+                .ok_or_else(|| DesignError::bad_call("a text parameter has no numeric value"))
+        })
+    }
+
+    /// `Parameter.value` setter: the expression becomes the value in the parameter's unit.
+    ///
+    /// # Errors
+    /// Code 3 for a text parameter, a non-finite value or a stale parameter.
+    pub fn set_parameter_value(&mut self, key: ParamKey, value: f64) -> DesignResult<bool> {
+        api(|| {
+            let i = self.param_index(key)?;
+            if !value.is_finite() {
+                return Err(DesignError::bad_call("the value must be finite"));
+            }
+            self.edit_parameter(i, ParamEdit::Value(value), "edit parameter")
+        })
+    }
+
+    /// `Parameter.textValue`: the plain text of a text parameter.
+    ///
+    /// # Errors
+    /// Code 3 for a numeric or stale parameter.
+    pub fn parameter_text_value(&self, key: ParamKey) -> DesignResult<String> {
+        api(|| {
+            let i = self.param_index(key)?;
+            let id = self.params().record(i).map(|r| r.table_id).unwrap_or(u32::MAX);
+            self.params()
+                .table()
+                .text_value(id)
+                .map(str::to_owned)
+                .map_err(|e| DesignError::bad_call(e.to_string()))
+        })
+    }
+
+    /// `Parameter.textValue` setter: the expression becomes the quoted literal.
+    ///
+    /// # Errors
+    /// Code 3 for a numeric or stale parameter.
+    pub fn set_parameter_text_value(&mut self, key: ParamKey, text: &str) -> DesignResult<bool> {
+        api(|| {
+            let i = self.param_index(key)?;
+            self.edit_parameter(i, ParamEdit::Text(text.to_owned()), "edit parameter")
+        })
+    }
+
+    /// `Parameter.unit`: empty for a unitless parameter.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn parameter_unit(&self, key: ParamKey) -> DesignResult<String> {
+        api(|| {
+            let i = self.param_index(key)?;
+            Ok(self.params().param(i).map(|p| p.unit_text().to_owned()).unwrap_or_default())
+        })
+    }
+
+    /// `Parameter.valueType`.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn parameter_value_type(&self, key: ParamKey) -> DesignResult<ParameterValueType> {
+        api(|| {
+            let i = self.param_index(key)?;
+            Ok(if self.params().param(i).is_some_and(is_text) {
+                ParameterValueType::Text
+            } else {
+                ParameterValueType::Numeric
+            })
+        })
+    }
+
+    /// `Parameter.comment`.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn parameter_comment(&self, key: ParamKey) -> DesignResult<String> {
+        api(|| {
+            let i = self.param_index(key)?;
+            Ok(self.params().param(i).map(|p| p.comment().to_owned()).unwrap_or_default())
+        })
+    }
+
+    /// `Parameter.comment` setter.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn set_parameter_comment(&mut self, key: ParamKey, comment: &str) -> DesignResult<bool> {
+        api(|| {
+            let i = self.param_index(key)?;
+            self.commit(
+                "edit parameter",
+                true,
+                vec![Op::SetParameterComment(i, comment.to_owned())],
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// `Parameter.isFavorite`.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn parameter_is_favorite(&self, key: ParamKey) -> DesignResult<bool> {
+        api(|| {
+            let i = self.param_index(key)?;
+            Ok(self.params().param(i).is_some_and(cw_expr::Parameter::is_favorite))
+        })
+    }
+
+    /// `Parameter.isFavorite` setter.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn set_parameter_favorite(&mut self, key: ParamKey, favorite: bool) -> DesignResult<bool> {
+        api(|| {
+            let i = self.param_index(key)?;
+            self.commit(
+                "edit parameter",
+                true,
+                vec![Op::SetParameterFavorite(i, favorite)],
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// Whether a configuration table drives the parameter.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn parameter_is_configured(&self, key: ParamKey) -> DesignResult<bool> {
+        api(|| {
+            let i = self.param_index(key)?;
+            Ok(self.params().param(i).is_some_and(cw_expr::Parameter::is_configured))
+        })
+    }
+
+    /// `ModelParameter.role`: `None` for a user parameter.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn parameter_role(&self, key: ParamKey) -> DesignResult<Option<String>> {
+        api(|| {
+            let i = self.param_index(key)?;
+            Ok(match self.params().record(i).map(|r| &r.owner) {
+                Some(ParamOwner::Model { role, .. }) => Some(role.clone()),
+                _ => None,
+            })
+        })
+    }
+
+    /// `ModelParameter.createdBy`: the owning entry (`None` for a user parameter or once
+    /// the owner was deleted).
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn parameter_created_by(&self, key: ParamKey) -> DesignResult<Option<EntryKey>> {
+        api(|| {
+            let i = self.param_index(key)?;
+            Ok(self.state.param_owner_entry(i).map(|e| self.state.entry_key(e)))
+        })
+    }
+
+    /// Whether the parameter is a user parameter.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn is_user_parameter(&self, key: ParamKey) -> DesignResult<bool> {
+        api(|| {
+            let i = self.param_index(key)?;
+            Ok(matches!(self.params().record(i).map(|r| &r.owner), Some(ParamOwner::User)))
+        })
+    }
+
+    /// `Parameter.dependentParameters`: the parameters that reference this one.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn dependent_parameters(&self, key: ParamKey) -> DesignResult<Vec<ParamKey>> {
+        api(|| {
+            let i = self.param_index(key)?;
+            Ok(self
+                .params()
+                .dependents(i)
+                .into_iter()
+                .map(|p| self.state.param_key(p))
+                .collect())
+        })
+    }
+
+    /// `Parameter.dependencyParameters`: the parameters this one references.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn dependency_parameters(&self, key: ParamKey) -> DesignResult<Vec<ParamKey>> {
+        api(|| {
+            let i = self.param_index(key)?;
+            Ok(self
+                .params()
+                .dependencies(i)
+                .into_iter()
+                .map(|p| self.state.param_key(p))
+                .collect())
+        })
+    }
+
+    /// `Parameter.isDeletable`: nothing references it, and a model parameter's owner is
+    /// gone.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn parameter_is_deletable(&self, key: ParamKey) -> DesignResult<bool> {
+        api(|| {
+            let i = self.param_index(key)?;
+            Ok(self.param_deletable(i))
+        })
+    }
+
+    fn param_deletable(&self, index: u64) -> bool {
+        let owner_gone = match self.params().record(index).map(|r| &r.owner) {
+            Some(ParamOwner::Model { entry, .. }) => entry.is_none(),
+            Some(ParamOwner::User) => true,
+            None => false,
+        };
+        owner_gone && self.params().is_unreferenced(index)
+    }
+
+    /// `UserParameter.deleteMe` / `ModelParameter.deleteMe`. A user parameter that other
+    /// parameters reference is **not** deleted, yet the call returns true (the documented
+    /// anomaly). A model parameter is deleted only when it is deletable.
+    ///
+    /// # Errors
+    /// Code 3 for a model parameter that is not deletable or a stale parameter.
+    pub fn delete_parameter(&mut self, key: ParamKey) -> DesignResult<bool> {
+        api(|| {
+            let i = self.param_index(key)?;
+            let user = matches!(self.params().record(i).map(|r| &r.owner), Some(ParamOwner::User));
+            if !self.param_deletable(i) {
+                if user {
+                    return Ok(true);
+                }
+                return Err(DesignError::bad_call("the parameter cannot be deleted"));
+            }
+            self.commit("delete parameter", true, vec![Op::DeleteParameter(i)])?;
+            Ok(true)
+        })
+    }
+
+    /// `Design.modifyParameters(parameters, values)`: element `i` of `values` applies to
+    /// parameter `i`; strings edit the expression, reals set a value in internal units.
+    /// All-or-nothing with one recompute. Check order: unequal lengths (3); then per
+    /// element a null parameter (3), a parameter of another design or a deleted one (2),
+    /// a null value (3). Two empty arrays still run one recompute and one undo step and
+    /// return true.
+    ///
+    /// # Errors
+    /// As above; a failing batch is code 3.
+    pub fn modify_parameters(
+        &mut self,
+        parameters: &[Option<ParamKey>],
+        values: &[Option<ValueInput>],
+    ) -> DesignResult<bool> {
+        api(|| {
+            if parameters.len() != values.len() {
+                return Err(DesignError::bad_call(
+                    "the parameter and value arrays differ in length",
+                ));
+            }
+            let mut edits = Vec::with_capacity(parameters.len());
+            for (p, v) in parameters.iter().zip(values) {
+                let p = p.ok_or_else(|| DesignError::bad_call("null parameter"))?;
+                if p.design != self.state.uid || self.params().record(p.index).is_none() {
+                    return Err(DesignError::internal("the parameter is not in this design"));
+                }
+                let v = v
+                    .as_ref()
+                    .ok_or_else(|| DesignError::bad_call("null value"))?;
+                let text = self.params().param(p.index).is_some_and(is_text);
+                let edit = match v {
+                    ValueInput::Expression(e) => ParamEdit::Expression(e.clone()),
+                    ValueInput::Real(r) if text => ParamEdit::Text(format!("{r}")),
+                    ValueInput::Real(r) => ParamEdit::Value(*r),
+                    ValueInput::Boolean(_) => {
+                        return Err(DesignError::bad_call("a boolean value is not supported"));
+                    }
+                };
+                edits.push((p.index, edit));
+            }
+            let mut probe = self.params().clone();
+            probe.modify(&edits).map_err(|e| request_error(&e))?;
+            self.commit("modify parameters", true, vec![Op::ModifyParameters(edits)])?;
+            Ok(true)
+        })
+    }
+
+    /// Commits operations built by another module of the crate (CSV import).
+    pub(crate) fn commit_ops(&mut self, label: &str, ops: Vec<Op>) -> DesignResult<()> {
+        self.commit(label, true, ops)
+    }
+
+    /// The parameter store (crate-internal).
+    pub(crate) fn param_store(&self) -> &ParamStore {
+        &self.state.params
+    }
+
+    /// The state (crate-internal).
+    pub(crate) const fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// Records a failure into the last-error sink at the API boundary (crate-internal).
+    pub(crate) fn fail<T>(code: ErrorCode, message: &str) -> DesignResult<T> {
+        api(|| Err(DesignError::new(code, message)))
+    }
+}
