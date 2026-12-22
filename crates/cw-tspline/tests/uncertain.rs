@@ -308,8 +308,8 @@ fn kernel_limits_and_unusual_inputs() {
     }
 }
 
-/// Item 11 (model choice): the relationship types walk the cage. Grow adds
-/// the neighbours (it does not return the input unchanged), Invert is the
+/// Item 11: the relationship types walk the cage. Grow adds every face
+/// sharing a vertex with the input (and keeps the input), Invert is the
 /// complement, a Ring is closed under Ring, and a directional step that
 /// cannot be made returns the inputs.
 #[test]
@@ -328,7 +328,7 @@ fn relationships_walk_the_cage() {
     let grown = manager
         .get_related_entities(&[face], RelationshipType::Grow, None)
         .unwrap();
-    assert_eq!(grown.len(), 5);
+    assert_eq!(grown.len(), 8);
     assert_eq!(grown[0], face);
     let inverted = manager
         .get_related_entities(&[face], RelationshipType::Invert, None)
