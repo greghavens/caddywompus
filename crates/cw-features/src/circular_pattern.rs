@@ -1039,6 +1039,24 @@ fn create_circular_pattern(
                 ));
             }
         };
+        // The role parameters carry the input values: `countU` keeps the
+        // expression text as typed and stores the rounded count.
+        for (pid, value) in param_ids.iter().zip([&input.quantity, &input.total_angle]) {
+            let Some(value) = value else { continue };
+            comp.write_value(*pid, value);
+        }
+        if let (Some(count_id), Some(value)) = (param_ids.first(), &input.quantity) {
+            let text = match value {
+                ValueInput::Expression(text) => text.clone(),
+                ValueInput::Real(_) => comp
+                    .param(*count_id)
+                    .map(|p| p.expression().to_owned())
+                    .unwrap_or_default(),
+            };
+            if let Some(param) = comp.param_mut(*count_id) {
+                param.set_real(&text, quantity as f64);
+            }
+        }
         let mut state = CircularPatternState::new(input, quantity, total_angle);
         state.set_param_ids(param_ids);
         comp.set_circular_pattern_state(id, state);
