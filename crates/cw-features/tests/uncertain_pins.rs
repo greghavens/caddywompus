@@ -3059,26 +3059,30 @@ fn combine_item_by_name() {
     );
 }
 
-/// CF-81: the circular-pattern role-parameter order is unsettled; the model
-/// allocates `countU` (the shared pattern base data) first, then `TotalAngle`
-/// (the circular-pattern data).
-#[test]
-#[ignore = "needs differential confirmation"]
-fn circular_pattern_role_order() {
+fn circular_input(
+    quantity: ValueInput,
+) -> cw_features::circular_pattern::CircularPatternFeatureInput {
     use cw_features::circular_pattern::{
         CircularPatternEntity, CircularPatternFeatures, PatternAxis,
     };
-    use cw_features::{Component, add_circular_pattern};
     use cw_topology::{BodyId, EdgeId};
 
-    let mut comp = Component::new();
     let mut input = CircularPatternFeatures::create_input(
         vec![CircularPatternEntity::BRepBody(BodyId::new(0))],
         PatternAxis::BRepEdge(EdgeId::new(1)),
     )
     .unwrap();
-    input.set_quantity(ValueInput::Real(3.0)).unwrap();
-    let id = add_circular_pattern(&mut comp, &input).unwrap();
+    input.set_quantity(quantity).unwrap();
+    input
+}
+
+/// The circular pattern allocates `countU` (unitless), then `TotalAngle`.
+#[test]
+fn circular_pattern_role_order() {
+    use cw_features::{Component, add_circular_pattern};
+
+    let mut comp = Component::new();
+    let id = add_circular_pattern(&mut comp, &circular_input(ValueInput::Real(3.0))).unwrap();
     let roles: Vec<&str> = comp
         .feature(id)
         .unwrap()
@@ -3087,103 +3091,134 @@ fn circular_pattern_role_order() {
         .filter_map(|pid| comp.param(*pid))
         .map(ModelParameter::role)
         .collect();
-    // The modeled order: countU, then TotalAngle.
     assert_eq!(roles, vec!["countU", "TotalAngle"]);
+    assert_eq!(role_units("countU"), "");
+    assert_eq!(role_units("TotalAngle"), "rad");
 }
 
-/// CF-82: the expression-to-integer rounding for the circular-pattern quantity
-/// is unsettled; the model evaluates the expression through the shared units
-/// evaluator and applies the same integer cast as the real path (truncation).
+/// The quantity rounds half away from zero, real or expression; an invalid
+/// expression fails the add with code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn circular_pattern_expression_rounding() {
-    use cw_features::circular_pattern::{
-        CircularPatternEntity, CircularPatternFeatures, PatternAxis,
-    };
+fn circular_pattern_quantity_rounding() {
+    use cw_features::circular_pattern::{CircularPatternFeatures, compute_circular_pattern};
     use cw_features::{Component, add_circular_pattern};
-    use cw_topology::{BodyId, EdgeId};
 
+    for (quantity, expected) in [
+        (ValueInput::Expression("3.7".to_owned()), 4),
+        (ValueInput::Real(3.7), 4),
+        (ValueInput::Real(2.5), 3),
+        (ValueInput::Real(3.2), 3),
+        (ValueInput::Real(-2.5), -3),
+    ] {
+        let mut comp = Component::new();
+        let id = add_circular_pattern(&mut comp, &circular_input(quantity)).unwrap();
+        assert_eq!(
+            comp.circular_pattern_state(id).unwrap().quantity(),
+            expected
+        );
+        if expected < 0 {
+            let err = compute_circular_pattern(&comp, id, 300).unwrap_err();
+            assert!(matches!(
+                err,
+                FeatureError::ClassSpecificError("InvalidPatternCount")
+            ));
+        }
+    }
+    // The parametric countU keeps the expression text and stores the integer.
     let mut comp = Component::new();
-    let mut input = CircularPatternFeatures::create_input(
-        vec![CircularPatternEntity::BRepBody(BodyId::new(0))],
-        PatternAxis::BRepEdge(EdgeId::new(1)),
+    let id = add_circular_pattern(
+        &mut comp,
+        &circular_input(ValueInput::Expression("3.7".to_owned())),
     )
     .unwrap();
-    input
-        .set_quantity(ValueInput::Expression("3.7".to_owned()))
+    let count = CircularPatternFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .quantity_param()
         .unwrap();
-    let id = add_circular_pattern(&mut comp, &input).unwrap();
-    // The modelled state: "3.7" evaluates through the shared evaluator and the
-    // integer cast truncates it to 3 — the same settled reading as a real
-    // quantity.
-    let state = comp.circular_pattern_state(id).unwrap();
-    assert_eq!(state.quantity(), 3);
-
-    // The open question (differential confirmation): whether the original's
-    // evaluateValueToInt truncates, rounds to nearest, or rejects a
-    // non-integer expression result for the circular-pattern quantity.
+    assert_eq!(count.expression(), "3.7");
+    assert_eq!(comp.circular_pattern_state(id).unwrap().quantity(), 4);
+    // An expression that does not evaluate: code 3, no feature.
+    let mut comp = Component::new();
+    let err = add_circular_pattern(
+        &mut comp,
+        &circular_input(ValueInput::Expression("3 +".to_owned())),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(CircularPatternFeatures::new(&comp).count(), 0);
 }
 
-/// CF-83: count 0 and 1 are not rejected by the compute routine (§9.2); what
-/// the kernel then produces is unsettled — the model produces no element
-/// angles.
+/// Count 1 gives the original alone; count 0 gives no elements. Neither is an
+/// error.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn circular_pattern_count_zero_one_kernel() {
-    use cw_features::circular_pattern::{
-        CircularPatternEntity, CircularPatternFeatures, PatternAxis, compute_circular_pattern,
-    };
-    use cw_features::{Component, ValueInput, add_circular_pattern};
-    use cw_topology::{BodyId, EdgeId};
+fn circular_pattern_count_zero_and_one() {
+    use cw_features::circular_pattern::{CircularPatternFeatures, compute_circular_pattern};
+    use cw_features::{Component, add_circular_pattern};
 
     let mut comp = Component::new();
-    let mut input = CircularPatternFeatures::create_input(
-        vec![CircularPatternEntity::BRepBody(BodyId::new(0))],
-        PatternAxis::BRepEdge(EdgeId::new(1)),
-    )
-    .unwrap();
-    input.set_quantity(ValueInput::Real(1.0)).unwrap();
-    let id = add_circular_pattern(&mut comp, &input).unwrap();
+    let id = add_circular_pattern(&mut comp, &circular_input(ValueInput::Real(1.0))).unwrap();
     let compute = compute_circular_pattern(&comp, id, 300).unwrap();
     assert_eq!(compute.quantity, 1);
+    assert_eq!(compute.element_angles.iter().collect::<Vec<_>>(), vec![0.0]);
+
+    let mut input = circular_input(ValueInput::Real(1.0));
+    input
+        .set_total_angle(ValueInput::Real(std::f64::consts::FRAC_PI_2))
+        .unwrap();
+    let id = add_circular_pattern(&mut comp, &input).unwrap();
+    let compute = compute_circular_pattern(&comp, id, 300).unwrap();
+    assert_eq!(compute.element_angles.get(0), Some(0.0));
+
+    let id0 = add_circular_pattern(&mut comp, &circular_input(ValueInput::Real(0.0))).unwrap();
+    let compute = compute_circular_pattern(&comp, id0, 300).unwrap();
     assert!(compute.element_angles.is_empty());
+
+    let features = CircularPatternFeatures::new(&comp);
+    let one = features.item(0).unwrap();
+    assert_eq!(one.pattern_elements().unwrap().count(), 1);
+    let zero = features.item(2).unwrap();
+    assert_eq!(zero.pattern_elements().unwrap().count(), 0);
 }
 
-/// CF-84: the direct-modeling `resultFeatures` sub-feature collection
-/// (every sub-feature of the pattern) is kernel output and not modelled at
-/// this layer — a direct design reads `None` here.
+/// `resultFeatures` is null for a parametric pattern and a (possibly empty)
+/// collection for a direct one.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn direct_result_features_unmodelled() {
-    use cw_features::circular_pattern::{
-        CircularPatternEntity, CircularPatternFeatures, PatternAxis,
-    };
+fn circular_pattern_result_features() {
+    use cw_features::circular_pattern::CircularPatternFeatures;
     use cw_features::{Component, add_circular_pattern};
-    use cw_topology::{BodyId, EdgeId};
 
-    let mut comp = Component::new_direct();
-    let input = CircularPatternFeatures::create_input(
-        vec![CircularPatternEntity::BRepBody(BodyId::new(0))],
-        PatternAxis::BRepEdge(EdgeId::new(1)),
-    )
-    .unwrap();
-    add_circular_pattern(&mut comp, &input).unwrap();
+    let mut comp = Component::new();
+    add_circular_pattern(&mut comp, &circular_input(ValueInput::Real(3.0))).unwrap();
     let features = CircularPatternFeatures::new(&comp);
     assert!(features.item(0).unwrap().result_features().is_none());
+
+    let mut direct = Component::new_direct();
+    add_circular_pattern(&mut direct, &circular_input(ValueInput::Real(3.0))).unwrap();
+    let features = CircularPatternFeatures::new(&direct);
+    assert_eq!(features.item(0).unwrap().result_features(), Some(vec![]));
 }
 
-/// CF-85: §9.1 settles the null entity collection failing with code 3; the
-/// behaviour for an empty (non-null) collection was not read — the model
-/// rejects it with code 3 as an invalid argument.
+/// An empty entity collection is accepted by the input and refused by the add
+/// with code 2, before the quantity is evaluated.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn circular_pattern_empty_entity_collection() {
-    use cw_features::FeatureErrorCode;
     use cw_features::circular_pattern::{CircularPatternFeatures, PatternAxis};
+    use cw_features::{Component, add_circular_pattern};
     use cw_topology::EdgeId;
 
     let axis = PatternAxis::BRepEdge(EdgeId::new(0));
-    let err = CircularPatternFeatures::create_input(Vec::new(), axis).unwrap_err();
+    let mut input = CircularPatternFeatures::create_input(Vec::new(), axis).unwrap();
+    let mut comp = Component::new();
+    let err = add_circular_pattern(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    input
+        .set_quantity(ValueInput::Expression("3 +".to_owned()))
+        .unwrap();
+    let err = add_circular_pattern(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(CircularPatternFeatures::new(&comp).count(), 0);
+    let err = CircularPatternFeatures::create_input_raw(Some(vec![]), None).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 

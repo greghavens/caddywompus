@@ -982,7 +982,9 @@ fn check_removed_entities(
 /// A pattern count from an evaluated quantity: rounded half away from zero and
 /// clamped to the 32-bit integer range (NaN reads 0).
 fn round_count(value: f64) -> i64 {
-    value.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i64
+    value
+        .round()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i64
 }
 
 fn create_circular_pattern(
