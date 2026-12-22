@@ -15,10 +15,10 @@
 //!
 //! # Divergences
 //!
-//! - **Invalid items.** Fusion's lists hold references, so a member deleted after the
+//! - **Invalid items.** The original's lists hold references, so a member deleted after the
 //!   query becomes invalid (§22.7: after deleting a member the count is still four, item 0
 //!   reads as invalid and item 3 is still a SketchLine). The crate's items are cloned owned
-//!   values: a deleted member stays a valid frozen copy. Callers that need Fusion's
+//!   values: a deleted member stays a valid frozen copy. Callers that need the original's
 //!   validity distinction can check the member's id against the sketch's current entities.
 //! - **`SketchLineList`'s item type.** The crate has no per-kind curve class (§2.5's
 //!   typed curve collections all yield `SketchCurve` filtered by kind), so
@@ -140,7 +140,7 @@ mod tests {
 
     /// §22.7's snapshot fixture: delete a line after reading the list — the saved list
     /// keeps its count and membership, a fresh query reflects the deletion. The crate's
-    /// saved item 0 stays a valid frozen copy where Fusion's item would be invalid
+    /// saved item 0 stays a valid frozen copy where the original's item would be invalid
     /// (see the module docs).
     #[test]
     fn snapshot_preserves_membership_and_order() {
