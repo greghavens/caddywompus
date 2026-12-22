@@ -19,6 +19,10 @@ Status vocabulary:
 - **Pinned** — the cited bodies did not answer the pin's assertion. The `#[ignore]` stands and
   the annotation records what was checked and where.
 
+Dispositions (one per item): CONFIRMED ×10 (1, 2, 4, 5, 6, 10, 14, 15, 18, 25);
+CONFIRMED-DIVERGENT ×12 (3, 7, 8, 9, 11, 12, 16, 17, 19, 22, 23, 24); MECHANISM CONFIRMED ×1
+(13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[ignore]` pins.
+
 ## Tolerances
 
 1. **The global geometric tolerance is never changed at run time.** Equal point `1e-10` cm,
@@ -127,7 +131,8 @@ Status vocabulary:
 13. **Anti-parallel `setToRotateTo` fallback axis** is the arbitrary perpendicular of `from`
     computed from its raw (unnormalised) components. Where: `Matrix4::rotate_to_raw`. Test:
     `rotate_to_fallback_uses_unnormalised_from`.
-    MECHANISM CONFIRMED, exact axis not recoverable. AcGeQuaternion(from, to, hint) (acge26
+    MECHANISM CONFIRMED (one disposition — not also a divergence), exact axis not recoverable.
+    AcGeQuaternion(from, to, hint) (acge26
     @0x1800_46110): for antiparallel vectors the hint is used only if it is not ≈identity and is
     perpendicular to `from`, else gOrthoVector(from) normalised iff |o| > 1e-12, then
     setToAngleAndAxis(π, axis). The gOrthoVector body is not recoverable (link-time pointer slots
