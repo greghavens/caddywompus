@@ -1,4 +1,4 @@
-//! Curve behaviour pinned to Fusion's exact results: construction checks, storage layouts,
+//! Curve behaviour pinned to exact reference results: construction checks, storage layouts,
 //! evaluation, editing, conversions, closest points, arc length and stroking.
 
 mod common;
@@ -351,8 +351,8 @@ fn zero_derivatives_succeed() {
 }
 
 #[test]
-fn rational_third_derivative_matches_fusion() {
-    // Fusion's rational third derivative uses the first derivative in both weighted terms:
+fn rational_third_derivative_uses_the_reference_formula() {
+    // The rational third derivative uses the first derivative in both weighted terms:
     // ((A‴ − 3w′·C′) − 3w″·C′ − w‴·C) / w. A quadratic quarter circle has w′ ≠ 0 at its
     // start.
     let c =
