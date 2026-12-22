@@ -167,11 +167,14 @@ impl Shell {
     }
 
     fn activate_component(&mut self) {
-        let target = self.selected_nodes().into_iter().find_map(|n| match n.kind {
-            NodeKind::Occurrence(p) => Some(Some(p)),
-            NodeKind::Document(_) => Some(None),
-            _ => None,
-        });
+        let target = self
+            .selected_nodes()
+            .into_iter()
+            .find_map(|n| match n.kind {
+                NodeKind::Occurrence(p) => Some(Some(p)),
+                NodeKind::Document(_) => Some(None),
+                _ => None,
+            });
         let Some(target) = target else {
             return;
         };
@@ -221,7 +224,11 @@ impl Shell {
             .collect();
         let mut points = Vec::new();
         for p in viewport::construction_scene(doc.design()) {
-            if !p.entity.as_ref().is_some_and(|e| picked.contains(&e.id().to_owned())) {
+            if !p
+                .entity
+                .as_ref()
+                .is_some_and(|e| picked.contains(&e.id().to_owned()))
+            {
                 continue;
             }
             match p.shape {
@@ -284,7 +291,7 @@ impl Shell {
         }
     }
 
-/// Isolates the selected bodies and components (`on`), replacing what was isolated,
+    /// Isolates the selected bodies and components (`on`), replacing what was isolated,
     /// or takes the selected ones out of isolation.
     fn isolate(&mut self, on: bool) {
         let Some(id) = self.app.documents.active_id() else {
@@ -319,12 +326,14 @@ impl Shell {
             return (false, false);
         };
         let picked = self.app.documents.active().is_some_and(|d| {
-            d.selection.iter().any(|s| list.iter().any(|i| i == s.entity.id()))
+            d.selection
+                .iter()
+                .any(|s| list.iter().any(|i| i == s.entity.id()))
         });
         (!list.is_empty(), picked)
     }
 
-        fn add_named_view(&mut self) {
+    fn add_named_view(&mut self) {
         let Some(id) = self.app.documents.active_id() else {
             return;
         };
