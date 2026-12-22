@@ -211,20 +211,6 @@ pub enum Op {
     },
     /// Add a sketch, with an optional explicit name.
     AddSketch(Option<String>),
-    /// Add a sketch on a plane, with an optional explicit name.
-    AddSketchOnPlane {
-        /// The explicit name, or the default.
-        name: Option<String>,
-        /// The sketch plane.
-        plane: crate::geometry::SketchPlane,
-    },
-    /// Add a curve to a sketch entry.
-    AddSketchCurve {
-        /// The sketch entry index.
-        sketch: u64,
-        /// The curve, in sketch space.
-        curve: crate::geometry::SketchCurve,
-    },
     /// Attach geometric inputs to the feature entry just added (the entry before the
     /// marker).
     AttachGeometry(crate::geometry::FeatureGeometry),
