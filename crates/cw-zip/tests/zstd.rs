@@ -337,6 +337,8 @@ fn declared_windows_are_checked_only_when_a_window_is_needed() {
         assert_eq!(out, plain, "window log {window_log}");
     }
 }
+
+#[test]
 fn forged_content_sizes() {
     // A frame whose body decodes to 1000 bytes, rebuilt by hand with a 2-byte content-size
     // field: magic, frame header (fcsID 1, checksum on), window descriptor, the field, body.
@@ -381,7 +383,6 @@ fn forged_content_sizes() {
     assert!(out.capacity() <= zstd_inflate_bound(single.len()) + 1);
 }
 
-#[test]
 #[test]
 fn checksum_and_body_corruption() {
     let frame = golden_frame();
@@ -522,6 +523,7 @@ fn bytes_after_the_frame_are_ignored() {
     );
 }
 
+#[test]
 fn recorded_size_mismatch() {
     let frame = golden_frame();
     let mut out = Vec::new();
