@@ -12,8 +12,7 @@ use std::fmt;
 /// items 7 and 9):
 ///
 /// - [`MathError::InvalidArgument`] corresponds to Fusion's argument-validation failure — a
-///   message naming the offending argument, reported with Fusion's generic error code (details
-///   in the review registry).
+///   message naming the offending argument, reported with Fusion's generic error code.
 /// - [`MathError::ZeroLengthParallelTest`] and [`MathError::ZeroLengthPerpendicularTest`]
 ///   correspond to the class-specific failure Fusion reports when a zero-length vector is
 ///   tested for parallelism or perpendicularity.
@@ -43,7 +42,7 @@ pub enum MathError {
 impl fmt::Display for MathError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            MathError::InvalidArgument(name) => write!(f, "invalid argument '{name}'"),
+            MathError::InvalidArgument(name) => write!(f, "argument '{name}' is invalid"),
             MathError::ZeroLengthParallelTest => {
                 f.write_str("zero-length vectors cannot be tested for parallelism")
             }
@@ -68,7 +67,7 @@ mod tests {
     fn messages() {
         assert_eq!(
             MathError::InvalidArgument("from").to_string(),
-            "invalid argument 'from'"
+            "argument 'from' is invalid"
         );
         assert_eq!(
             MathError::IndexOutOfRange { row: 4, column: 0 }.to_string(),
