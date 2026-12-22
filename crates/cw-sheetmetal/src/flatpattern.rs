@@ -61,11 +61,11 @@
 //! the timeline behavior (U-49) are unmodeled (UNCERTAIN SM-46). Creation
 //! builds the parametric flat-pattern and alignment features. The compute
 //! failures
-//! [`crate::error::failure::FLATPATTERN_ERROR`],
-//! [`crate::error::failure::FLATPATTERN_COLLISION`],
-//! [`crate::error::failure::FLATPATTERN_ALIGNMENT_LOST_EDGE_REF`],
-//! [`crate::error::failure::FLATPATTERN_FEATURE_NO_ALIGN_FACE`] and the warning
-//! [`crate::error::failure::FLATPATTERN_USING_CACHE_ALIGN_FACE`] are
+//! [`crate::error::failure::FLAT_NOT_SOLVED`],
+//! [`crate::error::failure::FLAT_SELF_OVERLAP`],
+//! [`crate::error::failure::FLAT_ALIGNMENT_EDGE_LOST`],
+//! [`crate::error::failure::FLAT_ALIGNMENT_FACE_MISSING`] and the warning
+//! [`crate::error::failure::FLAT_ALIGNMENT_FACE_FROM_CACHE`] are
 //! status-level, not API
 //! exceptions.
 //!
