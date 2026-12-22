@@ -1550,6 +1550,604 @@ mod tests {
         );
     }
 
+    use cw_electronics::enums::{
+        BendStyles, GateAddLevels, NetMergePolicies, PinDirections, PortBorderSides,
+        PortDirections,
+    };
+    use cw_electronics::error::EcadError;
+    use cw_electronics::schematic::{GateSpec, PartDefinition, PartSource, PinSpec, TechnologySpec};
+    use cw_electronics::units::EcadPoint2D;
+
+    /// The fixture library the tests place parts from, mirroring the
+    /// `cw-electronics` test fixture: a two-pin resistor, prefix R, value 10k.
+    struct Lib;
+
+    impl PartSource for Lib {
+        fn resolve(&self, reference: &str) -> Result<PartDefinition, EcadError> {
+            match reference {
+                "R" => Ok(PartDefinition {
+                    library: "rcl".into(),
+                    device_set: "R".into(),
+                    device: "0805".into(),
+                    prefix: "R".into(),
+                    value: "10k".into(),
+                    user_value: true,
+                    technology: String::new(),
+                    technologies: vec![TechnologySpec {
+                        name: String::new(),
+                        value: None,
+                    }],
+                    package: "0805".into(),
+                    gates: vec![GateSpec {
+                        name: "G$1".into(),
+                        add_level: GateAddLevels::NextGateAddLevel,
+                        pins: vec![
+                            PinSpec {
+                                name: "1".into(),
+                                x: -1_625_600,
+                                y: 0,
+                                outward: 180,
+                                pad_numbers: vec!["1".into()],
+                                direction: PinDirections::PasPinDirection,
+                            },
+                            PinSpec {
+                                name: "2".into(),
+                                x: 1_625_600,
+                                y: 0,
+                                outward: 0,
+                                pad_numbers: vec!["2".into()],
+                                direction: PinDirections::PasPinDirection,
+                            },
+                        ],
+                    }],
+                }),
+                other => Err(EcadError::caller(format!(
+                    "the reference {other:?} is unknown"
+                ))),
+            }
+        }
+    }
+
+    fn point(x: i32, y: i32) -> EcadPoint2D {
+        EcadPoint2D::create(x, y)
+    }
+
+    fn route_net(
+        s: &mut Schematic,
+        sheet: cw_electronics::ids::SheetId,
+        name: &str,
+    ) -> cw_electronics::ids::NetId {
+        s.add_by_path(
+            sheet,
+            &[point(-1_625_600, 0), point(1_625_600, 0)],
+            name,
+            None,
+            NetMergePolicies::MergeNetMergePolicy,
+            BendStyles::StraightBendStyle,
+        )
+        .unwrap()
+        .net
+    }
+
+    #[test]
+    fn part_instance_and_pin_rows() {
+        let mut s = Schematic::new("s");
+        let sheet = s.sheets()[0].id();
+        let inst = s
+            .add_instance_by_ref(sheet, "R", point(0, 0), &Lib)
+            .unwrap();
+        let part_id = s.all_parts()[0].id().value();
+        let inst_id = inst.value();
+        let sheet_id = sheet.value();
+        let b = DocumentBackend::new(ElectronicsDocument::Schematic(Box::new(s)));
+        let value = call(&b, json!({"entity_type": "electronics.Instance"})).unwrap();
+        assert_eq!(value["coordinate_unit"], "inch");
+        let items = value["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!(item["name"], "R1");
+        assert_eq!(item["value"], "10k");
+        assert_eq!(item["part_object_id"], part_id);
+        assert_eq!(item["sheet_object_id"], sheet_id);
+        assert_eq!(item["sheet"], 1);
+        assert_eq!(item["x"], json!(0.0));
+        assert_eq!(item["y"], json!(0.0));
+        assert_eq!(item["angle"], json!(0.0));
+        assert_eq!(item["mirror"], false);
+        assert_eq!(item["smashed"], false);
+        assert_eq!(item["column"], "?");
+        assert_eq!(item["row"], "?");
+        let parts = call(&b, json!({"entity_type": "electronics.Part"})).unwrap();
+        let parts = parts["items"].as_array().unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0]["name"], "R1");
+        assert_eq!(parts[0]["value"], "10k");
+        assert_eq!(parts[0]["module_object_id"], 0);
+        let pins = call(&b, json!({"entity_type": "electronics.InstancePin"})).unwrap();
+        let pins = pins["items"].as_array().unwrap();
+        assert_eq!(pins.len(), 2);
+        for (pin, x, pad) in [
+            (&pins[0], json!(-0.2), "1"),
+            (&pins[1], json!(0.2), "2"),
+        ] {
+            assert_eq!(pin["x"], x);
+            assert_eq!(pin["y"], json!(0.0));
+            assert_eq!(pin["net"], "");
+            assert_eq!(pin["net_object_id"], 0);
+            assert_eq!(pin["instance_object_id"], inst_id);
+            assert_eq!(pin["pad_numbers"], pad);
+            assert_eq!(pin["unconnect_marked"], false);
+        }
+    }
+
+    #[test]
+    fn net_segment_pinref_and_junction_rows() {
+        let mut s = Schematic::new("s");
+        let sheet = s.sheets()[0].id();
+        let inst = s
+            .add_instance_by_ref(sheet, "R", point(0, 0), &Lib)
+            .unwrap();
+        let part_id = s.all_parts()[0].id().value();
+        let routed = route_net(&mut s, sheet, "SIG");
+        let net = routed.value();
+        let seg = s.net_segments(routed)[0].id().value();
+        let junction = s.add_junction(sheet, point(0, 0)).unwrap().value();
+        let inst_id = inst.value();
+        let sheet_id = sheet.value();
+        let b = DocumentBackend::new(ElectronicsDocument::Schematic(Box::new(s)));
+        let nets = call(&b, json!({"entity_type": "electronics.Net"})).unwrap();
+        let nets = nets["items"].as_array().unwrap();
+        assert_eq!(nets.len(), 1);
+        assert_eq!(nets[0]["object_id"], net);
+        assert_eq!(nets[0]["name"], "SIG");
+        assert_eq!(nets[0]["sheet_object_id"], sheet_id);
+        assert_eq!(nets[0]["column"], "?");
+        assert_eq!(nets[0]["row"], "?");
+        assert_eq!(nets[0]["net_class_number"], 0);
+        let segments = call(&b, json!({"entity_type": "electronics.Segment"})).unwrap();
+        let segments = segments["items"].as_array().unwrap();
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0]["object_id"], seg);
+        assert_eq!(segments[0]["net_object_id"], net);
+        assert_eq!(segments[0]["bus_object_id"], 0);
+        assert_eq!(segments[0]["total_length"], json!(0.4));
+        let pin_refs = call(&b, json!({"entity_type": "electronics.PinRef"})).unwrap();
+        let pin_refs = pin_refs["items"].as_array().unwrap();
+        assert_eq!(pin_refs.len(), 2);
+        for pin_ref in pin_refs {
+            assert_eq!(pin_ref["net_object_id"], net);
+            assert_eq!(pin_ref["segment_object_id"], seg);
+            assert_eq!(pin_ref["instance_object_id"], inst_id);
+            assert_eq!(pin_ref["part_object_id"], part_id);
+        }
+        // The junction splits the wire at an interior point, keeping one segment.
+        let junctions = call(&b, json!({"entity_type": "electronics.Junction"})).unwrap();
+        let junctions = junctions["items"].as_array().unwrap();
+        assert_eq!(junctions.len(), 1);
+        assert_eq!(junctions[0]["object_id"], junction);
+        assert_eq!(junctions[0]["x"], json!(0.0));
+        assert_eq!(junctions[0]["y"], json!(0.0));
+        assert_eq!(junctions[0]["diameter"], json!(0.04));
+        assert_eq!(junctions[0]["net_object_id"], net);
+        assert_eq!(junctions[0]["segment_object_id"], seg);
+    }
+
+    #[test]
+    fn label_and_unconnect_mark_rows() {
+        let mut s = Schematic::new("s");
+        let sheet = s.sheets()[0].id();
+        s.add_instance_by_ref(sheet, "R", point(0, 0), &Lib)
+            .unwrap();
+        let second = s
+            .add_instance_by_ref(sheet, "R", point(3_251_200, 0), &Lib)
+            .unwrap();
+        let routed = route_net(&mut s, sheet, "SIG");
+        let net = routed.value();
+        let seg = s.net_segments(routed)[0].id();
+        s.add_label(seg, point(812_800, 0), 90.0, true).unwrap();
+        let marked_pin = s.instance_pins(second)[1].id();
+        s.add_unconnect_marks(sheet, &[marked_pin]).unwrap();
+        let second_id = second.value();
+        let marked_id = marked_pin.value();
+        let sheet_id = sheet.value();
+        let b = DocumentBackend::new(ElectronicsDocument::Schematic(Box::new(s)));
+        let labels = call(&b, json!({"entity_type": "electronics.Label"})).unwrap();
+        let labels = labels["items"].as_array().unwrap();
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0]["x"], json!(0.1));
+        assert_eq!(labels[0]["y"], json!(0.0));
+        assert_eq!(labels[0]["angle"], json!(90.0));
+        assert_eq!(labels[0]["mirror"], false);
+        assert_eq!(labels[0]["layer"], 95);
+        assert_eq!(labels[0]["net_object_id"], net);
+        assert_eq!(labels[0]["bus_object_id"], 0);
+        assert_eq!(labels[0]["segment_object_id"], seg.value());
+        assert_eq!(labels[0]["xref"], true);
+        let marks = call(&b, json!({"entity_type": "electronics.UnconnectMark"})).unwrap();
+        let marks = marks["items"].as_array().unwrap();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0]["x"], json!(0.6));
+        assert_eq!(marks[0]["y"], json!(0.0));
+        assert_eq!(marks[0]["sheet_object_id"], sheet_id);
+        assert_eq!(marks[0]["pin_object_id"], marked_id);
+        assert_eq!(marks[0]["instance_object_id"], second_id);
+        // The marked pin joins the hidden NOT-CONNECTED-PINS net.
+        let pins = call(&b, json!({"entity_type": "electronics.InstancePin"})).unwrap();
+        let pins = pins["items"].as_array().unwrap();
+        assert_eq!(pins.len(), 4);
+        let marked = pins
+            .iter()
+            .find(|p| p["pin_object_id"] == marked_id)
+            .unwrap();
+        assert_eq!(marked["net"], "NOT-CONNECTED-PINS");
+        assert_eq!(marked["unconnect_marked"], true);
+    }
+
+    #[test]
+    fn bus_and_bus_definition_rows() {
+        let mut s = Schematic::new("s");
+        let sheet = s.sheets()[0].id();
+        let def = s.insert_bus_definition(None, "DATA:D[0..3]").unwrap();
+        let bus = s
+            .insert_bus(
+                sheet,
+                "DATA:D[0..7]",
+                &[(point(0, 0), point(1_625_600, 0))],
+            )
+            .unwrap();
+        let def_id = def.value();
+        let bus_id = bus.value();
+        let sheet_id = sheet.value();
+        let b = DocumentBackend::new(ElectronicsDocument::Schematic(Box::new(s)));
+        let defs = call(&b, json!({"entity_type": "electronics.BusDefinition"})).unwrap();
+        let defs = defs["items"].as_array().unwrap();
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0]["object_id"], def_id);
+        assert_eq!(defs[0]["module_object_id"], 0);
+        assert_eq!(defs[0]["schematic_object_id"], 0);
+        assert_eq!(defs[0]["alias"], "DATA");
+        assert_eq!(defs[0]["spec"], "DATA:D[0..3]");
+        let buses = call(&b, json!({"entity_type": "electronics.Bus"})).unwrap();
+        let buses = buses["items"].as_array().unwrap();
+        assert_eq!(buses.len(), 1);
+        assert_eq!(buses[0]["object_id"], bus_id);
+        assert_eq!(buses[0]["sheet_object_id"], sheet_id);
+        assert_eq!(buses[0]["name"], "DATA:D[0..7]");
+        assert_eq!(buses[0]["definition_object_id"], def_id);
+    }
+
+    #[test]
+    fn module_port_and_port_instance_rows() {
+        let mut s = Schematic::new("s");
+        let sheet = s.sheets()[0].id();
+        let module = s.add_module("amp", "AMP", None, None).unwrap();
+        let port = s
+            .add_port(
+                module,
+                "d[0..3]",
+                PortBorderSides::LeftBorderSide,
+                812_800,
+                PortDirections::InPortDirection,
+            )
+            .unwrap();
+        let mi = s
+            .add_module_instance(sheet, module, point(0, 0), "", 0.0, "")
+            .unwrap();
+        // Attaching a bus to the port instance yields one net mapping entry.
+        let bus = s
+            .insert_bus(
+                sheet,
+                "A[0..3]",
+                &[(point(0, 0), point(1_625_600, 0))],
+            )
+            .unwrap();
+        let pi = s.module_instance_ports(mi)[0].id();
+        let bus_id = bus.value();
+        s.set_port_instance_bus(pi, Some(bus)).unwrap();
+        let module_id = module.value();
+        let port_id = port.value();
+        let mi_id = mi.value();
+        let b = DocumentBackend::new(ElectronicsDocument::Schematic(Box::new(s)));
+        let modules = call(&b, json!({"entity_type": "electronics.Module"})).unwrap();
+        let modules = modules["items"].as_array().unwrap();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0]["object_id"], module_id);
+        assert_eq!(modules[0]["name"], "AMP");
+        assert_eq!(modules[0]["description"], "");
+        assert_eq!(modules[0]["dx"], json!(1.2));
+        assert_eq!(modules[0]["dy"], json!(0.8));
+        assert_eq!(modules[0]["headline"], "");
+        assert_eq!(modules[0]["prefix"], "AMP");
+        let ports = call(&b, json!({"entity_type": "electronics.Port"})).unwrap();
+        let ports = ports["items"].as_array().unwrap();
+        assert_eq!(ports.len(), 1);
+        assert_eq!(ports[0]["object_id"], port_id);
+        assert_eq!(ports[0]["name"], "D[0..3]");
+        assert_eq!(ports[0]["direction"], 1);
+        assert_eq!(ports[0]["module_object_id"], module_id);
+        assert_eq!(ports[0]["border"], 3);
+        assert_eq!(ports[0]["side"], 3);
+        assert_eq!(ports[0]["port_side_coord"], json!(0.1));
+        assert_eq!(ports[0]["is_bus"], true);
+        let mis = call(&b, json!({"entity_type": "electronics.ModuleInstance"})).unwrap();
+        let mis = mis["items"].as_array().unwrap();
+        assert_eq!(mis.len(), 1);
+        assert_eq!(mis[0]["object_id"], mi_id);
+        assert_eq!(mis[0]["name"], "AMP1");
+        assert_eq!(mis[0]["sheet"], 1);
+        assert_eq!(mis[0]["x"], json!(0.0));
+        assert_eq!(mis[0]["y"], json!(0.0));
+        assert_eq!(mis[0]["angle"], json!(0.0));
+        assert_eq!(mis[0]["mirror"], false);
+        assert_eq!(mis[0]["x1"], json!(-0.6));
+        assert_eq!(mis[0]["y1"], json!(-0.4));
+        assert_eq!(mis[0]["x2"], json!(0.6));
+        assert_eq!(mis[0]["y2"], json!(0.4));
+        assert_eq!(mis[0]["module_object_id"], module_id);
+        assert_eq!(mis[0]["module_variant"], "");
+        assert_eq!(mis[0]["offset"], json!(0.0));
+        assert_eq!(mis[0]["column"], "?");
+        assert_eq!(mis[0]["row"], "?");
+        let pis = call(&b, json!({"entity_type": "electronics.PortInst"})).unwrap();
+        let pis = pis["items"].as_array().unwrap();
+        assert_eq!(pis.len(), 1);
+        assert_eq!(pis[0]["x"], json!(-0.8));
+        assert_eq!(pis[0]["y"], json!(0.1));
+        assert_eq!(pis[0]["bus_object_id"], bus_id);
+        assert_eq!(pis[0]["module_inst_object_id"], mi_id);
+        assert_eq!(pis[0]["port_object_id"], port_id);
+        assert_eq!(pis[0]["side"], 3);
+        assert_eq!(pis[0]["port_side_coord"], json!(0.1));
+        let mappings = call(&b, json!({"entity_type": "electronics.PortNetMappingEntry"}))
+            .unwrap();
+        let mappings = mappings["items"].as_array().unwrap();
+        assert_eq!(mappings.len(), 1);
+        assert_eq!(mappings[0]["internal_bus_spec"], "D[0..3]");
+        assert_eq!(mappings[0]["external_bus_spec"], "A[0..3]");
+    }
+
+    #[test]
+    fn variant_and_variant_def_rows() {
+        let mut s = Schematic::new("s");
+        let sheet = s.sheets()[0].id();
+        s.add_instance_by_ref(sheet, "R", point(0, 0), &Lib)
+            .unwrap();
+        let part_id = s.all_parts()[0].id().value();
+        let def = s.add_variant_def(None, "v1").unwrap();
+        let def_id = def.value();
+        s.add_part_variant(
+            s.all_parts()[0].id(),
+            def,
+            true,
+            "1k",
+            "",
+        )
+        .unwrap();
+        s.select_variant(Some(def)).unwrap();
+        let b = DocumentBackend::new(ElectronicsDocument::Schematic(Box::new(s)));
+        let defs = call(&b, json!({"entity_type": "electronics.VariantDef"})).unwrap();
+        let defs = defs["items"].as_array().unwrap();
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0]["object_id"], def_id);
+        assert_eq!(defs[0]["name"], "v1");
+        assert_eq!(defs[0]["module_object_id"], 0);
+        assert_eq!(defs[0]["active"], true);
+        let variants = call(&b, json!({"entity_type": "electronics.Variant"})).unwrap();
+        let variants = variants["items"].as_array().unwrap();
+        assert_eq!(variants.len(), 1);
+        assert_eq!(variants[0]["part_object_id"], part_id);
+        assert_eq!(variants[0]["name"], "v1");
+        assert_eq!(variants[0]["value"], "1k");
+        assert_eq!(variants[0]["populate"], true);
+        assert_eq!(variants[0]["technology"], "");
+        assert_eq!(variants[0]["variant_def_object_id"], def_id);
+    }
+
+    #[test]
+    fn board_element_wire_grid_and_layer_rows() {
+        let mut board = Board::new("b");
+        board
+            .insert_element("R1", "10k", "0805", false, point(812_800, 0))
+            .unwrap();
+        board
+            .add_wire(1, point(0, 0), point(812_800, 0), 8128, 0.0)
+            .unwrap();
+        let b = DocumentBackend::new(ElectronicsDocument::Board(Box::new(board)));
+        let value = call(&b, json!({"entity_type": "electronics.Grid"})).unwrap();
+        assert_eq!(value["coordinate_unit"], "mil");
+        assert_eq!(
+            value["items"][0],
+            json!({
+                "object_id": 0,
+                "grid_on": false,
+                "grid_distance": 50.0,
+                "grid_unit": 2,
+                "grid_unit_dist": 2,
+                "grid_dots": false,
+                "grid_multiple": 1,
+            })
+        );
+        let board_row = call(&b, json!({"entity_type": "electronics.Board"})).unwrap();
+        assert_eq!(
+            board_row["items"][0],
+            json!({
+                "name": "b",
+                "description": "",
+                "headline": "",
+                "checked": false,
+            })
+        );
+        let classes = call(&b, json!({"entity_type": "electronics.NetClass"})).unwrap();
+        let classes = classes["items"].as_array().unwrap();
+        assert_eq!(classes.len(), 1);
+        assert_eq!(classes[0]["name"], "default");
+        assert_eq!(classes[0]["number"], 0);
+        assert_eq!(classes[0]["width"], json!(0.0));
+        assert_eq!(classes[0]["drill"], json!(0.0));
+        assert_eq!(classes[0]["clearance"], json!(0.0));
+        let elements = call(&b, json!({"entity_type": "electronics.Element"})).unwrap();
+        let elements = elements["items"].as_array().unwrap();
+        assert_eq!(elements.len(), 1);
+        assert_eq!(elements[0]["name"], "R1");
+        assert_eq!(elements[0]["value"], "10k");
+        assert_eq!(elements[0]["x"], json!(100.0));
+        assert_eq!(elements[0]["y"], json!(0.0));
+        assert_eq!(elements[0]["angle"], json!(0.0));
+        assert_eq!(elements[0]["mirror"], false);
+        assert_eq!(elements[0]["spin"], false);
+        assert_eq!(elements[0]["smashed"], false);
+        assert_eq!(elements[0]["populate"], false);
+        assert_eq!(elements[0]["locked"], false);
+        assert_eq!(elements[0]["editable"], true);
+        assert_eq!(elements[0]["column"], "?");
+        assert_eq!(elements[0]["row"], "?");
+        let wires = call(&b, json!({"entity_type": "electronics.Wire"})).unwrap();
+        let wires = wires["items"].as_array().unwrap();
+        assert_eq!(wires.len(), 1);
+        assert_eq!(wires[0]["x1"], json!(0.0));
+        assert_eq!(wires[0]["y1"], json!(0.0));
+        assert_eq!(wires[0]["x2"], json!(100.0));
+        assert_eq!(wires[0]["y2"], json!(0.0));
+        assert_eq!(wires[0]["curve"], json!(0.0));
+        assert_eq!(wires[0]["layer"], 1);
+        assert_eq!(wires[0]["width"], json!(1.0));
+        assert_eq!(wires[0]["length"], json!(100.0));
+        assert_eq!(wires[0]["editable"], true);
+        assert_eq!(wires[0]["start_point_x"], json!(0.0));
+        assert_eq!(wires[0]["end_point_x"], json!(100.0));
+        let layers = call(&b, json!({"entity_type": "electronics.Layer"})).unwrap();
+        let layers = layers["items"].as_array().unwrap();
+        assert_eq!(layers.len(), 51);
+        let top = layers.iter().find(|l| l["number"] == 1).unwrap();
+        assert_eq!(top["name"], "Top");
+        assert_eq!(top["code"], "ct");
+        assert_eq!(top["visible"], true);
+        assert_eq!(top["used"], true);
+        assert_eq!(top["locked"], false);
+        let pads = layers.iter().find(|l| l["number"] == 17).unwrap();
+        assert_eq!(pads["name"], "Pads");
+        assert_eq!(pads["visible"], true);
+        assert_eq!(pads["used"], false);
+    }
+
+    #[test]
+    fn schematic_document_rows() {
+        let mut s = Schematic::new("s");
+        s.push_error(EcadFinding {
+            code: "017".into(),
+            description: "clearance too small".into(),
+            sheet: 1,
+            x: 812_800,
+            y: 0,
+            ..Default::default()
+        });
+        let b = DocumentBackend::new(ElectronicsDocument::Schematic(Box::new(s)));
+        let value = call(&b, json!({"entity_type": "electronics.Schematic"})).unwrap();
+        assert_eq!(value["coordinate_unit"], "inch");
+        assert_eq!(
+            value["items"][0],
+            json!({
+                "name": "s",
+                "description": "",
+                "headline": "",
+                "checked": false,
+                "xrefLabel": "%F%N/%S.%C%R",
+                "xrefPart": "/%S.%C%R",
+                "alwaysVectorFont": 0,
+                "verticalText": 0,
+            })
+        );
+        let sheets = call(&b, json!({"entity_type": "electronics.Sheet"})).unwrap();
+        let sheets = sheets["items"].as_array().unwrap();
+        assert_eq!(sheets.len(), 1);
+        assert_eq!(sheets[0]["name"], "");
+        assert_eq!(sheets[0]["description"], "");
+        assert_eq!(sheets[0]["number"], 1);
+        assert_eq!(sheets[0]["headline"], "");
+        assert_eq!(sheets[0]["module_object_id"], 0);
+        let errors = call(&b, json!({"entity_type": "electronics.Error"})).unwrap();
+        let errors = errors["items"].as_array().unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0]["object_id"], 0);
+        assert_eq!(errors[0]["description"], "clearance too small");
+        assert_eq!(errors[0]["sheet"], 1);
+        assert_eq!(errors[0]["x"], json!(0.1));
+        assert_eq!(errors[0]["y"], json!(0.0));
+        assert_eq!(errors[0]["layer"], 0);
+        assert_eq!(errors[0]["code"], 17);
+        assert_eq!(errors[0]["module_name"], "");
+        assert_eq!(errors[0]["signature"], "");
+        assert_eq!(errors[0]["state"], 0);
+        assert_eq!(errors[0]["type"], 0);
+        assert_eq!(errors[0]["s1"], "");
+        assert_eq!(errors[0]["s6"], "");
+        let grid = call(&b, json!({"entity_type": "electronics.Grid"})).unwrap();
+        assert_eq!(grid["coordinate_unit"], "inch");
+        assert_eq!(grid["items"][0]["grid_distance"], json!(0.1));
+        assert_eq!(grid["items"][0]["grid_unit"], 3);
+        assert_eq!(grid["items"][0]["grid_unit_dist"], 3);
+        let layers = call(&b, json!({"entity_type": "electronics.Layer"})).unwrap();
+        let layers = layers["items"].as_array().unwrap();
+        assert_eq!(layers.len(), 11);
+        let nets = layers.iter().find(|l| l["number"] == 91).unwrap();
+        assert_eq!(nets["name"], "Nets");
+        assert_eq!(nets["visible"], true);
+        assert_eq!(nets["used"], false);
+        let pins = layers.iter().find(|l| l["number"] == 93).unwrap();
+        assert_eq!(pins["name"], "Pins");
+        assert_eq!(pins["visible"], false);
+    }
+
+    #[test]
+    fn design_reads_the_schematic_and_syncs_the_board() {
+        let mut design = EcadDesign::new("d");
+        design
+            .edit_schematic(|s| {
+                let sheet = s.sheets()[0].id();
+                s.add_instance_by_ref(sheet, "R", point(0, 0), &Lib)
+            })
+            .unwrap();
+        let b = DocumentBackend::new(ElectronicsDocument::Design(Box::new(design)));
+        // A linked design has no grid of its own; coordinates report in mm.
+        let grid = call(&b, json!({"entity_type": "electronics.Grid"})).unwrap();
+        assert_eq!(grid["items"], json!([]));
+        assert_eq!(grid["coordinate_unit"], "mm");
+        assert_eq!(
+            call(&b, json!({"entity_type": "electronics.Schematic"})).unwrap()["items"][0]
+                ["name"],
+            "d.sch"
+        );
+        assert_eq!(
+            call(&b, json!({"entity_type": "electronics.Board"})).unwrap()["items"][0]["name"],
+            "d.brd"
+        );
+        // The placed part synced to the board at the free spot, left of the origin.
+        let elements = call(&b, json!({"entity_type": "electronics.Element"})).unwrap();
+        let elements = elements["items"].as_array().unwrap();
+        assert_eq!(elements.len(), 1);
+        assert_eq!(elements[0]["name"], "R1");
+        assert_eq!(elements[0]["value"], "10k");
+        assert_eq!(elements[0]["x"], json!(-2.54));
+        assert_eq!(elements[0]["y"], json!(0.0));
+    }
+
+    #[test]
+    fn model_less_classes_return_no_rows() {
+        let b = schematic_backend();
+        for name in [
+            "AirWire", "Circle", "Contact", "ContactRef", "Dimension", "Device",
+            "DeviceAttribute", "DeviceSet", "DeviceSetAttribute", "DocumentAttribute", "Frame",
+            "Gate", "Hole", "Library", "LibraryAttribute", "Pad", "Package", "Package3D",
+            "PartAttribute", "Pin", "PolyCutout", "PolyPour", "PolyShape", "PortRef",
+            "Rectangle", "Signal", "Smd", "Symbol", "Technology", "TechnologyAttribute", "Text",
+            "Via",
+        ] {
+            let value = call(&b, json!({"entity_type": format!("electronics.{name}")})).unwrap();
+            assert_eq!(value["items"], json!([]), "{name} should hold no rows");
+            assert_eq!(value["pagination"], json!({"hasMore": false}));
+        }
+    }
+
     #[test]
     fn resources_follow_the_catalog() {
         let b = schematic_backend();
