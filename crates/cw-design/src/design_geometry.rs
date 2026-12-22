@@ -13,8 +13,8 @@ use crate::geometry::{
     BodyOperation, FeatureGeometry, LiveFeature, SketchPlane, SketchProfile, SketchShapes,
     build_bodies, curve_shape, exceeds, profiles_of,
 };
-use crate::sketch_geometry::SketchOp;
 use crate::journal::Op;
+use crate::sketch_geometry::SketchOp;
 use crate::state::EntryData;
 use crate::types::EntryKey;
 
