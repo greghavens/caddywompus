@@ -957,25 +957,28 @@ fn check_face_loops(
     face: &crate::entities::Face,
     problems: &mut Problems,
 ) -> bool {
-    // A loop without co-edges, or whose co-edges do not resolve, fails
-    // validation outright.
-    let broken = face.loops.iter().any(|&l| {
-        topo.loop_(l).is_none_or(|part| {
-            part.coedges.is_empty() || part.coedges.iter().any(|&c| topo.coedge(c).is_none())
+    // A loop without co-edges, or one that cannot be mapped into the face's
+    // parameter space (a co-edge or edge that does not resolve, a point the
+    // surface cannot invert), fails validation outright: its role is
+    // unknowable.
+    let built: Option<Vec<(LoopId, Option<UvLoop>)>> = face
+        .loops
+        .iter()
+        .map(|&id| {
+            let part = topo.loop_(id)?;
+            if part.coedges.is_empty() {
+                return None;
+            }
+            UvLoop::build(topo, id).map(|uv| (id, Some(uv)))
         })
-    });
-    if broken {
+        .collect();
+    let Some(built) = built else {
         problems.push(TopologyError::FaceLoopError {
             face: face_index,
             problem: FaceLoopProblem::BrokenLoop,
         });
         return false;
-    }
-    let built: Vec<(LoopId, Option<UvLoop>)> = face
-        .loops
-        .iter()
-        .map(|&id| (id, UvLoop::build(topo, id)))
-        .collect();
+    };
     let of_kind = |pred: &dyn Fn(LoopType) -> bool| -> Vec<&UvLoop> {
         built
             .iter()
