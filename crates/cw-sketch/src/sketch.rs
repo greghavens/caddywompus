@@ -4925,67 +4925,117 @@ mod tests {
         assert_eq!(point_at(&s, b), Point3::new(2.0, 0.0, 0.0));
     }
 
-    #[ignore = "needs differential confirmation"]
     #[test]
-    fn text_placement_composition_unconfirmed() {
-        // Item 40: the crate composes the transform in front of the stored placement
-        // (new = transform · placement). Fusion's composition order is not recorded. A
-        // legacy text placed at (2, 0) and turned +90° about the origin sits at (0, 2).
-        let mut s = sketch();
-        let input =
-            crate::text::SketchTextInput::create_input("t", 1.0, Point3::new(2.0, 0.0, 0.0))
-                .expect("input");
-        let text = s.add_text(input).expect("text");
-        s.move_entities(&[SketchEntityArg::Entity(text)], &rotation_z_90())
-            .expect("move");
-        let Some(SketchEntity::Text(t)) = s.entity_by_id(text) else {
-            panic!("text")
-        };
-        let placed = t
-            .matrix
-            .expect("legacy placement")
-            .transform_point(Point3::ORIGIN);
-        assert!(placed.distance_to(Point3::new(0.0, 2.0, 0.0)) < 1e-12);
-    }
-
-    #[ignore = "needs differential confirmation"]
-    #[test]
-    fn scale_check_order_and_strings_unconfirmed() {
-        // Item 41: the recorded check order is by check kind, while the crate checks per
-        // entry within one pass, so a mixed bad collection reports the first entry's
-        // failure and changes nothing.
+    fn a_moved_text_takes_the_transform_in_front_of_its_placement() {
+        // Legacy text at the identity, moved by M = R·T (translate (2, 3), then a quarter
+        // turn): its placement becomes M, not T·R.
         let mut s = sketch();
         let input =
             crate::text::SketchTextInput::create_input("t", 1.0, Point3::ORIGIN).expect("input");
         let text = s.add_text(input).expect("text");
+        let Some(SketchEntity::Text(t)) = s.entity_by_id(text) else {
+            panic!("text")
+        };
+        let before = t.matrix.expect("legacy placement");
+        let m = rotation_z_90() * translation_by(2.0, 3.0);
+        s.move_entities(&[SketchEntityArg::Entity(text)], &m)
+            .expect("move");
+        let Some(SketchEntity::Text(t)) = s.entity_by_id(text) else {
+            panic!("text")
+        };
+        let after = t.matrix.expect("legacy placement");
+        let expected = m * before;
+        for (row, want) in after.m.iter().zip(expected.m.iter()) {
+            for (a, b) in row.iter().zip(want) {
+                assert!((a - b).abs() < 1e-12, "{after:?} != {expected:?}");
+            }
+        }
+        assert!(
+            after
+                .transform_point(Point3::ORIGIN)
+                .distance_to(Point3::new(-3.0, 2.0, 0.0))
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn a_scaled_text_keeps_unit_directions_and_grows() {
+        let mut s = sketch();
+        let mut input = crate::text::SketchTextInput::create_input2("t", 0.5).expect("input");
+        input
+            .set_as_multi_line(
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(3.0, 1.0, 0.0),
+                crate::text::HorizontalAlignments::Left,
+                crate::text::VerticalAlignments::Top,
+                0.0,
+            )
+            .expect("box");
+        let text = s.add_text(input).expect("text");
+        s.move_entities(
+            &[SketchEntityArg::Entity(text)],
+            &scale_about_point(Point3::ORIGIN, 2.0),
+        )
+        .expect("scale");
+        let Some(SketchEntity::Text(t)) = s.entity_by_id(text) else {
+            panic!("text")
+        };
+        let plane = t.plane.expect("plane");
+        assert!(plane.origin().distance_to(Point3::new(2.0, 0.0, 0.0)) < 1e-12);
+        assert!((plane.normal() - Vector3::Z).length() < 1e-12);
+        assert_eq!(t.format.height, crate::patterns::ValueInput::Real(1.0));
+        // A legacy text keeps unit axes too.
+        let input =
+            crate::text::SketchTextInput::create_input("t", 1.0, Point3::ORIGIN).expect("input");
+        let legacy = s.add_text(input).expect("text");
+        s.move_entities(
+            &[SketchEntityArg::Entity(legacy)],
+            &scale_about_point(Point3::ORIGIN, 3.0),
+        )
+        .expect("scale");
+        let Some(SketchEntity::Text(t)) = s.entity_by_id(legacy) else {
+            panic!("text")
+        };
+        let m = t.matrix.expect("legacy placement");
+        assert!((m.transform_vector(Vector3::X).length() - 1.0).abs() < 1e-12);
+        assert_eq!(t.format.height, crate::patterns::ValueInput::Real(3.0));
+    }
+
+    #[test]
+    fn scale_lets_the_first_bad_entry_decide() {
+        let mut s = sketch();
+        let input =
+            crate::text::SketchTextInput::create_input("t", 1.0, Point3::ORIGIN).expect("input");
+        let text = s.add_text(input).expect("text");
+        let line = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         let fixed = s.add_raw_point(Point3::new(5.0, 0.0, 0.0));
         if let Some(i) = s.entity_index(fixed)
             && let SketchEntity::Point(p) = &mut s.entities[i]
         {
             p.set_is_fixed(true);
         }
-        let zero = Point3::ORIGIN;
-        assert_eq!(
-            s.scale_entities(&[fixed, text], Some(zero), 2.0)
-                .unwrap_err(),
-            SketchError::EditInput("fixed_entry")
-        );
-        assert_eq!(
-            s.scale_entities(&[text, fixed], Some(zero), 2.0)
-                .unwrap_err(),
-            SketchError::EditInput("text_entry")
-        );
+        let foreign = 999;
+        let zero = Some(Point3::ORIGIN);
+        let err = s.scale_entities(&[foreign, text], zero, 2.0).unwrap_err();
+        assert_eq!(err, SketchError::EditInput("foreign_entry"));
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        let err = s.scale_entities(&[text, foreign], zero, 2.0).unwrap_err();
+        assert_eq!(err, SketchError::EditInput("text_entry"));
+        assert_eq!(err.message(), "sketchEntities cannot contain a SketchText");
+        let err = s.scale_entities(&[fixed, text], zero, 2.0).unwrap_err();
+        assert_eq!(err, SketchError::EditInput("fixed_entry"));
+        let err = s.scale_entities(&[], zero, 2.0).unwrap_err();
+        assert_eq!(err.message(), "no entities available in sketchEntities");
+        let err = s.scale_entities(&[line], zero, 0.0).unwrap_err();
+        assert_eq!(err.message(), "scale factor cannot be zero or negative");
         assert_eq!(point_at(&s, fixed), Point3::new(5.0, 0.0, 0.0));
     }
 
-    #[ignore = "needs differential confirmation"]
     #[test]
-    fn fixed_spline_weights_unchanged_unconfirmed() {
-        // Item 42: a move/copy transforms a fixed spline's control and fit points but
-        // keeps the stored weights unchanged; Fusion's treatment of a rational spline's
-        // weights under a move is not recorded.
+    fn a_moved_rational_spline_keeps_its_weights_and_knots() {
         let mut s = sketch();
-        let weights = vec![1.0, 0.5, 2.0];
+        let weights = vec![1.0, 0.7071, 1.0];
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
         let id = s.push_curve(
             CurveKind::FixedSpline,
             CurveGeometry::FixedSpline {
@@ -4995,54 +5045,116 @@ mod tests {
                     Point3::new(1.0, 1.0, 0.0),
                     Point3::new(2.0, 0.0, 0.0),
                 ],
-                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                knots: knots.clone(),
                 weights: Some(weights.clone()),
                 fit_points: Vec::new(),
             },
             Vec::new(),
         );
-        s.move_entities(&[SketchEntityArg::Entity(id)], &translation_by(3.0, 0.0))
+        s.move_entities(&[SketchEntityArg::Entity(id)], &rotation_z_90())
             .expect("move");
         match curve_of(&s, id).geometry() {
             CurveGeometry::FixedSpline {
                 control_points,
                 weights: stored,
+                knots: stored_knots,
                 ..
             } => {
-                assert_eq!(control_points[1], Point3::new(4.0, 1.0, 0.0));
+                let expected = [
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(-1.0, 1.0, 0.0),
+                    Point3::new(0.0, 2.0, 0.0),
+                ];
+                for (p, q) in control_points.iter().zip(expected) {
+                    assert!(p.distance_to(q) < 1e-12);
+                }
                 assert_eq!(stored.as_ref(), Some(&weights));
+                assert_eq!(stored_knots, &knots);
             }
             other => panic!("{other:?}"),
         }
     }
 
-    #[ignore = "needs differential confirmation"]
     #[test]
-    fn copy_constraint_validity_under_transform_unconfirmed() {
-        // Item 43: §6.5 copies constraints among the copied entities when they remain
-        // valid under the transform. A quarter turn keeps a parallel pair parallel but
-        // turns a horizontal line vertical, so the crate copies the parallel constraint and
-        // drops the horizontal one. Which constraint kinds Fusion re-validates is not
-        // recorded.
+    fn a_copy_drops_horizontal_and_vertical_unless_it_only_translates() {
+        let copied_constraints = |s: &Sketch, copies: &[EntityId]| -> Vec<GeometricConstraint> {
+            s.constraints()
+                .iter()
+                .filter(|c| c.entities().iter().all(|e| copies.contains(e)))
+                .cloned()
+                .collect()
+        };
         let mut s = sketch();
         let a = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
         let b = line_at(&mut s, 0.0, 1.0, 2.0, 1.0);
         s.add_parallel(Some(a), Some(b)).expect("parallel");
         s.add_horizontal(Some(a)).expect("horizontal");
+        let entries = [SketchEntityArg::Entity(a), SketchEntityArg::Entity(b)];
+        // A translation keeps both.
         let copies = s
-            .copy_entities(
-                &[SketchEntityArg::Entity(a), SketchEntityArg::Entity(b)],
-                &rotation_z_90(),
-                None,
-            )
+            .copy_entities(&entries, &translation_by(0.0, 3.0), None)
             .expect("copy");
-        let copied: Vec<&GeometricConstraint> = s
-            .constraints()
-            .iter()
-            .filter(|c| c.entities().iter().all(|e| copies.contains(e)))
+        let kept = copied_constraints(&s, &copies);
+        assert_eq!(kept.len(), 2);
+        assert!(
+            kept.iter()
+                .any(|c| matches!(c, GeometricConstraint::Horizontal { .. }))
+        );
+        // A rotation drops the horizontal constraint; the original keeps its own.
+        let turn = Matrix4::rotation_about_axis(30f64.to_radians(), Vector3::Z);
+        let copies = s.copy_entities(&entries, &turn, None).expect("copy");
+        let kept = copied_constraints(&s, &copies);
+        assert_eq!(kept.len(), 1);
+        assert!(matches!(kept[0], GeometricConstraint::Parallel { .. }));
+        assert!(
+            s.constraints()
+                .iter()
+                .any(|c| matches!(c, GeometricConstraint::Horizontal { .. })
+                    && c.entities().contains(&a))
+        );
+        // So does a scale.
+        let copies = s
+            .copy_entities(&entries, &scale_about_point(Point3::ORIGIN, 2.0), None)
+            .expect("copy");
+        assert_eq!(copied_constraints(&s, &copies).len(), 1);
+    }
+
+    #[test]
+    fn a_copy_carries_the_dimensions_among_its_entities() {
+        let mut s = sketch();
+        let a = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
+        let refs = point_refs_of(&s, a);
+        s.add_distance_dimension(
+            refs[0],
+            refs[1],
+            crate::dimensions::DimensionOrientations::Aligned,
+            Point3::new(1.0, -1.0, 0.0),
+            true,
+        )
+        .expect("aligned");
+        s.add_distance_dimension(
+            refs[0],
+            refs[1],
+            crate::dimensions::DimensionOrientations::Horizontal,
+            Point3::new(1.0, -2.0, 0.0),
+            false,
+        )
+        .expect("horizontal");
+        let entries: Vec<SketchEntityArg> = [a, refs[0], refs[1]]
+            .into_iter()
+            .map(SketchEntityArg::Entity)
             .collect();
-        assert_eq!(copied.len(), 1);
-        assert!(matches!(copied[0], GeometricConstraint::Parallel { .. }));
+        let before = s.dimensions().len();
+        s.copy_entities(&entries, &translation_by(0.0, 3.0), None)
+            .expect("copy");
+        assert_eq!(s.dimensions().len(), before + 2);
+        // A scaled copy: the aligned dimension measures the copy, the horizontal one is
+        // dropped.
+        s.copy_entities(&entries, &scale_about_point(Point3::ORIGIN, 2.0), None)
+            .expect("copy");
+        assert_eq!(s.dimensions().len(), before + 3);
+        let last = s.dimensions().last().expect("dimension");
+        assert!((last.value() - 4.0).abs() < 1e-12);
     }
 
     #[test]
