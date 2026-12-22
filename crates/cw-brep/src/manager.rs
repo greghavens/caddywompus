@@ -122,7 +122,9 @@ impl TemporaryBRepManager {
             }
             listed.push(face_ref.id);
         }
-        let owner = owner.expect("a non-empty array validated every entry");
+        let Some(owner) = owner else {
+            return Err(BRepError::validation("faces"));
+        };
         if delete_specified_faces {
             Ok(listed)
         } else {
