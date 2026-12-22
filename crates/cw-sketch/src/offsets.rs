@@ -1146,10 +1146,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn offset_vanished_curve_strings_unconfirmed() {
-        // Item 31: the vanish failure is verified as a failure (§13.1) but its code and
-        // string are not recorded; the crate's mapping follows the InvalidGeometry family.
+    fn a_vanishing_offset_fails_and_leaves_the_sketch_untouched() {
+        // Item 31: the vanish failure is verified as a failure (§13.1); Fusion's code for it
+        // is not recorded, and the crate reports code 3 (the InvalidGeometry family).
         let mut s = sketch();
         let arc = Arc3D::create_by_center(
             Point3::ORIGIN,
@@ -1163,9 +1162,16 @@ mod tests {
         let id = s.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), vec![]);
         let input = OffsetConstraintInput::new(vec![curve_of(&s, id)], ValueInput::Real(-0.5))
             .expect("input");
+        let before = s.entity_count();
         let err = s.add_offset2(&input).expect_err("vanished");
-        assert_eq!(err.message(), "an offset curve would shrink to nothing");
+        assert!(matches!(
+            err,
+            SketchError::InvalidGeometry("offset_curve_vanished")
+        ));
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(s.entity_count(), before);
+        assert!(s.offset_constraints().is_empty());
+        assert!(s.dimensions().is_empty());
     }
 
     #[test]
@@ -1213,35 +1219,97 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn offset_rejection_strings_unconfirmed() {
-        // Item 34: the §13 rejections are checked as code-3 failures (§13.3); the crate
-        // words the messages itself, naming the rejected argument.
+    fn offset_rejections_report_code_3_and_leave_the_sketch_untouched() {
+        // Item 34: the §13 rejections are code-3 failures (§13.3) that change nothing.
         let mut s = sketch();
-        let input = ab_input(&mut s, ValueInput::Real(0.3));
-        let err = s.add_offset2(&input).expect("sanity");
-        assert_eq!(err.distance(), 0.3);
-        let input = ab_input(&mut s, ValueInput::Expression("d".into()));
-        assert_eq!(
-            s.add_offset2(&input).expect_err("expr").message(),
-            "offset has an unacceptable value"
-        );
-        let mut input = ab_input(&mut s, ValueInput::Real(0.3));
-        input.set_dimension_point(Some(Point3::new(9.0, 9.0, 0.0)));
-        assert_eq!(
-            s.add_offset2(&input).expect_err("off").message(),
-            "dimensionPoint has an unacceptable value"
-        );
-        assert_eq!(
-            SketchError::InvalidParameter("curves").message(),
-            "required argument curves was not supplied"
-        );
-        assert_eq!(
-            SketchError::InvalidParameter("offset").message(),
-            "required argument offset was not supplied"
-        );
+        let expr = ab_input(&mut s, ValueInput::Expression("d".into()));
+        let mut off_curve = ab_input(&mut s, ValueInput::Real(0.3));
+        off_curve.set_dimension_point(Some(Point3::new(9.0, 9.0, 0.0)));
+        let nonfinite = ab_input(&mut s, ValueInput::Real(f64::NAN));
+        let before = s.entity_count();
+        for input in [&expr, &off_curve, &nonfinite] {
+            let err = s.add_offset2(input).expect_err("rejected");
+            assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+            let err = s.add_two_sides_offset(input, true).expect_err("rejected");
+            assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        }
+        assert!(matches!(
+            s.add_offset2(&expr).expect_err("expression"),
+            SketchError::InvalidArgument("offset")
+        ));
+        assert!(matches!(
+            s.add_offset2(&off_curve).expect_err("off-curve point"),
+            SketchError::InvalidArgument("dimensionPoint")
+        ));
+        assert_eq!(s.entity_count(), before);
+        assert!(s.offset_constraints().is_empty());
+        assert!(s.dimensions().is_empty());
     }
 
+    #[test]
+    fn offset_parents_are_live_and_deletion_updates_the_constraint() {
+        let mut s = sketch();
+        let input = ab_input(&mut s, ValueInput::Real(0.3));
+        let ab = input.curves()[0].id();
+        // Move AB up by 2 after the input was built: the child follows the live geometry.
+        s.move_entities(
+            &[crate::sketch::SketchEntityArg::Entity(ab)],
+            &Matrix4::from_translation(Vector3::new(0.0, 2.0, 0.0)),
+        )
+        .expect("move AB");
+        let constraints = s.add_two_sides_offset(&input, false).expect("offset");
+        assert_eq!(constraints[0].parent_curve_ids(), &[ab]);
+        let child = curve_of(&s, constraints[0].child_curve_ids()[0]);
+        assert_eq!(line_of(&child).start().y, 3.0 - 0.3);
+        assert_eq!(s.offset_constraints().len(), 2);
+        assert_eq!(s.dimensions().len(), 2);
+        // Deleting the first side's child retires that offset and its dimension; the
+        // second side's dimension now points at index 0.
+        assert!(s.delete_entity(constraints[0].child_curve_ids()[0]));
+        assert_eq!(s.offset_constraints().len(), 1);
+        assert_eq!(s.dimensions().len(), 1);
+        assert_eq!(s.dimensions()[0].offset_constraint(), Some(0));
+        assert_eq!(
+            s.offset_constraints()[0].dimension(),
+            Some(s.dimensions()[0].id())
+        );
+        assert_eq!(
+            s.offset_constraints()[0].child_curve_ids(),
+            constraints[1].child_curve_ids()
+        );
+        // Deleting the parent retires the remaining offset and its dimension.
+        assert!(s.delete_entity(ab));
+        assert!(s.offset_constraints().is_empty());
+        assert!(s.dimensions().is_empty());
+        // The input now names a deleted curve → code 3, untouched.
+        let before = s.entity_count();
+        let err = s.add_offset2(&input).expect_err("deleted parent");
+        assert!(matches!(err, SketchError::InvalidArgument("curves")));
+        assert_eq!(s.entity_count(), before);
+    }
+
+    #[test]
+    fn deleting_one_child_of_a_chain_keeps_the_rest() {
+        let mut s = sketch();
+        let l1 = SketchLine::new(Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0));
+        let l2 = SketchLine::new(Point3::new(2.0, 0.0, 0.0), Point3::new(2.0, 2.0, 0.0));
+        let id1 = s.push_curve(CurveKind::Line, CurveGeometry::Line(l1), vec![]);
+        let id2 = s.push_curve(CurveKind::Line, CurveGeometry::Line(l2), vec![]);
+        let input = OffsetConstraintInput::new(
+            vec![curve_of(&s, id1), curve_of(&s, id2)],
+            ValueInput::Real(0.3),
+        )
+        .expect("input");
+        let constraint = s.add_offset2(&input).expect("offset");
+        let children = constraint.child_curve_ids().to_vec();
+        assert!(s.delete_entity(children[0]));
+        assert_eq!(s.offset_constraints()[0].child_curve_ids(), &children[1..]);
+        assert_eq!(s.offset_constraints()[0].parent_curve_ids(), &[id1, id2]);
+        assert_eq!(s.dimensions().len(), 1);
+        assert!(s.delete_entity(id1));
+        assert_eq!(s.offset_constraints()[0].parent_curve_ids(), &[id2]);
+        assert!(s.offset_constraints()[0].dimension().is_some());
+    }
     // --- STEP 4c: the retired GeometricConstraints.addOffset (§11.2). ---
 
     #[test]
