@@ -64,6 +64,10 @@ pub struct ModelComponent {
     pub level: u32,
     /// Whether the component is visible.
     pub visible: bool,
+    /// Whether the component is linked in from another design file.
+    pub external: bool,
+    /// Whether the component holds only mesh bodies.
+    pub mesh_only: bool,
 }
 
 impl ModelComponent {
