@@ -865,7 +865,7 @@ impl Sketch {
         if !is_finite(radius) || radius <= GEOMETRY_TOL {
             return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
         }
-        let circle = cw_geom::Circle3D::create_by_center(centre, Vector3::Z, radius)
+        let circle = cw_geom::Circle3D::create_proper(centre, Vector3::Z, radius)
             .map_err(|_| SketchError::InvalidGeometry("center_point_not_on_plane"))?;
         let id = push(
             self,
@@ -970,7 +970,7 @@ impl Sketch {
             (axis, a, b)
         };
         let ellipse =
-            Ellipse3D::create(centre, Vector3::Z, stored_axis, stored_major, stored_minor)
+            Ellipse3D::create_proper(centre, Vector3::Z, stored_axis, stored_major, stored_minor)
                 .map_err(|_| SketchError::InvalidArgument(""))?;
         let refs = vec![centre_id(self, center_point)];
         let id = push(
@@ -1060,7 +1060,7 @@ impl Sketch {
         };
         let start_stored = reduce_angle(start + shift);
         let end_stored = reduce_angle(start_stored + sweep_stored);
-        match EllipticalArc3D::create(
+        match EllipticalArc3D::create_proper(
             centre,
             Vector3::Z,
             major_dir_stored,
@@ -1160,7 +1160,7 @@ impl Sketch {
         if sweep >= std::f64::consts::TAU - ANGLE_TOL {
             sweep = std::f64::consts::TAU;
         }
-        match EllipticalArc3D::create(
+        match EllipticalArc3D::create_proper(
             centre,
             Vector3::Z,
             major_dir_stored,
@@ -1692,7 +1692,7 @@ fn fillet_arc(
     let t2 = foot_of_perpendicular(l2.start(), d2, centre);
     let start_angle = angle_of(centre, Vector3::X, t1);
     let end_angle = angle_of(centre, Vector3::X, t2);
-    let arc = Arc3D::create_by_center(
+    let arc = Arc3D::create_proper(
         centre,
         Vector3::Z,
         Vector3::X,
