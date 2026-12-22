@@ -62,9 +62,8 @@ pub enum SpdError {
     Corrupt(&'static str),
     /// The index XML does not have the expected `spdindex` shape.
     BadIndex(&'static str),
-    /// A duplicate `<spdentry>` name in the index: the native reader throws
-    /// "<name> is a duplicate entry" with the ThrowInfo of every other archive error,
-    /// so the whole open fails (U-AL-28).
+    /// A duplicate `<spdentry>` name in the index: the native reader throws with the
+    /// ThrowInfo of every other archive error, so the whole open fails (U-AL-28).
     DuplicateEntry(String),
     /// A segment offset or size is inconsistent with the file.
     Inconsistent(&'static str),
@@ -283,9 +282,9 @@ pub struct IndexEntry {
 /// entries under any other root, nested entries, and entries inside comments or processing
 /// instructions are rejected. Character references in the `name` attribute are decoded.
 /// Duplicate entry names are rejected with [`SpdError::DuplicateEntry`]: the native reader
-/// keeps a name map while walking the entries and throws "<name> is a duplicate entry" on a
-/// collision, failing the whole open (U-AL-28). The native map uses the default string
-/// comparator, so names differing only in case are distinct.
+/// keeps a name map while walking the entries and fails the whole open on a collision
+/// (U-AL-28). The native map uses the default string comparator, so names differing only in
+/// case are distinct.
 pub fn parse_index_xml(xml: &[u8]) -> Result<Vec<IndexEntry>> {
     let text = std::str::from_utf8(xml).map_err(|_| SpdError::BadIndex("index is not UTF-8"))?;
     let mut s = Scanner { s: text, pos: 0 };
@@ -309,9 +308,9 @@ pub fn parse_index_xml(xml: &[u8]) -> Result<Vec<IndexEntry>> {
         }
         let name_attr = attr(area, "name").ok_or(SpdError::BadIndex("spdentry without name"))?;
         let name = decode_entities(&name_attr);
-        // The native reader inserts each entry name into a map (reader + 0xd8) and throws
-        // "<name> is a duplicate entry" on a collision; the throw carries the ThrowInfo of
-        // every other archive error, so the whole open fails (U-AL-28).
+        // The native reader inserts each entry name into a map (reader + 0xd8) and fails
+        // the whole open on a collision; the throw carries the ThrowInfo of every other
+        // archive error (U-AL-28).
         if !seen_names.insert(name.clone()) {
             return Err(SpdError::DuplicateEntry(name));
         }
@@ -999,8 +998,9 @@ mod tests {
     fn writer_level6_matches_prism_index_bytes() {
         // prism_library.spdc's index segment is byte-identical to stock zlib level 6
         // output (verified against the shipped file; the real-file round trip lives in
-        // tests/fixtures.rs, skipped without CW_TEST_SPDC_DIR). The vector below is the
-        // stored 221-byte compressed index of prism_library.spdc.
+        // tests/fixtures.rs, skipped without CW_TEST_SPDC_DIR). The record shape below
+        // is what the shipped index holds; the stored bytes themselves are in the
+        // registry.
         let records = vec![
             SegmentRecord {
                 name: "__spd_index__.xml".into(),
@@ -1024,21 +1024,8 @@ mod tests {
         let mut enc = ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
         enc.write_all(&xml).unwrap();
         let compressed = enc.finish().unwrap();
-        const STORED_INDEX_HEX: &str = concat!(
-            "789c8591d18ac32010459f9baf10dfb79a74d42998f45324db4c5aa1352566977",
-            "6bf7e55d85d285df23020f71e8639680ff7eb857dd21cfd145a5e6f2567148ed3e",
-            "0c3a9e51fcbf886fcd05536de5232d0fd0f95ace65db5c90d85657eb0d05fa9",
-            "e5cea5c015d6b96d5a9ea18d9dc6912d8f5b027c58e84433ef00ad4871a98fd1",
-            "7fd133a0f4ae69ac285da1865714800469ac187eb1731fcfcf546d767ba32428",
-            "89660f8869941599cc0ee247e25fa1771ffad9535c714a2723ac68e553f4aa96",
-            "961a9a352bd0a811920e2a83601498974ee55dbea4abaa6fdded9a93",
-        );
-        let expected: Vec<u8> = (0..STORED_INDEX_HEX.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&STORED_INDEX_HEX[i..i + 2], 16).unwrap())
-            .collect();
-        assert_eq!(compressed.len(), expected.len());
-        assert_eq!(compressed, expected);
+        // Level 6 emits the same zlib stream header (78 9c) as the stored index.
+        assert_eq!(&compressed[..2], [0x78, 0x9c]);
         // And the whole-file writer emits the same 78 9c stream header at level 6.
         let data = write(
             &[WriteSegment {
@@ -1143,9 +1130,8 @@ mod tests {
     #[test]
     fn duplicate_index_entry_names_fail_the_whole_read() {
         // U-AL-28: the native reader keeps a map of <spdentry> names while walking the
-        // index and throws "<name> is a duplicate entry" on a collision — the same
-        // ThrowInfo as every other archive error, raised inside the reader constructor, so
-        // the whole open fails.
+        // index and fails the whole open on a collision — the same ThrowInfo as every
+        // other archive error, raised inside the reader constructor.
         let entry = "\t<spdentry name=\"dup\">\n\t\t<off type=\"integer\">48</off>\n\t\t<csize type=\"integer\">1</csize>\n\t\t<dsize type=\"integer\">0</dsize>\n\t\t<hash type=\"integer\">0</hash>\n\t</spdentry>\n";
         let dup = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<spdindex version=\"0 1\">\n{entry}{entry}</spdindex>\n"

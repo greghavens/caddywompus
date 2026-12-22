@@ -3,7 +3,7 @@
 //!
 //! The original is a console executable (Qt, Boost.Log). Everything the binary decoding pins
 //! is implemented here: the argument protocol (§9.1 — commands are matched case-sensitively
-//! by exact length, e.g. `local_120 == 9 && memcmp(..., L"terminate", 9)`), the history slot
+//! by exact length, e.g. a nine-character compare for `terminate`), the history slot
 //! layout (§9.2), the source-candidate walk (§9.3), the three-argument worker invocation with
 //! its 30-minute wait (§9.4), the log file name and line format (§9.5) and the four-way state
 //! decision with its per-state actions (§9.6). Two log lines are reproduced verbatim from the
@@ -16,8 +16,8 @@ use crate::xmlcars;
 use crate::xmlmini;
 use std::path::{Path, PathBuf};
 
-/// Log file written in the platform temporary directory (§9.5:
-/// `Ns::OS::platformGetTemporaryDirectory()`), **not** next to the executable.
+/// Log file written in the platform temporary directory (§9.5: the platform's
+/// temporary-directory getter), **not** next to the executable.
 pub const LOG_FILE_NAME: &str = "MaterialLibraryMigrator.log";
 
 /// Log line template (§9.5): `%TimeStamp%`: `%Message%`, with a severity filter.
@@ -30,11 +30,11 @@ pub const WORKER_WAIT_MS: u64 = 1_800_000;
 pub const HISTORY_FILE_NAME: &str = "MaterialLibraryHistory.xml";
 
 /// The first of the 21 older identifiers compiled into the program for the favourites
-/// fallback search (§9.4, `FUN_140001010`). The other 20 are 40-hex-digit hashes, all
+/// fallback search (§9.4). The other 20 are 40-hex-digit hashes, all
 /// recorded from the binary's static initialiser.
 pub const FALLBACK_FIRST_ID: &str = "15050701";
 
-/// Total number of compiled-in fallback identifiers. `FUN_140001010` assigns 21
+/// Total number of compiled-in fallback identifiers. The binary assigns 21
 /// (`15050701` + 20 hashes). Resolved (UNCERTAIN.md U-MIG-1): the native loop-bound global
 /// is a static image initializer set to 21, so the bound equals the id count; the feature
 /// map §9.4 "20" is a recorded divergence, the binary is authoritative.
@@ -63,7 +63,7 @@ pub mod files {
     pub const TEXTURE_FALLBACK: &str = "assetlibrary_base.fbm/Mats";
 }
 
-/// The compiled-in fallback list of §9.4 (`FUN_140001010`), in binary order: `15050701`
+/// The compiled-in fallback list of §9.4, in binary order: `15050701`
 /// first, then the 20 recorded 40-hex-digit hashes.
 #[must_use]
 pub fn default_fallback_ids() -> Vec<&'static str> {
@@ -113,7 +113,7 @@ pub struct History {
 
 impl History {
     /// The legacy tags that were actually stored, newest first. These are the candidate
-    /// tags the §9.6 state decision walks (`DAT_14005f640`/`DAT_14005f648`, filled from
+    /// tags the §9.6 state decision walks (global candidates, filled from
     /// the history parse, newest first).
     pub fn tags(&self) -> impl Iterator<Item = &str> {
         self.legacy.iter().filter_map(|slot| slot.as_deref())
@@ -273,13 +273,13 @@ fn windows_form(path: &Path) -> String {
 /// A spawned worker, as the worker-launch helper of §9.4 drives it: start, wait up to 30 minutes,
 /// kill on timeout, then read output and exit code.
 pub trait WorkerProcess {
-    /// `QProcess::start(program, args, ReadWrite)`.
+    /// Start the program with the given arguments (read-write mode).
     fn start(&mut self, program: &str, args: &[String]) -> std::io::Result<()>;
-    /// `QProcess::setWorkingDirectory`.
+    /// Set the working directory.
     fn set_working_directory(&mut self, dir: &str);
     /// `waitForFinished(timeout)`; `false` on timeout.
     fn wait_finished(&mut self, timeout_ms: u64) -> bool;
-    /// `QProcess::kill`.
+    /// Kill the process.
     fn kill(&mut self);
     /// All standard output and standard error, bounded per stream by the implementation's
     /// capture limit.
@@ -515,7 +515,7 @@ pub fn resolve_favourites(
     let Some(source) = source else {
         return FavouritesResult::Missing;
     };
-    // Verbatim copy-log wording of the binary (lines 14023/14066): `"Favorites Library:
+    // Verbatim copy-log wording of the binary: `"Favorites Library:
     // Copy from  "` + source + `"to"` + dest — two spaces after "from", bare "to". The
     // original rendered Windows separators; the port renders the native paths it actually
     // probed (divergence noted in UNCERTAIN.md U-MIG-5).
@@ -549,7 +549,7 @@ pub enum MigrationState {
     LegacyCreateExport,
 }
 
-/// §9.6 texture/export probe (`FUN_140009670`), fully decoded from lines 7596–8038:
+/// §9.6 texture/export probe, fully decoded:
 ///
 /// 1. the working folder must stat (fail otherwise);
 /// 2. the preferred texture folder `<working>\assetlibrary_base.fbm/1/Mats` is OPTIONAL: on
@@ -561,14 +561,14 @@ pub enum MigrationState {
 /// 5. both open for writing; if the second open fails, the first is unloaded, the opened
 ///    library global is cleared and the probe fails; when both open the probe succeeds.
 ///
-/// The stat check behind all five sites is the type-classified status of the stat hook
-/// (`FUN_14001a330`, result word 0): 0 = unknown/error, 1 = not found, 2 = regular file,
-/// 3 = directory, 4 = symlink/mount point (reopened following the link, so the final
-/// status is the target's), 10 = sharing violation. Every site requires status >= 2 —
+/// The stat check behind all five sites is the type-classified status of the stat hook:
+/// unknown/error (including access-denied on a reparse point), not found, regular file,
+/// directory, symlink/mount point (reopened following the link, so the final
+/// status is the target's) or sharing violation. Every site requires status >= 2 —
 /// three sites test `< 2` to fail, the two export-file sites test `1 < status` to pass:
 /// file, directory and resolved symlink all pass, directory-ness is never required, and
-/// a sharing violation passes (10 >= 2). This port's `Env::stat_ok` bool models that
-/// pass/fail outcome.
+/// a sharing violation passes (its class clears the same threshold). This port's
+/// `Env::stat_ok` bool models that pass/fail outcome.
 ///
 /// The return convention of the original is the low byte of the return value (fail paths
 /// yield 0); this port returns the decoded bool directly.
@@ -603,16 +603,16 @@ pub fn texture_probe(working_folder: &Path, env: &mut dyn Env) -> bool {
     true
 }
 
-/// §9.6 legacy-folder probe (`FUN_140009e50`): the folder can create the export. Kept as a
+/// §9.6 legacy-folder probe: the folder can create the export. Kept as a
 /// platform hook — the original's create path lives inside the asset platform, not in this
 /// binary.
 pub fn can_create_export(folder: &Path, env: &mut dyn Env) -> bool {
     env.creatable(folder)
 }
 
-/// The four-way decision (§9.6, `FUN_140007a10` lines 5991–6136): point the working folder
+/// The four-way decision (§9.6): point the working folder
 /// at the current tag's folder and run [`texture_probe`]; success → state 1. Otherwise walk
-/// the legacy tags newest first: `FUN_140009e50` (export creation) success → state 3, else
+/// the legacy tags newest first: export-creation success → state 3, else
 /// [`texture_probe`] again; success → state 2. No tag qualifies → state 0.
 ///
 /// `legacy` holds `(can_create_export, texture_probe)` per tag, in history order (newest
@@ -641,33 +641,33 @@ pub fn decide_state(current_ready: bool, legacy: &[(bool, bool)]) -> MigrationSt
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlatformAction {
     /// State 1 and the state 2/3 tail: open the current libraries for writing
-    /// (`FUN_1400091d0`) and copy the filtered definitions from the exported libraries
-    /// (`FUN_140008930`). `from` is the folder holding the source exported libraries,
+    /// and copy the filtered definitions from the exported libraries.
+    /// `from` is the folder holding the source exported libraries,
     /// `to` the folder holding the libraries opened for writing.
     CopyFilteredDefinitions { from: PathBuf, to: PathBuf },
-    /// State 2/3 prefix (`FUN_1400068c0` + `FUN_140006a80`): for every sub-folder holding
+    /// State 2/3 prefix: for every sub-folder holding
     /// a `Presets` folder, copy every file that does not yet exist in the destination.
     /// `from` is the winning legacy folder, `to` the current folder.
     CopyUserPresets { from: PathBuf, to: PathBuf },
-    /// State 3 only: run the export copy (`FUN_140007560`) from the winning legacy folder
+    /// State 3 only: run the export copy from the winning legacy folder
     /// into the current folder.
     RunExportCopy { from: PathBuf, to: PathBuf },
     /// State 3 only: the two `UnloadLibraryForAssetLibManager` calls for the libraries
     /// loaded from `folder`; a failure returns 1.
     UnloadLoadedLibraries { folder: PathBuf },
-    /// State 2/3 tail: copy `Favorites.adsklib` (`FUN_1400065e0`) from the winning legacy
+    /// State 2/3 tail: copy `Favorites.adsklib` from the winning legacy
     /// folder to the current folder, only when the destination has none (no-overwrite,
     /// the decoded contract). Runs after the definition copy.
     CopyFavourites { from: PathBuf, to: PathBuf },
     /// §9.6 export chain: open the old `PhysicalMaterial.adsklib` and
-    /// `assetlibrary_base.adsklib` read-only (`LoadLibraryByURI`).
+    /// `assetlibrary_base.adsklib` read-only (open-by-URI).
     LoadOldLibraries { physical: PathBuf, base: PathBuf },
     /// §9.6 export chain: create `ExportedPhysicalMaterial.adsklib` and
-    /// `ExportedAssetlibrary_base.adsklib` (`CreateNewAssetLibrary`, 0x140006ef0).
+    /// `ExportedAssetlibrary_base.adsklib` (create-new-library call).
     CreateExportLibraries { physical: PathBuf, base: PathBuf },
     /// §9.6 export chain: for every physical-material definition and then every
     /// appearance definition whose identifier is in `ids` (the filter set of
-    /// [`filter_ids`]), `OverrideCopyDefinitionByLibrary` into the export library.
+    /// [`filter_ids`]), copy-and-override into the export library.
     CopyDefinitionsById {
         ids: Vec<String>,
         from: PathBuf,
@@ -689,7 +689,7 @@ pub struct StateContext {
     pub legacy: Option<PathBuf>,
 }
 
-/// Run the state actions of a decided state (§9.6, `FUN_14000a670` lines 8498–8553) with
+/// Run the state actions of a decided state (§9.6) with
 /// the folders [`StateContext`] identifies.
 ///
 /// - State 0: return 0.
@@ -827,11 +827,11 @@ pub trait Env {
     fn spawn_worker(&mut self, invocation: &WorkerInvocation) -> Option<i32>;
     /// Copy a favourites file without overwriting .
     fn copy_favourites_file(&mut self, from: &Path, to: &Path) -> std::io::Result<()>;
-    /// Sleep (§9.1 `terminate`: `Ns::Utility::sleep` after the `wmic` run; the
-    /// duration is 2 seconds, decoded from the double at 0x1400451a8).
+    /// Sleep (§9.1 `terminate`: the sleep after the `wmic` run; the
+    /// duration is 2 seconds, decoded from the binary).
     fn sleep(&mut self, secs: u64);
     /// End every running `adexmtsv.exe` (§9.1 `terminate`: `wmic process WHERE
-    /// ExecutablePath='<dir>\adexmtsv.exe' DELETE`, through `QProcess`; see
+    /// ExecutablePath='<dir>\adexmtsv.exe' DELETE`, through the spawn worker; see
     /// [`terminate_wmic_args`] for the decoded argv).
     fn terminate_hosts(&mut self);
     /// initialise the asset library manager (the in-process branch, §9.1).
@@ -843,11 +843,11 @@ pub trait Env {
     fn open_for_writing(&mut self, path: &Path) -> bool;
     /// §9.6 probe primitive: unload a previously opened library.
     fn unload_library(&mut self, path: &Path);
-    /// §9.6 probe primitive: clear the preferred-texture global (`DAT_14005c088`).
+    /// §9.6 probe primitive: clear the preferred-texture global.
     fn clear_preferred_textures(&mut self);
-    /// §9.6 probe primitive: clear the opened-export-library global (`DAT_14005f678`).
+    /// §9.6 probe primitive: clear the opened-export-library global.
     fn clear_opened_export_library(&mut self);
-    /// §9.6 probe primitive: the folder can create the export (`FUN_140009e50`).
+    /// §9.6 probe primitive: the folder can create the export.
     fn creatable(&mut self, folder: &Path) -> bool;
     /// Run one §9.6 platform action.
     fn platform_action(&mut self, action: PlatformAction) -> std::io::Result<()>;
@@ -865,11 +865,11 @@ pub struct MigratorPaths<'a> {
 
 /// Dispatch one command line (§9.1). Fewer than three argv entries (command plus one
 /// argument) exit 1 with nothing done. `argv[1]` is compared case-sensitively and by
-/// exact length (word-wise compare plus a length check, e.g. `local_120 == 9 && ...
-/// L"terminate",9`). `argv[2]` is the authoritative base path of the per-version library
+/// exact length (word-wise compare plus a length check, e.g. a nine-character compare
+/// for `terminate`). `argv[2]` is the authoritative base path of the per-version library
 /// folders (§9.1). An unknown command still runs the [`gate`] (including the
 /// asset-library-manager initialiser) and exits 1 even when the gate succeeds (the
-/// dispatch default `uVar32 = 1` is never overwritten for unknown commands).
+/// dispatch default exit code of 1 is never overwritten for unknown commands).
 pub fn dispatch(argv: &[String], paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
     if argv.len() < 3 {
         return 1;
@@ -884,13 +884,12 @@ pub fn dispatch(argv: &[String], paths: &MigratorPaths<'_>, env: &mut dyn Env) -
     }
 }
 
-/// `terminate` (§9.1, lines 13248–13253): start logging, then `FUN_14000e4c0` (`wmic` kill
-/// of `adexmtsv.exe` plus a sleep), then exit 0.
+/// `terminate` (§9.1): start logging, then the `wmic` kill
+/// of `adexmtsv.exe` plus a sleep, then exit 0.
 fn terminate(env: &mut dyn Env) -> i32 {
     env.log("Material Library Migrator started");
     env.terminate_hosts();
-    // `Ns::Utility::sleep` runs for 2.0 seconds after the `wmic` run (§9.1,
-    // decoded: the double at 0x1400451a8).
+    // The sleep runs for 2.0 seconds after the `wmic` run (§9.1, decoded).
     env.sleep(2);
     0
 }
@@ -967,18 +966,18 @@ fn in_process(command: &str, base: &Path, paths: &MigratorPaths<'_>, env: &mut d
     }
 }
 
-/// The gate `FUN_140008de0` (§9.6, lines 7115–7336). Every step must succeed; the first
+/// The gate (§9.6). Every step must succeed; the first
 /// failure returns `None` (the original forces the low byte of the gate result to 0, so
 /// the dispatch exits 1). The steps, in the original's order:
 ///
-/// 1. read + parse the history file (lines 7148–7150, `FUN_140007d80`);
-/// 2. initialise the asset-library manager (lines 7151–7160);
+/// 1. read + parse the history file;
+/// 2. initialise the asset-library manager;
 /// 3. read + parse `ReducedLibraryContent.xml` under the current tag's folder
-///    (lines 7206–7207, `FUN_14000a770`) — the filter set;
+///    — the filter set;
 /// 4. stat the preferred Mats folder `<current>\assetlibrary_base.fbm/1/Mats`
-///    (lines 7213–7252, status >= 2 required);
+///    (status >= 2 required);
 /// 5. stat the fallback Mats folder `<current>\assetlibrary_base.fbm/Mats`
-///    (lines 7258–7326, status >= 2 required).
+///    (status >= 2 required).
 ///
 /// Both Mats folders are REQUIRED here — unlike [`texture_probe`], which treats the
 /// preferred folder as optional. On success the gate hands the parsed history and the
@@ -1043,7 +1042,7 @@ fn run_migrate(base: &Path, history: &History, env: &mut dyn Env) -> i32 {
     apply_state(state, &ctx, env)
 }
 
-/// The `export` command (`FUN_140007420`, lines 5564–5647): drive the §9.6 export chain —
+/// The `export` command: drive the §9.6 export chain —
 /// open the old pair read-only, create the export pair, copy the filtered definitions,
 /// commit both. The paths and the filter set are decoded by [`gate`], which runs before
 /// any platform action; the body itself only drives the operations. **Always return 0**,
@@ -1056,7 +1055,7 @@ fn run_export(base: &Path, history: &History, ids: Vec<String>, env: &mut dyn En
     let old_base = folder.join(files::BASE);
     let new_physical = folder.join(files::EXPORT_PHYSICAL);
     let new_base = folder.join(files::EXPORT_BASE);
-    // §9.6 (FUN_140009e50 then FUN_140007560): the four platform operations, in order.
+    // §9.6: the four platform operations, in order.
     // The creation operation is the probe — it succeeds only when the old pair loads and
     // the export pair can be created; a creation failure releases the first export
     // (§9.6), which the platform hook owns.
@@ -1074,7 +1073,7 @@ fn run_export(base: &Path, history: &History, ids: Vec<String>, env: &mut dyn En
         env.log(&format!("export: create export pair failed: {e}"));
         return 0;
     }
-    // The filter set (§9.6, FUN_14000a770) was read and parsed by the gate; a failure
+    // The filter set (§9.6) was read and parsed by the gate; a failure
     // there exits 1 before any platform action runs.
     if let Err(e) = env.platform_action(PlatformAction::CopyDefinitionsById {
         ids,
@@ -1093,13 +1092,13 @@ fn run_export(base: &Path, history: &History, ids: Vec<String>, env: &mut dyn En
     0
 }
 
-/// The `terminate` `wmic` invocation (§9.1, decoded from `FUN_14000e4c0`): the argv
+/// The `terminate` `wmic` invocation (§9.1, decoded): the argv
 /// vector is exactly `process`, `WHERE`, `ExecutablePath='<escaped path>'`, `DELETE` —
 /// the `wmic` program itself is passed separately to the spawn worker
-/// (`QProcess::start`'s program), and there is no `call` token. The target path joins
-/// `<dir>` and `adexmtsv.exe` with the native separator guarantee (FUN_1400133b0 /
-/// FUN_140013440: one `\` unless the dir is empty or already ends in `/`, `\`, or
-/// `:`), and every `\` is doubled (`QString::replace`, asm 0x14000e6e2–0x14000e6ff)
+/// as its program, and there is no `call` token. The target path joins
+/// `<dir>` and `adexmtsv.exe` with the native separator guarantee
+/// (one `\` unless the dir is empty or already ends in `/`, `\`, or
+/// `:`), and every `\` is doubled
 /// before the single-quote wrapping.
 #[must_use]
 pub fn terminate_wmic_args(exe_dir: &str) -> Vec<String> {
@@ -1289,9 +1288,9 @@ mod tests {
 
     #[test]
     fn unknown_command_initialises_the_manager_and_exits_1() {
-        // Dispatch default `uVar32 = 1`; unknown commands never overwrite it, even after
+        // Dispatch default exit code 1; unknown commands never overwrite it, even after
         // a fully successful gate — asset-library-manager init, filter read, both Mats
-        // stats (lines 14155–14179).
+        // stats.
         let mut env = FakeEnv::new();
         gate_ready(&mut env);
         assert_eq!(dispatch(&argv("bogus"), &paths(), &mut env), 1);

@@ -244,8 +244,8 @@ fn under(base: &str, tag: &str, name: &str) -> PathBuf {
     Path::new(base).join(tag).join(name)
 }
 
-/// U-MIG-4 (texture-folder semantics, RESOLVED 2026-12-22): the decoded order of
-/// `FUN_140009670` holds — working folder stat required; preferred Mats optional (clears
+/// U-MIG-4 (texture-folder semantics, RESOLVED 2026-12-22): the decoded order holds —
+/// working folder stat required; preferred Mats optional (clears
 /// the preferred global on a miss and continues); fallback Mats required; both exported
 /// files stat; both open, and a second-open failure unloads the first and clears the
 /// opened-library global. The stat check is type-classified (status >= 2: file, directory
@@ -388,8 +388,8 @@ fn local_material_records_reader_ignores_status() {
 }
 
 /// U-MIG-6 (export chain gate, RESOLVED 2026-12-22): the filter file is
-/// `<base>/<current tag>/ReducedLibraryContent.xml`, read by the gate (`FUN_140008de0`)
-/// BEFORE any platform action — a read/parse failure exits 1 with nothing done and logs
+/// `<base>/<current tag>/ReducedLibraryContent.xml`, read by the gate BEFORE any platform
+/// action — a read/parse failure exits 1 with nothing done and logs
 /// nothing. The gate also requires BOTH Mats folders of the current tag to stat (status >=
 /// 2); the preferred folder is required here, unlike [`migrator::texture_probe`], which
 /// treats it as optional. On the success path the export chain drives the four platform
@@ -514,10 +514,10 @@ fn binary_content_location_environment_dependent() {
 /// U-AL-5 (library identity, OPEN): the schema and identity of the `ProteinLibrary`
 /// library are runtime state, not observable from the shipped artifacts. Current best
 /// understanding, asserted below so a differential run can refute it: the writer side
-/// spells the target library literally `ProteinLibrary` (NaSPDTranslator string
-/// 1802c7a20, ProteinToSPD writer path, labelled "Protein Library parameter" /
-/// "External Protein Library parameter" / "Found in Fusion Mat Lib/external, Not shown
-/// in spdc"); every cross-library link in prism_library.spdc carries that prefix
+/// spells the target library literally `ProteinLibrary` (ProteinToSPD writer path; the
+/// writer's UI labels paraphrase to "protein library parameter" / "external protein
+/// library parameter" / "found in Fusion mat lib, external; not shown in spdc"); every
+/// cross-library link in prism_library.spdc carries that prefix
 /// (945/945 — the active fixture test pins the full profile); no shipped file
 /// self-identifies as ProteinLibrary — the literal occurs only inside link-typed values
 /// (zero element names, attribute keys, attribute values or other texts in either
@@ -527,8 +527,7 @@ fn binary_content_location_environment_dependent() {
 /// exactly, and none of those names exists in library.spdc; 596/601 cross
 /// surface_normal/opaque_albedo targets name `library.spdc` UnifiedBitmap assets, but
 /// that overlap does not establish identity (5 targets name nothing shipped, 0/601 name
-/// any prism asset); and `GetLibraryByIdentifier` (NsTypes10, FUN_180099e10)
-/// thin-delegates to a runtime vtable, so identity lives in runtime state. If a future
+/// any prism asset); and the identifier-lookup accessor thin-delegates to a runtime vtable, so identity lives in runtime state. If a future
 /// sample ships the ProteinLibrary library, or a differential run observes the identity
 /// mechanism, this pin fails and the writer can carry the resolved schema.
 #[test]
