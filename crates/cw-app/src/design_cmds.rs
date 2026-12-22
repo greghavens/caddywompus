@@ -114,7 +114,7 @@ impl Shell {
         let unit = crate::grid_dialogs::active_unit(self).unit();
         let (mut ok, mut cancel) = (false, false);
         egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.0))
-            .id(egui::Id::new(("design-dialog", id)))
+            .id(egui::Id::unique("design-dialog"))
             .collapsible(false)
             .resizable(false)
             .fixed_pos(egui::pos2(canvas.right() - 324.0, canvas.top() + 4.0))
