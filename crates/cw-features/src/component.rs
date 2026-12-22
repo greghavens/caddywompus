@@ -3525,10 +3525,9 @@ mod tests {
         let ctx = UnitContext::for_system(UnitSystem::CentimeterGram);
         let mut c = Component::new();
         // A to-mesh feature with the two role parameters (finding 4: the
-        // model must be registered on the component; the handle is reserved
-        // for this test — the registry is process-wide).
+        // model must be registered in the component's asset table).
         let model = 2_000_001u64;
-        crate::volumetric::record_volumetric_model(model, c.id());
+        crate::volumetric::record_volumetric_model(&mut c, model);
         let id = crate::volumetric::add_volumetric_model_to_mesh(
             &mut c,
             &crate::volumetric::VolumetricModelToMeshFeatures::create_input(model),
