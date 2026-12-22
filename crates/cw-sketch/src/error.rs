@@ -337,6 +337,10 @@ impl SketchError {
                 "fixed_entry" => "fixed entities cannot be scaled",
                 "nothing_left" => "nothing usable remains in sketchEntities",
                 "degenerate_transform" => "transform produces degenerate geometry",
+                "blocked_by_fixed" => "the edit would move a fixed entity",
+                "attached_curve_conflict" => {
+                    "a curve attached to a moved point cannot follow it"
+                }
                 // The retired Sketch.offset's null arguments.
                 "bad_curves" => "curves was not supplied",
                 "bad_direction_point" => "directionPoint was not supplied",
