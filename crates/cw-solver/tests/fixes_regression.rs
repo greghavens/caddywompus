@@ -117,7 +117,7 @@ fn f5_single_cons_failure_passes_abort_boundary_then_epilogue() {
 }
 
 /// F5: the constraint overload has its own verified sequence — entry → entered
-/// → CLEAN — with no abort or graph-clear site: the reference's abort-site
+/// → CLEAN — with no abort-boundary re-set: the reference's abort-site
 /// presence, placement and count sit in registry §11, and every exit of this
 /// entry ends at CLEAN.
 #[test]

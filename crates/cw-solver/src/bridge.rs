@@ -212,7 +212,8 @@ impl SketchConstraintSolver {
         &self.error_message
     }
 
-    /// The single-constraint solve path: status triple `(1,0,0)` on entry, then the solve.
+    /// The single-constraint solve path: status triple `(1,0,0)` on entry, then the solve
+    /// (the crate's execution order; native phase ordering: registry §11).
     /// On failure the status is re-set `(1,0,0)`, the transaction aborts and the sketch
     /// graph clears (modelled here as: derived constraint statuses reset; abort-site
     /// actions and placement: registry §11); every exit ends at `(0,0,0)` and returns the
@@ -236,7 +237,7 @@ impl SketchConstraintSolver {
                 // is the constraint status, which is reset here.
                 self.set_phase(SolvePhase::ENTRY);
                 self.reset_handle_statuses();
-                // Epilogue (verified): every exit ends at (0,0,0).
+                // Crate outcome: every exit of this path ends at (0,0,0).
                 self.set_phase(SolvePhase::CLEAN);
                 self.error_code = SolveErrorCode::from_error(&e);
                 self.error_message = e.to_string();
@@ -248,7 +249,7 @@ impl SketchConstraintSolver {
     /// The constraint overload of the solve path: its own verified sequence is
     /// `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)` (write placement of the entered
     /// transition relative to the native solve: registry §11).
-    /// Unlike the single-constraint path there is no abort or graph-clear site
+    /// Unlike the single-constraint path there is no abort-boundary re-set on this path
     /// (the reference's abort sites — presence, actions, count and placement: registry §11), and
     /// every exit of this entry — success or failure — ends at the `(0,0,0)` phase with
     /// the outcome returned. The entry takes the constraint set it operates on
@@ -625,10 +626,11 @@ mod tests {
 
     #[test]
     fn failed_solve_ends_at_clean_with_error_recorded() {
-        // A negative distance cannot be met. Verified abort sequence: the status re-set
-        // (1,0,0), the transaction abort and the sketch-graph clear (abort-site actions,
-        // count and placement: registry §11); every exit ends at (0,0,0) — the final
-        // observable phase is CLEAN after a failed solve too.
+        // A negative distance cannot be met. The crate's recorded failure sequence: the
+        // status re-set (1,0,0), the transaction abort and the sketch-graph clear
+        // (modelled here; abort-site actions, count and placement: registry §11); every
+        // exit ends at (0,0,0) — the final observable phase is CLEAN after a failed
+        // solve too.
         let mut s = solver_with_distance(-5.0);
         assert!(!s.solve());
         assert_eq!(s.phase(), SolvePhase::CLEAN);
@@ -655,7 +657,7 @@ mod tests {
     #[test]
     fn constraint_overload_has_its_own_entered_transition() {
         // F5: the multi-constraint path has its own verified phase sequence — entry,
-        // entered, then the (0,0,0) terminus — with no abort or graph-clear site
+        // entered, then the (0,0,0) terminus — with no abort-boundary re-set
         // (the reference's abort sites — presence, actions, count and placement:
         // registry §11), and every exit of this entry ends at the (0,0,0) phase.
         let mut s = solver_with_distance(10.0);
