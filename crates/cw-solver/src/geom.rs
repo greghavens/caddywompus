@@ -36,11 +36,11 @@ impl<R: Real> V2<R> {
         }
     }
     #[must_use]
-    pub fn add(self, o: Self) -> Self {
+    pub fn plus(self, o: Self) -> Self {
         Self::new(self.x + o.x, self.y + o.y)
     }
     #[must_use]
-    pub fn sub(self, o: Self) -> Self {
+    pub fn minus(self, o: Self) -> Self {
         Self::new(self.x - o.x, self.y - o.y)
     }
     #[must_use]
@@ -183,7 +183,7 @@ impl BSpline {
             let pt = self.points[i];
             for d in 0..3 {
                 let f = der[d] * wi;
-                a[d] = a[d].add(V2::new(f * pt.x, f * pt.y));
+                a[d] = a[d].plus(V2::new(f * pt.x, f * pt.y));
                 w[d] = w[d] + f;
             }
         }
@@ -195,12 +195,15 @@ impl BSpline {
             w0 = R::c(1.0);
         }
         let c = a[0].scale(R::c(1.0) / w0);
-        let c1 = a[1].scale(w0).sub(a[0].scale(w[1])).scale(R::c(1.0) / (w0 * w0));
+        let c1 = a[1]
+            .scale(w0)
+            .minus(a[0].scale(w[1]))
+            .scale(R::c(1.0) / (w0 * w0));
         let c2 = a[2]
             .scale(w0 * w0)
-            .sub(a[1].scale(w0 * w[1] * 2.0))
-            .sub(a[0].scale(w0 * w[2]))
-            .add(a[0].scale(w[1] * w[1] * 2.0))
+            .minus(a[1].scale(w0 * w[1] * 2.0))
+            .minus(a[0].scale(w0 * w[2]))
+            .plus(a[0].scale(w[1] * w[1] * 2.0))
             .scale(R::c(1.0) / (w0 * w0 * w0));
         [c, c1, c2]
     }
@@ -296,11 +299,11 @@ impl Polyline {
         }
         let mut acc = 0.0;
         for w in vertices.windows(2) {
-            acc += w[1].sub(w[0]).len();
+            acc += w[1].minus(w[0]).len();
             params.push(acc);
         }
         if closed && vertices.len() > 1 {
-            acc += vertices[0].sub(vertices[vertices.len() - 1]).len();
+            acc += vertices[0].minus(vertices[vertices.len() - 1]).len();
             params.push(acc);
         }
         if acc > 1e-9 {
@@ -357,7 +360,7 @@ impl Polyline {
                     return p0.lift();
                 }
                 let u = (t - t0) / span;
-                return p0.lift().add(p1.sub(p0).lift().scale(u));
+                return p0.lift().plus(p1.minus(p0).lift().scale(u));
             }
         }
         self.vertices[self.vertices.len() - 1].lift()
@@ -376,7 +379,7 @@ impl Polyline {
             self.vertices.len().min(self.params.len())
         };
         for i in 0..nv {
-            let d = q.sub(self.vertices[i]).len();
+            let d = q.minus(self.vertices[i]).len();
             if d < best {
                 best = d;
                 best_t = self.params[i];
@@ -384,15 +387,15 @@ impl Polyline {
         }
         for i in 0..self.segment_count() {
             let (p0, p1) = self.segment(i);
-            let e = p1.sub(p0);
+            let e = p1.minus(p0);
             let ll = e.dot(e);
             if ll == 0.0 {
                 continue;
             }
-            let u = q.sub(p0).dot(e) / ll;
+            let u = q.minus(p0).dot(e) / ll;
             if u > 0.0 && u < 1.0 {
-                let foot = p0.add(e.scale(u));
-                let d = q.sub(foot).len();
+                let foot = p0.plus(e.scale(u));
+                let d = q.minus(foot).len();
                 if d < best {
                     best = d;
                     best_t = (1.0 - u) * self.params[i] + u * self.params[i + 1];
@@ -421,7 +424,7 @@ pub trait HostCurve: std::fmt::Debug {
     /// Whether the curve is closed: its two ends lie within 1e-9 of each other.
     fn is_closed(&self) -> bool {
         let (lo, hi) = self.range();
-        self.eval(lo)[0].sub(self.eval(hi)[0]).len() < 1e-9
+        self.eval(lo)[0].minus(self.eval(hi)[0]).len() < 1e-9
     }
 }
 
@@ -454,7 +457,7 @@ pub fn builtin_closest_param<C: HostCurve + ?Sized>(c: &C, q: V2<f64>, start: f6
         let mut best = f64::INFINITY;
         for i in 0..20 {
             let s = lo + f64::from(i) * (hi - lo) / 19.0;
-            let d = c.eval(s)[0].sub(q).len();
+            let d = c.eval(s)[0].minus(q).len();
             if d <= best {
                 best = d;
                 t = s;
@@ -463,7 +466,7 @@ pub fn builtin_closest_param<C: HostCurve + ?Sized>(c: &C, q: V2<f64>, start: f6
     }
     let g_at = |t: f64| {
         let [p, d1, d2] = c.eval(t);
-        let r = p.sub(q);
+        let r = p.minus(q);
         (r.dot(d1), r.dot(d2) + d1.dot(d1))
     };
     let (mut g, mut slope) = g_at(t);
