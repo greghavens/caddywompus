@@ -1302,7 +1302,7 @@ impl EffectiveRuleValues {
                 .bend_radius_value()
                 .or_else(|| override_.bend_radius());
             self.bend_radius = value
-                .and_then(|value| value::evaluate(value, value::LENGTH))
+                .and_then(|value| value::evaluate(&value, value::LENGTH))
                 .ok_or(failure::BEND_RADIUS_TOO_SMALL)?;
         }
         Ok(())
@@ -1319,9 +1319,9 @@ impl EffectiveRuleValues {
             return Ok(());
         }
         self.relief_shape = override_.shape();
-        let read = |value: Option<&ValueInput>, failure: &'static str| {
+        let read = |value: Option<ValueInput>, failure: &'static str| {
             value
-                .and_then(|value| value::evaluate(value, value::LENGTH))
+                .and_then(|value| value::evaluate(&value, value::LENGTH))
                 .ok_or(failure)
         };
         if let Some(width) = override_.width_value().or_else(|| override_.width()) {
@@ -1347,7 +1347,7 @@ impl EffectiveRuleValues {
         }
         self.two_bend_shape = override_.shape();
         if let Some(size) = override_.size_value().or_else(|| override_.size()) {
-            self.two_bend_size = value::evaluate(size, value::LENGTH)
+            self.two_bend_size = value::evaluate(&size, value::LENGTH)
                 .ok_or(failure::CORNER_RELIEF_SIZE_TOO_SMALL)?;
         }
         Ok(())
@@ -1364,7 +1364,7 @@ impl EffectiveRuleValues {
         }
         self.three_bend_shape = override_.shape();
         if let Some(radius) = override_.radius_value().or_else(|| override_.radius()) {
-            self.three_bend_radius = value::evaluate(radius, value::LENGTH)
+            self.three_bend_radius = value::evaluate(&radius, value::LENGTH)
                 .ok_or(failure::THREE_BEND_RELIEF_RADIUS_TOO_SMALL)?;
         }
         Ok(())
@@ -1600,7 +1600,7 @@ fn validate_contour_input(contour: &ContourFlangeInput) -> Result<(), SheetMetal
         let Some(radius) = override_.bend_radius_value() else {
             return Err(SheetMetalError::BadApi(RADIUS_OVERRIDE_UNSET_MSG));
         };
-        let radius = length_of(radius, DISTANCE_NOT_LENGTH_MSG)?;
+        let radius = length_of(&radius, DISTANCE_NOT_LENGTH_MSG)?;
         if radius <= 0.0 {
             return Err(SheetMetalError::BadApi(RADIUS_OVERRIDE_NOT_POSITIVE_MSG));
         }
@@ -2205,7 +2205,8 @@ mod tests {
         let mut input = contour_input();
         input
             .bend_radius_override_mut()
-            .set_override(Some(ValueInput::Real(0.5)));
+            .set_override(Some(ValueInput::Real(0.5)))
+            .unwrap();
         let feature = features.add(FlangeFeatureInput::Contour(input)).unwrap();
         assert_eq!(
             feature.definition_type(),
@@ -2216,7 +2217,8 @@ mod tests {
         let mut input = contour_input();
         input
             .bend_radius_override_mut()
-            .set_override(Some(ValueInput::Real(0.0)));
+            .set_override(Some(ValueInput::Real(0.0)))
+            .unwrap();
         // Zero: not greater than zero.
         let err = features
             .add(FlangeFeatureInput::Contour(input))
@@ -2686,18 +2688,22 @@ mod tests {
         let mut input = edge_input();
         input
             .bend_radius_override_mut()
-            .set_override(Some(ValueInput::Real(0.0005)));
+            .set_override(Some(ValueInput::Real(0.0005)))
+            .unwrap();
         let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), failure::BEND_RADIUS_TOO_SMALL);
         // A Round relief override whose depth is below half the width.
         let mut input = edge_input();
-        input.bend_relief_override_mut().set_override(
-            BendReliefShapes::Round,
-            Some(ValueInput::Real(0.2)),
-            Some(ValueInput::Real(0.05)),
-            Some(ValueInput::Real(0.0)),
-        );
+        input
+            .bend_relief_override_mut()
+            .set_override(
+                BendReliefShapes::Round,
+                Some(ValueInput::Real(0.2)),
+                Some(ValueInput::Real(0.05)),
+                Some(ValueInput::Real(0.0)),
+            )
+            .unwrap();
         let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
         assert_eq!(err.message(), failure::ROUND_RELIEF_TOO_SHALLOW);
         assert_eq!(features.count(), 1);
