@@ -1,12 +1,11 @@
 # Unconfirmed behavior in cw-sab
 
 Each item below is the choice the sample archives support where Fusion's exact behavior is not
-yet confirmed. Items 1, 2 and 5 are resolved by the kernel's checked behaviour and the
-recovered corpus; items 3 and 4 are settled divergences — pinned and kept, but not matching
-the kernel;
-item 6 is an open question whose pin is standing. Every choice is isolated behind one named
-constant or function, and each has a test in `tests/uncertain.rs` that states what to compare
-against Fusion.
+yet confirmed. Items 1, 2, 3 and 5 are resolved by the kernel's checked behaviour and the
+observed members; item 4 is a settled divergence — pinned and kept, but not matching the
+kernel; item 6 is resolved for every observed kernel, with one open sub-question (kernels
+228.x) whose pin is standing. Every choice is isolated behind one named constant or function,
+and each has a test in `tests/uncertain.rs` that states what to compare against Fusion.
 
 1. **Accepted magic variants.** The reader accepts `ASM BinaryFile` followed by `4`, `5`, `8`
    or `9` (digit with bit 0 cleared = integer width; bit 0 set = big-endian) and the legacy
@@ -28,18 +27,20 @@ against Fusion.
    kernel keys the choice off is not confirmed. `marker_word` returns the `ACIS` word for the
    legacy magic. The test is active.
 3. **Units value of history bodies.** For new headers the crate's writer stores 10.0
-   (millimetres per centimetre) for bodies without history, and 20.0 or 30.0 for bodies with
-   history under the rule `Header::fusion` uses: 20.0 for kernel version `ASM 227.2.x`, 30.0
-   otherwise. Reading and rewriting keep whatever value is stored.
-   Isolated in `header::history_units`; test `history_units_value`.
-   RESOLVED WITH DIVERGENCE (checked 2026-12-21): two relationships govern the stored value:
-   the kernel's minor version × 10.0 for history bodies (.smbh) (not observed across kernels)
-   and 10.0 for ordinary bodies (.smb). Recovered-corpus observation,
-   separate from those relationships: samples saved by kernel `ASM 229.10.0.65535 NT`
-   (minor 10) all store 100.0 in .smbh and 10.0 in .smb; resabs 1e-6 and resnor 1e-10 match
-   the crate constants. The crate's rule (`227.2.x`→20.0, else→30.0) is a coarse
-   approximation: for kernel 229.10 `history_units` gives 30.0 while the recovered members
-   store 100.0. Pin stays ignored with the settled divergence recorded.
+   (millimetres per centimetre) for bodies without history, and the writing kernel's minor
+   version × 10.0 for bodies with history (20.0 for `ASM 227.2.x`, 30.0 for `227.3.x` and
+   `226.3.x`, 100.0 for `229.10.x`, 80.0 for `232.8.x`); a kernel string without a parseable
+   minor falls back to 30.0 (`FALLBACK_HISTORY_UNITS`). Reading and rewriting keep whatever
+   value is stored.
+   Isolated in `header::history_units`; tests `history_units_value`,
+   `writer_header_fields_follow_the_target_kernel` and `stored_header_fields_survive_a_round_trip`.
+   RESOLVED (re-checked 2026-12-22): every observed kernel stores its minor version × 10.0 in
+   history bodies and 10.0 in ordinary bodies — the shipped samples (226.3, 227.2, 227.3), the
+   recovered members (229.10: 100.0) and the current build's re-saves (232.8: 80.0); resabs
+   1e-6 and resnor 1e-10 match the crate constants. The crate's earlier rule
+   (`227.2.x`→20.0, else→30.0) wrote 30.0 for 229.10 and 232.8 and was replaced by the
+   minor-version rule. The tests are active, and the sample-archive test requires a new
+   header for each member's kernel to carry the member's stored version, flags and units.
 4. **String form for long strings.** Every string in the samples is shorter than 256 bytes and
    uses the 1-byte-length form. `StrForm::for_len` — the crate's own dispatch — picks the
    smallest form that fits for new strings: lengths ≤255 use the 1-byte form, lengths
@@ -77,12 +78,18 @@ against Fusion.
    records (before and after the section) share
    `next_entity`, history records count separately in `next_history`, and the pointer check
    accepts -1 or an index below `next_entity`. The test is active.
- 6. **Format revision written by new headers.** `Header::fusion` stores
-   `FUSION_FORMAT_REVISION` — currently 2 — in flags bits 1-7 of every new header. The kernel
-   stores its own save-file-format version there instead — a value the writer computes.
-   All 10 recovered members (kernel 229.10) carry revision 1, contradicting the constant.
-   Isolated in `header::FUSION_FORMAT_REVISION`; test `writer_revision_contract`.
-   OPEN: whether the writer should write 1 (matching the ground-truth kernel), mirror the
-   writing kernel's value, or keep 2 as a recorded divergence; a behavior change ripples into the
-   synthetic tests that pin revision-2 semantics and interacts with `FUSION_VERSION` (22700 vs
-   the samples' 22900), so it needs its own wave.
+6. **Format revision written by new headers.** `Header::fusion` stores the target kernel's
+   file-format revision in flags bits 1-7, chosen from the header version by
+   `format_revision_for_version`: none (0) up to version 21000 (the revision is written only
+   for save versions above 2,100,000), `LEGACY_FORMAT_REVISION` (2) below version 22800, and
+   `CURRENT_FORMAT_REVISION` (1) from 22800 on. A kernel string the crate cannot parse takes
+   `FUSION_VERSION` (22700) and so revision 2. Reading and rewriting keep the stored flags.
+   Isolated in `header::format_revision_for_version`; tests
+   `writer_header_fields_follow_the_target_kernel`, `stored_header_fields_survive_a_round_trip`
+   and `revision_for_unobserved_kernel_228`.
+   RESOLVED for every observed kernel (re-checked 2026-12-22): the shipped samples (226.x and
+   227.x) carry revision 2 (flags 4 and 5), the recovered members (229.10) and the current
+   build's re-saves (232.8) carry revision 1 (flags 2 and 3). The crate's earlier writer
+   stored 2 for every kernel. OPEN: no 228.x member has been observed, so whether that kernel
+   writes 1 or 2 is not known; the crate places the change at 228 (`CURRENT_REVISION_MIN_VERSION`)
+   and the ignored pin `revision_for_unobserved_kernel_228` states the comparison.
