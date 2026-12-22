@@ -25,8 +25,9 @@
 //!   custom input constructor (null entity=code 3; a setter failure during
 //!   construction raises code 2, but a code-3 record the setter already made is
 //!   kept — the §1.2 last-error rule); custom add (null input 3, boundary
-//!   body never set 3, direct-design mode 3 — custom volumetric exists only in parametric designs, boundary body already
-//!   carries a custom feature 3, at most one custom per body); to-mesh
+//!   body never set 3, direct-design mode 3 — custom volumetric exists only
+//!   in parametric designs, boundary body already carries a custom feature
+//!   3, at most one custom per body); to-mesh
 //!   volumetricModel setter (null/wrong type=code 2, valid but not
 //!   rolled back=code 3); elementSize setter (null 3, not
 //!   strictly > 0 → 3); smallShellThreshold setter (only 0 < value
