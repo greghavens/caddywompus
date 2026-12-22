@@ -1417,18 +1417,25 @@ fn flat_pattern_creation_and_lifecycle() {
     // FlatPatternUpdateNULL* failures), the save recompute and
     // the timeline behavior (U-49) are unmodeled.
     use cw_sheetmetal::flatpattern::{
-        FlatPatternProduct, create_flat_pattern, create_flat_pattern_on_flat_pattern_component,
+        ComponentFlatPattern, FlatPatternProduct, create_flat_pattern_on_flat_pattern_component,
     };
     use cw_topology::FaceId;
 
     // Null stationary face.
-    let err = create_flat_pattern(None, None).expect_err("null face fails");
+    let mut component = ComponentFlatPattern::new();
+    let err = component
+        .create_flat_pattern(None)
+        .expect_err("null face fails");
     assert_eq!(err.message(), "Invalid argument stationaryFace");
 
     // One per component.
-    let existing = create_flat_pattern(Some(FaceId::new(1)), None).unwrap();
-    let err =
-        create_flat_pattern(Some(FaceId::new(2)), Some(&existing)).expect_err("duplicate fails");
+    let existing = component
+        .create_flat_pattern(Some(FaceId::new(1)))
+        .unwrap()
+        .clone();
+    let err = component
+        .create_flat_pattern(Some(FaceId::new(2)))
+        .expect_err("duplicate fails");
     assert_eq!(
         err.message(),
         "Flat pattern already exists for component, you may want to use flatPattern instead of createFlatPattern"
@@ -1462,7 +1469,7 @@ fn flat_pattern_geometry_unmodeled() {
     // unrepresentable. The validation order and the §16 math are
     // free functions.
     use cw_sheetmetal::flatpattern::{
-        bend_allowance_from_compensation, convert_to_k_factor, create_flat_pattern,
+        ComponentFlatPattern, bend_allowance_from_compensation, convert_to_k_factor,
         flat_pattern_get_bend_info, k_factor_from_bend_allowance, linear_unfold_k_factor,
     };
     use cw_topology::{EdgeId, FaceId};
@@ -1499,14 +1506,12 @@ fn flat_pattern_geometry_unmodeled() {
     );
 
     // The record methods fill both lists.
-    let mut pattern = create_flat_pattern(Some(FaceId::new(1)), None).unwrap();
-    pattern.record_bend_line(EdgeId::new(7), false, 1.2);
-    assert_eq!(
-        pattern.get_bend_info(EdgeId::new(7)).unwrap(),
-        Some((false, 1.2))
-    );
-    pattern.add_bend_line_edge(EdgeId::new(8));
-    assert_eq!(pattern.get_bend_info(EdgeId::new(8)).unwrap(), None);
+    let mut component = ComponentFlatPattern::new();
+    let pattern = component.create_flat_pattern(Some(FaceId::new(1))).unwrap();
+    let tagged = pattern.record_bend_line(EdgeId::new(7), false, 1.2);
+    assert_eq!(pattern.get_bend_info(&tagged).unwrap(), Some((false, 1.2)));
+    let untagged = pattern.add_bend_line_edge(EdgeId::new(8));
+    assert_eq!(pattern.get_bend_info(&untagged).unwrap(), None);
 
     // The K supply: both hooks receive the same K and return it unchanged.
     assert_eq!(linear_unfold_k_factor(0.44), 0.44);
@@ -1675,21 +1680,22 @@ fn unfold_layout_order() {
     // logic sits in the geometry kernel's unfold — the kernel's choice, not a
     // Fusion-layer rule. The model places bends in input order and
     // makes no seam claim.
-    use cw_sheetmetal::flatpattern::{create_flat_pattern, flat_pattern_bend_allowance};
+    use cw_sheetmetal::flatpattern::{ComponentFlatPattern, flat_pattern_bend_allowance};
     use cw_topology::{EdgeId, FaceId};
     use std::f64::consts::PI;
 
     // The layout records each bend's own (direction, angle) and looks them
     // up per edge; no global ordering or seam state participates.
-    let mut pattern = create_flat_pattern(Some(FaceId::new(1)), None).unwrap();
-    pattern.record_bend_line(EdgeId::new(1), true, PI / 2.0);
-    pattern.record_bend_line(EdgeId::new(2), false, PI / 4.0);
+    let mut component = ComponentFlatPattern::new();
+    let pattern = component.create_flat_pattern(Some(FaceId::new(1))).unwrap();
+    let first = pattern.record_bend_line(EdgeId::new(1), true, PI / 2.0);
+    let second = pattern.record_bend_line(EdgeId::new(2), false, PI / 4.0);
     assert_eq!(
-        pattern.get_bend_info(EdgeId::new(2)).unwrap(),
+        pattern.get_bend_info(&second).unwrap(),
         Some((false, PI / 4.0))
     );
     assert_eq!(
-        pattern.get_bend_info(EdgeId::new(1)).unwrap(),
+        pattern.get_bend_info(&first).unwrap(),
         Some((true, PI / 2.0))
     );
 
