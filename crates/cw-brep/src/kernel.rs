@@ -4900,13 +4900,12 @@ mod tests {
         );
     }
 
-    /// The same pair under Difference: the target's pieces outside the tool
-    /// (every target face, split where the tool's planes cut it) plus the
-    /// tool's pieces inside the target with flipped normals. The exact face
-    /// count follows from the arrangement: each target face is cut by the
-    /// tool's planes lying in it, so the three fully-outside faces carry
-    /// four cells each and the three cut faces carry three kept cells each,
-    /// and the tool contributes its three inside pieces.
+    /// The same pair under Difference: the target with the corner block
+    /// x ∈ [0, 1], y ∈ [−1, 2], z ∈ [−2, 3] cut away. The three faces the
+    /// notch reaches become L-shaped faces (the pieces split by the tool's
+    /// planes merge back), the three others stay whole, and the tool
+    /// contributes its three inside faces flipped: 9 faces, 14 vertices,
+    /// 21 edges, one closed shell.
     #[test]
     fn overlap_boxes_subtract_keeps_the_expected_pieces() {
         let target = box_topology(Point3::ORIGIN, (2.0, 4.0, 6.0));
@@ -4916,13 +4915,17 @@ mod tests {
             cw_topology::validity::check(&out).is_empty(),
             "the result must be a valid topology"
         );
-        assert_eq!(out.parts().faces.len(), 24);
+        assert_eq!(out.parts().faces.len(), 9);
+        assert_eq!(out.parts().vertices.len(), 14);
+        assert_eq!(out.parts().edges.len(), 21);
         assert_eq!(out.parts().shells.len(), 1);
         assert!(out.parts().shells[0].closed);
     }
 
-    /// The same pair under Union: the target's pieces outside the tool plus
-    /// the tool's pieces outside the target — 21 + 21 faces, one closed
+    /// The same pair under Union: each box keeps its three faces away from
+    /// the other whole and its three others as L-shaped faces: 12 faces,
+    /// 20 vertices (seven corners of each box plus the six points where an
+    /// edge of one box pierces a face of the other), 30 edges, one closed
     /// shell.
     #[test]
     fn overlap_boxes_union_keeps_the_expected_pieces() {
@@ -4933,16 +4936,17 @@ mod tests {
             cw_topology::validity::check(&out).is_empty(),
             "the result must be a valid topology"
         );
-        assert_eq!(out.parts().faces.len(), 42);
+        assert_eq!(out.parts().faces.len(), 12);
+        assert_eq!(out.parts().vertices.len(), 20);
+        assert_eq!(out.parts().edges.len(), 30);
         assert_eq!(out.parts().shells.len(), 1);
         assert!(out.parts().shells[0].closed);
     }
 
-    /// A face-less operand (a wire body) rides through unchanged (§8 copies
-    /// both bodies; there are no faces to imprint): its edges and vertices
-    /// survive, and all four arrays are empty.
+    /// A face-less operand (a wire body) has nothing to imprint: the kernel
+    /// refuses it with a code-3 failure, and the inputs are untouched.
     #[test]
-    fn imprint_wire_body_passes_through_unchanged() {
+    fn imprint_wire_body_is_refused() {
         let wire_curve = Curve3D::Line(
             Line3D::create(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)).expect("a valid segment"),
         );
@@ -4953,20 +4957,12 @@ mod tests {
         )
         .expect("the box builds");
         let wire_edges_before = wire.edges().len();
-
-        let (one, two, faces_one, faces_two, edges_one, edges_two) =
-            imprint_overlap_bodies(&wire, &box_body, false, 0.0).expect("the imprint builds");
-
-        // The wire keeps its geometry; the box keeps its six faces.
-        assert_eq!(one.edges().len(), wire_edges_before);
-        assert_eq!(one.topology().parts().faces.len(), 0);
-        assert_eq!(two.faces().len(), 6);
-        // Nothing overlaps a face-less operand: every array is empty.
-        assert!(faces_one.is_empty());
-        assert!(faces_two.is_empty());
-        assert!(edges_one.is_empty());
-        assert!(edges_two.is_empty());
-        // The inputs are never modified.
+        for (one, two) in [(&wire, &box_body), (&box_body, &wire)] {
+            let err = imprint_overlap_bodies(one, two, false, 0.0)
+                .err()
+                .expect("a face-less operand is refused");
+            assert_eq!(err.code(), cw_geom::ErrorCode::BadApiCallError);
+        }
         assert_eq!(wire.edges().len(), wire_edges_before);
         assert_eq!(box_body.faces().len(), 6);
     }
