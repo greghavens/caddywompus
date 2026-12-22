@@ -430,7 +430,8 @@ The per-type definition members (§8.4) are read-only ModelParameters (named `d<
 registry-owned); this crate has no ModelParameter registry. The `hemEdge` setter's
 internal-error path (code 2) is unrepresentable in the typed model.
 **Modeled:** the members are typed getters failing with the not-this-hem-kind guard on
-another type; `hemEdge` is get/set without the internal-error path.
+another type; `hemEdge` is get/set (the set needs the roll-back) without the
+internal-error path.
 **Checked (2026-12-21):** the full guard family (one message per hem kind) and the
 `hemEdge` internal-validation condition are confirmed; the `d<N>` names/roles and the live
 `hemEdge` edit behavior are not known.
@@ -439,8 +440,10 @@ another type; `hemEdge` is get/set without the internal-error path.
 **Pin:** `hem_definition_member_modeling`.
 
 ### SM-31 — hem redefine residue (map U-70)
-Fusion edits an existing hem through an edit request with a timeline roll-back; this
-standalone model has no timeline, so the redefine methods apply immediately. Whether a
+Fusion edits an existing hem through an edit request with a timeline roll-back. The
+model gates the redefine members on the marker sitting immediately before the feature
+(code 3 otherwise) and checks a redefine whole (arguments, then the add-time compute
+checks) before writing it. Whether a
 failed redefine leaves the old type and parameters unchanged, and whether the redefine
 path retains the input's parameter names (`d<N>`), are unverified (map U-70).
 **Modeled:** a failed call changes nothing (checks run before storing); a successful
