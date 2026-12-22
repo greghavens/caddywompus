@@ -526,10 +526,11 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         if proteins != 1 {
             return Err(format!("{}: {proteins} material packages", sub.folder()));
         }
-        // Previews: a sub-asset either stores none or the full pair, the small (256 x 256)
-        // and the big (1024 x 1024) preview, both in the 2707 layout (see `check_preview`).
-        // The active sub-asset always carries the pair; the corpus has one sub-asset without
-        // any (the Animation of `GenericModel_saved.f3d`).
+        // Previews: a sub-asset either stores none or the full set. In 2707 that is the pair,
+        // the small (256 x 256) and the big (1024 x 1024) preview, both in the 2707 layout
+        // (see `check_preview`); older builds store the small preview alone, without the
+        // eXIf/oFFs pair. The active sub-asset always carries the set; the 2707 corpus has
+        // one sub-asset without any (the Animation of `GenericModel_saved.f3d`).
         let prefix = format!("{}/{PREVIEWS_FOLDER}/", sub.folder());
         let mut previews = Vec::new();
         for name in doc.member_names() {
@@ -549,7 +550,6 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
             }
             continue;
         }
-        // Older builds store the small preview only.
         let wanted: &[&str] = if is_2707 {
             &[SMALL_PREVIEW, BIG_PREVIEW]
         } else {
@@ -566,7 +566,7 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
                 BIG_PREVIEW if is_2707 => BIG_PREVIEW_SIZE,
                 other => return Err(format!("unexpected preview member {other}")),
             };
-            check_preview(png, size).map_err(|e| format!("{}: {e}", sub.folder()))?;
+            check_preview(png, size, is_2707).map_err(|e| format!("{}: {e}", sub.folder()))?;
             totals.previews += 1;
         }
     }
@@ -595,12 +595,12 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
     Ok(())
 }
 
-/// The layout every preview of the 2707 corpus follows: `IHDR` of an 8-bit RGBA
-/// non-interlaced `size` x `size` image, the constant `eXIf` and `oFFs` chunks, `IDAT`
-/// chunks of [`IDAT_CHUNK_SIZE`] bytes (the last one shorter), `IEND`. Unlike
+/// The layout every preview of the corpus follows: `IHDR` of an 8-bit RGBA non-interlaced
+/// `size` x `size` image, then (2707 only, `with_pair`) the constant `eXIf` and `oFFs`
+/// chunks, `IDAT` chunks of [`IDAT_CHUNK_SIZE`] bytes (the last one shorter), `IEND`. Unlike
 /// [`Png::preview_layout_issues`], which accepts previews without the pair, the corpus
-/// requires it: every preview of every sample carries it.
-fn check_preview(png: &[u8], size: u32) -> Result<(), String> {
+/// requires it of every 2707 preview: every one of them carries it.
+fn check_preview(png: &[u8], size: u32, with_pair: bool) -> Result<(), String> {
     let parsed = Png::parse(png).map_err(|e| e.to_string())?;
     let header = parsed.header();
     if header != ImageHeader::rgba8(size, size) {
@@ -610,23 +610,28 @@ fn check_preview(png: &[u8], size: u32) -> Result<(), String> {
     }
     let chunks = parsed.chunks();
     let kinds: Vec<[u8; 4]> = chunks.iter().map(|c| c.kind).collect();
-    // Between the IHDR and the IEND: the pair, then IDAT chunks and nothing else.
+    // Between the IHDR and the IEND: the pair (2707 only), then IDAT chunks and nothing else.
     let body = &kinds[1..kinds.len() - 1];
-    if body.len() < 2 || body[0] != *b"eXIf" || body[1] != *b"oFFs" {
+    let idats = if with_pair {
+        if body.len() < 2 || body[0] != *b"eXIf" || body[1] != *b"oFFs" {
+            return Err(format!(
+                "chunk sequence {kinds:?} does not follow IHDR, eXIf, oFFs, IDAT x n, IEND"
+            ));
+        }
+        if chunks[1].data != PREVIEW_EXIF {
+            return Err("eXIf payload is not the constant one".into());
+        }
+        if chunks[2].data != PREVIEW_OFFSETS {
+            return Err("oFFs payload is not the constant one".into());
+        }
+        &body[2..]
+    } else {
+        body
+    };
+    if idats.iter().any(|k| *k != *b"IDAT") {
         return Err(format!(
-            "chunk sequence {kinds:?} does not follow IHDR, eXIf, oFFs, IDAT x n, IEND"
+            "chunk sequence {kinds:?} carries a chunk other than the expected ones and IDAT"
         ));
-    }
-    if body[2..].iter().any(|k| *k != *b"IDAT") {
-        return Err(format!(
-            "chunk sequence {kinds:?} carries a chunk other than IDAT after oFFs"
-        ));
-    }
-    if chunks[1].data != PREVIEW_EXIF {
-        return Err("eXIf payload is not the constant one".into());
-    }
-    if chunks[2].data != PREVIEW_OFFSETS {
-        return Err("oFFs payload is not the constant one".into());
     }
     let sizes = parsed.idat_sizes();
     let (last, rest) = sizes.split_last().ok_or("no IDAT chunk")?;
