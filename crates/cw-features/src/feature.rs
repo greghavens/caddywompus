@@ -289,40 +289,19 @@ impl FeatureClass {
             // number.
             Self::SplitBody => "FeatureSplit",
             Self::SplitFace => "FeatureSplitFace",
-            // Mirror's key is not in the §23.3 table (capture item, `UNCERTAIN.md`);
-            // the key below follows the Revolve precedent (provisional).
-            Self::Mirror => "FeatureMirror",
-            // PathPattern's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
+            Self::Mirror => "FeatureMirrorPattern",
             Self::PathPattern => "FeaturePathPattern",
-            // RectangularPattern's key is not in the §23.3 table either (capture
-            // item, `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
             Self::RectangularPattern => "FeatureRectangularPattern",
-            // Move's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
             Self::Move => "FeatureMove",
-            // Offset's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
-            Self::Offset => "FeatureOffset",
-            // Patch's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
-            Self::Patch => "FeaturePatch",
-            // Stitch's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
-            Self::Stitch => "FeatureStitch",
+            // The surface offset, patch and stitch keys carry the Surface
+            // prefix, as the surface extend key does.
+            Self::Offset => "FeatureSurfaceOffset",
+            Self::Patch => "FeatureSurfacePatch",
+            Self::Stitch => "FeatureSurfaceStitch",
             // SurfaceDeleteFace's key is not in the §23.3 table either (capture
             // item, `UNCERTAIN.md`); the key below follows the Revolve
             // precedent (provisional).
             Self::SurfaceDeleteFace => "FeatureSurfaceDeleteFace",
-            // Thicken's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
             Self::Thicken => "FeatureThicken",
             // Trim's key is not in the §23.3 table either (capture item,
             // `UNCERTAIN.md`); the key below follows the Revolve precedent
@@ -397,32 +376,16 @@ impl FeatureClass {
             Self::Pipe => "Pipe",
             Self::SplitBody => "Split",
             Self::SplitFace => "SplitFace",
-            // Provisional display string for Mirror (same reason as the key above;
-            // `UNCERTAIN.md`).
             Self::Mirror => "Mirror",
-            // Provisional display string for PathPattern (same reason as the key
-            // above; `UNCERTAIN.md`).
             Self::PathPattern => "PathPattern",
-            // Provisional display string for RectangularPattern (same reason as
-            // the key above; `UNCERTAIN.md`).
             Self::RectangularPattern => "R-Pattern",
-            // Provisional display string for Move (same reason as the key
-            // above; `UNCERTAIN.md`).
             Self::Move => "Move",
-            // Provisional display string for Offset (same reason as the key
-            // above; `UNCERTAIN.md`).
-            Self::Offset => "Offset",
-            // Provisional display string for Patch (same reason as the key
-            // above; `UNCERTAIN.md`).
-            Self::Patch => "Patch",
-            // Provisional display string for Stitch (same reason as the key
-            // above; `UNCERTAIN.md`).
-            Self::Stitch => "Stitch",
+            Self::Offset => "SurfaceOffset",
+            Self::Patch => "SurfacePatch",
+            Self::Stitch => "SurfaceStitch",
             // Provisional display string for SurfaceDeleteFace (same reason as
             // the key above; `UNCERTAIN.md`).
             Self::SurfaceDeleteFace => "SurfaceDeleteFace",
-            // Provisional display string for Thicken (same reason as the key
-            // above; `UNCERTAIN.md`).
             Self::Thicken => "Thicken",
             // Provisional display string for Trim (same reason as the key
             // above; `UNCERTAIN.md`).
