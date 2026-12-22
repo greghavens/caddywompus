@@ -26,6 +26,7 @@
 //! [`params::FloatValueType`]).
 
 pub mod additive;
+pub mod document;
 pub mod enums;
 pub mod error;
 pub mod expr;
