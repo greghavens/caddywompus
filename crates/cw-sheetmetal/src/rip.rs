@@ -1250,6 +1250,7 @@ impl RipFeatures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::held;
     use crate::body::{FaceKind, SheetBody};
     use cw_features::FeatureErrorCode;
 
@@ -1412,10 +1413,7 @@ mod tests {
             RipFeatureDefinitionTypes::AlongEdge
         );
         assert_eq!(feature.definition().rip_edge().unwrap(), edge);
-        assert_eq!(
-            feature.definition().gap_distance(),
-            Some(ValueInput::Real(0.2))
-        );
+        assert_eq!(held(feature.definition().gap_distance()), Some(ValueInput::Real(0.2)));
         assert_eq!(timeline.bodies().len(), 2);
         // The plate holds the most material and keeps the body.
         let plate = timeline.body(key).unwrap();
@@ -1506,14 +1504,8 @@ mod tests {
             feature.definition().point_two_entity().unwrap(),
             RipPointEntity::Edge(far)
         );
-        assert_eq!(
-            feature.definition().point_one_offset(),
-            Some(ValueInput::Real(1.0))
-        );
-        assert_eq!(
-            feature.definition().point_two_offset(),
-            Some(ValueInput::Real(2.0))
-        );
+        assert_eq!(held(feature.definition().point_one_offset()), Some(ValueInput::Real(1.0)));
+        assert_eq!(held(feature.definition().point_two_offset()), Some(ValueInput::Real(2.0)));
         // Across the 6 cm depth the slot is 0.2·√85/6 wide in x.
         let half = 0.1 * 85f64.sqrt() / 6.0;
         let got = areas(&timeline);
@@ -1679,10 +1671,7 @@ mod tests {
         }
         let mut features = RipFeatures::with_timeline(&timeline);
         let feature = features.add(input).unwrap();
-        assert_eq!(
-            feature.definition().point_one_offset(),
-            Some(ValueInput::Real(1.0))
-        );
+        assert_eq!(held(feature.definition().point_one_offset()), Some(ValueInput::Real(1.0)));
     }
 
     #[test]
@@ -1758,10 +1747,7 @@ mod tests {
             feature.definition().point_one_entity().unwrap(),
             RipPointEntity::Edge(near)
         );
-        assert_eq!(
-            feature.definition().point_one_offset(),
-            Some(ValueInput::Real(1.5))
-        );
+        assert_eq!(held(feature.definition().point_one_offset()), Some(ValueInput::Real(1.5)));
         timeline.move_to_end();
         assert!(feature.timeline_object().compute_error().is_none());
         assert_eq!(timeline.bodies().len(), 2);
@@ -1866,7 +1852,7 @@ mod tests {
                 .set_point_two_entity(RipPointEntity::Edge(far))
                 .unwrap()
         );
-        assert_eq!(feature.definition().point_two_offset(), Some(real(0.0)));
+        assert_eq!(held(feature.definition().point_two_offset()), Some(real(0.0)));
         assert!(
             feature
                 .definition()
@@ -1913,13 +1899,13 @@ mod tests {
             .unwrap();
         let feature = features.add(input).unwrap();
         feature.timeline_object().roll_to(true);
-        assert_eq!(feature.definition().point_one_offset(), Some(real(1.0)));
+        assert_eq!(held(feature.definition().point_one_offset()), Some(real(1.0)));
         feature
             .redefine_to_along_edge(Some(bend_edge(&timeline)), Some(gap()))
             .unwrap();
         assert_eq!(feature.definition().point_one_offset(), None);
         assert_eq!(feature.definition().point_two_offset(), None);
-        assert_eq!(feature.definition().gap_distance(), Some(gap()));
+        assert_eq!(held(feature.definition().gap_distance()), Some(gap()));
         // The edit is seen through the collection's handle too.
         assert_eq!(
             features.item(0).unwrap().definition_type(),
