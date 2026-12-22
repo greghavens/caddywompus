@@ -3,10 +3,10 @@
 use cw_math::eval::{SurfaceEvaluator, check_uv};
 use cw_math::{Interval, Matrix4, Point2, Point3, Vector3};
 
-use crate::conventions::surface_reference_direction;
 use crate::util::Similarity;
 
-/// A right-handed orthonormal frame `(x, y, z)` with `y = z × x`, placed at `origin`.
+/// An orthonormal frame `(x, y, z)` placed at `origin`: right-handed (`y = z × x`) as built,
+/// left-handed after a mirroring transform (each axis is mapped on its own).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Frame {
     pub origin: Point3,
@@ -16,15 +16,6 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    /// Frame about a unit axis, with the reference direction from
-    /// [`surface_reference_direction`] (the axis must be unit: the rule's branch choice
-    /// depends on the input length; cw-geom's surface constructors and `set_axis` normalise
-    /// the axis with `unit3` first, so the rule sees the unit axis).
-    #[inline]
-    pub fn from_axis(origin: Point3, z: Vector3) -> Self {
-        Self::from_axes(origin, z, surface_reference_direction(z))
-    }
-
     /// Frame from a unit axis `z` and a unit `x` perpendicular to it.
     #[inline]
     pub fn from_axes(origin: Point3, z: Vector3, x: Vector3) -> Self {
@@ -61,14 +52,28 @@ impl Frame {
         self.x * l.x + self.y * l.y + self.z * l.z
     }
 
-    /// The frame moved by a similarity transform: `x` and `z` are carried along and `y` is
-    /// recomputed as `z × x`, so the frame stays right-handed (under a mirror the angular
-    /// parameter runs the other way round the image).
+    /// `+1` for a right-handed frame, `−1` for a mirrored one.
+    #[inline]
+    pub fn handedness(&self) -> f64 {
+        if self.x.cross(self.y).dot(self.z) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        }
+    }
+
+    /// The frame moved by a similarity transform: each axis is mapped by the linear part and
+    /// rescaled, so the point at given parameters maps to the image point at the same
+    /// parameters (a mirror leaves a left-handed frame).
     #[inline]
     pub fn transformed(&self, m: &Matrix4, s: Similarity) -> Self {
-        let x = (m.transform_vector(self.x) / s.scale).normalized();
-        let z = (m.transform_vector(self.z) / s.scale).normalized();
-        Self::from_axes(m.transform_point(self.origin), z, x)
+        let map = |v: Vector3| (m.transform_vector(v) / s.scale).normalized();
+        Self {
+            origin: m.transform_point(self.origin),
+            x: map(self.x),
+            y: map(self.y),
+            z: map(self.z),
+        }
     }
 }
 
@@ -125,7 +130,7 @@ pub(crate) fn refine_closest_uv<S: SurfaceEvaluator + ?Sized>(
     uv
 }
 
-/// Reduces an angle into the principal period `[0, 2π)`.
+/// Reduces an angle into the principal period `[−π, π)`.
 #[inline]
 pub(crate) fn wrap(u: f64) -> f64 {
     crate::conventions::normalize_angle(u - crate::conventions::SURFACE_ANGLE_START)
