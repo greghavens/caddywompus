@@ -7,8 +7,8 @@
 //! Input: `{"featureType": <enum>, "object": {...}}`, both required, with every type
 //! open to every caller (§7). The script runtimes (module set, API globals,
 //! TypeScript transpilation) live in the scripting layer, which the server reaches
-//! through [`ScriptRuntime`]; this entry point validates the source shape and hands the
-//! script to the runtime.
+//! through [`ScriptRuntime`]; this entry point checks the arguments, completes the
+//! program, and turns what the run wrote into the tool result.
 
 use serde_json::{Map, Value, json};
 
@@ -27,34 +27,212 @@ pub const EXECUTE_FEATURE_TYPES: [&str; 7] = [
     "previewImage",
 ];
 
-/// The shared output budget (§7.1): one MiB for the printed/logged text plus the
-/// serialised result. U-44 (bytes vs UTF-16 units vs characters) stays open.
+/// The output budget of a script call (§7.1): 1 MiB, counted in UTF-8 bytes.
 pub const OUTPUT_BUDGET_BYTES: usize = 1024 * 1024;
 
-/// Whether a Python source defines the `run(_context: str)` entry point (§7.1). The
-/// check is textual: the runtime parses the real definition.
-#[must_use]
-pub fn defines_run(source: &str) -> bool {
-    source.contains("def run(") && source.contains("_context")
+/// The line that ends output cut at the budget (§7.1).
+pub const TRUNCATION_MARKER: &str = "\n[output cut: more than 1 MiB was written]";
+
+/// The error a failed TypeScript run reports when it gave no text of its own (§7.1).
+pub const SCRIPT_FAILED: &str = "The script failed.";
+
+/// The script languages (§7.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptLanguage {
+    /// Python: the source is completed into a program that calls `run(None)`.
+    Python,
+    /// TypeScript: the source runs as written; the runtime prints its JSON report.
+    TypeScript,
 }
 
-/// The scripting layer (§7.1): it names the API module scripts import and runs them.
+/// What one script run wrote and whether the run command reported success (§7.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptRun {
+    /// Everything the run wrote, as text.
+    pub output: String,
+    /// Whether the run command reported success.
+    pub succeeded: bool,
+}
+
+/// The scripting layer (§7.1): it runs one program text in one language, the way the
+/// script run text commands do, under the `mcp` script id.
 pub trait ScriptRuntime {
-    /// The name of the API root module scripts import.
-    fn module_name(&self) -> &str;
-
-    /// The TypeScript package the API module is imported from.
-    fn typescript_package(&self) -> &str;
-
-    /// Runs a validated script; `read_only` makes design modifications through the API
-    /// fail. Returns the tool result.
-    fn run(&mut self, language: &str, source: &str, read_only: bool) -> Value;
+    /// Runs `program`; `read_only` makes design modifications through the API fail.
+    /// `Err` carries the reason the program could not be handed to the runtime (the
+    /// script file could not be written).
+    fn run(
+        &mut self,
+        language: ScriptLanguage,
+        program: &str,
+        read_only: bool,
+    ) -> Result<ScriptRun, String>;
 }
 
-/// Whether a TypeScript source imports the API module from its package (§7.1).
+/// The Python program for a source (§7.1): a preamble that caps each of the standard
+/// output and error streams at [`OUTPUT_BUDGET_BYTES`], the source, then a call of
+/// `run(None)`.
 #[must_use]
-pub fn imports_api(source: &str, module: &str, package: &str) -> bool {
-    source.contains(package) && source.contains(module)
+pub fn python_program(source: &str) -> String {
+    format!("{}{source}\nrun(None)", python_preamble())
+}
+
+/// The preamble of every Python program (§7.1). Each of standard output and standard
+/// error gets its own budget: every write drops NUL characters and is counted in UTF-8
+/// bytes (invalid sequences replaced); a write that would pass the budget is dropped
+/// whole and returns 0, and the first such write emits the truncation marker.
+#[must_use]
+pub fn python_preamble() -> String {
+    let marker = TRUNCATION_MARKER.replace('\n', "\\n");
+    format!(
+        "import sys as _cw_sys\n\
+class _CwCappedStream:\n\
+    _LIMIT = {OUTPUT_BUDGET_BYTES}\n\
+    def __init__(self, inner):\n\
+        self._inner = inner\n\
+        self._count = 0\n\
+        self._cut = False\n\
+    def write(self, text):\n\
+        if isinstance(text, bytes):\n\
+            text = text.decode('utf-8', errors='replace')\n\
+        text = text.replace('\\x00', '')\n\
+        data = text.encode('utf-8', errors='replace')\n\
+        text = data.decode('utf-8', errors='replace')\n\
+        if self._count + len(data) > self._LIMIT:\n\
+            if not self._cut:\n\
+                self._inner.write('{marker}\\n')\n\
+                self._cut = True\n\
+            return 0\n\
+        self._count += len(data)\n\
+        return self._inner.write(text)\n\
+    def flush(self):\n\
+        return self._inner.flush()\n\
+    def __getattr__(self, name):\n\
+        return getattr(self._inner, name)\n\
+_cw_sys.stdout = _CwCappedStream(_cw_sys.stdout)\n\
+_cw_sys.stderr = _CwCappedStream(_cw_sys.stderr)\n"
+    )
+}
+
+/// Drops NUL characters (§7.1).
+fn strip_nul(text: &str) -> String {
+    text.replace('\0', "")
+}
+
+/// Cuts a text longer than the budget so that the text plus the marker is exactly the
+/// budget, then appends the marker (§7.1). The cut lands on a character boundary.
+fn cut_to_budget(text: &mut String) {
+    if text.len() > OUTPUT_BUDGET_BYTES {
+        let mut keep = OUTPUT_BUDGET_BYTES - TRUNCATION_MARKER.len();
+        while !text.is_char_boundary(keep) {
+            keep -= 1;
+        }
+        text.truncate(keep);
+        text.push_str(TRUNCATION_MARKER);
+    }
+}
+
+/// The shared budget of a TypeScript result (§7.1): when the message plus the compact
+/// JSON of `result` pass the budget, the message is cut and ends with the marker, and
+/// `result` is dropped.
+fn share_budget(message: &mut String, extra: &mut Map<String, Value>) {
+    let result_len = extra.get("result").map_or(0, |r| r.to_string().len());
+    if message.len() + result_len > OUTPUT_BUDGET_BYTES {
+        let mut keep = (OUTPUT_BUDGET_BYTES - TRUNCATION_MARKER.len()).min(message.len());
+        while !message.is_char_boundary(keep) {
+            keep -= 1;
+        }
+        message.truncate(keep);
+        message.push_str(TRUNCATION_MARKER);
+        extra.remove("result");
+    }
+}
+
+/// The tool result of a Python run (§7.1): the output, NULs dropped and cut at the
+/// budget, as the message or, on failure, as the error.
+#[must_use]
+pub fn python_result(run: &ScriptRun) -> Value {
+    let mut text = strip_nul(&run.output);
+    cut_to_budget(&mut text);
+    if run.succeeded {
+        crate::server::success(text)
+    } else {
+        failure_object(text)
+    }
+}
+
+/// The tool result of a TypeScript run (§7.1). The output is read as the runtime's
+/// JSON report: `logs` (its string lines joined by newlines) is the message, `result`
+/// (a string as is, anything else as compact JSON) is appended to the message on its
+/// own line and also returned as `result`, and `success: false` or a failed run makes
+/// the call fail with the report's string `error`, else the raw output, else
+/// [`SCRIPT_FAILED`]. Output that is not JSON is the message itself on success.
+#[must_use]
+pub fn typescript_result(run: &ScriptRun) -> Value {
+    let report = serde_json::from_str::<Value>(&run.output).ok();
+    let reported_failure = report
+        .as_ref()
+        .and_then(|r| r.get("success"))
+        .and_then(Value::as_bool)
+        == Some(false);
+    let failed = !run.succeeded || reported_failure;
+    if failed {
+        let error = report
+            .as_ref()
+            .and_then(|r| r.get("error"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if run.output.is_empty() {
+                    SCRIPT_FAILED.to_owned()
+                } else {
+                    run.output.clone()
+                }
+            });
+        return failure_object(strip_nul(&error));
+    }
+    let mut extra = Map::new();
+    let mut message = match &report {
+        None => run.output.clone(),
+        Some(report) => {
+            let mut message = report
+                .get("logs")
+                .and_then(Value::as_array)
+                .map(|lines| {
+                    lines
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default();
+            if let Some(result) = report.get("result") {
+                extra.insert("result".to_owned(), result.clone());
+                let text = strip_nul(&match result {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                });
+                if !text.is_empty() {
+                    if !message.is_empty() {
+                        message.push('\n');
+                    }
+                    message.push_str(&text);
+                }
+            }
+            message
+        }
+    };
+    message = strip_nul(&message);
+    share_budget(&mut message, &mut extra);
+    if extra.is_empty() {
+        return crate::server::success(message);
+    }
+    let mut value = Map::new();
+    value.insert("success".to_owned(), Value::Bool(true));
+    if !message.is_empty() {
+        value.insert("message".to_owned(), Value::String(message));
+    }
+    value.extend(extra);
+    Value::Object(value)
 }
 
 /// Runs one Execute call (§7).
@@ -88,45 +266,47 @@ pub fn run(
     }
 }
 
-/// §7.1: the script entry point. Validation runs here; the runtime runs the script.
+/// §7.1: the script entry point. `object.script` is required; `object.language`
+/// (lower-cased, default `python`) must be a string naming `python` or `typescript`.
 fn script(
     object: &Map<String, Value>,
     runtime: Option<&mut (dyn ScriptRuntime + 'static)>,
 ) -> Value {
-    let Some(source) = object.get("script").and_then(Value::as_str) else {
-        return failure_object("missing required property script");
+    let Some(source) = object.get("script") else {
+        return failure_object("object.script is required");
     };
-    let language = object
-        .get("language")
-        .and_then(Value::as_str)
-        .unwrap_or("python");
-    if !matches!(language, "python" | "typescript") {
-        return failure_object(format!("invalid language {language}"));
-    }
-    // The entry-point shape (§7.1): Python must define `run(_context: str)`; the
-    // TypeScript source must import the API module from its package.
-    if language == "python" && !defines_run(source) {
-        return failure_object("the script must define run(_context: str)");
-    }
+    let Some(source) = source.as_str() else {
+        return failure_object("object.script must be a string");
+    };
+    let language = match object.get("language") {
+        None => ScriptLanguage::Python,
+        Some(Value::String(name)) => match name.to_lowercase().as_str() {
+            "python" => ScriptLanguage::Python,
+            "typescript" => ScriptLanguage::TypeScript,
+            _ => return failure_object("object.language must be python or typescript"),
+        },
+        Some(_) => return failure_object("object.language must be a string"),
+    };
     let Some(runtime) = runtime else {
         return failure_object("script execution is unavailable: no scripting runtime is attached");
     };
-    if language == "typescript"
-        && !imports_api(source, runtime.module_name(), runtime.typescript_package())
-    {
-        return failure_object(format!(
-            "the script must import {} from {}",
-            runtime.module_name(),
-            runtime.typescript_package()
-        ));
-    }
     // `readOnly: true` lifts the interactive command gate (§7.1, enforced by the
     // server) and makes design modifications through the API fail.
     let read_only = object
         .get("readOnly")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    runtime.run(language, source, read_only)
+    let program = match language {
+        ScriptLanguage::Python => python_program(source),
+        ScriptLanguage::TypeScript => source.to_owned(),
+    };
+    match runtime.run(language, &program, read_only) {
+        Err(reason) => failure_object(reason),
+        Ok(run) => match language {
+            ScriptLanguage::Python => python_result(&run),
+            ScriptLanguage::TypeScript => typescript_result(&run),
+        },
+    }
 }
 
 /// §7.2: the document operations.
@@ -238,123 +418,152 @@ mod tests {
     }
 
     #[test]
-    fn script_requires_source() {
+    fn script_checks_source_then_language() {
+        let doc = &mut document();
+        let value = exec(doc, &json!({"featureType": "script", "object": {}}));
+        assert_eq!(value["error"], "object.script is required");
+        let value = exec(doc, &json!({"featureType": "script", "object": {"script": 1}}));
+        assert_eq!(value["error"], "object.script must be a string");
         let value = exec(
-            &mut document(),
-            &json!({"featureType": "script", "object": {}}),
+            doc,
+            &json!({"featureType": "script", "object": {"script": "x", "language": 3}}),
         );
-        assert_eq!(value["error"], "missing required property script");
-    }
-
-    #[test]
-    fn script_validates_the_language() {
+        assert_eq!(value["error"], "object.language must be a string");
         let value = exec(
-            &mut document(),
+            doc,
             &json!({"featureType": "script", "object": {"script": "x", "language": "ruby"}}),
         );
-        assert!(
-            value["error"]
-                .as_str()
-                .unwrap()
-                .contains("invalid language")
-        );
-    }
-
-    #[test]
-    fn python_entry_point_check() {
-        assert!(defines_run("def run(_context: str):\n    print('hi')"));
-        assert!(!defines_run("def other(ctx):\n    pass"));
-        let value = exec(
-            &mut document(),
-            &json!({
-                "featureType": "script",
-                "object": {"script": "def other(ctx):\n    pass"}
-            }),
-        );
-        assert!(
-            value["error"]
-                .as_str()
-                .unwrap()
-                .contains("run(_context: str)")
-        );
-        // A well-formed source reaches the runtime pin.
-        let value = exec(
-            &mut document(),
-            &json!({
-                "featureType": "script",
-                "object": {"script": "def run(_context: str):\n    pass"}
-            }),
-        );
-        assert!(
-            value["error"]
-                .as_str()
-                .unwrap()
-                .contains("no scripting runtime")
-        );
-    }
-
-    #[test]
-    fn typescript_entry_point_check() {
-        assert!(imports_api("import api from 'pkg/api';", "api", "pkg/api"));
-        assert!(!imports_api("console.log('hi');", "api", "pkg/api"));
-        // Without a runtime the script cannot run at all.
-        let value = exec(
-            &mut document(),
-            &json!({
-                "featureType": "script",
-                "object": {"script": "console.log(1);", "language": "typescript"}
-            }),
-        );
-        assert!(
-            value["error"]
-                .as_str()
-                .unwrap()
-                .contains("no scripting runtime")
-        );
-        // With one, the import names come from the runtime.
-        let mut runtime = FakeRuntime::default();
-        let value = run(
-            &mut document(),
-            &json!({
-                "featureType": "script",
-                "object": {"script": "console.log(1);", "language": "typescript"}
-            }),
-            Some(&mut runtime),
-        );
-        assert_eq!(value["error"], "the script must import api from pkg/api");
-        assert!(runtime.runs.is_empty());
-        let value = run(
-            &mut document(),
-            &json!({
-                "featureType": "script",
-                "object": {
-                    "script": "import api from 'pkg/api';",
-                    "language": "typescript",
-                    "readOnly": true
-                }
-            }),
-            Some(&mut runtime),
-        );
-        assert_eq!(value["success"], true);
-        assert_eq!(runtime.runs, vec![("typescript".to_owned(), true)]);
+        assert_eq!(value["error"], "object.language must be python or typescript");
     }
 
     #[derive(Default)]
     struct FakeRuntime {
-        runs: Vec<(String, bool)>,
+        runs: Vec<(ScriptLanguage, String, bool)>,
+        reply: Option<ScriptRun>,
     }
 
     impl ScriptRuntime for FakeRuntime {
-        fn module_name(&self) -> &str {
-            "api"
+        fn run(
+            &mut self,
+            language: ScriptLanguage,
+            program: &str,
+            read_only: bool,
+        ) -> Result<ScriptRun, String> {
+            self.runs.push((language, program.to_owned(), read_only));
+            self.reply.clone().ok_or_else(|| "no file".to_owned())
         }
-        fn typescript_package(&self) -> &str {
-            "pkg/api"
-        }
-        fn run(&mut self, language: &str, _source: &str, read_only: bool) -> Value {
-            self.runs.push((language.to_owned(), read_only));
-            json!({"success": true})
-        }
+    }
+
+    #[test]
+    fn python_runs_the_completed_program_and_reports_its_output() {
+        let mut runtime = FakeRuntime {
+            reply: Some(ScriptRun {
+                output: "a\0b".to_owned(),
+                succeeded: true,
+            }),
+            ..FakeRuntime::default()
+        };
+        let value = run(
+            &mut document(),
+            &json!({"featureType": "script", "object": {"script": "print(1)", "language": "PYTHON"}}),
+            Some(&mut runtime),
+        );
+        assert_eq!(value, json!({"success": true, "message": "ab"}));
+        let (language, program, read_only) = &runtime.runs[0];
+        assert_eq!(*language, ScriptLanguage::Python);
+        assert!(program.starts_with(&python_preamble()));
+        assert!(program.ends_with("print(1)\nrun(None)"));
+        assert!(!read_only);
+        runtime.reply = Some(ScriptRun {
+            output: "Traceback".to_owned(),
+            succeeded: false,
+        });
+        let value = run(
+            &mut document(),
+            &json!({"featureType": "script", "object": {"script": "x", "readOnly": true}}),
+            Some(&mut runtime),
+        );
+        assert_eq!(value, json!({"success": false, "error": "Traceback"}));
+        assert!(runtime.runs[1].2);
+        // A program that cannot be handed over fails with the runtime's reason.
+        runtime.reply = None;
+        let value = run(
+            &mut document(),
+            &json!({"featureType": "script", "object": {"script": "x"}}),
+            Some(&mut runtime),
+        );
+        assert_eq!(value["error"], "no file");
+    }
+
+    #[test]
+    fn python_output_is_cut_at_the_budget() {
+        let run = ScriptRun {
+            output: "x".repeat(OUTPUT_BUDGET_BYTES + 10),
+            succeeded: true,
+        };
+        let text = python_result(&run)["message"].as_str().unwrap().to_owned();
+        assert_eq!(text.len(), OUTPUT_BUDGET_BYTES);
+        assert!(text.ends_with(TRUNCATION_MARKER));
+        let exact = ScriptRun {
+            output: "x".repeat(OUTPUT_BUDGET_BYTES),
+            succeeded: true,
+        };
+        assert_eq!(
+            python_result(&exact)["message"].as_str().unwrap().len(),
+            OUTPUT_BUDGET_BYTES
+        );
+    }
+
+    fn ts(output: &str, succeeded: bool) -> Value {
+        typescript_result(&ScriptRun {
+            output: output.to_owned(),
+            succeeded,
+        })
+    }
+
+    #[test]
+    fn typescript_report_becomes_message_and_result() {
+        // Logs only: a message result.
+        assert_eq!(
+            ts(r#"{"success": true, "logs": ["a", 1, "b"]}"#, true),
+            json!({"success": true, "message": "a\nb"})
+        );
+        // A result is appended to the message and returned as `result`.
+        assert_eq!(
+            ts(r#"{"success": true, "logs": ["a"], "result": {"k": 1}}"#, true),
+            json!({"success": true, "message": "a\n{\"k\":1}", "result": {"k": 1}})
+        );
+        assert_eq!(
+            ts(r#"{"result": ""}"#, true),
+            json!({"success": true, "result": ""})
+        );
+        // Output that is not JSON is the message.
+        assert_eq!(ts("plain", true), json!({"success": true, "message": "plain"}));
+    }
+
+    #[test]
+    fn typescript_failures_prefer_the_reported_error() {
+        assert_eq!(
+            ts(r#"{"success": false, "error": "boom", "logs": ["a"]}"#, true),
+            json!({"success": false, "error": "boom"})
+        );
+        // A failed run without a string error reports the raw output.
+        assert_eq!(
+            ts(r#"{"error": 5}"#, false),
+            json!({"success": false, "error": "{\"error\": 5}"})
+        );
+        assert_eq!(ts("", false), json!({"success": false, "error": SCRIPT_FAILED}));
+    }
+
+    #[test]
+    fn typescript_budget_drops_the_result() {
+        let big = "y".repeat(OUTPUT_BUDGET_BYTES);
+        let output = json!({"logs": ["z"], "result": big}).to_string();
+        let value = ts(&output, true);
+        assert!(value.get("result").is_none());
+        let message = value["message"].as_str().unwrap();
+        assert_eq!(message.len(), OUTPUT_BUDGET_BYTES);
+        assert!(message.ends_with(TRUNCATION_MARKER));
     }
 
     #[test]
