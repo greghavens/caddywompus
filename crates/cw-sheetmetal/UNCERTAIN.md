@@ -356,19 +356,18 @@ fires only for the unrepresentable inputs is not known.
 **Needs:** oracle confirmation that each path exists only for the unrepresentable inputs.
 **Pin:** `unrepresentable_factory_literals`.
 
-### SM-25 — lofted-flange pair check deferred to profile geometry
+### SM-25 — lofted-flange pair check: does `add` re-run it?
 The §7.2 profiles-setter pair check (both profiles open or both closed) needs each
-profile's closedness, which the collection cannot resolve from an opaque `ProfileId` (no
-component reference). **Modeled:** the setter runs the null-array/count/null-entry checks
-with their messages; the pair check is the pure helper
-`lofted_pair_check(start_closed, end_closed)` the caller runs with resolved closedness, and
-`add` never inspects geometry (a mixed pair passes both).
+profile's closedness. **Modeled:** the factory and both profiles setters take the
+component, resolve each profile there and reject a mixed or unresolvable pair (code 3)
+before anything changes, after the null-array/count checks; `add` re-checks the profile
+count but does not re-run the pair check (the stored pair was checked when it was set).
 **Checked (2026-12-21):** the pair check and its message are confirmed (also in the public
-lofted-input documentation); whether the setter rejects a mixed pair at set time and `add`
-re-runs the check stays unsettled.
-**Needs:** oracle confirmation that the setter rejects a mixed pair at set time and that
-`add` re-runs the check.
-**Pin:** `lofted_pair_check_deferred_to_geometry`.
+lofted-input documentation); the set-time rejection follows §7.2. Whether `add` re-runs the
+check stays unsettled.
+**Needs:** oracle confirmation that `add` re-runs the check.
+**Pin:** `lofted_pair_check_deferred_to_geometry` (active regression test for the set-time
+rejection).
 
 ### SM-26 — input-side facet null path and facet-number expressions
 The input-side `setFacetControlBy*` setters check only for null and carry no known message
@@ -387,8 +386,9 @@ number.
 ### SM-27 — facetControlParameter ModelParameter integration and U-69 residue
 §7.3 `facetControlParameter` is a `ModelParameter` — a named (`d<N>`), registry-owned
 object; this crate has no ModelParameters (SM-21 covers the parameter fate). **Modeled:**
-a lightweight `LoftedFacetParameter { value, units }` — null for DieForm and for
-expression values; the feature-side facet setters accept DieForm unconditionally (no
+a lightweight `LoftedFacetParameter { value, units }` — null for DieForm; an expression
+value is evaluated in its role's unit context (a facet count is truncated); the
+feature-side facet setters accept DieForm unconditionally (no
 known gate; the edit-request/roll-back behavior of a live feature is not modeled, and what
 the kernel does with the stored facet control when DieForm is the U-69 residue).
 **Checked (2026-12-21):** the feature-side facet members exist as documented, but the
