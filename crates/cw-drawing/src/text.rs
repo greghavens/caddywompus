@@ -11,10 +11,25 @@ use crate::settings::Color;
 use crate::units::drawing_length_unit_mm;
 use crate::view::DrawingPoint;
 
-/// Default text box width (mm).
+/// Default text box width (mm): the width words wrap at. A single longer word runs past it.
 pub const TEXT_BOX_WIDTH_MM: f64 = 10.0;
-/// Default text box height (mm).
+/// Default text box height (mm). It is not a limit: the box grows downward from its fixed
+/// top-left corner as lines are added.
 pub const TEXT_BOX_HEIGHT_MM: f64 = 5.0;
+/// Line pitch of a text block as a multiple of the text height.
+pub const TEXT_LINE_PITCH: f64 = 5.0 / 3.0;
+
+/// One laid-out line of a text block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextLine {
+    /// The drawn characters.
+    pub text: String,
+    /// Baseline start of the line (paper mm), before alignment.
+    pub baseline: Point2,
+    /// Horizontal position of the line within the box: left edge, centre or right edge
+    /// (paper mm) per the alignment.
+    pub anchor: crate::render::TextAnchor,
+}
 
 /// Whole-block formatting. On an input, only the members that were set are applied; the
 /// rest take document defaults.
@@ -239,11 +254,13 @@ impl Drawing {
         Ok(())
     }
 
-    /// The default style of new texts: document text height (small) and font.
+    /// The default style of new texts. The height stays unset: such a text follows the
+    /// document's text height (the medium height of the text-height group), also after that
+    /// setting changes.
     fn default_text_style(&self) -> TextStyle {
         let s = &self.settings.text_settings;
         TextStyle {
-            height: Some(s.text_height(crate::enums::TextHeightTypes::Medium)),
+            height: None,
             bold: Some(false),
             italic: Some(false),
             underlined: Some(false),
@@ -268,7 +285,8 @@ impl Drawing {
         self.check_fields(&input.text_value)?;
         let mut style = self.default_text_style();
         let given = &input.text_style;
-        style.height = given.height.or(style.height);
+        // A given height is kept to four decimals of the drawing length unit.
+        style.height = given.height.map(|h| (h * 1e4).round() / 1e4);
         style.bold = given.bold.or(style.bold);
         style.italic = given.italic.or(style.italic);
         style.underlined = given.underlined.or(style.underlined);
@@ -330,7 +348,8 @@ impl Drawing {
         Ok(())
     }
 
-    /// The drawn lines of a text (property fields resolved against the design).
+    /// The paragraphs of a text as drawn (property fields resolved against the design,
+    /// bullets and numbers added), before wrapping.
     pub fn text_display_lines(&self, id: EntityId) -> DrawingResult<Vec<String>> {
         let t = self.text(id)?;
         let model = self.reference.as_ref().map(|r| r.model.clone());
@@ -352,9 +371,75 @@ impl Drawing {
             .collect())
     }
 
+    /// The text height of a text in the drawing length unit: its own height, or the
+    /// document's medium text height when it has none.
+    fn resolved_height(&self, t: &Text) -> f64 {
+        t.style.height.unwrap_or_else(|| {
+            self.settings
+                .text_settings
+                .text_height(crate::enums::TextHeightTypes::Medium)
+        })
+    }
+
+    /// The style a text is drawn with: its own style with the height resolved.
+    pub fn text_effective_style(&self, id: EntityId) -> DrawingResult<TextStyle> {
+        let t = self.text(id)?;
+        let mut style = t.style.clone();
+        style.height = Some(self.resolved_height(t));
+        Ok(style)
+    }
+
     /// The text height of a text in paper millimetres.
     pub(crate) fn text_height_mm(&self, t: &Text) -> f64 {
-        t.style.height() * drawing_length_unit_mm(self.standard())
+        self.resolved_height(t) * drawing_length_unit_mm(self.standard())
+    }
+
+    /// The lines of a text as drawn: each paragraph wrapped at the box width (whole words;
+    /// a word longer than the box stays on its own line), baselines one line pitch apart
+    /// starting one text height below the box's top edge.
+    pub fn text_layout(&self, id: EntityId) -> DrawingResult<Vec<TextLine>> {
+        let t = self.text(id)?;
+        let h = self.text_height_mm(t);
+        let width = t.size.0;
+        let font = t.style.font_name().to_string();
+        let measure = |s: &str| {
+            crate::render::text_width_mm(&font, t.style.is_bold(), t.style.is_italic(), s, h)
+        };
+        let (anchor, dx) = match t.style.text_alignment() {
+            TextAlignmentTypes::Center => (crate::render::TextAnchor::Center, width / 2.0),
+            TextAlignmentTypes::Right => (crate::render::TextAnchor::Right, width),
+            _ => (crate::render::TextAnchor::Left, 0.0),
+        };
+        let mut lines = Vec::new();
+        for paragraph in self.text_display_lines(id)? {
+            let mut current = String::new();
+            for word in paragraph.split(' ') {
+                let candidate = if current.is_empty() {
+                    word.to_string()
+                } else {
+                    format!("{current} {word}")
+                };
+                if !current.is_empty() && measure(&candidate) > width + 1e-9 {
+                    lines.push(std::mem::take(&mut current));
+                    current = word.to_string();
+                } else {
+                    current = candidate;
+                }
+            }
+            lines.push(current);
+        }
+        Ok(lines
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| TextLine {
+                text,
+                baseline: Point2::new(
+                    t.position.x + dx,
+                    t.position.y - h - h * TEXT_LINE_PITCH * i as f64,
+                ),
+                anchor,
+            })
+            .collect())
     }
 }
 
@@ -407,7 +492,9 @@ mod tests {
         let t = d.text(id).unwrap();
         assert_eq!(t.size, (10.0, 5.0));
         assert_eq!(t.position, Point2::new(20.0, 280.0));
-        assert_eq!(t.text_style().height(), 3.5);
+        // No height given: the text follows the document's medium text height.
+        assert_eq!(t.text_style().height(), 0.0);
+        assert_eq!(d.text_effective_style(id).unwrap().height(), 3.5);
         assert_eq!(t.text_style().font_name(), "");
         assert_eq!(d.text_count(s).unwrap(), 1);
         assert!(d.text_item(s, 1).is_err());
@@ -435,5 +522,54 @@ mod tests {
         d.set_model_reference(model.into_ref(), None);
         let id = d.add_text(s, &input).unwrap();
         assert_eq!(d.text_display_lines(id).unwrap(), vec!["PN: BR-7"]);
+    }
+
+    #[test]
+    fn layout_wraps_at_the_box_width_and_follows_the_document_height() {
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let s = d.active_sheet();
+        let mut input = d.create_text_input();
+        input.text_value.append_text("AB CD EFGHIJKLMNOP\nX");
+        input.placement_point = Some(DrawingPoint::create(Point2::new(100.0, 200.0)));
+        let id = d.add_text(s, &input).unwrap();
+        let lines = d.text_layout(id).unwrap();
+        let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        // Two short words share a line; the long word runs past the box on its own; the
+        // line break starts a new paragraph.
+        assert_eq!(texts, vec!["AB", "CD", "EFGHIJKLMNOP", "X"]);
+        assert!((lines[0].baseline.y - (200.0 - 3.5)).abs() < 1e-9);
+        assert!((lines[1].baseline.y - lines[0].baseline.y + 3.5 * 5.0 / 3.0).abs() < 1e-9);
+        // Changing the document's text height moves a text without its own height.
+        d.document_settings_mut()
+            .text_settings
+            .set_text_height_group(crate::enums::TextHeightGroupTypes::Small)
+            .unwrap();
+        assert_eq!(d.text_effective_style(id).unwrap().height(), 2.5);
+        // A given height is kept to four decimals.
+        let mut fixed = d.create_text_input();
+        fixed.text_value.append_text("Z");
+        fixed.placement_point = Some(DrawingPoint::create(Point2::new(10.0, 10.0)));
+        fixed.text_style.set_height(2.123456).unwrap();
+        let f = d.add_text(s, &fixed).unwrap();
+        assert_eq!(d.text(f).unwrap().text_style().height(), 2.1235);
+    }
+
+    #[test]
+    fn unknown_property_shows_the_field_error_text() {
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let s = d.active_sheet();
+        d.set_model_reference(
+            StaticModel::new("Bracket")
+                .with_property("Material", "")
+                .into_ref(),
+            None,
+        );
+        let mut input = d.create_text_input();
+        input.text_value.append_property("Colour");
+        input.text_value.append_text("/");
+        input.text_value.append_property("Material");
+        input.placement_point = Some(DrawingPoint::create(Point2::new(20.0, 20.0)));
+        let id = d.add_text(s, &input).unwrap();
+        assert_eq!(d.text_display_lines(id).unwrap(), vec!["####/"]);
     }
 }
