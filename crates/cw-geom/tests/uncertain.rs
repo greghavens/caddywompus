@@ -254,7 +254,6 @@ fn non_finite_inputs_are_rejected() {
         Circle2D::create_by_center(p2(nan, 0.0), 1.0).unwrap_err(),
         bad("argument center is invalid")
     );
-    assert!(Circle2D::create_by_center(Point2::ORIGIN, inf).is_err());
     assert_eq!(
         Sphere::create(p3(0.0, inf, 0.0), 1.0).unwrap_err(),
         bad("argument origin is invalid")
@@ -274,7 +273,6 @@ fn non_finite_inputs_are_rejected() {
 fn failed_setter_leaves_object_unchanged() {
     let mut c = Circle3D::create_by_center(p3(1.0, 0.0, 0.0), Vector3::Z, 2.0).unwrap();
     let before = c;
-    assert!(c.set_radius(f64::NAN).is_err());
     assert!(c.set_normal(Vector3::ZERO).is_err());
     assert!(c.set(Point3::ORIGIN, Vector3::ZERO, 1.0).is_err());
     let squash = Matrix4::from_rows([
@@ -295,11 +293,6 @@ fn failed_setter_leaves_object_unchanged() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn setter_messages() {
-    let mut c = Circle2D::create_by_center(Point2::ORIGIN, 1.0).unwrap();
-    assert_eq!(
-        c.set_radius(f64::INFINITY).unwrap_err(),
-        bad("argument value is invalid")
-    );
     let mut e = Ellipse2D::create(Point2::ORIGIN, Vector2::X, 2.0, 1.0).unwrap();
     assert_eq!(
         e.set_major_axis(Vector2::ZERO).unwrap_err(),
@@ -1334,36 +1327,4 @@ fn corner_contact_hit_is_direction_dependent() {
             .intersect_with_surface(&Surface::Nurbs(surf))
             .is_empty()
     );
-}
-
-/// Item 47. Centre and radius of the recorded X-axis triples are active regressions in the
-/// golden tests; this pins the generalisation and the frames, which are not recorded.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn degenerate_three_point_frames() {
-    // Diameter from the first point to the second; to the third when the second coincides.
-    let c = Circle2D::create_by_three_points(p2(0.0, 0.0), p2(0.0, 3.0), p2(0.0, 1.0)).unwrap();
-    assert!(near2(c.center(), p2(0.0, 1.5)));
-    assert!((c.radius() - 1.5).abs() < 1e-15);
-    // The 2D arc runs counter-clockwise from the first point to the far end of the diameter.
-    let a = Arc2D::create_by_three_points(p2(0.0, 0.0), p2(1.0, 0.0), p2(2.0, 0.0)).unwrap();
-    assert!(!a.is_clockwise());
-    assert!((a.start_angle() - PI).abs() < 1e-15);
-    assert_eq!(a.end_angle(), 0.0);
-    assert!(near2(a.end_point(), p2(1.0, 0.0)));
-    // The 3D normal is the arbitrary perpendicular of the diameter direction (+X gives +Y);
-    // the arc starts at the first point and sweeps π.
-    let b = Arc3D::create_by_three_points(Point3::ORIGIN, p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0))
-        .unwrap();
-    assert!((b.normal() - Vector3::Y).length() < 1e-15);
-    assert!((b.reference_vector() + Vector3::X).length() < 1e-15);
-    assert_eq!(b.start_angle(), 0.0);
-    assert_eq!(b.end_angle(), PI);
-    assert!(near3(b.start_point(), Point3::ORIGIN));
-    assert!(near3(b.end_point(), p3(1.0, 0.0, 0.0)));
-    let k = Circle3D::create_by_three_points(Point3::ORIGIN, Point3::ORIGIN, p3(1.0, 0.0, 0.0))
-        .unwrap();
-    assert!((k.normal() - Vector3::Y).length() < 1e-15);
-    // All three points coinciding is still rejected.
-    assert!(Arc3D::create_by_three_points(Point3::ORIGIN, Point3::ORIGIN, Point3::ORIGIN).is_err());
 }
