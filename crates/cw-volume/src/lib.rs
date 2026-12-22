@@ -7,8 +7,8 @@
 //! sampled over the volume bounded by a boundary body.
 //!
 //! Source of truth: the volumetric sections of the feature map (derived from the analysis of
-//! the volumetric layer and the AVK core graph library). Where the reference implementation
-//! leaves a behaviour open, the crate registers it in `UNCERTAIN.md` with an ignored pin test.
+//! the volumetric layer and the AVK core graph library). Where the original's behaviour
+//! is not settled, the crate registers it in `UNCERTAIN.md` with an ignored pin test.
 //!
 //! Layout:
 //!
