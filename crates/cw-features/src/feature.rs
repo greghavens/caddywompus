@@ -597,8 +597,12 @@ pub struct Feature {
     pub(crate) extent_bindings: ExtentBindings,
     /// Parameters this feature owns, in allocation order.
     pub(crate) param_ids: Vec<ParamId>,
-    /// The features created in several components by one UI operation (`linkedFeatures`).
+    /// On a link group's representative: the features created with it by one operation
+    /// (possibly in several components). Empty on every other feature.
     pub(crate) linked: Vec<FeatureId>,
+    /// The representative of the link group this feature belongs to, when it is a member
+    /// of another feature's group. `None` means the feature is its own representative.
+    pub(crate) link_representative: Option<FeatureId>,
     pub(crate) base_feature: Option<FeatureId>,
     /// The proxy's occurrence (`assemblyContext`), `None` for a native object.
     pub(crate) occurrence: Option<crate::assembly::OccurrenceId>,
@@ -699,10 +703,19 @@ impl Feature {
         self.base_feature
     }
 
-    /// The features created with this one in several components (`linkedFeatures`).
+    /// The features recorded as created with this one by one operation, when this feature
+    /// represents its link group (empty otherwise). `linkedFeatures` is computed from the
+    /// group by [`crate::Component::linked_features`].
     #[must_use]
-    pub fn linked_features(&self) -> &[FeatureId] {
+    pub fn link_group_members(&self) -> &[FeatureId] {
         &self.linked
+    }
+
+    /// The representative of the link group this feature belongs to (`None` when the
+    /// feature is its own representative).
+    #[must_use]
+    pub const fn link_representative(&self) -> Option<FeatureId> {
+        self.link_representative
     }
 
     /// The proxy's occurrence (`assemblyContext`): `None` for a native object.
@@ -796,13 +809,6 @@ impl<'a> FeatureList<'a> {
 }
 
 impl Feature {
-    /// `linkedFeatures` (§3.1): the read-only [`FeatureList`] of features created with
-    /// this one in several components.
-    #[must_use]
-    pub fn linked_feature_list(&self) -> FeatureList<'_> {
-        FeatureList::new(&self.linked)
-    }
-
     /// `timelineObject` (§3.1): the feature's timeline node, used for `rollTo`. `None`
     /// for a direct-design feature (G returned null for the direct box extrusion and
     /// `isParametric` was false). The settled model addresses the node by its timeline
