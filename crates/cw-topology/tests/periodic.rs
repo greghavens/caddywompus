@@ -163,7 +163,7 @@ fn seam_on_non_periodic_surface_is_rejected() {
     assert_eq!(
         problems,
         vec![
-            TopologyError::InconsistentCoedges { index: 0 },
+            TopologyError::BrokenCoedgeStructure { index: 0 },
             TopologyError::SelfIntersectingLoop { index: 0 },
         ]
     );
@@ -188,7 +188,7 @@ fn seam_coedges_must_be_opposed() {
     topo.add_coedge(seam, loop_id, true).unwrap();
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::InconsistentOrientation { index: 0 }),
+        problems.contains(&TopologyError::MisorientedFaces { index: 0 }),
         "{problems:?}"
     );
 }
@@ -225,11 +225,11 @@ fn degenerate_pole_on_sphere_is_valid() {
 }
 
 #[test]
-fn spur_at_both_ends_is_rejected() {
+fn degenerate_edge_used_both_ways_is_rejected() {
     let (topo, edge) = degenerate_edge_topology(unit_sphere(), true);
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::SpurAtBothEnds { index: edge }),
+        problems.contains(&TopologyError::DegenerateEdgeUsedBothWays { index: edge }),
         "{problems:?}"
     );
 }
