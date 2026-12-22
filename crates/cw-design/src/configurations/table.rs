@@ -29,6 +29,8 @@ pub const ROW_BASE: &str = "Configuration";
 pub const THEME_ROW_BASE: &str = "Theme";
 /// The base of default custom theme table names.
 pub const THEME_TABLE_BASE: &str = "Theme Table";
+/// The default name of a snap added with an empty name.
+pub const NEW_SNAP_NAME: &str = "New Snap";
 /// The most rows a table holds.
 pub const MAX_ROWS: usize = 500;
 
@@ -126,6 +128,26 @@ impl FeatureAspect {
     #[must_use]
     pub fn from_ordinal(v: i32) -> Option<Self> {
         usize::try_from(v).ok().and_then(|i| Self::ALL.get(i).copied())
+    }
+
+    /// The aspect's display name (a column title is `<feature name> <aspect name>`).
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::ThreadType => "Thread Type",
+            Self::ThreadSize | Self::ClearanceHoleSize => "Size",
+            Self::ThreadDesignation => "Designation",
+            Self::ThreadClass => "Class",
+            Self::ThreadModeled => "Modeled",
+            Self::ThreadFullLength => "Full Length",
+            Self::ThreadIsRightHanded => "Right Handed",
+            Self::JointFlip => "Flip",
+            Self::JointSnapOne => "Snap 1",
+            Self::JointSnapTwo => "Snap 2",
+            Self::ClearanceHoleStandard => "Standard",
+            Self::ClearanceHoleType => "Fastener Type",
+            Self::ClearanceHoleFit => "Fit",
+        }
     }
 
     /// Whether the aspect's cells are boolean cells.
