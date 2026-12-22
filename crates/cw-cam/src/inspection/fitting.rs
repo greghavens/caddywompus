@@ -38,6 +38,10 @@ pub(crate) fn add(a: V, b: V) -> V {
 pub(crate) fn scale(a: V, s: f64) -> V {
     [a[0] * s, a[1] * s, a[2] * s]
 }
+/// The length of a 2D vector as the product computes it (square root of the sum of squares).
+pub(crate) fn dist2(x: f64, y: f64) -> f64 {
+    (x * x + y * y).sqrt()
+}
 pub(crate) fn len(a: V) -> f64 {
     dot(a, a).sqrt()
 }
@@ -541,7 +545,7 @@ impl Model for Circle2d<'_> {
     fn residuals(&self, p: &[f64], out: &mut Vec<f64>) {
         out.clear();
         for (q, r) in self.points.iter().zip(self.radii) {
-            let d = (q[0] - p[0]).hypot(q[1] - p[1]);
+            let d = dist2(q[0] - p[0], q[1] - p[1]);
             out.push(d + self.sigma * r - p[2]);
         }
     }
@@ -549,7 +553,7 @@ impl Model for Circle2d<'_> {
         out.clear();
         for q in self.points {
             let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
-            let d = dx.hypot(dy);
+            let d = dist2(dx, dy);
             if d <= 1e-7 {
                 out.push(vec![0.0, 0.0, -1.0]);
             } else {
@@ -568,7 +572,7 @@ fn centroid_2d(points: &[[f64; 2]]) -> ([f64; 2], f64) {
     let c = [sx / n, sy / n];
     let mean = points
         .iter()
-        .map(|p| (p[0] - c[0]).hypot(p[1] - c[1]))
+        .map(|p| dist2(p[0] - c[0], p[1] - c[1]))
         .sum::<f64>()
         / n;
     (c, mean)
@@ -611,6 +615,7 @@ pub(crate) fn probed_circle_fit(
 ) -> ([f64; 2], f64, f64) {
     let (c, mean) = centroid_2d(points);
     let rmax = radii.iter().fold(0.0_f64, |a, r| a.max(r.abs()));
+    let range = rmax - -rmax;
     let m = Circle2d {
         points,
         radii,
@@ -619,12 +624,13 @@ pub(crate) fn probed_circle_fit(
     let mut rng = Lcg::new();
     let mut best: Option<([f64; 2], f64, f64)> = None;
     for _ in 0..10 {
-        let x0 = c[0] + rng.next() * 2.0 * rmax - rmax;
-        let y0 = c[1] + rng.next() * 2.0 * rmax - rmax;
-        let r0 = (mean + rng.next() * 2.0 * rmax - rmax).max(0.1 * mean);
+        let x0 = rng.next() * range + -rmax + c[0];
+        let y0 = rng.next() * range + -rmax + c[1];
+        let r0 = rng.next() * range + -rmax + mean;
+        let r0 = if r0 <= 0.1 * mean { 0.1 * mean } else { r0 };
         let (p, ms) = levenberg_marquardt(&m, &[x0, y0, r0]);
         let rms = ms.sqrt();
-        if best.is_none_or(|b| rms < b.2) {
+        if rms < best.map_or(f64::MAX, |b| b.2) {
             best = Some(([p[0], p[1]], p[2], rms));
         }
     }
