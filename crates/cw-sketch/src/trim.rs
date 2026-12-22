@@ -111,7 +111,7 @@ impl Shape {
             CurveGeometry::Circle(c) => Self::Circle(*c),
             CurveGeometry::Ellipse(e) => Self::Ellipse(*e),
             CurveGeometry::EllipticalArc(e) => Self::EllipticalArc(*e),
-            CurveGeometry::Conic { nurbs, .. } => Self::Nurbs(nurbs.clone()),
+            CurveGeometry::Conic { nurbs, .. } => Self::Nurbs(nurbs.clone()?),
             CurveGeometry::ControlPointSpline {
                 degree,
                 control_points,
@@ -621,7 +621,7 @@ fn spline_geometry(
             }
             let mid = w[1] / (w[0] * w[2]).sqrt();
             let rho = mid / (1.0 + mid);
-            let nurbs = conic_nurbs(cps[0], cps[1], cps[2], rho).map_err(|_| failed())?;
+            let nurbs = Some(conic_nurbs(cps[0], cps[1], cps[2], rho).ok_or_else(failed)?);
             CurveGeometry::Conic {
                 nurbs,
                 rho,
@@ -1380,7 +1380,7 @@ impl Sketch {
             let (start, apex, end) = (control_points[0], control_points[1], control_points[2]);
             let end_moves = on.distance_to(end) <= on.distance_to(start);
             let (from, to) = if end_moves { (start, on) } else { (on, end) };
-            let nurbs = conic_nurbs(from, apex, to, *rho).map_err(|_| failed())?;
+            let nurbs = Some(conic_nurbs(from, apex, to, *rho).ok_or_else(failed)?);
             let geometry = CurveGeometry::Conic {
                 nurbs,
                 rho: *rho,
