@@ -373,11 +373,18 @@ pub fn gemm(a: &[f64], b: &[f64], dst: &mut [f64], m: usize, n: usize, k: usize)
     }
 }
 
+/// One row of the product. Each cell is the left-to-right sum of its `k` products, starting
+/// from the first product (not from `+0.0`), exactly as `cw-math`'s matrix product sums: a
+/// cell whose products are all `-0.0` stays `-0.0`. With `k == 0` every cell is `+0.0`.
 fn gemm_row(a: &[f64], b: &[f64], row: &mut [f64], i: usize, k: usize) {
     let n = row.len();
     for j in 0..n {
-        let mut acc = 0.0;
-        for p in 0..k {
+        if k == 0 {
+            row[j] = 0.0;
+            continue;
+        }
+        let mut acc = a[i * k] * b[j];
+        for p in 1..k {
             acc += a[i * k + p] * b[p * n + j];
         }
         row[j] = acc;
