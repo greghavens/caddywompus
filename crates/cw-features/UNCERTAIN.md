@@ -861,8 +861,10 @@ circular-pattern role parameters.
 §9.2 settles that a set `quantity` is evaluated as an integer parameter
 (parametric) or straight to an integer (direct, `UnitsManagerUtils::
 evaluateValueToInt`), but how a non-integer value is rounded is in the units
-layer and was not read. The model settles the real path only; an expression
-`quantity` or `totalAngle` fails at this layer with code 6.
+layer and was not read. The model evaluates an expression `quantity` through
+the shared units evaluator (finding 10) and applies the same integer cast as
+the real path; an expression `totalAngle` evaluates in the role's unit (rad).
+The integer reading of a non-integer expression result stays unsettled.
 **Needs:** differential confirmation of the expression-to-integer rounding for
 the circular-pattern quantity.
 **Pin:** `circular_pattern_expression_rounding`.

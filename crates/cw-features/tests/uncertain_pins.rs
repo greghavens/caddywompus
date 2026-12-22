@@ -2289,15 +2289,15 @@ fn circular_pattern_role_order() {
 }
 
 /// CF-82: the expression-to-integer rounding for the circular-pattern quantity
-/// is unsettled; the model settles the real path only and fails an expression
-/// with code 6 at this layer.
+/// is unsettled; the model evaluates the expression through the shared units
+/// evaluator and applies the same integer cast as the real path (truncation).
 #[test]
 #[ignore = "needs differential confirmation"]
 fn circular_pattern_expression_rounding() {
     use cw_features::circular_pattern::{
         CircularPatternEntity, CircularPatternFeatures, PatternAxis,
     };
-    use cw_features::{Component, FeatureErrorCode, add_circular_pattern};
+    use cw_features::{Component, add_circular_pattern};
     use cw_topology::{BodyId, EdgeId};
 
     let mut comp = Component::new();
@@ -2309,8 +2309,16 @@ fn circular_pattern_expression_rounding() {
     input
         .set_quantity(ValueInput::Expression("3.7".to_owned()))
         .unwrap();
-    let err = add_circular_pattern(&mut comp, &input).unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+    let id = add_circular_pattern(&mut comp, &input).unwrap();
+    // The modelled state: "3.7" evaluates through the shared evaluator and the
+    // integer cast truncates it to 3 — the same settled reading as a real
+    // quantity.
+    let state = comp.circular_pattern_state(id).unwrap();
+    assert_eq!(state.quantity(), 3);
+
+    // The open question (differential confirmation): whether the original's
+    // evaluateValueToInt truncates, rounds to nearest, or rejects a
+    // non-integer expression result for the circular-pattern quantity.
 }
 
 /// CF-83: count 0 and 1 are not rejected by the compute routine (§9.2); what

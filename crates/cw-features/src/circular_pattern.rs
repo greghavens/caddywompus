@@ -65,7 +65,9 @@
 // - `resultFeatures` is null for EVERY parametric pattern (M-Z §22 item 4: only
 //   direct-modeling patterns return a collection).
 
+use cw_expr::{NoVariables, evaluate_expression};
 use cw_topology::{BodyId, EdgeId, FaceId};
+use cw_units::{UnitContext, UnitSystem};
 
 use crate::assembly::OccurrenceId;
 use crate::component::Component;
@@ -919,7 +921,9 @@ const CIRCULAR_PATTERN_ROLES: &[&str] = &["countU", "TotalAngle"];
 ///
 /// # Errors
 /// Code 3 for a null/invalid member at request time; code 2 when the axis path
-/// cannot resolve (not modelled here) or a direct design collects no features.
+/// cannot resolve (not modelled here) or a direct design collects no features;
+/// code 6 for a `quantity` or `totalAngle` expression that does not evaluate
+/// (a valid one does — finding 10).
 pub fn add_circular_pattern(
     comp: &mut Component,
     input: &CircularPatternFeatureInput,
@@ -931,6 +935,18 @@ pub fn add_circular_pattern(
             Err(err)
         }
     }
+}
+
+/// Evaluates an add-time expression through the shared units evaluator (finding 10):
+/// cw-expr/cw-units in the centimeter-gram system with no variables — the same path
+/// [`crate::parameter::ModelParameter::value`] takes. A bare number reads in `units`
+/// (the §24.6 role unit: "" for the unitless `countU` count, "rad" for the angle
+/// `TotalAngle`); a dimension that does not match the role, or any parse or evaluation
+/// failure, fails code 6.
+fn eval_expression_value(text: &str, units: &str) -> Result<f64, FeatureError> {
+    let context = UnitContext::for_system(UnitSystem::CentimeterGram);
+    evaluate_expression(text, units, &context, &NoVariables)
+        .map_err(|e| FeatureError::Expression(e.to_string()))
 }
 
 fn create_circular_pattern(
@@ -949,24 +965,22 @@ fn create_circular_pattern(
             // or fallible (`compute_circular_pattern`).
             *v as i64
         }
-        Some(ValueInput::Expression(_)) => {
-            // A set value is evaluated as an integer parameter (parametric) or
-            // straight to an integer (direct, `UnitsManagerUtils::evaluateValueToInt`);
-            // how a non-integer value is rounded is in the units layer (§9.2) —
-            // the model settles the real path only (capture item, `UNCERTAIN.md`).
-            return Err(FeatureError::Expression(
-                "the circular-pattern quantity expression is not settled at this layer".to_owned(),
-            ));
+        Some(ValueInput::Expression(text)) => {
+            // Finding 10: a valid expression is evaluated through the shared units
+            // evaluator (the `countU` role is unitless) and read to an integer
+            // through the same settled cast as the real path — the exact rounding
+            // stays the CF-82 open item. An invalid expression still fails code 6.
+            eval_expression_value(text, "")? as i64
         }
         None => DEFAULT_QUANTITY,
     };
     let total_angle = match &input.total_angle {
         Some(ValueInput::Real(v)) => *v,
-        Some(ValueInput::Expression(_)) => {
-            return Err(FeatureError::Expression(
-                "the circular-pattern totalAngle expression is not settled at this layer"
-                    .to_owned(),
-            ));
+        Some(ValueInput::Expression(text)) => {
+            // Finding 10: evaluated through the shared units evaluator in the role's
+            // unit — `TotalAngle` is an angle, so a bare number is radians and a
+            // "30 deg" expression converts. An invalid expression still fails code 6.
+            eval_expression_value(text, "rad")?
         }
         None => DEFAULT_TOTAL_ANGLE,
     };
@@ -1237,6 +1251,44 @@ mod tests {
         assert_eq!(state.quantity(), 6);
         assert_eq!(state.total_angle(), std::f64::consts::PI);
         assert!(state.is_symmetric());
+    }
+
+    #[test]
+    fn valid_expressions_evaluate_through_the_shared_evaluator() {
+        // Finding 10: a valid quantity or angle expression evaluates through the
+        // shared units evaluator instead of failing code 6 — the countU role is
+        // unitless, the TotalAngle role is an angle. An expression whose dimension
+        // does not match the role still fails code 6.
+        let mut comp = Component::new();
+        let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
+        input
+            .set_quantity(ValueInput::Expression("3 + 1".to_owned()))
+            .unwrap();
+        input
+            .set_total_angle(ValueInput::Expression("30 deg".to_owned()))
+            .unwrap();
+        let id = add_circular_pattern(&mut comp, &input).unwrap();
+        let state = comp.circular_pattern_state(id).unwrap();
+        // "3 + 1" is the unitless count 4; "30 deg" is π/6 rad.
+        assert_eq!(state.quantity(), 4);
+        assert!((state.total_angle() - std::f64::consts::FRAC_PI_6).abs() < 1e-12);
+
+        // A length is not a unitless count: code 6, and no second feature.
+        let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
+        input
+            .set_quantity(ValueInput::Expression("1 cm".to_owned()))
+            .unwrap();
+        let err = add_circular_pattern(&mut comp, &input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+        assert_eq!(CircularPatternFeatures::new(&comp).count(), 1);
+
+        // A length is not an angle either: code 6.
+        let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
+        input
+            .set_total_angle(ValueInput::Expression("1 cm".to_owned()))
+            .unwrap();
+        let err = add_circular_pattern(&mut comp, &input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
     }
 
     #[test]
