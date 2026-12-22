@@ -2749,7 +2749,7 @@ struct RouteGrid {
     width: i64,
     flags: Vec<u8>,
     /// Terminal nodes of the batch (pin points and escape points on the lattice):
-    /// a route may always end on them.
+    /// they take no body marks.
     terminal: Vec<bool>,
 }
 
@@ -2955,7 +2955,7 @@ enum StepAt {
 /// A state is a node with the direction it was entered in; a step never goes
 /// straight back. A step moves one node in one of four directions; it passes over
 /// nodes on foreign net wires (each costs 2) and ends on the first other node. The
-/// start nodes, the goals and the batch's terminals always take a step; other
+/// start nodes and the goals always take a step; other
 /// nodes refuse it when blocked, or when they belong to a routed part's body in
 /// the first pass. A step costs its length times the length weight, plus the turn
 /// weight when it changes direction, plus the node it ends on: 50 grid steps of
@@ -2984,7 +2984,7 @@ fn search_route(
     }
     let h = grid.distances(&goal);
     let at = |j: usize| -> StepAt {
-        if start[j] || goal[j] || grid.terminal[j] {
+        if start[j] || goal[j] {
             return StepAt::Land;
         }
         let f = grid.flags[j];
@@ -3069,10 +3069,8 @@ fn search_route(
                 }
             };
             let Some(j) = landed else { continue };
-            let mut g = node.g
-                + i128::from(k) * step_cost
-                + crossed * PIN_ROUTE_CROSS_COST
-                + node_cost(j);
+            let mut g =
+                node.g + i128::from(k) * step_cost + crossed * PIN_ROUTE_CROSS_COST + node_cost(j);
             if incoming < 4 && incoming != d {
                 g += turn_cost;
             }
@@ -3365,7 +3363,11 @@ impl Schematic {
         let i = self.instance(inst)?;
         let (ox, oy) = (i64::from(i.x), i64::from(i.y));
         let mut r = rect_with(None, ox - PIN_BODY_ORIGIN_HALO, oy - PIN_BODY_ORIGIN_HALO);
-        r = rect_with(Some(r), ox + PIN_BODY_ORIGIN_HALO, oy + PIN_BODY_ORIGIN_HALO);
+        r = rect_with(
+            Some(r),
+            ox + PIN_BODY_ORIGIN_HALO,
+            oy + PIN_BODY_ORIGIN_HALO,
+        );
         for p in self.instance_pins(inst) {
             let Some(tip) = self.pin_position(p.id) else {
                 continue;
@@ -5446,11 +5448,7 @@ mod tests {
     fn the_search_heap_pops_ties_like_the_standard_heap() {
         let mut heap = StdHeap::default();
         for (state, f) in [(0, 5), (1, 3), (2, 3), (3, 1), (4, 3)] {
-            heap.push(SearchNode {
-                f,
-                g: (0, 0, 0),
-                state,
-            });
+            heap.push(SearchNode { f, g: 0, state });
         }
         let order: Vec<usize> = std::iter::from_fn(|| heap.pop()).map(|n| n.state).collect();
         assert_eq!(order, [3, 2, 4, 1, 0]);
@@ -5464,43 +5462,40 @@ mod tests {
         .unwrap()
     }
 
+    fn turns(path: &[Cell]) -> usize {
+        path.windows(3)
+            .filter(|w| (w[1].0 - w[0].0, w[1].1 - w[0].1) != (w[2].0 - w[1].0, w[2].1 - w[1].1))
+            .count()
+    }
+
+    #[test]
+    fn route_weights_order_length_then_turns_then_penalties() {
+        // 61 × 61 nodes: the turn weight is 48N + 8, the step weight T·N + 6N + 1.
+        let n = 61 * 61;
+        let (step, turn) = route_weights(n);
+        assert_eq!(turn, 48 * 3721 + 8);
+        assert_eq!(step, turn * 3721 + 6 * 3721 + 1);
+        // Every node crossed, every node near a body, a turn at every node: still
+        // less than one step, and all small penalties less than one turn.
+        let n = i128::try_from(n).unwrap();
+        assert!(n * turn + n * (PIN_ROUTE_CROSS_COST + PIN_ROUTE_NEAR_COST) < step);
+        assert!(n * (PIN_ROUTE_CROSS_COST + PIN_ROUTE_NEAR_COST) < turn);
+    }
+
     #[test]
     fn the_search_prefers_length_then_turns_then_penalties() {
         let grid = open_grid();
-        // Among the shortest paths the heap order (f only) and the neighbour order
-        // −X, +X, +Y, −Y decide which one is found.
-        let path = search_route(&grid, &[(0, 0)], &[(3, 3)], false).unwrap();
-        assert_eq!(path.len(), 7, "shortest");
-        assert_eq!(
-            path,
-            [(0, 0), (0, 1), (1, 1), (2, 1), (3, 1), (3, 2), (3, 3)]
-        );
-        let found: Vec<Vec<Cell>> = [(-3, 3), (3, -3), (-3, -3)]
-            .into_iter()
-            .map(|t| search_route(&grid, &[(0, 0)], &[t], false).unwrap())
-            .collect();
-        assert_eq!(
-            found,
-            [
-                vec![(0, 0), (0, 1), (-1, 1), (-2, 1), (-3, 1), (-3, 2), (-3, 3)],
-                vec![(0, 0), (1, 0), (2, 0), (2, -1), (2, -2), (2, -3), (3, -3)],
-                vec![
-                    (0, 0),
-                    (-1, 0),
-                    (-2, 0),
-                    (-2, -1),
-                    (-2, -2),
-                    (-2, -3),
-                    (-3, -3)
-                ],
-            ]
-        );
+        // Shortest, then the fewest turns.
+        for t in [(3, 3), (-3, 3), (3, -3), (-3, -3)] {
+            let path = search_route(&grid, &[(0, 0)], &[t], false).unwrap();
+            assert_eq!(path.len(), 7, "{path:?}");
+            assert_eq!(turns(&path), 1, "{path:?}");
+        }
         // Two goals at the same distance on either side: −X is tried first.
         let either = search_route(&grid, &[(0, 0)], &[(2, 0), (-2, 0)], false).unwrap();
         assert_eq!(either, [(0, 0), (-1, 0), (-2, 0)]);
-        // Two ways into the same state with equal (length, turns) through a
-        // corridor: the one with fewer near-body penalties is kept, whichever
-        // arrived first.
+        // Two ways into the same state with equal length and turns through a
+        // corridor: the one with fewer near-body penalties is kept.
         let corridor = || {
             let mut g = open_grid();
             for x in -20..=40 {
@@ -5508,7 +5503,7 @@ mod tests {
                     let open =
                         (x == 0 && (-2..=2).contains(&y)) || (y == 0 && (0..=4).contains(&x));
                     if !open {
-                        g.set_kind((x, y), CELL_BLOCKED);
+                        g.mark((x, y), CELL_BLOCKED);
                     }
                 }
             }
@@ -5517,52 +5512,146 @@ mod tests {
         let plain = search_route(&corridor(), &[(0, 2), (0, -2)], &[(4, 0)], false).unwrap();
         let first = plain[0];
         let mut near = corridor();
-        let i = near.index((0, first.1.signum())).unwrap();
-        near.near[i] = true;
+        near.mark((0, first.1.signum()), CELL_NEAR_BODY);
         let path = search_route(&near, &[(0, 2), (0, -2)], &[(4, 0)], false).unwrap();
         assert_eq!(path[0], (0, -first.1), "{plain:?} then {path:?}");
         assert_eq!(path.len(), plain.len());
-        // Never straight back, never along a foreign wire, crossing allowed.
-        let mut runs = open_grid();
-        runs.mark_run(&[(1, 0), (2, 0), (3, 0)]);
-        let path = search_route(&runs, &[(0, 0)], &[(4, 0)], false).unwrap();
-        assert!(path.windows(2).all(|w| !(w[0].1 == 0
-            && w[1].1 == 0
-            && w[0].0 >= 1
-            && w[1].0 >= 1
-            && w[0].0 <= 3
-            && w[1].0 <= 3)));
+    }
+
+    #[test]
+    fn steps_jump_over_foreign_wire_nodes_and_never_stop_on_them() {
+        // A crossing wire: the straight route passes over it.
         let mut cross = open_grid();
-        cross.mark_run(&[(2, -2), (2, -1), (2, 0), (2, 1), (2, 2)]);
+        for y in -2..=2 {
+            cross.mark((2, y), CELL_FOREIGN_WIRE);
+        }
         let path = search_route(&cross, &[(0, 0)], &[(4, 0)], false).unwrap();
         assert_eq!(path, [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0)]);
-        // Bodies of routed parts: blocked first, a large penalty in the second pass.
+        // A wire along the way: one straight step passes all of its nodes.
+        let mut along = open_grid();
+        for x in 1..=3 {
+            along.mark((x, 0), CELL_FOREIGN_WIRE);
+        }
+        let path = search_route(&along, &[(0, 0)], &[(4, 0)], false).unwrap();
+        assert_eq!(path, [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0)]);
+        // A route cannot turn on a wire node: to reach (2, 2) from (0, 0) past a
+        // wire covering x = 2 below y = 2, the turn happens off the wire.
+        let mut wall = open_grid();
+        for y in -20..=1 {
+            wall.mark((2, y), CELL_FOREIGN_WIRE);
+        }
+        let path = search_route(&wall, &[(0, 0)], &[(2, 2)], false).unwrap();
+        assert!(path.iter().all(|c| c.0 != 2 || c.1 >= 2), "{path:?}");
+        // A blocked node ends a jump: no edge through it.
+        let mut stop = open_grid();
+        for y in -20..=40 {
+            stop.mark((1, y), CELL_FOREIGN_WIRE);
+            stop.mark((2, y), CELL_BLOCKED);
+        }
+        assert!(search_route(&stop, &[(0, 0)], &[(4, 0)], true).is_none());
+        // A goal on a wire takes a step, other wire nodes do not: walled in so that
+        // the only way out of (0, 0) is +X onto the wire column x = 1.
+        let mut end = open_grid();
+        for y in -20..=40 {
+            end.mark((1, y), CELL_FOREIGN_WIRE);
+            end.mark((2, y), CELL_BLOCKED);
+            end.mark((-1, y), CELL_BLOCKED);
+            if y != 0 {
+                end.mark((0, y), CELL_BLOCKED);
+            }
+        }
+        assert!(search_route(&end, &[(0, 0)], &[(1, 2)], false).is_none());
+        let path = search_route(&end, &[(0, 0)], &[(1, 0)], false).unwrap();
+        assert_eq!(path, [(0, 0), (1, 0)]);
+        // Terminal nodes are not landing places of their own.
+        let i = end.index((1, 0)).unwrap();
+        end.terminal[i] = true;
+        assert!(search_route(&end, &[(0, 0)], &[(1, 2)], false).is_none());
+    }
+
+    #[test]
+    fn routed_bodies_are_refused_first_then_cost_fifty_steps() {
         let mut body = open_grid();
         for y in -20..=40 {
-            body.set_kind((2, y), CELL_ROUTED_BODY);
+            body.mark((2, y), CELL_OWN_BODY);
         }
         assert!(search_route(&body, &[(0, 0)], &[(4, 0)], false).is_none());
         let path = search_route(&body, &[(0, 0)], &[(4, 0)], true).unwrap();
         assert_eq!(path.len(), 5);
-        // The penalty is large: crossing one body cell far away beats crossing three.
+        // Three body nodes straight on (150 steps) lose to a 10-step detour over one.
         let mut thick = open_grid();
         for y in -20..=40 {
-            thick.set_kind((2, y), CELL_ROUTED_BODY);
+            thick.mark((2, y), CELL_OWN_BODY);
             if y < 5 {
-                thick.set_kind((1, y), CELL_ROUTED_BODY);
-                thick.set_kind((3, y), CELL_ROUTED_BODY);
+                thick.mark((1, y), CELL_OWN_BODY);
+                thick.mark((3, y), CELL_OWN_BODY);
             }
         }
         let path = search_route(&thick, &[(0, 0)], &[(4, 0)], true).unwrap();
         let crossings = path
             .iter()
-            .filter(|c| thick.kind[thick.index(**c).unwrap()] == CELL_ROUTED_BODY)
+            .filter(|c| thick.has(**c, CELL_OWN_BODY))
             .count();
         assert_eq!(crossings, 1, "{path:?}");
+        // One body node (50 steps) beats a 60-step detour round its column.
+        let mut far = open_grid();
+        for y in -20..=29 {
+            far.mark((2, y), CELL_OWN_BODY);
+        }
+        let path = search_route(&far, &[(0, 0)], &[(4, 0)], true).unwrap();
+        assert_eq!(path.len(), 5, "straight through the body: {path:?}");
         for y in -20..=40 {
-            body.set_kind((2, y), CELL_BLOCKED);
+            body.mark((2, y), CELL_BLOCKED);
         }
         assert!(search_route(&body, &[(0, 0)], &[(4, 0)], true).is_none());
+    }
+
+    #[test]
+    fn bodies_are_closed_boxes_mapped_to_the_nodes_inside() {
+        let (mut sch, s) = sch1();
+        // A resistor (pins at ±0.2 inch) at (1.0, 1.0) inch, turned upright.
+        let r = place(&mut sch, s, "R", 10 * IN, 10 * IN);
+        sch.set_instance_angle(r, 90.0).unwrap();
+        let rect = sch.instance_body_rect(r).unwrap();
+        let (x, y) = (i64::from(10 * IN), i64::from(10 * IN));
+        let (two, halo) = (i64::from(2 * IN), PIN_BODY_HALO);
+        assert_eq!(rect, (x - halo, y - two - halo, x + halo, y + two + halo));
+        assert_eq!(
+            rect_cells(rect),
+            CellBox {
+                lo: (10, 8),
+                hi: (10, 12)
+            }
+        );
+        let g = i64::from(IN);
+        assert_eq!(
+            rect_cells((rect.0 - g, rect.1 - g, rect.2 + g, rect.3 + g)),
+            CellBox {
+                lo: (9, 7),
+                hi: (11, 13)
+            }
+        );
+        // In a grid: another part's body is blocked, its ring (corners included)
+        // is near; pin points are blocked.
+        let set = sch.pin_route_set(s, &[]);
+        let grid = sch.pin_route_grid(s, &set, &[], &[(0, 0)], &[]).unwrap();
+        assert!(grid.has((10, 9), CELL_BLOCKED));
+        assert!(!grid.has((10, 9), CELL_NEAR_BODY));
+        assert!(grid.has((9, 7), CELL_NEAR_BODY) && grid.has((11, 13), CELL_NEAR_BODY));
+        assert!(grid.flags[grid.index((12, 10)).unwrap()] == 0);
+        // As a routed part: its body nodes are own body and near, its pins blocked.
+        let part = sch.instance(r).unwrap().part;
+        let grid = sch
+            .pin_route_grid(s, &set, &[], &[(0, 0)], &[part])
+            .unwrap();
+        assert!(grid.has((10, 9), CELL_OWN_BODY) && grid.has((10, 9), CELL_NEAR_BODY));
+        assert!(grid.has((10, 8), CELL_BLOCKED));
+        // A part whose body holds a terminal point counts as routed, and the
+        // terminal node itself takes no mark.
+        let t = p(10 * IN, 10 * IN);
+        let grid = sch.pin_route_grid(s, &set, &[t], &[(0, 0)], &[]).unwrap();
+        assert!(grid.has((10, 9), CELL_OWN_BODY));
+        assert_eq!(grid.flags[grid.index((10, 10)).unwrap()], 0);
     }
 
     #[test]
@@ -5587,30 +5676,34 @@ mod tests {
                 .iter()
                 .all(|w| crossed.wire(*w).unwrap().start().y() == 0)
         );
-        // A foreign wire along the straight run forbids the straight route (here the
-        // detour then turns on F's end and the final check refuses it)...
+        // A foreign wire along the straight run: one step passes all of its nodes, so
+        // the straight route is kept and the foreign net stays apart.
         let mut along = sch.clone();
-        path(&mut along, s, &[p(4 * IN, 0), p(6 * IN, 0)], "F", FAIL).unwrap();
-        let mut detour = along.clone();
-        let straight = detour
-            .add_by_pins(s, &[a, b], "", None, FAIL)
-            .is_ok_and(|r| {
-                r.wires
-                    .iter()
-                    .all(|w| detour.wire(*w).unwrap().start().y() == 0)
-            });
-        assert!(!straight);
-        // ...unless a bus wire lies on those cells.
-        along
-            .insert_bus(s, "D[0..1]", &[(p(4 * IN, 0), p(6 * IN, 0))])
-            .unwrap();
+        let f = path(&mut along, s, &[p(4 * IN, 0), p(6 * IN, 0)], "F", FAIL).unwrap();
         let r = along.add_by_pins(s, &[a, b], "", None, FAIL).unwrap();
         assert!(
             r.wires
                 .iter()
                 .all(|w| along.wire(*w).unwrap().start().y() == 0)
         );
+        assert_ne!(r.net, f.net);
         assert_eq!(along.nets().len(), 3, "F stays its own net");
+        // Bus wires are free: their nodes are no foreign wire nodes.
+        let mut bus = sch.clone();
+        path(
+            &mut bus,
+            s,
+            &[p(4 * IN, 5 * IN), p(6 * IN, 5 * IN)],
+            "G",
+            FAIL,
+        )
+        .unwrap();
+        bus.insert_bus(s, "D[0..1]", &[(p(4 * IN, 5 * IN), p(5 * IN, 5 * IN))])
+            .unwrap();
+        let set = bus.pin_route_set(s, &[a, b]);
+        let grid = bus.pin_route_grid(s, &set, &[], &[(0, 0)], &[]).unwrap();
+        assert!(!grid.has((4, 5), CELL_FOREIGN_WIRE) && !grid.has((5, 5), CELL_FOREIGN_WIRE));
+        assert!(grid.has((6, 5), CELL_FOREIGN_WIRE));
     }
 
     #[test]
