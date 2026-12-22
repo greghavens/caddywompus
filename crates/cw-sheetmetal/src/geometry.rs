@@ -6,11 +6,16 @@
 use std::f64::consts::TAU;
 
 use cw_features::extrude::{ProfileGeometry, ProfileShape};
-use cw_math::{Point3, Vector3};
+use cw_geom::{
+    Arc3D, Cone, Curve3D, Cylinder, EllipticalArc3D, Line3D, NurbsSurface, NurbsSurfaceProperties,
+    Plane, Surface,
+};
+use cw_math::{Point3, SurfaceEvaluator, Vector3};
 
 use crate::body::{
-    BodyKey, EPS, EdgeKind, EdgeRef, FaceKind, FaceRef, Frame, P2, Panel, Piece, Seg, SheetBody,
-    Zone, collinear_overlap, loop_area, polygon, reverse_loop,
+    BodyKey, EPS, EdgeKind, EdgeRef, ExplicitFace, ExplicitSolid, FaceKind, FaceRef, Frame,
+    LoopEdge, P2, Panel, Piece, Seg, SheetBody, Zone, collinear_overlap, loop_area, polygon,
+    reverse_loop,
 };
 use crate::enums::{
     BendPositionTypes, FlangeHeightDatumTypes, FlangeOrientations, HemFeatureDefinitionTypes,
@@ -2883,4 +2888,1296 @@ pub(crate) fn classify_corner(
         return Ok(CornerClosureTypes::ThreeBend);
     }
     Ok(CornerClosureTypes::Undefined)
+}
+
+// ---------------------------------------------------------------------------
+// Lofted flange (§7)
+// ---------------------------------------------------------------------------
+
+/// How a brake-formed lofted flange divides a curved section into facets (§7.2): a fixed
+/// count, or a count derived from a chord tolerance (cm), a facet length (cm) or a facet
+/// angle (rad).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum LoftFacets {
+    Count(i64),
+    ChordTolerance(f64),
+    FacetDistance(f64),
+    FacetAngle(f64),
+}
+
+/// The values a lofted flange is built from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LoftSpec {
+    pub(crate) thickness: f64,
+    /// The inner bend radius of every brake-formed bend.
+    pub(crate) radius: f64,
+    /// Die-formed: one smooth surface; brake-formed: flat facets joined by bends.
+    pub(crate) die_form: bool,
+    /// Where the material lies relative to the surface through the profiles: side one on
+    /// the side the start section's direction × the ruling points to (outward for closed
+    /// sections), side two on the other side, centered half on each.
+    pub(crate) side: FlangeOrientations,
+    pub(crate) facets: LoftFacets,
+}
+
+/// The most facets the re-solve of twisted strips may raise a count to.
+const LOFT_MAX_FACETS: usize = 512;
+
+/// The facet count one circular section of radius `r` asks for (§7.2): a fixed count as
+/// given (0 counts as the full-turn facet angle), otherwise the count whose facets stay
+/// within the chord tolerance, the facet length or the facet angle. A negative count, or a
+/// tolerance, length or angle that is not positive, does not build.
+fn section_facets(facets: LoftFacets, r: f64) -> Result<usize, SheetMetalError> {
+    let fail = || SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT);
+    let theta = match facets {
+        LoftFacets::Count(k) if k < 0 => return Err(fail()),
+        LoftFacets::Count(0) => TAU,
+        LoftFacets::Count(k) => return usize::try_from(k).map_err(|_| fail()),
+        LoftFacets::ChordTolerance(c) if c > 0.0 => {
+            if c >= r {
+                return Ok(1);
+            }
+            2.0 * ((r - c) / r).acos()
+        }
+        LoftFacets::FacetDistance(d) if d > 0.0 => {
+            if d >= 2.0 * r {
+                return Ok(1);
+            }
+            2.0 * (d / (2.0 * r)).asin()
+        }
+        LoftFacets::FacetAngle(a) if a > 0.0 && a.is_finite() => a,
+        _ => return Err(fail()),
+    };
+    if theta.is_nan() || theta < 1e-11 {
+        return Err(fail());
+    }
+    Ok(((TAU - 1e-11) / theta).floor() as usize + 1)
+}
+
+/// The material range along the sheet normal of a lofted flange, `[from, to]`.
+fn loft_material(side: FlangeOrientations, t: f64) -> (f64, f64) {
+    match side {
+        FlangeOrientations::SideOne => (0.0, t),
+        FlangeOrientations::SideTwo => (-t, 0.0),
+        FlangeOrientations::Centered => (-t / 2.0, t / 2.0),
+    }
+}
+
+/// A straight piece of an edge, or the elliptical piece `o + cos φ·u + sin φ·v` for `φ`
+/// running from `from` to `to`.
+#[derive(Clone, Copy, Debug)]
+enum Piece3 {
+    Line(Point3, Point3),
+    Ellipse {
+        o: Point3,
+        u: Vector3,
+        v: Vector3,
+        from: f64,
+        to: f64,
+    },
+}
+
+impl Piece3 {
+    /// A point between the ends, the same for both directions of the piece.
+    fn mid(&self) -> Point3 {
+        match *self {
+            Self::Line(a, b) => {
+                Point3::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5)
+            }
+            Self::Ellipse { o, u, v, from, to } => {
+                let p = (from + to) * 0.5;
+                o + u * p.cos() + v * p.sin()
+            }
+        }
+    }
+
+    fn reversed(self) -> Self {
+        match self {
+            Self::Line(a, b) => Self::Line(b, a),
+            Self::Ellipse { o, u, v, from, to } => Self::Ellipse {
+                o,
+                u,
+                v,
+                from: to,
+                to: from,
+            },
+        }
+    }
+
+    /// The direction of travel at the middle of the piece.
+    fn tangent_mid(&self) -> Vector3 {
+        match *self {
+            Self::Line(a, b) => b - a,
+            Self::Ellipse { u, v, from, to, .. } => {
+                let p = (from + to) * 0.5;
+                (v * p.cos() - u * p.sin()) * (to - from)
+            }
+        }
+    }
+
+    /// The model curve, running in the piece's direction.
+    fn curve(&self) -> Result<Curve3D, SheetMetalError> {
+        let fail = || SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT);
+        match *self {
+            Self::Line(a, b) => Line3D::create(a, b).map(Curve3D::Line).map_err(|_| fail()),
+            Self::Ellipse { o, u, v, from, to } => {
+                // Run forward: o + cos φ·u + sin φ·v = o + cos(−φ)·u + sin(−φ)·(−v).
+                let (v, from, to) = if from <= to {
+                    (v, from, to)
+                } else {
+                    (-v, -from, -to)
+                };
+                // Principal axes: o + cos ψ·u' + sin ψ·v' with ψ = φ − φ0.
+                let phi0 = 0.5 * (2.0 * u.dot(v)).atan2(u.dot(u) - v.dot(v));
+                let (s0, c0) = phi0.sin_cos();
+                let up = u * c0 + v * s0;
+                let vp = v * c0 - u * s0;
+                let (a, b) = (up.length(), vp.length());
+                if (a - b).abs() <= 1e-12 * a.max(b) {
+                    // A circular arc: radius a, from the direction of u.
+                    let normal = u.cross(v);
+                    return Arc3D::create_by_center(o, normal, u, a, from, to)
+                        .map(Curve3D::Arc)
+                        .map_err(|_| fail());
+                }
+                let (major, minor, ra, rb, shift) = if a >= b {
+                    (up * (1.0 / a), vp * (1.0 / b), a, b, phi0)
+                } else {
+                    (
+                        vp * (1.0 / b),
+                        up * (-1.0 / a),
+                        b,
+                        a,
+                        phi0 + std::f64::consts::FRAC_PI_2,
+                    )
+                };
+                EllipticalArc3D::create(
+                    o,
+                    major.cross(minor),
+                    major,
+                    ra,
+                    rb,
+                    from - shift,
+                    to - shift,
+                )
+                .map(Curve3D::EllipticalArc)
+                .map_err(|_| fail())
+            }
+        }
+    }
+}
+
+/// One edge of a face loop: the piece, its kind and its two end points (the same values
+/// every face that shares the edge uses).
+#[derive(Clone, Copy, Debug)]
+struct LoftEdge {
+    piece: Piece3,
+    kind: EdgeKind,
+    start: Point3,
+    end: Point3,
+}
+
+impl LoftEdge {
+    fn line(a: Point3, b: Point3, kind: EdgeKind) -> Self {
+        Self {
+            piece: Piece3::Line(a, b),
+            kind,
+            start: a,
+            end: b,
+        }
+    }
+
+    fn reversed(self) -> Self {
+        Self {
+            piece: self.piece.reversed(),
+            kind: self.kind,
+            start: self.end,
+            end: self.start,
+        }
+    }
+}
+
+/// A face under construction: its surface, its outward normal at a point of the face,
+/// and its loops; the first edge of each loop has the face on the side `inward` points to.
+struct LoftFace {
+    kind: FaceKind,
+    surface: Surface,
+    at: Point3,
+    outward: Vector3,
+    area: f64,
+    planar: bool,
+    loops: Vec<(Vec<LoftEdge>, Vector3)>,
+}
+
+/// Orders a loop so it runs counter-clockwise seen from outside: the face lies to the left
+/// of the first edge, whose inward direction is `inward`.
+fn orient_loop(edges: &[LoftEdge], outward: Vector3, inward: Vector3) -> Vec<LoftEdge> {
+    let t = edges[0].piece.tangent_mid();
+    if outward.cross(t).dot(inward) >= 0.0 {
+        edges.to_vec()
+    } else {
+        edges.iter().rev().map(|e| e.reversed()).collect()
+    }
+}
+
+/// The point where the line through `p` along `d` meets the plane through `o` with normal
+/// `n`.
+fn line_plane(p: Point3, d: Vector3, o: Point3, n: Vector3) -> Result<Point3, SheetMetalError> {
+    let den = n.dot(d);
+    if den.abs() <= 1e-12 {
+        return Err(SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT));
+    }
+    Ok(p + d * (n.dot(o - p) / den))
+}
+
+/// The area of the planar polygon `pts`.
+fn polygon_area3(pts: &[Point3]) -> f64 {
+    let mut s = Vector3::new(0.0, 0.0, 0.0);
+    for i in 1..pts.len().saturating_sub(1) {
+        s += (pts[i] - pts[0]).cross(pts[i + 1] - pts[0]);
+    }
+    s.length() / 2.0
+}
+
+/// The plane surface through `origin` with normal `normal`.
+fn loft_plane(origin: Point3, normal: Vector3) -> Result<Surface, SheetMetalError> {
+    Plane::create(origin, normal)
+        .map(Surface::Plane)
+        .map_err(|_| SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT))
+}
+
+/// One section of a loft: its points in order, whether it is closed, and its plane.
+#[derive(Clone, Debug)]
+struct LoftSection {
+    points: Vec<Point3>,
+    closed: bool,
+    origin: Point3,
+    /// The plane normal, pointing from the start section toward the end one.
+    normal: Vector3,
+    /// The circle radius, for a circular section.
+    radius: Option<f64>,
+}
+
+impl LoftSection {
+    fn new(profile: &ProfileGeometry, toward: Vector3) -> Result<Self, SheetMetalError> {
+        let mut normal = profile.normal.normalized();
+        if normal.dot(toward) < 0.0 {
+            normal = -normal;
+        }
+        match &profile.shape {
+            ProfileShape::Circle { center, radius } => Ok(Self {
+                points: Vec::new(),
+                closed: true,
+                origin: *center,
+                normal,
+                radius: Some(*radius),
+            }),
+            ProfileShape::Polygon { points, closed } if points.len() >= 2 => Ok(Self {
+                points: points.clone(),
+                closed: *closed,
+                origin: points[0],
+                normal,
+                radius: None,
+            }),
+            _ => Err(SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT)),
+        }
+    }
+
+    /// The point of a circular section at angle `a`, counted counter-clockwise about the
+    /// normal from the plane's in-plane x axis.
+    fn circle_point(&self, a: f64) -> Point3 {
+        let x = plane_x_axis(self.normal);
+        let y = self.normal.cross(x);
+        let r = self.radius.unwrap_or(0.0);
+        self.origin + x * (r * a.cos()) + y * (r * a.sin())
+    }
+
+    /// Whether a closed polygon turns counter-clockwise about the normal.
+    fn counter_clockwise(&self) -> bool {
+        let mut s = Vector3::new(0.0, 0.0, 0.0);
+        for i in 0..self.points.len() {
+            let a = self.points[i] - self.origin;
+            let b = self.points[(i + 1) % self.points.len()] - self.origin;
+            s += a.cross(b);
+        }
+        s.dot(self.normal) >= 0.0
+    }
+}
+
+/// Builds the lofted flange between the `start` and `end` profiles (§7).
+///
+/// Both sections run counter-clockwise about the direction from the start section to the
+/// end one when they are closed; an open end section runs the same way as the start one.
+/// A circle starts at the point opposite its plane's in-plane x axis.
+///
+/// **Brake form:** the surface through the sections is made of flat strips, each between
+/// two consecutive points of the start section and the matching points of the end
+/// section; the section points are the virtual sharps of the bends. Two circles are each
+/// divided into the same number of equal steps (the larger of the counts the facet
+/// control asks for, at least 3); when a strip comes out twisted, the end points are
+/// solved again one by one so each strip is flat. Two polygons need the same number of
+/// points and parallel matching sides. Every fold between two strips that are not
+/// coplanar becomes a cylindrical bend of inner radius `radius` on the concave side.
+///
+/// **Die form:** two coaxial circles give one smooth conical (or cylindrical) surface.
+///
+/// The sheet is thickened along its normal by the material range of `side`; it is cut in
+/// the two profile planes and its end faces stand square to the sheet.
+pub(crate) fn lofted_flange(
+    key: BodyKey,
+    start: &ProfileGeometry,
+    end: &ProfileGeometry,
+    spec: &LoftSpec,
+) -> Result<SheetBody, SheetMetalError> {
+    let fail = || SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT);
+    let toward = end.origin - start.origin;
+    let s0 = LoftSection::new(start, toward)?;
+    let s1 = LoftSection::new(end, toward)?;
+    if s0.closed != s1.closed {
+        return Err(SheetMetalError::Compute(failure::LOFT_SELECTION_UNUSABLE));
+    }
+    match (s0.radius, s1.radius) {
+        (Some(_), Some(_)) if spec.die_form => die_formed(key, &s0, &s1, spec),
+        (Some(r0), Some(r1)) => {
+            let n = section_facets(spec.facets, r0)?
+                .max(section_facets(spec.facets, r1)?)
+                .max(3);
+            let (p, q) = circle_points(&s0, &s1, n)?;
+            brake_formed(key, &p, &q, true, &s0, &s1, spec)
+        }
+        (None, None) if !spec.die_form => {
+            let (p, q) = polygon_points(&s0, &s1)?;
+            brake_formed(key, &p, &q, s0.closed, &s0, &s1, spec)
+        }
+        _ => Err(fail()),
+    }
+}
+
+/// Whether the four points lie in one plane.
+fn strip_flat(a: Point3, b: Point3, c: Point3, d: Point3) -> bool {
+    let n = (b - a).cross(c - a);
+    let scale = (b - a).length() * (c - a).length();
+    n.length() > 1e-12 * scale && (n.normalized().dot(d - a)).abs() <= 1e-9 * (1.0 + scale.sqrt())
+}
+
+/// The matched points of two circles at `n` facets: `n` equal steps on the start circle
+/// from its start, and on the end circle from the point whose tangent is closest to the
+/// start's. When a strip comes out twisted, the end points are solved again one by one
+/// (each on the plane of the strip before it), then the start points against the end
+/// ones; when neither gives flat strips the count goes up (by one, doubling above 63).
+fn circle_points(
+    s0: &LoftSection,
+    s1: &LoftSection,
+    mut n: usize,
+) -> Result<(Vec<Point3>, Vec<Point3>), SheetMetalError> {
+    // The end circle's start: the point whose tangent is closest to the start tangent.
+    let a0 = std::f64::consts::PI;
+    let t0 = s0.normal.cross(s0.circle_point(a0) - s0.origin);
+    let x1 = plane_x_axis(s1.normal);
+    let y1 = s1.normal.cross(x1);
+    // The tangent at angle a is −sin a·x1 + cos a·y1; maximise its dot with t0.
+    let a1 = (-t0.dot(x1)).atan2(t0.dot(y1));
+    loop {
+        let step = TAU / n as f64;
+        let p: Vec<Point3> = (0..n)
+            .map(|k| s0.circle_point(a0 + step * k as f64))
+            .collect();
+        let q: Vec<Point3> = (0..n)
+            .map(|k| s1.circle_point(a1 + step * k as f64))
+            .collect();
+        let flat = |p: &[Point3], q: &[Point3]| {
+            (0..n).all(|k| strip_flat(p[k], p[(k + 1) % n], q[k], q[(k + 1) % n]))
+        };
+        if flat(&p, &q) {
+            return Ok((p, q));
+        }
+        if let Some(q2) = resolve_circle(&p, &q, s1)
+            && flat(&p, &q2)
+        {
+            return Ok((p, q2));
+        }
+        if let Some(p2) = resolve_circle(&q, &p, s0)
+            && flat(&p2, &q)
+        {
+            return Ok((p2, q));
+        }
+        n = if n > 63 { n * 2 } else { n + 1 };
+        if n > LOFT_MAX_FACETS {
+            return Err(SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT));
+        }
+    }
+}
+
+/// Holds `held` and solves the other circle's points again: each next point is where the
+/// plane through the previous strip's three known points meets the circle `other`, the
+/// meeting point nearest its first guess in `guess`.
+fn resolve_circle(held: &[Point3], guess: &[Point3], other: &LoftSection) -> Option<Vec<Point3>> {
+    let n = held.len();
+    let r = other.radius?;
+    let mut out = vec![guess[0]];
+    for k in 0..n - 1 {
+        let (a, b, c) = (held[k], held[k + 1], out[k]);
+        let pn = (b - a).cross(c - a);
+        if pn.length() <= 1e-14 {
+            return None;
+        }
+        let pn = pn.normalized();
+        // The line where the strip's plane meets the circle's plane.
+        let dir = pn.cross(other.normal);
+        if dir.length() <= 1e-12 {
+            return None;
+        }
+        let dir = dir.normalized();
+        // A point on both planes: solve in the span of the two normals.
+        let (d1, d2) = (
+            pn.dot(a - Point3::ORIGIN),
+            other.normal.dot(other.origin - Point3::ORIGIN),
+        );
+        let c12 = pn.dot(other.normal);
+        let det = 1.0 - c12 * c12;
+        let (k1, k2) = ((d1 - d2 * c12) / det, (d2 - d1 * c12) / det);
+        let base = Point3::ORIGIN + pn * k1 + other.normal * k2;
+        // Meet with the circle: |base + s·dir − origin| = r.
+        let w = base - other.origin;
+        let (bq, cq) = (w.dot(dir), w.dot(w) - r * r);
+        let disc = bq * bq - cq;
+        if disc < 0.0 {
+            return None;
+        }
+        let root = disc.sqrt();
+        let hits = [base + dir * (-bq - root), base + dir * (-bq + root)];
+        let g = guess[k + 1];
+        let pick = if (hits[0] - g).length() <= (hits[1] - g).length() {
+            hits[0]
+        } else {
+            hits[1]
+        };
+        out.push(pick);
+    }
+    Some(out)
+}
+
+/// The matched points of two polygons: the same number of points, the end polygon turned
+/// (and for a closed one restarted) so its sides run parallel to the start polygon's.
+fn polygon_points(
+    s0: &LoftSection,
+    s1: &LoftSection,
+) -> Result<(Vec<Point3>, Vec<Point3>), SheetMetalError> {
+    let fail = || SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT);
+    let mut p = s0.points.clone();
+    let mut q = s1.points.clone();
+    if p.len() != q.len() {
+        return Err(fail());
+    }
+    let parallel = |a: Vector3, b: Vector3| {
+        a.cross(b).length() <= 1e-9 * a.length() * b.length() && a.dot(b) > 0.0
+    };
+    let n = p.len();
+    if s0.closed {
+        if !s0.counter_clockwise() {
+            p.reverse();
+        }
+        if !s1.counter_clockwise() {
+            q.reverse();
+        }
+        let first = p[1] - p[0];
+        let shift = (0..n)
+            .find(|&j| {
+                (0..n).all(|k| parallel(p[(k + 1) % n] - p[k], q[(j + k + 1) % n] - q[(j + k) % n]))
+            })
+            .ok_or_else(fail)?;
+        let _ = first;
+        q.rotate_left(shift);
+    } else {
+        if (p[1] - p[0]).dot(q[1] - q[0]) < 0.0 {
+            q.reverse();
+        }
+        if !(0..n - 1).all(|k| parallel(p[k + 1] - p[k], q[k + 1] - q[k])) {
+            return Err(fail());
+        }
+    }
+    Ok((p, q))
+}
+
+/// One fold of a brake-formed loft that carries a bend.
+struct LoftBend {
+    axis: Point3,
+    d: Vector3,
+    /// The radial direction at the start of the bend (toward the strip before it).
+    ra: Vector3,
+    e2: Vector3,
+    theta: f64,
+    /// The radius of the surface through the sections.
+    rho: f64,
+    /// +1 when the bend centre lies on the side the sheet normal points to.
+    sigma: f64,
+}
+
+/// The brake-formed loft through the matched points `p` (start) and `q` (end).
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
+fn brake_formed(
+    key: BodyKey,
+    p: &[Point3],
+    q: &[Point3],
+    closed: bool,
+    s0: &LoftSection,
+    s1: &LoftSection,
+    spec: &LoftSpec,
+) -> Result<SheetBody, SheetMetalError> {
+    let fail = || SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT);
+    let count = p.len();
+    let strips = if closed { count } else { count - 1 };
+    let next = |k: usize| (k + 1) % count;
+    let t = spec.thickness;
+    let (lam0, lam1) = loft_material(spec.side, t);
+    // The normal of each strip: the start section's direction × the ruling.
+    let mut m = Vec::with_capacity(strips);
+    for k in 0..strips {
+        let normal = (p[next(k)] - p[k]).cross(q[k] - p[k]);
+        if normal.length() <= 1e-12 {
+            return Err(fail());
+        }
+        m.push(normal.normalized());
+    }
+    // The bends at the folds between two strips.
+    let mut bends: Vec<Option<LoftBend>> = Vec::with_capacity(count);
+    for k in 0..count {
+        if !closed && (k == 0 || k == count - 1) {
+            bends.push(None);
+            continue;
+        }
+        let prev = (k + count - 1) % count;
+        if m[prev].cross(m[k]).length() <= 1e-9 {
+            // Coplanar strips meet on a plain edge.
+            bends.push(None);
+            continue;
+        }
+        let d = (q[k] - p[k]).normalized();
+        let perp = |v: Vector3| (v - d * v.dot(d)).normalized();
+        let f_prev = perp(p[prev] - p[k]);
+        let f_next = perp(p[next(k)] - p[k]);
+        let beta = f_prev.dot(f_next).clamp(-1.0, 1.0).acos();
+        let c = (f_prev + f_next).normalized();
+        let sigma = if c.dot(m[k]) > 0.0 { 1.0 } else { -1.0 };
+        // The inner radius is R: the surface through the sections sits at R on a bend that
+        // turns away from the material, at R + the material on the concave side otherwise.
+        let concave_material = if sigma > 0.0 { lam1 } else { -lam0 };
+        let rho = spec.radius + concave_material;
+        if rho <= 0.0 {
+            return Err(fail());
+        }
+        let half = beta / 2.0;
+        let axis = p[k] + c * (rho / half.sin());
+        let setback = rho / half.tan();
+        let ra = perp(p[k] + f_prev * setback - axis);
+        let rb = perp(p[k] + f_next * setback - axis);
+        let e2 = (rb - ra * rb.dot(ra)).normalized();
+        bends.push(Some(LoftBend {
+            axis,
+            d,
+            ra,
+            e2,
+            theta: ra.dot(rb).clamp(-1.0, 1.0).acos(),
+            rho,
+            sigma,
+        }));
+    }
+    let (o0, n0, o1, n1) = (s0.origin, s0.normal, s1.origin, s1.normal);
+    // Each strip's sheet edges at the folds, cut in the two section planes: the corners
+    // (a0, b0) in the start plane and (a1, b1) in the end plane, a at fold k, b at k + 1.
+    let mut corners = Vec::with_capacity(strips);
+    for k in 0..strips {
+        let kn = next(k);
+        let edge_at = |fold: usize, after: bool| -> (Point3, Vector3) {
+            match &bends[fold] {
+                Some(b) => {
+                    let r = if after {
+                        b.ra * b.theta.cos() + b.e2 * b.theta.sin()
+                    } else {
+                        b.ra
+                    };
+                    (b.axis + r * b.rho, b.d)
+                }
+                None => (p[fold], (q[fold] - p[fold]).normalized()),
+            }
+        };
+        let (la, da) = edge_at(k, true);
+        let (lb, db) = edge_at(kn, false);
+        corners.push([
+            line_plane(la, da, o0, n0)?,
+            line_plane(lb, db, o0, n0)?,
+            line_plane(la, da, o1, n1)?,
+            line_plane(lb, db, o1, n1)?,
+        ]);
+    }
+    let off = |x: Point3, k: usize, lam: f64| x + m[k] * lam;
+    let outline = |lam: f64| {
+        if lam == lam0 {
+            EdgeKind::ReferenceOutline
+        } else {
+            EdgeKind::OppositeOutline
+        }
+    };
+    let away0 = -n0;
+    let away1 = n1;
+    let mut faces: Vec<LoftFace> = Vec::new();
+    let mut volume = 0.0;
+    let mut sheet_area = 0.0;
+
+    for k in 0..strips {
+        let kn = next(k);
+        let [a0, b0, a1, b1] = corners[k];
+        let area = polygon_area3(&[a0, b0, b1, a1]);
+        volume += area * t;
+        sheet_area += area;
+        let da = a1 - a0;
+        let inward_a = (b0 - a0) - da * ((b0 - a0).dot(da) / da.dot(da));
+        let fold_kind = |fold: usize, lam: f64| {
+            if bends[fold].is_some() {
+                EdgeKind::Tangent
+            } else if !closed && (fold == 0 || fold == count - 1) {
+                outline(lam)
+            } else {
+                EdgeKind::Tangent
+            }
+        };
+        for lam in [lam0, lam1] {
+            let outward = if lam == lam1 { m[k] } else { -m[k] };
+            let (pa0, pa1, pb0, pb1) = (
+                off(a0, k, lam),
+                off(a1, k, lam),
+                off(b0, k, lam),
+                off(b1, k, lam),
+            );
+            faces.push(LoftFace {
+                kind: if lam == lam0 {
+                    FaceKind::Reference
+                } else {
+                    FaceKind::Opposite
+                },
+                surface: loft_plane(pa0, outward)?,
+                at: pa0,
+                outward,
+                area,
+                planar: true,
+                loops: vec![(
+                    vec![
+                        LoftEdge::line(pa0, pa1, fold_kind(k, lam)),
+                        LoftEdge::line(pa1, pb1, outline(lam)),
+                        LoftEdge::line(pb1, pb0, fold_kind(kn, lam)),
+                        LoftEdge::line(pb0, pa0, outline(lam)),
+                    ],
+                    inward_a,
+                )],
+            });
+        }
+        // The strip's end faces, square to the sheet.
+        for (x, y, away) in [(a0, b0, away0), (a1, b1, away1)] {
+            let mut outward = (y - x).cross(m[k]).normalized();
+            if outward.dot(away) < 0.0 {
+                outward = -outward;
+            }
+            let (x0, y0, x1, y1) = (
+                off(x, k, lam0),
+                off(y, k, lam0),
+                off(x, k, lam1),
+                off(y, k, lam1),
+            );
+            faces.push(LoftFace {
+                kind: FaceKind::Side,
+                surface: loft_plane(x0, outward)?,
+                at: x0,
+                outward,
+                area: (y - x).length() * t,
+                planar: true,
+                loops: vec![(
+                    vec![
+                        LoftEdge::line(x0, y0, outline(lam0)),
+                        LoftEdge::line(y0, y1, EdgeKind::Thickness),
+                        LoftEdge::line(y1, x1, outline(lam1)),
+                        LoftEdge::line(x1, x0, EdgeKind::Thickness),
+                    ],
+                    m[k],
+                )],
+            });
+        }
+        // The free ends of an open loft: a side face along the first and last fold.
+        for (fold, x, y, inside) in [(k, a0, a1, b0 - a0), (kn, b0, b1, a0 - b0)] {
+            if closed
+                || !(fold == 0 || fold == count - 1)
+                || (fold == kn && kn != strips)
+                || (fold == k && k != 0)
+            {
+                continue;
+            }
+            let mut outward = (y - x).cross(m[k]).normalized();
+            if outward.dot(inside) > 0.0 {
+                outward = -outward;
+            }
+            let (x0, y0, x1, y1) = (
+                off(x, k, lam0),
+                off(y, k, lam0),
+                off(x, k, lam1),
+                off(y, k, lam1),
+            );
+            faces.push(LoftFace {
+                kind: FaceKind::Side,
+                surface: loft_plane(x0, outward)?,
+                at: x0,
+                outward,
+                area: (y - x).length() * t,
+                planar: true,
+                loops: vec![(
+                    vec![
+                        LoftEdge::line(x0, y0, outline(lam0)),
+                        LoftEdge::line(y0, y1, EdgeKind::Thickness),
+                        LoftEdge::line(y1, x1, outline(lam1)),
+                        LoftEdge::line(x1, x0, EdgeKind::Thickness),
+                    ],
+                    m[k],
+                )],
+            });
+        }
+    }
+
+    for (fold, bend) in bends.iter().enumerate() {
+        let Some(b) = bend else { continue };
+        let prev = (fold + count - 1) % count;
+        // The bend's ends in each section plane: the strip before ends at its b corners,
+        // the strip after starts at its a corners.
+        let [_, pb0, _, pb1] = corners[prev];
+        let [na0, _, na1, _] = corners[fold];
+        // The cut of the bend with a section plane: s(φ) = k0 + k1 cos φ + k2 sin φ.
+        let cut = |o: Point3, n: Vector3| -> Result<(f64, f64, f64), SheetMetalError> {
+            let den = n.dot(b.d);
+            if den.abs() <= 1e-12 {
+                return Err(fail());
+            }
+            Ok((
+                n.dot(o - b.axis) / den,
+                -b.rho * n.dot(b.ra) / den,
+                -b.rho * n.dot(b.e2) / den,
+            ))
+        };
+        let c0 = cut(o0, n0)?;
+        let c1 = cut(o1, n1)?;
+        // The radius of the layer at λ along the sheet normal.
+        let radius = |lam: f64| b.rho - b.sigma * lam;
+        let ell = |(k0, k1, k2): (f64, f64, f64), r: f64| Piece3::Ellipse {
+            o: b.axis + b.d * k0,
+            u: b.d * k1 + b.ra * r,
+            v: b.d * k2 + b.e2 * r,
+            from: 0.0,
+            to: b.theta,
+        };
+        // The ends of the cut at the layer λ, as the strips compute them.
+        let ends = |lam: f64, start_plane: bool| {
+            if start_plane {
+                (off(pb0, prev, lam), off(na0, fold, lam))
+            } else {
+                (off(pb1, prev, lam), off(na1, fold, lam))
+            }
+        };
+        let span = (c1.0 - c0.0) * b.theta
+            + (c1.1 - c0.1) * b.theta.sin()
+            + (c1.2 - c0.2) * (1.0 - b.theta.cos());
+        let (r0, r1) = (radius(lam0), radius(lam1));
+        if r0 <= 0.0 || r1 <= 0.0 {
+            return Err(fail());
+        }
+        volume += ((r1 * r1 - r0 * r0) / 2.0).abs() * span;
+        sheet_area += span * r0;
+        let mid = b.theta / 2.0;
+        let radial_mid = b.ra * mid.cos() + b.e2 * mid.sin();
+        for lam in [lam0, lam1] {
+            let r = radius(lam);
+            // The face is on the outside of the layer when the material lies toward the
+            // axis from it.
+            let toward_axis = (lam == lam1) == (b.sigma > 0.0);
+            let outward = if toward_axis { radial_mid } else { -radial_mid };
+            let surface = Cylinder::create(b.axis, b.d, r)
+                .map(Surface::Cylinder)
+                .map_err(|_| fail())?;
+            let (s_start, s_end) = ends(lam, true);
+            let (e_start, e_end) = ends(lam, false);
+            faces.push(LoftFace {
+                kind: if (r - spec.radius).abs() <= 1e-9 {
+                    FaceKind::BendInner
+                } else {
+                    FaceKind::BendOuter
+                },
+                surface,
+                at: b.axis + b.d * ((c0.0 + c1.0) / 2.0) + radial_mid * r,
+                outward,
+                area: span * r,
+                planar: false,
+                loops: vec![(
+                    vec![
+                        LoftEdge::line(s_start, e_start, EdgeKind::Tangent),
+                        LoftEdge {
+                            piece: ell(c1, r),
+                            kind: outline(lam),
+                            start: e_start,
+                            end: e_end,
+                        },
+                        LoftEdge::line(e_end, s_end, EdgeKind::Tangent),
+                        LoftEdge {
+                            piece: ell(c0, r).reversed(),
+                            kind: outline(lam),
+                            start: s_end,
+                            end: s_start,
+                        },
+                    ],
+                    b.e2,
+                )],
+            });
+        }
+        // The bend's end faces: ruled between the cuts of its two layers.
+        for (c, start_plane, away) in [(c0, true, away0), (c1, false, away1)] {
+            let inner = ell(c, r0);
+            let outer = ell(c, r1);
+            let (i_start, i_end) = ends(lam0, start_plane);
+            let (o_start, o_end) = ends(lam1, start_plane);
+            let surface = ruled_end_surface(&inner, &outer, b.theta).ok_or_else(fail)?;
+            let at = inner.mid();
+            let across = outer.mid() - inner.mid();
+            let mut outward = inner.tangent_mid().cross(across).normalized();
+            if outward.dot(away) < 0.0 {
+                outward = -outward;
+            }
+            faces.push(LoftFace {
+                kind: FaceKind::Side,
+                surface,
+                at,
+                outward,
+                area: (r1 - r0).abs() * b.theta * (r0 + r1) / 2.0,
+                planar: false,
+                loops: vec![(
+                    vec![
+                        LoftEdge {
+                            piece: inner,
+                            kind: outline(lam0),
+                            start: i_start,
+                            end: i_end,
+                        },
+                        LoftEdge::line(i_end, o_end, EdgeKind::Thickness),
+                        LoftEdge {
+                            piece: outer.reversed(),
+                            kind: outline(lam1),
+                            start: o_end,
+                            end: o_start,
+                        },
+                        LoftEdge::line(o_start, i_start, EdgeKind::Thickness),
+                    ],
+                    across,
+                )],
+            });
+        }
+    }
+    finish_loft(key, t, faces, volume, sheet_area)
+}
+
+/// The end face of a bend: the ruled surface between the cuts `inner` and `outer` (each
+/// `o + cos φ·u + sin φ·v` for φ in `[0, θ]`, θ below a half turn), as an exact rational
+/// surface, quadratic along the cut and linear across.
+fn ruled_end_surface(inner: &Piece3, outer: &Piece3, theta: f64) -> Option<Surface> {
+    let controls = |piece: &Piece3| -> Option<[Point3; 3]> {
+        let Piece3::Ellipse { o, u, v, .. } = *piece else {
+            return None;
+        };
+        let map = |x: f64, y: f64| o + u * x + v * y;
+        Some([
+            map(1.0, 0.0),
+            map(1.0, (theta / 2.0).tan()),
+            map(theta.cos(), theta.sin()),
+        ])
+    };
+    let (a, b) = (controls(inner)?, controls(outer)?);
+    let w = (theta / 2.0).cos();
+    NurbsSurface::create(
+        2,
+        1,
+        3,
+        2,
+        &[a[0], b[0], a[1], b[1], a[2], b[2]],
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[1.0, 1.0, w, w, 1.0, 1.0],
+        NurbsSurfaceProperties::NONE,
+        NurbsSurfaceProperties::NONE,
+    )
+    .ok()
+    .map(Surface::Nurbs)
+}
+
+/// The die-formed loft between two coaxial circles: a cone (a cylinder for equal radii)
+/// through the circles, thickened along its normal, with end faces square to it.
+#[allow(clippy::many_single_char_names)]
+fn die_formed(
+    key: BodyKey,
+    s0: &LoftSection,
+    s1: &LoftSection,
+    spec: &LoftSpec,
+) -> Result<SheetBody, SheetMetalError> {
+    let fail = || SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT);
+    let (r0, r1) = (s0.radius.ok_or_else(fail)?, s1.radius.ok_or_else(fail)?);
+    let axis_v = s1.origin - s0.origin;
+    let h = axis_v.length();
+    if h <= 1e-9 {
+        return Err(fail());
+    }
+    let a = axis_v * (1.0 / h);
+    if a.cross(s0.normal).length() > 1e-9 || a.cross(s1.normal).length() > 1e-9 {
+        return Err(fail());
+    }
+    let c = s0.origin;
+    let x = plane_x_axis(a);
+    let len = (h * h + (r1 - r0) * (r1 - r0)).sqrt();
+    // The sheet normal in the meridian (radius, height): outward from the axis.
+    let (nr, nz) = (h / len, -(r1 - r0) / len);
+    let t = spec.thickness;
+    let (lam0, lam1) = loft_material(spec.side, t);
+    let corner = |at_end: bool, lam: f64| {
+        let (rr, zz) = if at_end { (r1, h) } else { (r0, 0.0) };
+        (rr + nr * lam, zz + nz * lam)
+    };
+    let (sa0, sa1, sb0, sb1) = (
+        corner(false, lam0),
+        corner(false, lam1),
+        corner(true, lam0),
+        corner(true, lam1),
+    );
+    if [sa0, sa1, sb0, sb1].iter().any(|&(rr, _)| rr <= 1e-9) {
+        return Err(fail());
+    }
+    let y = a.cross(x);
+    let at = |(rr, zz): (f64, f64)| c + a * zz + x * rr;
+    // A ring: two half circles about the axis, from the x side to the other and back.
+    let ring = |(rr, zz): (f64, f64), kind: EdgeKind| {
+        let (p0, p1) = (at((rr, zz)), at((-rr, zz)));
+        let half = |from: f64, to: f64, start: Point3, end: Point3| LoftEdge {
+            piece: Piece3::Ellipse {
+                o: c + a * zz,
+                u: x * rr,
+                v: y * rr,
+                from,
+                to,
+            },
+            kind,
+            start,
+            end,
+        };
+        vec![
+            half(0.0, std::f64::consts::PI, p0, p1),
+            half(std::f64::consts::PI, TAU, p1, p0),
+        ]
+    };
+    // The surface of revolution through the meridian segment from p to q.
+    let revolved = |p: (f64, f64), q: (f64, f64)| -> Result<(Surface, bool), SheetMetalError> {
+        if (q.1 - p.1).abs() <= 1e-12 {
+            return Ok((loft_plane(c + a * p.1, a)?, true));
+        }
+        if (q.0 - p.0).abs() <= 1e-12 {
+            return Cylinder::create(c, a, p.0)
+                .map(|s| (Surface::Cylinder(s), false))
+                .map_err(|_| fail());
+        }
+        let half = ((q.0 - p.0) / (q.1 - p.1)).atan();
+        Cone::create(c + a * p.1, a, p.0, half)
+            .map(|s| (Surface::Cone(s), false))
+            .map_err(|_| fail())
+    };
+    let outline = |lam: f64| {
+        if lam == lam0 {
+            EdgeKind::ReferenceOutline
+        } else {
+            EdgeKind::OppositeOutline
+        }
+    };
+    // Each face: the meridian segment, its kind, its outward direction in the meridian,
+    // and the edge kinds of its two rings.
+    let segments = [
+        (
+            sa0,
+            sb0,
+            FaceKind::Reference,
+            (-nr, -nz),
+            outline(lam0),
+            outline(lam0),
+        ),
+        (
+            sa1,
+            sb1,
+            FaceKind::Opposite,
+            (nr, nz),
+            outline(lam1),
+            outline(lam1),
+        ),
+        (
+            sa0,
+            sa1,
+            FaceKind::Side,
+            (-nz, nr),
+            outline(lam0),
+            outline(lam1),
+        ),
+        (
+            sb0,
+            sb1,
+            FaceKind::Side,
+            (nz, -nr),
+            outline(lam0),
+            outline(lam1),
+        ),
+    ];
+    let mut faces = Vec::with_capacity(4);
+    for (p, q, kind, (or, oz), kp, kq) in segments {
+        let (surface, planar) = revolved(p, q)?;
+        let mid = ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0);
+        let outward = x * or + a * oz;
+        let slant = ((q.0 - p.0).powi(2) + (q.1 - p.1).powi(2)).sqrt();
+        let into = |from: (f64, f64), to: (f64, f64)| x * (to.0 - from.0) + a * (to.1 - from.1);
+        faces.push(LoftFace {
+            kind,
+            surface,
+            at: at(mid),
+            outward,
+            area: std::f64::consts::PI * (p.0 + q.0) * slant,
+            planar,
+            loops: vec![(ring(p, kp), into(p, q)), (ring(q, kq), into(q, p))],
+        });
+    }
+    // Pappus: the meridian quad's area times the path of its centroid.
+    let quad = [sa0, sb0, sb1, sa1];
+    let (mut area2, mut cr) = (0.0, 0.0);
+    for i in 0..4 {
+        let (p, q) = (quad[i], quad[(i + 1) % 4]);
+        let cross = p.0 * q.1 - q.0 * p.1;
+        area2 += cross;
+        cr += (p.0 + q.0) * cross;
+    }
+    let volume = (TAU * cr / 6.0).abs();
+    let sheet_area = std::f64::consts::PI * (sa0.0 + sb0.0) * len;
+    let _ = area2;
+    finish_loft(key, t, faces, volume, sheet_area)
+}
+
+/// Orients every loop and assembles the body.
+fn finish_loft(
+    key: BodyKey,
+    thickness: f64,
+    faces: Vec<LoftFace>,
+    volume: f64,
+    sheet_area: f64,
+) -> Result<SheetBody, SheetMetalError> {
+    let fail = || SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT);
+    let mut out = Vec::with_capacity(faces.len());
+    for face in faces {
+        let natural = face.surface.normal_at_point(face.at).map_err(|_| fail())?;
+        let mut loops = Vec::with_capacity(face.loops.len());
+        for (edges, inward) in &face.loops {
+            let ordered = orient_loop(edges, face.outward, *inward);
+            let mut loop_edges = Vec::with_capacity(ordered.len());
+            for edge in ordered {
+                let mid = edge.piece.mid();
+                loop_edges.push(LoopEdge {
+                    kind: edge.kind,
+                    curve: edge.piece.curve()?,
+                    start: [edge.start.x, edge.start.y, edge.start.z],
+                    end: [edge.end.x, edge.end.y, edge.end.z],
+                    mid: [mid.x, mid.y, mid.z],
+                });
+            }
+            loops.push(loop_edges);
+        }
+        out.push(ExplicitFace {
+            kind: face.kind,
+            reversed: natural.dot(face.outward) < 0.0,
+            normal: face
+                .planar
+                .then_some([face.outward.x, face.outward.y, face.outward.z]),
+            surface: face.surface,
+            area: face.area,
+            loops,
+        });
+    }
+    let mut body = SheetBody::from_solid(
+        key,
+        thickness,
+        ExplicitSolid {
+            faces: out,
+            volume,
+            sheet_area,
+        },
+    );
+    body.build().map_err(|_| fail())?;
+    Ok(body)
+}
+
+#[cfg(test)]
+mod loft_tests {
+    use super::*;
+
+    fn circle(z: f64, radius: f64) -> ProfileGeometry {
+        let center = Point3::new(15.0, 3.0, z);
+        ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: center,
+            shape: ProfileShape::Circle { center, radius },
+        }
+    }
+
+    fn key() -> BodyKey {
+        BodyKey {
+            design: 0,
+            index: 0,
+        }
+    }
+
+    fn spec(die_form: bool, facets: LoftFacets) -> LoftSpec {
+        LoftSpec {
+            thickness: 0.25,
+            radius: 0.25,
+            die_form,
+            side: FlangeOrientations::SideOne,
+            facets,
+        }
+    }
+
+    fn max_x(spec: &LoftSpec) -> f64 {
+        let body = lofted_flange(key(), &circle(0.0, 2.0), &circle(5.0, 1.0), spec).unwrap();
+        body.bounding_box().max.x
+    }
+
+    #[test]
+    fn brake_formed_circles_reach_the_measured_extents() {
+        // Radius 2 at z = 0 to radius 1 at z = 5, 0.25 cm sheet, 0.25 cm bends.
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(close(
+            max_x(&spec(false, LoftFacets::Count(8))),
+            17.224_917_466_8
+        ));
+        assert!(close(
+            max_x(&spec(false, LoftFacets::Count(0))),
+            16.248_759_297_6
+        ));
+        assert!(close(
+            max_x(&spec(false, LoftFacets::Count(1001))),
+            17.245_135_365_5
+        ));
+    }
+
+    #[test]
+    fn die_formed_circles_reach_the_measured_extent() {
+        let x = max_x(&spec(true, LoftFacets::Count(8)));
+        assert!((x - 17.245_145_168_9).abs() < 1e-8, "{x}");
+    }
+
+    #[test]
+    fn brake_formed_loft_is_a_closed_tube_of_facets_and_bends() {
+        let body = lofted_flange(
+            key(),
+            &circle(0.0, 2.0),
+            &circle(5.0, 1.0),
+            &spec(false, LoftFacets::Count(8)),
+        )
+        .unwrap();
+        // 8 facets and 8 bends, each with two walls and two end faces.
+        assert_eq!(body.faces().len(), 8 * 4 + 8 * 4);
+        let kinds: Vec<FaceKind> = body
+            .faces()
+            .iter()
+            .filter_map(|f| body.face_kind(*f))
+            .collect();
+        assert_eq!(
+            kinds.iter().filter(|k| **k == FaceKind::BendInner).count(),
+            8
+        );
+        assert!(body.volume() > 0.0);
+    }
+
+    #[test]
+    fn a_tilted_end_circle_gets_flat_strips() {
+        // The end plane is tilted, so equal steps on both circles twist the strips; the
+        // end points are solved again so every strip is flat.
+        let mut end = circle(5.0, 1.0);
+        end.normal = Vector3::new(0.3, 0.0, 1.0);
+        let body = lofted_flange(
+            key(),
+            &circle(0.0, 2.0),
+            &end,
+            &spec(false, LoftFacets::Count(8)),
+        )
+        .unwrap();
+        // At least the asked-for 8 facets; the count goes up when 8 cannot be made flat.
+        let faces = body.faces().len();
+        assert!(faces >= 64 && faces.is_multiple_of(8), "{faces}");
+        assert!(body.volume() > 0.0);
+    }
+
+    #[test]
+    fn mixed_and_unsupported_pairs_do_not_build() {
+        let open = ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: Point3::ORIGIN,
+            shape: ProfileShape::Polygon {
+                points: vec![Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)],
+                closed: false,
+            },
+        };
+        let err = lofted_flange(
+            key(),
+            &circle(0.0, 2.0),
+            &open,
+            &spec(false, LoftFacets::Count(8)),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            SheetMetalError::Compute(failure::LOFT_SELECTION_UNUSABLE)
+        );
+        // Die form needs two coaxial circles.
+        let mut off_axis = circle(5.0, 1.0);
+        off_axis.origin = Point3::new(16.0, 3.0, 5.0);
+        off_axis.shape = ProfileShape::Circle {
+            center: off_axis.origin,
+            radius: 1.0,
+        };
+        let err = lofted_flange(
+            key(),
+            &circle(0.0, 2.0),
+            &off_axis,
+            &spec(true, LoftFacets::Count(8)),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT)
+        );
+    }
+
+    #[test]
+    fn open_polylines_with_parallel_sides_loft_into_strips() {
+        let poly = |z: f64, s: f64| ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: Point3::new(0.0, 0.0, z),
+            shape: ProfileShape::Polygon {
+                points: vec![
+                    Point3::new(0.0, 0.0, z),
+                    Point3::new(4.0 * s, 0.0, z),
+                    Point3::new(4.0 * s, 3.0 * s, z),
+                ],
+                closed: false,
+            },
+        };
+        let body = lofted_flange(
+            key(),
+            &poly(0.0, 1.0),
+            &poly(4.0, 0.5),
+            &spec(false, LoftFacets::Count(8)),
+        )
+        .unwrap();
+        // Two strips (4 faces each), one bend (4 faces) and the two free ends.
+        assert_eq!(body.faces().len(), 2 * 4 + 4 + 2);
+    }
 }
