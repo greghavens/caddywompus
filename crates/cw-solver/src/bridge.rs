@@ -474,17 +474,17 @@ impl AssemblySolveBridge {
         self.system.as_mut().map(|s| s.solve_body(body))
     }
 
-    /// Runs a least-motion solve with the crate's defaults: option 0, redundancy check
-    /// on, disturbance tolerance 0.0002 and restore on. The replay returns true
-    /// unconditionally; this method returns false only when the system is null.
+    /// Runs a least-motion solve with the crate's defaults: no new, excluded or disturbed
+    /// constraints, redundancy check on, disturbance tolerance 0.0002 and restore on. The
+    /// solve returns true unconditionally; this method returns false only when the system
+    /// is null.
     pub fn least_motion_solve(&mut self) -> bool {
-        // The crate's assembly-side wrapper defaults (F9).
         self.least_motion_solve_with(&[], &[], true, &[], 0.0002, true)
     }
 
-    /// Carries the six Rust inputs through both entries (F9: the bridge used to
-    /// hardcode them with no way to carry the inputs). The replay returns true
-    /// unconditionally; false only when the system is null.
+    /// Runs a least-motion solve with all six inputs given by the caller. The solve
+    /// returns true unconditionally; this method returns false only when the system is
+    /// null.
     #[allow(clippy::too_many_arguments)]
     pub fn least_motion_solve_with(
         &mut self,
@@ -508,10 +508,9 @@ impl AssemblySolveBridge {
         }
     }
 
-    /// The equal-constraint replay entry, forwarding the six Rust inputs (P-F9: the
-    /// bridge used to forward only the ordinary variant, so the test claiming both
-    /// entries exercised one). The replay returns true unconditionally; false only when
-    /// the system is null.
+    /// The equal-constraint variant of [`Self::least_motion_solve_with`], forwarding the
+    /// same six inputs to the system's equal-constraint entry. The solve returns true
+    /// unconditionally; this method returns false only when the system is null.
     #[allow(clippy::too_many_arguments)]
     pub fn least_motion_solve_equal_with(
         &mut self,
