@@ -28,10 +28,10 @@
 //! - a real step of 0 collapses the recorded quantity to 1 and creates no copies on that
 //!   axis (§22.5; verified for direction one only — item 27).
 
-use cw_math::{Matrix4, Point3, Vector3};
+use cw_math::{Matrix4, Vector3};
 
 use crate::entity::{
-    CurveGeometry, EntityId, SketchCurve, SketchEntity, SketchLine, SketchPoint, SketchText,
+    EntityId, SketchCurve, SketchEntity, SketchLine, SketchPoint, SketchText,
 };
 use crate::error::SketchError;
 use crate::sketch::{Sketch, geometry_is_finite, transform_curve};
