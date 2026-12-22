@@ -1344,7 +1344,7 @@ impl Shell {
             let icon = match &node.kind {
                 NodeKind::Document(_) => Icon::Design,
                 NodeKind::DocumentSettings => Icon::Gear,
-                NodeKind::Units => Icon::Feature,
+                NodeKind::Units | NodeKind::DesignType => Icon::Feature,
                 NodeKind::NamedViews | NodeKind::Folder(..) => Icon::Folder,
                 NodeKind::NamedView(_) => Icon::NamedView,
                 NodeKind::Body(_) => Icon::Body,
