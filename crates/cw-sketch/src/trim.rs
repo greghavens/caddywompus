@@ -30,14 +30,16 @@ use cw_geom::{Arc3D, Circle3D, Ellipse3D, EllipticalArc3D, NurbsCurve3};
 use cw_math::{Point3, Tolerance, Vector3};
 
 use crate::constraints::GeometricConstraint;
-use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntity, SketchLine};
+use crate::entity::{
+    CurveGeometry, CurveKind, EntityId, FitCondition, SketchCurve, SketchEntity, SketchLine,
+};
 use crate::error::SketchError;
 use crate::sketch::{
     Sketch, all_finite, circle_circle_intersections, conic_nurbs, dedupe_boundaries,
     line_circle_params, line_line_param,
 };
 use crate::solve::features;
-use crate::spline_fit::{fit_parameters, fitted_curve};
+use crate::spline_fit::{fit_parameters, fitted_spline_curve, handle_tangent_on, piece_on_unit};
 
 /// The distance within which a split or cut point lies on a curve, and within which an
 /// existing sketch point is reused as a boundary point (cm).
@@ -142,9 +144,7 @@ impl Shape {
                 }
                 .ok()?,
             ),
-            CurveGeometry::FittedSpline { fit_points, .. } => {
-                Self::Nurbs(fitted_curve(fit_points)?)
-            }
+            CurveGeometry::FittedSpline { .. } => Self::Nurbs(fitted_spline_curve(g)?),
         })
     }
 
@@ -224,6 +224,28 @@ impl Shape {
 
     pub(crate) fn point(&self, t: f64) -> Point3 {
         self.eval(t).0
+    }
+
+    /// The curvature vector at `t`: towards the centre of curvature, of length the
+    /// curvature (zero on a line or where the curve does not move).
+    pub(crate) fn curvature(&self, t: f64) -> Vector3 {
+        let (p, d1) = self.eval(t);
+        let d2 = match self {
+            Self::Line(_) => return Vector3::ZERO,
+            Self::Arc(a) => a.center() - p,
+            Self::Circle(c) => c.center() - p,
+            Self::Ellipse(e) => e.center() - p,
+            Self::EllipticalArc(e) => e.center() - p,
+            Self::Nurbs(n) => {
+                let d = n.eval_mapped(n.map_parameter(t), 2)[2];
+                Vector3::new(d[0], d[1], d[2])
+            }
+        };
+        let speed2 = d1.dot(d1);
+        if speed2 <= 0.0 {
+            return Vector3::ZERO;
+        }
+        (d2 - d1 * (d2.dot(d1) / speed2)) * (1.0 / speed2)
     }
 
     /// The point and the first derivative at `t`, which may lie beyond the domain: the
@@ -669,20 +691,81 @@ struct Boundary {
     cutter: Option<EntityId>,
 }
 
-/// The geometry of a fitted spline's piece between `t0` and `t1`: the point at `t0`, the
-/// fit points strictly between (on the interpolant's chord parameters), the point at `t1`.
-fn fitted_piece(fit_points: &[Point3], shape: &Shape, t0: f64, t1: f64) -> Option<CurveGeometry> {
+/// The geometry of a fitted spline's piece between `t0` and `t1`: the exact part of the
+/// spline's curve, reparameterised onto [0, 1]. Its fit points are the original fit points
+/// on [t0, t1] (within the parameter tolerance), with the points at `t0` and `t1` added
+/// where no fit point lies; the conditions of the kept fit points carry over, and each
+/// added point gets a tangent condition equal to the piece's own tangent there.
+fn fitted_piece(original: &CurveGeometry, t0: f64, t1: f64) -> Option<CurveGeometry> {
+    let CurveGeometry::FittedSpline {
+        degree,
+        fit_points,
+        conditions,
+        ..
+    } = original
+    else {
+        return None;
+    };
+    let full = fitted_spline_curve(original)?;
     let params = fit_parameters(fit_points)?;
-    let mut points = vec![shape.point(t0)];
-    for (p, u) in fit_points.iter().zip(params) {
-        if u > t0 + PARAM_TOL && u < t1 - PARAM_TOL {
+    let piece = piece_on_unit(&full, t0, t1)?;
+    let at = |t: f64| {
+        let d = full.eval_mapped(full.map_parameter(t), 0)[0];
+        Point3::new(d[0], d[1], d[2])
+    };
+    // The piece's fit points and where they lie on it.
+    let on_piece = |u: f64| ((u - t0) / (t1 - t0)).clamp(0.0, 1.0);
+    let mut points = Vec::new();
+    let mut piece_params = Vec::new();
+    let mut kept = Vec::new();
+    let mut added = Vec::new();
+    for (i, (p, u)) in fit_points.iter().zip(&params).enumerate() {
+        if *u >= t0 - PARAM_TOL && *u <= t1 + PARAM_TOL {
+            if points.is_empty() && *u > t0 + PARAM_TOL {
+                added.push(0);
+                points.push(at(t0));
+                piece_params.push(0.0);
+            }
+            for c in conditions.iter().filter(|c| c.index == i) {
+                kept.push(FitCondition {
+                    index: points.len(),
+                    ..*c
+                });
+            }
             points.push(*p);
+            piece_params.push(on_piece(*u));
         }
     }
-    points.push(shape.point(t1));
+    if points.is_empty() {
+        added.push(0);
+        points.push(at(t0));
+        piece_params.push(0.0);
+    }
+    let last_u = params
+        .iter()
+        .copied()
+        .filter(|u| *u >= t0 - PARAM_TOL && *u <= t1 + PARAM_TOL)
+        .last();
+    if last_u.is_none_or(|u| u < t1 - PARAM_TOL) {
+        added.push(points.len());
+        points.push(at(t1));
+        piece_params.push(1.0);
+    }
+    for index in added {
+        if kept.iter().all(|c| c.index != index) {
+            kept.push(FitCondition {
+                index,
+                tangent: handle_tangent_on(&points, &piece_params, &piece, index)?,
+                curvature: None,
+            });
+        }
+    }
+    kept.sort_by_key(|c| c.index);
     Some(CurveGeometry::FittedSpline {
-        degree: crate::spline_fit::FIT_DEGREE as u32,
+        degree: *degree,
         fit_points: points,
+        conditions: kept,
+        curve: Some(piece),
     })
 }
 
@@ -694,9 +777,7 @@ fn cut_piece(
     t1: f64,
 ) -> Result<CurveGeometry, SketchError> {
     match original {
-        CurveGeometry::FittedSpline { fit_points, .. } => {
-            fitted_piece(fit_points, shape, t0, t1).ok_or_else(failed)
-        }
+        CurveGeometry::FittedSpline { .. } => fitted_piece(original, t0, t1).ok_or_else(failed),
         _ => piece(original, shape, t0, t1),
     }
 }
