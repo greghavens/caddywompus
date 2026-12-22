@@ -326,10 +326,26 @@ fn the_full_version_must_be_one_the_kernel_reads() {
     // Each failure has its own code: too old, then the old range the kernel does not read,
     // then newer than the kernel.
     for (ints, kind, code) in [
-        ([23209, 0, 1, 4], ErrorKind::SaveVersionTooNew(2_320_902), 65005),
-        ([23300, 0, 1, 2], ErrorKind::SaveVersionTooNew(2_330_001), 65005),
-        ([800, 0, 1, 0], ErrorKind::IncompatibleSaveVersion(80_000), 65006),
-        ([20799, 0, 1, 0], ErrorKind::IncompatibleSaveVersion(2_079_900), 65006),
+        (
+            [23209, 0, 1, 4],
+            ErrorKind::SaveVersionTooNew(2_320_902),
+            65005,
+        ),
+        (
+            [23300, 0, 1, 2],
+            ErrorKind::SaveVersionTooNew(2_330_001),
+            65005,
+        ),
+        (
+            [800, 0, 1, 0],
+            ErrorKind::IncompatibleSaveVersion(80_000),
+            65006,
+        ),
+        (
+            [20799, 0, 1, 0],
+            ErrorKind::IncompatibleSaveVersion(2_079_900),
+            65006,
+        ),
         ([104, 0, 1, 0], ErrorKind::SaveVersionTooOld(10_400), 65003),
         ([1, 0, 1, 0], ErrorKind::SaveVersionTooOld(100), 65003),
         // Without a record count, 1.05 fails the header: it wrote no end marker.
