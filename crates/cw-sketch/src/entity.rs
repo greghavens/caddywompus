@@ -481,7 +481,7 @@ impl TextPlane {
 
     /// Coplanar with the sketch X-Y plane: the origin lies at z = 0 within
     /// [`IS_2D_CURVE_TOLERANCE`] and the normal is parallel to Z (either direction). The text
-    /// plane test has the verified structure (feature map); its exact epsilon follows the
+    /// plane test has the checked structure (the spec); its exact epsilon follows the
     /// curve-family tolerance and is not independently verified (UNCERTAIN.md item 1).
     #[must_use]
     pub fn is_coplanar_with_sketch_plane(&self) -> bool {
@@ -668,7 +668,7 @@ mod tests {
 
     #[test]
     fn curve_is2d_boundary_matches_the_recorded_fixture() {
-        // The recorded fixture (sketch feature map): a line from A to (3,3,z) reports 2D
+        // The recorded fixture (the spec): a line from A to (3,3,z) reports 2D
         // through z = 1.01e-6 and false at z = 1e-5. The endpoints retain z.
         let line_at = |z: f64| {
             curve_of_geometry(
