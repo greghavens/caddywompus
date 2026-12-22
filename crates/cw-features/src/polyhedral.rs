@@ -26,7 +26,7 @@
 
 use std::collections::HashMap;
 
-use cw_geom::{Arc3D, Curve3D, Line3D, Plane, Surface};
+use cw_geom::{Curve3D, Line3D, Plane, Surface};
 use cw_math::{Point3, Vector3};
 use cw_topology::{BodyId, EdgeId, FaceId, Topology, VertexId, validity};
 
@@ -45,6 +45,7 @@ pub(crate) enum Segment {
     /// A straight segment.
     Line,
     /// A circular arc about this center.
+    #[cfg(test)]
     Arc(Point3),
 }
 
@@ -112,6 +113,7 @@ pub(crate) struct ShellSpec {
 
 /// A half-space `normal · x <= offset` (the normal is the outward unit
 /// normal of the bounding plane).
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HalfSpace {
     /// The outward unit normal.
@@ -120,6 +122,7 @@ pub(crate) struct HalfSpace {
     pub offset: f64,
 }
 
+#[cfg(test)]
 impl HalfSpace {
     /// The signed distance of `p` beyond the plane (positive outside).
     pub(crate) fn excess(&self, p: Point3) -> f64 {
@@ -129,6 +132,7 @@ impl HalfSpace {
 
 /// A face of a convex polyhedron: the index of the half-space it lies on and
 /// its counter-clockwise boundary about that half-space's normal.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ConvexFace {
     /// The index of the bounding half-space.
@@ -194,6 +198,7 @@ pub(crate) fn same_point(a: Point3, b: Point3) -> bool {
 }
 
 /// Whether `p` lies on the closed segment `a`–`b` (within [`POINT_TOL`]).
+#[cfg(test)]
 fn on_segment(p: Point3, a: Point3, b: Point3) -> bool {
     let ab = b - a;
     let len2 = ab.length_squared();
@@ -209,6 +214,7 @@ fn on_segment(p: Point3, a: Point3, b: Point3) -> bool {
 }
 
 /// Whether `p` lies strictly between `a` and `b` on the segment.
+#[cfg(test)]
 fn strictly_inside_segment(p: Point3, a: Point3, b: Point3) -> bool {
     on_segment(p, a, b) && !same_point(p, a) && !same_point(p, b)
 }
@@ -343,6 +349,7 @@ pub(crate) fn outward_faces(topo: &Topology, body: BodyId) -> Result<Vec<FaceLoo
 
 /// Solves the 3×3 system of three planes; `None` when they do not meet in a
 /// single point.
+#[cfg(test)]
 fn intersect_three(a: &HalfSpace, b: &HalfSpace, c: &HalfSpace) -> Option<Point3> {
     let n1 = a.normal;
     let n2 = b.normal;
@@ -358,6 +365,7 @@ fn intersect_three(a: &HalfSpace, b: &HalfSpace, c: &HalfSpace) -> Option<Point3
 
 /// The convex polyhedron `∩ planes`, as its faces. `None` when the
 /// intersection is empty, unbounded or degenerate (fewer than four faces).
+#[cfg(test)]
 pub(crate) fn convex_polyhedron(planes: &[HalfSpace]) -> Option<Vec<ConvexFace>> {
     let n = planes.len();
     let mut vertices: Vec<Point3> = Vec::new();
@@ -406,6 +414,7 @@ pub(crate) fn convex_polyhedron(planes: &[HalfSpace]) -> Option<Vec<ConvexFace>>
 }
 
 /// Whether every directed edge of the faces has its reverse in another face.
+#[cfg(test)]
 fn convex_faces_closed(faces: &[ConvexFace]) -> bool {
     let mut edges = Vec::new();
     for f in faces {
@@ -422,6 +431,7 @@ fn convex_faces_closed(faces: &[ConvexFace]) -> bool {
 }
 
 /// Sorts coplanar points counter-clockwise about `normal` around their mean.
+#[cfg(test)]
 fn sort_ccw(points: &[Point3], normal: Vector3) -> Vec<Point3> {
     let count = points.len() as f64;
     let mut sum = Vector3::new(0.0, 0.0, 0.0);
@@ -444,6 +454,7 @@ fn sort_ccw(points: &[Point3], normal: Vector3) -> Vec<Point3> {
 
 /// Removes the points of a closed polygon that lie on the segment between
 /// their neighbours.
+#[cfg(test)]
 fn drop_collinear(points: Vec<Point3>) -> Vec<Point3> {
     let m = points.len();
     if m < 4 {
@@ -461,6 +472,7 @@ fn drop_collinear(points: Vec<Point3>) -> Vec<Point3> {
 }
 
 /// The volume of a convex polyhedron given by its faces.
+#[cfg(test)]
 pub(crate) fn convex_volume(faces: &[ConvexFace]) -> f64 {
     let mut total = 0.0;
     for f in faces {
@@ -484,6 +496,7 @@ pub(crate) fn convex_volume(faces: &[ConvexFace]) -> f64 {
 /// # Errors
 /// Code 2 when the boundaries cannot be chained into loops (the two polygons
 /// touch at a single point, which pinches the difference).
+#[cfg(test)]
 pub(crate) fn convex_difference(
     outer: &[Point3],
     inner: &[Point3],
@@ -530,6 +543,7 @@ pub(crate) fn convex_difference(
 
 /// The edges of `polygon`, each split at the vertices of `other` that lie
 /// strictly inside it.
+#[cfg(test)]
 fn split_edges(polygon: &[Point3], other: &[Point3]) -> Vec<(Point3, Point3)> {
     let m = polygon.len();
     let mut out = Vec::new();
@@ -555,12 +569,14 @@ fn split_edges(polygon: &[Point3], other: &[Point3]) -> Vec<(Point3, Point3)> {
 }
 
 /// Whether `p` lies on the boundary of `polygon`.
+#[cfg(test)]
 fn boundary_contains(polygon: &[Point3], p: Point3) -> bool {
     let m = polygon.len();
     (0..m).any(|i| on_segment(p, polygon[i], polygon[(i + 1) % m]))
 }
 
 /// Chains directed segments end to start into closed loops.
+#[cfg(test)]
 fn chain_segments(mut segments: Vec<(Point3, Point3)>) -> Result<Vec<Vec<Point3>>, FeatureError> {
     let mut loops = Vec::new();
     while let Some((start, mut at)) = segments.pop() {
@@ -602,6 +618,7 @@ fn chain_segments(mut segments: Vec<(Point3, Point3)>) -> Result<Vec<Vec<Point3>
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum EdgeKey {
     Line(VertexId, VertexId),
+    #[cfg(test)]
     Arc(VertexId, VertexId, [u64; 3]),
 }
 
@@ -631,6 +648,9 @@ impl Builder {
         segment: Segment,
         normal: Vector3,
     ) -> Result<(EdgeId, bool), FeatureError> {
+        // The plane normal orients arc segments only.
+        #[cfg(not(test))]
+        let _ = normal;
         let va = self.vertex(a);
         let vb = self.vertex(b);
         if va == vb {
@@ -641,6 +661,7 @@ impl Builder {
         let (lo, hi) = if va <= vb { (va, vb) } else { (vb, va) };
         let key = match segment {
             Segment::Line => EdgeKey::Line(lo, hi),
+            #[cfg(test)]
             Segment::Arc(c) => EdgeKey::Arc(
                 lo,
                 hi,
@@ -661,6 +682,7 @@ impl Builder {
             Segment::Line => Line3D::create(a, b)
                 .map(Curve3D::Line)
                 .map_err(|_| FeatureError::InternalValidation("a built line edge failed"))?,
+            #[cfg(test)]
             Segment::Arc(c) => arc_curve(c, a, b, normal)?,
         };
         let id = self
@@ -677,6 +699,7 @@ impl Builder {
 /// from `a` to `b` is counter-clockwise, clockwise otherwise (the arc is
 /// always stored counter-clockwise about its own axis, so the axis is flipped
 /// for a clockwise turn).
+#[cfg(test)]
 fn arc_curve(
     center: Point3,
     a: Point3,
@@ -690,7 +713,7 @@ fn arc_curve(
     let axis = if turn >= 0.0 { normal } else { -normal };
     let reference = ra.normalized();
     let sweep = ra.angle_to(rb);
-    Arc3D::create_by_center(center, axis, reference, radius, 0.0, sweep)
+    cw_geom::Arc3D::create_by_center(center, axis, reference, radius, 0.0, sweep)
         .map(Curve3D::Arc)
         .map_err(|_| FeatureError::InternalValidation("a built arc edge failed"))
 }
