@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 /// The default handle-cache capacity (§2.6).
 pub const DEFAULT_TOKEN_CAPACITY: usize = 100_000;
@@ -192,13 +192,13 @@ impl TokenBufferStore {
         let Some(index) = self.by_name.remove(name) else {
             return false;
         };
-        let last = self.buffers.len() - 1;
-        if index != last {
-            // The last buffer takes the removed slot; its index moves with it.
-            let moved = self.buffers.swap_remove(index);
-            self.by_name.insert(moved.name, index);
-        } else {
-            self.buffers.pop();
+        // Later insertions move up one slot, so the store keeps insertion order (the
+        // oldest is evicted first).
+        self.buffers.remove(index);
+        for entry in self.by_name.values_mut() {
+            if *entry > index {
+                *entry -= 1;
+            }
         }
         true
     }
@@ -251,6 +251,154 @@ pub fn extract_entity_tokens(items: &[Value]) -> Vec<u32> {
         .filter_map(Value::as_u64)
         .filter(|value| *value <= u64::from(u32::MAX))
         .map(|value| value as u32)
+        .collect()
+}
+
+/// The buffer fields a Create `object` may carry and the array field each becomes
+/// (§4.2), in ascending key order.
+pub const BUFFER_EXPANSIONS: [(&str, &str); 5] = [
+    ("edgeTokenBuffer", "edgeTokens"),
+    ("entityTokenBuffer", "entityTokens"),
+    ("faceTokenBuffer", "faceTokens"),
+    ("profileTokenBuffer", "profileTokens"),
+    ("targetFaceEntityTokenBuffer", "targetFaceEntityTokens"),
+];
+
+/// The map fields of a Create `object` whose string values name buffers (§4.2).
+pub const MAP_FIELDS: [&str; 3] = ["edgeRadiusMap", "edgeVariableRadiusMap", "edgeChordLengthMap"];
+
+/// The error object of a buffer that is too large to expand (§4.2).
+fn too_many(name: &str, field: &str, count: usize) -> Value {
+    json!({
+        "success": false,
+        "error": "TooManyEntities",
+        "entityCount": count,
+        "maxAllowed": TOKEN_BUFFER_MAX_TOKENS,
+        "tokenBuffer": name,
+        "field": field,
+        "message": format!(
+            "TokenBuffer '{name}' holds {count} tokens, more than the {TOKEN_BUFFER_MAX_TOKENS} allowed; use a smaller buffer."
+        ),
+    })
+}
+
+/// Expands one buffer field of `object` (§4.2): a string value names a stored buffer,
+/// whose compressed ids replace `array_field` while the buffer field is removed. A
+/// value that is not a string is left alone. Returns whether the field was expanded,
+/// or the error object of a missing, empty or too large buffer.
+pub fn expand_buffer_field(
+    object: &mut Map<String, Value>,
+    buffer_field: &str,
+    array_field: &str,
+    buffers: &TokenBufferStore,
+) -> Result<bool, Value> {
+    let Some(Value::String(name)) = object.get(buffer_field) else {
+        return Ok(false);
+    };
+    let name = name.clone();
+    let Some(stored) = buffers.get(&name) else {
+        return Err(json!({
+            "success": false,
+            "error": "TokenBufferNotFound",
+            "bufferName": name,
+            "field": buffer_field,
+            "message": format!("TokenBuffer '{name}' does not exist; it was never stored or has been evicted."),
+        }));
+    };
+    if stored.is_empty() {
+        return Err(json!({
+            "success": false,
+            "error": "TokenBufferEmpty",
+            "bufferName": name,
+            "field": buffer_field,
+            "message": format!("TokenBuffer '{name}' exists but holds no tokens."),
+        }));
+    }
+    if stored.len() > TOKEN_BUFFER_MAX_TOKENS {
+        return Err(too_many(&name, buffer_field, stored.len()));
+    }
+    let ids: Vec<Value> = stored.iter().map(|id| json!(id)).collect();
+    object.insert(array_field.to_owned(), Value::Array(ids));
+    object.remove(buffer_field);
+    Ok(true)
+}
+
+/// Expands the buffer fields and map fields of a Create `object` (§4.2). Buffer fields
+/// go in [`BUFFER_EXPANSIONS`] order and the first failure is returned. In a map field
+/// each string value names a buffer whose ids replace it; a missing or empty buffer
+/// leaves the value as it is, a too large one is an error.
+pub fn expand_create_buffers(
+    object: &mut Map<String, Value>,
+    buffers: &TokenBufferStore,
+) -> Result<bool, Value> {
+    let mut expanded = false;
+    for (buffer_field, array_field) in BUFFER_EXPANSIONS {
+        expanded |= expand_buffer_field(object, buffer_field, array_field, buffers)?;
+    }
+    for field in MAP_FIELDS {
+        let Some(Value::Object(map)) = object.get_mut(field) else {
+            continue;
+        };
+        for value in map.values_mut() {
+            let Value::String(name) = value else {
+                continue;
+            };
+            let Some(stored) = buffers.get(name) else {
+                continue;
+            };
+            if stored.is_empty() {
+                continue;
+            }
+            if stored.len() > TOKEN_BUFFER_MAX_TOKENS {
+                return Err(too_many(name, field, stored.len()));
+            }
+            *value = Value::Array(stored.iter().map(|id| json!(id)).collect());
+            expanded = true;
+        }
+    }
+    Ok(expanded)
+}
+
+/// Expands `entityTokenBuffer` into `entityTokens` in an Update's `modifications`
+/// (§5.1), the only buffer field Update knows.
+pub fn expand_update_buffers(
+    modifications: &mut Map<String, Value>,
+    buffers: &TokenBufferStore,
+) -> Result<bool, Value> {
+    expand_buffer_field(modifications, "entityTokenBuffer", "entityTokens", buffers)
+}
+
+/// Checks one compressed token id (§2.6): an unsigned integer from 1 up to
+/// 4294966295 (0 is reserved).
+pub fn check_token_id(value: &Value, parameter: &str) -> Result<u32, String> {
+    let Some(id) = value.as_u64() else {
+        return Err(format!(
+            "'{parameter}' must hold unsigned integers (compressed 32-bit token ids)"
+        ));
+    };
+    if id == 0 {
+        return Err(format!("'{parameter}' holds token id 0, which is reserved"));
+    }
+    if id > 0xFFFF_FC17 {
+        return Err(format!(
+            "'{parameter}' token id {id} is above the largest allowed value (4294966295)"
+        ));
+    }
+    Ok(id as u32)
+}
+
+/// Checks an array of compressed token ids (§2.6): it must be a non-empty array whose
+/// every element passes [`check_token_id`].
+pub fn check_token_id_array(value: Option<&Value>, parameter: &str) -> Result<Vec<u32>, String> {
+    let Some(items) = value.and_then(Value::as_array) else {
+        return Err(format!("'{parameter}' must be an array of token ids"));
+    };
+    if items.is_empty() {
+        return Err(format!("'{parameter}' must not be an empty array"));
+    }
+    items
+        .iter()
+        .map(|item| check_token_id(item, parameter))
         .collect()
 }
 
