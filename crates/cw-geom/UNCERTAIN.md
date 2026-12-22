@@ -15,9 +15,12 @@ needed and remove the `#[ignore]`.
 2. **A radius of zero is rejected** for arcs and spheres (only strictly positive, finite radii
    are accepted). Where: `curve_radius_is_valid`. Test: `zero_radius_is_rejected`. Full
    circles are settled and no longer part of this item: the `Circle2D`/`Circle3D` factories,
-   `set` and radius setters accept zero and negative radii and store the absolute value
-   (recorded: 0 reads back 0, −1 reads back +1, setter sequence −1, 0, 2 reads 1, 0, 2).
-   Where: `circle_radius`. Test: `recorded_circle_radius_readback` (golden, active).
+   `set` and radius setters never reject a radius and store its absolute value (recorded: 0
+   reads back 0, −1 reads back +1, setter sequence −1, 0, 2 reads 1, 0, 2; settled beyond the
+   records: NaN is stored, ±∞ reads +∞, and a negative radius turns the parameter origin by
+   half a turn in the `Circle2D` paths and the `Circle3D` radius setter). Where:
+   `circle_radius`, `circle_radius_flips_reference`. Tests: `recorded_circle_radius_readback`,
+   `circle_radius_is_never_rejected` (golden, active).
 3. **An ellipse whose minor radius exceeds its major radius is rejected** (equal radii are
    allowed; the radii are not swapped). Where: `ellipse_radii_are_valid`. Test:
    `ellipse_minor_above_major_is_rejected`.
@@ -43,11 +46,11 @@ needed and remove the `#[ignore]`.
 7. **A torus with a minor radius above its major radius (spindle torus) is accepted.** Where:
    `TORUS_ALLOWS_SPINDLE`. Test: `spindle_torus_is_accepted`.
 8. **Non-finite inputs (NaN, infinity) are rejected**: the pin asserts a rejection for each
-   class — circle centres and radii, the sphere origin, plane origins and
+   class — circle centres (circle radii are settled as accepted, item 2), the sphere origin, plane origins and
    normals, a segment's end point, an infinite line's direction, an arc's start angle, a
    cylinder's radius and a torus's minor radius — checking that each call errors, and names
    the diagnostic message for two only: the circle centre (`argument center is
-   invalid`) and the sphere origin (`argument origin is invalid`); the other eight calls
+   invalid`) and the sphere origin (`argument origin is invalid`); the other seven calls
    check rejection without the error variant. The arc rejects its start angle with the overload message
    (`ARC2D_OVERLOAD_MESSAGE`), not an argument-named one. The cone half-angle is the
    exception: the cone constructor and `set_half_angle` accept any half-angle including NaN
@@ -391,20 +394,6 @@ ignored pending differential confirmation of that path.
     seam-crossing periodic section is untested; no pin is added because the failure mode is a
     loud `InternalValidation` and no fixture drives fine refinement onto a seam yet. Where:
     `trace_section` (fine-pass node keys, open-chain boundary check).
-
-## Degenerate three-point circles
-
-47. **Coincident or collinear points still give a three-point circle or arc.** Settled for the
-    recorded X-axis triples `(0, 1, 2)` and `(0, 0, 1)`: all four three-point factories (2D and
-    3D, circle and arc) return centre `0.5·X` and radius `0.5` (test
-    `recorded_collinear_three_point_circles_and_arcs`, golden, active). Current choices beyond
-    those records: the diameter runs from the first point to the second, or to the third when
-    the second coincides with the first; three coincident points are still rejected; a 3D
-    circle or arc lies in the plane whose normal is the arbitrary perpendicular of the diameter
-    direction; the 3D arc starts at the first point (reference vector from the centre towards
-    it, start angle 0) and ends at the far end of the diameter (end angle `π`); the 2D arc is
-    counter-clockwise over the same half circle. Where: `degenerate_three_point_diameter`,
-    `degenerate_three_point_normal`. Test: `degenerate_three_point_frames`.
 
 ## Not yet provided
 
