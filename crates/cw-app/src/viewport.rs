@@ -54,7 +54,11 @@ impl ViewRect {
     /// Width ÷ height.
     #[must_use]
     pub fn aspect(&self) -> f64 {
-        if self.height > 0.0 { self.width / self.height } else { 1.0 }
+        if self.height > 0.0 {
+            self.width / self.height
+        } else {
+            1.0
+        }
     }
 }
 
@@ -96,12 +100,19 @@ pub fn project(camera: &Camera, rect: ViewRect, p: Point3) -> Option<[f64; 2]> {
 pub fn ray(camera: &Camera, rect: ViewRect, px: [f64; 2]) -> (Point3, Vector3) {
     let (right, up, back) = camera.basis();
     let s = scale(camera, rect);
-    let (x, y) = ((px[0] - rect.width / 2.0) * s, (rect.height / 2.0 - px[1]) * s);
+    let (x, y) = (
+        (px[0] - rect.width / 2.0) * s,
+        (rect.height / 2.0 - px[1]) * s,
+    );
     let on_target = camera.target + right * x + up * y;
     if camera.camera_type == CameraType::Orthographic {
         (on_target + back * camera.distance(), -back)
     } else {
-        let dir = camera.eye.vector_to(on_target).try_normalized().unwrap_or(-back);
+        let dir = camera
+            .eye
+            .vector_to(on_target)
+            .try_normalized()
+            .unwrap_or(-back);
         (camera.eye, dir)
     }
 }
@@ -121,7 +132,10 @@ pub fn zoom_at(camera: &mut Camera, rect: ViewRect, factor: f64, cursor: [f64; 2
     }
     let (right, up, _) = camera.basis();
     let s = scale(camera, rect);
-    let (cx, cy) = ((cursor[0] - rect.width / 2.0) * s, (rect.height / 2.0 - cursor[1]) * s);
+    let (cx, cy) = (
+        (cursor[0] - rect.width / 2.0) * s,
+        (rect.height / 2.0 - cursor[1]) * s,
+    );
     let shift = right * (cx * (1.0 - factor)) + up * (cy * (1.0 - factor));
     camera.target += shift;
     camera.eye += shift;
@@ -257,7 +271,11 @@ pub fn construction_scene(design: &Design) -> Vec<Primitive> {
     let mut out = Vec::new();
     let root = design.root_component_key();
     let mut keys: Vec<ConstructionKey> = Vec::new();
-    for kind in [ConstructionKind::Point, ConstructionKind::Axis, ConstructionKind::Plane] {
+    for kind in [
+        ConstructionKind::Point,
+        ConstructionKind::Axis,
+        ConstructionKind::Plane,
+    ] {
         keys.extend(design.constructions(root, kind).unwrap_or_default());
     }
     for item in OriginItem::PLANES {
@@ -279,8 +297,12 @@ pub fn construction_scene(design: &Design) -> Vec<Primitive> {
             },
             ConstructionKind::Axis => match design.construction_axis_geometry(&k) {
                 Ok(a) => {
-                    let d = v3(a.direction).try_normalized().unwrap_or(Vector3::X) * AXIS_HALF_LENGTH;
-                    (Shape::Line(p3(a.origin) - d, p3(a.origin) + d), "ConstructionLines")
+                    let d =
+                        v3(a.direction).try_normalized().unwrap_or(Vector3::X) * AXIS_HALF_LENGTH;
+                    (
+                        Shape::Line(p3(a.origin) - d, p3(a.origin) + d),
+                        "ConstructionLines",
+                    )
                 }
                 Err(_) => continue,
             },
@@ -355,7 +377,12 @@ pub const PICK_TOLERANCE: f64 = 5.0;
 /// The selectable primitive under a screen point: points first, then lines and plane
 /// outlines within [`PICK_TOLERANCE`], then plane interiors; the nearest wins within a kind.
 #[must_use]
-pub fn pick<'a>(prims: &'a [Primitive], camera: &Camera, rect: ViewRect, px: [f64; 2]) -> Option<&'a Primitive> {
+pub fn pick<'a>(
+    prims: &'a [Primitive],
+    camera: &Camera,
+    rect: ViewRect,
+    px: [f64; 2],
+) -> Option<&'a Primitive> {
     let mut best: Option<(u8, f64, &Primitive)> = None;
     for prim in prims.iter().filter(|p| p.entity.is_some()) {
         let Some(s) = screen_points(camera, rect, &prim.shape) else {
@@ -393,7 +420,13 @@ pub fn pick<'a>(prims: &'a [Primitive], camera: &Camera, rect: ViewRect, px: [f6
 /// The selectable primitives a window from `a` to `b` takes: dragged left to right, those
 /// wholly inside; right to left, also those it touches.
 #[must_use]
-pub fn window<'a>(prims: &'a [Primitive], camera: &Camera, rect: ViewRect, a: [f64; 2], b: [f64; 2]) -> Vec<&'a Primitive> {
+pub fn window<'a>(
+    prims: &'a [Primitive],
+    camera: &Camera,
+    rect: ViewRect,
+    a: [f64; 2],
+    b: [f64; 2],
+) -> Vec<&'a Primitive> {
     let crossing = b[0] < a[0];
     let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
     let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
@@ -420,15 +453,25 @@ pub fn window<'a>(prims: &'a [Primitive], camera: &Camera, rect: ViewRect, a: [f
                 Shape::Line(..) => vec![(s[0], s[1])],
                 Shape::Polygon(_) => (0..s.len()).map(|i| (s[i], s[(i + 1) % s.len()])).collect(),
             };
-            let box_edges = [(corners[0], corners[1]), (corners[1], corners[2]), (corners[2], corners[3]), (corners[3], corners[0])];
-            edges.iter().any(|(p, q)| box_edges.iter().any(|(r, t)| segments_cross(*p, *q, *r, *t)))
-                || (matches!(prim.shape, Shape::Polygon(_)) && inside(corners[0], &s))
+            let box_edges = [
+                (corners[0], corners[1]),
+                (corners[1], corners[2]),
+                (corners[2], corners[3]),
+                (corners[3], corners[0]),
+            ];
+            edges.iter().any(|(p, q)| {
+                box_edges
+                    .iter()
+                    .any(|(r, t)| segments_cross(*p, *q, *r, *t))
+            }) || (matches!(prim.shape, Shape::Polygon(_)) && inside(corners[0], &s))
         })
         .collect()
 }
 
 fn segments_cross(p: [f64; 2], q: [f64; 2], r: [f64; 2], s: [f64; 2]) -> bool {
-    let orient = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let orient = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
     let (d1, d2) = (orient(r, s, p), orient(r, s, q));
     let (d3, d4) = (orient(p, q, r), orient(p, q, s));
     (d1 * d2 <= 0.0) && (d3 * d4 <= 0.0)
@@ -492,7 +535,10 @@ mod tests {
     #[test]
     fn projection_and_ray_agree() {
         let c = top_camera();
-        assert_eq!(project(&c, RECT, Point3::new(0.0, 0.0, 0.0)), Some([400.0, 300.0]));
+        assert_eq!(
+            project(&c, RECT, Point3::new(0.0, 0.0, 0.0)),
+            Some([400.0, 300.0])
+        );
         let p = project(&c, RECT, Point3::new(10.0, 5.0, 0.0)).unwrap();
         assert!((p[0] - 500.0).abs() < 1e-9 && (p[1] - 250.0).abs() < 1e-9);
         let (o, d) = ray(&c, RECT, [500.0, 250.0]);
@@ -551,19 +597,29 @@ mod tests {
         let c = top_camera();
         let hit = pick(&prims, &c, RECT, [401.0, 301.0]).unwrap();
         assert!(matches!(hit.shape, Shape::Point(_)));
-        assert_eq!(hit.entity.as_ref().unwrap().category(), "ConstructionPoints");
+        assert_eq!(
+            hit.entity.as_ref().unwrap().category(),
+            "ConstructionPoints"
+        );
         // Left to right around the origin: the point and the Z axis seen end-on, not the
         // X and Y axes running out of the window.
         let lr = window(&prims, &c, RECT, [390.0, 290.0], [410.0, 310.0]);
         assert!(lr.iter().any(|p| matches!(p.shape, Shape::Point(_))));
         for p in &lr {
             let s = screen_points(&c, RECT, &p.shape).unwrap();
-            assert!(s.iter().all(|q| (q[0] - 400.0).abs() <= 10.0 && (q[1] - 300.0).abs() <= 10.0));
+            assert!(
+                s.iter()
+                    .all(|q| (q[0] - 400.0).abs() <= 10.0 && (q[1] - 300.0).abs() <= 10.0)
+            );
         }
         // Right to left also takes the axes it crosses.
         let rl = window(&prims, &c, RECT, [410.0, 290.0], [390.0, 310.0]);
         assert!(rl.len() > lr.len());
-        assert!(grid(&SceneOrientation::z_up(), 1.0, 10).iter().all(|p| p.entity.is_none()));
+        assert!(
+            grid(&SceneOrientation::z_up(), 1.0, 10)
+                .iter()
+                .all(|p| p.entity.is_none())
+        );
     }
 
     #[test]
@@ -573,20 +629,51 @@ mod tests {
         click(&mut s, Some(sel("a")), Modifiers::default());
         click(&mut s, Some(sel("b")), Modifiers::default());
         assert_eq!(s.count(), 1);
-        click(&mut s, Some(sel("a")), Modifiers { ctrl: true, shift: false });
+        click(
+            &mut s,
+            Some(sel("a")),
+            Modifiers {
+                ctrl: true,
+                shift: false,
+            },
+        );
         assert_eq!(s.count(), 2);
-        click(&mut s, Some(sel("a")), Modifiers { ctrl: false, shift: true });
+        click(
+            &mut s,
+            Some(sel("a")),
+            Modifiers {
+                ctrl: false,
+                shift: true,
+            },
+        );
         assert_eq!(s.count(), 1);
         click(&mut s, None, Modifiers::default());
         assert_eq!(s.count(), 0);
         window_select(&mut s, vec![sel("a"), sel("b")], Modifiers::default());
         assert_eq!(s.count(), 2);
-        window_select(&mut s, vec![sel("c")], Modifiers { shift: true, ctrl: false });
+        window_select(
+            &mut s,
+            vec![sel("c")],
+            Modifiers {
+                shift: true,
+                ctrl: false,
+            },
+        );
         assert_eq!(s.count(), 3);
-        window_select(&mut s, vec![sel("a")], Modifiers { shift: false, ctrl: true });
+        window_select(
+            &mut s,
+            vec![sel("a")],
+            Modifiers {
+                shift: false,
+                ctrl: true,
+            },
+        );
         assert_eq!(s.count(), 2);
         window_select(&mut s, vec![sel("d")], Modifiers::default());
         assert_eq!(s.count(), 1);
-        assert_eq!(VISUAL_STYLES[DEFAULT_VISUAL_STYLE as usize], "ShadedWithVisibleEdgesOnlyVisualStyle");
+        assert_eq!(
+            VISUAL_STYLES[DEFAULT_VISUAL_STYLE as usize],
+            "ShadedWithVisibleEdgesOnlyVisualStyle"
+        );
     }
 }
