@@ -12,9 +12,7 @@
 //! - [`forge`]: product-data asset JSON;
 //! - [`export`]: the assembly-relationship export of the active document, with its hashes;
 //! - [`json_text`]: JSON text byte-exact with the original's JSON library;
-//! - [`schema`]: product-data schema records and JSON Schema validation;
-//! - [`fremont`]: recognizing the original's per-user product-data cache, which this
-//!   product leaves untouched.
+//! - [`schema`]: product-data schema records and JSON Schema validation.
 //!
 //! Cloud product data (item numbers, releases, change orders, bills of materials, sync) has
 //! no local effect and is not part of this crate.
@@ -26,8 +24,6 @@ pub mod configuration;
 pub mod enums;
 pub mod export;
 pub mod forge;
-pub mod fremont;
-pub mod js_sort;
 pub mod json_text;
 pub mod pim_blob;
 pub mod properties;
