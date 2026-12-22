@@ -2,6 +2,7 @@
 //! header checks, the integer-format detection of the magics that do not fix it, and what the
 //! full version decides (header block, history bit, magic, marker word).
 
+use cw_sab::format::MAGIC_LEN;
 use cw_sab::header::{
     CURRENT_FORMAT_REVISION, FALLBACK_HISTORY_UNITS, HISTORY_FLAG, Header, REVISION_MASK,
     format_revision_for_major, format_revision_for_version, full_version, history_units,
@@ -311,14 +312,21 @@ fn the_header_integers_must_pass_the_kernel_checks() {
         [21900, 0, 1, 1],
     ))
     .unwrap();
-    // On 8-byte streams each integer must fit 32 bits.
+    // On 8-byte streams each integer must fit 32 bits, or the header fails.
     let e = Header::parse(&raw_header(
         b"ASM BinaryFile8",
         Format::LE8,
         [1 << 32, 0, 1, 4],
     ))
     .unwrap_err();
-    assert_eq!(e.kind, ErrorKind::IntegerOutOfRange(1 << 32));
+    assert_eq!(
+        (e.kind, e.offset),
+        (
+            ErrorKind::BadHeader("header integer outside the 32-bit range"),
+            MAGIC_LEN
+        )
+    );
+    assert_eq!(e.kind.restore_code(), Some(58000));
 }
 
 #[test]
@@ -436,6 +444,6 @@ fn magics_without_a_digit_detect_their_integer_format() {
     ));
     assert_eq!(
         Header::parse(b"ACIS BinaryFile\x01\x02").unwrap_err().kind,
-        ErrorKind::UnexpectedEof
+        ErrorKind::BadHeader("data ends inside the header")
     );
 }
