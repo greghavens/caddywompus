@@ -647,31 +647,44 @@ pub(crate) struct HemGeometry {
     pub(crate) setback: f64,
     pub(crate) flipped: bool,
     pub(crate) position: BendPositionTypes,
-    /// The bend radius of the rule (or the hem's override) for the hem's plain bends.
-    pub(crate) rule_radius: f64,
     pub(crate) k_factor: f64,
 }
 
 /// The cut-back of the base and the strip a hem grows, with `sign` the fold direction.
+///
+/// Each hem is drawn in the plane across its edge, starting on the edge along the face
+/// that holds it: that face is the inside of the curl (the gap side) and the thickness
+/// lies on the other side of the drawn path. `length` runs from the outermost face of the
+/// first fold back to the end of the hem. With TangentToSide the whole hem moves in so the
+/// fold's outer face lies on the original side face, and the base is cut back by as much.
 fn hem_shape(
     hem: &HemGeometry,
     thickness: f64,
     sign: f64,
 ) -> Result<(f64, Vec<Step>), SheetMetalError> {
-    use std::f64::consts::PI;
+    use std::f64::consts::{FRAC_PI_2, PI};
     let t = thickness;
     let tangent = hem.position == BendPositionTypes::TangentToSide;
+    let r = hem.radius;
+    let fail = |id: &'static str| SheetMetalError::Compute(id);
+    let leg = |length: f64, id: &'static str| {
+        if length > EPS * 10.0 {
+            Ok(Step::Straight(length))
+        } else {
+            Err(fail(id))
+        }
+    };
     match hem.kind {
         HemFeatureDefinitionTypes::Flat | HemFeatureDefinitionTypes::Open => {
-            let inner = hem.gap / 2.0;
-            let back = hem.length - (t + inner);
-            let fail = if hem.kind == HemFeatureDefinitionTypes::Flat {
+            // A half turn of inner radius gap/2, then the return leg.
+            let id = if hem.kind == HemFeatureDefinitionTypes::Flat {
                 failure::SM_HEM_FLAT_INVALID_INPUTS
             } else {
                 failure::SM_HEM_OPEN_INVALID_INPUTS
             };
-            if inner <= 0.0 || back <= EPS * 10.0 {
-                return Err(SheetMetalError::Compute(fail));
+            let inner = hem.gap / 2.0;
+            if inner <= 0.0 {
+                return Err(fail(id));
             }
             Ok((
                 if tangent { inner + t } else { 0.0 },
@@ -680,34 +693,142 @@ fn hem_shape(
                         angle: sign * PI,
                         radius: inner,
                     },
-                    Step::Straight(back),
+                    leg(hem.length - (t + inner), id)?,
                 ],
             ))
         }
-        HemFeatureDefinitionTypes::Rolled => {
-            let sweep = hem.angle;
-            let setback = if !tangent {
-                0.0
-            } else if sweep >= PI / 2.0 {
-                hem.radius + t
-            } else {
-                (hem.radius + t) * sweep.sin()
-            };
+        HemFeatureDefinitionTypes::Rolled => Ok((
+            // One arc of inner radius `radius` sweeping `angle`.
+            if tangent { r + t } else { 0.0 },
+            vec![Step::Bend {
+                angle: sign * hem.angle,
+                radius: r,
+            }],
+        )),
+        HemFeatureDefinitionTypes::Rope => {
+            // A curl of inner radius R past the half turn by φ, a reverse bend of φ
+            // (inner radius R) that levels the leg at height `gap` over the face, then
+            // the leg back to `length` from the curl's outer face.
+            let id = failure::SM_HEM_ROPE_INVALID_INPUTS;
+            let cos_phi = (t + hem.gap) / (t + 2.0 * r);
+            if !(0.0..=1.0).contains(&cos_phi) {
+                return Err(fail(id));
+            }
+            let phi = cos_phi.acos();
+            let run = hem.length - r - t - (2.0 * r + t) * phi.sin();
+            let mut steps = vec![Step::Bend {
+                angle: sign * (PI + phi),
+                radius: r,
+            }];
+            if phi > 0.0 {
+                steps.push(Step::Bend {
+                    angle: -sign * phi,
+                    radius: r,
+                });
+            }
+            steps.push(leg(run, id)?);
+            Ok((if tangent { r + t } else { 0.0 }, steps))
+        }
+        HemFeatureDefinitionTypes::Teardrop => {
+            // A curl of inner radius R past the half turn by α, then a straight leg
+            // tangent to it whose tip stops `gap` over the face; α makes the hem
+            // `length` long to the far corner of the tip.
+            let id = failure::SM_HEM_TEARDROP_INVALID_INPUTS;
+            let alpha = teardrop_angle(r, hem.gap, hem.length, t).ok_or(fail(id))?;
+            let run = r / (alpha / 2.0).tan() - hem.gap / alpha.sin();
+            let run = if run < EPS { t / 2.0 } else { run };
             Ok((
-                setback,
-                vec![Step::Bend {
-                    angle: sign * sweep,
-                    radius: hem.radius,
-                }],
+                if tangent { r + t } else { 0.0 },
+                vec![
+                    Step::Bend {
+                        angle: sign * (PI + alpha),
+                        radius: r,
+                    },
+                    Step::Straight(run),
+                ],
             ))
         }
-        HemFeatureDefinitionTypes::Teardrop
-        | HemFeatureDefinitionTypes::Rope
-        | HemFeatureDefinitionTypes::Double
-        | HemFeatureDefinitionTypes::Undefined => {
+        HemFeatureDefinitionTypes::Double => {
+            // Two folds of inner radius gap/2. The first is two quarter turns with a
+            // straight of gap + T between them; the return runs to `length` from the
+            // first fold's outer face, then a half turn brings the last leg back under it
+            // to `setback` short of the first fold's inner face.
+            let id = failure::SM_HEM_DOUBLE_INVALID_INPUTS;
+            let g = hem.gap;
+            let inner = g / 2.0;
+            if inner <= 0.0 {
+                return Err(fail(id));
+            }
+            let setback = if hem.setback < EPS {
+                inner
+            } else {
+                hem.setback
+            };
+            let back = hem.length - g - 2.0 * t;
+            Ok((
+                if tangent { inner + t } else { 0.0 },
+                vec![
+                    Step::Bend {
+                        angle: sign * FRAC_PI_2,
+                        radius: inner,
+                    },
+                    Step::Straight(g + t),
+                    Step::Bend {
+                        angle: sign * FRAC_PI_2,
+                        radius: inner,
+                    },
+                    leg(back, id)?,
+                    Step::Bend {
+                        angle: sign * PI,
+                        radius: inner,
+                    },
+                    leg(back + inner - setback, id)?,
+                ],
+            ))
+        }
+        HemFeatureDefinitionTypes::Undefined => {
             Err(SheetMetalError::Compute(failure::SM_COMPUTE_FLANGE_PROFILE))
         }
     }
+}
+
+/// The angle α in (0, π/2] past the half turn at which a teardrop of curl radius `r`,
+/// tip gap `gap` and sheet thickness `t` is `length` long:
+/// `length = (r + t) + r / sin α + (r − gap)·cot α + t·sin α`. The root on the branch
+/// that starts at α → 0 is taken; a hem whose length is within tolerance of the full
+/// three-quarter curl uses α = π/2.
+fn teardrop_angle(r: f64, gap: f64, length: f64, t: f64) -> Option<f64> {
+    use std::f64::consts::FRAC_PI_2;
+    let f = |a: f64| (r + t) + r / a.sin() + (r - gap) / a.tan() + t * a.sin() - length;
+    if gap <= r && (length - 2.0 * (r + t)).abs() <= 1e-6 {
+        return Some(FRAC_PI_2);
+    }
+    // Walk up from a tiny angle to the first sign change, then bisect.
+    let steps = 2000;
+    let mut lo = 1e-9;
+    let mut f_lo = f(lo);
+    for k in 1..=steps {
+        let hi = FRAC_PI_2 * f64::from(k) / f64::from(steps);
+        let f_hi = f(hi);
+        if f_lo == 0.0 {
+            return Some(lo);
+        }
+        if f_lo.signum() != f_hi.signum() {
+            let (mut a, mut b) = (lo, hi);
+            for _ in 0..200 {
+                let m = 0.5 * (a + b);
+                if f(m).signum() == f(a).signum() {
+                    a = m;
+                } else {
+                    b = m;
+                }
+            }
+            return Some(0.5 * (a + b));
+        }
+        lo = hi;
+        f_lo = f_hi;
+    }
+    (f_lo.abs() <= 1e-9).then_some(FRAC_PI_2)
 }
 
 /// Adds a hem on the outline edge `edge` of `body`: it folds toward the side of the sheet
