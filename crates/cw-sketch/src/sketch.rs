@@ -46,7 +46,7 @@ pub enum PointArg {
 /// A handle to a SketchPoint in another (or the same) sketch. The handle's identity is the
 /// owning sketch plus the point's entity id; the position is the point's sketch-space location
 /// captured when the handle was taken and is never authoritative — resolution reads the point's
-/// live geometry at use time, as Fusion does (a handle reads the point's current
+/// live geometry at use time, as the original does (a handle reads the point's current
 /// coordinates).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SketchPointHandle {
@@ -107,7 +107,7 @@ impl PointArg {
     }
 }
 
-/// A point-like input in a mirror call (§6.6). Fusion does not skip bad entries; every
+/// A point-like input in a mirror call (§6.6). The original does not skip bad entries; every
 /// variant below fails the whole call with code 3 and an empty result (checked in this order:
 /// empty array, null mirrorLine, null entry, non-point/curve entry, foreign entry, unsupported
 /// mirrorLine type, unreducible mirrorLine, foreign mirrorLine, mirrorLine among the entities).
@@ -660,7 +660,7 @@ impl Sketch {
     /// zero-length line.
     ///
     /// A MidPoint constraint is created between a point and the new line:
-    /// for a raw Point3D input Fusion makes a sketch point at the line's middle
+    /// for a raw Point3D input the original makes a sketch point at the line's middle
     /// and constrains it to the new line; for a SketchPoint input it constrains the caller's
     /// point. The crate matches: it constrains the point at the midpoint's location — the
     /// caller's point when the input was a handle, a fresh point otherwise.
@@ -759,8 +759,7 @@ impl Sketch {
         radius: f64,
     ) -> Result<EntityId, SketchError> {
         // Null centre first, then the radius, then the foreign centre. The crate also rejects
-        // a NaN radius here; Fusion's `radius <= 0` test lets NaN through and the failure
-        // surfaces later (not individually checked).
+        // a NaN radius here, which the original only refuses later.
         let center_arg = center_point.ok_or(SketchError::InvalidArgument("centerPoint"))?;
         if radius.is_nan() || radius <= 0.0 {
             return Err(SketchError::InvalidArgument("radius"));
@@ -872,7 +871,7 @@ impl Sketch {
     /// perpendicular to the line through the points, otherwise the normal must be parallel
     /// to the plane's normal. The tolerances are the global geometric tolerance.
     ///
-    /// If endPoint is not on the circle, Fusion builds the circle from (centre, normal,
+    /// If endPoint is not on the circle, the original builds the circle from (centre, normal,
     /// |start − centre|), takes its closest point to the given end — the radial projection
     /// along the centre→end ray — and shares the caller's SketchPoint only when the computed
     /// point equals the given one within the tolerance; otherwise the passed point is not
@@ -999,7 +998,7 @@ impl Sketch {
     ///
     /// 1. empty array; 2. null mirrorLine; 3. a null entry; 4. an entry that is neither a
     ///    SketchPoint nor a SketchCurve (a SketchText is rejected); 5. an entry from another
-    ///    sketch — Fusion validates the entries in input order before it
+    ///    sketch — the original validates the entries in input order before it
     ///    resolves the axis; 6. a mirrorLine of an unsupported type; 7. a mirrorLine that
     ///    cannot be projected or does not reduce to a line in the sketch plane; 8. a
     ///    SketchLine mirrorLine from another sketch; 9. a mirrorLine that also appears in
@@ -1034,7 +1033,7 @@ impl Sketch {
         }
         let mirror_line = mirror_line.ok_or(SketchError::MirrorInput("null_mirror_line"))?;
 
-        // Entries first: Fusion validates every entry in input order before it resolves
+        // Entries first: the original validates every entry in input order before it resolves
         // the axis, so a null entry beats a bad axis.
         let mut sources: Vec<SketchEntity> = Vec::with_capacity(entities.len());
         for entry in entities {
@@ -1048,7 +1047,7 @@ impl Sketch {
                         sources.push(self.entity_by_id(*id).expect("resolves").clone());
                     }
                     // A null entry (unresolvable) and a SketchText entry (neither point nor
-                    // curve) both fail here, in Fusion's order.
+                    // curve) both fail here, in the original's order.
                     Some(SketchEntity::Text(_)) => {
                         return Err(SketchError::MirrorInput("not_point_or_curve"));
                     }
@@ -2722,7 +2721,7 @@ mod tests {
         );
     }
 
-    /// Paired-invalid-input precedence: Fusion checks all required nulls first, so a null
+    /// Paired-invalid-input precedence: the original checks all required nulls first, so a null
     /// argument beats a foreign handle in the same call; the foreign-handle errors follow
     /// the per-creator mapping checked against the reference (codes and messages
     /// asserted).
@@ -2820,7 +2819,7 @@ mod tests {
 
     #[test]
     fn handle_resolution_is_live_and_clones_are_independent() {
-        // Live resolution (as in Fusion, a handle reads the point's current coordinates): the
+        // Live resolution (as in the original, a handle reads the point's current coordinates): the
         // handle's captured position is not authoritative — resolution reads the SketchPoint's
         // current geometry.
         let mut s = sketch();
