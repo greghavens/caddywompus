@@ -29,8 +29,8 @@
 //!   roll-back gate (code 3). `setToNonUniform(x, y, z)`: x, y, z null checks
 //!   in order (code 3), then the same gate. `inputEntities` and `point`
 //!   setters need the roll-back too.
-//! - Compute: no point → `NO_REF_POINT`; no input entity that resolves →
-//!   `NO_TARGET_BODY` (both code 3 here). All four factors start at 1.0; a
+//! - Compute: no resolving point fails ("no reference point"); no input
+//!   entity that resolves fails ("no target body"), both code 3 here. All four factors start at 1.0; a
 //!   uniform scale reads only the single factor, a non-uniform one only x,
 //!   y, z. The transform moves the point to the origin, applies the
 //!   diagonal (uniform factor × x, y, z) and moves back. The body copies are
@@ -841,8 +841,8 @@ pub struct ScaleComputed {
 /// copied and transformed.
 ///
 /// # Errors
-/// Code 3 `NO_REF_POINT` when the point does not resolve, code 3
-/// `NO_TARGET_BODY` when no input entity resolves; code 6 when a factor does
+/// Code 3 ("no reference point") when the point does not resolve, code 3
+/// ("no target body") when no input entity resolves; code 6 when a factor does
 /// not evaluate; code 2 when the transform fails.
 pub fn compute_scale(comp: &Component, feature: FeatureId) -> Result<ScaleComputed, FeatureError> {
     let state = comp
@@ -853,7 +853,9 @@ pub fn compute_scale(comp: &Component, feature: FeatureId) -> Result<ScaleComput
     let point = state
         .point
         .position(comp)
-        .ok_or(FeatureError::RequestFailed("NO_REF_POINT"))?;
+        .ok_or(FeatureError::RequestFailed(
+            "the scale has no reference point",
+        ))?;
     let resolving: Vec<BodyId> = state
         .input_entities
         .iter()
@@ -869,7 +871,7 @@ pub fn compute_scale(comp: &Component, feature: FeatureId) -> Result<ScaleComput
         )
     });
     if resolving.is_empty() && !others {
-        return Err(FeatureError::RequestFailed("NO_TARGET_BODY"));
+        return Err(FeatureError::RequestFailed("the scale has no target body"));
     }
     let context = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
     // All four factors start at 1.0; each mode reads only its own.
@@ -1222,7 +1224,7 @@ mod tests {
         let id = add_scale(&mut comp, &input).unwrap().unwrap();
         assert!(matches!(
             compute_scale(&comp, id),
-            Err(FeatureError::RequestFailed("NO_TARGET_BODY"))
+            Err(FeatureError::RequestFailed("the scale has no target body"))
         ));
     }
 
