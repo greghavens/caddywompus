@@ -566,6 +566,12 @@ impl State {
             EntryData::Occurrence { occurrence } => {
                 self.occurrence_name(*occurrence).unwrap_or_default()
             }
+            EntryData::Construction { .. } => self
+                .construction
+                .records
+                .get(&entry.index)
+                .map(|r| r.name.clone())
+                .unwrap_or_default(),
         }
     }
 
