@@ -58,7 +58,7 @@ fn failed() -> SketchError {
 
 /// A sketch curve in parametric form.
 #[derive(Clone, Debug)]
-enum Shape {
+pub(crate) enum Shape {
     /// `start + t·(end − start)`, `t` in `[0, 1]`.
     Line(SketchLine),
     /// The angle past the start angle, in `[0, sweep]`.
@@ -102,7 +102,7 @@ fn arc_offset(angle: f64, start: f64, sweep: f64) -> f64 {
 impl Shape {
     /// The parametric form of `g`; `None` for a fitted spline (no form in the crate) or
     /// a spline whose definition the kernel refuses.
-    fn of(g: &CurveGeometry) -> Option<Self> {
+    pub(crate) fn of(g: &CurveGeometry) -> Option<Self> {
         Some(match g {
             CurveGeometry::Line(l) => Self::Line(*l),
             CurveGeometry::Arc(a) => Self::Arc(*a),
@@ -147,7 +147,7 @@ impl Shape {
     }
 
     /// The parameter interval.
-    fn domain(&self) -> (f64, f64) {
+    pub(crate) fn domain(&self) -> (f64, f64) {
         match self {
             Self::Line(_) => (0.0, 1.0),
             Self::Arc(a) => (0.0, a.sweep()),
@@ -161,7 +161,7 @@ impl Shape {
     }
 
     /// True for a closed curve: a circle, an ellipse, or a spline whose ends meet.
-    fn closed(&self) -> bool {
+    pub(crate) fn closed(&self) -> bool {
         match self {
             Self::Circle(_) | Self::Ellipse(_) => true,
             Self::Nurbs(_) => {
@@ -173,7 +173,7 @@ impl Shape {
     }
 
     /// The point and the first derivative at `t` (inside the domain).
-    fn eval(&self, t: f64) -> (Point3, Vector3) {
+    pub(crate) fn eval(&self, t: f64) -> (Point3, Vector3) {
         match self {
             Self::Line(l) => (l.start() + l.direction() * t, l.direction()),
             Self::Arc(a) => {
@@ -220,14 +220,35 @@ impl Shape {
         }
     }
 
-    fn point(&self, t: f64) -> Point3 {
+    pub(crate) fn point(&self, t: f64) -> Point3 {
         self.eval(t).0
+    }
+
+    /// The point and the first derivative at `t`, which may lie beyond the domain: the
+    /// analytic curves continue along their own geometry and a spline extends its end pieces.
+    pub(crate) fn eval_extended(&self, t: f64) -> (Point3, Vector3) {
+        match self {
+            Self::Nurbs(n) => {
+                let d = n.eval_mapped(n.evaluation_parameter(t), 1);
+                (
+                    Point3::new(d[0][0], d[0][1], d[0][2]),
+                    Vector3::new(d[1][0], d[1][1], d[1][2]),
+                )
+            }
+            _ => self.eval(t),
+        }
+    }
+
+    /// The parameter of the point of the curve itself nearest `p`: wrapped into the domain
+    /// on a closed curve, the nearer end beyond an open curve's ends.
+    pub(crate) fn nearest_param(&self, p: Point3) -> f64 {
+        self.settle(self.param_of(p))
     }
 
     /// The parameter of the point of the curve nearest `p` (for a pick beyond an open
     /// arc's ends, the signed offset from the nearer end; for a line, the unclamped
     /// projection).
-    fn param_of(&self, p: Point3) -> f64 {
+    pub(crate) fn param_of(&self, p: Point3) -> f64 {
         match self {
             Self::Line(l) => {
                 let d = l.direction();
