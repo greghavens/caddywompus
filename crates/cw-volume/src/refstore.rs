@@ -1,4 +1,4 @@
-//! `refstore`: `NaVF::AvkRefStore` — the reference store of one model and the custom-SDF
+//! `refstore`: `AvkRefStore` — the reference store of one model and the custom-SDF
 //! callback registry (sections 10.1/10.2).
 //!
 //! `registerCustomSDFCallback(id, callback)` registers a client-implemented SDF provider
@@ -95,7 +95,7 @@ impl std::fmt::Debug for Entry {
     }
 }
 
-/// `NaVF::AvkRefStore`: the reference store of one model. Registration is per model (per
+/// `AvkRefStore`: the reference store of one model. Registration is per model (per
 /// reference store), not global.
 #[derive(Clone, Debug, Default)]
 pub struct AvkRefStore {
