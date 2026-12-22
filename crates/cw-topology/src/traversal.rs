@@ -7,7 +7,7 @@
 //! edge; for a non-manifold edge with more than two co-edges the first other
 //! co-edge is returned (which one Fusion returns is unconfirmed, see
 //! `UNCERTAIN.md`). `adjacent_faces` collects the faces next to a face across
-//! its edges (the full adjacency; the kernel's tangentially-connected-faces
+//! its edges (the full adjacency; the public tangentially-connected-faces
 //! query is the smooth subset). `connected_faces` floods the adjacency from a
 //! seed face.
 
