@@ -11,11 +11,9 @@
 //! values below its minimum; the kernel's own limits (radius ≤ 1e8 cm and
 //! friends) are applied at build time.
 //!
-//! A shape input stores the caller's vectors **by reference** (§5.2): the
-//! input keeps the objects the caller passed, so mutating a direction after
-//! assigning it changes what the input carries. This crate's model keeps the
-//! values; the by-reference aliasing behaviour is an implementation-layer
-//! detail (UNCERTAIN pin).
+//! A shape input keeps the values the caller assigned (§5.2); in this crate
+//! a direction is a value, so changing the caller's copy after assigning it
+//! does not change the input: assign the new value to change it.
 //!
 //! The primitive cages are model choices of this crate, not settled spec:
 //! box and quadball are the boundary grid of their control lattice (a hollow
@@ -1027,16 +1025,15 @@ const KERNEL_RADIUS_MAX: f64 = 1e8;
 /// The status text of a refused primitive (this crate's wording).
 pub const KERNEL_REFUSAL_TEXT: &str = "the primitive could not be built within the kernel limits";
 
-/// The refusal a kernel validator produces (§5.3): `addByShapeInput` fails
-/// with code 3 carrying a status text and nothing is created. The kernel's
-/// outcome code (1 accepted, 22 below minimum, 21 above maximum, 6 refused
-/// symmetry) is not carried past the API layer.
+/// with code 3 carrying a status text and nothing is created, whichever
+/// limit refused the input (a value below its minimum, above its maximum,
+/// or a symmetry the shape cannot have).
 fn kernel_refusal() -> TsplineError {
     TsplineError::status(KERNEL_REFUSAL_TEXT)
 }
 
-/// The plane kernel checks (§5.3): the symmetry/count rules first (outcome
-/// 22), then the 1,024 cap (outcome 21). A size that is not finite cannot be
+/// The plane kernel checks (§5.3): the symmetry/count minimums first,
+/// then the 1,024 cap. A size that is not finite cannot be
 /// built and is refused here too (this crate's rule).
 fn kernel_limits_plane(input: &PlaneInput) -> Result<(), TsplineError> {
     if (input.base.is_x_symmetric && input.x_face_count < 2)
@@ -1055,9 +1052,9 @@ fn kernel_limits_plane(input: &PlaneInput) -> Result<(), TsplineError> {
     Ok(())
 }
 
-/// The box kernel checks (§5.3): a zero count (22) or a count above 128
-/// (21). A size that is not finite cannot be built and is refused too (this
-/// crate's rule; UNCERTAIN-16 records the reference behaviour as open).
+/// The box kernel checks (§5.3): a zero count or a count above 128. A size
+/// that is not finite cannot be built and is refused too (this
+/// crate's rule).
 fn kernel_limits_box(input: &BoxInput) -> Result<(), TsplineError> {
     if input.x_face_count == 0
         || input.y_face_count == 0
@@ -1076,7 +1073,7 @@ fn kernel_limits_box(input: &BoxInput) -> Result<(), TsplineError> {
 
 /// The shared revolved-shape count caps (§5.3): without circular symmetry
 /// each count must be ≤ 256; with it, each count ≤ 64 and
-/// `symmetricFaceCount` ≤ 16 (and `symmetricFaceCount` 0 is outcome 22).
+/// `symmetricFaceCount` ≤ 16 (and `symmetricFaceCount` 0 is below the minimum).
 fn revolved_count_caps(
     counts: [u32; 2],
     circular: bool,
@@ -1096,7 +1093,7 @@ fn revolved_count_caps(
 }
 
 /// The cylinder kernel checks (§5.3), in order: the radius and height bounds
-/// (22/21), the count minimums (22), the mirror rules (22/6), then the caps.
+/// the count minimums, the mirror rules, then the caps.
 /// With circular symmetry on the API sends the mirror flags as false, so the
 /// mirror rules cannot fire and the circular caps apply.
 fn kernel_limits_cylinder(input: &CylinderInput) -> Result<(), TsplineError> {
@@ -1132,8 +1129,8 @@ fn kernel_limits_cylinder(input: &CylinderInput) -> Result<(), TsplineError> {
     )
 }
 
-/// The sphere kernel checks (§5.3), in order: the radius bounds (22/21), the
-/// count minimums (22), the mirror rules (22/6 — Z symmetry has no extra
+/// The sphere kernel checks (§5.3), in order: the radius bounds, the
+/// count minimums, the mirror rules (Z symmetry has no extra
 /// check), then the caps as for the cylinder.
 fn kernel_limits_sphere(input: &SphereInput) -> Result<(), TsplineError> {
     if input.radius < KERNEL_RADIUS_MIN {
@@ -1161,8 +1158,8 @@ fn kernel_limits_sphere(input: &SphereInput) -> Result<(), TsplineError> {
     )
 }
 
-/// The quadball kernel checks (§5.3): the radius bounds (22/21) and the
-/// face-count bounds (0 is 22, above 32 is 21).
+/// The quadball kernel checks (§5.3): the radius bounds and the
+/// face-count bounds (at least 1, at most 32).
 fn kernel_limits_quadball(input: &QuadballInput) -> Result<(), TsplineError> {
     if input.radius < KERNEL_RADIUS_MIN {
         return Err(kernel_refusal());
@@ -1176,9 +1173,9 @@ fn kernel_limits_quadball(input: &QuadballInput) -> Result<(), TsplineError> {
     Ok(())
 }
 
-/// The torus kernel checks (§5.3), in order: the radius bounds (22/21 — both
-/// radii are checked), the count minimums (22), the mirror rules (22; X and
-/// Y with **majorFaceCount** not a multiple of 4 is outcome 6 — the API
+/// The torus kernel checks (§5.3), in order: the radius bounds (both
+/// radii are checked), the count minimums, the mirror rules (X and
+/// Y with **majorFaceCount** not a multiple of 4 is refused — the API
 /// checked `minorFaceCount`, §5.3 consequences), then the caps.
 fn kernel_limits_torus(input: &TorusInput) -> Result<(), TsplineError> {
     if input.minor_radius < KERNEL_RADIUS_MIN || input.major_radius < KERNEL_RADIUS_MIN {
@@ -1515,8 +1512,7 @@ fn build_sphere_cage(input: &SphereInput) -> Cage {
 /// wrapped in both directions (genus 1). The origin is the centre; the axis
 /// is local +Z; the ring centre circle of radius `majorRadius` lies in the
 /// local X-Y plane and the tube radius is `minorRadius`. A `minorRadius ≥
-/// majorRadius` is **not** refused anywhere (§5.1): the cage self-intersects
-/// (UNCERTAIN-16).
+/// majorRadius` is **not** refused anywhere (§5.1): the cage self-intersects.
 fn build_torus_cage(input: &TorusInput) -> Cage {
     let major = around(
         input.major_face_count,
@@ -1958,8 +1954,7 @@ impl TsplineBodies {
 
     /// `addByTSMDescription` (§5.1): creates a body from in-memory TSM text.
     /// A null text is code 3; a parse failure is code 3 — the reader refuses
-    /// anything whose first seven bytes are not the version tag (kernel
-    /// outcome 6).
+    /// anything whose first seven bytes are not the version tag.
     pub fn add_by_tsm_description(
         &mut self,
         tsm_description: Option<&str>,
