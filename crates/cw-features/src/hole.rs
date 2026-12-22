@@ -185,11 +185,9 @@ pub fn redefine_hole_clearance_info(
     state.tap_type = HoleTapType::Clearance;
     state.clearance = Some(info);
 
-    // The edit re-executes with its own undo label (§1.6: after the gate, the
-    // setter rebuilds an input from the feature, applies the change to it and
-    // re-executes it as an edit request with its own undo label). The exact label
-    // text is a capture item (UNCERTAIN.md, CF-23).
-    component.record_undo_label("redefine hole clearance info");
+    // The edit re-executes as one request whose undo label means "make this a
+    // clearance hole" (distinct from the label of the `setToClearanceHole` setter).
+    component.record_undo_label("Make clearance hole");
     Ok(true)
 }
 
