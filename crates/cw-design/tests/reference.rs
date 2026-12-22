@@ -800,7 +800,10 @@ fn f3d_export_uses_only_private_records_in_the_current_grammar() {
     for t in design.types() {
         assert_ne!(t.id.to_string(), cw_f3d::meta::BASE_ENTITY_TYPE);
     }
-    let roots: Vec<Vec<u8>> = design.roots().map(|r| r.header.root_name.to_vec()).collect();
+    let roots: Vec<Vec<u8>> = design
+        .roots()
+        .map(|r| r.header.root_name.to_vec())
+        .collect();
     assert_eq!(roots, [b"CaddywompusDesign".to_vec()]);
     assert!(design.records().all(|r| r.section.is_none()));
     let refs = design.blob_references();
