@@ -262,7 +262,7 @@ impl Container {
                     e.into()
                 }
             })?;
-        let mut bytes = vec![0u8; HEADER_SIZE];
+        let mut bytes = [0u8; HEADER_SIZE];
         layout::encode_header(
             &Header {
                 format_version: FORMAT_VERSION,
@@ -514,7 +514,7 @@ impl Container {
         addition.extend_from_slice(&record);
         // The header hint moves last, and only after the append is synced: a crash before
         // it lands leaves the previous head valid and the partial tail ignored.
-        let mut header_bytes = vec![0u8; HEADER_SIZE];
+        let mut header_bytes = [0u8; HEADER_SIZE];
         layout::encode_header(
             &Header {
                 format_version: FORMAT_VERSION,
@@ -794,7 +794,7 @@ impl Container {
         commit.hash = digest;
         commit.end = commit.offset + record.len() as u64;
         let addition = record;
-        let mut header_bytes = vec![0u8; HEADER_SIZE];
+        let mut header_bytes = [0u8; HEADER_SIZE];
         layout::encode_header(
             &Header {
                 format_version: FORMAT_VERSION,
@@ -913,7 +913,10 @@ impl Container {
             commit_count: 1,
             flags: 0,
         };
-        layout::encode_header(&header, &mut bytes[..HEADER_SIZE]);
+        let block = bytes
+            .first_chunk_mut::<HEADER_SIZE>()
+            .ok_or(Error::Truncated("header"))?;
+        layout::encode_header(&header, block);
         // Validate the replacement before renaming it over the original.
         let _validated = layout::parse_header_core(&bytes)?;
         let (_, commits) = layout::open_chain(&bytes, commit.offset)?;
