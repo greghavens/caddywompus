@@ -1070,6 +1070,7 @@ mod tests {
         ));
     }
 
+    #[test]
     fn canonical_uuid_forms() {
         let want = Some("035d3711-1234-5678-9abc-def012345678".to_owned());
         for form in [
@@ -1092,7 +1093,6 @@ mod tests {
         }
     }
 
-    #[test]
     #[test]
     fn capacity_for_clamps_before_overflow() {
         // A count decoded from an 8-byte wire entry is bounded by the stream, but the
