@@ -669,6 +669,17 @@ pub fn add_move(comp: &mut Component, input: &MoveFeatureInput) -> Result<Featur
 /// only. In a direct design the real helper first sorts the input into faces
 /// and features and runs a face-tweak step before the move (compute
 /// layer — not modelled at this layer, `UNCERTAIN.md`).
+/// The bodies among move entities (§3.5: the removed-body check reads them).
+fn entity_bodies(entities: &[MoveEntity]) -> Vec<BodyId> {
+    entities
+        .iter()
+        .filter_map(|entity| match entity {
+            MoveEntity::BRepBody(body) => Some(*body),
+            MoveEntity::BRepFace(_) => None,
+        })
+        .collect()
+}
+
 fn create_move(comp: &mut Component, input: &MoveFeatureInput) -> Result<FeatureId, FeatureError> {
     // §4.2: `add` fails with code 3 when `inputEntities` is empty.
     if input.input_entities.is_empty() {
@@ -678,6 +689,8 @@ fn create_move(comp: &mut Component, input: &MoveFeatureInput) -> Result<Feature
     }
     // The `createInput2` same-kind rule (BRepBody or BRepFace, not both).
     validate_move_entity_kinds(&input.input_entities)?;
+    // §3.5: a body an active Remove has removed is absent (code 3).
+    comp.check_body_inputs(&entity_bodies(&input.input_entities))?;
     // The move type comes from the last `defineAs*` call; with none the model
     // fails (the request's initial value is FreeMove — capture item,
     // `UNCERTAIN.md`).
@@ -977,6 +990,7 @@ impl<'a> MoveFeature<'a> {
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
         validate_move_entity_kinds(&entities)?;
+        comp.check_body_inputs(&entity_bodies(&entities))?;
         if let Some(s) = comp.move_state_mut(feature) {
             s.set_input_entities(entities);
         }
@@ -1611,5 +1625,37 @@ mod tests {
             .to_owned();
         assert!(features.item_by_name(&name).is_some());
         assert!(features.item(2).is_err());
+    }
+
+    #[test]
+    fn a_body_a_remove_has_removed_is_refused() {
+        // §3.5: a body an active Remove has removed is absent from the end
+        // of the Remove onward: add and the gated setter refuse it (code 3);
+        // rolled back before the Remove it can be moved again.
+        let mut comp = Component::new();
+        let gone = BodyId::new(9);
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(gone)),
+        )
+        .unwrap();
+        let mut input = MoveFeatures::create_input2(vec![
+            MoveEntity::BRepBody(BodyId::new(1)),
+            MoveEntity::BRepBody(gone),
+        ]);
+        input.define_as_free_move(MoveTransform::identity());
+        let err = add_move(&mut comp, &input).unwrap_err();
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+
+        let mut ok = MoveFeatures::create_input2(vec![MoveEntity::BRepBody(BodyId::new(1))]);
+        ok.define_as_free_move(MoveTransform::identity());
+        let id = add_move(&mut comp, &ok).unwrap();
+        comp.roll_to(id).unwrap();
+        let err = MoveFeature::set_input_entities(&mut comp, id, vec![MoveEntity::BRepBody(gone)])
+            .unwrap_err();
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+
+        comp.roll_to(remove).unwrap();
+        assert!(add_move(&mut comp, &input).is_ok());
     }
 }
