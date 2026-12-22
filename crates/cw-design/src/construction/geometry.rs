@@ -1700,7 +1700,7 @@ mod tests {
         let f = PlaneFrame::from_normal([1.0, 2.0, 3.0], [1.0, 1.0, 0.0]).unwrap();
         let m = f.as_transform();
         assert!(is_rigid(&m));
-        let inv = rigid_inverse(&m);
+        let inv = crate::matrix::inverse(&m).unwrap();
         assert!(close(transform_point(&inv, [1.0, 2.0, 3.0]), [0.0; 3]));
         let back = PlaneFrame::from_transform(&m).unwrap();
         assert!(same_plane(&back, &f, 1e-12));
