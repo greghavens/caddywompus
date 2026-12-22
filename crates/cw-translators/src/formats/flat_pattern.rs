@@ -167,7 +167,7 @@ pub fn project_to_xy(c: &Curve3D) -> Option<Curve3D> {
             let cps: Vec<Point3> = n.control_points().iter().map(|q| flat(*q)).collect();
             let nc = match n.weights() {
                 Some(w) => {
-                    NurbsCurve3::create_rational(&cps, n.degree(), n.knots(), w, false).ok()?
+                    NurbsCurve3::create_rational(&cps, n.degree(), n.knots(), &w, false).ok()?
                 }
                 None => {
                     NurbsCurve3::create_non_rational(&cps, n.degree(), n.knots(), false).ok()?
