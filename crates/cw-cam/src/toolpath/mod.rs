@@ -4,7 +4,7 @@
 //! The generators produce valid, collision-free-by-construction paths over the stock and the
 //! selected contours (facing rasters, contour offsets, pocket offset rings, drill cycles,
 //! Z-level roughing and finishing, turning passes, jet profiles, probe touches). They are not
-//! the original's toolpath kernels: the API observables (a toolpath exists, its moves, feeds,
+//! production-grade toolpath kernels: the API observables (a toolpath exists, its moves, feeds,
 //! distances and times, validity) follow from them.
 
 pub mod generate;

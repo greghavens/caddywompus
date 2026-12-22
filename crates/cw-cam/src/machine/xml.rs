@@ -103,7 +103,7 @@ fn angle_factor(u: &str) -> Option<f64> {
     Some(match u {
         "rad" => 1.0,
         "deg" => std::f64::consts::PI / 180.0,
-        // As the original: gradians are scaled by 0.9 without a conversion to radians.
+        // Gradians are scaled by 0.9 without a conversion to radians.
         "grad" => 0.9,
         "rpm" => std::f64::consts::TAU,
         _ => return None,

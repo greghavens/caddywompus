@@ -1,6 +1,6 @@
 //! The simulation stream processing chain: mode checks, controller state, cutter radius
 //! compensation, turning-thread spindle handling, tool insertion, the kinematic solver, motion
-//! recording and issue collection, in the original's stage order.
+//! recording and issue collection, in the specified stage order.
 //!
 //! Events that never reach the text stream (TCP and tilted-work-plane changes, compensation,
 //! retract to limit, tool changes) travel as [`Event`] variants next to the stream records.

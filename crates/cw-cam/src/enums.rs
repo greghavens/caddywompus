@@ -130,7 +130,7 @@ cam_enum! {
     SetupSheetFormats {
         /// HTML sheet.
         HTMLFormat = 0,
-        /// Excel workbook (Windows only in the original).
+        /// Excel workbook (written on Windows only).
         ExcelFormat = 1,
     }
 }
