@@ -8,6 +8,7 @@
 
 pub mod camera;
 pub mod commands;
+pub mod documents;
 pub mod error;
 pub mod events;
 pub mod ids;
