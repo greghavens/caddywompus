@@ -138,6 +138,23 @@ pub(crate) fn vertex(timeline: &Timeline, p: [f64; 3]) -> VertexRef {
         .unwrap_or_else(|| panic!("no vertex at {p:?}"))
 }
 
+/// The vertex at `p` on whichever body of `timeline` has it.
+pub(crate) fn vertex_anywhere(timeline: &Timeline, p: [f64; 3]) -> VertexRef {
+    timeline
+        .bodies()
+        .iter()
+        .find_map(|body| {
+            body.vertices().into_iter().find(|&v| {
+                body.vertex_point(v).is_some_and(|q| {
+                    (q.x - p[0]).abs() < 1e-9
+                        && (q.y - p[1]).abs() < 1e-9
+                        && (q.z - p[2]).abs() < 1e-9
+                })
+            })
+        })
+        .unwrap_or_else(|| panic!("no vertex at {p:?}"))
+}
+
 /// A body key no design uses: references on it never resolve, which is what the tests of
 /// input members that do not reach compute need.
 const NO_BODY: BodyKey = BodyKey {
