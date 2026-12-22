@@ -107,6 +107,11 @@ impl BRepBody {
         }
     }
 
+    /// True when the face in topology slot `slot` is double-sided.
+    pub(crate) fn slot_is_double_sided(&self, slot: FaceId) -> bool {
+        self.double_sided.contains(&slot)
+    }
+
     /// True when the face is double-sided: a sheet face both of whose sides bound
     /// material (`createFaceFromPlanarWires` results and the zero-height box).
     #[must_use]
