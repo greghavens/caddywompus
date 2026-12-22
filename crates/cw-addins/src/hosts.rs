@@ -8,7 +8,8 @@
 //! * **Python** calls `run(context)` with the context as a `dict`; a raised exception is
 //!   written to the console as a script error and the run fails, so the program never
 //!   counts as running and never receives `stop`. A successful script with auto-terminate
-//!   set ends at once.
+//!   set ends at once. A raising `stop` is written to the console too, yet the host's stop
+//!   still reports success and the program is unloaded.
 //! * **TypeScript** refuses to run a program whose transpile reported an error; otherwise
 //!   it evaluates the main module, then `stop()` is called for add-ins when they stop.
 //! * **C++** needs an exported `run`; a missing export unloads the module and fails. A
@@ -304,7 +305,10 @@ impl InterpretedHost {
                 loaded.module.stop(&argument, &loaded.runtime)
             });
             if let Err(failure) = outcome {
-                result = false;
+                // A raising Python `stop` is only reported: the host's stop still succeeds.
+                if self.environment.program.host_type != HostType::Python {
+                    result = false;
+                }
                 self.report_failure(&failure);
             }
         }
