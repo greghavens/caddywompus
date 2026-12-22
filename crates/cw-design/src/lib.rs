@@ -11,6 +11,7 @@
 
 pub mod assembly;
 pub mod components;
+pub mod construction;
 pub mod csv;
 pub mod design;
 pub mod document;
