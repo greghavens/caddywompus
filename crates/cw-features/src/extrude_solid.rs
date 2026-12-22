@@ -327,7 +327,7 @@ fn cap_planes(
     };
     let end_of = |tool: &SideTool| -> Result<Plane, FeatureError> {
         match &tool.end_plane {
-            Some(p) => Ok(p.clone()),
+            Some(p) => Ok(*p),
             None => Plane::create(origin + tool.dir * tool.reach, tool.dir)
                 .map_err(|_| failed("a cap plane failed")),
         }
