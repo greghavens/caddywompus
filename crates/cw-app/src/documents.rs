@@ -680,7 +680,8 @@ mod tests {
     }
 
     fn edit(d: &mut OpenDocument) {
-        d.design_mut().add_user_parameter("p", &cw_design::ValueSpec::Real(1.0), "cm", "").unwrap();
+        let name = format!("len{}", d.design().user_parameters().len());
+        d.design_mut().add_user_parameter(&name, &cw_design::ValueInput::Real(1.0), "cm", "").unwrap();
     }
 
     #[test]
@@ -775,7 +776,7 @@ mod tests {
         assert!(docs.get(b).is_none());
         let (c, _) = docs.open(&path).unwrap();
         let c_doc = docs.get(c).unwrap();
-        assert!(c_doc.design().user_parameter_by_name(Some("p")).unwrap().is_some());
+        assert!(c_doc.design().user_parameter_by_name(Some("len0")).unwrap().is_some());
         assert_eq!(c_doc.doc.versions().unwrap().len(), 2);
     }
 
@@ -815,10 +816,10 @@ mod tests {
         let d = docs.get_mut(a).unwrap();
         let mark = d.mark();
         edit(d);
-        d.design_mut().add_user_parameter("q", &cw_design::ValueSpec::Real(2.0), "cm", "").unwrap();
+        d.design_mut().add_user_parameter("len_q", &cw_design::ValueInput::Real(2.0), "cm", "").unwrap();
         d.commit_since(mark, "Two parameters");
         // An edit outside a command is a step of its own.
-        d.design_mut().add_user_parameter("r", &cw_design::ValueSpec::Real(3.0), "cm", "").unwrap();
+        d.design_mut().add_user_parameter("len_r", &cw_design::ValueInput::Real(3.0), "cm", "").unwrap();
         assert_eq!(d.design().user_parameters().len(), 3);
         assert!(d.undo().unwrap());
         assert_eq!(d.design().user_parameters().len(), 2);
@@ -832,18 +833,18 @@ mod tests {
         assert_eq!(d.undo_label().as_deref(), Some("Two parameters"));
         // New work clears redo.
         let m = d.mark();
-        d.design_mut().add_user_parameter("s", &cw_design::ValueSpec::Real(4.0), "cm", "").unwrap();
+        d.design_mut().add_user_parameter("len_s", &cw_design::ValueInput::Real(4.0), "cm", "").unwrap();
         d.commit_since(m, "One more");
         assert!(!d.redo().unwrap());
         // A preview rolled back leaves nothing.
         let m = d.mark();
-        edit_named(d, "t");
+        edit_named(d, "len_t");
         d.rollback_to(m);
         assert_eq!(d.design().user_parameters().len(), 3);
     }
 
     fn edit_named(d: &mut OpenDocument, name: &str) {
-        d.design_mut().add_user_parameter(name, &cw_design::ValueSpec::Real(1.0), "cm", "").unwrap();
+        d.design_mut().add_user_parameter(name, &cw_design::ValueInput::Real(1.0), "cm", "").unwrap();
     }
 
     #[test]
