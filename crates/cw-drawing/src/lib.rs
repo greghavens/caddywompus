@@ -17,6 +17,7 @@ pub mod drawing;
 pub mod enums;
 pub mod error;
 pub mod geometry2d;
+pub mod image;
 pub mod model;
 pub mod palette;
 pub mod pdf;
