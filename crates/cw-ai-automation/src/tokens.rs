@@ -265,7 +265,11 @@ pub const BUFFER_EXPANSIONS: [(&str, &str); 5] = [
 ];
 
 /// The map fields of a Create `object` whose string values name buffers (§4.2).
-pub const MAP_FIELDS: [&str; 3] = ["edgeRadiusMap", "edgeVariableRadiusMap", "edgeChordLengthMap"];
+pub const MAP_FIELDS: [&str; 3] = [
+    "edgeRadiusMap",
+    "edgeVariableRadiusMap",
+    "edgeChordLengthMap",
+];
 
 /// The error object of a buffer that is too large to expand (§4.2).
 fn too_many(name: &str, field: &str, count: usize) -> Value {
