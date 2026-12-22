@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{samples, short};
 use cw_c3d::Container;
-use cw_f3d::{F3dDocument, SaveOptions};
+use cw_f3d::{F3dDocument, SaveOptions, SaveStamp};
 
 static SCRATCH: AtomicUsize = AtomicUsize::new(0);
 
@@ -42,7 +42,10 @@ fn round_trip(c3d_path: &Path, f3d_bytes: &[u8]) -> Result<(), String> {
     cw_f3d::to_c3d(c3d_path, &doc, "cw-f3d round trip").map_err(|e| e.to_string())?;
     let rebuilt = cw_f3d::from_c3d(c3d_path).map_err(|e| e.to_string())?;
     let saved = rebuilt
-        .save(&SaveOptions::default())
+        .save(&SaveOptions {
+            stamp: SaveStamp::Kept,
+            reencode: false,
+        })
         .map_err(|e| e.to_string())?;
     match first_difference(f3d_bytes, &saved) {
         None => Ok(()),
@@ -77,7 +80,10 @@ fn history_round_trip(c3d_path: &Path, f3d_bytes: &[u8]) -> Result<(), String> {
     // The rebuilt document from the grown history still round-trips byte identically.
     let rebuilt = cw_f3d::from_c3d(c3d_path).map_err(|e| e.to_string())?;
     let saved = rebuilt
-        .save(&SaveOptions::default())
+        .save(&SaveOptions {
+            stamp: SaveStamp::Kept,
+            reencode: false,
+        })
         .map_err(|e| e.to_string())?;
     match first_difference(f3d_bytes, &saved) {
         None => Ok(()),
