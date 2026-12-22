@@ -2,11 +2,11 @@
 	"version":	"0.2.0",
 	"configurations":	[{
 			"name":	"Attach to the running program",
-			"type":	"debugpy",
+			"type":	"python",
 			"request":	"attach",
 			"pathMappings":	[{
-					"localRoot":	"${workspaceFolder}",
-					"remoteRoot":	"${workspaceFolder}"
+					"localRoot":	"${workspaceRoot}",
+					"remoteRoot":	"${workspaceRoot}"
 				}],
 			"osx":	{
 				"filePath":	"${file}"
