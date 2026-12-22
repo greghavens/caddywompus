@@ -210,13 +210,16 @@ fn eval_layout(
         };
         let ek: Vec<f64> = (-(p as isize)..=(l + p) as isize).map(tau).collect();
         let count = l + p;
+        // A periodic layout left with fewer points than knots (a trim inside the period)
+        // reads zero tuples where no point is stored.
         let eh: Vec<Homogeneous> = (0..count)
             .map(|k| {
-                if l == 0 {
-                    hw[0]
+                let i = if l == 0 {
+                    0
                 } else {
-                    hw[(k as isize - p as isize).rem_euclid(l as isize) as usize]
-                }
+                    (k as isize - p as isize).rem_euclid(l as isize) as usize
+                };
+                hw.get(i).copied().unwrap_or([0.0; 4])
             })
             .collect();
         (ek, eh)
