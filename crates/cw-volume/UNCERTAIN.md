@@ -1,257 +1,125 @@
 # Unconfirmed behavior in cw-volume
 
-Each item below is the choice the crate makes where the original's behaviour is not
-settled. Each is pinned by a test that states what to compare against Fusion; the five items
-resolved in the 2026-12-21 wave (3, 7, 11, 14, 15) run their pins as active regressions of
-the documented divergences, and the remaining items keep a test marked
-`#[ignore = "needs differential confirmation"]`. Numbers refer to the UNCERTAIN register of
-the volumetric feature map (section 12) where an item exists there.
+Each item below is a choice the crate makes where Fusion's behaviour is not yet confirmed, or
+where a known difference from Fusion is kept on purpose for now. Each is pinned by a test named
+below. Items 3, 7, 11, 14 and 15 run their pins as active regressions of the documented
+behaviour; the others keep a test marked `#[ignore = "needs differential confirmation"]` that
+says what to compare against Fusion.
 
-1. **U-54 — order of `allPossibleNodeTypes`.** The membership is settled (53 registry ids, 44
-   visible after removing the nine hidden ones), but the order is the native registry's
-   iteration order (the map layouts recorded in the registry). The crate returns the static
-   registration order. Isolated in `registry::all_possible_node_types`; test
-   `uncertain_node_type_order`.
-   **Checked (2026-12-21): the mechanism is settled; the exact sequence stands
-   open.** The registry's map layouts, the lookup structure and the per-node
-   registration record contents are recorded in the registry.
-   `allPossibleNodeTypes` iterates the collection the lookup returns (the
-   traversal and record layout recorded in the registry). The exact sequence is
-   runtime-only; membership (44 visible names) stays settled. The pin stands.
-2. **U-55 — full ordered pin tuples and per-property ranges.** The registry table in the spec
-   gives value types and input kinds only where the reference text says so; for the operator,
-   `SmoothMinimum`, Combine/Split and channel-node pins the value type is inferred from the node
-   name suffix and the input kind is not recorded. The crate infers those value types from the
-   name suffix inside the `PinDecl` table (no separate marker field) and records the input kinds
-   as declared. Isolated in `registry.rs`; test `uncertain_full_pin_tuples`.
-   **Checked (2026-12-21): the tuples are runtime-only; the inferred names
-   stand.** The registration record contents are known, but the pin tuples are built at run
-   time, so the ordered tuples cannot be listed without running Fusion. The names
-   "sdf_a"/"sdf_b" do not come from the original, so the crate's SmoothMinimum pin names are
-   a local convention. The pin stands.
-3. **U-59 — formula engine gaps.** Binary minus and its precedence, associativity of `^`,
-   whitespace and error handling, the seeding of the one- and two-argument `rnd` generator, and
-   the variable names of `FunctionBinaryVectorScalar` (`t` is the scalar pin name). The crate
-   parses binary minus at the `+` precedence level left-associative, makes `^` right-associative,
-   and seeds the argument-taking `rnd` from the first generator. Isolated in `formula.rs`; test
-   `uncertain_formula_gaps`.
-   **Resolved (2026-12-21):** all six gaps settle. Operator precedence: `^` → prec 0,
-   `*`/`/`/`%` → prec 1, `+`/`-` → prec 2 — binary minus shares `+` precedence; the crate
-   matches. Grouping is LEFT-associative for every operator including `^`; the crate's
-   binary minus matches, but the crate's `^` is right-associative — divergence: `2^3^2` is 64
-   on the host, 512 in the crate. A 0-operand operator node is accepted without error. The
-   tokenizer skips whitespace silently (matches the crate); the parser silently skips an
-   unterminated `(`. `"1 +"`: no parse-time error — the trailing operator is silently
-   dropped; too-few/too-many operand errors are raised only on a test-harness route, not in
-   production. The crate's parse-time `Err` is a local design; the host surfaces the failure
-   at eval-time (harness) or silently (production) — divergence. `rnd` (registered as
-   "rnd"): 0 args → 53-bit uniform [0,1) from a runtime-seeded generator (non-reproducible
-   across runs); 1 arg → uniform [min(x,0), max(x,0)]; 2+ args → `(hi−lo)·u + lo` (the same
-   formula as the crate's `lo + u*(hi−lo)`); the seeding is runtime-only and the crate's
-   system random device matches in spirit. Variable names: `FunctionBinaryVectorScalar` is
-   registered with the signature string "f(xyz, t)" — the crate's `t` binding matches, and
-   the node's documentation names 'x', 'y' and 'z' as the 3 components of the input. The
-   registered function name set matches the crate's `Function::from_name` exactly — atan,
-   atan2, exp, log, sqrt, pow, abs, floor, ceil, round, isnan, min, max, mod, rnd, sum,
-   product, norm, norm2, sin, cos, tan, sinh, cosh, tanh, acos, asin, clamp, select, plus
-   constants pi/pi2/e and the single-char aliases "S"=sum / "P"=product; there is no `sign`
-   function. The pin is un-ignored with the crate-value assertions kept as active
-   regressions of the documented divergences.
-4. **U-62 — control-point interpolator maths.** Empty map 0, ends clamp, the left point's
-   interpolator is used, and a Hermite segment form with zero end slopes exist (settled); which of
-   Cubic and Smooth uses the Hermite form, each one's tangent rule, and Nearest's tie at the
-   midpoint are open. The crate uses the Hermite form for Cubic and Smooth with neighbour
-   difference tangents, and nearest-ties-to-left. Isolated in `properties::cpmap_eval`; test
-   `uncertain_interpolator_maths`.
-   **Checked (2026-12-21): the segment evaluator is settled; the per-type maths
-   stands open.** The AVK core graph library's control-point-map segment evaluator is shared
-   with other callers. Structure: empty map → 0.0; clamp at both ends (x ≤ first key → first
-   value; x ≥ last key → last value); the selection rule supplies the evaluation. The
-   original names the cubic, smooth, linear and nearest interpolation kinds and reports an
-   unsupported kind, but the per-kind maths is not determined, so the tangent rules, the
-   Cubic/Smooth Hermite assignment and Nearest's midpoint tie remain open. The pin stands.
-5. **U-84 — defaults and formulas of the remaining nodes.** The noise, falloff, sine-wave,
-   coordinate-mapper, smooth-minimum, function, operator and referenced-geometry nodes have no
-   settled defaults or formulas (the five SDF primitives do). The crate implements reference
-   maths for each and flags them in `eval/`; tests `uncertain_node_maths`.
-   **Checked (2026-12-21): four node families settled, all diverging from the
-   crate's reference maths; the rest stands open.** Perlin: the original is gradient noise —
-   the per-octave cell, corner and gradient construction recorded in the
-   registry, trilinearly interpolated with a cubic fade (3t^2−2t^3), octave weight
-   (2·persistence)^i, output amplitude·sum; defaults: amplitude 1,
-   stride (0.5,0.5,0.5), fractal depth 1, persistence 0.35, seed 0 (the seed default is not
-   confirmed). The crate runs value noise with a quintic fade, weight persistence^d,
-   frequency 2^d/stride and defaults stride 1, persistence 0.5. Voronoi: the original gathers
-   jittered feature points from the cell neighbourhood and selects the n-th smallest
-   distance (FNumber = distance to the n-th closest feature point), Euclidean mode returns
-   the raw distance, Manhattan mode returns the raw L1 sum, octave weight (2p)^i, output amplitude·sum of
-   distances with no range mapping; persistence default 0.35. The crate maps the
-   distance onto [-1, 1] via 1 − 2·min(1, dist/cell), reads FNumber as features per axis
-   (cell side Stride/2^d/FNumber) and defaults persistence 0.5. SmoothMinimum: the original's
-   smoothing kind follows the `type` property (six kinds; a non-matching string falls back to
-   the first kind); the original evaluates f(±a, ±b, tol) with an int sign taken from
-   `maximum` (result = sign·f(sign·a, sign·b, tol) — a smooth-max via negation, not a clamp)
-   and requires tolerance ≥ 0 with a resolvable type; tolerance default 0.05. The maths of
-   each of the six kinds is not determined. The crate ignores the kind and clamps r at `maximum`. SineWave: the original computes
-   amplitude·sin(2π·(dot(direction, p) − shift)/wavelength) with the stored direction used
-   raw (no normalisation) and the `cosine` property never consumed on the evaluate path;
-   a validity gate makes a zero wavelength or zero-length direction
-   evaluate to nothing; the crate normalises the direction, applies +shift and switches to
-   cos — with the pin's unit direction and shift 0 the values agree. Open: the maths of
-   the six smooth-min kinds, SphereUVW, TransformCoords, FalloffMapping and
-   BinaryOperatorScalar (not determined); ReferencedGeometrySDF
-   resolves its references in the geometry kernel, outside this crate. The pin stands.
-6. **U-56/U-84 — per-node property usability.** What makes a node's own properties unusable in
-   `node_has_good_inputs` (outcome 22) is per node type and open; the crate treats every stored
-   property value as usable. Isolated in `graph::has_good_inputs`; test
-   `uncertain_property_usability`.
-   **Checked (2026-12-21):** the original does gate on per-node property usability.
-   The input check gates on the property usability check; if that check fails it throws
-   code 22 (the bad-property outcome), and a second path throws code 24 when an input UUID
-   is absent from the graph. So outcome 22 is real and per node type (each node type has its
-   own usability rule); each node type's rule is not determined, and the exact 22 message
-   literal is not pinned. The crate's always-usable stance simplifies this gate; the pin
-   stands.
-7. **U-66 — level-set formula link.** The portable level-set formula is settled
-   (`max(1 − clamp(lattice_density,0,1) − clamp(lattice_cellshape,0,1), B)` with a lattice, B =
-   `boundary_sdf` plus texture cell shape × texture density when textured); open is whether
-   `evaluateLevelSet` evaluates exactly this formula and whether the shader-only surface-pattern
-   term is reachable. The crate evaluates the portable formula; test
-   `uncertain_level_set_formula`.
-   **Resolved (2026-12-21):** the original `evaluateLevelSet` does not inline the formula. It
-   evaluates the volume's boundary field per point. Rejections: a null model gives code 2
-   with a model validation diagnostic; a failed boundary-field evaluation gives code 3 with
-   the graph-evaluation diagnostic; a missing evaluator gives code 2 with an evaluator
-   validation diagnostic; a valid field becomes a scalar sample. The boundary field is built
-   from the volume's boundary_sdf / lattice_cellshape / lattice_density channels. The
-   portable formula is built only by the export path; the feature map's row-66 link from
-   `evaluateLevelSet` to the export formula is wrong — no such link exists. The crate
-   hardcodes the formula, which is a reimplementation-level equivalence assumption; whether
-   the boundary field's kernel evaluation produces the same values is not determined. The pin is un-ignored with the formula
-   assertions kept as active regressions.
-8. **U-52/U-52b — custom SDF callback frame and scheduling.** The coordinate frame passed to the
-   callback, whether evaluation or rendering is clipped to the reported box, how downstream
-   evaluation uses the box the adapter reads, what happens when the callback throws, and the call
-   count/order/batching/threading are open. The crate forwards the callback value unchanged and
-   tolerates concurrent calls; test `uncertain_callback_frame`.
-   **Checked (2026-12-21): the callback shape is settled; frame, clipping, throw
-   behaviour and scheduling stand open.** A registered custom SDF carries a box callback
-   `()→SDFBBox` plus an SDF callback `(double,double,double)→double`, and the node reference
-   reads and writes that callback pair. Callbacks receive bare (x, y, z)
-   triples; the coordinate frame, whether evaluation or rendering is clipped to the reported
-   box, the throw behaviour and the call count/order/batching/threading are kernel-side and
-   runtime-only. The pin stands.
-9. **U-81 — transform-reference occurrence semantics.** When evaluation picks up an occurrence
-   move, and what happens if the occurrence is deleted, are open; the crate reads the occurrence's
-   current transform at evaluation time. Isolated in `model`; test `uncertain_transform_reference`.
-   **Checked (2026-12-21): the pickup mechanism is settled; the eval-time behaviour
-   stands open.** Transforms are picked up at the design-capture recompute boundary, not at
-   evaluation: the recompute revalidates the transform references: an empty path gives
-   false; a dead path leaf resolves to a nil UUID; and the recompute ends on a notification
-   (a compute failure surfaces its diagnostics); with no volumetric model the original
-   reports a no-model diagnostic. Each transform reference tracks its occurrence, and a
-   reference UUID maps to an object path (missing → empty path). Setting a transform
-   reference fails a null model ref with a transform-ref diagnostic and throws code 3 on a
-   request error; the AVK core graph library propagates the change. Deletion therefore drops the ref to nil/empty at the next recompute; what
-   evaluation does with a nil ref — and the exact timing of move pickup relative to a given
-   evaluation — is runtime-only. The pin stands.
-10. **U-63 — odd `beams` length.** An odd `beams` length is not rejected by an explicit check;
-    the crate accepts it (pairs are read left to right, the trailing index unpaired). Isolated in
+1. **Order of `allPossibleNodeTypes`.** Membership is settled: 53 node ids, 44 visible after the
+   nine hidden ones are removed. The crate returns its static registration order. Open check:
+   list `allPossibleNodeTypes` in Fusion and compare the order. Isolated in
+   `registry::all_possible_node_types`; test `uncertain_node_type_order`.
+2. **Full ordered pin tuples.** For the operator, `SmoothMinimum`, Combine/Split and channel
+   nodes the crate infers each pin's value type from the node name suffix inside the `PinDecl`
+   table and records the input kinds as declared. The `SmoothMinimum` pin names
+   `"sdf_a"`/`"sdf_b"` are the crate's own. Open check: read each node's input and output pins
+   (name, value type, input kind, in order) in Fusion and compare. Isolated in `registry.rs`;
+   test `uncertain_full_pin_tuples`.
+3. **Formula engine.** The crate's grammar: `^` binds tightest, then `*` `/` `%`, then `+` and
+   binary `-` (same level, left-associative). Known differences from Fusion, kept as active
+   regressions: Fusion groups `^` left-associatively (`2^3^2` is 64 there, 512 in the crate);
+   Fusion gives no error for a trailing operator (`"1 +"` evaluates as `1`) or an unterminated
+   `(`, where the crate rejects the formula when it is parsed. Matching behaviour: whitespace is
+   ignored; `rnd()` returns a uniform value in [0, 1) that differs between runs, `rnd(x)` a
+   uniform value between 0 and `x`, `rnd(lo, hi)` the value `lo + u·(hi − lo)`; the function
+   names accepted are exactly those of `Function::from_name` (there is no `sign`), with
+   `S`/`P` as aliases of `sum`/`product`; `FunctionBinaryVectorScalar` binds `x`, `y`, `z` and
+   `t`. Isolated in `formula.rs`; test `uncertain_formula_gaps`.
+4. **Control-point interpolator maths.** Settled: an empty map gives 0, values clamp to the first
+   and last keys outside the key range, and the left point's interpolation kind is used between
+   two keys. The crate uses a Hermite segment with neighbour-difference tangents for Cubic and
+   Smooth, and Nearest ties go to the left point. Open check: sample Cubic, Smooth and Nearest
+   maps between keys in Fusion (including the midpoint) and compare. Isolated in
+   `properties::cpmap_eval`; test `uncertain_interpolator_maths`.
+5. **Defaults and formulas of the noise and shaping nodes.** The crate implements its own maths
+   for the noise, falloff, sine-wave, coordinate-mapper, smooth-minimum, function, operator and
+   referenced-geometry nodes (the five SDF primitives are settled). Known differences:
+   - Perlin: Fusion's node is gradient noise with a cubic fade (3t² − 2t³), octave weight
+     (2·persistence)^i and output amplitude·sum, defaults amplitude 1, stride (0.5, 0.5, 0.5),
+     fractal depth 1, persistence 0.35 (seed default 0 unconfirmed). The crate runs value noise
+     with a quintic fade, weight persistence^d, frequency 2^d/stride, stride 1 and persistence
+     0.5.
+   - Voronoi: in Fusion `FNumber` selects the distance to the n-th closest feature point;
+     Euclidean mode gives the raw distance, Manhattan the raw L1 distance; octave weight
+     (2p)^i; output amplitude·sum of distances with no range mapping; persistence default 0.35.
+     The crate maps the distance onto [−1, 1] via 1 − 2·min(1, dist/cell), reads `FNumber` as
+     features per axis and defaults persistence 0.5.
+   - SmoothMinimum: in Fusion the `type` property picks one of six smoothing kinds (an unknown
+     name picks the first), `maximum` turns the node into a smooth maximum (the negated smooth
+     minimum of the negated inputs), a negative tolerance is rejected, and the tolerance default
+     is 0.05. The crate ignores the kind and clamps the result at `maximum`.
+   - SineWave: Fusion gives amplitude·sin(2π·(dot(direction, p) − shift)/wavelength) with the
+     direction used as stored (not normalised), ignores the `cosine` property, and gives no
+     value for a zero wavelength or zero-length direction. The crate normalises the direction,
+     adds the shift and switches to cosine when asked; with a unit direction and shift 0 the
+     values agree.
+   Open checks: the maths of the six smoothing kinds, SphereUVW, TransformCoords,
+   FalloffMapping and BinaryOperatorScalar; ReferencedGeometrySDF needs the geometry crates.
+   Test `uncertain_node_maths`.
+6. **Per-node property usability.** Settled: Fusion reports code 22 when a node's own
+   properties are not usable, with a rule that differs per node type, and code 24 when a
+   connected input id is not in the graph. The crate treats every stored property value as
+   usable. Open check: for each node type, find property values Fusion reports as code 22.
+   Isolated in `graph::has_good_inputs`; test `uncertain_property_usability`.
+7. **Level-set formula.** The crate evaluates the portable level-set formula
+   `max(1 − clamp(lattice_density,0,1) − clamp(lattice_cellshape,0,1), B)` with a lattice (B =
+   `boundary_sdf`, plus texture cell shape × texture density when textured). Settled outcomes of
+   `evaluateLevelSet`: no model gives code 2, a missing evaluator code 2, a field that fails to
+   evaluate code 3, otherwise a scalar sample of the volume's boundary field (from the
+   boundary_sdf, lattice_cellshape and lattice_density channels). Open check: whether Fusion's
+   sampled values equal the portable formula's. Test `uncertain_level_set_formula` (active).
+8. **Custom SDF callbacks.** Settled: a custom SDF is registered with a bounding-box callback
+   `() → SDFBBox` and a distance callback `(x, y, z) → double` receiving bare coordinates. The
+   crate passes the callback value through unchanged and allows concurrent calls. Open checks:
+   the coordinate frame of the points passed, whether evaluation or display is clipped to the
+   reported box, what happens when a callback throws, and the call count, order, batching and
+   threading. Test `uncertain_callback_frame`.
+9. **Transform-reference timing.** Settled: an occurrence move is picked up when the design
+   recomputes, not when a field is evaluated; after the occurrence is deleted the reference is
+   empty from the next recompute on; setting a transform reference with no volumetric model
+   fails, and a failed request gives code 3. The crate reads the occurrence's current transform
+   at evaluation time. Open check: what evaluation returns for an emptied reference, and whether
+   a move is visible to an evaluation made before the next recompute. Isolated in `model`; test
+   `uncertain_transform_reference`.
+10. **Odd `beams` length.** Fusion does not reject an odd `beams` length. The crate accepts it,
+    reads pairs left to right and leaves the trailing index unpaired. Open check: build a beam
+    network with an odd index list in Fusion and compare the beams drawn. Isolated in
     `properties::BeamNetwork` validation; test `uncertain_odd_beams`.
-    **Checked (2026-12-21):** `BeamNetworkData`'s stored record and its storage checks are
-    known. The original has no explicit odd-length rejection, and the stored segments are
-    consistent with left-to-right pair reading where a trailing odd index is left unpaired.
-    Where the pairs are consumed is not determined, so the exact trailing-index behaviour is
-    not directly shown; the pin stands.
-11. **U-86 — zero-length `primaryAxis` code.** Whether `setPlaneSampling` with a zero-length
-    `primaryAxis` reports the core code 100 from `isPerpendicularTo` or its own code 3 is open;
-    the crate propagates the core error (code 100). Isolated in `sampler::set_plane_sampling`;
-    test `uncertain_plane_sampling_zero_axis`.
-    **Resolved (2026-12-21): code 100 propagates unwrapped.**
-    `setPlaneSampling` normalises a copy of the axis, so a zero-length copy stays
-    zero-length. The guards pass a zero-length axis. The perpendicularity test
-    (`isPerpendicularTo`, core layer) throws code 100 with the zero-length-vector diagnostic
-    for either zero-length vector, and nothing catches it — the exception escapes
-    `setPlaneSampling`. The host's code-3 non-orthogonal-axis error is only reached for
-    non-zero non-perpendicular axes. The crate's `ZeroLengthPerpendicularTest` (code 100) matches; the pin is un-ignored.
-12. **U-64b — NaN or overflowing `elementSize`.** A NaN `elementSize` is not refused by the
-    `≤ 0` check; the huge count passes it and the point allocation fails. The crate
-    saturates the quotient and fails the allocation with code 2; the observable original result is
-    open. Isolated in `sampler::set_bounding_box_sampling`; test `uncertain_nan_element_size`.
-    **Mechanism settled (2026-12-21); the original's surfaced code stands open.**
-    `setBoundingBoxSampling`: the `elementSize ≤ 0` test is false for NaN; the fill ends
-    in an escaping allocation exception that the function does not catch. The crate's code-2
-    allocation failure (POINT_BUDGET + checked product) is a local model with no original
-    counterpart; how the host reports an escaping exception that is not a validation
-    exception (code 1, UnexpectedError, by its API model) is runtime-only. The pin stands; the same mechanism applies to
-    `setPlaneSampling`.
-13. **Output-node identity.** The built-in output nodes are instances of the hidden channel node
-    types (`ScalarChannel`/`VectorChannel`/`ColorChannel`, section 13); their names in `GraphNodes` and
-    the exact channel-descriptor mapping of each output type are not settled. The crate names
-    output nodes `"output:<TypeName>"` and maps descriptors per section 10.3; test
-    `uncertain_output_node_names`.
-    **Mapping half resolved (2026-12-21); name half stands.** `outputNode`
-    maps the ordinal to a channel descriptor: primary 0→boundary_sdf, 1→lattice_density, 2→color, 3→lattice_cellmapping, 4→voltex_density,
-    5→voltex_cellmapping; cell graph 1/6→lattice_cellshape, 4/7→voltex_cellshape — the cell
-    graph also accepts ordinals 1/4, which the crate rejects (its cell graph creates only
-    6/7; the feature map's "primary 0–5, cell 6–7" matches the crate, not the original's
-    acceptance). Outside the set → null without an exception; missing channel node → code 2
-    with a node validation diagnostic. Each descriptor carries a kind tag ("density" =
-    scalar, "lattice_coords" = vector); the cell-mapping names are stored truncated. The
-    scalar/vector/colour split matches the kind tags and the output-channel types
-    (boundary/lat-density/tex-density/cell channels → ScalarChannel, color → ColorChannel,
-    lat/tex coords → VectorChannel; the cell graph has no boundary, colour or coordinate
-    outputs). Name half open: a node's name in Fusion is the optional "name" property,
-    `outputNode` never assigns one, and no built-in output-node name is known — whether
-    graph initialisation names the channel nodes is runtime-only; the crate's `"output:<TypeName>"` naming is a local convention with no
-    original counterpart.
-14. **canEvaluateGraph for model type 3.** The original checks every channel node for
-    `VolFieldModelType::TexturedLattice` and no required-channel presence test runs; the feature
-    map only describes the lattice (type 1) and textured (type 2) sets. The crate checks every
-    channel node for type 3. Isolated in `graph::can_evaluate_graph`; test
-    `uncertain_can_evaluate_textured_lattice`.
-    **Resolved (2026-12-21):** `canEvaluateGraph` resolves each channel node's channel
-    descriptor. Type 1 scans the lattice set {lattice_density,
-    lattice_cellmapping, lattice_cellshape}, type 2 the voltex set {voltex_density,
-    voltex_cellmapping, voltex_cellshape}; descriptors outside the set are skipped, and a hit
-    must give `Outcome::ok` with a non-null payload. Type 3 has no filter — every channel node
-    must give `Outcome::ok` alone. Any other model type stops at the first channel node; an
-    empty channel-node list returns true. There is no presence test anywhere: a
-    required channel with no channel node is never checked, so types 1/2 can return true where
-    the crate reports `ChannelNotPresent`, and extra channel nodes are skipped by both.
-    Resolving a channel's field reference gives outcome 6 when it is not found and code 9 for
-    an out-of-range entry. The crate's type-3 walk matches the original's type-3 behaviour; the
-    pin is un-ignored with the settled `MissingRequiredInput` assertion kept as an active
-    regression.
-15. **Plane SDF formula.** `PlaneSDF` defaults (origin (0,0,0), normal (0,0,1)) are settled but
-    its evaluation formula is not recorded. The crate uses the signed plane distance
-    `dot(p − origin, normal/|normal|)`. Isolated in `eval::sdf`; test `uncertain_plane_sdf`.
-    **Resolved (2026-12-21):** the evaluator is a plain dot product with no
-    normalization anywhere: `d = (p.x − origin.x)·normal.x + (p.y − origin.y)·normal.y + (p.z − origin.z)·normal.z`.
-    A non-unit normal is stored and used as-is. The crate normalizes, so it
-    matches the original only for unit normals: for a non-unit normal the original returns the
-    raw dot product (e.g. normal (0,2,0) gives 10 where the crate gives 5) and for a
-    zero-length normal the original returns 0 where the crate returns NaN. The pin's test values
-    use unit normals, so they hold under both conventions; the divergence assertions below are
-    active regressions of the documented crate convention.
-16. **Boundary SDF source.** The feature map settles that the level-set formula reads a
-    `boundary_sdf` channel but not what fills it when nothing is connected to the BoundarySDF
-    output node (the boundary body's own SDF would need the geometry crates). The crate fails
-    such evaluations with code 3; tests `uncertain_boundary_sdf_source` (the structural half,
-    in `model`) and `uncertain_boundary_sdf_source_evaluation` (the level-set half, in
-    `sampler`).
-    **Checked (2026-12-21):** Fusion does wire a geometry reference into the
-    `boundary_sdf` channel, so the channel is not necessarily empty when the BoundarySDF output
-    node is unconnected. Setting the boundary body stores it as a geometry reference and
-    wires that reference to the channel. The boundary body is also fed to the model as a
-    reference (object path + transform), and a `ReferencedGeometrySDF` node type is
-    registered with reference-geometry and source/target-transform properties. The sampling
-    evidence is item 7's evaluation: `evaluateLevelSet` evaluates the boundary field per
-    point, and that boundary field is built from the volume's boundary_sdf channel; the
-    portable level-set formula is built only for export and is not the sampling path. Still
-    not settled: which model updates re-run the wiring is not determined, so whether the
-    boundary body auto-fills the channel when the BoundarySDF output node is unconnected is
-    unconfirmed; and the body's own SDF
-    is computed in the geometry kernel, outside this crate's evidence base. The crate's code-3
-    failure stays the documented stand-in; both pins stand (the automatic-fill trigger stays
-    OPEN).
+11. **Zero-length `primaryAxis`.** Settled: `setPlaneSampling` with a zero-length
+    `primaryAxis` fails with code 100 (zero-length vector); a non-zero axis that is not
+    perpendicular gives code 3. The crate's `ZeroLengthPerpendicularTest` (code 100) matches.
+    Test `uncertain_plane_sampling_zero_axis` (active).
+12. **NaN or overflowing `elementSize`.** Settled: a NaN `elementSize` passes the `≤ 0` check in
+    Fusion as in the crate, and sampling then fails because the point count cannot be
+    allocated. The crate fails with code 2 (its point budget). Open check: the error code Fusion
+    reports for this input, in `setBoundingBoxSampling` and `setPlaneSampling`. Test
+    `uncertain_nan_element_size`.
+13. **Output-node identity.** Settled mapping of `outputNode` ordinals to channels: primary graph
+    0 boundary_sdf, 1 lattice_density, 2 color, 3 lattice_cellmapping, 4 voltex_density,
+    5 voltex_cellmapping; cell graph 6 lattice_cellshape and 7 voltex_cellshape, and Fusion's
+    cell graph also accepts 1 and 4 for those two channels, which the crate rejects. An ordinal
+    outside the set gives null without an error; a missing channel node gives code 2. Density,
+    shape and SDF channels are scalar, colour is colour, coordinate channels are vector. Open:
+    Fusion gives the output nodes no name through `outputNode`; the crate's
+    `"output:<TypeName>"` names are its own convention. Test `uncertain_output_node_names`.
+14. **`canEvaluateGraph`.** Settled: for model type 1 only the lattice channels are checked and
+    for type 2 only the texture channels; each checked channel must evaluate successfully with a
+    value. Type 3 checks every channel node. An empty channel-node list gives true. Fusion does
+    not check that each required channel has a channel node, so types 1 and 2 can return true
+    where the crate reports `ChannelNotPresent`; extra channel nodes are ignored by both. A
+    channel whose field cannot be found gives outcome 6, an out-of-range entry code 9. The
+    crate's type-3 check matches. Isolated in `graph::can_evaluate_graph`; test
+    `uncertain_can_evaluate_textured_lattice` (active).
+15. **Plane SDF formula.** Settled: Fusion's plane distance is the raw dot product
+    `(p − origin)·normal` with no normalisation, so a normal (0, 2, 0) gives 10 where the crate
+    gives 5, and a zero normal gives 0 where the crate gives NaN. The crate normalises the
+    normal. Isolated in `eval::sdf`; test `uncertain_plane_sdf` (active).
+16. **Boundary SDF source.** Settled: setting the boundary body connects that body to the
+    `boundary_sdf` channel, so the channel need not be empty when the BoundarySDF output node is
+    unconnected; `ReferencedGeometrySDF` takes a reference geometry and source and target
+    transforms. The crate fails such evaluations with code 3. Open check: whether, after setting
+    the boundary body and leaving the BoundarySDF output unconnected, Fusion's level-set samples
+    follow the body. The body's own distance field needs the geometry crates. Tests
+    `uncertain_boundary_sdf_source` (in `model`) and
+    `uncertain_boundary_sdf_source_evaluation` (in `sampler`).
