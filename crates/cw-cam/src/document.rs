@@ -152,6 +152,8 @@ pub struct CamObject {
     pub sandvik_material_id: Option<String>,
     /// Stock material display text chosen through the Sandvik integration (setups).
     pub sandvik_material_text: Option<String>,
+    /// The print setting of an additive setup (a copy owned by the setup).
+    pub print_setting: Option<crate::additive::print_setting_doc::PrintSetting>,
 }
 
 /// Input of a new setup (`SetupInput`).
@@ -492,6 +494,7 @@ impl CamDocument {
                 nc_operations: Vec::new(),
                 sandvik_material_id: None,
                 sandvik_material_text: None,
+                print_setting: None,
             },
         );
         id
