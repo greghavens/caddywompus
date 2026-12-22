@@ -51,53 +51,53 @@ fn curve_factory_messages() {
     let o3 = Point3::ORIGIN;
     assert_eq!(
         Ellipse2D::create(p2(f64::NAN, 0.0), Vector2::X, 2.0, 1.0).unwrap_err(),
-        bad("invalid argument for center")
+        bad("argument center is invalid")
     );
     assert_eq!(
         Ellipse2D::create(o2, Vector2::ZERO, 2.0, 1.0).unwrap_err(),
-        bad("invalid argument for majorAxis")
+        bad("argument majorAxis is invalid")
     );
     assert_eq!(
         Ellipse2D::create(o2, Vector2::X, -2.0, 1.0).unwrap_err(),
-        bad("invalid argument for majorRadius")
+        bad("argument majorRadius is invalid")
     );
     assert_eq!(
         Ellipse2D::create(o2, Vector2::X, 2.0, 0.0).unwrap_err(),
-        bad("invalid argument for minorRadius")
+        bad("argument minorRadius is invalid")
     );
     assert_eq!(
         Ellipse3D::create(o3, Vector3::ZERO, Vector3::X, 2.0, 1.0).unwrap_err(),
-        bad("invalid argument for normal")
+        bad("argument normal is invalid")
     );
     assert_eq!(
         InfiniteLine3D::create(o3, Vector3::ZERO).unwrap_err(),
-        bad("invalid argument for direction")
+        bad("argument direction is invalid")
     );
     assert_eq!(
         Arc2D::create_by_center(p2(f64::NAN, 0.0), 1.0, 0.0, 1.0, false).unwrap_err(),
-        bad("invalid argument for center")
+        bad("argument center is invalid")
     );
     assert_eq!(
         Arc2D::create_by_three_points(o2, p2(1.0, 1.0), p2(2.0, 2.0)).unwrap_err(),
         bad(
-            "invalid argument for (startPoint, point, endPoint) or (center, radius, startAngle, endAngle, isClockwise)"
+            "arguments fit neither (startPoint, point, endPoint) nor (center, radius, startAngle, endAngle, isClockwise)"
         )
     );
     assert_eq!(
         Arc3D::create_by_center(o3, Vector3::Z, v3(1.0, 0.0, 1.0), 1.0, 0.0, 1.0).unwrap_err(),
-        bad("invalid argument for referenceVector")
+        bad("argument referenceVector is invalid")
     );
     let three = Arc3D::create_by_three_points(o3, o3, p3(1.0, 0.0, 0.0)).unwrap_err();
     assert_eq!(
         three,
         bad(
-            "invalid argument for (pointOne, pointTwo, pointThree) or (center, normal, referenceVector, radius, startAngle, endAngle)"
+            "arguments fit neither (pointOne, pointTwo, pointThree) nor (center, normal, referenceVector, radius, startAngle, endAngle)"
         )
     );
     let mut a = Arc3D::create_by_center(o3, Vector3::Z, Vector3::X, 1.0, 0.0, 1.0).unwrap();
     assert_eq!(
         a.set_axes(Vector3::ZERO, Vector3::X).unwrap_err(),
-        bad("Invalid argument for normal")
+        bad("argument normal is invalid for the arc axes")
     );
     assert!(a.set_axes(Vector3::X, Vector3::X).is_err());
     a.set_axes(Vector3::X, Vector3::Y).unwrap();
@@ -132,17 +132,17 @@ fn surface_factory_messages() {
     );
     assert_eq!(
         Cylinder::create(p3(f64::NAN, 0.0, 0.0), z, 1.0).unwrap_err(),
-        bad("invalid argument for origin")
+        bad("argument origin is invalid")
     );
     assert_eq!(
         Cylinder::create(o, Vector3::ZERO, 1.0).unwrap_err(),
-        bad("invalid argument for axis")
+        bad("argument axis is invalid")
     );
     let neg = Cylinder::create(o, z, -1.0).unwrap_err();
     assert_eq!(neg.code(), ErrorCode::InternalValidationError);
     assert_eq!(
         Torus::create(o, Vector3::ZERO, 3.0, 1.0).unwrap_err(),
-        bad("invalid argument for axisVector")
+        bad("argument axisVector is invalid")
     );
     assert_eq!(
         Torus::create(o, z, 3.0, 0.0).unwrap_err().code(),
@@ -150,7 +150,7 @@ fn surface_factory_messages() {
     );
     assert_eq!(
         EllipticalCylinder::create(o, z, Vector3::ZERO, 2.0, 1.0).unwrap_err(),
-        bad("invalid argument for majorAxis")
+        bad("argument majorAxis is invalid")
     );
     assert_eq!(
         EllipticalCylinder::create(o, z, x, -2.0, 1.0)
@@ -160,15 +160,15 @@ fn surface_factory_messages() {
     );
     assert_eq!(
         EllipticalCone::create(o, z, Vector3::ZERO, 2.0, 1.0, 0.3).unwrap_err(),
-        bad("invalid argument for majorAxisDirection")
+        bad("argument majorAxisDirection is invalid")
     );
     assert_eq!(
         EllipticalCone::create(o, z, x, -2.0, 1.0, 0.3).unwrap_err(),
-        bad("invalid argument for majorRadius")
+        bad("argument majorRadius is invalid")
     );
     assert_eq!(
         Sphere::create(o, -1.0).unwrap_err(),
-        bad("invalid argument for radius")
+        bad("argument radius is invalid")
     );
 }
 
@@ -781,16 +781,16 @@ fn polylines() {
     assert!(chain.point_at(1.0).unwrap().distance_to(p2(1.0, 0.0)) < 1e-12);
     assert!((chain.first_derivative(0.0).unwrap() - Vector2::X).length() < 1e-15);
 
-    // Validation: fewer than two points is `invalid argument for points` (create) and
-    // `invalid argument for value` (the setter, which leaves the polyline unchanged).
+    // Validation: fewer than two points is `argument points is invalid` (create) and
+    // `argument value is invalid` (the setter, which leaves the polyline unchanged).
     assert_eq!(
         Polyline3D::create(vec![p3(0.0, 0.0, 0.0)]).unwrap_err(),
-        bad("invalid argument for points")
+        bad("argument points is invalid")
     );
     let mut pl2 = Polyline2D::create(vec![p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0, 1.0)]).unwrap();
     assert_eq!(
         pl2.set_points(vec![p2(5.0, 5.0)]).unwrap_err(),
-        bad("invalid argument for value")
+        bad("argument value is invalid")
     );
     assert_eq!(pl2.point_count(), 3);
     assert!(pl2.set_points(vec![p2(0.0, 0.0), p2(2.0, 0.0)]).is_ok());
@@ -819,7 +819,7 @@ fn polylines() {
             Some(count) => assert_eq!(r.unwrap(), count, "{coords:?}"),
             None => assert_eq!(
                 r.unwrap_err(),
-                bad("invalid argument for pointCoordinates"),
+                bad("argument pointCoordinates is invalid"),
                 "{coords:?}"
             ),
         }
