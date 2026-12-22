@@ -4,10 +4,6 @@
 //! document. Members without an API-side check are plain public fields; members with checks
 //! have setters that return the error of the spec (code 3) or, where the spec says the write
 //! is refused without error text, `Ok(false)`.
-//!
-//! Defaults the spec leaves to the engine and the templates (colours, unit and precision
-//! tokens, the line-width and text-height group tables, standard names) are our own choice and
-//! are listed in `UNCERTAIN.md`.
 
 use crate::enums::{
     ArrowheadTypes, CropViewOutlineTypes, CustomLineWidthMillimeterTypes, DelimiterTypes,
@@ -20,7 +16,7 @@ use crate::error::{DrawingError, DrawingResult, rejected_value};
 use crate::units::{DIMENSION_UNIT_TOKENS, UnitContext, unit_token};
 
 /// An RGBA colour, 0-255 per channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Color {
     /// Red.
     pub r: u8,
@@ -50,7 +46,7 @@ impl Default for Color {
 }
 
 /// Width, colour and line type of one kind of line.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LineAppearance {
     /// Line-weight category.
     pub width: LineWidthTypes,
@@ -87,13 +83,13 @@ pub fn line_width_group_mm(group: LineWidthGroupTypes) -> Option<[f64; 3]> {
 }
 
 /// Line-width settings (§8.4).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LineWidthSettings {
-    group: LineWidthGroupTypes,
-    custom: [CustomLineWidthMillimeterTypes; 3],
+    pub(crate) group: LineWidthGroupTypes,
+    pub(crate) custom: [CustomLineWidthMillimeterTypes; 3],
     /// Whether line weights are shown.
     pub is_line_width_displayed: bool,
-    line_type_scale: f64,
+    pub(crate) line_type_scale: f64,
 }
 
 impl Default for LineWidthSettings {
@@ -214,13 +210,13 @@ pub fn text_height_group(
 }
 
 /// Text settings (§8.5).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextSettings {
     /// Document font name (not validated).
     pub font: String,
-    group: TextHeightGroupTypes,
-    custom: [f64; 3],
-    standard: DrawingStandardTypes,
+    pub(crate) group: TextHeightGroupTypes,
+    pub(crate) custom: [f64; 3],
+    pub(crate) standard: DrawingStandardTypes,
 }
 
 impl TextSettings {
@@ -324,15 +320,15 @@ fn refused(member: &str) -> DrawingError {
 }
 
 /// Primary or alternate linear unit display (§8.3).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UnitSettingParameters {
-    units: String,
-    format: LinearUnitFormatTypes,
-    linear_precision: String,
-    linear_tolerance_precision: String,
-    display_leading_zeros: bool,
-    display_trailing_zeros: bool,
-    display_unit_abbreviation: bool,
+    pub(crate) units: String,
+    pub(crate) format: LinearUnitFormatTypes,
+    pub(crate) linear_precision: String,
+    pub(crate) linear_tolerance_precision: String,
+    pub(crate) display_leading_zeros: bool,
+    pub(crate) display_trailing_zeros: bool,
+    pub(crate) display_unit_abbreviation: bool,
 }
 
 impl UnitSettingParameters {
@@ -594,7 +590,7 @@ fn format_fraction(value: f64, binary_places: usize) -> String {
 }
 
 /// Unit settings (§8.3).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UnitSettings {
     /// Primary linear units: the document dimension unit.
     pub unit_setting: UnitSettingParameters,
@@ -602,9 +598,9 @@ pub struct UnitSettings {
     pub alternate_unit_setting: UnitSettingParameters,
     /// Whether alternate units are shown on dimensions.
     pub is_alternate_units_displayed: bool,
-    angular_precision: String,
-    mass: String,
-    mass_precision: String,
+    pub(crate) angular_precision: String,
+    pub(crate) mass: String,
+    pub(crate) mass_precision: String,
 }
 
 impl UnitSettings {
@@ -681,10 +677,10 @@ impl UnitSettings {
 // ---------------------------------------------------------------------------------------
 
 /// Names of the annotation standards in use (§8.2).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DrawingStandardsSettings {
-    standard: DrawingStandardTypes,
-    welding: String,
+    pub(crate) standard: DrawingStandardTypes,
+    pub(crate) welding: String,
 }
 
 impl DrawingStandardsSettings {
@@ -770,7 +766,7 @@ impl DrawingStandardsSettings {
 // ---------------------------------------------------------------------------------------
 
 /// Dimension appearance (§8.6).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DimensionSettings {
     /// Dimension lines.
     pub all_dimension: LineAppearance,
@@ -778,7 +774,7 @@ pub struct DimensionSettings {
     pub edge_extension: LineAppearance,
     /// Dimension terminators.
     pub all_dimension_arrowhead: ArrowheadTypes,
-    gap_distance: f64,
+    pub(crate) gap_distance: f64,
 }
 
 impl DimensionSettings {
@@ -799,7 +795,7 @@ impl DimensionSettings {
 }
 
 /// Label appearance (§8.6).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct LabelSettings {
     pub bend_id_color: Color,
@@ -810,7 +806,7 @@ pub struct LabelSettings {
 }
 
 /// Note appearance (§8.6).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct NoteSettings {
     pub bend_note: LineAppearance,
@@ -822,7 +818,7 @@ pub struct NoteSettings {
 }
 
 /// Sketch appearance (§8.6).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct SketchSettings {
     pub drawing_sketch: LineAppearance,
@@ -830,7 +826,7 @@ pub struct SketchSettings {
 }
 
 /// Annotation settings (§8.6).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct AnnotationSettings {
     pub dimension_settings: DimensionSettings,
@@ -840,7 +836,7 @@ pub struct AnnotationSettings {
 }
 
 /// Line appearance of view geometry (§8.7).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct ViewSettings {
     pub visible_outer_line: LineAppearance,
@@ -858,8 +854,8 @@ pub struct ViewSettings {
     pub crop_view_outline_type: CropViewOutlineTypes,
     /// Width unused.
     pub section_line: LineAppearance,
-    display_section_line: bool,
-    standard: DrawingStandardTypes,
+    pub(crate) display_section_line: bool,
+    pub(crate) standard: DrawingStandardTypes,
 }
 
 impl ViewSettings {
@@ -907,7 +903,7 @@ impl ViewSettings {
 
 /// Automatic center-mark options (document defaults, §8.8; also the per-view and preference
 /// shape of §6.8 and §11).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct CenterMarkOptions {
     pub is_applied_to_holes: bool,
@@ -952,7 +948,7 @@ impl CenterMarkOptions {
 }
 
 /// Automatic center-line options.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct CenterLineOptions {
     pub is_applied_to_holes: bool,
@@ -981,7 +977,7 @@ impl CenterLineOptions {
 }
 
 /// Defaults for new views of one model kind (§8.8).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DrawingViewOptions {
     /// Display style.
     pub style: DrawingViewStyleTypes,
@@ -991,7 +987,7 @@ pub struct DrawingViewOptions {
     pub is_show_interference_edges: bool,
     /// Thread edges.
     pub is_show_thread_edges: bool,
-    auto_center_mark: CenterMarkOptions,
+    pub(crate) auto_center_mark: CenterMarkOptions,
     /// Automatic center lines.
     pub auto_center_line_options: CenterLineOptions,
     /// Bend extents (flat-pattern settings only).
@@ -1050,7 +1046,7 @@ impl DrawingViewOptions {
 }
 
 /// Defaults for new views per model kind (§8.8).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct DrawingViewSettings {
     pub assembly_drawing_view_settings: DrawingViewOptions,
@@ -1075,7 +1071,7 @@ impl Default for DrawingViewSettings {
 }
 
 /// Hatch appearance (§8.9).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct HatchSettings {
     pub line_width: LineWidthTypes,
@@ -1083,15 +1079,15 @@ pub struct HatchSettings {
 }
 
 /// Symbol appearance (§8.9).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SymbolSettings {
     /// Line weight.
     pub line_width: LineWidthTypes,
     /// Colour.
     pub color: Color,
-    edge_majority: MajorityListTypes,
-    surface_majority: MajorityListTypes,
-    standard: DrawingStandardTypes,
+    pub(crate) edge_majority: MajorityListTypes,
+    pub(crate) surface_majority: MajorityListTypes,
+    pub(crate) standard: DrawingStandardTypes,
 }
 
 impl SymbolSettings {
@@ -1138,7 +1134,7 @@ impl SymbolSettings {
 }
 
 /// General table appearance (§8.9).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct GeneralTableSettings {
     pub custom_table: LineAppearance,
@@ -1155,7 +1151,7 @@ pub struct GeneralTableSettings {
 }
 
 /// Parts-list appearance (§8.9).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct PartsListSettings {
     pub line_width: LineWidthTypes,
@@ -1165,7 +1161,7 @@ pub struct PartsListSettings {
 }
 
 /// Table settings (§8.9).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct TableSettings {
     pub general_table_settings: GeneralTableSettings,
@@ -1173,10 +1169,10 @@ pub struct TableSettings {
 }
 
 /// Revision-history settings (§8.9).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RevisionHistorySettings {
-    revision_scope: String,
-    numbering: String,
+    pub(crate) revision_scope: String,
+    pub(crate) numbering: String,
 }
 
 impl Default for RevisionHistorySettings {
@@ -1246,11 +1242,11 @@ impl RevisionHistorySettings {
 }
 
 /// The document-wide sheet-border style (§9.6).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SheetBorder {
     /// Border line type.
     pub line_type: LineTypes,
-    line_width: f64,
+    pub(crate) line_width: f64,
     /// Border colour.
     pub color: Color,
 }
@@ -1291,12 +1287,12 @@ impl SheetBorder {
 }
 
 /// The root of the settings tree (§8.1).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct DocumentSettings {
-    standard: DrawingStandardTypes,
-    units: DrawingUnitTypes,
-    projection_direction: String,
+    pub(crate) standard: DrawingStandardTypes,
+    pub(crate) units: DrawingUnitTypes,
+    pub(crate) projection_direction: String,
     pub delimiter: DelimiterTypes,
     pub line_width_settings: LineWidthSettings,
     pub view_settings: ViewSettings,
