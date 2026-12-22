@@ -26,6 +26,7 @@
 
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
+use std::rc::Rc;
 
 use cw_brep::{BRepBody, BRepBodyDefinition, BRepEdgeDefinition, BRepVertexDefinition};
 use cw_geom::{Arc3D, Circle3D, Curve3D, Cylinder, Line3D, Plane, Surface};
@@ -737,6 +738,8 @@ pub struct SheetBody {
     /// The placement of the root piece in model space.
     pub(crate) frame: Frame,
     pub(crate) next_bend: u32,
+    /// A body given by its faces rather than a flat region (a lofted flange).
+    explicit: Option<Rc<ExplicitSolid>>,
     built: Option<Built>,
 }
 
@@ -764,6 +767,23 @@ impl SheetBody {
             root: 0,
             frame,
             next_bend: 0,
+            explicit: None,
+            built: None,
+        }
+    }
+
+    /// A body given by its faces (a lofted flange). It has no flat region, so the
+    /// operations that work on the flat region (edge flanges on its edges, unfolds, flat
+    /// patterns) find nothing to work on.
+    pub(crate) fn from_solid(key: BodyKey, thickness: f64, solid: ExplicitSolid) -> Self {
+        Self {
+            key,
+            thickness,
+            pieces: Vec::new(),
+            root: 0,
+            frame: Frame::IDENTITY,
+            next_bend: 0,
+            explicit: Some(Rc::new(solid)),
             built: None,
         }
     }
@@ -798,7 +818,10 @@ impl SheetBody {
     /// Generates the solid if it is not current.
     pub(crate) fn build(&mut self) -> Result<(), BuildError> {
         if self.built.is_none() {
-            self.built = Some(generate(self)?);
+            self.built = Some(match &self.explicit {
+                Some(solid) => generate_explicit(self, solid)?,
+                None => generate(self)?,
+            });
         }
         Ok(())
     }
@@ -825,6 +848,9 @@ impl SheetBody {
     /// each bend.
     #[must_use]
     pub fn volume(&self) -> f64 {
+        if let Some(solid) = &self.explicit {
+            return solid.volume;
+        }
         let t = self.thickness;
         self.pieces
             .iter()
@@ -841,6 +867,9 @@ impl SheetBody {
     /// The flat area of the reference side (cm²).
     #[must_use]
     pub fn flat_area(&self) -> f64 {
+        if let Some(solid) = &self.explicit {
+            return solid.sheet_area;
+        }
         self.pieces
             .iter()
             .map(|piece| match piece {
@@ -1191,6 +1220,7 @@ impl SheetBody {
                     root,
                     frame: frames[root_old],
                     next_bend: self.next_bend,
+                    explicit: None,
                     built: None,
                 }
             })
@@ -1683,6 +1713,122 @@ fn arc(
         .map_err(|_| BuildError("an arc edge is not valid"))
 }
 
+// ---------------------------------------------------------------------------
+// Bodies given by their faces
+// ---------------------------------------------------------------------------
+
+/// One coedge of a face loop: the curve from `start` to `end` in loop order; `mid` is a
+/// point on the curve between them, which tells apart two curves joining the same points.
+#[derive(Clone, Debug)]
+pub(crate) struct LoopEdge {
+    pub(crate) kind: EdgeKind,
+    pub(crate) curve: Curve3D,
+    pub(crate) start: [f64; 3],
+    pub(crate) end: [f64; 3],
+    pub(crate) mid: [f64; 3],
+}
+
+/// A face given by its surface and boundary loops. Each loop runs counter-clockwise seen
+/// from outside the material.
+#[derive(Clone, Debug)]
+pub(crate) struct ExplicitFace {
+    pub(crate) kind: FaceKind,
+    pub(crate) surface: Surface,
+    /// Whether the face's outward normal is opposite to the surface's own normal.
+    pub(crate) reversed: bool,
+    /// The outward unit normal of a planar face.
+    pub(crate) normal: Option<[f64; 3]>,
+    pub(crate) area: f64,
+    pub(crate) loops: Vec<Vec<LoopEdge>>,
+}
+
+/// A solid given by its faces, with its volume and the area of its sheet surface.
+#[derive(Clone, Debug)]
+pub(crate) struct ExplicitSolid {
+    pub(crate) faces: Vec<ExplicitFace>,
+    pub(crate) volume: f64,
+    pub(crate) sheet_area: f64,
+}
+
+/// Whether a closed curve (start = end) runs the same way as `stored`: both circles or
+/// ellipses with normals on the same side.
+fn same_turn(stored: &Curve3D, curve: &Curve3D) -> bool {
+    let normal = |c: &Curve3D| match c {
+        Curve3D::Circle(c) => Some(c.normal()),
+        Curve3D::Ellipse(e) => Some(e.normal()),
+        Curve3D::Arc(a) => Some(a.normal()),
+        Curve3D::EllipticalArc(e) => Some(e.normal()),
+        _ => None,
+    };
+    match (normal(stored), normal(curve)) {
+        (Some(a), Some(b)) => a.dot(b) > 0.0,
+        _ => true,
+    }
+}
+
+/// Generates the solid of a body given by its faces.
+fn generate_explicit(body: &SheetBody, solid: &ExplicitSolid) -> Result<Built, BuildError> {
+    let mut g = Generator {
+        body,
+        frames: Vec::new(),
+        def: BRepBodyDefinition::create(),
+        vertex_defs: HashMap::new(),
+        vertices: Vec::new(),
+        edge_defs: HashMap::new(),
+        edges: Vec::new(),
+        faces: Vec::new(),
+        bbox: BoundingBox3::EMPTY,
+    };
+    let lump = g.def.lump_definitions().add();
+    let shell = lump.shell_definitions().add();
+    let face_defs = shell.face_definitions();
+    for face in &solid.faces {
+        let face_id = FaceId::new(g.faces.len() as u32);
+        let face_def = face_defs.add(face.surface.clone(), face.reversed);
+        g.faces.push(FaceInfo {
+            kind: face.kind,
+            pieces: Vec::new(),
+            area: face.area,
+            normal: face.normal,
+            surface: face.surface.clone(),
+        });
+        for lp in &face.loops {
+            let loop_def = face_def.loop_definitions().add();
+            for e in lp {
+                let (edge, idx) = g.edge(
+                    e.kind,
+                    e.curve.clone(),
+                    e.start,
+                    e.end,
+                    None,
+                    e.mid,
+                    face_id,
+                )?;
+                let stored = &g.edges[idx];
+                let along = if point_key(e.start) == point_key(e.end) {
+                    same_turn(&stored.curve, &e.curve)
+                } else {
+                    point_key(stored.start) == point_key(e.start)
+                };
+                loop_def.b_rep_co_edge_definitions().add(edge, !along);
+            }
+        }
+    }
+    let mut brep = g
+        .def
+        .create_body()
+        .ok_or(BuildError("the solid could not be assembled"))?;
+    brep.set_bounding_box(g.bbox);
+    Ok(Built {
+        brep,
+        faces: g.faces,
+        edges: g.edges,
+        vertices: g.vertices,
+        frames: Vec::new(),
+        bbox: g.bbox,
+    })
+}
+
 /// Generates the solid of `body`.
 fn generate(body: &SheetBody) -> Result<Built, BuildError> {
     let frames = body.placements()?;
@@ -2144,6 +2290,75 @@ mod tests {
         for e in body.edges() {
             assert_eq!(body.edge_faces(e).len(), 2, "{e:?}");
         }
+    }
+
+    /// A planar quad face through `corners` (counter-clockwise seen from outside).
+    fn quad(corners: [[f64; 3]; 4]) -> ExplicitFace {
+        let normal = unit3(cross3(
+            sub3(corners[1], corners[0]),
+            sub3(corners[3], corners[0]),
+        ));
+        let plane = Plane::create(p3(corners[0]), v3(normal)).unwrap();
+        let edges = (0..4)
+            .map(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                LoopEdge {
+                    kind: EdgeKind::ReferenceOutline,
+                    curve: line(a, b).unwrap(),
+                    start: a,
+                    end: b,
+                    mid: [
+                        (a[0] + b[0]) / 2.0,
+                        (a[1] + b[1]) / 2.0,
+                        (a[2] + b[2]) / 2.0,
+                    ],
+                }
+            })
+            .collect();
+        ExplicitFace {
+            kind: FaceKind::Reference,
+            surface: Surface::Plane(plane),
+            reversed: false,
+            normal: Some(normal),
+            area: 1.0,
+            loops: vec![edges],
+        }
+    }
+
+    #[test]
+    fn a_body_given_by_its_faces_is_a_closed_solid() {
+        let p = |x: f64, y: f64, z: f64| [x, y, z];
+        let faces = vec![
+            quad([p(0., 0., 0.), p(0., 1., 0.), p(1., 1., 0.), p(1., 0., 0.)]),
+            quad([p(0., 0., 1.), p(1., 0., 1.), p(1., 1., 1.), p(0., 1., 1.)]),
+            quad([p(0., 0., 0.), p(1., 0., 0.), p(1., 0., 1.), p(0., 0., 1.)]),
+            quad([p(0., 1., 0.), p(0., 1., 1.), p(1., 1., 1.), p(1., 1., 0.)]),
+            quad([p(0., 0., 0.), p(0., 0., 1.), p(0., 1., 1.), p(0., 1., 0.)]),
+            quad([p(1., 0., 0.), p(1., 1., 0.), p(1., 1., 1.), p(1., 0., 1.)]),
+        ];
+        let mut body = SheetBody::from_solid(
+            key(),
+            1.0,
+            ExplicitSolid {
+                faces,
+                volume: 1.0,
+                sheet_area: 1.0,
+            },
+        );
+        body.build().unwrap();
+        assert_eq!(body.faces().len(), 6);
+        assert_eq!(body.edges().len(), 12);
+        assert_eq!(body.vertices().len(), 8);
+        for e in body.edges() {
+            assert_eq!(body.edge_faces(e).len(), 2, "{e:?}");
+        }
+        let bb = body.bounding_box();
+        assert_eq!((bb.max.x, bb.max.y, bb.max.z), (1.0, 1.0, 1.0));
+        assert_eq!(body.volume(), 1.0);
+        // The body keeps its faces when it is invalidated and built again.
+        body.invalidate();
+        body.build().unwrap();
+        assert_eq!(body.faces().len(), 6);
     }
 
     #[test]
