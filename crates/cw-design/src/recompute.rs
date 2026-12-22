@@ -480,21 +480,20 @@ pub(crate) fn compute_minimum(
 
 /// Compute all: every node is marked edited (the dependency map is rebuilt on every
 /// pass), cycles are checked, and every live entry is computed. Returns true when the
-/// compute ran to completion, whatever the entries' health; a direct design skips the
-/// compute and reports true.
+/// compute ran to completion, whatever the entries' health, and false without an error
+/// when a dependency cycle stops it; a direct design skips the compute and reports true.
 pub(crate) fn compute_all(
     state: &mut State,
     computer: &mut dyn FeatureComputer,
     events: &mut Vec<DesignEvent>,
-) -> DesignResult<bool> {
+) -> bool {
     if !state.parametric() {
-        return Ok(true);
+        return true;
     }
     for node in state.node_list() {
         state.edited.insert(node);
     }
-    compute_edited(state, computer, events)?;
-    Ok(true)
+    compute_edited(state, computer, events).is_ok()
 }
 
 #[cfg(test)]
