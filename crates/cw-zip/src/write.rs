@@ -73,6 +73,35 @@ pub const fn method_for_size(size: u64) -> Method {
 /// The process-wide switch that gives design files zstd; on unless turned off.
 static ZSTD_FOR_DESIGN_FILES: AtomicBool = AtomicBool::new(true);
 
+/// The extension of the file a path names, as the archive method is chosen from it: the file
+/// name is what follows the last `/` or `\` (and a drive prefix such as `C:`), and the
+/// extension runs from its last `.` to its end, dot included — even a dot that starts the name.
+/// A file name of `.` or `..`, or one without a dot, has no extension.
+#[must_use]
+pub fn path_extension(path: &str) -> &str {
+    let path = match path.as_bytes() {
+        [drive, b':', ..] if drive.is_ascii_alphabetic() => &path[2..],
+        _ => path,
+    };
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    if name == "." || name == ".." {
+        return "";
+    }
+    name.rfind('.').map_or("", |dot| &name[dot..])
+}
+
+/// The method of an archive written to `path`: zstd when the extension of the file it names
+/// ([`path_extension`], A–Z folded to lower case) is exactly `.f3d`, `.f2d` or `.f2t` and
+/// [`zstd_for_design_files`] is on, Deflate otherwise. So `a.f3d.tmp`, `a.f3d.` and `a.f3d/b`
+/// are Deflate, and a file named `.f3d` is zstd.
+#[must_use]
+pub fn archive_method_for_path(path: &str) -> Method {
+    match path_extension(path).strip_prefix('.') {
+        Some(extension) => archive_method_for_extension(extension),
+        None => Method::Deflated,
+    }
+}
+
 /// Turn the process-wide zstd switch on or off. While it is off,
 /// [`archive_method_for_extension`] gives Deflate for every extension.
 pub fn set_zstd_for_design_files(enabled: bool) {
@@ -85,9 +114,9 @@ pub fn zstd_for_design_files() -> bool {
     ZSTD_FOR_DESIGN_FILES.load(Ordering::Relaxed)
 }
 
-/// The method of an archive written to a file with extension `extension` (without the dot,
-/// any case): zstd for `.f3d`, `.f2d` and `.f2t` while [`zstd_for_design_files`] is on,
-/// Deflate for everything else.
+/// The method of an archive written to a file with extension `extension` (without the dot;
+/// A–Z are folded to lower case, nothing else is): zstd for `f3d`, `f2d` and `f2t` while
+/// [`zstd_for_design_files`] is on, Deflate for everything else.
 #[must_use]
 pub fn archive_method_for_extension(extension: &str) -> Method {
     if zstd_for_design_files()
