@@ -593,53 +593,79 @@ fn check_level<I: Copy>(
     }
 }
 
-/// Edge usage: manifoldness, seams, repeated edges on a face, degenerate edges.
+/// Edge geometry and the order of the co-edges around every edge.
 fn check_edges(topo: &Topology) -> Vec<TopologyError> {
     let mut problems = Vec::new();
     let parts = topo.parts();
     for (edge_index, edge) in parts.edges.iter().enumerate() {
-        let coedges = topo.edge_coedges(EdgeId::new(edge_index as u32));
-        if coedges.len() > 2 {
-            problems.push(TopologyError::EdgeUsedMoreThanTwice {
-                index: edge_index as u32,
-            });
-            continue;
-        }
-        if coedges.len() == 2 {
-            check_edge_pair(topo, edge_index as u32, coedges, &mut problems);
-        }
+        let index = edge_index as u32;
         if edge.is_degenerate() {
-            check_degenerate(topo, edge_index as u32, edge, coedges, &mut problems);
+            if edge.start != edge.end {
+                problems.push(TopologyError::EdgeWithoutGeometry { index });
+            }
         } else {
-            check_edge_curve(topo, edge_index as u32, edge, &mut problems);
+            check_edge_curve(topo, index, edge, &mut problems);
+        }
+        if !ring_alternates(topo, EdgeId::new(index)) {
+            problems.push(TopologyError::MisorientedFaces { index });
         }
     }
     problems
 }
 
+/// Whether the loop co-edges of an edge alternate in direction around it,
+/// in ring order, wherever two consecutive co-edges both bound single-sided
+/// faces. Two uses must run opposite ways (a seam's two uses in one loop
+/// included); a ring of more uses must alternate all the way round, so an
+/// odd count of single-sided uses cannot. Wire co-edges and co-edges whose
+/// loop or face dangles take no part.
+fn ring_alternates(topo: &Topology, edge: EdgeId) -> bool {
+    let uses: Vec<(bool, bool)> = crate::traversal::coedge_ring(topo, edge)
+        .into_iter()
+        .filter_map(|id| {
+            let c = topo.coedge(id)?;
+            let face = topo.face(topo.loop_(c.in_loop()?)?.face)?;
+            Some((c.forward, face.double_sided))
+        })
+        .collect();
+    if uses.len() < 2 {
+        return true;
+    }
+    if uses.len() == 2 {
+        let ((a, a_double), (b, b_double)) = (uses[0], uses[1]);
+        return a_double || b_double || a != b;
+    }
+    (0..uses.len()).all(|i| {
+        let (a, a_double) = uses[i];
+        let (b, b_double) = uses[(i + 1) % uses.len()];
+        a_double || b_double || a != b
+    })
+}
+
 /// The edge's curve must be valid bounded edge geometry — arc, circle,
 /// ellipse, elliptical arc, line or NURBS, not an infinite line or a polyline
-/// — and its parameter-range ends must agree with the end vertices' points
-/// under the global point tolerance (outcome code 37, checked at
-/// body-definition time). Evaluation must succeed and every point involved
-/// must be finite: a NaN coordinate makes the distance comparison vacuously
-/// true. A closed curve must carry one shared vertex at both ends — by id,
-/// not merely by coincident points. Degenerate (pole) edges are exempt and
-/// handled by [`check_degenerate`]: their curve is a stand-in with no
-/// trimmed geometry.
+/// — and the curve points at the edge's start and end parameters must agree
+/// with the end vertices' points under the global point tolerance (outcome
+/// code 37, checked at body-definition time). Evaluation must succeed and
+/// every point involved must be finite: a NaN coordinate makes the distance
+/// comparison vacuously true. A closed curve used whole must carry one
+/// shared vertex at both ends — by id, not merely by coincident points.
 fn check_edge_curve(
     topo: &Topology,
     index: u32,
     edge: &crate::entities::Edge,
     problems: &mut Vec<TopologyError>,
 ) {
-    if matches!(edge.curve, Curve3D::InfiniteLine(_) | Curve3D::Polyline(_)) {
+    let Some(curve) = edge.curve.as_ref() else {
+        return;
+    };
+    if matches!(curve, Curve3D::InfiniteLine(_) | Curve3D::Polyline(_)) {
         problems.push(TopologyError::EdgeGeometryMismatch { index });
         return;
     }
-    // A closed curve carries one shared vertex at both ends: coincident
-    // points under two distinct ids do not establish closure.
-    if edge.curve.is_closed() && edge.start != edge.end {
+    // A closed curve used whole carries one shared vertex at both ends:
+    // coincident points under two distinct ids do not establish closure.
+    if edge.range.is_none() && curve.is_closed() && edge.start != edge.end {
         problems.push(TopologyError::EdgeGeometryMismatch { index });
         return;
     }
@@ -649,33 +675,38 @@ fn check_edge_curve(
     let Some(end_v) = topo.vertex(edge.end) else {
         return;
     };
-    let range = edge.curve.parameter_range();
-    if !range.is_bounded() {
+    let Some(range) = edge.parameter_range() else {
+        return;
+    };
+    if !range.is_bounded() || range.start > range.end {
         problems.push(TopologyError::EdgeGeometryMismatch { index });
         return;
     }
+    let Some((t_start, t_end)) = edge.vertex_parameters() else {
+        return;
+    };
     // A failed evaluation is a mismatch, not a silent pass: the structural
     // checks cannot judge an edge whose curve they cannot evaluate, and
     // returning would be fail-open.
-    let Ok(low) = edge.curve.point_at(range.start) else {
+    let Ok(at_start) = curve.point_at(t_start) else {
         problems.push(TopologyError::EdgeGeometryMismatch { index });
         return;
     };
-    let Ok(high) = edge.curve.point_at(range.end) else {
+    let Ok(at_end) = curve.point_at(t_end) else {
         problems.push(TopologyError::EdgeGeometryMismatch { index });
         return;
     };
     let tol_sq = Tolerance::GLOBAL.equal_point * Tolerance::GLOBAL.equal_point;
     // Non-finite coordinates must be rejected before the comparison: every
     // distance built from them is NaN, and NaN > tol_sq is false.
-    if !point_is_finite(low) || !point_is_finite(high) {
+    if !point_is_finite(at_start) || !point_is_finite(at_end) {
         problems.push(TopologyError::EdgeGeometryMismatch { index });
         return;
     }
     if !point_is_finite(start_v.point)
         || !point_is_finite(end_v.point)
-        || low.distance_squared_to(start_v.point) > tol_sq
-        || high.distance_squared_to(end_v.point) > tol_sq
+        || at_start.distance_squared_to(start_v.point) > tol_sq
+        || at_end.distance_squared_to(end_v.point) > tol_sq
     {
         problems.push(TopologyError::EdgeGeometryMismatch { index });
     }
@@ -688,149 +719,98 @@ fn point_is_finite(point: cw_math::Point3) -> bool {
     point.x.is_finite() && point.y.is_finite() && point.z.is_finite()
 }
 
-/// The two co-edges of a manifold edge: seam rules when they share a loop,
-/// opposite directions when they do not and the shell is closed.
-fn check_edge_pair(
-    topo: &Topology,
-    edge_index: u32,
-    coedges: &[CoEdgeId],
-    problems: &mut Vec<TopologyError>,
-) {
-    let Some(first) = topo.coedge(coedges[0]) else {
-        return; // dangling; reported by check_references
-    };
-    let Some(second) = topo.coedge(coedges[1]) else {
-        return;
-    };
-    if first.in_loop == second.in_loop {
-        // A seam: the two co-edges must be opposed, and the face's surface
-        // must be periodic — the seam runs along a periodic direction, which
-        // is U or V (a V seam on a V-periodic surface is as valid as a U
-        // seam). Which direction this seam runs, and whether the paired
-        // trims actually lie across it, needs the co-edges' UV trim data
-        // (deferred with the face-sense/trim model); until then the check
-        // requires periodicity in at least one direction.
-        if first.forward == second.forward {
-            problems.push(TopologyError::MisorientedFaces { index: edge_index });
-        }
-        let periodic = topo
-            .loop_(first.in_loop)
-            .and_then(|l| topo.face(l.face))
-            .is_some_and(|face| {
-                face.surface.period_u().is_some() || face.surface.period_v().is_some()
-            });
-        if !periodic {
-            problems.push(TopologyError::BrokenCoedgeStructure { index: edge_index });
-        }
-    } else if closed_shell(topo, first.in_loop) && closed_shell(topo, second.in_loop) {
-        // Two faces of a closed shell cross this edge in opposite directions.
-        if first.forward == second.forward {
-            problems.push(TopologyError::MisorientedFaces { index: edge_index });
-        }
-    }
-}
+/// Samples per edge for the vertex-on-edge bounding box.
+const EDGE_BOX_SAMPLES: usize = 64;
 
-/// True when the loop's face belongs to a closed shell.
-fn closed_shell(topo: &Topology, in_loop: crate::ids::LoopId) -> bool {
-    topo.loop_(in_loop)
-        .and_then(|l| topo.face(l.face))
-        .and_then(|face| topo.shell(face.shell))
-        .is_some_and(|shell| shell.closed)
-}
-
-/// Degenerate (zero-length) edges: one-sided use only, and every use must
-/// lie on the singular locus of the owning face's surface. A collapsed trim
-/// only occurs at a surface singularity (a sphere pole, a cone apex): a
-/// surface without singularities cannot carry one at all, and a vertex away
-/// from the singular locus is a regular point. Each owning face is checked,
-/// not just the first.
-fn check_degenerate(
-    topo: &Topology,
-    edge_index: u32,
-    edge: &crate::entities::Edge,
-    coedges: &[CoEdgeId],
-    problems: &mut Vec<TopologyError>,
-) {
-    let mut forward = None;
-    let mut owners: Vec<u32> = Vec::new();
-    for &coedge in coedges {
-        let Some(c) = topo.coedge(coedge) else {
+/// No vertex may lie on the interior of an edge it does not bound: within
+/// [`RESOLUTION`] of the edge curve at a parameter inside the edge's range,
+/// and farther than the resolution from both of the edge's end points. A
+/// bounding box of the edge's samples, widened by the longest sample step
+/// and the resolution, rules out distant vertices cheaply.
+fn check_vertices_on_edges(topo: &Topology) -> Vec<TopologyError> {
+    let mut problems = Vec::new();
+    let parts = topo.parts();
+    for (edge_index, edge) in parts.edges.iter().enumerate() {
+        let (Some(curve), Some(range)) = (edge.curve.as_ref(), edge.parameter_range()) else {
             continue;
         };
-        match forward {
-            None => forward = Some(c.forward),
-            Some(f) if f != c.forward => {
-                problems.push(TopologyError::DegenerateEdgeUsedBothWays { index: edge_index });
-                return;
-            }
-            Some(_) => {}
+        if !range.is_bounded() || range.length() <= 0.0 {
+            continue;
         }
-        if let Some(face_id) = topo.loop_(c.in_loop).map(|l| l.face) {
-            let face_index = face_id.index();
-            if !owners.contains(&face_index) {
-                owners.push(face_index);
+        let mut samples = Vec::with_capacity(EDGE_BOX_SAMPLES + 1);
+        for k in 0..=EDGE_BOX_SAMPLES {
+            let t = range.start + range.length() * k as f64 / EDGE_BOX_SAMPLES as f64;
+            match curve.point_at(t) {
+                Ok(p) if point_is_finite(p) => samples.push(p),
+                _ => break,
+            }
+        }
+        if samples.len() != EDGE_BOX_SAMPLES + 1 {
+            continue; // unevaluable; the edge-curve check reports it
+        }
+        let step = samples
+            .windows(2)
+            .map(|w| w[0].distance_to(w[1]))
+            .fold(0.0, f64::max);
+        let margin = step + RESOLUTION;
+        let (mut lo, mut hi) = (samples[0], samples[0]);
+        for p in &samples {
+            lo = cw_math::Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+            hi = cw_math::Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+        }
+        let ends: Vec<cw_math::Point3> = [edge.start, edge.end]
+            .iter()
+            .filter_map(|&v| topo.vertex(v).map(|x| x.point))
+            .collect();
+        for (vertex_index, vertex) in parts.vertices.iter().enumerate() {
+            let id = VertexId::new(vertex_index as u32);
+            if id == edge.start || id == edge.end {
+                continue;
+            }
+            let p = vertex.point;
+            if !point_is_finite(p)
+                || p.x < lo.x - margin
+                || p.y < lo.y - margin
+                || p.z < lo.z - margin
+                || p.x > hi.x + margin
+                || p.y > hi.y + margin
+                || p.z > hi.z + margin
+            {
+                continue;
+            }
+            if ends.iter().any(|e| e.distance_to(p) <= RESOLUTION) {
+                continue;
+            }
+            if point_on_curve_interior(curve, range, p) {
+                problems.push(TopologyError::VertexOnEdge {
+                    vertex: vertex_index as u32,
+                    edge: edge_index as u32,
+                });
             }
         }
     }
-    // Every owning face must carry the collapse at the edge's vertex. A
-    // dangling vertex is reported by check_references, so it is skipped.
-    let Some(start_v) = topo.vertex(edge.start) else {
-        return;
-    };
-    for face_index in owners {
-        let Some(face) = topo.parts().faces.get(face_index as usize) else {
-            continue;
-        };
-        if !point_is_on_singular_locus(&face.surface, start_v.point) {
-            problems.push(TopologyError::DegenerateEdgeOnRegularSurface {
-                edge: edge_index,
-                face: face_index,
-            });
-        }
-    }
+    problems
 }
 
-/// Whether `point` lies on the singular locus of `surface`: the surface has
-/// at least one singular parameter, and the projection of `point` onto the
-/// surface places it on one of the singular curves (the curve point at the
-/// projected parameter with the singular parameter substituted, compared
-/// under the global point tolerance). A failed projection or a vertex away
-/// from every singular curve means the surface cannot carry a collapsed trim
-/// there. A cone apex counts too: the cone reports no singular parameter, but
-/// its apex is a point where the generators meet.
-fn point_is_on_singular_locus(surface: &Surface, point: cw_math::Point3) -> bool {
-    let tol_sq = Tolerance::GLOBAL.equal_point * Tolerance::GLOBAL.equal_point;
-    let apex = match surface {
-        Surface::Cone(c) => Some(c.apex()),
-        Surface::EllipticalCone(c) => Some(c.apex()),
-        _ => None,
-    };
-    if apex.is_some_and(|a| a.distance_squared_to(point) <= tol_sq) {
-        return true;
-    }
-    let sing_u = surface.singularities_u();
-    let sing_v = surface.singularities_v();
-    if sing_u.is_empty() && sing_v.is_empty() {
-        return false;
-    }
-    let Ok(uv) = surface.parameter_at_point(point) else {
+/// Whether `p` is within [`RESOLUTION`] of the curve at a parameter inside
+/// `range`. The curve's own projection gives the candidate parameter; a
+/// periodic curve's parameter is also tried one period up and down.
+fn point_on_curve_interior(curve: &Curve3D, range: cw_math::Interval, p: cw_math::Point3) -> bool {
+    let Ok(t) = curve.parameter_at_point(p) else {
         return false;
     };
-    for &s in sing_v.as_slice() {
-        if let Ok(p) = surface.point_at(cw_math::Point2::new(uv.x, s))
-            && p.distance_squared_to(point) <= tol_sq
-        {
-            return true;
-        }
+    let mut candidates = vec![t];
+    if let Some(period) = curve.period() {
+        candidates.push(t + period);
+        candidates.push(t - period);
     }
-    for &s in sing_u.as_slice() {
-        if let Ok(p) = surface.point_at(cw_math::Point2::new(s, uv.y))
-            && p.distance_squared_to(point) <= tol_sq
-        {
-            return true;
-        }
-    }
-    false
+    candidates.into_iter().any(|t| {
+        t >= range.start
+            && t <= range.end
+            && curve
+                .point_at(t)
+                .is_ok_and(|q| q.distance_to(p) <= RESOLUTION)
+    })
 }
 
 /// Loops: non-empty, and chained vertex-to-vertex under the point tolerance.
