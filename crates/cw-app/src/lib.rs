@@ -16,6 +16,7 @@ pub mod events;
 pub mod icons;
 pub mod ids;
 pub mod inputs;
+pub mod labels;
 pub mod preferences;
 pub mod recent;
 pub mod selection;
