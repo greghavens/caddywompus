@@ -819,11 +819,13 @@ mod tests {
                 let w = c.weights().unwrap()[1];
                 assert!((w - 10_001.0).abs() < 1e-2, "near-tangent weight {w}");
                 // The capped ends sit on the cap plane: mu_v = 1 exactly, so the cap is one
-                // extent plus one generator unit beyond the apex.
+                // extent plus one generator unit beyond the apex. The ends of the clamped
+                // section are its first and last control points (evaluating there goes
+                // through the power form, which cancels badly next to a control point
+                // ~1e13 away).
                 let cap_z = -1.0 / k + 1.0 + CONE_SECTION_CAP_EXTENT;
-                let r = c.parameter_range();
-                for t in [r.start, r.end] {
-                    let e = c.point_at(t).unwrap();
+                let cps = c.control_points();
+                for e in [cps[0], cps[cps.len() - 1]] {
                     assert!((e.z - cap_z).abs() < 1e-8, "{e:?}");
                     assert!((e.x - k).abs() <= k * 1e-12, "{e:?}");
                 }
@@ -842,10 +844,10 @@ mod tests {
                 SurfaceIntersection::Curve(Curve3D::Nurbs(c)) => {
                     // gamma = 0 and r = 1 here, so mu_v = x and the cap sits at apex_z + x +
                     // CONE_SECTION_CAP_EXTENT.
+                    // The ends are the first and last control points (see above).
                     let cap_z = -1.0 + x + CONE_SECTION_CAP_EXTENT;
-                    let r = c.parameter_range();
-                    for t in [r.start, r.end] {
-                        let e = c.point_at(t).unwrap();
+                    let cps = c.control_points();
+                    for e in [cps[0], cps[cps.len() - 1]] {
                         assert!((e.z - cap_z).abs() < 1e-6, "{e:?}");
                         assert!((e.x - x).abs() <= x * 1e-12, "{e:?}");
                     }
@@ -902,8 +904,9 @@ mod tests {
                     assert!(ek.distance_to(q) < 1e-6, "{}", ek.distance_to(q));
                     assert!(steep.distance_to(q) < 1e-12, "{}", steep.distance_to(q));
                 }
-                for t in [r.start, r.end] {
-                    let e = c.point_at(t).unwrap();
+                // The ends are the first and last control points (see above).
+                let cps = c.control_points();
+                for e in [cps[0], cps[cps.len() - 1]] {
                     assert!((e.x - 0.5).abs() < 1e-12, "{e:?}");
                     assert!((e.z - 9998.5).abs() < 1e-9, "{e:?}");
                     assert!((e.y.abs() - y_exp).abs() < 1e-7, "{e:?}");
