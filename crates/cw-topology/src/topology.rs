@@ -162,6 +162,23 @@ impl Topology {
         self.push_edge(Edge::degenerate(vertex))
     }
 
+    /// Adds an edge with the curve, sense and parameter range of `edge`
+    /// (a degenerate edge stays degenerate) between `start` and `end`: how
+    /// an edge is copied into another topology. Fails when a vertex is
+    /// missing (`MissingReference`).
+    pub fn add_edge_like(
+        &mut self,
+        edge: &Edge,
+        start: VertexId,
+        end: VertexId,
+    ) -> Result<EdgeId, TopologyError> {
+        self.push_edge(Edge {
+            start,
+            end,
+            ..edge.clone()
+        })
+    }
+
     /// Validates an edge's end vertices and appends it.
     fn push_edge(&mut self, edge: Edge) -> Result<EdgeId, TopologyError> {
         for id in [edge.start, edge.end] {
