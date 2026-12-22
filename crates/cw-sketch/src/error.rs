@@ -178,9 +178,6 @@ impl SketchError {
                 // array and a null offset both fail code 3 — UNCERTAIN item 34).
                 "curves" => "required argument curves was not supplied",
                 "offset" => "required argument offset was not supplied",
-                // The §16.1 spun-profile axis setter's null rejection (the constructor runs
-                // the setters; code 3 — UNCERTAIN item 77).
-                "axis" => "required argument axis was not supplied",
                 _ => "a required argument was not supplied",
             },
             Self::NotOnSketch(name) => match *name {
@@ -249,12 +246,16 @@ impl SketchError {
                 // The retired GeometricConstraints.addOffset's null curves and basePoint.
                 "curves" => "curves has an unacceptable value",
                 "basePoint" => "basePoint has an unacceptable value",
-                // The §16.1/§16.2 spun-profile setter rejections (an empty or all-null
-                // entities array; a non-linear BRepEdge axis; a tolerance below 1e-6 cm —
-                // UNCERTAIN items 77-78).
                 "entities" => "entities has an unacceptable value",
-                "axis" => "axis has an unacceptable value",
-                "tolerance" => "tolerance must be at least 1e-6 cm",
+                // The spun-profile input setters: a missing axis, an edge axis that is not
+                // straight, an empty entities array, a tolerance below the limit (written
+                // in fixed-point with six decimals).
+                "spun_axis" => "the axis is not a usable axis",
+                "spun_axis_not_linear" => {
+                    "the axis is not a usable axis: an edge that is not straight cannot serve as one"
+                }
+                "spun_entities" => "no usable entities were given",
+                "spun_tolerance" => "the tolerance may not be less than 0.000001.",
                 // The §10.1 value setter's driven-dimension rejection (a driven dimension is
                 // read-only — UNCERTAIN item 62).
                 "dimensionValue" => "dimensionValue has an unacceptable value",
