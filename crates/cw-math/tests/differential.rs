@@ -302,11 +302,12 @@ fn evaluator_out_of_range_fails() {
         Err(EvalError::ParameterOutOfRange { .. })
     ));
     // Sentinel outputs: element 0 succeeds and overwrites its sentinel; element 1 fails and
-    // leaves its sentinel untouched.
-    let mut out = [Point3::ORIGIN; 2];
+    // must leave its sentinel untouched. Both slots start at distinct NON-default points, so
+    // a clear-to-default implementation would fail the second assertion.
+    let mut out = [Point3::new(11.0, -2.0, 3.0), Point3::new(-4.0, 7.0, 1.0)];
     assert!(seg.points_at(&[0.5, 2.0], &mut out).is_err());
     assert!(out[0].is_equal_to(Point3::new(0.5, 0.0, 0.0)));
-    assert!(out[1].is_equal_to(Point3::ORIGIN));
+    assert!(out[1].is_equal_to(Point3::new(-4.0, 7.0, 1.0)));
     assert!(seg.points_at(&[], &mut []).is_ok());
 }
 
