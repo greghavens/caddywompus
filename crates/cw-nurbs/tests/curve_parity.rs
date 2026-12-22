@@ -610,6 +610,18 @@ fn arc_lengths() {
     let c3 = convert::circle(Point3::ORIGIN, Vector3::X, Vector3::Y, 1.0).unwrap();
     // 3D: the solver gives up with 0.
     assert_eq!(c3.parameter_at_length(0.0, 7.0).unwrap(), 0.0);
+    // A negative length before the start: 2D returns the start, 3D bisects down to the
+    // first parameter interval narrower than the length resolution.
+    assert_eq!(c.parameter_at_length(1.0, -5.0).unwrap(), 0.0);
+    assert_eq!(
+        c3.parameter_at_length(1.0, -5.0).unwrap(),
+        9.143237995419748e-11
+    );
+    // The end point is the last span's power expansion evaluated at 2π.
+    assert_eq!(
+        unit_circle().end_points(),
+        (p2(1.0, 0.0), p2(1.0, -2.3590413354800427e-16))
+    );
 }
 
 #[test]
