@@ -176,19 +176,19 @@ macro_rules! polyline_common {
                 cw_math::Interval::new(0.0, self.length())
             }
 
+            /// Point and derivatives at `t` as given: outside `[0, L]` the first or last
+            /// non-degenerate segment is extrapolated, and a NaN parameter gives NaN values.
             fn evaluate(
                 &self,
                 t: f64,
                 order: usize,
             ) -> Result<cw_math::eval::CurveDerivatives<$P, $V>, cw_math::eval::EvalError> {
-                let range = self.parameter_range();
-                cw_math::eval::check_parameter(range, None, t)?;
                 let i = self
-                    .segment_index(t)
+                    .segment_index(if t.is_nan() { 0.0 } else { t })
                     .ok_or(cw_math::eval::EvalError::Degenerate)?;
                 let (a, b) = (self.points[i], self.points[i + 1]);
                 let span = self.knots[i + 1] - self.knots[i];
-                let u = (t.clamp(0.0, self.length()) - self.knots[i]) / span;
+                let u = (t - self.knots[i]) / span;
                 // The segment end is returned exactly (`a + u·(b − a)` can round away from
                 // it when the coordinates differ greatly in magnitude).
                 let p = if u == 1.0 { b } else { a + (b - a) * u };
@@ -229,54 +229,20 @@ macro_rules! polyline_common {
                     .ok_or(cw_math::eval::EvalError::Degenerate)
             }
 
-            #[inline]
-            fn length_between(&self, from: f64, to: f64) -> Result<f64, cw_math::eval::EvalError> {
-                let range = self.parameter_range();
-                cw_math::eval::check_parameter(range, None, from)?;
-                cw_math::eval::check_parameter(range, None, to)?;
-                // The parameterisation is the arc length: the length is `|to − from|`.
-                Ok((to - from).abs())
-            }
-
-            fn parameter_at_length(
-                &self,
-                from: f64,
-                length: f64,
-            ) -> Result<f64, cw_math::eval::EvalError> {
-                if !length.is_finite() {
-                    return Err(cw_math::eval::EvalError::NonFinite);
-                }
-                let range = self.parameter_range();
-                cw_math::eval::check_parameter(range, None, from)?;
-                let t = from + length;
-                cw_math::eval::check_parameter(range, None, t)?;
-                Ok(t.clamp(range.start, range.end))
-            }
-
-            fn strokes(
+            /// The exact polyline: the points at both parameters and every vertex strictly
+            /// between them (the chord deviation is zero on each segment). The interior
+            /// vertices are visited in the direction of travel: a forward stroke ascends the
+            /// knot indices, a reverse stroke descends them (the stroke follows the polyline
+            /// back, never across it).
+            fn raw_strokes(
                 &self,
                 from: f64,
                 to: f64,
-                tolerance: f64,
+                _tolerance: f64,
                 out: &mut Vec<$P>,
             ) -> Result<(), cw_math::eval::EvalError> {
-                if tolerance.is_nan() || tolerance <= 0.0 {
-                    return Err(cw_math::eval::EvalError::InvalidTolerance);
-                }
-                let range = self.parameter_range();
-                cw_math::eval::check_parameter(range, None, from)?;
-                cw_math::eval::check_parameter(range, None, to)?;
-                // The exact polyline: both end points and every vertex strictly between
-                // them (the chord deviation is zero on each segment).
-                let (from, to) = (
-                    from.clamp(range.start, range.end),
-                    to.clamp(range.start, range.end),
-                );
                 out.clear();
-                out.push(self.point_at(from)?);
-                // Interior vertices strictly between the endpoints, visited in the direction
-                // of travel: a forward stroke ascends the knot indices, a reverse stroke
-                // descends them (the stroke follows the polyline back, never across it).
+                out.push(self.evaluate(from, 0)?.point);
                 if from <= to {
                     for (i, &k) in self.knots.iter().enumerate().skip(1) {
                         if from < k && k < to {
@@ -291,7 +257,7 @@ macro_rules! polyline_common {
                     }
                 }
                 if from != to {
-                    out.push(self.point_at(to)?);
+                    out.push(self.evaluate(to, 0)?.point);
                 }
                 Ok(())
             }
