@@ -269,7 +269,9 @@ impl ArrangeFeature {
 
     fn require_2d(&self) -> ApiResult<()> {
         if self.solver == ArrangeSolverType::Box3D {
-            Err(ApiError::bad_call("this member belongs to the 2D definition"))
+            Err(ApiError::bad_call(
+                "this member belongs to the 2D definition",
+            ))
         } else {
             Ok(())
         }
@@ -401,7 +403,9 @@ impl ArrangeFeature {
     pub fn set_plane(&mut self, host: &dyn ArrangeHost, value: &EntityRef) -> ApiResult<()> {
         self.require_rolled_back()?;
         if !host.is_construction_plane(value) {
-            return Err(ApiError::bad_call("the plane is not a valid construction plane"));
+            return Err(ApiError::bad_call(
+                "the plane is not a valid construction plane",
+            ));
         }
         match &mut self.envelope {
             EnvelopeSpec::Plane { plane } | EnvelopeSpec::Box3D { plane } => {
@@ -652,7 +656,8 @@ impl ArrangeFeature {
     ) -> Vec<Vec<(usize, Matrix4)>> {
         use ArrangeParamRole as R;
         let EnvelopeSpec::Box3D { plane } = &self.envelope else {
-            self.messages.push(ArrangeMessage::error(keys::MISSING_ENVELOPE_3D));
+            self.messages
+                .push(ArrangeMessage::error(keys::MISSING_ENVELOPE_3D));
             return Vec::new();
         };
         let (l, w, h) = (
@@ -661,11 +666,13 @@ impl ArrangeFeature {
             self.value(R::Height, context, scope),
         );
         if l.is_nan() || w.is_nan() || h.is_nan() {
-            self.messages.push(ArrangeMessage::error(keys::ENVELOPE_LEN_WIDTH));
+            self.messages
+                .push(ArrangeMessage::error(keys::ENVELOPE_LEN_WIDTH));
             return Vec::new();
         }
         let Some(envelope) = self.plane_transform(host, plane, context, scope) else {
-            self.messages.push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
+            self.messages
+                .push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
             return Vec::new();
         };
         let components = self.components.as_slice().to_vec();
@@ -719,7 +726,8 @@ impl ArrangeFeature {
         placed.sort_by_key(|(item, _)| *item);
         placed.dedup_by_key(|(item, _)| *item);
         if placed.len() < job.parts.len() && !self.is_partial_arrange_allowed {
-            self.messages.push(ArrangeMessage::error(keys::NOT_ENOUGH_ROOM_3D));
+            self.messages
+                .push(ArrangeMessage::error(keys::NOT_ENOUGH_ROOM_3D));
         }
         for item in &invalid {
             self.messages.push(ArrangeMessage::about(
@@ -730,7 +738,11 @@ impl ArrangeFeature {
         }
         if placed.is_empty() && self.is_partial_arrange_allowed {
             for c in &components {
-                let mut m = ArrangeMessage::about(keys::ITEM_DOES_NOT_FIT_3D, Severity::Error, &c.occurrence);
+                let mut m = ArrangeMessage::about(
+                    keys::ITEM_DOES_NOT_FIT_3D,
+                    Severity::Error,
+                    &c.occurrence,
+                );
                 m.detail = Some(host.display_name(&c.occurrence));
                 self.messages.push(m);
             }
@@ -743,7 +755,11 @@ impl ArrangeFeature {
             let t_cm = translation(t[0] * 0.1, t[1] * 0.1, t[2] * 0.1);
             let m = host.original_transform(&components[*item].occurrence);
             transforms.push((*item, envelope * (t_cm * m)));
-            let part = job.parts.iter().find(|p| p.item == *item).expect("submitted");
+            let part = job
+                .parts
+                .iter()
+                .find(|p| p.item == *item)
+                .expect("submitted");
             z_range.0 = z_range.0.min((part.min[2] + t[2]) * 0.1);
             z_range.1 = z_range.1.max((part.max[2] + t[2]) * 0.1);
             volume += host.part_volume(&components[*item].occurrence);
@@ -790,10 +806,12 @@ impl ArrangeFeature {
                 let l = self.value(ArrangeParamRole::Length, context, scope);
                 let w = self.value(ArrangeParamRole::Width, context, scope);
                 if l.is_nan() || w.is_nan() {
-                    self.messages.push(ArrangeMessage::error(keys::ENVELOPE_LEN_WIDTH));
+                    self.messages
+                        .push(ArrangeMessage::error(keys::ENVELOPE_LEN_WIDTH));
                     ok = false;
                 } else if !host.is_construction_plane(plane) {
-                    self.messages.push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
+                    self.messages
+                        .push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
                     ok = false;
                 }
             }
@@ -805,11 +823,13 @@ impl ArrangeFeature {
                     }
                     if host.is_face(e) {
                         if host.envelope_region(e).is_none() {
-                            self.messages.push(ArrangeMessage::error(keys::ENVELOPE_BODY_FACE));
+                            self.messages
+                                .push(ArrangeMessage::error(keys::ENVELOPE_BODY_FACE));
                             ok = false;
                         }
                     } else {
-                        self.messages.push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
+                        self.messages
+                            .push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
                         ok = false;
                     }
                 }
@@ -825,7 +845,8 @@ impl ArrangeFeature {
                 }
             }
             EnvelopeSpec::Box3D { .. } => {
-                self.messages.push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
+                self.messages
+                    .push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
                 ok = false;
             }
         }
@@ -847,7 +868,11 @@ impl ArrangeFeature {
         let frame = self.value(R::FrameWidth, context, scope);
         let spacing = self.value(R::ObjectSpacing, context, scope);
         let clearance = self.value(R::PlacementClearance, context, scope);
-        let flip_m = if self.is_flipped { flip() } else { Matrix4::IDENTITY };
+        let flip_m = if self.is_flipped {
+            flip()
+        } else {
+            Matrix4::IDENTITY
+        };
         // The sheets: usable rectangles, their transforms and result kinds.
         let mut sheet_areas = Vec::new();
         let mut sheet_frames = Vec::new();
@@ -861,10 +886,16 @@ impl ArrangeFeature {
                 let w = self.value(R::Width, context, scope);
                 let q = self.value(R::Quantity, context, scope);
                 let Some(base) = self.plane_transform(host, plane, context, scope) else {
-                    self.messages.push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
+                    self.messages
+                        .push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
                     return Vec::new();
                 };
-                let area = Rect2 { x: frame, y: frame, length: l - 2.0 * frame, width: w - 2.0 * frame };
+                let area = Rect2 {
+                    x: frame,
+                    y: frame,
+                    length: l - 2.0 * frame,
+                    width: w - 2.0 * frame,
+                };
                 let count = if q < 0.0 {
                     repeat_last = true;
                     1
@@ -879,18 +910,33 @@ impl ArrangeFeature {
             EnvelopeSpec::ProfileOrFace { profiles_and_faces } => {
                 for e in profiles_and_faces {
                     let Some((l, w, m)) = host.envelope_region(e) else {
-                        self.messages.push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
+                        self.messages
+                            .push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
                         return Vec::new();
                     };
-                    sheet_areas.push(Rect2 { x: frame, y: frame, length: l - 2.0 * frame, width: w - 2.0 * frame });
+                    sheet_areas.push(Rect2 {
+                        x: frame,
+                        y: frame,
+                        length: l - 2.0 * frame,
+                        width: w - 2.0 * frame,
+                    });
                     sheet_frames.push(m * flip_m);
-                    kinds.push((ArrangeResultKind::ProfileOrFace { profile_or_face: e.clone() }, l * w));
+                    kinds.push((
+                        ArrangeResultKind::ProfileOrFace {
+                            profile_or_face: e.clone(),
+                        },
+                        l * w,
+                    ));
                 }
             }
             EnvelopeSpec::Box3D { .. } => return Vec::new(),
         }
         let global_quantity = self.value(R::GlobalQuantity, context, scope);
-        let global_quantity = if global_quantity.is_finite() { global_quantity as i64 } else { 1 };
+        let global_quantity = if global_quantity.is_finite() {
+            global_quantity as i64
+        } else {
+            1
+        };
         let ctx = self.component_context();
         let components = self.components.as_slice().to_vec();
         let mut copies: Vec<Copy2D> = Vec::new();
@@ -899,26 +945,59 @@ impl ArrangeFeature {
         for (index, c) in components.iter().enumerate() {
             let face_up = self.settings_2d.is_global_direction_face_up != c.is_direction_flipped();
             let Some((length, width, layout)) = host.part_layout(&c.part, face_up) else {
-                self.messages.push(ArrangeMessage::about(keys::NO_GEOMETRY_2D, Severity::Warning, &c.occurrence));
+                self.messages.push(ArrangeMessage::about(
+                    keys::NO_GEOMETRY_2D,
+                    Severity::Warning,
+                    &c.occurrence,
+                ));
                 requested[index] = 1;
                 continue;
             };
-            let rotation = if self.solver == ArrangeSolverType::TrueShape2D { c.rotation() } else { 0.0 };
+            let rotation = if self.solver == ArrangeSolverType::TrueShape2D {
+                c.rotation()
+            } else {
+                0.0
+            };
             let (_, _, rl, rw) = turned_bounds(length, width, rotation);
             let may_turn = matches!(
                 c.effective_rotation(self.settings_2d.global_rotation),
                 ArrangeRotationType::AllRotations | ArrangeRotationType::Only90And270
             );
-            let priority = if c.is_filler() { -1 } else { c.priority().value() };
+            let priority = if c.is_filler() {
+                -1
+            } else {
+                c.priority().value()
+            };
             let n = c.copies(ctx, global_quantity).max(0);
             requested[index] = n;
             for _ in 0..n {
-                parts.push(SheetPart { item: copies.len(), length: rl, width: rw, may_turn, priority });
-                copies.push(Copy2D { component: index, length, width, layout, rotation });
+                parts.push(SheetPart {
+                    item: copies.len(),
+                    length: rl,
+                    width: rw,
+                    may_turn,
+                    priority,
+                });
+                copies.push(Copy2D {
+                    component: index,
+                    length,
+                    width,
+                    layout,
+                    rotation,
+                });
             }
         }
-        let job = SheetPackingJob { sheets: sheet_areas, repeat_last, spacing, parts };
-        let placed = if job.parts.is_empty() || job.sheets.is_empty() { Vec::new() } else { engine.pack(&job) };
+        let job = SheetPackingJob {
+            sheets: sheet_areas,
+            repeat_last,
+            spacing,
+            parts,
+        };
+        let placed = if job.parts.is_empty() || job.sheets.is_empty() {
+            Vec::new()
+        } else {
+            engine.pack(&job)
+        };
         // Group by sheet; result envelopes for the used sheets in sheet order.
         let mut used: Vec<usize> = placed.iter().map(|p| p.sheet).collect();
         used.sort_unstable();
@@ -936,12 +1015,21 @@ impl ArrangeFeature {
                     (
                         sheet_frames[0] * translation(step, 0.0, 0.0),
                         ArrangeResultKind::Plane {
-                            bounding_box: Rect2 { x: ox + step, y: oy, length: sheet_size.0, width: sheet_size.1 },
+                            bounding_box: Rect2 {
+                                x: ox + step,
+                                y: oy,
+                                length: sheet_size.0,
+                                width: sheet_size.1,
+                            },
                         },
                         sheet_size.0 * sheet_size.1,
                     )
                 }
-                _ => (sheet_frames[*sheet], kinds[*sheet].0.clone(), kinds[*sheet].1),
+                _ => (
+                    sheet_frames[*sheet],
+                    kinds[*sheet].0.clone(),
+                    kinds[*sheet].1,
+                ),
             };
             sheet_area_total += area;
             let mut on_sheet: Vec<_> = placed.iter().filter(|p| p.sheet == *sheet).collect();
@@ -949,7 +1037,12 @@ impl ArrangeFeature {
             let mut transforms = Vec::new();
             for p in on_sheet {
                 let copy = &copies[p.item];
-                let angle = copy.rotation + if p.turned { std::f64::consts::FRAC_PI_2 } else { 0.0 };
+                let angle = copy.rotation
+                    + if p.turned {
+                        std::f64::consts::FRAC_PI_2
+                    } else {
+                        0.0
+                    };
                 let (min_x, min_y, _, _) = turned_bounds(copy.length, copy.width, angle);
                 let m = host.original_transform(&components[copy.component].occurrence);
                 let t = sheet_frame
@@ -961,18 +1054,29 @@ impl ArrangeFeature {
                 placed_count[copy.component] += 1;
                 placed_area += copy.length * copy.width;
             }
-            self.results.push(ArrangeResultEnvelope { name: envelope_name(n + 1), kind, occurrences: Vec::new() });
+            self.results.push(ArrangeResultEnvelope {
+                name: envelope_name(n + 1),
+                kind,
+                occurrences: Vec::new(),
+            });
             placements.push(transforms);
         }
         let total: i64 = requested.iter().sum();
         let arranged: i64 = placed_count.iter().sum();
-        self.unused = (0..components.len()).filter(|i| placed_count[*i] < requested[*i]).collect();
+        self.unused = (0..components.len())
+            .filter(|i| placed_count[*i] < requested[*i])
+            .collect();
         if arranged == 0 && total > 0 {
-            self.messages.push(ArrangeMessage::error(keys::NOT_ARRANGED));
+            self.messages
+                .push(ArrangeMessage::error(keys::NOT_ARRANGED));
         } else if arranged < total && !self.is_partial_arrange_allowed {
             self.messages.push(ArrangeMessage::error(keys::NO_ROOM));
         }
-        let efficiency = if sheet_area_total > 0.0 { placed_area / sheet_area_total * 100.0 } else { 0.0 };
+        let efficiency = if sheet_area_total > 0.0 {
+            placed_area / sheet_area_total * 100.0
+        } else {
+            0.0
+        };
         let names: Vec<String> = self.results.iter().map(|r| r.name.clone()).collect();
         self.statistics = Some(statistics_2d(
             &self.name,
@@ -997,9 +1101,9 @@ impl ArrangeFeature {
 /// the solve.
 fn check_domain(role: ArrangeParamRole, value: f64) -> ApiResult<()> {
     match role {
-        ArrangeParamRole::GlobalQuantity if !(value >= 1.0) => Err(ApiError::bad_call(
-            "the global quantity must be at least 1",
-        )),
+        ArrangeParamRole::GlobalQuantity if !(value >= 1.0) => {
+            Err(ApiError::bad_call("the global quantity must be at least 1"))
+        }
         ArrangeParamRole::Quantity if !(value == -1.0 || value >= 1.0) => Err(ApiError::bad_call(
             "the sheet quantity must be -1 (unlimited) or at least 1",
         )),
@@ -1086,9 +1190,15 @@ impl ArrangeFeatures {
         let definition = input.definition();
         let mut values: Vec<(ArrangeParamRole, &cw_features::ValueInput)> = Vec::new();
         if solver != ArrangeSolverType::Box3D {
-            values.push((ArrangeParamRole::GlobalQuantity, definition.global_quantity()?));
+            values.push((
+                ArrangeParamRole::GlobalQuantity,
+                definition.global_quantity()?,
+            ));
             if solver == ArrangeSolverType::TrueShape2D {
-                values.push((ArrangeParamRole::GrainDirection, definition.grain_direction()?));
+                values.push((
+                    ArrangeParamRole::GrainDirection,
+                    definition.grain_direction()?,
+                ));
             }
         }
         let spec = match envelope.kind() {
@@ -1109,7 +1219,9 @@ impl ArrangeFeatures {
                     (ArrangeParamRole::Quantity, quantity),
                     (ArrangeParamRole::EnvelopeSpacing, envelope_spacing),
                 ]);
-                EnvelopeSpec::Plane { plane: plane.clone() }
+                EnvelopeSpec::Plane {
+                    plane: plane.clone(),
+                }
             }
             EnvelopeInputKind::ProfileOrFace { profiles_or_faces } => EnvelopeSpec::ProfileOrFace {
                 profiles_and_faces: profiles_or_faces.clone(),
@@ -1131,13 +1243,18 @@ impl ArrangeFeatures {
                     (ArrangeParamRole::OriginYOffset, origin_y_offset),
                     (ArrangeParamRole::CeilingClearance, ceiling_clearance),
                 ]);
-                EnvelopeSpec::Box3D { plane: plane.clone() }
+                EnvelopeSpec::Box3D {
+                    plane: plane.clone(),
+                }
             }
         };
         values.extend([
             (ArrangeParamRole::FrameWidth, envelope.frame_width()),
             (ArrangeParamRole::ObjectSpacing, envelope.object_spacing()),
-            (ArrangeParamRole::PlacementClearance, envelope.placement_clearance()),
+            (
+                ArrangeParamRole::PlacementClearance,
+                envelope.placement_clearance(),
+            ),
         ]);
         values.sort_by_key(|(role, _)| *role);
         let mut expressions = Vec::with_capacity(values.len());

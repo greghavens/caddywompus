@@ -268,7 +268,10 @@ mod tests {
     #[test]
     fn indented_layout_with_sorted_keys() {
         let doc = QtJson::object([
-            ("b", QtJson::Array(vec![QtJson::Number(1.0), QtJson::Bool(true)])),
+            (
+                "b",
+                QtJson::Array(vec![QtJson::Number(1.0), QtJson::Bool(true)]),
+            ),
             ("a", QtJson::String("x\"y\n".to_owned())),
             ("c", QtJson::Array(Vec::new())),
             ("d", QtJson::Null),

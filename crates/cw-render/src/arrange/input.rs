@@ -63,7 +63,9 @@ impl ArrangeDefinitionInput {
         if is_2d(self.solver) {
             Ok(())
         } else {
-            Err(ApiError::bad_call("this member belongs to the 2D definition"))
+            Err(ApiError::bad_call(
+                "this member belongs to the 2D definition",
+            ))
         }
     }
 
@@ -341,9 +343,19 @@ impl ArrangeEnvelopeInput {
         self.is_partial_arrange_allowed = value;
     }
 
-    value_member!(placement_clearance, set_placement_clearance, placement_clearance, "placementClearance");
+    value_member!(
+        placement_clearance,
+        set_placement_clearance,
+        placement_clearance,
+        "placementClearance"
+    );
     value_member!(frame_width, set_frame_width, frame_width, "frameWidth");
-    value_member!(object_spacing, set_object_spacing, object_spacing, "objectSpacing");
+    value_member!(
+        object_spacing,
+        set_object_spacing,
+        object_spacing,
+        "objectSpacing"
+    );
 
     /// `isFlipped` (2D envelopes): arrange on the other side of the plane, profile or face.
     ///
@@ -392,7 +404,9 @@ impl ArrangeEnvelopeInput {
     pub fn set_plane(&mut self, host: &dyn ArrangeHost, value: Option<EntityRef>) -> ApiResult<()> {
         let value = value.ok_or_else(|| ApiError::bad_call("the plane needs a value"))?;
         if !host.is_construction_plane(&value) {
-            return Err(ApiError::bad_call("the plane is not a valid construction plane"));
+            return Err(ApiError::bad_call(
+                "the plane is not a valid construction plane",
+            ));
         }
         match &mut self.kind {
             EnvelopeInputKind::Plane { plane, .. } | EnvelopeInputKind::Box3D { plane, .. } => {
@@ -676,7 +690,9 @@ impl ArrangeComponentMut<'_> {
     /// Code 3 without the entitlement, in move mode, or below −1.
     pub fn set_quantity(&mut self, value: i32) -> ApiResult<()> {
         if !self.ctx.advanced {
-            return Err(ApiError::bad_call("a component quantity needs advanced arrange"));
+            return Err(ApiError::bad_call(
+                "a component quantity needs advanced arrange",
+            ));
         }
         if !self.ctx.create_copies {
             return Err(ApiError::bad_call(
@@ -684,7 +700,9 @@ impl ArrangeComponentMut<'_> {
             ));
         }
         if value < -1 {
-            return Err(ApiError::bad_call("a component quantity must be -1 or more"));
+            return Err(ApiError::bad_call(
+                "a component quantity must be -1 or more",
+            ));
         }
         self.component.quantity = value;
         Ok(())
@@ -740,7 +758,9 @@ impl ArrangeComponentMut<'_> {
             return Err(ApiError::bad_call("the entity is not a B-Rep edge"));
         }
         if !host.resolves(&self.component.occurrence) {
-            return Err(ApiError::bad_call("the component's occurrence does not resolve"));
+            return Err(ApiError::bad_call(
+                "the component's occurrence does not resolve",
+            ));
         }
         let dir = host
             .edge_direction(edge)
@@ -750,7 +770,9 @@ impl ArrangeComponentMut<'_> {
         let side = up.cross(zero);
         let (x, y) = (dir.dot(zero), dir.dot(side));
         if x == 0.0 && y == 0.0 {
-            return Err(ApiError::bad_call("the edge is perpendicular to the nesting plane"));
+            return Err(ApiError::bad_call(
+                "the edge is perpendicular to the nesting plane",
+            ));
         }
         self.component.rotation = y.atan2(x);
         Ok(())
@@ -841,7 +863,9 @@ impl ArrangeComponents {
     ) -> ApiResult<usize> {
         let is_face = matches!(part, EntityRef::Face(_));
         if !(matches!(part, EntityRef::Occurrence(_)) || is_face) {
-            return Err(ApiError::bad_call("only an occurrence or a face can be arranged"));
+            return Err(ApiError::bad_call(
+                "only an occurrence or a face can be arranged",
+            ));
         }
         if is_face && !host.is_face(part) {
             return Err(ApiError::bad_call("the face does not resolve"));
@@ -1001,7 +1025,9 @@ impl ArrangeFeatureInput {
         if host.is_construction_plane(plane) {
             Ok(())
         } else {
-            Err(ApiError::bad_call("the plane is not a valid construction plane"))
+            Err(ApiError::bad_call(
+                "the plane is not a valid construction plane",
+            ))
         }
     }
 

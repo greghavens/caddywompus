@@ -307,7 +307,11 @@ impl SheetPackingEngine for ShelfSheetPacker {
         let mut out = Vec::new();
         let gap = job.spacing.max(0.0);
         for part in order {
-            let orientations: &[bool] = if part.may_turn { &[false, true] } else { &[false] };
+            let orientations: &[bool] = if part.may_turn {
+                &[false, true]
+            } else {
+                &[false]
+            };
             let mut done = false;
             'sheets: for (index, sheet) in open.iter_mut().enumerate() {
                 for &turned in orientations {
@@ -463,9 +467,21 @@ mod tests {
     fn greedy_box_packer_fills_lowest_first_and_keeps_spacing() {
         let job = BoxPackingJob {
             parts: vec![
-                BoxPart { item: 0, min: [5.0, 5.0, 5.0], max: [45.0, 45.0, 25.0] },
-                BoxPart { item: 1, min: [0.0, 0.0, 0.0], max: [40.0, 40.0, 20.0] },
-                BoxPart { item: 2, min: [0.0, 0.0, 0.0], max: [40.0, 40.0, 20.0] },
+                BoxPart {
+                    item: 0,
+                    min: [5.0, 5.0, 5.0],
+                    max: [45.0, 45.0, 25.0],
+                },
+                BoxPart {
+                    item: 1,
+                    min: [0.0, 0.0, 0.0],
+                    max: [40.0, 40.0, 20.0],
+                },
+                BoxPart {
+                    item: 2,
+                    min: [0.0, 0.0, 0.0],
+                    max: [40.0, 40.0, 20.0],
+                },
             ],
             region_min: [0.0, 0.0, 0.0],
             region_max: [100.0, 50.0, 100.0],
@@ -485,60 +501,156 @@ mod tests {
     #[test]
     fn greedy_box_packer_skips_parts_that_cannot_fit() {
         let job = BoxPackingJob {
-            parts: vec![BoxPart { item: 0, min: [0.0; 3], max: [200.0, 10.0, 10.0] }],
+            parts: vec![BoxPart {
+                item: 0,
+                min: [0.0; 3],
+                max: [200.0, 10.0, 10.0],
+            }],
             region_min: [0.0; 3],
             region_max: [100.0, 100.0, 100.0],
             params: engine_parameters(0.0),
         };
         assert!(GreedyBoxPacker.pack(&job).is_empty());
-        let bad = BoxPart { item: 0, min: [0.0; 3], max: [f64::NAN, 1.0, 1.0] };
+        let bad = BoxPart {
+            item: 0,
+            min: [0.0; 3],
+            max: [f64::NAN, 1.0, 1.0],
+        };
         assert!(!GreedyBoxPacker.accepts(&bad));
     }
 
     #[test]
     fn shelf_packer_opens_sheets_and_turns_parts() {
-        let sheet = Rect2 { x: 0.0, y: 0.0, length: 10.0, width: 4.0 };
+        let sheet = Rect2 {
+            x: 0.0,
+            y: 0.0,
+            length: 10.0,
+            width: 4.0,
+        };
         let job = SheetPackingJob {
             sheets: vec![sheet],
             repeat_last: true,
             spacing: 0.0,
             parts: vec![
-                SheetPart { item: 0, length: 6.0, width: 4.0, may_turn: false, priority: 2 },
-                SheetPart { item: 1, length: 4.0, width: 6.0, may_turn: true, priority: 2 },
-                SheetPart { item: 2, length: 6.0, width: 4.0, may_turn: false, priority: 2 },
+                SheetPart {
+                    item: 0,
+                    length: 6.0,
+                    width: 4.0,
+                    may_turn: false,
+                    priority: 2,
+                },
+                SheetPart {
+                    item: 1,
+                    length: 4.0,
+                    width: 6.0,
+                    may_turn: true,
+                    priority: 2,
+                },
+                SheetPart {
+                    item: 2,
+                    length: 6.0,
+                    width: 4.0,
+                    may_turn: false,
+                    priority: 2,
+                },
             ],
         };
         let out = ShelfSheetPacker.pack(&job);
         assert_eq!(out.len(), 3);
-        assert_eq!(out[0], SheetPlacement { item: 0, sheet: 0, x: 0.0, y: 0.0, turned: false });
-        assert_eq!(out[1], SheetPlacement { item: 1, sheet: 1, x: 0.0, y: 0.0, turned: true });
-        assert_eq!(out[2], SheetPlacement { item: 2, sheet: 2, x: 0.0, y: 0.0, turned: false });
+        assert_eq!(
+            out[0],
+            SheetPlacement {
+                item: 0,
+                sheet: 0,
+                x: 0.0,
+                y: 0.0,
+                turned: false
+            }
+        );
+        assert_eq!(
+            out[1],
+            SheetPlacement {
+                item: 1,
+                sheet: 1,
+                x: 0.0,
+                y: 0.0,
+                turned: true
+            }
+        );
+        assert_eq!(
+            out[2],
+            SheetPlacement {
+                item: 2,
+                sheet: 2,
+                x: 0.0,
+                y: 0.0,
+                turned: false
+            }
+        );
     }
 
     #[test]
     fn shelf_packer_respects_a_finite_sheet_list_and_priorities() {
-        let sheet = Rect2 { x: 1.0, y: 1.0, length: 5.0, width: 5.0 };
+        let sheet = Rect2 {
+            x: 1.0,
+            y: 1.0,
+            length: 5.0,
+            width: 5.0,
+        };
         let job = SheetPackingJob {
             sheets: vec![sheet],
             repeat_last: false,
             spacing: 1.0,
             parts: vec![
-                SheetPart { item: 0, length: 4.0, width: 4.0, may_turn: true, priority: 0 },
-                SheetPart { item: 1, length: 3.0, width: 3.0, may_turn: true, priority: 4 },
-                SheetPart { item: 2, length: 9.0, width: 1.0, may_turn: true, priority: 4 },
+                SheetPart {
+                    item: 0,
+                    length: 4.0,
+                    width: 4.0,
+                    may_turn: true,
+                    priority: 0,
+                },
+                SheetPart {
+                    item: 1,
+                    length: 3.0,
+                    width: 3.0,
+                    may_turn: true,
+                    priority: 4,
+                },
+                SheetPart {
+                    item: 2,
+                    length: 9.0,
+                    width: 1.0,
+                    may_turn: true,
+                    priority: 4,
+                },
             ],
         };
         let out = ShelfSheetPacker.pack(&job);
         // The high-priority 3×3 goes first; the 9×1 fits no way; the 4×4 no longer fits.
-        assert_eq!(out, vec![SheetPlacement { item: 1, sheet: 0, x: 1.0, y: 1.0, turned: false }]);
+        assert_eq!(
+            out,
+            vec![SheetPlacement {
+                item: 1,
+                sheet: 0,
+                x: 1.0,
+                y: 1.0,
+                turned: false
+            }]
+        );
     }
 
     #[test]
     fn sheet_estimate_walks_the_stock() {
         assert_eq!(sheet_estimate(250.0, &[(10.0, 10.0, -1)]), 3);
-        assert_eq!(sheet_estimate(250.0, &[(10.0, 10.0, 1), (5.0, 5.0, -1)]), 1 + 6);
+        assert_eq!(
+            sheet_estimate(250.0, &[(10.0, 10.0, 1), (5.0, 5.0, -1)]),
+            1 + 6
+        );
         assert_eq!(sheet_estimate(0.0, &[(10.0, 10.0, -1)]), 0);
-        assert_eq!(sheet_estimate(50.0, &[(f64::NAN, 10.0, -1), (1.0, 1.0, -1)]), 1);
+        assert_eq!(
+            sheet_estimate(50.0, &[(f64::NAN, 10.0, -1), (1.0, 1.0, -1)]),
+            1
+        );
         assert_eq!(sheet_estimate(500.0, &[(10.0, 10.0, 2)]), 2);
     }
 

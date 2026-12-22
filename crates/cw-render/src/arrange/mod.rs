@@ -28,8 +28,7 @@ pub use feature::{
 };
 pub use input::{
     ArrangeComponent, ArrangeComponentMut, ArrangeComponents, ArrangeDefinitionInput,
-    ArrangeEnvelopeInput, ArrangeFeatureInput, ComponentContext, EnvelopeHandle,
-    EnvelopeInputKind,
+    ArrangeEnvelopeInput, ArrangeFeatureInput, ComponentContext, EnvelopeHandle, EnvelopeInputKind,
 };
 pub use report::{QtJson, Stats2D, Stats3D, format_number, statistics_2d, statistics_3d};
 pub use solver::{
@@ -171,8 +170,9 @@ pub fn evaluate_role<S: VariableResolver + VariableValues + ?Sized>(
     context: &UnitContext,
     scope: &S,
 ) -> ApiResult<f64> {
-    let value = evaluate_expression(expression, role.units(), context, scope)
-        .map_err(|e| ApiError::bad_call(format!("the expression '{expression}' is invalid: {e}")))?;
+    let value = evaluate_expression(expression, role.units(), context, scope).map_err(|e| {
+        ApiError::bad_call(format!("the expression '{expression}' is invalid: {e}"))
+    })?;
     if role.is_count() && !(value.fract() == 0.0) {
         return Err(ApiError::bad_call(format!(
             "the expression '{expression}' must give a whole number"
