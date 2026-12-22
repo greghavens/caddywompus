@@ -20,15 +20,15 @@ one-constraint `solve` records the phase re-set `(1,0,0)` with the derived
 constraint statuses reset while the bodies stay in place; every exit ends
 `(0,0,0)`. The crate keeps bodies at the system layer, so "bodies stay in place,
 derived statuses reset" is the system-level observable the model records.
-**Unresolved — multi-cons set effect:** the crate's `solve_transitions`
-records the multi-cons entry's ordered trace `(1,0,0)` → `(1,1,0)` → `(0,0,0)`;
+**Unresolved — subset solve effect:** the crate's `solve_transitions`
+records the subset entry's ordered trace `(1,0,0)` → `(1,1,0)` → `(0,0,0)`;
 a failure ends at `(0,0,0)` with no status re-set; the entry returns false
 with a non-zero error code and the failure text. What a non-empty constraint set
 does to the solved subset at the system level is still unverified.
 **Modelled (recorded transition shapes):** the single-constraint path enters
 `(1,0,0)`; a failure records the phase re-set `(1,0,0)` with all derived
 constraint statuses reset to `Unsolved` and the bodies kept in place — every
-exit ends at `(0,0,0)`. The multi-constraint path enters `(1,0,0)` → `(1,1,0)`;
+exit ends at `(0,0,0)`. The subset path enters `(1,0,0)` → `(1,1,0)`;
 a failure ends at `(0,0,0)` with no status re-set. The entry takes a constraint
 set (the crate models it as the handle slice `cons: &[usize]`) and fails closed
 on an unknown id (its handle-validation convention) before the solve; the
@@ -36,22 +36,22 @@ modelled solve covers the whole system. Both entry points clear and record their
 transition sequence (`solve_transitions`). Bodies and constraints stay in place
 (no pose rollback).
 **Pins:** `pin_abort_resets_phase_and_keeps_system` (active),
-`pin_multi_cons_set_effect_unverified`
+`pin_subset_solve_effect_unverified`
 
-## U-SOL-2 — Convergence internals and status analysis
+## U-SOL-2 — Convergence internals and freedom report
 
 **Checked 2026-12-21 — iteration cap (stands):** the cap of 100 is not confirmed
 as the reference solver's constraint iteration cap. The cap stays a crate
 convention.
-**Checked 2026-12-21 — status analysis / dependency ordering (stands):** no
-new evidence for the full per-body constrained-status analysis or the
-parametric dependency ordering.
+**Checked 2026-12-21 — freedom report / dependency ordering (stands):** no
+new evidence for the full per-body freedom report or the
+dependency ordering.
 **Unknown:** the reference solver's Newton iteration cap and disturbance
-handling; the full per-body constrained-status analysis (rank-wise per body);
-parametric dependency ordering (not observable without a per-body solve order).
+handling; the full per-body freedom report (rank-wise per body);
+dependency ordering (not observable without a per-body solve order).
 **Modelled:** iteration cap 100 (crate convention; the reference cap is not
-verified); convergence is decided per row — angular rows against `ang_tol`, the
-rest against `lin_tol` (the crate's per-row selection rule; the max absolute
+verified); convergence is decided per row — angular rows against `angular_tolerance`, the
+rest against `linear_tolerance` (the crate's per-row selection rule; the max absolute
 residual is a diagnostic, not the convergence gate); both status-analysis
 variants share ONE rank-wise computation (P-F7): each
 body's status is the projection of the Jacobian null space onto that body's
@@ -63,10 +63,10 @@ touching the body must cover its DOF count — was the superseded convention). T
 `M = diag(w)²` (P-F4): the unscaled step's eigenvalues can fall outside (0, 2),
 so the modelled weighted iteration is not guaranteed to converge — observed:
 the hub-at-last ordering (weight 0.5) diverges to the iteration cap, hub-first
-orderings converge. The light variant additionally takes an optional
+orderings converge. The quick variant additionally takes an optional
 exclusion set of constraint handle ids: excluded handles drop out before the
 Jacobian is formed. Parity of the rank-wise reading stays open (Unknown above).
-**Pins:** `pin_convergence_report_shape`, `pin_light_status_analysis_is_projected_motion`
+**Pins:** `pin_convergence_report_shape`, `pin_quick_freedom_report_is_projected_motion`
 
 ## U-SOL-3 — Status, preference and encoding enums
 
@@ -74,12 +74,13 @@ Jacobian is formed. Parity of the rank-wise reading stays open (Unknown above).
 records (`JournalRecord`) carry the call name plus the complete argument
 list (`JournalArg`) — the DOF records carry named arguments (body handle,
 grounded body, constraint handles). The record shape (name + arguments) is
-the crate's journaling convention; the call name is the crate's own method
-name. The wire format / binary serialization of the typed records remains
+the crate's journaling convention; the call key is a stable string per
+operation that keeps its established spelling when the method is renamed.
+The wire format / binary serialization of the typed records remains
 unverified (P-F8).
 **Checked 2026-12-21 — status enum (revised on review):** the reference maps
 its status values to text, with a fixed fallback for unrecognized values. One
-shared status enum (`ConStatus`) covers both status roles — return type and
+shared status enum (`ConstraintStatus`) covers both status roles — return type and
 argument type in the crate's API — so the earlier "per-constraint vs
 system-level" framing was a false choice. The crate's API exposes four status
 states; the full enum stays unverified against crate behaviour, and the pin
@@ -101,18 +102,18 @@ stored as a raw integer; freedom removals accumulate (removing translation
 after rotation fixes the body); the transcript journals structured records —
 call name plus the COMPLETE argument list (handles, bodies, numbers, flags,
 text) and affected bodies, and mutations (add/delete constraint, change value)
-are journaled while transcripting is on; error codes map to 0–4 and a
+are journaled while journaling is on; error codes map to 0–4 and a
 string-valued diagnostic exposes crate-assigned keys for the observable failure
 classes.
 **Pins:** `pin_transcript_records_structured_calls` (active),
-`pin_status_enum_observable_states`, `pin_dof_mode_removals_accumulate`,
+`pin_status_enum_observable_states`, `pin_dof_mode_locks_accumulate`,
 `pin_error_code_mapping`
 
-## U-SOL-4 — Assembly-side min-movement rule
+## U-SOL-4 — Assembly-side least-motion rule
 
 **Checked 2026-12-21 — replay shape (stands; restore mechanism refined on
 review):** both crate replay entries take the modelled input lists below —
-the crate models the min-movement replay as taking the constraint handles,
+the crate models the least-motion replay as taking the constraint handles,
 excluded bodies, the additional-option input, the redundancy-check flag, the
 disturbance tolerance and the restore flag (restore-on is the crate convenience
 wrapper's default). The crate models the equal-cons replay as taking the two
@@ -129,7 +130,7 @@ what the equal-cons variant does internally with the recorded restore flag, the
 internal effect of the handle/body lists beyond the disturbance band, and what
 the additional-option input (modelled as the disturbed
 constraint handles) selects.
-**Modelled:** the min-movement replay carries all six Rust inputs
+**Modelled:** the least-motion replay carries all six Rust inputs
 (`new_cons`, `excluded_bodies`, `check_redundancy`, `disturbed_cons`,
 `disturbance_tolerance`, `restore`;
 new constraint handles, excluded bodies, redundancy-check
@@ -145,14 +146,14 @@ the result still satisfies the active constraint set (otherwise the Newton pose
 is kept); with restore on, a failed solve rolls every body back to its
 pre-solve pose; changes are reported from the committed pose.
 The replay always returns true. The crate models the equal-constraint
-convenience wrapper (`min_movement_solve_for_equal_cons`) as delegating to the
+convenience wrapper (`least_motion_solve_equal`) as delegating to the
 same replay shape with restore on — that delegation is the crate's model, and
 the forced restore (and the 0.0002 tolerance the crate's assembly-side wrapper
 passes) are the wrapper's defaults, NOT verified properties of the equal
 variant: the replay itself takes the restore flag and tolerance as inputs (the
 crate models the restore value as taken from the transcript's restore record),
 and what the equal-cons variant does with the recorded flag is unverified.
-**Pins:** `pin_min_movement_replay_shape`
+**Pins:** `pin_least_motion_run_shape`
 
 ## U-SOL-5 — Offset phase
 
@@ -179,7 +180,7 @@ host-settable round trip stays a crate convention.
 tolerance at `1e-4`. The tolerance getters return the current tolerance values:
 after the tolerances are set, subsequent reads return the updated values — that
 is the observable update behavior. In the Rust implementation the getters and
-`set_tol` share one pair of fields.
+`set_tolerances` share one pair of fields.
 **Modelled:** `lin = 1e-5`, `ang = 1e-4` (corrected from the earlier kernel-typical
 1e-7 pair, which the checked defaults contradict).
 **Pins:** `pin_default_tolerances` (active).
@@ -189,7 +190,7 @@ is the observable update behavior. In the Rust implementation the getters and
 **Resolved (2026-12-21) — inventory:** the reference 2D constraint creators
 were checked against the crate's family-to-implementation mapping: seven
 reference families are implemented by six Rust variants (signed and unsigned
-point-point distance share `DistPtPt`), and the remaining families are gaps.
+point-point distance share `PointPointDistance`), and the remaining families are gaps.
 The public pin (`tests/uncertain_gaps.rs`) carries the crate-owned checks: the
 dedup and implemented→modelled cross-mapping, the modelled-inventory partition
 (ten variants: six implemented labels plus four palette-side variants) and the
@@ -206,7 +207,7 @@ crate's identity 3D operations are placeholders until the 3D creators land.
 families, in geometry terms: line-line distance; the signed distance forms
 (point-line, line-line and the circle-circle variants); the point-on-curve mates
 (B-spline-curve, plain-curve, ellipse and polyline variants); curve/ellipse
-perpendicularity against lines; the remaining symmetry families (body-body,
+perpendicularity against lines; the remaining mirrored families (body-body,
 circle-circle and ellipse-ellipse over a line, line-line-line and
 vector-vector-line); the tangency families beyond the modelled circle pair
 (line, curve, circle, ellipse and B-spline combinations, including further
@@ -220,15 +221,15 @@ handles and the BRep/external-geometry handles remain unmodelled as before.
 `EqualRadii` — one scalar radius per body, no ellipse geometry — so the
 `EqualRadii` family covers circle-circle equality only. Four modelled variants
 are not reference creator families — `Perpendicular` / `Parallel` (line-line),
-`MatePtPt` (pt-pt coincidence) and `PointOnLine`; they come from the
+`CoincidentPoints` (point-point coincidence) and `PointOnLine`; they come from the
 sketch-palette side and are kept, but they are not creators of their own. The
-signed point-point distance is covered by the modelled `DistPtPt` (its `signed`
+signed point-point distance is covered by the modelled `PointPointDistance` (its `signed`
 flag selects the signed projection form). The family-to-implementation mapping
 (the public pin keeps the partition and the gap families) is the checked
 inventory.
 **Modelled:** the ten 2D families listed in `constraints.rs`; static radii set
-via `set_radius`; the 3D operations (`flatten`, `globalize_bodies`,
-`localize_bodies`) are identity operations returning true until the 3D creators
+via `set_radius`; the 3D operations (`flatten`, `to_global_frames`,
+`to_local_frames`) are identity operations returning true until the 3D creators
 land.
 **Pins:** `pin_modelled_creator_inventory` (active),
 `pin_missing_creator_families` (active),
