@@ -2,7 +2,7 @@
 
 use crate::error::{ErrorKind, Result, SabError};
 use crate::format::{Endian, Format};
-use crate::token::{Str, StrForm, Token, tag};
+use crate::token::{MAX_WIDE_LEN, Str, StrForm, Token, tag};
 
 /// Reads tokens from a byte slice without copying or allocating.
 ///
@@ -161,12 +161,18 @@ impl<'a> Tokenizer<'a> {
         })
     }
 
-    /// Reads a signed length prefix of the stream's integer width; a negative value fails.
+    /// Reads a signed length prefix of the stream's integer width for a token with tag `t`; a
+    /// negative value or one above [`MAX_WIDE_LEN`] fails.
     #[inline]
-    fn wide_len(&mut self) -> Result<usize> {
+    fn wide_len(&mut self, t: u8) -> Result<usize> {
         let at = self.pos;
         let len = self.raw_int()?;
-        usize::try_from(len).map_err(|_| SabError::new(ErrorKind::NegativeLength(len), at))
+        let len =
+            usize::try_from(len).map_err(|_| SabError::new(ErrorKind::NegativeLength(len), at))?;
+        if len > MAX_WIDE_LEN {
+            return Err(SabError::new(ErrorKind::StringTooLong { tag: t, len }, at));
+        }
+        Ok(len)
     }
 
     #[inline]
@@ -179,7 +185,7 @@ impl<'a> Tokenizer<'a> {
                 usize::try_from(len)
                     .map_err(|_| SabError::new(ErrorKind::NegativeLength(i64::from(len)), at))?
             }
-            StrForm::Long => self.wide_len()?,
+            StrForm::Long => self.wide_len(tag::STR_LONG)?,
         };
         Ok(Str {
             form,
@@ -221,7 +227,7 @@ impl<'a> Tokenizer<'a> {
             tag::END_RECORD => Ok(Token::EndRecord),
             tag::STR_LONG => self.str(StrForm::Long).map(Token::Str),
             tag::TEXT => self
-                .wide_len()
+                .wide_len(tag::TEXT)
                 .and_then(|len| self.take(len))
                 .map(Token::Text),
             tag::POSITION => self.f64x3().map(Token::Position),
