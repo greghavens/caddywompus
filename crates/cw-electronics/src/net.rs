@@ -30,7 +30,7 @@ use crate::enums::{
 };
 use crate::error::EcadError;
 use crate::ids::{
-    BusDefinitionId, BusId, InstanceId, JunctionId, LabelId, ModuleId, NetId, PinId,
+    BusDefinitionId, BusId, InstanceId, JunctionId, LabelId, ModuleId, NetId, PartId, PinId,
     PortInstanceId, SegmentId, SheetId, UnconnectMarkId, WireId,
 };
 use crate::names::pin_display_name;
@@ -2509,6 +2509,12 @@ const PIN_ESCAPE_FINE_SNAP: i64 = 81_280;
 const PIN_ROUTE_MARGIN: i64 = 20;
 /// Most pins routed in one `addByPins` batch.
 const PIN_ROUTE_BATCH: usize = 20;
+/// Half the side of the box around each pin's connection point that belongs to a
+/// part's body for the router (about 0.04 inch).
+const PIN_BODY_HALO: i64 = 317_000;
+/// Half the side of the box around an instance's origin that belongs to its body:
+/// 0.02 inch.
+const PIN_BODY_ORIGIN_HALO: i64 = 162_560;
 
 /// The order `addByPins` routes its pins in, as indices into `positions`.
 ///
@@ -2622,23 +2628,59 @@ fn cell_point(c: Cell) -> EcadPoint2D {
     EcadPoint2D::create(clamp(c.0 * g), clamp(c.1 * g))
 }
 
-/// The cells a straight wire from `a` to `b` passes, in order.
-fn raster(a: EcadPoint2D, b: EcadPoint2D) -> Vec<Cell> {
-    let (ca, cb) = (cell_of(a), cell_of(b));
-    let n = ((cb.0 - ca.0).abs().max((cb.1 - ca.1).abs()) * 2 + 1).max(1);
-    let (ax, ay) = (i128::from(a.x()), i128::from(a.y()));
-    let (bx, by) = (i128::from(b.x()), i128::from(b.y()));
-    let mut out: Vec<Cell> = Vec::new();
-    for k in 0..=i128::from(n) {
-        let x = ax + (bx - ax) * k / i128::from(n);
-        let y = ay + (by - ay) * k / i128::from(n);
-        let p = EcadPoint2D::create(
-            i32::try_from(x).unwrap_or_default(),
-            i32::try_from(y).unwrap_or_default(),
-        );
-        let c = cell_of(p);
-        if out.last() != Some(&c) {
-            out.push(c);
+/// `a / b` rounded towards negative infinity (`b > 0`).
+fn floor_div(a: i64, b: i64) -> i64 {
+    a.div_euclid(b)
+}
+
+/// `a / b` rounded towards positive infinity (`b > 0`).
+fn ceil_div(a: i64, b: i64) -> i64 {
+    -(-a).div_euclid(b)
+}
+
+/// A closed rectangle in internal units: (xmin, ymin, xmax, ymax).
+type UnitRect = (i64, i64, i64, i64);
+
+/// The smallest rectangle holding both `r` and the point (`x`, `y`).
+fn rect_with(r: Option<UnitRect>, x: i64, y: i64) -> UnitRect {
+    match r {
+        None => (x, y, x, y),
+        Some((a, b, c, d)) => (a.min(x), b.min(y), c.max(x), d.max(y)),
+    }
+}
+
+/// Whether the closed rectangle `r` holds the point `p`.
+fn rect_holds(r: UnitRect, p: EcadPoint2D) -> bool {
+    let (x, y) = (i64::from(p.x()), i64::from(p.y()));
+    r.0 <= x && x <= r.2 && r.1 <= y && y <= r.3
+}
+
+/// The lattice nodes whose points lie inside the closed rectangle `r`.
+fn rect_cells(r: UnitRect) -> CellBox {
+    let g = i64::from(PIN_ROUTE_GRID);
+    CellBox {
+        lo: (ceil_div(r.0, g), ceil_div(r.1, g)),
+        hi: (floor_div(r.2, g), floor_div(r.3, g)),
+    }
+}
+
+/// The lattice nodes whose points lie on the straight wire from `a` to `b`.
+fn wire_cells(a: EcadPoint2D, b: EcadPoint2D) -> Vec<Cell> {
+    let (ax, ay) = (i64::from(a.x()), i64::from(a.y()));
+    let (bx, by) = (i64::from(b.x()), i64::from(b.y()));
+    let g = i64::from(PIN_ROUTE_GRID);
+    let span = rect_cells((ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)));
+    let mut out = Vec::new();
+    if span.lo.0 > span.hi.0 || span.lo.1 > span.hi.1 {
+        return out;
+    }
+    let (dx, dy) = (i128::from(bx - ax), i128::from(by - ay));
+    for x in span.lo.0..=span.hi.0 {
+        for y in span.lo.1..=span.hi.1 {
+            let (px, py) = (i128::from(x * g - ax), i128::from(y * g - ay));
+            if dx * py == dy * px {
+                out.push((x, y));
+            }
         }
     }
     out
@@ -2682,24 +2724,33 @@ impl CellBox {
     fn contains(self, c: Cell) -> bool {
         c.0 >= self.lo.0 && c.0 <= self.hi.0 && c.1 >= self.lo.1 && c.1 <= self.hi.1
     }
+
+    /// The cells of `self` that also lie in `clip`.
+    fn cells_within(self, clip: Self) -> impl Iterator<Item = Cell> {
+        let (x0, x1) = (self.lo.0.max(clip.lo.0), self.hi.0.min(clip.hi.0));
+        let (y0, y1) = (self.lo.1.max(clip.lo.1), self.hi.1.min(clip.hi.1));
+        (x0..=x1).flat_map(move |x| (y0..=y1).map(move |y| (x, y)))
+    }
 }
 
-/// Cell kinds of the routing grid.
-const CELL_FREE: u8 = 0;
+/// A node no route may enter (another part's body, any pin's connection point).
 const CELL_BLOCKED: u8 = 1;
-const CELL_ROUTED_BODY: u8 = 2;
+/// A node inside the body of a part being routed.
+const CELL_OWN_BODY: u8 = 2;
+/// A node within one grid step of a body.
+const CELL_NEAR_BODY: u8 = 4;
+/// A node on a wire of a net the pins do not belong to.
+const CELL_FOREIGN_WIRE: u8 = 8;
 
 /// The dense grid of one routing attempt. Row 0 is the top row.
 #[derive(Debug)]
 struct RouteGrid {
     bounds: CellBox,
     width: i64,
-    kind: Vec<u8>,
-    near: Vec<bool>,
-    /// The step from a cell to its +X neighbour runs along a foreign net wire.
-    run_x: Vec<bool>,
-    /// The step from a cell to its +Y neighbour runs along a foreign net wire.
-    run_y: Vec<bool>,
+    flags: Vec<u8>,
+    /// Terminal nodes of the batch (pin points and escape points on the lattice):
+    /// a route may always end on them.
+    terminal: Vec<bool>,
 }
 
 impl RouteGrid {
@@ -2721,10 +2772,8 @@ impl RouteGrid {
         Ok(Self {
             bounds,
             width,
-            kind: vec![CELL_FREE; n],
-            near: vec![false; n],
-            run_x: vec![false; n],
-            run_y: vec![false; n],
+            flags: vec![0; n],
+            terminal: vec![false; n],
         })
     }
 
@@ -2748,62 +2797,19 @@ impl RouteGrid {
         )
     }
 
-    /// Marks a cell; a blocked cell stays blocked.
-    fn set_kind(&mut self, c: Cell, kind: u8) {
-        if let Some(i) = self.index(c)
-            && self.kind[i] != CELL_BLOCKED
-        {
-            self.kind[i] = kind;
-        }
-    }
-
-    /// Marks the steps between consecutive cells of a foreign wire.
-    fn mark_run(&mut self, cells: &[Cell]) {
-        for w in cells.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            let (from, along_x) = match (b.0 - a.0, b.1 - a.1) {
-                (1, 0) => (a, true),
-                (-1, 0) => (b, true),
-                (0, 1) => (a, false),
-                (0, -1) => (b, false),
-                _ => continue,
-            };
-            if let Some(i) = self.index(from) {
-                if along_x {
-                    self.run_x[i] = true;
-                } else {
-                    self.run_y[i] = true;
-                }
-            }
-        }
-    }
-
-    /// A bus wire's cell: free, unpenalised, and every step touching it allowed.
-    fn free(&mut self, c: Cell) {
+    /// Adds `flag` to the node `c`.
+    fn mark(&mut self, c: Cell, flag: u8) {
         if let Some(i) = self.index(c) {
-            self.kind[i] = CELL_FREE;
-            self.near[i] = false;
-            self.run_x[i] = false;
-            self.run_y[i] = false;
-        }
-        if let Some(i) = self.index((c.0 - 1, c.1)) {
-            self.run_x[i] = false;
-        }
-        if let Some(i) = self.index((c.0, c.1 - 1)) {
-            self.run_y[i] = false;
+            self.flags[i] |= flag;
         }
     }
 
-    /// Whether the step from `c` in direction `d` runs along a foreign wire.
-    fn runs_along(&self, c: Cell, d: usize) -> bool {
-        let (from, x) = match d {
-            0 => ((c.0 - 1, c.1), true),
-            1 => (c, true),
-            2 => (c, false),
-            _ => ((c.0, c.1 - 1), false),
-        };
-        self.index(from)
-            .is_some_and(|i| if x { self.run_x[i] } else { self.run_y[i] })
+    fn has(&self, c: Cell, flag: u8) -> bool {
+        self.index(c).is_some_and(|i| self.flags[i] & flag != 0)
+    }
+
+    fn is_terminal(&self, c: Cell) -> bool {
+        self.index(c).is_some_and(|i| self.terminal[i])
     }
 
     /// Manhattan distance of every cell to the nearest goal (two-pass transform).
@@ -2845,11 +2851,11 @@ impl RouteGrid {
 /// Neighbour steps in search order: −X, +X, +Y, −Y.
 const PIN_ROUTE_STEPS: [(i64, i64); 4] = [(-1, 0), (1, 0), (0, 1), (0, -1)];
 
-/// A search node: estimated total, cost so far (length, turns, penalties), state.
+/// A search node: estimated total, cost so far, state.
 #[derive(Clone, Copy, Debug)]
 struct SearchNode {
-    f: i64,
-    g: (i64, i64, i64),
+    f: i128,
+    g: i128,
     state: usize,
 }
 
@@ -2916,40 +2922,104 @@ impl StdHeap {
     }
 }
 
-/// The cost added for a step into the body of a part being routed (second pass).
-const PIN_ROUTE_BODY_PENALTY: i64 = 1_000;
+/// The cost weights of a grid of `n` nodes: (length per grid step, turn). The
+/// turn weight exceeds every possible sum of small penalties and the length weight
+/// every possible sum of turns and small penalties, so one integer compares as
+/// (length, turns, penalties).
+fn route_weights(n: usize) -> (i128, i128) {
+    let n = i128::try_from(n).unwrap_or(i128::MAX / 4);
+    let turn = 48 * n + 8;
+    (turn * n + 6 * n + 1, turn)
+}
 
-/// A* from any cell of `from` to any cell of `to`. A state is a cell with the
-/// direction it was entered in; a step never goes straight back. Costs compare as
-/// (length, turns, penalties); the heap orders by length plus the Manhattan
-/// distance to the nearest goal only. Blocked cells are never entered (goals
-/// excepted); bodies of the parts being routed are blocked in the first pass and
-/// cost a large penalty in the second; cells next to a body cost a small penalty.
+/// The cost of each foreign wire node a step jumps over.
+const PIN_ROUTE_CROSS_COST: i128 = 2;
+/// The cost of entering a node within one step of a body.
+const PIN_ROUTE_NEAR_COST: i128 = 4;
+/// Entering a node of a routed part's body (second pass) costs this many grid
+/// steps of length.
+const PIN_ROUTE_OWN_BODY_STEPS: i128 = 50;
+
+/// What a step finds at a node.
+enum StepAt {
+    /// The step may end here.
+    Land,
+    /// The step passes over this node and continues in the same direction.
+    Jump,
+    /// The step may not reach this node.
+    Refuse,
+}
+
+/// A* from any cell of `from` to any cell of `to`.
+///
+/// A state is a node with the direction it was entered in; a step never goes
+/// straight back. A step moves one node in one of four directions; it passes over
+/// nodes on foreign net wires (each costs 2) and ends on the first other node. The
+/// start nodes, the goals and the batch's terminals always take a step; other
+/// nodes refuse it when blocked, or when they belong to a routed part's body in
+/// the first pass. A step costs its length times the length weight, plus the turn
+/// weight when it changes direction, plus the node it ends on: 50 grid steps of
+/// length for a routed part's body (second pass) and 4 for a node next to a body.
+/// The heap orders by the cost so far plus the length weight times the Manhattan
+/// distance to the nearest goal, with no other key.
 fn search_route(
     grid: &RouteGrid,
     from: &[Cell],
     to: &[Cell],
     second_pass: bool,
 ) -> Option<Vec<Cell>> {
-    let n = grid.kind.len();
+    let n = grid.flags.len();
+    let (step_cost, turn_cost) = route_weights(n);
     let mut goal = vec![false; n];
     for c in to {
         if let Some(i) = grid.index(*c) {
             goal[i] = true;
         }
     }
+    let mut start = vec![false; n];
+    for c in from {
+        if let Some(i) = grid.index(*c) {
+            start[i] = true;
+        }
+    }
     let h = grid.distances(&goal);
-    let mut best: Vec<Option<(i64, i64, i64)>> = vec![None; n * 5];
+    let at = |j: usize| -> StepAt {
+        if start[j] || goal[j] || grid.terminal[j] {
+            return StepAt::Land;
+        }
+        let f = grid.flags[j];
+        if f & CELL_BLOCKED != 0 || (!second_pass && f & CELL_OWN_BODY != 0) {
+            StepAt::Refuse
+        } else if f & CELL_FOREIGN_WIRE != 0 {
+            StepAt::Jump
+        } else {
+            StepAt::Land
+        }
+    };
+    let node_cost = |j: usize| -> i128 {
+        let f = grid.flags[j];
+        let mut c = 0;
+        if second_pass && f & CELL_OWN_BODY != 0 {
+            c += PIN_ROUTE_OWN_BODY_STEPS * step_cost;
+        }
+        if f & CELL_NEAR_BODY != 0 {
+            c += PIN_ROUTE_NEAR_COST;
+        }
+        c
+    };
+    let estimate = |j: usize| i128::from(h[j]) * step_cost;
+    let mut best: Vec<Option<i128>> = vec![None; n * 5];
     let mut parent: Vec<usize> = vec![usize::MAX; n * 5];
     let mut heap = StdHeap::default();
     for c in from {
         let Some(i) = grid.index(*c) else { continue };
         let s = i * 5 + 4;
         if best[s].is_none() {
-            best[s] = Some((0, 0, 0));
+            let g = node_cost(i);
+            best[s] = Some(g);
             heap.push(SearchNode {
-                f: h[i],
-                g: (0, 0, 0),
+                f: g + estimate(i),
+                g,
                 state: s,
             });
         }
@@ -2960,13 +3030,22 @@ fn search_route(
         }
         let (i, incoming) = (node.state / 5, node.state % 5);
         if goal[i] {
-            let mut cells = Vec::new();
+            let mut stops = Vec::new();
             let mut s = node.state;
             while s != usize::MAX {
-                cells.push(grid.cell(s / 5));
+                stops.push(grid.cell(s / 5));
                 s = parent[s];
             }
-            cells.reverse();
+            stops.reverse();
+            let mut cells = vec![stops[0]];
+            for w in stops.windows(2) {
+                let (dx, dy) = ((w[1].0 - w[0].0).signum(), (w[1].1 - w[0].1).signum());
+                let mut c = w[0];
+                while c != w[1] {
+                    c = (c.0 + dx, c.1 + dy);
+                    cells.push(c);
+                }
+            }
             return Some(cells);
         }
         let c = grid.cell(i);
@@ -2974,31 +3053,35 @@ fn search_route(
             if incoming < 4 && d == incoming ^ 1 {
                 continue;
             }
-            let next = (c.0 + dx, c.1 + dy);
-            let Some(j) = grid.index(next) else { continue };
-            if grid.runs_along(c, d) {
-                continue;
-            }
-            let mut extra = 0;
-            if !goal[j] {
-                match grid.kind[j] {
-                    CELL_BLOCKED => continue,
-                    CELL_ROUTED_BODY if !second_pass => continue,
-                    CELL_ROUTED_BODY => extra = PIN_ROUTE_BODY_PENALTY,
-                    _ => {}
+            let mut crossed: i128 = 0;
+            let mut k: i64 = 1;
+            let landed = loop {
+                let Some(j) = grid.index((c.0 + dx * k, c.1 + dy * k)) else {
+                    break None;
+                };
+                match at(j) {
+                    StepAt::Land => break Some(j),
+                    StepAt::Refuse => break None,
+                    StepAt::Jump => {
+                        crossed += 1;
+                        k += 1;
+                    }
                 }
+            };
+            let Some(j) = landed else { continue };
+            let mut g = node.g
+                + i128::from(k) * step_cost
+                + crossed * PIN_ROUTE_CROSS_COST
+                + node_cost(j);
+            if incoming < 4 && incoming != d {
+                g += turn_cost;
             }
-            let g = (
-                node.g.0 + 1 + extra,
-                node.g.1 + i64::from(incoming < 4 && incoming != d),
-                node.g.2 + i64::from(grid.near[j]),
-            );
             let s = j * 5 + d;
             if best[s].is_none_or(|b| g < b) {
                 best[s] = Some(g);
                 parent[s] = node.state;
                 heap.push(SearchNode {
-                    f: g.0 + h[j],
+                    f: g + estimate(j),
                     g,
                     state: s,
                 });
@@ -3275,82 +3358,97 @@ impl Schematic {
         cells
     }
 
-    /// The body box of an instance: around the inner ends of its pins.
-    fn instance_body(&self, inst: InstanceId) -> Option<CellBox> {
-        CellBox::around(self.instance_pins(inst).into_iter().map(|p| {
-            let tip = self.pin_position(p.id).unwrap_or_default();
+    /// The body rectangle of an instance in sheet units: the instance origin
+    /// ± 0.02 inch, every pin's connection point ± `PIN_BODY_HALO` and the inner end
+    /// of its line, and the frames drawn in its gate symbol.
+    fn instance_body_rect(&self, inst: InstanceId) -> Option<UnitRect> {
+        let i = self.instance(inst)?;
+        let (ox, oy) = (i64::from(i.x), i64::from(i.y));
+        let mut r = rect_with(None, ox - PIN_BODY_ORIGIN_HALO, oy - PIN_BODY_ORIGIN_HALO);
+        r = rect_with(Some(r), ox + PIN_BODY_ORIGIN_HALO, oy + PIN_BODY_ORIGIN_HALO);
+        for p in self.instance_pins(inst) {
+            let Some(tip) = self.pin_position(p.id) else {
+                continue;
+            };
+            let (tx, ty) = (i64::from(tip.x()), i64::from(tip.y()));
+            r = rect_with(Some(r), tx - PIN_BODY_HALO, ty - PIN_BODY_HALO);
+            r = rect_with(Some(r), tx + PIN_BODY_HALO, ty + PIN_BODY_HALO);
             let (dx, dy) = quarter_step(self.pin_outward(p.id).unwrap_or(0)).unwrap_or((0, 0));
             let len = i64::from(p.spec.length.length_units());
-            let x = i64::from(tip.x()) - dx * len;
-            let y = i64::from(tip.y()) - dy * len;
-            cell_of(EcadPoint2D::create(
-                i32::try_from(x).unwrap_or_default(),
-                i32::try_from(y).unwrap_or_default(),
-            ))
-        }))
+            r = rect_with(Some(r), tx - dx * len, ty - dy * len);
+        }
+        let gate = self
+            .part(i.part)
+            .and_then(|part| part.definition.gates.iter().find(|g| g.name == i.gate));
+        for f in gate.map(|g| g.frames.as_slice()).unwrap_or_default() {
+            for (x, y) in [(f.x1, f.y1), (f.x2, f.y2), (f.x1, f.y2), (f.x2, f.y1)] {
+                let q = i.transform(x, y);
+                r = rect_with(Some(r), i64::from(q.x()), i64::from(q.y()));
+            }
+        }
+        Some(r)
     }
 
-    /// The grid of one attempt for the batch whose escape cells are `escapes` and
-    /// whose parts are `routed`.
+    /// The grid of one attempt for a batch whose terminal points (pin points and
+    /// escape points) are `terminals`, whose escape cells are `escapes` and whose
+    /// pins belong to the parts `routed`.
+    ///
+    /// The bounds are the box around the escape cells grown by 20 cells, widened to
+    /// hold every body of a routed part grown by 20 cells. A part counts as routed
+    /// when it is one of `routed` or its body holds a terminal point. Nodes on wires
+    /// of nets the pins do not belong to are foreign wire nodes, unless a bus wire
+    /// passes them. Nodes inside the body of any other part are then blocked
+    /// (no longer foreign wire nodes); nodes inside the body of a routed part are
+    /// marked as such unless blocked; nodes within one grid step of any body
+    /// (corners included) are marked as near a body unless blocked. Terminal nodes
+    /// take none of these marks. Finally every pin's connection point on the sheet
+    /// is blocked.
     fn pin_route_grid(
         &self,
         sheet: SheetId,
         set: &PinRouteSet,
+        terminals: &[EcadPoint2D],
         escapes: &[Cell],
-        routed: &[InstanceId],
+        routed: &[PartId],
     ) -> Result<RouteGrid, EcadError> {
+        let bodies: Vec<(UnitRect, bool)> = self
+            .sheet_instances(sheet)
+            .iter()
+            .filter_map(|i| {
+                let r = self.instance_body_rect(i.id)?;
+                let own = routed.contains(&i.part) || terminals.iter().any(|t| rect_holds(r, *t));
+                Some((r, own))
+            })
+            .collect();
         let mut bounds = CellBox::around(escapes.iter().copied())
             .unwrap_or(CellBox {
                 lo: (0, 0),
                 hi: (0, 0),
             })
             .grow(PIN_ROUTE_MARGIN);
-        for inst in routed {
-            if let Some(b) = self.instance_body(*inst) {
-                bounds = bounds.union(b.grow(PIN_ROUTE_MARGIN));
+        for (r, own) in &bodies {
+            if *own {
+                bounds = bounds.union(rect_cells(*r).grow(PIN_ROUTE_MARGIN));
             }
         }
         let mut grid = RouteGrid::new(bounds)?;
-        let bodies: Vec<(CellBox, bool)> = self
-            .sheet_instances(sheet)
-            .iter()
-            .filter_map(|i| {
-                self.instance_body(i.id)
-                    .map(|b| (b, routed.contains(&i.id)))
-            })
-            .collect();
-        for (b, is_routed) in &bodies {
-            let kind = if *is_routed {
-                CELL_ROUTED_BODY
-            } else {
-                CELL_BLOCKED
-            };
-            for x in b.lo.0.max(bounds.lo.0)..=b.hi.0.min(bounds.hi.0) {
-                for y in b.lo.1.max(bounds.lo.1)..=b.hi.1.min(bounds.hi.1) {
-                    grid.set_kind((x, y), kind);
-                }
-            }
-        }
-        for (b, _) in &bodies {
-            let ring = b.grow(1);
-            for x in ring.lo.0.max(bounds.lo.0)..=ring.hi.0.min(bounds.hi.0) {
-                for y in ring.lo.1.max(bounds.lo.1)..=ring.hi.1.min(bounds.hi.1) {
-                    let corner =
-                        (x == ring.lo.0 || x == ring.hi.0) && (y == ring.lo.1 || y == ring.hi.1);
-                    if corner || bodies.iter().any(|(o, _)| o.contains((x, y))) {
-                        continue;
-                    }
-                    if let Some(i) = grid.index((x, y)) {
-                        grid.near[i] = true;
-                    }
-                }
-            }
-        }
-        for pin in &self.pins {
-            if self.pin_sheet(pin.id) == Some(sheet)
-                && let Some(p) = self.pin_position(pin.id)
+        let g = i64::from(PIN_ROUTE_GRID);
+        for t in terminals {
+            let c = cell_of(*t);
+            if cell_point(c) == *t
+                && let Some(i) = grid.index(c)
             {
-                grid.set_kind(cell_of(p), CELL_BLOCKED);
+                grid.terminal[i] = true;
+            }
+        }
+        let mut bus_cells: Vec<Cell> = Vec::new();
+        for seg in self
+            .segments
+            .iter()
+            .filter(|s| s.sheet == sheet && matches!(s.owner, SegmentOwner::Bus(_)))
+        {
+            for w in seg.wires.iter().filter_map(|w| self.wire(*w)) {
+                bus_cells.extend(wire_cells(w.start, w.end));
             }
         }
         for seg in self.segments.iter().filter(|s| s.sheet == sheet) {
@@ -3361,18 +3459,52 @@ impl Schematic {
                 continue;
             }
             for w in seg.wires.iter().filter_map(|w| self.wire(*w)) {
-                grid.mark_run(&raster(w.start, w.end));
+                for c in wire_cells(w.start, w.end) {
+                    if !bus_cells.contains(&c) && !grid.is_terminal(c) {
+                        grid.mark(c, CELL_FOREIGN_WIRE);
+                    }
+                }
             }
         }
-        for seg in self
-            .segments
-            .iter()
-            .filter(|s| s.sheet == sheet && matches!(s.owner, SegmentOwner::Bus(_)))
-        {
-            for w in seg.wires.iter().filter_map(|w| self.wire(*w)) {
-                for c in raster(w.start, w.end) {
-                    grid.free(c);
+        for (r, own) in &bodies {
+            if *own {
+                continue;
+            }
+            for c in rect_cells(*r).cells_within(bounds) {
+                if let Some(i) = grid.index(c)
+                    && !grid.terminal[i]
+                {
+                    grid.flags[i] = CELL_BLOCKED;
                 }
+            }
+        }
+        for (r, own) in &bodies {
+            if !*own {
+                continue;
+            }
+            for c in rect_cells(*r).cells_within(bounds) {
+                if !grid.is_terminal(c) && !grid.has(c, CELL_BLOCKED) {
+                    grid.mark(c, CELL_OWN_BODY);
+                }
+            }
+        }
+        for (r, _) in &bodies {
+            let ring = (r.0 - g, r.1 - g, r.2 + g, r.3 + g);
+            for c in rect_cells(ring).cells_within(bounds) {
+                if !grid.is_terminal(c) && !grid.has(c, CELL_BLOCKED) {
+                    grid.mark(c, CELL_NEAR_BODY);
+                }
+            }
+        }
+        for pin in &self.pins {
+            if self.pin_sheet(pin.id) == Some(sheet)
+                && let Some(p) = self.pin_position(pin.id)
+            {
+                // Columns count from the left and rows from the top, both truncated:
+                // an off-lattice point lands on the node to its upper left.
+                let x = floor_div(i64::from(p.x()), g);
+                let y = ceil_div(i64::from(p.y()), g);
+                grid.mark((x, y), CELL_BLOCKED);
             }
         }
         Ok(grid)
@@ -3389,15 +3521,21 @@ impl Schematic {
     ) -> Result<BatchRoutes, EcadError> {
         let escape = |i: usize| escape_point(set.tips[i], set.outward[i], set.lengths[i], attempt);
         let escapes: Vec<Cell> = batch.iter().map(|i| cell_of(escape(*i))).collect();
-        let mut routed: Vec<InstanceId> = Vec::new();
+        let mut routed: Vec<PartId> = Vec::new();
         for i in batch {
-            if let Some(inst) = set.instances.get(*i)
-                && !routed.contains(inst)
+            if let Some(part) = set
+                .instances
+                .get(*i)
+                .and_then(|inst| self.instance(*inst))
+                .map(|inst| inst.part)
+                && !routed.contains(&part)
             {
-                routed.push(*inst);
+                routed.push(part);
             }
         }
-        let grid = self.pin_route_grid(sheet, set, &escapes, &routed)?;
+        let mut terminals: Vec<EcadPoint2D> = batch.iter().map(|i| set.tips[*i]).collect();
+        terminals.extend(batch.iter().map(|i| escape(*i)));
+        let grid = self.pin_route_grid(sheet, set, &terminals, &escapes, &routed)?;
         let mut pending: Vec<usize> = Vec::new();
         for i in batch {
             let g = set.group_of(*i);
