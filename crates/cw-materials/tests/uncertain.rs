@@ -242,22 +242,6 @@ fn under(base: &str, tag: &str, name: &str) -> PathBuf {
     Path::new(base).join(tag).join(name)
 }
 
-/// U-MIG-1: the fallback loop bound global `DAT_14005c000` has no write site in the decoded
-/// functions; the bound is presumed to equal the number of compiled-in fallback ids (21).
-/// `FUN_140001010` assigns 21 identifiers (`15050701` + 20 forty-hex hashes); the feature map
-/// §9.4 says 20 — the discrepancy is pinned here.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn fallback_loop_bound_assumed_to_equal_the_id_count() {
-    let ids = migrator::default_fallback_ids();
-    assert_eq!(ids.len(), 21, "FUN_140001010 assigns 21 ids");
-    assert_eq!(migrator::FALLBACK_ID_COUNT, 21);
-    assert_eq!(migrator::FALLBACK_FIRST_ID, "15050701");
-    // The presumption: the loop bound equals the id count. A differential run that finds
-    // the write site of `DAT_14005c000` confirms or refutes it.
-    assert_eq!(ids.len(), migrator::FALLBACK_ID_COUNT);
-}
-
 /// U-MIG-4 (texture-folder semantics): the decoded order of `FUN_140009670` holds — working
 /// folder stat required; preferred Mats optional (clears the preferred global on a miss and
 /// continues); fallback Mats required; both exported files stat; both open, and a

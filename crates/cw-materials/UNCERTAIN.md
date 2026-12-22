@@ -75,18 +75,21 @@ Not observed in any shipped sample; the prism/physical library contents beyond
 Not observed anywhere (presumably `PrismWood`); the conversion to the ten shader modes stays
 open until the shader-conversion item is settled.
 
-## U-MIG-1 — fallback identifier list and its loop bound (§9.4)
+## U-MIG-1 — fallback identifier list and its loop bound (§9.4) — RESOLVED
 
-The favourites fallback search walks a fixed list of older identifiers compiled into the
-program (`FUN_140001010`). All 21 entries are now recorded verbatim from the binary:
-`15050701` plus 20 forty-hex-digit hashes; `migrator::default_fallback_ids` returns them in
-binary order. Two open points remain:
-
-- the feature map §9.4 says 20 identifiers; the binary assigns 21. The discrepancy is pinned.
-- the loop bound global `DAT_14005c000` has no write site in the decoded functions; the
-  bound value (presumably 21) is unconfirmed.
-
-Pins: `fallback_loop_bound_assumed_to_equal_the_id_count`.
+Resolved 2026-12-22. The favourites fallback search walks a fixed list of older identifiers
+compiled into the program (`FUN_140001010`); all 21 entries are recorded verbatim from the
+binary: `15050701` plus 20 forty-hex-digit hashes, and `migrator::default_fallback_ids`
+returns them in binary order. The open loop-bound question is settled: the bound global
+`DAT_14005c000` has no write site because its value is a static image initializer — it is
+the first qword of the `.data` section, initialized to 21 (read directly from the program
+image). The loop reads the global twice (an entry guard and the loop condition), so the
+native loop walks exactly the compiled-in id count; bound == count == 21. The feature map
+§9.4 says 20 identifiers; the binary assigns 21 and bounds the loop at 21 — the binary is
+authoritative and the feature map's count is a recorded divergence. The former ignored pin
+is removed (settled evidence); the resolved contract — the search covers the whole
+compiled-in list, including the last id — is asserted by the active unit test
+`fallback_search_covers_the_whole_compiled_in_list`.
 
 ## U-MIG-2 — terminate `wmic` argument text (§9.1)
 

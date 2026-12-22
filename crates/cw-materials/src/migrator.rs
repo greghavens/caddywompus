@@ -35,8 +35,9 @@ pub const HISTORY_FILE_NAME: &str = "MaterialLibraryHistory.xml";
 pub const FALLBACK_FIRST_ID: &str = "15050701";
 
 /// Total number of compiled-in fallback identifiers. `FUN_140001010` assigns 21
-/// (`15050701` + 20 hashes); the feature map §9.4 says 20 — the discrepancy is pinned
-/// (UNCERTAIN.md U-MIG-1).
+/// (`15050701` + 20 hashes). Resolved (UNCERTAIN.md U-MIG-1): the native loop-bound global
+/// is a static image initializer set to 21, so the bound equals the id count; the feature
+/// map §9.4 "20" is a recorded divergence, the binary is authoritative.
 pub const FALLBACK_ID_COUNT: usize = 21;
 
 /// Library file names under a version folder (§9.6).
@@ -1395,6 +1396,22 @@ mod tests {
             "logs: {:?}",
             env.logs
         );
+    }
+
+    #[test]
+    fn fallback_search_covers_the_whole_compiled_in_list() {
+        // U-MIG-1 (resolved 2026-12-22): the native loop bound is a static image
+        // initializer equal to the id count (21), so the search must reach the LAST
+        // compiled-in id — a bound of 20 (the feature map §9.4 count) would miss it.
+        let mut env = FakeEnv::new();
+        let ids = default_fallback_ids();
+        let source = under("/base", ids[ids.len() - 1], "Favorites.adsklib");
+        env.existing.push(source.clone());
+        assert_eq!(
+            resolve_favourites(Path::new("/base"), "5.0.0", None, &ids, &mut env),
+            FavouritesResult::Copied(source)
+        );
+        assert_eq!(env.copies.len(), 1);
     }
 
     #[test]
