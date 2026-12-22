@@ -26,12 +26,51 @@ pub fn line_points_are_valid<P: PointLike>(start: P, end: P) -> bool {
     !(LINE_REJECTS_COINCIDENT_POINTS && start.equal_under_global(end))
 }
 
-/// True when `radius` is a valid radius of a circle, arc or sphere. Current choice: finite and
-/// strictly positive (zero is rejected).
+/// True when `radius` is a valid radius of an arc or sphere. Current choice: finite and
+/// strictly positive (zero is rejected). Full circles follow [`circle_radius`] instead.
 #[inline]
 #[must_use]
 pub fn curve_radius_is_valid(radius: f64) -> bool {
     radius.is_finite() && radius > 0.0
+}
+
+/// The radius a full circle (`Circle2D`, `Circle3D`) stores for a requested radius, or `None`
+/// when it is rejected. Settled for finite inputs: the circle factories, `set` and the radius
+/// setters accept zero and negative radii and store the absolute value (0 reads back 0, −1
+/// reads back +1). Current choice: non-finite radii are still rejected.
+#[inline]
+#[must_use]
+pub fn circle_radius(radius: f64) -> Option<f64> {
+    radius.is_finite().then_some(radius.abs())
+}
+
+/// The two ends of the diameter that a coincident or collinear point triple gives to the
+/// three-point circle and arc factories, or `None` when all three points coincide (rejected).
+/// Settled for the recorded triples: on the X axis, `(0, 1, 2)` and `(0, 0, 1)` both give the
+/// circle with centre `0.5·X` and radius `0.5`. Current choice generalising them: the
+/// diameter runs from the first point to the second point, or to the third when the second
+/// coincides with the first.
+#[inline]
+#[must_use]
+pub fn degenerate_three_point_diameter<P: PointLike>(p1: P, p2: P, p3: P) -> Option<(P, P)> {
+    if !p2.equal_under_global(p1) {
+        Some((p1, p2))
+    } else if !p3.equal_under_global(p1) {
+        Some((p1, p3))
+    } else {
+        None
+    }
+}
+
+/// Unit normal of a circle or arc built from a degenerate (coincident or collinear) point
+/// triple whose diameter runs along `diameter`. Current choice: the arbitrary perpendicular of
+/// the diameter direction, normalised, so the diameter lies in the circle's plane. The 3D arc
+/// then starts at the first point (reference vector towards it from the centre) and sweeps `π`
+/// to the other end of the diameter; the 2D arc runs counter-clockwise over the same half.
+#[inline]
+#[must_use]
+pub fn degenerate_three_point_normal(diameter: Vector3) -> Vector3 {
+    unit_scaled3(unit_scaled3(diameter).arbitrary_perpendicular())
 }
 
 /// True when the radii can define an ellipse or elliptical arc. Current choice: both finite
@@ -429,6 +468,15 @@ mod tests {
         assert!(curve_radius_is_valid(1.0));
         assert!(!curve_radius_is_valid(0.0));
         assert!(!curve_radius_is_valid(f64::INFINITY));
+        assert_eq!(circle_radius(0.0), Some(0.0));
+        assert_eq!(circle_radius(-1.0), Some(1.0));
+        assert_eq!(circle_radius(f64::NAN), None);
+        assert_eq!(circle_radius(f64::NEG_INFINITY), None);
+        let (o, x) = (Point2::ORIGIN, Point2::new(1.0, 0.0));
+        assert_eq!(degenerate_three_point_diameter(o, x, o), Some((o, x)));
+        assert_eq!(degenerate_three_point_diameter(o, o, x), Some((o, x)));
+        assert_eq!(degenerate_three_point_diameter(o, o, o), None);
+        assert_eq!(degenerate_three_point_normal(Vector3::X * 3.0), Vector3::Y);
         assert_eq!(ellipse_radii_are_valid(2.0, 1.0), Ok(()));
         assert_eq!(ellipse_radii_are_valid(1.0, 1.0), Ok(()));
         assert_eq!(ellipse_radii_are_valid(1.0, 2.0), Err(false));
