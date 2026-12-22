@@ -1231,14 +1231,21 @@ impl Sketch {
 
     /// §8.8 `addBlendCurve(SketchCurve firstCurve, SketchCurvePoint firstCurvePoint,
     /// SketchCurve secondCurve, SketchCurvePoint secondCurvePoint, bool
-    /// isCurvatureContinuity)`: the blend between the ends of two open curves, the ends
-    /// chosen by the nearby points. Fusion builds a fitted spline (the API's return type is
-    /// `SketchFittedSpline`) and adds one continuity constraint per end — tangent under G1,
-    /// curvature under G2 — with no trims;
-    /// every failure is code 3 (null curve/point, the same curve twice, a foreign curve, a
-    /// closed curve, an uncomputable blend). The crate's blend solver is registered but not
-    /// implemented: this arm validates the inputs, then rejects every otherwise-valid pair
-    /// with the solver-failure error (it adds no entities or constraints).
+    /// isCurvatureContinuity)`: a fitted spline between the ends of two open curves, each end
+    /// chosen as the curve's endpoint nearer its point. One continuity constraint is added
+    /// per end — Tangent under G1, Smooth (curvature) under G2 (§22.4: blending AB,DT at B,T
+    /// with curvature enabled creates two SmoothConstraints; the default adds two
+    /// tangencies) — and the inputs are not trimmed.
+    ///
+    /// The spline's fit points are the two ends and, between them, one handle point per end
+    /// on the end's outward tangent at a tenth of the end-to-end distance (the same
+    /// magnitude at both ends, so the G1 tangents are equal). The blend shares the inputs'
+    /// end points when they have sketch points there.
+    ///
+    /// Every failure is code 3 and adds nothing: a null curve or point, the same curve twice,
+    /// a curve that is not of this sketch, a closed curve (circles, ellipses, and any curve
+    /// whose ends coincide — an elliptical arc is open), and an uncomputable blend (the
+    /// chosen ends coincide or an end has no tangent).
     pub fn add_blend_curve(
         &mut self,
         first_curve: Option<EntityId>,
@@ -1259,26 +1266,59 @@ impl Sketch {
             second_curve_point,
             ForeignStyle::NotOnSketch,
         )?;
-        let (c1, c2) = match (first_curve, second_curve) {
-            (Some(a), Some(b)) => (self.curve_at(a)?, self.curve_at(b)?),
+        let (id1, id2) = match (first_curve, second_curve) {
+            (Some(a), Some(b)) => (a, b),
             _ => return Err(SketchError::InvalidParameter("firstCurve")),
         };
-        if first_curve == second_curve {
+        let (c1, c2) = (self.curve_at(id1)?, self.curve_at(id2)?);
+        if id1 == id2 {
             return Err(SketchError::InvalidGeometry("blend_curves_must_differ"));
         }
-        if matches!(
-            c1.kind,
-            CurveKind::Circle | CurveKind::Ellipse | CurveKind::EllipticalArc
-        ) || matches!(
-            c2.kind,
-            CurveKind::Circle | CurveKind::Ellipse | CurveKind::EllipticalArc
-        ) {
-            // A closed curve cannot be blended (the ends are unambiguous only for open curves).
+        let (e1, t1) = blend_end(&c1, side_one)?;
+        let (e2, t2) = blend_end(&c2, side_two)?;
+        let span = e1.distance_to(e2);
+        if !is_finite(span) || span <= GEOMETRY_TOL {
             return Err(SketchError::InvalidGeometry("blend_failed"));
         }
-        // The blend between the curve ends nearest the side points: the solver is registered.
-        let _ = (c1, c2, side_one, side_two, is_curvature_continuity);
-        Err(SketchError::InvalidGeometry("blend_failed"))
+        let handle = span / 10.0;
+        let fit_points = vec![e1, e1 + t1 * handle, e2 + t2 * handle, e2];
+        // Plan done: create the points and the spline.
+        let r1 = self.end_point_ref(&c1, e1);
+        let mid1 = self.add_raw_point(fit_points[1]);
+        let mid2 = self.add_raw_point(fit_points[2]);
+        let r2 = self.end_point_ref(&c2, e2);
+        let blend = push(
+            self,
+            CurveKind::FittedSpline,
+            CurveGeometry::FittedSpline {
+                degree: 3,
+                fit_points,
+            },
+            vec![r1, mid1, mid2, r2],
+        );
+        for input in [id1, id2] {
+            self.constraints.push(if is_curvature_continuity {
+                crate::constraints::GeometricConstraint::Smooth {
+                    first: blend,
+                    second: input,
+                }
+            } else {
+                crate::constraints::GeometricConstraint::Tangent {
+                    first: blend,
+                    second: input,
+                }
+            });
+        }
+        Ok(blend)
+    }
+
+    /// The sketch point of `curve` at `end`, or a fresh point there when it has none.
+    fn end_point_ref(&mut self, curve: &crate::entity::SketchCurve, end: Point3) -> EntityId {
+        let existing = curve.point_refs.iter().copied().find(|r| {
+            matches!(self.entity_by_id(*r),
+                Some(crate::entity::SketchEntity::Point(p)) if p.point.distance_to(end) <= GEOMETRY_TOL)
+        });
+        existing.unwrap_or_else(|| self.add_raw_point(end))
     }
 
     // ------------------------------------------------------------------
@@ -1715,6 +1755,77 @@ fn edge_polygon_vertices(
         vertices.push(radial_point(centre, dir, r, a));
     }
     (vertices, centre)
+}
+
+/// The blend end of an open curve: its endpoint nearer `hint` and the unit tangent there,
+/// pointing out of the curve. Closed curves and ends without a tangent fail
+/// (`blend_failed`). A fitted spline's end tangent is taken along its end fit-point chord
+/// (the crate does not model Fusion's fit).
+fn blend_end(
+    curve: &crate::entity::SketchCurve,
+    hint: Point3,
+) -> Result<(Point3, Vector3), SketchError> {
+    let failed = SketchError::InvalidGeometry("blend_failed");
+    // (start, end, outward tangent at start, outward tangent at end)
+    let (start, end, out_start, out_end) = match &curve.curve {
+        CurveGeometry::Line(l) => (l.start(), l.end(), l.start() - l.end(), l.end() - l.start()),
+        CurveGeometry::Arc(a) => {
+            let n = a.normal();
+            let (s, e) = (a.start_point(), a.end_point());
+            (s, e, -n.cross(s - a.center()), n.cross(e - a.center()))
+        }
+        CurveGeometry::EllipticalArc(ea) => {
+            let m = ea.major_axis();
+            let minor = ea.normal().cross(m).normalized();
+            let at = |t: f64| {
+                ea.center() + m * (ea.major_radius() * t.cos()) + minor * (ea.minor_radius() * t.sin())
+            };
+            let d = |t: f64| m * (-ea.major_radius() * t.sin()) + minor * (ea.minor_radius() * t.cos());
+            let t0 = ea.start_angle();
+            let t1 = t0 + ea.sweep();
+            (at(t0), at(t1), -d(t0), d(t1))
+        }
+        CurveGeometry::Conic { control_points, .. }
+        | CurveGeometry::ControlPointSpline { control_points, .. }
+        | CurveGeometry::FixedSpline { control_points, .. } => {
+            let n = control_points.len();
+            if n < 2 {
+                return Err(failed);
+            }
+            (
+                control_points[0],
+                control_points[n - 1],
+                control_points[0] - control_points[1],
+                control_points[n - 1] - control_points[n - 2],
+            )
+        }
+        CurveGeometry::FittedSpline { fit_points, .. } => {
+            let n = fit_points.len();
+            if n < 2 {
+                return Err(failed);
+            }
+            (
+                fit_points[0],
+                fit_points[n - 1],
+                fit_points[0] - fit_points[1],
+                fit_points[n - 1] - fit_points[n - 2],
+            )
+        }
+        CurveGeometry::Circle(_) | CurveGeometry::Ellipse(_) => return Err(failed),
+    };
+    if start.distance_to(end) <= GEOMETRY_TOL {
+        return Err(failed);
+    }
+    let (point, tangent) = if hint.distance_to(start) <= hint.distance_to(end) {
+        (start, out_start)
+    } else {
+        (end, out_end)
+    };
+    let length = tangent.length();
+    if !is_finite(length) || length <= GEOMETRY_TOL {
+        return Err(failed);
+    }
+    Ok((point, tangent * (1.0 / length)))
 }
 
 /// The intersection of the two 3D lines (in-plane), or None when they are parallel.
