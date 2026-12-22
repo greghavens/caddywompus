@@ -67,22 +67,20 @@ pub struct HoleState {
     /// fit — the info carries the hole as its owner), `None` unless the tap type
     /// is [`HoleTapType::Clearance`].
     pub clearance: Option<ClearanceHoleInfo>,
-    /// The stored tapped record (§6.2 `setToTappedHole`: the fastener key and
-    /// thread designation), `None` unless the tap type is [`HoleTapType::Tapped`]
-    /// or [`HoleTapType::TaperTapped`]. The full thread model (the hidden
-    /// `ThreadFeature`) lands with §14.
+    /// The stored tapped record (§6.2 `setToTappedHole`: the resolved thread
+    /// information), `None` unless the tap type is [`HoleTapType::Tapped`] or
+    /// [`HoleTapType::TaperTapped`]. The hidden thread copies it at creation.
     pub tapped: Option<TappedRecord>,
     /// The hole type (§6.3): Simple, Counterbore or Countersink.
     pub hole_type: HoleTypes,
-    /// The counterbore head parameters (§6.3: the on-demand `CBDepth`/
-    /// `CBDiameter` roles, U-GEN4/B): the stored parameter ids, `None` until
-    /// the conversion path lands them — the compute layer skips the
-    /// counterbore frustum while they are absent (`UNCERTAIN.md` CF-39).
+    /// The counterbore head parameters (§6.3: the `CBDepth`/`CBDiameter`
+    /// roles the counterbore factory's values create at `add`); `None` on a
+    /// hole of another shape.
     pub cb_depth: Option<ParamId>,
     pub cb_diameter: Option<ParamId>,
-    /// The countersink head parameters (§6.3: the on-demand `CSDiameter`/
-    /// `CSAngle` roles): the stored parameter ids, `None` until the
-    /// conversion path lands them (CF-39).
+    /// The countersink head parameters (§6.3: the `CSDiameter`/`CSAngle`
+    /// roles the countersink factory's values create at `add`); `None` on a
+    /// hole of another shape.
     pub cs_diameter: Option<ParamId>,
     pub cs_angle: Option<ParamId>,
     /// The stored position definition (§6.3, §6.4): null when the hole has none.
@@ -445,7 +443,7 @@ pub struct HoleFeatureInput {
     hole_type: HoleTypes,
     /// The fastener key set by `setToClearanceHole`, `None` until set.
     clearance: Option<ClearanceHoleInfo>,
-    /// The fastener key + tap record set by `setToTappedHole`, `None` until set.
+    /// The thread information set by `setToTappedHole`, `None` until set.
     tapped: Option<TappedRecord>,
     /// The position definition, `None` until a position setter runs.
     position: Option<HolePositionDefinition>,
@@ -482,15 +480,13 @@ pub struct HoleFeatureInput {
     pub creation_occurrence: Option<u32>,
 }
 
-/// The tapped record (§6.2 `setToTappedHole`): the fastener key plus the thread
-/// type and designation. The size is carried as the fastener key's size; the
-/// designation resolution happens at creation (§14).
+/// The tapped record (§6.2 `setToTappedHole`): the thread information the
+/// call was given, already resolved against the thread tables (family, size,
+/// designation and class). The hole's hidden thread copies it at creation.
 #[derive(Clone, Debug)]
 pub struct TappedRecord {
-    /// The fastener standard + fastener type + size key.
-    pub key: String,
-    /// The thread designation string (e.g. "M6x1.0").
-    pub designation: String,
+    /// The resolved thread information.
+    pub info: crate::thread::ThreadInfo,
 }
 
 impl HoleFeatureInput {
@@ -610,13 +606,12 @@ impl HoleFeatureInput {
         Ok(())
     }
 
-    /// `fastenerStandard`/`fastenerType`/`fastenerSize`: the tap-specific key of
-    /// the clearance or tapped record. Getters return `None` when the corresponding
-    /// tap record is absent.
+    /// `fastenerStandard`: the standard of the stored clearance info; `None`
+    /// when the input carries no clearance info (a tapped hole records thread
+    /// information, not a fastener key).
     #[must_use]
     pub fn fastener_standard(&self) -> Option<&str> {
-        self.tap_record()
-            .map(|r| r.key.split(':').next().unwrap_or(""))
+        self.clearance.as_ref().map(ClearanceHoleInfo::standard)
     }
 
     /// `setToClearanceHole(info)` (§6.2): stores the info, drops the tapped
@@ -629,22 +624,31 @@ impl HoleFeatureInput {
         Ok(())
     }
 
-    /// `setToTappedHole(key, designation)` (§6.2): stores the tapped record,
-    /// drops the clearance info.
+    /// `setToTappedHole(threadInfo)` (§6.2): a missing info fails with code 3.
+    /// Otherwise the call drops the clearance info and stores the thread
+    /// information; the tap type becomes [`HoleTapType::TaperTapped`] for a
+    /// tapered info and [`HoleTapType::Tapped`] otherwise. A tapered info also
+    /// forces full length on and modelling off, and drops any stored thread
+    /// length and offset.
     pub fn set_to_tapped_hole(
         &mut self,
-        key: impl Into<String>,
-        designation: impl Into<String>,
+        info: Option<&crate::thread::ThreadInfo>,
     ) -> Result<(), FeatureError> {
+        let info = info.ok_or(FeatureError::NullArgument("threadInfo"))?;
         self.clearance = None;
-        self.tap_type = HoleTapType::Tapped;
-        self.tapped = Some(TappedRecord {
-            key: key.into(),
-            designation: designation.into(),
-        });
-        // §6.2: tapered tapped holes force the full-length flag (U-HO9); the
-        // plain tapped hole keeps it. The tapered distinction rides on the
-        // designation resolution at creation; until then the flag is untouched.
+        let tapered = info.is_tapered();
+        self.tap_type = if tapered {
+            HoleTapType::TaperTapped
+        } else {
+            HoleTapType::Tapped
+        };
+        if tapered {
+            self.is_full_length = true;
+            self.is_modeled = false;
+            self.thread_length = None;
+            self.thread_offset = None;
+        }
+        self.tapped = Some(TappedRecord { info: info.clone() });
         Ok(())
     }
 
@@ -654,10 +658,6 @@ impl HoleFeatureInput {
         self.tapped = None;
         self.tap_type = HoleTapType::Simple;
         Ok(())
-    }
-
-    fn tap_record(&self) -> Option<&TappedRecord> {
-        self.tapped.as_ref()
     }
 
     /// `setPositionOnEdge` and friends: the position setters store the given
@@ -1444,6 +1444,12 @@ mod tests {
         comp
     }
 
+    /// ISO M6x1 internal 6H thread information.
+    fn iso_m6() -> crate::thread::ThreadInfo {
+        crate::thread::ThreadInfo::create(false, true, "ISO Metric profile", "M6x1", "6H", true)
+            .unwrap()
+    }
+
     fn sketch_point_input(x: f64) -> HoleFeatureInput {
         let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
         input
@@ -1627,7 +1633,7 @@ mod tests {
             .set_length_and_offset(ValueInput::Real(2.0), ValueInput::Real(0.0))
             .unwrap_err();
         assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-        input.set_to_tapped_hole(KEY_STD, "M6x1").unwrap();
+        input.set_to_tapped_hole(Some(&iso_m6())).unwrap();
         input
             .set_length_and_offset(ValueInput::Real(2.0), ValueInput::Real(0.0))
             .unwrap();
@@ -1656,11 +1662,11 @@ mod tests {
         // §6.2: the tapped hole creates its hidden thread automatically; the
         // thread has no timeline node (§14.3) and the compute seam reads its
         // minor diameter through it. "M6x1" internal 6H: minor 5.035 mm →
-        // 0.5035 cm (the empty class resolves via the gender-bit fallback).
+        // 0.5035 cm.
         let mut comp = box_component();
         let mut input = sketch_point_input(0.0);
         input.set_all_extent(ExtentDirection::Positive).unwrap();
-        input.set_to_tapped_hole(KEY_STD, "M6x1").unwrap();
+        input.set_to_tapped_hole(Some(&iso_m6())).unwrap();
         let id = HoleFeatures::add(&mut comp, &input).unwrap();
 
         let thread = crate::thread::tapped_thread(&comp, id).expect("the hidden thread");
@@ -1688,7 +1694,7 @@ mod tests {
         let mut comp = Component::new();
         let mut input = sketch_point_input(0.0);
         input.set_distance_extent(ValueInput::Real(1.5)).unwrap();
-        input.set_to_tapped_hole(KEY_STD, "M6x1").unwrap();
+        input.set_to_tapped_hole(Some(&iso_m6())).unwrap();
         let id = HoleFeatures::add(&mut comp, &input).unwrap();
 
         let computed = comp.compute_hole(id).unwrap();
@@ -1717,7 +1723,7 @@ mod tests {
         let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
         let err = input.set_is_full_length(false).unwrap_err();
         assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-        input.set_to_tapped_hole(KEY_STD, "M6x1").unwrap();
+        input.set_to_tapped_hole(Some(&iso_m6())).unwrap();
         input
             .set_length_and_offset(ValueInput::Real(2.0), ValueInput::Real(1.0))
             .unwrap();
