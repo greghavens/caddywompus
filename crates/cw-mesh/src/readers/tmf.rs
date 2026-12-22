@@ -29,7 +29,8 @@
 //!
 //! Composition (settled 2026-12-21; registry C4/C6): a component child
 //! composes as `accumulated * child-local`, and the unit scale is composed
-//! onto each mesh leaf's transform in the native composition order — so
+//! onto each mesh leaf's transform (the native composition order is recorded
+//! in the registry) — so
 //! build-item translations are scaled with the unit. Scaling the composed
 //! coordinates here is the equivalent. Repeated instances of one resource
 //! each contribute their own body; a cyclic component reference's native
@@ -46,8 +47,8 @@ use crate::body::MeshBody;
 use crate::mesh_data::{PolygonFace, PolygonMesh};
 
 /// The settled unit table (§7.1 step 8): millimetres per file unit. The
-/// native table holds single-precision constants widened to double when used
-/// (this table is bit-identical to the native builder's — registry C2).
+/// native table's storage precision and widening are recorded at
+/// registry C2 (this table is bit-identical to the native builder's).
 ///
 /// **Quirk**: the micrometre entry is 0.1 mm, not the correct 0.001 mm — that
 /// is the native value — so micrometre files come in 100 times too large [N].

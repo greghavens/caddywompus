@@ -477,18 +477,18 @@ pub struct PlaneCutPlane;
 
 /// The local entitlement inputs of the §8.4 Convert method gate. The native
 /// local entitlement cache holds the settled flag pairs (read as "known and
-/// restricted" [I]; the storage layout and the native offsets land in
-/// registry D1) and the feature-pack switch for the organic mesh pack (the
-/// native feature-pack identifier lands in registry D1). The cache is filled from
+/// restricted" [I]) and the feature-pack switch for the organic mesh pack
+/// (the cache's storage layout, the native offsets and the feature-pack
+/// identifier land in registry D1). The cache is filled from
 /// Autodesk's servers (out of scope); the host keeps these local inputs so
 /// tests can drive both branches. Defaults: the restriction flags are "not
 /// restricted" and the organic feature pack is not enabled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ConvertEntitlements {
-    /// The first flag pair (native pair A) is known and restricted
+    /// The first flag pair is known and restricted
     /// (registry D1).
     known_and_restricted_pair_a: bool,
-    /// The second flag pair (native pair B) is known and restricted
+    /// The second flag pair is known and restricted
     /// (registry D1).
     known_and_restricted_pair_b: bool,
     /// The organic feature pack is enabled.
@@ -502,13 +502,13 @@ impl ConvertEntitlements {
         Self::default()
     }
 
-    /// Sets the first (pair A) restriction flag.
+    /// Sets the first restriction flag.
     pub fn set_known_and_restricted_pair_a(&mut self, value: bool) -> &Self {
         self.known_and_restricted_pair_a = value;
         self
     }
 
-    /// Sets the second (pair B) restriction flag.
+    /// Sets the second restriction flag.
     pub fn set_known_and_restricted_pair_b(&mut self, value: bool) -> &Self {
         self.known_and_restricted_pair_b = value;
         self
@@ -1103,7 +1103,8 @@ impl MeshCombineFaceGroupsFeatures {
 
 /// The `MeshConvertFeatureInput` (§8.4). Derives the §8.1 item 9 defaults
 /// **except** the settled ones: accuracy defaults to `Medium` (=1). The
-/// entitlement-gate flag is set on API-created inputs (registry D1), so the
+/// entitlement-gate flag behavior on API-created inputs is recorded at
+/// registry D1, so the
 /// method setter's checks 2a/2b run for every input; the
 /// local entitlement state lives in [`ConvertEntitlements`] (registry D1;
 /// defaults: not restricted, organic pack not enabled).

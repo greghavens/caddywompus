@@ -325,8 +325,8 @@ fn hull3(points: &[[f32; 3]], sorted: &[u32], hull: &[u32], start: usize, mesh: 
             }
         }
         if seed == NO_ADJ {
-            // The native assert and release-build handling of the
-            // removal/insertion step are recorded at registry A7 — the port
+            // The native handling of the removal/insertion step is
+            // recorded at registry A7 — the port
             // degrades gracefully.
             h0 = h1;
             continue;

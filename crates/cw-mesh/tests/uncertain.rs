@@ -46,9 +46,8 @@ fn scratch_dir(tag: &str) -> PathBuf {
 // (the registry holds the addresses and verbatim strings): the failure codes
 // split in two — code 3 for an unsupported
 // extension or bad filename parameter, code 2 for content/validation/execute
-// failures. The native throw-site texts are internal strings, not
-// user-facing file-naming texts, and the binding-surface inventory is
-// recorded in the registry (B1), so the crate's own texts are what is
+// failures. The native throw-site texts and the binding-surface inventory
+// are recorded in the registry (B1), so the crate's own texts are what is
 // observed. The
 // exact native user-facing text mapping stays a Wine getLastError differential
 // target, so the pin stands ignored.
@@ -428,10 +427,9 @@ fn polygon_mesh_normals_are_per_node() {
 // 2026-12-22 from the native mesh-comparison library (registry
 // D11). Face-group ids are 1-based with 0 for "no group"
 // (the native assignment/clear paths land in registry D11).
-// The per-triangle record zeroing is recorded in registry D11, so
-// ungrouped triangles read 0. Internal group-id validity scans
-// (registry D10a) accept only
-// 1 <= id <= 0x7ffffffe; the per-triangle
+// The record zeroing and the internal group-id validity range are
+// recorded in the registry (D11/D10a), so
+// ungrouped triangles read 0; the per-triangle
 // getter passes values through verbatim, and the setter stores whatever it
 // is given (0, negative values included).
 // ---------------------------------------------------------------------------
