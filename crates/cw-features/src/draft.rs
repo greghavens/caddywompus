@@ -6,9 +6,9 @@
 //! - §11.1 `DraftFeatures.createInput(inputFaces, plane, isTangentChain = true)`:
 //!   a null face list fails with code 3, then a null plane (code 3); the pick
 //!   point is always the `pointOnFace` of the **first** face. The accepted plane
-//!   types are BRepFace (planar only) and ConstructionPlane; planarity is a
-//!   kernel property this layer cannot read, so a face passes the type check
-//!   whatever its planarity (capture item).
+//!   types are BRepFace and ConstructionPlane. Planarity is not checked: the
+//!   pull direction is the face normal, and a non-planar pull face leaves the
+//!   body unchanged.
 //! - §11.2 input defaults: tangent chain on, flip off, draft type Fixed plane,
 //!   fixed-plane angle mode Relative, moving-parting-line direction Both angles,
 //!   no angle set; the internal draft kind 1 (fixed plane), internal angle mode 1
@@ -29,8 +29,9 @@
 //!   against angle copies it; otherwise the along angle comes from angle one
 //!   when stored, the against angle from angle two when both are stored, and
 //!   when `isSymmetric` is true the against angle is overwritten with the along
-//!   angle. `add` **without any angle** does not fail: the angles are 0 (what
-//!   the compute then reports is a harness item, U-DR2).
+//!   angle. `add` **without any angle** does not fail: the angles are 0, and a
+//!   zero taper leaves the body unchanged and the feature healthy. An along or
+//!   against angle outside `[-π/2, π/2]` fails `add` with code 2.
 //! - §11.3 feature surface: `inputFaces`/`plane`/`isTangentChain`/
 //!   `isDirectionFlipped` get/set ([RB] marks on the sets), `draftDefinition ->
 //!   ExtentDefinition` (AngleExtentDefinition for a single angle,
@@ -42,12 +43,9 @@
 //!   before the feature. Every feature setter and type switch fails in a
 //!   **direct** design; the settled order (§24.7 DraftFeature row) is a null argument
 //!   first, then the direct-design rejection, then the roll-back gate (§1.6).
-//! - §24.6 roles: `Angle1`, `Angle2`, in that order.
-//!   Whether the two parameters exist for every draft (including one created
-//!   without any angle) is not settled — the model allocates both (capture
-//!   item, `UNCERTAIN.md`).
-//! - The success return of `setSingleAngle`/`setTwoAngles` (the headers say
-//!   `-> bool`) is not settled; the model returns true (capture item).
+//! - §24.6 roles: `Angle1`, `Angle2`, in that order, for every draft (an
+//!   unset angle has the value 0).
+//! - `setSingleAngle`/`setTwoAngles` return true on success.
 
 use cw_topology::{EdgeId, FaceId};
 
@@ -391,8 +389,6 @@ impl DraftFeatureInput {
             self.angle_two = Some(angle);
         }
         self.two_angles = false;
-        // The success return of the `-> bool` member is not settled; the model
-        // returns true (capture item, `UNCERTAIN.md`).
         Ok(true)
     }
 
@@ -730,9 +726,8 @@ pub fn add_draft(
     }
 }
 
-/// The §24.6 role order of the draft creation: `Angle1`, `Angle2`. Whether
-/// the two exist for every draft is not settled — the model allocates both
-/// (capture item, `UNCERTAIN.md`).
+/// The §24.6 role order of the draft creation: `Angle1`, `Angle2`, allocated
+/// for every draft.
 const DRAFT_ROLES: &[&str] = &["Angle1", "Angle2"];
 
 /// The creation checks and the feature creation (§11.2): the request direction
@@ -776,6 +771,23 @@ fn create_draft(
         }
         (along, against)
     };
+
+    // Each request angle must lie within [-π/2, π/2] (code 2).
+    for angle in [&along, &against].into_iter().flatten() {
+        let value = match angle {
+            ValueInput::Real(v) => *v,
+            ValueInput::Expression(text) => {
+                let context =
+                    cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
+                comp.params().evaluate(text, "rad", &context)?
+            }
+        };
+        if !(-std::f64::consts::FRAC_PI_2..=std::f64::consts::FRAC_PI_2).contains(&value) {
+            return Err(FeatureError::InternalValidation(
+                "the draft angle lies within a quarter turn either way",
+            ));
+        }
+    }
 
     // The request executes: the §24.6 role parameters are allocated in the fixed
     // source order. A direct design gets no timeline node (§3.1).
@@ -922,7 +934,7 @@ impl<'a> DraftFeature<'a> {
     /// TwoSidesAngleExtentDefinition (two sides). The angles are the §24.6 role
     /// parameters (`Angle1`, `Angle2`). Editing the definition recomputes the
     /// draft; the edit path through the extent object is not wired at this
-    /// layer (capture item, `UNCERTAIN.md`).
+    /// layer.
     #[must_use]
     pub fn draft_definition(&self) -> Option<ExtentDefinition> {
         let state = self.state()?;
@@ -1053,8 +1065,6 @@ impl<'a> DraftFeature<'a> {
             }
             s.two_angles = false;
         }
-        // The success return of the `-> bool` member is not settled; the model
-        // returns true (capture item, `UNCERTAIN.md`).
         Ok(true)
     }
 
@@ -1385,8 +1395,7 @@ mod tests {
     #[test]
     fn add_without_angle_does_not_fail() {
         // §11.2: add without any angle does not fail; the request angles are 0
-        // (modelled as unset). What the compute reports is a harness item
-        // (UNCERTAIN.md CF-88).
+        // (modelled as unset), and a zero taper leaves the body unchanged.
         let mut comp = Component::new();
         let input = DraftFeatures::create_input(faces(), plane(), true);
         let id = add_draft(&mut comp, &input).unwrap();
