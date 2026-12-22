@@ -36,15 +36,24 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    `readers::add_mesh_file`; test `format_is_decided_by_extension_only`
    (active regression).
 3. **3MF build-item order, per-item results and transform composition**
-   (register 83). Settled: build items are walked in document order, component
-   objects expand recursively carrying the accumulated transform, and the unit
-   table applies at each mesh leaf. Open: how the per-item results map to the
-   returned bodies and their order, the composition order of leaf, component
-   and unit transforms, malformed files, and partial failure of a multi-body
-   import. The crate returns one body per mesh leaf in build order and a
-   component reference that names nothing contributes nothing. Compare: the
-   returned bodies and order on a fixture corpus under Wine. Isolated in
-   `readers::tmf`; test `tmf_build_items_and_components_pinned`.
+   (register 83) — **resolved 2026-12-21**. Confirmed from the decompiled
+   walk: build items are iterated in document order and each item's results
+   are appended in iterator order, so the returned bodies are one per mesh
+   leaf in build-item document order, and repeated instances of one resource
+   each contribute their own body. A components object expands recursively,
+   composing each child as accumulated × child-local; the unit scale is
+   applied at each mesh leaf with the scale composed on the left of the
+   leaf's transform, so build-item translations are scaled with the unit —
+   scaling the composed coordinates, as the crate does, is equivalent. A
+   reference to a missing object (build item or component) throws a Lib3MF
+   exception that nothing in the walk catches, so the whole import fails —
+   the crate now fails with code 2 instead of skipping the reference. A
+   cyclic component reference has no native counterpart (the native walk
+   would exhaust the stack); the crate's depth guard is a deliberate
+   robustness divergence. Compare: the returned bodies and order on a
+   fixture corpus under Wine (optional runtime differential). Isolated in
+   `readers::tmf`; test `tmf_build_items_and_components_pinned`
+   (active regression).
 4. **The 3MF micron entry is 0.1 mm, not 0.001 mm** (register 83) — **resolved
    2026-12-21**. The native unit-scale table (decompiled scale builder; the
    private registry holds the addresses) maps micron to ×0.1 mm, and every

@@ -5,8 +5,8 @@
 //! - the file is read with a zip reader and a model reader (a read failure
 //!   raises a Lib3MF exception, so the import fails — code 2 here);
 //! - the **build items** are walked in document order; each item contributes
-//!   its results in iterator order (how the per-item results become the
-//!   returned bodies and their order was not traced: UNCERTAIN-83);
+//!   its results in iterator order, so the bodies are one per mesh leaf in
+//!   build-item document order (settled 2026-12-21 from the decompiled walk);
 //! - for a mesh object the reader takes the item's transform, the mesh, and
 //!   the model's **unit**, and turns the unit into a scale to cm (settled
 //!   table below);
@@ -14,7 +14,9 @@
 //! - a components object is expanded through a recursive helper that carries
 //!   the accumulated transform; at each mesh leaf the same unit scale is
 //!   applied (forward mode);
-//! - the `units` argument of `MeshBodies.add` is **not used** on this path.
+//! - the `units` argument of `MeshBodies.add` is **not used** on this path;
+//! - a reference to a missing object (build item or component) throws in the
+//!   native walk, which has no catch — the whole import fails (code 2 here).
 //!
 //! Unit table (settled [N]): unit 0 (micrometre) ×0.1 mm, 1
 //! (millimetre) ×1 mm, 2 (centimetre) ×10 mm, 3 (inch) ×25.4 mm, 4 (foot)
@@ -25,9 +27,14 @@
 //! 0.1. **The micrometre entry is 0.1 mm, not 0.001 mm**, so micrometre files
 //! come in 100 times too large [N; confirm with a fixture].
 //!
-//! Open (UNCERTAIN-83): the order in which the leaf transform, the accumulated
-//! component transform and the unit scale are composed, repeated instances of
-//! one resource, and partial failure of a multi-body import.
+//! Composition (settled 2026-12-21): a component child composes as
+//! `accumulated * child-local`, and the unit scale is composed onto each mesh
+//! leaf's transform with the scale on the left — so build-item translations
+//! are scaled with the unit. Scaling the composed coordinates here is the
+//! equivalent. Repeated instances of one resource each contribute their own
+//! body; a cyclic component reference has no native counterpart (the native
+//! walk would exhaust the stack), so the depth guard below is a deliberate
+//! robustness divergence.
 
 use cw_zip::ZipArchive;
 use xml::attribute::OwnedAttribute;
@@ -97,15 +104,19 @@ pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
     let doc = parse_model(text)?;
 
     // Walk the build items with the build-item iterator; each item contributes
-    // its results in iterator order (document order; UNCERTAIN-83).
+    // its results in iterator order (document order, settled 2026-12-21).
     let unit_mm = f64::from(UNIT_MM[doc.unit]);
     let cm_per_unit = unit_mm * MM_TO_CM;
     let mut bodies = Vec::new();
     for item in &doc.build {
         let Some(object) = doc.object(item.object_id) else {
-            // An item referencing a missing object: malformed file; the settled
-            // behaviour is UNCERTAIN (UNCERTAIN-83), so it contributes nothing.
-            continue;
+            // Settled (2026-12-21): the native walk throws a Lib3MF exception
+            // when a build item's object lookup is null, and nothing in the
+            // walk catches it — the whole import fails.
+            return Err(MeshError::internal(format!(
+                "3mf: build item references missing object {}",
+                item.object_id
+            )));
         };
         let item_transform = item
             .transform
@@ -119,7 +130,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
             &doc.objects,
             &mut bodies,
             0,
-        );
+        )?;
     }
     Ok(bodies)
 }
@@ -321,8 +332,9 @@ fn parse_transform(text: &str) -> Option<cw_math::Matrix4> {
 }
 
 /// Composes two transforms: `parent` after `local` (the local transform applies
-/// first, then the parent places the result). The settled composition order is
-/// UNCERTAIN-83; this is the natural hierarchical order.
+/// first, then the parent places the result). Settled (2026-12-21): this is the
+/// native order — the accumulated chain is the left operand, the child's local
+/// transform the right one.
 fn compose(parent: &cw_math::Matrix4, local: &cw_math::Matrix4) -> cw_math::Matrix4 {
     let mut out = cw_math::Matrix4::IDENTITY;
     for r in 0..4 {
@@ -342,8 +354,9 @@ fn compose(parent: &cw_math::Matrix4, local: &cw_math::Matrix4) -> cw_math::Matr
 /// A mesh object with no triangles adds nothing. A components object is
 /// expanded through the recursive helper carrying the accumulated transform
 /// (the settled per-item routine); at each mesh leaf the same unit scale is
-/// applied. The `depth` guard breaks cyclic component references (malformed
-/// files; the settled behaviour is UNCERTAIN).
+/// applied. The `depth` guard breaks cyclic component references — a
+/// deliberate divergence: the native walk has no cycle guard and would
+/// exhaust the stack on a cyclic file.
 fn emit_leaves(
     object: &ObjectResource,
     accumulated: &cw_math::Matrix4,
@@ -351,28 +364,32 @@ fn emit_leaves(
     objects: &[Option<ObjectResource>],
     bodies: &mut Vec<MeshBody>,
     depth: usize,
-) {
+) -> Result<(), MeshError> {
     if depth > 64 {
-        return; // cyclic reference guard (malformed file, UNCERTAIN).
+        return Ok(()); // cyclic reference guard (deliberate divergence).
     }
     if object.is_component {
         for (child_id, transform) in &object.components {
             let Some(child) = objects.get(*child_id as usize).and_then(|o| o.as_ref()) else {
-                continue; // missing reference: contributes nothing (UNCERTAIN-83).
+                // Settled (2026-12-21): a null component reference throws in
+                // the native walk, which has no catch — the import fails.
+                return Err(MeshError::internal(format!(
+                    "3mf: component references missing object {child_id}"
+                )));
             };
             let local = transform
                 .as_deref()
                 .and_then(parse_transform)
                 .unwrap_or_else(cw_math::Matrix4::default);
             let next = compose(accumulated, &local);
-            emit_leaves(child, &next, cm_per_unit, objects, bodies, depth + 1);
+            emit_leaves(child, &next, cm_per_unit, objects, bodies, depth + 1)?;
         }
-        return;
+        return Ok(());
     }
     // A mesh leaf: a mesh object with no triangles adds nothing.
     let triangles = object.triangles.as_deref().unwrap_or(&[]);
     if triangles.is_empty() {
-        return;
+        return Ok(());
     }
     let mut mesh = PolygonMesh::new();
     for vertex in &object.vertices {
@@ -395,6 +412,7 @@ fn emit_leaves(
     );
     *body.mesh_mut() = mesh;
     bodies.push(body);
+    Ok(())
 }
 
 /// Applies a Matrix4 to a point (column-vector convention).
@@ -640,6 +658,32 @@ mod tests {
     #[test]
     fn not_a_zip_is_code_2() {
         let err = read(b"not a zip").expect_err("not a zip");
+        assert_eq!(err.code(), cw_geom::ErrorCode::InternalValidationError);
+    }
+
+    /// Settled (2026-12-21): a reference to a missing object — from a build
+    /// item or from a component — throws in the native walk, which has no
+    /// catch, so the whole import fails with code 2.
+    #[test]
+    fn missing_object_reference_fails_import() {
+        let model = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources/>
+  <build><item objectid="7"/></build>
+</model>"#;
+        let err = read(&make_3mf(model)).expect_err("missing object");
+        assert_eq!(err.code(), cw_geom::ErrorCode::InternalValidationError);
+
+        let model = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="component">
+      <components><component objectid="9"/></components>
+    </object>
+  </resources>
+  <build><item objectid="1"/></build>
+</model>"#;
+        let err = read(&make_3mf(model)).expect_err("missing component reference");
         assert_eq!(err.code(), cw_geom::ErrorCode::InternalValidationError);
     }
 }

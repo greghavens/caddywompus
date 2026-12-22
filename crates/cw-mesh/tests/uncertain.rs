@@ -4,7 +4,7 @@
 //! stay `#[ignore = "needs differential confirmation"]` and double as an
 //! executable statement of what must be compared against Fusion (under Wine)
 //! when the register rows are resolved; questions settled from decompiled
-//! evidence become active regression tests (2026-12-21 wave: items 2 and 4).
+//! evidence become active regression tests (2026-12-21 wave: items 2, 3 and 4).
 //! Run the remaining pins with `cargo test -p cw-mesh -- --ignored`.
 
 use std::path::PathBuf;
@@ -193,8 +193,9 @@ const UNIT_MODEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </model>"#;
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn tmf_build_items_and_components_pinned() {
+    // Active regression since 2026-12-21: the build-item walk order and the
+    // recursive component expansion are confirmed from the decompiled loop.
     let dir = scratch_dir("tmf_components");
     // The component object expands recursively: its two references each
     // yield one body, in document order.
@@ -214,6 +215,18 @@ fn tmf_build_items_and_components_pinned() {
     let bodies = add_mesh_file(file.to_str().unwrap(), ImportFormat::Tmf, 10.0).expect("reads");
     assert_eq!(bodies.len(), 3, "leaf first, then the two component bodies");
     assert_eq!(bodies[0].name(), "leaf");
+
+    // A reference to a missing object fails the whole import: the native walk
+    // throws and nothing catches it (settled 2026-12-21).
+    let missing = COMPONENT_MODEL.replace(
+        r#"<build><item objectid="2"/></build>"#,
+        r#"<build><item objectid="99"/></build>"#,
+    );
+    let file = dir.join("missing.3mf");
+    std::fs::write(&file, make_3mf(&missing)).unwrap();
+    let err = add_mesh_file(file.to_str().unwrap(), ImportFormat::Tmf, 10.0)
+        .expect_err("missing object fails the import");
+    assert_eq!(err.code(), GenericErrorCode::InternalValidationError);
     std::fs::remove_dir_all(&dir).ok();
 }
 
