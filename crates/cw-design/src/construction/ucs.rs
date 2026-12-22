@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::compute::{Geo, Shape};
 use super::definition::{RefSpec, SlotUnit, Value};
 use super::entity::{ConstructionEntity, ConstructionKey, ConstructionKind, OriginItem, Target, UcsKey};
-use super::geometry::{self, AxisLine, PlaneFrame, SurfaceGeometry, p3, pa, unit, v3, va};
+use super::geometry::{self, AxisLine, PlaneFrame, SurfaceGeometry, p3, pa, unit, v3};
 use super::messages::{self as m, KeyedMessage};
 use super::record::{ConstructionOp, ConstructionRecord, fixed_definition, real_literal, transform_shape};
 use crate::design::Design;
@@ -1573,6 +1573,7 @@ impl Design {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::construction::geometry::va;
 
     #[test]
     fn the_angles_turn_x_first_then_the_turned_y_then_the_turned_z() {
