@@ -406,11 +406,18 @@ fn polygon_mesh_normals_are_per_node() {
     mesh.add_node([0.0, 1.0, 0.0]);
     mesh.add_face(PolygonFace::Triangle([0, 1, 2]));
     // Settled layout: the index arrays index the node array and the normal
-    // array with the same value and k == nodeCount. No current path fills
-    // the normal array — PolygonMesh exposes no public normal setter and
-    // the readers drop per-corner normals — so it stays empty here.
-    assert_eq!(mesh.normal_vectors_as_double().len(), 0);
+    // array with the same value and k == nodeCount. The normals are derived
+    // from the stored geometry: a counter-clockwise triangle in the XY plane
+    // gives +Z at every node.
     assert_eq!(mesh.node_count(), 3);
+    assert_eq!(mesh.normal_vectors_as_double(), vec![[0.0, 0.0, 1.0]; 3]);
+    // The opposite winding gives the opposite normal.
+    let mut flipped = PolygonMesh::new();
+    flipped.add_node([0.0, 0.0, 0.0]);
+    flipped.add_node([1.0, 0.0, 0.0]);
+    flipped.add_node([0.0, 1.0, 0.0]);
+    flipped.add_face(PolygonFace::Triangle([0, 2, 1]));
+    assert_eq!(flipped.normal_vectors_as_double(), vec![[0.0, 0.0, -1.0]; 3]);
 }
 
 // ---------------------------------------------------------------------------
