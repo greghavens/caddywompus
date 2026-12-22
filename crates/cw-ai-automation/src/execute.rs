@@ -422,7 +422,10 @@ mod tests {
         let doc = &mut document();
         let value = exec(doc, &json!({"featureType": "script", "object": {}}));
         assert_eq!(value["error"], "object.script is required");
-        let value = exec(doc, &json!({"featureType": "script", "object": {"script": 1}}));
+        let value = exec(
+            doc,
+            &json!({"featureType": "script", "object": {"script": 1}}),
+        );
         assert_eq!(value["error"], "object.script must be a string");
         let value = exec(
             doc,
@@ -433,7 +436,10 @@ mod tests {
             doc,
             &json!({"featureType": "script", "object": {"script": "x", "language": "ruby"}}),
         );
-        assert_eq!(value["error"], "object.language must be python or typescript");
+        assert_eq!(
+            value["error"],
+            "object.language must be python or typescript"
+        );
     }
 
     #[derive(Default)]
@@ -530,7 +536,10 @@ mod tests {
         );
         // A result is appended to the message and returned as `result`.
         assert_eq!(
-            ts(r#"{"success": true, "logs": ["a"], "result": {"k": 1}}"#, true),
+            ts(
+                r#"{"success": true, "logs": ["a"], "result": {"k": 1}}"#,
+                true
+            ),
             json!({"success": true, "message": "a\n{\"k\":1}", "result": {"k": 1}})
         );
         assert_eq!(
@@ -538,13 +547,19 @@ mod tests {
             json!({"success": true, "result": ""})
         );
         // Output that is not JSON is the message.
-        assert_eq!(ts("plain", true), json!({"success": true, "message": "plain"}));
+        assert_eq!(
+            ts("plain", true),
+            json!({"success": true, "message": "plain"})
+        );
     }
 
     #[test]
     fn typescript_failures_prefer_the_reported_error() {
         assert_eq!(
-            ts(r#"{"success": false, "error": "boom", "logs": ["a"]}"#, true),
+            ts(
+                r#"{"success": false, "error": "boom", "logs": ["a"]}"#,
+                true
+            ),
             json!({"success": false, "error": "boom"})
         );
         // A failed run without a string error reports the raw output.
@@ -552,7 +567,10 @@ mod tests {
             ts(r#"{"error": 5}"#, false),
             json!({"success": false, "error": "{\"error\": 5}"})
         );
-        assert_eq!(ts("", false), json!({"success": false, "error": SCRIPT_FAILED}));
+        assert_eq!(
+            ts("", false),
+            json!({"success": false, "error": SCRIPT_FAILED})
+        );
     }
 
     #[test]
