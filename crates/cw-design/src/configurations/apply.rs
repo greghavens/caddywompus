@@ -134,6 +134,15 @@ pub enum ConfigOp {
     ClearBuiltin(TableKind),
     /// A reference (configured or replaced design) operation.
     Reference(super::insert::ReferenceOp),
+    /// Replaces the configuration rules (descriptor JSON, in order) and the id counter.
+    Rules {
+        /// The rules.
+        rules: Vec<String>,
+        /// The last minted id number.
+        counter: u64,
+    },
+    /// Replaces the statuses of the last rule run.
+    Statuses(Vec<super::rules::engine::RuleStatus>),
     /// A joint snap operation.
     Snap(super::snaps::SnapOp),
     /// Deletes a custom theme table, deleting its columns or moving them back.
@@ -525,6 +534,11 @@ impl State {
             }
             ConfigOp::Snap(s) => self.apply_snap(s)?,
             ConfigOp::Reference(r) => self.apply_reference(r, events)?,
+            ConfigOp::Rules { rules, counter } => {
+                self.configs.rules.clone_from(rules);
+                self.configs.rules_counter = *counter;
+            }
+            ConfigOp::Statuses(s) => self.configs.statuses.clone_from(s),
             ConfigOp::AddBuiltin { kind, row, column } => {
                 let (id, name) = kind
                     .builtin()
