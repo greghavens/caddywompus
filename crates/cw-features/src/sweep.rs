@@ -63,11 +63,8 @@
 //   rules on the input setters.
 // - §21.2: the sweep feature shares the sweep request base with the pipe;
 //   the compute layer's business, scope item 6.
-// - l.138: the shared target-base-feature check runs at
-//   `add`: the target must be a BaseFeature (code 3 otherwise) and must be
-//   active/in-edit (code 3 otherwise). The edit state itself is not modelled
-//   at this layer (the extrude_add.rs precedent): a live base-feature target
-//   is accepted.
+// - the shared target-base-feature check runs at `add`: the target must be a
+//   base feature (code 3), still exist (code 2) and be in edit mode (code 3).
 //
 // Divergences from the original (deliberate, recorded):
 //
@@ -510,8 +507,8 @@ impl SweepFeatureInput {
     }
 
     /// `targetBaseFeature` (§12.1): null by default. The `add` path checks it
-    /// (l.138): it must be a BaseFeature (code 3 otherwise); the edit state
-    /// itself is not modelled at this layer.
+    /// it must be a base feature in edit mode
+    /// ([`Component::check_target_base_feature`]).
     #[must_use]
     pub const fn target_base_feature(&self) -> Option<FeatureId> {
         self.target_base_feature
@@ -1541,8 +1538,7 @@ pub fn add_sweep(
 }
 
 /// The creation checks and the feature creation (§12.1): the targetBaseFeature
-/// check (l.138 — code 3 when the target is not a base feature; the edit state
-/// itself is not modelled at this layer, the extrude_add.rs precedent), then
+/// check ([`Component::check_target_base_feature`]), then
 /// the four ModelParameters in [`SWEEP_ROLES`] order with the settled
 /// expressions, then the state on parametric designs only (§12.1's state
 /// pattern).
@@ -1550,16 +1546,9 @@ fn create_sweep(
     comp: &mut Component,
     input: &mut SweepFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // The target base feature (l.138): code 3 when it is not a base feature.
+    // The target base feature: a base feature in edit mode.
     if let Some(target) = input.target_base_feature {
-        let ok = comp
-            .feature(target)
-            .is_some_and(|f| f.class() == FeatureClass::BaseFeature);
-        if !ok {
-            return Err(FeatureError::InvalidArgument(
-                "targetBaseFeature is not a base feature in edit state",
-            ));
-        }
+        comp.check_target_base_feature(target)?;
     }
     // §3.5: a participant body or solid body an active Remove has removed is
     // absent (code 3).
@@ -2003,7 +1992,7 @@ mod tests {
 
     #[test]
     fn target_base_feature_check_l_138() {
-        // l.138: the target must be a BaseFeature (code 3 otherwise).
+        // The target must be a base feature (code 3 otherwise).
         let mut comp = Component::new();
         let extrude = comp.add_feature(FeatureClass::Extrude);
         let mut input = SweepFeatureInput::new();
@@ -2011,9 +2000,10 @@ mod tests {
         input.set_target_base_feature(Some(extrude));
         let err = add_sweep(&mut comp, &mut input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        // A live base feature is accepted (the edit state is not modelled).
+        // A live base feature in edit mode is accepted.
         let mut base_comp = Component::new();
-        let base = base_comp.add_feature(FeatureClass::BaseFeature);
+        let base = crate::base_feature::BaseFeatureFeatures::add(&mut base_comp).unwrap();
+        crate::base_feature::BaseFeature::start_edit(&mut base_comp, base);
         let mut ok_input = SweepFeatureInput::new();
         ok_input.set_path(open_path());
         ok_input.set_target_base_feature(Some(base));
