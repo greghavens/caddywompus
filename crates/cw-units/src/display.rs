@@ -110,8 +110,8 @@ pub const INTERNAL_VALUE_PRECISION: u32 = 7;
 pub const INTERNAL_VALUE_BARE_DIGITS: usize = 17;
 
 /// Whether an explicit `precision` argument of `formatValue` also replaces the angular
-/// precision. The call replaces only a subset of the fields of a copy of the display settings
-/// (field list in the registry), and angle values are shown with the
+/// precision. The call replaces only some fields of the display settings (field list and copy
+/// structure in the registry), and angle values are shown with the
 /// angular precision, so an explicit precision does not reach angle values (recorded proof:
 /// formatting pi/4 degrees with general precision 4 and angular precision 1 gives `45.0 deg`,
 /// not `45.000 deg`). Resolved (UNCERTAIN.md item 13). Precision is clamped to [`MAX_PRECISION`], minimum precision to

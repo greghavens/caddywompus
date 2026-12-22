@@ -62,9 +62,9 @@ pub const fn unit_count() -> usize {
 
 /// Looks a dimension tag up among the registered group tags.
 ///
-/// Returns the group id when exactly one group registered the tag. When several groups
-/// registered the same tag the later registration overwrote the stored id with 0, and when no
-/// group registered it the lookup misses: both return 0, and callers cannot tell them apart.
+/// Returns the group id when exactly one group registered the tag; any other case (no group
+/// registered the tag, or several groups registered the same tag) returns 0, and callers
+/// cannot tell them apart.
 #[must_use]
 pub fn find_unit_group(tag: &DimTag) -> GroupId {
     let mut found: GroupId = 0;

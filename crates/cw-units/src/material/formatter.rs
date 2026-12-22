@@ -402,8 +402,8 @@ impl UnitsFormatter {
     /// The symbol is the unit's default symbol if set, else symbol kind 1. A symbol without
     /// catalog text displays as the unit's global name. Pattern symbols (feet-inch,
     /// degree-minute-second, bearings) render the value in their layout. On the parse side the
-    /// bare-number path is confirmed: the default-symbol-else-kind-1 chain (ID construction in
-    /// the registry), gated by a parse-interface check that makes the parser fail; the
+    /// bare-number path is confirmed: the default-symbol-else-kind-1 priority (ID construction
+    /// in the registry), gated by a parse-interface check that makes the parser fail; the
     /// display-side fallback to the global name is not decoded (UNCERTAIN.md item 17).
     ///
     /// # Errors
@@ -525,7 +525,7 @@ impl UnitsFormatter {
 
     /// Parses `text` as a quantity and returns it in `unit_id`.
     ///
-    /// The text is split into parse symbols by longest match (numeric and symbol token classes),
+    /// The text is split into parse symbols (token classes and match rule in the registry),
     /// evaluated against the target unit's dimension tag, and converted into the unit. A bare
     /// number is accepted as an SI value when the target tag is all zero; otherwise it routes
     /// through the target group's default unit (default-symbol-else-kind-1 routing in the
@@ -553,7 +553,7 @@ impl UnitsFormatter {
             .map_err(|_| ErrorCode::ParseFailure)
     }
 
-    /// The symbol parser. Returns the SI value, or the parser's internal failure codes (code
+    /// The symbol parser. Returns the SI value, or a parse failure code (code
     /// meanings in the registry).
     fn parse_core(&self, text: &str, tag: &DimTag, group: Option<GroupId>) -> Result<f64, i32> {
         let mut toks = [Tok::Space; MAX_TOKENS];

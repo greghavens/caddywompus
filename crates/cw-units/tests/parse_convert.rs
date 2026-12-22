@@ -275,9 +275,10 @@ fn canonical_unit_text() {
 
 #[test]
 fn canonical_spacing_recorded_format_units_outputs() {
-    // Recorded formatUnits outputs (run 20261221T143714Z): canonical text joins factors with
-    // " * ", separates numerator and denominator with " / ", prints a power as ^n with the
-    // exponent omitted when 1, and unknown unit strings raise 6.
+    // Recorded formatUnits outputs (run 20261221T143714Z): canonical text separates numerator
+    // and denominator with " / ", prints a power as ^n with the exponent omitted when 1, and
+    // unknown unit strings raise 6. None of these outputs contains multiplication, so the " * "
+    // factor spacing is unrecorded (UNCERTAIN.md item 5).
     assert_eq!(fmt_units("cm*cm*cm/s"), "cm^3 / s");
     assert_eq!(fmt_units("m^3/s"), "m^3 / s");
     assert_eq!(fmt_units("mm / s"), "mm / s");

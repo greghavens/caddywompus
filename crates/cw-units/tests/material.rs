@@ -661,10 +661,10 @@ fn pattern_formatting() {
 #[ignore = "needs differential confirmation"]
 fn kind_one_symbol_display_matches_fusion() {
     // Decoded parse side: the bare-number path is default-symbol-else-kind-1 (ID construction
-    // in the registry), gated by a parse-interface check whose failure carries an internal
-    // return code. The display fallback to the global name for units whose catalog
-    // starts at kind 2 is not decoded. Format a metre value with no default symbol set; this port
-    // shows the global name for the kind-1 symbol. Compare with UnitsFormatter::Format in a harness.
+    // in the registry), gated by a parse-interface check that makes the parser fail. The display
+    // fallback to the global name for units whose catalog starts at kind 2 is not decoded. Format
+    // a metre value with no default symbol set; this port shows the global name for the kind-1
+    // symbol. Compare with UnitsFormatter::Format in a harness.
     let f = UnitsFormatter::default();
     let mut s = String::new();
     f.format(1.0, METER, 0, &mut s).unwrap();
@@ -698,8 +698,9 @@ fn number_post_processing_matches_fusion() {
 #[ignore = "needs differential confirmation"]
 fn parse_edge_cases_match_fusion() {
     // Confirmed: empty text fails with the parse error; the bare-number
-    // default-symbol-else-kind-1 path; ambiguous symbols resolve dimension-driven. Unconfirmed: the
-    // first-in-table-order fallback, sign-at-start-only, segment summing and whitespace trim.
+    // default-symbol-else-kind-1 path (priority and ordering in the registry); ambiguous symbols
+    // resolve dimension-driven. Unconfirmed: the first-in-table-order fallback, sign-at-start-only,
+    // segment summing and whitespace trim.
     // Parse with empty text, a bare negative number and ambiguous symbols (″ for inch, arc
     // second and second), and record the status and out value.
     let f = UnitsFormatter::default();
@@ -712,9 +713,8 @@ fn parse_edge_cases_match_fusion() {
 fn missing_symbol_text_display() {
     // Four catalog keys have no en-US text (degree_sym kind 2 of 0x8002, torr_sym kind 2 of
     // 0x21015, mil_sweden_norway kind 3 of 0x2036 and k_omega_one_char kind 3 of 0x26002;
-    // the native key names are recorded in the registry). The reference shows the install-time
-    // translation of the key (install-time lookup in the registry), which does not exist for
-    // these four; this port displays and parses
+    // the native key names are recorded in the registry). The reference's display for these four
+    // is open; the lookup and alias convention are in the registry. This port displays and parses
     // a crate-owned identifier for each. Record Format/Parse on these units in a harness.
     let f = UnitsFormatter::default();
     assert_eq!(
