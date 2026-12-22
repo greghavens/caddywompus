@@ -261,7 +261,7 @@ impl Shape {
     fn circle(&self) -> Option<Circle3D> {
         match self {
             Self::Circle(c) => Some(*c),
-            Self::Arc(a) => Circle3D::create_by_center(a.center(), a.normal(), a.radius()).ok(),
+            Self::Arc(a) => Circle3D::create_proper(a.center(), a.normal(), a.radius()).ok(),
             _ => None,
         }
     }
@@ -397,7 +397,7 @@ fn piece(
     Ok(match shape {
         Shape::Line(_) => CurveGeometry::Line(SketchLine::new(shape.point(t0), shape.point(t1))),
         Shape::Arc(a) => CurveGeometry::Arc(
-            Arc3D::create_by_center(
+            Arc3D::create_proper(
                 a.center(),
                 a.normal(),
                 a.reference_vector(),
@@ -408,7 +408,7 @@ fn piece(
             .map_err(|_| failed())?,
         ),
         Shape::Circle(c) => CurveGeometry::Arc(
-            Arc3D::create_by_center(
+            Arc3D::create_proper(
                 c.center(),
                 c.normal(),
                 c.reference_vector(),
@@ -419,7 +419,7 @@ fn piece(
             .map_err(|_| failed())?,
         ),
         Shape::Ellipse(e) => CurveGeometry::EllipticalArc(
-            EllipticalArc3D::create(
+            EllipticalArc3D::create_proper(
                 e.center(),
                 e.normal(),
                 e.major_axis(),
@@ -431,7 +431,7 @@ fn piece(
             .map_err(|_| failed())?,
         ),
         Shape::EllipticalArc(e) => CurveGeometry::EllipticalArc(
-            EllipticalArc3D::create(
+            EllipticalArc3D::create_proper(
                 e.center(),
                 e.normal(),
                 e.major_axis(),
