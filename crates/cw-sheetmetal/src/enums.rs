@@ -1,9 +1,9 @@
-//! The §3 enum reference: API numeric values, and the internal numbering that
-//! persisted values use where the two differ.
+//! The §3 enum reference: the API numeric values, and the numbers a saved design or rule
+//! library stores where the two differ.
 //!
-//! Values count up from 0 unless shown otherwise. The internal orders are the ones
-//! persisted files store (the rule's corner-relief placement and friends, §3 notes,
-//! §20 persistence); the API layer translates between the two.
+//! Values count up from 0 unless shown otherwise. Where a saved file numbers an enum
+//! differently (the rule's corner-relief placement, the lofted facet control, the hem
+//! kind), the conversion functions at the end of this module translate between the two.
 
 /// Base/contour/edge flange operation (FeatureOperations, §3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -138,7 +138,7 @@ pub enum HemFeatureDefinitionTypes {
     Double = 6,
 }
 
-/// Rip kind (RipFeatureDefinitionTypes, §3). Internal numbering is the same (§3 notes).
+/// Rip kind (RipFeatureDefinitionTypes, §3). Saved files use the same numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum RipFeatureDefinitionTypes {
@@ -186,8 +186,8 @@ pub enum BendTransitionTypes {
     TrimToBend = 2,
 }
 
-/// Cosmetic bend type (CosmeticBendTypes, §3). Explicit values; there is no 0. Internal
-/// numbering is the same.
+/// Cosmetic bend type (CosmeticBendTypes, §3). Explicit values; there is no 0. Saved files
+/// use the same numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum CosmeticBendTypes {
@@ -219,8 +219,8 @@ pub enum LoftedFlangeFormingTypes {
     DieForm = 1,
 }
 
-/// Lofted flange facet control (LoftedFlangeFacetControlTypes, §3). The internal
-/// (persisted) order is the **reverse** of this API order; see
+/// Lofted flange facet control (LoftedFlangeFacetControlTypes, §3). The order saved files
+/// use is the **reverse** of this API order; see
 /// [`lofted_facet_control_to_internal`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
@@ -235,7 +235,7 @@ pub enum LoftedFlangeFacetControlTypes {
     FacetNumber = 3,
 }
 
-/// Bend relief shape (BendReliefShapes, §3). Internal numbering is the same (§3 notes).
+/// Bend relief shape (BendReliefShapes, §3). Saved files use the same numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum BendReliefShapes {
@@ -247,8 +247,8 @@ pub enum BendReliefShapes {
     Round = 2,
 }
 
-/// Two-bend corner relief shape (TwoBendReliefShapes, §3). Internal numbering is the same
-/// order (§3 notes).
+/// Two-bend corner relief shape (TwoBendReliefShapes, §3). Saved files use the same
+/// numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum TwoBendReliefShapes {
@@ -270,8 +270,8 @@ pub enum TwoBendReliefShapes {
 
 /// Two-bend relief placement as stored on a **rule** (TwoBendReliefPlacements, §3). The
 /// override enum ([`TwoBendCornerOverridePlacements`]) has a different order; do not mix
-/// them up. The internal (persisted) numbering has no `No` value: Intersection=0,
-/// Tangent=1, Vertex=2 (§3 notes).
+/// them up. The numbering saved files use has no `No` value: Intersection=0,
+/// Tangent=1, Vertex=2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum TwoBendReliefPlacements {
@@ -299,8 +299,8 @@ pub enum TwoBendCornerOverridePlacements {
     Vertex = 2,
 }
 
-/// Three-bend corner relief shape (ThreeBendReliefShapes, §3). Internal numbering is the
-/// same order (§3 notes).
+/// Three-bend corner relief shape (ThreeBendReliefShapes, §3). Saved files use the same
+/// numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum ThreeBendReliefShapes {
@@ -416,11 +416,10 @@ impl ThreeBendReliefShapes {
     }
 }
 
-/// The internal (persisted) numbering of a two-bend relief placement:
-/// Intersection=0, Tangent=1, Vertex=2, with **no** `No` value
-/// (§3 notes). `No` maps to the internal
-/// Intersection (a rule read from a file with an unrecognised placement string becomes
-/// Intersection, §4.2).
+/// The number a saved rule stores for a two-bend relief placement:
+/// Intersection=0, Tangent=1, Vertex=2, with **no** `No` value.
+/// `No` is stored as Intersection, and a rule read from a file with an unrecognised
+/// placement string reads back as Intersection (§4.2).
 #[must_use]
 pub const fn two_bend_placement_to_internal(placement: TwoBendReliefPlacements) -> u8 {
     match placement {
@@ -441,9 +440,8 @@ pub const fn two_bend_placement_from_internal(value: u8) -> TwoBendReliefPlaceme
     }
 }
 
-/// The internal (persisted) numbering of a lofted flange facet control: FacetNumber=0,
-/// FacetDistance=1, FacetAngle=2, ChordTolerance=3 — the **reverse** of the API order
-/// (§3 notes).
+/// The number a saved design stores for a lofted flange facet control: FacetNumber=0,
+/// FacetDistance=1, FacetAngle=2, ChordTolerance=3 — the **reverse** of the API order.
 #[must_use]
 pub const fn lofted_facet_control_to_internal(control: LoftedFlangeFacetControlTypes) -> u8 {
     match control {
