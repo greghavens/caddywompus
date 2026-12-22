@@ -14,7 +14,10 @@ use cw_geom::Ellipse3D;
 use cw_math::{Matrix4, Point3, Vector3};
 
 use crate::constraints::GeometricConstraint;
-use crate::dimensions::{DimensionId, DimensionKind, DimensionOrientations, point_line_distance};
+use crate::dimensions::{
+    DimensionId, DimensionKind, DimensionOrientations, concentric_value, offset_between_lines,
+    point_line_distance,
+};
 use crate::edit_plan::EditPlan;
 use crate::entity::{CurveGeometry, EntityId, SketchCurve, SketchEntity, SketchLine};
 use crate::error::SketchError;
@@ -476,9 +479,14 @@ impl Sketch {
         }
     }
 
-    /// The value a dimension measures on the planned geometry; `None` for kinds the crate
-    /// does not re-measure.
-    pub(crate) fn measure_dimension(&self, plan: &EditPlan, kind: &DimensionKind) -> Option<f64> {
+    /// The value a dimension with text position `text` measures on the planned geometry;
+    /// `None` for kinds the crate does not re-measure.
+    pub(crate) fn measure_dimension(
+        &self,
+        plan: &EditPlan,
+        kind: &DimensionKind,
+        text: Point3,
+    ) -> Option<f64> {
         match kind {
             DimensionKind::Linear {
                 entity_one,
@@ -498,27 +506,33 @@ impl Sketch {
             DimensionKind::Offset { line, entity_two }
             | DimensionKind::LinearDiameter { line, entity_two } => {
                 let l = self.planned_line(plan, *line)?;
-                let p = match plan.current(self, *entity_two)? {
-                    SketchEntity::Point(p) => p.point,
+                let diameter = matches!(kind, DimensionKind::LinearDiameter { .. });
+                let d = match plan.current(self, *entity_two)? {
+                    SketchEntity::Point(p) => point_line_distance(p.point, &l),
                     SketchEntity::Curve(c) => match &c.curve {
-                        CurveGeometry::Line(o) => o.start(),
+                        CurveGeometry::Line(o) if diameter => point_line_distance(o.start(), &l),
+                        CurveGeometry::Line(o) => offset_between_lines(&l, o, text)?,
                         _ => return None,
                     },
                     SketchEntity::Text(_) => return None,
                 };
-                let d = point_line_distance(p, &l);
-                Some(if matches!(kind, DimensionKind::LinearDiameter { .. }) {
-                    2.0 * d
-                } else {
-                    d
-                })
+                Some(if diameter { 2.0 * d } else { d })
             }
-            DimensionKind::Angular { line_one, line_two } => {
+            DimensionKind::Angular {
+                line_one,
+                line_two,
+                supplementary,
+            } => {
                 let (a, b) = (
                     self.planned_line(plan, *line_one)?,
                     self.planned_line(plan, *line_two)?,
                 );
-                Some(a.direction().angle_to(b.direction()))
+                let theta = a.direction().angle_to(b.direction());
+                Some(if *supplementary {
+                    std::f64::consts::PI - theta
+                } else {
+                    theta
+                })
             }
             DimensionKind::Diameter { entity } => {
                 Some(2.0 * radius_of(&self.planned_curve(plan, *entity)?.curve)?)
@@ -535,11 +549,11 @@ impl Sketch {
             DimensionKind::ConcentricCircle {
                 circle_one,
                 circle_two,
-            } => {
-                let r1 = radius_of(&self.planned_curve(plan, *circle_one)?.curve)?;
-                let r2 = radius_of(&self.planned_curve(plan, *circle_two)?.curve)?;
-                Some((r2 - r1).abs())
-            }
+            } => concentric_value(
+                &self.planned_curve(plan, *circle_one)?,
+                &self.planned_curve(plan, *circle_two)?,
+                text,
+            ),
             DimensionKind::TangentDistance { .. } | DimensionKind::OffsetCurves { .. } => None,
         }
     }
@@ -569,7 +583,7 @@ impl Sketch {
                 Some((id, v)) if id == d.id() => v,
                 _ => d.value(),
             };
-            if let Some(measured) = self.measure_dimension(plan, d.kind())
+            if let Some(measured) = self.measure_dimension(plan, d.kind(), d.text_position())
                 && (measured - wanted).abs() > SOLVE_TOL * wanted.abs().max(1.0)
             {
                 return Err(conflict());
@@ -666,29 +680,53 @@ impl Sketch {
                     value
                 };
                 let n = perp(l.direction());
-                let reference = match plan.current(self, *entity_two) {
-                    Some(SketchEntity::Point(p)) => p.point,
-                    Some(SketchEntity::Curve(c)) => match &c.curve {
-                        CurveGeometry::Line(o) => o.start(),
-                        _ => return Err(not_drivable),
-                    },
-                    _ => return Err(not_drivable),
+                let side_of = |p: Point3| {
+                    let signed = (p - l.start()).dot(n);
+                    (signed, if signed < 0.0 { -1.0 } else { 1.0 })
                 };
-                let signed = (reference - l.start()).dot(n);
-                let side = if signed < 0.0 { -1.0 } else { 1.0 };
-                let shift = n * (side * wanted - signed);
-                match plan.current(self, *entity_two) {
-                    Some(SketchEntity::Point(_)) => {
-                        self.plan_point(&mut plan, *entity_two, reference + shift)?;
+                match plan.current(self, *entity_two).cloned() {
+                    Some(SketchEntity::Point(p)) => {
+                        let (signed, side) = side_of(p.point);
+                        self.plan_point(
+                            &mut plan,
+                            *entity_two,
+                            p.point + n * (side * wanted - signed),
+                        )?;
                     }
-                    _ => self.plan_curve_transform(
-                        &mut plan,
-                        *entity_two,
-                        &Matrix4::from_translation(shift),
-                    )?,
+                    Some(SketchEntity::Curve(c)) => {
+                        let CurveGeometry::Line(o) = c.curve else {
+                            return Err(not_drivable);
+                        };
+                        // Driving the distance between two lines makes them parallel: the
+                        // second line turns about its midpoint onto the first's direction,
+                        // then moves across to the distance.
+                        let turned = line_along(&o, aligned(l.direction().normalized(), &o));
+                        let mid = turned.start() + turned.direction() * 0.5;
+                        let (signed, side) = side_of(mid);
+                        let shift = n * (side * wanted - signed);
+                        self.plan_reshape(
+                            &mut plan,
+                            *entity_two,
+                            CurveGeometry::Line(SketchLine::new(
+                                turned.start() + shift,
+                                turned.end() + shift,
+                            )),
+                        )?;
+                    }
+                    _ => return Err(not_drivable),
                 }
             }
-            DimensionKind::Angular { line_one, line_two } => {
+            DimensionKind::Angular {
+                line_one,
+                line_two,
+                supplementary,
+            } => {
+                // The angle between the directions that gives the sector's value.
+                let value = if *supplementary {
+                    std::f64::consts::PI - value
+                } else {
+                    value
+                };
                 let a = self.planned_line(&plan, *line_one).ok_or(conflict())?;
                 let b = self.planned_line(&plan, *line_two).ok_or(conflict())?;
                 let da = a.direction().normalized();
@@ -773,7 +811,10 @@ impl Sketch {
             }
         }
         self.reattach(&mut plan, None)?;
-        if let Some(measured) = self.measure_dimension(&plan, kind)
+        let text = self
+            .dimension_by_id(id)
+            .map_or(Point3::ORIGIN, |d| d.text_position());
+        if let Some(measured) = self.measure_dimension(&plan, kind, text)
             && (measured - value).abs() > SOLVE_TOL * value.abs().max(1.0)
         {
             return Err(conflict());
