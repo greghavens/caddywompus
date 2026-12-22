@@ -123,8 +123,12 @@ pub enum PropertyDefault {
 pub struct NodeDescription {
     /// The registry name (exact, case-sensitive).
     pub name: &'static str,
-    /// The description UUID. This crate derives deterministic UUIDs from the names.
+    /// The description's fixed type UUID, in the byte order of its text form. The API does
+    /// not expose it; stored documents identify node types by it.
     pub uuid: [u8; 16],
+    /// The node's description text (`GraphNode.description`): empty for every node type but
+    /// `FalloffMapping`, `SineWaveVectorScalar` and `ShellSDF`. The text is not localised.
+    pub description: &'static str,
     /// The input pins, in order.
     pub inputs: &'static [PinDecl],
     /// The output pins, in order.
@@ -233,6 +237,7 @@ macro_rules! desc {
         NodeDescription {
             name: $name,
             uuid: uuid_of($name),
+            description: description_of($name),
             inputs: &[$($i),*],
             outputs: &[$($o),*],
             properties: $props,
@@ -748,33 +753,136 @@ pub fn fnv1a(name: &str) -> u64 {
     hash
 }
 
-/// Derives a deterministic UUID from the name.
-const fn uuid_of(name: &str) -> [u8; 16] {
-    // A simple deterministic mix of the name bytes into 16 bytes (FNV-1a per 8-byte block).
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let bytes = name.as_bytes();
+/// The fixed type UUID of every node description, as (name, hexadecimal text form).
+const NODE_UUIDS: &[(&str, &str)] = &[
+    ("CombineScalarsToColor", "f155982eb93d4f0487007c5dbc1ddd6b"),
+    ("Texture2dVector", "76e7502e96784f08bf2ee5c23274e88d"),
+    ("TorusSDF", "4ba8a6ccf794412187f2e11921816e89"),
+    ("TransformCoords", "04fc79b22fd7417097cc37501d39ca43"),
+    ("BoxSDF", "16d3926785b947608c33cf2f122c9d4f"),
+    ("PlaneSDF", "600e930eb85246c88894657b6387a405"),
+    ("SphereUVW", "7fd4aa62215b4ba08afb68356660d340"),
+    ("SphereSDF", "de4724b9ba524603ad800e0dd75247f3"),
+    ("TorusUVW", "a60105bef90045cfb3be1a5bb43bef90"),
+    ("CylinderSDF", "94a2c2d063974f989ca1fa864212a2fa"),
+    ("VoronoiNoise", "255188516c7a47bfaebaa007a870a12b"),
+    ("CylinderUVW", "ea78db7b2b5a46408f0240f12d1eecb6"),
+    ("MultiplyScalar", "2f462adb1cfe4ba79a68a2fad8fa31bc"),
+    ("ConstantScalar", "02f5434d83604754988faad54494a478"),
+    ("Texture2dScalar", "454bba62c30a42b98b56f5a15e90d771"),
+    (
+        "ControlPointMapScalarToColor",
+        "810765dafc6141bba0d11f624b5dfbdf",
+    ),
+    ("MultiplyVector", "7024d72a0eb74d73bb579e09fff911b5"),
+    ("ConstantVector", "1ba0604fda4445a5bd04b1a597977132"),
+    ("SplitColorToScalars", "6e84450b07844efb80bd7e42b8761d80"),
+    ("MultiplyColor", "f2744e95e7de4f24bbe138b922ba4013"),
+    ("ConstantColor", "86b37f0318f5471e8628d24b3e720939"),
+    ("FunctionVectorToScalar", "c7b453a944334bc8b5613ff64617b4ed"),
+    ("FunctionScalarToScalar", "e535855f7e3a413c95fade92e6e407fa"),
+    ("FunctionVectorToVector", "94e385d0dfae4a83bdb3b0f290b22db3"),
+    ("FunctionVectorToColor", "10d347771a9a425da0b694ca8e498ddc"),
+    ("FunctionBinaryScalar", "e63cfa52f6674a3797b6488741ae5fb6"),
+    (
+        "FunctionBinaryVectorScalar",
+        "6e84c947ac7e4ab98cbfc1ba27097e5b",
+    ),
+    ("BinaryOperatorScalar", "f6f9458688d743b3b8f17e728e2c6765"),
+    ("BinaryOperatorVector", "1ec5f399a94d4a45bea14283a902372d"),
+    ("BinaryOperatorColor", "4f6901a1b21c43b4b775c02d24d8155c"),
+    (
+        "ControlPointMapScalarToScalar",
+        "8dfd5ea1d58e4f44bfbec16125c366c2",
+    ),
+    ("FalloffMapping", "c0a62838b91b407098a022636a7d7898"),
+    ("SplitVectorToScalars", "fa4c85ae275a43c09ffcb470248cbb08"),
+    ("SineWaveVectorScalar", "c102954674504cc49ec1451f9278c9d5"),
+    ("VoronoiNoiseCell", "5fb8a97f309648429d06b6c273cc2e81"),
+    ("ReferencedGeometrySDF", "28ed2bdd81ce48238097331174fc9d9b"),
+    ("CombineScalarsToVector", "1407be12fc794c6992f6d0271b2e63c3"),
+    ("ReferencedCurveLength", "53f705e41c5d4ebab04c78052d2dc278"),
+    ("ReferencedCurveUVW", "81e461130f934930b7741a067b99bb72"),
+    ("ColorChannel", "f6671419bafa4093812d3011308f1b9c"),
+    ("ReferencedSurfaceUVW", "866d2a3ab20b470cb46c8aa83e88574b"),
+    (
+        "ReferencedBoundedSurfaceUVW",
+        "aa8fa866a04f414cb8e5544f1a2daffd",
+    ),
+    (
+        "ReferencedAxialDistance",
+        "1593a8da70ed4a1a9594ad0da2d98e69",
+    ),
+    ("Texture2dColor", "da0fe36e39a443dd82939768680a2236"),
+    ("Texture3dScalar", "200bc9d4c80a4ecea2192caa665333e0"),
+    ("Texture3dVector", "160bb7c12aaf4f31955b50e7c6a40cd6"),
+    ("Texture3dColor", "d0f4be72c6a44179a40eb5e3aba97df6"),
+    ("ScalarChannel", "00b326fad78a4ae599baf84d0b04ffdc"),
+    ("VectorChannel", "40a1da6b76d44b66a279834421d65eb7"),
+    ("ShellSDF", "3f35daaa561b4b278ed6dbfec6d5ceed"),
+    ("PerlinNoise", "142e325a7b734c68a7910b928f8dda14"),
+    ("PerlinNoiseCell", "e487183227d6479e8be371f0bae20ab6"),
+    ("SmoothMinimum", "4dac96ec210940b7902981c7f68ecb82"),
+];
+
+/// Whether two strings are byte-wise equal (usable in constant evaluation).
+const fn str_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
     let mut i = 0;
-    let mut out = [0u8; 16];
-    while i < bytes.len() {
-        h ^= bytes[i] as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        let slot = i / 8;
-        let shift = (i % 8) * 8;
-        if shift < 8 {
-            out[slot] = h as u8;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
         }
         i += 1;
     }
-    // Spread the remaining bytes.
-    out[8] = h as u8;
-    out[9] = (h >> 8) as u8;
-    out[10] = (h >> 16) as u8;
-    out[11] = (h >> 24) as u8;
-    out[12] = (h >> 32) as u8;
-    out[13] = (h >> 40) as u8;
-    out[14] = (h >> 48) as u8;
-    out[15] = (h >> 56) as u8;
-    out
+    true
+}
+
+/// The value of one hexadecimal digit.
+const fn hex_digit(c: u8) -> u8 {
+    match c {
+        b'0'..=b'9' => c - b'0',
+        b'a'..=b'f' => c - b'a' + 10,
+        _ => panic!("not a lowercase hexadecimal digit"),
+    }
+}
+
+/// The fixed type UUID of the named node description.
+const fn uuid_of(name: &str) -> [u8; 16] {
+    let mut row = 0;
+    while row < NODE_UUIDS.len() {
+        if str_eq(NODE_UUIDS[row].0, name) {
+            let hex = NODE_UUIDS[row].1.as_bytes();
+            let mut out = [0u8; 16];
+            let mut i = 0;
+            while i < 16 {
+                out[i] = (hex_digit(hex[2 * i]) << 4) | hex_digit(hex[2 * i + 1]);
+                i += 1;
+            }
+            return out;
+        }
+        row += 1;
+    }
+    panic!("every registered node type has a UUID")
+}
+
+/// The description text of the named node type (empty for all but three).
+const fn description_of(name: &str) -> &'static str {
+    if str_eq(name, "FalloffMapping") {
+        "Maps a distance-like input to a density that peaks at zero (and below zero unless \
+         hollow) and eases toward the base density farther out."
+    } else if str_eq(name, "SineWaveVectorScalar") {
+        "A wave that varies along one direction in space; use a function node for a wave of \
+         a single scalar."
+    } else if str_eq(name, "ShellSDF") {
+        "A band of inner and outer thickness around an offset level of the input field: a shell \
+         of constant thickness around an SDF, unless a thickness factor varies it."
+    } else {
+        ""
+    }
 }
 
 /// The registry: name-keyed lookup by FNV-1a hash, exact and case-sensitive.
@@ -900,6 +1008,41 @@ mod tests {
         for hidden in HIDDEN_IDS {
             assert!(!names.contains(&hidden), "{hidden} must be filtered out");
         }
+    }
+
+    #[test]
+    fn node_types_carry_their_fixed_uuids() {
+        let r = NodeRegistry::standard();
+        assert_eq!(
+            r.get("SphereSDF").unwrap().uuid,
+            [
+                0xde, 0x47, 0x24, 0xb9, 0xba, 0x52, 0x46, 0x03, 0xad, 0x80, 0x0e, 0x0d, 0xd7, 0x52,
+                0x47, 0xf3
+            ]
+        );
+        assert_eq!(
+            r.get("ScalarChannel").unwrap().uuid[..4],
+            [0x00, 0xb3, 0x26, 0xfa]
+        );
+        let mut seen: Vec<[u8; 16]> = r.descriptions().iter().map(|d| d.uuid).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 53);
+    }
+
+    #[test]
+    fn only_three_node_types_have_a_description() {
+        let r = NodeRegistry::standard();
+        let described: Vec<&str> = r
+            .descriptions()
+            .iter()
+            .filter(|d| !d.description.is_empty())
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(
+            described,
+            ["FalloffMapping", "SineWaveVectorScalar", "ShellSDF"]
+        );
     }
 
     #[test]
