@@ -339,8 +339,8 @@ fn pin_error_code_mapping() {
 /// 2026-12-21 (refined on review): the crate's replay entries take the
 /// modelled input lists — the crate models the first replay as carrying its
 /// six Rust inputs; the crate models the equal-cons replay as using the
-/// transcript's recorded restore value; the internal semantics of the slot
-/// calls stay unverified.
+/// transcript's recorded restore value; what the reference solver does with
+/// these inputs stays unverified.
 #[test]
 #[ignore = "U-SOL-4: assembly min-movement rule unverified"]
 fn pin_min_movement_replay_shape() {
