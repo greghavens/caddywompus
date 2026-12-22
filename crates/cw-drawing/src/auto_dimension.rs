@@ -25,7 +25,8 @@ use cw_math::{Point2, Vector2};
 use crate::dimension::{AttachRole, Attachment, DimensionKind, DimensionStyle};
 use crate::drawing::{Drawing, EntityId, SheetId, ViewId};
 use crate::enums::{
-    DatumPositionsTypes, DimensionStrategyTypes, DrawingStandardTypes, SheetSizes, ViewTypes,
+    DatumPositionsTypes, DimensionStrategyTypes, DrawingStandardTypes, DrawingUnitTypes,
+    SheetSizes, ViewTypes,
 };
 use crate::error::{DrawingError, DrawingResult, EngineStatus, check_status};
 use crate::geometry2d::ViewGeometry;
@@ -108,13 +109,19 @@ impl BreakLimits {
     };
 }
 
-/// The gap (mm) left between the two halves of a break: 6 mm on metric drawings, 6 mm
-/// expressed in inches (0.2362204724 in) on inch drawings.
+/// Break gap of drawings measured in millimetres (mm).
+pub const ISO_BREAK_GAP: f64 = 6.0;
+/// Break gap of drawings measured in inches (in).
+pub const ASME_BREAK_GAP: f64 = 0.236_220_472_4;
+
+/// The gap (paper mm) left between the two halves of a break. The drawing's unit picks the
+/// value, whatever its standard: [`ASME_BREAK_GAP`] inches on inch drawings,
+/// [`ISO_BREAK_GAP`] millimetres otherwise.
 #[must_use]
-pub fn break_gap_mm(standard: DrawingStandardTypes) -> f64 {
-    match standard {
-        DrawingStandardTypes::Iso => 6.0,
-        DrawingStandardTypes::Asme => 0.236_220_472_4 * 25.4,
+pub fn break_gap_mm(units: DrawingUnitTypes) -> f64 {
+    match units {
+        DrawingUnitTypes::Inch => ASME_BREAK_GAP * crate::units::MM_PER_INCH,
+        DrawingUnitTypes::Millimeter => ISO_BREAK_GAP,
     }
 }
 
@@ -2248,7 +2255,7 @@ impl Drawing {
                 continue;
             }
             let windows = self.break_windows(id, limits)?;
-            let gap = break_gap_mm(self.standard());
+            let gap = break_gap_mm(self.settings.units());
             let horizontal = v.breaks_horizontal();
             let (lo, hi) = v.extent_mm().unwrap_or((Point2::ORIGIN, Point2::ORIGIN));
             let children: Vec<ViewId> = self
