@@ -8,7 +8,7 @@
 //! is an in-memory handle; editing one after it was handed out is seen by the
 //! next `create_body` call (the handles share the underlying definition).
 //!
-//! `create_body` (§7.2, round-3 decompiled) builds the topology in definition
+//! `create_body` (§7.2) builds the topology in definition
 //! order, runs the recorded validation sequences of §16.1a, and records the
 //! problems it finds as `outcomeInfo` entries: JSON objects with the keys
 //! `description`, `entityID` (a JSON string, `"unknown"` for an untagged
