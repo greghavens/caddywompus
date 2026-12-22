@@ -241,6 +241,47 @@ fn v3(a: [f64; 3]) -> Vector3 {
 /// The half length of an origin axis as shown.
 pub const AXIS_HALF_LENGTH: f64 = 10.0;
 
+/// Orbits about `pivot` (Set Orbit Center) instead of the target: the camera turns as
+/// [`orbit`] does and the eye and target swing around the pivot with it.
+pub fn orbit_about(
+    camera: &mut Camera,
+    scene: &SceneOrientation,
+    dx: f64,
+    dy: f64,
+    constrained: bool,
+    pivot: Option<Point3>,
+) {
+    let Some(pivot) = pivot else {
+        orbit(camera, scene, dx, dy, constrained);
+        return;
+    };
+    let (r0, u0, b0) = camera.basis();
+    let off = pivot.vector_to(camera.target);
+    let (cr, cu, cb) = (off.dot(r0), off.dot(u0), off.dot(b0));
+    let to_pivot = camera.target.vector_to(pivot);
+    camera.eye = camera.eye + to_pivot;
+    camera.target = pivot;
+    orbit(camera, scene, dx, dy, constrained);
+    let (r1, u1, b1) = camera.basis();
+    let back = r1 * cr + u1 * cu + b1 * cb;
+    camera.eye = camera.eye + back;
+    camera.target = camera.target + back;
+}
+
+/// The point under a screen position: where its ray meets the plane through the camera
+/// target facing the viewer.
+#[must_use]
+pub fn point_under(camera: &Camera, rect: ViewRect, px: [f64; 2]) -> Point3 {
+    let (origin, dir) = ray(camera, rect, px);
+    let n = camera.eye_direction();
+    let denom = dir.dot(n);
+    if denom.abs() < 1e-12 {
+        return camera.target;
+    }
+    let t = origin.vector_to(camera.target).dot(n) / denom;
+    origin + dir * t
+}
+
 /// The layout grid: `count` cells of `step` cm each way on the ground plane.
 #[must_use]
 pub fn grid(scene: &SceneOrientation, step: f64, count: i32) -> Vec<Primitive> {
