@@ -16,7 +16,7 @@ use std::fmt;
 pub enum MathError {
     /// An argument is invalid. The payload is the failing argument's name in this crate's API
     /// (for example `"from"`, `"to"`, `"cells"`, `"coordinates"`, `"length_direction"`);
-    /// the API layer translates it to the reference's own spelling when reporting.
+    /// the API layer translates it to the public argument name when reporting.
     InvalidArgument(&'static str),
     /// A parallelism test was asked for with a zero-length vector (this vector or the
     /// argument), which Fusion refuses with a class-specific error.
