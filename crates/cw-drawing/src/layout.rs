@@ -1037,7 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn repeating_views_are_found_on_a_common_mirrored_grid() {
+    fn repeat_grids_contain_and_compare_views() {
         let cylinder = TemporaryBRepManager::get()
             .create_cylinder_or_cone(
                 Point3::new(20.0, 0.0, 0.0),
@@ -1062,16 +1062,18 @@ mod tests {
         };
         let (mut d, s) = drawing(
             StaticModel::new("A")
-                .with_body(ModelBody::new("b", "Block", block(6.0, 4.0, 1.0)))
+                .with_body(ModelBody::new("b", "Block", block(10.0, 6.0, 2.0)))
                 .with_body(ModelBody::new("c", "Disc", cylinder))
                 .with_body(ModelBody::new("h", "Bars", bar(4.0, 0.05)))
                 .with_body(ModelBody::new("v", "Bars", bar(0.05, 4.0))),
         );
         let front = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
         let back = base(&mut d, s, (300.0, 100.0), 1.0, ViewOrientationTypes::Back);
+        let right = base(&mut d, s, (200.0, 100.0), 1.0, ViewOrientationTypes::Right);
+        let top = base(&mut d, s, (100.0, 200.0), 1.0, ViewOrientationTypes::Top);
         let disc = base(&mut d, s, (300.0, 220.0), 1.0, ViewOrientationTypes::Front);
         let bars = base(&mut d, s, (100.0, 220.0), 1.0, ViewOrientationTypes::Front);
-        for v in [front, back] {
+        for v in [front, back, right, top] {
             d.set_view_components(v, Some(vec!["Block".into()]))
                 .unwrap();
         }
@@ -1079,25 +1081,63 @@ mod tests {
             .unwrap();
         d.set_view_components(bars, Some(vec!["Bars".into()]))
             .unwrap();
-        // The back of a block is its front mirrored: nothing added either way; on the tie the
-        // preferred view stays.
-        let (a, b) = view_difference(d.view(front).unwrap(), d.view(back).unwrap()).unwrap();
-        assert!(a < 1e-9 && b < 1e-9, "{a} {b}");
-        assert_eq!(d.repeated_view(front, back).unwrap(), Some(back));
-        assert_eq!(d.repeated_view(back, front).unwrap(), Some(front));
-        // A 40 mm disc against the 60 x 40 rectangle: the disc adds less than the threshold,
-        // so it repeats the rectangle and goes, though not preferred.
-        let (a, b) = view_difference(d.view(front).unwrap(), d.view(disc).unwrap()).unwrap();
-        assert!(b < DEDUP_THRESHOLD_PERCENT && b < a, "{a} {b}");
-        assert_eq!(d.repeated_view(disc, front).unwrap(), Some(disc));
-        // A disc and a plus sign as wide as it share only the four tips: both
-        // stay.
-        let (a, b) = view_difference(d.view(disc).unwrap(), d.view(bars).unwrap()).unwrap();
-        assert!(
-            a >= DEDUP_THRESHOLD_PERCENT && b >= DEDUP_THRESHOLD_PERCENT,
-            "{a} {b}"
+        // One cell for the step: 512 along the 100 mm side of the largest view (the front).
+        let g = d.repeat_grids(&[front, back, right, top]).unwrap();
+        let [Some(gf), Some(gb), Some(gr), Some(gt)] = [&g[0], &g[1], &g[2], &g[3]] else {
+            panic!("every view draws something");
+        };
+        assert_eq!(gf.size(), (512, 307));
+        assert_eq!(gr.size(), (102, 307));
+        assert_eq!(gt.size(), (512, 102));
+        assert_eq!(gr.turned().size(), (307, 102));
+        // The back of a block is its front mirrored: each contains the other, so the second
+        // member of the pair goes.
+        assert!(gf.contains(gb) && gb.contains(gf));
+        assert_eq!(contained_member(gf, gb), Some(PairMember::Second));
+        assert_eq!(contained_member(gb, gf), Some(PairMember::Second));
+        // Grids more than 5 cells apart in size are never tested for containment.
+        assert!(!gf.contains(gr) && !gt.contains(&gr.turned()));
+        assert_eq!(contained_member(gf, gr), None);
+        // A identical pair differs by nothing: below the threshold, the second member goes.
+        let (share, only_a, only_b) = EdgeGrid::difference(gf, gb);
+        assert!(share < 1e-9 && only_a == 0 && only_b == 0);
+        assert_eq!(repeated_member(gf, gb), Some(PairMember::Second));
+        // A disc against a plus sign as wide as it: they share only the four tips, so both
+        // stay; and neither contains the other.
+        let g = d.repeat_grids(&[disc, bars]).unwrap();
+        let (gd, gp) = (g[0].as_ref().unwrap(), g[1].as_ref().unwrap());
+        assert_eq!(contained_member(gd, gp), None);
+        let (share, ..) = EdgeGrid::difference(gd, gp);
+        assert!(share >= REPEAT_THRESHOLD_PERCENT, "{share}");
+        assert_eq!(repeated_member(gd, gp), None);
+        // The disc lies inside the disc-with-plus: the plus adds cells of its own, so the
+        // view with fewer cells of its own (the disc) goes, first or second.
+        let (mut d2, s2) = drawing(
+            StaticModel::new("A")
+                .with_body(ModelBody::new(
+                    "c",
+                    "Disc",
+                    TemporaryBRepManager::get()
+                        .create_cylinder_or_cone(
+                            Point3::new(42.0, 2.0, 0.0),
+                            2.0,
+                            Point3::new(42.0, 2.0, 1.0),
+                            2.0,
+                        )
+                        .unwrap()
+                        .unwrap(),
+                ))
+                .with_body(ModelBody::new("h", "Bars", bar(4.0, 0.05)))
+                .with_body(ModelBody::new("v", "Bars", bar(0.05, 4.0))),
         );
-        assert_eq!(d.repeated_view(disc, bars).unwrap(), None);
+        let plain = base(&mut d2, s2, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
+        let both = base(&mut d2, s2, (300.0, 100.0), 1.0, ViewOrientationTypes::Front);
+        d2.set_view_components(plain, Some(vec!["Disc".into()]))
+            .unwrap();
+        let g = d2.repeat_grids(&[plain, both]).unwrap();
+        let (ga, gb) = (g[0].as_ref().unwrap(), g[1].as_ref().unwrap());
+        assert_eq!(contained_member(ga, gb), Some(PairMember::First));
+        assert_eq!(contained_member(gb, ga), Some(PairMember::Second));
     }
 
     #[test]
