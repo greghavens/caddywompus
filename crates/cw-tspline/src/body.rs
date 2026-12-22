@@ -225,12 +225,7 @@ impl TsplineBody {
     /// Reverts a transaction that failed part-way: the recorded state comes
     /// back and the record is dropped (nothing reaches the redo list).
     pub(crate) fn rollback(&mut self, transaction: u64) {
-        if self
-            .history
-            .last()
-            .is_some_and(|e| e.transaction == transaction)
-        {
-            let entry = self.history.pop().expect("checked");
+        if let Some(entry) = self.history.pop_if(|e| e.transaction == transaction) {
             self.restore(entry.state);
         }
     }
