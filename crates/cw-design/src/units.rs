@@ -181,7 +181,7 @@ pub struct DefaultUnitsPreferences {
 }
 
 impl Default for DefaultUnitsPreferences {
-    /// The out-of-box preference: millimetre and gram (registered in `UNCERTAIN.md`).
+    /// The out-of-box preference: millimetre and gram, as in the reference application.
     fn default() -> Self {
         Self::with_system(DEFAULT_NEW_DESIGN_SYSTEM)
     }
