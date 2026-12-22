@@ -321,7 +321,13 @@ fn add_by_triangle_mesh_data_accepts_malformed_inputs() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 7: calculator default tolerance unset; calculate is a gap
-// (register 44).
+// (register 44). Settled 2026-12-22 from the decompiled bodies: the
+// constructor never writes the tolerance slot and the allocator does not
+// zero-fill, so the native default is indeterminate and the crate's `None`
+// ("never set") is the faithful encoding; `calculate` fails with code 2 on
+// the no-face path, matching the native contract. The faceting kernel is
+// not reproduced in this lane, so the pin stands ignored as a
+// Wine-differential parity target.
 // ---------------------------------------------------------------------------
 
 #[test]

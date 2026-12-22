@@ -659,8 +659,10 @@ impl TriangleMeshCalculator {
         }
     }
 
-    /// The surface tolerance, cm (§9.2), or `None` when unset. The default is
-    /// UNCERTAIN-44.
+    /// The surface tolerance, cm (§9.2), or `None` when unset. A fresh
+    /// calculator leaves this unset: the native constructor never writes the
+    /// tolerance slot and its allocator does not zero-fill, so `None` ("never
+    /// set") is the faithful encoding (UNCERTAIN-44).
     #[must_use]
     pub fn surface_tolerance(&self) -> Option<f64> {
         self.surface_tolerance
@@ -727,9 +729,10 @@ impl TriangleMeshCalculator {
     /// the display meshes [I].
     ///
     /// The native path requires at least one face to mesh (internal error
-    /// otherwise) and runs `Ns::BREP::TriangleMeshFaceter` (`NsBody10`, not
-    /// decompiled): passing the surface tolerance, the aspect ratio, the normal
-    /// deviation and the side length, in that order. This lane has no faceter
+    /// otherwise) and runs `Ns::BREP::TriangleMeshFaceter` (`NsBody10`,
+    /// decompiled but not reproduced in this lane): passing the surface
+    /// tolerance, the aspect ratio, the normal deviation and the side length,
+    /// in that order. This lane has no faceter
     /// and no parent `MeshManager` (§9.1 is scene-geometry integration), so the
     /// call fails with the internal error the native path reports for "no face
     /// to mesh"; the mesher itself is a known gap (section 14 parity caveat).

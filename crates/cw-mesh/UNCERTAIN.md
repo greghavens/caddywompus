@@ -95,12 +95,21 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
 ## Mesh data (§9)
 
 7. **Calculator default `surfaceTolerance` and the `calculate` faceter**
-   (register 44). The constructor zero-fills its fields, but the mapping of the
-   tolerance slot could not be confirmed, and the faceter settings and the
-   `calculate` faceter live in `NsBody10` (no output — a known gap). The
-   crate leaves the tolerance unset (`None`) on a fresh calculator and fails
-   `calculate` with code 2. Compare: read back a fresh calculator's tolerance
-   and run `calculate` under Wine. Isolated in `TriangleMeshCalculator`; test
+   (register 44). The default tolerance is settled: the constructor writes
+   the vtables, mesh manager, owning body and face vector but never writes
+   the tolerance slot, and the allocator is a bare `malloc` wrapper with no
+   zero-fill, so the native default is indeterminate (fresh-page `0.0` in
+   practice, not contractual) and the crate's `None` ("never set") is the
+   faithful encoding. The `calculate` contract is settled from the body:
+   code 2 for a null body, code 2 for no face to mesh, code 2 on any
+   faceter-setter failure; the faceter is configured in the order surface
+   tolerance, aspect ratio, normal deviation, side length (aspect ratio and
+   side length share one slot). The crate fails `calculate` with code 2 on
+   the no-face path, matching. The faceting kernel itself
+   (`Ns::BREP::TriangleMeshFaceter`, `NsBody10` — now decompiled) is not
+   reproduced in this lane and stays a Wine-differential parity target.
+   Compare: read back a fresh calculator's tolerance and run `calculate`
+   under Wine. Isolated in `TriangleMeshCalculator`; test
    `calculator_default_tolerance_is_unset`.
 8. **PolygonMesh normals: is `k` always `nodeCount`?** (register 46) —
    **resolved 2026-12-22**. Confirmed from the decompiled chain (the private
