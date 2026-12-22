@@ -109,8 +109,10 @@ pub const PARAMETER_RANGE_RELATIVE_SLACK: f64 = 1e-10;
 
 /// Whether evaluating outside the parameter range fails (`true`) or extrapolates (`false`).
 ///
-/// Confirmed against Fusion (UNCERTAIN.md item 18): out-of-range parameters throw (details in
-/// the review registry), never extrapolate. [`check_parameter`] and [`check_uv`] honour this.
+/// Confirmed against Fusion (UNCERTAIN.md item 18) for curve point evaluation, 2D and 3D
+/// including batches: out-of-range parameters throw (details in the review registry), never
+/// extrapolate. [`check_parameter`] honours this; [`check_uv`] applies it per coordinate as
+/// cw-math's rule.
 pub const OUT_OF_RANGE_FAILS: bool = true;
 
 /// Validates a curve parameter against a parameter range.

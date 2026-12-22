@@ -352,8 +352,8 @@ fn strokes_rec<E: CurveEvaluator + ?Sized>(
 /// (see [`STROKES_MAX_DEPTH`] for the subdivision limit). `out` is cleared and receives both
 /// end points.
 ///
-/// Fusion's own stroker (point counts and placement) is not reproduced; matching it is a
-/// parity item listed in `UNCERTAIN.md`.
+/// The sampler is cw-math's own; whether its point counts and placement match Fusion's own
+/// stroker remains open — a parity item listed in `UNCERTAIN.md`.
 ///
 /// # Errors
 /// [`EvalError::InvalidTolerance`] when `tolerance` is not strictly positive, or evaluation

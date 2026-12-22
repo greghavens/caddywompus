@@ -8,7 +8,8 @@ use std::fmt;
 /// documented shared failure classes Fusion reports for its transient geometry, so an API
 /// layer can map them to Fusion's error codes and messages. The remaining variants
 /// (`SingularMatrix`, `IndexOutOfRange`) are cw-math's own rejections — the reference reports
-/// no error in those cases (`UNCERTAIN.md` items 7 and 9):
+/// no error for singular affine 3D inversion or the recorded 3D cell operations (`UNCERTAIN.md`
+/// items 7 and 9):
 ///
 /// - [`MathError::InvalidArgument`] corresponds to Fusion's argument-validation failure — a
 ///   message naming the offending argument, reported with Fusion's generic error code (details

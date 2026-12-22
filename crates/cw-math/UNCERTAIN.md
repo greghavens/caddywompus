@@ -26,10 +26,12 @@ CONFIRMED ×2 (13, 22); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their 
 1. **The global geometric tolerance is never changed at run time.** Equal point `1e-10` cm,
    equal vector `1e-12`. Where: `Tolerance::GLOBAL`. Test: `global_tolerance_is_never_changed`.
    CONFIRMED. The reference equal-point tolerance is `1e-10` and the equal-vector tolerance is
-   `1e-12`; point equality is the observable equality boundary — two points are equal when the
-   Euclidean distance between them is <= the equal-point tolerance, boundary inclusive (cw-math
-   computes that boundary as a sum-of-squared-differences comparison) — and vector equality
-   uses the equal-vector rule. The evidence lives in the review registry.
+   `1e-12`; the recorded 3D point-equality predicate is an inclusive distance comparison — two
+   3D points are equal when the Euclidean distance between them is <= the equal-point
+   tolerance, boundary inclusive (cw-math computes that boundary as a
+   sum-of-squared-differences comparison) — and vector equality uses the equal-vector rule.
+   The 2D point predicate is cw-math's contract of the same shape. The evidence lives in the
+   review registry.
 
 ## Points and vectors
 
@@ -48,9 +50,8 @@ CONFIRMED ×2 (13, 22); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their 
    in the review registry): the 3D matrix setter throws only when the array is null or holds
    fewer than 16 values; the 3D point and vector setters likewise (null or fewer than 3);
    extra values are silently ignored. cw-math also rejects too-long arrays on every type —
-   kept as a stricter safe-Rust contract; the too-short half of the pin matches the reference
-   3D setters exactly. The `Vector2` setter and `Matrix4::from_array` assertions are cw-math's
-   local contracts of the same rule — the recorded evidence is 3D-only.
+   kept as a stricter safe-Rust contract. The `Vector2` setter and `Matrix4::from_array`
+   assertions are cw-math's local contracts of the same rule — the recorded evidence is 3D-only.
 
 4. **NaN and infinite coordinates are stored as given** (no rejection). Storage is distinct
    from normalisation. Test: `non_finite_inputs_are_stored`.

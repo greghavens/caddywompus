@@ -1,9 +1,10 @@
 //! 2D and 3D points.
 //!
-//! Point equality follows Fusion's distance-based boundary, decided by cw-math as an
-//! inclusive squared-distance comparison: two points are equal when `|p − q|² <= tol²`
-//! (equal-point tolerance `1e-10` cm under the global tolerance). This
-//! is a distance test, not a per-component test.
+//! Point equality follows the reference distance-based boundary recorded for 3D points,
+//! decided by cw-math as an inclusive squared-distance comparison: two points are equal when
+//! `|p − q|² <= tol²` (equal-point tolerance `1e-10` cm under the global tolerance). This
+//! is a distance test, not a per-component test; the 2D predicate is cw-math's contract of
+//! the same shape.
 
 use std::fmt::Debug;
 use std::ops::{Add, AddAssign, Sub, SubAssign};
@@ -106,8 +107,9 @@ macro_rules! point_common {
                 self.is_equal_to_with(other, Tolerance::GLOBAL)
             }
 
-            /// Equality with an explicit tolerance in cm, under Fusion's equal-by-tolerance
-            /// boundary. cw-math decides it as an inclusive squared-distance comparison,
+            /// Equality with an explicit tolerance in cm, under the equal-by-tolerance
+            /// boundary recorded for 3D points (cw-math's contract for 2D). cw-math decides
+            /// it as an inclusive squared-distance comparison,
             /// `|p − q|² <= tolerance²` — no square root, and the edge cases follow from
             /// that comparison: a negative tolerance behaves like its absolute value; a
             /// tiny nonzero displacement whose square underflows to zero gives a computed
