@@ -20,6 +20,8 @@ pub enum DocumentKind {
     Board,
     /// A schematic.
     Schematic,
+    /// A library: the board and the schematic layers together.
+    Library,
 }
 
 /// The first user layer number.
@@ -160,6 +162,13 @@ fn standard_layer_defaults(kind: DocumentKind, number: usize) -> (bool, FillPatt
     let visible = match kind {
         DocumentKind::Board => matches!(number, 1 | 16..=28 | 39..=43 | 48 | 49 | 51 | 52),
         DocumentKind::Schematic => number != 93,
+        DocumentKind::Library => {
+            if number < 88 {
+                matches!(number, 1 | 16..=28 | 39..=43 | 48 | 49 | 51 | 52)
+            } else {
+                number != 93
+            }
+        }
     };
     let fill = match number {
         29 | 33 => FillPatterns::LtSlashFillPattern,
@@ -235,6 +244,7 @@ pub fn hidden_in(kind: DocumentKind, number: usize) -> bool {
     match kind {
         DocumentKind::Board => (88..=99).contains(&number),
         DocumentKind::Schematic => (1..=80).contains(&number),
+        DocumentKind::Library => false,
     }
 }
 
@@ -377,9 +387,19 @@ impl Layers {
     /// The predefined table of a new document of `kind`.
     #[must_use]
     pub fn new(kind: DocumentKind) -> Self {
-        let names: &[(usize, &str)] = match kind {
-            DocumentKind::Board => &BOARD_NAMES,
-            DocumentKind::Schematic => &SCHEMATIC_NAMES,
+        let names: Vec<(usize, &str)> = match kind {
+            DocumentKind::Board => BOARD_NAMES.to_vec(),
+            DocumentKind::Schematic => SCHEMATIC_NAMES.to_vec(),
+            DocumentKind::Library => {
+                let mut all = BOARD_NAMES.to_vec();
+                for s in SCHEMATIC_NAMES {
+                    if !all.iter().any(|(n, _)| *n == s.0) {
+                        all.push(s);
+                    }
+                }
+                all.sort_by_key(|(n, _)| *n);
+                all
+            }
         };
         let layers = names
             .iter()
@@ -546,6 +566,7 @@ impl Grid {
         let (distance, unit) = match kind {
             DocumentKind::Board => (50.0, GridUnits::MILGridUnit),
             DocumentKind::Schematic => (0.1, GridUnits::INCHGridUnit),
+            DocumentKind::Library => (50.0, GridUnits::MILGridUnit),
         };
         Self {
             distance,
