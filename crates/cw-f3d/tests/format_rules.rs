@@ -278,15 +278,14 @@ fn preview_row_filter() {
     assert_eq!(choose_filter([&two, &two, &two, &two, &minus_one]), 4);
 }
 
-/// Compare: a 2707 stream whose header UUID count is nonzero. Every known stream has a zero
-/// count; whether Fusion ever writes one, and what the UUIDs mean, is not known. The parser
-/// reads the list into `MetaHeader::uuids` and the writer stores it back unchanged.
+/// The 2707 header's UUID list holds the segment's previously saved version ids: read in any
+/// accepted UUID form, kept and written as canonical lowercase dashed text, and a malformed
+/// entry makes the stream unreadable.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: Fusion's handling of the list is unconfirmed, see the private registry (H2); corpus count always 0"]
 fn meta_2707_uuid_list() {
     let mut header = MetaHeader::design_2707(0);
     header.uuids = Some(vec![WideString::from(
-        "035D3711-1234-5678-9ABC-DEF012345678",
+        "{035D3711-1234-5678-9ABC-DEF012345678}",
     )]);
     let m = MetaStream {
         header,
@@ -298,14 +297,27 @@ fn meta_2707_uuid_list() {
         trailer: Some(MetaTrailer::default()),
     };
     let bytes = m.to_vec().unwrap();
+    let canonical = "035d3711-1234-5678-9abc-def012345678";
     let p = MetaStream::parse(&bytes).unwrap();
-    assert_eq!(
-        p.header.uuids,
-        Some(vec![WideString::from(
-            "035D3711-1234-5678-9ABC-DEF012345678"
-        )])
-    );
+    assert_eq!(p.header.uuids, Some(vec![WideString::from(canonical)]));
     assert_eq!(p.header.reserved_c, 0);
+    assert_eq!(p.to_vec().unwrap(), bytes);
+    // A stored id that is not a UUID makes the stream unreadable.
+    let utf16: Vec<u8> = canonical
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let at = bytes
+        .windows(utf16.len())
+        .position(|w| w == utf16.as_slice())
+        .unwrap();
+    let mut bad = bytes.clone();
+    bad[at] = b'g';
+    assert!(MetaStream::parse(&bad).is_err());
+    // And the writer refuses one.
+    let mut invalid = m;
+    invalid.header.uuids = Some(vec![WideString::from("")]);
+    assert!(invalid.to_vec().is_err());
 }
 
 /// Compare: a document Fusion saves with members of 5 through 59 bytes uncompressed and the

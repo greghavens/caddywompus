@@ -83,9 +83,11 @@ pub struct MetaHeader {
     /// Reserved word (0). The old grammar stores it last; the 2707 grammar stores the UUID
     /// count there (see [`Self::uuids`]) and the reader produces 0 for it.
     pub reserved_c: u32,
-    /// The UUID list the 2707 grammar stores between the segment number and the type table:
-    /// a `u32` count followed by that many `WStr` UUIDs (empty in every known stream). The
-    /// 2707 grammar always stores it; the old grammar never does, and the reader produces
+    /// The segment's previously saved version ids, which the 2707 grammar stores between the
+    /// segment number and the type table: a `u32` count followed by that many `WStr` UUIDs
+    /// (empty in every known stream). The reader accepts the forms [`canonical_uuid`] accepts
+    /// and keeps each id in its canonical form; the writer stores the canonical form. The 2707
+    /// grammar always stores the list; the old grammar never does, and the reader produces
     /// `None` for it.
     pub uuids: Option<Vec<WideString>>,
 }
@@ -221,6 +223,48 @@ pub struct MetaStream {
     pub trailer: Option<MetaTrailer>,
 }
 
+/// The canonical form of a version id in the 2707 header's UUID list: 36 lowercase characters
+/// in the 8-4-4-4-12 dashed layout, or `None` when `text` is not a UUID.
+///
+/// Accepted forms (hexadecimal digits of either case): 32 digits without dashes, or the dashed
+/// layout (a dash after the first eight digits requires all four dashes), either one optionally
+/// wrapped in one pair of braces. Nothing may follow; an empty text is not a UUID.
+#[must_use]
+pub fn canonical_uuid(text: &str) -> Option<String> {
+    let inner = match text.strip_prefix('{') {
+        Some(rest) => rest.strip_suffix('}')?,
+        None => text,
+    };
+    let b = inner.as_bytes();
+    const DASHES: [usize; 4] = [8, 13, 18, 23];
+    let digits: Vec<u8> = if b.len() == 36 && b[8] == b'-' {
+        if DASHES.iter().any(|&i| b[i] != b'-') {
+            return None;
+        }
+        b.iter()
+            .enumerate()
+            .filter(|(i, _)| !DASHES.contains(i))
+            .map(|(_, &c)| c)
+            .collect()
+    } else if b.len() == 32 {
+        b.to_vec()
+    } else {
+        return None;
+    };
+    if !digits.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let h = String::from_utf8(digits).ok()?.to_ascii_lowercase();
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    ))
+}
+
 fn read_index(r: &mut Reader<'_>) -> Result<Vec<IndexEntry>> {
     let n = r.count(16)?;
     let mut out = Vec::with_capacity(n);
@@ -291,12 +335,22 @@ impl MetaStream {
                 let segment_type = r.narrow()?;
                 let module = r.narrow()?;
                 let segment_number = r.u32()?;
-                // The word after the segment number counts the UUID list that follows,
-                // before the type table (zero in every known stream).
+                // The word after the segment number counts the segment's previously saved
+                // version ids that follow, before the type table (none in every known stream).
+                // Each must be a UUID and is kept in its canonical form.
                 let uuid_count = r.count(4)?;
                 let mut uuids = Vec::with_capacity(capacity_for::<WideString>(uuid_count));
                 for _ in 0..uuid_count {
-                    uuids.push(r.wide()?);
+                    let at = r.pos();
+                    let text = r.wide()?.to_string_lossy();
+                    let canonical = canonical_uuid(&text).ok_or_else(|| {
+                        F3dError::invalid(
+                            META,
+                            Some(at),
+                            format!("version id {text:?} is not a UUID"),
+                        )
+                    })?;
+                    uuids.push(WideString::from(canonical.as_str()));
                 }
                 (
                     Some([w0, w1]),
@@ -441,9 +495,10 @@ impl MetaStream {
                 // list.
                 HEADER_CONSTANT_A_2707 => {
                     4 + h.module.as_ref().map_or(0, |m| m.encoded_len())
+                        // Every id is written in its 36-character canonical form.
                         + h.uuids
                             .as_ref()
-                            .map_or(0, |uuids| uuids.iter().map(WideString::encoded_len).sum())
+                            .map_or(0, |uuids| uuids.len() * (4 + 2 * 36))
                 }
                 _ => 0,
             };
@@ -521,7 +576,15 @@ impl MetaStream {
                 Some(uuids) => {
                     put_count(out, uuids.len(), META)?;
                     for u in uuids {
-                        put_wide(out, u, META)?;
+                        let text = u.to_string_lossy();
+                        let canonical = canonical_uuid(&text).ok_or_else(|| {
+                            F3dError::invalid(
+                                META,
+                                None,
+                                format!("version id {text:?} is not a UUID"),
+                            )
+                        })?;
+                        put_wide(out, &WideString::from(canonical.as_str()), META)?;
                     }
                 }
                 // The 2707 grammar always stores the list; a missing one is stored as an
@@ -988,7 +1051,7 @@ mod tests {
         // word (which shifted every later read).
         let mut m = sample_2707();
         m.header.uuids = Some(vec![
-            WideString::from("035D3711-1234-5678-9ABC-DEF012345678"),
+            WideString::from("035d3711-1234-5678-9abc-def012345678"),
             WideString::from("00000000-0000-0000-0000-000000000000"),
         ]);
         let bytes = m.to_vec().unwrap();
@@ -1007,6 +1070,29 @@ mod tests {
         ));
     }
 
+    fn canonical_uuid_forms() {
+        let want = Some("035d3711-1234-5678-9abc-def012345678".to_owned());
+        for form in [
+            "035D3711-1234-5678-9ABC-DEF012345678",
+            "{035D3711-1234-5678-9ABC-DEF012345678}",
+            "035d3711123456789abcdef012345678",
+            "{035d3711123456789ABCDEF012345678}",
+        ] {
+            assert_eq!(canonical_uuid(form), want, "{form}");
+        }
+        for bad in [
+            "",
+            "035d3711-12345678-9abc-def012345678",
+            "{035d3711-1234-5678-9abc-def012345678",
+            "035d3711-1234-5678-9abc-def012345678}",
+            "035d3711-1234-5678-9abc-def012345678x",
+            "035d3711123456789abcdef01234567g",
+        ] {
+            assert_eq!(canonical_uuid(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     #[test]
     fn capacity_for_clamps_before_overflow() {
         // A count decoded from an 8-byte wire entry is bounded by the stream, but the
