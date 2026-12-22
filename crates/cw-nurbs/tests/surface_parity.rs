@@ -231,7 +231,9 @@ fn normals_and_curvature_never_fail() {
     let s = collapsed_edge();
     let at_edge = Point2::new(0.0, 0.5);
     // Su × Sv vanishes on the collapsed edge: the normal is its limit from inside.
-    assert_eq!(s.normal_at_parameter(at_edge).unwrap(), Vector3::Z);
+    let n = s.normal_at_parameter(at_edge).unwrap();
+    assert_eq!(n, Vector3::Z);
+    assert!(n.x.is_sign_negative() && n.y.is_sign_negative());
     let d = s.evaluate(at_edge, 2).unwrap();
     assert_eq!(d.du, Vector3::new(1.0, 0.5, 0.0));
     assert_eq!(d.dv, Vector3::ZERO);
