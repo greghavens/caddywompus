@@ -1,30 +1,28 @@
-//! `SketchCurve::trim` (§7.2): remove the segment of a curve, bounded by its intersections
-//! with the other curves of the sketch, that lies nearest a picked point.
+//! `SketchCurve::trim` and `SketchCurve::split` (§7.2).
 //!
-//! Every curve kind with a parametric form takes part, as target and as cutter: lines,
-//! arcs, circles, ellipses, elliptical arcs, conics, control-point splines and fixed
-//! splines. Line, arc and circle pairs intersect in closed form; every other pair is
-//! sampled and the crossings are refined with Newton steps on both curves. A fitted spline
-//! has no parametric form in the crate (`UNCERTAIN.md` item 70), so a trim that would need
-//! one — as the target or as a possible cutter — fails with code 3 before anything changes.
+//! Every curve kind takes part, as target and as cutter: lines, arcs, circles, ellipses,
+//! elliptical arcs, conics and splines (a fitted spline through the cubic interpolating its
+//! fit points). Line, arc and circle pairs intersect in closed form; every other pair is
+//! sampled and the crossings are refined with Newton steps on both curves.
 //!
-//! The cases:
-//! - (a) trimming the start or end portion of a line, arc or elliptical arc modifies the
-//!   original and returns it;
-//! - (b) trimming the middle of such a curve deletes the original and returns two new
-//!   curves;
-//! - (c) trimming any portion of a closed curve (circle, ellipse, closed spline) deletes it
-//!   and returns one new curve (an arc, an elliptical arc or a spline);
-//! - (d) any spline or conic trim deletes the original and returns new curve(s) of its kind;
-//! - (e) a curve with no intersections is deleted and an empty collection is returned.
+//! Trim removes the segment around the pick, bounded by the crossings with every other
+//! curve of the sketch:
+//! - an end cut (the pick before the first or after the last crossing) shortens a line, arc
+//!   or elliptical arc in place and returns it; a conic or spline is replaced by a new curve,
+//!   which is returned;
+//! - a middle cut deletes the curve and returns the piece before and the piece after the
+//!   removed segment; the second piece of an arc gets its own centre point;
+//! - a closed curve (circle, ellipse, closed spline) cut at two or more crossings is replaced
+//!   by the piece running from the end of the removed interval round to its start;
+//! - a curve with no crossing, or a closed curve with a single one, is deleted and the result
+//!   is empty; a pick on a crossing fails with code 3.
 //!
-//! All replacement geometry is built before the sketch changes. With `createConstraints`
-//! an end cut adds a Coincident constraint between the kept curve and the cutter at the cut
-//! (the crate makes no point entity at the cut), a middle cut ties two line pieces with
-//! Collinear and two arc pieces with Concentric (other pieces get one Coincident with their
-//! cutter each), and a closed-curve trim adds one Coincident per end of the kept piece.
-//! The kept curve keeps the sketch points that still sit on its defining points (ends,
-//! centre). The returned order is U-32.
+//! Each cut end gets a boundary point: an existing ordinary sketch point there, or a new
+//! one. With `createConstraints` every new boundary point is tied to the curve that cut it
+//! with a coincident constraint, and the two pieces of a middle cut are tied by a collinear
+//! (lines) or concentric (arcs) constraint. Pieces copy the original's construction flag (and
+//! a line's centerline flag) and keep the original's points that still sit on their
+//! defining points. All replacement geometry is built before the sketch changes.
 
 use std::f64::consts::TAU;
 
