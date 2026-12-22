@@ -171,6 +171,40 @@ impl Seg {
             Self::Arc { r, sweep, .. } => r * sweep.abs(),
         }
     }
+    /// The point of the segment nearest `p`.
+    pub(crate) fn nearest(&self, p: P2) -> P2 {
+        match *self {
+            Self::Line { a, b } => {
+                let d = b.sub(a);
+                let l2 = d.dot(d);
+                if l2 <= 0.0 {
+                    return a;
+                }
+                a.add(d.scale((p.sub(a).dot(d) / l2).clamp(0.0, 1.0)))
+            }
+            Self::Arc { c, r, start, sweep } => {
+                let v = p.sub(c);
+                if v.len() > 0.0 {
+                    // The angle of p measured from the arc start along the sweep.
+                    let mut a = v.y.atan2(v.x) - start;
+                    if sweep >= 0.0 {
+                        a = a.rem_euclid(TAU);
+                    } else {
+                        a = -(-a).rem_euclid(TAU);
+                    }
+                    if a.abs() <= sweep.abs() {
+                        return c.add(P2::polar(start + a).scale(r));
+                    }
+                }
+                let (s, e) = (self.start(), self.end());
+                if s.sub(p).len() <= e.sub(p).len() {
+                    s
+                } else {
+                    e
+                }
+            }
+        }
+    }
     /// Splits the segment at the given fractions (sorted, strictly inside).
     fn split_at(&self, fractions: &[f64]) -> Vec<Self> {
         let mut out = Vec::with_capacity(fractions.len() + 1);
@@ -290,6 +324,13 @@ impl Panel {
     }
     fn area(&self) -> f64 {
         self.loops.iter().map(|l| loop_area(l)).sum()
+    }
+    /// Whether `p` lies inside the outer loop and outside every hole.
+    pub(crate) fn contains(&self, p: P2) -> bool {
+        winding(&self.loops[0], p).abs() > 0.5
+            && self.loops[1..]
+                .iter()
+                .all(|hole| winding(hole, p).abs() < 0.5)
     }
 }
 
