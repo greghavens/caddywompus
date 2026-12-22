@@ -156,11 +156,11 @@ impl PlaneSdf {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CapStyle {
     /// No caps (style 0): the side distance with the unclamped blend radius.
-    NoCaps = 0,
+    Open = 0,
     /// Flat caps (style 1): a cone distance and a cap distance combined.
-    FlatCaps = 1,
+    Flat = 1,
     /// Round caps (style 2 and any other value): spherical end regions.
-    RoundCaps = 2,
+    Round = 2,
 }
 
 /// `CylinderSDF`. Defaults: `start point` (0, 0, 0), `end point` (0, 0, 1), both radii
@@ -199,7 +199,7 @@ impl Default for CylinderSdf {
             end: Point3D::new(0.0, 0.0, 1.0),
             start_radius: 0.1,
             end_radius: 0.1,
-            cap_style: CapStyle::RoundCaps,
+            cap_style: CapStyle::Round,
         }
     }
 }
@@ -217,8 +217,8 @@ impl CylinderSdf {
         let radial = (d - u * t).length();
         let blend = |x: f64| (1.0 - x) * self.start_radius + x * self.end_radius;
         match self.cap_style {
-            CapStyle::NoCaps => radial - blend(s),
-            CapStyle::FlatCaps => {
+            CapStyle::Open => radial - blend(s),
+            CapStyle::Flat => {
                 let sc = if s.is_nan() { 1.0 } else { s.clamp(0.0, 1.0) };
                 let cone = radial - blend(sc);
                 let cap = ((s - 0.5).abs() - 0.5) * len;
@@ -230,7 +230,7 @@ impl CylinderSdf {
                     cone
                 }
             }
-            CapStyle::RoundCaps => {
+            CapStyle::Round => {
                 if t < 0.0 {
                     d.length() - self.start_radius
                 } else if t > len {
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(c.end, Point3D::new(0.0, 0.0, 1.0));
         assert_eq!(c.start_radius, 0.1);
         assert_eq!(c.end_radius, 0.1);
-        assert_eq!(c.cap_style, CapStyle::RoundCaps);
+        assert_eq!(c.cap_style, CapStyle::Round);
         // On the axis inside: side distance −radius.
         assert_eq!(c.evaluate(Point3D::new(0.0, 0.0, 0.5)), -0.1);
         // Radially outside at mid height.
@@ -327,7 +327,7 @@ mod tests {
         // Flat caps: inside → cone distance; beyond the start cap along the axis → cap
         // distance; the corner region → Euclidean norm (both positive).
         let c = CylinderSdf {
-            cap_style: CapStyle::FlatCaps,
+            cap_style: CapStyle::Flat,
             ..CylinderSdf::default()
         };
         assert_eq!(c.evaluate(Point3D::new(0.0, 0.0, 0.5)), -0.1);
@@ -342,7 +342,7 @@ mod tests {
         );
         // No caps: the side expression only.
         let nocaps = CylinderSdf {
-            cap_style: CapStyle::NoCaps,
+            cap_style: CapStyle::Open,
             ..CylinderSdf::default()
         };
         assert_eq!(nocaps.evaluate(Point3D::new(0.0, 0.0, 0.5)), -0.1);
@@ -380,7 +380,7 @@ mod tests {
                 [-0.04, 0.2, 0.06055512754639891],
             ),
         ];
-        let styles = [CapStyle::NoCaps, CapStyle::FlatCaps, CapStyle::RoundCaps];
+        let styles = [CapStyle::Open, CapStyle::Flat, CapStyle::Round];
         for (p, equal, tapered) in rows {
             for (k, style) in styles.into_iter().enumerate() {
                 let c = CylinderSdf {
