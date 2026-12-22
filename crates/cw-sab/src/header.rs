@@ -293,15 +293,15 @@ struct HeaderInts {
     /// Offset of the first byte after them.
     end: usize,
 }
+
 /// Reads `N` little-endian 32-bit words at `at`.
-/// Reads `n` little-endian 32-bit words at `at`.
 fn words<const N: usize>(data: &[u8], at: usize) -> Result<[u32; N]> {
     let bytes = data
         .get(at..at + 4 * N)
         .ok_or(SabError::new(ErrorKind::UnexpectedEof, at))?;
+    let mut out = [0; N];
     for (w, b) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
         *w = u32::from_le_bytes(*b);
-        *w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
     }
     Ok(out)
 }
