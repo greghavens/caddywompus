@@ -1375,9 +1375,9 @@ pub(crate) fn chain_position(curves: &[Curve3D], t: f64) -> Option<PathPosition>
     let tangent = unit(d.d1)?;
     let mut point = d.point;
     if t > 1.0 {
-        point = point + tangent * ((t - 1.0) * total);
+        point += tangent * ((t - 1.0) * total);
     } else if t < 0.0 {
-        point = point + tangent * (t * total);
+        point += tangent * (t * total);
     }
     Some(PathPosition {
         point: pa(point),
@@ -1437,11 +1437,14 @@ pub(crate) fn path_plane(
     })
 }
 
+/// The start and end of a curve, when it has them.
+type CurveEnds = (Option<[f64; 3]>, Option<[f64; 3]>);
+
 /// Orders a list of curves into a connected chain when they can be: starting at a curve
 /// whose start is not the end of another, each next curve starts where the previous one
 /// ends. Curves that do not connect keep their given order.
 pub(crate) fn arrange_chain(curves: Vec<CurveGeometry>) -> Vec<CurveGeometry> {
-    let ends: Vec<(Option<[f64; 3]>, Option<[f64; 3]>)> = curves
+    let ends: Vec<CurveEnds> = curves
         .iter()
         .map(|c| (c.start_point(), c.end_point()))
         .collect();
