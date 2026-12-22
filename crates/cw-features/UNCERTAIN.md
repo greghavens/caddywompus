@@ -2017,8 +2017,12 @@ foreign handles fail with the settled codes, and the custom model-graph
 check (code 2) scans the component's model states. What stays unmodelled
 is the internal component/asset check (code 2): the registry is the
 stand-in, so a handle registered to the component is accepted without any
-check that it corresponds to a real asset.
-**Needs:** differential confirmation of the internal component/asset checks.
+check that it corresponds to a real asset. The pin uses a topology-backed
+fixture (a computed prism): the prism's real body and a phantom body id that
+names nothing in the same topology are both accepted, and so are a real
+volumetric-model handle and a phantom model handle on the to-mesh side.
+**Needs:** differential confirmation of the internal component/asset checks
+(whether the phantom forms fail with code 2).
 **Pin:** `volumetric_same_component_checks_unmodelled`.
 
 ### CF-204 — To-mesh computed element size and resolution reconstruction are not modelled
@@ -2145,14 +2149,10 @@ Remove direct-design failure is code 3 (`RequestFailed`).
 
 ### CF-215 — Draft/Emboss/Extend compute gap
 The three families have settled compute entry points (§24.2) but no compute
-seam at this layer: draft computes through `DraftComputeUtil` with
-`SMITweakReblend::UpdateTweakReblendTaper` (ASMTWK232; the local-op variants
-`SMI_LOCALOPS_TAPER`/`SMI_TWEAK_REBLEND` live in ASMLOP232), emboss through
-`EmbossComputeUtil` with `SMISurfThicken` (ASMOFST232 — the profile is wrapped
-onto the target faces, then thickened), extend through
-`SurfaceExtendComputeUtil` with `SMISurfExtend` (ASMLOP232/ASMLOPT232; the
-sheet-extension kernel class `SMI_EXTEND_SHEET` with its general, perpendicular
-and ruled variants). Creation records handle-only state (face/edge/profile
+seam at this layer: draft tapers the selected faces about the draft plane and
+reblends them, emboss wraps the profile onto the target faces and then
+thickens it, and extend extends the sheet at the selected edges (with general,
+perpendicular and ruled variants). Creation records handle-only state (face/edge/profile
 handles; cw-features has no geometry registry — only the extrude `profiles`
 vector is resolved geometry), so no simplification preserves the settled
 observables and the dispatch permits registering the compute gap (the CF-76
@@ -2161,8 +2161,12 @@ workspace dependency reserved for when the compute layer lands. Finding 13:
 the settled dispatch refusal — the extrude-only compute accessor failing the
 three families with code 2 — is an active regression
 (`compute_extrude_rejects_draft_emboss_extend_code_2` in the extrude lib
-tests, with a valid-extrude contrast); the pin records the unresolved
-handle-only stand-in with non-empty selections read back exactly as given.
+tests, with a valid-extrude contrast). The pin records the unresolved
+observation on a topology-backed fixture: the three features select real
+faces and edges of a computed prism (a profile id carries the emboss
+profile), none of them produces a compute result, and the prism's settled
+volume and face grouping read back unchanged — no taper, emboss or
+extension reaches the geometry.
 **Needs:** oracle face/body reads for draft, emboss and extend recomputes.
 **Pin:** `draft_emboss_extend_have_no_compute`.
 
@@ -2407,3 +2411,15 @@ resolves as local — indistinguishable from the local arena's own body.
 this lane's scope), and oracle confirmation of the refusal the original
 produces for a foreign-origin handle at the same-component check.
 **Pin:** `colliding_foreign_body_resolves_as_local`.
+
+### CF-233 — The volumetric license gate is excluded
+§19 gates the creation of the three volumetric families on a license check.
+Licensing is a cloud feature and out of scope (GOALS.md), so caddywompus
+always allows the three families and creation never takes the license
+branch. The pin records the observable on a topology-backed fixture: with no
+license state of any kind, the model, custom and to-mesh features are all
+created for a real body of a computed prism.
+**Needs:** differential confirmation that the licensed reference creates the
+same three features from the same inputs (the exclusion removes only the
+refusal branch).
+**Pin:** `volumetric_license_gate_excluded`.
