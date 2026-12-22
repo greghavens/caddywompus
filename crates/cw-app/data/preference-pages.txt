@@ -25,3 +25,41 @@ bool qml-toolbar 0 Application Toolbar (QML)
 bool legacy-command-dialogs 1 Command Dialogs (Legacy)
 bool qml-command-dialogs 0 Command Dialogs (QML)
 bool qml-modal-dialogs 0 Modal Dialogs
+
+# Render: the default scene settings of new designs.
+page General/Render
+heading Environment
+choice Environment Sharp_Highlights Environment
+item Sharp_Highlights Sharp Highlights
+item Rim_Highlights Rim Highlights
+item Grid_Light Grid Light
+item Cool_Light Cool Light
+item Warm_Light Warm Light
+item Soft_Light Soft Light
+double Brightness 1000 0 100000 1 Brightness (lx)
+choice Background SolidColor Background
+item Environment Environment
+item SolidColor Solid Color
+text Color 178,_178,_178 Color (R, G, B)
+heading Ground Plane
+bool GroundPlane 1 Ground Plane
+bool FlattenGround 0 Flatten Ground
+bool Reflections 0 Reflections
+double Roughness 0.1 0 1 0.1 Roughness
+heading Camera
+int FocalLength 90 10 200 Focal Length (mm)
+double Exposure 9.5 -15 25 0.1 Exposure (EV)
+choice AspectRatio Viewport_aspect_ratio Aspect Ratio
+item Viewport_aspect_ratio Viewport aspect ratio
+item 1:1_Square 1:1 Square
+item 4:3_Presentation 4:3 Presentation
+item 16:9_Widescreen 16:9 Widescreen
+item 5:4_Landscape 5:4 Landscape
+item 4:5_Portrait 4:5 Portrait
+item Custom_Aspect_Ratio Custom Aspect Ratio
+int AspectRatioWidth 0 0 100000 Width
+int AspectRatioHeight 0 0 100000 Height
+int DefaultCameraProjection 2 1 3 Camera Projection
+bool PerspWithOrthoFaces 0 Perspective with Ortho Faces
+bool DepthFieldEnabled 0 Depth of Field Enabled
+double LensRadius 0 0 2 0.1 Lens Radius
