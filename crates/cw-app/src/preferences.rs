@@ -771,6 +771,18 @@ pub struct CompatibilityPreferences {
     pub is_cache_graphics_on_document_save: bool,
     /// `isUseLatestSpaceMouseDriver`.
     pub is_use_latest_space_mouse_driver: bool,
+    qt_rendering_interface: i32,
+    chromium_graphics_backend: i32,
+    /// `isAcceleratedDataTransfer`.
+    pub is_accelerated_data_transfer: bool,
+    /// `isCompatibleLegacyDataTransfer`.
+    pub is_compatible_legacy_data_transfer: bool,
+    /// `isOverrideChromiumGPUWorkarounds`.
+    pub is_override_gpu_workarounds: bool,
+    /// The stored option behind `isLogHTTPRequestAndResponseBodies`.
+    log_http_bodies: bool,
+    /// `isWindowParentingForPalettesEnforced`.
+    pub is_window_parenting_for_palettes_enforced: bool,
 }
 
 impl Default for CompatibilityPreferences {
@@ -781,11 +793,37 @@ impl Default for CompatibilityPreferences {
             is_event_performance_logged: false,
             is_cache_graphics_on_document_save: true,
             is_use_latest_space_mouse_driver: true,
+            qt_rendering_interface: 2,
+            chromium_graphics_backend: 2,
+            is_accelerated_data_transfer: true,
+            is_compatible_legacy_data_transfer: true,
+            is_override_gpu_workarounds: false,
+            log_http_bodies: true,
+            is_window_parenting_for_palettes_enforced: true,
         }
     }
 }
 
 impl CompatibilityPreferences {
+    enum_member!(qt_rendering_interface, set_qt_rendering_interface, qt_rendering_interface,
+        |v| in_set(v, &[1, 2, 4], "qtRenderingInterface"), "qtRenderingInterface");
+    enum_member!(chromium_graphics_backend, set_chromium_graphics_backend,
+        chromium_graphics_backend, |v| in_set(v, &[0, 1, 2, 5, 6, 7, 8], "chromiumGraphicsBackend"),
+        "chromiumGraphicsBackend");
+
+    /// `isLogHTTPRequestAndResponseBodies`: the stored option counts only together with the
+    /// extra HTTP logging switch, which this application does not have, so it reads false.
+    #[must_use]
+    pub const fn is_log_http_request_and_response_bodies(&self) -> bool {
+        false
+    }
+
+    /// `isLogHTTPRequestAndResponseBodies` setter: stores the option.
+    pub fn set_is_log_http_request_and_response_bodies(&mut self, on: bool) -> bool {
+        self.log_http_bodies = on;
+        true
+    }
+
     /// `recoverSaveScanFrequency`, seconds: the stored 32-bit value sign-extended.
     #[must_use]
     #[expect(clippy::cast_possible_wrap, clippy::cast_sign_loss, reason = "reads back sign-extended")]
@@ -816,8 +854,86 @@ impl CompatibilityPreferences {
     }
 }
 
+/// `NetworkPreferences`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkPreferences {
+    proxy_setting: i32,
+}
+
+impl Default for NetworkPreferences {
+    fn default() -> Self {
+        Self { proxy_setting: 0 }
+    }
+}
+
+impl NetworkPreferences {
+    enum_member!(network_proxy_setting, set_network_proxy_setting, proxy_setting,
+        |v| in_range(v, 0, 3, "networkProxySetting"), "networkProxySetting");
+
+    /// `proxyHost`: empty.
+    #[must_use]
+    pub const fn proxy_host(&self) -> &str {
+        ""
+    }
+
+    /// `proxyPort`: −1 (none).
+    #[must_use]
+    pub const fn proxy_port(&self) -> i32 {
+        -1
+    }
+
+    /// `proxyHost` setter.
+    ///
+    /// # Errors
+    /// Always code 3: the proxy endpoint cannot be written through this member.
+    pub fn set_proxy_host(&mut self, _host: &str) -> AppResult<bool> {
+        api(|| Err(AppError::bad_call("the proxy host cannot be set")))
+    }
+
+    /// `proxyPort` setter.
+    ///
+    /// # Errors
+    /// Always code 3: the proxy endpoint cannot be written through this member.
+    pub fn set_proxy_port(&mut self, _port: i32) -> AppResult<bool> {
+        api(|| Err(AppError::bad_call("the proxy port cannot be set")))
+    }
+}
+
+/// `ProductUsageData`: nothing is collected, so every member reads false.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct ProductUsageData;
+
+impl ProductUsageData {
+    /// `isTrackingToImproveSoftwareEnabled`, `isTrackingToImproveCommunicationEnabled`,
+    /// `isGoogleAnalyticsTrackingEnabled` and `isLearningPanelContextEnabled`: false.
+    #[must_use]
+    pub const fn is_enabled(self) -> bool {
+        false
+    }
+
+    /// `isGoogleAnalyticsTrackingEnabled` setter: changes nothing and returns false.
+    #[must_use]
+    pub const fn set_google_analytics_tracking_enabled(self, _on: bool) -> bool {
+        false
+    }
+
+    /// `isLearningPanelContextEnabled` setter: false is accepted.
+    ///
+    /// # Errors
+    /// Code 3 for true.
+    pub fn set_learning_panel_context_enabled(self, on: bool) -> AppResult<bool> {
+        api(|| {
+            if on {
+                Err(AppError::bad_call("the learning panel context cannot be enabled"))
+            } else {
+                Ok(true)
+            }
+        })
+    }
+}
+
 /// `Preferences`: every preference group of the application.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
     /// `generalPreferences`.
     pub general: GeneralPreferences,
@@ -829,10 +945,30 @@ pub struct Preferences {
     pub api: ApiPreferences,
     /// `compatibilityPreferences`.
     pub compatibility: CompatibilityPreferences,
+    /// `networkPreferences`.
+    pub network: NetworkPreferences,
+    /// `productUsageData`.
+    pub usage: ProductUsageData,
     /// `gridPreferences.isLayoutGridLockEnabled`.
     pub is_layout_grid_lock_enabled: bool,
     /// The design product's preferences (`productPreferences.itemByName("Design")`).
     pub design: cw_design::preferences::ProductPreferences,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            general: GeneralPreferences::default(),
+            graphics: GraphicsPreferences::default(),
+            units: UnitAndValuePreferences::default(),
+            api: ApiPreferences::default(),
+            compatibility: CompatibilityPreferences::default(),
+            network: NetworkPreferences::default(),
+            usage: ProductUsageData,
+            is_layout_grid_lock_enabled: true,
+            design: cw_design::preferences::ProductPreferences::default(),
+        }
+    }
 }
 
 /// The name of the options file in the configuration folder.
@@ -878,6 +1014,10 @@ impl Preferences {
                 "viewCubeSize": g.view_cube_size,
                 "automateVersioningTimeInterval": g.versioning_interval,
                 "automaticRecoveryBackupInterval": g.recovery_interval,
+                "offlineCachePeriod": g.offline_cache_period,
+                "isCreateNewShortcutsWhenUpdatingFusionEnabled": g.create_new_shortcuts_when_updating,
+                "areAutodesk360NotificationsShown": g.are_notifications_shown,
+                "isWindowsTouchpadUsedForGestures": g.is_touchpad_used_for_gestures,
                 "isAutomaticSaveOnCloseEnabled": g.is_automatic_save_on_close_enabled,
                 "isAutomaticVersioningEnabled": g.is_automatic_versioning_enabled,
                 "isShowRecoverDocumentsOnStartup": g.is_show_recover_documents_on_startup,
@@ -940,8 +1080,16 @@ impl Preferences {
                 "isEventPerformanceLogged": self.compatibility.is_event_performance_logged,
                 "isCacheGraphicsOnDocumentSave": self.compatibility.is_cache_graphics_on_document_save,
                 "isUseLatestSpaceMouseDriver": self.compatibility.is_use_latest_space_mouse_driver,
+                "qtRenderingInterface": self.compatibility.qt_rendering_interface,
+                "chromiumGraphicsBackend": self.compatibility.chromium_graphics_backend,
+                "isAcceleratedDataTransfer": self.compatibility.is_accelerated_data_transfer,
+                "isCompatibleLegacyDataTransfer": self.compatibility.is_compatible_legacy_data_transfer,
+                "isOverrideChromiumGPUWorkarounds": self.compatibility.is_override_gpu_workarounds,
+                "isLogHTTPRequestAndResponseBodies": self.compatibility.log_http_bodies,
+                "isWindowParentingForPalettesEnforced": self.compatibility.is_window_parenting_for_palettes_enforced,
             },
             "grid": { "isLayoutGridLockEnabled": self.is_layout_grid_lock_enabled },
+            "network": { "networkProxySetting": self.network.proxy_setting },
         })
     }
 
@@ -984,6 +1132,12 @@ impl Preferences {
         {
             gp.recovery_interval = v;
         }
+        if let Some(v) = g.get("offlineCachePeriod").and_then(Value::as_f64) {
+            let _ = gp.set_offline_cache_period(v);
+        }
+        set_b!(g, "isCreateNewShortcutsWhenUpdatingFusionEnabled", gp.create_new_shortcuts_when_updating);
+        set_b!(g, "areAutodesk360NotificationsShown", gp.are_notifications_shown);
+        set_b!(g, "isWindowsTouchpadUsedForGestures", gp.is_touchpad_used_for_gestures);
         set_b!(g, "isAutomaticSaveOnCloseEnabled", gp.is_automatic_save_on_close_enabled);
         set_b!(g, "isAutomaticVersioningEnabled", gp.is_automatic_versioning_enabled);
         set_b!(g, "isShowRecoverDocumentsOnStartup", gp.is_show_recover_documents_on_startup);
@@ -1085,6 +1239,15 @@ impl Preferences {
         set_b!(c, "isEventPerformanceLogged", cp.is_event_performance_logged);
         set_b!(c, "isCacheGraphicsOnDocumentSave", cp.is_cache_graphics_on_document_save);
         set_b!(c, "isUseLatestSpaceMouseDriver", cp.is_use_latest_space_mouse_driver);
+        set_i!(c, "qtRenderingInterface", |v| cp.set_qt_rendering_interface(v));
+        set_i!(c, "chromiumGraphicsBackend", |v| cp.set_chromium_graphics_backend(v));
+        set_b!(c, "isAcceleratedDataTransfer", cp.is_accelerated_data_transfer);
+        set_b!(c, "isCompatibleLegacyDataTransfer", cp.is_compatible_legacy_data_transfer);
+        set_b!(c, "isOverrideChromiumGPUWorkarounds", cp.is_override_gpu_workarounds);
+        set_b!(c, "isLogHTTPRequestAndResponseBodies", cp.log_http_bodies);
+        set_b!(c, "isWindowParentingForPalettesEnforced", cp.is_window_parenting_for_palettes_enforced);
+        let np = &mut p.network;
+        set_i!(section("network"), "networkProxySetting", |v| np.set_network_proxy_setting(v));
         set_b!(section("grid"), "isLayoutGridLockEnabled", p.is_layout_grid_lock_enabled);
         p
     }
@@ -1194,6 +1357,13 @@ mod tests {
     #[test]
     fn api_and_compatibility_rules() {
         let mut a = ApiPreferences::default();
+        assert_eq!(a.default_script_language(), 0);
+        assert_eq!(a.default_add_in_language(), 0);
+        assert_eq!(a.debugging_port(), 9000);
+        if let Some(d) = data_dir() {
+            assert_eq!(a.default_path_for_scripts_and_add_ins().unwrap(), d.join("API"));
+        }
+        a.default_path = None;
         assert!(a.default_path_for_scripts_and_add_ins().is_err());
         assert!(a.set_default_path_for_scripts_and_add_ins(Path::new("no/such/dir")).is_err());
         let dir = std::env::temp_dir();
@@ -1214,6 +1384,63 @@ mod tests {
         assert_eq!(c.scan_period(), std::time::Duration::from_secs(1));
         assert!(c.set_recover_save_scan_frequency((1 << 32) - 1).unwrap());
         assert_eq!(c.recover_save_scan_frequency(), u64::MAX);
+        assert_eq!(c.qt_rendering_interface(), 2);
+        assert!(c.set_qt_rendering_interface(3).is_err());
+        assert!(c.set_qt_rendering_interface(4).unwrap());
+        assert_eq!(c.chromium_graphics_backend(), 2);
+        for v in [-1, 3, 4, 9] {
+            assert!(c.set_chromium_graphics_backend(v).is_err());
+        }
+        assert!(c.set_chromium_graphics_backend(8).unwrap());
+        assert!(!c.is_log_http_request_and_response_bodies());
+        assert!(c.is_accelerated_data_transfer && c.is_compatible_legacy_data_transfer);
+        let mut n = NetworkPreferences::default();
+        assert_eq!((n.network_proxy_setting(), n.proxy_host(), n.proxy_port()), (0, "", -1));
+        assert!(n.set_proxy_host("proxy").is_err());
+        assert!(n.set_proxy_port(8080).is_err());
+        assert!(n.set_network_proxy_setting(4).is_err());
+        let u = ProductUsageData;
+        assert!(!u.is_enabled());
+        assert!(!u.set_google_analytics_tracking_enabled(true));
+        assert!(u.set_learning_panel_context_enabled(true).is_err());
+        assert!(u.set_learning_panel_context_enabled(false).unwrap());
+    }
+
+    #[test]
+    fn reference_profile_defaults() {
+        let p = Preferences::default();
+        let g = &p.general;
+        assert_eq!(g.user_interface_theme(), 4);
+        assert_eq!(g.default_modeling_orientation(), Z_UP_ORIENTATION);
+        assert_eq!(g.startup_experience(), 0);
+        assert_eq!(g.default_design_type(), 2);
+        assert_eq!(g.areas_of_interest(), 0);
+        assert!(!g.are_tips_and_tricks_shown && g.is_gesture_based_view_navigation_used);
+        assert!(!g.is_new_document_tab_creates_default_design);
+        assert_eq!(g.offline_cache_period(), 15.0);
+        assert_eq!(g.graphics_driver(), 2);
+        assert!(g.is_skip_creation_when_live_update());
+        let mut g2 = g.clone();
+        assert!(g2.set_is_create_new_shortcuts_when_updating_enabled(true));
+        assert!(!g2.is_skip_creation_when_live_update());
+        assert!(g2.set_offline_cache_period(6.0).is_err());
+        assert!(g2.set_offline_cache_period(361.0).is_err());
+        assert!(g2.set_graphics_driver(1).is_err());
+        assert!(g2.set_graphics_driver(2).unwrap());
+        assert!(g2.set_areas_of_interest(0).is_err());
+        assert!(g2.set_user_interface_theme(3).unwrap());
+        assert_eq!(g2.active_user_interface_theme(false), 3);
+        let u = &p.units;
+        assert_eq!((u.general_precision(), u.angular_precision(), u.scientific_notation_precision()), (3, 1, 3));
+        assert_eq!(u.minimum_precision_when_hiding_zeros(), 2);
+        assert!(u.is_scientific_notation_used && u.are_trailing_zeros_hidden && !u.are_symbols_for_unit_displayed);
+        assert_eq!((u.use_scientific_notation_above, u.use_scientific_notation_below), (5, 4));
+        assert!(p.is_layout_grid_lock_enabled);
+        assert_eq!(language_of("de_DE.UTF-8"), 5);
+        assert_eq!(language_of("pt_BR"), 11);
+        assert_eq!(language_of("pt_PT"), 3);
+        assert_eq!(language_of("zh_TW"), 1);
+        assert_eq!(language_of("C"), 3);
     }
 
     #[test]
