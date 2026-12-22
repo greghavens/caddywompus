@@ -97,8 +97,12 @@ impl Design {
                 );
             }
             if let Some(r) = reference {
-                self.check_handle(r, "referenceEntity")
-                    .map_err(|_| DesignError::bad_call(super::messages::snap(METHOD, "the reference entity is not valid")))?;
+                self.check_handle(r, "referenceEntity").map_err(|_| {
+                    DesignError::bad_call(super::messages::snap(
+                        METHOD,
+                        "the reference entity is not valid",
+                    ))
+                })?;
             }
             check_type(entity, snap_type)?;
             if let Some(p) = point
@@ -128,9 +132,12 @@ impl Design {
     /// The geometry of a snap host, in its own component's space.
     fn snap_host_geometry(&self, e: &ConstructionEntity) -> DesignResult<Geo> {
         let spec = self.ref_spec(e)?;
-        self.state
-            .resolve_ref(&spec, None)
-            .ok_or_else(|| DesignError::bad_call(super::messages::snap(METHOD, "the geometry of the entity could not be read")))
+        self.state.resolve_ref(&spec, None).ok_or_else(|| {
+            DesignError::bad_call(super::messages::snap(
+                METHOD,
+                "the geometry of the entity could not be read",
+            ))
+        })
     }
 }
 
@@ -138,7 +145,9 @@ impl Design {
 fn check_type(e: &ConstructionEntity, t: SnapPointType) -> DesignResult<()> {
     let face = |kind: Option<SurfaceKind>, what: &str| -> DesignResult<()> {
         let ConstructionEntity::Face(f) = e else {
-            return fail(&format!("the entity must be a BRepFace for the {what} snap type"));
+            return fail(&format!(
+                "the entity must be a BRepFace for the {what} snap type"
+            ));
         };
         if let Some(k) = kind
             && !(f.surface.kind() == k
@@ -150,7 +159,9 @@ fn check_type(e: &ConstructionEntity, t: SnapPointType) -> DesignResult<()> {
                 SurfaceKind::Torus => "toroidal",
                 _ => "a spline",
             };
-            return fail(&format!("the face must be {shape} for the {what} snap type"));
+            return fail(&format!(
+                "the face must be {shape} for the {what} snap type"
+            ));
         }
         Ok(())
     };
@@ -171,7 +182,9 @@ fn check_type(e: &ConstructionEntity, t: SnapPointType) -> DesignResult<()> {
             _ => fail("the entity must be a BRepEdge for the arc centre snap type"),
         },
         SnapPointType::FaceCenter => face(None, "face centre"),
-        SnapPointType::TangentOnCylinderOrCone => face(Some(SurfaceKind::Cylinder), "cylinder or cone tangent"),
+        SnapPointType::TangentOnCylinderOrCone => {
+            face(Some(SurfaceKind::Cylinder), "cylinder or cone tangent")
+        }
         SnapPointType::TangentOnSphere => face(Some(SurfaceKind::Sphere), "sphere tangent"),
         SnapPointType::TangentOnTorus => face(Some(SurfaceKind::Torus), "torus tangent"),
         SnapPointType::TangentOnSpline => face(Some(SurfaceKind::Nurbs), "spline tangent"),
@@ -181,13 +194,18 @@ fn check_type(e: &ConstructionEntity, t: SnapPointType) -> DesignResult<()> {
 /// The point a snap derives from its host when none is given.
 fn default_point(host: &Geo, e: &ConstructionEntity, t: SnapPointType) -> DesignResult<[f64; 3]> {
     if t.is_tangent() {
-        return fail("the tangent snap types need a point: the snap lies at an arbitrary place on the face surface");
+        return fail(
+            "the tangent snap types need a point: the snap lies at an arbitrary place on the face surface",
+        );
     }
     let derived = match (t, e) {
-        (SnapPointType::Default, ConstructionEntity::Vertex(_) | ConstructionEntity::SketchPoint(_)) => {
-            snap_default_point(host, t)
-        }
-        (SnapPointType::Default, ConstructionEntity::Construction(k)) if k.kind == ConstructionKind::Point => {
+        (
+            SnapPointType::Default,
+            ConstructionEntity::Vertex(_) | ConstructionEntity::SketchPoint(_),
+        ) => snap_default_point(host, t),
+        (SnapPointType::Default, ConstructionEntity::Construction(k))
+            if k.kind == ConstructionKind::Point =>
+        {
             snap_default_point(host, t)
         }
         (SnapPointType::Default, _) => None,
@@ -220,29 +238,39 @@ fn check_explicit(host: &Geo, t: SnapPointType, p: [f64; 3]) -> DesignResult<()>
                 if p3(p).distance_to(p3(*center)) <= ON_TOLERANCE {
                     Ok(())
                 } else {
-                    fail("a default snap on a torus is only allowed at its centre; use the torus tangent snap type")
+                    fail(
+                        "a default snap on a torus is only allowed at its centre; use the torus tangent snap type",
+                    )
                 }
             }
             SurfaceGeometry::Sphere { center, .. } => {
                 if p3(p).distance_to(p3(*center)) <= ON_TOLERANCE {
                     Ok(())
                 } else {
-                    fail("a default snap on a sphere is only allowed at its centre; use the sphere tangent snap type")
+                    fail(
+                        "a default snap on a sphere is only allowed at its centre; use the sphere tangent snap type",
+                    )
                 }
             }
             SurfaceGeometry::Cylinder { .. } | SurfaceGeometry::Cone { .. } => {
-                let on_axis = surface.axis().is_some_and(|a| a.distance_to(p) <= ON_TOLERANCE);
+                let on_axis = surface
+                    .axis()
+                    .is_some_and(|a| a.distance_to(p) <= ON_TOLERANCE);
                 if on_axis {
                     Ok(())
                 } else if surface.kind() == SurfaceKind::Cylinder {
-                    fail("a default snap on a cylinder is only allowed on its axis; use the cylinder or cone tangent snap type")
+                    fail(
+                        "a default snap on a cylinder is only allowed on its axis; use the cylinder or cone tangent snap type",
+                    )
                 } else {
-                    fail("a default snap on a cone is only allowed on its axis; use the cylinder or cone tangent snap type")
+                    fail(
+                        "a default snap on a cone is only allowed on its axis; use the cylinder or cone tangent snap type",
+                    )
                 }
             }
-            SurfaceGeometry::Nurbs { .. } => {
-                fail("a default snap is not supported on a spline face; use the spline tangent snap type")
-            }
+            SurfaceGeometry::Nurbs { .. } => fail(
+                "a default snap is not supported on a spline face; use the spline tangent snap type",
+            ),
         },
         _ if t.is_tangent() => {
             let on = surface
