@@ -254,7 +254,8 @@ impl SketchConstraintSolver {
     /// (the reference's abort sites — presence, actions, count and placement: registry §11), and
     /// every exit of this entry — success or failure — ends at the `(0,0,0)` phase with
     /// the outcome returned. The entry takes the constraint set it operates on
-    /// (verified signature: a vector of constraint pointers plus a status object);
+    /// (modelled signature: a vector of constraint pointers plus a status object;
+    /// the native signature: registry §11);
     /// the crate models the set as handles and fails closed on an unknown id —
     /// the crate's handle-validation convention — before the solve. The VCS-level
     /// effect of a non-empty set on the solved subset is unverified (U-SOL-1):
@@ -263,8 +264,9 @@ impl SketchConstraintSolver {
         self.transitions.clear();
         self.set_phase(SolvePhase::ENTRY);
         self.set_phase(SolvePhase::ENTERED);
-        // The modelled iteration of the verified constraint set happens after the
-        // entered phase: an unknown handle fails the entry before the solve.
+        // The modelled iteration of the handle slice happens after the entered
+        // phase: an unknown handle fails the entry before the solve (the native
+        // iteration evidence: registry §11).
         if let Some(missing) = cons.iter().find(|id| self.system.handle(**id).is_none()) {
             self.set_phase(SolvePhase::CLEAN);
             self.error_code = SolveErrorCode::InvalidHandle;
@@ -344,7 +346,8 @@ impl SketchConstraintSolver {
     }
 
     /// `checkFullyConstrainedLight` with an explicit exclusion set of constraint handle
-    /// ids — the VCS replay accepts one (F7). Excluded constraints are dropped BEFORE
+    /// ids — the VCS replay accepts one (F7; the native parameter's spelling:
+    /// registry §11). Excluded constraints are dropped BEFORE
     /// the Jacobian is formed, so they contribute no rows.
     #[must_use]
     pub fn check_fully_constrained_light_excluding(&self, excluded: &[usize]) -> bool {
@@ -491,8 +494,8 @@ impl VCSInterface {
         self.min_movement_solve_with(&[], &[], true, &[], 0.0002, true)
     }
 
-    /// Carries the verified replay inputs through both entries (F9: the bridge used to
-    /// hardcode them with no way to carry the verified inputs). The replay returns true
+    /// Carries the replay inputs through both entries (F9: the bridge used to
+    /// hardcode them with no way to carry the replay inputs). The replay returns true
     /// unconditionally (status-check mechanics: registry §11); false only when the system is
     /// null.
     #[allow(clippy::too_many_arguments)]
@@ -519,7 +522,7 @@ impl VCSInterface {
     }
 
     /// `minMovementSolveForEqualCons`: the equal-constraint replay entry, forwarding
-    /// the verified inputs (P-F9: the bridge used to forward only the ordinary variant,
+    /// the replay inputs (P-F9: the bridge used to forward only the ordinary variant,
     /// so the test claiming both entries exercised one). The replay returns true
     /// unconditionally (status-check mechanics: registry §11); false only when the system is
     /// null.

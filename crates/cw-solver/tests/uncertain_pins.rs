@@ -117,8 +117,9 @@ fn pin_abort_resets_phase_and_keeps_system() {
     assert_eq!(s.system().handle(h.id).unwrap().status, ConStatus::Unsolved);
 }
 
-/// U-SOL-1: the multi-cons entry takes a verified constraint set (a vector of
-/// constraint pointers plus a status object in the reference). The crate's
+/// U-SOL-1: the multi-cons entry takes the modelled constraint set (a vector of
+/// constraint pointers plus a status object in the reference; the native signature:
+/// registry §11). The crate's
 /// `solve_transitions` records the ordered trace
 /// `(1,0,0)` → `(1,1,0)` → `(0,0,0)`; the abort-site presence for
 /// this entry: registry §11 —
@@ -227,7 +228,8 @@ fn pin_light_status_analysis_is_projected_motion() {
 /// U-SOL-3: the constraint status enum carries the four observable states; a
 /// fresh constraint is Unsolved, and a successful solve marks every satisfied
 /// constraint Met. Checked 2026-12-21 (revised on review): one shared status
-/// enum covers both status roles — not two candidates (the shared-type
+/// enum (`ConStatus`) covers both status roles — return and argument type in
+/// the crate's API — not two candidates (the shared-type
 /// relationship: the status consumers route through the one enum; the dispatch
 /// mechanism, case structure, return type, argument type and vtable index:
 /// registry §11) — so the
@@ -287,7 +289,7 @@ fn pin_status_enum_observable_states() {
 
 /// U-SOL-3: freedom removals accumulate — removing translation after rotation
 /// fixes the body completely. Checked 2026-12-21: the four DOF entry points
-/// are verified as separate replay calls, consistent with separate per-DOF-kind
+/// are separate replay calls in the replay evidence, consistent with separate per-DOF-kind
 /// operations; the exact
 /// DOF-mode encoding behind `setDOFMode` is not captured.
 #[test]
@@ -304,8 +306,9 @@ fn pin_dof_mode_removals_accumulate() {
     assert_eq!(b.dof_vars().len(), 3);
 }
 
-/// U-SOL-3 (resolved): the transcript journals structured calls — the verified
-/// call name plus the arguments/mutations (handles, counts). The record shape
+/// U-SOL-3 (resolved): the transcript journals structured calls — the crate's
+/// journal records carry the call name plus the arguments/mutations (handles,
+/// counts). The record shape
 /// is the crate's journaling convention (the native record sourcing behind
 /// it: registry §11). The wire
 /// format of
@@ -346,7 +349,7 @@ fn pin_error_code_mapping() {
 /// mechanics: registry §11); the crate restores the pre-solve poses on failure, and the crate's
 /// equal-constraint convenience wrapper forwards with restore on as its default (native
 /// delegation routing: registry §11). Checked 2026-12-21 (refined on review): the
-/// replay shapes are verified — the crate models the first replay as carrying its six inputs
+/// replay shapes take the modelled input lists — the crate models the first replay as carrying its six inputs
 /// (the native read list and the slot call's argument shape — registry §11); the crate models the equal-cons replay as
 /// using the transcript's recorded restore value (native restore-flag routing —
 /// init/overwrite order, override behaviour and native slot offsets:

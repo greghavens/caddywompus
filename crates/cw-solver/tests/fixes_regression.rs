@@ -382,7 +382,7 @@ fn f9_min_movement_reports_changes_from_the_committed_pose() {
     assert!(bad.changed_geometries().is_empty());
 }
 
-/// F9: both replay entries carry the six verified inputs; the begin journal
+/// F9: both replay entries carry the six replay inputs; the begin journal
 /// record writes all six.
 #[test]
 fn f9_min_movement_begin_record_carries_the_six_inputs() {
