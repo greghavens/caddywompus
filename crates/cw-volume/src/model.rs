@@ -4,8 +4,13 @@
 //! both always exist. It carries the model type (`getModelType`), the feature owner and
 //! timeline-marker position the edit preconditions read, the light bulb and the effective
 //! visibility, the boundary body handle, the [`ReferenceStore`] reference store behind
-//! `registerCustomSDFCallback`/`unregisterCustomSDFCallback`, and the occurrence-transform
-//! registry the transform-reference property reads at evaluation time (`UNCERTAIN.md` item 9).
+//! `registerCustomSDFCallback`/`unregisterCustomSDFCallback`, the host's geometry resolver,
+//! and the registry of the document's occurrence transforms.
+//!
+//! A transform-reference property stores a copy of the occurrence's transform taken when the
+//! reference is set; evaluation reads only that copy. [`VolFieldModel::recompute`] refreshes
+//! the copies from the registry, so an occurrence move is picked up at the next recompute,
+//! not by an evaluation made before it, and a deleted occurrence keeps its last copy.
 //!
 //! `registerCustomSDFCallback` with an id that is already registered succeeds and returns
 //! true; the new handler replaces the old one. The call has **no
@@ -27,7 +32,8 @@ use cw_math::Matrix4;
 
 use crate::error::VolumeError;
 use crate::graph::{Graph, NodeId};
-use crate::refstore::{CustomSDFCallbackEventHandler, ReferenceStore};
+use crate::properties::NodePropertyValue;
+use crate::refstore::{CustomSDFCallbackEventHandler, GeometryResolver, ReferenceEnv, ReferenceStore};
 use crate::timeline::{EditContext, FeatureOwner, TimelineMarkerState};
 use crate::types::{GraphOutputNodeTypes, GraphTypes, VolFieldModelType};
 
@@ -39,8 +45,23 @@ struct OccurrenceEntry {
     transform: Matrix4,
 }
 
+/// Each entry rounded to six significant digits: the precision at which a recompute
+/// notices a changed occurrence transform.
+fn rounded(m: &Matrix4) -> [[f64; 4]; 4] {
+    m.m.map(|row| {
+        row.map(|v| {
+            if v == 0.0 || !v.is_finite() {
+                v
+            } else {
+                let scale = 10f64.powi(5 - v.abs().log10().floor() as i32);
+                (v * scale).round() / scale
+            }
+        })
+    })
+}
+
 /// `VolFieldModel`: the document model of one volumetric model.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct VolFieldModel {
     model_type: VolFieldModelType,
     primary: Graph,
@@ -51,7 +72,21 @@ pub struct VolFieldModel {
     boundary_body: Option<String>,
     parent_component: Option<String>,
     ref_store: ReferenceStore,
+    geometry: Option<Arc<dyn GeometryResolver>>,
     occurrences: Vec<OccurrenceEntry>,
+}
+
+impl std::fmt::Debug for VolFieldModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VolFieldModel")
+            .field("model_type", &self.model_type)
+            .field("primary", &self.primary)
+            .field("cell", &self.cell)
+            .field("boundary_body", &self.boundary_body)
+            .field("ref_store", &self.ref_store)
+            .field("geometry", &self.geometry.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl VolFieldModel {
@@ -72,6 +107,7 @@ impl VolFieldModel {
             boundary_body: None,
             parent_component: None,
             ref_store: ReferenceStore::new(),
+            geometry: None,
             occurrences: Vec::new(),
         }
     }
@@ -100,10 +136,26 @@ impl VolFieldModel {
         }
     }
 
-    /// The two graphs as a slice, for [`crate::graph::can_evaluate_graph`].
+    /// The two graphs.
     #[must_use]
     pub fn graphs(&self) -> [&Graph; 2] {
         [&self.primary, &self.cell]
+    }
+
+    /// Installs (or removes) the host's geometry resolver, which answers the queries of the
+    /// referenced-geometry and texture nodes. Without one no geometry path resolves.
+    pub fn set_geometry_resolver(&mut self, resolver: Option<Arc<dyn GeometryResolver>>) {
+        self.geometry = resolver;
+    }
+
+    /// The references evaluation resolves against: the reference store and the geometry
+    /// resolver.
+    #[must_use]
+    pub fn reference_env(&self) -> ReferenceEnv<'_> {
+        ReferenceEnv {
+            store: &self.ref_store,
+            geometry: self.geometry.as_deref(),
+        }
     }
 
     /// The feature the model belongs to: a `VolumetricCustomFeature` (editable through the
@@ -213,20 +265,18 @@ impl VolFieldModel {
         self.ref_store.unregister_callback(id)
     }
 
-    /// `canEvaluateGraph`: runs the recursive input check over both graphs
-    /// with this model's type. The required channels can span both graphs.
-    pub fn can_evaluate(&self) -> Result<bool, VolumeError> {
-        Graph::can_evaluate_graph(&self.graphs(), self.model_type)
+    /// `canEvaluateGraph` on one of the model's graphs with this model's type (see
+    /// [`Graph::can_evaluate_graph`]); never an error.
+    #[must_use]
+    pub fn can_evaluate(&self, graph_type: GraphTypes) -> bool {
+        self.get_graph(graph_type)
+            .can_evaluate_graph(self.model_type, &self.reference_env())
     }
 
     /// The structural source of the boundary SDF channel: the node whose output feeds the
-    /// BoundarySDF output node's required `channel_value` input.
-    ///
-    /// The crate's behaviour (`UNCERTAIN.md` item 16): **nothing synthesizes the boundary from
-    /// the boundary body** — when nothing is connected to the BoundarySDF output node, the
-    /// evaluation fails with code 3 ([`VolumeError::MissingRequiredInput`], the required
-    /// input is unconnected). Open (pinned): whether Fusion fills `boundary_sdf` from the
-    /// boundary body's own SDF in that case.
+    /// BoundarySDF output node's required `channel_value` input. Nothing fills the channel
+    /// from the boundary body: with nothing connected the channel cannot be resolved, a
+    /// code-1 failure.
     pub fn boundary_sdf_source(&self) -> Result<NodeId, VolumeError> {
         let node = self
             .primary
@@ -240,13 +290,12 @@ impl VolFieldModel {
         let pin = input.pin_ref(GraphTypes::Primary);
         match self.primary.connectors().iter().find(|c| c.target == pin) {
             Some(connector) => Ok(connector.source.node),
-            None => Err(VolumeError::MissingRequiredInput),
+            None => Err(VolumeError::Unexpected("the boundary_sdf channel is not connected")),
         }
     }
 
-    /// Sets (or replaces) an occurrence's current transform. The host calls this when an
-    /// occurrence moves; the registry stores the transform as the occurrence's current
-    /// value, which transform-reference nodes read at evaluation time.
+    /// Sets (or replaces) an occurrence's current transform in the document. Transform
+    /// references pick the new value up at the next [`Self::recompute`].
     pub fn set_occurrence_transform(&mut self, occurrence: &str, transform: Matrix4) {
         match self.occurrences.iter_mut().find(|e| e.id == occurrence) {
             Some(entry) => entry.transform = transform,
@@ -257,10 +306,7 @@ impl VolFieldModel {
         }
     }
 
-    /// The occurrence's current transform — what a transform-reference node reads at
-    /// evaluation time (`UNCERTAIN.md` item 9: the crate reads the occurrence's current
-    /// transform at evaluation time).
-    /// occurrence.
+    /// The occurrence's current transform in the document, if the occurrence exists.
     #[must_use]
     pub fn occurrence_transform(&self, occurrence: &str) -> Option<&Matrix4> {
         self.occurrences
@@ -269,13 +315,80 @@ impl VolFieldModel {
             .map(|e| &e.transform)
     }
 
-    /// Removes an occurrence from the registry (the crate's model of deletion: the
-    /// occurrence is unknown afterwards). True when an entry existed and was removed,
-    /// false for an unknown id.
+    /// Deletes an occurrence from the document. True when it existed. Transform references
+    /// to it keep their last copy.
     pub fn remove_occurrence(&mut self, occurrence: &str) -> bool {
         let before = self.occurrences.len();
         self.occurrences.retain(|e| e.id != occurrence);
         self.occurrences.len() != before
+    }
+
+    /// The `value` setter of a transform-reference property: stores the occurrence with a
+    /// copy of its current transform, or clears the reference for null. Fails with code 3
+    /// when the edit preconditions fail, the node or property does not exist, or the
+    /// occurrence does not resolve.
+    pub fn set_transform_reference(
+        &mut self,
+        graph_type: GraphTypes,
+        node: NodeId,
+        property: &str,
+        occurrence: Option<&str>,
+    ) -> Result<(), VolumeError> {
+        let ctx = self.edit_context();
+        ctx.check()?;
+        let value = match occurrence {
+            Some(id) => Some((
+                id,
+                *self
+                    .occurrence_transform(id)
+                    .ok_or(VolumeError::InvalidParameter("occurrence"))?,
+            )),
+            None => None,
+        };
+        let graph = match graph_type {
+            GraphTypes::Primary => &mut self.primary,
+            GraphTypes::Cell => &mut self.cell,
+        };
+        let Some(NodePropertyValue::TransformRef(t)) = graph
+            .node_by_id_mut(node)
+            .and_then(|n| n.properties_mut().value_mut(property))
+        else {
+            return Err(VolumeError::InvalidParameter("property"));
+        };
+        t.set_value(value, &ctx)
+    }
+
+    /// Recomputes the feature: every transform reference whose occurrence still exists takes
+    /// the occurrence's current transform when it differs from the stored copy at six
+    /// significant digits; a reference to a deleted occurrence keeps its copy.
+    pub fn recompute(&mut self) {
+        let occurrences = &self.occurrences;
+        for graph in [&mut self.primary, &mut self.cell] {
+            for id in graph.nodes().iter().map(|n| n.id()).collect::<Vec<_>>() {
+                let node = graph.node_by_id_mut(id).expect("listed node");
+                let names: Vec<String> = (0..node.properties().count())
+                    .filter_map(|i| node.properties().item(i))
+                    .filter(|p| matches!(p.value, NodePropertyValue::TransformRef(_)))
+                    .map(|p| p.name.clone())
+                    .collect();
+                for name in names {
+                    let Some(NodePropertyValue::TransformRef(t)) =
+                        node.properties_mut().value_mut(&name)
+                    else {
+                        continue;
+                    };
+                    let Some(entry) = t
+                        .occurrence()
+                        .and_then(|o| occurrences.iter().find(|e| e.id == o))
+                    else {
+                        continue;
+                    };
+                    if t.transform().map(rounded) != Some(rounded(&entry.transform)) {
+                        t.refresh(entry.transform);
+                    }
+                }
+            }
+        }
     }
 
     /// `createSampler`: a fresh sampler over this model — no points, rank 0. The sampler
