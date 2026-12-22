@@ -40,6 +40,7 @@ impl AnalysisKey {
 }
 
 /// An input entity of an analysis.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum AnalysisEntity {
     /// A B-Rep body, natively or seen through an occurrence path.
@@ -54,6 +55,7 @@ pub enum AnalysisEntity {
 }
 
 /// The stored form of an input entity.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum StoredEntity {
     /// A body by its source and ordinal, with its occurrence path.
