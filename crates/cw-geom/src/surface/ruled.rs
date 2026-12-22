@@ -287,10 +287,10 @@ macro_rules! ruled_evaluator {
             /// Replaces the origin.
             ///
             /// # Errors
-            /// `invalid argument for value` for a non-finite point.
+            /// `argument value is invalid` for a non-finite point.
             pub fn set_origin(&mut self, value: Point3) -> Result<(), GeomError> {
                 if !finite_p3(value) {
-                    return invalid("invalid argument for value");
+                    return invalid("argument value is invalid");
                 }
                 self.core.frame.origin = value;
                 Ok(())
@@ -313,7 +313,7 @@ macro_rules! ruled_evaluator {
             /// Applies a similarity transform (the frame is carried along, radii scale).
             ///
             /// # Errors
-            /// `invalid argument for matrix` for a non-affine matrix, a non-uniform scale or a
+            /// `argument matrix is invalid` for a non-affine matrix, a non-uniform scale or a
             /// shear, or one whose result is not finite; unchanged on error.
             pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
                 self.core = self.core.transformed(matrix)?;
@@ -364,20 +364,20 @@ pub struct Cylinder {
 ruled_evaluator!(Cylinder);
 
 /// Message condition of the cylinder radius assertion.
-const CYLINDER_RADIUS: &str = "radius must be >= 0";
+const CYLINDER_RADIUS: &str = "radius must not be negative";
 
 impl Cylinder {
     /// Creates the cylinder.
     ///
     /// # Errors
-    /// `invalid argument for origin` (non-finite), `invalid argument for axis` (zero-length or
+    /// `argument origin is invalid` (non-finite), `argument axis is invalid` (zero-length or
     /// non-finite), and an internal validation error for a negative or non-finite radius (a
     /// radius of 0 is accepted).
     pub fn create(origin: Point3, axis: Vector3, radius: f64) -> Result<Self, GeomError> {
         if !finite_p3(origin) {
-            return invalid("invalid argument for origin");
+            return invalid("argument origin is invalid");
         }
-        let z = unit3(axis, "invalid argument for axis")?;
+        let z = unit3(axis, "argument axis is invalid")?;
         if !(radius.is_finite() && radius >= 0.0) {
             return Err(GeomError::InternalValidation(CYLINDER_RADIUS));
         }
@@ -402,9 +402,9 @@ impl Cylinder {
     /// Replaces the axis; the reference direction is recomputed from it.
     ///
     /// # Errors
-    /// `invalid argument for value` for a zero-length or non-finite vector.
+    /// `argument value is invalid` for a zero-length or non-finite vector.
     pub fn set_axis(&mut self, value: Vector3) -> Result<(), GeomError> {
-        let z = unit3(value, "invalid argument for value")?;
+        let z = unit3(value, "argument value is invalid")?;
         self.core.frame = Frame::from_axis(self.core.frame.origin, z);
         Ok(())
     }
@@ -463,9 +463,9 @@ impl Cone {
     /// Creates the cone.
     ///
     /// # Errors
-    /// `invalid argument for origin`, `invalid argument for axis` (zero-length or non-finite),
-    /// `invalid argument for radius` (negative or non-finite; 0 puts the apex at the origin),
-    /// `invalid argument for halfAngle` (see
+    /// `argument origin is invalid`, `argument axis is invalid` (zero-length or non-finite),
+    /// `argument radius is invalid` (negative or non-finite; 0 puts the apex at the origin),
+    /// `argument halfAngle is invalid` (see
     /// [`cone_half_angle_is_valid`](crate::conventions::cone_half_angle_is_valid): the check
     /// accepts every value, so a non-finite half-angle — NaN included — is accepted and
     /// leaves the cone unevaluable, UNCERTAIN item 6).
@@ -476,14 +476,14 @@ impl Cone {
         half_angle: f64,
     ) -> Result<Self, GeomError> {
         if !finite_p3(origin) {
-            return invalid("invalid argument for origin");
+            return invalid("argument origin is invalid");
         }
-        let z = unit3(axis, "invalid argument for axis")?;
+        let z = unit3(axis, "argument axis is invalid")?;
         if !(radius.is_finite() && radius >= 0.0) {
-            return invalid("invalid argument for radius");
+            return invalid("argument radius is invalid");
         }
         if !cone_half_angle_is_valid(half_angle) {
-            return invalid("invalid argument for halfAngle");
+            return invalid("argument halfAngle is invalid");
         }
         // cw-geom's factory stores the half-angle normalised to `[−π/2, π/2]` and derives the
         // slope from the normalised angle; the recorded factory readback: `2` reads back `π−2`.
@@ -511,9 +511,9 @@ impl Cone {
     /// Replaces the axis; the reference direction is recomputed from it.
     ///
     /// # Errors
-    /// `invalid argument for value` for a zero-length or non-finite vector.
+    /// `argument value is invalid` for a zero-length or non-finite vector.
     pub fn set_axis(&mut self, value: Vector3) -> Result<(), GeomError> {
-        let z = unit3(value, "invalid argument for value")?;
+        let z = unit3(value, "argument value is invalid")?;
         self.core.frame = Frame::from_axis(self.core.frame.origin, z);
         Ok(())
     }
@@ -528,10 +528,10 @@ impl Cone {
     /// Replaces the radius.
     ///
     /// # Errors
-    /// `invalid argument for value` for a negative or non-finite radius.
+    /// `argument value is invalid` for a negative or non-finite radius.
     pub fn set_radius(&mut self, value: f64) -> Result<(), GeomError> {
         if !(value.is_finite() && value >= 0.0) {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         self.core.a = value;
         self.core.b = value;
@@ -548,13 +548,13 @@ impl Cone {
     /// Replaces the half-angle.
     ///
     /// # Errors
-    /// `invalid argument for value` for an invalid half-angle — but no half-angle is invalid
+    /// `argument value is invalid` for an invalid half-angle — but no half-angle is invalid
     /// ([`cone_half_angle_is_valid`](crate::conventions::cone_half_angle_is_valid) accepts
     /// every value, NaN included), so this setter never fails on its argument and a NaN
     /// half-angle is accepted, leaving the cone unevaluable (UNCERTAIN item 6).
     pub fn set_half_angle(&mut self, value: f64) -> Result<(), GeomError> {
         if !cone_half_angle_is_valid(value) {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         // cw-geom's setter takes the absolute value of the argument first and then normalises
         // like the factory; the recorded readback for the circular cone: assigning `−1` reads
@@ -620,7 +620,7 @@ impl EllipticalCylinder {
     /// Creates the elliptical cylinder.
     ///
     /// # Errors
-    /// `invalid argument for origin`, `invalid argument for axis`, `invalid argument for majorAxis`
+    /// `argument origin is invalid`, `argument axis is invalid`, `argument majorAxis is invalid`
     /// (zero-length, non-finite or not perpendicular to the axis under the global tolerance),
     /// and an internal validation error for a negative or non-finite radius.
     pub fn create(
@@ -631,13 +631,13 @@ impl EllipticalCylinder {
         minor_radius: f64,
     ) -> Result<Self, GeomError> {
         if !finite_p3(origin) {
-            return invalid("invalid argument for origin");
+            return invalid("argument origin is invalid");
         }
         let (z, x) = axes(
             axis,
             major_axis,
-            "invalid argument for axis",
-            "invalid argument for majorAxis",
+            "argument axis is invalid",
+            "argument majorAxis is invalid",
         )?;
         check_nonnegative_radii(major_radius, minor_radius)?;
         Ok(Self {
@@ -661,14 +661,14 @@ impl EllipticalCylinder {
     /// Replaces the axis; it must be perpendicular to the major axis.
     ///
     /// # Errors
-    /// `invalid argument for value` for a zero-length, non-finite or non-perpendicular vector.
+    /// `argument value is invalid` for a zero-length, non-finite or non-perpendicular vector.
     pub fn set_axis(&mut self, value: Vector3) -> Result<(), GeomError> {
         let f = &self.core.frame;
         let (z, x) = axes(
             value,
             f.x,
-            "invalid argument for value",
-            "invalid argument for value",
+            "argument value is invalid",
+            "argument value is invalid",
         )?;
         self.core.frame = Frame::from_axes(f.origin, z, x);
         Ok(())
@@ -684,14 +684,14 @@ impl EllipticalCylinder {
     /// Replaces the major-axis direction; it must be perpendicular to the axis.
     ///
     /// # Errors
-    /// `invalid argument for value` for a zero-length, non-finite or non-perpendicular vector.
+    /// `argument value is invalid` for a zero-length, non-finite or non-perpendicular vector.
     pub fn set_major_axis(&mut self, value: Vector3) -> Result<(), GeomError> {
         let f = &self.core.frame;
         let (z, x) = axes(
             f.z,
             value,
-            "invalid argument for value",
-            "invalid argument for value",
+            "argument value is invalid",
+            "argument value is invalid",
         )?;
         self.core.frame = Frame::from_axes(f.origin, z, x);
         Ok(())
@@ -777,10 +777,10 @@ ruled_evaluator!(EllipticalCone);
 
 fn check_cone_radii(major: f64, minor: f64) -> Result<(), GeomError> {
     if !(major.is_finite() && major > 0.0) {
-        return invalid("invalid argument for majorRadius");
+        return invalid("argument majorRadius is invalid");
     }
     if !(minor.is_finite() && minor > 0.0) {
-        return invalid("invalid argument for minorRadius");
+        return invalid("argument minorRadius is invalid");
     }
     Ok(())
 }
@@ -789,10 +789,10 @@ impl EllipticalCone {
     /// Creates the elliptical cone.
     ///
     /// # Errors
-    /// `invalid argument for origin`, `invalid argument for axis`,
-    /// `invalid argument for majorAxisDirection` (zero-length, non-finite or not perpendicular
-    /// to the axis), `invalid argument for majorRadius` / `invalid argument for minorRadius`
-    /// (not finite and strictly positive), `invalid argument for halfAngle` (see
+    /// `argument origin is invalid`, `argument axis is invalid`,
+    /// `argument majorAxisDirection is invalid` (zero-length, non-finite or not perpendicular
+    /// to the axis), `argument majorRadius is invalid` / `argument minorRadius is invalid`
+    /// (not finite and strictly positive), `argument halfAngle is invalid` (see
     /// [`cone_half_angle_is_valid`](crate::conventions::cone_half_angle_is_valid): the check
     /// accepts every value, so a non-finite half-angle — NaN included — is accepted and
     /// leaves the cone unevaluable, UNCERTAIN item 6).
@@ -805,17 +805,17 @@ impl EllipticalCone {
         half_angle: f64,
     ) -> Result<Self, GeomError> {
         if !finite_p3(origin) {
-            return invalid("invalid argument for origin");
+            return invalid("argument origin is invalid");
         }
         let (z, x) = axes(
             axis,
             major_axis_direction,
-            "invalid argument for axis",
-            "invalid argument for majorAxisDirection",
+            "argument axis is invalid",
+            "argument majorAxisDirection is invalid",
         )?;
         check_cone_radii(major_radius, minor_radius)?;
         if !cone_half_angle_is_valid(half_angle) {
-            return invalid("invalid argument for halfAngle");
+            return invalid("argument halfAngle is invalid");
         }
         // As `Cone::create`: the normalised half-angle carries the slope.
         let h = cone_half_angle_reflect(half_angle);
@@ -849,7 +849,7 @@ impl EllipticalCone {
     /// Replaces both axes; they must be perpendicular.
     ///
     /// # Errors
-    /// `invalid argument for axis` / `invalid argument for majorAxisDirection`; unchanged on error.
+    /// `argument axis is invalid` / `argument majorAxisDirection is invalid`; unchanged on error.
     pub fn set_axes(
         &mut self,
         axis: Vector3,
@@ -858,8 +858,8 @@ impl EllipticalCone {
         let (z, x) = axes(
             axis,
             major_axis_direction,
-            "invalid argument for axis",
-            "invalid argument for majorAxisDirection",
+            "argument axis is invalid",
+            "argument majorAxisDirection is invalid",
         )?;
         self.core.frame = Frame::from_axes(self.core.frame.origin, z, x);
         Ok(())
@@ -875,10 +875,10 @@ impl EllipticalCone {
     /// Replaces the major radius (the minor radius is kept).
     ///
     /// # Errors
-    /// `invalid argument for value` for a radius that is not finite and strictly positive.
+    /// `argument value is invalid` for a radius that is not finite and strictly positive.
     pub fn set_major_radius(&mut self, value: f64) -> Result<(), GeomError> {
         if check_cone_radii(value, self.core.b).is_err() {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         self.core.a = value;
         self.core.kb = self.core.ka * self.core.b / value;
@@ -895,10 +895,10 @@ impl EllipticalCone {
     /// Replaces the minor radius.
     ///
     /// # Errors
-    /// `invalid argument for value` for a radius that is not finite and strictly positive.
+    /// `argument value is invalid` for a radius that is not finite and strictly positive.
     pub fn set_minor_radius(&mut self, value: f64) -> Result<(), GeomError> {
         if check_cone_radii(self.core.a, value).is_err() {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         self.core.b = value;
         self.core.kb = self.core.ka * value / self.core.a;
@@ -915,13 +915,13 @@ impl EllipticalCone {
     /// Replaces the half-angle.
     ///
     /// # Errors
-    /// `invalid argument for value` for an invalid half-angle — but no half-angle is invalid
+    /// `argument value is invalid` for an invalid half-angle — but no half-angle is invalid
     /// ([`cone_half_angle_is_valid`](crate::conventions::cone_half_angle_is_valid) accepts
     /// every value, NaN included), so this setter never fails on its argument and a NaN
     /// half-angle is accepted, leaving the cone unevaluable (UNCERTAIN item 6).
     pub fn set_half_angle(&mut self, value: f64) -> Result<(), GeomError> {
         if !cone_half_angle_is_valid(value) {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         // As `Cone::set_half_angle`: cw-geom takes the absolute value first, then normalises
         // (the elliptical cone follows the same rule; no readback is recorded for this
@@ -1013,7 +1013,7 @@ mod tests {
         assert!((k.max_curvature - 0.5).abs() < 1e-15 && k.min_curvature.abs() < 1e-15);
         assert_eq!(
             Cylinder::create(Point3::ORIGIN, Vector3::ZERO, 1.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument for axis")
+            GeomError::InvalidArgument("argument axis is invalid")
         );
         assert_eq!(
             Cylinder::create(Point3::ORIGIN, Vector3::Z, -1.0)
@@ -1056,7 +1056,7 @@ mod tests {
         assert!(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, 0.0).is_ok());
         assert_eq!(
             Cone::create(Point3::ORIGIN, Vector3::Z, -1.0, 0.1).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument for radius")
+            GeomError::InvalidArgument("argument radius is invalid")
         );
         assert!(c.point_at(Point2::new(0.0, -2.0)).is_err());
     }
@@ -1078,7 +1078,7 @@ mod tests {
         assert_eq!(
             EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::Z, 2.0, 1.0)
                 .unwrap_err(),
-            GeomError::InvalidArgument("invalid argument for majorAxis")
+            GeomError::InvalidArgument("argument majorAxis is invalid")
         );
         let k = EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, FRAC_PI_4)
             .unwrap();
@@ -1093,7 +1093,7 @@ mod tests {
         assert_eq!(
             EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 0.0, 1.0, 0.1)
                 .unwrap_err(),
-            GeomError::InvalidArgument("invalid argument for majorRadius")
+            GeomError::InvalidArgument("argument majorRadius is invalid")
         );
     }
 }
