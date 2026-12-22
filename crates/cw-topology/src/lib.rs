@@ -46,20 +46,23 @@
 
 mod entities;
 mod error;
+mod face_checks;
 mod ids;
 pub mod loops;
+mod passes;
 pub mod planar;
 pub mod repair;
 pub mod traversal;
 pub mod validity;
+mod vertex_checks;
 
 mod topology;
 
 pub use entities::{
-    Body, CoEdge, CoEdgeOwner, Edge, Face, FaceSides, Loop, Lump, Shell, TopologyParts, Vertex, Wire,
-    WireOwner,
+    Body, CoEdge, CoEdgeOwner, Edge, Face, FaceSides, Loop, Lump, Shell, TopologyParts, Vertex,
+    Wire, WireOwner,
 };
-pub use error::{EntityKind, FaceLoopProblem, TopologyError};
+pub use error::{ChainBreak, EntityKind, FaceLoopProblem, TopologyError};
 pub use ids::{BodyId, CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, VertexId, WireId};
 pub use loops::LoopType;
 pub use topology::Topology;
