@@ -27,6 +27,12 @@ pub struct GlobalPreferences {
     /// Automatic creation breaks long uniform base views before dimensioning them.
     #[serde(default = "on")]
     pub is_auto_break_enabled: bool,
+    /// Components linked in from other design files get sheets too.
+    #[serde(default)]
+    pub is_external_components_included: bool,
+    /// Automatic creation draws parts that hold only mesh bodies too.
+    #[serde(default)]
+    pub is_mesh_bodies_included: bool,
 }
 
 impl Default for GlobalPreferences {
@@ -42,6 +48,8 @@ impl Default for GlobalPreferences {
             is_flat_pattern_sheet_generated: true,
             is_auto_dimension_enabled: true,
             is_auto_break_enabled: true,
+            is_external_components_included: false,
+            is_mesh_bodies_included: false,
         }
     }
 }
@@ -562,6 +570,8 @@ mod tests {
         assert!(f.is_bend_table_included);
         assert_eq!(f.bend_table_location, TableLocationTypes::TopRight);
         assert!(p.global_preferences.is_auto_break_enabled);
+        assert!(!p.global_preferences.is_external_components_included);
+        assert!(!p.global_preferences.is_mesh_bodies_included);
         // Preferences stored before the layout existed read back with the defaults.
         let mut stored = serde_json::to_value(&p).unwrap();
         stored
