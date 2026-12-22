@@ -35,7 +35,7 @@ pub struct MeshBody {
     /// The display meshes (§7.3 `displayMesh`, §9.4).
     display_meshes: TriangleMeshList,
     /// The converted B-Rep body (settled §8 convert output: a B-Rep solid if the
-    /// mesh is closed, otherwise a surface body [I]).
+    /// mesh is closed, otherwise a surface body).
     brep_body: Option<cw_brep::BRepBody>,
     /// The owning base or form feature (§7.3 `baseOrFormFeature`). Null when the
     /// design has no history (direct modeling).
@@ -297,24 +297,24 @@ impl MeshBodies {
     ///    length differs from `coordinateIndexList`; a `coordinates` length that
     ///    is not a multiple of 3; any index that is negative or not smaller than
     ///    the node count;
-    /// 2. **normals are ignored**: after validation `normalVectors` and
-    ///    `normalIndexList` are not passed on, so the stored mesh gets whatever
-    ///    normals the mesh layer computes;
+    /// 2. **normals are ignored**: once validated, `normalVectors` and
+    ///    `normalIndexList` have no effect; the stored mesh gets the normals
+    ///    the mesh layer computes;
     /// 3. **unreferenced nodes are dropped**: only nodes that appear in
     ///    `coordinateIndexList` are kept, in their original relative order, and
     ///    the indices are renumbered to the compacted list. With an **empty
     ///    `coordinateIndexList` no node is kept** (the sequential-triples
-    ///    fallback the header describes is not implemented), so the request
+    ///    fallback the API documentation describes is not implemented), so the request
     ///    produces no body and the call fails with **code 2**;
     /// 4. coordinates are **narrowed to 32-bit floats** before they are stored;
     ///    coordinates are interpreted as **cm** (scale factor 10, i.e. mm per cm);
     /// 5. the index count is **not** checked for being a multiple of 3, and
-    ///    non-finite coordinates are **not** checked (UNCERTAIN-77 resolved
-    ///    2026-12-22: the kernel's triangle count is floor(indexCount/3), so
+    ///    non-finite coordinates are **not** checked (UNCERTAIN.md item 6 resolved
+    ///    2026-12-22: the triangle count is floor(indexCount/3), so
     ///    a trailing partial triple is never read; coordinates pass through
     ///    verbatim, non-finite included).
     ///
-    /// Context (UNCERTAIN-23 resolved): works in both modes with no edit
+    /// Context: works in both modes with no edit
     /// bracket; the returned body is the **first** body produced by the request.
     ///
     /// # Errors
@@ -564,9 +564,9 @@ mod tests {
     }
 
     /// §7.1 item 5: the index count is NOT checked for multiple-of-3 — a
-    /// trailing partial triple is accepted here; the kernel reads
+    /// trailing partial triple is accepted here; Fusion reads
     /// floor(indexCount/3) triples, so the trailing partial triple is never
-    /// read (UNCERTAIN-77 resolved 2026-12-22).
+    /// read (UNCERTAIN.md item 6 resolved 2026-12-22).
     #[test]
     fn partial_triple_accepted() {
         let mut bodies = MeshBodies::new();
