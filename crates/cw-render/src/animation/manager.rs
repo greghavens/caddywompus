@@ -295,13 +295,13 @@ impl AnimationManager {
         self.storyboards
             .iter()
             .position(|s| s.id == id)
-            .ok_or_else(|| ApiError::internal("the storyboard no longer exists"))
+            .ok_or_else(|| ApiError::deleted("the storyboard no longer exists"))
     }
 
     /// The storyboard with an id.
     ///
     /// # Errors
-    /// Code 2 when it no longer exists.
+    /// Code 4 when it no longer exists.
     pub fn storyboard(&self, id: &str) -> ApiResult<&Storyboard> {
         let i = self.index_of(id)?;
         Ok(&self.storyboards[i])
@@ -354,7 +354,7 @@ impl AnimationManager {
     /// `Storyboard.activate()`.
     ///
     /// # Errors
-    /// Code 2 when the storyboard no longer exists.
+    /// Code 4 when the storyboard no longer exists.
     pub fn activate(&mut self, id: &str) -> ApiResult<bool> {
         self.active = self.index_of(id)?;
         Ok(true)
@@ -366,7 +366,7 @@ impl AnimationManager {
     /// activated. Returns the copy's id.
     ///
     /// # Errors
-    /// Code 2 when the source or the target no longer exists.
+    /// Code 4 when the source or the target no longer exists.
     pub fn copy(
         &mut self,
         id: &str,
@@ -400,7 +400,7 @@ impl AnimationManager {
     /// (`UNCERTAIN.md` U-ANI-8).
     ///
     /// # Errors
-    /// Code 3 for the last storyboard, code 2 for a deleted one.
+    /// Code 3 for the last storyboard, code 4 for a deleted one.
     pub fn delete(&mut self, id: &str) -> ApiResult<bool> {
         let i = self.index_of(id)?;
         if self.storyboards.len() < 2 {
@@ -442,7 +442,7 @@ impl AnimationManager {
     /// `Storyboard.name` (set): refused for an empty name; duplicates are allowed.
     ///
     /// # Errors
-    /// Code 3 for an empty name, code 2 for a deleted storyboard.
+    /// Code 3 for an empty name, code 4 for a deleted storyboard.
     pub fn rename(&mut self, id: &str, name: &str) -> ApiResult<bool> {
         if name.is_empty() {
             return Err(ApiError::bad_call("the storyboard name must not be empty"));
@@ -454,7 +454,7 @@ impl AnimationManager {
     /// `Storyboard.isActive`.
     ///
     /// # Errors
-    /// Code 2 for a deleted storyboard.
+    /// Code 4 for a deleted storyboard.
     pub fn is_active(&self, id: &str) -> ApiResult<bool> {
         Ok(self.index_of(id)? == self.active)
     }
@@ -464,7 +464,7 @@ impl AnimationManager {
     /// `Storyboard.playheadPosition` (set): passed to the time controller unchanged.
     ///
     /// # Errors
-    /// Code 2 for a deleted storyboard.
+    /// Code 4 for a deleted storyboard.
     pub fn set_playhead(&mut self, id: &str, t: f64) -> ApiResult<bool> {
         self.storyboard_mut(id)?.playhead = t;
         Ok(true)
@@ -488,7 +488,7 @@ impl AnimationManager {
     /// `Storyboard.isInPlayMode`: playing, and this is the active storyboard.
     ///
     /// # Errors
-    /// Code 2 for a deleted storyboard.
+    /// Code 4 for a deleted storyboard.
     pub fn is_in_play_mode(&self, id: &str) -> ApiResult<bool> {
         let active = self.index_of(id)? == self.active;
         Ok(active && self.playback.as_ref().is_some_and(|p| p.is_playing()))
@@ -517,7 +517,7 @@ impl AnimationManager {
     /// `Storyboard.reverse()`.
     ///
     /// # Errors
-    /// Code 2 for a deleted storyboard.
+    /// Code 4 for a deleted storyboard.
     pub fn reverse(&mut self, id: &str, view: &dyn AssemblyView) -> ApiResult<bool> {
         let i = self.index_of(id)?;
         let mut next = self.next_action;
@@ -704,7 +704,7 @@ impl AnimationManager {
     /// `AnimationActor.getActions(type)`.
     ///
     /// # Errors
-    /// Code 2 for a deleted storyboard.
+    /// Code 4 for a deleted storyboard.
     pub fn actor_actions(
         &self,
         id: &str,
@@ -740,7 +740,7 @@ impl AnimationManager {
     /// `AnimationActor.areTrailLinesVisible` (set).
     ///
     /// # Errors
-    /// Code 2 for a deleted storyboard.
+    /// Code 4 for a deleted storyboard.
     pub fn set_trail_visible(
         &mut self,
         id: &str,
@@ -912,11 +912,11 @@ impl AnimationManager {
     /// `AnimationAction.deleteMe()`.
     ///
     /// # Errors
-    /// Code 2 for a deleted storyboard or action.
+    /// Code 4 for a deleted storyboard or action.
     pub fn delete_action(&mut self, id: &str, action: ActionId) -> ApiResult<bool> {
         let sb = self.storyboard_mut(id)?;
         if sb.remove_actions(&[action]).is_empty() {
-            return Err(ApiError::internal("the action no longer exists"));
+            return Err(ApiError::deleted("the action no longer exists"));
         }
         Ok(true)
     }
@@ -930,7 +930,7 @@ impl AnimationManager {
         let sb = self.storyboard_mut(id)?;
         let a = sb
             .action_mut(action)
-            .ok_or_else(|| ApiError::internal("the action no longer exists"))?;
+            .ok_or_else(|| ApiError::deleted("the action no longer exists"))?;
         f(a)?;
         sb.resort();
         Ok(true)
