@@ -37,12 +37,14 @@
 
 #![warn(missing_docs)]
 
+pub mod casefold;
 pub mod codepages;
 mod decode;
 pub mod deflate;
 pub mod error;
 pub mod format;
 pub mod layout;
+mod lowercase;
 mod msvc_sort;
 pub mod names;
 pub mod package;
@@ -51,12 +53,13 @@ pub mod seek;
 pub mod write;
 pub mod zstd;
 
+pub use casefold::{CLocale, CaseFolding, Runtime};
 pub use codepages::{CodePage, CodePages};
 pub use deflate::{DEFLATE_LEVEL, Deflater, Inflater, MEM_LEVEL, WINDOW_BITS, zlib_version};
 pub use error::{Result, ZipError};
 pub use format::{DosDateTime, Method};
 pub use layout::{ArchiveBuilder, member_order};
-pub use package::{CaseFolding, FileData, OpenOptions, Package, PackageFile, PackageMember};
+pub use package::{FileData, OpenOptions, Package, PackageFile, PackageMember};
 pub use read::{Entry, EntryReader, ZipArchive};
 pub use seek::SeekArchive;
 pub use write::{
