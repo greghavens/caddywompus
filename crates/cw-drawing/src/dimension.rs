@@ -215,22 +215,38 @@ impl Dimension {
     }
 }
 
-/// Dimension appearance of a drawing standard, in paper millimetres.
+/// Dimension appearance of a drawing standard. Lengths are in paper millimetres: the ISO
+/// style is defined in millimetres, the ASME style in inches (converted here).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DimensionStyle {
-    /// Arrowhead length.
+    /// Arrowhead length (ISO 3.5 mm, ASME 0.12 in).
     pub arrow: f64,
-    /// Text height.
+    /// Text height (ISO 3.5 mm, ASME 0.12 in).
     pub text_height: f64,
-    /// How far extension lines run past the dimension line.
+    /// How far extension lines run past the dimension line (ISO 2 mm, ASME 0.1 in).
     pub extension_beyond: f64,
-    /// Gap around the text.
+    /// Gap between the measured geometry and the start of an extension line (ISO 2 mm,
+    /// ASME 0.05 in).
+    pub extension_offset: f64,
+    /// Gap around the text (ISO 1.5 mm, ASME 0.06 in).
     pub text_gap: f64,
-    /// Spacing between rows of parallel dimensions.
-    pub row_spacing: f64,
+    /// Distance between the measured geometry and the first dimension line, and between
+    /// baseline rows (ISO 10 mm, ASME 0.5 in), before the dimension scale is applied.
+    pub baseline_spacing: f64,
+    /// Dimension scale (1 for both standards); 0 means "use the viewport scale".
+    pub scale: f64,
     /// Text sits above the dimension line, aligned with it (ISO); otherwise it is centred
     /// in a break of the line and always horizontal (ASME).
     pub text_above: bool,
+    /// Decimal places of linear values (ISO 2, ASME 4).
+    pub decimals: u32,
+    /// Decimal places of angular values (2 for both).
+    pub angular_decimals: u32,
+    /// Height of tolerance text relative to the value text (ISO 0.714, ASME 1).
+    pub tolerance_text_scale: f64,
+    /// Factor from the primary to the alternate unit (ISO 0.0393701 to inches, ASME 25.4 to
+    /// millimetres).
+    pub alternate_unit_factor: f64,
 }
 
 impl DimensionStyle {
@@ -242,19 +258,51 @@ impl DimensionStyle {
                 arrow: 3.5,
                 text_height: 3.5,
                 extension_beyond: 2.0,
+                extension_offset: 2.0,
                 text_gap: 1.5,
-                row_spacing: 10.0,
+                baseline_spacing: 10.0,
+                scale: 1.0,
                 text_above: true,
+                decimals: 2,
+                angular_decimals: 2,
+                tolerance_text_scale: 0.714,
+                alternate_unit_factor: 0.039_370_1,
             },
             DrawingStandardTypes::Asme => Self {
                 arrow: 0.12 * 25.4,
                 text_height: 0.12 * 25.4,
                 extension_beyond: 0.1 * 25.4,
+                extension_offset: 0.05 * 25.4,
                 text_gap: 0.06 * 25.4,
-                row_spacing: 0.5 * 25.4,
+                baseline_spacing: 0.5 * 25.4,
+                scale: 1.0,
                 text_above: false,
+                decimals: 4,
+                angular_decimals: 2,
+                tolerance_text_scale: 1.0,
+                alternate_unit_factor: 25.4,
             },
         }
+    }
+
+    /// The dimension scale in effect: the style's own, or when that is 0 the viewport
+    /// scale, or 1 when neither is set.
+    #[must_use]
+    pub fn effective_scale(&self, viewport_scale: f64) -> f64 {
+        if self.scale > 0.0 {
+            self.scale
+        } else if viewport_scale > 0.0 {
+            viewport_scale
+        } else {
+            1.0
+        }
+    }
+
+    /// The spacing (paper mm) between the measured geometry and the first dimension line:
+    /// the baseline spacing times the effective dimension scale.
+    #[must_use]
+    pub fn spacing(&self, viewport_scale: f64) -> f64 {
+        self.baseline_spacing * self.effective_scale(viewport_scale)
     }
 }
 
