@@ -586,19 +586,13 @@ impl<'a> Header<'a> {
         if header.has_block() {
             // Typed reads: a string takes tag 0x07, 0x08 or 0x09 (else the integer mismatch),
             // a double tag 0x06 (else the real mismatch); an embedded text block may supply
-            // them, and must then be used up by the header.
+            // any of them, and binary tokens the rest once its text runs out.
             header.product_id = t.string()?;
             header.kernel_version = t.string()?;
             header.save_date = t.string()?;
             header.units = t.double()?;
             header.resabs = t.double()?;
             header.resnor = t.double()?;
-            if t.has_pending_text() {
-                return Err(SabError::new(
-                    ErrorKind::Misplaced("a text block that runs past the header"),
-                    t.offset(),
-                ));
-            }
         }
         // Without a record count the stream ends with a marker, which 1.05 did not write.
         if ints.records == 0 && full < 10_600 {
@@ -607,6 +601,9 @@ impl<'a> Header<'a> {
                 MAGIC_LEN,
             ));
         }
+        // Text a block still holds after the header carries into the first name read, which
+        // cannot take it.
+        t.refuse_pending_text()?;
         Ok((header, t.offset()))
     }
 
