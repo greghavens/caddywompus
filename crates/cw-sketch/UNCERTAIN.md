@@ -23,8 +23,9 @@ that state what to compare against Fusion.
 2. **Legacy text `is2D` is a tolerance-based identity test. RESOLVED (verified).** Legacy text
    tests its placement matrix against the identity with the kernel's `AcGeMatrix3d::operator==`:
    for each of the four columns of the upper 3×4 block, the sum of that column's
-   three squared cell differences must be ≤ `1e-12` squared — the tolerance is the kernel data
-   symbol `DAT_18013f0c8`, read from the binary — and the homogeneous last row is never
+   three squared cell differences must be ≤ `1e-12` squared — the tolerance is the kernel's
+   matrix-tolerance data symbol, read from the binary (name in the private registry) — and the
+   homogeneous last row is never
    compared; `AcGeMatrix3d::operator!=` is its negation. Multi-line and path text
    instead test plane coplanarity with the sketch X-Y plane. The crate now mirrors the
    comparison (`entity::IS_2D_MATRIX_TOLERANCE`, `matrix_is_identity`); the previous

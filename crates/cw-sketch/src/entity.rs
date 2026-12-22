@@ -24,8 +24,9 @@ pub const IS_2D_CURVE_TOLERANCE: f64 = 1.01e-6;
 /// `is2D` epsilon for a legacy text placement matrix: the kernel's
 /// `AcGeMatrix3d::operator==` calls two matrices equal when, for each of the four
 /// columns of the upper 3×4 block, the sum of that column's squared cell differences is ≤
-/// `1e-12` squared; the homogeneous last row is never compared. The tolerance is the kernel
-/// data symbol `DAT_18013f0c8`, read from the binary (`UNCERTAIN.md` item 2).
+/// `1e-12` squared; the homogeneous last row is never compared. The tolerance is the kernel's
+/// matrix-tolerance data symbol, read from the binary (symbol name recorded in the private
+/// registry; `UNCERTAIN.md` item 2).
 pub const IS_2D_MATRIX_TOLERANCE: f64 = 1e-12;
 
 /// Identifies an entity inside its sketch. Fusion entities carry opaque handles; the crate uses
