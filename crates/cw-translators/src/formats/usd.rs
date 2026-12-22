@@ -4,8 +4,10 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use cw_math::Matrix4;
+
 use super::mesh::{MeshCollector, MeshItem};
-use crate::atf::model::{Rgba, Universe};
+use crate::atf::model::{AtfData, AtfMesh, Camera, NodeId, RenderStyle, Universe};
 use crate::atf::processor::{ConsumeContext, Consumer, ConsumptionReturn, EventManager};
 use crate::error::{FileErrorCode, Result, TranslatorError};
 use crate::options::UsdConsumerOptions;
@@ -107,102 +109,615 @@ pub fn prim_name(name: &str) -> String {
     s
 }
 
-fn color_key(c: Rgba) -> String {
-    format!("Color_{:02X}{:02X}{:02X}", c.r, c.g, c.b)
+/// A USD attribute value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// `token`.
+    Token(String),
+    /// `asset`.
+    Asset(String),
+    /// `bool`.
+    Bool(bool),
+    /// `float`.
+    Float(f32),
+    /// `double`.
+    Double(f64),
+    /// `color3f`.
+    Color3f([f32; 3]),
+    /// `int[]`.
+    IntArray(Vec<i32>),
+    /// `float3[]`.
+    Float3Array(Vec<[f32; 3]>),
+    /// `point3f[]`.
+    Point3fArray(Vec<[f32; 3]>),
+    /// `normal3f[]`.
+    Normal3fArray(Vec<[f32; 3]>),
+    /// `texCoord2f[]`.
+    TexCoord2fArray(Vec<[f32; 2]>),
+    /// `token[]`.
+    TokenArray(Vec<String>),
+    /// `matrix4d`, rows in USD's row-vector convention (translation in the last row).
+    Matrix4d([[f64; 4]; 4]),
 }
 
-/// A USDA stage of the items: Z up, `metersPerUnit` of `unit`, a root `Xform` named after
-/// the document as the default prim, one `Mesh` per item (points in `unit`, vertex
-/// normals) and one `UsdPreviewSurface` material per distinct colour.
-#[must_use]
-pub fn write_usda(items: &[MeshItem], root_name: &str, unit: AtfUnit) -> String {
-    let scale = super::mesh::cm_to(unit);
-    let root = prim_name(root_name);
-    let mut s = String::from("#usda 1.0\n(\n");
-    let _ = writeln!(s, "    defaultPrim = \"{root}\"");
-    let _ = writeln!(s, "    metersPerUnit = {}", unit.meters_per_unit());
-    s.push_str("    upAxis = \"Z\"\n)\n\n");
-    let _ = writeln!(s, "def Xform \"{root}\"\n{{");
-    let mut colors: Vec<Rgba> = Vec::new();
-    for c in items.iter().filter_map(|i| i.color) {
-        if !colors.contains(&c) {
-            colors.push(c);
+impl Value {
+    /// The USD type name of the value.
+    #[must_use]
+    pub const fn type_name(&self) -> &'static str {
+        match self {
+            Self::Token(_) => "token",
+            Self::Asset(_) => "asset",
+            Self::Bool(_) => "bool",
+            Self::Float(_) => "float",
+            Self::Double(_) => "double",
+            Self::Color3f(_) => "color3f",
+            Self::IntArray(_) => "int[]",
+            Self::Float3Array(_) => "float3[]",
+            Self::Point3fArray(_) => "point3f[]",
+            Self::Normal3fArray(_) => "normal3f[]",
+            Self::TexCoord2fArray(_) => "texCoord2f[]",
+            Self::TokenArray(_) => "token[]",
+            Self::Matrix4d(_) => "matrix4d",
         }
     }
-    if !colors.is_empty() {
-        s.push_str("    def Scope \"Materials\"\n    {\n");
-        for c in &colors {
-            let [r, g, b, a] = c.to_unit();
-            let k = color_key(*c);
-            let _ = writeln!(
-                s,
-                "        def Material \"{k}\"\n        {{\n            token outputs:surface.connect = </{root}/Materials/{k}/Surface.outputs:surface>\n\n            def Shader \"Surface\"\n            {{\n                uniform token info:id = \"UsdPreviewSurface\"\n                color3f inputs:diffuseColor = ({r}, {g}, {b})\n                float inputs:opacity = {a}\n                token outputs:surface\n            }}\n        }}"
-            );
+}
+
+/// An attribute: a typed value, a connection, or a bare declaration (shader outputs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attribute {
+    /// The property name (namespaced with `:`).
+    pub name: String,
+    /// The USD type name.
+    pub type_name: &'static str,
+    /// True for `uniform` variability.
+    pub uniform: bool,
+    /// The default value.
+    pub value: Option<Value>,
+    /// The connection source (a property path).
+    pub connection: Option<String>,
+    /// The `interpolation` metadata of a primvar.
+    pub interpolation: Option<&'static str>,
+}
+
+impl Attribute {
+    /// A varying attribute with a value.
+    #[must_use]
+    pub fn new(name: &str, value: Value) -> Self {
+        Self {
+            name: name.into(),
+            type_name: value.type_name(),
+            uniform: false,
+            value: Some(value),
+            connection: None,
+            interpolation: None,
         }
-        s.push_str("    }\n");
     }
-    let names = super::mesh::unique_names(items);
-    let mut used: Vec<String> = Vec::new();
-    for (it, name) in items.iter().zip(&names) {
-        let mut p = prim_name(name);
-        let base = p.clone();
-        let mut n = 1;
-        while used.contains(&p) {
+
+    /// A uniform attribute with a value.
+    #[must_use]
+    pub fn uniform(name: &str, value: Value) -> Self {
+        Self {
+            uniform: true,
+            ..Self::new(name, value)
+        }
+    }
+
+    /// A declaration without a value (a shader output).
+    #[must_use]
+    pub fn declared(name: &str, type_name: &'static str) -> Self {
+        Self {
+            name: name.into(),
+            type_name,
+            uniform: false,
+            value: None,
+            connection: None,
+            interpolation: None,
+        }
+    }
+
+    /// A connection to `source`.
+    #[must_use]
+    pub fn connected(name: &str, type_name: &'static str, source: String) -> Self {
+        Self {
+            connection: Some(source),
+            ..Self::declared(name, type_name)
+        }
+    }
+}
+
+/// The specifier of a prim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Specifier {
+    /// `def`.
+    Def,
+    /// `class`.
+    Class,
+}
+
+/// A prim with its properties and children.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prim {
+    /// The specifier.
+    pub specifier: Specifier,
+    /// The schema type (`Xform`, `Mesh`, ...).
+    pub type_name: &'static str,
+    /// The prim name.
+    pub name: String,
+    /// The `kind` metadata.
+    pub kind: Option<&'static str>,
+    /// Prepended API schemas.
+    pub api_schemas: Vec<&'static str>,
+    /// Prepended internal references (prim paths).
+    pub references: Vec<String>,
+    /// Attributes, in order.
+    pub attributes: Vec<Attribute>,
+    /// Relationships (name, target path), in order.
+    pub relationships: Vec<(String, String)>,
+    /// Child prims, in order.
+    pub children: Vec<Prim>,
+}
+
+impl Prim {
+    /// A `def` prim of `type_name` with nothing in it.
+    #[must_use]
+    pub fn def(type_name: &'static str, name: impl Into<String>) -> Self {
+        Self {
+            specifier: Specifier::Def,
+            type_name,
+            name: name.into(),
+            kind: None,
+            api_schemas: Vec::new(),
+            references: Vec::new(),
+            attributes: Vec::new(),
+            relationships: Vec::new(),
+            children: Vec::new(),
+        }
+    }
+}
+
+/// One USD layer: the stage metadata and the root prims.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    /// `defaultPrim`.
+    pub default_prim: String,
+    /// `metersPerUnit`.
+    pub meters_per_unit: f64,
+    /// `upAxis`: `Y` or `Z`.
+    pub up_axis: &'static str,
+    /// The root prims.
+    pub prims: Vec<Prim>,
+}
+
+/// Hands out names unique within one namespace: the first use keeps the name, repeats get
+/// `_1`, `_2`, ...
+#[derive(Debug, Default)]
+struct Names(Vec<String>);
+
+impl Names {
+    fn take(&mut self, base: &str) -> String {
+        let mut name = base.to_string();
+        let mut n = 0;
+        while self.0.contains(&name) {
             n += 1;
-            p = format!("{base}_{n}");
+            name = format!("{base}_{n}");
         }
-        used.push(p.clone());
-        let m = &it.mesh;
-        let _ = writeln!(s, "\n    def Mesh \"{p}\"");
-        if it.color.is_some() {
-            s.push_str("    (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n");
-        }
-        s.push_str("    {\n");
-        let counts = vec!["3"; m.triangles.len()].join(", ");
-        let _ = writeln!(s, "        int[] faceVertexCounts = [{counts}]");
-        let idx: Vec<String> = m
-            .triangles
-            .iter()
-            .flat_map(|t| t.iter().map(u32::to_string))
-            .collect();
-        let _ = writeln!(s, "        int[] faceVertexIndices = [{}]", idx.join(", "));
-        if let Some(c) = it.color {
-            let _ = writeln!(
-                s,
-                "        rel material:binding = </{root}/Materials/{}>",
-                color_key(c)
-            );
-        }
-        let normals = if m.normals.len() == m.positions.len() {
-            m.normals.clone()
-        } else {
-            m.computed_normals()
-        };
-        let ns: Vec<String> = normals
-            .iter()
-            .map(|n| format!("({}, {}, {})", n.x as f32, n.y as f32, n.z as f32))
-            .collect();
-        let _ = writeln!(
-            s,
-            "        normal3f[] normals = [{}] (\n            interpolation = \"vertex\"\n        )",
-            ns.join(", ")
-        );
-        let ps: Vec<String> = m
-            .positions
-            .iter()
-            .map(|q| {
-                format!(
-                    "({}, {}, {})",
-                    (q.x * scale) as f32,
-                    (q.y * scale) as f32,
-                    (q.z * scale) as f32
-                )
-            })
-            .collect();
-        let _ = writeln!(s, "        point3f[] points = [{}]", ps.join(", "));
-        s.push_str("        uniform token subdivisionScheme = \"none\"\n    }\n");
+        self.0.push(name.clone());
+        name
     }
-    s.push_str("}\n");
+}
+
+/// The stage up axis from the view data: the dominant axis of the active (else first)
+/// view's up vector, `Y` or `Z`; `Z` when the source has no view.
+#[must_use]
+pub fn up_axis(u: &Universe) -> &'static str {
+    let views: Vec<(&Camera, bool)> = u
+        .nodes()
+        .iter()
+        .filter_map(|n| match &n.data {
+            AtfData::View { camera, active } => Some((camera, *active)),
+            _ => None,
+        })
+        .collect();
+    let chosen = views
+        .iter()
+        .find(|(_, a)| *a)
+        .or_else(|| views.first())
+        .map(|(c, _)| c.up);
+    match chosen {
+        Some(up) if up.y.abs() >= up.z.abs() => "Y",
+        _ => "Z",
+    }
+}
+
+fn f3(p: [f64; 3]) -> [f32; 3] {
+    p.map(|c| c as f32)
+}
+
+/// The `Mesh` prim of `mesh`, its points scaled by `scale`.
+fn mesh_prim(name: String, specifier: Specifier, mesh: &AtfMesh, scale: f64) -> Prim {
+    let mut p = Prim::def("Mesh", name);
+    p.specifier = specifier;
+    let pts: Vec<[f32; 3]> = mesh
+        .positions
+        .iter()
+        .map(|q| f3([q.x * scale, q.y * scale, q.z * scale]))
+        .collect();
+    let mut lo = [f32::MAX; 3];
+    let mut hi = [f32::MIN; 3];
+    for q in &pts {
+        for k in 0..3 {
+            lo[k] = lo[k].min(q[k]);
+            hi[k] = hi[k].max(q[k]);
+        }
+    }
+    p.attributes
+        .push(Attribute::uniform("doubleSided", Value::Bool(true)));
+    p.attributes
+        .push(Attribute::new("extent", Value::Float3Array(vec![lo, hi])));
+    p.attributes.push(Attribute::new(
+        "faceVertexCounts",
+        Value::IntArray(vec![3; mesh.triangles.len()]),
+    ));
+    p.attributes.push(Attribute::new(
+        "faceVertexIndices",
+        Value::IntArray(
+            mesh.triangles
+                .iter()
+                .flat_map(|t| t.iter().map(|&i| i as i32))
+                .collect(),
+        ),
+    ));
+    if !mesh.normals.is_empty() && mesh.normals.len() == mesh.positions.len() {
+        let mut a = Attribute::new(
+            "normals",
+            Value::Normal3fArray(mesh.normals.iter().map(|n| f3([n.x, n.y, n.z])).collect()),
+        );
+        a.interpolation = Some("vertex");
+        p.attributes.push(a);
+    }
+    p.attributes.push(Attribute::uniform(
+        "orientation",
+        Value::Token("rightHanded".into()),
+    ));
+    p.attributes
+        .push(Attribute::new("points", Value::Point3fArray(pts)));
+    if !mesh.uvs.is_empty() && mesh.uvs.len() == mesh.positions.len() {
+        let mut a = Attribute::new(
+            "primvars:st",
+            Value::TexCoord2fArray(
+                mesh.uvs
+                    .iter()
+                    .map(|t| [t[0] as f32, t[1] as f32])
+                    .collect(),
+            ),
+        );
+        a.interpolation = Some("vertex");
+        p.attributes.push(a);
+    }
+    p.attributes.push(Attribute::uniform(
+        "subdivisionScheme",
+        Value::Token("none".into()),
+    ));
+    p
+}
+
+/// The material of one render style: a `UsdPreviewSurface` shader named `Main` (index of
+/// refraction 1.5, clear-coat roughness 0.1, the diffuse colour, the opacity when the
+/// colour is not opaque) and, for a textured style, a `UsdUVTexture` reading `st`.
+fn material_prim(name: &str, path: &str, style: &RenderStyle) -> Prim {
+    let mut m = Prim::def("Material", name);
+    m.attributes.push(Attribute::connected(
+        "outputs:surface",
+        "token",
+        format!("{path}/Main.outputs:surface"),
+    ));
+    let mut sh = Prim::def("Shader", "Main");
+    sh.attributes.push(Attribute::uniform(
+        "info:id",
+        Value::Token("UsdPreviewSurface".into()),
+    ));
+    sh.attributes.push(Attribute::new(
+        "inputs:clearcoatRoughness",
+        Value::Float(0.1),
+    ));
+    let [r, g, b, a] = style.color.to_unit();
+    if style.texture.is_some() {
+        sh.attributes.push(Attribute::connected(
+            "inputs:diffuseColor",
+            "color3f",
+            format!("{path}/DiffuseTexture.outputs:rgb"),
+        ));
+    } else {
+        sh.attributes.push(Attribute::new(
+            "inputs:diffuseColor",
+            Value::Color3f(f3([r, g, b])),
+        ));
+    }
+    sh.attributes
+        .push(Attribute::new("inputs:ior", Value::Float(1.5)));
+    if style.color.a < 255 {
+        sh.attributes
+            .push(Attribute::new("inputs:opacity", Value::Float(a as f32)));
+    }
+    sh.attributes
+        .push(Attribute::declared("outputs:surface", "token"));
+    m.children.push(sh);
+    if let Some(tex) = &style.texture {
+        let mut t = Prim::def("Shader", "DiffuseTexture");
+        t.attributes.push(Attribute::uniform(
+            "info:id",
+            Value::Token("UsdUVTexture".into()),
+        ));
+        t.attributes.push(Attribute::new(
+            "inputs:file",
+            Value::Asset(texture_member(tex)),
+        ));
+        t.attributes.push(Attribute::connected(
+            "inputs:st",
+            "float2",
+            format!("{path}/PrimvarReader.outputs:result"),
+        ));
+        t.attributes.push(Attribute::new(
+            "inputs:wrapS",
+            Value::Token("repeat".into()),
+        ));
+        t.attributes.push(Attribute::new(
+            "inputs:wrapT",
+            Value::Token("repeat".into()),
+        ));
+        t.attributes
+            .push(Attribute::declared("outputs:rgb", "float3"));
+        m.children.push(t);
+        let mut rd = Prim::def("Shader", "PrimvarReader");
+        rd.attributes.push(Attribute::uniform(
+            "info:id",
+            Value::Token("UsdPrimvarReader_float2".into()),
+        ));
+        rd.attributes
+            .push(Attribute::new("inputs:varname", Value::Token("st".into())));
+        rd.attributes
+            .push(Attribute::declared("outputs:result", "float2"));
+        m.children.push(rd);
+    }
+    m
+}
+
+/// The package-relative path a texture file is stored under.
+#[must_use]
+pub fn texture_member(file: &str) -> String {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    format!("textures/{name}")
+}
+
+/// The render style of an item, when it has one.
+fn item_style<'a>(u: &'a Universe, it: &MeshItem) -> Option<(&'a str, &'a RenderStyle)> {
+    let id = it.style?;
+    match &u.node(id).data {
+        AtfData::RenderStyle(r) => Some((u.node(id).name.as_str(), r)),
+        _ => None,
+    }
+}
+
+fn usd_matrix(m: &Matrix4, scale: f64) -> [[f64; 4]; 4] {
+    // Column-vector cells to USD's row-vector layout, translation scaled to the unit.
+    let mut out = [[0.0; 4]; 4];
+    for (r, row) in out.iter_mut().enumerate() {
+        for (c, cell) in row.iter_mut().enumerate() {
+            *cell = m.m[c][r];
+        }
+    }
+    for cell in &mut out[3][..3] {
+        *cell *= scale;
+    }
+    out
+}
+
+/// The stage of a run. The root `Xform` is named after the file stem and is the default
+/// prim; `metersPerUnit` follows `unit` and the points are written in it; the up axis
+/// comes from the view data.
+///
+/// A source whose root is a single part gets an `Xform` of kind `component` for the part
+/// with its meshes in it. Anything else is flattened: one `MeshInstance` `Xform` per body
+/// under the root, carrying the body's world placement and referencing a top-level
+/// prototype `MeshPrimDef` (an abstract `Xform`) whose `Mesh` child, named after the body,
+/// holds the mesh in the body's own coordinates.
+///
+/// Materials live under the root, named after the render style (unique with `_n`), or
+/// `RGBMaterial_R_G_B_A` for an unnamed style.
+#[must_use]
+pub fn build_stage(u: &Universe, items: &[MeshItem], stem: &str, unit: AtfUnit) -> Layer {
+    let scale = super::mesh::cm_to(unit);
+    let root_name = prim_name(stem);
+    let mut root = Prim::def("Xform", root_name.clone());
+    let mut root_names = Names::default();
+    let mut top_names = Names::default();
+    top_names.take(&root_name);
+    // One material per distinct style node.
+    let mut materials: Vec<(NodeId, String)> = Vec::new();
+    let mut material_prims = Vec::new();
+    for it in items {
+        let Some((sname, style)) = item_style(u, it) else {
+            continue;
+        };
+        let id = it.style.unwrap_or_default();
+        if materials.iter().any(|(s, _)| *s == id) {
+            continue;
+        }
+        let base = if sname.is_empty() {
+            let c = style.color;
+            format!("RGBMaterial_{}_{}_{}_{}", c.r, c.g, c.b, c.a)
+        } else {
+            prim_name(sname)
+        };
+        let name = root_names.take(&base);
+        let path = format!("/{root_name}/{name}");
+        material_prims.push(material_prim(&name, &path, style));
+        materials.push((id, path));
+    }
+    let binding = |p: &mut Prim, it: &MeshItem| {
+        if let Some((_, path)) = materials.iter().find(|(s, _)| Some(*s) == it.style) {
+            p.api_schemas.push("MaterialBindingAPI");
+            p.relationships
+                .push(("material:binding".into(), path.clone()));
+        }
+    };
+    let mut top = Vec::new();
+    let root_node = u.node(u.root());
+    if matches!(root_node.data, AtfData::Part { .. }) {
+        let mut part = Prim::def("Xform", root_names.take(&prim_name(&root_node.name)));
+        part.kind = Some("component");
+        let mut names = Names::default();
+        for it in items {
+            let mut m = mesh_prim(
+                names.take(&prim_name(&it.name)),
+                Specifier::Def,
+                &it.mesh,
+                scale,
+            );
+            binding(&mut m, it);
+            part.children.push(m);
+        }
+        root.children.push(part);
+    } else {
+        for it in items {
+            let local = it
+                .world
+                .inverse()
+                .map_or_else(|_| it.mesh.clone(), |inv| it.mesh.transformed(&inv));
+            let proto_name = top_names.take("MeshPrimDef");
+            let mut proto = Prim::def("Xform", proto_name.clone());
+            proto.specifier = Specifier::Class;
+            let mut m = mesh_prim(prim_name(&it.name), Specifier::Def, &local, scale);
+            binding(&mut m, it);
+            proto.children.push(m);
+            top.push(proto);
+            let proto = proto_name;
+            let mut inst = Prim::def("Xform", root_names.take("MeshInstance"));
+            inst.references.push(format!("/{proto}"));
+            inst.attributes.push(Attribute::new(
+                "xformOp:transform",
+                Value::Matrix4d(usd_matrix(&it.world, scale)),
+            ));
+            inst.attributes.push(Attribute::uniform(
+                "xformOpOrder",
+                Value::TokenArray(vec!["xformOp:transform".into()]),
+            ));
+            root.children.push(inst);
+        }
+    }
+    root.children.extend(material_prims);
+    let mut prims = vec![root];
+    prims.extend(top);
+    Layer {
+        default_prim: root_name,
+        meters_per_unit: unit.meters_per_unit(),
+        up_axis: up_axis(u),
+        prims,
+    }
+}
+
+fn usda_string(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            _ => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn tuple<T: std::fmt::Display>(v: &[T]) -> String {
+    let parts: Vec<String> = v.iter().map(ToString::to_string).collect();
+    format!("({})", parts.join(", "))
+}
+
+fn usda_value(v: &Value) -> String {
+    let list = |items: Vec<String>| format!("[{}]", items.join(", "));
+    match v {
+        Value::Token(t) => usda_string(t),
+        Value::Asset(a) => format!("@{a}@"),
+        Value::Bool(b) => b.to_string(),
+        Value::Float(f) => f.to_string(),
+        Value::Double(d) => d.to_string(),
+        Value::Color3f(c) => tuple(c),
+        Value::IntArray(a) => list(a.iter().map(ToString::to_string).collect()),
+        Value::Float3Array(a) | Value::Point3fArray(a) | Value::Normal3fArray(a) => {
+            list(a.iter().map(|p| tuple(p)).collect())
+        }
+        Value::TexCoord2fArray(a) => list(a.iter().map(|p| tuple(p)).collect()),
+        Value::TokenArray(a) => list(a.iter().map(|t| usda_string(t)).collect()),
+        Value::Matrix4d(m) => tuple(&m.iter().map(|r| tuple(r)).collect::<Vec<_>>()),
+    }
+}
+
+fn write_prim(s: &mut String, p: &Prim, depth: usize, parent: &str) {
+    let ind = "    ".repeat(depth);
+    let spec = match p.specifier {
+        Specifier::Def => "def",
+        Specifier::Class => "class",
+    };
+    let _ = write!(s, "{ind}{spec} {} \"{}\"", p.type_name, p.name);
+    let mut meta = Vec::new();
+    if let Some(k) = p.kind {
+        meta.push(format!("kind = \"{k}\""));
+    }
+    if !p.api_schemas.is_empty() {
+        let l: Vec<String> = p.api_schemas.iter().map(|a| format!("\"{a}\"")).collect();
+        meta.push(format!("prepend apiSchemas = [{}]", l.join(", ")));
+    }
+    if !p.references.is_empty() {
+        let l: Vec<String> = p.references.iter().map(|r| format!("<{r}>")).collect();
+        meta.push(format!("prepend references = [{}]", l.join(", ")));
+    }
+    if meta.is_empty() {
+        s.push('\n');
+    } else {
+        let _ = write!(s, "\n{ind}(\n");
+        for m in meta {
+            let _ = writeln!(s, "{ind}    {m}");
+        }
+        let _ = writeln!(s, "{ind})");
+    }
+    let _ = writeln!(s, "{ind}{{");
+    let path = format!("{parent}/{}", p.name);
+    for a in &p.attributes {
+        let var = if a.uniform { "uniform " } else { "" };
+        let _ = write!(s, "{ind}    {var}{} {}", a.type_name, a.name);
+        if let Some(c) = &a.connection {
+            let _ = write!(s, ".connect = <{c}>");
+        } else if let Some(v) = &a.value {
+            let _ = write!(s, " = {}", usda_value(v));
+        }
+        if let Some(i) = a.interpolation {
+            let _ = write!(s, " (\n{ind}        interpolation = \"{i}\"\n{ind}    )");
+        }
+        s.push('\n');
+    }
+    for (name, target) in &p.relationships {
+        let _ = writeln!(s, "{ind}    rel {name} = <{target}>");
+    }
+    for c in &p.children {
+        s.push('\n');
+        write_prim(s, c, depth + 1, &path);
+    }
+    let _ = writeln!(s, "{ind}}}");
+}
+
+/// The layer as USDA text.
+#[must_use]
+pub fn write_usda(layer: &Layer) -> String {
+    let mut s = String::from("#usda 1.0\n(\n");
+    let _ = writeln!(s, "    defaultPrim = {}", usda_string(&layer.default_prim));
+    let _ = writeln!(s, "    metersPerUnit = {}", layer.meters_per_unit);
+    let _ = writeln!(s, "    upAxis = \"{}\"\n)", layer.up_axis);
+    for p in &layer.prims {
+        s.push('\n');
+        write_prim(&mut s, p, 0, "");
+    }
     s
 }
 
@@ -323,18 +838,40 @@ impl Consumer for UsdConsumer {
         ConsumptionReturn::Release
     }
 
-    fn end_process(&mut self, u: &Universe, _e: &mut EventManager) -> Result<()> {
+    fn end_process(&mut self, u: &Universe, events: &mut EventManager) -> Result<()> {
         let items = std::mem::take(&mut self.collector.items);
-        let stage = write_usda(&items, &u.file.name, self.unit(u));
+        let stem = self
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "model".into());
+        let layer = build_stage(u, &items, &stem, self.unit(u));
+        let stage = write_usda(&layer);
         let bytes = match format_for(&self.path)? {
             UsdFormat::Usdz => {
-                let stem = self
-                    .path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "model".into());
                 let root = format!("{stem}.usda");
-                package_usdz(&[(root.as_str(), stage.as_bytes())])
+                let mut members: Vec<(String, Vec<u8>)> = vec![(root, stage.into_bytes())];
+                // The texture files of the styles in use travel inside the package.
+                let mut seen = Vec::new();
+                for it in &items {
+                    let Some((_, style)) = item_style(u, it) else {
+                        continue;
+                    };
+                    let Some(tex) = &style.texture else { continue };
+                    if seen.contains(tex) {
+                        continue;
+                    }
+                    seen.push(tex.clone());
+                    match std::fs::read(tex) {
+                        Ok(data) => members.push((texture_member(tex), data)),
+                        Err(e) => events.warning(format!("texture {tex} could not be read: {e}")),
+                    }
+                }
+                let refs: Vec<(&str, &[u8])> = members
+                    .iter()
+                    .map(|(n, d)| (n.as_str(), d.as_slice()))
+                    .collect();
+                package_usdz(&refs)
             }
             UsdFormat::Usda | UsdFormat::Usd => stage.into_bytes(),
             UsdFormat::Usdc => {
@@ -353,8 +890,10 @@ impl Consumer for UsdConsumer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::atf::model::AtfMesh;
-    use cw_math::Point3;
+    use crate::atf::filter::ProcessorOptions;
+    use crate::atf::model::{AtfNode, Rgba};
+    use crate::atf::processor::{HostProductInfo, Producer, TranslationProcessor};
+    use cw_math::{Point3, Vector3};
 
     #[test]
     fn suffixes_and_path_checks() {
@@ -384,42 +923,170 @@ mod tests {
         assert_eq!(prim_name("1x"), "_1x");
     }
 
-    #[test]
-    fn stage_and_aligned_package() {
-        let item = MeshItem {
-            name: "Body1".into(),
-            instance_names: vec![],
-            node: 0,
-            world: cw_math::Matrix4::IDENTITY,
-            style: None,
-            mesh: AtfMesh {
-                positions: vec![
-                    Point3::new(0.0, 0.0, 0.0),
-                    Point3::new(1.0, 0.0, 0.0),
-                    Point3::new(0.0, 1.0, 0.0),
-                ],
-                triangles: vec![[0, 1, 2]],
-                ..AtfMesh::default()
-            },
-            color: Some(Rgba {
-                r: 255,
-                g: 0,
-                b: 0,
-                a: 255,
+    fn tri() -> AtfMesh {
+        AtfMesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+            ],
+            normals: vec![Vector3::new(0.0, 0.0, 1.0); 3],
+            triangles: vec![[0, 1, 2]],
+            ..AtfMesh::default()
+        }
+    }
+
+    fn style(u: &mut Universe, name: &str, a: u8) -> NodeId {
+        u.add(AtfNode::new(
+            name,
+            AtfData::RenderStyle(RenderStyle {
+                color: Rgba {
+                    r: 255,
+                    g: 0,
+                    b: 0,
+                    a,
+                },
+                texture: None,
             }),
-        };
-        let s = write_usda(&[item], "My Design", AtfUnit::Centimeter);
-        assert!(s.starts_with("#usda 1.0\n"));
-        assert!(
-            s.contains("defaultPrim = \"My_Design\"")
-                && s.contains("upAxis = \"Z\"")
-                && s.contains("metersPerUnit = 0.01")
+        ))
+    }
+
+    struct Once(Option<Universe>);
+    impl Producer for Once {
+        fn load_universe(&mut self, _: &mut EventManager) -> Result<Universe> {
+            self.0.take().ok_or_else(|| TranslatorError::failed("once"))
+        }
+    }
+
+    fn run(u: Universe, path: &Path) {
+        let mut c = UsdConsumer::new(path, UsdConsumerOptions::default()).unwrap();
+        let mut p = Once(Some(u));
+        let mut proc = TranslationProcessor::new(
+            HostProductInfo::new("t"),
+            &mut p,
+            &mut c,
+            ProcessorOptions::default(),
         );
-        assert!(s.contains("int[] faceVertexIndices = [0, 1, 2]"));
-        assert!(s.contains("rel material:binding = </My_Design/Materials/Color_FF0000>"));
-        assert!(s.contains("info:id = \"UsdPreviewSurface\""));
+        assert!(proc.process());
+    }
+
+    #[test]
+    fn single_part_stage() {
+        let mut u = Universe::new("Doc", Some(AtfUnit::Millimeter), false);
+        let s = style(&mut u, "Paint - Red", 128);
+        let mut body = AtfNode::new("Body 1", AtfData::PolygonMesh(tri()));
+        body.style = Some(s);
+        u.add_child(u.root(), body);
+        u.add_child(
+            u.root(),
+            AtfNode::new("Body 1", AtfData::PolygonMesh(tri())),
+        );
+        let dir = std::env::temp_dir().join(format!("cw-usd-a-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("my part.usda");
+        run(u, &path);
+        let s = std::fs::read_to_string(&path).unwrap();
+        assert!(s.starts_with("#usda 1.0\n(\n    defaultPrim = \"my_part\"\n"));
+        assert!(s.contains("metersPerUnit = 0.001") && s.contains("upAxis = \"Z\""));
+        assert!(s.contains("def Xform \"Doc\"\n    (\n        kind = \"component\"\n    )"));
+        assert!(s.contains("def Mesh \"Body_1\"") && s.contains("def Mesh \"Body_1_1\""));
+        // 1 cm written as 10 mm.
+        assert!(s.contains("point3f[] points = [(0, 0, 0), (10, 0, 0), (0, 10, 0)]"));
+        assert!(s.contains("float3[] extent = [(0, 0, 0), (10, 10, 0)]"));
+        assert!(s.contains("normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1)] (\n                interpolation = \"vertex\""));
+        assert!(s.contains("rel material:binding = </my_part/Paint___Red>"));
+        assert!(s.contains(
+            "token outputs:surface.connect = </my_part/Paint___Red/Main.outputs:surface>"
+        ));
+        assert!(
+            s.contains("float inputs:ior = 1.5")
+                && s.contains("float inputs:clearcoatRoughness = 0.1")
+        );
+        assert!(s.contains("color3f inputs:diffuseColor = (1, 0, 0)"));
+        assert!(s.contains("float inputs:opacity = 0.5019608"));
+        assert!(s.contains("uniform bool doubleSided = true"));
+        assert!(s.contains("uniform token orientation = \"rightHanded\""));
+        assert_eq!(
+            s.matches("prepend apiSchemas = [\"MaterialBindingAPI\"]")
+                .count(),
+            1
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn assembly_is_flattened_to_instances_of_prototypes() {
+        let mut u = Universe::new("Asm", Some(AtfUnit::Centimeter), true);
+        let part = u.add(AtfNode::new("P", AtfData::Part { children: vec![] }));
+        let s = style(&mut u, "", 255);
+        let mut body = AtfNode::new("B", AtfData::PolygonMesh(tri()));
+        body.style = Some(s);
+        u.add_child(part, body);
+        for x in [5.0, 7.0] {
+            let mut m = Matrix4::IDENTITY;
+            m.m[0][3] = x;
+            u.add_child(
+                u.root(),
+                AtfNode::new(
+                    "i",
+                    AtfData::Instance {
+                        target: part,
+                        transform: m,
+                    },
+                ),
+            );
+        }
+        let up = Camera {
+            eye: Point3::new(0.0, 0.0, 10.0),
+            target: Point3::new(0.0, 0.0, 0.0),
+            up: Vector3::new(0.0, 1.0, 0.0),
+            perspective: false,
+            field_of_view: 0.5,
+        };
+        u.add_child(
+            u.root(),
+            AtfNode::new(
+                "v",
+                AtfData::View {
+                    camera: up,
+                    active: true,
+                },
+            ),
+        );
+        let dir = std::env::temp_dir().join(format!("cw-usd-b-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.usdz");
+        run(u, &path);
+        let pkg = std::fs::read(&path).unwrap();
+        let z = cw_zip::ZipArchive::new(&pkg).unwrap();
+        let first = &z.entries()[0];
+        assert_eq!(first.name(), Some("a.usda"));
+        let raw = z.raw_data(first).unwrap();
+        assert_eq!((raw.as_ptr() as usize - pkg.as_ptr() as usize) % 64, 0);
+        let s = String::from_utf8(z.read(first).unwrap().into_owned()).unwrap();
+        assert!(s.contains("upAxis = \"Y\"") && s.contains("metersPerUnit = 0.01"));
+        assert!(s.contains(
+            "def Xform \"MeshInstance\"\n    (\n        prepend references = [</MeshPrimDef>]"
+        ));
+        assert!(s.contains("prepend references = [</MeshPrimDef_1>]"));
+        assert!(s.contains("def Xform \"MeshInstance_1\""));
+        assert!(s.contains(
+            "matrix4d xformOp:transform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (7, 0, 0, 1))"
+        ));
+        assert!(s.contains("uniform token[] xformOpOrder = [\"xformOp:transform\"]"));
+        // The prototypes hold the body in its own coordinates.
+        assert!(s.contains("\nclass Xform \"MeshPrimDef\"\n{\n\n    def Mesh \"B\"\n"));
+        assert!(s.contains("\nclass Xform \"MeshPrimDef_1\"\n"));
+        assert!(s.contains("point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]"));
+        assert!(s.contains("def Material \"RGBMaterial_255_0_0_255\""));
+        assert!(!s.contains("inputs:opacity"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn aligned_package() {
         let data = b"abc".to_vec();
-        let pkg = package_usdz(&[("model.usda", s.as_bytes()), ("tex/a.png", &data)]);
+        let pkg = package_usdz(&[("model.usda", b"#usda 1.0\n"), ("tex/a.png", &data)]);
         let z = cw_zip::ZipArchive::new(&pkg).unwrap();
         assert_eq!(z.len(), 2);
         for e in z.entries() {
