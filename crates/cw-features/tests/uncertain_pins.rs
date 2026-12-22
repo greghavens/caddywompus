@@ -406,18 +406,55 @@ fn unique_name_uuid_fallback_shape() {
     assert_ne!(unique_name("Extrude1", &taken), name);
 }
 
-/// CF-12: fresh parameters carry the placeholder expression "0".
+/// A fresh feature's parameters carry the input values: an expression exactly as typed, a
+/// real written in the document's display units with the display precision.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn initial_param_expression_placeholder() {
     let mut c = Component::new();
-    let f = c.add_feature(FeatureClass::Extrude);
+    c.set_document_units(cw_units::UnitSystem::MillimeterGram);
+    let profile = c.add_profile(circle_geometry());
+    let mut input = ExtrudeFeatures::new(&c)
+        .create_input(Some(profile), FeatureOperations::NewBodyFeatureOperation)
+        .unwrap();
+    input
+        .set_one_side_extent(
+            Some(ExtentDefinition::create_distance(Some(ValueInput::Real(-2.0))).unwrap()),
+            ExtentDirection::Positive,
+            Some(ValueInput::Real(0.0)),
+        )
+        .unwrap();
+    let f = ExtrudeFeatures::add(&mut c, &input).unwrap();
     let ctx = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
-    for pid in c.feature(f).unwrap().parameters() {
-        let p: &ModelParameter = c.param(*pid).unwrap();
-        assert_eq!(p.expression(), "0");
-        assert_eq!(p.value(&ctx).unwrap(), 0.0);
-    }
+    let params = c.feature(f).unwrap().parameters().to_vec();
+    let distance: &ModelParameter = c.param(params[0]).unwrap();
+    assert_eq!(distance.expression(), "-20.00 mm");
+    assert!((distance.value(&ctx).unwrap() + 2.0).abs() < 1e-12);
+    assert_eq!(c.param(params[1]).unwrap().expression(), "0.0 deg");
+    // 2.54 cm reads 25.40 mm.
+    assert_eq!(
+        c.value_expression("AlongDistance", &ValueInput::Real(2.54)),
+        "25.40 mm"
+    );
+    // A typed expression is kept verbatim.
+    let profile = c.add_profile(circle_geometry());
+    let mut typed = ExtrudeFeatures::new(&c)
+        .create_input(Some(profile), FeatureOperations::NewBodyFeatureOperation)
+        .unwrap();
+    typed
+        .set_one_side_extent(
+            Some(
+                ExtentDefinition::create_distance(Some(ValueInput::Expression(
+                    "30 mm".to_owned(),
+                )))
+                .unwrap(),
+            ),
+            ExtentDirection::Positive,
+            Some(ValueInput::Real(0.0)),
+        )
+        .unwrap();
+    let g = ExtrudeFeatures::add(&mut c, &typed).unwrap();
+    let first = c.feature(g).unwrap().parameters()[0];
+    assert_eq!(c.param(first).unwrap().expression(), "30 mm");
 }
 
 /// The to-entity side flag means "side two": the side-one definition reads `Side1Offset`,
