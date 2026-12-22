@@ -38,7 +38,7 @@ fn legacy_magic_format_and_markers() {
 /// the corpus evidence is separate — the recovered 229.10 members store 100.0 (history
 /// bodies) and 10.0 (ordinary ones), where the crate's rule gives 30.0 for that kernel.
 #[test]
-#[ignore = "settled with divergence — re-checked 2026-12-22: the true units value is the kernel minor version × 10.0 for history bodies (samples by kernel 229.10 store 100.0, the crate rule says 30.0) and 10.0 for ordinary bodies; the 227.2.x→20.0/else-30.0 rule is a coarse approximation that only holds for 226.x/227.x-era kernels, pin stands"]
+#[ignore = "settled with divergence — re-checked 2026-12-22: corpus-scoped evidence: the recovered 229.10 members store 100.0 in history bodies and 10.0 in ordinary bodies, while the crate's rule (227.2.x→20.0, else→30.0) gives 30.0 for that kernel; the units relationship is registry-backed and not observed across kernels, pin stands"]
 fn history_units_value() {
     assert_eq!(history_units(b"ASM 227.2.0.65535 NT"), 20.0);
     assert_eq!(history_units(b"ASM 227.3.1.65535 NT"), 30.0);
@@ -65,8 +65,8 @@ fn history_index_space() {
 /// Compare: save a body with the current build and inspect the file-format revision the writer
 /// puts in the header flags. The writer stores `FUSION_FORMAT_REVISION` (2) in flags bits 1-7;
 /// every recovered ground-truth member (kernel 229.10) carries revision 1, and the native
-/// kernel writes its own save-file-format version there — a value computed from the writing
-/// kernel's packed save version (the arithmetic is in the registry; UNCERTAIN item 6). This
+/// kernel writes its own save-file-format version there — a value computed at save time (the
+/// computation, its input and the arithmetic are in the registry; UNCERTAIN item 6). This
 /// pin records the current contract: the revision lands in bits 1-7 of flags and is
 /// independent of the history bit.
 #[test]

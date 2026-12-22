@@ -23,11 +23,11 @@ against Fusion.
    where the current magics use `ASM`. No sample uses it. Isolated in
    `format::LEGACY_FORMAT` and `record::marker_word`; test `legacy_magic_format_and_markers`.
    RESOLVED: the legacy magic is read as 4-byte little-endian integers, matching
-   `LEGACY_FORMAT` (the native endian override is recorded in the registry). The kernel's
-   marker getters use the `ACIS` word (`End-of-ACIS-data`, `Begin-of-ACIS-History-Data`,
-   `End-of-ACIS-History-Section`) or the `ASM` word (the getter sites, the selection rule and
-   which side of the branch the legacy magic falls on are in the registry).
-   `marker_word` returns the `ACIS` word for the legacy magic. The test is active.
+   `LEGACY_FORMAT` (the native legacy handling is recorded in the registry). The kernel's
+   markers use the `ACIS` word (`End-of-ACIS-data`, `Begin-of-ACIS-History-Data`,
+   `End-of-ACIS-History-Section`) or the `ASM` word (the native marker sites and the
+   selection rule are in the registry). `marker_word` returns the `ACIS` word for the
+   legacy magic. The test is active.
 3. **Units value of history bodies.** For new headers the crate's writer stores 10.0
    (millimetres per centimetre) for bodies without history, and 20.0 or 30.0 for bodies with
    history under the rule `Header::fusion` uses: 20.0 for kernel version `ASM 227.2.x`, 30.0
@@ -49,13 +49,12 @@ against Fusion.
    RESOLVED WITH DIVERGENCE: the native writer emits tag 7 (1-byte length), tag 8 (2-byte
    length) and tag 9 (stream-width length); the reader's accepted-tag dispatch and rejection
    rule, and the 0x12 classification — the native selection, rejection and classification
-   sites, with the writer's exact cutoffs and the reader's accepted-tag set, are in the
-   registry.
+   sites are in the registry, together with the writer's exact cutoffs and the reader's
+   accepted-tag set.
    The crate diverges three ways: its long form is tag 0x12 + u32 length, a different tag
    from the kernel's tag-9 string form; its thresholds are ≤255/≤65,535 rather than the
-   native cutoffs, so the disagreement ranges fall in different forms; and its reader returns
-   `UnknownTag(9)` for the native tag-9 form. Pin stays ignored with the settled divergence
-   recorded.
+   native cutoffs (in the registry); and its reader returns `UnknownTag(9)` for the native
+   tag-9 form. Pin stays ignored with the settled divergence recorded.
 5. **Index space of history records.** Records between the history markers are numbered from 0
    on their own; the records after the history section continue the numbering of those before
    it. In the recovered samples, pointers in entity records stay below the number of entity
@@ -83,10 +82,10 @@ against Fusion.
    accepts -1 or an index below `next_entity`. The test is active.
  6. **Format revision written by new headers.** `Header::fusion` stores
    `FUSION_FORMAT_REVISION` — currently 2 — in flags bits 1-7 of every new header. The kernel
-   stores its own save-file-format version there instead: a value the writer computes from
-   its packed save version (the arithmetic, the flags-field and fourth-header-int placement,
-   and the reader's use of the revision — the write-site sequencing, flags construction and
-   call sites are in the registry).
+   stores its own save-file-format version there instead: a value the writer computes at save
+   time (the computation and its input, the flags-field and fourth-header-int placement, and
+   the reader's use of the revision — the write-site sequencing, flags construction and call
+   sites are in the registry).
    All 10
    recovered members (kernel 229.10) carry revision 1, contradicting the constant. Isolated in
    `header::FUSION_FORMAT_REVISION`; test `writer_revision_contract`.
