@@ -917,6 +917,56 @@ pub fn require_enum<T>(value: Option<T>) -> DrawingResult<T> {
     value.ok_or_else(rejected_value)
 }
 
+/// Characters automatic sheet names replace with `_`.
+pub const SHEET_NAME_REPLACED: &[char] = &[
+    '<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', ',', '=', '\'',
+];
+
+/// The name a generated sheet starts from, made of a design or occurrence name: everything
+/// before the first colon, each of [`SHEET_NAME_REPLACED`] turned into `_`, surrounding
+/// whitespace trimmed; nothing left gives `____`.
+#[must_use]
+pub fn automatic_sheet_name(raw: &str) -> String {
+    let head = raw.split(':').next().unwrap_or_default();
+    let replaced: String = head
+        .chars()
+        .map(|c| {
+            if SHEET_NAME_REPLACED.contains(&c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = replaced.trim();
+    if trimmed.is_empty() {
+        "____".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+impl Drawing {
+    /// [`automatic_sheet_name`] made unique among the other sheets (`except` is the sheet
+    /// being named): a taken name (any letter case) gets `_2`, `_3`, ... appended.
+    #[must_use]
+    pub fn unique_automatic_sheet_name(&self, raw: &str, except: Option<SheetId>) -> String {
+        let base = automatic_sheet_name(raw);
+        let taken = |n: &str| {
+            self.sheets
+                .iter()
+                .any(|s| Some(s.id) != except && names_equal_ignoring_case(&s.name, n))
+        };
+        if !taken(&base) {
+            return base;
+        }
+        (2u64..)
+            .map(|k| format!("{base}_{k}"))
+            .find(|n| !taken(n))
+            .unwrap_or(base)
+    }
+}
+
 /// The number a sheet name takes among default names: `Sheet` (any letter case) followed by
 /// an integer.
 fn sheet_number(name: &str) -> Option<u64> {
