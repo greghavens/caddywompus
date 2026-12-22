@@ -5,8 +5,8 @@
 //! The [`FlangeFeatures`] collection owns the three factories (§6.1) and `add`; the input
 //! objects are plain value objects (a factory that fails returns an error [`Result`]
 //! carrying its message and code, and logs them as the last error). The created
-//! [`FlangeFeature`] keeps the input snapshot; Fusion's ModelParameters (U-4, U-30) are
-//! not modeled here — parameter naming is registered in `UNCERTAIN.md`.
+//! [`FlangeFeature`] keeps the input snapshot, and its values live in the design's model
+//! parameters (`distance`, `angle`, the edge widths and the override values).
 //!
 //! Base and contour flanges create a new sheet-metal body and take their values from the
 //! component's active rule; with no active rule both creations succeed (§22.1). The
@@ -506,11 +506,10 @@ impl ContourFlangeInput {
 /// independent distances; two-offsets: offsets from the edge ends).
 ///
 /// `isTemporary` (§1.6) is true while the definition is attached to an input; on a created
-/// feature the `xxxValue` accessors read null and the read-only `xxx` (ModelParameter)
-/// side becomes valid. The crate cannot construct ModelParameters outside `cw-features`,
-/// so the feature-side getters read the stored value (as in `overrides`). The feature-side
-/// `xxxValue` setter messages are modeled after the override messages and are
-/// registered in UNCERTAIN SM-23.
+/// feature the `xxxValue` accessors read null and the `xxxValue` setters are refused
+/// (code 3). A created feature's width values are its model parameters
+/// ([`FlangeFeature::edge_width`], [`FlangeFeature::edge_distances`],
+/// [`FlangeFeature::edge_offsets`]).
 #[derive(Clone, Debug)]
 pub struct FlangeEdgeDefinition {
     edge: EdgeRef,
@@ -649,17 +648,6 @@ impl FlangeEdgeDefinition {
             self.second = Some(value);
             Ok(true)
         })
-    }
-
-    /// The stored value regardless of context (the feature-side ModelParameter read;
-    /// UNCERTAIN SM-23).
-    #[must_use]
-    pub fn value(&self) -> Option<&ValueInput> {
-        match self.width {
-            FlangeWidthTypes::Symmetric => self.width_value.as_ref(),
-            FlangeWidthTypes::TwoSided | FlangeWidthTypes::TwoOffsets => self.first.as_ref(),
-            FlangeWidthTypes::FullEdge => None,
-        }
     }
 
     /// The created feature's copy of this definition (§1.6): `isTemporary` false.
@@ -1246,8 +1234,8 @@ struct FlangeShared {
 /// §6.6 FlangeFeature: the created feature — a handle onto the one record the collection
 /// keeps, so the handle `add` returned, `item`, `itemByName` and every clone see the same
 /// state, `changeFlangeType` included. It keeps its identity and its timeline position
-/// across `changeFlangeType` (expected, not stated). The snapshot is the input as added;
-/// Fusion's ModelParameters are not modeled (U-4, U-30 — UNCERTAIN SM-21).
+/// across `changeFlangeType`. The snapshot is the input as added; the values are the
+/// feature's model parameters, and the overrides are live views of the feature.
 #[derive(Clone, Debug)]
 pub struct FlangeFeature {
     record: Rc<RefCell<FlangeRecord>>,
@@ -2927,7 +2915,6 @@ mod tests {
         let def = &input.edge_definitions()[0];
         assert!(def.is_temporary());
         assert_eq!(def.width_value(), Some(&ValueInput::Real(1.5)));
-        assert_eq!(def.value(), Some(&ValueInput::Real(1.5)));
 
         let feature = features.add(FlangeFeatureInput::Edge(input)).unwrap();
         let FlangeFeatureInput::Edge(created) = feature.input() else {
@@ -2936,7 +2923,10 @@ mod tests {
         let mut def = created.edge_definitions()[0].clone();
         assert!(!def.is_temporary());
         assert!(def.width_value().is_none());
-        assert_eq!(def.value(), Some(&ValueInput::Real(1.5)));
+        // The width is the feature's parameter, written in millimetres.
+        let width = feature.edge_width(0).unwrap();
+        assert_eq!(width.expression().as_deref(), Some("15 mm"));
+        assert!((width.value().unwrap() - 1.5).abs() < 1e-12);
         let err = def.set_width_value(ValueInput::Real(2.0)).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), WIDTH_VALUE_MSG);
