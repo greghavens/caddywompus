@@ -192,6 +192,16 @@ and each has a test in `tests/uncertain.rs` marked
     -0.5) and -1 from version 5 on. The pin stays ignored.
 17. **Modulo** takes the sign of the dividend and is computed in internal units.
     `policy::modulo`; test `modulo_rules`.
+    RESOLVED WITH DIVERGENCE: the value half matches — modulo evaluates fmod on the two
+    operands' raw internal values with no operand unit conversion and the result carries an
+    empty unit, so `-7 % 3` is -1 (sign of the dividend) in both. The unit half diverges: the
+    modulo path unit-evaluates both operands and then requires them dimensionally equivalent,
+    with no adoption of a dimensionless operand's sibling unit (unlike the additive path, which
+    adopts it). So for `7 in % 2` the left operand is length and the right is dimensionless, the
+    equivalence requirement fails, unit evaluation fails, and the driver reports UnitsDontEval
+    (no value); cw's unify instead adopts `in` onto the bare `2` (2 in = 5.08 cm), giving
+    fmod(17.78, 5.08) = 2.54 = 1 in. The unitless-rescue path is not reached (it requires unit
+    evaluation to have succeeded with a unitless result). The pin stays ignored.
 18. **`max` / `min`** take one or more arguments; the result has the first dimensioned
     argument's unit. `policy::MIN_VARIADIC_ARGS`; test `max_min_arity_and_unit`.
     RESOLVED WITH DIVERGENCE: the native fold compares the first two children's raw evaluated
@@ -211,21 +221,30 @@ and each has a test in `tests/uncertain.rs` marked
     expected in mm is 5 mm), and a product of bare numbers takes it once (`2 * 3` is 6 mm).
     `policy::DIMENSIONLESS_RESULT_TAKES_EXPECTED_UNIT`; test
     `dimensionless_result_takes_expected_unit`.
-    RESOLVED IN PART, PIN STANDS: the native evaluate path checks the result's dimension against
-    the expected units and, when the result is unitless while the expected unit is not, a
-    unitless-rescue path assigns the expected units as the node's default unit (only when its
-    current default is unitless), turns on convert-to-default and re-evaluates, so a dimensionless
-    result takes the expected unit; a variable-node check gates the rescue and non-variable nodes
-    such as a product always take it. cw matches the mechanism — `2 * 3` is 6 mm and
-    `10 mm / 2 mm` is 5 mm — but the evaluateExpression API's exact return convention (expected
-    units vs internal units) is caller-injected and not derivable from the expression text, so
-    cw's internal-unit values (0.6 / 0.5) still need differential confirmation; the pin stands
-    ignored.
+    RESOLVED: the driver reaches a rescue branch exactly when unit evaluation succeeded, an
+    expected unit was given, the computed result is not equivalent to it, the expected unit is
+    dimensioned and the computed result is unitless. There it installs the expected unit as the
+    root's default unit, marks the root to convert to it, and re-runs unit evaluation; the root
+    then short-circuits to its default unit, the equivalence re-check passes and the result is
+    accepted. The value follows the same unit: the value-evaluation path checks the
+    convert-to-default-unit mark and, for a numeric result, converts the value in the node's
+    default unit — so `2 * 3` expected in mm is 6 mm read in mm = 0.6 cm internal, and
+    `10 mm / 2 mm` expected in mm is 5 mm = 0.5 cm. cw's root check applies the same policy
+    (apply_default pushes the unit to the bare literals, literal_value converts via the unit's
+    to_internal). The rescue's variable-node exclusion does not apply (the roots are a product
+    and a quotient). The test is active.
 21. **Unitless parameters next to dimensioned values** are read in the sibling's unit like a
     bare number (`n + 1 mm`). Compiler `unify`; test `unitless_parameter_next_to_length`.
 22. **Booleans and conditions.** Booleans act as 1 and 0 in arithmetic; a dimensionless number
     is a condition (non-zero is true). `policy::BOOLEANS_AS_NUMBERS`,
     `policy::NUMBERS_AS_CONDITIONS`; test `booleans_and_conditions`.
+    RESOLVED WITH DIVERGENCE: the condition half matches — a dimensionless number is a valid
+    condition, so `if(2; 1; 0)` is 1 in both. The arithmetic half diverges: the native additive
+    path rejects a boolean (type-2) left operand — and any operand pair that is not two numerics
+    — with a unit/type-mismatch error, and there is no coercion anywhere on that path, so
+    `true + 1` is an error in Fusion where cw's BOOLEANS_AS_NUMBERS reads it as 1 + 1 = 2. (A
+    boolean as a whole result IS converted to 0/1 by the value path, but that is the result
+    path, not an operand of `+`.) The pin stays ignored; one of its two assertions diverges.
 23. **Equality** of numbers is exact. `policy::values_equal`; test `exact_equality`.
     RESOLVED IN PART, PIN STANDS: numeric equality is version-gated. Below version 6 the
     comparison is exact IEEE equality, so `0.1 + 0.2 == 0.3` is false (0.0) — matching cw.

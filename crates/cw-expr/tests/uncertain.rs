@@ -173,9 +173,11 @@ fn rounding_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (settled divergence): the native modulo path unit-evaluates both operands and requires them dimensionally equivalent, with no adoption of a dimensionless operand's sibling unit (unlike the additive path), so 7 in % 2 fails unit evaluation and Fusion gives no value, where cw's unify adopts in onto the bare 2 (2 in = 5.08 cm) and returns fmod(17.78, 5.08) = 2.54 = 1 in; the value half matches: -7 % 3 = -1 in both (fmod on the raw internal values, sign of the dividend, empty result unit)"]
 fn modulo_rules() {
     // "-7 % 3" is -1 (sign of the dividend); "7 in % 2" is 1 in, computed in cm.
+    // Native modulo unit-evaluates both operands with no unit adoption, so the 7 in % 2 half
+    // fails there (no value) while cw returns 1 in (item 17); the dividend-sign half matches.
     assert_eq!(ev("-7 % 3", "").unwrap(), -1.0);
     close(ev("7 in % 2", "in").unwrap(), 2.54);
 }
@@ -198,7 +200,6 @@ fn random_form() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native evaluate checks the result dimension against the expected units and a unitless-rescue path assigns the expected units as the default unit of a dimensionless result and re-evaluates, so 2 * 3 is 6 mm and 10 mm / 2 mm is 5 mm; but the evaluateExpression return convention (expected vs internal units) is caller-injected, so cw's internal-unit values 0.6 / 0.5 still need differential confirmation"]
 fn dimensionless_result_takes_expected_unit() {
     // evaluateExpression("2 * 3", "mm") 0.6; ("10 mm / 2 mm", "mm") 0.5.
     close(ev("2 * 3", "mm").unwrap(), 0.6);
@@ -206,9 +207,11 @@ fn dimensionless_result_takes_expected_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (settled divergence): the native additive path dispatches on operand types (text+text and text+number concatenate, number+number adds) and rejects any other pair — including a boolean operand — with a unit/type-mismatch error, with no boolean-to-number coercion anywhere on that path, so true + 1 is an error in Fusion where cw reads the boolean as 1 and gives 2; a boolean as a whole result is converted to 0/1 by the value path, but that is the result path, not an operand of +; if(2; 1; 0) = 1 matches because a non-zero numeric condition picks the first branch"]
 fn booleans_and_conditions() {
     // "true + 1" is 2; "if(2; 1; 0)" is 1.
+    // Native rejects a boolean operand to addition (type error), so the true+1 half diverges;
+    // the numeric-condition if half matches (item 22).
     assert_eq!(ev("true + 1", "").unwrap(), 2.0);
     assert_eq!(ev("if(2; 1; 0)", "").unwrap(), 1.0);
 }
