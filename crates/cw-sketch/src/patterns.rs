@@ -34,7 +34,7 @@ use crate::entity::{
     CurveGeometry, EntityId, SketchCurve, SketchEntity, SketchLine, SketchPoint, SketchText,
 };
 use crate::error::SketchError;
-use crate::sketch::{Sketch, conic_nurbs};
+use crate::sketch::{Sketch, geometry_is_finite, transform_curve};
 
 /// §12.1: how the pattern's spacing is given. The reference stores one of the two per
 /// pattern (ExtentPatternDistanceType = 0, SpacingPatternDistanceType = 1); the crate
@@ -521,90 +521,43 @@ fn pattern_cells(
 
 /// Translate one entity by `delta` with fresh flags (the mirror precedent: copies get
 /// fresh flags — item 25) and no point references (§12.2: instance copies only — item 25).
-fn translate_entity(e: &SketchEntity, delta: Vector3) -> SketchEntity {
+/// The geometry goes through the sketch's own transform (conics are rebuilt from their moved
+/// defining points); a copy whose geometry leaves the finite range fails, so the caller can
+/// reject the pattern before any entity is created.
+fn translate_entity(e: &SketchEntity, delta: Vector3) -> Result<SketchEntity, SketchError> {
+    let out_of_range = SketchError::InvalidGeometry("pattern_out_of_range");
+    let m = Matrix4::from_translation(delta);
     match e {
-        SketchEntity::Point(p) => SketchEntity::Point(SketchPoint {
-            id: 0,
-            name: None,
-            point: p.point + delta,
-            is_fixed: false,
-            is_reference: false,
-            is_visible: true,
-            is_projected: false,
-        }),
+        SketchEntity::Point(p) => {
+            let point = p.point + delta;
+            if !(point.x.is_finite() && point.y.is_finite() && point.z.is_finite()) {
+                return Err(out_of_range);
+            }
+            Ok(SketchEntity::Point(SketchPoint {
+                id: 0,
+                name: None,
+                point,
+                is_fixed: false,
+                is_reference: false,
+                is_visible: true,
+                is_projected: false,
+            }))
+        }
         SketchEntity::Curve(c) => {
-            let geometry = match &c.curve {
-                CurveGeometry::Line(l) => {
-                    CurveGeometry::Line(SketchLine::new(l.start() + delta, l.end() + delta))
-                }
-                CurveGeometry::Arc(a) => {
-                    let mut a2 = *a;
-                    let _ = a2.transform_by(&Matrix4::from_translation(delta));
-                    CurveGeometry::Arc(a2)
-                }
-                CurveGeometry::Circle(cir) => {
-                    let mut cir2 = *cir;
-                    let _ = cir2.transform_by(&Matrix4::from_translation(delta));
-                    CurveGeometry::Circle(cir2)
-                }
-                CurveGeometry::Ellipse(el) => {
-                    let mut el2 = *el;
-                    let _ = el2.transform_by(&Matrix4::from_translation(delta));
-                    CurveGeometry::Ellipse(el2)
-                }
-                CurveGeometry::EllipticalArc(ea) => {
-                    let mut ea2 = *ea;
-                    let _ = ea2.transform_by(&Matrix4::from_translation(delta));
-                    CurveGeometry::EllipticalArc(ea2)
-                }
-                CurveGeometry::Conic {
-                    rho,
-                    control_points,
-                    ..
-                } => {
-                    // Rebuild the rational NURBS from the translated defining points with
-                    // the same rho (the §22.5 form, as in `mirror_entity`).
-                    let moved: Vec<Point3> = control_points.iter().map(|p| *p + delta).collect();
-                    CurveGeometry::Conic {
-                        nurbs: conic_nurbs(moved[0], moved[1], moved[2], *rho),
-                        rho: *rho,
-                        control_points: moved,
-                    }
-                }
-                CurveGeometry::ControlPointSpline {
-                    degree,
-                    control_points,
-                    knots,
-                } => CurveGeometry::ControlPointSpline {
-                    degree: *degree,
-                    control_points: control_points.iter().map(|p| *p + delta).collect(),
-                    knots: knots.clone(),
-                },
-                CurveGeometry::FittedSpline { degree, fit_points } => CurveGeometry::FittedSpline {
-                    degree: *degree,
-                    fit_points: fit_points.iter().map(|p| *p + delta).collect(),
-                },
-                CurveGeometry::FixedSpline {
-                    degree,
-                    control_points,
-                    knots,
-                    weights,
-                    fit_points,
-                } => CurveGeometry::FixedSpline {
-                    degree: *degree,
-                    control_points: control_points.iter().map(|p| *p + delta).collect(),
-                    knots: knots.clone(),
-                    // Weights are scalars per control point; translation moves the points,
-                    // the weights are unchanged.
-                    weights: weights.clone(),
-                    fit_points: fit_points.iter().map(|p| *p + delta).collect(),
-                },
-            };
-            SketchEntity::Curve(SketchCurve::fresh(0, c.kind, geometry, Vec::new()))
+            let geometry = transform_curve(&c.curve, &m).map_err(|_| out_of_range.clone())?;
+            if !geometry_is_finite(&geometry) {
+                return Err(out_of_range);
+            }
+            Ok(SketchEntity::Curve(SketchCurve::fresh(
+                0,
+                c.kind,
+                geometry,
+                Vec::new(),
+            )))
         }
         // Text is not a §12.1 pattern input (points and curves only); the variant is copied
         // unchanged for exhaustiveness, as in `mirror_entity`.
-        SketchEntity::Text(t) => SketchEntity::Text(SketchText {
+        SketchEntity::Text(t) => Ok(SketchEntity::Text(SketchText {
             id: 0,
             name: None,
             kind: t.kind,
@@ -614,7 +567,7 @@ fn translate_entity(e: &SketchEntity, delta: Vector3) -> SketchEntity {
             is_fixed: false,
             is_reference: false,
             is_visible: true,
-        }),
+        })),
     }
 }
 
