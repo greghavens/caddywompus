@@ -267,12 +267,13 @@ fn full_sphere_area_membership_and_range() {
     ] {
         assert!(eval.is_parameter_on_face(uv), "{uv:?}");
     }
+    // Latitude (u) spans the poles, longitude (v) a whole turn.
     let r = eval.parametric_range();
-    let u = eval.u_range();
-    assert!(close(u.end - u.start, 2.0 * PI));
-    assert!(close(r.min.x, u.start) && close(r.max.x, u.end), "{r:?}");
+    let v = eval.v_range();
+    assert!(close(v.end - v.start, 2.0 * PI));
+    assert!(close(r.min.y, v.start) && close(r.max.y, v.end), "{r:?}");
     assert!(
-        close(r.min.y, -PI / 2.0) && close(r.max.y, PI / 2.0),
+        close(r.min.x, -PI / 2.0) && close(r.max.x, PI / 2.0),
         "{r:?}"
     );
 }
@@ -303,7 +304,8 @@ fn cylinder_faces_area_and_side_membership() {
         .parameter_at_point(Point3::new(2.0, 0.0, 2.5))
         .expect("parameter");
     assert!(eval.is_parameter_on_face(on));
-    assert!(eval.is_parameter_on_face(Point2::new(on.x + 2.0 * PI, on.y)));
+    // The angle (v) wraps by whole turns.
+    assert!(eval.is_parameter_on_face(Point2::new(on.x, on.y + 2.0 * PI)));
     let above = eval
         .parameter_at_point(Point3::new(2.0, 0.0, 5.5))
         .expect("parameter");
@@ -373,11 +375,12 @@ fn hemisphere_area_membership_and_range() {
         .parameter_at_point(Point3::new(0.0, 1.0, 0.0))
         .expect("equator");
     assert!(eval.is_parameter_on_face(equator));
-    assert!(!eval.is_parameter_on_face(Point2::new(equator.x, equator.y - 0.1)));
+    // Latitude is the first parameter: just below the equator is off the face.
+    assert!(!eval.is_parameter_on_face(Point2::new(equator.x - 0.1, equator.y)));
     let r = eval.parametric_range();
-    let u = eval.u_range();
-    assert!(close(r.min.x, u.start) && close(r.max.x, u.end), "{r:?}");
-    assert!(close(r.min.y, 0.0) && close(r.max.y, PI / 2.0), "{r:?}");
+    let v = eval.v_range();
+    assert!(close(r.min.x, 0.0) && close(r.max.x, PI / 2.0), "{r:?}");
+    assert!(close(r.min.y, v.start) && close(r.max.y, v.end), "{r:?}");
 }
 
 #[test]
