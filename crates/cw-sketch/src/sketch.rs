@@ -1171,29 +1171,23 @@ impl Sketch {
         // Filter the unusable entries: null, foreign and unresolvable ids drop; every
         // resolvable entity moves (text included — §6.5: move is the supported way to move
         // and rotate text).
-        let mut edits: Vec<(EntityId, SketchEntity)> = Vec::new();
+        let mut edits: Vec<EntityId> = Vec::new();
         for entry in entities {
             let SketchEntityArg::Entity(id) = *entry else {
                 continue;
             };
-            if let Some(entity) = self.entity_by_id(id) {
-                edits.push((id, entity.clone()));
+            if self.entity_by_id(id).is_some() {
+                edits.push(id);
             }
         }
         if edits.is_empty() {
             return Err(SketchError::EditInput("nothing_left"));
         }
-        // Transform everything before any mutation: a degenerate transformed geometry
-        // fails the whole call atomically.
-        let mut moved: Vec<(EntityId, SketchEntity)> = Vec::with_capacity(edits.len());
-        for (id, entity) in edits {
-            moved.push((id, transform_entity(&entity, transform)?));
-        }
-        for (id, entity) in moved {
-            if let Some(index) = self.entity_index(id) {
-                self.entities[index] = entity;
-            }
-        }
+        // Plan everything before any mutation: the moved curves' defining points travel
+        // with them and the curves sharing those points stay attached; a degenerate result
+        // or an attachment that cannot follow fails the whole call atomically.
+        let plan = self.plan_transform(&edits, transform)?;
+        self.commit_plan(plan);
         Ok(())
     }
 
@@ -1327,17 +1321,11 @@ impl Sketch {
             return Err(SketchError::EditInput("nothing_left"));
         }
         // Uniform scale about the reference point: p ↦ center + s (p − center).
+        // The scaled curves' defining points scale with them and the curves sharing those
+        // points stay attached (planned in full, committed together).
         let m = scale_about_point(reference, scale_factor);
-        let mut moved: Vec<(EntityId, SketchEntity)> = Vec::with_capacity(targets.len());
-        for id in targets {
-            let index = self.entity_index(id).expect("resolved during validation");
-            moved.push((id, transform_entity(&self.entities[index], &m)?));
-        }
-        for (id, entity) in moved {
-            if let Some(index) = self.entity_index(id) {
-                self.entities[index] = entity;
-            }
-        }
+        let plan = self.plan_transform(&targets, &m)?;
+        self.commit_plan(plan);
         Ok(())
     }
 
@@ -2338,7 +2326,7 @@ fn scale_about_point(center: Point3, factor: f64) -> Matrix4 {
 /// conic. Text moves its placement: the transform composes in front of the stored placement
 /// matrix, and a placement plane's origin moves as a point and its normal as a vector
 /// (UNCERTAIN item 40 — Fusion's composition order is not recorded).
-fn transform_entity(e: &SketchEntity, m: &Matrix4) -> Result<SketchEntity, SketchError> {
+pub(crate) fn transform_entity(e: &SketchEntity, m: &Matrix4) -> Result<SketchEntity, SketchError> {
     match e {
         SketchEntity::Point(p) => {
             let mut q = p.clone();
