@@ -503,11 +503,14 @@ impl ScriptHost for NativeHost {
     }
 }
 
+/// A function that makes a fresh program module.
+pub type ModuleFactory = Rc<dyn Fn() -> Box<dyn ProgramModule>>;
+
 /// A loader backed by an in-process table of program factories, keyed by entry path: the
 /// way programs written in Rust (and test programs) plug into the host.
 #[derive(Default)]
 pub struct RegistryLoader {
-    factories: RefCell<BTreeMap<EntryPath, Rc<dyn Fn() -> Box<dyn ProgramModule>>>>,
+    factories: RefCell<BTreeMap<EntryPath, ModuleFactory>>,
 }
 
 impl fmt::Debug for RegistryLoader {
