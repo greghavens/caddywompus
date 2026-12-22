@@ -7035,3 +7035,922 @@ fn on_ui_thread<R: Send + 'static>(job: impl FnOnce() -> R + Send + 'static) -> 
         Err(panic) => std::panic::resume_unwind(panic),
     }
 }
+
+// ---------------------------------------------------------------------------
+// The sketch-driven families (M-Z §9): CF-234 .. CF-254
+// ---------------------------------------------------------------------------
+
+/// The 4 × 4 × 2 box [−2,2]² × [0,2] (volume 32) registered as `id`.
+fn sketch_driven_box(comp: &mut cw_features::Component, id: u32) -> cw_topology::BodyId {
+    use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_math::{Point3, Vector3};
+
+    let obb = OrientedBoundingBox3D::create(
+        Point3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+        Vector3::new(0.0, 1.0, 0.0),
+        4.0,
+        4.0,
+        2.0,
+    )
+    .unwrap();
+    let body = TemporaryBRepManager::get().create_box(&obb).unwrap();
+    let handle = cw_topology::BodyId::new(id);
+    comp.register_body_geometry(handle, body);
+    handle
+}
+
+/// The XY disk of radius 1 at (2, 0) as a revolve profile.
+fn sketch_driven_disk(comp: &mut cw_features::Component) -> cw_features::RevolveProfileItem {
+    use cw_features::extrude::{ProfileGeometry, ProfileShape};
+    use cw_math::{Point3, Vector3};
+
+    cw_features::RevolveProfileItem::Profile(comp.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::new(2.0, 0.0, 0.0),
+        shape: ProfileShape::Circle {
+            center: Point3::new(2.0, 0.0, 0.0),
+            radius: 1.0,
+        },
+    }))
+}
+
+/// The model Y axis as a sketch line.
+fn sketch_driven_y_axis() -> cw_features::RevolveAxis {
+    use cw_math::Point3;
+    cw_features::RevolveAxis::SketchLine {
+        id: 1,
+        start: Point3::new(0.0, 0.0, 0.0),
+        end: Point3::new(0.0, 1.0, 0.0),
+    }
+}
+
+/// A closed 4 × 4 sketch square in the XY plane, counter-clockwise about +Z.
+fn sketch_driven_square(comp: &mut cw_features::Component) -> cw_features::extrude::ProfileId {
+    use cw_features::extrude::{ProfileGeometry, ProfileShape};
+    use cw_math::{Point3, Vector3};
+
+    comp.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::new(0.0, 0.0, 0.0),
+        shape: ProfileShape::Polygon {
+            points: vec![
+                Point3::new(-2.0, -2.0, 0.0),
+                Point3::new(2.0, -2.0, 0.0),
+                Point3::new(2.0, 2.0, 0.0),
+                Point3::new(-2.0, 2.0, 0.0),
+            ],
+            closed: true,
+        },
+    })
+}
+
+/// A one-line rib profile at z = 1.5 over the box.
+fn sketch_driven_rib_input() -> cw_features::RibFeatureInput {
+    use cw_features::{RibCurve, RibFeatures, ValueInput};
+    use cw_math::Point3;
+
+    RibFeatures::create_input(
+        Some(vec![RibCurve {
+            id: 1,
+            start: Point3::new(-1.0, 0.0, 1.5),
+            end: Point3::new(1.0, 0.0, 1.5),
+        }]),
+        Some(ValueInput::Real(0.2)),
+        Some(cw_topology::BodyId::new(3)),
+    )
+    .unwrap()
+}
+
+/// CF-234: the default-name keys and display strings of the four new
+/// sketch-driven classes are not in the §23.3 table; the model follows the
+/// Revolve precedent ("Ruled Surface", "Scale", "Rib", "Shell").
+#[test]
+#[ignore = "needs differential confirmation"]
+fn sketch_driven_default_names() {
+    use cw_features::{
+        Component, FeatureClass, RuledSurfaceFeatures, RuledSurfaceProfile, ScaleFeatures,
+        ScaleInputEntity, ScalePoint, ShellFeatures, ShellInputEntity, ValueInput, add_rib,
+        add_ruled_surface, add_scale, add_shell,
+    };
+    use cw_math::Point3;
+
+    assert_eq!(
+        FeatureClass::RuledSurface.default_name_key(),
+        "FeatureRuledSurface"
+    );
+    assert_eq!(FeatureClass::Scale.default_name_key(), "FeatureScale");
+    assert_eq!(FeatureClass::Rib.default_name_key(), "FeatureRib");
+    assert_eq!(FeatureClass::Shell.default_name_key(), "FeatureShell");
+    let mut comp = Component::new();
+    let body = sketch_driven_box(&mut comp, 3);
+    let square = sketch_driven_square(&mut comp);
+    let ruled = RuledSurfaceFeatures::new(&comp)
+        .create_input(
+            Some(RuledSurfaceProfile::Sketch(square)),
+            Some(ValueInput::Real(1.0)),
+            Some(ValueInput::Real(0.0)),
+            0,
+            None,
+        )
+        .unwrap();
+    let ruled = add_ruled_surface(&mut comp, &ruled).unwrap();
+    let scale = ScaleFeatures::create_input(
+        Some(vec![ScaleInputEntity::Body(body)]),
+        Some(ScalePoint::ConstructionPoint {
+            id: 1,
+            position: Point3::new(0.0, 0.0, 0.0),
+        }),
+        Some(ValueInput::Real(2.0)),
+    )
+    .unwrap();
+    let scale = add_scale(&mut comp, &scale).unwrap().unwrap();
+    let rib = add_rib(&mut comp, &sketch_driven_rib_input()).unwrap();
+    let mut shell =
+        ShellFeatures::create_input(Some(vec![ShellInputEntity::Body(body)]), true).unwrap();
+    shell
+        .set_inside_thickness(Some(ValueInput::Real(0.2)))
+        .unwrap();
+    let shell = add_shell(&mut comp, &shell).unwrap();
+    let names: Vec<&str> = [ruled, scale, rib, shell]
+        .iter()
+        .map(|id| comp.feature(*id).unwrap().name())
+        .collect();
+    assert_eq!(names, ["Ruled Surface1", "Scale1", "Rib1", "Shell1"]);
+}
+
+/// CF-235: §24.6 has no row for the sketch-driven families; their role
+/// parameters take the persisted field names (`rDistance`/`rAngle`,
+/// `scaleFactor`/`xScaleFactor`.., `rAlongAngle`/`rAgainstAngle`,
+/// `rThickness`/`rDepth`/`rDraftAngle`/`rFilletRadius`) and the shell the
+/// request's internal labels (`innerThickness`/`outerThickness`).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn sketch_driven_provisional_roles() {
+    use cw_features::{
+        Component, RevolveFeatures, RuledSurfaceFeatures, RuledSurfaceProfile, ShellFeatures,
+        ShellInputEntity, ValueInput, add_revolve, add_rib, add_ruled_surface, add_shell,
+        role_units,
+    };
+
+    let mut comp = Component::new();
+    let square = sketch_driven_square(&mut comp);
+    let input = RuledSurfaceFeatures::new(&comp)
+        .create_input(
+            Some(RuledSurfaceProfile::Sketch(square)),
+            Some(ValueInput::Real(1.0)),
+            Some(ValueInput::Real(0.0)),
+            0,
+            None,
+        )
+        .unwrap();
+    add_ruled_surface(&mut comp, &input).unwrap();
+    let view = RuledSurfaceFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(view.distance().unwrap().role(), "rDistance");
+    assert_eq!(view.angle().unwrap().role(), "rAngle");
+    assert_eq!(role_units("rAngle"), "rad");
+
+    let disk = sketch_driven_disk(&mut comp);
+    let mut input =
+        RevolveFeatures::create_input(Some(vec![disk]), Some(sketch_driven_y_axis()), 3).unwrap();
+    input
+        .set_two_side_angle_extent(Some(ValueInput::Real(0.5)), Some(ValueInput::Real(0.5)))
+        .unwrap();
+    add_revolve(&mut comp, &input).unwrap();
+    let roles: Vec<&str> = RevolveFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .angle_parameters()
+        .iter()
+        .map(|p| p.role())
+        .collect();
+    assert_eq!(roles, ["rAlongAngle", "rAgainstAngle"]);
+
+    add_rib(&mut comp, &sketch_driven_rib_input()).unwrap();
+    assert_eq!(
+        cw_features::RibFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .thickness()
+            .unwrap()
+            .role(),
+        "rThickness"
+    );
+
+    let body = sketch_driven_box(&mut comp, 3);
+    let mut input =
+        ShellFeatures::create_input(Some(vec![ShellInputEntity::Body(body)]), true).unwrap();
+    input
+        .set_inside_thickness(Some(ValueInput::Real(0.2)))
+        .unwrap();
+    input
+        .set_outside_thickness(Some(ValueInput::Real(0.1)))
+        .unwrap();
+    add_shell(&mut comp, &input).unwrap();
+    let view = ShellFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(view.inside_thickness().unwrap().role(), "innerThickness");
+    assert_eq!(view.outside_thickness().unwrap().role(), "outerThickness");
+    assert_eq!(role_units("innerThickness"), "cm");
+}
+
+/// CF-236: the frozen two-section ruled-surface kernel operation does not
+/// cover the profile + distance/angle/direction semantics, so the compute
+/// composes planar strips on straight profile edges. A curved profile edge is
+/// not settled (code 2), and an open sketch profile (no region) takes its
+/// outward side to the right of the travel direction about the plane normal.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn ruled_surface_compute_scope() {
+    use cw_features::extrude::{ProfileGeometry, ProfileShape};
+    use cw_features::{
+        Component, FeatureErrorCode, RuledSurfaceFeatures, RuledSurfaceProfile, ValueInput,
+        add_ruled_surface, compute_ruled_surface,
+    };
+    use cw_math::{Point3, Vector3};
+
+    let mut comp = Component::new();
+    let circle = comp.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::new(0.0, 0.0, 0.0),
+        shape: ProfileShape::Circle {
+            center: Point3::new(0.0, 0.0, 0.0),
+            radius: 1.0,
+        },
+    });
+    let open = comp.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::new(0.0, 0.0, 0.0),
+        shape: ProfileShape::Polygon {
+            points: vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 2.0, 0.0)],
+            closed: false,
+        },
+    });
+    let make = |comp: &mut Component, profile| {
+        let input = RuledSurfaceFeatures::new(comp)
+            .create_input(
+                Some(RuledSurfaceProfile::Sketch(profile)),
+                Some(ValueInput::Real(1.0)),
+                Some(ValueInput::Real(0.0)),
+                0,
+                None,
+            )
+            .unwrap();
+        add_ruled_surface(comp, &input).unwrap()
+    };
+    let curved = make(&mut comp, circle);
+    assert_eq!(
+        compute_ruled_surface(&comp, curved).unwrap_err().code(),
+        FeatureErrorCode::InternalValidationError
+    );
+    let line = make(&mut comp, open);
+    let computed = compute_ruled_surface(&comp, line).unwrap();
+    assert!((computed.area - 2.0).abs() < 1e-12);
+    // Travelling +Y about +Z, the right side is +X.
+    let max_x = computed
+        .topology
+        .parts()
+        .vertices
+        .iter()
+        .map(|v| v.point.x)
+        .fold(f64::MIN, f64::max);
+    assert!((max_x - 1.0).abs() < 1e-12);
+}
+
+/// CF-237: two modelled refusals the spec does not pin to a stage: a
+/// Direction ruled surface whose input carries no direction entity fails
+/// `add` with code 3, and an edge profile with no edges makes the profile
+/// setter report false (so `createInput` fails with code 2).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn ruled_surface_direction_without_entity() {
+    use cw_features::{
+        Component, FeatureErrorCode, RuledSurfaceFeatures, RuledSurfaceProfile, ValueInput,
+        add_ruled_surface,
+    };
+
+    let mut comp = Component::new();
+    let square = sketch_driven_square(&mut comp);
+    let mut input = RuledSurfaceFeatures::new(&comp)
+        .create_input(
+            Some(RuledSurfaceProfile::Sketch(square)),
+            Some(ValueInput::Real(1.0)),
+            Some(ValueInput::Real(0.0)),
+            2,
+            None,
+        )
+        .unwrap();
+    assert!(input.direction().is_none());
+    assert_eq!(
+        add_ruled_surface(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert!(
+        !input
+            .set_profile(Some(RuledSurfaceProfile::Edges(vec![])))
+            .unwrap()
+    );
+    let err = RuledSurfaceFeatures::new(&comp)
+        .create_input(
+            Some(RuledSurfaceProfile::Edges(vec![])),
+            Some(ValueInput::Real(1.0)),
+            Some(ValueInput::Real(0.0)),
+            0,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+}
+
+/// CF-238: the corner treatment between strips. A rounded corner that opens
+/// is modelled as a circular sector about the corner vertex in the corner
+/// plane; a mitered corner, and any corner that closes, extends the strips
+/// to the meeting point of their offset lines. The 4 × 4 square with tangent
+/// strips of width 1 gives 16 + π rounded and 20 mitered.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn ruled_surface_corner_shapes() {
+    use cw_features::{
+        Component, RuledSurfaceFeatures, RuledSurfaceProfile, ValueInput, add_ruled_surface,
+        compute_ruled_surface,
+    };
+
+    for (corner, area, sectors) in [(0, 16.0 + std::f64::consts::PI, 4), (1, 20.0, 0)] {
+        let mut comp = Component::new();
+        let square = sketch_driven_square(&mut comp);
+        let mut input = RuledSurfaceFeatures::new(&comp)
+            .create_input(
+                Some(RuledSurfaceProfile::Sketch(square)),
+                Some(ValueInput::Real(1.0)),
+                Some(ValueInput::Real(0.0)),
+                0,
+                None,
+            )
+            .unwrap();
+        input.set_corner_type(corner).unwrap();
+        let id = add_ruled_surface(&mut comp, &input).unwrap();
+        let computed = compute_ruled_surface(&comp, id).unwrap();
+        assert!((computed.area - area).abs() < 1e-12);
+        assert_eq!(computed.corner_faces, sectors);
+    }
+}
+
+/// CF-239: §22.1 item 14 brackets the transition from unchanged geometry
+/// between 10⁻⁶ and 1.0001 × 10⁻⁶ "for this box". The model reads it as an
+/// absolute limit on the uniform factor (at or below 10⁻⁶ the transform is
+/// the identity, the feature stays healthy) and applies no limit to
+/// non-uniform factors.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn scale_unchanged_geometry_threshold() {
+    use cw_features::{
+        Component, ScaleFeatures, ScaleInputEntity, ScalePoint, ValueInput, add_scale,
+        compute_scale,
+    };
+    use cw_math::Point3;
+
+    let origin = ScalePoint::ConstructionPoint {
+        id: 1,
+        position: Point3::new(0.0, 0.0, 0.0),
+    };
+    let volume = |uniform: bool, factor: f64| {
+        let mut comp = Component::new();
+        let body = sketch_driven_box(&mut comp, 3);
+        let mut input = ScaleFeatures::create_input(
+            Some(vec![ScaleInputEntity::Body(body)]),
+            Some(origin),
+            Some(ValueInput::Real(factor)),
+        )
+        .unwrap();
+        if !uniform {
+            let r = Some(ValueInput::Real(factor));
+            input
+                .set_to_non_uniform(r.clone(), r.clone(), Some(ValueInput::Real(1.0)))
+                .unwrap();
+        }
+        let id = add_scale(&mut comp, &input).unwrap().unwrap();
+        compute_scale(&comp, id).unwrap().bodies[0].volume.unwrap()
+    };
+    assert!((volume(true, 1e-6) - 32.0).abs() < 1e-9);
+    assert!(volume(true, 1.0001e-6) < 1e-9);
+    // Non-uniform: no limit, the tiny factors scale.
+    assert!(volume(false, 1e-6) < 1e-9);
+}
+
+/// CF-240: the non-uniform factor rules the spec leaves open. A non-uniform
+/// axis factor at or below zero fails `add` with code 3 (the uniform rule
+/// extended); the feature mode setters refuse such a factor with code 2 and
+/// change nothing; switching modes frees the other mode's parameters.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn scale_non_uniform_factor_rules() {
+    use cw_features::{
+        Component, FeatureErrorCode, ScaleFeature, ScaleFeatures, ScaleInputEntity, ScalePoint,
+        ValueInput, add_scale,
+    };
+    use cw_math::Point3;
+
+    let mut comp = Component::new();
+    let body = sketch_driven_box(&mut comp, 3);
+    let origin = ScalePoint::ConstructionPoint {
+        id: 1,
+        position: Point3::new(0.0, 0.0, 0.0),
+    };
+    let r = |v| Some(ValueInput::Real(v));
+    let mut input = ScaleFeatures::create_input(
+        Some(vec![ScaleInputEntity::Body(body)]),
+        Some(origin),
+        r(2.0),
+    )
+    .unwrap();
+    input.set_to_non_uniform(r(2.0), r(0.0), r(1.0)).unwrap();
+    assert_eq!(
+        add_scale(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    input.set_to_non_uniform(r(2.0), r(3.0), r(4.0)).unwrap();
+    let id = add_scale(&mut comp, &input).unwrap().unwrap();
+    comp.roll_to(id).unwrap();
+    assert_eq!(
+        ScaleFeature::set_to_uniform(&mut comp, id, r(-1.0))
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::InternalValidationError
+    );
+    assert!(!ScaleFeatures::new(&comp).item(0).unwrap().is_uniform());
+    assert!(ScaleFeature::set_to_uniform(&mut comp, id, r(2.0)).unwrap());
+    let view = ScaleFeatures::new(&comp).item(0).unwrap();
+    assert!(view.x_scale().is_none());
+    assert_eq!(comp.params().len(), 1, "the axis parameters were freed");
+}
+
+/// CF-241: the API caller of the scale request was not identified, so the
+/// entity rules are the modelled reading of §9.3: in a parametric design a
+/// mesh body, the root component or an occurrence fails `add` with code 3;
+/// sketches and T-Spline bodies count as resolving targets but carry no
+/// geometry at this layer (no copy is scaled); the occurrence-space mapping
+/// of the point is not modelled.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn scale_entity_rules() {
+    use cw_features::{
+        Component, FeatureErrorCode, ScaleFeatures, ScaleInputEntity, ScalePoint, ValueInput,
+        add_scale, compute_scale,
+    };
+    use cw_math::Point3;
+
+    let origin = ScalePoint::ConstructionPoint {
+        id: 1,
+        position: Point3::new(0.0, 0.0, 0.0),
+    };
+    let mut comp = Component::new();
+    let input = ScaleFeatures::create_input(
+        Some(vec![ScaleInputEntity::MeshBody(9)]),
+        Some(origin),
+        Some(ValueInput::Real(2.0)),
+    )
+    .unwrap();
+    assert_eq!(
+        add_scale(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    let input = ScaleFeatures::create_input(
+        Some(vec![ScaleInputEntity::Sketch(4)]),
+        Some(origin),
+        Some(ValueInput::Real(2.0)),
+    )
+    .unwrap();
+    let id = add_scale(&mut comp, &input).unwrap().unwrap();
+    assert!(compute_scale(&comp, id).unwrap().bodies.is_empty());
+}
+
+/// CF-242: no revolve operation exists in the frozen B-Rep layer, so the
+/// compute is measured, not built: it gives the swept volume and the side,
+/// start and end face counts (the §22.1 observables) without a topology.
+/// The direct branch runs the same request and keeps no parameter.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn revolve_result_is_measured_not_built() {
+    use cw_features::{Component, RevolveFeatures, ValueInput, add_revolve, compute_revolve};
+
+    let mut comp = Component::new();
+    let disk = sketch_driven_disk(&mut comp);
+    let mut input =
+        RevolveFeatures::create_input(Some(vec![disk]), Some(sketch_driven_y_axis()), 3).unwrap();
+    input
+        .set_angle_extent(false, Some(ValueInput::Expression("90 deg".to_owned())))
+        .unwrap();
+    let id = add_revolve(&mut comp, &input).unwrap();
+    let computed = compute_revolve(&comp, id).unwrap();
+    assert!((computed.volume.unwrap() - std::f64::consts::PI.powi(2)).abs() < 1e-9);
+    assert_eq!(
+        (
+            computed.side_faces,
+            computed.start_faces,
+            computed.end_faces
+        ),
+        (1, 1, 1)
+    );
+    assert!(comp.computed(id).is_none());
+    let mut direct = Component::new_direct();
+    let disk = sketch_driven_disk(&mut direct);
+    let mut input =
+        RevolveFeatures::create_input(Some(vec![disk]), Some(sketch_driven_y_axis()), 3).unwrap();
+    input
+        .set_angle_extent(false, Some(ValueInput::Real(1.0)))
+        .unwrap();
+    add_revolve(&mut direct, &input).unwrap();
+    assert_eq!(direct.params().len(), 0);
+}
+
+/// CF-243: to-entity stops are settled for points, vertices and planes that
+/// contain the axis. A plane that does not contain the axis (the §22.1
+/// two-sided stop fixture: disks at x = 2 on z = ±0.5, volume 3.18439529
+/// with the finite faces extended) and a body are not settled: the request
+/// fails with code 3. The persisted extend-face option has no documented
+/// meaning and is not modelled.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn revolve_stops_beyond_axial_planes() {
+    use cw_features::{
+        Component, FeatureErrorCode, PlaneId, RevolveFeatures, RevolveToEntity, add_revolve,
+    };
+    use cw_math::{Point3, Vector3};
+
+    let mut comp = Component::new();
+    let disk = sketch_driven_disk(&mut comp);
+    let plane = |z: f64, n: u32| RevolveToEntity::ConstructionPlane {
+        plane: PlaneId::new(n),
+        origin: Point3::new(2.0, 0.0, z),
+        normal: Vector3::new(0.0, 0.0, 1.0),
+    };
+    let mut input =
+        RevolveFeatures::create_input(Some(vec![disk]), Some(sketch_driven_y_axis()), 3).unwrap();
+    input
+        .set_two_side_to_extent(Some(plane(0.5, 1)), Some(plane(-0.5, 2)))
+        .unwrap();
+    // Expected by the fixture: success with volume 3.18439529.
+    assert_eq!(
+        add_revolve(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+}
+
+/// CF-244: §22.1 items 12/41 record the inclined-axis case at "angle input
+/// 1.57 radians", but the recorded volumes (8.82764254 unprojected,
+/// 9.86960440 projected) are exactly those of a quarter turn (π/2); 1.57
+/// itself gives 8.8232 and 9.8646. The model computes the swept volume of
+/// the angle it is given.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn revolve_inclined_axis_recorded_angle() {
+    use cw_features::{
+        Component, RevolveAxis, RevolveFeatures, ValueInput, add_revolve, compute_revolve,
+    };
+    use cw_math::Point3;
+
+    let axis = RevolveAxis::SketchLine {
+        id: 4,
+        start: Point3::new(0.0, 0.0, 0.0),
+        end: Point3::new(0.0, 2.0, 1.0),
+    };
+    for (angle, volume) in [
+        (std::f64::consts::FRAC_PI_2, 8.827_642_54),
+        (1.57, 8.823_167_30),
+    ] {
+        let mut comp = Component::new();
+        let disk = sketch_driven_disk(&mut comp);
+        let mut input = RevolveFeatures::create_input(Some(vec![disk]), Some(axis), 3).unwrap();
+        input
+            .set_angle_extent(false, Some(ValueInput::Real(angle)))
+            .unwrap();
+        let id = add_revolve(&mut comp, &input).unwrap();
+        let v = compute_revolve(&comp, id).unwrap().volume.unwrap();
+        assert!((v - volume).abs() < 1e-6, "{angle}: {v}");
+    }
+}
+
+/// CF-245: "an operation not allowed for surfaces" (code 3) is not listed;
+/// the model allows NewBody and NewComponent for a surface revolve and
+/// refuses Join, Cut and Intersect.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn revolve_surface_operations() {
+    use cw_features::{Component, FeatureErrorCode, RevolveFeatures, ValueInput, add_revolve};
+
+    for (operation, ok) in [(0, false), (1, false), (2, false), (3, true), (4, true)] {
+        let mut comp = Component::new();
+        let disk = sketch_driven_disk(&mut comp);
+        let mut input = RevolveFeatures::create_input(
+            Some(vec![disk]),
+            Some(sketch_driven_y_axis()),
+            operation,
+        )
+        .unwrap();
+        input.set_is_solid(false);
+        input
+            .set_angle_extent(false, Some(ValueInput::Real(1.0)))
+            .unwrap();
+        let result = add_revolve(&mut comp, &input);
+        assert_eq!(result.is_ok(), ok, "operation {operation}");
+        if let Err(err) = result {
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        }
+    }
+}
+
+/// CF-246: two-sided angles whose sum reaches 360° are modelled as a full
+/// turn (as one-sided 450° and symmetric 180° are), with the full-revolve
+/// flag left clear; the exact-360° flag test reads the angle in degrees with
+/// a 10⁻⁹° tolerance for the radian round trip.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn revolve_two_sided_full_turn() {
+    use cw_features::{Component, RevolveFeatures, ValueInput, add_revolve, compute_revolve};
+
+    let mut comp = Component::new();
+    let disk = sketch_driven_disk(&mut comp);
+    let mut input =
+        RevolveFeatures::create_input(Some(vec![disk]), Some(sketch_driven_y_axis()), 3).unwrap();
+    input
+        .set_two_side_angle_extent(
+            Some(ValueInput::Expression("200 deg".to_owned())),
+            Some(ValueInput::Expression("160 deg".to_owned())),
+        )
+        .unwrap();
+    let id = add_revolve(&mut comp, &input).unwrap();
+    let computed = compute_revolve(&comp, id).unwrap();
+    assert!(computed.full_turn);
+    assert!(!comp.revolve_state(id).unwrap().is_full_revolve());
+    let mut input =
+        RevolveFeatures::create_input(Some(vec![disk]), Some(sketch_driven_y_axis()), 3).unwrap();
+    input
+        .set_angle_extent(false, Some(ValueInput::Real(std::f64::consts::TAU)))
+        .unwrap();
+    let id = add_revolve(&mut comp, &input).unwrap();
+    assert!(comp.revolve_state(id).unwrap().is_full_revolve());
+}
+
+/// CF-247: the rib solid is not built here (the §22.1 rib fixtures stand on
+/// a shelled box and a union this layer does not settle). The compute
+/// evaluates the four parameters and records the health: a nonzero draft is
+/// an error with or without a pull direction (the draft reblend is not
+/// available), a nonpositive thickness is an error, a fillet radius alone is
+/// healthy.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rib_health_without_the_solid() {
+    use cw_features::{
+        Component, FeatureHealthState, PlaneId, RibPullDirection, ValueInput, add_rib, compute_rib,
+    };
+    use cw_math::Vector3;
+
+    let mut comp = Component::new();
+    let mut input = sketch_driven_rib_input();
+    input.set_draft_angle(Some(ValueInput::Real(0.02))).unwrap();
+    input.set_draft_pull_direction(Some(RibPullDirection::ConstructionPlane {
+        plane: PlaneId::new(1),
+        normal: Vector3::new(0.0, 0.0, 1.0),
+    }));
+    let id = add_rib(&mut comp, &input).unwrap();
+    assert_eq!(
+        compute_rib(&mut comp, id, None).unwrap().health,
+        FeatureHealthState::ErrorFeatureHealthState
+    );
+    let mut input = sketch_driven_rib_input();
+    input.set_thickness(Some(ValueInput::Real(0.0))).unwrap();
+    let id = add_rib(&mut comp, &input).unwrap();
+    assert_eq!(
+        compute_rib(&mut comp, id, None).unwrap().health,
+        FeatureHealthState::ErrorFeatureHealthState
+    );
+}
+
+/// CF-248: "must form one connected chain" names no stage. The model checks
+/// it at `add` and in the feature's `curves` setter (code 3), not at
+/// `createInput` or the input setter.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rib_chain_check_stage() {
+    use cw_features::{Component, FeatureErrorCode, RibCurve, add_rib};
+    use cw_math::Point3;
+
+    let mut input = sketch_driven_rib_input();
+    let gap = vec![
+        RibCurve {
+            id: 1,
+            start: Point3::new(0.0, 0.0, 0.0),
+            end: Point3::new(1.0, 0.0, 0.0),
+        },
+        RibCurve {
+            id: 2,
+            start: Point3::new(2.0, 0.0, 0.0),
+            end: Point3::new(3.0, 0.0, 0.0),
+        },
+    ];
+    input.set_curves(Some(gap)).unwrap();
+    let mut comp = Component::new();
+    assert_eq!(
+        add_rib(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+}
+
+/// CF-249: the rib's direct branch follows the Web precedent (the shared
+/// add body): the four role parameters exist on a direct design and the
+/// thickness getter resolves, while the state-backed members read null.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rib_direct_branch_parameters() {
+    use cw_features::{Component, add_rib};
+
+    let mut comp = Component::new_direct();
+    let id = add_rib(&mut comp, &sketch_driven_rib_input()).unwrap();
+    let view = cw_features::RibFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(comp.feature(id).unwrap().parameters().len(), 4);
+    assert!(view.thickness().is_some());
+    assert!(view.curves().is_none());
+    assert!(view.extent_type().is_none());
+}
+
+/// CF-250: the shell compute settles convex planar bodies only (the face
+/// offset module of the original was not studied at class level). Inward
+/// rounded offsets equal sharp ones on a convex body; a rounded outward
+/// offset and a non-convex or curved body fail the request (code 3).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn shell_compute_scope() {
+    use cw_brep::TemporaryBRepManager;
+    use cw_features::{
+        Component, FeatureErrorCode, ShellFeatures, ShellInputEntity, ValueInput, add_shell,
+        compute_shell,
+    };
+    use cw_math::Point3;
+
+    let mut comp = Component::new();
+    let body = sketch_driven_box(&mut comp, 3);
+    let mut input =
+        ShellFeatures::create_input(Some(vec![ShellInputEntity::Body(body)]), true).unwrap();
+    input
+        .set_inside_thickness(Some(ValueInput::Real(0.2)))
+        .unwrap();
+    input.set_shell_type(1).unwrap();
+    let id = add_shell(&mut comp, &input).unwrap();
+    assert!((compute_shell(&comp, id).unwrap().bodies[0].volume - 11.264).abs() < 1e-9);
+    input
+        .set_outside_thickness(Some(ValueInput::Real(0.2)))
+        .unwrap();
+    assert_eq!(
+        add_shell(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    let sphere = TemporaryBRepManager::get()
+        .create_sphere(Point3::new(0.0, 0.0, 0.0), 1.0)
+        .unwrap();
+    let round = cw_topology::BodyId::new(8);
+    comp.register_body_geometry(round, sphere);
+    let mut input =
+        ShellFeatures::create_input(Some(vec![ShellInputEntity::Body(round)]), true).unwrap();
+    input
+        .set_inside_thickness(Some(ValueInput::Real(0.2)))
+        .unwrap();
+    assert_eq!(
+        add_shell(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+}
+
+/// CF-251: a body promoted from a full face selection and a directly selected
+/// body reach the request in different lists, and the code alone does not
+/// prove they give the same result; the model shells both the same way (the
+/// §22.1 body and all-six-face cases agreed).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn shell_promoted_equals_direct_body() {
+    use cw_features::{
+        Component, ShellFeatures, ShellInputEntity, ValueInput, add_shell, compute_shell,
+        sort_shell_input,
+    };
+
+    let mut comp = Component::new();
+    let body = sketch_driven_box(&mut comp, 3);
+    let faces: Vec<ShellInputEntity> = comp
+        .body_geometry(body)
+        .unwrap()
+        .faces()
+        .into_iter()
+        .map(|face| ShellInputEntity::Face { body, face })
+        .collect();
+    let sorted = sort_shell_input(&comp, &faces);
+    assert_eq!(sorted.promoted_bodies, vec![body]);
+    let mut results = Vec::new();
+    for entities in [faces, vec![ShellInputEntity::Body(body)]] {
+        let mut input = ShellFeatures::create_input(Some(entities), true).unwrap();
+        input
+            .set_inside_thickness(Some(ValueInput::Real(0.2)))
+            .unwrap();
+        let id = add_shell(&mut comp, &input).unwrap();
+        let shelled = &compute_shell(&comp, id).unwrap().bodies[0];
+        results.push((shelled.faces, shelled.volume));
+    }
+    assert_eq!(results[0].0, results[1].0);
+    assert!((results[0].1 - results[1].1).abs() < 1e-12);
+}
+
+/// CF-252: "both set → two parameter values" and "only the nonzero
+/// parameter exists" (§22.1) disagree for an explicit zero side. The model
+/// allocates a parameter for every side the input sets, and the feature
+/// getter returns null for a side whose value is zero.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn shell_explicit_zero_side() {
+    use cw_features::{Component, ShellFeatures, ShellInputEntity, ValueInput, add_shell};
+
+    let mut comp = Component::new();
+    let body = sketch_driven_box(&mut comp, 3);
+    let mut input =
+        ShellFeatures::create_input(Some(vec![ShellInputEntity::Body(body)]), true).unwrap();
+    input
+        .set_inside_thickness(Some(ValueInput::Real(0.2)))
+        .unwrap();
+    input
+        .set_outside_thickness(Some(ValueInput::Real(0.0)))
+        .unwrap();
+    add_shell(&mut comp, &input).unwrap();
+    assert_eq!(comp.params().len(), 2);
+    assert!(
+        ShellFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .outside_thickness()
+            .is_none()
+    );
+}
+
+/// CF-253: "the call fails if a face and the body that owns it are both
+/// included" names no stage for creation. The model stores the pair at
+/// `createInput` and fails `add` with code 3; the feature setter reports
+/// false as specified.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn shell_face_with_owner_at_add() {
+    use cw_features::{
+        Component, FeatureErrorCode, ShellFeatures, ShellInputEntity, ValueInput, add_shell,
+    };
+
+    let mut comp = Component::new();
+    let body = sketch_driven_box(&mut comp, 3);
+    let face = comp.body_geometry(body).unwrap().faces()[0];
+    let mut input = ShellFeatures::create_input(
+        Some(vec![
+            ShellInputEntity::Face { body, face },
+            ShellInputEntity::Body(body),
+        ]),
+        true,
+    )
+    .unwrap();
+    input
+        .set_inside_thickness(Some(ValueInput::Real(0.2)))
+        .unwrap();
+    assert_eq!(
+        add_shell(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+}
+
+/// CF-254: the order of the shelled bodies in the result: the partly
+/// selected bodies (by body handle), then the promoted ones, then the
+/// directly selected ones — the order the sorted request lists them.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn shell_result_order() {
+    use cw_features::{
+        Component, ShellFeatures, ShellInputEntity, ValueInput, add_shell, compute_shell,
+    };
+
+    let mut comp = Component::new();
+    let direct = sketch_driven_box(&mut comp, 3);
+    let partial = sketch_driven_box(&mut comp, 4);
+    let face = comp.body_geometry(partial).unwrap().faces()[0];
+    let mut input = ShellFeatures::create_input(
+        Some(vec![
+            ShellInputEntity::Body(direct),
+            ShellInputEntity::Face {
+                body: partial,
+                face,
+            },
+        ]),
+        true,
+    )
+    .unwrap();
+    input
+        .set_inside_thickness(Some(ValueInput::Real(0.2)))
+        .unwrap();
+    let id = add_shell(&mut comp, &input).unwrap();
+    let order: Vec<_> = compute_shell(&comp, id)
+        .unwrap()
+        .bodies
+        .iter()
+        .map(|b| b.body)
+        .collect();
+    assert_eq!(order, vec![partial, direct]);
+}
