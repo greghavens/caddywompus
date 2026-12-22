@@ -9,8 +9,9 @@
 //! here; any other id runs through the command definitions when one is registered for it,
 //! and otherwise reports that the command is not available.
 //!
-//! Prompts use the desktop's own dialogs (XDG portal): the save prompt of a modified document
-//! offers Save, Don't Save and Cancel; a never-saved document asks for a file.
+//! The Unsaved changes prompt is drawn in the window ([`crate::save_prompt`]); files are
+//! chosen in the desktop's own dialogs (XDG portal), and short yes/no questions use the
+//! desktop's message boxes.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
