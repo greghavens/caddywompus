@@ -168,8 +168,8 @@ pub(crate) struct State {
     pub modeling_in_assembly: bool,
     pub units: DesignUnits,
     pub visibility: [bool; 10],
-    pub adaptive_ground: bool,
-    pub ground_offset: f64,
+    /// The ground plane offset (cm) in single precision; adaptive mode is an offset of 0.
+    pub ground_offset: f32,
     pub component: Component,
     /// The timeline nodes in timeline order (empty in a direct design).
     pub entries: Vec<Entry>,
@@ -310,7 +310,6 @@ impl State {
             params: ParamStore::new(units.context()),
             units,
             visibility: [true; 10],
-            adaptive_ground: false,
             ground_offset: 0.0,
             component,
             entries: Vec::new(),
@@ -531,13 +530,12 @@ impl State {
                 self.visibility = [*on; 10];
                 events.push(DesignEvent::DisplayChanged);
             }
-            Op::SetAdaptiveGround(on) => {
-                self.adaptive_ground = *on;
+            Op::SetAdaptiveGround => {
+                self.ground_offset = 0.0;
                 events.push(DesignEvent::DisplayChanged);
             }
             Op::OffsetGround(delta) => {
-                self.ground_offset += delta;
-                self.adaptive_ground = false;
+                self.ground_offset += *delta;
                 events.push(DesignEvent::DisplayChanged);
             }
             Op::AddFeature {
