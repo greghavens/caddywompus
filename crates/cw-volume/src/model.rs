@@ -437,9 +437,9 @@ impl VolFieldModel {
     }
 
     /// The `value` setter of a transform-reference property: stores the occurrence with a
-    /// copy of its current transform, or clears the reference for null. Fails with code 3
-    /// when the edit preconditions fail, the node or property does not exist, or the
-    /// occurrence does not resolve.
+    /// copy of its current transform. Null, or an argument that is not an occurrence of the
+    /// document, clears the reference. Fails with code 3 when the edit preconditions fail or
+    /// the node or property does not exist.
     pub fn set_transform_reference(
         &mut self,
         graph_type: GraphTypes,
@@ -449,15 +449,7 @@ impl VolFieldModel {
     ) -> Result<(), VolumeError> {
         let ctx = self.edit_context();
         ctx.check()?;
-        let value = match occurrence {
-            Some(id) => Some((
-                id,
-                *self
-                    .occurrence_transform(id)
-                    .ok_or(VolumeError::InvalidParameter("occurrence"))?,
-            )),
-            None => None,
-        };
+        let value = occurrence.and_then(|id| self.occurrence_transform(id).map(|m| (id, *m)));
         let graph = match graph_type {
             GraphTypes::Primary => &mut self.primary,
             GraphTypes::Cell => &mut self.cell,
@@ -977,15 +969,31 @@ mod tests {
         );
         model.recompute();
         assert_eq!(sdf_at_origin(&model, r), 1.0);
-        // An unknown occurrence is refused (code 3); null clears the reference.
-        let err = model
+        // An argument that is not an occurrence clears the reference, as null does.
+        model
             .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("nope"))
-            .unwrap_err();
-        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
+            .unwrap();
+        assert_eq!(sdf_at_origin(&model, r), 0.0);
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("o2"))
+            .unwrap();
+        assert_eq!(sdf_at_origin(&model, r), 1.0);
         model
             .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", None)
             .unwrap();
         assert_eq!(sdf_at_origin(&model, r), 0.0);
+        // A blocked marker refuses the clear too.
+        model.set_occurrence_transform("o2", Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0)));
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("o2"))
+            .unwrap();
+        model.set_marker(TimelineMarkerState::Elsewhere);
+        let err = model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", None)
+            .unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
+        model.set_marker(TimelineMarkerState::ImmediatelyAfterCustomFeature);
+        assert_eq!(sdf_at_origin(&model, r), 1.0);
     }
 
     #[test]
