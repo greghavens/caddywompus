@@ -7,7 +7,9 @@ use std::f64::consts::FRAC_PI_2;
 use cw_math::{Point2, Vector2};
 
 use crate::drawing::{Drawing, SheetId};
-use crate::enums::{DrawingStandardTypes, LineTypes, LineWidthTypes};
+use crate::enums::{
+    DrawingStandardTypes, LineTypes, LineWidthTypes, SheetOrientationTypes, SheetSizes,
+};
 use crate::error::DrawingResult;
 use crate::geometry2d::ViewGeometry;
 use crate::settings::{Color, LineAppearance};
@@ -18,12 +20,94 @@ pub const CENTER_MARK_CROSS_MM: f64 = 2.38125;
 /// Gap (mm) between a center mark's cross and its arms.
 pub const CENTER_MARK_GAP_MM: f64 = 2.38125;
 
-/// Paper margin between the sheet edge and the border frame (mm).
+/// Width (mm) of the zone band outside the frame of an ISO sheet.
+pub const ISO_ZONE_BAND_MM: f64 = 5.0;
+
+/// The border frame of a sheet and its zone layout, in paper millimetres from the paper's
+/// bottom-left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SheetFrame {
+    /// Inner frame, lower-left corner.
+    pub frame_lo: Point2,
+    /// Inner frame, upper-right corner.
+    pub frame_hi: Point2,
+    /// The rectangle the zones divide evenly (lower-left).
+    pub zones_lo: Point2,
+    /// The rectangle the zones divide evenly (upper-right).
+    pub zones_hi: Point2,
+    /// Zone ticks and labels are drawn (otherwise only centring marks).
+    pub labelled: bool,
+    /// Zone numbers count from the right (ASME) instead of the left (ISO).
+    pub numbers_from_right: bool,
+    /// Zone letters count from the bottom (ASME) instead of the top (ISO).
+    pub letters_from_bottom: bool,
+}
+
+/// Frame margins (left, right, bottom, top) in mm of a standard size in an orientation.
 #[must_use]
-pub fn border_margin_mm(standard: DrawingStandardTypes) -> f64 {
-    match standard {
-        DrawingStandardTypes::Iso => 10.0,
-        DrawingStandardTypes::Asme => 12.7,
+pub fn frame_margins_mm(
+    standard: DrawingStandardTypes,
+    size: SheetSizes,
+    orientation: SheetOrientationTypes,
+) -> (f64, f64, f64, f64) {
+    const IN: f64 = 25.4;
+    let asme = |lr: f64, tb: f64| {
+        let (lr, tb) = if orientation == SheetOrientationTypes::Portrait {
+            (tb, lr)
+        } else {
+            (lr, tb)
+        };
+        (lr * IN, lr * IN, tb * IN, tb * IN)
+    };
+    match size {
+        SheetSizes::AAsme => asme(0.25, 0.38),
+        SheetSizes::BAsme => asme(0.62, 0.38),
+        SheetSizes::CAsme => asme(0.5, 0.75),
+        SheetSizes::DAsme => asme(1.0, 0.5),
+        SheetSizes::EAsme => asme(0.5, 1.0),
+        SheetSizes::Custom if standard == DrawingStandardTypes::Asme => asme(0.5, 0.5),
+        // ISO sizes: a 20 mm filing margin on the left, 10 mm elsewhere.
+        _ => (20.0, 10.0, 10.0, 10.0),
+    }
+}
+
+/// The frame of a sheet of a size, orientation and paper size.
+#[must_use]
+pub fn sheet_frame(
+    standard: DrawingStandardTypes,
+    size: SheetSizes,
+    orientation: SheetOrientationTypes,
+    paper_mm: (f64, f64),
+) -> SheetFrame {
+    let (l, r, b, t) = frame_margins_mm(standard, size, orientation);
+    let (w, h) = paper_mm;
+    let frame_lo = Point2::new(l, b);
+    let frame_hi = Point2::new(w - r, h - t);
+    let iso_style = match size {
+        SheetSizes::Custom => standard == DrawingStandardTypes::Iso,
+        other => other.dimensions_mm().is_some() && !other.is_asme(),
+    };
+    if iso_style {
+        let band = Vector2::new(ISO_ZONE_BAND_MM, ISO_ZONE_BAND_MM);
+        SheetFrame {
+            frame_lo,
+            frame_hi,
+            zones_lo: frame_lo - band,
+            zones_hi: frame_hi + band,
+            labelled: size != SheetSizes::A4Iso,
+            numbers_from_right: false,
+            letters_from_bottom: false,
+        }
+    } else {
+        SheetFrame {
+            frame_lo,
+            frame_hi,
+            zones_lo: Point2::ORIGIN,
+            zones_hi: Point2::new(w, h),
+            labelled: !matches!(size, SheetSizes::AAsme | SheetSizes::BAsme),
+            numbers_from_right: true,
+            letters_from_bottom: true,
+        }
     }
 }
 
@@ -299,9 +383,9 @@ pub(crate) fn arrowhead(tip: Point2, dir: Vector2, size: f64, color: Color) -> P
     }
 }
 
-fn zone_letter(i: i32) -> String {
-    // Letters skip I and O.
-    const LETTERS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
+/// Zone row letter `i` (0 = A); no letters are skipped, past Z come AA, AB, ...
+pub fn zone_letter(i: i32) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     let n = LETTERS.len() as i32;
     let mut s = String::new();
     let mut k = i;
@@ -411,84 +495,148 @@ impl Drawing {
             line_type: b.line_type,
             dash_scale: self.settings.line_width_settings.line_type_scale(),
         };
-        let m = border_margin_mm(self.standard());
-        let (w, h) = s.paper_mm;
-        let lo = Point2::new(m, m);
-        let hi = Point2::new(w - m, h - m);
+        let f = self.sheet_frame(sheet)?;
         let out = pic.layer(layers::BORDER);
-        out.push(rect(lo, hi, &border));
+        out.push(rect(f.frame_lo, f.frame_hi, &border));
         let thin = p.plain(LineWidthTypes::Thin, b.color);
         let (zh, zv) = s.zones;
-        let th = (m * 0.35).min(3.5);
-        if zh > 0 {
-            let step = (hi.x - lo.x) / f64::from(zh);
-            for i in 0..zh {
-                let x0 = lo.x + step * f64::from(i);
-                if i > 0 {
-                    out.push(line(
-                        Point2::new(x0, 0.0 + m * 0.5),
-                        Point2::new(x0, m),
-                        &thin,
-                    ));
-                    out.push(line(
-                        Point2::new(x0, h - m),
-                        Point2::new(x0, h - m * 0.5),
-                        &thin,
-                    ));
-                }
-                let label = (i + 1).to_string();
-                let cx = x0 + step / 2.0;
-                out.push(p.text(
-                    Point2::new(cx, m * 0.5 - th / 2.0),
-                    th,
-                    0.0,
-                    label.clone(),
-                    b.color,
-                    TextAnchor::Center,
+        // Width of the strip between the zone rectangle and the frame on each side.
+        let strip_x = (f.frame_lo.x - f.zones_lo.x).min(f.zones_hi.x - f.frame_hi.x);
+        let strip_y = (f.frame_lo.y - f.zones_lo.y).min(f.zones_hi.y - f.frame_hi.y);
+        let th = (strip_x.min(strip_y) * 0.6).min(3.5);
+        if !f.labelled || zh < 1 || zv < 1 {
+            // Centring marks at the middle of each side.
+            let mid = f.frame_lo.midpoint(f.frame_hi);
+            let (w, h) = s.paper_mm;
+            out.push(line(
+                Point2::new(mid.x, 0.0),
+                Point2::new(mid.x, f.frame_lo.y),
+                &thin,
+            ));
+            out.push(line(
+                Point2::new(mid.x, f.frame_hi.y),
+                Point2::new(mid.x, h),
+                &thin,
+            ));
+            out.push(line(
+                Point2::new(0.0, mid.y),
+                Point2::new(f.frame_lo.x, mid.y),
+                &thin,
+            ));
+            out.push(line(
+                Point2::new(f.frame_hi.x, mid.y),
+                Point2::new(w, mid.y),
+                &thin,
+            ));
+            return Ok(());
+        }
+        let step_x = (f.zones_hi.x - f.zones_lo.x) / f64::from(zh);
+        for i in 0..zh {
+            let x0 = f.zones_lo.x + step_x * f64::from(i);
+            if i > 0 {
+                out.push(line(
+                    Point2::new(x0, f.zones_lo.y),
+                    Point2::new(x0, f.frame_lo.y),
+                    &thin,
                 ));
+                out.push(line(
+                    Point2::new(x0, f.frame_hi.y),
+                    Point2::new(x0, f.zones_hi.y),
+                    &thin,
+                ));
+            }
+            let number = if f.numbers_from_right { zh - i } else { i + 1 };
+            let cx = x0 + step_x / 2.0;
+            for cy in [
+                (f.zones_lo.y + f.frame_lo.y) / 2.0,
+                (f.frame_hi.y + f.zones_hi.y) / 2.0,
+            ] {
                 out.push(p.text(
-                    Point2::new(cx, h - m * 0.5 - th / 2.0),
+                    Point2::new(cx, cy - th / 2.0),
                     th,
                     0.0,
-                    label,
+                    number.to_string(),
                     b.color,
                     TextAnchor::Center,
                 ));
             }
         }
-        if zv > 0 {
-            let step = (hi.y - lo.y) / f64::from(zv);
-            for i in 0..zv {
-                let y0 = hi.y - step * f64::from(i);
-                if i > 0 {
-                    out.push(line(Point2::new(m * 0.5, y0), Point2::new(m, y0), &thin));
-                    out.push(line(
-                        Point2::new(w - m, y0),
-                        Point2::new(w - m * 0.5, y0),
-                        &thin,
-                    ));
-                }
-                let label = zone_letter(i);
-                let cy = y0 - step / 2.0 - th / 2.0;
-                out.push(p.text(
-                    Point2::new(m * 0.5, cy),
-                    th,
-                    0.0,
-                    label.clone(),
-                    b.color,
-                    TextAnchor::Center,
+        let step_y = (f.zones_hi.y - f.zones_lo.y) / f64::from(zv);
+        for i in 0..zv {
+            let y0 = f.zones_lo.y + step_y * f64::from(i);
+            if i > 0 {
+                out.push(line(
+                    Point2::new(f.zones_lo.x, y0),
+                    Point2::new(f.frame_lo.x, y0),
+                    &thin,
                 ));
+                out.push(line(
+                    Point2::new(f.frame_hi.x, y0),
+                    Point2::new(f.zones_hi.x, y0),
+                    &thin,
+                ));
+            }
+            let row = if f.letters_from_bottom { i } else { zv - 1 - i };
+            let cy = y0 + step_y / 2.0 - th / 2.0;
+            for cx in [
+                (f.zones_lo.x + f.frame_lo.x) / 2.0,
+                (f.frame_hi.x + f.zones_hi.x) / 2.0,
+            ] {
                 out.push(p.text(
-                    Point2::new(w - m * 0.5, cy),
+                    Point2::new(cx, cy),
                     th,
                     0.0,
-                    label,
+                    zone_letter(row),
                     b.color,
                     TextAnchor::Center,
                 ));
             }
         }
         Ok(())
+    }
+
+    /// The border frame of a sheet.
+    pub fn sheet_frame(&self, sheet: SheetId) -> DrawingResult<SheetFrame> {
+        let s = self.sheet(sheet)?;
+        Ok(sheet_frame(
+            self.standard(),
+            s.size,
+            s.orientation,
+            s.paper_mm,
+        ))
+    }
+
+    /// The zone (letter and number, e.g. `C4`) a paper point lies in, `None` outside the
+    /// zone rectangle or on a sheet without zone labels.
+    pub fn zone_at(&self, sheet: SheetId, p: Point2) -> DrawingResult<Option<String>> {
+        let s = self.sheet(sheet)?;
+        let f = self.sheet_frame(sheet)?;
+        let (zh, zv) = s.zones;
+        if !f.labelled
+            || zh < 1
+            || zv < 1
+            || p.x < f.zones_lo.x
+            || p.x > f.zones_hi.x
+            || p.y < f.zones_lo.y
+            || p.y > f.zones_hi.y
+        {
+            return Ok(None);
+        }
+        let fx = (p.x - f.zones_lo.x) / (f.zones_hi.x - f.zones_lo.x);
+        let fy = (p.y - f.zones_lo.y) / (f.zones_hi.y - f.zones_lo.y);
+        let col = ((fx * f64::from(zh)) as i32).min(zh - 1);
+        let rowb = ((fy * f64::from(zv)) as i32).min(zv - 1);
+        let number = if f.numbers_from_right {
+            zh - col
+        } else {
+            col + 1
+        };
+        let row = if f.letters_from_bottom {
+            rowb
+        } else {
+            zv - 1 - rowb
+        };
+        Ok(Some(format!("{}{number}", zone_letter(row))))
     }
 
     fn render_title_block(
@@ -771,6 +919,24 @@ mod tests {
             .filter(|p| matches!(p, Primitive::Shape { .. }))
             .count();
         assert_eq!(shapes, 1 + 14 + 10);
+        let f = d.sheet_frame(d.active_sheet()).unwrap();
+        assert_eq!(
+            (f.frame_lo, f.frame_hi),
+            (Point2::new(20.0, 10.0), Point2::new(410.0, 287.0))
+        );
+        // Zones split the band 5 mm outside the frame: 50 x 47.83 mm on A3 landscape.
+        assert!(((f.zones_hi.x - f.zones_lo.x) / 8.0 - 50.0).abs() < 1e-9);
+        assert!(((f.zones_hi.y - f.zones_lo.y) / 6.0 - 287.0 / 6.0).abs() < 1e-9);
+        // ISO: 1 at the left, A at the top.
+        let s = d.active_sheet();
+        assert_eq!(
+            d.zone_at(s, Point2::new(20.0, 280.0)).unwrap().as_deref(),
+            Some("A1")
+        );
+        assert_eq!(
+            d.zone_at(s, Point2::new(400.0, 12.0)).unwrap().as_deref(),
+            Some("F8")
+        );
         let tb = &pic
             .layers
             .iter()
@@ -779,10 +945,11 @@ mod tests {
             .primitives;
         assert!(
             tb.iter()
-                .any(|p| matches!(p, Primitive::Text { text, .. } if text == "1 / 1"))
+                .any(|p| matches!(p, Primitive::Text { text, .. } if text == "1/1"))
         );
         assert_eq!(zone_letter(0), "A");
-        assert_eq!(zone_letter(8), "J");
+        assert_eq!(zone_letter(8), "I");
+        assert_eq!(zone_letter(26), "AA");
     }
 
     #[test]
@@ -832,5 +999,35 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn asme_frames_use_the_size_margins_and_count_zones_from_the_bottom_right() {
+        let mut d = Drawing::new(DrawingStandardTypes::Asme, DrawingUnitTypes::Inch);
+        let s = d.active_sheet();
+        // B: no zone labels, only centring marks.
+        let f = d.sheet_frame(s).unwrap();
+        assert!(!f.labelled);
+        assert!(
+            (f.frame_lo.x - 0.62 * 25.4).abs() < 1e-9 && (f.frame_lo.y - 0.38 * 25.4).abs() < 1e-9
+        );
+        assert_eq!(d.zone_at(s, Point2::new(10.0, 10.0)).unwrap(), None);
+        d.set_sheet_size(s, SheetSizes::DAsme).unwrap();
+        let f = d.sheet_frame(s).unwrap();
+        assert!(f.labelled);
+        assert!((f.frame_lo.x - 25.4).abs() < 1e-9 && (f.frame_lo.y - 12.7).abs() < 1e-9);
+        let (w, _) = d.sheet(s).unwrap().paper_mm;
+        assert_eq!(
+            d.zone_at(s, Point2::new(w - 1.0, 1.0)).unwrap().as_deref(),
+            Some("A1")
+        );
+        assert_eq!(
+            d.zone_at(s, Point2::new(1.0, 1.0)).unwrap().as_deref(),
+            Some("A8")
+        );
+        d.set_sheet_orientation(s, SheetOrientationTypes::Portrait)
+            .unwrap();
+        let f = d.sheet_frame(s).unwrap();
+        assert!((f.frame_lo.x - 12.7).abs() < 1e-9 && (f.frame_lo.y - 25.4).abs() < 1e-9);
     }
 }
