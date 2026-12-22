@@ -271,7 +271,8 @@ impl<'a> CutPasteBodies<'a> {
 /// # Errors
 /// §19 documents no `add` failure for the copy family (the paste compute is
 /// "none", §24.2). The only modelled failure path is the
-/// internal-validation guard below. The family has no input object and no
+/// internal-validation guard below. A source body an active Remove has
+/// removed is absent (§3.5) and fails with code 3. The family has no input object and no
 /// role parameters, so the creation runs no argument check (§24.7 lists
 /// none for the class).
 pub fn add_copy_paste_bodies(
@@ -293,7 +294,8 @@ pub fn add_copy_paste_bodies(
 /// # Errors
 /// §19 documents no `add` failure for the cut family (the paste compute is
 /// "none", §24.2). The only modelled failure path is the
-/// internal-validation guard below. The family has no input object and no
+/// internal-validation guard below. A source body an active Remove has
+/// removed is absent (§3.5) and fails with code 3. The family has no input object and no
 /// role parameters, so the creation runs no argument check (§24.7 lists
 /// none for the class).
 pub fn add_cut_paste_bodies(
@@ -318,6 +320,9 @@ fn create_paste_feature(
     class: FeatureClass,
     bodies: &[BodyId],
 ) -> Result<FeatureId, FeatureError> {
+    // §3.5: a source body an active Remove has removed is absent in the
+    // current timeline state, so it cannot be copied or cut (code 3).
+    comp.check_body_inputs(bodies)?;
     let id = if comp.is_parametric_component() {
         comp.add_feature_with_roles(class, &[])
     } else {
@@ -652,5 +657,32 @@ mod tests {
         // the stored body list.
         assert!(feature.feature().is_some());
         assert_eq!(feature.source_body().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_source_body_a_remove_has_removed_is_refused() {
+        // §3.5: a removed body is absent from the end of its Remove onward,
+        // so neither paste family can take it (code 3, recorded); rolled back
+        // before the Remove it is a source again.
+        let mut comp = Component::new();
+        let gone = BodyId::new(77);
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(gone)),
+        )
+        .unwrap();
+        crate::error::clear_last_error();
+        let err = add_copy_paste_bodies(&mut comp, vec![BodyId::new(1), gone]).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(
+            crate::error::get_last_error().code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        let err = add_cut_paste_bodies(&mut comp, vec![gone]).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(CopyPasteBodies::new(&comp).count(), 0);
+
+        comp.roll_to(remove).unwrap();
+        assert!(add_copy_paste_bodies(&mut comp, vec![gone]).is_ok());
     }
 }
