@@ -550,7 +550,6 @@ impl Component {
     pub fn ruled_surface_state(&self, id: FeatureId) -> Option<&RuledSurfaceState> {
         match self.sketch_driven_state(id)? {
             SketchDrivenState::RuledSurface(state) => Some(state),
-            #[allow(unreachable_patterns)]
             _ => None,
         }
     }
@@ -561,7 +560,6 @@ impl Component {
     ) -> Option<&mut RuledSurfaceState> {
         match self.sketch_driven_state_mut(id)? {
             SketchDrivenState::RuledSurface(state) => Some(state),
-            #[allow(unreachable_patterns)]
             _ => None,
         }
     }
