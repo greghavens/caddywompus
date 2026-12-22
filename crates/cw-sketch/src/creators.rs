@@ -1256,9 +1256,13 @@ impl Sketch {
         if !is_finite(rho_value) || rho_value <= 0.0 || rho_value >= 1.0 {
             return Err(SketchError::InvalidArgument("rhoValue"));
         }
-        let nurbs = crate::sketch::conic_nurbs(start_point, apex_point, end_point, rho_value);
+        // A rho inside (0, 1) can still give a weight the kernel refuses (rho = 1e-310 makes
+        // the middle weight about 1e-310): that is reported as a bad rhoValue before any
+        // point is created.
+        let nurbs = crate::sketch::conic_nurbs(start_point, apex_point, end_point, rho_value)
+            .map_err(|_| SketchError::InvalidArgument("rhoValue"))?;
         let geometry = CurveGeometry::Conic {
-            nurbs: nurbs.clone(),
+            nurbs,
             rho: rho_value,
             control_points: vec![start_point, apex_point, end_point],
         };
