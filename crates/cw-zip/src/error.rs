@@ -51,6 +51,8 @@ pub enum ZipError {
     TooLarge(&'static str),
     /// A date or time cannot be represented as an MS-DOS timestamp.
     InvalidDateTime,
+    /// A package holds a name Fusion's package reader stops the process on.
+    PackageRefused(&'static str),
 }
 
 impl fmt::Display for ZipError {
@@ -79,6 +81,7 @@ impl fmt::Display for ZipError {
             Self::InvalidName(why) => write!(f, "invalid member name: {why}"),
             Self::TooLarge(what) => write!(f, "too large for a non-ZIP64 archive: {what}"),
             Self::InvalidDateTime => f.write_str("date or time not representable in MS-DOS format"),
+            Self::PackageRefused(why) => write!(f, "package refused: {why}"),
         }
     }
 }
