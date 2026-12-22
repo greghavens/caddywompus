@@ -109,15 +109,15 @@ impl Symmetry {
     /// element is conjugated, `M·S·M⁻¹`. A singular matrix drops the relation.
     #[must_use]
     pub fn conjugated(&self, matrix: &Matrix4) -> Self {
-        match matrix.inverse() {
-            Ok(inverse) => Self {
+        match crate::body::finite_inverse(matrix) {
+            Some(inverse) => Self {
                 elements: self
                     .elements
                     .iter()
                     .map(|s| *matrix * *s * inverse)
                     .collect(),
             },
-            Err(_) => Self::none(),
+            None => Self::none(),
         }
     }
 
