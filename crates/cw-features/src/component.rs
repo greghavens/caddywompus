@@ -2733,6 +2733,7 @@ impl Component {
         let name = f.name().to_owned();
         let param_ids = f.param_ids.clone();
         let timeline_slot = f.timeline_slot;
+        let is_derive = f.class() == FeatureClass::Derive;
         // The delete request: no request failure is settled, so the model executes it.
         self.features[id.index() as usize] = None;
         self.taken_names.remove(&name);
@@ -2857,6 +2858,13 @@ impl Component {
         if let Some(slot) = self.cut_paste_states.get_mut(id.index() as usize) {
             *slot = None;
         }
+        // A derive feature takes the live link it holds with it (D-A7): the
+        // relationship index loses its edge, so a later reverse derive is not
+        // refused as a cycle (D-B2). A link already severed by breakLink has
+        // no edge left to remove.
+        if is_derive {
+            crate::derive::sever_derive_link(self.design_id, id);
+        }
         // The derive table loses the feature with it too (A-L §18).
         if let Some(slot) = self.derive_states.get_mut(id.index() as usize) {
             *slot = None;
@@ -2951,6 +2959,7 @@ impl Component {
         }
         let name = f.name().to_owned();
         let param_ids = f.param_ids.clone();
+        let is_derive = f.class() == FeatureClass::Derive;
         self.features[id.index() as usize] = None;
         self.taken_names.remove(&name);
         for pid in param_ids {
@@ -2962,6 +2971,11 @@ impl Component {
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {
             *slot = None;
+        }
+        // Dissolving a derive feature keeps its content as plain B-Rep and
+        // drops the record, so the live link it held goes with it (D-A7).
+        if is_derive {
+            crate::derive::sever_derive_link(self.design_id, id);
         }
         Ok(true)
     }
