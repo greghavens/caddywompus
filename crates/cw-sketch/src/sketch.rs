@@ -1459,181 +1459,6 @@ impl Sketch {
         }
         Ok(())
     }
-
-    /// `SketchCurve::split(splitPoint, createConstraints)` — spec §7.2. For lines and arcs
-    /// (open, non-spline curves) the result is 2 curves: the original, now ending at the
-    /// split, and one newly created curve; both are returned (order is U-32). A closed curve
-    /// (circle, or an arc geometrically closed as a full turn) is not split: the collection is
-    /// empty. Splines: neither returned curve is the
-    /// original — the original is removed and two new splines replace it; the crate builds no
-    /// splines, so spline splits are a registered divergence (empty result).
-    ///
-    /// `createConstraints` adds the verified boundary constraints: splitting an arc adds a
-    /// Concentric constraint between the original and the new piece; splitting
-    /// a line adds none (the reference only transfers existing constraints). A split at an
-    /// endpoint, off the curve, or at an unknown id is a registered DT: endpoints and
-    /// off-curve points are no-ops (empty result) — an arc pick must lie on
-    /// the evaluated arc, not merely inside its angular range — unknown ids are errors.
-    pub fn split(
-        &mut self,
-        curve_id: EntityId,
-        split_point: Point3,
-        create_constraints: bool,
-    ) -> Result<Vec<EntityId>, SketchError> {
-        let index = match self.entity_index(curve_id) {
-            Some(i) => i,
-            None => return Err(SketchError::InvalidArgument("curve")),
-        };
-        if !matches!(self.entities[index], SketchEntity::Curve(_)) {
-            return Err(SketchError::InvalidArgument("curve"));
-        }
-        // A non-finite pick is rejected before any edit: it would poison the parameter
-        // comparison below (every NaN comparison is false) and commit NaN geometry.
-        if !all_finite(split_point) {
-            return Err(SketchError::InvalidArgument("splitPoint"));
-        }
-        let tol = Tolerance::GLOBAL.equal_point;
-        // Clone the target geometry, split it, then commit.
-        let kind = match &self.entities[index] {
-            SketchEntity::Curve(c) => c.kind,
-            _ => unreachable!(),
-        };
-        let geometry = match &self.entities[index] {
-            SketchEntity::Curve(c) => c.curve.clone(),
-            _ => unreachable!(),
-        };
-        let split = match geometry {
-            CurveGeometry::Line(line) => {
-                let (start, end) = (line.start(), line.end());
-                let dir = end - start;
-                let dd = dir.dot(dir);
-                if dd <= 0.0 {
-                    return Ok(vec![]); // zero-length: nothing to split
-                }
-                let t = (split_point - start).dot(dir) / dd;
-                if t <= 0.0 || t >= 1.0 {
-                    return Ok(vec![]); // endpoint or beyond: no-op (DT registered)
-                }
-                let p = start + dir * t;
-                // Distance to the segment: the point must lie on the line.
-                if p.distance_to(split_point) > tol {
-                    return Ok(vec![]);
-                }
-                Some((
-                    CurveGeometry::Line(SketchLine::new(start, p)),
-                    CurveGeometry::Line(SketchLine::new(p, end)),
-                ))
-            }
-            CurveGeometry::Arc(arc) => {
-                // A geometrically closed arc (full turn) is a closed curve: nothing is split
-                // (§7.2 closed-curve rule). Arc3D accepts a full turn — and the sweep creator
-                // can produce one with a 2π angle — so reject it before the angle arithmetic
-                // would split it as an open arc. Within the global tolerance of a whole turn
-                // the arc is indistinguishable from closed.
-                let tau = std::f64::consts::TAU;
-                if arc.sweep() >= tau - tol {
-                    return Ok(vec![]);
-                }
-                // The split point must lie on the evaluated arc; split at its angle.
-                let normal = arc.normal();
-                let reference = arc.reference_vector();
-                let b = normal.cross(reference);
-                let offset = split_point - arc.center();
-                let t = offset.dot(b).atan2(offset.dot(reference));
-                let sweep = arc.sweep();
-                let from_start = cw_geom::conventions::arc_sweep(arc.start_angle(), t);
-                if from_start > sweep + tol {
-                    return Ok(vec![]); // not on the arc (registered)
-                }
-                // The angle test alone accepts points off the circle or off the arc's plane —
-                // (2,2,5) has an inside angle for a quarter unit arc — so also require the
-                // positional distance to the arc to be within the global point tolerance.
-                // Arc3D stores a unit, perpendicular frame, so the circle point at the pick's
-                // angle is centre + r(cos t · reference + sin t · normal × reference); the
-                // pick's out-of-plane component drops out of both dot products above.
-                let on_circle = arc.center()
-                    + reference * (arc.radius() * t.cos())
-                    + b * (arc.radius() * t.sin());
-                if on_circle.distance_to(split_point) > tol {
-                    return Ok(vec![]);
-                }
-                if from_start <= tol || sweep - from_start <= tol {
-                    return Ok(vec![]); // endpoint: degenerate piece (DT registered)
-                }
-                let original = Arc3D::create_proper(
-                    arc.center(),
-                    normal,
-                    reference,
-                    arc.radius(),
-                    arc.start_angle(),
-                    t,
-                )
-                .map_err(|_| SketchError::InvalidGeometry("arc"))?;
-                let new_arc = Arc3D::create_proper(
-                    arc.center(),
-                    normal,
-                    reference,
-                    arc.radius(),
-                    t,
-                    arc.end_angle(),
-                )
-                .map_err(|_| SketchError::InvalidGeometry("arc"))?;
-                Some((CurveGeometry::Arc(original), CurveGeometry::Arc(new_arc)))
-            }
-            // Closed curves: nothing is split (§7.2). Ellipses, elliptical arcs, conics and
-            // splines: registered divergences (the crate does not split these kinds).
-            CurveGeometry::Circle(_)
-            | CurveGeometry::Ellipse(_)
-            | CurveGeometry::EllipticalArc(_)
-            | CurveGeometry::Conic { .. }
-            | CurveGeometry::ControlPointSpline { .. }
-            | CurveGeometry::FittedSpline { .. }
-            | CurveGeometry::FixedSpline { .. } => return Ok(vec![]),
-        };
-        let Some((original_geometry, new_geometry)) = split else {
-            return Ok(vec![]);
-        };
-        // Commit: the original keeps its id and now ends at the split; the new curve is
-        // appended. Point references follow the geometry: each piece keeps the reference
-        // for its kept end. A line's refs are [start, end]: the original keeps its start
-        // reference and drops its stale end reference (the end moved to the split); the
-        // new piece, which ends where the original ended, inherits that end reference.
-        // An arc's refs are [centre, stored start, stored end] in geometric order (§8.3):
-        // the original keeps centre and stored start (its end moved to the split), and
-        // the new piece inherits the stored end reference. Whether Fusion also associates
-        // the centre SketchPoint with the new piece is unverified; the crate gives it to
-        // the original only.
-        let old_refs = match &self.entities[index] {
-            SketchEntity::Curve(c) => c.point_refs.clone(),
-            _ => unreachable!(),
-        };
-        let (original_refs, new_refs) = if kind == CurveKind::Line {
-            (
-                old_refs.first().copied().into_iter().collect(),
-                old_refs.get(1).copied().into_iter().collect(),
-            )
-        } else {
-            (
-                old_refs.iter().take(2).copied().collect(),
-                old_refs.get(2).copied().into_iter().collect(),
-            )
-        };
-        if let SketchEntity::Curve(c) = &mut self.entities[index] {
-            c.curve = original_geometry;
-            c.point_refs = original_refs;
-        }
-        let new_id = self.push_curve(kind, new_geometry, new_refs);
-        if create_constraints && kind == CurveKind::Arc {
-            // Splitting an arc ties the two pieces with a Concentric constraint (checked
-            // 2026-12-21: matches the reference behaviour for arcs); a line split adds
-            // no constraint — the reference only transfers the original's constraints.
-            self.constraints.push(GeometricConstraint::Concentric {
-                first: curve_id,
-                second: new_id,
-            });
-        }
-        Ok(vec![curve_id, new_id])
-    }
 }
 
 /// Mirror one entity about the line (axis_point, axis_dir) in the sketch plane: reflection
@@ -2371,6 +2196,19 @@ mod tests {
                 _ => false,
             })
             .count()
+    }
+
+    /// The boundary points a cut tied to `cutter` (one coincident per new boundary point).
+    fn points_tied_to(s: &Sketch, cutter: EntityId) -> Vec<EntityId> {
+        s.constraints()
+            .iter()
+            .filter_map(|c| match c {
+                GeometricConstraint::Coincident { first, second } if *second == cutter => {
+                    Some(*first)
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -3369,17 +3207,24 @@ mod tests {
         let line = s
             .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(4.0, 0.0)))
             .unwrap();
-        // At the endpoint: degenerate piece — no split (DT, registered).
-        assert!(
-            s.split(line, Point3::new(4.0, 0.0, 0.0), true)
+        let before = s.entity_count();
+        // At an end, off the curve, or at the origin (read as unset): nothing is split and
+        // the result is the original alone.
+        for p in [
+            Point3::new(4.0, 0.0, 0.0),
+            Point3::new(2.0, 5.0, 0.0),
+            Point3::new(2.0, 2e-6, 0.0),
+            Point3::ORIGIN,
+        ] {
+            assert_eq!(s.split(line, p, true).unwrap(), vec![line]);
+        }
+        assert_eq!(s.entity_count(), before);
+        // Within 1e-6 of the line still splits.
+        assert_eq!(
+            s.split(line, Point3::new(2.0, 9e-7, 0.0), true)
                 .unwrap()
-                .is_empty()
-        );
-        // Off the curve: no split (registered).
-        assert!(
-            s.split(line, Point3::new(2.0, 5.0, 0.0), true)
-                .unwrap()
-                .is_empty()
+                .len(),
+            2
         );
         // Unknown id / non-curve: rejected.
         assert!(s.split(9999, Point3::ORIGIN, true).is_err());
@@ -3410,43 +3255,44 @@ mod tests {
             )
             .unwrap();
         let before = s.entity_count();
-        // (2,2,5) lies inside the arc's angular range but not on the evaluated arc.
-        assert!(
-            s.split(arc, Point3::new(2.0, 2.0, 5.0), true)
-                .unwrap()
-                .is_empty()
-        );
-        // In-plane but off the circle: (2,2,0) has the same angle at radius 2√2.
-        assert!(
-            s.split(arc, Point3::new(2.0, 2.0, 0.0), true)
-                .unwrap()
-                .is_empty()
-        );
-        // On the circle's angle but off the arc's plane: 5 cm above (cos π/4, sin π/4, 0).
         let k = std::f64::consts::FRAC_1_SQRT_2;
-        assert!(
-            s.split(arc, Point3::new(k, k, 5.0), true)
-                .unwrap()
-                .is_empty()
-        );
-        // The rejected splits changed nothing.
+        // Points inside the arc's angular range but off the evaluated arc split nothing.
+        for p in [
+            Point3::new(2.0, 2.0, 5.0),
+            Point3::new(2.0, 2.0, 0.0),
+            Point3::new(k, k, 5.0),
+        ] {
+            assert_eq!(s.split(arc, p, true).unwrap(), vec![arc]);
+        }
         assert_eq!(s.entity_count(), before);
         assert!(s.constraints().is_empty());
-        // A pick on the evaluated arc still splits: two quarter arcs, each keeping the
-        // reference for its kept end — the original keeps centre and stored start, the new
-        // piece inherits the arc's end reference.
+        // A pick on the arc splits it at a new junction point; the tie goes to split→end,
+        // which becomes the new arc with its own centre point and a concentric constraint.
         let old_refs = point_refs_of(&s, arc);
         assert_eq!(old_refs.len(), 3);
         let parts = s.split(arc, Point3::new(k, k, 0.0), true).unwrap();
         assert_eq!(parts.len(), 2);
-        assert_eq!(point_refs_of(&s, parts[0]), old_refs[..2].to_vec());
-        assert_eq!(point_refs_of(&s, parts[1]), vec![old_refs[2]]);
+        assert_eq!(parts[0], arc);
+        let kept = point_refs_of(&s, parts[0]);
+        let new = point_refs_of(&s, parts[1]);
+        assert_eq!(kept[..2], old_refs[..2]);
+        assert_eq!(kept[2], new[1]); // the shared junction
+        assert_ne!(new[0], old_refs[0]); // a fresh centre point
+        assert_eq!(new[2], old_refs[2]);
+        assert_eq!(s.entity_count(), before + 3); // junction, centre, new arc
         let first = curve_arc(&s, parts[0]);
         let second = curve_arc(&s, parts[1]);
         assert!((first.sweep() - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
         assert!((second.sweep() - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
         assert!(second.start_point().is_equal_to(Point3::new(k, k, 0.0)));
         assert!(second.end_point().is_equal_to(Point3::new(0.0, 1.0, 0.0)));
+        assert_eq!(
+            s.constraints(),
+            &[GeometricConstraint::Concentric {
+                first: arc,
+                second: parts[1]
+            }]
+        );
         assert_point_refs_resolve(&s, &parts);
     }
 
@@ -3545,8 +3391,12 @@ mod tests {
         assert!((arc.end_point().y.abs() - 0.6).abs() < 1e-9);
         assert!((arc.sweep() - 2.0 * 0.6435011087932844).abs() < 1e-9);
         assert!(arc.sweep() < std::f64::consts::PI);
-        // Two coincidences: one per arc endpoint, both with the cutter.
-        assert_eq!(coincidences_between(&s, out[0], cutter), 2);
+        // Two new boundary points, the arc's ends, each tied to the cutter.
+        let mut tied = points_tied_to(&s, cutter);
+        tied.sort_unstable();
+        let mut ends = point_refs_of(&s, out[0])[1..].to_vec();
+        ends.sort_unstable();
+        assert_eq!(tied, ends);
         assert_constraints_resolve(&s);
     }
 
@@ -3570,11 +3420,13 @@ mod tests {
         assert!((arc.start_point().y - 2.0).abs() < 1e-9);
         assert!(arc.end_point().x.abs() < 1e-9);
         assert!((arc.end_point().y + 2.0).abs() < 1e-9);
-        // The fixture's two coincidences, one per endpoint, both with the cutter.
-        assert_eq!(coincidences_between(&s, out[0], cutter), 2);
+        // The fixture's two coincidences, one per new end point, both with the cutter.
+        assert_eq!(points_tied_to(&s, cutter).len(), 2);
         assert_constraints_resolve(&s);
-        // The kept arc still uses the circle's centre point.
-        assert_eq!(point_refs_of(&s, out[0]).len(), 1);
+        // The kept arc still uses the circle's centre point, plus its two end points.
+        let refs = point_refs_of(&s, out[0]);
+        assert_eq!(refs.len(), 3);
+        assert!(matches!(s.entity_by_id(refs[0]), Some(SketchEntity::Point(p)) if p.point == Point3::ORIGIN));
     }
 
     #[test]
@@ -3663,12 +3515,61 @@ mod tests {
         let before = point_refs_of(&s, line);
         assert_eq!(before.len(), 2);
         let parts = s.split(line, Point3::new(2.0, 0.0, 0.0), true).unwrap();
-        // The original keeps its start reference; the new piece inherits the end
-        // reference (it ends where the original ended).
-        assert_eq!(point_refs_of(&s, parts[0]), vec![before[0]]);
-        assert_eq!(point_refs_of(&s, parts[1]), vec![before[1]]);
+        // The original keeps its start; the new piece keeps the end; both share the new
+        // junction point. A line split adds no constraint.
+        let kept = point_refs_of(&s, parts[0]);
+        let new = point_refs_of(&s, parts[1]);
+        assert_eq!(kept[0], before[0]);
+        assert_eq!(new[1], before[1]);
+        assert_eq!(kept[1], new[0]);
+        assert!(!before.contains(&kept[1]));
+        assert!(s.constraints().is_empty());
         assert_point_refs_resolve(&s, &parts);
         assert_constraints_resolve(&s);
+    }
+
+    #[test]
+    fn split_line_takes_the_nearer_end_and_reuses_a_point_at_the_split() {
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
+            .unwrap();
+        // Nearer the start: the original keeps split→end, the new line is start→split.
+        let parts = s.split(line, Point3::new(0.5, 0.0, 0.0), false).unwrap();
+        assert_eq!(parts[0], line);
+        let kept = curve_line(&s, line);
+        let new = curve_line(&s, parts[1]);
+        assert!(kept.start().is_equal_to(Point3::new(0.5, 0.0, 0.0)));
+        assert!(kept.end().is_equal_to(Point3::new(2.0, 0.0, 0.0)));
+        assert!(new.start().is_equal_to(Point3::new(0.0, 0.0, 0.0)));
+        assert!(new.end().is_equal_to(Point3::new(0.5, 0.0, 0.0)));
+        // An existing point at the split is reused, and its coincident with the line goes.
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
+            .unwrap();
+        let p = s.add_raw_point(Point3::new(1.0, 0.0, 0.0));
+        s.constraints.push(GeometricConstraint::Coincident {
+            first: p,
+            second: line,
+        });
+        s.constraints.push(GeometricConstraint::Horizontal { line });
+        s.set_construction_state(&[line], SketchCurveConstructionState::Construction)
+            .unwrap();
+        let count = s.entity_count();
+        let parts = s.split(line, Point3::new(1.0, 0.0, 0.0), true).unwrap();
+        assert_eq!(s.entity_count(), count + 1); // only the new line
+        assert_eq!(point_refs_of(&s, parts[0])[1], p);
+        assert_eq!(point_refs_of(&s, parts[1])[0], p);
+        // The new line copies the line style and carries the orientation constraint.
+        assert!(curve_of(&s, parts[1]).is_construction());
+        assert_eq!(
+            s.constraints(),
+            &[
+                GeometricConstraint::Horizontal { line },
+                GeometricConstraint::Horizontal { line: parts[1] },
+            ]
+        );
     }
 
     #[test]
@@ -3678,13 +3579,33 @@ mod tests {
             .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(10.0, 0.0)))
             .unwrap();
         let before = point_refs_of(&s, line);
-        let _cross = s
+        let cross = s
             .add_line_by_two_points(Some(raw(3.0, -1.0)), Some(raw(3.0, 1.0)))
             .unwrap();
         let out = s.trim(line, Point3::new(1.0, 0.0, 0.0), true).unwrap();
         assert_eq!(out, vec![line]);
-        // The start moved to the cut (its reference is stale); the end is kept.
-        assert_eq!(point_refs_of(&s, line), vec![before[1]]);
+        // The start moved to a new boundary point tied to the cutter; the end is kept.
+        let refs = point_refs_of(&s, line);
+        assert_eq!(refs[1], before[1]);
+        assert!(!before.contains(&refs[0]));
+        assert_eq!(points_tied_to(&s, cross), vec![refs[0]]);
+        // Without createConstraints the point is made but not tied.
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(10.0, 0.0)))
+            .unwrap();
+        s.add_line_by_two_points(Some(raw(3.0, -1.0)), Some(raw(3.0, 1.0)))
+            .unwrap();
+        s.trim(line, Point3::new(1.0, 0.0, 0.0), false).unwrap();
+        assert!(s.constraints().is_empty());
+        // A pick on the crossing names no segment: code 3 and nothing changes.
+        let count = s.entity_count();
+        s.add_line_by_two_points(Some(raw(6.0, -1.0)), Some(raw(6.0, 1.0)))
+            .unwrap();
+        let err = s.trim(line, Point3::new(6.0, 0.0, 0.0), true).unwrap_err();
+        assert_eq!(err, SketchError::InvalidGeometry("trim_not_available"));
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        assert_eq!(s.entity_count(), count + 3);
         assert_point_refs_resolve(&s, &out);
         assert_constraints_resolve(&s);
     }
@@ -3704,19 +3625,20 @@ mod tests {
             .unwrap();
         let out = s.trim(line, Point3::new(5.0, 0.0, 0.0), true).unwrap();
         assert_eq!(out.len(), 2);
-        // Each piece keeps the point reference for its kept end.
-        assert_eq!(point_refs_of(&s, out[0]), vec![before[0]]);
-        assert_eq!(point_refs_of(&s, out[1]), vec![before[1]]);
-        // The middle cut ties the two pieces to each other with a collinear constraint
-        // (checked — the reference accepts the removed gap between them),
-        // not a per-piece coincident to the cutters.
+        // Each piece keeps the point for its kept end and ends on a new boundary point.
+        let left = point_refs_of(&s, out[0]);
+        let right = point_refs_of(&s, out[1]);
+        assert_eq!(left[0], before[0]);
+        assert_eq!(right[1], before[1]);
+        // The middle cut ties the pieces with a collinear constraint and each new
+        // boundary point to its cutter.
         assert!(s.constraints().iter().any(|c| matches!(
             c,
             GeometricConstraint::Collinear { first, second }
                 if *first == out[0] && *second == out[1]
         )));
-        assert_eq!(coincidences_between(&s, out[0], c1), 0);
-        assert_eq!(coincidences_between(&s, out[1], c2), 0);
+        assert_eq!(points_tied_to(&s, c1), vec![left[1]]);
+        assert_eq!(points_tied_to(&s, c2), vec![right[0]]);
         assert_point_refs_resolve(&s, &out);
         assert_constraints_resolve(&s);
     }
@@ -3786,33 +3708,55 @@ mod tests {
         assert!(!s.delete_entity(9999));
     }
 
-    /// Compare: Fusion's split result for a fitted spline (UNCERTAIN register item 7). The
-    /// crate builds no splines: the split returns an empty collection and leaves the original
-    /// spline untouched (Fusion removes it and returns two replacement splines).
+    /// A fitted spline splits into two new fitted splines through the fit points on each
+    /// side plus the split point; the original is removed (its id stays in the result's
+    /// first slot) and the junction point is shared. A split on a fit point changes nothing.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn spline_split_is_divergence() {
+    fn split_fitted_spline_replaces_it_by_two_pieces() {
         let mut s = sketch();
-        let spline = s.push_curve(
-            CurveKind::FittedSpline,
-            CurveGeometry::FittedSpline {
-                degree: 3,
-                fit_points: vec![
-                    Point3::new(0.0, 0.0, 0.0),
-                    Point3::new(1.0, 1.0, 0.0),
-                    Point3::new(2.0, 0.0, 0.0),
-                ],
-            },
-            Vec::new(),
+        let fit = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+            Point3::new(3.0, 1.0, 0.0),
+        ];
+        let args: Vec<crate::creators::SplinePointArg<'_>> = fit
+            .iter()
+            .map(|p| crate::creators::SplinePointArg::Raw(*p))
+            .collect();
+        let spline = s.add_fitted_spline(&args).unwrap();
+        let before = s.entity_count();
+        assert_eq!(
+            s.split(spline, Point3::new(2.0, 0.0, 0.0), true).unwrap(),
+            vec![spline]
         );
-        let out = s.split(spline, Point3::new(1.0, 0.5, 0.0), true).unwrap();
-        assert!(out.is_empty());
-        // The original spline is untouched: no replacement, no removal, no constraints.
-        assert!(matches!(
-            s.entity_by_id(spline).unwrap(),
-            SketchEntity::Curve(_)
-        ));
-        assert!(s.constraints().is_empty());
+        assert_eq!(s.entity_count(), before);
+        // A point on the interpolant between the second and third fit points.
+        let curve = crate::spline_fit::interpolate(&fit).unwrap();
+        let u = crate::spline_fit::chord_parameters(&fit).unwrap();
+        let t = (u[1] + u[2]) / 2.0;
+        let d = curve.eval_mapped(curve.map_parameter(t), 0)[0];
+        let split = Point3::new(d[0], d[1], d[2]);
+        let out = s.split(spline, split, true).unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0], spline);
+        assert!(s.entity_by_id(spline).is_none());
+        let fit_of = |s: &Sketch, id| match curve_geometry(s, id) {
+            CurveGeometry::FittedSpline { fit_points, .. } => fit_points,
+            other => panic!("expected a fitted spline, got {other:?}"),
+        };
+        let first = fit_of(&s, out[1]);
+        let second = fit_of(&s, out[2]);
+        assert_eq!(first.len(), 3);
+        assert_eq!(second.len(), 3);
+        assert!(first[0].is_equal_to(fit[0]) && first[1].is_equal_to(fit[1]));
+        assert!(first[2].distance_to(split) < 1e-9);
+        assert!(second[0].distance_to(split) < 1e-9);
+        assert!(second[1].is_equal_to(fit[2]) && second[2].is_equal_to(fit[3]));
+        let junction = point_refs_of(&s, out[1])[2];
+        assert_eq!(point_refs_of(&s, out[2])[0], junction);
+        assert_eq!(s.entity_count(), before + 2); // junction point and two pieces, less one
+        assert_point_refs_resolve(&s, &out[1..]);
     }
 
     use cw_geom::{Ellipse3D, EllipticalArc3D};
@@ -3874,23 +3818,29 @@ mod tests {
     }
 
     #[test]
-    fn split_new_kinds_is_a_no_op() {
-        // Ellipses, elliptical arcs and conics grow the closed/divergence arm of split: an
-        // empty collection, no new entities and no constraints (§7.2 closed-curve rule).
+    fn split_ellipse_is_a_no_op_and_elliptical_arc_splits_in_place() {
         let mut s = sketch();
-        let ids = [
-            push_ellipse(&mut s, Point3::ORIGIN),
-            push_elliptical_arc(&mut s, Point3::new(1.0, 0.0, 0.0)),
-            push_conic(&mut s),
-        ];
+        let ellipse = push_ellipse(&mut s, Point3::ORIGIN);
+        let arc = push_elliptical_arc(&mut s, Point3::new(10.0, 0.0, 0.0));
         let before = s.entity_count();
-        for id in ids {
-            assert_eq!(
-                s.split(id, Point3::new(1.0, 1.0, 0.0), true).unwrap(),
-                Vec::<EntityId>::new()
-            );
-        }
+        // A closed ellipse is not split.
+        assert_eq!(
+            s.split(ellipse, Point3::new(3.0, 0.0, 0.0), true).unwrap(),
+            Vec::<EntityId>::new()
+        );
         assert_eq!(s.entity_count(), before);
+        // The quarter elliptical arc from (13, 0) to (10, 2), split at 45° of eccentric
+        // angle: the tie-free nearer end decides which piece is new.
+        let a = std::f64::consts::FRAC_PI_4;
+        let on = Point3::new(10.0 + 3.0 * a.cos(), 2.0 * a.sin(), 0.0);
+        let out = s.split(arc, on, true).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0], arc);
+        let sweep = |id| match curve_geometry(&s, id) {
+            CurveGeometry::EllipticalArc(e) => e.sweep(),
+            other => panic!("expected an elliptical arc, got {other:?}"),
+        };
+        assert!((sweep(out[0]) + sweep(out[1]) - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
         assert!(s.constraints().is_empty());
     }
 
@@ -3918,16 +3868,21 @@ mod tests {
             .add_line_by_two_points(Some(raw(0.0, -2.0)), Some(raw(0.0, 2.0)))
             .unwrap();
         let before = s.entity_count();
+        let old_refs = point_refs_of(&s, arc);
         let out = s.trim(arc, Point3::new(0.7, 0.7, 0.0), true).unwrap();
         assert_eq!(out, vec![arc]);
-        assert_eq!(s.entity_count(), before);
+        // One new boundary point at the cut.
+        assert_eq!(s.entity_count(), before + 1);
         let kept = curve_arc(&s, arc);
         assert!((kept.sweep() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
         assert!(kept.start_point().distance_to(Point3::new(0.0, 1.0, 0.0)) < 1e-12);
         assert!(kept.end_point().distance_to(Point3::new(-1.0, 0.0, 0.0)) < 1e-12);
-        assert_eq!(coincidences_between(&s, arc, cutter), 1);
-        // The centre and the kept end are still referenced; the cut start is not.
-        assert_eq!(point_refs_of(&s, arc).len(), 2);
+        // The centre and the kept end are still referenced; the start is the new point,
+        // tied to the cutter.
+        let refs = point_refs_of(&s, arc);
+        assert_eq!(refs[0], old_refs[0]);
+        assert_eq!(refs[2], old_refs[2]);
+        assert_eq!(points_tied_to(&s, cutter), vec![refs[1]]);
         assert_constraints_resolve(&s);
 
         // The other side: the end quarter goes.
@@ -3965,9 +3920,19 @@ mod tests {
             GeometricConstraint::Concentric { first, second }
                 if *first == out[0] && *second == out[1]
         )));
-        // Both pieces share the original centre point.
+        // The first piece keeps the original centre point; the second gets a new one at
+        // the same place. Each new boundary point is tied to its cutter.
         let centre = point_refs_of(&s, out[0])[0];
-        assert!(point_refs_of(&s, out[1]).contains(&centre));
+        let second_centre = point_refs_of(&s, out[1])[0];
+        assert_ne!(centre, second_centre);
+        assert!(matches!(s.entity_by_id(second_centre), Some(SketchEntity::Point(p)) if p.point == Point3::ORIGIN));
+        assert_eq!(
+            s.constraints()
+                .iter()
+                .filter(|c| matches!(c, GeometricConstraint::Coincident { .. }))
+                .count(),
+            2
+        );
         assert_constraints_resolve(&s);
     }
 
@@ -3988,7 +3953,7 @@ mod tests {
         };
         assert!((e.sweep() - std::f64::consts::PI).abs() < 1e-12);
         assert!((e.start_angle() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
-        assert_eq!(coincidences_between(&s, out[0], cutter), 2);
+        assert_eq!(points_tied_to(&s, cutter).len(), 2);
     }
 
     #[test]
@@ -4112,35 +4077,45 @@ mod tests {
         }
     }
 
+    /// Fitted splines take part as targets and cutters through their interpolant: a line
+    /// crossed by a fitted spline is trimmed at the crossing, and the spline itself trims
+    /// to new fitted splines through its remaining fit points.
     #[test]
-    fn a_trim_needing_a_fitted_spline_fails_before_any_edit() {
+    fn fitted_splines_trim_and_cut() {
         let mut s = sketch();
         let line = s
             .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
             .unwrap();
-        let fitted = s.push_curve(
-            CurveKind::FittedSpline,
-            CurveGeometry::FittedSpline {
-                degree: 3,
-                fit_points: vec![
-                    Point3::new(1.0, -1.0, 0.0),
-                    Point3::new(1.2, 0.5, 0.0),
-                    Point3::new(1.0, 2.0, 0.0),
-                ],
-            },
-            Vec::new(),
-        );
-        let before = s.entity_count();
-        for target in [line, fitted] {
-            let err = s
-                .trim(target, Point3::new(1.0, 0.0, 0.0), true)
-                .unwrap_err();
-            assert_eq!(err, SketchError::InvalidGeometry("trim_unsupported_curve"));
-            assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
-        }
-        assert_eq!(s.entity_count(), before);
-        assert!(matches!(curve_geometry(&s, line), CurveGeometry::Line(_)));
-        assert!(s.constraints().is_empty());
+        let fit = [
+            Point3::new(1.0, -1.0, 0.0),
+            Point3::new(1.2, 0.5, 0.0),
+            Point3::new(1.0, 2.0, 0.0),
+        ];
+        let args: Vec<crate::creators::SplinePointArg<'_>> = fit
+            .iter()
+            .map(|p| crate::creators::SplinePointArg::Raw(*p))
+            .collect();
+        let fitted = s.add_fitted_spline(&args).unwrap();
+        // The line's end part beyond the spline goes.
+        let out = s.trim(line, Point3::new(1.9, 0.0, 0.0), true).unwrap();
+        assert_eq!(out, vec![line]);
+        let kept = curve_line(&s, line);
+        assert!(kept.start().is_equal_to(Point3::ORIGIN));
+        let crossing = kept.end();
+        assert!(crossing.y.abs() < 1e-9 && crossing.x > 1.0 && crossing.x < 1.3);
+        // The spline's part below the line goes: a new fitted spline from the crossing
+        // through the remaining fit points.
+        let out = s.trim(fitted, Point3::new(1.05, -0.8, 0.0), true).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(s.entity_by_id(fitted).is_none());
+        let CurveGeometry::FittedSpline { fit_points, .. } = curve_geometry(&s, out[0]) else {
+            panic!("fitted spline")
+        };
+        assert_eq!(fit_points.len(), 3);
+        assert!(fit_points[0].distance_to(crossing) < 1e-6);
+        assert!(fit_points[1].is_equal_to(fit[1]) && fit_points[2].is_equal_to(fit[2]));
+        // The line's end point at the crossing is reused as the spline's new start.
+        assert_eq!(point_refs_of(&s, out[0])[0], point_refs_of(&s, line)[1]);
     }
 
     #[test]
