@@ -384,6 +384,22 @@ impl DrawingSymbol {
         self.id
     }
 
+    /// The edge-definition value of an edge symbol: 3 (majority, with further exceptions)
+    /// when the majority flag is on, otherwise 0 (all edges). `None` for other symbols.
+    #[must_use]
+    pub fn edge_definition(&self) -> Option<i32> {
+        match self.kind {
+            SymbolKind::Edge { majority, .. } => Some(if majority { 3 } else { 0 }),
+            _ => None,
+        }
+    }
+
+    /// The leader points (paper mm).
+    #[must_use]
+    pub fn leader_points_mm(&self) -> &[Point2] {
+        &self.leader
+    }
+
     /// The symbol type.
     #[must_use]
     pub fn symbol_type(&self) -> SymbolTypes {
@@ -648,6 +664,17 @@ impl Drawing {
                 "an undefined size needs a direction",
             ));
         }
+        let mut p = p;
+        if input.is_majority {
+            // A majority symbol is a general indication: snapping is off and the leader is
+            // cut to its first node and a short diagonal stub below-left of the symbol.
+            let h = crate::render::Painter::new(self).text_height();
+            let first = p.leader.first().copied();
+            p.leader = first
+                .into_iter()
+                .chain(std::iter::once(p.placement - Vector2::new(h, h)))
+                .collect();
+        }
         self.finish_symbol(
             sheet,
             p,
@@ -772,7 +799,8 @@ impl Drawing {
             // Leader: from the first leader point (on the feature) through the rest to the
             // symbol.
             let mut path = sym.leader.clone();
-            if path.last().is_none_or(|l| l.distance_to(at) > 1e-9) {
+            let stub = matches!(sym.kind, SymbolKind::Edge { majority: true, .. });
+            if !stub && path.last().is_none_or(|l| l.distance_to(at) > 1e-9) {
                 path.push(at);
             }
             for w in path.windows(2) {
@@ -877,34 +905,41 @@ impl Drawing {
                     upper,
                     lower,
                     all_around,
+                    majority,
                     ..
                 } => {
-                    // A quarter frame with the limits beside it.
-                    let c = at;
-                    out.push(line(c, c + Vector2::new(2.0 * th, 0.0), &stroke));
-                    out.push(line(c, c + Vector2::new(0.0, 2.0 * th), &stroke));
-                    if *all_around {
-                        out.push(Primitive::Shape {
-                            geometry: crate::geometry2d::ViewGeometry::Circle {
-                                center: c,
-                                radius: th / 3.0,
-                            },
-                            stroke: stroke.clone(),
-                        });
-                    }
-                    let pos = c + Vector2::new(0.5 * th, 0.5 * th);
-                    if !upper.is_empty() {
-                        out.push(p.text(
-                            pos + Vector2::new(0.0, 1.2 * th),
-                            th,
-                            0.0,
-                            upper.clone(),
-                            color,
-                            TextAnchor::Left,
-                        ));
-                    }
-                    if !lower.is_empty() {
-                        out.push(p.text(pos, th, 0.0, lower.clone(), color, TextAnchor::Left));
+                    let body = EdgeBody {
+                        upper,
+                        lower,
+                        all_around: *all_around,
+                    };
+                    let w = body.draw(&mut out, at, p, &stroke, color, th, &width);
+                    if *majority {
+                        let listed = self.majority_edge_list(sheet, sym.id);
+                        // Round brackets to the right of the body.
+                        let offset = EDGE_BRACKET_RATIO * th;
+                        let mut x = at.x + w + 2.0 * offset;
+                        let (lo, hi) = (at.y - 0.5 * th, at.y + 2.5 * th);
+                        out.push(bracket(Point2::new(x, lo), Point2::new(x, hi), true, &stroke));
+                        x += offset;
+                        if listed.is_empty() {
+                            // One plain basic frame without values.
+                            let plain = EdgeBody {
+                                upper: "",
+                                lower: "",
+                                all_around: false,
+                            };
+                            x += plain.draw(&mut out, Point2::new(x, at.y), p, &stroke, color, th, &width);
+                        } else {
+                            for (i, e) in listed.iter().enumerate() {
+                                if i > 0 {
+                                    x += EDGE_LIST_SPACING * th;
+                                }
+                                x += e.draw(&mut out, Point2::new(x, at.y), p, &stroke, color, th, &width);
+                            }
+                        }
+                        x += offset;
+                        out.push(bracket(Point2::new(x, lo), Point2::new(x, hi), false, &stroke));
                     }
                 }
                 SymbolKind::FeatureControlFrame {
@@ -1096,6 +1131,127 @@ impl Drawing {
     }
 }
 
+/// Horizontal depth of the round brackets of a majority edge symbol, and the bracket
+/// offset, as fractions of the text height.
+pub const EDGE_BRACKET_RATIO: f64 = 0.3;
+
+/// Space between listed exception symbols, as a fraction of the text height.
+pub const EDGE_LIST_SPACING: f64 = 0.1;
+
+/// The drawn part of an edge symbol: the corner frame and its limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EdgeBody<'a> {
+    upper: &'a str,
+    lower: &'a str,
+    all_around: bool,
+}
+
+impl EdgeBody<'_> {
+    /// Draws the body with its corner at `c` and returns its width.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &self,
+        out: &mut Vec<Primitive>,
+        c: Point2,
+        p: &Painter<'_>,
+        stroke: &crate::render::Stroke,
+        color: crate::settings::Color,
+        th: f64,
+        width: &dyn Fn(&str) -> f64,
+    ) -> f64 {
+        out.push(line(c, c + Vector2::new(2.0 * th, 0.0), stroke));
+        out.push(line(c, c + Vector2::new(0.0, 2.0 * th), stroke));
+        if self.all_around {
+            out.push(Primitive::Shape {
+                geometry: crate::geometry2d::ViewGeometry::Circle {
+                    center: c,
+                    radius: th / 3.0,
+                },
+                stroke: stroke.clone(),
+            });
+        }
+        let pos = c + Vector2::new(0.5 * th, 0.5 * th);
+        if !self.upper.is_empty() {
+            out.push(p.text(
+                pos + Vector2::new(0.0, 1.2 * th),
+                th,
+                0.0,
+                self.upper.to_string(),
+                color,
+                TextAnchor::Left,
+            ));
+        }
+        if !self.lower.is_empty() {
+            out.push(p.text(pos, th, 0.0, self.lower.to_string(), color, TextAnchor::Left));
+        }
+        let texts = width(self.upper).max(width(self.lower));
+        (2.0 * th).max(0.5 * th + texts)
+    }
+}
+
+/// A round bracket from `lo` to `hi` (an arc bulging left for an opening bracket).
+fn bracket(lo: Point2, hi: Point2, opening: bool, stroke: &crate::render::Stroke) -> Primitive {
+    let h = hi.y - lo.y;
+    let depth = 0.15 * h;
+    // The circle through both ends and the apex `depth` away from the chord.
+    let r = (h * h / 4.0 + depth * depth) / (2.0 * depth);
+    let half = ((h / 2.0) / r).asin();
+    let (center, start, end) = if opening {
+        let c = Point2::new(lo.x - depth + r, (lo.y + hi.y) / 2.0);
+        (c, std::f64::consts::PI - half, std::f64::consts::PI + half)
+    } else {
+        let c = Point2::new(lo.x + depth - r, (lo.y + hi.y) / 2.0);
+        (c, -half, half)
+    };
+    Primitive::Shape {
+        geometry: crate::geometry2d::ViewGeometry::Arc {
+            center,
+            radius: r,
+            start_angle: start,
+            end_angle: end,
+        },
+        stroke: stroke.clone(),
+    }
+}
+
+impl Drawing {
+    /// What a majority edge symbol lists in its brackets: with the full representation,
+    /// every other non-majority edge symbol on the sheet in creation order, each distinct
+    /// content once; with the simplified one, nothing (a plain frame is drawn instead).
+    fn majority_edge_list(&self, sheet: SheetId, own: EntityId) -> Vec<EdgeBody<'_>> {
+        if self.settings.symbol_settings.edge_majority != crate::enums::MajorityListTypes::Full {
+            return Vec::new();
+        }
+        let Ok(s) = self.sheet(sheet) else {
+            return Vec::new();
+        };
+        let mut out: Vec<EdgeBody<'_>> = Vec::new();
+        for x in &s.content.symbols {
+            if x.id == own {
+                continue;
+            }
+            if let SymbolKind::Edge {
+                upper,
+                lower,
+                all_around,
+                majority: false,
+                ..
+            } = &x.kind
+            {
+                let b = EdgeBody {
+                    upper,
+                    lower,
+                    all_around: *all_around,
+                };
+                if !out.contains(&b) {
+                    out.push(b);
+                }
+            }
+        }
+        out
+    }
+}
+
 /// The printed glyph of a geometric characteristic.
 #[must_use]
 pub fn characteristic_glyph(c: GeometricCharacteristicTypes) -> &'static str {
@@ -1271,6 +1427,80 @@ mod tests {
         let (mut a, sa, ca) = drawing(DrawingStandardTypes::Asme);
         e.base = base(&a, ca, 1);
         assert!(a.add_edge_symbol(sa, Some(&e)).is_err());
+    }
+
+    #[test]
+    fn majority_edge_symbols_list_the_others() {
+        use crate::enums::MajorityListTypes;
+        let (mut d, s, c) = drawing(DrawingStandardTypes::Iso);
+        let arcs = |d: &Drawing| -> usize {
+            d.render_sheet(s)
+                .unwrap()
+                .layers
+                .iter()
+                .filter(|l| l.name == layers::SYMBOLS)
+                .flat_map(|l| &l.primitives)
+                .filter(|p| {
+                    matches!(
+                        p,
+                        Primitive::Shape {
+                            geometry: crate::geometry2d::ViewGeometry::Arc { .. },
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        let texts = |d: &Drawing| -> Vec<String> {
+            d.render_sheet(s)
+                .unwrap()
+                .primitives()
+                .filter_map(|p| match p {
+                    Primitive::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut m = EdgeSymbolInput::default();
+        m.base = base(&d, c, 3);
+        m.is_majority = true;
+        let id = d.add_edge_symbol(s, Some(&m)).unwrap();
+        let sym = d.symbol(id).unwrap();
+        assert_eq!(sym.edge_definition(), Some(3));
+        // The leader keeps its first node and ends in a stub below-left of the symbol.
+        let h = crate::render::Painter::new(&d).text_height();
+        let leader = sym.leader_points_mm();
+        assert_eq!(leader.len(), 2);
+        assert_eq!(leader[0], Point2::new(140.0, 170.0));
+        assert_eq!(leader[1], Point2::new(160.0 - h, 190.0 - h));
+        // Nothing to list: the brackets hold one plain frame.
+        assert_eq!(arcs(&d), 2);
+        let mut a = EdgeSymbolInput::default();
+        a.base = base(&d, c, 1);
+        a.set_upper_limit("0.3").unwrap();
+        let first = d.add_edge_symbol(s, Some(&a)).unwrap();
+        assert_eq!(d.symbol(first).unwrap().edge_definition(), Some(0));
+        let mut b = a.clone();
+        b.set_upper_limit("0.5").unwrap();
+        d.add_edge_symbol(s, Some(&b)).unwrap();
+        // A duplicate of the first is listed once.
+        d.add_edge_symbol(s, Some(&a)).unwrap();
+        let count = |t: &[String], x: &str| t.iter().filter(|y| y.as_str() == x).count();
+        let full = texts(&d);
+        // Each symbol's own limit, plus one listed copy of each distinct one.
+        assert_eq!(count(&full, "0.3"), 3);
+        assert_eq!(count(&full, "0.5"), 2);
+        d.settings
+            .symbol_settings
+            .set_edge_sym_std_majority_type(MajorityListTypes::Simplified)
+            .unwrap();
+        let simple = texts(&d);
+        assert_eq!(count(&simple, "0.3"), 2);
+        assert_eq!(count(&simple, "0.5"), 1);
+        // The setting changes no symbol's flag.
+        assert_eq!(d.symbol(first).unwrap().edge_definition(), Some(0));
+        assert_eq!(d.symbol(id).unwrap().edge_definition(), Some(3));
+        assert_eq!(arcs(&d), 2);
     }
 
     #[test]
