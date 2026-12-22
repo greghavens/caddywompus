@@ -798,7 +798,10 @@ fn f3d_export_uses_only_private_records_in_the_current_grammar() {
     let manifest = doc.manifest().unwrap();
     assert_eq!(manifest.format_constant, 20);
     assert_eq!(manifest.build_stamp, 1234);
-    assert_eq!(manifest.format_words, Some([38, 0x2A4C_0040]));
+    assert_eq!(
+        manifest.build_version,
+        Some(cw_f3d::meta::BUILD_VERSION_2707)
+    );
     let active = doc.active_sub_asset().unwrap();
     let sub = active.manifest().unwrap();
     assert_eq!(sub.format_constant, 20);
