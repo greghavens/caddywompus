@@ -935,6 +935,7 @@ impl State {
                 id,
                 kind,
                 color,
+                ground_to_parent,
             } => {
                 if !self.component_live(*parent) {
                     return Err(DesignError::internal(
@@ -948,6 +949,9 @@ impl State {
                 self.new_component(component, name.clone(), id, *color, kind.clone());
                 let occurrence = self.alloc();
                 self.place_instance(occurrence, *parent, component, *transform);
+                if let Some(o) = self.occurrences.get_mut(&occurrence) {
+                    o.ground_to_parent = *ground_to_parent;
+                }
                 if self.parametric() {
                     let entry =
                         self.insert_at_marker(EntryData::Occurrence { occurrence }, &mut events)?;
