@@ -112,8 +112,7 @@ pub fn convert_port_parameter(parameter: &str) -> PortConversion {
     }
 }
 
-/// The one console line written when a port parameter is rejected (§2.2); the exact text
-/// is a fixture.
+/// The one console line written when a port parameter is rejected (§2.2).
 #[must_use]
 pub fn port_rejected_line() -> String {
     format!("The MCP server port must be in the range 0..{MCP_PORT_MAX}.")
