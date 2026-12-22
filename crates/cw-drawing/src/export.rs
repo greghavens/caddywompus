@@ -11,48 +11,11 @@
 use std::path::{Path, PathBuf};
 
 use crate::drawing::{Drawing, SheetId};
+use crate::enums::{DWGFormats, PDFSheetsExport};
 use crate::error::{DrawingError, DrawingResult};
 use crate::geometry2d::ViewGeometry;
 use crate::pdf::{Canvas, LineCap, LineJoin, PdfDocument, StandardFont, mm};
 use crate::render::{Primitive, SheetPicture, Stroke, TextAnchor};
-
-/// Which sheets a PDF export writes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PdfSheetsExport {
-    /// Every sheet.
-    #[default]
-    All = 0,
-    /// The active sheet.
-    Current = 1,
-    /// The selected sheets (the active sheet: a drawing has no other selection here).
-    Selected = 2,
-    /// The sheets of [`PdfExportOptions::sheet_range`].
-    Range = 3,
-}
-
-impl PdfSheetsExport {
-    /// The mode for a raw value (0..=3).
-    #[must_use]
-    pub fn from_raw(v: i32) -> Option<Self> {
-        Some(match v {
-            0 => Self::All,
-            1 => Self::Current,
-            2 => Self::Selected,
-            3 => Self::Range,
-            _ => return None,
-        })
-    }
-}
-
-/// DWG flavours.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DwgFormats {
-    /// A simplified DWG of the sheet geometry.
-    Simplified = 0,
-    /// A full DWG.
-    #[default]
-    AutoCad = 1,
-}
 
 /// Checks an export file name: not empty, with a file-name part, and an existing,
 /// accessible parent folder.
@@ -135,7 +98,7 @@ pub fn parse_sheet_range(text: &str, sheet_count: usize) -> DrawingResult<Vec<us
 #[derive(Clone, Debug, PartialEq)]
 pub struct PdfExportOptions {
     filename: PathBuf,
-    sheets_to_export: PdfSheetsExport,
+    sheets_to_export: PDFSheetsExport,
     sheet_range: String,
     /// Open the file in the system viewer afterwards.
     pub open_pdf: bool,
@@ -158,13 +121,14 @@ impl PdfExportOptions {
 
     /// Which sheets are written.
     #[must_use]
-    pub fn sheets_to_export(&self) -> PdfSheetsExport {
+    pub fn sheets_to_export(&self) -> PDFSheetsExport {
         self.sheets_to_export
     }
 
-    /// Sets which sheets are written from the raw value (0..=3).
+    /// Sets which sheets are written from the raw value (0..=3). `Selected` writes the
+    /// active sheet: a drawing has no other sheet selection here.
     pub fn set_sheets_to_export(&mut self, value: i32) -> DrawingResult<()> {
-        self.sheets_to_export = PdfSheetsExport::from_raw(value)
+        self.sheets_to_export = PDFSheetsExport::from_raw(value)
             .ok_or_else(|| DrawingError::bad_call("the sheet selection is not valid"))?;
         Ok(())
     }
@@ -181,7 +145,7 @@ impl PdfExportOptions {
         let range = range.ok_or_else(|| DrawingError::bad_call("the sheet range is missing"))?;
         parse_sheet_range(range, drawing.sheet_count())?;
         range.clone_into(&mut self.sheet_range);
-        self.sheets_to_export = PdfSheetsExport::Range;
+        self.sheets_to_export = PDFSheetsExport::Range;
         Ok(())
     }
 }
@@ -190,7 +154,7 @@ impl PdfExportOptions {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DwgExportOptions {
     filename: PathBuf,
-    format: DwgFormats,
+    format: DWGFormats,
 }
 
 impl DwgExportOptions {
@@ -208,15 +172,15 @@ impl DwgExportOptions {
 
     /// The DWG flavour.
     #[must_use]
-    pub fn format(&self) -> DwgFormats {
+    pub fn format(&self) -> DWGFormats {
         self.format
     }
 
     /// Sets the flavour from its raw value (0 or 1).
     pub fn set_format(&mut self, value: i32) -> DrawingResult<()> {
         self.format = match value {
-            0 => DwgFormats::Simplified,
-            1 => DwgFormats::AutoCad,
+            0 => DWGFormats::Simplified,
+            1 => DWGFormats::AutoCad,
             _ => return Err(DrawingError::bad_call("the DWG format is not valid")),
         };
         Ok(())
@@ -435,7 +399,7 @@ impl Drawing {
     ) -> DrawingResult<PdfExportOptions> {
         Ok(PdfExportOptions {
             filename: check_export_filename(filename)?,
-            sheets_to_export: PdfSheetsExport::All,
+            sheets_to_export: PDFSheetsExport::All,
             sheet_range: String::new(),
             open_pdf: false,
             use_line_weights: true,
@@ -449,7 +413,7 @@ impl Drawing {
     ) -> DrawingResult<DwgExportOptions> {
         Ok(DwgExportOptions {
             filename: check_export_filename(filename)?,
-            format: DwgFormats::AutoCad,
+            format: DWGFormats::AutoCad,
         })
     }
 
@@ -469,9 +433,9 @@ impl Drawing {
     pub fn pdf_export_sheets(&self, options: &PdfExportOptions) -> DrawingResult<Vec<SheetId>> {
         let ids = self.sheet_ids();
         Ok(match options.sheets_to_export {
-            PdfSheetsExport::All => ids,
-            PdfSheetsExport::Current | PdfSheetsExport::Selected => vec![self.active_sheet()],
-            PdfSheetsExport::Range => parse_sheet_range(&options.sheet_range, ids.len())?
+            PDFSheetsExport::All => ids,
+            PDFSheetsExport::Current | PDFSheetsExport::Selected => vec![self.active_sheet()],
+            PDFSheetsExport::Range => parse_sheet_range(&options.sheet_range, ids.len())?
                 .into_iter()
                 .map(|i| ids[i])
                 .collect(),
@@ -576,10 +540,10 @@ mod tests {
         let file = dir.join("out.pdf");
         let mut o = d.create_pdf_export_options(file.to_str()).unwrap();
         assert!(o.use_line_weights && !o.open_pdf);
-        assert_eq!(o.sheets_to_export(), PdfSheetsExport::All);
+        assert_eq!(o.sheets_to_export(), PDFSheetsExport::All);
         assert!(o.set_sheet_range(&d, Some("1-4")).is_err());
         o.set_sheet_range(&d, Some("1,3")).unwrap();
-        assert_eq!(o.sheets_to_export(), PdfSheetsExport::Range);
+        assert_eq!(o.sheets_to_export(), PDFSheetsExport::Range);
         assert!(o.set_sheets_to_export(4).is_err());
         assert_eq!(d.pdf_export_sheets(&o).unwrap().len(), 2);
         assert!(d.execute_export(None).is_err());
