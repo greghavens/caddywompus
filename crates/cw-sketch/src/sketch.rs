@@ -2358,8 +2358,10 @@ fn transform_curve(g: &CurveGeometry, m: &Matrix4) -> Result<CurveGeometry, Sket
                 .iter()
                 .map(|p| m.transform_point(*p))
                 .collect();
+            let nurbs = conic_nurbs(moved[0], moved[1], moved[2], *rho)
+                .map_err(|_| SketchError::EditInput("degenerate_transform"))?;
             Ok(CurveGeometry::Conic {
-                nurbs: conic_nurbs(moved[0], moved[1], moved[2], *rho),
+                nurbs,
                 rho: *rho,
                 control_points: moved,
             })
