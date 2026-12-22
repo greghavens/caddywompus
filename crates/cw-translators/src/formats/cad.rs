@@ -484,13 +484,227 @@ pub struct ScaleDef {
     pub unit_scale: bool,
 }
 
-/// The scale list of a new drawing; further entries extend it.
-pub const DEFAULT_SCALES: &[ScaleDef] = &[ScaleDef {
-    name: "1:1",
-    paper_units: 1.0,
-    drawing_units: 1.0,
-    unit_scale: true,
-}];
+/// The scale list of a new imperial drawing (measurement 0), in list order.
+pub const IMPERIAL_SCALES: &[ScaleDef] = &[
+    ScaleDef {
+        name: "1:1",
+        paper_units: 1.0,
+        drawing_units: 1.0,
+        unit_scale: true,
+    },
+    ScaleDef {
+        name: "1/128\" = 1'-0\"",
+        paper_units: 0.0078125,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1/64\" = 1'-0\"",
+        paper_units: 0.015625,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1/32\" = 1'-0\"",
+        paper_units: 0.03125,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1/16\" = 1'-0\"",
+        paper_units: 0.0625,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "3/32\" = 1'-0\"",
+        paper_units: 0.09375,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1/8\" = 1'-0\"",
+        paper_units: 0.125,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "3/16\" = 1'-0\"",
+        paper_units: 0.1875,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1/4\" = 1'-0\"",
+        paper_units: 0.25,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "3/8\" = 1'-0\"",
+        paper_units: 0.375,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1/2\" = 1'-0\"",
+        paper_units: 0.5,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "3/4\" = 1'-0\"",
+        paper_units: 0.75,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1\" = 1'-0\"",
+        paper_units: 1.0,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1-1/2\" = 1'-0\"",
+        paper_units: 1.5,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "3\" = 1'-0\"",
+        paper_units: 3.0,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "6\" = 1'-0\"",
+        paper_units: 6.0,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1'-0\" = 1'-0\"",
+        paper_units: 12.0,
+        drawing_units: 12.0,
+        unit_scale: false,
+    },
+];
+
+/// The scale list of a new metric drawing (measurement 1), in list order.
+pub const METRIC_SCALES: &[ScaleDef] = &[
+    ScaleDef {
+        name: "1:1",
+        paper_units: 1.0,
+        drawing_units: 1.0,
+        unit_scale: true,
+    },
+    ScaleDef {
+        name: "1:2",
+        paper_units: 1.0,
+        drawing_units: 2.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1:4",
+        paper_units: 1.0,
+        drawing_units: 4.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1:5",
+        paper_units: 1.0,
+        drawing_units: 5.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1:8",
+        paper_units: 1.0,
+        drawing_units: 8.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1:10",
+        paper_units: 1.0,
+        drawing_units: 10.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1:16",
+        paper_units: 1.0,
+        drawing_units: 16.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1:20",
+        paper_units: 1.0,
+        drawing_units: 20.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1:30",
+        paper_units: 1.0,
+        drawing_units: 30.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1:40",
+        paper_units: 1.0,
+        drawing_units: 40.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1:50",
+        paper_units: 1.0,
+        drawing_units: 50.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "1:100",
+        paper_units: 1.0,
+        drawing_units: 100.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "2:1",
+        paper_units: 2.0,
+        drawing_units: 1.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "4:1",
+        paper_units: 4.0,
+        drawing_units: 1.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "8:1",
+        paper_units: 8.0,
+        drawing_units: 1.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "10:1",
+        paper_units: 10.0,
+        drawing_units: 1.0,
+        unit_scale: false,
+    },
+    ScaleDef {
+        name: "100:1",
+        paper_units: 100.0,
+        drawing_units: 1.0,
+        unit_scale: false,
+    },
+];
+
+/// The scale list of a new drawing: it follows the drawing's measurement.
+#[must_use]
+pub fn default_scales(metric: bool) -> &'static [ScaleDef] {
+    if metric {
+        METRIC_SCALES
+    } else {
+        IMPERIAL_SCALES
+    }
+}
 
 /// The drawing variables kept in the variables dictionary: the current annotation scale,
 /// multileader style and table style.

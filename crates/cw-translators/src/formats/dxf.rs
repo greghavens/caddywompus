@@ -15,8 +15,8 @@ use cw_math::{Point3, Vector3};
 
 use super::cad::{
     CadBlock, CadColor, CadDatabase, CadEntity, CadKind, CadVersion, DEFAULT_MATERIAL,
-    DEFAULT_MATERIALS, DEFAULT_SCALES, DEFAULT_VARIABLES, DEFAULT_VISUAL_STYLES, DRAWING_CLASSES,
-    LwVertex, STANDARD_MLEADER_STYLE, VisualStyleDef, standard_table_style,
+    DEFAULT_MATERIALS, DEFAULT_VARIABLES, DEFAULT_VISUAL_STYLES, DRAWING_CLASSES, LwVertex,
+    STANDARD_MLEADER_STYLE, VisualStyleDef, default_scales, standard_table_style,
 };
 
 /// A real as the writer prints it: at most 16 decimal places, trailing zeros dropped but
@@ -118,7 +118,7 @@ struct Fixed {
     materials: Vec<u64>,
     /// The visual styles, in [`DEFAULT_VISUAL_STYLES`] order.
     visual_styles: Vec<u64>,
-    /// The annotation scales, in [`DEFAULT_SCALES`] order.
+    /// The annotation scales, in [`default_scales`] order.
     scales: Vec<u64>,
     /// The drawing variables, in [`DEFAULT_VARIABLES`] order.
     variables: Vec<u64>,
@@ -184,7 +184,10 @@ pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
         mleaderstyle: h.take(),
         materials: DEFAULT_MATERIALS.iter().map(|_| h.take()).collect(),
         visual_styles: DEFAULT_VISUAL_STYLES.iter().map(|_| h.take()).collect(),
-        scales: DEFAULT_SCALES.iter().map(|_| h.take()).collect(),
+        scales: default_scales(db.measurement != 0)
+            .iter()
+            .map(|_| h.take())
+            .collect(),
         variables: DEFAULT_VARIABLES.iter().map(|_| h.take()).collect(),
     };
     let extra_lt: Vec<(String, u64)> = db
@@ -221,7 +224,7 @@ pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
 
     let mut o = Out { s: String::new() };
     header(&mut o, db, version, seed, f.materials[1]);
-    classes(&mut o);
+    classes(&mut o, db.measurement != 0);
     tables(&mut o, db, &f, &extra_lt, &layer_handles, &block_handles);
     o.pair(0, "SECTION");
     o.pair(2, "BLOCKS");
@@ -884,7 +887,7 @@ fn layout(o: &mut Out, h: u64, owner: u64, name: &str, order: i32, record: u64, 
 }
 
 /// The classes section: every class the objects use, with its instance count.
-fn classes(o: &mut Out) {
+fn classes(o: &mut Out, metric: bool) {
     o.pair(0, "SECTION");
     o.pair(2, "CLASSES");
     for c in &DRAWING_CLASSES {
@@ -892,7 +895,7 @@ fn classes(o: &mut Out) {
             "LAYOUT" => 2,
             "MATERIAL" => DEFAULT_MATERIALS.len(),
             "VISUALSTYLE" => DEFAULT_VISUAL_STYLES.len(),
-            "SCALE" => DEFAULT_SCALES.len(),
+            "SCALE" => default_scales(metric).len(),
             "DICTIONARYVAR" => DEFAULT_VARIABLES.len(),
             _ => 1,
         };
@@ -1212,7 +1215,9 @@ fn objects(o: &mut Out, f: &Fixed, db: &CadDatabase, version: CadVersion) {
         f.root_dict,
         &[("Standard", f.mlinestyle)],
     );
-    let scale_keys: Vec<String> = (0..DEFAULT_SCALES.len()).map(|i| format!("A{i}")).collect();
+    let scale_keys: Vec<String> = (0..default_scales(db.measurement != 0).len())
+        .map(|i| format!("A{i}"))
+        .collect();
     let scales: Vec<(&str, u64)> = scale_keys
         .iter()
         .map(String::as_str)
@@ -1297,7 +1302,7 @@ fn objects(o: &mut Out, f: &Fixed, db: &CadDatabase, version: CadVersion) {
     for (v, &h) in DEFAULT_VISUAL_STYLES.iter().zip(&f.visual_styles) {
         visual_style(o, h, f.visualstyle_dict, v, version);
     }
-    for (sc, &h) in DEFAULT_SCALES.iter().zip(&f.scales) {
+    for (sc, &h) in default_scales(db.measurement != 0).iter().zip(&f.scales) {
         owned_start(o, "SCALE", h, f.scalelist_dict, "AcDbScale");
         o.pair(70, 0);
         o.pair(300, sc.name);
@@ -2402,7 +2407,7 @@ pub(crate) mod tests {
                 assert_eq!(g.iter().filter(|p| p.code == 43).count(), 16);
             }
             let scales = of("SCALE");
-            for (g, sc) in scales.iter().zip(DEFAULT_SCALES) {
+            for (g, sc) in scales.iter().zip(default_scales(sample().measurement != 0)) {
                 assert_eq!(text(g, 300), Some(sc.name));
                 assert_eq!(num(g, 140), Some(sc.paper_units));
                 assert_eq!(num(g, 141), Some(sc.drawing_units));

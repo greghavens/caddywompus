@@ -22,8 +22,8 @@ use cw_math::{Point3, Vector3};
 
 use super::cad::{
     CadBlock, CadColor, CadDatabase, CadEntity, CadKind, CadVersion, DEFAULT_MATERIAL,
-    DEFAULT_MATERIALS, DEFAULT_SCALES, DEFAULT_VARIABLES, DEFAULT_VISUAL_STYLES, DRAWING_CLASSES,
-    STANDARD_MLEADER_STYLE, VisualStyleDef, from_ocs, standard_table_style,
+    DEFAULT_MATERIALS, DEFAULT_VARIABLES, DEFAULT_VISUAL_STYLES, DRAWING_CLASSES,
+    STANDARD_MLEADER_STYLE, VisualStyleDef, default_scales, from_ocs, standard_table_style,
 };
 use super::export2d::rgb_to_aci;
 use crate::error::{Result, TranslatorError};
@@ -1069,7 +1069,7 @@ struct Plan<'a> {
     materials: Vec<u64>,
     /// The visual styles, in [`DEFAULT_VISUAL_STYLES`] order.
     visual_styles: Vec<u64>,
-    /// The annotation scales, in [`DEFAULT_SCALES`] order.
+    /// The annotation scales, in [`default_scales`] order.
     scales: Vec<u64>,
     /// The drawing variables, in [`DEFAULT_VARIABLES`] order.
     variables: Vec<u64>,
@@ -1134,7 +1134,10 @@ impl<'a> Plan<'a> {
         let mlinestyle = take();
         let materials = DEFAULT_MATERIALS.iter().map(|_| take()).collect();
         let visual_styles = DEFAULT_VISUAL_STYLES.iter().map(|_| take()).collect();
-        let scales = DEFAULT_SCALES.iter().map(|_| take()).collect();
+        let scales = default_scales(db.measurement != 0)
+            .iter()
+            .map(|_| take())
+            .collect();
         let variables = DEFAULT_VARIABLES.iter().map(|_| take()).collect();
         let tablestyle = take();
         let mleaderstyle = take();
@@ -1720,7 +1723,9 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         .collect();
     styles.sort_by_key(|(n, _)| *n);
     out.push(dictionary(p, p.visualstyle_dict, p.nod, &styles, None));
-    let scale_keys: Vec<String> = (0..DEFAULT_SCALES.len()).map(|i| format!("A{i}")).collect();
+    let scale_keys: Vec<String> = (0..default_scales(p.metric()).len())
+        .map(|i| format!("A{i}"))
+        .collect();
     let scales: Vec<(&str, u64)> = scale_keys
         .iter()
         .map(String::as_str)
@@ -1784,7 +1789,7 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
     for (v, &h) in DEFAULT_VISUAL_STYLES.iter().zip(&p.visual_styles) {
         out.push(visual_style_object(p, h, v));
     }
-    for (sc, &h) in DEFAULT_SCALES.iter().zip(&p.scales) {
+    for (sc, &h) in default_scales(p.metric()).iter().zip(&p.scales) {
         let mut s = object(p, ty::SCALE, h, p.scalelist_dict, &[p.scalelist_dict]);
         s.d.bs(0);
         s.tv(sc.name);
@@ -5481,7 +5486,7 @@ mod tests {
                 assert_eq!(count(ty::DICTIONARY), 12);
                 assert_eq!(count(ty::MATERIAL), DEFAULT_MATERIALS.len());
                 assert_eq!(count(ty::VISUALSTYLE), DEFAULT_VISUAL_STYLES.len());
-                assert_eq!(count(ty::SCALE), DEFAULT_SCALES.len());
+                assert_eq!(count(ty::SCALE), default_scales(db.measurement != 0).len());
                 assert_eq!(count(ty::DICTIONARYVAR), DEFAULT_VARIABLES.len());
                 // Release 2007 adds the application marking the multileader style format.
                 let apps = if v == CadVersion::R2007 { 2 } else { 1 };
@@ -5642,8 +5647,14 @@ mod tests {
 
             // Scales.
             let scales: Vec<_> = of(ty::SCALE).collect();
-            assert_eq!(scales.len(), DEFAULT_SCALES.len());
-            for (f, sc) in scales.into_iter().zip(DEFAULT_SCALES) {
+            assert_eq!(
+                scales.len(),
+                default_scales(sample().measurement != 0).len()
+            );
+            for (f, sc) in scales
+                .into_iter()
+                .zip(default_scales(sample().measurement != 0))
+            {
                 let mut o = read_object(f, v);
                 assert_eq!(o.d.bs(), 0);
                 assert_eq!(o.s.tv(), sc.name);
