@@ -119,6 +119,7 @@ pub(crate) enum TableKind {
     Custom {
         rows: i32,
         columns: i32,
+        #[serde(with = "cell_list")]
         cells: BTreeMap<(i32, i32), String>,
     },
     Configuration {
@@ -140,6 +141,33 @@ pub(crate) enum TableKind {
         visible_only: bool,
         omissions: crate::preferences::GlobalPreferences,
     },
+}
+
+/// Custom-table cells as a list of `[row, column, text]` (file keys must be text).
+mod cell_list {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        cells: &BTreeMap<(i32, i32), String>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        cells
+            .iter()
+            .map(|((r, c), t)| (*r, *c, t))
+            .collect::<Vec<_>>()
+            .serialize(s)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<BTreeMap<(i32, i32), String>, D::Error> {
+        Ok(Vec::<(i32, i32, String)>::deserialize(d)?
+            .into_iter()
+            .map(|(r, c, t)| ((r, c), t))
+            .collect())
+    }
 }
 
 /// The kinds of table.
