@@ -2432,7 +2432,9 @@ impl Design {
     /// return true.
     ///
     /// # Errors
-    /// As above; a failing batch is code 3.
+    /// As above. Every expression is checked before anything changes: one that does not
+    /// standardize in its parameter's unit is code 6, one that then does not evaluate is code
+    /// 3; a failing batch request is code 3.
     pub fn modify_parameters(
         &mut self,
         parameters: &[Option<ParamKey>],
