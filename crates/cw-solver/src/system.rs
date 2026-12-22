@@ -510,8 +510,8 @@ impl VcssSystem {
             self.track_changes(&before);
         }
         // F7: the solve outcome is observable through the handle statuses. On failure
-        // the crate's recorded abort outcome resets them (the abort boundary's
-        // placement and ordering: registry §11).
+        // the crate's recorded abort outcome resets them (the abort boundary:
+        // registry §11).
         self.update_handle_statuses();
         result
     }
@@ -3835,8 +3835,8 @@ mod tests {
         assert_eq!(s.handle(h.id).unwrap().status, ConStatus::Met);
 
         // A failed solve records the unsatisfied constraint as Conflict at the system
-        // level (the crate's recorded abort outcome resets statuses — the abort boundary's
-        // placement and ordering: registry §11).
+        // level (the crate's recorded abort outcome resets statuses — the abort
+        // boundary: registry §11).
         let mut bad = two_bodies();
         let hb = bad.add_constraint(f7_dist(-5.0)).unwrap();
         assert!(bad.solve().is_err());

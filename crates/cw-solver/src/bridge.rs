@@ -215,8 +215,8 @@ impl SketchConstraintSolver {
     /// (the crate's execution order; native phase ordering: registry §11).
     /// On failure the crate's recorded abort outcome re-sets the status `(1,0,0)` and
     /// resets the derived constraint statuses; every exit ends at `(0,0,0)` and returns
-    /// the outcome with the error code and message (the native abort-site structure —
-    /// actions and placement: registry §11). The moved poses are not rolled back here —
+    /// the outcome with the error code and message (the native abort-site structure:
+    /// registry §11). The moved poses are not rolled back here —
     /// the bodies stay at the VCS layer (the native rollback placement: registry §11),
     /// and the multi-constraint entry reports failure by returning `false` and
     /// exposing the recorded error code and message through its accessors (the
@@ -233,10 +233,9 @@ impl SketchConstraintSolver {
             }
             Err(e) => {
                 // Crate abort outcome: the recorded phase re-set to (1,0,0) and the
-                // derived constraint statuses reset (modelled here; the native
-                // abort-site actions, count and placement: registry §11). The crate has
-                // no graph; the observable derived state is the constraint status, which
-                // is reset here.
+                // derived constraint statuses reset (modelled here; the native abort
+                // sites: registry §11). The crate has no graph; the observable derived
+                // state is the constraint status, which is reset here.
                 self.set_phase(SolvePhase::ENTRY);
                 self.reset_handle_statuses();
                 // Crate outcome: every exit of this path ends at (0,0,0).
@@ -295,8 +294,7 @@ impl SketchConstraintSolver {
     }
 
     /// Reset every constraint handle status to `Unsolved` (the crate's recorded abort
-    /// outcome resets the derived statuses — the abort boundary's placement and
-    /// ordering: registry §11).
+    /// outcome resets the derived statuses — the abort boundary: registry §11).
     fn reset_handle_statuses(&mut self) {
         for h in self.system.constraint_handles_mut() {
             h.status = ConStatus::Unsolved;

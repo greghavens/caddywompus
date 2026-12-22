@@ -91,8 +91,7 @@ fn f5_single_cons_success_ends_at_clean() {
 
 /// F5: a failed single-constraint solve aborts: the crate's recorded abort
 /// outcome re-sets the phase `(1,0,0)` and resets the derived constraint
-/// statuses (the native abort-site actions, count and placement: registry
-/// §11) — every exit ends CLEAN.
+/// statuses (the native abort sites: registry §11) — every exit ends CLEAN.
 #[test]
 fn f5_single_cons_failure_passes_abort_boundary_then_epilogue() {
     let (mut s, hid) = unsatisfiable_solver();
@@ -116,9 +115,8 @@ fn f5_single_cons_failure_passes_abort_boundary_then_epilogue() {
 }
 
 /// F5: the constraint overload has its own recorded sequence — entry → entered
-/// → CLEAN — with no abort-boundary re-set: the reference's abort-site
-/// presence, placement and count sit in registry §11, and every exit of this
-/// entry ends at CLEAN.
+/// → CLEAN — with no abort-boundary re-set: the reference's abort sites sit
+/// in registry §11, and every exit of this entry ends at CLEAN.
 #[test]
 fn f5_multi_cons_paths_have_no_abort_boundary() {
     let mut ok = satisfied_solver();

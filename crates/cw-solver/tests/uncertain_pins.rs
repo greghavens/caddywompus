@@ -259,8 +259,8 @@ fn pin_status_enum_observable_states() {
 
     // Observed transition 2: a failed solve records the unsatisfied constraint
     // Conflict at the system level (an unsatisfiable distance on a fixed
-    // system; the crate's recorded abort outcome resets it — the abort boundary's
-    // placement and ordering: registry §11).
+    // system; the crate's recorded abort outcome resets it — the abort
+    // boundary: registry §11).
     let mut bad = VcssSystem::new();
     let mut g0 = RigidBody::new(0, 0.0, 0.0, 0.0);
     g0.set_grounded(true);
@@ -403,8 +403,8 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
             .all(|p| *p != SolvePhase::OFFSET)
     );
 
-    // A failed single-constraint solve re-sets the status (1,0,0) (abort-site
-    // actions, count and placement: registry §11); every exit still ends at CLEAN.
+    // A failed single-constraint solve re-sets the status (1,0,0) (abort sites:
+    // registry §11); every exit still ends at CLEAN.
     let mut bad = two_body_solver(-5.0);
     assert!(!bad.solve());
     assert_eq!(bad.phase(), SolvePhase::CLEAN);
