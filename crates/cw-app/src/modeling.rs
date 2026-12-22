@@ -542,7 +542,7 @@ impl Shell {
         });
         let (mut ok, mut cancel) = (false, false);
         egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.0))
-            .id(egui::Id::new("feature-dialog"))
+            .id(egui::Id::unique("feature-dialog"))
             .collapsible(false)
             .resizable(false)
             .fixed_pos(egui::pos2(canvas.right() - 324.0, canvas.top() + 4.0))
