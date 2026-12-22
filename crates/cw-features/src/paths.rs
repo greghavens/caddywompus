@@ -31,22 +31,36 @@
 //! - §6.1 `addCurves(curves, chainOptions) -> bool`: appends curves using the
 //!   same rules.
 //!
-//! The neighbour search (connected/tangent curves, free-edge gathering, the
-//! closed-curve and free-edge preconditions) is a BRep property this layer
-//! cannot read: the model stores the input entities alone and applies the
-//! option/kind validity rules only (capture items, `UNCERTAIN.md`).
+//! The neighbour search (connected/tangent curves, free-edge gathering) is a
+//! BRep property this layer cannot read: options 1/2 on a sketch curve and 2
+//! on a BRep edge store the gathered input alone. The connectivity,
+//! closed-edge and free-edge rules are settled from the registered curve
+//! geometry ([`record_path_entity_geometry`], the volumetric `BODY_OWNERS`
+//! precedent): when every entity of a chain has registered geometry the
+//! builder validates the collection end to end, applies the closed-edge
+//! exception and the free-edge precondition, and settles `isClosed` and
+//! `isOpposedToEntity` from the geometry; an unregistered entity keeps the
+//! settled handle-layer assumptions (the CF-142–145 pins).
 //!
-//! §6.2 `PathEntity` members `curve`/`curveType` (Curve3D geometry),
-//! `parentPath` and `isOpposedToEntity` are kernel properties; the handle
-//! layer carries no geometry (the existing `PathEntity` already carries the
-//! source entity via its variants).
+//! §6.2 `PathEntity` readbacks: [`PathEntityView`] (`Path::entity_view`)
+//! exposes `curve`, `curveType`, `parentPath` and `isOpposedToEntity`. The
+//! curve readback resolves the registered geometry (a fresh copy each call,
+//! as the original makes a new Curve3D each call); an unregistered entity
+//! has no geometry in the handle layer and reads none.
 //!
 //! Open items (pins in `tests/uncertain_pins.rs`, register in
 //! `UNCERTAIN.md`): the neighbour-search results (CF-142), the BRepEdge
-//! option-1 closed-edge exception (CF-143), the BRepEdge option-3/4 free-edge
-//! precondition (CF-144) and the collection end-to-end/closedness rules
-//! (CF-145).
+//! option-1 closed-edge exception and the option-3/4 free-edge precondition
+//! on unregistered edges (CF-143, CF-144), the collection end-to-end rule on
+//! unregistered entities (CF-145) and the untraced `curve` getter null-flag
+//! state at offset `0x58` (CF-228).
 
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use cw_geom::Curve3D;
+use cw_math::eval::CurveEvaluator;
+use cw_math::{Point3, Tolerance};
 use cw_topology::EdgeId;
 
 use crate::error::{FeatureError, record_feature_error};
@@ -123,14 +137,129 @@ pub enum ChainedCurveSource {
 }
 
 // ---------------------------------------------------------------------------
+// The curve-geometry registry (§6.1/§6.2; the `record_boundary_body` precedent)
+// ---------------------------------------------------------------------------
+
+/// The settled curve geometry registered for one path entity (§6.2 `curve`):
+/// the curve the entity resolves to, and — for a BRep edge — whether the edge
+/// is a free (boundary) edge of an open body (§6.1's option-3/4 precondition
+/// reads that BRep property). The registry is the only place this layer can
+/// carry the geometry: the id types do not.
+#[derive(Clone, Debug)]
+pub struct PathEntityGeometry {
+    curve: Curve3D,
+    free_edge: bool,
+}
+
+impl PathEntityGeometry {
+    /// The geometry with its curve and free-edge flag.
+    #[must_use]
+    pub fn new(curve: Curve3D, free_edge: bool) -> Self {
+        Self { curve, free_edge }
+    }
+
+    /// The settled Curve3D geometry (§6.2 `curve`).
+    #[must_use]
+    pub fn curve(&self) -> &Curve3D {
+        &self.curve
+    }
+
+    /// Whether the entity is a free (boundary) edge of an open body (the
+    /// option-3/4 precondition, §6.1).
+    #[must_use]
+    pub fn is_free_edge(&self) -> bool {
+        self.free_edge
+    }
+}
+
+/// The process-wide registry of the path entities' curve geometries (finding
+/// 8; the volumetric `BODY_OWNERS` precedent): §6.1's connectivity,
+/// closed-edge and free-edge rules, the `isClosed` computation and §6.2's
+/// `curve` readback all need curve geometry the id types do not carry, so the
+/// topology/sketch layer registers it here (a registration event; the API
+/// layer only resolves). An unregistered entity keeps the settled
+/// handle-layer assumptions: the option rules run without the geometry
+/// checks and the path stays open with natural traversal directions.
+static PATH_GEOMETRY: OnceLock<Mutex<HashMap<PathEntity, PathEntityGeometry>>> = OnceLock::new();
+
+fn path_geometry_registry() -> &'static Mutex<HashMap<PathEntity, PathEntityGeometry>> {
+    PATH_GEOMETRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn path_geometry_lock() -> MutexGuard<'static, HashMap<PathEntity, PathEntityGeometry>> {
+    path_geometry_registry()
+        .lock()
+        .expect("the path-geometry registry is not poisoned")
+}
+
+/// Records the settled curve geometry of `entity` (the topology/sketch
+/// layer's registration event; the API layer only resolves).
+pub fn record_path_entity_geometry(entity: PathEntity, geometry: PathEntityGeometry) {
+    path_geometry_lock().insert(entity, geometry);
+}
+
+/// The registered geometry of `entity`, when the registry knows it.
+fn registered_geometry(entity: &PathEntity) -> Option<PathEntityGeometry> {
+    path_geometry_lock().get(entity).cloned()
+}
+
+/// Two points agree within the global point tolerance — the same convention
+/// the evaluator's `is_closed` reads (squared distance at most
+/// `equal_point²`).
+fn points_agree(a: Point3, b: Point3) -> bool {
+    let tol = Tolerance::GLOBAL.equal_point;
+    a.distance_squared_to(b) <= tol * tol
+}
+
+/// The natural-direction endpoints `(start, end)` of a curve, or `None` when
+/// the curve has no endpoints to read (an unbounded line): the connectivity
+/// and closure rules need them.
+fn curve_endpoints(curve: &Curve3D) -> Option<(Point3, Point3)> {
+    let (start, end) = curve.end_points().ok()?;
+    Some((start?, end?))
+}
+
+/// The code-3 rejection for a collection whose registered curves do not meet
+/// end to end (§6.1: "exactly the given curves are used, and they must meet
+/// end to end"), or `None` when the chain is connected — or when any
+/// entity's geometry is unregistered or endpoint-less (the settled
+/// handle-layer assumption: the collection is accepted verbatim, the CF-145
+/// pin).
+fn collection_disconnection(entities: &[PathEntity]) -> Option<FeatureError> {
+    if entities.len() < 2 {
+        return None;
+    }
+    let chains: Option<Vec<(Point3, Point3)>> = entities
+        .iter()
+        .map(|entity| {
+            registered_geometry(entity).and_then(|geometry| curve_endpoints(geometry.curve()))
+        })
+        .collect();
+    let chains = chains?;
+    for joint in chains.windows(2) {
+        let (_, prev_end) = joint[0];
+        let (next_start, next_end) = joint[1];
+        // The joint agrees when the previous entity's end meets either end
+        // of the next one (the next entity's traversal orientation settles
+        // with the path).
+        if !points_agree(prev_end, next_start) && !points_agree(prev_end, next_end) {
+            return Some(FeatureError::InvalidArgument("curves"));
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
 // The builder rules (§6.1, `1804b19f0`)
 // ---------------------------------------------------------------------------
 
 /// The shared builder: applies the option/kind validity rules and returns the
 /// entities the path carries. The neighbour search (connected/tangent curves,
-/// free-edge gathering) is a BRep property this layer cannot read: options
-/// 1/2 on a sketch curve and 2/3/4 on a BRep edge store the input entities
-/// alone (capture items, `UNCERTAIN.md`).
+/// free-edge gathering) is a BRep property this layer cannot read: options 1/2
+/// on a sketch curve and 2 on a BRep edge store the input entities alone
+/// (capture items, `UNCERTAIN.md`). The connectivity, closed-edge exception
+/// and free-edge precondition settle from the registered curve geometry; an
+/// unregistered entity keeps the settled handle-layer assumptions.
 fn build_chain(
     source: &ChainedCurveSource,
     options: ChainedCurveOptions,
@@ -150,39 +279,62 @@ fn build_chain(
                 Err(FeatureError::InvalidArgument("chainOptions"))
             }
         },
-        // BRepEdge: option 0 (and a closed curve, a kernel property this layer
-        // cannot read) uses the edge alone. 2 gathers tangent-connected edges
-        // (kernel); 3 and 4 require a free boundary edge of an open body
-        // (kernel precondition) and gather free edges. Option 1 with a
-        // non-closed edge fails with code 3 — the model assumes non-closed
-        // (the closed-edge exception is a capture item).
-        ChainedCurveSource::BRepEdge(edge) => match options {
-            ChainedCurveOptions::NoChainedCurves
-            | ChainedCurveOptions::TangentChainedCurves
-            | ChainedCurveOptions::OpenEdgesChainedCurves
-            | ChainedCurveOptions::TangentAndOpenEdgesChainedCurves => {
-                Ok(vec![PathEntity::BRepEdge(*edge)])
+        // BRepEdge: option 0 uses the edge alone; option 2 gathers
+        // tangent-connected edges (the search is a kernel property — the
+        // input edge alone is stored); option 1 fails with code 3 unless the
+        // edge's curve is closed, in which case the option is ignored and the
+        // edge alone is used; options 3/4 require the edge to be a free
+        // (boundary) edge of an open body, otherwise code 3, then gather the
+        // connected free edges (kernel). The registered geometry settles the
+        // closed-edge exception and the free-edge precondition; an
+        // unregistered edge keeps the settled assumptions (non-closed, not
+        // free — the CF-143/144 pins).
+        ChainedCurveSource::BRepEdge(edge) => {
+            let entity = PathEntity::BRepEdge(*edge);
+            let geometry = registered_geometry(&entity);
+            match options {
+                ChainedCurveOptions::NoChainedCurves
+                | ChainedCurveOptions::TangentChainedCurves => Ok(vec![entity]),
+                ChainedCurveOptions::ConnectedChainedCurves => {
+                    if geometry.is_some_and(|g| g.curve().is_closed()) {
+                        Ok(vec![entity])
+                    } else {
+                        Err(FeatureError::InvalidArgument("chainOptions"))
+                    }
+                }
+                ChainedCurveOptions::OpenEdgesChainedCurves
+                | ChainedCurveOptions::TangentAndOpenEdgesChainedCurves => {
+                    if geometry.is_some_and(|g| !g.is_free_edge()) {
+                        Err(FeatureError::InvalidArgument("chainOptions"))
+                    } else {
+                        Ok(vec![entity])
+                    }
+                }
             }
-            ChainedCurveOptions::ConnectedChainedCurves => {
-                Err(FeatureError::InvalidArgument("chainOptions"))
-            }
-        },
+        }
         // ObjectCollection: chainOptions is ignored; exactly the given curves
-        // are used, and they must meet end to end (a kernel property this
-        // layer cannot check).
-        ChainedCurveSource::Collection(entities) => Ok(entities.clone()),
+        // are used, and they must meet end to end (§6.1). The registered
+        // geometry settles the endpoint agreement; an unregistered collection
+        // keeps the settled assumption (accepted verbatim — the CF-145 pin).
+        ChainedCurveSource::Collection(entities) => match collection_disconnection(entities) {
+            Some(err) => Err(err),
+            None => Ok(entities.clone()),
+        },
     }
 }
 
 /// §6.1 `static create(curves, chainOptions) -> Path`: the typed form. The
 /// option/kind rules run as settled (`1804b19f0`); a failed call is recorded
-/// into the last-error sink (§24) before it is returned. The resulting path
-/// carries the entities alone — `isClosed` stays false because the original
-/// computes it from the geometry (the handle layer carries none).
+/// into the last-error sink (§24) before it is returned. The closure and
+/// orientation flags settle from the registered curve geometry when the whole
+/// chain has it (§6.1 `isClosed`, §6.2 `isOpposedToEntity`); a handle-only
+/// chain stays open with natural traversal directions.
 ///
 /// # Errors
 /// Code 3 for a wrong option for the input kind (SketchCurve with 3/4,
-/// BRepEdge with 1 on a non-closed edge).
+/// BRepEdge with 1 on a non-closed edge), a registered non-free edge with
+/// option 3/4, or a collection whose registered curves do not meet end to
+/// end.
 pub fn create_path(
     source: ChainedCurveSource,
     options: ChainedCurveOptions,
@@ -222,13 +374,14 @@ pub fn create_path_raw(
 }
 
 /// §6.1 `addCurves(curves, chainOptions) -> bool`: the same rules as
-/// [`create_path`]; on success the entities are appended to `path` (the
-/// closure flag is untouched — the original recomputes it from the geometry).
-/// A failed call is recorded into the last-error sink (§24) and leaves the
-/// path unchanged.
+/// [`create_path`]; on success the entities are appended to `path` and the
+/// whole chain re-settles its closure and orientation flags from the
+/// registered geometry. A failed call is recorded into the last-error sink
+/// (§24) and leaves the path unchanged.
 ///
 /// # Errors
-/// Code 3 for a wrong option for the input kind; the path is unchanged.
+/// Code 3 for a wrong option for the input kind or a disconnected registered
+/// collection; the path is unchanged.
 pub fn add_curves(
     path: &mut Path,
     source: ChainedCurveSource,
@@ -267,18 +420,62 @@ pub fn add_curves_raw(
     add_curves(path, source, options)
 }
 
-/// The create body (§6.1): the builder result becomes the path; `isClosed`
-/// stays false (kernel-computed in the original).
+/// Settles the traversal-orientation flags (§6.2 `isOpposedToEntity`) and the
+/// closure flag (§6.1 `isClosed`) of `path` from the registered geometry:
+/// entity 0 traverses its source in the natural direction and each following
+/// entity is oriented to meet the previous entity's traversal end; the chain
+/// closes when its start point agrees with its end point (a single closed
+/// curve closes on itself). When any entity is unregistered — or a registered
+/// curve has no endpoints — the path stays handle-only: every entity reports
+/// the natural direction and the closure flag keeps its stored value.
+fn settle_path(path: &mut Path) {
+    let entities = path.entities();
+    if entities.is_empty() {
+        return;
+    }
+    let Some(curves) = entities
+        .iter()
+        .map(|entity| registered_geometry(entity).and_then(|g| curve_endpoints(g.curve())))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    let mut opposed = vec![false; curves.len()];
+    // The traversal end point after the current entity.
+    let mut current = curves[0].1;
+    for (index, &(start, end)) in curves.iter().enumerate().skip(1) {
+        if points_agree(start, current) {
+            current = end;
+        } else if points_agree(end, current) {
+            opposed[index] = true;
+            current = start;
+        }
+        // Neither agrees: the connectivity rule already rejects a fully
+        // registered collection, so this is defensive (an appended single
+        // entity can disconnect the chain) — keep the natural orientation
+        // and stop the traversal, so a disconnected chain never reports
+        // closed.
+    }
+    let closed = points_agree(curves[0].0, current);
+    path.set_opposed_flags(opposed);
+    path.set_closed(closed);
+}
+
+/// The create body (§6.1): the builder result becomes the path; the closure
+/// and orientation flags settle from the registered geometry when the whole
+/// chain has it (kernel-computed in the original).
 fn create_inner(
     source: &ChainedCurveSource,
     options: ChainedCurveOptions,
 ) -> Result<Path, FeatureError> {
     let entities = build_chain(source, options)?;
-    Ok(Path::from_entities(entities))
+    let mut path = Path::from_entities(entities);
+    settle_path(&mut path);
+    Ok(path)
 }
 
-/// The addCurves body (§6.1): the builder result is appended; a failure leaves
-/// the path untouched.
+/// The addCurves body (§6.1): the builder result is appended and the whole
+/// chain re-settles; a failure leaves the path untouched.
 fn add_curves_inner(
     path: &mut Path,
     source: ChainedCurveSource,
@@ -286,7 +483,66 @@ fn add_curves_inner(
 ) -> Result<bool, FeatureError> {
     let entities = build_chain(&source, options)?;
     path.append_entities(entities);
+    settle_path(path);
     Ok(true)
+}
+
+// ---------------------------------------------------------------------------
+// The §6.2 readbacks
+// ---------------------------------------------------------------------------
+
+/// The settled §6.2 readbacks of one path entity: `curve`, `curveType`,
+/// `parentPath` and `isOpposedToEntity`. The view borrows its path (as the
+/// API object does); [`Path::entity_view`] builds it.
+#[derive(Debug)]
+pub struct PathEntityView<'a> {
+    path: &'a Path,
+    index: usize,
+}
+
+impl<'a> PathEntityView<'a> {
+    pub(crate) fn new(path: &'a Path, index: usize) -> Self {
+        Self { path, index }
+    }
+
+    /// The source entity (§6.2 `entity`): the sketch curve or BRep edge the
+    /// path entity carries.
+    #[must_use]
+    pub fn entity(&self) -> PathEntity {
+        self.path.entities()[self.index]
+    }
+
+    /// The settled curve (§6.2 `curve`): the registered geometry's curve — a
+    /// fresh copy each call, as the original makes a new Curve3D each call.
+    /// `None` while the entity's geometry is unregistered: the handle layer
+    /// carries no geometry (the untraced null-flag state of the original
+    /// getter is the CF-228 pin).
+    #[must_use]
+    pub fn curve(&self) -> Option<Curve3D> {
+        registered_geometry(&self.entity()).map(|geometry| geometry.curve().clone())
+    }
+
+    /// The curve type (§6.2 `curveType`: `Line3DCurveType`=0 …
+    /// `Polyline3DCurveType`=7), or `None` while the geometry is
+    /// unregistered.
+    #[must_use]
+    pub fn curve_type(&self) -> Option<i32> {
+        self.curve().map(|curve| curve.curve_type() as i32)
+    }
+
+    /// The path the entity belongs to (§6.2 `parentPath`).
+    #[must_use]
+    pub fn parent_path(&self) -> &'a Path {
+        self.path
+    }
+
+    /// §6.2 `isOpposedToEntity`: true when the chain traverses this entity
+    /// opposite to the source curve's natural direction. The path builder
+    /// settles the flags; a handle-only path reports the natural direction.
+    #[must_use]
+    pub fn is_opposed_to_entity(&self) -> bool {
+        self.path.is_opposed_at(self.index)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -299,6 +555,8 @@ mod tests {
     use crate::component::ComponentId;
     use crate::error::FeatureErrorCode;
     use crate::{clear_last_error, get_last_error};
+    use cw_geom::{Circle3D, Line3D};
+    use cw_math::Vector3;
 
     fn curve(id: u64) -> SketchCurveId {
         SketchCurveId(ComponentId::NULL, id)
@@ -542,5 +800,242 @@ mod tests {
             ChainedCurveOptions::NoChainedCurves,
         );
         assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
+    }
+
+    // --- the registered-geometry rules (finding 8) ------------------------
+    //
+    // The registered-geometry fixtures live in their own id ranges (edges
+    // 700000+) so they never collide with the handle-only fixtures above or
+    // with the pins' ids.
+
+    fn point(x: f64, y: f64) -> Point3 {
+        Point3::new(x, y, 0.0)
+    }
+
+    /// Registers a line segment on edge `id` (free-edge flag false) and
+    /// returns the entity.
+    fn segment(id: u32, a: Point3, b: Point3) -> PathEntity {
+        let entity = PathEntity::BRepEdge(EdgeId::new(id));
+        record_path_entity_geometry(
+            entity,
+            PathEntityGeometry::new(
+                Line3D::create(a, b)
+                    .map(Curve3D::Line)
+                    .expect("a test segment with distinct points"),
+                false,
+            ),
+        );
+        entity
+    }
+
+    /// Registers a free (boundary) line segment on edge `id` and returns the
+    /// entity.
+    fn free_segment(id: u32, a: Point3, b: Point3) -> PathEntity {
+        let entity = PathEntity::BRepEdge(EdgeId::new(id));
+        record_path_entity_geometry(
+            entity,
+            PathEntityGeometry::new(
+                Line3D::create(a, b)
+                    .map(Curve3D::Line)
+                    .expect("a test segment with distinct points"),
+                true,
+            ),
+        );
+        entity
+    }
+
+    /// Registers a full circle on edge `id` and returns the entity.
+    fn closed_circle(id: u32) -> PathEntity {
+        let entity = PathEntity::BRepEdge(EdgeId::new(id));
+        record_path_entity_geometry(
+            entity,
+            PathEntityGeometry::new(
+                Circle3D::create_by_center(
+                    Point3::new(0.0, 0.0, 0.0),
+                    Vector3::new(0.0, 0.0, 1.0),
+                    1.0,
+                )
+                .map(Curve3D::Circle)
+                .expect("a test circle"),
+                false,
+            ),
+        );
+        entity
+    }
+
+    #[test]
+    fn registered_collection_connectivity() {
+        // §6.1: a collection's curves must meet end to end; the registered
+        // geometry settles that.
+        let a = segment(700_001, point(0.0, 0.0), point(1.0, 0.0));
+        let b = segment(700_002, point(1.0, 0.0), point(1.0, 1.0));
+        let path = create_path(
+            ChainedCurveSource::Collection(vec![a, b]),
+            ChainedCurveOptions::NoChainedCurves,
+        )
+        .unwrap();
+        assert_eq!(path.len(), 2);
+
+        // The joint also agrees when the next entity's END meets the previous
+        // one (its traversal orientation settles with the path).
+        let b_reversed = segment(700_004, point(1.0, 1.0), point(1.0, 0.0));
+        let path = create_path(
+            ChainedCurveSource::Collection(vec![a, b_reversed]),
+            ChainedCurveOptions::NoChainedCurves,
+        )
+        .unwrap();
+        assert_eq!(path.len(), 2);
+
+        // A gap at the joint is code 3, naming the curves argument.
+        let c = segment(700_003, point(5.0, 5.0), point(6.0, 5.0));
+        clear_last_error();
+        let err = create_path(
+            ChainedCurveSource::Collection(vec![a, c]),
+            ChainedCurveOptions::NoChainedCurves,
+        )
+        .unwrap_err();
+        assert!(matches!(err, FeatureError::InvalidArgument("curves")));
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
+        clear_last_error();
+    }
+
+    #[test]
+    fn registered_closed_edge_exception() {
+        // §6.1: a closed edge ignores option 1 (the edge alone is used); a
+        // registered non-closed edge fails it.
+        closed_circle(700_005);
+        let path = create_path(
+            ChainedCurveSource::BRepEdge(EdgeId::new(700_005)),
+            ChainedCurveOptions::ConnectedChainedCurves,
+        )
+        .unwrap();
+        assert_eq!(
+            path.entities(),
+            &[PathEntity::BRepEdge(EdgeId::new(700_005))]
+        );
+        // A single closed curve closes on itself (§6.1 isClosed).
+        assert!(path.is_closed());
+
+        // A registered non-closed edge still fails option 1.
+        segment(700_006, point(0.0, 0.0), point(1.0, 0.0));
+        let err = create_path(
+            ChainedCurveSource::BRepEdge(EdgeId::new(700_006)),
+            ChainedCurveOptions::ConnectedChainedCurves,
+        )
+        .unwrap_err();
+        assert!(matches!(err, FeatureError::InvalidArgument("chainOptions")));
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    }
+
+    #[test]
+    fn registered_free_edge_precondition() {
+        // §6.1: options 3/4 require a free boundary edge; the registered
+        // geometry carries that property.
+        free_segment(700_007, point(0.0, 0.0), point(1.0, 0.0));
+        for options in [
+            ChainedCurveOptions::OpenEdgesChainedCurves,
+            ChainedCurveOptions::TangentAndOpenEdgesChainedCurves,
+        ] {
+            let path =
+                create_path(ChainedCurveSource::BRepEdge(EdgeId::new(700_007)), options).unwrap();
+            assert_eq!(path.len(), 1);
+        }
+
+        // A registered non-free edge is code 3 for both options.
+        segment(700_008, point(0.0, 0.0), point(1.0, 0.0));
+        for options in [
+            ChainedCurveOptions::OpenEdgesChainedCurves,
+            ChainedCurveOptions::TangentAndOpenEdgesChainedCurves,
+        ] {
+            let err = create_path(ChainedCurveSource::BRepEdge(EdgeId::new(700_008)), options)
+                .unwrap_err();
+            assert!(matches!(err, FeatureError::InvalidArgument("chainOptions")));
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        }
+    }
+
+    #[test]
+    fn registered_closure_and_orientation() {
+        // §6.1 isClosed + §6.2 isOpposedToEntity: the builder settles both
+        // from the registered geometry. A: (0,0)→(1,0); B: (0,0)→(1,0) — the
+        // chain traverses B reversed to close the loop.
+        let a = segment(700_009, point(0.0, 0.0), point(1.0, 0.0));
+        let b = segment(700_010, point(0.0, 0.0), point(1.0, 0.0));
+        let path = create_path(
+            ChainedCurveSource::Collection(vec![a, b]),
+            ChainedCurveOptions::NoChainedCurves,
+        )
+        .unwrap();
+        assert!(path.is_closed());
+        assert!(!path.entity_view(0).unwrap().is_opposed_to_entity());
+        assert!(path.entity_view(1).unwrap().is_opposed_to_entity());
+
+        // An open chain stays open with natural directions.
+        let c = segment(700_011, point(1.0, 0.0), point(2.0, 0.0));
+        let path = create_path(
+            ChainedCurveSource::Collection(vec![a, c]),
+            ChainedCurveOptions::NoChainedCurves,
+        )
+        .unwrap();
+        assert!(!path.is_closed());
+        assert!(!path.entity_view(0).unwrap().is_opposed_to_entity());
+        assert!(!path.entity_view(1).unwrap().is_opposed_to_entity());
+    }
+
+    #[test]
+    fn entity_view_readbacks() {
+        // §6.2: curve/curveType resolve the registered geometry; parentPath
+        // is the path; an unregistered entity reads no curve.
+        let a = segment(700_012, point(0.0, 0.0), point(1.0, 0.0));
+        let path = create_path(
+            ChainedCurveSource::Collection(vec![a]),
+            ChainedCurveOptions::NoChainedCurves,
+        )
+        .unwrap();
+        let view = path.entity_view(0).unwrap();
+        assert_eq!(view.entity(), a);
+        assert!(view.curve().is_some());
+        assert_eq!(view.curve_type(), Some(0)); // Line3DCurveType
+        assert!(std::ptr::eq(view.parent_path(), &path));
+        assert!(!view.is_opposed_to_entity());
+        assert!(path.entity_view(1).is_none());
+
+        // An unregistered entity: no geometry to read.
+        let unregistered = PathEntity::BRepEdge(EdgeId::new(700_099));
+        let path = create_path(
+            ChainedCurveSource::BRepEdge(EdgeId::new(700_099)),
+            ChainedCurveOptions::NoChainedCurves,
+        )
+        .unwrap();
+        let view = path.entity_view(0).unwrap();
+        assert_eq!(view.entity(), unregistered);
+        assert!(view.curve().is_none());
+        assert!(view.curve_type().is_none());
+        assert!(!view.is_opposed_to_entity());
+    }
+
+    #[test]
+    fn add_curves_settles_registered_chain() {
+        // addCurves re-settles the whole chain: appending the closing
+        // segment closes the loop and orients the reversed entity.
+        let a = segment(700_013, point(0.0, 0.0), point(1.0, 0.0));
+        segment(700_014, point(0.0, 0.0), point(1.0, 0.0));
+        let mut path = create_path(
+            ChainedCurveSource::Collection(vec![a]),
+            ChainedCurveOptions::NoChainedCurves,
+        )
+        .unwrap();
+        assert!(!path.is_closed());
+        assert!(
+            add_curves(
+                &mut path,
+                ChainedCurveSource::BRepEdge(EdgeId::new(700_014)),
+                ChainedCurveOptions::NoChainedCurves
+            )
+            .unwrap()
+        );
+        assert!(path.is_closed());
+        assert!(path.entity_view(1).unwrap().is_opposed_to_entity());
     }
 }

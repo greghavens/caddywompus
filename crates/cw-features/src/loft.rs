@@ -206,9 +206,17 @@ impl PathEntity {
 pub struct Path {
     entities: Vec<PathEntity>,
     /// Whether the chain closes on itself (§6.1 `isClosed`). The original computes
-    /// this from the geometry; the model stores it explicitly because the handle
-    /// layer carries no geometry (the pipe's distance rules read it, M-Z §7.1).
+    /// this from the geometry; the model settles it from the registered curve
+    /// geometry when the whole chain has one
+    /// ([`crate::paths::record_path_entity_geometry`]) and otherwise keeps the
+    /// stored flag (the pipe's distance rules read it, M-Z §7.1).
     closed: bool,
+    /// The traversal-orientation flags parallel to `entities` (§6.2
+    /// `isOpposedToEntity`): `false` — the chain traverses the entity in its
+    /// source's natural direction. The path builder settles them when the
+    /// chain geometry is registered; a handle-only path reports the natural
+    /// direction everywhere.
+    opposed: Vec<bool>,
 }
 
 impl Path {
@@ -217,14 +225,17 @@ impl Path {
     pub fn new() -> Self {
         Self {
             entities: Vec::new(),
+            opposed: Vec::new(),
             closed: false,
         }
     }
 
-    /// A path over `entities` in the given order.
+    /// A path over `entities` in the given order (handle-only: every entity
+    /// reports the natural traversal direction).
     #[must_use]
     pub fn from_entities(entities: Vec<PathEntity>) -> Self {
         Self {
+            opposed: vec![false; entities.len()],
             entities,
             closed: false,
         }
@@ -233,7 +244,11 @@ impl Path {
     /// A path over `entities` with the closure flag set (§6.1 `isClosed`).
     #[must_use]
     pub fn from_entities_closed(entities: Vec<PathEntity>, closed: bool) -> Self {
-        Self { entities, closed }
+        Self {
+            opposed: vec![false; entities.len()],
+            entities,
+            closed,
+        }
     }
 
     /// Whether the chain closes on itself (§6.1 `isClosed`, read-only in the API).
@@ -263,9 +278,12 @@ impl Path {
     }
 
     /// Appends entities in chain order (§6.1 `addCurves` backs this; the
-    /// closure flag is untouched — the original recomputes it from the
-    /// geometry).
+    /// appended entities report the natural traversal direction and the
+    /// closure flag is untouched — the path builder re-settles both from the
+    /// registered geometry).
     pub fn append_entities(&mut self, entities: Vec<PathEntity>) {
+        self.opposed
+            .extend(std::iter::repeat_n(false, entities.len()));
         self.entities.extend(entities);
     }
 
@@ -287,6 +305,34 @@ impl Path {
         self.entities
             .iter()
             .all(|e| matches!(e, PathEntity::BRepEdge(_)))
+    }
+
+    /// A settled view of the entity at `index` (§6.2: `curve`, `curveType`,
+    /// `parentPath` and `isOpposedToEntity`); `None` past the end of the path
+    /// (like [`Path::item`]).
+    #[must_use]
+    pub fn entity_view(&self, index: usize) -> Option<crate::paths::PathEntityView<'_>> {
+        (index < self.entities.len()).then(|| crate::paths::PathEntityView::new(self, index))
+    }
+
+    /// §6.2 `isOpposedToEntity` for the entity at `index`: true when the
+    /// chain traverses it opposite to the source's natural direction. The
+    /// path builder settles the flags; an unset index (handle-only paths)
+    /// reports the natural direction.
+    pub(crate) fn is_opposed_at(&self, index: usize) -> bool {
+        self.opposed.get(index).copied().unwrap_or(false)
+    }
+
+    /// Replaces the traversal-orientation flags (the path builder records the
+    /// orientations it settles; the flags run parallel to `entities`).
+    pub(crate) fn set_opposed_flags(&mut self, opposed: Vec<bool>) {
+        self.opposed = opposed;
+    }
+
+    /// Records the computed §6.1 `isClosed` flag (the path builder settles it
+    /// from the registered geometry).
+    pub(crate) fn set_closed(&mut self, closed: bool) {
+        self.closed = closed;
     }
 }
 

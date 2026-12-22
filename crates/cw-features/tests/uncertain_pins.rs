@@ -4035,8 +4035,10 @@ fn path_chained_neighbour_results() {
 
 /// CF-143: §6.1 states that a BRep edge whose curve is closed ignores the
 /// option (the edge alone is used, never a failure); option 1 otherwise
-/// fails with code 3. The model assumes non-closed and fails option 1 with
-/// code 3 unconditionally.
+/// fails with code 3. The model settles the exception from the registered
+/// curve geometry; the pin's edge is unregistered, so the settled
+/// handle-layer assumption (non-closed) applies and option 1 fails with
+/// code 3 unconditionally there.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn path_closed_edge_option_one() {
@@ -4054,13 +4056,14 @@ fn path_closed_edge_option_one() {
         cw_features::error::FeatureError::InvalidArgument("chainOptions")
     ));
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    // The original's closed-curve exception is unobservable here (the model
-    // layer carries no curve geometry).
+    // The original's closed-curve exception needs the registered curve
+    // geometry; the pin's unregistered edge keeps the settled assumption.
 }
 
 /// CF-144: §6.1 states that options 3/4 require the edge to be a free
-/// (boundary) edge of an open BRepBody, otherwise code 3. The model accepts
-/// any edge and stores it alone (the gathering is a BRep property).
+/// (boundary) edge of an open BRepBody, otherwise code 3. The model settles
+/// the precondition from the registered geometry's free-edge flag; the pin's
+/// edge is unregistered, so the settled assumption (accepted) applies.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn path_free_edge_precondition() {
@@ -4068,7 +4071,8 @@ fn path_free_edge_precondition() {
     use cw_topology::EdgeId;
 
     // The original would reject a non-free edge with code 3; the model
-    // accepts it for both options.
+    // accepts it for both options (the precondition needs the registered
+    // geometry, which the pin's edge lacks).
     for options in [
         ChainedCurveOptions::OpenEdgesChainedCurves,
         ChainedCurveOptions::TangentAndOpenEdgesChainedCurves,
@@ -4079,8 +4083,9 @@ fn path_free_edge_precondition() {
 }
 
 /// CF-145: §6.1 states that an ObjectCollection input uses exactly the given
-/// curves, which must meet end to end. The end-to-end requirement is a kernel
-/// property: the model accepts any collection unchanged.
+/// curves, which must meet end to end. The model settles the endpoint
+/// agreement from the registered geometry; the pin's edges are unregistered,
+/// so the settled assumption (accepted verbatim) applies.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn path_collection_end_to_end() {
@@ -4088,7 +4093,8 @@ fn path_collection_end_to_end() {
     use cw_topology::EdgeId;
 
     // Two edges that the original would reject unless they meet end to end;
-    // the model stores them verbatim.
+    // the model stores them verbatim (the end-to-end check needs the
+    // registered geometry, which the pin's edges lack).
     let entities = vec![
         PathEntity::BRepEdge(EdgeId::new(0)),
         PathEntity::BRepEdge(EdgeId::new(1)),
@@ -6617,4 +6623,60 @@ fn sphere_torus_dimension_exposure_open() {
     // and minor radii) as model parameters of the feature, and under which
     // role names and collection order. M-Z §18 directs creating each
     // primitive in the UI and listing its parameters.
+}
+
+/// CF-228: M-Z §6.2's `curve` getter (`PathEntity::vfunction25` at
+/// `1804b6160`) first tests a flag of the PathEntity object (offset `0x58`):
+/// when it is set the getter returns null without recording an error. Which
+/// states set the flag was not traced. The model resolves the registered
+/// geometry for every entity of a settled path; the pin records the oracle
+/// §6.2 directs — read `curve` on every entity of a fixture path and assert
+/// non-null — and the open question of which state makes the original return
+/// null there.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn path_entity_curve_null_flag_state() {
+    use cw_features::{
+        ChainedCurveOptions, ChainedCurveSource, PathEntity, PathEntityGeometry,
+        record_path_entity_geometry,
+    };
+    use cw_geom::{Curve3D, Line3D};
+    use cw_math::Point3;
+    use cw_topology::EdgeId;
+
+    // The modelled state: a settled path whose entities all carry registered
+    // geometry — every `curve` readback resolves (the oracle's assertion).
+    let a = PathEntity::BRepEdge(EdgeId::new(950_001));
+    let b = PathEntity::BRepEdge(EdgeId::new(950_002));
+    record_path_entity_geometry(
+        a,
+        PathEntityGeometry::new(
+            Line3D::create(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0))
+                .map(Curve3D::Line)
+                .unwrap(),
+            false,
+        ),
+    );
+    record_path_entity_geometry(
+        b,
+        PathEntityGeometry::new(
+            Line3D::create(Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0))
+                .map(Curve3D::Line)
+                .unwrap(),
+            false,
+        ),
+    );
+    let path = cw_features::create_path(
+        ChainedCurveSource::Collection(vec![a, b]),
+        ChainedCurveOptions::NoChainedCurves,
+    )
+    .unwrap();
+    for index in 0..path.count() {
+        assert!(path.entity_view(index).unwrap().curve().is_some());
+    }
+
+    // The open question (differential confirmation): which PathEntity states
+    // set the offset-0x58 flag that makes the original's `curve` getter
+    // return null without an error, and whether a fixture path ever reaches
+    // one (§6.2's oracle: read `curve` on every entity and assert non-null).
 }

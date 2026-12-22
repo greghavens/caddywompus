@@ -1414,23 +1414,27 @@ and input kind.
 §6.1 states that for a BRep edge whose curve is closed, the option is
 ignored and the edge alone is used (a closed edge never fails on the
 option); option 1 (`connectedChainedCurves`) otherwise fails with code 3
-for a non-closed edge. The model assumes the edge is non-closed and fails
-option 1 with code 3 unconditionally.
+for a non-closed edge. The model settles the exception from the registered
+curve geometry (paths.rs `record_path_entity_geometry`); for an
+UNREGISTERED edge the settled handle-layer assumption is non-closed, so
+option 1 fails with code 3 unconditionally there.
 **Needs:** differential confirmation with a closed-edge curve and option 1.
 **Pin:** `path_closed_edge_option_one`.
 
 ### CF-144 — Path BRepEdge option-3/4 free-edge precondition
 §6.1 states that `openEdgesChainedCurves`/`tangentAndOpenEdgesChainedCurves`
 require the edge to be a free (boundary) edge of an open BRepBody, otherwise
-code 3. The free-edge/body preconditions are BRep properties the model
-cannot read: the model accepts any edge.
+code 3. The model settles the precondition from the registered geometry's
+free-edge flag; for an UNREGISTERED edge the settled assumption is
+acceptance (the gathering is a BRep property).
 **Needs:** differential confirmation with a non-free edge and options 3/4.
 **Pin:** `path_free_edge_precondition`.
 
 ### CF-145 — Path collection end-to-end rule
 §6.1 states that an ObjectCollection input uses exactly the given curves,
-which must meet end to end. The end-to-end requirement is a kernel
-property: the model accepts any collection unchanged.
+which must meet end to end. The model settles the endpoint agreement from
+the registered geometry (code 3 naming the curves argument on a gap); for
+UNREGISTERED entities the settled assumption is verbatim acceptance.
 **Needs:** differential confirmation with a collection whose entities do not
 meet end to end.
 **Pin:** `path_collection_end_to_end`.
@@ -2332,3 +2336,15 @@ and no parameters).
 **Needs:** create each primitive in the UI and list its parameters (the
 resolution M-Z §18 directs), then settle the role names and order.
 **Pin:** `sphere_torus_dimension_exposure_open`.
+
+### CF-228 — PathEntity `curve` getter null-flag state
+M-Z §6.2: the `curve` getter (`PathEntity::vfunction25` at `1804b6160`)
+first tests a flag of the PathEntity object (offset `0x58`); when it is set
+the getter returns null without recording an error. Which states set the
+flag was not traced. The model resolves the registered geometry for every
+entity of a settled path (a fresh copy each call, as the original makes);
+no modelled state makes the readback null.
+**Needs:** differential confirmation of which PathEntity states set the
+offset-0x58 flag (the §6.2 oracle: read `curve` on every entity of a
+fixture path and assert non-null).
+**Pin:** `path_entity_curve_null_flag_state`.

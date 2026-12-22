@@ -208,8 +208,8 @@ pub use path_pattern::{
     PathPatternFeatures, PathPatternState, PatternDistanceType, add_path_pattern,
 };
 pub use paths::{
-    ChainedCurveOptions, ChainedCurveSource, add_curves, add_curves_raw, create_path,
-    create_path_raw,
+    ChainedCurveOptions, ChainedCurveSource, PathEntityGeometry, PathEntityView, add_curves,
+    add_curves_raw, create_path, create_path_raw, record_path_entity_geometry,
 };
 pub use pattern_elements::{PatternElement, PatternElements, PatternElementsIter};
 pub use pipe::{
