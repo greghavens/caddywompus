@@ -487,9 +487,6 @@ impl State {
                 }
             }
         }
-        if let Some(feature) = add.base_feature {
-            self.attach_to_feature(feature, kind, index);
-        }
         let shape = if parametric {
             None
         } else {
@@ -514,16 +511,6 @@ impl State {
         );
         self.touch(add.component);
         Ok(())
-    }
-
-    /// Records an entity in its base feature's construction lists.
-    fn attach_to_feature(&mut self, feature: u64, kind: ConstructionKind, index: u64) {
-        let Some(EntryData::Feature { fid, .. }) = self.entry(feature).map(|e| e.data.clone()) else {
-            return;
-        };
-        if let Some(s) = self.component.base_feature_state_mut(fid) {
-            let _ = (s, kind, index);
-        }
     }
 
     /// Creates the model parameters a parametric definition takes, owned by `entry`, in
@@ -613,7 +600,7 @@ impl State {
         out
     }
 
-    fn new_model_parameter(
+    pub(crate) fn new_model_parameter(
         &mut self,
         entry: u64,
         role: &'static str,
