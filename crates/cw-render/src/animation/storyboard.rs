@@ -94,16 +94,12 @@ impl Storyboard {
         self.actions.iter_mut().find(|a| a.id == id)
     }
 
-    /// The actors the API reports, annotation actors excluded, in the order each actor first
+    /// The actors the API reports, annotation actors included, in the order each actor first
     /// received an action (the order of insertion, not of action time). An actor whose last
     /// action is deleted leaves the list; given an action again it is appended at the end.
     #[must_use]
     pub fn actors(&self) -> Vec<ActorKey> {
-        self.actor_order
-            .iter()
-            .filter(|a| !matches!(a, ActorKey::Annotation(_)))
-            .cloned()
-            .collect()
+        self.actor_order.clone()
     }
 
     /// Drops the actors that no longer have any action.
