@@ -224,6 +224,8 @@ pub mod failure {
     pub const JOIN_EDGE_LOST: &str = "join_edge_lost";
     /// Join by bend (§11): the effective bend radius is below 0.001 cm or not finite.
     pub const JOIN_RADIUS_TOO_SMALL: &str = "join_radius_too_small";
+    /// Join by bend (§11): the effective bend relief fails the relief check.
+    pub const JOIN_RELIEF_INVALID: &str = "join_relief_invalid";
     /// Join by bend (§11): the compute has no valid context.
     pub const JOIN_CONTEXT_MISSING: &str = "join_context_missing";
 
