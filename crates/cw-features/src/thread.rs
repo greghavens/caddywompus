@@ -1635,16 +1635,10 @@ mod tests {
         assert_eq!(m10.thread_type(), "ISO Metric profile");
         assert!((m10.major_diameter() - 1.0198).abs() < 1e-9);
         assert!((m10.minor_diameter() - 0.8526).abs() < 1e-9);
-        // An empty class falls back to the first gender-matching entry (the
-        // M6x1 internal has a single 6H entry).
-        let m6 = ThreadInfo::create(false, true, "ISO Metric profile", "M6x1", "", true)
-            .expect("resolves");
-        assert_eq!(m6.thread_class(), "6H");
-        // A size name instead of a designation defaults to the coarse series
-        // (CF-32): size "10.0" resolves through the fallback path.
-        let coarse = ThreadInfo::create(false, true, "ISO Metric profile", "10.0", "6H", true)
-            .expect("size-name fallback");
-        assert!(!coarse.thread_designation().is_empty());
+        // A straight thread's class must match exactly: an empty class fails.
+        assert!(ThreadInfo::create(false, true, "ISO Metric profile", "M6x1", "", true).is_err());
+        // A size name is not a designation.
+        assert!(ThreadInfo::create(false, true, "ISO Metric profile", "10.0", "6H", true).is_err());
     }
 
     #[test]
