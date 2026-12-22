@@ -1,6 +1,7 @@
 //! The machine-simulation stream (`.sim`): records, motion flags, NC commands, issue severity,
 //! the text writer and the reader (with tail mode for a stream still being written).
 
+pub mod chain;
 pub mod format;
 
 use std::io::{self, BufRead, Read, Write};
