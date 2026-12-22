@@ -260,7 +260,7 @@ impl UnitsConverter {
     /// [`ErrorCode::Incompatible`]) and the value converted through SI.
     ///
     /// # Errors
-    /// [`ErrorCode::Incompatible`] for a missing converter or differing tags. The native out
+    /// [`ErrorCode::Incompatible`] for a missing converter or differing tags. The reference out
     /// value on failure is 0.0 (see [`convert_raw`](Self::convert_raw)).
     #[inline]
     pub fn convert(v: f64, from: u32, to: u32, allow_unitless: bool) -> Result<f64, ErrorCode> {
