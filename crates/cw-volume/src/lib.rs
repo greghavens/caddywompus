@@ -1,4 +1,4 @@
-//! `cw-volume`: the volumetric model of the `adsk::volume` API surface — the implicit-field
+//! `cw-volume`: the volumetric model API surface — the implicit-field
 //! node graph, the node library, and the sampler that evaluates fields over the volume bounded
 //! by a boundary body.
 //!
@@ -9,7 +9,7 @@
 //! Layout:
 //!
 //! - [`error`]: the (code, message) pairs of the failing branches.
-//! - [`types`]: the `adsk::volume` enumerations, the pin value-type mapping, colours and
+//! - [`types`]: the volumetric API enumerations, the pin value-type mapping, colours and
 //!   field values.
 //! - [`registry`]: the node-description registry (53 nodes, looked up by exact,
 //!   case-sensitive name) and the nine hidden ids filtered from `allPossibleNodeTypes`.
