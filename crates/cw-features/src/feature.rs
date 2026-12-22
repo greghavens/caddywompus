@@ -65,6 +65,8 @@ pub enum FeatureClass {
     Revolve,
     Custom,
     Derive,
+    Sweep,
+    Pipe,
 }
 
 impl FeatureClass {
@@ -96,11 +98,13 @@ impl FeatureClass {
             Self::Revolve => 20,
             Self::Custom => 21,
             Self::Derive => 22,
+            Self::Sweep => 23,
+            Self::Pipe => 24,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 23;
+    pub const COUNT: usize = 25;
 
     /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -130,6 +134,8 @@ impl FeatureClass {
             Self::Revolve => "adsk::fusion::RevolveFeature",
             Self::Custom => "adsk::fusion::CustomFeature",
             Self::Derive => "adsk::fusion::DeriveFeature",
+            Self::Sweep => "adsk::fusion::SweepFeature",
+            Self::Pipe => "adsk::fusion::PipeFeature",
         }
     }
 
@@ -183,6 +189,10 @@ impl FeatureClass {
             Self::Derive => "ExternalDeriveFeatureName_Short",
             // Revolve's key is not in the §23.3 table (capture item, `UNCERTAIN.md`).
             Self::Revolve => "FeatureRevolve",
+            // Sweep's and Pipe's keys are not in the §23.3 table either; the keys
+            // below follow the Revolve precedent (provisional, `UNCERTAIN.md`).
+            Self::Sweep => "FeatureSweep",
+            Self::Pipe => "FeaturePipe",
         }
     }
 
@@ -216,6 +226,8 @@ impl FeatureClass {
             Self::Revolve => "Revolve",
             Self::Custom => "Custom Feature",
             Self::Derive => "Derive",
+            Self::Sweep => "Sweep",
+            Self::Pipe => "Pipe",
         }
     }
 
@@ -661,9 +673,13 @@ mod tests {
         // modelled here).
         assert!(FeatureClass::Thread.is_proxyable());
         assert!(FeatureClass::Revolve.is_proxyable());
+        assert!(FeatureClass::Sweep.is_proxyable());
+        assert!(FeatureClass::Pipe.is_proxyable());
         // The table covers every modelled class: the six exceptions are the only
-        // non-proxyable classes among the 23 modelled variants (dense indices 0..=22).
+        // non-proxyable classes among the 25 modelled variants (dense indices 0..=24).
         assert_eq!(FeatureClass::Derive.index(), 22);
+        assert_eq!(FeatureClass::Sweep.index(), 23);
+        assert_eq!(FeatureClass::Pipe.index(), 24);
     }
 
     #[test]
