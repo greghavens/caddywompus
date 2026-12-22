@@ -52,17 +52,21 @@
 //!   relationship index and refuses a link that would close a cycle, and
 //!   the same-design check runs again at `add` (an input created for one
 //!   destination must not derive into its own source). The index mirrors
-//!   the live links: `breakLink` removes the severed edge (D-A7), so a
-//!   reverse derive after a break is not refused as a cycle.
+//!   the live links, one edge per derive feature: `breakLink`, `deleteMe`
+//!   and `dissolve` remove the feature's edge (D-A7), so a reverse derive
+//!   after any of them is not refused as a cycle.
 //! - §18.1 D-B4: `breakLink` turns the derived content into base features
 //!   (the model materializes one base feature per included source entity;
 //!   the exact node count and placement are unsettled — U-DV2, CF-166) and
 //!   returns true unless the request reports an error. It removes the
 //!   severed graph edge from the local relationship index (D-A7).
-//! - §18.1 D-A3/D-B5: the link stamps the source's highest recorded version
-//!   at `add`; `linkStatus` resolves 2 (no link information — severed or
-//!   unresolvable link), 1 (the linked version is the latest) or 0 (the
-//!   source has a newer saved version).
+//! - §18.1 D-A3/D-B5: the link stamps the source's saved lineage in the
+//!   local version store and that lineage's highest recorded version at
+//!   `add`; the history is keyed by the lineage, not the process-assigned
+//!   design id, so a source reopened under a new design id keeps it.
+//!   `linkStatus` resolves 2 (no link information — severed link or never
+//!   saved source), 1 (the linked version is the latest) or 0 (the source
+//!   lineage has a newer saved version).
 //! - Naming: the `Derive` class name key is `ExternalDeriveFeatureName_Short`
 //!   (feature.rs: the name comes from the add-in or the source design, §18);
 //!   whether the stored timeline name at creation is that label or the
@@ -154,74 +158,125 @@ impl LinkStatus {
     }
 }
 
-/// The local version history of source designs (D-A3): the highest saved
-/// version per source lineage. The save itself is the data-management layer
-/// (out of this crate's surface); [`record_source_version`] is the model's
-/// save event, and D-B5's out-of-date status is re-evaluated against it.
-static SOURCE_VERSIONS: OnceLock<Mutex<HashMap<DesignId, u64>>> = OnceLock::new();
+/// The identity of a saved design lineage in the local version store
+/// (D-A3): assigned when a design is first saved and stored with it, so every
+/// session that opens a version of the design resolves the same lineage. It
+/// is distinct from [`DesignId`], which the process assigns to each loaded
+/// design and which does not survive a reopen; the version history is keyed
+/// by the lineage, so a source reopened under a new design id keeps its
+/// history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LineageId(u128);
 
-fn source_versions() -> &'static Mutex<HashMap<DesignId, u64>> {
-    SOURCE_VERSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+impl LineageId {
+    /// The lineage with the store's raw identity `raw`.
+    #[must_use]
+    pub const fn new(raw: u128) -> Self {
+        Self(raw)
+    }
+
+    /// The store's raw identity.
+    #[must_use]
+    pub const fn raw(self) -> u128 {
+        self.0
+    }
 }
 
-fn source_versions_lock() -> MutexGuard<'static, HashMap<DesignId, u64>> {
-    source_versions()
+/// The local version store's view the derive link reads (D-A3): which saved
+/// lineage each loaded design belongs to, and the highest saved version of
+/// each lineage. The saves themselves are the data-management layer (out of
+/// this crate's surface); [`bind_design_lineage`] is its open/save event and
+/// [`record_source_version`] its version event, and D-B5's out-of-date
+/// status is re-evaluated against them.
+#[derive(Default)]
+struct VersionStore {
+    lineages: HashMap<DesignId, LineageId>,
+    versions: HashMap<LineageId, u64>,
+}
+
+static VERSION_STORE: OnceLock<Mutex<VersionStore>> = OnceLock::new();
+
+fn version_store_lock() -> MutexGuard<'static, VersionStore> {
+    VERSION_STORE
+        .get_or_init(|| Mutex::new(VersionStore::default()))
         .lock()
-        .expect("the source-version registry is not poisoned")
+        .expect("the local version store is not poisoned")
 }
 
-/// Records a local save of `design` at `version` (D-A3: "latest" is the
+/// Binds the loaded design `design` to its saved lineage `lineage` (D-A3):
+/// the event of opening a saved design or saving a design for the first
+/// time. A later binding replaces the earlier one (a save under a new
+/// lineage).
+pub fn bind_design_lineage(design: DesignId, lineage: LineageId) {
+    version_store_lock().lineages.insert(design, lineage);
+}
+
+/// The saved lineage the loaded design `design` belongs to, when it has been
+/// saved or was opened from a saved file (D-A3).
+#[must_use]
+pub fn design_lineage(design: DesignId) -> Option<LineageId> {
+    version_store_lock().lineages.get(&design).copied()
+}
+
+/// Records a local save of `lineage` at `version` (D-A3: "latest" is the
 /// highest saved version in the source lineage's local version history,
 /// re-evaluated when the source is saved locally). A recorded save only
 /// raises the stored version.
-pub fn record_source_version(design: DesignId, version: u64) {
-    let mut versions = source_versions_lock();
-    let entry = versions.entry(design).or_insert(0);
+pub fn record_source_version(lineage: LineageId, version: u64) {
+    let mut store = version_store_lock();
+    let entry = store.versions.entry(lineage).or_insert(0);
     if version > *entry {
         *entry = version;
     }
 }
 
-/// The local derive relationship index (D-A7): each design maps to the
-/// source designs its derive features reference. It feeds the cycle walk
-/// of D-B2. Design ids are never recycled (the allocator), so entries of
-/// one test never collide with the designs of another.
-static DERIVE_LINKS: OnceLock<Mutex<HashMap<DesignId, Vec<DesignId>>>> = OnceLock::new();
-
-fn derive_links() -> &'static Mutex<HashMap<DesignId, Vec<DesignId>>> {
-    DERIVE_LINKS.get_or_init(|| Mutex::new(HashMap::new()))
+/// The highest recorded version of `lineage` (D-A3).
+fn latest_version(lineage: LineageId) -> Option<u64> {
+    version_store_lock().versions.get(&lineage).copied()
 }
 
-fn derive_links_lock() -> MutexGuard<'static, HashMap<DesignId, Vec<DesignId>>> {
-    derive_links()
+/// One live derive link of the local relationship index (D-A7): the derive
+/// feature that holds it and the source design it references.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DeriveLink {
+    feature: FeatureId,
+    source: DesignId,
+}
+
+/// The local derive relationship index (D-A7): each design maps to the live
+/// derive links of its derive features, one per feature. It feeds the cycle
+/// walk of D-B2. Design ids are never recycled (the allocator), so entries of
+/// one test never collide with the designs of another.
+static DERIVE_LINKS: OnceLock<Mutex<HashMap<DesignId, Vec<DeriveLink>>>> = OnceLock::new();
+
+fn derive_links_lock() -> MutexGuard<'static, HashMap<DesignId, Vec<DeriveLink>>> {
+    DERIVE_LINKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .expect("the derive-link registry is not poisoned")
 }
 
-/// Records the local derive relationship (D-A7): `destination` owns a
-/// derive feature whose source design is `source`.
-fn record_derive_link(destination: DesignId, source: DesignId) {
+/// Records the local derive relationship (D-A7): the derive feature
+/// `feature` of `destination` references the source design `source`.
+fn record_derive_link(destination: DesignId, feature: FeatureId, source: DesignId) {
     derive_links_lock()
         .entry(destination)
         .or_default()
-        .push(source);
+        .push(DeriveLink { feature, source });
 }
 
-/// Removes one instance of a local derive relationship (D-A7): breaking a
-/// link severs its graph edge, so a later reverse derive is not refused as
-/// a cycle (D-B2). Each derive feature contributes exactly one entry, so
-/// removing one `source` under `destination` severs exactly this link; any
-/// other feature linking the same source keeps its edge.
-fn remove_derive_link(destination: DesignId, source: DesignId) {
+/// Removes the local derive relationship held by the derive feature
+/// `feature` of `destination` (D-A7), when it still holds one: breaking the
+/// link, deleting the feature or dissolving it severs its graph edge, so a
+/// later reverse derive is not refused as a cycle (D-B2). Any other feature
+/// linking the same source keeps its edge, and a feature whose edge is
+/// already severed (a delete after a break) changes nothing.
+pub(crate) fn sever_derive_link(destination: DesignId, feature: FeatureId) {
     let mut links = derive_links_lock();
-    let emptied = if let Some(sources) = links.get_mut(&destination) {
-        if let Some(pos) = sources.iter().position(|&s| s == source) {
-            sources.remove(pos);
-        }
-        sources.is_empty()
-    } else {
-        false
-    };
+    let emptied = links.get_mut(&destination).is_some_and(|held| {
+        held.retain(|link| link.feature != feature);
+        held.is_empty()
+    });
     if emptied {
         links.remove(&destination);
     }
@@ -233,6 +288,7 @@ fn remove_derive_link(destination: DesignId, source: DesignId) {
 /// reachable from `source` through existing links, the new link closes a
 /// cycle.
 fn closes_cycle(source: DesignId, destination: DesignId) -> bool {
+    let links = derive_links_lock();
     let mut stack = vec![source];
     let mut visited = HashSet::new();
     while let Some(design) = stack.pop() {
@@ -242,8 +298,8 @@ fn closes_cycle(source: DesignId, destination: DesignId) -> bool {
         if !visited.insert(design) {
             continue;
         }
-        if let Some(sources) = derive_links_lock().get(&design).cloned() {
-            stack.extend(sources);
+        if let Some(held) = links.get(&design) {
+            stack.extend(held.iter().map(|link| link.source));
         }
     }
     false
@@ -383,9 +439,13 @@ impl DeriveFeatureInput {
 #[derive(Clone, Debug)]
 pub struct DeriveState {
     source_design: Option<DesignId>,
+    /// The saved lineage the link was stamped with at `add` (D-A3): the
+    /// lineage the source design belonged to in the local version store at
+    /// link time; `None` while the source design was never saved.
+    linked_lineage: Option<LineageId>,
     /// The version the link was stamped with at `add` (D-A3/D-B5): the
     /// source lineage's highest recorded version at link time; `None` while
-    /// the source design has no recorded version.
+    /// the source lineage has no recorded version.
     linked_version: Option<u64>,
     source_entities: Vec<DeriveEntity>,
     excluded_entities: Vec<DeriveEntity>,
@@ -411,6 +471,7 @@ impl DeriveState {
     fn new(input: &DeriveFeatureInput) -> Self {
         Self {
             source_design: input.source_design,
+            linked_lineage: None,
             linked_version: None,
             source_entities: input.source_entities.clone(),
             excluded_entities: input.excluded_entities.clone(),
@@ -434,6 +495,13 @@ impl DeriveState {
     #[must_use]
     pub const fn source_design(&self) -> Option<DesignId> {
         self.source_design
+    }
+
+    /// The saved lineage the link was stamped with (D-A3); `None` while the
+    /// source design was never saved.
+    #[must_use]
+    pub const fn linked_lineage(&self) -> Option<LineageId> {
+        self.linked_lineage
     }
 
     /// The linked version stamp (D-A3/D-B5): the source lineage's highest
@@ -703,17 +771,21 @@ fn create_derive(
             }
         };
         let mut state = DeriveState::new(input);
-        // The link stamps the source's highest recorded version (D-A3,
-        // D-B5): `None` while the source design has no recorded version —
+        // The link stamps the source's saved lineage and that lineage's
+        // highest recorded version (D-A3, D-B5): `None` while the source
+        // design was never saved or its lineage has no recorded version —
         // its `linkStatus` then resolves to no link information.
-        state.linked_version = source_versions_lock().get(&source_design).copied();
+        state.linked_lineage = design_lineage(source_design);
+        state.linked_version = state.linked_lineage.and_then(latest_version);
         state.set_param_ids(param_ids);
         comp.set_derive_state(id, state);
     }
 
     // The local derive relationship index (D-A7): recorded for every
-    // successful link so later `add` calls can walk the chain (D-B2).
-    record_derive_link(comp.design_id(), source_design);
+    // successful link so later `add` calls can walk the chain (D-B2). The
+    // edge is held by the feature: breaking, deleting or dissolving it
+    // severs the edge (`sever_derive_link`).
+    record_derive_link(comp.design_id(), id, source_design);
 
     Ok(id)
 }
@@ -810,10 +882,13 @@ impl<'a> DeriveFeature<'a> {
             // The link is severed: no link information (D-B5 status 2).
             return Some(LinkStatus::NoLinkInfo);
         }
-        let Some(source) = state.source_design else {
+        // The version history is read through the saved lineage the link
+        // was stamped with, not the process-assigned design id, so a source
+        // reopened under a new design id keeps its history (D-A3).
+        let Some(lineage) = state.linked_lineage else {
             return Some(LinkStatus::NoLinkInfo);
         };
-        let latest = source_versions_lock().get(&source).copied();
+        let latest = latest_version(lineage);
         match (state.linked_version, latest) {
             // The stored version never decreases, so a stamp below the
             // recorded latest is out of date; equal is the latest.
@@ -949,38 +1024,29 @@ impl<'a> DeriveFeature<'a> {
         // The included entities, collected before the component mutates:
         // materialize one base feature per included source entity (D-B4;
         // the exact count and placement are unsettled — U-DV2, CF-166).
-        // The source design and the pre-break flag travel with them: the
-        // graph edge is severed on the first break (D-A7).
-        let (included, source_design, was_broken): (Vec<DeriveEntity>, Option<DesignId>, bool) =
-            match comp.derive_state(feature) {
-                Some(state) => (
-                    state
-                        .source_entities()
-                        .iter()
-                        .filter(|entity| !state.excluded_entities().contains(entity))
-                        .copied()
-                        .collect(),
-                    state.source_design(),
-                    state.link_broken(),
-                ),
-                // A live Derive feature always carries state on a parametric
-                // design; the gate rejects a direct one. Defensive.
-                None => return Err(FeatureError::InvalidArgument("feature")),
-            };
+        let included: Vec<DeriveEntity> = match comp.derive_state(feature) {
+            Some(state) => state
+                .source_entities()
+                .iter()
+                .filter(|entity| !state.excluded_entities().contains(entity))
+                .copied()
+                .collect(),
+            // A live Derive feature always carries state on a parametric
+            // design; the gate rejects a direct one. Defensive.
+            None => return Err(FeatureError::InvalidArgument("feature")),
+        };
         for _ in included {
             add_base_feature(comp)?;
         }
         if let Some(state) = comp.derive_state_mut(feature) {
             state.mark_link_broken();
         }
-        // Sever the graph edge on the first break (D-A7): the cycle walk of
+        // Sever the graph edge this feature holds (D-A7): the cycle walk of
         // D-B2 no longer sees the severed link, so a reverse derive after a
-        // break is not refused as a cycle. A re-break of an already-severed
-        // link leaves the index untouched, so a second feature linking the
-        // same source keeps its edge.
-        if !was_broken && let Some(source) = source_design {
-            remove_derive_link(comp.design_id(), source);
-        }
+        // break is not refused as a cycle. A re-break finds no edge to
+        // sever, and a second feature linking the same source keeps its
+        // own edge.
+        sever_derive_link(comp.design_id(), feature);
         mark_recompute(comp, feature);
         Ok(true)
     }
@@ -1030,6 +1096,14 @@ mod tests {
     use super::*;
     use crate::error::FeatureErrorCode;
     use crate::{Component, add_derive};
+
+    /// A lineage no other test uses (the version store is process-wide).
+    fn fresh_lineage() -> LineageId {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        LineageId::new(u128::from(
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        ))
+    }
 
     /// A second component: its design identity is the foreign source design.
     fn foreign_design() -> (Component, DesignId) {
@@ -1358,21 +1432,23 @@ mod tests {
         // at `add`; a later recorded save makes the link out of date.
         let mut comp = Component::new();
         let (_, design) = foreign_design();
-        record_source_version(design, 1);
+        let lineage = fresh_lineage();
+        bind_design_lineage(design, lineage);
+        record_source_version(lineage, 1);
         let input = DeriveFeatures::create_input(&comp, design).unwrap();
         let id = add_derive(&mut comp, Some(&input)).unwrap();
         let view = DeriveFeatures::new(&comp).item(0).unwrap();
         assert_eq!(view.link_status(), Some(LinkStatus::Latest));
         assert_eq!(comp.derive_state(id).unwrap().linked_version(), Some(1));
 
-        record_source_version(design, 2);
+        record_source_version(lineage, 2);
         let view = DeriveFeatures::new(&comp).item(0).unwrap();
         assert_eq!(view.link_status(), Some(LinkStatus::OutOfDate));
         assert_eq!(view.link_status().map(LinkStatus::code), Some(0));
 
         // A recorded save never lowers the stored version (D-A3's history
         // only raises), so the status stays out of date.
-        record_source_version(design, 0);
+        record_source_version(lineage, 0);
         let view = DeriveFeatures::new(&comp).item(0).unwrap();
         assert_eq!(view.link_status(), Some(LinkStatus::OutOfDate));
     }
@@ -1383,7 +1459,9 @@ mod tests {
         // status 2 regardless of the version history.
         let mut comp = Component::new();
         let (_, design) = foreign_design();
-        record_source_version(design, 1);
+        let lineage = fresh_lineage();
+        bind_design_lineage(design, lineage);
+        record_source_version(lineage, 1);
         let input = DeriveFeatures::create_input(&comp, design).unwrap();
         let id = add_derive(&mut comp, Some(&input)).unwrap();
         comp.roll_to(id).unwrap();
@@ -1546,5 +1624,113 @@ mod tests {
         assert!(DeriveFeature::break_link(&mut comp_b, id2).unwrap());
         let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
         assert!(add_derive(&mut comp_a, Some(&input_ba)).is_ok());
+    }
+
+    #[test]
+    fn delete_me_severs_the_graph_edge_so_a_reverse_derive_is_not_a_cycle() {
+        // D-B2/D-A7: deleting a live derive feature takes its link with it.
+        // A → B (a derive in B whose source is A), deleted, then B → A is
+        // accepted — no stale edge closes a cycle.
+        let mut comp_a = Component::new();
+        let mut comp_b = Component::new();
+        let (design_a, design_b) = (comp_a.design_id(), comp_b.design_id());
+        let input_ab = DeriveFeatures::create_input(&comp_b, design_a).unwrap();
+        let id_ab = add_derive(&mut comp_b, Some(&input_ab)).unwrap();
+        let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
+        assert!(add_derive(&mut comp_a, Some(&input_ba)).is_err());
+
+        assert!(comp_b.delete_me(id_ab).unwrap());
+        let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
+        assert!(add_derive(&mut comp_a, Some(&input_ba)).is_ok());
+    }
+
+    #[test]
+    fn delete_me_removes_only_the_deleted_features_edge() {
+        // D-A7: deleting one derive leaves the edge of a second feature
+        // linking the same source; deleting a feature whose link was
+        // already broken removes nothing else either.
+        let mut comp_a = Component::new();
+        let mut comp_b = Component::new();
+        let (design_a, design_b) = (comp_a.design_id(), comp_b.design_id());
+        let input = DeriveFeatures::create_input(&comp_b, design_a).unwrap();
+        let first = add_derive(&mut comp_b, Some(&input)).unwrap();
+        let second = add_derive(&mut comp_b, Some(&input)).unwrap();
+
+        // Break the first, then delete it: the second still links A.
+        comp_b.roll_to(first).unwrap();
+        assert!(DeriveFeature::break_link(&mut comp_b, first).unwrap());
+        assert!(comp_b.delete_me(first).unwrap());
+        let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
+        assert!(add_derive(&mut comp_a, Some(&input_ba)).is_err());
+
+        // Deleting the second removes the last edge.
+        assert!(comp_b.delete_me(second).unwrap());
+        assert!(add_derive(&mut comp_a, Some(&input_ba)).is_ok());
+    }
+
+    #[test]
+    fn a_direct_design_derive_edge_is_severed_by_delete_and_dissolve() {
+        // D-A7: a direct-design derive holds a live link too (it refuses a
+        // cycle while it exists). breakLink is gated off on a direct
+        // feature, but deleting or dissolving the feature severs its edge.
+        let mut comp_a = Component::new();
+        for remove in [Component::delete_me, Component::dissolve] {
+            let mut direct = Component::new_direct();
+            let (design_a, design_direct) = (comp_a.design_id(), direct.design_id());
+            let input = DeriveFeatures::create_input(&direct, design_a).unwrap();
+            let id = add_derive(&mut direct, Some(&input)).unwrap();
+            let reverse = DeriveFeatures::create_input(&comp_a, design_direct).unwrap();
+            assert!(add_derive(&mut comp_a, Some(&reverse)).is_err());
+
+            assert!(remove(&mut direct, id).unwrap());
+            assert!(add_derive(&mut comp_a, Some(&reverse)).is_ok());
+        }
+    }
+
+    #[test]
+    fn link_status_reads_the_version_history_through_the_saved_lineage() {
+        // D-A3: the version history belongs to the saved lineage, not to the
+        // process-assigned design id. The source is saved at version 1, the
+        // derive stamps it; the source is then reopened (a new design id
+        // bound to the same lineage) and saved at version 2 — the link is
+        // out of date. A derive of the reopened design is the latest.
+        let mut comp = Component::new();
+        let (_, first_session) = foreign_design();
+        let lineage = fresh_lineage();
+        bind_design_lineage(first_session, lineage);
+        record_source_version(lineage, 1);
+        let input = DeriveFeatures::create_input(&comp, first_session).unwrap();
+        let old = add_derive(&mut comp, Some(&input)).unwrap();
+        assert_eq!(
+            comp.derive_state(old).unwrap().linked_lineage(),
+            Some(lineage)
+        );
+
+        let (_, reopened) = foreign_design();
+        bind_design_lineage(reopened, lineage);
+        assert_eq!(design_lineage(reopened), Some(lineage));
+        record_source_version(lineage, 2);
+        let input = DeriveFeatures::create_input(&comp, reopened).unwrap();
+        let new = add_derive(&mut comp, Some(&input)).unwrap();
+
+        let status = |id| DeriveFeature::new(&comp, id).link_status();
+        assert_eq!(status(old), Some(LinkStatus::OutOfDate));
+        assert_eq!(status(new), Some(LinkStatus::Latest));
+    }
+
+    #[test]
+    fn an_unsaved_source_has_no_link_information() {
+        // D-A6/D-B5: a source design never bound to a saved lineage gives
+        // the link no version information, whatever other lineages record.
+        let mut comp = Component::new();
+        let (_, design) = foreign_design();
+        record_source_version(fresh_lineage(), 5);
+        let input = DeriveFeatures::create_input(&comp, design).unwrap();
+        let id = add_derive(&mut comp, Some(&input)).unwrap();
+        assert_eq!(comp.derive_state(id).unwrap().linked_lineage(), None);
+        assert_eq!(
+            DeriveFeature::new(&comp, id).link_status(),
+            Some(LinkStatus::NoLinkInfo)
+        );
     }
 }
