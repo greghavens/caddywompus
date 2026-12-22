@@ -1561,8 +1561,8 @@ mod tests {
     }
 
     #[test]
-    fn item_by_name_and_default_name() {
-        // The provisional display name (§23.3 has no Patch key — CF-135): the
+        // The display name is "SurfacePatch" with the per-class running
+        // number appended.
         // per-class running number appends to "Patch".
         let mut comp = Component::new();
         let input =
@@ -1578,9 +1578,9 @@ mod tests {
         let collection = PatchFeatures::new(&comp);
         assert_eq!(collection.count(), 2);
         let first = collection.item(0).unwrap();
-        assert_eq!(first.feature().unwrap().name(), "Patch1");
-        assert!(collection.item_by_name("Patch1").is_some());
-        assert!(collection.item_by_name("Patch2").is_some());
+        assert_eq!(first.feature().unwrap().name(), "SurfacePatch1");
+        assert!(collection.item_by_name("SurfacePatch1").is_some());
+        assert!(collection.item_by_name("SurfacePatch2").is_some());
         assert!(collection.item_by_name("Nope").is_none());
         assert!(collection.item(2).is_err());
     }
