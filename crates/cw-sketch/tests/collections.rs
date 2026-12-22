@@ -9,7 +9,7 @@ use cw_sketch::{
 };
 
 fn sketch() -> Sketch {
-    Sketch::new("Sketch1", Matrix4::IDENTITY)
+    Sketch::new("Draft", Matrix4::IDENTITY)
 }
 
 fn raw(x: f64, y: f64) -> PointArg {
