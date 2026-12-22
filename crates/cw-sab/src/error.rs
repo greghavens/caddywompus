@@ -60,8 +60,11 @@ pub enum ErrorKind {
     UnknownSubtype(i64),
     /// A bulletin board or bulletin of an old history section does not carry its name.
     BadBulletinName,
-    /// Bytes follow the end marker.
-    TrailingData,
+    /// The history section is inconsistent: a ring of partner delta states is broken.
+    BrokenHistory,
+    /// A pointer names an entity record of a type the field does not allow (carried: the
+    /// pointer), for example a history stream's entity that is not a history attribute.
+    WrongEntityType(i64),
     /// A pointer is neither negative (null) nor the index of an entity record it may refer
     /// to.
     PointerOutOfRange(i64),
@@ -104,9 +107,9 @@ impl ErrorKind {
             Self::UnknownEntityType => 65010,
             Self::UnknownSubtype(_) => 65011,
             Self::PointerOutOfRange(_) => 65000,
-            Self::BadBulletinName => 81004,
-            Self::TrailingData
-            | Self::UnsupportedVersion(_)
+            Self::BadBulletinName | Self::BrokenHistory => 81004,
+            Self::WrongEntityType(_) => 65000,
+            Self::UnsupportedVersion(_)
             | Self::BadKernelVersion
             | Self::StringTooLong { .. }
             | Self::Misplaced(_)
@@ -156,7 +159,10 @@ impl fmt::Display for SabError {
             ErrorKind::UnknownEntityType => f.write_str("unknown entity type")?,
             ErrorKind::UnknownSubtype(i) => write!(f, "subtype reference {i} is not defined")?,
             ErrorKind::BadBulletinName => f.write_str("bulletin board or bulletin unnamed")?,
-            ErrorKind::TrailingData => f.write_str("data after the end marker")?,
+            ErrorKind::BrokenHistory => f.write_str("broken ring of partner delta states")?,
+            ErrorKind::WrongEntityType(p) => {
+                write!(f, "pointer {p} names an entity of the wrong type")?;
+            }
             ErrorKind::PointerOutOfRange(p) => {
                 write!(f, "pointer {p} does not refer to an entity record")?;
             }
