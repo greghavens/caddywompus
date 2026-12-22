@@ -86,8 +86,8 @@ fn matrix_is_equal_tolerance() {
     // Divergent: in the reference, the regression's single bottom-row edit leaves equality
     // unchanged, and the regression's paired same-column deltas (+0.9e-12 and -0.9e-12 in
     // column 1) each compare equal on their own yet compare unequal together; cw-math's
-    // per-cell rule agrees on the tested single-cell perturbations and diverges in the tested
-    // bottom-row and paired same-column cases. Item 8.
+    // per-cell rule agrees on the named single-cell edits outside the bottom row and diverges
+    // in the tested bottom-row and paired same-column cases. Item 8.
     let mut b = Matrix4::IDENTITY;
     b.m[0][1] = 0.9e-12;
     assert!(Matrix4::IDENTITY.is_equal_to(&b));
@@ -109,8 +109,9 @@ fn matrix_is_equal_tolerance() {
 
 #[test]
 fn matrix_singular_threshold() {
-    // Divergent: Fusion never rejects singular matrices (invert returns the inf/NaN cells and
-    // true); the |det| <= 1e-12 rejection is stricter. Item 9.
+    // Divergent: for singular affine 3D matrices Fusion never rejects (invert returns the
+    // inf/NaN cells and true); the |det| <= 1e-12 rejection is stricter. The zero-matrix 2D
+    // assertion below is a local cw-math contract, not a reference read-back. Item 9.
     let diag = |s: f64| {
         let mut m = Matrix4::IDENTITY;
         (m.m[0][0], m.m[1][1], m.m[2][2]) = (s, s, s);
@@ -293,9 +294,10 @@ fn oriented_box_rules() {
 
 #[test]
 fn projective_point_transform() {
-    // Confirmed: the reference point transform returns the transformed point divided by its
-    // resulting w component; cw-math returns the same divided coordinates. The `w != 1` guard
-    // is a cw-math implementation choice (dividing by 1 is identity). Item 14.
+    // Confirmed for 3D: the reference 3D point transform returns the transformed point divided
+    // by its resulting w component (details in the review registry); this Matrix4 fixture
+    // (w = 2) returns the same divided coordinates in cw-math. The `w != 1` guard is a cw-math
+    // implementation choice (dividing by 1 is identity). Item 14.
     let mut m = Matrix4::IDENTITY;
     m.m[3][3] = 2.0;
     assert_eq!(
@@ -462,8 +464,9 @@ fn param_anomaly_array_length() {
 #[test]
 fn area_on_geometry_evaluator() {
     // Confirmed: the reference area export ALWAYS throws that area is only valid when the
-    // evaluator is associated with a face (details in the review registry) — the same
-    // contract as cw-math's Err(NotSupported). Item 25.
+    // evaluator is associated with a face (details in the review registry) — both report the
+    // operation as unsupported on a generic evaluator; cw-math's error is Err(NotSupported).
+    // Item 25.
     let s = Sphere {
         center: Point3::ORIGIN,
         radius: 1.0,

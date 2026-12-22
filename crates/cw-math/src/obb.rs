@@ -224,8 +224,9 @@ impl OrientedBoundingBox3 {
         }
     }
 
-    /// Containment test: cw-math's rule is that the offset from the centre, projected on each
-    /// direction, is at most half the matching size (inclusive, no tolerance).
+    /// Containment test: cw-math's rule is that the absolute value of the offset from the
+    /// centre, projected on each direction, is at most half the matching size (inclusive,
+    /// no tolerance).
     ///
     /// Confirmed against Fusion (UNCERTAIN.md item 17): the recorded reference outcomes are
     /// that the tested point exactly on a face was contained and the tested point just

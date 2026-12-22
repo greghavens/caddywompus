@@ -1,10 +1,11 @@
 //! Axis-aligned bounding boxes.
 //!
 //! Rules (matching Fusion where confirmed; the disjointness algorithm below is cw-math's own
-//! implementation of the confirmed behaviour):
+//! implementation of the confirmed behaviour, and the exact zero-tolerance containment
+//! predicate is cw-math's rule):
 //!
-//! - [`contains`](BoundingBox3::contains) tests `min <= p <= max` on every axis, exactly, with
-//!   no tolerance: boundary points are inside.
+//! - [`contains`](BoundingBox3::contains) is cw-math's exact rule: it tests `min <= p <= max`
+//!   on every axis with no tolerance; boundary points are inside.
 //! - [`intersects`](BoundingBox3::intersects) is the negation of "disjoint", where two boxes
 //!   are disjoint when, on some axis, one box's minimum is strictly greater than the other's
 //!   maximum. Boxes that only touch intersect.

@@ -20,9 +20,9 @@ use crate::vector::Vector3;
 
 /// Determinant magnitude at or below which a matrix counts as singular for inversion.
 ///
-/// Confirmed-divergent (UNCERTAIN.md item 9): Fusion never rejects a singular matrix — its
-/// inverse reports success with the inf/NaN result cells (details in the review registry) — so
-/// cw-math's absolute `|det| <= 1e-12` rejection is stricter. This constant and
+/// Confirmed-divergent (UNCERTAIN.md item 9): for singular affine 3D matrices Fusion never
+/// rejects — its inverse reports success with the inf/NaN result cells (details in the review
+/// registry) — so cw-math's absolute `|det| <= 1e-12` rejection is stricter. This constant and
 /// [`is_singular_determinant`] are the single place that decides it, for both matrix types.
 pub const SINGULAR_DETERMINANT_TOLERANCE: f64 = 1e-12;
 
@@ -43,8 +43,8 @@ pub fn is_singular_determinant(det: f64) -> bool {
 /// regression's single bottom-row edit (cell `m[3][2]`, delta `5.0e-12`) leaves equality
 /// unchanged, and that the regression's paired same-column deltas (+`0.9e-12` and
 /// −`0.9e-12` in column 1) each compare equal on their own yet compare unequal together;
-/// the rules agree on the tested single-cell perturbations and diverge in the tested
-/// bottom-row and paired same-column cases. This function
+/// the rules agree on the named single-cell edits outside the bottom row and diverge in the
+/// tested bottom-row and paired same-column cases. This function
 /// is the single place that decides cw-math's rule.
 #[inline]
 #[must_use]

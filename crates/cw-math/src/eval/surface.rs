@@ -171,9 +171,9 @@ pub const fn surface_curvature_sign() -> f64 {
 ///
 /// Uses the first fundamental form `E, F, G` and the second `L, M, N` (taken against
 /// `normal`, then multiplied by [`surface_curvature_sign`]). `max_curvature >= min_curvature`
-/// algebraically. At an umbilic point (equal curvatures) the max tangent is the unit `du`;
-/// the reference skips the tangent normalisation there instead (recorded in the review
-/// registry; a read-back difference at umbilics only, see `UNCERTAIN.md` item 22).
+/// algebraically. At an umbilic point (equal curvatures) the max tangent is the unit `du`
+/// (cw-math's fallback convention; exact sphere/umbilic parity is an open question, see
+/// `UNCERTAIN.md` item 22).
 ///
 /// # Errors
 /// [`EvalError::Degenerate`] when `du` and `dv` are parallel or zero (`EG − F² <= 0`).

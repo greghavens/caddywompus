@@ -87,16 +87,17 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
    the regression's paired same-column deltas (+`0.9e-12` and −`0.9e-12` in column 1) each
    compare equal on their own yet compare unequal together — outcomes of those particular
    edits, not per-cell rules.
-   The tested single-cell perturbations agree under both rules; cw-math's per-cell rule
-   diverges in the tested bottom-row-only and paired same-column cases (the test covers
-   both). Model kept.
+   The named single-cell edits outside the bottom row (the tested `m[0][1]` edits,
+   +`0.9e-12` accepted and `1.1e-12` rejected) agree under both rules; cw-math's per-cell
+   rule diverges in the tested bottom-row-only and paired same-column cases (the test
+   covers both). Model kept.
 
 9. **Singular threshold for `invert`**: singular when `|det| <= 1e-12` (or NaN, or an
    overflowing infinite determinant); the matrix is left unchanged. Where:
    `SINGULAR_DETERMINANT_TOLERANCE`, `is_singular_determinant`. Test:
    `matrix_singular_threshold`.
-   CONFIRMED-DIVERGENT. Fusion never rejects a singular matrix: the reference invert returns
-   the inf/NaN-filled result and true (details in the review registry).
+   CONFIRMED-DIVERGENT. For singular affine 3D matrices Fusion never rejects: the reference
+   invert returns the inf/NaN-filled result and true (details in the review registry).
    cw-math's absolute `|det| <= 1e-12`
    rejection is stricter; kept (the cw-compute consumers keep compiling unchanged).
 
@@ -140,11 +141,11 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 14. **Point transform with a projective bottom row** divides by `w` when `w != 1`. Where:
     `Matrix4::transform_point`, `Matrix3::transform_point`. Test:
-    `projective_point_transform`.
-    CONFIRMED. The reference point transform returns the transformed point divided by its
-    resulting w component (details in the review registry) — cw-math returns the same
-    divided coordinates. The `w != 1` guard is a cw-math implementation choice (dividing by
-    1 is identity).
+    `projective_point_transform` (a `Matrix4` fixture with `w = 2`).
+    CONFIRMED for 3D: the reference 3D point transform returns the transformed point divided
+    by its resulting w component (details in the review registry) — the regression's
+    `Matrix4` fixture returns the same divided coordinates in cw-math. The `w != 1` guard is
+    a cw-math implementation choice (dividing by 1 is identity).
 
 ## Bounding boxes
 
@@ -220,11 +221,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     Test: `length_sign_and_overrun`.
     PINNED (the recorded evidence did not answer the 3D case). What was checked: the reference
     length-at-parameter throws an invalid-argument error per parameter (details in the review
-    registry), so the sign
-    convention of length(from, to) remains open. Parameter-at-length: the 3D
-    evaluation's behaviour is recorded in the review registry — 3D overrun
-    behaviour remains unverified;
-    the 2D evaluation DOES clamp:
+    registry). Unresolved, stated separately: the sign convention of length(from, to) and the
+    3D overrun behaviour both remain open. The 2D evaluation DOES clamp:
     when the requested length exceeds the remaining length to a bounded end it returns that end
     (upper or lower bound) with success, no error (details in the review registry).
     cw-math's "never negative" + "fail on overrun" likely diverges from the 2D contract, but the
@@ -253,8 +251,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     umbilic parity is OPEN pending a
     reference fixture — `+1/r` is cw-math's own convention (sign = -1), and the sphere test is
     kept as a local regression of it, together with the local umbilic fallback (max tangent =
-    unit `du`). EDGE DIVERGENCE: at an umbilic the reference skips the tangent normalisation
-    (details in the review registry) while cw-math falls back to du. Model kept.
+    unit `du`). EDGE DIVERGENCE: at an umbilic cw-math falls back to the unit `du` rather than
+    the reference umbilic handling recorded in the review registry. Model kept.
 
 23. **Iso curves**: the U-direction flag set to true means the curve runs along U with V fixed,
     and geometry evaluators do return an (untrimmed) curve. Where: `iso_direction_from_flag`,
@@ -282,8 +280,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     Test: `area_on_geometry_evaluator`.
     CONFIRMED. The reference area export ALWAYS throws an error stating that area is only valid
     when the evaluator is associated with a face (details in the review registry) — area on a
-    generic surface evaluator never succeeds in Fusion. The throw is the same contract as
-    cw-math's `Err(NotSupported)`.
+    generic surface evaluator never succeeds in Fusion. Both report the operation as
+    unsupported on a generic evaluator; cw-math's error is `Err(NotSupported)`.
 
 26. **Default surface normal degeneracy**: `du × dv` normalised, failing only when a partial
     is zero or the partials are parallel within a relative `1e-12` (so the result does not
@@ -291,9 +289,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     exactly zero, gets the limit normal). Where: `surface_normal`,
     `SURFACE_NORMAL_RELATIVE_TOLERANCE`. Test: `surface_normal_degeneracy_rule`.
     PINNED (generic rule not recoverable). What was checked: the reference normal export
-    rejects an invalid parameter argument (details in the review registry), and its
-    normal-export behaviour is recorded in the review registry. The
-    generic degenerate-partials case is surface-specific and remains open;
+    rejects an invalid parameter argument (details in the review registry). Unresolved, stated
+    separately: the generic degenerate-partials rule is surface-specific and remains open;
     cw-math's relative 1e-12 du x dv rule is a design choice with no observed Fusion
     counterpart. Pin stands.
 
@@ -301,7 +298,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 The two open questions previously listed under this heading were answered by this pass:
 
-- Singular `invert`: Fusion reports NO error (it returns the inf/NaN result and true) — item 9.
+- Singular `invert` (affine 3D): Fusion reports NO error (it returns the inf/NaN result and
+  true) — item 9.
 - Out-of-range cell indices: Fusion never produces an error code for them — item 7.
 
 The error enum keeps these cases distinct so the API layer can map them; Fusion simply never
