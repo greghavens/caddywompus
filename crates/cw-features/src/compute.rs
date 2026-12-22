@@ -1,31 +1,22 @@
-//! Compute layer for the extrude family: settled volumes, radii and face groupings (§5).
+//! Compute layer for the extrude family and the hole cut (§5, §6).
 //!
-//! The layer settles the shape a stored extrude state describes:
-//!
-//! - a **polygonal** profile becomes a real prism in the `cw-topology` builder (body →
-//!   lump → closed shell → planar faces) and is checked with `validity::check` before it
-//!   is reported; the face grouping (start cap, end cap, side walls) comes from the
-//!   prism's construction order;
-//! - a **circular** profile is analytic (area × height): the settled shape has no
-//!   topology here (the face grouping of a circular extrude is a capture item,
-//!   `UNCERTAIN.md`);
-//! - a **thin** extrude settles the wall volume from the outer and inner profile areas
-//!   (a circle gets the radii pair `[outer, inner]`; a closed polygon gets the
-//!   inward-offset inner area). Thin face groupings are a capture item too.
-//!
-//! Only distance and symmetric extents are settled; two-sided, through-all and to-entity
-//! extents are capture items (`UNCERTAIN.md`).
+//! An extrude settles one tool per side ([`crate::extrude_solid`]): a distance side
+//! travels its signed length, a through-all side reaches the farthest body along its
+//! direction, a to-entity side ends on its target plane. Two sides in opposite
+//! directions join; two sides in the same direction leave the longer minus the
+//! shorter. A side that fails while the other one builds leaves a warning.
 
 use cw_expr::{NoVariables, evaluate_expression};
-use cw_geom::{Curve3D, Line3D, Plane, Surface};
+use cw_geom::{Plane, Surface};
 use cw_math::{Point3, Vector3};
-use cw_topology::{EdgeId, FaceId, Topology, VertexId, validity};
+use cw_topology::{FaceId, Topology};
 use cw_units::{UnitContext, UnitSystem};
 
 use crate::component::Component;
 use crate::error::FeatureError;
-use crate::extent::{ExtentDirection, ExtentKindData, ValueInput};
+use crate::extent::{ExtentDirection, ExtentId, ExtentKindData, GeometryIdentity, ValueInput};
 use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileShape, ThinExtrudeWallLocation};
+use crate::extrude_solid::{Combine, NO_TOOL, Section, SideTool, build_pair, build_single};
 
 /// The settled result of an extrude.
 #[derive(Clone, Debug)]
@@ -40,24 +31,26 @@ pub struct Computed {
     pub end_faces: Vec<FaceId>,
     /// The side faces (walls) of the settled shape.
     pub side_faces: Vec<FaceId>,
+    /// The area of every face of the settled shape (cm²).
+    pub face_areas: Vec<(FaceId, f64)>,
     /// The settled topology the face ids belong to; `None` when the shape is analytic
     /// only (a circular profile or a thin extrude — both are capture items).
     pub topology: Option<Topology>,
 }
 
-/// Runs the extrude compute layer for one feature: resolves the profile and the settled
-/// extents from the stored state, settles the shape and returns the result (the caller
-/// stores it on the component).
+/// Runs the extrude compute layer for one feature: resolves the profile and every side
+/// from the stored state, builds the side tools, combines them and returns the result
+/// with the warning a failed side leaves (the caller stores both on the component).
 ///
 /// # Errors
-/// Code 2 (`InternalValidation`) when the state is incomplete (no profile, no extent,
-/// a thin extrude without a thickness parameter) or the settled extent kind is not
-/// settled yet (two-sided, through-all, to-entity); code 6 when a distance expression
-/// fails to evaluate; code 2 when the settled prism fails structural validity.
+/// Code 2 (`InternalValidation`) when the state is incomplete (no profile, no extent, a
+/// thin extrude without its thickness parameter) or a side cannot be resolved; code 6
+/// when a distance expression fails to evaluate; code 3 when the sides sweep nothing,
+/// both sides fail, or the combination leaves nothing.
 pub(crate) fn compute_extrude(
     comp: &Component,
     state: &ExtrudeState,
-) -> Result<Computed, FeatureError> {
+) -> Result<(Computed, Option<String>), FeatureError> {
     let profile =
         state
             .profile
@@ -66,114 +59,6 @@ pub(crate) fn compute_extrude(
                 "extrude state without a live profile",
             ))?;
     let context = UnitContext::for_system(UnitSystem::CentimeterGram);
-    let (start_offset, end_offset) = settled_span(comp, state, &context)?;
-    let height = (end_offset - start_offset).abs();
-
-    // The thin wall thickness (a parameter, evaluated in the internal unit).
-    let thickness = if state.thin.is_thin {
-        let pid = state
-            .thin
-            .thickness_one
-            .ok_or(FeatureError::InternalValidation(
-                "thin extrude without a side-one thickness parameter",
-            ))?;
-        let param = comp.param(pid).ok_or(FeatureError::InternalValidation(
-            "thin extrude thickness parameter is not live",
-        ))?;
-        Some(param.value(&context)?)
-    } else {
-        None
-    };
-
-    match &profile.shape {
-        ProfileShape::Circle { radius, .. } => {
-            let radius = *radius;
-            let (volume, radii) = match thickness {
-                Some(t) => {
-                    let inner = radius - t;
-                    if inner < 0.0 {
-                        return Err(FeatureError::InternalValidation(
-                            "thin extrude wall thickness exceeds the profile radius",
-                        ));
-                    }
-                    (
-                        std::f64::consts::PI * (radius * radius - inner * inner) * height,
-                        vec![radius, inner],
-                    )
-                }
-                None => (std::f64::consts::PI * radius * radius * height, Vec::new()),
-            };
-            Ok(Computed {
-                volume,
-                radii,
-                start_faces: Vec::new(),
-                end_faces: Vec::new(),
-                side_faces: Vec::new(),
-                topology: None,
-            })
-        }
-        ProfileShape::Polygon { points, closed } => {
-            if points.len() < 3 {
-                return Err(FeatureError::InternalValidation(
-                    "polygon profile with fewer than three points",
-                ));
-            }
-            if thickness.is_some() && !*closed {
-                return Err(FeatureError::InternalValidation(
-                    "a thin extrude needs a closed profile",
-                ));
-            }
-            let area = polygon_area(points, profile.normal);
-            match thickness {
-                // Thin: the wall volume from the outer and the inward-offset inner area.
-                Some(t) => {
-                    let inner_points = inward_offset(points, profile.normal, t).ok_or(
-                        FeatureError::InternalValidation(
-                            "the thin-extrude inner offset does not settle",
-                        ),
-                    )?;
-                    let inner_area = polygon_area(&inner_points, profile.normal);
-                    Ok(Computed {
-                        volume: (area - inner_area) * height,
-                        radii: Vec::new(),
-                        start_faces: Vec::new(),
-                        end_faces: Vec::new(),
-                        side_faces: Vec::new(),
-                        topology: None,
-                    })
-                }
-                None => {
-                    let (topology, mut start_faces, mut end_faces, side_faces) =
-                        build_prism(profile, start_offset, end_offset)?;
-                    // §5.3 `startFaces`: for a symmetric extrude the caps on the
-                    // positive-normal side (the prism's end cap); `endFaces` the
-                    // opposite one.
-                    if start_offset < 0.0 && end_offset > 0.0 {
-                        std::mem::swap(&mut start_faces, &mut end_faces);
-                    }
-                    Ok(Computed {
-                        volume: area * height,
-                        radii: Vec::new(),
-                        start_faces,
-                        end_faces,
-                        side_faces,
-                        topology: Some(topology),
-                    })
-                }
-            }
-        }
-        ProfileShape::Unresolved => Err(FeatureError::InternalValidation("unresolved profile")),
-    }
-}
-
-/// The settled `(start, end)` offsets along the profile normal: the start extent is the
-/// profile plane (the only settled start kind), the end offset comes from the extent
-/// state. A symmetric extent spans −d..+d (`isFullLength=false`: d is the half length).
-fn settled_span(
-    comp: &Component,
-    state: &ExtrudeState,
-    context: &UnitContext,
-) -> Result<(f64, f64), FeatureError> {
     // The start extent: only the profile-plane start is settled.
     if let Some(eid) = state.start_extent {
         let def = comp.extent(eid).ok_or(FeatureError::InternalValidation(
@@ -185,71 +70,378 @@ fn settled_span(
             ));
         }
     }
-
-    if state.symmetric {
-        // Symmetric: −d..+d (or the full length split in half).
-        let eid =
-            state
-                .symmetric_extent
-                .or(state.extent_one)
-                .ok_or(FeatureError::InternalValidation(
-                    "symmetric extrude without a symmetric extent",
-                ))?;
-        let def = comp.extent(eid).ok_or(FeatureError::InternalValidation(
-            "symmetric extent definition is not live",
+    let section = section_of(profile, state.thin.is_thin)?;
+    let n = profile
+        .normal
+        .try_normalized()
+        .ok_or(FeatureError::InternalValidation(
+            "the profile has no normal",
         ))?;
-        match def.kind() {
-            ExtentKindData::Symmetric {
-                is_full_length,
-                distance,
-            } => {
-                let d = eval_value_input(distance, context)?;
-                let half = if *is_full_length { d / 2.0 } else { d };
-                Ok((-half, half))
-            }
-            // The retired symmetric distance (`setDistanceExtent(true, d)`): it stores a
-            // plain distance extent with the symmetric flag on the state; the distance is
-            // the half length (§5.2 ordering rules).
-            ExtentKindData::Distance { distance, .. } => {
-                let d = eval_value_input(distance, context)?;
-                Ok((-d, d))
-            }
-            _ => Err(FeatureError::InternalValidation(
-                "symmetric extrude with an unexpected extent kind",
-            )),
+    let base = match state.direction_one {
+        ExtentDirection::Negative => -n,
+        _ => n,
+    };
+    let taper = |pid: Option<crate::parameter::ParamId>| -> Result<f64, FeatureError> {
+        match pid {
+            Some(pid) => comp
+                .param(pid)
+                .ok_or(FeatureError::InternalValidation(
+                    "the taper parameter is not live",
+                ))?
+                .value(&context),
+            None => Ok(0.0),
         }
-    } else if state.extent_two.is_some() {
-        // Two-sided extents are not settled yet (capture item, UNCERTAIN.md).
-        Err(FeatureError::InternalValidation(
-            "two-sided extents are not settled by the compute layer",
-        ))
+    };
+    let wall = |side_two: bool| -> Result<Option<(f64, f64)>, FeatureError> {
+        if !state.thin.is_thin {
+            return Ok(None);
+        }
+        let (pid, location) = if side_two {
+            (state.thin.thickness_two, state.thin.location_two)
+        } else {
+            (state.thin.thickness_one, state.thin.location_one)
+        };
+        let pid = pid.ok_or(FeatureError::InternalValidation(
+            "thin extrude without its wall thickness parameter",
+        ))?;
+        let t = comp
+            .param(pid)
+            .ok_or(FeatureError::InternalValidation(
+                "thin extrude thickness parameter is not live",
+            ))?
+            .value(&context)?;
+        Ok(Some(thin_wall_offsets(location, t)))
+    };
+
+    let (built, warning) = if state.symmetric {
+        // Symmetric: the same half length, taper and wall on both sides.
+        let half = symmetric_half(comp, state, &context)?;
+        if half.abs() <= NO_TOOL {
+            return Err(FeatureError::RequestFailed("the extrude has no length"));
+        }
+        let one = SideTool {
+            dir: n,
+            reach: half.abs(),
+            end_plane: None,
+            taper: taper(state.taper_one)?,
+            wall: wall(false)?,
+        };
+        let two = SideTool {
+            dir: -n,
+            ..one.clone()
+        };
+        (build_pair(&section, &one, &two, Combine::Union)?, None)
+    } else if let Some(two_id) = state.extent_two {
+        let side = |eid: Option<ExtentId>,
+                    dir: Vector3,
+                    taper_pid,
+                    side_two: bool|
+         -> Result<Option<SideTool>, FeatureError> {
+            let eid = eid.ok_or(FeatureError::InternalValidation(
+                "extrude without an extent",
+            ))?;
+            let tool = side_tool(
+                comp,
+                profile,
+                eid,
+                dir,
+                taper(taper_pid)?,
+                wall(side_two)?,
+                &context,
+            )?;
+            if let Some(t) = &tool {
+                build_single(&section, t)?;
+            }
+            Ok(tool)
+        };
+        let one = side(state.extent_one, base, state.taper_one, false);
+        let two = side(Some(two_id), -base, state.taper_two, true);
+        match (one, two) {
+            (Err(a), Err(b)) => {
+                return Err(FeatureError::RequestFailedRuntime(format!(
+                    "{}\n{}",
+                    a.message(),
+                    b.message()
+                )));
+            }
+            (Err(e), Ok(t)) | (Ok(t), Err(e)) => {
+                let t = t.ok_or(FeatureError::RequestFailed("the extrude has no length"))?;
+                (build_single(&section, &t)?, Some(e.message()))
+            }
+            (Ok(None), Ok(None)) => {
+                return Err(FeatureError::RequestFailed("the extrude has no length"));
+            }
+            (Ok(Some(t)), Ok(None)) | (Ok(None), Ok(Some(t))) => {
+                (build_single(&section, &t)?, None)
+            }
+            (Ok(Some(a)), Ok(Some(b))) => {
+                let how = if a.dir.dot(b.dir) < 0.0 {
+                    Combine::Union
+                } else {
+                    Combine::Subtract
+                };
+                (build_pair(&section, &a, &b, how)?, None)
+            }
+        }
     } else {
-        // One-sided: the distance extent along the side-one direction.
         let eid = state.extent_one.ok_or(FeatureError::InternalValidation(
             "extrude without an extent",
         ))?;
-        let def = comp.extent(eid).ok_or(FeatureError::InternalValidation(
-            "extent definition is not live",
-        ))?;
-        match def.kind() {
-            ExtentKindData::Distance {
-                symmetric: false,
-                distance,
-                ..
-            } => {
-                let d = eval_value_input(distance, context)?;
-                // The sign of the distance is retained (U-EX2); the direction flips it.
-                let signed = match state.direction_one {
-                    ExtentDirection::Negative => -d,
-                    _ => d,
-                };
-                Ok((0.0, signed))
+        let tool = side_tool(
+            comp,
+            profile,
+            eid,
+            base,
+            taper(state.taper_one)?,
+            wall(false)?,
+            &context,
+        )?
+        .ok_or(FeatureError::RequestFailed("the extrude has no length"))?;
+        (build_single(&section, &tool)?, None)
+    };
+    Ok((
+        Computed {
+            volume: built.volume,
+            radii: built.radii,
+            start_faces: built.start_faces,
+            end_faces: built.end_faces,
+            side_faces: built.side_faces,
+            face_areas: built.face_areas,
+            topology: Some(built.topology),
+        },
+        warning,
+    ))
+}
+
+/// The section a profile sweeps.
+fn section_of(profile: &ProfileGeometry, thin: bool) -> Result<Section, FeatureError> {
+    match &profile.shape {
+        ProfileShape::Circle { center, radius } => Ok(Section::Circle {
+            center: *center,
+            radius: *radius,
+        }),
+        ProfileShape::Polygon { points, closed } => {
+            if points.len() < 3 {
+                return Err(FeatureError::InternalValidation(
+                    "polygon profile with fewer than three points",
+                ));
             }
-            _ => Err(FeatureError::InternalValidation(
-                "only distance extents are settled by the compute layer",
-            )),
+            if thin && !*closed {
+                return Err(FeatureError::InternalValidation(
+                    "a thin extrude needs a closed profile",
+                ));
+            }
+            Ok(Section::Polygon {
+                points: points.clone(),
+            })
+        }
+        ProfileShape::Unresolved => Err(FeatureError::InternalValidation("unresolved profile")),
+    }
+}
+
+/// The half length of a symmetric extrude (`isFullLength` splits the distance in two).
+fn symmetric_half(
+    comp: &Component,
+    state: &ExtrudeState,
+    context: &UnitContext,
+) -> Result<f64, FeatureError> {
+    let eid =
+        state
+            .symmetric_extent
+            .or(state.extent_one)
+            .ok_or(FeatureError::InternalValidation(
+                "symmetric extrude without a symmetric extent",
+            ))?;
+    let def = comp.extent(eid).ok_or(FeatureError::InternalValidation(
+        "symmetric extent definition is not live",
+    ))?;
+    match def.kind() {
+        ExtentKindData::Symmetric {
+            is_full_length,
+            distance,
+        } => {
+            let d = eval_value_input(distance, context)?;
+            Ok(if *is_full_length { d / 2.0 } else { d })
+        }
+        // The retired symmetric distance (`setDistanceExtent(true, d)`): a plain distance
+        // extent with the symmetric flag on the state; the distance is the half length.
+        ExtentKindData::Distance { distance, .. } => eval_value_input(distance, context),
+        _ => Err(FeatureError::InternalValidation(
+            "symmetric extrude with an unexpected extent kind",
+        )),
+    }
+}
+
+/// Settles one side: a distance travels its signed length along `dir`; a through-all
+/// side reaches the farthest body along `dir`; a to-entity side travels toward its
+/// target and ends on it. `None` when the side sweeps nothing.
+fn side_tool(
+    comp: &Component,
+    profile: &ProfileGeometry,
+    eid: ExtentId,
+    dir: Vector3,
+    taper: f64,
+    wall: Option<(f64, f64)>,
+    context: &UnitContext,
+) -> Result<Option<SideTool>, FeatureError> {
+    let def = comp.extent(eid).ok_or(FeatureError::InternalValidation(
+        "extent definition is not live",
+    ))?;
+    let tool = |dir: Vector3, reach: f64, end_plane: Option<Plane>| SideTool {
+        dir,
+        reach,
+        end_plane,
+        taper,
+        wall,
+    };
+    match def.kind() {
+        ExtentKindData::Distance {
+            symmetric: false,
+            distance,
+            ..
+        } => {
+            // The sign of the distance is retained (U-EX2): a negative one travels back.
+            let d = eval_value_input(distance, context)?;
+            if d.abs() <= NO_TOOL {
+                return Ok(None);
+            }
+            Ok(Some(tool(dir * d.signum(), d.abs(), None)))
+        }
+        ExtentKindData::ThroughAll { .. } => {
+            let reach =
+                through_all_reach(comp, profile, dir).ok_or(FeatureError::RequestFailed(
+                    "no body was found to extrude through; check the inputs and the direction",
+                ))?;
+            Ok(Some(tool(dir, reach, None)))
+        }
+        ExtentKindData::ToEntity {
+            identity, offset, ..
+        } => {
+            let plane = termination_plane(comp, profile, *identity)?;
+            let offset = match offset {
+                Some(_) => eval_value_input(offset, context)?,
+                None => 0.0,
+            };
+            let n = profile
+                .normal
+                .try_normalized()
+                .ok_or(FeatureError::InternalValidation(
+                    "the profile has no normal",
+                ))?;
+            let nn = plane.unit_normal();
+            let cos = nn.dot(n);
+            if cos.abs() < 1e-9 {
+                return Err(FeatureError::RequestFailed(
+                    "the termination does not cross the extrude",
+                ));
+            }
+            // The travel heads toward the target: behind the profile plane it flips.
+            let h = nn.dot(plane.origin() - profile.origin) / cos;
+            if h.abs() <= NO_TOOL {
+                return Err(FeatureError::RequestFailed(
+                    "the termination lies on the profile plane",
+                ));
+            }
+            let travel = n * h.signum();
+            if nn.cross(n).length() < 1e-9 {
+                let reach = h.abs() + offset;
+                if reach <= NO_TOOL {
+                    return Ok(None);
+                }
+                return Ok(Some(tool(travel, reach, None)));
+            }
+            let facing = if nn.dot(travel) > 0.0 { nn } else { -nn };
+            let shifted = Plane::create(plane.origin() + facing * offset, facing)
+                .map_err(|_| FeatureError::InternalValidation("the termination plane failed"))?;
+            Ok(Some(tool(
+                travel,
+                h.abs() + offset / cos.abs(),
+                Some(shifted),
+            )))
+        }
+        _ => Err(FeatureError::InternalValidation(
+            "the extent kind is not settled by the compute layer",
+        )),
+    }
+}
+
+/// The plane a to-entity side ends on: a registered construction plane, a planar face
+/// of the one registered body that owns it, or the plane through a vertex parallel to
+/// the profile.
+fn termination_plane(
+    comp: &Component,
+    profile: &ProfileGeometry,
+    identity: Option<GeometryIdentity>,
+) -> Result<Plane, FeatureError> {
+    let unresolved = FeatureError::InternalValidation("the to-entity target cannot be resolved");
+    match identity {
+        Some(GeometryIdentity::Plane(pid)) => comp.plane_geometry(pid).cloned().ok_or(unresolved),
+        Some(GeometryIdentity::Face(face)) => {
+            let mut owners = comp
+                .resolved_body_geometries()
+                .into_iter()
+                .filter_map(|(_, body)| body.face(face).map(|f| f.surface.clone()));
+            match (owners.next(), owners.next()) {
+                (Some(Surface::Plane(plane)), None) => Ok(plane),
+                (Some(_), None) => Err(FeatureError::RequestFailed(
+                    "the to-entity face is not planar",
+                )),
+                _ => Err(unresolved),
+            }
+        }
+        Some(GeometryIdentity::Vertex(vertex)) => {
+            let mut owners = comp
+                .resolved_body_geometries()
+                .into_iter()
+                .filter_map(|(_, body)| body.vertex(vertex).map(|v| v.point));
+            match (owners.next(), owners.next()) {
+                (Some(point), None) => Plane::create(point, profile.normal)
+                    .map_err(|_| FeatureError::InternalValidation("the termination plane failed")),
+                _ => Err(unresolved),
+            }
+        }
+        Some(GeometryIdentity::Body(_)) | None => Err(unresolved),
+    }
+}
+
+/// The farthest-body search of a through-all side (§5.6): every resolving body is
+/// cast against from the start and middle point of every profile edge along `dir`;
+/// hits within 1e-6 of the start are ignored, the farthest hit wins (a later body
+/// only when farther by more than 1e-6), and a body counts as found only at a
+/// distance above zero.
+pub(crate) fn through_all_reach(
+    comp: &Component,
+    profile: &ProfileGeometry,
+    dir: Vector3,
+) -> Option<f64> {
+    let samples: Vec<Point3> = match &profile.shape {
+        ProfileShape::Circle { center, radius } => {
+            let u = perpendicular(profile.normal.normalized());
+            vec![*center + u * *radius, *center - u * *radius]
+        }
+        ProfileShape::Polygon { points, .. } => {
+            let m = points.len();
+            (0..m)
+                .flat_map(|i| {
+                    let a = points[i];
+                    let b = points[(i + 1) % m];
+                    [a, a + (b - a) * 0.5]
+                })
+                .collect()
+        }
+        ProfileShape::Unresolved => return None,
+    };
+    let mut best = 0.0_f64;
+    for (_, body) in comp.resolved_body_geometries() {
+        let far = samples
+            .iter()
+            .flat_map(|p| crate::ray::ray_hits(body.topology(), *p, dir, 1e-6))
+            .fold(0.0_f64, f64::max);
+        if far > best + 1e-6 {
+            best = far;
         }
     }
+    (best > 0.0).then_some(best)
 }
 
 /// Evaluates an extent `ValueInput` in the internal unit (a real is already in it; an
@@ -268,24 +460,6 @@ pub(crate) fn eval_value_input(
             "extent without a distance value",
         )),
     }
-}
-
-/// The area of a planar polygon: the shoelace sum projected on the plane normal.
-fn polygon_area(points: &[Point3], normal: Vector3) -> f64 {
-    if points.len() < 3 {
-        return 0.0;
-    }
-    let n = normal.normalized();
-    let u = perpendicular(n);
-    let v = cross3(n, u);
-    let o = points[0];
-    let mut twice = 0.0;
-    for i in 0..points.len() {
-        let a = points[i] - o;
-        let b = points[(i + 1) % points.len()] - o;
-        twice += a.dot(u) * b.dot(v) - b.dot(u) * a.dot(v);
-    }
-    (twice / 2.0).abs()
 }
 
 /// A unit vector perpendicular to `n` (Gram-Schmidt on the least-aligned axis).
@@ -518,148 +692,6 @@ pub(crate) fn kernel_failure(key: &'static str) -> FeatureError {
     FeatureError::RequestFailedRuntime(format!("{key} -   {explanation}"))
 }
 
-/// Builds the settled prism of a polygonal profile: a body with one lump, one closed
-/// shell and `2 + m` planar faces (start cap, end cap, `m` side walls), checked with
-/// `validity::check`. Returns the topology with the face grouping.
-///
-/// The caps share their edges with the side walls with opposite co-edge directions; the
-/// side wall of edge `i` loops `[s_i fwd, t_i fwd, s_{i+1} back, b_i back]`, which
-/// chains vertex-to-vertex.
-/// The `build_prism` output: the built topology and the start-cap, end-cap and side-wall
-/// face groupings.
-type PrismBuild = (Topology, Vec<FaceId>, Vec<FaceId>, Vec<FaceId>);
-
-fn build_prism(
-    profile: &ProfileGeometry,
-    start_offset: f64,
-    end_offset: f64,
-) -> Result<PrismBuild, FeatureError> {
-    let points = match &profile.shape {
-        ProfileShape::Polygon { points, .. } => points,
-        _ => {
-            return Err(FeatureError::InternalValidation(
-                "prism build requested for a non-polygon profile",
-            ));
-        }
-    };
-    let n = profile.normal.normalized();
-    let m = points.len();
-
-    let mut topo = Topology::new();
-    let body = topo.add_body();
-    let lump = topo
-        .add_lump(body)
-        .map_err(|_| FeatureError::InternalValidation("prism: the body has no lump slot"))?;
-    let shell = topo
-        .add_shell(lump, true)
-        .map_err(|_| FeatureError::InternalValidation("prism: the lump has no shell slot"))?;
-
-    // The rings: the profile points at the start offset, shifted along the normal to
-    // the end offset (a symmetric extrude spans −half..+half about the profile plane).
-    let start_pts: Vec<Point3> = points.iter().map(|p| *p + n * start_offset).collect();
-    let end_pts: Vec<Point3> = points.iter().map(|p| *p + n * end_offset).collect();
-    let sv: Vec<VertexId> = start_pts.iter().map(|p| topo.add_vertex(*p)).collect();
-    let ev: Vec<VertexId> = end_pts.iter().map(|p| topo.add_vertex(*p)).collect();
-
-    let mut b_edges: Vec<EdgeId> = Vec::with_capacity(m);
-    let mut t_edges: Vec<EdgeId> = Vec::with_capacity(m);
-    let mut s_edges: Vec<EdgeId> = Vec::with_capacity(m);
-    for i in 0..m {
-        let j = (i + 1) % m;
-        let b = line_curve(start_pts[i], start_pts[j])?;
-        b_edges.push(
-            topo.add_edge(b, sv[i], sv[j])
-                .map_err(|_| FeatureError::InternalValidation("prism: start edge failed"))?,
-        );
-        let t = line_curve(end_pts[i], end_pts[j])?;
-        t_edges.push(
-            topo.add_edge(t, ev[i], ev[j])
-                .map_err(|_| FeatureError::InternalValidation("prism: end edge failed"))?,
-        );
-        let s = line_curve(start_pts[i], end_pts[i])?;
-        s_edges.push(
-            topo.add_edge(s, sv[i], ev[i])
-                .map_err(|_| FeatureError::InternalValidation("prism: side edge failed"))?,
-        );
-    }
-
-    // The start cap: the profile plane, forward co-edges in order.
-    let start_face = topo
-        .add_face(Surface::Plane(plane_at(start_pts[0], n)?), shell)
-        .map_err(|_| FeatureError::InternalValidation("prism: start face failed"))?;
-    let start_loop = topo
-        .add_loop(start_face)
-        .map_err(|_| FeatureError::InternalValidation("prism: start loop failed"))?;
-    for e in &b_edges {
-        topo.add_coedge(*e, start_loop, true)
-            .map_err(|_| FeatureError::InternalValidation("prism: start coedge failed"))?;
-    }
-
-    // The end cap: backward co-edges in reverse order (opposed to the side walls'
-    // forward top edges).
-    let end_face = topo
-        .add_face(Surface::Plane(plane_at(end_pts[0], n)?), shell)
-        .map_err(|_| FeatureError::InternalValidation("prism: end face failed"))?;
-    let end_loop = topo
-        .add_loop(end_face)
-        .map_err(|_| FeatureError::InternalValidation("prism: end loop failed"))?;
-    for i in (0..m).rev() {
-        topo.add_coedge(t_edges[i], end_loop, false)
-            .map_err(|_| FeatureError::InternalValidation("prism: end coedge failed"))?;
-    }
-
-    // The side walls: `[s_i fwd, t_i fwd, s_{i+1} back, b_i back]`.
-    let mut side_faces = Vec::with_capacity(m);
-    for i in 0..m {
-        let j = (i + 1) % m;
-        let edge_dir = start_pts[j] - start_pts[i];
-        // The outward normal of a counter-clockwise profile: edge_dir × n.
-        let outward = cross3(edge_dir, n).normalized();
-        let face = topo
-            .add_face(Surface::Plane(plane_at(start_pts[i], outward)?), shell)
-            .map_err(|_| FeatureError::InternalValidation("prism: side face failed"))?;
-        let loop_id = topo
-            .add_loop(face)
-            .map_err(|_| FeatureError::InternalValidation("prism: side loop failed"))?;
-        topo.add_coedge(s_edges[i], loop_id, true)
-            .map_err(|_| FeatureError::InternalValidation("prism: side coedge failed"))?;
-        topo.add_coedge(t_edges[i], loop_id, true)
-            .map_err(|_| FeatureError::InternalValidation("prism: side coedge failed"))?;
-        topo.add_coedge(s_edges[j], loop_id, false)
-            .map_err(|_| FeatureError::InternalValidation("prism: side coedge failed"))?;
-        topo.add_coedge(b_edges[i], loop_id, false)
-            .map_err(|_| FeatureError::InternalValidation("prism: side coedge failed"))?;
-        side_faces.push(face);
-    }
-
-    let problems = validity::check(&topo);
-    if !problems.is_empty() {
-        return Err(FeatureError::InternalValidation(
-            "the settled prism failed structural validity",
-        ));
-    }
-    Ok((topo, vec![start_face], vec![end_face], side_faces))
-}
-
-/// A line-segment curve between two distinct points.
-fn line_curve(a: Point3, b: Point3) -> Result<Curve3D, FeatureError> {
-    Line3D::create_proper(a, b)
-        .map(Curve3D::Line)
-        .map_err(|_| FeatureError::InternalValidation("prism: degenerate profile edge"))
-}
-
-/// A plane through `origin` with the given normal.
-fn plane_at(origin: Point3, normal: Vector3) -> Result<Plane, FeatureError> {
-    let finite = [origin.x, origin.y, origin.z, normal.x, normal.y, normal.z]
-        .iter()
-        .all(|c| c.is_finite());
-    if !finite {
-        return Err(FeatureError::InternalValidation("prism: invalid plane"));
-    }
-    Plane::create(origin, normal)
-        .map_err(|_| FeatureError::InternalValidation("prism: invalid plane"))
-}
-
 /// Settles the cut of a hole feature (§6, U-HO9): the bore cylinder plus the
 /// drill-tip cone appended beyond the cylinder depth, and — once the conversion
 /// path has landed the head dimensions — the head frustum (`buildToolBody`
@@ -806,6 +838,7 @@ pub(crate) fn compute_hole(
         start_faces: Vec::new(),
         end_faces: Vec::new(),
         side_faces: Vec::new(),
+        face_areas: Vec::new(),
         topology: None,
     })
 }
