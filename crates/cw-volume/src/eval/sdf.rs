@@ -28,7 +28,12 @@ impl SphereSdf {
     /// Evaluates `|p − center| − radius`.
     #[must_use]
     pub fn evaluate(&self, p: Point3D) -> f64 {
-        (p - self.center).length() - self.radius
+        let (dx, dy, dz) = (
+            p.x - self.center.x,
+            p.y - self.center.y,
+            p.z - self.center.z,
+        );
+        (dy * dy + dx * dx + dz * dz).sqrt() - self.radius
     }
 }
 
@@ -121,8 +126,8 @@ fn box_term(v: [f64; 3]) -> f64 {
     sum.sqrt() + inner
 }
 
-/// `TorusSDF`: the axis is local Z; `q = sqrt(dx² + dy²) − ring radius`, value
-/// `sqrt(q² + dz²) − tube radius`. Defaults: `center` (0, 0, 0), `ring radius` 0.4,
+/// `TorusSDF`: the axis is local Z; `q = sqrt(dy² + dx²) − ring radius`, value
+/// `sqrt(dz² + q²) − tube radius` (summed in that order). Defaults: `center` (0, 0, 0), `ring radius` 0.4,
 /// `tube radius` 0.1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TorusSdf {
@@ -149,8 +154,8 @@ impl TorusSdf {
     #[must_use]
     pub fn evaluate(&self, p: Point3D) -> f64 {
         let d = p - self.center;
-        let q = (d.x * d.x + d.y * d.y).sqrt() - self.ring_radius;
-        (q * q + d.z * d.z).sqrt() - self.tube_radius
+        let q = (d.y * d.y + d.x * d.x).sqrt() - self.ring_radius;
+        (d.z * d.z + q * q).sqrt() - self.tube_radius
     }
 }
 
