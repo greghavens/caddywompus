@@ -44,6 +44,14 @@ impl<P: EuclideanPoint> Conic<P> {
         self.center + (self.a * c + self.b * s)
     }
 
+    /// True when the two axes are perpendicular (every conic except the image of one under a
+    /// shear or a non-uniform scale).
+    #[inline]
+    fn axes_perpendicular(&self) -> bool {
+        let (la, lb) = (self.a.length(), self.b.length());
+        self.a.dot(self.b).abs() <= 1e-12 * la * lb
+    }
+
     /// Local coordinates of `p` along the unit first and second axes (the projection onto the
     /// conic's plane).
     #[inline]
@@ -56,9 +64,15 @@ impl<P: EuclideanPoint> Conic<P> {
         (ra, rb, x, y)
     }
 
-    /// Angle in `[0, 2π)` of the closest point of the full conic to `p`.
+    /// Angle in `[0, 2π)` of the closest point of the full conic to `p`. Perpendicular axes
+    /// use the closed-form ellipse projection; oblique axes (the image of a conic under a
+    /// shear) search the whole turn.
     #[inline]
     pub fn closest_angle(&self, p: P) -> f64 {
+        if !self.axes_perpendicular() {
+            let t = self.closest_parameter_in(p, 0.0, TAU);
+            return crate::conventions::normalize_angle(t);
+        }
         let (ra, rb, x, y) = self.local(p);
         let t = ellipse_closest_angle(ra, rb, x, y);
         crate::conventions::normalize_angle(t)
@@ -66,10 +80,12 @@ impl<P: EuclideanPoint> Conic<P> {
 
     /// Parameter in `[lo, hi]` (with `hi − lo <= 2π`) of the closest point of the arc to `p`.
     pub fn closest_parameter_in(&self, p: P, lo: f64, hi: f64) -> f64 {
-        let global = self.closest_angle(p);
-        let mapped = lo + (global - lo).rem_euclid(TAU);
-        if mapped <= hi {
-            return mapped;
+        if self.axes_perpendicular() {
+            let global = self.closest_angle(p);
+            let mapped = lo + (global - lo).rem_euclid(TAU);
+            if mapped <= hi {
+                return mapped;
+            }
         }
         // The global closest point is outside the arc: compare both ends with the local minima
         // found from seeds spread over the arc.
@@ -268,5 +284,13 @@ mod tests {
         assert_eq!(t, 0.0);
         let t = c.closest_parameter_in(Point2::new(0.0, 2.0), 0.0, FRAC_PI_2);
         assert_eq!(t, FRAC_PI_2);
+        // Oblique axes: the closest point is found by search.
+        let sheared = Conic {
+            center: Point2::ORIGIN,
+            a: Vector2::new(1.0, 0.0),
+            b: Vector2::new(1.0, 1.0),
+        };
+        let q = sheared.point(1.0);
+        assert!((sheared.closest_angle(q) - 1.0).abs() < 1e-9);
     }
 }
