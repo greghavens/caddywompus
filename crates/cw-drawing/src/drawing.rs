@@ -705,7 +705,8 @@ impl Drawing {
         };
         self.renumber_content(&mut copy);
         self.sheets.insert(index + 1, copy);
-        if name.is_empty() {
+        // The rename is skipped when the name is exactly the one the copy already has.
+        if name.is_empty() || name == COPY_SHEET_NAME {
             return Ok(new_id);
         }
         if self.find_sheet_by_name(name).is_some() {
@@ -1040,6 +1041,10 @@ mod tests {
         let n = d.copy_sheet(a, "Front", true).unwrap();
         assert_eq!(d.sheet_ids(), vec![n, a, c]);
         assert_eq!(d.sheet(n).unwrap().name(), "Front");
+        // Asking for the copy's own name exactly keeps the copy where it was made.
+        let same = d.copy_sheet(n, COPY_SHEET_NAME, true).unwrap();
+        assert_eq!(d.sheet_index(same).unwrap(), 1);
+        d.delete_sheet(same).unwrap();
         // A taken name fails, and the stray copy stays after the source.
         assert!(d.copy_sheet(a, "x", false).is_err());
         assert_eq!(d.sheet_count(), 4);
