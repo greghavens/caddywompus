@@ -628,7 +628,8 @@ fn degenerate_edge_uses_alternate_on_single_sided_faces() {
         let edge = topo.add_degenerate_edge(pole).unwrap();
         for forward in [true, second_forward] {
             let face = topo.add_face(unit_sphere(), shell).unwrap();
-            topo.set_face_sides(face, cw_topology::FaceSides::Single).unwrap();
+            topo.set_face_sides(face, cw_topology::FaceSides::Single)
+                .unwrap();
             let loop_id = topo.add_loop(face).unwrap();
             topo.add_coedge(edge, loop_id, forward).unwrap();
         }
