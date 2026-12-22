@@ -1,8 +1,10 @@
 //! Configuration targets beyond parameters, suppression, visibility and properties:
-//! feature aspects (joint flip and snaps). Activating a row applies an aspect by
+//! feature aspects (joint flip and snaps), appearances, materials and rules. Activating a row applies an aspect by
 //! redefining its feature, which recomputes it.
 
-use super::table::{Cell, FeatureAspect, Target};
+use super::table::{AssetTarget, Cell, FeatureAspect, Target};
+use crate::assets::{AppearanceOwner, AssetOp};
+use crate::components::ROOT;
 use crate::assemblies::record::{AssemblyOp, RedefineJoint};
 use crate::error::DesignResult;
 use crate::events::DesignEvent;
@@ -36,7 +38,35 @@ impl State {
                         .map(|s| Cell::Snap(s.id.clone()))
                 })
             }
+            Target::Appearance(a) => {
+                let owner = asset_owner(a);
+                self.asset_target_live(&owner)
+                    .then(|| Cell::Asset(self.assets.appearance.get(&owner).cloned()))
+            }
+            Target::Material(AssetTarget::Body(s, o)) => {
+                self.body_material(*s, *o).map(|m| Cell::Asset(Some(m)))
+            }
+            Target::Material(_) => Some(Cell::Asset(Some(self.component_material(ROOT)))),
+            Target::SheetMetalRule(c) => self
+                .components
+                .contains_key(c)
+                .then(|| Cell::Asset(self.assets.sheet_metal.get(c).cloned())),
+            Target::PlasticRule(c) => self
+                .components
+                .contains_key(c)
+                .then(|| Cell::Asset(self.assets.plastic.get(c).cloned())),
             _ => None,
+        }
+    }
+
+    fn asset_target_live(&self, owner: &AppearanceOwner) -> bool {
+        match owner {
+            AppearanceOwner::Root => true,
+            AppearanceOwner::Occurrence(p) => self.path_context(p).is_some(),
+            AppearanceOwner::Body(s, o) => self
+                .bodies()
+                .iter()
+                .any(|b| b.source == *s && b.ordinal == *o),
         }
     }
 
@@ -47,6 +77,28 @@ impl State {
         cell: &Cell,
         events: &mut Vec<DesignEvent>,
     ) -> DesignResult<()> {
+        let asset = match (target, cell) {
+            (Target::Appearance(a), Cell::Asset(v)) => {
+                Some(AssetOp::Appearance(asset_owner(a), v.clone()))
+            }
+            (Target::Material(AssetTarget::Body(s, o)), Cell::Asset(Some(m))) => {
+                Some(AssetOp::BodyMaterial(*s, *o, Some(m.clone())))
+            }
+            (Target::Material(_), Cell::Asset(Some(m))) => {
+                Some(AssetOp::ComponentMaterial(ROOT, m.clone()))
+            }
+            (Target::SheetMetalRule(c), Cell::Asset(Some(r))) => {
+                Some(AssetOp::SheetMetalRule(*c, r.clone()))
+            }
+            (Target::PlasticRule(c), Cell::Asset(Some(r))) => {
+                Some(AssetOp::PlasticRule(*c, r.clone()))
+            }
+            _ => None,
+        };
+        if let Some(op) = asset {
+            events.extend(self.apply(&Op::Asset(op))?);
+            return Ok(());
+        }
         let Target::Aspect(j, aspect) = target else {
             return Ok(());
         };
@@ -86,5 +138,14 @@ impl State {
         }
         events.extend(self.apply(&Op::Assembly(AssemblyOp::RedefineJoint(Box::new(redefine))))?);
         Ok(())
+    }
+}
+
+/// The appearance owner of an asset target.
+pub(crate) fn asset_owner(a: &AssetTarget) -> AppearanceOwner {
+    match a {
+        AssetTarget::Root => AppearanceOwner::Root,
+        AssetTarget::Occurrence(p) => AppearanceOwner::Occurrence(p.clone()),
+        AssetTarget::Body(s, o) => AppearanceOwner::Body(*s, *o),
     }
 }
