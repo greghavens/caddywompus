@@ -292,9 +292,13 @@ fn gdt_glyph(c: char) -> char {
     }
 }
 
+/// What a property field shows when the design has no property of that name.
+pub const FIELD_ERROR_TEXT: &str = "####";
+
 /// The drawn characters of content: control codes and escapes become their characters,
-/// GD&T groups their glyphs, property markers the value `property` gives (the name itself
-/// when it gives none).
+/// GD&T groups their glyphs, property markers the value `property` gives. A property the
+/// design does not publish shows [`FIELD_ERROR_TEXT`]; a published property without a value
+/// shows nothing.
 #[must_use]
 pub fn display_text(content: &str, property: &dyn Fn(&str) -> Option<String>) -> String {
     let chars: Vec<char> = content.chars().collect();
@@ -351,7 +355,7 @@ pub fn display_text(content: &str, property: &dyn Fn(&str) -> Option<String>) ->
             && let Some(end) = chars[i..].iter().position(|x| *x == PROPERTY_END)
         {
             let name: String = chars[i + 1..i + end].iter().collect();
-            out.push_str(&property(&name).unwrap_or(name));
+            out.push_str(&property(&name).unwrap_or_else(|| FIELD_ERROR_TEXT.to_string()));
             i += end + 1;
             continue;
         }
@@ -426,7 +430,11 @@ mod tests {
         let shown = display_text(t.content(), &|n| {
             (n == "Part Number").then(|| "P-100".into())
         });
-        assert_eq!(shown, "PART P-100 \u{2300}5\u{00B1}0.1 Nope");
+        assert_eq!(shown, "PART P-100 \u{2300}5\u{00B1}0.1 ####");
+        assert_eq!(
+            display_text("\u{1E}Mass\u{1F}", &|_| Some(String::new())),
+            ""
+        );
         assert_eq!(
             display_text("{\\FAMGDT;j}\\U+24C2 45%%d", &|_| None),
             "\u{2316}\u{24C2} 45\u{00B0}"
