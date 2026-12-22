@@ -3,13 +3,11 @@
 use cw_math::{Matrix3, Point2, Vector2};
 use cw_nurbs::NurbsCurve2;
 
-use crate::conventions::PointLike;
 use crate::error::GeomError;
 use crate::polyline_common::polyline_common;
 use crate::types::Curve2DType;
-use crate::util::check_affine3;
 
-/// A polyline: an ordered list of at least two points, the vertices (repeated vertices are
+/// A polyline: an ordered list of points, the vertices (repeated vertices are
 /// allowed), parameterised by the accumulated chord length over `[0, L]` with `L` the total
 /// chord length.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,7 +22,6 @@ polyline_common!(
     Point2,
     Vector2,
     Matrix3,
-    check_affine3,
     Curve2DType::Polyline2D,
     Curve2DType,
     NurbsCurve2,
