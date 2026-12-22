@@ -166,8 +166,9 @@ root is built by the texture-library-path getter: `%ALLUSERSPROFILE%` + `Common`
 joined with `assetlibrary_base.fbm`; the base member defaults to the literal
 `assetlibrary_base.adsklib` (the native member storage and defaulting are recorded in
 the private registry). The physical-material schema folder is `PhysicalMaterial.fbm/schema_files`;
-its manager entry pairs it with the fixed GUID `D121259-C03E-4A1D-92D8-59A22B4807AD` (the
-registration mechanics and the folder's derivation rule are recorded in the private
+the pairing is fixed: the folder resolves only for the material library GUID
+`D121259-C03E-4A1D-92D8-59A22B4807AD` (the registration mechanics and the
+folder's derivation rule are recorded in the private
 registry).
 
 Open: the exact on-disk location of the texture content. The golden runtime prefix has a
