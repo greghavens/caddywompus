@@ -199,10 +199,7 @@ impl Recovery {
                 };
                 let mut lines = text.lines();
                 let name = lines.next().unwrap_or_default().to_owned();
-                let original = lines
-                    .next()
-                    .filter(|l| !l.is_empty())
-                    .map(PathBuf::from);
+                let original = lines.next().filter(|l| !l.is_empty()).map(PathBuf::from);
                 let saved = std::fs::metadata(&f)
                     .and_then(|m| m.modified())
                     .unwrap_or(SystemTime::UNIX_EPOCH);
@@ -235,9 +232,8 @@ impl Recovery {
         let _ = std::fs::remove_file(entry.record());
         let _ = std::fs::remove_file(&entry.file);
         if let Some(dir) = entry.file.parent() {
-            let empty = std::fs::read_dir(dir).is_ok_and(|mut d| {
-                d.all(|e| e.is_ok_and(|e| e.file_name() == LOCK_FILE))
-            });
+            let empty = std::fs::read_dir(dir)
+                .is_ok_and(|mut d| d.all(|e| e.is_ok_and(|e| e.file_name() == LOCK_FILE)));
             if empty {
                 let _ = std::fs::remove_dir_all(dir);
             }
@@ -260,4 +256,3 @@ impl Drop for Recovery {
         let _ = std::fs::remove_dir_all(&self.session);
     }
 }
-
