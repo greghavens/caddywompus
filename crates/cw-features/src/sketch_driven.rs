@@ -6,10 +6,13 @@
 //! family module reads its own variant through typed accessors.
 
 use crate::ruled_surface::RuledSurfaceState;
+use crate::scale::ScaleState;
 
 /// The stored state of one sketch-driven feature.
 #[derive(Clone, Debug)]
 pub enum SketchDrivenState {
     /// A ruled-surface feature (M-Z §9.5).
     RuledSurface(RuledSurfaceState),
+    /// A scale feature (M-Z §9.3).
+    Scale(ScaleState),
 }
