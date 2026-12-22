@@ -886,12 +886,16 @@ fn overlaps() {
     assert!(xy.intersect_with_curve(&Curve3D::Line(a)).is_empty());
     // Line × surface: the low end of the overlap, in line order.
     assert_eq!(
-        a.intersect_with_surface(&Surface::Plane(xy)).as_slice(),
+        a.intersect_with_surface(&Surface::Plane(xy))
+            .unwrap()
+            .as_slice(),
         &[Point3::ORIGIN]
     );
     let back = Line3D::create(p3(2.0, 0.0, 0.0), Point3::ORIGIN).unwrap();
     assert_eq!(
-        back.intersect_with_surface(&Surface::Plane(xy)).as_slice(),
+        back.intersect_with_surface(&Surface::Plane(xy))
+            .unwrap()
+            .as_slice(),
         &[p3(2.0, 0.0, 0.0)]
     );
 }
@@ -904,7 +908,7 @@ fn tangencies() {
     assert_eq!(h.len(), 1);
     assert!(near3(h[0], p3(0.0, 1.0, 0.0)));
     let s = Surface::Sphere(Sphere::create(Point3::ORIGIN, 1.0).unwrap());
-    assert_eq!(t.intersect_with_surface(&s).len(), 1);
+    assert_eq!(t.intersect_with_surface(&s).unwrap().len(), 1);
     // Plane × sphere: within the tolerance of touching gives nothing; further in, a circle.
     let touch = Plane::create(p3(0.0, 0.0, 1.0 - 5e-11), Vector3::Z).unwrap();
     assert!(touch.intersect_with_surface(&s).unwrap().is_empty());
@@ -937,7 +941,7 @@ fn intersection_order() {
     );
     // Line × surface: line order.
     let s = Surface::Sphere(Sphere::create(Point3::ORIGIN, 2.0).unwrap());
-    let h = secant.intersect_with_surface(&s);
+    let h = secant.intersect_with_surface(&s).unwrap();
     assert!(near3(h[0], p3(-2.0, 0.0, 0.0)) && near3(h[1], p3(2.0, 0.0, 0.0)));
     // Plane × cylinder parallel to the axis: lines in descending base angle, each along
     // n × outward normal.
