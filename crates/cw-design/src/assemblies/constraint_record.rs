@@ -12,13 +12,14 @@
 use serde::{Deserialize, Serialize};
 
 use super::constraint_solve::{
-    Prim, align_prim, align_residual, align_rows, angle_residual, angle_rows, centered_prim, centered_residual,
-    centered_rows, tangent_prim, tangent_residual, tangent_rows,
+    Prim, align_prim, align_residual, align_rows, angle_residual, angle_rows, centered_prim,
+    centered_residual, centered_rows, tangent_prim, tangent_residual, tangent_rows,
 };
 use super::geometry::spec_context;
 use super::record::real_text;
 use super::store::{
-    AssemblyKind, ConstraintLimits, ConstraintRecord, ConstraintSetRecord, StoredCentered, StoredDefinition,
+    AssemblyKind, ConstraintLimits, ConstraintRecord, ConstraintSetRecord, StoredCentered,
+    StoredDefinition,
 };
 use crate::construction::compute::Geo;
 use crate::construction::definition::{RefSpec, SlotUnit};
@@ -128,10 +129,17 @@ impl Placed {
 
 /// What a constraint relation compares.
 enum Kind {
-    Align { flipped: bool },
-    Angle { reference: Option<Placed>, flipped: bool },
+    Align {
+        flipped: bool,
+    },
+    Angle {
+        reference: Option<Placed>,
+        flipped: bool,
+    },
     Centered,
-    Tangent { flipped: bool },
+    Tangent {
+        flipped: bool,
+    },
 }
 
 /// A constraint ready for the solve.
@@ -211,13 +219,18 @@ impl State {
         let Some((roles, unit)) = value_roles(&a.definition) else {
             return Ok((None, limits));
         };
-        let value_text = a.value.clone().unwrap_or_else(|| real_text(self, 0.0, unit, 1));
+        let value_text = a
+            .value
+            .clone()
+            .unwrap_or_else(|| real_text(self, 0.0, unit, 1));
         let value = self.new_model_parameter(entry, roles[0], &value_text, unit, events)?;
         if a.limits.minimum_enabled {
-            limits.minimum = Some(self.new_model_parameter(entry, roles[1], &a.limits.minimum, unit, events)?);
+            limits.minimum =
+                Some(self.new_model_parameter(entry, roles[1], &a.limits.minimum, unit, events)?);
         }
         if a.limits.maximum_enabled {
-            limits.maximum = Some(self.new_model_parameter(entry, roles[2], &a.limits.maximum, unit, events)?);
+            limits.maximum =
+                Some(self.new_model_parameter(entry, roles[2], &a.limits.maximum, unit, events)?);
         }
         self.write_through();
         Ok((Some(value), limits))
@@ -251,17 +264,28 @@ impl State {
 
     /// Drops the parameters of a constraint.
     fn drop_constraint_parameters(&mut self, c: &ConstraintRecord) {
-        for p in [c.value, c.limits.minimum, c.limits.maximum].into_iter().flatten() {
+        for p in [c.value, c.limits.minimum, c.limits.maximum]
+            .into_iter()
+            .flatten()
+        {
             self.drop_assembly_parameter(p);
         }
     }
 
     /// Applies one constraint operation.
-    pub(crate) fn apply_constraint_op(&mut self, op: &ConstraintOp, events: &mut Vec<DesignEvent>) -> DesignResult<()> {
+    pub(crate) fn apply_constraint_op(
+        &mut self,
+        op: &ConstraintOp,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
         let missing = || DesignError::internal("the assembly constraint does not exist");
         match op {
-            ConstraintOp::AddSet { component, constraints } => {
-                let index = self.new_relation_index(AssemblyKind::ConstraintSet, *component, events)?;
+            ConstraintOp::AddSet {
+                component,
+                constraints,
+            } => {
+                let index =
+                    self.new_relation_index(AssemblyKind::ConstraintSet, *component, events)?;
                 let n = self.relation_number(*component);
                 let mut records = Vec::new();
                 for (k, a) in constraints.iter().enumerate() {
@@ -313,7 +337,11 @@ impl State {
             }
             ConstraintOp::Delete(set, id) => {
                 let s = self.assemblies.sets.get_mut(set).ok_or_else(missing)?;
-                let at = s.constraints.iter().position(|c| c.id == *id).ok_or_else(missing)?;
+                let at = s
+                    .constraints
+                    .iter()
+                    .position(|c| c.id == *id)
+                    .ok_or_else(missing)?;
                 let c = s.constraints.remove(at);
                 self.drop_constraint_parameters(&c);
                 self.relation_changed(*set);
@@ -343,7 +371,11 @@ impl State {
                 c.name.clone_from(name);
             }
             ConstraintOp::SetBulb(set, on) => {
-                self.assemblies.sets.get_mut(set).ok_or_else(missing)?.light_bulb = *on;
+                self.assemblies
+                    .sets
+                    .get_mut(set)
+                    .ok_or_else(missing)?
+                    .light_bulb = *on;
             }
         }
         Ok(())
@@ -420,12 +452,19 @@ impl State {
                 let (one, two) = match &c.definition {
                     StoredDefinition::Centered { one, two } => {
                         // The midplane side first.
-                        let (m, o) = if matches!(one, StoredCentered::Midplane { .. }) { (one, two) } else { (two, one) };
+                        let (m, o) = if matches!(one, StoredCentered::Midplane { .. }) {
+                            (one, two)
+                        } else {
+                            (two, one)
+                        };
                         (self.placed_side(owner, m), self.placed_side(owner, o))
                     }
                     d => {
                         let (a, b) = d.sides();
-                        (self.placed_prim(owner, a, classify), self.placed_prim(owner, b, classify))
+                        (
+                            self.placed_prim(owner, a, classify),
+                            self.placed_prim(owner, b, classify),
+                        )
                     }
                 };
                 let (Some((pa, a)), Some((pb, b))) = (one, two) else {
@@ -449,7 +488,13 @@ impl State {
                 };
                 let limited = c.limits.minimum_enabled || c.limits.maximum_enabled;
                 let read = |p: Option<u64>| p.and_then(|p| self.params.value(p));
-                let scalar = limited.then(|| (scalar(value), read(c.limits.minimum), read(c.limits.maximum)));
+                let scalar = limited.then(|| {
+                    (
+                        scalar(value),
+                        read(c.limits.minimum),
+                        read(c.limits.maximum),
+                    )
+                });
                 out.push(ConstraintRelation {
                     one: Placed {
                         slot: slot_of(&pa),
