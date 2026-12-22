@@ -243,197 +243,486 @@ macro_rules! desc {
 
 /// The 53 node descriptions, in registration order.
 pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
-    desc!("BoxSDF", [XYZ], [out("sdf", S)], &[
-        p_num("radius", 0.0),
-        p_vec("center", 0.5, 0.5, 0.5),
-        p_vec("dimensions", 1.0, 1.0, 1.0),
-        p_bool("wireframe", false),
-        p_num("edge thickness", 0.1),
-    ], false),
-    desc!("PlaneSDF", [XYZ], [out("sdf", S)], &[
-        p_vec("origin", 0.0, 0.0, 0.0),
-        p_vec("normal", 0.0, 0.0, 1.0),
-    ], false),
-    desc!("SphereSDF", [XYZ], [out("sdf", S)], &[
-        p_num("radius", 1.0),
-        p_vec("center", 0.0, 0.0, 0.0),
-    ], false),
-    desc!("CylinderSDF", [XYZ], [out("sdf", S)], &[
-        p_vec("start point", 0.0, 0.0, 0.0),
-        p_vec("end point", 0.0, 0.0, 1.0),
-        p_num("start radius", 0.1),
-        p_num("end radius", 0.1),
-        p_int("cap style", 2),
-    ], false),
-    desc!("TorusSDF", [XYZ], [out("sdf", S)], &[
-        p_vec("center", 0.0, 0.0, 0.0),
-        p_num("ring radius", 0.4),
-        p_num("tube radius", 0.1),
-    ], false),
-    desc!("SphereUVW", [XYZ], [out("xyz", V)], &[
-        p_num("radius", 1.0),
-        p_vec("center", 0.0, 0.0, 0.0),
-        p_bool("inverse", false),
-    ], false),
-    desc!("CylinderUVW", [XYZ], [out("xyz", V)], &[
-        p_vec("start point", 0.0, 0.0, 0.0),
-        p_vec("end point", 0.0, 0.0, 1.0),
-        p_num("start radius", 0.1),
-        p_num("end radius", 0.1),
-    ], false),
-    desc!("TorusUVW", [XYZ], [out("xyz", V)], &[
-        p_vec("center", 0.0, 0.0, 0.0),
-        p_num("ring radius", 0.4),
-        p_num("tube radius", 0.1),
-    ], false),
-    desc!("TransformCoords", [XYZ], [out("xyz", V)], &[
-        p_vec("translation", 0.0, 0.0, 0.0),
-        p_vec("rotation", 0.0, 0.0, 0.0),
-        p_vec("scaling", 1.0, 1.0, 1.0),
-        p_bool("inverse", true),
-    ], false),
-    desc!("ConstantScalar", [], [out("value", S)], &[p_num("value", 0.0)], false),
-    desc!("ConstantVector", [], [out("value", V)], &[p_vec("value", 0.0, 0.0, 0.0)], false),
-    desc!("ConstantColor", [], [out("value", C)], &[
-        prop("value", PropertyKind::Color, PropertyDefault::Color(0.0, 0.0, 0.0, 0.0)),
-    ], false),
-    desc!("FunctionVectorToScalar", [XYZ], [out("f(xyz)", S)], &[p_str("function", "")], false),
-    desc!("FunctionScalarToScalar", [req("x", S)], [out("f(x)", S)], &[p_str("function", "")], false),
-    desc!("FunctionVectorToVector", [XYZ], [out("xyz", V)], &[
-        p_str("x", ""),
-        p_str("y", ""),
-        p_str("z", ""),
-    ], false),
-    desc!("FunctionVectorToColor", [XYZ], [out("rgba", C)], &[
-        p_str("r", ""),
-        p_str("g", ""),
-        p_str("b", ""),
-        p_str("a", ""),
-    ], false),
-    desc!("FunctionBinaryScalar", [req("x", S), req("y", S)], [out("f(x, y)", S)], &[
-        p_str("function", ""),
-    ], false),
-    desc!("FunctionBinaryVectorScalar", [XYZ, req("t", S)], [out("f(xyz, t)", V)], &[
-        p_str("x", ""),
-        p_str("y", ""),
-        p_str("z", ""),
-    ], false),
-    desc!("BinaryOperatorScalar", [req("a", S), req("b", S)], [out("Op(a, b)", S)], OPERATOR_PROPS, false),
-    desc!("BinaryOperatorVector", [req("a", V), req("b", V)], [out("Op(a, b)", V)], OPERATOR_PROPS, false),
-    desc!("BinaryOperatorColor", [req("a", C), req("b", C)], [out("Op(a, b)", C)], OPERATOR_PROPS, false),
-    desc!("MultiplyScalar", [req("a", S), req("b", S)], [out("a * b", S)], &[], false),
-    desc!("MultiplyVector", [req("a", V), req("b", S)], [out("a * b", V)], &[], false),
-    desc!("MultiplyColor", [req("a", C), req("b", S)], [out("a * b", C)], &[], false),
-    desc!("ControlPointMapScalarToScalar", [req("in", S)], [out("out", S)], &[
-        p_empty("control point map", PropertyKind::ScalarMap),
-    ], false),
-    desc!("ControlPointMapScalarToColor", [req("in", S)], [out("out", C)], &[
-        p_empty("control point map", PropertyKind::ColorMap),
-    ], false),
-    desc!("FalloffMapping", [req("in", S)], [out("out", S)], &[
-        p_num("range", 0.1),
-        p_num("offset", 0.0),
-        p_num("peak density", 1.0),
-        p_num("base density", 0.0),
-        p_bool("hollow", false),
-        p_str("shape", "quadric"),
-    ], false),
-    desc!("SineWaveVectorScalar", [XYZ], [out("out", S)], &[
-        p_vec("direction", 1.0, 0.0, 0.0),
-        p_num("amplitude", 1.0),
-        p_num("wavelength", 1.0),
-        p_num("shift", 0.0),
-        p_bool("cosine", false),
-    ], false),
-    desc!("ReferencedGeometrySDF", [XYZ], [out("sdf", S)], &[
-        SOURCE_TFM,
-        TARGET_TFM,
-        p_empty("geometry", PropertyKind::Geometry),
-        p_int("distance type", 0),
-        p_num("thin band limit", 0.0),
-    ], false),
-    desc!("ReferencedCurveLength", [XYZ], [out("len", S)], &[
-        SOURCE_TFM,
-        TARGET_TFM,
-        p_empty("curve", PropertyKind::Geometry),
-        p_bool("normalize", false),
-        p_bool("use param", false),
-    ], false),
-    desc!("ReferencedCurveUVW", [XYZ], [out("uvw", V)], &[
-        SOURCE_TFM,
-        TARGET_TFM,
-        p_empty("curve", PropertyKind::Geometry),
-        p_bool("normalize length", false),
-    ], false),
-    desc!("ReferencedSurfaceUVW", [XYZ], [out("uvw", V)], SURFACE_UVW_PROPS, false),
-    desc!("ReferencedBoundedSurfaceUVW", [XYZ], [out("uvw", V), out("in_dist", S)], SURFACE_UVW_PROPS, false),
-    desc!("ReferencedAxialDistance", [XYZ], [out("closest_pt", V), out("signed_dist", S)], &[
-        SOURCE_TFM,
-        TARGET_TFM,
-        p_empty("geometry", PropertyKind::Geometry),
-        p_int("axis", 0),
-        p_bool("perpendicular", true),
-        p_num("thin band", 1e10),
-    ], false),
-    desc!("Texture2dScalar", [XYZ], [out("out", S)], TEXTURE_PROPS, true),
-    desc!("Texture2dVector", [XYZ], [out("xyz", V)], TEXTURE_PROPS, true),
-    desc!("Texture2dColor", [XYZ], [out("color", C)], TEXTURE_PROPS, true),
-    desc!("Texture3dScalar", [XYZ], [out("out", S)], TEXTURE_PROPS, true),
-    desc!("Texture3dVector", [XYZ], [out("xyz", V)], TEXTURE_PROPS, true),
-    desc!("Texture3dColor", [XYZ], [out("color", C)], TEXTURE_PROPS, true),
+    desc!(
+        "BoxSDF",
+        [XYZ],
+        [out("sdf", S)],
+        &[
+            p_num("radius", 0.0),
+            p_vec("center", 0.5, 0.5, 0.5),
+            p_vec("dimensions", 1.0, 1.0, 1.0),
+            p_bool("wireframe", false),
+            p_num("edge thickness", 0.1),
+        ],
+        false
+    ),
+    desc!(
+        "PlaneSDF",
+        [XYZ],
+        [out("sdf", S)],
+        &[
+            p_vec("origin", 0.0, 0.0, 0.0),
+            p_vec("normal", 0.0, 0.0, 1.0),
+        ],
+        false
+    ),
+    desc!(
+        "SphereSDF",
+        [XYZ],
+        [out("sdf", S)],
+        &[p_num("radius", 1.0), p_vec("center", 0.0, 0.0, 0.0),],
+        false
+    ),
+    desc!(
+        "CylinderSDF",
+        [XYZ],
+        [out("sdf", S)],
+        &[
+            p_vec("start point", 0.0, 0.0, 0.0),
+            p_vec("end point", 0.0, 0.0, 1.0),
+            p_num("start radius", 0.1),
+            p_num("end radius", 0.1),
+            p_int("cap style", 2),
+        ],
+        false
+    ),
+    desc!(
+        "TorusSDF",
+        [XYZ],
+        [out("sdf", S)],
+        &[
+            p_vec("center", 0.0, 0.0, 0.0),
+            p_num("ring radius", 0.4),
+            p_num("tube radius", 0.1),
+        ],
+        false
+    ),
+    desc!(
+        "SphereUVW",
+        [XYZ],
+        [out("xyz", V)],
+        &[
+            p_num("radius", 1.0),
+            p_vec("center", 0.0, 0.0, 0.0),
+            p_bool("inverse", false),
+        ],
+        false
+    ),
+    desc!(
+        "CylinderUVW",
+        [XYZ],
+        [out("xyz", V)],
+        &[
+            p_vec("start point", 0.0, 0.0, 0.0),
+            p_vec("end point", 0.0, 0.0, 1.0),
+            p_num("start radius", 0.1),
+            p_num("end radius", 0.1),
+        ],
+        false
+    ),
+    desc!(
+        "TorusUVW",
+        [XYZ],
+        [out("xyz", V)],
+        &[
+            p_vec("center", 0.0, 0.0, 0.0),
+            p_num("ring radius", 0.4),
+            p_num("tube radius", 0.1),
+        ],
+        false
+    ),
+    desc!(
+        "TransformCoords",
+        [XYZ],
+        [out("xyz", V)],
+        &[
+            p_vec("translation", 0.0, 0.0, 0.0),
+            p_vec("rotation", 0.0, 0.0, 0.0),
+            p_vec("scaling", 1.0, 1.0, 1.0),
+            p_bool("inverse", true),
+        ],
+        false
+    ),
+    desc!(
+        "ConstantScalar",
+        [],
+        [out("value", S)],
+        &[p_num("value", 0.0)],
+        false
+    ),
+    desc!(
+        "ConstantVector",
+        [],
+        [out("value", V)],
+        &[p_vec("value", 0.0, 0.0, 0.0)],
+        false
+    ),
+    desc!(
+        "ConstantColor",
+        [],
+        [out("value", C)],
+        &[prop(
+            "value",
+            PropertyKind::Color,
+            PropertyDefault::Color(0.0, 0.0, 0.0, 0.0)
+        ),],
+        false
+    ),
+    desc!(
+        "FunctionVectorToScalar",
+        [XYZ],
+        [out("f(xyz)", S)],
+        &[p_str("function", "")],
+        false
+    ),
+    desc!(
+        "FunctionScalarToScalar",
+        [req("x", S)],
+        [out("f(x)", S)],
+        &[p_str("function", "")],
+        false
+    ),
+    desc!(
+        "FunctionVectorToVector",
+        [XYZ],
+        [out("xyz", V)],
+        &[p_str("x", ""), p_str("y", ""), p_str("z", ""),],
+        false
+    ),
+    desc!(
+        "FunctionVectorToColor",
+        [XYZ],
+        [out("rgba", C)],
+        &[
+            p_str("r", ""),
+            p_str("g", ""),
+            p_str("b", ""),
+            p_str("a", ""),
+        ],
+        false
+    ),
+    desc!(
+        "FunctionBinaryScalar",
+        [req("x", S), req("y", S)],
+        [out("f(x, y)", S)],
+        &[p_str("function", ""),],
+        false
+    ),
+    desc!(
+        "FunctionBinaryVectorScalar",
+        [XYZ, req("t", S)],
+        [out("f(xyz, t)", V)],
+        &[p_str("x", ""), p_str("y", ""), p_str("z", ""),],
+        false
+    ),
+    desc!(
+        "BinaryOperatorScalar",
+        [req("a", S), req("b", S)],
+        [out("Op(a, b)", S)],
+        OPERATOR_PROPS,
+        false
+    ),
+    desc!(
+        "BinaryOperatorVector",
+        [req("a", V), req("b", V)],
+        [out("Op(a, b)", V)],
+        OPERATOR_PROPS,
+        false
+    ),
+    desc!(
+        "BinaryOperatorColor",
+        [req("a", C), req("b", C)],
+        [out("Op(a, b)", C)],
+        OPERATOR_PROPS,
+        false
+    ),
+    desc!(
+        "MultiplyScalar",
+        [req("a", S), req("b", S)],
+        [out("a * b", S)],
+        &[],
+        false
+    ),
+    desc!(
+        "MultiplyVector",
+        [req("a", V), req("b", S)],
+        [out("a * b", V)],
+        &[],
+        false
+    ),
+    desc!(
+        "MultiplyColor",
+        [req("a", C), req("b", S)],
+        [out("a * b", C)],
+        &[],
+        false
+    ),
+    desc!(
+        "ControlPointMapScalarToScalar",
+        [req("in", S)],
+        [out("out", S)],
+        &[p_empty("control point map", PropertyKind::ScalarMap),],
+        false
+    ),
+    desc!(
+        "ControlPointMapScalarToColor",
+        [req("in", S)],
+        [out("out", C)],
+        &[p_empty("control point map", PropertyKind::ColorMap),],
+        false
+    ),
+    desc!(
+        "FalloffMapping",
+        [req("in", S)],
+        [out("out", S)],
+        &[
+            p_num("range", 0.1),
+            p_num("offset", 0.0),
+            p_num("peak density", 1.0),
+            p_num("base density", 0.0),
+            p_bool("hollow", false),
+            p_str("shape", "quadric"),
+        ],
+        false
+    ),
+    desc!(
+        "SineWaveVectorScalar",
+        [XYZ],
+        [out("out", S)],
+        &[
+            p_vec("direction", 1.0, 0.0, 0.0),
+            p_num("amplitude", 1.0),
+            p_num("wavelength", 1.0),
+            p_num("shift", 0.0),
+            p_bool("cosine", false),
+        ],
+        false
+    ),
+    desc!(
+        "ReferencedGeometrySDF",
+        [XYZ],
+        [out("sdf", S)],
+        &[
+            SOURCE_TFM,
+            TARGET_TFM,
+            p_empty("geometry", PropertyKind::Geometry),
+            p_int("distance type", 0),
+            p_num("thin band limit", 0.0),
+        ],
+        false
+    ),
+    desc!(
+        "ReferencedCurveLength",
+        [XYZ],
+        [out("len", S)],
+        &[
+            SOURCE_TFM,
+            TARGET_TFM,
+            p_empty("curve", PropertyKind::Geometry),
+            p_bool("normalize", false),
+            p_bool("use param", false),
+        ],
+        false
+    ),
+    desc!(
+        "ReferencedCurveUVW",
+        [XYZ],
+        [out("uvw", V)],
+        &[
+            SOURCE_TFM,
+            TARGET_TFM,
+            p_empty("curve", PropertyKind::Geometry),
+            p_bool("normalize length", false),
+        ],
+        false
+    ),
+    desc!(
+        "ReferencedSurfaceUVW",
+        [XYZ],
+        [out("uvw", V)],
+        SURFACE_UVW_PROPS,
+        false
+    ),
+    desc!(
+        "ReferencedBoundedSurfaceUVW",
+        [XYZ],
+        [out("uvw", V), out("in_dist", S)],
+        SURFACE_UVW_PROPS,
+        false
+    ),
+    desc!(
+        "ReferencedAxialDistance",
+        [XYZ],
+        [out("closest_pt", V), out("signed_dist", S)],
+        &[
+            SOURCE_TFM,
+            TARGET_TFM,
+            p_empty("geometry", PropertyKind::Geometry),
+            p_int("axis", 0),
+            p_bool("perpendicular", true),
+            p_num("thin band", 1e10),
+        ],
+        false
+    ),
+    desc!(
+        "Texture2dScalar",
+        [XYZ],
+        [out("out", S)],
+        TEXTURE_PROPS,
+        true
+    ),
+    desc!(
+        "Texture2dVector",
+        [XYZ],
+        [out("xyz", V)],
+        TEXTURE_PROPS,
+        true
+    ),
+    desc!(
+        "Texture2dColor",
+        [XYZ],
+        [out("color", C)],
+        TEXTURE_PROPS,
+        true
+    ),
+    desc!(
+        "Texture3dScalar",
+        [XYZ],
+        [out("out", S)],
+        TEXTURE_PROPS,
+        true
+    ),
+    desc!(
+        "Texture3dVector",
+        [XYZ],
+        [out("xyz", V)],
+        TEXTURE_PROPS,
+        true
+    ),
+    desc!(
+        "Texture3dColor",
+        [XYZ],
+        [out("color", C)],
+        TEXTURE_PROPS,
+        true
+    ),
     desc!("ScalarChannel", [req("channel_value", S)], [], &[], true),
     desc!("VectorChannel", [req("channel_value", V)], [], &[], true),
     desc!("ColorChannel", [req("channel_value", C)], [], &[], true),
-    desc!("CombineScalarsToVector", [opt("x", 0.0), opt("y", 0.0), opt("z", 0.0)], [out("uvw", V)], &[], false),
-    desc!("SplitVectorToScalars", [XYZ], [out("x", S), out("y", S), out("z", S)], &[], false),
-    desc!("CombineScalarsToColor", [opt("r", 0.0), opt("g", 0.0), opt("b", 0.0), opt("a", 0.0)], [out("color", C)], &[], false),
-    desc!("SplitColorToScalars", [req("color", C)], [out("r", S), out("g", S), out("b", S), out("a", S)], &[], false),
-    desc!("ShellSDF", [req("sdf", S), opt("offset_factor", 1.0), opt("thickness_factor", 1.0)], [out("sdf", S)], &[
-        p_num("offset", 0.0),
-        p_num("inner thickness", 0.1),
-        p_num("outer thickness", 0.0),
-    ], false),
-    desc!("VoronoiNoise", [XYZ], [out("sdf", S)], &[
-        p_num("AmplitudeScalar", 1.0),
-        p_vec("Stride", 1.0, 1.0, 1.0),
-        p_int("FNumber", 1),
-        p_int("Seed", 0),
-        p_int("FractalDepth", 1),
-        p_num("Persistence", 0.35),
-        p_bool("Manhattan", false),
-    ], false),
-    desc!("VoronoiNoiseCell", [XYZ], [out("sdf", S)], &[
-        p_num("AmplitudeScalar", 1.0),
-        p_int("CountX", 3),
-        p_int("CountY", 3),
-        p_int("CountZ", 3),
-        p_int("FNumber", 1),
-        p_int("Seed", 0),
-        p_int("FractalDepth", 1),
-        p_num("Persistence", 0.35),
-        p_bool("Manhattan", false),
-    ], false),
-    desc!("PerlinNoise", [XYZ], [out("sdf", S)], &[
-        p_num("AmplitudeScalar", 1.0),
-        p_int("FractalDepth", 1),
-        p_vec("Stride", 0.5, 0.5, 0.5),
-        p_int("Seed", 0),
-        p_num("Persistence", 0.35),
-    ], false),
-    desc!("PerlinNoiseCell", [XYZ], [out("sdf", S)], &[
-        p_num("AmplitudeScalar", 1.0),
-        p_int("FractalDepth", 1),
-        p_int("CountX", 3),
-        p_int("CountY", 3),
-        p_int("CountZ", 3),
-        p_int("Seed", 0),
-        p_num("Persistence", 0.35),
-    ], false),
-    desc!("SmoothMinimum", [req("sdf_a", S), req("sdf_b", S)], [out("sdf_smoothed", S)], &[
-        p_str("type", "root"),
-        p_num("tolerance", 0.1),
-        p_bool("maximum", false),
-    ], false),
+    desc!(
+        "CombineScalarsToVector",
+        [opt("x", 0.0), opt("y", 0.0), opt("z", 0.0)],
+        [out("uvw", V)],
+        &[],
+        false
+    ),
+    desc!(
+        "SplitVectorToScalars",
+        [XYZ],
+        [out("x", S), out("y", S), out("z", S)],
+        &[],
+        false
+    ),
+    desc!(
+        "CombineScalarsToColor",
+        [opt("r", 0.0), opt("g", 0.0), opt("b", 0.0), opt("a", 0.0)],
+        [out("color", C)],
+        &[],
+        false
+    ),
+    desc!(
+        "SplitColorToScalars",
+        [req("color", C)],
+        [out("r", S), out("g", S), out("b", S), out("a", S)],
+        &[],
+        false
+    ),
+    desc!(
+        "ShellSDF",
+        [
+            req("sdf", S),
+            opt("offset_factor", 1.0),
+            opt("thickness_factor", 1.0)
+        ],
+        [out("sdf", S)],
+        &[
+            p_num("offset", 0.0),
+            p_num("inner thickness", 0.1),
+            p_num("outer thickness", 0.0),
+        ],
+        false
+    ),
+    desc!(
+        "VoronoiNoise",
+        [XYZ],
+        [out("sdf", S)],
+        &[
+            p_num("AmplitudeScalar", 1.0),
+            p_vec("Stride", 1.0, 1.0, 1.0),
+            p_int("FNumber", 1),
+            p_int("Seed", 0),
+            p_int("FractalDepth", 1),
+            p_num("Persistence", 0.35),
+            p_bool("Manhattan", false),
+        ],
+        false
+    ),
+    desc!(
+        "VoronoiNoiseCell",
+        [XYZ],
+        [out("sdf", S)],
+        &[
+            p_num("AmplitudeScalar", 1.0),
+            p_int("CountX", 3),
+            p_int("CountY", 3),
+            p_int("CountZ", 3),
+            p_int("FNumber", 1),
+            p_int("Seed", 0),
+            p_int("FractalDepth", 1),
+            p_num("Persistence", 0.35),
+            p_bool("Manhattan", false),
+        ],
+        false
+    ),
+    desc!(
+        "PerlinNoise",
+        [XYZ],
+        [out("sdf", S)],
+        &[
+            p_num("AmplitudeScalar", 1.0),
+            p_int("FractalDepth", 1),
+            p_vec("Stride", 0.5, 0.5, 0.5),
+            p_int("Seed", 0),
+            p_num("Persistence", 0.35),
+        ],
+        false
+    ),
+    desc!(
+        "PerlinNoiseCell",
+        [XYZ],
+        [out("sdf", S)],
+        &[
+            p_num("AmplitudeScalar", 1.0),
+            p_int("FractalDepth", 1),
+            p_int("CountX", 3),
+            p_int("CountY", 3),
+            p_int("CountZ", 3),
+            p_int("Seed", 0),
+            p_num("Persistence", 0.35),
+        ],
+        false
+    ),
+    desc!(
+        "SmoothMinimum",
+        [req("sdf_a", S), req("sdf_b", S)],
+        [out("sdf_smoothed", S)],
+        &[
+            p_str("type", "root"),
+            p_num("tolerance", 0.1),
+            p_bool("maximum", false),
+        ],
+        false
+    ),
 ];
 
 /// The nine hidden ids filtered out of `all_possible_node_types`.
@@ -546,7 +835,6 @@ impl NodeRegistry {
         self.get(name).is_some()
     }
 }
-
 
 /// The list order of the name table after inserting `names` in order (see
 /// [`NodeRegistry::all_possible_node_types`]).
@@ -741,11 +1029,16 @@ mod tests {
         // The full table, hidden names included, starts with the same relinked run.
         let all = name_table_order(r.descriptions().iter().map(|d| d.name));
         assert_eq!(all.len(), 53);
-        assert_eq!(all[..3], ["CombineScalarsToColor", "Texture2dVector", "TorusSDF"]);
+        assert_eq!(
+            all[..3],
+            ["CombineScalarsToColor", "Texture2dVector", "TorusSDF"]
+        );
     }
 
     fn tuples(pins: &[PinDecl]) -> Vec<(&'static str, PinValueType, PinKind)> {
-        pins.iter().map(|p| (p.name, p.value_type, p.kind)).collect()
+        pins.iter()
+            .map(|p| (p.name, p.value_type, p.kind))
+            .collect()
     }
 
     #[test]
@@ -774,8 +1067,18 @@ mod tests {
             tuples(d("SmoothMinimum").outputs),
             [("sdf_smoothed", Scalar, Output)]
         );
-        assert!(d("BinaryOperatorColor").inputs.iter().all(|p| p.kind == Required));
-        assert!(d("BinaryOperatorVector").inputs.iter().all(|p| p.kind == Required));
+        assert!(
+            d("BinaryOperatorColor")
+                .inputs
+                .iter()
+                .all(|p| p.kind == Required)
+        );
+        assert!(
+            d("BinaryOperatorVector")
+                .inputs
+                .iter()
+                .all(|p| p.kind == Required)
+        );
         for combine in ["CombineScalarsToVector", "CombineScalarsToColor"] {
             assert!(
                 d(combine)
@@ -798,14 +1101,28 @@ mod tests {
     fn property_declarations_in_order_with_defaults() {
         let r = NodeRegistry::standard();
         let kinds = |n: &str| -> Vec<PropertyKind> {
-            r.get(n).unwrap().properties.iter().map(|p| p.kind).collect()
+            r.get(n)
+                .unwrap()
+                .properties
+                .iter()
+                .map(|p| p.kind)
+                .collect()
         };
         let names = |n: &str| -> Vec<&'static str> {
-            r.get(n).unwrap().properties.iter().map(|p| p.name).collect()
+            r.get(n)
+                .unwrap()
+                .properties
+                .iter()
+                .map(|p| p.name)
+                .collect()
         };
         assert_eq!(
             kinds("SmoothMinimum"),
-            [PropertyKind::String, PropertyKind::Scalar, PropertyKind::Bool]
+            [
+                PropertyKind::String,
+                PropertyKind::Scalar,
+                PropertyKind::Bool
+            ]
         );
         let voronoi_cell = names("VoronoiNoiseCell");
         assert_eq!(voronoi_cell.len(), 9);
@@ -813,7 +1130,13 @@ mod tests {
         assert_eq!(voronoi_cell[8], "Manhattan");
         assert_eq!(
             names("PerlinNoise"),
-            ["AmplitudeScalar", "FractalDepth", "Stride", "Seed", "Persistence"]
+            [
+                "AmplitudeScalar",
+                "FractalDepth",
+                "Stride",
+                "Seed",
+                "Persistence"
+            ]
         );
         assert_eq!(kinds("PerlinNoise")[2], PropertyKind::Vector);
         assert_eq!(names("FunctionVectorToColor"), ["r", "g", "b", "a"]);
