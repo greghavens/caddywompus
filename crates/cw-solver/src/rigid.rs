@@ -92,10 +92,10 @@ pub struct RigidBody {
     pub y: f64,
     /// Rotation about the origin of the body frame (radians).
     pub angle: f64,
-    /// The length of the rotation unknowns `(p0, p1) = norm·(cos θ, −sin θ)`. The solve
-    /// keeps it at one through its normalisation row but never re-orthonormalises the
-    /// rotation, so a solved body can carry a length a hair away from one; body-local
-    /// geometry is scaled by it.
+    /// The length of the rotation unknowns `(p0, p1) = norm·(cos θ, −sin θ)`. Inside a
+    /// solve the normalisation row pulls it towards one; when the solve ends the rotation
+    /// is re-orthogonalised, so a solved body is back at length one. Body-local geometry
+    /// is scaled by it.
     pub norm: f64,
     pub grounded: bool,
     pub fully_constrained: bool,
