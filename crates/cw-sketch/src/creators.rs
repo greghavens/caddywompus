@@ -799,27 +799,108 @@ impl Sketch {
         Ok(id)
     }
 
-    /// §8.4.2 `SketchTangentCircleCircleCircle::add(...)`: the tangent circle to three input
-    /// curves (Apollonius). A three-tangent-circle solver is not in cw-geom yet;
-    /// the arm is wired but the solver call is registered (item: Apollonius solver).
-    pub fn add_tangent_circle_circle_circle(
+    /// §8.4 `SketchCircles.addByTwoTangents(tangentOne, tangentTwo, radius, hintPoint)`: the
+    /// circle of `radius` tangent to the two lines (taken as infinite) in the quadrant that
+    /// holds the hint. With d1, d2 the lines' unit directions (d2 reversed when d1 × d2
+    /// points below the sketch plane), P their crossing and w = hint − P, the hint's sides
+    /// are σa = sign of w·(+Z × d1) and σb = sign of w·(d2 × +Z), zero counting as positive;
+    /// the centre is P + u·r / sin θ with u = unit(σb·d1 + σa·d2) and θ the angle between u
+    /// and the lines. A radius below 1e-10 (or NaN) takes the circle from the hint instead:
+    /// the centre is the hint's foot on that bisector, the radius its distance from P times
+    /// sin θ. Parallel lines ignore the radius: the circle sits midway between them at the
+    /// hint's foot on line one, with half the gap as its radius, and its normal is
+    /// (Q2 − Q1) × d2 (−Z when line one is to the right of line two). The circle gets a new
+    /// centre point; the lines are not changed and no constraint is added.
+    ///
+    /// Checks, in order: a missing line or hint (`InvalidArgument("tangentOne")`,
+    /// `"tangentTwo"`, `"radius"` for a radius ≤ 0, `"hintPoint"`; code 3); an argument
+    /// that is not a line of this sketch (`InternalValidation("tangent_not_line")`, code 2);
+    /// no circle — the same or collinear lines, a zero-length line, a hint at the crossing,
+    /// a resulting radius of 1e-6 cm or less (`InternalValidation("circle_not_computed")`,
+    /// code 2).
+    pub fn add_circle_by_two_tangents(
         &mut self,
-        _first: Option<EntityId>,
-        _second: Option<EntityId>,
-        _third: Option<EntityId>,
+        tangent_one: Option<EntityId>,
+        tangent_two: Option<EntityId>,
+        radius: f64,
+        hint_point: Option<Point3>,
     ) -> Result<EntityId, SketchError> {
-        Err(SketchError::InternalValidation("apollonius solver"))
+        let one = tangent_one.ok_or(SketchError::InvalidArgument("tangentOne"))?;
+        let two = tangent_two.ok_or(SketchError::InvalidArgument("tangentTwo"))?;
+        if radius <= 0.0 {
+            return Err(SketchError::InvalidArgument("radius"));
+        }
+        let hint = hint_point.ok_or(SketchError::InvalidArgument("hintPoint"))?;
+        let l1 = self.tangent_line(one)?;
+        let l2 = self.tangent_line(two)?;
+        let (centre, normal, r) =
+            two_tangent_circle(&l1, &l2, radius, hint).ok_or(not_computed())?;
+        self.push_tangent_circle(centre, normal, r)
     }
 
-    /// §8.4.3 `SketchTangentCircleLineLine::add(...)`: the tangent circle to a curve and two
-    /// lines. Same disposition as above.
-    pub fn add_tangent_circle_line_line(
+    /// §8.4 `SketchCircles.addByThreeTangents(tangentOne, tangentTwo, tangentThree,
+    /// hintPoint)`: the circle tangent to the three lines (taken as infinite). With b12 the
+    /// bisector direction unit(d1 + d2) through the crossing of lines one and two, b23 that
+    /// of lines two and three, and p12, p23 their in-plane perpendiculars, the candidate
+    /// centres are, in order, b12 ∩ b23, b12 ∩ p23, p12 ∩ b23 and p12 ∩ p23; the hint's foot
+    /// on line three picks the nearest, an earlier candidate winning a tie. The radius is the
+    /// centre's distance from line one. When exactly one pair of lines is parallel the
+    /// circle lies on their midline with half their gap as radius, the two candidates being
+    /// the midline points at that distance from the other line. The circle gets a new centre
+    /// point; the lines are not changed and no constraint is added.
+    ///
+    /// Checks, in order: a missing line or hint (`InvalidArgument("tangentOne")`,
+    /// `"tangentTwo"`, `"tangentThree"`, `"hintPoint"`; code 3); an argument that is not a
+    /// line of this sketch (`InternalValidation("tangent_not_line")`, code 2); no circle —
+    /// three lines through one point, three parallel lines, a zero-length line, a degenerate
+    /// (zero) radius (`InternalValidation("circle_not_computed")`, code 2).
+    pub fn add_circle_by_three_tangents(
         &mut self,
-        _curve: Option<EntityId>,
-        _line_one: Option<EntityId>,
-        _line_two: Option<EntityId>,
+        tangent_one: Option<EntityId>,
+        tangent_two: Option<EntityId>,
+        tangent_three: Option<EntityId>,
+        hint_point: Option<Point3>,
     ) -> Result<EntityId, SketchError> {
-        Err(SketchError::InternalValidation("tangent circle solver"))
+        let one = tangent_one.ok_or(SketchError::InvalidArgument("tangentOne"))?;
+        let two = tangent_two.ok_or(SketchError::InvalidArgument("tangentTwo"))?;
+        let three = tangent_three.ok_or(SketchError::InvalidArgument("tangentThree"))?;
+        let hint = hint_point.ok_or(SketchError::InvalidArgument("hintPoint"))?;
+        let lines = [
+            self.tangent_line(one)?,
+            self.tangent_line(two)?,
+            self.tangent_line(three)?,
+        ];
+        let (centre, r) = three_tangent_circle(&lines, hint).ok_or(not_computed())?;
+        self.push_tangent_circle(centre, Vector3::Z, r)
+    }
+
+    /// The line `id` of this sketch, for the tangent-circle creators (code 2 otherwise).
+    fn tangent_line(&self, id: EntityId) -> Result<SketchLine, SketchError> {
+        match self.entity_by_id(id) {
+            Some(crate::entity::SketchEntity::Curve(c)) => match &c.curve {
+                CurveGeometry::Line(l) => Ok(*l),
+                _ => Err(SketchError::InternalValidation("tangent_not_line")),
+            },
+            _ => Err(SketchError::InternalValidation("tangent_not_line")),
+        }
+    }
+
+    /// The tangent circle with a new centre point.
+    fn push_tangent_circle(
+        &mut self,
+        centre: Point3,
+        normal: Vector3,
+        radius: f64,
+    ) -> Result<EntityId, SketchError> {
+        let circle = cw_geom::Circle3D::create_by_center(centre, normal, radius)
+            .map_err(|_| not_computed())?;
+        let centre_id = self.add_raw_point(centre);
+        Ok(push(
+            self,
+            CurveKind::Circle,
+            CurveGeometry::Circle(circle),
+            vec![centre_id],
+        ))
     }
 
     // ------------------------------------------------------------------
@@ -1717,6 +1798,145 @@ fn blend_end(
     Ok((point, tangent * (1.0 / length)))
 }
 
+/// The tangent-circle creators' failure when no circle results (code 2).
+fn not_computed() -> SketchError {
+    SketchError::InternalValidation("circle_not_computed")
+}
+
+/// The smallest radius the tangent-circle creators produce (cm).
+const TANGENT_MIN_RADIUS: f64 = 1e-6;
+/// Below this radius the two-tangent circle is taken from the hint (cm).
+const TANGENT_HINT_RADIUS: f64 = 1e-10;
+/// The point tolerance of the tangent-circle constructions (cm).
+const TANGENT_POINT_TOL: f64 = 1e-10;
+
+/// The unit direction of a line, `None` for a zero-length line.
+fn unit_direction(line: &SketchLine) -> Option<Vector3> {
+    let d = line.direction();
+    let len = d.length();
+    (len > 0.0).then(|| d * (1.0 / len))
+}
+
+/// The foot of `p` on the infinite line through `a` along the unit `d`.
+fn foot_on(a: Point3, d: Vector3, p: Point3) -> Point3 {
+    a + d * (p - a).dot(d)
+}
+
+/// The two-tangent circle (module docs of [`Sketch::add_circle_by_two_tangents`]): its
+/// centre, normal and radius.
+fn two_tangent_circle(
+    l1: &SketchLine,
+    l2: &SketchLine,
+    radius: f64,
+    hint: Point3,
+) -> Option<(Point3, Vector3, f64)> {
+    let d1 = unit_direction(l1)?;
+    let mut d2 = unit_direction(l2)?;
+    let n = Vector3::Z;
+    let crossing = line_intersection(l1.start(), d1, l2.start(), d2);
+    let Some(p) = crossing else {
+        // Parallel lines: midway between them at the hint's foot on line one.
+        let q1 = foot_on(l1.start(), d1, hint);
+        let q2 = foot_on(l2.start(), d2, q1);
+        let r = q1.distance_to(q2) / 2.0;
+        if !(r > TANGENT_MIN_RADIUS) {
+            return None;
+        }
+        let normal = (q2 - q1).cross(d2).normalized();
+        return Some((q1 + (q2 - q1) * 0.5, normal, r));
+    };
+    if d1.cross(d2).dot(n) < 0.0 {
+        d2 = -d2;
+    }
+    let w = hint - p;
+    if w.length() <= TANGENT_POINT_TOL {
+        return None;
+    }
+    let sign = |x: f64| if x >= 0.0 { 1.0 } else { -1.0 };
+    let side_a = sign(w.dot(n.cross(d1)));
+    let side_b = sign(w.dot(d2.cross(n)));
+    let edge = d1 * side_b;
+    let bisector = edge + d2 * side_a;
+    let len = bisector.length();
+    if !(len > 0.0) {
+        return None;
+    }
+    let u = bisector * (1.0 / len);
+    let sin = u.cross(edge).length();
+    if !(sin >= TANGENT_POINT_TOL) {
+        return None;
+    }
+    let (centre, r) = if radius >= TANGENT_HINT_RADIUS {
+        (p + u * (radius / sin), radius)
+    } else {
+        let f = foot_on(p, u, hint);
+        (f, f.distance_to(p) * sin)
+    };
+    (r > TANGENT_MIN_RADIUS).then_some((centre, n, r))
+}
+
+/// The three-tangent circle (docs of [`Sketch::add_circle_by_three_tangents`]): its centre
+/// and radius.
+fn three_tangent_circle(lines: &[SketchLine; 3], hint: Point3) -> Option<(Point3, f64)> {
+    let d = [
+        unit_direction(&lines[0])?,
+        unit_direction(&lines[1])?,
+        unit_direction(&lines[2])?,
+    ];
+    let a = [lines[0].start(), lines[1].start(), lines[2].start()];
+    let reference = foot_on(a[2], d[2], hint);
+    let distance_to = |i: usize, p: Point3| p.distance_to(foot_on(a[i], d[i], p));
+    let parallel = |i: usize, j: usize| d[i].cross(d[j]).length() < 1e-15;
+    let pairs = [(0, 1), (1, 2), (0, 2)];
+    let parallel_pairs: Vec<(usize, usize)> = pairs
+        .iter()
+        .copied()
+        .filter(|&(i, j)| parallel(i, j))
+        .collect();
+    let nearest = |candidates: &[Point3]| {
+        let mut best: Option<Point3> = None;
+        for c in candidates {
+            if best.is_none_or(|b| c.distance_to(reference) < b.distance_to(reference)) {
+                best = Some(*c);
+            }
+        }
+        best
+    };
+    let centre = match parallel_pairs.as_slice() {
+        [] => {
+            let p12 = line_intersection(a[0], d[0], a[1], d[1])?;
+            let p23 = line_intersection(a[1], d[1], a[2], d[2])?;
+            if p12.distance_to(p23) <= TANGENT_POINT_TOL {
+                return None;
+            }
+            let bisect = |x: Vector3, y: Vector3| {
+                let b = (x + y).normalized();
+                (b, Vector3::Z.cross(b))
+            };
+            let (b12, q12) = bisect(d[0], d[1]);
+            let (b23, q23) = bisect(d[1], d[2]);
+            let candidates: Vec<Point3> = [(b12, b23), (b12, q23), (q12, b23), (q12, q23)]
+                .iter()
+                .filter_map(|&(u, v)| line_intersection(p12, u, p23, v))
+                .collect();
+            nearest(&candidates)?
+        }
+        [(i, j)] => {
+            let (i, j) = (*i, *j);
+            let k = 3 - i - j;
+            let mid = a[i] + (foot_on(a[j], d[j], a[i]) - a[i]) * 0.5;
+            let half_gap = distance_to(j, a[i]) / 2.0;
+            let on_other = line_intersection(mid, d[i], a[k], d[k])?;
+            let sin = d[i].cross(d[k]).length();
+            let step = d[i] * (half_gap / sin);
+            nearest(&[on_other + step, on_other - step])?
+        }
+        _ => return None,
+    };
+    let r = distance_to(0, centre);
+    (r > 0.0 && r.is_finite()).then_some((centre, r))
+}
+
 /// The intersection of the two 3D lines (in-plane), or None when they are parallel.
 fn line_intersection(a: Point3, dir_a: Vector3, b: Point3, dir_b: Vector3) -> Option<Point3> {
     let da = dir_a.normalized();
@@ -2140,5 +2360,226 @@ mod tests {
         assert_eq!(refs_of(&s, fitted)[0], p);
         // Only the two raw inputs got fresh points.
         assert_eq!(s.points().count(), points_before + 2);
+    }
+
+    fn circle_of(s: &Sketch, id: EntityId) -> cw_geom::Circle3D {
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => match &c.curve {
+                CurveGeometry::Circle(c) => *c,
+                _ => panic!("not a circle"),
+            },
+            _ => panic!("not a curve"),
+        }
+    }
+
+    fn p3(x: f64, y: f64) -> Point3 {
+        Point3::new(x, y, 0.0)
+    }
+
+    #[test]
+    fn two_tangent_circle_sits_in_the_quadrant_of_the_hint() {
+        // AB and BD with radius 0.2: hint T = (2,3) and hint A (on line one, counting as
+        // positive) both give the circle about (4.8,1.2), with no constraint added.
+        for hint in [p3(2.0, 3.0), p3(1.0, 1.0)] {
+            let mut s = sketch();
+            let (ab, bd) = corner(&mut s);
+            let before_points = s.points().count();
+            let id = s
+                .add_circle_by_two_tangents(Some(ab), Some(bd), 0.2, Some(hint))
+                .expect("circle");
+            let c = circle_of(&s, id);
+            assert!(near(c.center(), p3(4.8, 1.2)));
+            assert!((c.radius() - 0.2).abs() < 1e-12);
+            assert_eq!(c.normal(), Vector3::Z);
+            assert!(s.constraints().is_empty());
+            assert_eq!(s.points().count(), before_points + 1);
+            assert!(near(point_of(&s, refs_of(&s, id)[0]), c.center()));
+            assert!(near(line_of(&s, ab).end(), p3(5.0, 1.0)));
+        }
+        // The other quadrants.
+        let mut s = sketch();
+        let (ab, bd) = corner(&mut s);
+        let id = s
+            .add_circle_by_two_tangents(Some(ab), Some(bd), 0.2, Some(p3(6.0, 0.0)))
+            .expect("circle");
+        assert!(near(circle_of(&s, id).center(), p3(5.2, 0.8)));
+        // A tiny radius takes the circle from the hint on the bisector.
+        let id = s
+            .add_circle_by_two_tangents(Some(ab), Some(bd), 1e-11, Some(p3(4.0, 2.0)))
+            .expect("hint circle");
+        let c = circle_of(&s, id);
+        assert!(near(c.center(), p3(4.0, 2.0)));
+        assert!((c.radius() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn two_tangent_circle_between_parallel_lines_ignores_the_radius() {
+        let mut s = sketch();
+        let one = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(4.0, 0.0)))
+            .unwrap();
+        let two = s
+            .add_line_by_two_points(Some(raw(0.0, 2.0)), Some(raw(5.0, 2.0)))
+            .unwrap();
+        let id = s
+            .add_circle_by_two_tangents(Some(one), Some(two), 0.3, Some(p3(1.0, 5.0)))
+            .expect("circle");
+        let c = circle_of(&s, id);
+        assert!(near(c.center(), p3(1.0, 1.0)));
+        assert!((c.radius() - 1.0).abs() < 1e-12);
+        // Line one lies right of line two's direction: the normal is −Z.
+        assert_eq!(c.normal(), -Vector3::Z);
+    }
+
+    #[test]
+    fn two_tangent_circle_checks() {
+        let mut s = sketch();
+        let (ab, bd) = corner(&mut s);
+        let hint = Some(p3(2.0, 3.0));
+        let code3 = crate::error::SketchErrorCode::BadApiCallError;
+        let code2 = crate::error::SketchErrorCode::InternalValidationError;
+        let err = s
+            .add_circle_by_two_tangents(None, Some(bd), 0.2, hint)
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidArgument("tangentOne"));
+        assert_eq!(err.code(), code3);
+        assert_eq!(
+            s.add_circle_by_two_tangents(Some(ab), None, 0.2, hint)
+                .unwrap_err(),
+            SketchError::InvalidArgument("tangentTwo")
+        );
+        assert_eq!(
+            s.add_circle_by_two_tangents(Some(ab), Some(bd), 0.0, None)
+                .unwrap_err(),
+            SketchError::InvalidArgument("radius")
+        );
+        assert_eq!(
+            s.add_circle_by_two_tangents(Some(ab), Some(bd), 0.2, None)
+                .unwrap_err(),
+            SketchError::InvalidArgument("hintPoint")
+        );
+        let circle = s
+            .add_circle_by_center_radius(Some(raw(9.0, 9.0)), 1.0)
+            .unwrap();
+        let err = s
+            .add_circle_by_two_tangents(Some(ab), Some(circle), 0.2, hint)
+            .unwrap_err();
+        assert_eq!(err, SketchError::InternalValidation("tangent_not_line"));
+        assert_eq!(err.code(), code2);
+        let before = s.entity_count();
+        // The same line twice, and a hint at the crossing.
+        for (l2, h) in [(ab, p3(2.0, 3.0)), (bd, p3(5.0, 1.0))] {
+            let err = s
+                .add_circle_by_two_tangents(Some(ab), Some(l2), 0.2, Some(h))
+                .unwrap_err();
+            assert_eq!(err, SketchError::InternalValidation("circle_not_computed"));
+            assert_eq!(err.code(), code2);
+        }
+        assert_eq!(s.entity_count(), before);
+    }
+
+    /// AB, BD and DA of the fixture triangle A=(1,1), B=(5,1), D=(5,4).
+    fn triangle(s: &mut Sketch) -> [EntityId; 3] {
+        let (ab, bd) = corner(s);
+        let da = s
+            .add_line_by_two_points(Some(raw(5.0, 4.0)), Some(raw(1.0, 1.0)))
+            .unwrap();
+        [ab, bd, da]
+    }
+
+    #[test]
+    fn three_tangent_circle_takes_the_candidate_nearest_the_hint_foot_on_line_three() {
+        let cases = [
+            // Hint A ties the second and fourth candidates: the earlier wins.
+            (p3(1.0, 1.0), p3(2.0, -2.0), 3.0),
+            (p3(5.0, 1.0), p3(4.0, 2.0), 1.0),
+            // Outside the triangle, yet the incircle: only the foot on line three counts.
+            (p3(3.0, 3.0), p3(4.0, 2.0), 1.0),
+            (p3(2.0, 3.0), p3(4.0, 2.0), 1.0),
+            (p3(4.0, 1.5), p3(4.0, 2.0), 1.0),
+            // Hint D ties the first and fourth: the excircle on BD.
+            (p3(5.0, 4.0), p3(7.0, 3.0), 2.0),
+        ];
+        for (hint, centre, radius) in cases {
+            let mut s = sketch();
+            let [ab, bd, da] = triangle(&mut s);
+            let id = s
+                .add_circle_by_three_tangents(Some(ab), Some(bd), Some(da), Some(hint))
+                .expect("circle");
+            let c = circle_of(&s, id);
+            assert!(near(c.center(), centre), "{hint:?}: {:?}", c.center());
+            assert!((c.radius() - radius).abs() < 1e-9);
+            assert!(s.constraints().is_empty());
+        }
+    }
+
+    #[test]
+    fn three_tangent_circle_with_one_parallel_pair_and_failures() {
+        let mut s = sketch();
+        let bottom = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(4.0, 0.0)))
+            .unwrap();
+        let top = s
+            .add_line_by_two_points(Some(raw(0.0, 2.0)), Some(raw(4.0, 2.0)))
+            .unwrap();
+        let side = s
+            .add_line_by_two_points(Some(raw(5.0, -1.0)), Some(raw(5.0, 3.0)))
+            .unwrap();
+        // The midline y = 1 with radius 1, one unit either side of x = 5; the hint's foot
+        // on the third line (the top) picks the left one.
+        let id = s
+            .add_circle_by_three_tangents(Some(bottom), Some(side), Some(top), Some(p3(3.0, 5.0)))
+            .expect("circle");
+        let c = circle_of(&s, id);
+        assert!(near(c.center(), p3(4.0, 1.0)));
+        assert!((c.radius() - 1.0).abs() < 1e-12);
+        let id = s
+            .add_circle_by_three_tangents(Some(bottom), Some(side), Some(top), Some(p3(7.0, 5.0)))
+            .expect("circle");
+        assert!(near(circle_of(&s, id).center(), p3(6.0, 1.0)));
+        // Three parallel lines, three lines through one point, missing arguments.
+        let third = s
+            .add_line_by_two_points(Some(raw(0.0, 7.0)), Some(raw(4.0, 7.0)))
+            .unwrap();
+        let before = s.entity_count();
+        assert_eq!(
+            s.add_circle_by_three_tangents(
+                Some(bottom),
+                Some(top),
+                Some(third),
+                Some(p3(1.0, 1.0))
+            )
+            .unwrap_err(),
+            SketchError::InternalValidation("circle_not_computed")
+        );
+        let diagonal = s
+            .add_line_by_two_points(Some(raw(-1.0, -1.0)), Some(raw(1.0, 1.0)))
+            .unwrap();
+        let vertical = s
+            .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
+            .unwrap();
+        let before_concurrent = s.entity_count();
+        assert_eq!(
+            s.add_circle_by_three_tangents(
+                Some(bottom),
+                Some(diagonal),
+                Some(vertical),
+                Some(p3(3.0, 1.0))
+            )
+            .unwrap_err(),
+            SketchError::InternalValidation("circle_not_computed")
+        );
+        assert_eq!(s.entity_count(), before_concurrent);
+        assert!(before < before_concurrent);
+        assert_eq!(
+            s.add_circle_by_three_tangents(Some(bottom), Some(side), None, Some(p3(1.0, 1.0)))
+                .unwrap_err(),
+            SketchError::InvalidArgument("tangentThree")
+        );
+        assert_eq!(
+            s.add_circle_by_three_tangents(Some(bottom), Some(side), Some(top), None)
+                .unwrap_err(),
+            SketchError::InvalidArgument("hintPoint")
+        );
     }
 }

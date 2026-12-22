@@ -219,6 +219,11 @@ impl SketchError {
                 "apexPoint" => "apexPoint has an unacceptable value",
                 "degree" => "degree has an unacceptable value",
                 "rhoValue" => "rhoValue must lie strictly between 0 and 1",
+                // The tangent-circle creators' missing arguments.
+                "tangentOne" => "tangentOne is missing or has an unacceptable value",
+                "tangentTwo" => "tangentTwo is missing or has an unacceptable value",
+                "tangentThree" => "tangentThree is missing or has an unacceptable value",
+                "hintPoint" => "hintPoint is missing or has an unacceptable value",
                 // The §11.2 constraint creators' null arguments and kind gates (code 3).
                 "value" => "value is missing or has an unacceptable value",
                 "quantity" => "the quantity must round to at least one instance",
@@ -460,6 +465,10 @@ impl SketchError {
                 _ => "the offset input is not usable",
             },
             Self::InternalValidation(cond) => match *cond {
+                "tangent_not_line" => {
+                    "internal check failed: a tangent argument is not a sketch line"
+                }
+                "circle_not_computed" => "internal check failed: the circle could not be computed",
                 "state_entry" => "internal check failed: an entry is not a curve of this sketch",
                 "project_nothing" => "internal check failed: the projection produced no geometry",
                 // The retired Sketch.offset's internal checks: an entry that is
