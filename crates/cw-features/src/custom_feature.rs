@@ -3,8 +3,8 @@
 //!
 //! This module carries the settled state-layer surface of §22: the
 //! `CustomFeatureDefinition` registration (the process-wide, mutex-guarded
-//! registry the original looks the id up in, `Xl::Fusion::CustomFeatureDefinition::create`
-//! `1803a8f70`), the `customFeatureCompute` event handle (§22.9, §23.1), the
+//! registry the original looks the id up in, `CustomFeatureDefinition.create`),
+//! the `customFeatureCompute` event handle (§22.9, §23.1), the
 //! collection, input, state and feature surfaces (§22.3–§22.5): the
 //! `CustomFeatures` collection with its `createInput` factory and `add`, the
 //! `CustomFeatureInput` spec recorder (dependencies, custom parameters,
@@ -85,7 +85,7 @@ impl std::fmt::Debug for DefinitionRecord {
 }
 
 /// The registry the create path looks the id up in: process-wide and
-/// mutex-guarded (U-CU3, settled from `FusionXLayer10`). An id that
+/// mutex-guarded (U-CU3, settled). An id that
 /// already exists returns the existing definition unchanged; a new id
 /// constructs a record only on success (a failed empty-name creation leaves
 /// no reservation — retrying the same id with valid values succeeds, finding
@@ -142,7 +142,7 @@ pub const fn compute_status_to_health(status: u8) -> FeatureHealthState {
 }
 
 /// `CustomFeatureEventArgs` (§23.1): `customFeature` and `computeStatus`.
-/// The status reference is `Xl::Status::makeReference` (§22.9): the builder
+/// The status is passed by reference (§22.9): the builder
 /// wraps the supplied status by reference, so the handlers feed the same
 /// status — "Leave the status untouched on success. Otherwise add errors or
 /// warnings; they appear in the Alerts dialog" (§23.1) — and the collected
@@ -250,9 +250,9 @@ pub fn is_ui_thread() -> bool {
 /// custom feature on the UI thread (on a worker thread the parallel compute
 /// reports API_ERROR_PARALLEL; this hook models the UI-thread path):
 ///
-/// 1. resolve the definition by the feature's stored id (1803a6cd0);
-/// 2. stop when the computable action is already unhealthy (180870ff0
-///    delegates to ordinary feature status handling): no handler runs and
+/// 1. resolve the definition by the feature's stored id;
+/// 2. stop when the computable action is already unhealthy (it
+///    falls back to ordinary feature status handling): no handler runs and
 ///    the reported status stays the feature's current one;
 /// 3. otherwise repeat the definition check — an absent interface or a
 ///    failed check dispatches internal status value 2, the warning level and
@@ -974,8 +974,8 @@ fn require_custom_target(comp: &Component, feature: FeatureId) -> Result<(), Fea
 }
 
 /// The recompute flag the group edits set: the child-list update invalidates
-/// the timeline representations and the node and dependency maps (§22.5,
-/// `DcAPIFeature::setChildren`). Crate-local copy of the loft.rs pattern.
+/// the timeline representations and the node and dependency maps (§22.5).
+/// Crate-local copy of the loft.rs pattern.
 fn mark_recompute(comp: &mut Component, id: FeatureId) {
     if let Some(f) = comp.feature_mut(id) {
         f.recompute_pending = true;
@@ -1199,8 +1199,8 @@ impl<'a> CustomFeature<'a> {
     }
 
     /// `definition` (§22.5): the registered type the feature was created
-    /// from. The original resolves the definition by the feature's stored id
-    /// (`1803a6cd0`); the model returns `None` when the id is no longer
+    /// from. The original resolves the definition by the feature's stored id;
+    /// the model returns `None` when the id is no longer
     /// registered — "null when the owning add-in is not loaded" (§22.5). A
     /// direct feature carries no state (§6.3) and reads `None`.
     #[must_use]
@@ -1342,7 +1342,7 @@ impl<'a> CustomFeatureDependencies<'a> {
     }
 
     /// `itemById(id)` (§22.6): an unknown id → code 3 (§24.7 lists the
-    /// "unknown id" throw site); the header's "null if not found" is the
+    /// "unknown id" failure site); the header's "null if not found" is the
     /// documented deviation. The view carries the id directly — no stored
     /// position to shift (finding 12).
     pub fn item_by_id(&self, id: &str) -> Result<CustomFeatureDependency<'a>, FeatureError> {
@@ -1573,7 +1573,7 @@ impl<'a> CustomFeatureParameters<'a> {
     }
 
     /// `itemById(id)` (§22.7): an unknown id → code 3 (§24.7 lists the
-    /// "unknown id" throw site).
+    /// "unknown id" failure site).
     pub fn item_by_id(&self, id: &str) -> Result<CustomFeatureParameter<'a>, FeatureError> {
         let Some(index) = self.specs().iter().position(|spec| spec.id == id) else {
             return Err(FeatureError::InvalidArgument("id"));
@@ -1737,7 +1737,7 @@ impl<'a> CustomNamedValues<'a> {
 
     /// `idByIndex(index) -> string` (§22.8): valid range `[0, count-1]`,
     /// ascending byte order of the id (U-CU1). Out of range → code 3 —
-    /// settled from the `idByIndex_raw` modeling-layer path: the header
+    /// settled from the modeling-layer behaviour: the header
     /// calls it an assertion, the observable behavior is the code-3 failure
     /// (the C++ wrapper then returns an empty string).
     pub fn id_by_index(&self, index: usize) -> Result<String, FeatureError> {
@@ -2735,7 +2735,7 @@ mod tests {
         // U-CU1 (resolved): the index order is the ascending byte order of
         // the id — inserting b then a puts a at index 0; uppercase sorts
         // before lowercase. Out of range fails code 3 (settled from
-        // CustomNamedValues::idByIndex_raw).
+        // the modeling-layer behaviour).
         let (mut comp, id) = feature_with_specs("acme.GearTest34");
         assert!(CustomNamedValues::add_or_set_value(&mut comp, id, Some("b"), Some("1")).unwrap());
         assert!(CustomNamedValues::add_or_set_value(&mut comp, id, Some("a"), Some("2")).unwrap());
