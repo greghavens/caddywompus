@@ -118,6 +118,9 @@ impl SampleRoots {
 pub struct HostPaths {
     /// The per-user data folder (the per-user store and the start-up marker live here).
     pub user_data: PathBuf,
+    /// The fixed per-user API data folder; its `AddIns` folder decides the kind of a program
+    /// without `type`, and it is the default of the programs preference.
+    pub api_data: PathBuf,
     /// The parent folder of the user's own programs
     /// (`APIPreferences.defaultPathForScriptsAndAddIns`).
     pub default_programs: PathBuf,
@@ -140,6 +143,7 @@ impl HostPaths {
         let samples = root.join("samples");
         Self {
             user_data: root.join("userdata"),
+            api_data: root.join("programs"),
             default_programs: root.join("programs"),
             internal_addins: root.join("internal"),
             app_store: root.join("appstore"),
@@ -155,24 +159,37 @@ impl HostPaths {
         }
     }
 
-    /// The user's scripts folder.
+    /// The fixed per-user add-ins folder.
+    #[must_use]
+    pub fn fixed_addins(&self) -> PathBuf {
+        self.api_data.join("AddIns")
+    }
+
+    /// The fixed per-user scripts folder.
+    #[must_use]
+    pub fn fixed_scripts(&self) -> PathBuf {
+        self.api_data.join("Scripts")
+    }
+
+    /// The preference scripts folder.
     #[must_use]
     pub fn user_scripts(&self) -> PathBuf {
         self.default_programs.join("Scripts")
     }
 
-    /// The user's add-ins folder.
+    /// The preference add-ins folder.
     #[must_use]
     pub fn user_addins(&self) -> PathBuf {
         self.default_programs.join("AddIns")
     }
 
     /// The folders whose programs default to add-ins when the manifest has no `type`: the
-    /// user add-ins folder, the internal add-ins and the Python and C++ add-in samples.
+    /// fixed per-user add-ins folder (not the preference one), the internal add-ins and the
+    /// Python and C++ add-in samples, in that order.
     #[must_use]
     pub fn addin_folders(&self) -> [PathBuf; 4] {
         [
-            self.user_addins(),
+            self.fixed_addins(),
             self.internal_addins.clone(),
             self.samples.python_addins.clone(),
             self.samples.cpp_addins.clone(),
@@ -243,6 +260,10 @@ mod tests {
         assert!(paths.is_in_addin_folder(Path::new("/root/samples/cpp-addins/C/C.ts")));
         assert!(!paths.is_in_addin_folder(Path::new("/root/programs/Scripts/D/D.py")));
         assert!(!paths.is_in_addin_folder(Path::new("/root/samples/python-scripts/E/E.py")));
+        let mut moved = paths.clone();
+        moved.default_programs = PathBuf::from("/elsewhere");
+        assert!(!moved.is_in_addin_folder(Path::new("/elsewhere/AddIns/F/F.py")));
+        assert!(moved.is_in_addin_folder(Path::new("/root/programs/AddIns/F/F.py")));
         assert_eq!(
             paths.samples.scan_order()[4],
             Path::new("/root/samples/typescript")
