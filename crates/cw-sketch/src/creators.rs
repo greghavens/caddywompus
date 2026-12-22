@@ -896,13 +896,15 @@ impl Sketch {
 
     /// §8.5 `SketchEllipse::add(Base centerPoint, Point3D majorAxisPoint, Point3D point)`: the
     /// centre is point-like (the handle shares it), the axis point and the perimeter point are
-    /// raw Point3D. The major axis runs from the centre to the projection of `majorAxisPoint`
-    /// on the major-axis line; `point` sets the minor extent.
+    /// raw Point3D. `majorAxisPoint` gives the major direction and radius `a`; the ellipse
+    /// passes through `point`, which sets the minor radius.
     ///
-    /// Every failure arm is the generic `InvalidArgument("")`. When the
-    /// computed minor radius exceeds the major radius the stored axes are swapped (an ellipse
-    /// with minor > major is rejected), which diverges from the §22.4 fixture's direction —
-    /// registered.
+    /// Every failure arm is the generic `InvalidArgument("")` (code 3): a non-finite input,
+    /// `majorAxisPoint` or `point` at the centre, `point` on the major-axis line, and `point`
+    /// whose coordinate along the major axis is not strictly inside it (|x| ≥ a − 1e-10).
+    /// The minor radius is b = |y| / √(1 − x²/a²) with (x, y) the coordinates of `point`
+    /// along and across the major axis. A minor radius larger than the major keeps the
+    /// caller's labels (§22.4): the sketch reports the supplied major axis and radius.
     pub fn add_ellipse(
         &mut self,
         center_point: PointArg,
@@ -924,72 +926,56 @@ impl Sketch {
         {
             return Err(SketchError::InvalidArgument(""));
         }
-        if centre.distance_to(major_axis_point) <= GEOMETRY_TOL {
-            return Err(SketchError::InvalidArgument(""));
-        }
-        if centre.distance_to(point) <= GEOMETRY_TOL {
+        if centre.distance_to(major_axis_point) <= GEOMETRY_TOL
+            || centre.distance_to(point) <= GEOMETRY_TOL
+        {
             return Err(SketchError::InvalidArgument(""));
         }
         let major_dir = major_axis_point - centre;
-        if !is_finite(major_dir.x) || !is_finite(major_dir.y) || !is_finite(major_dir.z) {
-            return Err(SketchError::InvalidArgument(""));
-        }
-        // `point` must lie on the major-axis line (the projection guard).
-        let foot = foot_of_perpendicular(centre, major_dir, point);
-        if centre.distance_to(foot) > GEOMETRY_TOL {
-            return Err(SketchError::InvalidArgument(""));
-        }
-        // The minor extent: the perpendicular distance from the centre to `point`'s projection
-        // on the minor axis. b is computed behind an |x| ≥ a − 1e−10 guard: the
-        // parameter point's projection must reach (almost) the semi-major axis.
         let a = major_dir.length();
         if !is_finite(a) || a <= GEOMETRY_TOL {
             return Err(SketchError::InvalidArgument(""));
         }
-        let x = (point - centre).dot(major_dir.normalized());
-        let y = (point - centre).dot(in_plane_perp(major_dir.normalized(), Vector3::Z));
-        if x.abs() < a - 1e-10 {
+        let axis = major_dir.normalized();
+        let across = in_plane_perp(axis, Vector3::Z);
+        let x = (point - centre).dot(axis);
+        let y = (point - centre).dot(across);
+        // `point` on the major-axis line through the centre.
+        if y.abs() <= GEOMETRY_TOL {
             return Err(SketchError::InvalidArgument(""));
         }
-        let denom_sq = 1.0 - (x * x) / (a * a);
-        if !is_finite(denom_sq) || denom_sq <= 0.0 {
+        // `point` not strictly inside the major radius along the axis.
+        if x.abs() >= a - 1e-10 {
             return Err(SketchError::InvalidArgument(""));
         }
-        let b = y.abs() / denom_sq.sqrt();
+        let b = y.abs() / (1.0 - (x * x) / (a * a)).sqrt();
         if !is_finite(b) || b <= 0.0 {
             return Err(SketchError::InvalidArgument(""));
         }
-        // Swap when the computed minor exceeds the major (an ellipse with minor > major is
-        // rejected).
-        let (major_dir_stored, major_radius, minor_radius) = if b > a {
-            (in_plane_perp(major_dir.normalized(), Vector3::Z), b, a)
+        // The kernel stores major ≥ minor; a larger minor radius is stored with the axes
+        // exchanged and the sketch keeps the caller's labels.
+        let swapped = b > a;
+        let (stored_axis, stored_major, stored_minor) = if swapped {
+            (across, b, a)
         } else {
-            (major_dir.normalized(), a, b)
+            (axis, a, b)
         };
-        let normal = Vector3::Z;
-        let major_radius = if major_radius.is_finite() && major_radius > 0.0 {
-            major_radius
-        } else {
-            return Err(SketchError::InvalidArgument(""));
-        };
-        let minor_radius = if minor_radius.is_finite() && minor_radius > 0.0 {
-            minor_radius
-        } else {
-            return Err(SketchError::InvalidArgument(""));
-        };
-        match Ellipse3D::create(centre, normal, major_dir_stored, major_radius, minor_radius) {
-            Ok(ellipse) => {
-                let refs = vec![centre_id(self, center_point)];
-                let id = push(
-                    self,
-                    CurveKind::Ellipse,
-                    CurveGeometry::Ellipse(ellipse),
-                    refs,
-                );
-                Ok(id)
-            }
-            Err(_) => Err(SketchError::InvalidArgument("")),
+        let ellipse =
+            Ellipse3D::create(centre, Vector3::Z, stored_axis, stored_major, stored_minor)
+                .map_err(|_| SketchError::InvalidArgument(""))?;
+        let refs = vec![centre_id(self, center_point)];
+        let id = push(
+            self,
+            CurveKind::Ellipse,
+            CurveGeometry::Ellipse(ellipse),
+            refs,
+        );
+        if let Some(index) = self.entity_index(id)
+            && let crate::entity::SketchEntity::Curve(c) = &mut self.entities[index]
+        {
+            c.ellipse_axes_swapped = swapped;
         }
+        Ok(id)
     }
 
     // ------------------------------------------------------------------
