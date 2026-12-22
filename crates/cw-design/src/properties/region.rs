@@ -352,7 +352,8 @@ mod tests {
         assert!(close(m.syy, 2.0 * 56.0 / 3.0, 1e-12));
         assert!(close(m.sxy, 4.0 * 6.0, 1e-12));
         assert!(close(m.perimeter, 8.0, 1e-12));
-        assert_eq!(m.centroid(), Some([2.0, 3.0]));
+        let c = m.centroid().unwrap();
+        assert!(close(c[0], 2.0, 1e-12) && close(c[1], 3.0, 1e-12));
     }
 
     #[test]
