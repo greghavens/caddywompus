@@ -1,4 +1,4 @@
-//! The 2D constraint set (`create2d*`): each constraint is one or more
+//! The 2D constraint set: each constraint is one or more
 //! residual equations over the system variables, with the residual evaluated from the current
 //! body poses. The Jacobian rows are differentiated numerically by the system (central
 //! differences), which keeps the equation set exact and the code small; Newton convergence is
@@ -14,8 +14,7 @@
 use crate::rigid::RigidBody;
 use crate::system::VcssError;
 
-/// Which bodies a constraint touches (the constraint handle's body pair; native
-/// member spellings: private registry §11).
+/// Which bodies a constraint touches (the constraint handle's body pair).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GeomPair {
     pub geom1: Option<usize>,
@@ -43,10 +42,10 @@ impl Local {
     }
 }
 
-/// The 2D constraint kinds, one per `create2d*` creator family modelled here.
+/// The 2D constraint kinds, one per creator family modelled here.
 #[derive(Clone, Debug)]
 pub enum Constraint2D {
-    /// `distancePtPt(body1, local1, body2, local2, value)` — unsigned; the signed form adds
+    /// Point-point distance over `(body1, local1, body2, local2, value)` — unsigned; the signed form adds
     /// the direction the measurement follows.
     DistPtPt {
         geom: GeomPair,
@@ -56,7 +55,8 @@ pub enum Constraint2D {
         signed: bool,
         dir: Local,
     },
-    /// `distancePtLn(body, local, line_body1, line_local1, line_body2, line_local2, value)`.
+    /// Point-line distance over
+    /// `(body, local, line_body1, line_local1, line_body2, line_local2, value)`.
     DistPtLn {
         geom: GeomPair,
         point: Local,
@@ -67,18 +67,18 @@ pub enum Constraint2D {
         line2_body: usize,
         value: f64,
     },
-    /// `angleVecVec(body1, dir1, body2, dir2, value)` — signed angle in (-π, π].
+    /// Angle between two directions over `(body1, dir1, body2, dir2, value)` — signed
+    /// angle in (-π, π].
     AngleVecVec {
         geom: GeomPair,
         dir1: Local,
         dir2: Local,
         value: f64,
     },
-    /// `equalCirCir` — radii of the two bodies are equal. The `equalEllEll`
-    /// (ellipse-ellipse equality) export is NOT covered: an ellipse carries two
-    /// radii and the crate has no ellipse geometry (UNCERTAIN U-CRT-1). Radii are
-    /// static here; the variable-radius handles are UNCERTAIN U-CRT-1 (the
-    /// native handle spelling: registry §11).
+    /// Circle-circle equality — radii of the two bodies are equal. Ellipse-ellipse
+    /// equality is NOT covered: an ellipse carries two radii and the crate has no
+    /// ellipse geometry (UNCERTAIN U-CRT-1). Radii are static here; the
+    /// variable-radius handles are UNCERTAIN U-CRT-1.
     EqualRadii { geom: GeomPair },
     /// Mate (coincidence) of a point of body1 with a point of body2 — two residual rows.
     MatePtPt {
@@ -86,13 +86,13 @@ pub enum Constraint2D {
         local1: Local,
         local2: Local,
     },
-    /// `perpendicularLnLn` — directions perpendicular.
+    /// Line-line perpendicularity — directions perpendicular.
     Perpendicular {
         geom: GeomPair,
         dir1: Local,
         dir2: Local,
     },
-    /// `parallelLnLn` — directions parallel.
+    /// Line-line parallelism — directions parallel.
     Parallel {
         geom: GeomPair,
         dir1: Local,
@@ -162,13 +162,14 @@ impl Constraint2D {
     }
 
     /// Whether the residual row at `row` of this constraint is an angular row (compared
-    /// against `angTol` rather than `linTol`). Only `AngleVecVec` carries angular rows.
+    /// against the angular tolerance rather than the linear one). Only `AngleVecVec`
+    /// carries angular rows.
     #[must_use]
     pub fn row_is_angular(&self, row: usize) -> bool {
         matches!(self, Self::AngleVecVec { .. }) && row == 0
     }
 
-    /// Export-family name of this variant, used in transcript records (F8: journal records
+    /// Variant name of this constraint, used in transcript records (F8: journal records
     /// carry the call identity). Exhaustive: adding a variant forces an update here.
     #[must_use]
     pub fn kind_name(&self) -> &'static str {
