@@ -23,6 +23,7 @@ use crate::layers::Layers;
 use crate::net::SegmentOwner;
 use crate::schematic::{Schematic, rotate_mirror};
 use crate::units::EcadPoint2D;
+use crate::units::coord_ok;
 
 /// Width of a frame's border strip, 150 mil.
 pub const FRAME_BORDER_U: i32 = 1_219_200;
@@ -306,40 +307,99 @@ pub enum FrameContainer {
 /// layers and the three restrict layers.
 pub const FRAME_EXCLUDED_LAYERS: [usize; 8] = [17, 18, 19, 23, 24, 41, 42, 43];
 
+/// The largest layer number a frame layer may name.
+pub const MAX_LAYER_NUMBER: usize = 16_383;
+
 /// Whether `layer` is excluded for a frame in `container`.
 #[must_use]
 pub fn frame_layer_excluded(layer: usize, container: FrameContainer) -> bool {
     FRAME_EXCLUDED_LAYERS.contains(&layer)
         || (container == FrameContainer::Package && (88..=99).contains(&layer))
-        || (container == FrameContainer::Symbol && (1..=80).contains(&layer))
+        || (container == FrameContainer::Symbol
+            && ((1..=80).contains(&layer) || (257..=304).contains(&layer)))
 }
 
-/// Checks the arguments of a frame creator (§13.4): column count −127..127, row
-/// count −26..26, border 0..15, a defined, unlocked layer allowed in `container`.
+/// The arguments of one frame to create.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameArgs {
+    /// First corner.
+    pub c1: EcadPoint2D,
+    /// Opposite corner.
+    pub c2: EcadPoint2D,
+    /// Layer number.
+    pub layer: usize,
+    /// Signed column count (default 8).
+    pub columns: i32,
+    /// Signed row count (default 5).
+    pub rows: i32,
+    /// Border mask (default 15).
+    pub border: i32,
+}
+
+impl FrameArgs {
+    /// Corners and layer with the default 8 columns, 5 rows and all four borders.
+    #[must_use]
+    pub fn new(c1: EcadPoint2D, c2: EcadPoint2D, layer: usize) -> Self {
+        Self {
+            c1,
+            c2,
+            layer,
+            columns: DEFAULT_FRAME_COLUMNS,
+            rows: DEFAULT_FRAME_ROWS,
+            border: i32::from(DEFAULT_FRAME_BORDER),
+        }
+    }
+}
+
+fn check_coord(v: i32, what: &str) -> Result<(), EcadError> {
+    if coord_ok(v) {
+        Ok(())
+    } else {
+        Err(EcadError::caller(format!(
+            "{what} {v} is outside -640000000..640000000"
+        )))
+    }
+}
+
+fn check_range(v: i32, lo: i32, hi: i32, what: &str) -> Result<(), EcadError> {
+    if (lo..=hi).contains(&v) {
+        Ok(())
+    } else {
+        Err(EcadError::caller(format!(
+            "{what} {v} is outside {lo}..{hi}"
+        )))
+    }
+}
+
+fn check_distinct_corners(x1: i32, y1: i32, x2: i32, y2: i32) -> Result<(), EcadError> {
+    if x1 == x2 || y1 == y2 {
+        return Err(EcadError::caller("the corners must differ in x and y"));
+    }
+    Ok(())
+}
+
+/// Checks one frame to create (§13.4), in the original's order: the four corner
+/// coordinates (±640 000 000), corners differing in x then y, the layer (1..16383,
+/// defined, allowed in `container`, unlocked), the column count (−127..127), the
+/// row count (−26..26) and the border mask (0..15).
 pub fn check_frame_args(
     layers: &Layers,
     container: FrameContainer,
-    layer: usize,
-    columns: i32,
-    rows: i32,
-    border: i32,
+    a: &FrameArgs,
 ) -> Result<u8, EcadError> {
-    if !(-127..=127).contains(&columns) {
-        return Err(EcadError::caller(format!(
-            "the column count {columns} is outside -127..127"
-        )));
+    check_coord(a.c1.x(), "x1")?;
+    check_coord(a.c1.y(), "y1")?;
+    check_coord(a.c2.x(), "x2")?;
+    check_coord(a.c2.y(), "y2")?;
+    check_distinct_corners(a.c1.x(), a.c1.y(), a.c2.x(), a.c2.y())?;
+    check_frame_layer(layers, container, a.layer)?;
+    if layers.is_locked(a.layer) {
+        return Err(EcadError::caller(format!("layer {} is locked", a.layer)));
     }
-    if !(-26..=26).contains(&rows) {
-        return Err(EcadError::caller(format!(
-            "the row count {rows} is outside -26..26"
-        )));
-    }
-    let border = u8::try_from(border)
-        .ok()
-        .filter(|b| *b <= 15)
-        .ok_or_else(|| EcadError::caller(format!("the border mask {border} is outside 0..15")))?;
-    check_frame_layer(layers, container, layer)?;
-    Ok(border)
+    check_range(a.columns, -127, 127, "the column count")?;
+    check_range(a.rows, -26, 26, "the row count")?;
+    check_range(a.border, 0, 15, "the border mask")?;
+    Ok(u8::try_from(a.border).unwrap_or(DEFAULT_FRAME_BORDER))
 }
 
 fn check_frame_layer(
@@ -347,18 +407,223 @@ fn check_frame_layer(
     container: FrameContainer,
     layer: usize,
 ) -> Result<(), EcadError> {
-    if layers.item_by_number(layer).is_none() {
-        return Err(EcadError::caller(format!("layer {layer} is not defined")));
+    if !(1..=MAX_LAYER_NUMBER).contains(&layer) {
+        return Err(EcadError::caller(format!(
+            "the layer {layer} is outside 1..{MAX_LAYER_NUMBER}"
+        )));
     }
-    if frame_layer_excluded(layer, container) {
+    if layers.item_by_number(layer).is_none() || frame_layer_excluded(layer, container) {
         return Err(EcadError::caller(format!(
             "a frame cannot be placed on layer {layer}"
         )));
     }
-    if layers.is_locked(layer) {
-        return Err(EcadError::caller(format!("layer {layer} is locked")));
-    }
     Ok(())
+}
+
+/// Checks a batch of frames (`addByPointPairs`): at least one, equal lengths, then
+/// every frame; nothing is created unless all pass. Errors on a corner name the row.
+pub fn check_frame_batch(
+    layers: &Layers,
+    container: FrameContainer,
+    points1: &[EcadPoint2D],
+    points2: &[EcadPoint2D],
+    template: FrameArgs,
+) -> Result<Vec<(FrameArgs, u8)>, EcadError> {
+    if points1.is_empty() {
+        return Err(EcadError::caller("points1: at least one item required"));
+    }
+    if points2.len() != points1.len() {
+        return Err(EcadError::caller(format!(
+            "points2 has {} items, points1 has {}",
+            points2.len(),
+            points1.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(points1.len());
+    for (i, (c1, c2)) in points1.iter().zip(points2).enumerate() {
+        let a = FrameArgs {
+            c1: *c1,
+            c2: *c2,
+            ..template
+        };
+        for (v, which) in [(c1.x(), 1), (c1.y(), 1), (c2.x(), 2), (c2.y(), 2)] {
+            if !coord_ok(v) {
+                return Err(EcadError::caller(format!(
+                    "points{which}[{i}]: the coordinate {v} is outside -640000000..640000000"
+                )));
+            }
+        }
+        if c1.x() == c2.x() || c1.y() == c2.y() {
+            return Err(EcadError::caller(format!(
+                "points1[{i}]: the corners must differ in x and y"
+            )));
+        }
+        let border = check_frame_args(layers, container, &a)?;
+        out.push((a, border));
+    }
+    Ok(out)
+}
+
+/// One change to a frame (the §13.4 setters).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameEdit {
+    /// `x1`: must stay below `x2`.
+    X1(i32),
+    /// `y1`: must stay below `y2`.
+    Y1(i32),
+    /// `x2`: must stay above `x1`.
+    X2(i32),
+    /// `y2`: must stay above `y1`.
+    Y2(i32),
+    /// `lowerLeft`: must stay strictly below-left of the upper-right corner.
+    LowerLeft(EcadPoint2D),
+    /// `upperRight`: must stay strictly above-right of the lower-left corner.
+    UpperRight(EcadPoint2D),
+    /// `setCorners(c1, c2)`: any order, stored normalised.
+    Corners(EcadPoint2D, EcadPoint2D),
+    /// `border` (0..15).
+    Border(i32),
+    /// `columns` (−127..127).
+    Columns(i32),
+    /// `rows` (−26..26).
+    Rows(i32),
+    /// `layer`.
+    Layer(usize),
+}
+
+impl Frame {
+    /// `width` = x2 − x1.
+    #[must_use]
+    pub fn width(&self) -> i64 {
+        i64::from(self.x2) - i64::from(self.x1)
+    }
+
+    /// `height` = y2 − y1.
+    #[must_use]
+    pub fn height(&self) -> i64 {
+        i64::from(self.y2) - i64::from(self.y1)
+    }
+
+    /// `editable`: false when the frame's own lock is set or its layer is locked.
+    #[must_use]
+    pub fn editable(&self, layers: &Layers) -> bool {
+        !self.locked && !layers.is_locked(self.layer)
+    }
+
+    /// Applies one setter. A locked frame or layer refuses first; then the value's
+    /// own checks; nothing changes on failure.
+    pub fn edit(
+        &mut self,
+        layers: &Layers,
+        container: FrameContainer,
+        edit: FrameEdit,
+    ) -> Result<(), EcadError> {
+        if !self.editable(layers) {
+            return Err(EcadError::caller("the frame is locked"));
+        }
+        let less = |what: &str| EcadError::caller(format!("{what} must be less than its opposite"));
+        let greater =
+            |what: &str| EcadError::caller(format!("{what} must be greater than its opposite"));
+        match edit {
+            FrameEdit::X1(v) => {
+                check_coord(v, "x1")?;
+                if v >= self.x2 {
+                    return Err(less("x1"));
+                }
+                self.x1 = v;
+            }
+            FrameEdit::Y1(v) => {
+                check_coord(v, "y1")?;
+                if v >= self.y2 {
+                    return Err(less("y1"));
+                }
+                self.y1 = v;
+            }
+            FrameEdit::X2(v) => {
+                check_coord(v, "x2")?;
+                if v <= self.x1 {
+                    return Err(greater("x2"));
+                }
+                self.x2 = v;
+            }
+            FrameEdit::Y2(v) => {
+                check_coord(v, "y2")?;
+                if v <= self.y1 {
+                    return Err(greater("y2"));
+                }
+                self.y2 = v;
+            }
+            FrameEdit::LowerLeft(p) => {
+                check_coord(p.x(), "x1")?;
+                if p.x() >= self.x2 {
+                    return Err(less("x1"));
+                }
+                check_coord(p.y(), "y1")?;
+                if p.y() >= self.y2 {
+                    return Err(less("y1"));
+                }
+                self.x1 = p.x();
+                self.y1 = p.y();
+            }
+            FrameEdit::UpperRight(p) => {
+                check_coord(p.x(), "x2")?;
+                if p.x() <= self.x1 {
+                    return Err(greater("x2"));
+                }
+                check_coord(p.y(), "y2")?;
+                if p.y() <= self.y1 {
+                    return Err(greater("y2"));
+                }
+                self.x2 = p.x();
+                self.y2 = p.y();
+            }
+            FrameEdit::Corners(c1, c2) => {
+                check_coord(c1.x(), "x1")?;
+                check_coord(c1.y(), "y1")?;
+                check_coord(c2.x(), "x2")?;
+                check_coord(c2.y(), "y2")?;
+                check_distinct_corners(c1.x(), c1.y(), c2.x(), c2.y())?;
+                self.x1 = c1.x().min(c2.x());
+                self.y1 = c1.y().min(c2.y());
+                self.x2 = c1.x().max(c2.x());
+                self.y2 = c1.y().max(c2.y());
+            }
+            FrameEdit::Border(v) => {
+                check_range(v, 0, 15, "the border mask")?;
+                self.border = u8::try_from(v).unwrap_or(self.border);
+            }
+            FrameEdit::Columns(v) => {
+                check_range(v, -127, 127, "the column count")?;
+                self.columns = v;
+            }
+            FrameEdit::Rows(v) => {
+                check_range(v, -26, 26, "the row count")?;
+                self.rows = v;
+            }
+            FrameEdit::Layer(l) => {
+                if !(1..=MAX_LAYER_NUMBER).contains(&l) {
+                    return Err(EcadError::caller(format!(
+                        "the layer {l} is outside 1..{MAX_LAYER_NUMBER}"
+                    )));
+                }
+                if l == self.layer {
+                    return Ok(());
+                }
+                if (41..=43).contains(&self.layer) {
+                    return Err(EcadError::caller(format!(
+                        "the frame must stay on layer {}",
+                        self.layer
+                    )));
+                }
+                check_frame_layer(layers, container, l)?;
+                if layers.is_locked(l) {
+                    return Err(EcadError::caller(format!("layer {l} is locked")));
+                }
+                self.layer = l;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A frame drawn on a schematic or module sheet.
@@ -397,32 +662,70 @@ fn to_symbol(p: EcadPoint2D, x: i32, y: i32, angle: f64, mirror: bool) -> EcadPo
 
 impl Schematic {
     /// `Sheet.frames.addByTwoPoints(c1, c2, layer, columns, rows, border)` (§13.4).
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_frame(
-        &mut self,
-        sheet: SheetId,
-        c1: EcadPoint2D,
-        c2: EcadPoint2D,
-        layer: usize,
-        columns: i32,
-        rows: i32,
-        border: i32,
-    ) -> Result<FrameId, EcadError> {
+    pub fn add_frame(&mut self, sheet: SheetId, args: FrameArgs) -> Result<FrameId, EcadError> {
         if self.sheet(sheet).is_none() {
             return Err(EcadError::caller("the sheet does not exist"));
         }
-        let border = check_frame_args(
-            &self.layers,
-            FrameContainer::Sheet,
-            layer,
-            columns,
-            rows,
+        let border = check_frame_args(&self.layers, FrameContainer::Sheet, &args)?;
+        let frame = Frame::new(
+            args.c1,
+            args.c2,
+            args.layer,
+            args.columns,
+            args.rows,
             border,
-        )?;
-        let frame = Frame::new(c1, c2, layer, columns, rows, border);
+        );
         let id = frame.id;
         self.frames.push(SheetFrame { sheet, frame });
         Ok(id)
+    }
+
+    /// `Sheet.frames.addByPointPairs(points1, points2, layer, columns, rows, border)`:
+    /// all or nothing.
+    pub fn add_frames(
+        &mut self,
+        sheet: SheetId,
+        points1: &[EcadPoint2D],
+        points2: &[EcadPoint2D],
+        template: FrameArgs,
+    ) -> Result<Vec<FrameId>, EcadError> {
+        if self.sheet(sheet).is_none() {
+            return Err(EcadError::caller("the sheet does not exist"));
+        }
+        let checked = check_frame_batch(
+            &self.layers,
+            FrameContainer::Sheet,
+            points1,
+            points2,
+            template,
+        )?;
+        Ok(checked
+            .into_iter()
+            .map(|(a, border)| {
+                let frame = Frame::new(a.c1, a.c2, a.layer, a.columns, a.rows, border);
+                let id = frame.id;
+                self.frames.push(SheetFrame { sheet, frame });
+                id
+            })
+            .collect())
+    }
+
+    /// The sheet frame with id `id`.
+    #[must_use]
+    pub fn frame(&self, id: FrameId) -> Option<&Frame> {
+        self.frames.iter().map(|f| &f.frame).find(|f| f.id == id)
+    }
+
+    /// Applies one Frame setter (§13.4) to sheet frame `id`.
+    pub fn edit_frame(&mut self, id: FrameId, edit: FrameEdit) -> Result<(), EcadError> {
+        let layers = &self.layers;
+        let f = self
+            .frames
+            .iter_mut()
+            .map(|f| &mut f.frame)
+            .find(|f| f.id == id)
+            .ok_or_else(|| EcadError::caller("this frame was deleted"))?;
+        f.edit(layers, FrameContainer::Sheet, edit)
     }
 
     /// The frames of sheet `sheet`, in drawing order.
@@ -563,27 +866,73 @@ impl Schematic {
 
 impl Board {
     /// `Board.frames.addByTwoPoints(c1, c2, layer, columns, rows, border)` (§13.4).
-    pub fn add_frame(
-        &mut self,
-        c1: EcadPoint2D,
-        c2: EcadPoint2D,
-        layer: usize,
-        columns: i32,
-        rows: i32,
-        border: i32,
-    ) -> Result<FrameId, EcadError> {
-        let border = check_frame_args(
-            &self.layers,
-            FrameContainer::Board,
-            layer,
-            columns,
-            rows,
+    pub fn add_frame(&mut self, args: FrameArgs) -> Result<FrameId, EcadError> {
+        let border = check_frame_args(&self.layers, FrameContainer::Board, &args)?;
+        let frame = Frame::new(
+            args.c1,
+            args.c2,
+            args.layer,
+            args.columns,
+            args.rows,
             border,
-        )?;
-        let frame = Frame::new(c1, c2, layer, columns, rows, border);
+        );
         let id = frame.id;
         self.frames.push(frame);
         Ok(id)
+    }
+
+    /// `Board.frames.addByPointPairs(...)`: all or nothing.
+    pub fn add_frames(
+        &mut self,
+        points1: &[EcadPoint2D],
+        points2: &[EcadPoint2D],
+        template: FrameArgs,
+    ) -> Result<Vec<FrameId>, EcadError> {
+        let checked = check_frame_batch(
+            &self.layers,
+            FrameContainer::Board,
+            points1,
+            points2,
+            template,
+        )?;
+        Ok(checked
+            .into_iter()
+            .map(|(a, border)| {
+                let frame = Frame::new(a.c1, a.c2, a.layer, a.columns, a.rows, border);
+                let id = frame.id;
+                self.frames.push(frame);
+                id
+            })
+            .collect())
+    }
+
+    /// Applies one Frame setter (§13.4) to board frame `id`.
+    pub fn edit_frame(&mut self, id: FrameId, edit: FrameEdit) -> Result<(), EcadError> {
+        let layers = &self.layers;
+        let f = self
+            .frames
+            .iter_mut()
+            .find(|f| f.id == id)
+            .ok_or_else(|| EcadError::caller("this frame was deleted"))?;
+        f.edit(layers, FrameContainer::Board, edit)
+    }
+
+    /// `Frame.deleteMe` on a board frame: refused while the frame is locked, then
+    /// while its layer is locked.
+    pub fn delete_frame(&mut self, id: FrameId) -> Result<(), EcadError> {
+        let f = self
+            .frames
+            .iter()
+            .find(|f| f.id == id)
+            .ok_or_else(|| EcadError::caller("this frame was deleted"))?;
+        if f.locked {
+            return Err(EcadError::caller("the frame is locked"));
+        }
+        if self.layers.is_locked(f.layer) {
+            return Err(EcadError::caller("the frame's layer is locked"));
+        }
+        self.frames.retain(|f| f.id != id);
+        Ok(())
     }
 
     /// The board's frames, in drawing order.
@@ -685,13 +1034,130 @@ mod tests {
     use crate::schematic::fixtures::place;
 
     const FAIL: NetMergePolicies = NetMergePolicies::FailOnConflictNetMergePolicy;
+
+    fn fa(
+        c1: EcadPoint2D,
+        c2: EcadPoint2D,
+        layer: usize,
+        columns: i32,
+        rows: i32,
+        border: i32,
+    ) -> FrameArgs {
+        FrameArgs {
+            c1,
+            c2,
+            layer,
+            columns,
+            rows,
+            border,
+        }
+    }
+
+    #[test]
+    fn creation_checks_run_in_order() {
+        let mut sch = Schematic::new("t.sch");
+        let s = sch.sheets()[0].id();
+        // Corners first: equal x is reported even with a bad layer and counts.
+        let e = sch
+            .add_frame(s, fa(p(5, 0), p(5, 9), 1, 999, 999, 99))
+            .unwrap_err();
+        assert!(e.text().contains("differ"), "{}", e.text());
+        let e = sch
+            .add_frame(s, fa(p(0, 0), p(640_000_001, 9), 97, 8, 5, 15))
+            .unwrap_err();
+        assert!(e.text().contains("x2"), "{}", e.text());
+        // Then the layer, before the counts.
+        let e = sch
+            .add_frame(s, fa(p(0, 0), p(9, 9), 0, 999, 5, 15))
+            .unwrap_err();
+        assert!(e.text().contains("layer"), "{}", e.text());
+        let e = sch
+            .add_frame(s, fa(p(0, 0), p(9, 9), 97, 999, 999, 15))
+            .unwrap_err();
+        assert!(e.text().contains("column"), "{}", e.text());
+        assert!(frame_layer_excluded(300, FrameContainer::Symbol));
+        assert!(!frame_layer_excluded(300, FrameContainer::Sheet));
+        assert_eq!(
+            FrameArgs::new(p(0, 0), p(1, 1), 97),
+            fa(p(0, 0), p(1, 1), 97, 8, 5, 15)
+        );
+    }
+
+    #[test]
+    fn batches_are_all_or_nothing() {
+        let mut sch = Schematic::new("t.sch");
+        let s = sch.sheets()[0].id();
+        let t = FrameArgs::new(p(0, 0), p(0, 0), 97);
+        assert!(sch.add_frames(s, &[], &[], t).is_err());
+        assert!(sch.add_frames(s, &[p(0, 0)], &[], t).is_err());
+        let e = sch
+            .add_frames(s, &[p(0, 0), p(3, 3)], &[p(9, 9), p(3, 8)], t)
+            .unwrap_err();
+        assert!(e.text().starts_with("points1[1]"), "{}", e.text());
+        assert!(sch.sheet_frames(s).is_empty());
+        let ids = sch
+            .add_frames(s, &[p(0, 0), p(9, 9)], &[p(5, 5), p(1, 1)], t)
+            .unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(sch.frame(ids[1]).unwrap().lower_left(), p(1, 1));
+    }
+
+    #[test]
+    fn setters_keep_corner_order_and_respect_locks() {
+        let mut sch = Schematic::new("t.sch");
+        let s = sch.sheets()[0].id();
+        let id = sch
+            .add_frame(s, fa(p(0, 0), p(100, 50), 97, 8, 5, 15))
+            .unwrap();
+        assert_eq!(
+            (
+                sch.frame(id).unwrap().width(),
+                sch.frame(id).unwrap().height()
+            ),
+            (100, 50)
+        );
+        assert!(sch.edit_frame(id, FrameEdit::X1(100)).is_err());
+        assert!(sch.edit_frame(id, FrameEdit::Y2(0)).is_err());
+        sch.edit_frame(id, FrameEdit::X1(99)).unwrap();
+        // A two-axis change with one bad axis changes nothing.
+        assert!(sch.edit_frame(id, FrameEdit::LowerLeft(p(10, 60))).is_err());
+        assert_eq!(sch.frame(id).unwrap().lower_left(), p(99, 0));
+        sch.edit_frame(id, FrameEdit::UpperRight(p(200, 70)))
+            .unwrap();
+        sch.edit_frame(id, FrameEdit::Corners(p(30, 40), p(10, 20)))
+            .unwrap();
+        assert_eq!(sch.frame(id).unwrap().upper_right(), p(30, 40));
+        assert!(
+            sch.edit_frame(id, FrameEdit::Corners(p(1, 1), p(1, 5)))
+                .is_err()
+        );
+        assert!(sch.edit_frame(id, FrameEdit::Border(16)).is_err());
+        sch.edit_frame(id, FrameEdit::Columns(-127)).unwrap();
+        assert!(sch.edit_frame(id, FrameEdit::Rows(-27)).is_err());
+        assert!(sch.edit_frame(id, FrameEdit::Layer(41)).is_err());
+        sch.edit_frame(id, FrameEdit::Layer(97)).unwrap();
+        sch.layers_mut().item_by_number_mut(97).unwrap().set_locked(true);
+        assert!(!sch.frame(id).unwrap().editable(sch.layers()));
+        let e = sch.edit_frame(id, FrameEdit::Rows(3)).unwrap_err();
+        assert_eq!(e.text(), "the frame is locked");
+        let e = sch.delete_frame(id).unwrap_err();
+        assert!(e.text().contains("layer"), "{}", e.text());
+        let mut b = Board::new("b.brd");
+        let bf = b.add_frame(FrameArgs::new(p(0, 0), p(9, 9), 48)).unwrap();
+        b.edit_frame(bf, FrameEdit::Layer(49)).unwrap();
+        b.delete_frame(bf).unwrap();
+        assert!(b.edit_frame(bf, FrameEdit::Rows(1)).is_err());
+    }
     const HV: BendStyles = BendStyles::HorizontalThenVerticalBendStyle;
 
     fn sheet_with_frame(columns: i32, rows: i32) -> (Schematic, SheetId) {
         let mut sch = Schematic::new("t.sch");
         let s = sch.sheets()[0].id();
-        sch.add_frame(s, p(10_438_400, 7_438_400), p(0, 0), 97, columns, rows, 15)
-            .unwrap();
+        sch.add_frame(
+            s,
+            fa(p(10_438_400, 7_438_400), p(0, 0), 97, columns, rows, 15),
+        )
+        .unwrap();
         (sch, s)
     }
 
@@ -782,7 +1248,7 @@ mod tests {
             Some(("1".to_owned(), "E".to_owned()))
         );
         // A frame on the sheet wins over symbol frames.
-        sch.add_frame(s, p(0, 0), p(10_438_400, 7_438_400), 97, -8, 5, 15)
+        sch.add_frame(s, fa(p(0, 0), p(10_438_400, 7_438_400), 97, -8, 5, 15))
             .unwrap();
         assert_eq!(
             sch.instance_cell(inst),
@@ -795,13 +1261,13 @@ mod tests {
         let mut sch = Schematic::new("t.sch");
         let s = sch.sheets()[0].id();
         let c = (p(0, 0), p(100, 100));
-        assert!(sch.add_frame(s, c.0, c.1, 97, 128, 5, 15).is_err());
-        assert!(sch.add_frame(s, c.0, c.1, 97, -127, -26, 0).is_ok());
-        assert!(sch.add_frame(s, c.0, c.1, 97, 8, 27, 15).is_err());
-        assert!(sch.add_frame(s, c.0, c.1, 97, 8, 5, 16).is_err());
-        assert!(sch.add_frame(s, c.0, c.1, 97, 8, 5, -1).is_err());
+        assert!(sch.add_frame(s, fa(c.0, c.1, 97, 128, 5, 15)).is_err());
+        assert!(sch.add_frame(s, fa(c.0, c.1, 97, -127, -26, 0)).is_ok());
+        assert!(sch.add_frame(s, fa(c.0, c.1, 97, 8, 27, 15)).is_err());
+        assert!(sch.add_frame(s, fa(c.0, c.1, 97, 8, 5, 16)).is_err());
+        assert!(sch.add_frame(s, fa(c.0, c.1, 97, 8, 5, -1)).is_err());
         assert!(
-            sch.add_frame(s, c.0, c.1, 1, 8, 5, 15).is_err(),
+            sch.add_frame(s, fa(c.0, c.1, 1, 8, 5, 15)).is_err(),
             "not defined on a sheet"
         );
         assert!(frame_layer_excluded(41, FrameContainer::Sheet));
@@ -809,9 +1275,9 @@ mod tests {
         assert!(frame_layer_excluded(16, FrameContainer::Symbol));
         assert!(!frame_layer_excluded(48, FrameContainer::Board));
         let mut b = Board::new("b.brd");
-        assert!(b.add_frame(c.0, c.1, 41, 8, 5, 15).is_err());
+        assert!(b.add_frame(fa(c.0, c.1, 41, 8, 5, 15)).is_err());
         let id = b
-            .add_frame(p(0, 0), p(10_438_400, 7_438_400), 48, 8, 5, 15)
+            .add_frame(fa(p(0, 0), p(10_438_400, 7_438_400), 48, 8, 5, 15))
             .unwrap();
         assert_eq!(b.frames()[0].id(), id);
         let e = b
