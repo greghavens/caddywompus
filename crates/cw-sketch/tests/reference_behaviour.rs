@@ -1,12 +1,6 @@
-//! Choices the crate makes where Fusion's behaviour is still open (see `UNCERTAIN.md`). Each
-//! test pins the current choice and is ignored until a differential run against Fusion
-//! confirms it; the choices with direct evidence (items 3, 4, 6, 11, 12, 14, 15, 16, 17, 18)
-//! are active regressions here.
-//!
-//! Three choices are pinned by ignored unit tests inside the crate instead, because the public
-//! API cannot construct them: the spline-mirror auxiliary-point rule (item 5, `sketch.rs`),
-//! the spline-split divergence (item 7, `sketch.rs`) and the spline-trim divergence
-//! (item 13, `sketch.rs`).
+//! The sketch creators and edits checked through the public API against the reference
+//! behaviour: precision, midpoint and arc-end rules, mirror, split, trim, fillet, blend and
+//! the creators' rejections.
 
 use cw_math::{Matrix4, Point3, Vector3};
 use cw_sketch::creators::{PolygonInput, SplinePointArg};
@@ -134,7 +128,7 @@ fn is2d_epsilon() {
     assert!(curve_of(&s, tilted).is2d());
 }
 
-/// The midpoint constraint target is checked (U-39 resolved): the outcome depends on whether
+/// The midpoint constraint target: the outcome depends on whether
 /// the midPoint input is a SketchPoint. Raw input → Fusion makes a point at the line's middle
 /// and constrains it to the new line; a SketchPoint input → Fusion constrains the caller's
 /// point. Both branches create a MidPoint constraint; the crate matches.
@@ -789,9 +783,9 @@ fn mirror_symmetry_attaches_to_curves() {
 }
 
 /// Fusion's per-check mirror failures (§6.6). Every check fails with code 3 and an empty
-/// result (checked 2026-12-21). Fusion validates the entries in input order before resolving
-/// the axis, so a simultaneous entry-and-axis fault reports the entry error. The messages are
-/// the crate's own wording.
+/// result. Fusion validates the entries in input order before resolving the axis, so a
+/// simultaneous entry-and-axis fault reports the entry error. The messages are the crate's
+/// own wording.
 #[test]
 fn mirror_check_codes_and_messages() {
     let mut s = sketch();
@@ -890,8 +884,8 @@ fn mirror_check_codes_and_messages() {
     assert_eq!(s.entity_count(), 7); // origin + line + axis, each with its points
 }
 
-/// The point-resolution checks are code-2 internal failures, one key per creator argument
-/// (checked 2026-12-21). Drive the real creator path: a handle naming a deleted point does not
+/// The point-resolution checks are code-2 internal failures, one key per creator argument.
+/// Drive the real creator path: a handle naming a deleted point does not
 /// resolve, and the creator fails code 2 naming the argument that did not resolve.
 #[test]
 fn point_check_keys() {
@@ -949,7 +943,7 @@ fn point_check_keys() {
     assert_eq!(s.entity_count(), before);
 }
 
-/// The polygon duplicate error is checked (item 14): Fusion refuses to add a polygon
+/// The polygon duplicate error: Fusion refuses to add a polygon
 /// constraint identical to one already present, and the add fails code 3 with a message
 /// naming the duplicate constraint (the crate's own wording). The failed add leaves nothing
 /// behind (the fixture leaves one polygon), so the crate aborts before pushing entities.
@@ -994,11 +988,10 @@ fn polygon_duplicate_constraint_error() {
     assert_eq!(s.constraints().len(), constraints_after_first + 1);
 }
 
-/// The conic rho failure is checked (item 16): Fusion rejects `rho <= 0.0 || 1.0 <= rho` with
+/// The conic rho failure: Fusion rejects `rho <= 0.0 || 1.0 <= rho` with
 /// code 3 — the strict open interval (0, 1). The crate's `InvalidArgument("rhoValue")` fails
 /// with the same code. The crate additionally rejects non-finite rho: the reference's two
-/// comparisons are both false for NaN, so the reference lets NaN through (crate hardening,
-/// registered in item 16).
+/// comparisons are both false for NaN, so the reference lets NaN through (crate hardening).
 #[test]
 fn conic_rho_boundaries() {
     let mut s = sketch();
@@ -1018,7 +1011,7 @@ fn conic_rho_boundaries() {
     }
 }
 
-/// The fitted-spline creator is checked (item 15): the reference's API takes no degree (it
+/// The fitted-spline creator: the reference's API takes no degree (it
 /// takes only the fitPoints collection) and checks the collection count before examining the
 /// entries — fewer than two items fail code 3 without inspecting them, and a null/invalid
 /// entry in a collection of two or more fails code 3 with a per-entry error. The crate
@@ -1066,10 +1059,9 @@ fn fitted_spline_length_and_entry_errors() {
 }
 
 /// §22.1 fixture: fillet AB,BD with hints A,D and radius 0.2 trims at (4.8,1) and (5,1.2),
-/// and adds two tangency constraints (U-42 resolved for the tested pairs). The crate matches:
-/// each input keeps its hint-side endpoint and its corner-side endpoint is replaced by the
-/// tangency point, the arc sits at the inner offset centre, and one Tangent constraint per
-/// input is recorded (the reference submits point-on-curve type-1 pairs instead).
+/// and adds two tangency constraints: each input keeps its hint-side endpoint and its
+/// corner-side endpoint is replaced by the tangency point, the arc sits at the inner offset
+/// centre, and one Tangent constraint per input is recorded.
 #[test]
 fn fillet_line_line_trim_and_tangents() {
     let mut s = sketch();
@@ -1117,8 +1109,8 @@ fn fillet_line_line_trim_and_tangents() {
     assert_eq!(tangents, vec![(arc, ab), (arc, bd)]);
 }
 
-/// Blend-curve validation and construction. The reference facts are settled
-/// (item 18): the blend is a constrained spline (`SketchFittedSpline` at the API level), not
+/// Blend-curve validation and construction. The blend is a constrained spline
+/// (`SketchFittedSpline` at the API level), not
 /// a tangent arc; Fusion adds one continuity constraint per end (tangent under G1,
 /// curvature under G2) and no trims; every failure is code 3 — a null curve or point, the
 /// same curve twice, a foreign curve, a closed curve, an uncomputable blend. The validation
