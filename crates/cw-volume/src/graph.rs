@@ -2,11 +2,16 @@
 //! `GraphConnector` and the `canEvaluateGraph` recursive input check.
 //!
 //! A graph holds nodes (instances of the registry node types) and connectors (links between
-//! pins). Each model has two graphs: the primary graph (built-in output node types 0–5) and
-//! the cell graph (types 6–7). The built-in output nodes are instances of the hidden channel
-//! node types (scalar, vector or colour by the channel's value type); channel nodes have no
-//! `name` property, so their name is empty and cannot be set, and they have no properties.
-//! Output nodes cannot be added or deleted.
+//! pins). Each model has two graphs: the primary graph (eight channel nodes: output node
+//! types 0–5 plus the surface-pattern suppression and cell-mapping channels) and the cell
+//! graph (three: types 6–7 plus the surface-pattern cell shape). The channel nodes are
+//! instances of the hidden channel node types (scalar, vector or colour by the channel's value
+//! type); they have no `name` property, so their name is empty and cannot be set, and they
+//! have no properties. They are listed with the other nodes and can be deleted like them.
+//!
+//! The primary graph derives the model type from its density channels; the level-set terms a
+//! model evaluates are stored and follow that type after each successful edit (see
+//! [`Graph::derived_model_type`]).
 //!
 //! Edit flow: every mutating method checks the shared edit preconditions (code 3) and the
 //! argument checks, then runs an undoable request (modelled in [`crate::requests`]).
@@ -16,7 +21,7 @@
 //! 6/9/10/11/8 are reported as code 3 carrying the request's status text.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use crate::error::VolumeError;
 use crate::eval::{self, FalloffShape, SmoothKind};
@@ -186,7 +191,8 @@ pub struct GraphNode {
     inputs: Vec<GraphNodePin>,
     outputs: Vec<GraphNodePin>,
     properties: NodeProperties,
-    output_type: Option<GraphOutputNodeTypes>,
+    channel: Option<Channel>,
+    node_uuid: u128,
     graph_type: GraphTypes,
 }
 
@@ -198,7 +204,7 @@ impl GraphNode {
         id: NodeId,
         name: &str,
         desc: &crate::registry::NodeDescription,
-        output_type: Option<GraphOutputNodeTypes>,
+        channel: Option<Channel>,
         graph_type: GraphTypes,
     ) -> Self {
         let inputs = desc
@@ -245,7 +251,8 @@ impl GraphNode {
             inputs,
             outputs,
             properties,
-            output_type,
+            channel,
+            node_uuid: random_node_uuid(),
             graph_type,
         }
     }
@@ -350,16 +357,18 @@ impl GraphNode {
         &mut self.properties
     }
 
-    /// Whether this node is a built-in output node.
+    /// Whether this node is one of the graph's built-in channel nodes (the surface-pattern
+    /// channels included).
     #[must_use]
     pub fn is_output_node(&self) -> bool {
-        self.output_type.is_some()
+        self.channel.is_some()
     }
 
-    /// The built-in output type of this node, if it is a built-in output node.
+    /// The `outputNode` type of this node, if it is a built-in channel node an ordinal
+    /// reaches (none for the surface-pattern channels).
     #[must_use]
     pub fn output_type(&self) -> Option<GraphOutputNodeTypes> {
-        self.output_type
+        self.channel.and_then(Channel::output_type)
     }
 
     /// The stored value of a property, by name.
@@ -473,14 +482,121 @@ impl GraphNode {
     }
 }
 
-/// The hidden channel node type each built-in output type is an instance of: density, shape
-/// and SDF channels are scalar, colour is colour, coordinate channels are vector.
-fn channel_node_type_for(output_type: GraphOutputNodeTypes) -> &'static str {
-    match output_type.value_type() {
-        PinValueType::Scalar => "ScalarChannel",
-        PinValueType::Vector => "VectorChannel",
-        PinValueType::Color => "ColorChannel",
+/// The channel a built-in channel node carries. Besides the eight channels reachable through
+/// `outputNode`, the primary graph carries a surface-pattern suppression channel and a
+/// surface-pattern cell-mapping channel and the cell graph a surface-pattern cell-shape
+/// channel; no ordinal reaches those three.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Channel {
+    /// One of the channels `outputNode` reaches.
+    Output(GraphOutputNodeTypes),
+    /// The surface-pattern suppression channel (scalar, primary graph).
+    SurfacePatternSuppression,
+    /// The surface-pattern cell-mapping channel (vector, primary graph).
+    SurfacePatternCellMapping,
+    /// The surface-pattern cell-shape channel (scalar, cell graph).
+    SurfacePatternCellShape,
+}
+
+impl Channel {
+    /// The channels of a graph, in creation order.
+    fn of_graph(graph_type: GraphTypes) -> &'static [Channel] {
+        use GraphOutputNodeTypes as O;
+        match graph_type {
+            GraphTypes::Primary => &[
+                Channel::Output(O::BoundarySdf),
+                Channel::Output(O::Color),
+                Channel::Output(O::LatticeDensity),
+                Channel::Output(O::LatticeCoordinates),
+                Channel::Output(O::TextureDensity),
+                Channel::Output(O::TextureCoordinates),
+                Channel::SurfacePatternSuppression,
+                Channel::SurfacePatternCellMapping,
+            ],
+            GraphTypes::Cell => &[
+                Channel::Output(O::CellLatticeShape),
+                Channel::Output(O::CellTextureShape),
+                Channel::SurfacePatternCellShape,
+            ],
+        }
     }
+
+    /// The hidden channel node type the channel node is an instance of: density, shape,
+    /// suppression and SDF channels are scalar, colour is colour, mapping channels are vector.
+    fn node_type(self) -> &'static str {
+        let value_type = match self {
+            Channel::Output(o) => o.value_type(),
+            Channel::SurfacePatternSuppression | Channel::SurfacePatternCellShape => {
+                PinValueType::Scalar
+            }
+            Channel::SurfacePatternCellMapping => PinValueType::Vector,
+        };
+        match value_type {
+            PinValueType::Scalar => "ScalarChannel",
+            PinValueType::Vector => "VectorChannel",
+            PinValueType::Color => "ColorChannel",
+        }
+    }
+
+    /// The `outputNode` type of the channel, if an ordinal reaches it.
+    fn output_type(self) -> Option<GraphOutputNodeTypes> {
+        match self {
+            Channel::Output(o) => Some(o),
+            _ => None,
+        }
+    }
+}
+
+/// The level-set terms a model evaluates and the model type its primary graph currently
+/// derives, shared by the two graphs of one model. The terms are stored: after each successful
+/// `deleteMe`, `connect` and `disconnect` in either graph they follow the derived type (type 1
+/// lattice only, type 2 texture only, type 3 both) and type 0 leaves them unchanged.
+#[derive(Debug, Default)]
+pub(crate) struct LevelSetTerms {
+    lattice: AtomicBool,
+    texture: AtomicBool,
+    primary_type: AtomicU8,
+}
+
+impl LevelSetTerms {
+    /// Terms set directly (by the model feature's compute, or a test model).
+    pub(crate) fn set(&self, lattice: bool, texture: bool) {
+        self.lattice.store(lattice, Ordering::Relaxed);
+        self.texture.store(texture, Ordering::Relaxed);
+    }
+
+    /// The (lattice, texture) terms.
+    pub(crate) fn get(&self) -> (bool, bool) {
+        (
+            self.lattice.load(Ordering::Relaxed),
+            self.texture.load(Ordering::Relaxed),
+        )
+    }
+
+    /// The terms follow the primary graph's derived type unless it is type 0.
+    fn sync(&self) {
+        match self.primary_type.load(Ordering::Relaxed) {
+            1 => self.set(true, false),
+            2 => self.set(false, true),
+            3 => self.set(true, true),
+            _ => {}
+        }
+    }
+}
+
+/// A fresh random node UUID. Nodes are kept in UUID order, so the order `GraphNodes` lists
+/// them in is unpredictable and differs per model.
+fn random_node_uuid() -> u128 {
+    use std::hash::{BuildHasher, Hasher};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let state = std::collections::hash_map::RandomState::new();
+    let mut words = [0u64; 2];
+    for word in &mut words {
+        let mut hasher = state.build_hasher();
+        hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+        *word = hasher.finish();
+    }
+    (u128::from(words[0]) << 64) | u128::from(words[1])
 }
 
 /// An evaluated node graph (`Graph`): the primary or cell graph of a volumetric model.
@@ -492,19 +608,25 @@ pub struct Graph {
     connectors: Vec<GraphConnector>,
     next_id: NodeId,
     log: RequestLog,
+    terms: Arc<LevelSetTerms>,
 }
 
 impl Graph {
-    /// Builds a graph with its built-in output nodes: the primary graph has output types
-    /// 0–5 and the cell graph types 6–7. Output nodes cannot be added or
-    /// deleted.
+    /// Builds a graph with its built-in channel nodes: the primary graph has eight (the six
+    /// `outputNode` ordinals 0–5 reach plus the two surface-pattern channels), the cell graph
+    /// three (lattice and texture cell shape plus the surface-pattern cell shape). Channel
+    /// nodes can be deleted like any other node.
     #[must_use]
     pub fn new(graph_type: GraphTypes) -> Self {
-        Self::for_model(fresh_model_id(), graph_type)
+        Self::for_model(fresh_model_id(), graph_type, Arc::default())
     }
 
-    /// Builds one of the graphs of the model `model`.
-    pub(crate) fn for_model(model: ModelId, graph_type: GraphTypes) -> Self {
+    /// Builds one of the graphs of the model `model`, sharing the model's level-set terms.
+    pub(crate) fn for_model(
+        model: ModelId,
+        graph_type: GraphTypes,
+        terms: Arc<LevelSetTerms>,
+    ) -> Self {
         let mut graph = Self {
             model,
             graph_type,
@@ -512,38 +634,61 @@ impl Graph {
             connectors: Vec::new(),
             next_id: 1,
             log: RequestLog::new(),
+            terms,
         };
         let registry = NodeRegistry::standard();
-        let output_types: &[GraphOutputNodeTypes] = match graph_type {
-            GraphTypes::Primary => &[
-                GraphOutputNodeTypes::BoundarySdf,
-                GraphOutputNodeTypes::LatticeDensity,
-                GraphOutputNodeTypes::Color,
-                GraphOutputNodeTypes::LatticeCoordinates,
-                GraphOutputNodeTypes::TextureDensity,
-                GraphOutputNodeTypes::TextureCoordinates,
-            ],
-            GraphTypes::Cell => &[
-                GraphOutputNodeTypes::CellLatticeShape,
-                GraphOutputNodeTypes::CellTextureShape,
-            ],
-        };
-        for &output_type in output_types {
+        for &channel in Channel::of_graph(graph_type) {
             let desc = registry
-                .get(channel_node_type_for(output_type))
+                .get(channel.node_type())
                 .expect("the channel node types are in the registry");
-            let node = GraphNode::new(
-                model,
-                graph.next_id,
-                "",
-                desc,
-                Some(output_type),
-                graph_type,
-            );
+            let node = GraphNode::new(model, graph.next_id, "", desc, Some(channel), graph_type);
             graph.next_id += 1;
-            graph.nodes.push(node);
+            graph.insert_node(node);
         }
+        graph.publish_type();
         graph
+    }
+
+    /// Inserts a node at its place in UUID order.
+    fn insert_node(&mut self, node: GraphNode) {
+        let pos = self.nodes.partition_point(|n| n.node_uuid < node.node_uuid);
+        self.nodes.insert(pos, node);
+    }
+
+    /// The model type the primary graph derives: whether the lattice density channel node
+    /// and the texture density channel node exist with an incoming connector (type 1 lattice
+    /// only, 2 texture only, 3 both, 0 neither). A cell graph derives type 0.
+    #[must_use]
+    pub fn derived_model_type(&self) -> VolFieldModelType {
+        let fed = |output: GraphOutputNodeTypes| {
+            self.output_node(output)
+                .is_some_and(|n| self.connectors.iter().any(|c| c.target.node == n.id))
+        };
+        match (
+            fed(GraphOutputNodeTypes::LatticeDensity),
+            fed(GraphOutputNodeTypes::TextureDensity),
+        ) {
+            (true, false) => VolFieldModelType::Lattice,
+            (false, true) => VolFieldModelType::Textured,
+            (true, true) => VolFieldModelType::TexturedLattice,
+            (false, false) => VolFieldModelType::Empty,
+        }
+    }
+
+    /// Records the primary graph's derived type in the shared terms.
+    fn publish_type(&self) {
+        if self.graph_type == GraphTypes::Primary {
+            self.terms
+                .primary_type
+                .store(self.derived_model_type() as u8, Ordering::Relaxed);
+        }
+    }
+
+    /// After a successful `deleteMe`, `connect` or `disconnect`: the derived type is
+    /// published and the level-set terms follow it.
+    fn after_edit(&self) {
+        self.publish_type();
+        self.terms.sync();
     }
 
     /// `graphType`.
@@ -583,7 +728,8 @@ impl Graph {
     }
 
     /// `GraphNodes.item(index)`: indexes are unordered and unstable — any graph change may
-    /// re-index (the local model indexes the node vector, so deletion re-indexes).
+    /// re-index. Nodes are listed in the order of their random node UUIDs, so channel and
+    /// added nodes interleave unpredictably and the order differs per model.
     #[must_use]
     pub fn node_at(&self, index: usize) -> Option<&GraphNode> {
         self.nodes.get(index)
@@ -613,27 +759,31 @@ impl Graph {
         self.nodes.iter().find(|n| n.name() == name)
     }
 
-    /// The built-in output node of a channel, or null if this graph does not have it (the
-    /// primary graph has types 0–5, the cell graph types 6–7).
+    /// The built-in channel node of an output type, or null if this graph does not have it
+    /// (it belongs to the other graph, or it was deleted).
     #[must_use]
     pub fn output_node(&self, output_type: GraphOutputNodeTypes) -> Option<&GraphNode> {
         self.nodes
             .iter()
-            .find(|n| n.output_type == Some(output_type))
+            .find(|n| n.channel == Some(Channel::Output(output_type)))
     }
 
     /// `outputNode(ordinal)`: the primary graph maps 0–5 to its six channels; the cell graph
     /// maps 1 and 6 to the lattice cell shape and 4 and 7 to the texture cell shape. Any other
-    /// ordinal gives null with no error.
-    #[must_use]
-    pub fn output_node_by_ordinal(&self, ordinal: i64) -> Option<&GraphNode> {
+    /// ordinal gives null with no error; an ordinal whose channel node was deleted fails with
+    /// code 2.
+    pub fn output_node_by_ordinal(&self, ordinal: i64) -> Result<Option<&GraphNode>, VolumeError> {
         let output_type = match (self.graph_type, ordinal) {
-            (GraphTypes::Primary, 0..=5) => GraphOutputNodeTypes::from_u8(ordinal as u8)?,
+            (GraphTypes::Primary, 0..=5) => {
+                GraphOutputNodeTypes::from_u8(ordinal as u8).expect("ordinals 0-5 are output types")
+            }
             (GraphTypes::Cell, 1 | 6) => GraphOutputNodeTypes::CellLatticeShape,
             (GraphTypes::Cell, 4 | 7) => GraphOutputNodeTypes::CellTextureShape,
-            _ => return None,
+            _ => return Ok(None),
         };
         self.output_node(output_type)
+            .map(Some)
+            .ok_or(VolumeError::Internal("the channel node no longer exists"))
     }
 
     /// `allPossibleNodeTypes`: the type ids offered for `GraphNodes.add`, in name-table order
@@ -723,7 +873,7 @@ impl Graph {
             .ok_or_else(|| VolumeError::UnknownNodeType(node_type.to_owned()))?;
         let node = GraphNode::new(self.model, self.next_id, name, desc, None, self.graph_type);
         self.next_id += 1;
-        self.nodes.push(node.clone());
+        self.insert_node(node.clone());
         Ok(node)
     }
 
@@ -738,6 +888,7 @@ impl Graph {
         }
         self.log.push(GraphRequest::DeleteNode { node: id });
         self.remove_node_internal(id);
+        self.after_edit();
         Ok(())
     }
 
@@ -750,7 +901,51 @@ impl Graph {
         self.connectors
             .retain(|c| c.source.node != id && c.target.node != id);
         self.nodes.remove(pos).kill();
+        self.publish_type();
         true
+    }
+
+    /// Adds a node as part of a model update (no edit preconditions, no request, no name
+    /// check). `None` for a type the registry does not have.
+    pub(crate) fn add_node_internal(&mut self, name: &str, node_type: &str) -> Option<NodeId> {
+        let registry = NodeRegistry::standard();
+        let desc = registry.get(node_type)?;
+        let id = self.next_id;
+        let node = GraphNode::new(self.model, id, name, desc, None, self.graph_type);
+        self.next_id += 1;
+        self.insert_node(node);
+        Some(id)
+    }
+
+    /// Connects output 0 of `source` to input 0 of `target` as part of a model update,
+    /// replacing the input's existing connector.
+    pub(crate) fn connect_internal(&mut self, source: NodeId, target: NodeId) {
+        let source = self.pin_handle(source, false, 0);
+        let target = self.pin_handle(target, true, 0);
+        self.connectors.retain(|c| c.target != target);
+        self.connectors.push(GraphConnector { source, target });
+        self.publish_type();
+    }
+
+    /// Removes, as part of a model update, every node upstream of the given channel node
+    /// (the channel node itself stays). Nothing happens when the channel node is missing.
+    pub(crate) fn clear_upstream(&mut self, output_type: GraphOutputNodeTypes) {
+        let Some(start) = self.output_node(output_type).map(|n| n.id) else {
+            return;
+        };
+        let mut upstream = Vec::new();
+        let mut stack = vec![start];
+        while let Some(current) = stack.pop() {
+            for c in &self.connectors {
+                if c.target.node == current && !upstream.contains(&c.source.node) {
+                    upstream.push(c.source.node);
+                    stack.push(c.source.node);
+                }
+            }
+        }
+        for id in upstream {
+            self.remove_node_internal(id);
+        }
     }
 
     /// The checks `connect` and `disconnect` share, in order after the edit preconditions:
@@ -798,6 +993,7 @@ impl Graph {
             return Err(err);
         }
         self.connectors.push(GraphConnector { source, target });
+        self.after_edit();
         Ok(())
     }
 
@@ -819,6 +1015,7 @@ impl Graph {
         {
             Some(pos) => {
                 self.connectors.remove(pos);
+                self.after_edit();
                 Ok(())
             }
             None => Err(VolumeError::NoConnector),
@@ -940,7 +1137,9 @@ impl Graph {
     /// depends on the model type: for a lattice model (type 1) only the lattice density,
     /// lattice cell-mapping and lattice cell-shape channels, for a textured model (type 2)
     /// only the texture density, cell-mapping and cell-shape channels, and for a textured
-    /// lattice model (type 3) every channel node. No check requires a channel to be present,
+    /// lattice model (type 3) every channel node, the surface-pattern channels included. For
+    /// type 0 it is false as soon as the graph has a channel node. No check requires a channel
+    /// to be present,
     /// so a graph with no checked channel node is true.
     #[must_use]
     pub fn can_evaluate_graph(
@@ -949,16 +1148,19 @@ impl Graph {
         env: &ReferenceEnv<'_>,
     ) -> bool {
         use GraphOutputNodeTypes as O;
+        if model_type == VolFieldModelType::Empty {
+            return !self.nodes.iter().any(is_channel_node);
+        }
         let checked = |node: &GraphNode| match model_type {
             VolFieldModelType::Lattice => matches!(
-                node.output_type,
+                node.output_type(),
                 Some(O::LatticeDensity | O::LatticeCoordinates | O::CellLatticeShape)
             ),
             VolFieldModelType::Textured => matches!(
-                node.output_type,
+                node.output_type(),
                 Some(O::TextureDensity | O::TextureCoordinates | O::CellTextureShape)
             ),
-            VolFieldModelType::TexturedLattice => true,
+            VolFieldModelType::TexturedLattice | VolFieldModelType::Empty => true,
         };
         self.nodes
             .iter()
@@ -1012,9 +1214,21 @@ mod tests {
     #[test]
     fn built_in_output_nodes_per_graph() {
         let primary = primary();
-        // The primary graph has output types 0–5, the cell graph types 6–7.
-        assert_eq!(primary.node_count(), 6);
-        assert_eq!(cell().node_count(), 2);
+        // The primary graph has output types 0–5 plus the two surface-pattern channels, the
+        // cell graph types 6–7 plus the surface-pattern cell shape.
+        assert_eq!(primary.node_count(), 8);
+        assert_eq!(cell().node_count(), 3);
+        let unreachable = |g: &Graph| {
+            g.nodes()
+                .iter()
+                .filter(|n| n.is_output_node() && n.output_type().is_none())
+                .map(|n| n.node_type().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut surface = unreachable(&primary);
+        surface.sort_unstable();
+        assert_eq!(surface, ["ScalarChannel", "VectorChannel"]);
+        assert_eq!(unreachable(&cell()), ["ScalarChannel"]);
         for ty in 0..=5u8 {
             let ty = GraphOutputNodeTypes::from_u8(ty).unwrap();
             assert!(primary.output_node(ty).is_some());
@@ -1048,7 +1262,7 @@ mod tests {
         assert_eq!(density.input_pins()[0].name(), "channel_value");
         assert!(density.output_pins().is_empty());
         // asArray() lists every node, output nodes included.
-        assert_eq!(primary.nodes().len(), 6);
+        assert_eq!(primary.nodes().len(), 8);
     }
 
     #[test]
@@ -1060,7 +1274,7 @@ mod tests {
             .unwrap();
         assert_eq!(node.name(), "sphere");
         assert_eq!(node.node_type(), "SphereSDF");
-        assert_eq!(graph.node_count(), 7); // six output nodes plus the new one
+        assert_eq!(graph.node_count(), 9); // eight channel nodes plus the new one
         assert!(graph.node_by_name("sphere").is_some());
         // The request ran and is logged.
         assert_eq!(graph.request_log().count(), 1);
@@ -1105,7 +1319,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(err, VolumeError::UnknownNodeType("spheresdf".to_owned()));
         // The graph is unchanged by the refusals.
-        assert_eq!(graph.node_count(), 7);
+        assert_eq!(graph.node_count(), 9);
     }
 
     #[test]
@@ -1144,13 +1358,16 @@ mod tests {
         // The setter performs no duplicate-name check, no precondition check and opens no
         // request: renaming onto an existing name succeeds even with a blocked context.
         assert!(graph.node_by_id_mut(a.id()).unwrap().set_name("second"));
-        assert_eq!(graph.node_count(), 8);
+        assert_eq!(graph.node_count(), 10);
         assert_eq!(graph.request_log().count(), 2); // no request for the rename
-        // itemByName returns the first in node order.
-        assert_eq!(
-            graph.node_by_name("second").unwrap().node_type(),
-            "SphereSDF"
-        );
+        // itemByName returns the first in node order (the order of the random node UUIDs).
+        let first = graph
+            .nodes()
+            .iter()
+            .find(|n| n.name() == "second")
+            .unwrap()
+            .id();
+        assert_eq!(graph.node_by_name("second").unwrap().id(), first);
     }
 
     #[test]
@@ -1171,11 +1388,11 @@ mod tests {
         assert_eq!(graph.connectors().len(), 1);
         // Deleting the sphere removes its connections too.
         graph.delete_node(sphere.id(), &ctx).unwrap();
-        assert_eq!(graph.node_count(), 7);
+        assert_eq!(graph.node_count(), 9);
         assert!(graph.connectors().is_empty());
         // Channel (output) nodes are deleted like any other node.
         graph.delete_node(density_id, &ctx).unwrap();
-        assert_eq!(graph.node_count(), 6);
+        assert_eq!(graph.node_count(), 8);
         assert!(
             graph
                 .output_node(GraphOutputNodeTypes::LatticeDensity)
@@ -1760,10 +1977,10 @@ mod tests {
         );
         // The primary ordinals 0–5 map to the six channels; others give null.
         for ordinal in 0..=5 {
-            assert!(graph.output_node_by_ordinal(ordinal).is_some());
+            assert!(graph.output_node_by_ordinal(ordinal).unwrap().is_some());
         }
-        assert!(graph.output_node_by_ordinal(6).is_none());
-        assert!(graph.output_node_by_ordinal(-1).is_none());
+        assert!(graph.output_node_by_ordinal(6).unwrap().is_none());
+        assert!(graph.output_node_by_ordinal(-1).unwrap().is_none());
         // The cell graph also accepts 1 and 4.
         let cell = cell();
         let lattice_shape = cell
@@ -1780,10 +1997,13 @@ mod tests {
             (4, texture_shape),
             (7, texture_shape),
         ] {
-            assert_eq!(cell.output_node_by_ordinal(ordinal).unwrap().id(), want);
+            assert_eq!(
+                cell.output_node_by_ordinal(ordinal).unwrap().unwrap().id(),
+                want
+            );
         }
         for ordinal in [0, 2, 3, 5, 8] {
-            assert!(cell.output_node_by_ordinal(ordinal).is_none());
+            assert!(cell.output_node_by_ordinal(ordinal).unwrap().is_none());
         }
         // A channel node added by hand has no name either; regular nodes start with their
         // declared property defaults.
