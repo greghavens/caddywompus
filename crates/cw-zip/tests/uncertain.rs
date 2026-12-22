@@ -344,7 +344,7 @@ fn ogs_member_order_rule() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn concatenated_frames_accepted() {
-    // libzstd concatenates frames and skips skippable frames natively, and both read paths
+    // libzstd concatenates frames and skips skippable frames by itself, and both read paths
     // mirror that; every sample member is a single frame. Confirm whether Fusion's readers
     // accept members with more than one frame or a skippable frame.
     let mut member = Vec::new();
