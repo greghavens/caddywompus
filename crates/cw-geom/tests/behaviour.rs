@@ -1240,7 +1240,7 @@ fn polyline_points_and_strokes() {
 
 #[test]
 fn polyline_intersections_follow_the_segments() {
-    // One point per segment crossing, in the calling curve's order.
+    // One point per segment crossing, in the polyline's order whichever way the line runs.
     let pl = Polyline3D::create(vec![
         p3(0.2, -1.0, 0.0),
         p3(0.2, 1.0, 0.0),
@@ -1257,7 +1257,7 @@ fn polyline_intersections_follow_the_segments() {
     let back = Line3D::create(p3(1.0, 0.0, 0.0), p3(-1.0, 0.0, 0.0)).unwrap();
     let h = back.intersect_with_curve(&Curve3D::Polyline(pl.clone()));
     assert!(
-        near3(h[0], p3(0.3, 0.0, 0.0)) && near3(h[1], p3(0.2, 0.0, 0.0)),
+        near3(h[0], p3(0.2, 0.0, 0.0)) && near3(h[1], p3(0.3, 0.0, 0.0)),
         "{h:?}"
     );
     let x = Plane::create(Point3::ORIGIN, Vector3::Y).unwrap();
