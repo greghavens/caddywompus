@@ -83,7 +83,24 @@ pub struct AssemblySheetPreferences {
     pub is_sheet_created: bool,
 }
 
-/// Auto-dimension switches (§6.7).
+/// What tidy-up does with views that do not fit their sheet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ViewFitTypes {
+    /// Leave the views as they are.
+    None,
+    /// Scale the views down to a standard scale that fits.
+    #[default]
+    ScaleDown,
+    /// Keep the scales and move to the smallest bigger standard sheet that holds the views.
+    MoveToBiggerSheet,
+}
+
+fn on() -> bool {
+    true
+}
+
+/// Auto-dimension switches (§6.7), plus the tidy-up steps that follow automatic
+/// dimensioning for the same kind of design.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct AutoDimensionPreferences {
@@ -94,6 +111,19 @@ pub struct AutoDimensionPreferences {
     pub default_origin_type: DefaultOriginTypes,
     /// Component preferences only.
     pub is_circular_pattern_dimensions_included: bool,
+    /// Tidy-up step 1: arrange automatic dimensions in rows (also run after auto-dimension).
+    #[serde(default = "on")]
+    pub is_arrange_dimensions_enabled: bool,
+    /// Tidy-up step 2: fit the views to the sheet as [`view_fit_type`](Self::view_fit_type)
+    /// says.
+    #[serde(default = "on")]
+    pub is_auto_scale_views_enabled: bool,
+    /// How step 2 fits the views.
+    #[serde(default)]
+    pub view_fit_type: ViewFitTypes,
+    /// Tidy-up step 3: nest the view chains side by side in the drawing area.
+    #[serde(default = "on")]
+    pub is_auto_nest_views_enabled: bool,
 }
 
 impl Default for AutoDimensionPreferences {
@@ -104,6 +134,10 @@ impl Default for AutoDimensionPreferences {
             hole_preferences_type: HolePreferencesTypes::HoleAndThreadNote,
             default_origin_type: DefaultOriginTypes::ModelOrigin,
             is_circular_pattern_dimensions_included: true,
+            is_arrange_dimensions_enabled: true,
+            is_auto_scale_views_enabled: true,
+            view_fit_type: ViewFitTypes::ScaleDown,
+            is_auto_nest_views_enabled: true,
         }
     }
 }
@@ -353,7 +387,8 @@ mod tests {
         let d = GlobalPreferences::default();
         assert!(d.omits("hex BOLT m6") && d.omits("Thunderbolt") && d.omits("Bolted"));
         assert!(!d.omits("Plate"));
-        g.set_omit_components_with_keywords(" , Bolt,,\t Nut ,").unwrap();
+        g.set_omit_components_with_keywords(" , Bolt,,\t Nut ,")
+            .unwrap();
         assert!(g.omits("NUT") && !g.omits("Plate"));
         g.set_omit_components_with_keywords(" plate , pin").unwrap();
         assert!(g.omits("Base Plate") && g.omits("PIN 3") && g.omits("Spinner"));
