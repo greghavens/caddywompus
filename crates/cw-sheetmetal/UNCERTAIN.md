@@ -453,6 +453,11 @@ a lightweight `LoftedFacetParameter { value, units }` — null for DieForm and f
 expression values; the feature-side facet setters accept DieForm unconditionally (no
 verified gate; the edit-request/roll-back behavior of a live feature is not modeled, and
 what the kernel does with the stored facet control when DieForm is the U-69 residue).
+**Checked (2026-12-21, decompiled):** the feature-side member `facetControlParameter_raw`
+(180b08530) and its sibling facet-control members (`facetControlType_raw`,
+`setFacetControlByChordTolerance_raw` and friends) are dumped, but no dumped body maps the
+`d<N>` parameter name/role, the DieForm outcome on a live feature, or the expression-value
+parameter text — all live below the XLayer bridge.
 **Needs:** oracle confirmation of the `d<N>` name/role of the facet parameter, the
 DieForm facet-setter outcome on a live feature, and the expression-value parameter text.
 **Pin:** `lofted_facet_parameter_modeling`.
@@ -463,6 +468,13 @@ literal was not captured; the modeled candidate "Unsupported Hem Feature Definit
 Type" (`180b04550`) sits in the HemFeature string region. Hem naming is modeled by
 flange analogy (first plain `Hem`, nth `Hem{n}`); no hem-name measurement exists.
 **Modeled:** `add` fails with code 3 and the candidate literal; naming by flange analogy.
+**Checked (2026-12-21, decompiled):** the candidate literal `"Unsupported Hem Feature
+Definition Type"` (180b04550) is confirmed in the dumped string table, and the neighboring
+add-path literals `"Failed to create Hem: "` (180b05508), `"InternalValidationError :
+dcHemFeature"` (180b05538) and `"InternalValidationError : createdHemFeature"` (180b05560)
+are present too — but no dumped body maps which path throws the candidate, so its
+attribution to the Undefined-type add stays a candidate. No hem naming string exists
+anywhere in the dumped tables.
 **Needs:** oracle capture of the Undefined-input add-path message and of a second
 hem's timeline name.
 **Pin:** `hem_undefined_type_literal_and_naming`.
@@ -476,6 +488,12 @@ add path carries the "Invalid length/gap/radius/angle/setback distance" family
 **Modeled:** every setter rejects null values with the "Invalid … distance" family —
 including the rolled null radius, where the verified setter literal says "Invalid radius
 argument" — and the add path re-checks with the same family.
+**Checked (2026-12-21, decompiled):** every literal named here is confirmed in the dumped
+string table — `"Invalid bendPositionType argument"` (180b05170), `"Invalid radius
+argument"` (180b05268), `"Invalid edge."` (180b05378) and the family `"Invalid length
+distance"` / `"Invalid gap distance"` / `"Invalid radius distance"` / `"Invalid angle
+distance"` / `"Invalid setback distance"` (180b05488–180b054e8) — but no dumped body maps a
+throw site for any of them, so the per-setter attribution stays unsettled.
 **Needs:** oracle capture of each setter's null-value and null-edge literals.
 **Pin:** `hem_null_value_literal_attribution`.
 
@@ -486,6 +504,12 @@ internal-error path ("InternalValidationError : hemEdge", code 2) is unrepresent
 the typed model.
 **Modeled:** the members are typed getters throwing the verified "This hem feature is
 not a … hem" guard on another type; `hemEdge` is get/set without the internal-error path.
+**Checked (2026-12-21, decompiled):** the full guard family is confirmed in the dumped string
+table — `"This hem feature is not a double hem"` (180af5ac0), `"...flat hem"` (180afa270),
+`"...open hem"` (180b0a180), `"...rolled hem"` (180b0d848), `"...rope hem"` (180b0ddc0) and
+`"...teardrop hem"` (180b16a48) — and `"InternalValidationError : hemEdge"` (180b04b80) is
+confirmed too; the `d<N>` names/roles and the live `hemEdge` edit behavior are not answered
+by any dumped body.
 **Needs:** oracle confirmation of the hem members' `d<N>` names/roles and of the live
 `hemEdge` edit behavior.
 **Pin:** `hem_definition_member_modeling`.
@@ -497,6 +521,11 @@ failed redefine leaves the old type and parameters unchanged, and whether the re
 path retains the input's parameter names (`d<N>`), are unverified (map U-70).
 **Modeled:** a failed call changes nothing (checks run before storing); a successful
 redefine replaces type, parameters, flip and bend position and keeps `hemEdge`.
+**Checked (2026-12-21, decompiled):** the redefine member names (`redefineAsFlatHem_raw`,
+`redefineAsOpenHem_raw`, `redefineAsRolledHem_raw`, `redefineAsTeardropHem_raw` and friends,
+180b03ef0 region) are dumped, but no dumped body maps the check-then-store order or the
+edit-request/roll-back path, so the failed-redefine state and the parameter-name fate stay
+unsettled.
 **Needs:** oracle measurement of the failed-redefine state and the parameter-name fate.
 **Pin:** `hem_redefine_residue_u70`.
 
@@ -505,6 +534,10 @@ No rip-name measurement exists (the §22.1 runs measure `BaseFlange2`/`EdgeFlang
 rips). The rip naming is flange/hem analogy.
 **Modeled:** the first rip is `Rip`, the nth `Rip{n}` (the add counter semantics mirror
 the hem collection: the counter increments per successful `add`).
+**Checked (2026-12-21, decompiled):** no rip naming string exists in any dumped string table
+— the only `"Rip"`-bearing strings are class names (`"Xl::Fusion::RipFeature"` 180b0b728,
+`"Na::DesignCapture::DcRipFeature"` 1821ba020); the counter semantics are not answerable
+from the dumped bodies.
 **Needs:** oracle naming of two rip features in one design.
 **Pin:** `rip_default_naming`.
 
@@ -516,6 +549,13 @@ and no "Invalid pointTwoEntity argument" string exists in the binary. A null poi
 would crash the raw host; the typed model must reject it somehow.
 **Modeled:** a null point two is rejected with the verified second type literal
 ("Invalid pointTwoEntity type", `0x115`).
+**Checked (2026-12-21, decompiled):** the string-table asymmetry is confirmed —
+`"Invalid pointOneEntity argument"` (180b0c930) and `"Invalid gapDistance argument"`
+(180b0c878) exist, `"Invalid pointTwoEntity type"` (180b0c970) exists, but no
+`"Invalid pointTwoEntity argument"` string exists anywhere in the dumped tables; the
+definition-side redefine call sites (180aee880, 180aee9f0) pass point one/two entities by
+direct dereference. Whether a scripted null point two fails at the binding or crashes the
+raw host stays unsettled.
 **Needs:** oracle behavior of a scripted null point two (binding-level null vs crash).
 **Pin:** `rip_null_point_two_rejection`.
 
@@ -529,6 +569,10 @@ its own vertex endpoint — but not the switch behavior).
 the entity/offset getters read through it; a kind switch writes only the new kind's slot
 (residue preserved); the stored offset value is never clamped (the §9.2 snap happens at
 compute).
+**Checked (2026-12-21, decompiled):** the resolver body is dumped and does dispatch on the
+vertex/edge entity slots (`BRepVertex::vertex` / `BRepEdge::edge` paths), but no dumped body
+maps the kind-switch slot writes — whether an endpoint switch creates or deletes the offset
+parameter stays unsettled.
 **Needs:** oracle measurement of each endpoint switch (§23 item 21) and of an
 out-of-range offset readback.
 **Pin:** `rip_u38_offset_lifecycle`.
@@ -542,6 +586,12 @@ not lie on the same sheet metal top face." family, differing point bodies → "I
 target body") need real geometry and are not evaluable standalone.
 **Modeled:** arbitrary ids succeed at set time and at add (mirroring SM-23 for flange
 edges); the verified literals are recorded at the setter/add doc sites.
+**Checked (2026-12-21, decompiled):** the geometry literals are confirmed in the dumped string
+table — `"The input points do not lie on the same sheet metal top face."` (180b0cb08),
+`"Invalid target body"` (180b0ca58) — and the dumped add-path request builder carries the
+inline check cluster `"Invalid face"` (line 0x146), `"Invalid target body"` (0x14a, 0x15a),
+`"Invalid edge"` (0x156) and `"Invalid gap distance"` (0x15f), all code 3; the checks need
+real geometry and stay unmodeled.
 **Needs:** measured fixtures (§23 item 5) with real bodies.
 **Pin:** `rip_geometry_checks_unmodeled`.
 
@@ -550,6 +600,10 @@ Corner closure naming was not measured: the timeline name of a created corner cl
 of the second one) has no captured string. The model applies the flange/hem convention
 (first plain `Corner`, nth `Corner{n}`).
 **Modeled:** `Corner` first, `Corner{n}` from the second on.
+**Checked (2026-12-21, decompiled):** no corner-closure naming string exists in any dumped
+string table — the Python binding carries only the `name` get/set symbols
+(`CornerClosureFeature__get_name`/`__set_name`, 181b81208/181c20258); the default-name
+convention is not answerable from the dumped bodies.
 **Needs:** oracle capture of a created corner closure's timeline name.
 **Pin:** `corner_default_naming`.
 
