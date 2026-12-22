@@ -1,0 +1,26 @@
+[package]
+name = "cw-ai-automation"
+description = "The local AI and automation services: the MCP server, the CRUD tool surface over the active design, feature recognition, the design compute server surface and the Automated Modeling timeline persistence."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cw-design = { path = "../cw-design" }
+cw-electronics = { path = "../cw-electronics" }
+cw-expr = { path = "../cw-expr" }
+cw-features = { path = "../cw-features" }
+cw-brep = { path = "../cw-brep" }
+cw-geom = { path = "../cw-geom" }
+cw-math = { path = "../cw-math" }
+cw-units = { path = "../cw-units" }
+# The MCP wire format is JSON; the same serde versions cw-design already uses, so the
+# lock file gains no new package beyond this crate itself.
+serde = { version = "1.0.230", features = ["derive"] }
+# The tool result key order (`items`, `pagination`, `coordinate_unit`) and the row key
+# order follow the request, so the map must keep insertion order.
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+regex = "1.13.2"
+
+[lints]
+workspace = true
