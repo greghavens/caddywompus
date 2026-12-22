@@ -188,23 +188,28 @@ fn delete_object_refuses_quietly() {
     let (mut d, occ, g) = four_with_group();
     let child = creation_entry(&d, 1);
     assert!(!d.delete_object(g).unwrap(), "a group's own object");
-    assert!(!d.delete_object(child).unwrap(), "a hidden group child");
     assert_eq!(last_error().0, 0);
+    // A hidden group child is not excluded.
+    assert!(d.is_deletable(child).unwrap());
     let first = creation_entry(&d, 0);
     assert!(d.is_deletable(first).unwrap());
     assert!(d.delete_object(first).unwrap());
     assert_eq!(d.occurrences().len(), 3);
     assert_eq!(d.occurrence_name(occ[0]).unwrap_err().code().value(), 3);
 
-    // An entry another entry consumes is not deletable.
+    // An entry another entry consumes is deletable; the consumer stays and fails.
     let mut d = Design::new_parametric();
     let a = feature(&mut d, FeatureClass::Extrude, &["10"]);
     let b = feature(&mut d, FeatureClass::Fillet, &[]);
     d.add_dependency(a, b).unwrap();
-    assert!(!d.is_deletable(a).unwrap());
-    assert!(!d.delete_object(a).unwrap());
-    assert!(d.delete_object(b).unwrap());
+    assert!(d.is_deletable(a).unwrap());
     assert!(d.delete_object(a).unwrap());
+    assert_eq!(d.timeline_count().unwrap(), 1);
+    assert_eq!(
+        d.health_state(b).unwrap(),
+        cw_design::HealthState::ErrorFeatureHealthState
+    );
+    assert!(d.delete_object(b).unwrap());
     assert_eq!(d.timeline_count().unwrap(), 0);
 }
 
@@ -214,21 +219,23 @@ fn reorder_respects_dependencies_and_keeps_the_marker_with_its_entry() {
     let a = feature(&mut d, FeatureClass::Extrude, &["10"]);
     let b = feature(&mut d, FeatureClass::Extrude, &["d1 * 2"]);
     let c = feature(&mut d, FeatureClass::Chamfer, &[]);
-    // b consumes a through its parameter: b cannot move before a, a not after b.
-    assert!(!d.can_reorder(b, 0).unwrap());
-    assert!(!d.reorder(b, 0).unwrap());
+    // b consumes a through its parameter: a cannot move after b (code 2); the window's
+    // lower end includes the supplier's own index.
     assert!(!d.can_reorder(a, 2).unwrap());
+    assert_eq!(d.reorder(a, 2).unwrap_err().code().value(), 2);
+    assert!(d.can_reorder(b, 0).unwrap());
     assert!(d.can_reorder(a, 1).unwrap(), "before b is where it is");
     assert!(d.reorder(c, 0).unwrap());
     assert_eq!(item_names(&d), ["Chamfer1", "Extrude1", "Extrude2"]);
-    // Roll back before b and move c to the end: the marker stays before b.
+    // Roll back before b and move c just before it: the marker stays before b.
     d.roll_to(b, true).unwrap();
     assert_eq!(d.marker_position().unwrap(), 2);
-    assert!(d.reorder(c, -1).unwrap());
-    assert_eq!(item_names(&d), ["Extrude1", "Extrude2", "Chamfer1"]);
-    assert_eq!(d.marker_position().unwrap(), 1);
+    assert!(d.reorder(c, 2).unwrap());
+    assert_eq!(item_names(&d), ["Extrude1", "Chamfer1", "Extrude2"]);
+    assert_eq!(d.marker_position().unwrap(), 2);
     assert!(d.is_rolled_back(b).unwrap());
     assert!(!d.is_rolled_back(a).unwrap());
+    assert!(!d.is_rolled_back(c).unwrap());
     // The feature layer follows the order.
     let comp = d.root_component();
     let slot = |k| {
@@ -236,7 +243,7 @@ fn reorder_respects_dependencies_and_keeps_the_marker_with_its_entry() {
             .unwrap()
             .timeline_object()
     };
-    assert_eq!([slot(a), slot(b), slot(c)], [Some(0), Some(1), Some(2)]);
+    assert_eq!([slot(a), slot(c), slot(b)], [Some(0), Some(1), Some(2)]);
     // An expanded group's own object cannot be reordered.
     d.move_to_end().unwrap();
     let g = d.add_timeline_group(0, 1).unwrap();
