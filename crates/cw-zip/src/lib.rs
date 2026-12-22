@@ -36,6 +36,7 @@
 
 #![warn(missing_docs)]
 
+pub mod codepages;
 pub mod deflate;
 pub mod error;
 pub mod format;
@@ -46,6 +47,7 @@ pub mod seek;
 pub mod write;
 pub mod zstd;
 
+pub use codepages::{CodePage, CodePages};
 pub use deflate::{DEFLATE_LEVEL, Deflater, Inflater, MEM_LEVEL, WINDOW_BITS, zlib_version};
 pub use error::{Result, ZipError};
 pub use format::{DosDateTime, Method};
