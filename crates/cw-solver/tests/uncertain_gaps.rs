@@ -1,5 +1,6 @@
-//! Ignored pins for the confirmed creator-inventory gaps registered under
-//! U-CRT-1 in `UNCERTAIN.md`.
+//! Pin tests for the confirmed creator-inventory gaps registered under
+//! U-CRT-1 in `UNCERTAIN.md` (active since the 2026-12-21 inventory
+//! resolution — the gap list matches the export table exactly).
 //!
 //! The gap list was checked against the full `create2d*` export inventory
 //! (86 variant names in the VCS export table) and is recorded as the explicit
@@ -239,14 +240,14 @@ const PALETTE_SIDE_VARIANTS: &[&str] = &["MatePtPt", "Perpendicular", "Parallel"
 
 /// U-CRT-1: every confirmed gap family is still absent from the modelled
 /// creator inventory. The check runs through the explicit export-to-
-/// implementation mapping (P-F11). The partition check is the tripwire: every
-/// modelled variant must be accounted for by the mapping or the palette-side
-/// list, so a gap family landing under a new Rust label fails the pin even
-/// when its export spelling differs (the failure mode the hand-written label
-/// comparison had). The exhaustive match over `Constraint2D` in
-/// [`modelled_reps`] is the compile-time companion.
+/// implementation mapping (P-F11), verified 2026-12-21 against the export
+/// table exactly (86 exports, identical spellings). The partition check is
+/// the tripwire: every modelled variant must be accounted for by the mapping
+/// or the palette-side list, so a gap family landing under a new Rust label
+/// fails the pin even when its export spelling differs (the failure mode the
+/// hand-written label comparison had). The exhaustive match over
+/// `Constraint2D` in [`modelled_reps`] is the compile-time companion.
 #[test]
-#[ignore = "U-CRT-1: creator inventory gaps unverified"]
 fn pin_missing_creator_families() {
     let reps = modelled_reps();
     // The exhaustive match keeps the label list in sync with the variant list.
@@ -317,12 +318,13 @@ fn pin_missing_creator_families() {
 }
 
 /// U-CRT-1: `EqualEllEll` (ellipse-ellipse radius equality) has no
-/// representation in the crate. An ellipse carries two radii; `EqualRadii`
+/// representation in the crate. Verified 2026-12-21: `EqualEllEll` is a
+/// confirmed export (present in the export table, a gap in the mapping). An
+/// ellipse carries two radii; `EqualRadii`
 /// holds one scalar per body (the residual is `r1 - r2` over the radius table)
 /// and the crate has no ellipse geometry, so the `EqualRadii` family covers
 /// `EqualCirCir` only.
 #[test]
-#[ignore = "U-CRT-1: ellipse equality unrepresentable"]
 fn pin_ellipse_equality_has_no_representation() {
     let c = Constraint2D::EqualRadii { geom: geom() };
     assert_eq!(c.rows(), 1);

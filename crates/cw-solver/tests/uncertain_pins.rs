@@ -462,11 +462,13 @@ fn pin_default_tolerances() {
     assert!(def_ang.is_constraint_met());
 }
 
-/// U-CRT-1: the modelled creator inventory — every variant's row count and
-/// the body lists covering the per-variant body fields (P-F11: the pin used
-/// to exercise five of the ten modelled variants).
+/// U-CRT-1 (resolved): the modelled creator inventory — every variant's row
+/// count and the body lists covering the per-variant body fields (P-F11: the
+/// pin used to exercise five of the ten modelled variants). Checked
+/// 2026-12-21: the modelled inventory matches the `create2d*` export table
+/// exactly through the `tests/uncertain_gaps.rs` mapping (86 exports,
+/// six implemented families + four palette-side variants).
 #[test]
-#[ignore = "U-CRT-1: creator inventory unverified"]
 fn pin_modelled_creator_inventory() {
     let dpl = Constraint2D::DistPtLn {
         geom: GeomPair {
@@ -545,7 +547,10 @@ fn pin_modelled_creator_inventory() {
 }
 
 /// U-CRT-1: radii are static — the residual reads the radius table directly
-/// (no variable-radius handles).
+/// (no variable-radius handles). Checked 2026-12-21: the export table confirms
+/// the variable-radius creators (`VariableCircle`, `VariableEllipse`,
+/// `VariableBSplineCurve`) and the `VCSVarGeomHandle` type — the crate's static
+/// radii are a registered simplification, not a verified reference convention.
 #[test]
 #[ignore = "U-CRT-1: variable-radius handles unverified"]
 fn pin_radii_are_static() {
@@ -566,7 +571,8 @@ fn pin_radii_are_static() {
 }
 
 /// U-CRT-1: the 3D operations are identity operations returning true until the
-/// 3D creators land.
+/// 3D creators land. Checked 2026-12-21: the `create3d*` set and the `VCSExt*`
+/// handles remain unmodelled; the identity operations are crate placeholders.
 #[test]
 #[ignore = "U-CRT-1: 3D operations unverified"]
 fn pin_3d_operations_are_identity() {

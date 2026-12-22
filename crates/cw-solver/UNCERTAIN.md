@@ -198,6 +198,26 @@ path is that transcript replay — no load-time code overwrites the template.
 
 ## U-CRT-1 — Unmodelled creator inventory
 
+**Resolved (2026-12-21) — inventory:** the 86 `create2d*` constraint-creator
+exports (88 create2d exports minus `create2dRBody` and `create2dVCSSystem`)
+match the explicit export-to-implementation mapping in
+`tests/uncertain_gaps.rs` exactly — every export spelling present, no
+`VectorsRectangularPattern2`, and the four label-space divergences
+(`AngVecVec`/`AngleVecVec`, `EqualCirCir`/`EqualRadii`,
+`TanCirCir`/`TangencyCirCir`, `SymmPtPtLn`/`SymmetryPtPtLn`) confirmed. The
+gap list and the modelled inventory (ten families, partitioned into six
+implemented exports plus four palette-side variants) are the checked
+inventory.
+**Unresolved — radii:** the export table confirms the variable-radius creators
+(`VariableCircle`, `VariableEllipse`, `VariableBSplineCurve`) and the
+variable-radius handle type (`VCSVarGeomHandle`); the crate's static radii
+(`setRadius`) is a registered simplification, not a verified reference
+convention. `pin_radii_are_static` stands.
+**Unresolved — 3D:** the whole 3D set (`create3d*`: planes, cylinders, cones,
+spheres, tori, surfaces, joints) and the BRep/external-geometry handles
+(`VCSExt*`) remain unmodelled; the crate's identity 3D operations are
+placeholders until the 3D creators land. `pin_3d_operations_are_identity`
+stands.
 **Unknown (expanded against the full `create2d*` export inventory — 86 variant
 names in the VCS export table):** the remaining 2D families — `DistLnLn`; the
 signed forms (`SignedDistPtLn`, `SignedDistLnLn`, `SignedDistCirCir`/`2`/`3`);
@@ -227,6 +247,7 @@ checked inventory.
 via `setRadius`; the 3D operations (`flattern`, `globalizeBodies`,
 `localizeBodies`) are identity operations returning true until the 3D creators
 land.
-**Pins:** `pin_modelled_creator_inventory`, `pin_missing_creator_families`,
-`pin_ellipse_equality_has_no_representation`, `pin_radii_are_static`,
-`pin_3d_operations_are_identity`
+**Pins:** `pin_modelled_creator_inventory` (active),
+`pin_missing_creator_families` (active),
+`pin_ellipse_equality_has_no_representation` (active),
+`pin_radii_are_static`, `pin_3d_operations_are_identity`
