@@ -228,12 +228,20 @@ fn bounding_box_3d_boundaries() {
 
 #[test]
 fn oriented_box_rules() {
-    // Confirmed (storage caveat): all acceptance rules match Xl::OrientedBoundingBox3D::create
-    // (@0x1801_4dd10); Fusion stores directions raw, cw-math normalises + squares up — a
-    // read-back difference only. Item 17.
+    // Confirmed-divergent: all acceptance rules match the reference constructor, with two
+    // differences — the reference normalises both directions before storing them (cw-math also
+    // squares the width up, which can affect containment), and it accepts positive infinite
+    // dimensions while cw-math rejects every non-finite size. Item 17.
     let c = Point3::ORIGIN;
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, 0.0, 1.0, 1.0).is_ok());
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, -1.0, 1.0, 1.0).is_err());
+    // Non-finite sizes: cw-math rejects +inf and NaN where the reference accepts +inf.
+    assert!(
+        OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, f64::INFINITY, 1.0, 1.0).is_err()
+    );
+    assert!(
+        OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, f64::NAN, 1.0, 1.0).is_err()
+    );
     assert!(
         OrientedBoundingBox3::new(c, Vector3::X, Vector3::new(1e-13, 1.0, 0.0), 1.0, 1.0, 1.0)
             .is_ok()
@@ -242,11 +250,14 @@ fn oriented_box_rules() {
         OrientedBoundingBox3::new(c, Vector3::X, Vector3::new(1e-11, 1.0, 0.0), 1.0, 1.0, 1.0)
             .is_err()
     );
-    // Accepted nearly perpendicular directions are squared up: widthDirection reads back as
-    // exactly (0,1,0) here.
+    // Accepted near-perpendicular pair: read-back is squared up to exactly (0,1,0), and the
+    // squaring affects containment too — with the raw width direction (1e-13, 1, 0) the width
+    // plane at (0.4, 0.5, 0.2) would read 0.5 + 4e-14 > 0.5 and exclude the point; squared up,
+    // the projection is exactly 0.5 and the point is contained.
     let sq = OrientedBoundingBox3::new(c, Vector3::X, Vector3::new(1e-13, 1.0, 0.0), 1.0, 1.0, 1.0)
         .unwrap();
     assert_eq!(sq.width_direction(), Vector3::Y);
+    assert!(sq.contains(Point3::new(0.4, 0.5, 0.2)));
     let b = OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, 2.0, 2.0, 2.0).unwrap();
     assert!(b.contains(Point3::new(1.0, 0.0, 0.0)));
     assert!(!b.contains(Point3::new(1.0 + 1e-12, 0.0, 0.0)));

@@ -8,9 +8,11 @@ use crate::vector::Vector3;
 
 /// Validation of an oriented box size (length, width or height).
 ///
-/// Confirmed against Fusion (UNCERTAIN.md item 17): Xl::OrientedBoundingBox3D::create rejects
-/// negative sizes and allows zero. This function is the single place that decides the rule:
-/// the value must be finite and not negative (zero is allowed, so a flat box is representable).
+/// Confirmed against Fusion (UNCERTAIN.md item 17): the reference constructor rejects negative
+/// sizes and allows zero, but accepts positive infinite dimensions at its size checks; cw-math
+/// is stricter and rejects every non-finite size. This function is the single place that decides
+/// the rule: the value must be finite and not negative (zero is allowed, so a flat box is
+/// representable).
 #[inline]
 #[must_use]
 pub fn is_valid_obb_size(value: f64) -> bool {
@@ -21,8 +23,10 @@ pub fn is_valid_obb_size(value: f64) -> bool {
 ///
 /// Confirmed against Fusion (UNCERTAIN.md item 17): Fusion rejects non-perpendicular widths
 /// under the equal-vector tolerance (|dot| <= 1e-12) rather than orthogonalising; cw-math's
-/// threshold matches. Storage caveat: Fusion keeps the raw width direction, cw-math normalises
-/// and squares it up. This function is the single place that decides the rule.
+/// threshold matches. Storage difference: the reference normalises both directions before
+/// storing them; cw-math additionally squares the accepted width up to the length direction,
+/// which can affect containment as well as direction read-back. This function is the single
+/// place that decides the rule.
 #[inline]
 #[must_use]
 pub fn obb_directions_perpendicular(length_direction: Vector3, width_direction: Vector3) -> bool {

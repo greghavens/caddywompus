@@ -165,16 +165,17 @@ Status vocabulary:
     accepted pair that is off a right angle by less than the tolerance is stored with the
     width direction squared up to the length direction; `contains` is exact and
     boundary-inclusive. Test: `oriented_box_rules`.
-    CONFIRMED (storage caveat). Xl::OrientedBoundingBox3D::create (XLayer10 @0x1801_4dd10 /
-    @0x1801_4dea0) rejects zero-length length/width directions (isZeroLength -> "invalid argument
-    lengthDirection" / "widthDirection"), rejects non-perpendicular width directions
-    (AcGeVector3d::isPerpendicularTo @0x1800_4cb30 = |dot(u1, u2)| <= equalVector, each vector
-    normalised iff |v| > 1e-12 — matches cw-math's thresholds exactly), rejects negative sizes
-    ("invalid argument length/width/height"), allows zero sizes; contains is the strict 3-plane
-    test |signedDistance| <= size/2 (@0x1801_4d9a0); setOrientation_raw (@0x1801_4f000) repeats
-    the zero-length and perpendicularity validation. Divergence: Fusion STORES the directions
-    raw (widthDirection_raw @0x1801_4f3b0 returns the stored vector) while cw-math normalises
-    and squares up — a read-back difference only; every acceptance rule matches.
+    CONFIRMED-DIVERGENT. The reference constructor rejects zero-length length/width directions,
+    rejects non-perpendicular width directions under the equal-vector tolerance (each vector
+    normalised iff its length > 1e-12 — matches cw-math's thresholds exactly), rejects negative
+    sizes, allows zero sizes; contains is the strict 3-plane test |signedDistance| <= size/2;
+    the orientation setter repeats the zero-length and perpendicularity validation. Two concrete
+    differences: (1) the reference NORMALISES both directions before storing them, while
+    cw-math additionally squares the accepted width up to the length direction — the squaring
+    can affect containment as well as direction read-back (a raw near-perpendicular width
+    overshoots the 3-plane width test at the corners by length·dot/2); (2) the reference accepts
+    positive infinite dimensions at its size checks, while cw-math rejects every non-finite size.
+    Model kept; divergences recorded.
 
 ## Evaluators
 
