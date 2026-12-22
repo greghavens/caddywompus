@@ -50,6 +50,7 @@ struct DrawingFile {
     sheets: Vec<Sheet>,
     active: SheetId,
     title_blocks: Vec<TitleBlockDefinition>,
+    sketch_symbols: Vec<crate::sketch::SketchSymbol>,
     model: Option<ModelInfo>,
     next_id: u64,
 }
@@ -70,6 +71,7 @@ impl Drawing {
             sheets: self.sheets.clone(),
             active: self.active,
             title_blocks: self.title_blocks.clone(),
+            sketch_symbols: self.sketch_symbols.clone(),
             model: self.reference.as_ref().map(|r| ModelInfo {
                 name: r.model.name(),
                 configuration: r.configuration.clone(),
@@ -104,6 +106,7 @@ impl Drawing {
         d.sheets = file.sheets;
         d.active = file.active;
         d.title_blocks = file.title_blocks;
+        d.sketch_symbols = file.sketch_symbols;
         d.next_id = file.next_id;
         d.stored_model = file.model.map(|m| (m.name, m.configuration, m.revision));
         if d.sheets.is_empty() || d.sheet(d.active).is_err() {
