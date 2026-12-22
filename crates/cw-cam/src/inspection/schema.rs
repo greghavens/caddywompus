@@ -146,40 +146,39 @@ impl Schema {
                 fail("type", out);
             }
         }
-        if let Some(Value::Array(options)) = s.get("enum") {
-            if !options.iter().any(|o| json_equal(o, v)) {
-                fail("enum", out);
-            }
+        if let Some(Value::Array(options)) = s.get("enum")
+            && !options.iter().any(|o| json_equal(o, v))
+        {
+            fail("enum", out);
         }
-        if let Some(c) = s.get("const") {
-            if !json_equal(c, v) {
-                fail("const", out);
-            }
+        if let Some(c) = s.get("const")
+            && !json_equal(c, v)
+        {
+            fail("const", out);
         }
         if let Some(Value::Array(all)) = s.get("allOf") {
             for sub in all {
                 self.check(sub, v, path, out, depth + 1);
             }
         }
-        if let Some(Value::Array(any)) = s.get("anyOf") {
-            if !any.iter().any(|sub| self.valid_against(sub, v, depth)) {
-                fail("anyOf", out);
-            }
+        if let Some(Value::Array(any)) = s.get("anyOf")
+            && !any.iter().any(|sub| self.valid_against(sub, v, depth))
+        {
+            fail("anyOf", out);
         }
-        if let Some(Value::Array(one)) = s.get("oneOf") {
-            if one
+        if let Some(Value::Array(one)) = s.get("oneOf")
+            && one
                 .iter()
                 .filter(|sub| self.valid_against(sub, v, depth))
                 .count()
                 != 1
-            {
-                fail("oneOf", out);
-            }
+        {
+            fail("oneOf", out);
         }
-        if let Some(not) = s.get("not") {
-            if self.valid_against(not, v, depth) {
-                fail("not", out);
-            }
+        if let Some(not) = s.get("not")
+            && self.valid_against(not, v, depth)
+        {
+            fail("not", out);
         }
         if let Some(x) = v.as_f64().filter(|_| v.is_number()) {
             let num = |k: &str| s.get(k).and_then(Value::as_f64);
