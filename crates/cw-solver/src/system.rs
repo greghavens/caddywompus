@@ -4765,6 +4765,61 @@ mod tests {
         assert_eq!(x, vec![0.0, 0.0]);
     }
 
+    /// A problem stuck at a residual norm of 5e-10 (between the two attempt thresholds)
+    /// whose steps never shrink.
+    struct Stalled;
+
+    impl AttemptProblem for Stalled {
+        fn unknowns(&self) -> usize {
+            1
+        }
+        fn norm_at(&mut self, _: &[f64]) -> Result<f64, SolverError> {
+            Ok(5e-10)
+        }
+        fn step_at(&mut self, _: &[f64]) -> Result<Vec<f64>, SolverError> {
+            Ok(vec![1e-6])
+        }
+        fn accepted_at(&mut self, _: &[f64]) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_stalled_first_attempt_hands_over_to_the_second() {
+        assert_eq!(STEP_LIMIT, 101);
+        assert_eq!(ATTEMPT_THRESHOLDS, [1e-12, 1e-9]);
+        // The 1e-12 attempt stagnates (no 1% decrease from step 21 on) without
+        // converging; the 1e-9 attempt starts below its threshold and is accepted.
+        match solve_attempts(&mut Stalled, &[0.0], false, 1e-5).unwrap() {
+            AttemptsOutcome::Accepted { attempts, steps, .. } => {
+                assert_eq!(attempts, 2);
+                assert_eq!(steps, STAGNATION_FROM_STEP);
+            }
+            other => panic!("{other:?}"),
+        }
+        // The single-attempt mode goes straight to 1e-9: one attempt, no step.
+        match solve_attempts(&mut Stalled, &[0.0], true, 1e-5).unwrap() {
+            AttemptsOutcome::Accepted { attempts, steps, .. } => {
+                assert_eq!((attempts, steps), (1, 0));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_single_attempt_bit_reaches_the_solve_report() {
+        let mut s = two_bodies();
+        s.add_constraint(f7_dist(10.0)).unwrap();
+        s.set_solve_mode(solve_mode::SINGLE_ATTEMPT);
+        let report = s.solve().unwrap();
+        assert_eq!(report.attempts, 1);
+        assert!(report.iterations <= STEP_LIMIT);
+        assert_eq!(report.status, ConstraintStatus::SolvedWithoutAnalysis);
+        s.set_solve_mode(solve_mode::WITH_ANALYSIS);
+        s.set_value(0, 12.0).unwrap();
+        assert_eq!(s.solve().unwrap().status, ConstraintStatus::Solved);
+    }
+
     #[test]
     fn residual_norm_is_nan_terminal() {
         // A NaN row makes the norm NaN wherever it sits; an infinity dominates.
