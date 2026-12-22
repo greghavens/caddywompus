@@ -29,7 +29,7 @@
 //!    winding number; the smallest containing face is the direct parent. The lattice
 //!    is global across components.
 //! 6. **Profiles** — every face becomes a profile: its own orbit is the outer loop,
-//!    its direct children's orbits are the void loops (inner-first, §22.4). Area and
+//!    its direct children's orbits are the void loops, listed before it (§22.4). Area and
 //!    moments come from Green's-theorem integrals — exact polynomial forms on lines
 //!    and the circle family, adaptive Simpson on NURBS — with child moments
 //!    subtracted.
@@ -121,8 +121,9 @@ impl AreaProperties {
     }
 }
 
-/// The calculation-accuracy tier a property request carries (§14.4). The engine
-/// computes analytically at every tier, so the tier is inert here (item 74).
+/// The calculation-accuracy tier a property request carries (§14.4). The lower two
+/// tiers measure the perimeter along the boundary tessellation, the upper two
+/// precisely; the area is exact at every tier (item 74).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CalculationAccuracy {
     /// Default tier.
@@ -143,19 +144,25 @@ pub enum CalculationAccuracy {
 pub struct Profile {
     loops: Vec<ProfileLoop>,
     sketch: SketchId,
+    /// The properties at the higher accuracy tiers (exact area, precise perimeter).
     area: AreaProperties,
+    /// The perimeter measured along the boundary tessellation (the lower tiers).
+    coarse_perimeter: f64,
 }
 
 impl Profile {
-    /// The profile's single outer loop (§14.2: a profile has exactly one).
+    /// The profile's single outer loop (§14.2: a profile has exactly one): the loop
+    /// flagged outer, wherever it sits in [`profile_loops`](Self::profile_loops).
     #[must_use]
     pub fn outer_loop(&self) -> &ProfileLoop {
-        &self.loops[0]
+        self.loops
+            .iter()
+            .find(|l| l.is_outer)
+            .expect("every profile has an outer loop")
     }
 
-    /// The profile's loops (§14.2 `profileLoops`): exactly one outer loop plus
-    /// 0..n inner (void) loops; the outer loop first, then the void loops in
-    /// enumeration order (inner-first, §22.4).
+    /// The profile's loops (§14.2 `profileLoops`): 0..n inner (void) loops first, then
+    /// the one outer loop (§22.4: inner loops precede the outer one).
     #[must_use]
     pub fn profile_loops(&self) -> ProfileLoops<'_> {
         ProfileLoops { loops: &self.loops }
@@ -191,11 +198,20 @@ impl Profile {
         true
     }
 
-    /// Area and centroid at the requested accuracy (§14.4). The engine computes
-    /// analytically at every tier; the argument is inert (item 74).
+    /// Area, perimeter and centroid at the requested accuracy (§14.4, §22.5). The area
+    /// and centroid are exact at every tier. The perimeter is precise at the High and
+    /// VeryHigh tiers; at Low and Medium it is measured along the boundary tessellation
+    /// (chords within the merge tolerance of the curve), so it reads slightly short on
+    /// curved boundaries, as the reference does (item 74).
     #[must_use]
-    pub fn area_properties(&self, _accuracy: CalculationAccuracy) -> AreaProperties {
-        self.area
+    pub fn area_properties(&self, accuracy: CalculationAccuracy) -> AreaProperties {
+        match accuracy {
+            CalculationAccuracy::Low | CalculationAccuracy::Medium => AreaProperties {
+                perimeter: self.coarse_perimeter,
+                ..self.area
+            },
+            CalculationAccuracy::High | CalculationAccuracy::VeryHigh => self.area,
+        }
     }
 }
 
@@ -1019,15 +1035,17 @@ impl<'a> ProfileEngine<'a> {
                 let darts = self.faces[child].clone();
                 loops.push(self.build_loop(darts, false, loops.len(), profiles.len()));
             }
+            // The void loops come first and the outer loop last (§22.4).
             let outer_darts = self.faces[face].clone();
-            loops.insert(0, self.build_loop(outer_darts, true, 0, profiles.len()));
+            loops.push(self.build_loop(outer_darts, true, loops.len(), profiles.len()));
             for (index, loop_) in loops.iter_mut().enumerate() {
                 loop_.index = index;
                 for curve in &mut loop_.curves {
                     curve.parent_loop = index;
                 }
             }
-            let (area, perimeter, centroid) = self.profile_properties(face, &children[face]);
+            let (area, perimeter, coarse_perimeter, centroid) =
+                self.profile_properties(face, &children[face]);
             profiles.push(Profile {
                 loops,
                 sketch: self.sketch.id(),
@@ -1036,6 +1054,7 @@ impl<'a> ProfileEngine<'a> {
                     perimeter,
                     centroid,
                 },
+                coarse_perimeter,
             });
         }
         // Enumeration order (item 67): minimum outer-loop entity id, then area
@@ -1151,7 +1170,7 @@ impl<'a> ProfileEngine<'a> {
     /// Profile area, perimeter and centroid: face moments minus children moments.
     /// Green's theorem on the doubled moments: `A = area2 / 2`, `x̄ = M2x / area2`,
     /// `ȳ = M2y / area2` (the doubling cancels).
-    fn profile_properties(&self, face: usize, children: &[usize]) -> (f64, f64, Point3) {
+    fn profile_properties(&self, face: usize, children: &[usize]) -> (f64, f64, f64, Point3) {
         let orbit = &self.faces[face];
         let (mut area2, mut mx2, mut my2) = self.orbit_moments(orbit);
         for &child in children {
@@ -1165,6 +1184,11 @@ impl<'a> ProfileEngine<'a> {
             .chain(children.iter().flat_map(|&c| self.faces[c].iter()))
             .map(|&d| self.span_length(d))
             .sum();
+        let coarse_perimeter: f64 = orbit
+            .iter()
+            .chain(children.iter().flat_map(|&c| self.faces[c].iter()))
+            .map(|&d| self.span_polyline_length(d))
+            .sum();
         let area = (area2 / 2.0).abs();
         let centroid = if area2.abs() > 1e-14 {
             let cx = mx2 / area2;
@@ -1173,7 +1197,7 @@ impl<'a> ProfileEngine<'a> {
         } else {
             self.frame.origin
         };
-        (area, perimeter, centroid)
+        (area, perimeter, coarse_perimeter, centroid)
     }
 
     /// Signed area and first moments (M2x = ∮x²y′ dt, M2y = −∮y²x′ dt) of one orbit.
@@ -1302,6 +1326,57 @@ impl<'a> ProfileEngine<'a> {
             .curve
             .length_between(a.min(b), a.max(b))
             .unwrap_or_default()
+    }
+
+    /// The length of one span measured along its tessellation: a polyline whose chords
+    /// stay within [`MERGE_TOL_CM`] of the curve (the lower accuracy tiers, item 74).
+    /// Lines are exact.
+    fn span_polyline_length(&self, dart: Dart) -> f64 {
+        let span = &self.spans[dart.span];
+        let curve = &self.curves[span.curve].curve;
+        let (a, b) = (span.start.min(span.end), span.start.max(span.end));
+        if let Curve3D::Line(_) = curve {
+            return curve.length_between(a, b).unwrap_or_default();
+        }
+        let point = |t: f64| curve.point_at(t).ok();
+        // Start from a few chords so a bulge between two samples is not missed, then
+        // split each chord until its midpoint lies within the tolerance of the chord.
+        const START: usize = 4;
+        const MAX_DEPTH: u32 = 24;
+        fn chord(
+            point: &dyn Fn(f64) -> Option<Point3>,
+            t0: f64,
+            p0: Point3,
+            t1: f64,
+            p1: Point3,
+            depth: u32,
+        ) -> f64 {
+            let tm = 0.5 * (t0 + t1);
+            let Some(pm) = point(tm) else {
+                return p0.distance_to(p1);
+            };
+            let d = p1 - p0;
+            let len = d.length();
+            let height = if len > 0.0 {
+                (pm - p0).cross(d).length() / len
+            } else {
+                pm.distance_to(p0)
+            };
+            if height <= MERGE_TOL_CM || depth >= MAX_DEPTH {
+                return len;
+            }
+            chord(point, t0, p0, tm, pm, depth + 1) + chord(point, tm, pm, t1, p1, depth + 1)
+        }
+        let mut total = 0.0;
+        for i in 0..START {
+            let t0 = a + (b - a) * (i as f64 / START as f64);
+            let t1 = a + (b - a) * ((i + 1) as f64 / START as f64);
+            let (Some(p0), Some(p1)) = (point(t0), point(t1)) else {
+                return curve.length_between(a, b).unwrap_or_default();
+            };
+            total += chord(&point, t0, p0, t1, p1, 0);
+        }
+        total
     }
 }
 
@@ -2075,32 +2150,47 @@ mod tests {
         );
     }
 
-    /// §22.5: an ellipse computes area 6π; the perimeter is the fixture's value.
+    /// §22.5: an ellipse with radii 3, 2 has area 6π at every accuracy tier; the
+    /// perimeter is the precise value at the upper tiers (fixture 15.865439589197788)
+    /// and reads short at the lower tiers (fixture 15.86518922775601). The lower tiers'
+    /// tessellation is the crate's own (item 74), so it is held to the spread between
+    /// the fixture's two tiers rather than to the lower fixture value exactly.
     #[test]
     fn ellipse_area_and_perimeter() {
         let mut s = sketch();
         push_ellipse(&mut s, Point3::new(3.0, 3.0, 0.0), 3.0, 2.0);
         let profiles = s.profiles();
         let profile = profiles.item(0).expect("ellipse profile");
-        let props = profile.area_properties(CalculationAccuracy::Low);
-        assert!(
-            (props.area() - 6.0 * PI).abs() < 1e-9,
-            "ellipse area 6π, got {}",
-            props.area()
-        );
-        // Fixture perimeter 15.86518922775601 (accuracy 0,1) / 15.865439589197788
-        // (accuracy 2,3); the computed true value is 15.865439589290744. Test against
-        // the true value at 5e-5 (the fixture's own spread is ~2.5e-4).
-        assert!(
-            (props.perimeter() - 15.865439589290744).abs() < 5e-5,
-            "ellipse perimeter, got {}",
-            props.perimeter()
-        );
-        let centroid = props.centroid();
-        assert!(
-            (centroid.x - 3.0).abs() < 1e-9 && (centroid.y - 3.0).abs() < 1e-9,
-            "ellipse centroid at center, got {centroid:?}"
-        );
+        let (precise_fixture, coarse_fixture) = (15.865439589197788, 15.86518922775601);
+        let spread = precise_fixture - coarse_fixture;
+        for accuracy in [
+            CalculationAccuracy::Low,
+            CalculationAccuracy::Medium,
+            CalculationAccuracy::High,
+            CalculationAccuracy::VeryHigh,
+        ] {
+            let props = profile.area_properties(accuracy);
+            assert!(
+                (props.area() - 18.84955592153876).abs() < 1e-12,
+                "{accuracy:?}: area {}",
+                props.area()
+            );
+            let centroid = props.centroid();
+            assert!(
+                (centroid.x - 3.0).abs() < 1e-9 && (centroid.y - 3.0).abs() < 1e-9,
+                "ellipse centroid at center, got {centroid:?}"
+            );
+            let p = props.perimeter();
+            match accuracy {
+                CalculationAccuracy::High | CalculationAccuracy::VeryHigh => {
+                    assert!((p - precise_fixture).abs() < 1e-9, "{accuracy:?}: {p}");
+                }
+                CalculationAccuracy::Low | CalculationAccuracy::Medium => {
+                    assert!(p < precise_fixture, "{accuracy:?}: {p}");
+                    assert!((p - coarse_fixture).abs() <= spread, "{accuracy:?}: {p}");
+                }
+            }
+        }
     }
 
     /// The circle-family Green's expansions integrate to the exact closed forms:
@@ -2149,6 +2239,46 @@ mod tests {
         assert!(profiles.item(0).unwrap().outer_loop().is_outer());
         assert_eq!(profiles.item(1).unwrap().profile_loops().count(), 2);
         assert_eq!(profiles.item(2).unwrap().profile_loops().count(), 2);
+    }
+
+    /// §22.4: circles of radii 2, 1, 3 created in that order enumerate the profiles
+    /// 3π, π, 5π, and their loops read inner then outer: [inner r1, outer r2],
+    /// [outer r1], [inner r2, outer r3].
+    #[test]
+    fn void_loops_precede_the_outer_loop() {
+        let mut s = sketch();
+        let c2 = push_circle(&mut s, Point3::ORIGIN, 2.0);
+        let c1 = push_circle(&mut s, Point3::ORIGIN, 1.0);
+        let c3 = push_circle(&mut s, Point3::ORIGIN, 3.0);
+        let profiles = s.profiles();
+        let areas: Vec<f64> = profiles
+            .iter()
+            .map(|p| p.area_properties(CalculationAccuracy::Low).area())
+            .collect();
+        for (area, want) in areas.iter().zip([3.0 * PI, PI, 5.0 * PI]) {
+            assert!((area - want).abs() < 1e-9, "areas {areas:?}");
+        }
+        let layout = |i: usize| -> Vec<(bool, EntityId)> {
+            profiles
+                .item(i)
+                .unwrap()
+                .profile_loops()
+                .iter()
+                .map(|l| {
+                    let curve = l.profile_curves().iter().next().expect("curve");
+                    (l.is_outer(), curve.sketch_entity())
+                })
+                .collect()
+        };
+        assert_eq!(layout(0), vec![(false, c1), (true, c2)]);
+        assert_eq!(layout(1), vec![(true, c1)]);
+        assert_eq!(layout(2), vec![(false, c2), (true, c3)]);
+        for i in 0..3 {
+            let profile = profiles.item(i).unwrap();
+            let outer = profile.outer_loop();
+            assert!(outer.is_outer());
+            assert_eq!(outer.index(), profile.profile_loops().count() - 1);
+        }
     }
 
     /// An open profile (three bars) computes no profile: the orbit never closes.
@@ -2250,12 +2380,26 @@ mod tests {
 
     /// Item 67 pin: the enumeration rule (minimum outer-loop entity id primary, area
     /// tie-break) is the engine's reading of §22.4/§22.5; Fusion's actual tie-break
-    /// behaviour is unknown.
+    /// behaviour is unknown. Two disjoint circles enumerate by creation, not by area.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn enumeration_order_unconfirmed() {
-        // The fixtures pin the observable order; the rule's exact formulation is an
-        // engine-side reading (item 67).
+        let mut s = sketch();
+        let big = push_circle(&mut s, Point3::ORIGIN, 2.0);
+        let small = push_circle(&mut s, Point3::new(10.0, 0.0, 0.0), 1.0);
+        let profiles = s.profiles();
+        let first: Vec<EntityId> = profiles
+            .iter()
+            .map(|p| {
+                p.outer_loop()
+                    .profile_curves()
+                    .iter()
+                    .next()
+                    .expect("curve")
+                    .sketch_entity()
+            })
+            .collect();
+        assert_eq!(first, vec![big, small]);
     }
 
     /// Item 68 pin (U-72): the orbit's starting curve within a loop is unpinned —
@@ -2264,43 +2408,133 @@ mod tests {
     /// starts at AB.
     #[test]
     #[ignore = "needs differential confirmation"]
-    fn orbit_starting_curve_unconfirmed() {}
+    fn orbit_starting_curve_unconfirmed() {
+        let mut s = sketch();
+        let lines = rectangle(&mut s);
+        let profiles = s.profiles();
+        let start = profiles
+            .item(0)
+            .expect("rectangle")
+            .outer_loop()
+            .profile_curves()
+            .iter()
+            .next()
+            .expect("curve")
+            .sketch_entity();
+        assert_eq!(start, lines[0]);
+    }
 
     /// Item 69 pin: the merge tolerance (1e-4 cm) is Fusion's absolute merge
-    /// tolerance as recorded in the spec; its exact application in the
-    /// profile engine is unknown.
+    /// tolerance as recorded in the spec; its exact application in the profile
+    /// engine is unknown. A triangle whose last corner misses by half the tolerance
+    /// closes; one that misses by twice the tolerance does not.
     #[test]
     #[ignore = "needs differential confirmation"]
-    fn merge_tolerance_unconfirmed() {}
+    fn merge_tolerance_unconfirmed() {
+        for (gap, closes) in [(MERGE_TOL_CM / 2.0, true), (MERGE_TOL_CM * 2.0, false)] {
+            let mut s = sketch();
+            let (a, b, c) = (
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(4.0, 0.0, 0.0),
+                Point3::new(0.0, 3.0, 0.0),
+            );
+            push_line(&mut s, a, b);
+            push_line(&mut s, b, c);
+            push_line(&mut s, c, Point3::new(gap, 0.0, 0.0));
+            assert_eq!(s.profiles().count() == 1, closes, "gap {gap}");
+        }
+    }
 
     /// Item 71 pin: reference curves participate in the boundary set (spec letter);
     /// Fusion's actual behaviour is unknown.
     #[test]
     #[ignore = "needs differential confirmation"]
-    fn reference_curve_participation_unconfirmed() {}
+    fn reference_curve_participation_unconfirmed() {
+        let mut s = sketch();
+        let id = push_circle(&mut s, Point3::ORIGIN, 1.0);
+        if let Some(crate::entity::SketchEntity::Curve(c)) =
+            s.entities.iter_mut().find(|e| e.id() == id)
+        {
+            c.is_reference = true;
+        }
+        assert_eq!(s.profiles().count(), 1);
+    }
 
     /// Item 72 pin: analytic intersections cover the line/conic families only; the
     /// NURBS family has no analytic solver (registered absence). Fusion's exact
-    /// intersection behaviour for splines is unknown.
+    /// intersection behaviour for splines is unknown. A spline crossing a circle does
+    /// not split it: the circle stays one whole-disk profile.
     #[test]
     #[ignore = "needs differential confirmation"]
-    fn analytic_intersection_limitation_unconfirmed() {}
+    fn analytic_intersection_limitation_unconfirmed() {
+        let mut s = sketch();
+        push_circle(&mut s, Point3::ORIGIN, 1.0);
+        s.push_curve(
+            CurveKind::ControlPointSpline,
+            CurveGeometry::ControlPointSpline {
+                degree: 2,
+                control_points: vec![
+                    Point3::new(-2.0, -0.2, 0.0),
+                    Point3::new(0.0, 0.4, 0.0),
+                    Point3::new(2.0, -0.2, 0.0),
+                ],
+                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            },
+            vec![],
+        );
+        let profiles = s.profiles();
+        assert_eq!(profiles.count(), 1);
+        let area = profiles
+            .item(0)
+            .expect("disk")
+            .area_properties(CalculationAccuracy::High)
+            .area();
+        assert!((area - PI).abs() < 1e-9, "{area}");
+    }
 
-    /// Item 74 pin: the calculation-accuracy tier is inert — the engine computes
-    /// analytically at every tier.
+    /// Item 74 pin: the lower accuracy tiers measure the perimeter along a polyline
+    /// whose chords stay within the merge tolerance of the curve. A chord of height h on
+    /// radius r loses about h/(3r) of its length, so a unit circle reads short by at
+    /// most 2π·h/3.
     #[test]
     #[ignore = "needs differential confirmation"]
-    fn accuracy_tier_inert_unconfirmed() {}
+    fn coarse_perimeter_tessellation_unconfirmed() {
+        let mut s = sketch();
+        push_circle(&mut s, Point3::ORIGIN, 1.0);
+        let profiles = s.profiles();
+        let profile = profiles.item(0).expect("disk");
+        let precise = profile.area_properties(CalculationAccuracy::High).perimeter();
+        let coarse = profile.area_properties(CalculationAccuracy::Low).perimeter();
+        assert!((precise - TAU).abs() < 1e-12);
+        assert!(coarse < precise);
+        assert!(precise - coarse <= TAU * MERGE_TOL_CM / 3.0 * 1.01);
+    }
 
     /// Item 75 pin: the merge tolerance, representative-point offset and Simpson
     /// panel count are engine-side choices.
     #[test]
     #[ignore = "needs differential confirmation"]
-    fn engine_side_constants_unconfirmed() {}
+    fn engine_side_constants_unconfirmed() {
+        assert_eq!(MERGE_TOL_CM, 1e-4);
+        assert_eq!(REP_OFFSET, 1e-8);
+        assert_eq!(NURBS_SIMPSON_PANELS, 1024);
+        assert_eq!(WINDING_SAMPLES_PER_EDGE, 15);
+    }
 
-    /// Item 76 pin: the ellipse perimeter is an approximation (adaptive Simpson on
-    /// the speed integral); Fusion's exact value is unknown.
+    /// Item 76 pin: the precise ellipse perimeter integrates the speed numerically;
+    /// for radii 3, 2 it lands within 1e-12 of the true 15.865439589290744, about
+    /// 9e-11 above the fixture's upper-tier reading.
     #[test]
     #[ignore = "needs differential confirmation"]
-    fn ellipse_perimeter_approximation_unconfirmed() {}
+    fn ellipse_perimeter_approximation_unconfirmed() {
+        let mut s = sketch();
+        push_ellipse(&mut s, Point3::ORIGIN, 3.0, 2.0);
+        let profiles = s.profiles();
+        let p = profiles
+            .item(0)
+            .expect("ellipse")
+            .area_properties(CalculationAccuracy::High)
+            .perimeter();
+        assert!((p - 15.865439589290744).abs() < 1e-12, "{p}");
+    }
 }
