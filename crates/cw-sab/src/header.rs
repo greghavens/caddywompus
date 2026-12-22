@@ -17,7 +17,7 @@ pub const HISTORY_FLAG: i64 = 1;
 /// Bits of [`Header::flags`] holding the file-format revision (bits 1 to 7).
 pub const REVISION_MASK: i64 = 0xFE;
 
-/// The product id observed in the recovered streams; this crate's writer stores it in new
+/// The product id observed in the sample streams; this crate's writer stores it in new
 /// headers.
 pub const FUSION_PRODUCT_ID: &str = "Autodesk Neutron";
 
@@ -71,11 +71,11 @@ pub const FUSION_UNITS: f64 = 10.0;
 /// whose minor version it cannot parse: 30.0, the value the 227.3 kernel writes.
 pub const FALLBACK_HISTORY_UNITS: f64 = 30.0;
 
-/// The absolute resolution observed in the recovered headers; this crate's writer stores it
+/// The absolute resolution observed in the sample headers; this crate's writer stores it
 /// in new headers.
 pub const FUSION_RESABS: f64 = 1e-6;
 
-/// The normal resolution observed in the recovered headers; this crate's writer stores it
+/// The normal resolution observed in the sample headers; this crate's writer stores it
 /// in new headers.
 pub const FUSION_RESNOR: f64 = 1e-10;
 
@@ -414,13 +414,13 @@ pub struct Header<'a> {
     /// The save version divided by 100 (22700 for kernel 227.x).
     pub version: i64,
     /// Number of records; 0 when the end marker alone terminates the stream (always the case
-    /// in the recovered corpus).
+    /// in the sample corpus).
     pub record_count: i64,
     /// Number of entities in the top-level list that was saved.
     pub entity_count: i64,
     /// Bit 0: history present ([`HISTORY_FLAG`]); bits 1 to 7: file-format revision.
     pub flags: i64,
-    /// Product id string ([`FUSION_PRODUCT_ID`] in the recovered files). Empty and not
+    /// Product id string ([`FUSION_PRODUCT_ID`] in the sample files). Empty and not
     /// written when the header has no block ([`Header::has_block`]); so are the strings and
     /// doubles below.
     pub product_id: Str<'a>,
