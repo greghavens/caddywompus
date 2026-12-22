@@ -27,7 +27,6 @@ pub(crate) fn block_and_boss(l: f64, w: f64, h: f64, r: f64) -> Vec<BRepBody> {
             Point3::new(l / 2.0, w / 2.0, h + 1.0),
             r,
         )
-        .unwrap()
         .unwrap();
     vec![block(l, w, h), boss]
 }
