@@ -162,15 +162,18 @@ macro_rules! point_common {
                 m.transform_point(self)
             }
 
-            /// Replaces the coordinates from a slice of exactly
-            #[doc = concat!(stringify!($N), " values.")]
+            /// Replaces the coordinates from the first
+            #[doc = concat!(stringify!($N), " values of the slice; any further values are ignored.")]
+            /// Unchanged on error.
             ///
             /// # Errors
-            /// `InvalidArgument("coordinates")` when the slice length differs.
+            /// `InvalidArgument("coordinates")` when the slice is shorter than that.
             #[inline]
             pub fn set_with_array(&mut self, coordinates: &[f64]) -> Result<(), MathError> {
-                let a: [f64; $N] =
-                    coordinates.try_into().map_err(|_| MathError::InvalidArgument("coordinates"))?;
+                let a: [f64; $N] = coordinates
+                    .get(..$N)
+                    .and_then(|prefix| prefix.try_into().ok())
+                    .ok_or(MathError::InvalidArgument("coordinates"))?;
                 *self = $P::from(a);
                 Ok(())
             }
@@ -343,10 +346,13 @@ mod tests {
         let mut s = Point2::ORIGIN;
         assert_eq!(s.set_with_array(&[1.0, 2.0]), Ok(()));
         assert_eq!(s, Point2::new(1.0, 2.0));
+        assert_eq!(s.set_with_array(&[3.0, 4.0, 5.0]), Ok(()));
+        assert_eq!(s, Point2::new(3.0, 4.0));
         assert_eq!(
-            s.set_with_array(&[1.0, 2.0, 3.0]),
+            s.set_with_array(&[1.0]),
             Err(MathError::InvalidArgument("coordinates"))
         );
+        assert_eq!(s, Point2::new(3.0, 4.0));
         assert_eq!(Point2::from([3.0, 4.0]), Point2::new(3.0, 4.0));
         assert_eq!(p.midpoint(q), Point3::new(2.5, 4.0, 3.0));
         assert_eq!(EuclideanPoint::lerp(p, q, 0.5), Point3::new(2.5, 4.0, 3.0));
