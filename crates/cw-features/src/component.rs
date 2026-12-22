@@ -2854,7 +2854,22 @@ impl Component {
                 "compute of a feature without extrude state",
             ));
         };
-        let result = crate::compute::compute_extrude(self, &state)?;
+        let (result, warning) = crate::compute::compute_extrude(self, &state)?;
+        // A side that failed while the other one built leaves a warning on the feature.
+        if let Some(f) = self.feature_mut(id) {
+            match warning {
+                Some(message) => {
+                    f.compute_health =
+                        crate::feature::FeatureHealthState::WarningFeatureHealthState;
+                    f.error_or_warning_message = message;
+                }
+                None => {
+                    f.compute_health =
+                        crate::feature::FeatureHealthState::HealthyFeatureHealthState;
+                    f.error_or_warning_message.clear();
+                }
+            }
+        }
         let idx = id.index() as usize;
         if self.computed.len() <= idx {
             self.computed.resize(idx + 1, None);
