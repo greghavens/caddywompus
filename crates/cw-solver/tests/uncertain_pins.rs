@@ -203,7 +203,11 @@ fn pin_light_status_analysis_is_count_proxy() {
 
 /// U-SOL-3: the constraint status enum carries the four observable states; a
 /// fresh constraint is Unsolved, and a successful solve marks every satisfied
-/// constraint Met.
+/// constraint Met. Checked 2026-12-21: a twelve-value status string set exists
+/// in the library (1803b2fa8–1803b3120, typed `enum VCSStatus`, used by
+/// `logPrePositioingSolveStatus`), but it is not established whether it is the
+/// per-constraint enum or a system-level solve-status enum — the complete
+/// per-constraint enum stays unverified.
 #[test]
 #[ignore = "U-SOL-3: complete status enum unverified"]
 fn pin_status_enum_observable_states() {
@@ -256,7 +260,10 @@ fn pin_status_enum_observable_states() {
 }
 
 /// U-SOL-3: freedom removals accumulate — removing translation after rotation
-/// fixes the body completely.
+/// fixes the body completely. Checked 2026-12-21: the four DOF entry points
+/// are verified as separate replay calls (18031f3e0/18031f450/18031f660/
+/// 18031f910), consistent with separate per-DOF-kind operations; the exact
+/// DOF-mode encoding behind `setDOFMode` is not captured.
 #[test]
 #[ignore = "U-SOL-3: DOF-mode encoding unverified"]
 fn pin_dof_mode_removals_accumulate() {
@@ -271,10 +278,13 @@ fn pin_dof_mode_removals_accumulate() {
     assert_eq!(b.dof_vars().len(), 3);
 }
 
-/// U-SOL-3: the transcript journals structured calls — the verified call name
-/// plus the arguments/mutations the replay reads (handles, counts).
+/// U-SOL-3 (resolved): the transcript journals structured calls — the verified
+/// call name plus the arguments/mutations the replay reads (handles, counts).
+/// The record shape is confirmed by the VCS replay bodies, which read the
+/// transcript's named arguments (DOF replays 18031f3e0/18031f450/18031f660/
+/// 18031f910; min-movement replays 180339c70/180339dc0). The wire format of
+/// the typed records stays unverified (P-F8); the pin checks the record shape.
 #[test]
-#[ignore = "U-SOL-3: transcript format unverified"]
 fn pin_transcript_records_structured_calls() {
     let (mut s, _h) = two_body_solver_with_handle(10.0);
     let sys = s.system_mut();
@@ -293,7 +303,10 @@ fn pin_transcript_records_structured_calls() {
     assert_eq!(t.len(), 2);
 }
 
-/// U-SOL-3: the error codes reported through `errorCode` map to 0–4.
+/// U-SOL-3: the error codes reported through `errorCode` map to 0–4. Checked
+/// 2026-12-21: `VCSErrorCodes` lives in the component library (NsComponent10
+/// exports), not the solver library; the 0–4 strings are not verified against
+/// it.
 #[test]
 #[ignore = "U-SOL-3: error code set unverified"]
 fn pin_error_code_mapping() {

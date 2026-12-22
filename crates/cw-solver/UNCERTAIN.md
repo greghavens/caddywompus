@@ -66,12 +66,33 @@ handles drop out of the count.
 
 ## U-SOL-3 — Status, preference and encoding enums
 
-**Unknown:** the complete constraint solve-status enum; the preference enum behind
-`setSolvePreference`; the exact DOF-mode encoding; the exact `errorCode` key
-strings inside the solver library; the transcript field layout and the wire
-format / binary serialization of the typed records (P-F8: the record shape is
-the crate convention for what VCS replay reads; how VCS serializes a replay
-record is not verified).
+**Resolved (2026-12-21) — transcript record shape:** the VCS replay bodies read
+the transcript's structured records — call name plus the complete argument list.
+Confirmed on the DOF replays (`replay_VCSRigidBody_removeRotationFreedom`
+18031f3e0, `removeTranslationFreedom` 18031f450, `restoreDOF` 18031f660,
+`setDOFMode` 18031f910; the records read named arguments — body handle,
+grounded body, constraint handles via +0x5c8) and on the min-movement replays
+(180339c70/180339dc0). The record shape (name + arguments) is the crate's
+journaling convention; the wire format / binary serialization of the typed
+records remains unverified (P-F8).
+**Checked 2026-12-21 — status enum (stands):** a twelve-value status string set
+was found in the library's strings (`kExternallySolved` …
+`kSolvedButTranslationRedundant`, 1803b2fa8–1803b3120, plus `"UnKnown VCS
+Status"` 1803b3140), typed `enum VCSStatus` (the header typedef carries no
+values) and used by `logPrePositioingSolveStatus` (transcript-manager virtual
+function #18). It is not established whether this is the per-constraint
+solve-status enum the crate models (four states) or a system-level solve-status
+enum; the complete per-constraint enum stays unverified.
+**Checked 2026-12-21 — DOF-mode encoding (stands):** the four DOF entry points
+are verified as separate replay calls (above), but the exact DOF-mode encoding
+behind `setDOFMode` is not captured; the accumulate-removals model is a crate
+convention consistent with separate per-DOF-kind calls.
+**Checked 2026-12-21 — error codes (stands):** `VCSErrorCodes` lives in the
+component library (NsComponent10 exports), not the solver library; the crate's
+0–4 code strings are not verified against it.
+**Unknown (stands):** the preference enum behind `setSolvePreference`; the
+wire format / binary serialization of the typed transcript records (P-F8: how
+VCS serializes a replay record is not verified).
 **Modelled:** four status states — three with observed transitions (fresh handle
 `Unsolved`, successful solve `Met`, failed solve `Conflict` via the status
 update solve always runs) and `Ignored` modelled but with NO observed
@@ -83,8 +104,9 @@ text) and affected bodies, and mutations (add/delete constraint, change value)
 are journaled while transcripting is on; error codes map to 0–4 and a
 string-valued diagnostic exposes crate-assigned keys for the observable failure
 classes.
-**Pins:** `pin_status_enum_observable_states`, `pin_dof_mode_removals_accumulate`,
-`pin_transcript_records_structured_calls`, `pin_error_code_mapping`
+**Pins:** `pin_transcript_records_structured_calls` (active),
+`pin_status_enum_observable_states`, `pin_dof_mode_removals_accumulate`,
+`pin_error_code_mapping`
 
 ## U-SOL-4 — Assembly-side min-movement rule
 
