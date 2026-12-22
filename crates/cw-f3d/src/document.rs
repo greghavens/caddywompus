@@ -571,8 +571,8 @@ impl<'a> F3dDocument<'a> {
         sub_assets.into_iter().find(SubAsset::is_active)
     }
 
-    /// The member Fusion shows as the document thumbnail, picked with `patterns` for `size`
-    /// ([`select_preview`]).
+    /// The thumbnail member cw-f3d selects for the requested pattern set and size (the
+    /// native lookup sequence is in the registry, H1).
     #[must_use]
     pub fn preview_member(&self, patterns: PreviewPatterns, size: PreviewSize) -> Option<&str> {
         let names: Vec<&str> = self.member_names().collect();
