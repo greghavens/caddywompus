@@ -2051,7 +2051,7 @@ pub fn read_with_options(
         {
             let fa = rd.placement(a)?.matrix();
             let fb = rd.placement(b)?.matrix();
-            if let Ok(inv) = fa.inverse() {
+            if let Some(inv) = super::super::invert(&fa) {
                 m = mul(&fb, &inv);
             }
         }

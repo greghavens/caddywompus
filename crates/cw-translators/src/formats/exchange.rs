@@ -363,8 +363,8 @@ pub fn to_body(x: &XBody) -> Result<BRepBody> {
     };
     let problem = cw_topology::validity::check(&t).into_iter().find(|e| {
         !matches!(e, cw_topology::TopologyError::FaceWithoutLoops { index } if whole(*index))
-            && !matches!(e, cw_topology::TopologyError::SheetNotClosed { index } if whole_shell(*index))
-            && !matches!(e, cw_topology::TopologyError::InconsistentCoedges { index } if closed_seam(*index))
+            && !matches!(e, cw_topology::TopologyError::ClosedShellWithBoundary { index } if whole_shell(*index))
+            && !matches!(e, cw_topology::TopologyError::BrokenCoedgeStructure { index } if closed_seam(*index))
     });
     if let Some(e) = problem {
         return Err(TranslatorError::failed(format!("topology: {e}")));

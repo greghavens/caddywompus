@@ -37,6 +37,17 @@ pub fn c_exp(v: f64, precision: usize) -> String {
     format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
 }
 
+/// The inverse of a placement matrix; `None` for a singular one (the matrix inverse
+/// itself never fails but gives non-finite cells then).
+#[must_use]
+pub fn invert(m: &cw_math::Matrix4) -> Option<cw_math::Matrix4> {
+    if m.determinant().abs() <= f64::MIN_POSITIVE {
+        return None;
+    }
+    let inv = m.inverse();
+    inv.m.iter().flatten().all(|v| v.is_finite()).then_some(inv)
+}
+
 /// A number as C's `%f` prints it (six decimals).
 #[must_use]
 pub fn c_fixed(v: f64) -> String {
@@ -53,5 +64,15 @@ mod tests {
         assert_eq!(c_exp(-0.00123, 6), "-1.230000e-03");
         assert_eq!(c_exp(1e100, 2), "1.00e+100");
         assert_eq!(c_fixed(0.5), "0.500000");
+    }
+
+    #[test]
+    fn singular_placements_have_no_inverse() {
+        let mut m = cw_math::Matrix4::IDENTITY;
+        m.m[0][3] = 2.0;
+        let inv = invert(&m).unwrap();
+        assert_eq!(inv.m[0][3], -2.0);
+        m.m[1][1] = 0.0;
+        assert!(invert(&m).is_none());
     }
 }

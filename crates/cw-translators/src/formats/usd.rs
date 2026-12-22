@@ -580,10 +580,8 @@ pub fn build_stage(u: &Universe, items: &[MeshItem], stem: &str, unit: AtfUnit) 
         root.children.push(part);
     } else {
         for it in items {
-            let local = it
-                .world
-                .inverse()
-                .map_or_else(|_| it.mesh.clone(), |inv| it.mesh.transformed(&inv));
+            let local = super::invert(&it.world)
+                .map_or_else(|| it.mesh.clone(), |inv| it.mesh.transformed(&inv));
             let proto_name = top_names.take("MeshPrimDef");
             let mut proto = Prim::def("Xform", proto_name.clone());
             proto.specifier = Specifier::Class;
