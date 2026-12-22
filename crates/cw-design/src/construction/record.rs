@@ -131,6 +131,8 @@ pub(crate) struct ConstructionStore {
     /// creation order: the zero extra offset most planes take and the arc length of a
     /// perpendicular plane.
     pub extras: BTreeMap<u64, Vec<(&'static str, u64)>>,
+    /// The user coordinate systems.
+    pub ucs: super::ucs::UcsStore,
 }
 
 /// The role of the offset of a plane from its reference.
