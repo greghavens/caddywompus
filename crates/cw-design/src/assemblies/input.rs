@@ -18,8 +18,6 @@ use crate::types::{ComponentKey, OccurrencePath, ValueInput};
 pub struct JointOriginKey {
     pub(crate) design: u64,
     pub(crate) index: u64,
-    /// The occurrence path the origin is seen through (a proxy), interned per design.
-    pub(crate) context: Option<u64>,
 }
 
 impl JointOriginKey {
