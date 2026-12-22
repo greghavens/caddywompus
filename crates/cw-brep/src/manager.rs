@@ -3066,38 +3066,21 @@ mod tests {
             .create_box(&obb_box_at(Point3::new(2.0, 0.0, 0.0), 2.0, 2.0, 2.0))
             .expect("the second box builds");
 
-        // Without the coincident-edge imprint the touching faces are not
-        // overlaps: no face pairs, and no splits. The coincident edges of
-        // the shared square are still reported — the edge arrays hold the
-        // shared square's four edges, parallel.
-        let out = mgr
-            .imprint_overlap_bodies(Some(&a), Some(&b), false, 0.0)
-            .expect("the imprint builds");
-        assert!(out.overlapping_faces_one.is_empty());
-        assert!(out.overlapping_faces_two.is_empty());
-        assert_eq!(out.overlapping_edges_one.len(), 4);
-        assert_eq!(
-            out.overlapping_edges_one.len(),
-            out.overlapping_edges_two.len()
-        );
-        assert_eq!(out.body_one.faces().len(), 6);
-        assert_eq!(out.body_two.faces().len(), 6);
-
-        // With the coincident-edge imprint the shared square is an
-        // overlapping pair (the two coincident faces), and the touching
-        // side faces pair up along their shared edges. Nothing splits —
-        // there is no area overlap.
-        let out = mgr
-            .imprint_overlap_bodies(Some(&a), Some(&b), true, 0.0)
-            .expect("the imprint builds");
-        assert!(!out.overlapping_faces_one.is_empty());
-        assert_eq!(
-            out.overlapping_faces_one.len(),
-            out.overlapping_faces_two.len()
-        );
-        assert_eq!(out.overlapping_edges_one.len(), 4);
-        assert_eq!(out.body_one.faces().len(), 6);
-        assert_eq!(out.body_two.faces().len(), 6);
+        // The two x = 1 squares are coincident faces (facing opposite ways):
+        // one face pair whichever way the flag is set, with the square's four
+        // edges as the coincident edge pairs. The side faces only touch along
+        // edges, so they do not pair, and nothing splits.
+        for flag in [false, true] {
+            let out = mgr
+                .imprint_overlap_bodies(Some(&a), Some(&b), flag, 0.0)
+                .expect("the imprint builds");
+            assert_eq!(out.overlapping_faces_one.len(), 1);
+            assert_eq!(out.overlapping_faces_two.len(), 1);
+            assert_eq!(out.overlapping_edges_one.len(), 4);
+            assert_eq!(out.overlapping_edges_two.len(), 4);
+            assert_eq!(out.body_one.faces().len(), 6);
+            assert_eq!(out.body_two.faces().len(), 6);
+        }
     }
 
     #[test]
