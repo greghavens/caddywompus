@@ -15,6 +15,8 @@ const XY: EntityRef = EntityRef::ConstructionPlane(1);
 const RAISED: EntityRef = EntityRef::ConstructionPlane(2);
 const RECT_PROFILE: EntityRef = EntityRef::Profile(1);
 const TRIANGLE_PROFILE: EntityRef = EntityRef::Profile(2);
+/// A profile whose sketch holds a second profile.
+const SHARED_PROFILE: EntityRef = EntityRef::Profile(3);
 const FLAT_FACE: EntityRef = EntityRef::Face(50);
 const ROUND_FACE: EntityRef = EntityRef::Face(60);
 const EDGE: EntityRef = EntityRef::Edge(70);
@@ -111,7 +113,14 @@ impl ArrangeHost for TestHost {
         }
     }
     fn is_profile(&self, entity: &EntityRef) -> bool {
-        *entity == RECT_PROFILE || *entity == TRIANGLE_PROFILE
+        *entity == RECT_PROFILE || *entity == TRIANGLE_PROFILE || *entity == SHARED_PROFILE
+    }
+    fn sketch_profile_count(&self, profile: &EntityRef) -> usize {
+        match profile {
+            p if *p == SHARED_PROFILE => 2,
+            p if self.is_profile(p) => 1,
+            _ => 0,
+        }
     }
     fn is_planar_face(&self, entity: &EntityRef) -> bool {
         *entity == FLAT_FACE
@@ -1093,4 +1102,62 @@ fn pin_arrange_statistics_shape() {
     assert!(doc.starts_with("{\n    \"BuildHeight\": 1,\n"));
     assert_eq!(format_number(1e17), "1e+17");
     assert_eq!(format_number(0.00001), "1e-05");
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_profile_envelope_rules() {
+    // U-ARR-5: a profile whose sketch holds other profiles is refused by the setter.
+    let host = TestHost::new();
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    assert_eq!(
+        code(input.set_profile_or_face_envelope(&host, &[SHARED_PROFILE])),
+        3
+    );
+    input
+        .set_profile_or_face_envelope(&host, &[RECT_PROFILE, FLAT_FACE])
+        .unwrap();
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_edge_rotation_and_unused_mapping() {
+    // U-ARR-8: the edge's chord direction sets the rotation. U-ARR-17: a part without
+    // bodies is a warning and lands in unusedComponents. U-ARR-14: frame width, spacing,
+    // placement and ceiling clearances reach the 3D region as documented.
+    let mut host = TestHost::new();
+    let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([2.0, 2.0, 2.0]));
+    let empty = host.part(2, "E", Point3::new(0.0, 0.0, 0.0), None);
+    let mut shape = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, false);
+    let i = shape.add_component(&host, &occ(&a)).unwrap();
+    let mut c = shape.component_mut(i).unwrap();
+    c.set_rotation_using_edge(&host, Some(&EDGE)).unwrap();
+    assert!((c.get().rotation() - FRAC_PI_4).abs() < 1e-15);
+
+    let mut features = ArrangeFeatures::default();
+    let mut names = CountingNames::default();
+    let mut input = three_d_input(&mut host, &[a, empty.clone()]);
+    let h = input.current_envelope().unwrap().handle();
+    let e = input.envelope_mut(h).unwrap();
+    e.set_frame_width(Some(real(1.0))).unwrap();
+    e.set_placement_clearance(Some(real(2.0))).unwrap();
+    e.set_ceiling_clearance(Some(real(6.0))).unwrap();
+    e.set_is_partial_arrange_allowed(true);
+    let idx = add(&mut features, &input, &mut host, &mut names).unwrap();
+    let f = features.item_mut(idx).unwrap();
+    assert_eq!(
+        f.health_state(),
+        FeatureHealthState::WarningFeatureHealthState
+    );
+    let r = &f.result_envelopes()[0].occurrences;
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].transform.translation(), Vector3::new(1.0, 1.0, 2.0));
+    f.set_rolled_back(true);
+    let unused: Vec<_> = f
+        .unused_components()
+        .unwrap()
+        .iter()
+        .map(|c| c.occurrence().clone())
+        .collect();
+    assert_eq!(unused, vec![empty]);
 }
