@@ -168,6 +168,16 @@ impl<'a> Tokenizer<'a> {
         self.f64()
     }
 
+    /// A single-precision value in the stream's byte order, unchecked.
+    pub(crate) fn take_f32(&mut self) -> Result<f32> {
+        self.f32()
+    }
+
+    /// A signed 8-byte value in the stream's byte order.
+    pub(crate) fn take_i64(&mut self) -> Result<i64> {
+        self.i64()
+    }
+
     #[inline]
     fn f64x2(&mut self) -> Result<[f64; 2]> {
         Ok([self.finite()?, self.finite()?])
