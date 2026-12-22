@@ -9,14 +9,19 @@
 //! the set rolled back first in a parametric design; renaming the set does not.
 
 use super::api::AssemblyKey;
-use super::constraint::{CenteredPlane, CenteredSide, ConstraintDefinition, ConstraintSetInput, ConstraintType, DefinitionKind};
+use super::constraint::{
+    CenteredPlane, CenteredSide, ConstraintDefinition, ConstraintSetInput, ConstraintType,
+    DefinitionKind,
+};
 use super::constraint_record::{AddConstraint, ConstraintFlag, ConstraintOp, LimitSpec};
 use super::constraint_solve::{
     align_flippable, align_prim, align_supported, centered_prim, tangent_prim, tangent_supported,
 };
 use super::geometry::spec_context;
 use super::record::AssemblyOp;
-use super::store::{AssemblyKind, ConstraintRecord, ConstraintSetRecord, StoredCentered, StoredDefinition};
+use super::store::{
+    AssemblyKind, ConstraintRecord, ConstraintSetRecord, StoredCentered, StoredDefinition,
+};
 use crate::construction::ConstructionEntity;
 use crate::construction::definition::{RefSpec, SlotUnit};
 use crate::design::Design;
@@ -104,7 +109,12 @@ impl Design {
     }
 
     /// The expression of a limit value (0 when enabled without a value).
-    fn limit_text(&self, enabled: bool, v: Option<&ValueInput>, unit: SlotUnit) -> DesignResult<String> {
+    fn limit_text(
+        &self,
+        enabled: bool,
+        v: Option<&ValueInput>,
+        unit: SlotUnit,
+    ) -> DesignResult<String> {
         if !enabled {
             return Ok(String::new());
         }
@@ -132,7 +142,10 @@ impl Design {
                 limits: l,
             } => {
                 let (a, b) = (self.ref_spec(one)?, self.ref_spec(two)?);
-                let (pa, pb) = (self.classify(&a, align_prim)?, self.classify(&b, align_prim)?);
+                let (pa, pb) = (
+                    self.classify(&a, align_prim)?,
+                    self.classify(&b, align_prim)?,
+                );
                 if !align_supported(&pa, &pb) {
                     return Err(bad("the two entities cannot be aligned"));
                 }
@@ -144,8 +157,16 @@ impl Design {
                     minimum_enabled: l.minimum_enabled,
                     maximum_enabled: l.maximum_enabled,
                     rest: l.rest,
-                    minimum: self.limit_text(l.minimum_enabled, l.minimum.as_ref(), SlotUnit::Length)?,
-                    maximum: self.limit_text(l.maximum_enabled, l.maximum.as_ref(), SlotUnit::Length)?,
+                    minimum: self.limit_text(
+                        l.minimum_enabled,
+                        l.minimum.as_ref(),
+                        SlotUnit::Length,
+                    )?,
+                    maximum: self.limit_text(
+                        l.maximum_enabled,
+                        l.maximum.as_ref(),
+                        SlotUnit::Length,
+                    )?,
                 };
                 StoredDefinition::Align { one: a, two: b }
             }
@@ -171,7 +192,9 @@ impl Design {
                         let on = spec_context(&r);
                         if parametric {
                             if !on.is_empty() && on == spec_context(&a) {
-                                return Err(bad("the reference must not be on entity one's occurrence"));
+                                return Err(bad(
+                                    "the reference must not be on entity one's occurrence",
+                                ));
                             }
                         } else if on != spec_context(&b) {
                             return Err(bad("the reference must be on entity two's occurrence"));
@@ -185,13 +208,28 @@ impl Design {
                     minimum_enabled: l.minimum_enabled,
                     maximum_enabled: l.maximum_enabled,
                     rest: l.rest,
-                    minimum: self.limit_text(l.minimum_enabled, l.minimum.as_ref(), SlotUnit::Angle)?,
-                    maximum: self.limit_text(l.maximum_enabled, l.maximum.as_ref(), SlotUnit::Angle)?,
+                    minimum: self.limit_text(
+                        l.minimum_enabled,
+                        l.minimum.as_ref(),
+                        SlotUnit::Angle,
+                    )?,
+                    maximum: self.limit_text(
+                        l.maximum_enabled,
+                        l.maximum.as_ref(),
+                        SlotUnit::Angle,
+                    )?,
                 };
-                StoredDefinition::Angle { one: a, two: b, reference }
+                StoredDefinition::Angle {
+                    one: a,
+                    two: b,
+                    reference,
+                }
             }
             DefinitionKind::Centered { one, two } => {
-                let both_mid = matches!((one, two), (CenteredSide::Midplane(_), CenteredSide::Midplane(_)));
+                let both_mid = matches!(
+                    (one, two),
+                    (CenteredSide::Midplane(_), CenteredSide::Midplane(_))
+                );
                 let side = |s: &CenteredSide| -> DesignResult<StoredCentered> {
                     Ok(match s {
                         CenteredSide::Midplane(m) => {
@@ -200,7 +238,9 @@ impl Design {
                                     .iter()
                                     .any(|p| matches!(p, ConstructionEntity::Profile(_)))
                             {
-                                return Err(bad("profiles are only accepted in a parametric design"));
+                                return Err(bad(
+                                    "profiles are only accepted in a parametric design",
+                                ));
                             }
                             if both_mid
                                 && [&m.plane_one, &m.plane_two]
@@ -209,12 +249,16 @@ impl Design {
                             {
                                 return Err(bad("two midplanes need four planar faces"));
                             }
-                            let (a, b) = (self.ref_spec(&m.plane_one)?, self.ref_spec(&m.plane_two)?);
+                            let (a, b) =
+                                (self.ref_spec(&m.plane_one)?, self.ref_spec(&m.plane_two)?);
                             if spec_context(&a) != spec_context(&b) {
                                 return Err(bad("the two planes must be in the same component"));
                             }
                             for r in [&a, &b] {
-                                let g = self.state.resolve_ref(r, None).ok_or_else(|| bad("an entity cannot be read"))?;
+                                let g = self
+                                    .state
+                                    .resolve_ref(r, None)
+                                    .ok_or_else(|| bad("an entity cannot be read"))?;
                                 if g.plane().is_none() {
                                     return Err(bad("a midplane needs two planes"));
                                 }
@@ -237,17 +281,27 @@ impl Design {
                     two: side(two)?,
                 }
             }
-            DefinitionKind::Tangent { one, two, all_faces } => {
+            DefinitionKind::Tangent {
+                one,
+                two,
+                all_faces,
+            } => {
                 let (a, b) = (self.ref_spec(one)?, self.ref_spec(two)?);
                 if *all_faces {
-                    if !matches!((one, two), (ConstructionEntity::Face(_), ConstructionEntity::Face(_))) {
+                    if !matches!(
+                        (one, two),
+                        (ConstructionEntity::Face(_), ConstructionEntity::Face(_))
+                    ) {
                         return Err(bad("all tangent faces need two faces"));
                     }
                     if d.flipped {
                         return Err(bad("all tangent faces cannot be flipped"));
                     }
                 } else {
-                    let (pa, pb) = (self.classify(&a, tangent_prim)?, self.classify(&b, tangent_prim)?);
+                    let (pa, pb) = (
+                        self.classify(&a, tangent_prim)?,
+                        self.classify(&b, tangent_prim)?,
+                    );
                     if !tangent_supported(&pa, &pb) {
                         return Err(bad("the two entities cannot be tangent"));
                     }
@@ -303,7 +357,11 @@ impl Design {
                     let (a, b) = c.definition.sides();
                     [spec_context(a), spec_context(b)]
                 })
-                .filter_map(|p| p.first().and_then(|o| self.state.occurrences.get(o)).map(|o| o.parent))
+                .filter_map(|p| {
+                    p.first()
+                        .and_then(|o| self.state.occurrences.get(o))
+                        .map(|o| o.parent)
+                })
                 .collect();
             if holders.windows(2).any(|w| w[0] != w[1]) {
                 return Err(bad("the occurrences belong to different components"));
@@ -346,7 +404,10 @@ impl Design {
     ///
     /// # Errors
     /// Code 4 for a deleted set.
-    pub fn constraint_set_primary_occurrence(&self, k: &AssemblyKey) -> DesignResult<Option<OccurrencePath>> {
+    pub fn constraint_set_primary_occurrence(
+        &self,
+        k: &AssemblyKey,
+    ) -> DesignResult<Option<OccurrencePath>> {
         api(|| {
             let s = self.set_record(k)?;
             Ok(self
@@ -361,7 +422,10 @@ impl Design {
     ///
     /// # Errors
     /// Code 4 for a deleted set.
-    pub fn constraint_set_secondary_occurrences(&self, k: &AssemblyKey) -> DesignResult<Vec<OccurrencePath>> {
+    pub fn constraint_set_secondary_occurrences(
+        &self,
+        k: &AssemblyKey,
+    ) -> DesignResult<Vec<OccurrencePath>> {
         api(|| {
             let s = self.set_record(k)?;
             Ok(self
@@ -378,7 +442,11 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for a null or empty name; code 4 for a deleted set.
-    pub fn set_constraint_set_name(&mut self, k: &AssemblyKey, name: Option<&str>) -> DesignResult<bool> {
+    pub fn set_constraint_set_name(
+        &mut self,
+        k: &AssemblyKey,
+        name: Option<&str>,
+    ) -> DesignResult<bool> {
         api(|| {
             let i = self.assembly_index(k, &[AssemblyKind::ConstraintSet])?;
             let name = name.ok_or_else(|| bad("invalid argument name"))?;
@@ -398,7 +466,11 @@ impl Design {
     ///
     /// # Errors
     /// Code 4 for a deleted set.
-    pub fn set_constraint_set_light_bulb(&mut self, k: &AssemblyKey, on: bool) -> DesignResult<bool> {
+    pub fn set_constraint_set_light_bulb(
+        &mut self,
+        k: &AssemblyKey,
+        on: bool,
+    ) -> DesignResult<bool> {
         api(|| {
             if self.set_record(k)?.light_bulb == on {
                 return Ok(true);
@@ -406,7 +478,9 @@ impl Design {
             self.commit(
                 "visibility",
                 true,
-                vec![Op::Assembly(AssemblyOp::Constraint(ConstraintOp::SetBulb(k.index, on)))],
+                vec![Op::Assembly(AssemblyOp::Constraint(ConstraintOp::SetBulb(
+                    k.index, on,
+                )))],
             )?;
             Ok(true)
         })
@@ -434,15 +508,22 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for a null name; code 4 for a deleted set.
-    pub fn constraint_by_name(&self, k: &AssemblyKey, name: Option<&str>) -> DesignResult<Option<ConstraintKey>> {
+    pub fn constraint_by_name(
+        &self,
+        k: &AssemblyKey,
+        name: Option<&str>,
+    ) -> DesignResult<Option<ConstraintKey>> {
         api(|| {
             let name = name.ok_or_else(|| bad("invalid argument name"))?;
             let s = self.set_record(k)?;
-            Ok(s.constraints.iter().find(|c| c.name == name).map(|c| ConstraintKey {
-                design: self.state.uid,
-                set: k.index,
-                id: c.id,
-            }))
+            Ok(s.constraints
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| ConstraintKey {
+                    design: self.state.uid,
+                    set: k.index,
+                    id: c.id,
+                }))
         })
     }
 
@@ -463,7 +544,11 @@ impl Design {
     /// # Errors
     /// Code 3 for a null or refused definition or when not rolled back; code 4 for a
     /// deleted set.
-    pub fn add_constraint(&mut self, k: &AssemblyKey, definition: Option<&ConstraintDefinition>) -> DesignResult<ConstraintKey> {
+    pub fn add_constraint(
+        &mut self,
+        k: &AssemblyKey,
+        definition: Option<&ConstraintDefinition>,
+    ) -> DesignResult<ConstraintKey> {
         api(|| {
             let i = self.assembly_index(k, &[AssemblyKind::ConstraintSet])?;
             let d = definition.ok_or_else(|| bad("invalid argument definition"))?;
@@ -473,7 +558,10 @@ impl Design {
             self.commit(
                 "Assembly Constraint",
                 true,
-                vec![Op::Assembly(AssemblyOp::Constraint(ConstraintOp::Add(i, Box::new(stored))))],
+                vec![Op::Assembly(AssemblyOp::Constraint(ConstraintOp::Add(
+                    i,
+                    Box::new(stored),
+                )))],
             )?;
             Ok(ConstraintKey {
                 design: self.state.uid,
@@ -488,7 +576,11 @@ impl Design {
     /// # Errors
     /// Code 3 for a null or refused definition or when not rolled back; code 4 for a
     /// deleted constraint.
-    pub fn redefine_constraint(&mut self, c: ConstraintKey, definition: Option<&ConstraintDefinition>) -> DesignResult<bool> {
+    pub fn redefine_constraint(
+        &mut self,
+        c: ConstraintKey,
+        definition: Option<&ConstraintDefinition>,
+    ) -> DesignResult<bool> {
         api(|| {
             self.constraint_record(c)?;
             let d = definition.ok_or_else(|| bad("invalid argument definition"))?;
@@ -497,11 +589,9 @@ impl Design {
             self.commit(
                 "Edit Assembly Constraint",
                 true,
-                vec![Op::Assembly(AssemblyOp::Constraint(ConstraintOp::Redefine(
-                    c.set,
-                    c.id,
-                    Box::new(stored),
-                )))],
+                vec![Op::Assembly(AssemblyOp::Constraint(
+                    ConstraintOp::Redefine(c.set, c.id, Box::new(stored)),
+                ))],
             )?;
             Ok(true)
         })
@@ -518,7 +608,9 @@ impl Design {
             self.commit(
                 "delete",
                 true,
-                vec![Op::Assembly(AssemblyOp::Constraint(ConstraintOp::Delete(c.set, c.id)))],
+                vec![Op::Assembly(AssemblyOp::Constraint(ConstraintOp::Delete(
+                    c.set, c.id,
+                )))],
             )?;
             Ok(true)
         })
@@ -555,7 +647,12 @@ impl Design {
         })
     }
 
-    fn constraint_flag(&mut self, c: ConstraintKey, flag: ConstraintFlag, on: bool) -> DesignResult<bool> {
+    fn constraint_flag(
+        &mut self,
+        c: ConstraintKey,
+        flag: ConstraintFlag,
+        on: bool,
+    ) -> DesignResult<bool> {
         let r = self.constraint_record(c)?;
         let now = match flag {
             ConstraintFlag::Suppressed => r.suppressed,
@@ -567,7 +664,9 @@ impl Design {
         self.commit(
             "Edit Assembly Constraint",
             true,
-            vec![Op::Assembly(AssemblyOp::Constraint(ConstraintOp::SetFlag(c.set, c.id, flag, on)))],
+            vec![Op::Assembly(AssemblyOp::Constraint(ConstraintOp::SetFlag(
+                c.set, c.id, flag, on,
+            )))],
         )?;
         Ok(true)
     }
@@ -584,7 +683,11 @@ impl Design {
     ///
     /// # Errors
     /// Code 4 for a deleted constraint.
-    pub fn set_constraint_is_suppressed(&mut self, c: ConstraintKey, on: bool) -> DesignResult<bool> {
+    pub fn set_constraint_is_suppressed(
+        &mut self,
+        c: ConstraintKey,
+        on: bool,
+    ) -> DesignResult<bool> {
         api(|| self.constraint_flag(c, ConstraintFlag::Suppressed, on))
     }
 
@@ -626,11 +729,15 @@ impl Design {
             let (one, two) = r.definition.sides();
             let (constraint_type, reference, all_faces) = match &r.definition {
                 StoredDefinition::Align { .. } => (ConstraintType::Align, None, false),
-                StoredDefinition::Angle { reference, .. } => {
-                    (ConstraintType::Angle, reference.as_ref().map(|x| self.ref_entity(x)), false)
-                }
+                StoredDefinition::Angle { reference, .. } => (
+                    ConstraintType::Angle,
+                    reference.as_ref().map(|x| self.ref_entity(x)),
+                    false,
+                ),
                 StoredDefinition::Centered { .. } => (ConstraintType::Centered, None, false),
-                StoredDefinition::Tangent { all_faces, .. } => (ConstraintType::Tangent, None, *all_faces),
+                StoredDefinition::Tangent { all_faces, .. } => {
+                    (ConstraintType::Tangent, None, *all_faces)
+                }
             };
             Ok(ConstraintView {
                 constraint_type,
@@ -687,7 +794,10 @@ impl Design {
             if let StoredDefinition::Align { one, two } = &r.definition
                 && on
             {
-                let (a, b) = (self.classify(one, align_prim)?, self.classify(two, align_prim)?);
+                let (a, b) = (
+                    self.classify(one, align_prim)?,
+                    self.classify(two, align_prim)?,
+                );
                 if !align_flippable(&a, &b) {
                     return Err(bad("this alignment cannot be flipped"));
                 }
@@ -697,11 +807,9 @@ impl Design {
             self.commit(
                 "Edit Assembly Constraint",
                 true,
-                vec![Op::Assembly(AssemblyOp::Constraint(ConstraintOp::Redefine(
-                    c.set,
-                    c.id,
-                    Box::new(add),
-                )))],
+                vec![Op::Assembly(AssemblyOp::Constraint(
+                    ConstraintOp::Redefine(c.set, c.id, Box::new(add)),
+                ))],
             )?;
             Ok(true)
         })
@@ -712,10 +820,16 @@ impl Design {
     ///
     /// # Errors
     /// Always code 3 (code 4 for a deleted constraint).
-    pub fn set_constraint_value_input(&mut self, c: ConstraintKey, _value: &ValueInput) -> DesignResult<bool> {
+    pub fn set_constraint_value_input(
+        &mut self,
+        c: ConstraintKey,
+        _value: &ValueInput,
+    ) -> DesignResult<bool> {
         api(|| {
             self.constraint_record(c)?;
-            Err(bad("the value of an existing constraint is set through its parameter"))
+            Err(bad(
+                "the value of an existing constraint is set through its parameter",
+            ))
         })
     }
 }
