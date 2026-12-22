@@ -751,8 +751,12 @@ impl Shell {
         let touchpad = self.app.preferences.general.is_touchpad_used_for_gestures;
         let nav_mode = self.chrome.nav_mode;
         let layout_grid = self.canvas.layout_grid;
-        let fixed_grid = (!self.canvas.adaptive_grid)
-            .then(|| (self.canvas.grid_spacing_mm / 10.0, self.canvas.grid_subdivisions.max(1)));
+        let fixed_grid = (!self.canvas.adaptive_grid).then(|| {
+            (
+                self.canvas.grid_spacing_mm / 10.0,
+                self.canvas.grid_subdivisions.max(1),
+            )
+        });
         let hidden = self.canvas.hidden_objects.clone();
         if response.secondary_clicked() {
             self.chrome.marking = response.interact_pointer_pos();
@@ -1865,11 +1869,7 @@ impl Shell {
                         let text = crate::labels::menu_label(id);
                         let (cmd, arg) = context_command(id);
                         let row = Rect::from_min_size(pos2(frame.left(), y), vec2(width, 24.0));
-                        let r = ui.interact(
-                            row,
-                            ui.scope_id().with(("ctx", *id)),
-                            Sense::click(),
-                        );
+                        let r = ui.interact(row, ui.scope_id().with(("ctx", *id)), Sense::click());
                         if r.hovered() {
                             ui.painter().rect_filled(row, 0.0, pal.hover);
                         }
