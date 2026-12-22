@@ -1,7 +1,7 @@
 //! Inner (hole) loops of a planar face: containment and simplicity. The
-//! winding direction is not a rule — the kernel derives a hole's orientation
-//! from the face and validates containment alone — so a hole wound like its
-//! outer loop is valid.
+//! winding direction is not a rule in this crate — a hole's orientation follows
+//! from the face and only containment is validated — so a hole wound like its
+//! outer loop is valid (see `UNCERTAIN.md` item 2).
 
 mod common;
 
