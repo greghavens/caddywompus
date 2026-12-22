@@ -849,8 +849,7 @@ fn imprint_pairing_and_tolerance_conventions() {
         .expect("the wire builds");
     let err = mgr
         .imprint_overlap_bodies(Some(&wire.0), Some(&a), false, 0.0)
-        .err()
-        .expect("a wire body has no faces to imprint");
+        .expect_err("a wire body has no faces to imprint");
     assert_eq!(err.code(), cw_brep::GenericErrorCode::BadApiCallError);
 }
 
