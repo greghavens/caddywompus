@@ -6,47 +6,37 @@ use crate::point::Point3;
 use crate::tolerance::Tolerance;
 use crate::vector::Vector3;
 
-/// Validation of an oriented box size (length, width or height).
-///
-/// Confirmed against Fusion (UNCERTAIN.md item 17): the reference constructor rejects negative
-/// sizes and allows zero, but accepts positive infinite dimensions; cw-math
-/// is stricter and rejects every non-finite size. This function is the single place that decides
-/// the rule: the value must be finite and not negative (zero is allowed, so a flat box is
-/// representable).
-#[inline]
-#[must_use]
-pub fn is_valid_obb_size(value: f64) -> bool {
-    value.is_finite() && value >= 0.0
-}
-
-/// Right-angle requirement between the length and width directions.
-///
-/// Confirmed against Fusion (UNCERTAIN.md item 17): the reference constructor accepted the
-/// tested perpendicular pair and the tested near-perpendicular width direction, rejected
-/// the tested width direction further off a right angle than the accepted near-perpendicular
-/// one, and callers read back normalised direction values.
-/// Local formula: cw-math decides the check as a
-/// dot-product test (`|dot| <= 1e-12`). Storage difference: cw-math additionally squares
-/// the accepted width up to the length direction (a local width adjustment), which can
-/// affect containment as well as direction read-back. This function is the single place
-/// that decides the rule.
+/// Right-angle requirement between the length and width directions: both are normalised (each
+/// only when longer than `1e-12`) and `|l̂ · ŵ| <= 1e-12`.
 #[inline]
 #[must_use]
 pub fn obb_directions_perpendicular(length_direction: Vector3, width_direction: Vector3) -> bool {
     length_direction.is_perpendicular_to_with(width_direction, Tolerance::GLOBAL)
 }
 
-/// A box with arbitrary orientation: a centre, two perpendicular unit directions (length and
-/// width) and three sizes in cm. The height direction is `length × width`.
+/// The unit normal [`OrientedBoundingBox3::contains`] measures along for the box direction
+/// `n`: `u` is the [arbitrary perpendicular](Vector3::arbitrary_perpendicular) of `n`,
+/// normalised twice; `v = n × u` and `m = u × v`, each normalised. Every normalisation scales
+/// only a vector longer than `1e-12`.
+#[inline]
+#[must_use]
+pub fn obb_plane_normal(n: Vector3) -> Vector3 {
+    let u = n.arbitrary_perpendicular().normalized().normalized();
+    let v = n.cross(u).normalized();
+    u.cross(v).normalized()
+}
+
+/// A box with arbitrary orientation: a centre, a unit length direction, a unit width
+/// direction and three sizes in cm. The height direction is `length × width`.
 ///
-/// Directions that pass the right-angle test but are not exactly perpendicular are stored with
-/// the width direction made exactly perpendicular to the length direction.
+/// The two directions are normalised independently: a width direction that passed the
+/// right-angle test while being off a right angle by up to the tolerance is stored as given
+/// (normalised), not squared up to the length direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrientedBoundingBox3 {
     center: Point3,
     length_direction: Vector3,
     width_direction: Vector3,
-    height_direction: Vector3,
     length: f64,
     width: f64,
     height: f64,
@@ -57,15 +47,16 @@ impl OrientedBoundingBox3 {
     /// normalised).
     ///
     /// # Errors
-    /// - `InvalidArgument("length_direction")` for a zero-length length direction;
+    /// Checked in this order:
+    /// - `InvalidArgument("length_direction")` for a zero-length length direction (squared
+    ///   length at most `1e-24`);
     /// - `InvalidArgument("width_direction")` for a zero-length width direction or one not
     ///   perpendicular to the length direction ([`obb_directions_perpendicular`]);
-    /// - `InvalidArgument("length" | "width" | "height")` for a size rejected by
-    ///   [`is_valid_obb_size`].
+    /// - `InvalidArgument("length")` when `length < 0` (a NaN length is accepted);
+    /// - `InvalidArgument("width")` / `InvalidArgument("height")` unless `0 <= value` (NaN is
+    ///   refused).
     ///
-    /// The payloads are this crate's parameter names; the reference message spells the two
-    /// direction labels camel-case, which the API layer
-    /// applies when translating.
+    /// Zero sizes and `+∞` are accepted for all three sizes.
     pub fn new(
         center: Point3,
         length_direction: Vector3,
@@ -74,17 +65,20 @@ impl OrientedBoundingBox3 {
         width: f64,
         height: f64,
     ) -> Result<Self, MathError> {
-        let (l, w, h) = Self::orientation(length_direction, width_direction)?;
-        for (value, name) in [(length, "length"), (width, "width"), (height, "height")] {
-            if !is_valid_obb_size(value) {
-                return Err(MathError::InvalidArgument(name));
-            }
+        let (l, w) = Self::orientation(length_direction, width_direction)?;
+        if length < 0.0 {
+            return Err(MathError::InvalidArgument("length"));
+        }
+        if !(0.0 <= width) {
+            return Err(MathError::InvalidArgument("width"));
+        }
+        if !(0.0 <= height) {
+            return Err(MathError::InvalidArgument("height"));
         }
         Ok(Self {
             center,
             length_direction: l,
             width_direction: w,
-            height_direction: h,
             length,
             width,
             height,
@@ -94,27 +88,16 @@ impl OrientedBoundingBox3 {
     fn orientation(
         length_direction: Vector3,
         width_direction: Vector3,
-    ) -> Result<(Vector3, Vector3, Vector3), MathError> {
-        let l = length_direction
-            .try_normalized()
-            .ok_or(MathError::InvalidArgument("length_direction"))?;
-        let w = width_direction
-            .try_normalized()
-            .ok_or(MathError::InvalidArgument("width_direction"))?;
-        if !obb_directions_perpendicular(l, w) {
+    ) -> Result<(Vector3, Vector3), MathError> {
+        if length_direction.is_zero_length() {
+            return Err(MathError::InvalidArgument("length_direction"));
+        }
+        if width_direction.is_zero_length()
+            || !obb_directions_perpendicular(length_direction, width_direction)
+        {
             return Err(MathError::InvalidArgument("width_direction"));
         }
-        // Accepted directions may still be off a right angle by up to the tolerance; remove
-        // that residue so the three axes are orthonormal and the box contains its own
-        // corners. Exactly perpendicular input is kept bit for bit.
-        let lw = l.dot(w);
-        let w = if lw == 0.0 {
-            w
-        } else {
-            (w - l * lw).normalized()
-        };
-        let h = l.cross(w).normalized();
-        Ok((l, w, h))
+        Ok((length_direction.normalized(), width_direction.normalized()))
     }
 
     /// Centre point.
@@ -139,10 +122,9 @@ impl OrientedBoundingBox3 {
         length_direction: Vector3,
         width_direction: Vector3,
     ) -> Result<(), MathError> {
-        let (l, w, h) = Self::orientation(length_direction, width_direction)?;
+        let (l, w) = Self::orientation(length_direction, width_direction)?;
         self.length_direction = l;
         self.width_direction = w;
-        self.height_direction = h;
         Ok(())
     }
 
@@ -153,18 +135,19 @@ impl OrientedBoundingBox3 {
         self.length_direction
     }
 
-    /// Unit width direction.
+    /// Unit width direction, as given (normalised).
     #[inline]
     #[must_use]
     pub fn width_direction(&self) -> Vector3 {
         self.width_direction
     }
 
-    /// Unit height direction (`length × width`).
+    /// Height direction: `length_direction × width_direction`, computed on demand and not
+    /// normalised again.
     #[inline]
     #[must_use]
     pub fn height_direction(&self) -> Vector3 {
-        self.height_direction
+        self.length_direction.cross(self.width_direction)
     }
 
     /// Size along the length direction (cm).
@@ -191,7 +174,8 @@ impl OrientedBoundingBox3 {
     /// Sets the length.
     ///
     /// # Errors
-    /// `InvalidArgument("value")` when rejected by [`is_valid_obb_size`].
+    /// `InvalidArgument("value")` unless `0 <= value` (negative and NaN are refused; zero
+    /// and `+∞` are accepted).
     pub fn set_length(&mut self, value: f64) -> Result<(), MathError> {
         self.length = Self::checked_size(value)?;
         Ok(())
@@ -200,7 +184,7 @@ impl OrientedBoundingBox3 {
     /// Sets the width.
     ///
     /// # Errors
-    /// `InvalidArgument("value")` when rejected by [`is_valid_obb_size`].
+    /// As [`set_length`](Self::set_length).
     pub fn set_width(&mut self, value: f64) -> Result<(), MathError> {
         self.width = Self::checked_size(value)?;
         Ok(())
@@ -209,7 +193,7 @@ impl OrientedBoundingBox3 {
     /// Sets the height.
     ///
     /// # Errors
-    /// `InvalidArgument("value")` when rejected by [`is_valid_obb_size`].
+    /// As [`set_length`](Self::set_length).
     pub fn set_height(&mut self, value: f64) -> Result<(), MathError> {
         self.height = Self::checked_size(value)?;
         Ok(())
@@ -217,27 +201,30 @@ impl OrientedBoundingBox3 {
 
     #[inline]
     fn checked_size(value: f64) -> Result<f64, MathError> {
-        if is_valid_obb_size(value) {
+        if 0.0 <= value {
             Ok(value)
         } else {
             Err(MathError::InvalidArgument("value"))
         }
     }
 
-    /// Containment test: cw-math's rule is that the absolute value of the offset from the
-    /// centre, projected on each direction, is at most half the matching size (inclusive,
-    /// no tolerance).
-    ///
-    /// Confirmed against Fusion (UNCERTAIN.md item 17): the recorded reference outcomes are
-    /// that the tested point exactly on a face was contained and the tested point just
-    /// beyond the bound was not.
+    /// Containment test. For each of the length direction, the width direction and
+    /// `length × width`, the plane through the centre is given the unit normal
+    /// [`obb_plane_normal`], and the signed distance of `p` is `d = −((c − p) · m)`. The point
+    /// is inside when `|d| <= size / 2` for the length, width and height in that order
+    /// (inclusive, no further tolerance). A NaN gives false; an infinite size admits every
+    /// finite coordinate in that direction.
     #[inline]
     #[must_use]
     pub fn contains(&self, p: Point3) -> bool {
-        let d = p - self.center;
-        d.dot(self.length_direction).abs() <= 0.5 * self.length
-            && d.dot(self.width_direction).abs() <= 0.5 * self.width
-            && d.dot(self.height_direction).abs() <= 0.5 * self.height
+        let c = self.center - p;
+        let within = |n: Vector3, size: f64| -> bool {
+            let d = -c.dot(obb_plane_normal(n));
+            d.abs() <= size * 0.5
+        };
+        within(self.length_direction, self.length)
+            && within(self.width_direction, self.width)
+            && within(self.height_direction(), self.height)
     }
 
     /// The eight corners. Bit 0 of the index selects +length, bit 1 +width, bit 2 +height.
@@ -245,7 +232,7 @@ impl OrientedBoundingBox3 {
     pub fn corners(&self) -> [Point3; 8] {
         let hl = self.length_direction * (0.5 * self.length);
         let hw = self.width_direction * (0.5 * self.width);
-        let hh = self.height_direction * (0.5 * self.height);
+        let hh = self.height_direction() * (0.5 * self.height);
         let mut out = [self.center; 8];
         for (i, c) in out.iter_mut().enumerate() {
             let sl = if i & 1 != 0 { 1.0 } else { -1.0 };
@@ -259,10 +246,11 @@ impl OrientedBoundingBox3 {
     /// Axis-aligned box enclosing this box.
     #[must_use]
     pub fn axis_aligned(&self) -> BoundingBox3 {
+        let hd = self.height_direction();
         let e = |axis: fn(Vector3) -> f64| {
             0.5 * (self.length * axis(self.length_direction).abs()
                 + self.width * axis(self.width_direction).abs()
-                + self.height * axis(self.height_direction).abs())
+                + self.height * axis(hd).abs())
         };
         let ext = Vector3::new(e(|v| v.x), e(|v| v.y), e(|v| v.z));
         BoundingBox3 {
@@ -300,29 +288,49 @@ mod tests {
     #[test]
     fn validation() {
         let c = Point3::ORIGIN;
+        let make = |l: Vector3, w: Vector3, a: f64, b: f64, h: f64| {
+            OrientedBoundingBox3::new(c, l, w, a, b, h)
+        };
         assert_eq!(
-            OrientedBoundingBox3::new(c, Vector3::ZERO, Vector3::Y, 1.0, 1.0, 1.0),
+            make(Vector3::ZERO, Vector3::ZERO, 1.0, 1.0, 1.0),
             Err(MathError::InvalidArgument("length_direction"))
         );
         assert_eq!(
-            OrientedBoundingBox3::new(c, Vector3::X, Vector3::ZERO, 1.0, 1.0, 1.0),
+            make(Vector3::X, Vector3::ZERO, 1.0, 1.0, 1.0),
             Err(MathError::InvalidArgument("width_direction"))
         );
         assert_eq!(
-            OrientedBoundingBox3::new(c, Vector3::X, Vector3::new(1e-6, 1.0, 0.0), 1.0, 1.0, 1.0),
+            make(Vector3::X, Vector3::new(1e-11, 1.0, 0.0), 1.0, 1.0, 1.0),
             Err(MathError::InvalidArgument("width_direction"))
         );
         assert_eq!(
-            OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, -1.0, 1.0, 1.0),
+            make(Vector3::X, Vector3::Y, -1.0, f64::NAN, 1.0),
             Err(MathError::InvalidArgument("length"))
         );
+        assert!(make(Vector3::X, Vector3::Y, f64::NAN, 1.0, 1.0).is_ok());
         assert_eq!(
-            OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, 1.0, 1.0, f64::NAN),
+            make(Vector3::X, Vector3::Y, 1.0, f64::NAN, 1.0),
+            Err(MathError::InvalidArgument("width"))
+        );
+        assert_eq!(
+            make(Vector3::X, Vector3::Y, 1.0, 1.0, f64::NAN),
             Err(MathError::InvalidArgument("height"))
         );
+        for inf in [
+            (f64::INFINITY, 1.0, 1.0),
+            (1.0, f64::INFINITY, 1.0),
+            (1.0, 1.0, f64::INFINITY),
+        ] {
+            assert!(make(Vector3::X, Vector3::Y, inf.0, inf.1, inf.2).is_ok());
+        }
         let mut b = unit_box();
         assert_eq!(b.set_width(-2.0), Err(MathError::InvalidArgument("value")));
+        assert_eq!(
+            b.set_length(f64::NAN),
+            Err(MathError::InvalidArgument("value"))
+        );
         assert_eq!(b.width(), 4.0);
+        assert_eq!(b.set_height(f64::INFINITY), Ok(()));
         assert!(b.set_orientation(Vector3::X, Vector3::X).is_err());
         assert_eq!(b.length_direction(), Vector3::X);
         assert_eq!(b.set_orientation(Vector3::Y, Vector3::X), Ok(()));
@@ -330,28 +338,48 @@ mod tests {
     }
 
     #[test]
-    fn contains_boundary_inclusive() {
+    fn contains_rules() {
         let b = unit_box();
         assert!(b.contains(Point3::new(2.0, 3.0, 4.0)));
         assert!(!b.contains(Point3::new(2.0 + 1e-12, 3.0, 4.0)));
         for c in b.corners() {
             assert!(b.contains(c));
         }
-        // Nearly perpendicular directions are accepted and squared up, so every corner is
-        // still inside.
+        // A near-perpendicular width direction is stored as given (normalised), and the
+        // containment test uses it.
         let skew = OrientedBoundingBox3::new(
             Point3::ORIGIN,
             Vector3::X,
-            Vector3::new(5e-13, 1.0, 0.0),
-            2.0,
-            2.0,
-            2.0,
+            Vector3::new(1e-13, 1.0, 0.0),
+            1.0,
+            1.0,
+            1.0,
         )
         .unwrap();
-        assert_eq!(skew.length_direction().dot(skew.width_direction()), 0.0);
-        for c in skew.corners() {
-            assert!(skew.contains(c));
-        }
+        assert_eq!(
+            skew.width_direction(),
+            Vector3::new(1e-13, 1.0, 0.0).normalized()
+        );
+        assert!(!skew.contains(Point3::new(0.4, 0.5, 0.2)));
+        let flat = OrientedBoundingBox3::new(
+            Point3::ORIGIN,
+            Vector3::X,
+            Vector3::Y,
+            f64::INFINITY,
+            1.0,
+            1.0,
+        )
+        .unwrap();
+        assert!(flat.contains(Point3::new(1e300, 0.0, 0.0)));
+        assert!(!flat.contains(Point3::new(f64::NAN, 0.0, 0.0)));
+        let two = OrientedBoundingBox3::new(Point3::ORIGIN, Vector3::X, Vector3::Y, 2.0, 2.0, 2.0)
+            .unwrap();
+        assert!(two.contains(Point3::new(1.0, 0.0, 0.0)));
+        assert!(!two.contains(Point3::new(1.0 + 1e-12, 0.0, 0.0)));
+        assert!(
+            OrientedBoundingBox3::new(Point3::ORIGIN, Vector3::X, Vector3::Y, 0.0, 1.0, 1.0)
+                .is_ok()
+        );
         let aabb = b.axis_aligned();
         assert_eq!(
             aabb,
