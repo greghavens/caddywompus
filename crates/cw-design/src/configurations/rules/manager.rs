@@ -215,7 +215,10 @@ fn validate_column_block(
     };
     let mut problem = None;
     if role.is_none() {
-        problem = Some(("VALIDATION_FAILED", format!("unknown column '{}'", b.column_id)));
+        problem = Some((
+            "VALIDATION_FAILED",
+            format!("unknown column '{}'", b.column_id),
+        ));
     } else if set && role == Some(ColumnRole::ReadOnly) {
         problem = Some((
             "COLUMN_NOT_SUPPORTED",
@@ -262,7 +265,12 @@ fn validate_statements(
                     if let Some(c) = &mut br.condition {
                         validate_condition(c, &format!("{bp}.condition"), columns, issues);
                     }
-                    validate_statements(&mut br.then_blocks, &format!("{bp}.then"), columns, issues);
+                    validate_statements(
+                        &mut br.then_blocks,
+                        &format!("{bp}.then"),
+                        columns,
+                        issues,
+                    );
                 }
                 validate_statements(&mut b.else_blocks, &format!("{p}.else"), columns, issues);
             }
@@ -734,7 +742,10 @@ mod tests {
         let r = w
             .modify(
                 &ModifyInput {
-                    rules: vec![named("Gearbox", vec![set("p", SetOperator::Equals, 1.0)]), named("Gearbox", vec![])],
+                    rules: vec![
+                        named("Gearbox", vec![set("p", SetOperator::Equals, 1.0)]),
+                        named("Gearbox", vec![]),
+                    ],
                     ..ModifyInput::default()
                 },
                 &Cols,
@@ -769,7 +780,11 @@ mod tests {
                 &Cols,
             )
             .unwrap();
-        let codes: Vec<_> = r.issues.iter().map(|i| (i.code.as_str(), i.path.as_str())).collect();
+        let codes: Vec<_> = r
+            .issues
+            .iter()
+            .map(|i| (i.code.as_str(), i.path.as_str()))
+            .collect();
         assert_eq!(
             codes,
             vec![
@@ -809,7 +824,10 @@ mod tests {
         assert_eq!(r.issues.len(), 1);
         assert_eq!(r.issues[0].code, "RULE_NOT_FOUND");
         assert_eq!(r.issues[0].path, "deleteRuleIds[1]");
-        assert_eq!(r.rules.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["C", "A"]);
+        assert_eq!(
+            r.rules.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            vec!["C", "A"]
+        );
         // A partial order is a count mismatch; the reorder is skipped, updates apply.
         let mut upd = w.rule(&ids[0]).unwrap().clone();
         upd.comment = "new".into();
@@ -888,12 +906,21 @@ mod tests {
         let mut named_id = named("Z", vec![]);
         named_id.id = "custom".into();
         let r3 = w
-            .modify(&ModifyInput { rules: vec![named_id], ..ModifyInput::default() }, &Cols)
+            .modify(
+                &ModifyInput {
+                    rules: vec![named_id],
+                    ..ModifyInput::default()
+                },
+                &Cols,
+            )
             .unwrap();
         assert_eq!(r3.rules[0].id, "custom");
         assert!(w.delete_rule("custom"));
         assert!(!w.delete_rule("custom"));
         assert!(matches!(w.item_by_id(""), Err(RulesFatal::EmptyId)));
-        assert_eq!(w.item_by_ids(&["nope".into()]).issues[0].code, "RULE_NOT_FOUND");
+        assert_eq!(
+            w.item_by_ids(&["nope".into()]).issues[0].code,
+            "RULE_NOT_FOUND"
+        );
     }
 }
