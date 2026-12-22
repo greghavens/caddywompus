@@ -104,8 +104,8 @@ fn f5_single_cons_failure_passes_abort_boundary_then_epilogue() {
     assert_eq!(s.phase(), SolvePhase::CLEAN);
     assert_ne!(s.error_code(), 0);
     assert!(!s.error_message().is_empty());
-    // The modelled graph clear resets the derived statuses; the constraint is
-    // not met and stays in the failure list.
+    // The crate's recorded failure outcome resets the derived statuses; the
+    // constraint is not met and stays in the failure list.
     assert!(!s.is_constraint_met());
     assert_eq!(s.failed_constraints().len(), 1);
     assert_eq!(s.system().handle(hid).unwrap().status, ConStatus::Unsolved);

@@ -642,7 +642,8 @@ mod tests {
         );
         assert_ne!(s.error_code(), 0);
         assert!(!s.error_message().is_empty());
-        // The abort boundary resets the derived constraint statuses.
+        // The crate's recorded failure path resets the derived constraint
+        // statuses.
         assert!(!s.is_constraint_met());
     }
 
