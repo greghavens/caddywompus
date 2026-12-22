@@ -81,8 +81,8 @@ struct StructuredLayout {
     origin: Point3D,
 }
 
-/// The largest point count whose storage size (24 bytes a point) fits in 64 bits; a larger
-/// request fails the allocation (code 1).
+/// The point container's maximum size: the largest count of 24-byte points whose storage
+/// size fits in 64 bits. A larger request fails the allocation (code 1).
 const MAX_POINTS: u64 = 768_614_336_404_564_650;
 
 /// The grid count from an `extent / elementSize` quotient, converted to an unsigned 64-bit
@@ -102,36 +102,36 @@ fn count_of(quotient: f64) -> u64 {
     }
 }
 
-/// Builds the grid points: the storage for the product of the counts (wrapping at 2⁶⁴) is
-/// reserved, then the points are generated one at a time. A product beyond
-/// [`MAX_POINTS`], a reservation that cannot be made, or a grid larger than any memory (the
-/// true product overflows 64 bits) fails with code 1.
-fn grid_points(
+/// Fills `points` (already cleared, capacity kept) with the grid points. Storage for the
+/// product of the counts (wrapping at 2⁶⁴) is reserved first: a product of
+/// [`MAX_POINTS`]` − 1` or more, or a reservation that cannot be made, fails with code 1
+/// leaving `points` empty. Then the points are generated one at a time, the last axis
+/// fastest; storage that cannot grow fails with code 1 and keeps the points filled so far. A
+/// grid whose true point count exceeds [`MAX_POINTS`] can never complete: it fails at once
+/// with code 1 rather than exhausting memory one point at a time.
+fn fill_grid(
+    points: &mut Vec<Point3D>,
     counts: &[u64],
     point_at: impl Fn(&[u64]) -> Point3D,
-) -> Result<Vec<Point3D>, VolumeError> {
+) -> Result<(), VolumeError> {
+    const FAILED: VolumeError = VolumeError::Unexpected("sample point allocation failed");
     let wrapped = counts.iter().fold(1u64, |a, &n| a.wrapping_mul(n));
-    if wrapped > MAX_POINTS {
-        return Err(VolumeError::Unexpected("sample point allocation failed"));
+    if wrapped >= MAX_POINTS - 1 {
+        return Err(FAILED);
     }
-    let mut points = Vec::new();
+    let wanted = usize::try_from(wrapped).map_err(|_| FAILED)?;
     points
-        .try_reserve_exact(usize::try_from(wrapped).unwrap_or(usize::MAX))
-        .map_err(|_| VolumeError::Unexpected("sample point allocation failed"))?;
-    let total = counts.iter().try_fold(1u64, |a, &n| a.checked_mul(n));
-    let Some(total) = total else {
-        return Err(VolumeError::Unexpected("sample point allocation failed"));
-    };
-    if total > MAX_POINTS {
-        return Err(VolumeError::Unexpected("sample point allocation failed"));
-    }
+        .try_reserve_exact(wanted.saturating_sub(points.len()))
+        .map_err(|_| FAILED)?;
+    let total = counts
+        .iter()
+        .try_fold(1u64, |a, &n| a.checked_mul(n))
+        .filter(|&t| t <= MAX_POINTS)
+        .ok_or(FAILED)?;
     let mut index = vec![0u64; counts.len()];
     for _ in 0..total {
-        points
-            .try_reserve(1)
-            .map_err(|_| VolumeError::Unexpected("sample point allocation failed"))?;
+        points.try_reserve(1).map_err(|_| FAILED)?;
         points.push(point_at(&index));
-        // The last axis varies fastest.
         for axis in (0..counts.len()).rev() {
             index[axis] += 1;
             if index[axis] < counts[axis] {
@@ -140,7 +140,7 @@ fn grid_points(
             index[axis] = 0;
         }
     }
-    Ok(points)
+    Ok(())
 }
 
 /// `VolumetricSampler`: the sampler of a [`VolFieldModel`] — its points, its (un)structured
@@ -252,14 +252,13 @@ impl<'a> VolumetricSampler<'a> {
         let spacing: [f64; 3] = std::array::from_fn(|a| extent[a] / (counts[a] as f64 - 1.0));
         self.points.clear();
         #[allow(clippy::cast_precision_loss)]
-        let points = grid_points(&counts, |ix| {
+        fill_grid(&mut self.points, &counts, |ix| {
             Point3D::new(
                 min.x + ix[0] as f64 * spacing[0],
                 min.y + ix[1] as f64 * spacing[1],
                 min.z + ix[2] as f64 * spacing[2],
             )
         })?;
-        self.points = points;
         self.layout = Some(StructuredLayout {
             rank: 3,
             dimensions: counts.to_vec(),
@@ -332,7 +331,7 @@ impl<'a> VolumetricSampler<'a> {
         let spacing: [f64; 2] = std::array::from_fn(|a| sizes[a] / (counts[a] as f64 - 1.0));
         self.points.clear();
         #[allow(clippy::cast_precision_loss)]
-        let points = grid_points(&counts, |ix| {
+        fill_grid(&mut self.points, &counts, |ix| {
             let u = ix[0] as f64 * spacing[0];
             let v = ix[1] as f64 * spacing[1];
             Point3D::new(
@@ -341,7 +340,6 @@ impl<'a> VolumetricSampler<'a> {
                 origin.z + u * primary.z + v * secondary.z,
             )
         })?;
-        self.points = points;
         self.layout = Some(StructuredLayout {
             rank: 2,
             dimensions: counts.to_vec(),
