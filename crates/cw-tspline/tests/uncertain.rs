@@ -52,7 +52,9 @@ fn collection() -> TsplineBodies {
 }
 
 fn create(collection: &mut TsplineBodies, input: ShapeInput) {
-    collection.add_by_shape_input(Some(&input)).expect("created");
+    collection
+        .add_by_shape_input(Some(&input))
+        .expect("created");
 }
 
 fn create_box(collection: &mut TsplineBodies) {
@@ -132,10 +134,7 @@ fn rename_rules() {
     }
     assert!(collection.bodies_mut()[1].set_name(Some("Dup")).0);
     assert!(collection.bodies_mut()[0].set_name(Some("Dup")).0);
-    assert_eq!(
-        collection.bodies()[0].b_rep_body().unwrap().name(),
-        "Dup"
-    );
+    assert_eq!(collection.bodies()[0].b_rep_body().unwrap().name(), "Dup");
     assert_eq!(
         collection.item_by_name("Dup").unwrap().serial(),
         collection.item(0).unwrap().serial()
