@@ -259,13 +259,13 @@ pub fn orbit_about(
     let off = pivot.vector_to(camera.target);
     let (cr, cu, cb) = (off.dot(r0), off.dot(u0), off.dot(b0));
     let to_pivot = camera.target.vector_to(pivot);
-    camera.eye = camera.eye + to_pivot;
+    camera.eye += to_pivot;
     camera.target = pivot;
     orbit(camera, scene, dx, dy, constrained);
     let (r1, u1, b1) = camera.basis();
     let back = r1 * cr + u1 * cu + b1 * cb;
-    camera.eye = camera.eye + back;
-    camera.target = camera.target + back;
+    camera.eye += back;
+    camera.target += back;
 }
 
 /// The point under a screen position: where its ray meets the plane through the camera
