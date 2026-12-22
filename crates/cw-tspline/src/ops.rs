@@ -251,8 +251,8 @@ pub(crate) struct Inserted {
 ///
 /// The new edges sit at one knot offset from the selected edges on every
 /// side: `0.5` (simple mode) or `|distance|` (exact mode) times the
-/// reference interval, which is the interval of the first selected edge's
-/// rail on the side used, or the smaller of the two with both sides. Every
+/// reference interval, the smallest knot interval over the crossed rails of
+/// every side used. Every
 /// rail is split at that offset from its selected-edge end, in ascending
 /// rail id: the rail keeps the piece at the selected edge and the new edge
 /// the rest, the new vertex on the straight rail. Each side face is then
@@ -311,12 +311,13 @@ pub(crate) fn insert_edges(
         }
     }
     let interval = |cage: &Cage, edge: u32| cage.raw_edge(edge).expect("live").knot_interval();
+    // The smallest interval over the crossed rails of every side used (the
+    // smaller of the per-side minima with both sides).
     let reference = plan
         .iter()
-        .filter(|s| s.edge == chain[0])
-        .map(|s| interval(cage, s.rails[0].1))
+        .flat_map(|s| s.rails.iter().map(|&(_, rail)| interval(cage, rail)))
         .reduce(f64::min)
-        .ok_or_else(|| refuse("no face lies beside the first edge on the insertion side"))?;
+        .ok_or_else(|| refuse("no face lies beside the selected edges on the insertion side"))?;
     let offset = if exact { distance.abs() } else { 0.5 } * reference;
     // Every rail once, in ascending id, with the selected-edge vertex it is
     // measured from; the offset must fall inside each.
