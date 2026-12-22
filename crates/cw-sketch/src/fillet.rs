@@ -1,6 +1,6 @@
 //! §8.3 sketch fillets: the arc of a given radius tangent to two open curves — a line and a
-//! line, a line and an arc (either order) or two arcs — with both inputs trimmed or
-//! extended to their tangency points.
+//! line, a line and an arc (either order), two arcs, or a spline with a line, an arc or
+//! another spline — with both inputs trimmed or extended to their tangency points.
 //!
 //! Each hint is first projected onto its own curve (clamped to the line segment or the
 //! arc's span); the projected hint of the SECOND curve is the reference for the choices
@@ -47,14 +47,39 @@
 //! inputs and the equal constraints of a trimmed line are removed; an input trimmed to zero
 //! length loses all its constraints. One tangent constraint is added per input of non-zero
 //! length; no dimension is added. The arc is construction when both inputs are.
+//!
+//! Splines: the spline is the first curve of the centre search, and the first hint always
+//! goes with it and the second with the other curve, so with the spline given second the
+//! hints are crossed. Each start parameter is the foot of its hint on its own curve; of all
+//! circles tangent to both curves, the one whose tangency parameters change least in sum
+//! from the start parameters is taken (a line's parameter measured in length). The tangency
+//! on a spline must lie on the spline itself — a spline is never extended. The spline's
+//! replaced end: the fillet arc's end at the spline's tangency (its end tried before its
+//! start) is compared with the spline's direction there; at the arc's end with the
+//! directions agreeing, or at its start with them opposed, the spline's start is replaced,
+//! otherwise its end. The spline keeps the exact part of its curve on the other side of the
+//! tangency (no refit; a control-point spline's control polygon is clipped with it). A
+//! fitted spline keeps the fit points on that part (to the 1e-10 resolution) and takes the
+//! tangency point as its new end, or the fit point already there; the new end has no tangent
+//! or curvature condition. The points the spline no longer uses are deleted when nothing
+//! else uses them, and tangent constraints between the spline and the curves at its removed
+//! end go. A line or arc partner is trimmed or extended by the line and arc rules, X being
+//! the spline's crossing with the partner's line or circle nearest the second hint (the
+//! partner's tangency when they do not cross). A partner of another kind, curves that do
+//! not share a plane, and a radius no circle fits all fail with code 3.
 
-use cw_geom::Arc3D;
+use cw_geom::{Arc3D, NurbsCurve3};
 use cw_math::{Point3, Tolerance, Vector3};
 
 use crate::constraints::GeometricConstraint;
-use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntity, SketchLine};
+use crate::entity::{
+    CurveGeometry, CurveKind, EntityId, FitCondition, SketchCurve, SketchEntity, SketchLine,
+};
 use crate::error::SketchError;
 use crate::sketch::{ForeignStyle, PointArg, Sketch};
+use crate::solve::features;
+use crate::spline_fit::{fitted_spline_curve, piece_on_unit};
+use crate::trim::{Shape, crossings, piece};
 
 /// The smallest radius a fillet accepts (cm).
 const MIN_RADIUS: f64 = 1e-6;
@@ -93,13 +118,19 @@ enum End {
 }
 
 /// The planned fillet: its arc, centre and tangency points, and each input's moved end with
-/// its new geometry.
+/// its new geometry. For a fitted spline input, `fits` maps each fit point of the clipped
+/// spline to the original fit point it keeps (`None` for the new end at the tangency).
 #[derive(Debug)]
 struct Plan {
     arc: Arc3D,
     tangency: [Point3; 2],
     moved: [(End, CurveGeometry); 2],
+    fits: [Option<FitMap>; 2],
 }
+
+/// Per fit point of a clipped fitted spline, the original fit point it keeps (`None` for the
+/// new end at the tangency).
+type FitMap = Vec<Option<usize>>;
 
 fn near(a: Point3, b: Point3) -> bool {
     a.distance_to(b) <= POINT_TOL
@@ -402,6 +433,7 @@ fn plan_line_line(
             (e1, moved_geometry(&Input::Line(*l1), e1, t1)?),
             (e2, moved_geometry(&Input::Line(*l2), e2, t2)?),
         ],
+        fits: [None, None],
     })
 }
 
@@ -481,6 +513,7 @@ fn plan_line_arc(
         } else {
             [arc_moved, line_moved]
         },
+        fits: [None, None],
     })
 }
 
@@ -542,7 +575,381 @@ fn plan_arc_arc(
             (e1, moved_geometry(&Input::Arc(*a1), e1, t1)?),
             (e2, moved_geometry(&Input::Arc(*a2), e2, t2)?),
         ],
+        fits: [None, None],
     })
+}
+
+/// True for the three spline kinds.
+fn is_spline(g: &CurveGeometry) -> bool {
+    matches!(
+        g,
+        CurveGeometry::ControlPointSpline { .. }
+            | CurveGeometry::FittedSpline { .. }
+            | CurveGeometry::FixedSpline { .. }
+    )
+}
+
+/// One curve of a spline fillet: its parametric form, whether the fillet must stay on the
+/// curve itself (a spline cannot be extended), and the factor that turns its parameter into
+/// the solution-choice measure (a line's parameter runs over its length).
+struct Side {
+    shape: Shape,
+    bounded: bool,
+    scale: f64,
+}
+
+impl Side {
+    fn of(g: &CurveGeometry) -> Option<Self> {
+        let shape = Shape::of(g)?;
+        let scale = match g {
+            CurveGeometry::Line(l) => l.direction().length(),
+            _ => 1.0,
+        };
+        Some(Self {
+            shape,
+            bounded: is_spline(g),
+            scale,
+        })
+    }
+
+    /// The point at `t` offset by `side · r` along the curve's in-plane left normal.
+    fn offset(&self, t: f64, side: f64, r: f64) -> Option<Point3> {
+        let (p, d) = self.shape.eval_extended(t);
+        let len = d.length();
+        (len.is_finite() && len > 0.0).then(|| p + left(d) * (side * r / len))
+    }
+
+    /// `t` on the curve: inside the domain (within a sliver) for a bounded curve.
+    fn admit(&self, t: f64) -> Option<f64> {
+        if !self.bounded {
+            return Some(t);
+        }
+        let (lo, hi) = self.shape.domain();
+        let slack = PARAM_SLACK * (hi - lo);
+        (t >= lo - slack && t <= hi + slack).then(|| t.clamp(lo, hi))
+    }
+
+    /// The step of the central differences at `t`.
+    fn step(&self) -> f64 {
+        if self.bounded {
+            let (lo, hi) = self.shape.domain();
+            1e-7 * (hi - lo)
+        } else {
+            1e-7
+        }
+    }
+}
+
+/// How far past a spline's ends (as a fraction of its domain) a solution still counts as on it.
+const PARAM_SLACK: f64 = 1e-9;
+/// The residual at which the centre equations count as solved (cm).
+const SOLVE_TOL: f64 = 1e-10;
+/// The number of seed intervals along the spline for the centre search.
+const SEEDS: u32 = 32;
+/// The kernel's absolute resolution (cm, and in parameter for the fit-point test).
+const RESOLUTION: f64 = 1e-10;
+
+/// The centre of a circle of radius `r` tangent to both curves, on the sides `sides` of
+/// their left normals, solved by damped Newton steps on `offset_a(s) = offset_b(t)` from the
+/// start parameters. Returns the parameters and the centre.
+fn solve_centre(
+    a: &Side,
+    b: &Side,
+    sides: (f64, f64),
+    r: f64,
+    start: (f64, f64),
+) -> Option<(f64, f64, Point3)> {
+    let residual = |s: f64, t: f64| -> Option<Vector3> {
+        let d = a.offset(s, sides.0, r)? - b.offset(t, sides.1, r)?;
+        Some(Vector3::new(d.x, d.y, 0.0))
+    };
+    let (mut s, mut t) = start;
+    let mut f = residual(s, t)?;
+    for _ in 0..100 {
+        if f.length() <= SOLVE_TOL * 1e-2 {
+            break;
+        }
+        let (hs, ht) = (a.step(), b.step());
+        let ds = (a.offset(s + hs, sides.0, r)? - a.offset(s - hs, sides.0, r)?) * (0.5 / hs);
+        let dt = (b.offset(t - ht, sides.1, r)? - b.offset(t + ht, sides.1, r)?) * (0.5 / ht);
+        let det = ds.x * dt.y - ds.y * dt.x;
+        if !det.is_finite() || det == 0.0 {
+            return None;
+        }
+        let step_s = (f.x * dt.y - f.y * dt.x) / det;
+        let step_t = (ds.x * f.y - ds.y * f.x) / det;
+        let mut lambda = 1.0;
+        let mut moved = false;
+        for _ in 0..30 {
+            let (ns, nt) = (s - step_s * lambda, t - step_t * lambda);
+            if let Some(nf) = residual(ns, nt)
+                && nf.length() < f.length()
+            {
+                (s, t, f) = (ns, nt, nf);
+                moved = true;
+                break;
+            }
+            lambda *= 0.5;
+        }
+        if !moved {
+            break;
+        }
+    }
+    let miss = f.length();
+    if miss.is_nan() || miss > SOLVE_TOL {
+        return None;
+    }
+    let (s, t) = (a.admit(s)?, b.admit(t)?);
+    Some((s, t, a.offset(s, sides.0, r)?))
+}
+
+/// The fitted spline clipped to `[t0, t1]` of its curve `full` for a fillet whose tangency is
+/// at `t0` (`cut_start`) or `t1`: the exact part of the curve, reparameterised onto [0, 1].
+/// The fit points whose parameters lie within the range (to the resolution) stay; the new
+/// end is the tangency point, or the kept fit point already there; the new end has no
+/// tangent or curvature condition. Also returns, per new fit point, the original fit point
+/// it keeps (`None` for the tangency point).
+fn fitted_fillet_piece(
+    original: &CurveGeometry,
+    full: &NurbsCurve3,
+    t0: f64,
+    t1: f64,
+    cut_start: bool,
+) -> Option<(CurveGeometry, FitMap)> {
+    let CurveGeometry::FittedSpline {
+        degree,
+        fit_points,
+        conditions,
+        ..
+    } = original
+    else {
+        return None;
+    };
+    let at = {
+        let u = if cut_start { t0 } else { t1 };
+        let d = full.eval_mapped(full.map_parameter(u), 0)[0];
+        Point3::new(d[0], d[1], d[2])
+    };
+    let kept: Vec<usize> = (0..fit_points.len())
+        .filter(|&i| {
+            let u = full.closest_parameter(fit_points[i]);
+            u >= t0 - RESOLUTION && u <= t1 + RESOLUTION
+        })
+        .collect();
+    let end = if cut_start { kept.first() } else { kept.last() };
+    let mut map: Vec<Option<usize>> = kept.iter().map(|&i| Some(i)).collect();
+    if end.is_none_or(|&i| fit_points[i].distance_to(at) > RESOLUTION) {
+        if cut_start {
+            map.insert(0, None);
+        } else {
+            map.push(None);
+        }
+    }
+    let end_index = if cut_start { 0 } else { map.len() - 1 };
+    let points: Vec<Point3> = map
+        .iter()
+        .map(|o| o.map_or(at, |i| fit_points[i]))
+        .collect();
+    let kept_conditions = conditions
+        .iter()
+        .filter_map(|c| {
+            let index = map.iter().position(|o| *o == Some(c.index))?;
+            (index != end_index).then_some(FitCondition { index, ..*c })
+        })
+        .collect();
+    Some((
+        CurveGeometry::FittedSpline {
+            degree: *degree,
+            fit_points: points,
+            conditions: kept_conditions,
+            curve: Some(piece_on_unit(full, t0, t1)?),
+        },
+        map,
+    ))
+}
+
+/// The spline input clipped at its tangency parameter `s` (module rules for spline
+/// fillets): the replaced end, the clipped geometry and, for a fitted spline, its fit-point
+/// map.
+fn clip_spline(
+    original: &CurveGeometry,
+    shape: &Shape,
+    s: f64,
+    fillet: &Arc3D,
+    tangency: Point3,
+) -> Result<(End, CurveGeometry, Option<FitMap>), SketchError> {
+    // The arc's end at the tangency (its end tried first), and whether the arc's direction
+    // there agrees with the spline's.
+    let at_end =
+        fillet.end_point().distance_to(tangency) <= fillet.start_point().distance_to(tangency);
+    let p = if at_end {
+        fillet.end_point()
+    } else {
+        fillet.start_point()
+    };
+    let agree = left(p - fillet.center()).dot(shape.eval(s).1) > 0.0;
+    let replaced = if at_end == agree {
+        End::Start
+    } else {
+        End::End
+    };
+    let (lo, hi) = shape.domain();
+    let (t0, t1) = match replaced {
+        End::Start => (s, hi),
+        End::End => (lo, s),
+    };
+    if t1 - t0 <= PARAM_SLACK * (hi - lo) {
+        return Err(failed());
+    }
+    match original {
+        CurveGeometry::FittedSpline { .. } => {
+            let full = fitted_spline_curve(original).ok_or_else(failed)?;
+            let (g, map) = fitted_fillet_piece(original, &full, t0, t1, replaced == End::Start)
+                .ok_or_else(failed)?;
+            Ok((replaced, g, Some(map)))
+        }
+        _ => Ok((replaced, piece(original, shape, t0, t1)?, None)),
+    }
+}
+
+/// The fillet between a spline and a line, an arc or another spline. The kernel's rule is
+/// followed: the spline is the solver's first curve, and the FIRST hint goes with the spline
+/// and the second with the other curve whichever order the curves were given in. Each start
+/// parameter is the foot of its hint on its own curve; the circle tangent to both curves on
+/// each of the four side pairs is solved from there, and the solution with the smallest sum
+/// of parameter changes is taken. The tangency on a spline must lie on the spline itself.
+fn plan_spline(
+    c1: &SketchCurve,
+    h1: Point3,
+    c2: &SketchCurve,
+    h2: Point3,
+    r: f64,
+) -> Result<Plan, SketchError> {
+    let spline_first = is_spline(&c1.curve);
+    let (ga, gb) = if spline_first {
+        (&c1.curve, &c2.curve)
+    } else {
+        (&c2.curve, &c1.curve)
+    };
+    if !matches!(gb, CurveGeometry::Line(_) | CurveGeometry::Arc(_)) && !is_spline(gb) {
+        return Err(failed());
+    }
+    // Both curves in one plane parallel to the sketch plane.
+    let zs: Vec<f64> = features(ga)
+        .iter()
+        .chain(&features(gb))
+        .map(|p| p.z)
+        .collect();
+    let (zmin, zmax) = zs
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), z| {
+            (lo.min(*z), hi.max(*z))
+        });
+    let spread = zmax - zmin;
+    if spread.is_nan() || spread > POINT_TOL {
+        return Err(failed());
+    }
+    let a = Side::of(ga).ok_or_else(failed)?;
+    let b = Side::of(gb).ok_or_else(failed)?;
+    let foot_on = |side: &Side, h: Point3| {
+        if side.bounded {
+            side.shape.nearest_param(h)
+        } else {
+            side.shape.param_of(h)
+        }
+    };
+    let start = (foot_on(&a, h1), foot_on(&b, h2));
+    // Every solution: Newton from the start parameters and from seeds spread along the
+    // spline, each paired with the foot of its offset point on the other curve.
+    let (lo, hi) = a.shape.domain();
+    let mut solutions: Vec<(f64, f64, Point3)> = Vec::new();
+    for sides in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+        let seeds = std::iter::once(Some(start)).chain((0..=SEEDS).map(|k| {
+            let sa = lo + (hi - lo) * f64::from(k) / f64::from(SEEDS);
+            let q = a.offset(sa, sides.0, r)?;
+            Some((sa, foot_on(&b, q)))
+        }));
+        for seed in seeds.flatten() {
+            if let Some(found) = solve_centre(&a, &b, sides, r, seed)
+                && !solutions.iter().any(|q| near(q.2, found.2))
+            {
+                solutions.push(found);
+            }
+        }
+    }
+    let cost =
+        |q: &(f64, f64, Point3)| (q.0 - start.0).abs() * a.scale + (q.1 - start.1).abs() * b.scale;
+    let (s, t, centre) = solutions
+        .into_iter()
+        .min_by(|x, y| cost(x).total_cmp(&cost(y)))
+        .ok_or_else(failed)?;
+    let ta = a.shape.eval_extended(s).0;
+    let tb = b.shape.eval_extended(t).0;
+    let corner = centre + ((ta - centre) + (tb - centre));
+    let (t1, t2) = if spline_first { (ta, tb) } else { (tb, ta) };
+    let fillet = fillet_arc(centre, r, corner, t1, t2)?;
+    let (a_end, a_geom, a_fits) = clip_spline(ga, &a.shape, s, &fillet, ta)?;
+    let (b_end, b_geom, b_fits) = match gb {
+        CurveGeometry::Line(l) => {
+            let x = partner_corner(&a.shape, gb, h2).unwrap_or(tb);
+            let e = line_moved_end(l, h2, x);
+            (e, moved_geometry(&Input::Line(*l), e, tb)?, None)
+        }
+        CurveGeometry::Arc(arc) => {
+            let x = partner_corner(&a.shape, gb, h2).unwrap_or(tb);
+            let e = arc_moved_end(arc, h2, x, &fillet, tb);
+            (e, moved_geometry(&Input::Arc(*arc), e, tb)?, None)
+        }
+        _ => clip_spline(gb, &b.shape, t, &fillet, tb)?,
+    };
+    let a_moved = ((a_end, a_geom), a_fits);
+    let b_moved = ((b_end, b_geom), b_fits);
+    let (first, second) = if spline_first {
+        (a_moved, b_moved)
+    } else {
+        (b_moved, a_moved)
+    };
+    Ok(Plan {
+        arc: fillet,
+        tangency: [t1, t2],
+        moved: [first.0, second.0],
+        fits: [first.1, second.1],
+    })
+}
+
+/// The crossing of the spline with the carrier of a line or arc partner (its infinite line or
+/// full circle) nearest the raw second hint, the X of the line and arc trim rules.
+fn partner_corner(spline: &Shape, partner: &CurveGeometry, h2: Point3) -> Option<Point3> {
+    let carrier = match partner {
+        CurveGeometry::Line(l) => {
+            let (lo, hi) = spline.domain();
+            let reach = (0..=16)
+                .map(|i| {
+                    spline
+                        .point(lo + (hi - lo) * f64::from(i) / 16.0)
+                        .distance_to(l.start())
+                })
+                .fold(0.0, f64::max)
+                * 4.0
+                + l.direction().length();
+            let d = l.direction().normalized();
+            Shape::Line(SketchLine::new(
+                l.start() - d * reach,
+                l.start() + d * reach,
+            ))
+        }
+        CurveGeometry::Arc(a) => Shape::Circle(
+            cw_geom::Circle3D::create_by_center(a.center(), a.normal(), a.radius()).ok()?,
+        ),
+        _ => return None,
+    };
+    let points: Vec<Point3> = crossings(spline, &carrier)
+        .into_iter()
+        .map(|t| spline.point(t))
+        .collect();
+    points
+        .into_iter()
+        .min_by(|p, q| p.distance_to(h2).total_cmp(&q.distance_to(h2)))
 }
 
 /// The planned fillet between the two inputs; any other pair fails with code 3.
@@ -558,6 +965,7 @@ fn plan(
         (CurveGeometry::Line(l), CurveGeometry::Arc(a)) => plan_line_arc(l, h1, a, h2, r, true),
         (CurveGeometry::Arc(a), CurveGeometry::Line(l)) => plan_line_arc(l, h2, a, h1, r, false),
         (CurveGeometry::Arc(a1), CurveGeometry::Arc(a2)) => plan_arc_arc(a1, h1, a2, h2, r),
+        (g1, g2) if is_spline(g1) || is_spline(g2) => plan_spline(c1, h1, c2, h2, r),
         _ => Err(failed()),
     }
 }
@@ -569,7 +977,11 @@ fn end_position(g: &CurveGeometry, end: End) -> Option<Point3> {
         (CurveGeometry::Line(l), End::End) => Some(l.end()),
         (CurveGeometry::Arc(a), End::Start) => Some(a.start_point()),
         (CurveGeometry::Arc(a), End::End) => Some(a.end_point()),
-        _ => None,
+        _ => {
+            let shape = Shape::of(g)?;
+            let (lo, hi) = shape.domain();
+            Some(shape.point(if end == End::Start { lo } else { hi }))
+        }
     }
 }
 
@@ -583,6 +995,54 @@ fn is_zero_length(g: &CurveGeometry) -> bool {
 }
 
 impl Sketch {
+    /// Replace the spline input `original` by its clipped geometry with `refs`: tangent
+    /// constraints tied to its removed end point `old_end` go, and each point the spline no
+    /// longer uses is deleted when nothing else uses it.
+    fn clip_spline_input(
+        &mut self,
+        original: &SketchCurve,
+        geometry: CurveGeometry,
+        refs: Vec<EntityId>,
+        old_end: Option<EntityId>,
+    ) {
+        let id = original.id;
+        if let Some(index) = self.entity_index(id)
+            && let SketchEntity::Curve(c) = &mut self.entities[index]
+        {
+            c.curve = geometry;
+            c.point_refs.clone_from(&refs);
+        }
+        if let Some(old) = old_end.filter(|p| !refs.contains(p)) {
+            let at_old: Vec<EntityId> = self
+                .iter()
+                .filter_map(|e| match e {
+                    SketchEntity::Curve(c) if c.id != id && c.point_refs.contains(&old) => {
+                        Some(c.id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            self.constraints.retain(|c| match c {
+                GeometricConstraint::Tangent { first, second } => {
+                    let other = if *first == id {
+                        *second
+                    } else if *second == id {
+                        *first
+                    } else {
+                        return true;
+                    };
+                    !at_old.contains(&other)
+                }
+                _ => true,
+            });
+        }
+        for old in original.point_refs.iter().filter(|p| !refs.contains(p)) {
+            if !self.point_used_beyond(*old, &[]) {
+                self.delete_entity(*old);
+            }
+        }
+    }
+
     /// The curve `id` of this sketch.
     fn fillet_input(&self, id: EntityId) -> Result<SketchCurve, SketchError> {
         match self.entity_by_id(id) {
@@ -609,8 +1069,8 @@ impl Sketch {
 
     /// §8.3 `SketchArcs.addFillet(firstEntity, firstEntityPoint, secondEntity,
     /// secondEntityPoint, radius) → SketchArc`: the fillet arc between a line and a line, a
-    /// line and an arc, or two arcs, with the inputs trimmed or extended to the tangency
-    /// points (module rules). Every failure is code 3 and leaves the sketch unchanged: a
+    /// line and an arc, two arcs, or a spline and a line, an arc or a spline, with the inputs
+    /// trimmed or extended to the tangency points (module rules). Every failure is code 3 and leaves the sketch unchanged: a
     /// radius of 1e-6 cm or less, a null curve or point, a pair of other curve kinds, and a
     /// fillet that cannot be computed (`InvalidGeometry("fillet_failed")`).
     pub fn add_fillet(
@@ -650,9 +1110,18 @@ impl Sketch {
         // lands exactly on it and no other curve uses it.
         let mut old_points: [Option<EntityId>; 2] = [None, None];
         let mut reused: [Option<EntityId>; 2] = [None, None];
+        let splines = [is_spline(&inputs[0].curve), is_spline(&inputs[1].curve)];
         for i in 0..2 {
             let old_at = end_position(&inputs[i].curve, plan.moved[i].0).ok_or_else(failed)?;
             old_points[i] = self.point_of_curve_at(&inputs[i], old_at);
+            if splines[i] {
+                // A spline's point already at the tangency becomes the fillet's end point.
+                reused[i] = inputs[i].point_refs.iter().copied().find(|r| {
+                    matches!(self.entity_by_id(*r),
+                        Some(SketchEntity::Point(q)) if q.point.distance_to(plan.tangency[i]) <= RESOLUTION)
+                });
+                continue;
+            }
             if let Some(p) = old_points[i]
                 && near(old_at, plan.tangency[i])
                 && !self.iter().any(|e| {
@@ -689,8 +1158,44 @@ impl Sketch {
         {
             c.is_construction = true;
         }
+        // A clipped spline's points: the kept fit points (or the clipped control polygon)
+        // with the fillet's end point at the tangency.
+        let mut spline_refs: [Option<Vec<EntityId>>; 2] = [None, None];
+        for i in 0..2 {
+            if !splines[i] {
+                continue;
+            }
+            spline_refs[i] = Some(match &plan.fits[i] {
+                Some(map) => {
+                    let fit_points = match &inputs[i].curve {
+                        CurveGeometry::FittedSpline { fit_points, .. } => fit_points.clone(),
+                        _ => Vec::new(),
+                    };
+                    map.iter()
+                        .map(|o| match o {
+                            None => Some(by_input[i]),
+                            Some(k) if inputs[i].point_refs.len() == fit_points.len() => {
+                                Some(inputs[i].point_refs[*k])
+                            }
+                            Some(k) => self.point_of_curve_at(&inputs[i], fit_points[*k]),
+                        })
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(failed)?
+                }
+                None => self.piece_refs(
+                    &inputs[i],
+                    &plan.moved[i].1,
+                    &[(plan.tangency[i], by_input[i])],
+                    false,
+                ),
+            });
+        }
         // Trim or extend the inputs: each takes the fillet's end point at its moved end.
         for i in 0..2 {
+            if let Some(refs) = spline_refs[i].take() {
+                self.clip_spline_input(&inputs[i], plan.moved[i].1.clone(), refs, old_points[i]);
+                continue;
+            }
             if let Some(index) = self.entity_index(ids[i])
                 && let SketchEntity::Curve(c) = &mut self.entities[index]
             {
@@ -737,7 +1242,7 @@ impl Sketch {
         // input that ended there by a point-on-curve coincident constraint.
         let mut handled: Vec<EntityId> = Vec::new();
         for i in 0..2 {
-            let Some(old) = old_points[i] else {
+            let Some(old) = old_points[i].filter(|_| !splines[i]) else {
                 continue;
             };
             if reused[i] == Some(old) || handled.contains(&old) {
@@ -1115,5 +1620,231 @@ mod tests {
             failed()
         );
         assert!(s.entity_count() >= before);
+    }
+
+    fn fit(points: &[Point3]) -> Vec<crate::creators::SplinePointArg<'static>> {
+        points
+            .iter()
+            .map(|q| crate::creators::SplinePointArg::Raw(*q))
+            .collect()
+    }
+
+    /// The fitted spline through (0,0), (2,1), (4,0) and the line (4,0)→(4,3).
+    fn spline_and_line(s: &mut Sketch) -> (EntityId, EntityId) {
+        let sp = s
+            .add_fitted_spline(&fit(&[p(0.0, 0.0), p(2.0, 1.0), p(4.0, 0.0)]))
+            .expect("spline");
+        let ln = s
+            .add_line_by_two_points(Some(raw(4.0, 0.0)), Some(raw(4.0, 3.0)))
+            .expect("line");
+        (sp, ln)
+    }
+
+    /// The fillet arc touches the curve `id` at one of its ends, its radius there normal to
+    /// the curve; returns that end.
+    fn touches(s: &Sketch, fillet: &Arc3D, id: EntityId) -> Point3 {
+        let shape = Shape::of(&curve(s, id).curve).expect("shape");
+        for end in [fillet.end_point(), fillet.start_point()] {
+            let t = shape.nearest_param(end);
+            let (q, d) = shape.eval(t);
+            if q.distance_to(end) <= 1e-8 {
+                let radial = (end - fillet.center()).normalized();
+                assert!(radial.dot(d.normalized()).abs() <= 1e-7, "not tangent");
+                return end;
+            }
+        }
+        panic!("the fillet does not touch curve {id}");
+    }
+
+    #[test]
+    fn spline_and_line_fillet_clips_the_spline_and_trims_the_line() {
+        let mut s = Sketch::new("Fillet", cw_math::Matrix4::IDENTITY);
+        let (sp, ln) = spline_and_line(&mut s);
+        let original = Shape::of(&curve(&s, sp).curve).expect("shape");
+        let old_end = curve(&s, sp).point_refs[2];
+        let f = s
+            .add_fillet(Some(sp), raw(0.0, 0.0), Some(ln), raw(4.0, 3.0), 0.5)
+            .expect("fillet");
+        let fillet = arc(&s, f);
+        assert!((fillet.radius() - 0.5).abs() <= 1e-12);
+        // The corner fillet above the spline, left of the line.
+        assert!((fillet.center().x - 3.5).abs() <= 1e-9);
+        assert!(fillet.center().y > 0.5);
+        let on_line = touches(&s, &fillet, ln);
+        let on_spline = touches(&s, &fillet, sp);
+        assert_near(on_line, p(4.0, fillet.center().y), 1e-9);
+        // The line loses its bottom part; the spline keeps its start and (2,1) and ends at
+        // the tangency, with no condition at the new end.
+        let l = line(&s, ln);
+        assert_near(l.start(), on_line, 1e-9);
+        assert_near(l.end(), p(4.0, 3.0), 0.0);
+        match &curve(&s, sp).curve {
+            CurveGeometry::FittedSpline {
+                fit_points,
+                conditions,
+                curve: Some(piece),
+                ..
+            } => {
+                assert_eq!(fit_points.len(), 3);
+                assert_near(fit_points[0], p(0.0, 0.0), 0.0);
+                assert_near(fit_points[1], p(2.0, 1.0), 0.0);
+                assert_near(fit_points[2], on_spline, 1e-9);
+                assert!(conditions.is_empty());
+                // The kept part is the original curve, not a refit.
+                for k in 0..=8 {
+                    let u = f64::from(k) / 8.0;
+                    let d = piece.eval_mapped(piece.map_parameter(u), 0)[0];
+                    let q = Point3::new(d[0], d[1], d[2]);
+                    let back = original.point(original.nearest_param(q));
+                    assert!(back.distance_to(q) <= 1e-9, "{q:?} left the original curve");
+                }
+            }
+            other => panic!("not a clipped fitted spline: {other:?}"),
+        }
+        // The spline's old end point at (4,0) was used by nothing else and is gone; the
+        // spline's new end is the fillet's point.
+        assert!(s.entity_by_id(old_end).is_none());
+        let refs = curve(&s, sp).point_refs;
+        assert_eq!(refs.len(), 3);
+        assert!(curve(&s, f).point_refs.contains(&refs[2]));
+        assert_eq!(tangents(&s), vec![(f, sp), (f, ln)]);
+    }
+
+    #[test]
+    fn spline_fillet_gives_the_first_hint_to_the_spline() {
+        let solve = |spline_first: bool, h1: Point3, h2: Point3| {
+            let mut s = Sketch::new("Fillet", cw_math::Matrix4::IDENTITY);
+            let (sp, ln) = spline_and_line(&mut s);
+            let (a, b) = if spline_first { (sp, ln) } else { (ln, sp) };
+            let f = s
+                .add_fillet(Some(a), PointArg::Raw(h1), Some(b), PointArg::Raw(h2), 0.5)
+                .expect("fillet");
+            arc(&s, f).center()
+        };
+        let (h_spline, h_line) = (p(3.0, 0.5), p(4.0, -2.0));
+        // With the spline first, its hint near the corner and the line's below it pick the
+        // fillet under the spline, extending the line down.
+        let below = solve(true, h_spline, h_line);
+        assert!(below.y < 0.0);
+        // The same two curves given line first, each with its own hint: the solver still
+        // pairs the first hint with the spline, so the hints are crossed and the result is
+        // the spline-first fillet for the hints in the given order, not the swapped one.
+        let crossed = solve(false, h_line, h_spline);
+        assert_near(crossed, solve(true, h_line, h_spline), 1e-9);
+        assert!(crossed.distance_to(below) > 0.5);
+        assert_near(solve(false, h_spline, h_line), below, 1e-9);
+    }
+
+    #[test]
+    fn control_point_spline_and_arc_fillet() {
+        let mut s = Sketch::new("Fillet", cw_math::Matrix4::IDENTITY);
+        let sp = s
+            .add_control_point_spline(
+                &fit(&[p(0.0, 0.0), p(1.0, 2.0), p(3.0, 2.0), p(4.0, 0.0)]),
+                3,
+            )
+            .expect("spline");
+        let original = Shape::of(&curve(&s, sp).curve).expect("shape");
+        // The arc about (5,0) of radius 2 from (3,0) up to (5,2), crossing the spline.
+        let a = Arc3D::create_by_center(
+            p(5.0, 0.0),
+            Vector3::Z,
+            Vector3::X,
+            2.0,
+            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
+        )
+        .expect("arc");
+        let centre = s.add_raw_point(p(5.0, 0.0));
+        let top = s.add_raw_point(p(5.0, 2.0));
+        let left_end = s.add_raw_point(p(3.0, 0.0));
+        let partner = s.push_curve(
+            CurveKind::Arc,
+            CurveGeometry::Arc(a),
+            vec![centre, top, left_end],
+        );
+        let f = s
+            .add_fillet(Some(sp), raw(0.0, 0.0), Some(partner), raw(5.0, 2.0), 0.3)
+            .expect("fillet");
+        let fillet = arc(&s, f);
+        let on_spline = touches(&s, &fillet, sp);
+        touches(&s, &fillet, partner);
+        match &curve(&s, sp).curve {
+            CurveGeometry::ControlPointSpline { control_points, .. } => {
+                assert_near(control_points[0], p(0.0, 0.0), 1e-12);
+                assert_near(*control_points.last().expect("end"), on_spline, 1e-9);
+                let clipped = Shape::of(&curve(&s, sp).curve).expect("shape");
+                let (lo, hi) = clipped.domain();
+                for k in 0..=8 {
+                    let q = clipped.point(lo + (hi - lo) * f64::from(k) / 8.0);
+                    let back = original.point(original.nearest_param(q));
+                    assert!(back.distance_to(q) <= 1e-9, "{q:?} left the original curve");
+                }
+                // The spline's points follow its clipped control polygon.
+                let refs = curve(&s, sp).point_refs;
+                assert_eq!(refs.len(), control_points.len());
+                for (r, c) in refs.iter().zip(control_points) {
+                    assert_near(point(&s, *r), *c, 1e-12);
+                }
+            }
+            other => panic!("not a control-point spline: {other:?}"),
+        }
+        assert_eq!(tangents(&s).len(), 2);
+    }
+
+    #[test]
+    fn two_spline_fillet() {
+        let mut s = Sketch::new("Fillet", cw_math::Matrix4::IDENTITY);
+        let one = s
+            .add_fitted_spline(&fit(&[p(0.0, 0.0), p(2.0, 1.0), p(4.0, 0.0)]))
+            .expect("one");
+        let two = s
+            .add_fitted_spline(&fit(&[p(4.0, 0.0), p(5.0, 1.5), p(4.0, 3.0)]))
+            .expect("two");
+        let f = s
+            .add_fillet(Some(one), raw(0.0, 0.0), Some(two), raw(4.0, 3.0), 0.3)
+            .expect("fillet");
+        let fillet = arc(&s, f);
+        let t1 = touches(&s, &fillet, one);
+        let t2 = touches(&s, &fillet, two);
+        // Each spline keeps its far end and ends at its tangency.
+        let ends = |id: EntityId| match curve(&s, id).curve {
+            CurveGeometry::FittedSpline { fit_points, .. } => {
+                (fit_points[0], *fit_points.last().expect("end"))
+            }
+            _ => panic!("not fitted"),
+        };
+        assert_near(ends(one).0, p(0.0, 0.0), 0.0);
+        assert_near(ends(one).1, t1, 1e-9);
+        assert_near(ends(two).0, t2, 1e-9);
+        assert_near(ends(two).1, p(4.0, 3.0), 0.0);
+        assert_eq!(tangents(&s), vec![(f, one), (f, two)]);
+    }
+
+    #[test]
+    fn spline_fillet_failures() {
+        let mut s = Sketch::new("Fillet", cw_math::Matrix4::IDENTITY);
+        let (sp, ln) = spline_and_line(&mut s);
+        let circle = s
+            .add_circle_by_center_radius(Some(raw(9.0, 9.0)), 1.0)
+            .expect("circle");
+        let ellipse = s
+            .add_ellipse(raw(9.0, 0.0), p(11.0, 0.0), p(9.0, 1.0))
+            .expect("ellipse");
+        let before = s.entity_count();
+        for (other, hint) in [(circle, raw(9.0, 10.0)), (ellipse, raw(11.0, 0.0))] {
+            assert_eq!(
+                s.add_fillet(Some(sp), raw(0.0, 0.0), Some(other), hint, 0.2)
+                    .unwrap_err(),
+                failed()
+            );
+        }
+        // No circle of this radius touches both curves within the spline.
+        assert_eq!(
+            s.add_fillet(Some(sp), raw(0.0, 0.0), Some(ln), raw(4.0, 3.0), 50.0)
+                .unwrap_err(),
+            failed()
+        );
+        assert_eq!(s.entity_count(), before);
     }
 }
