@@ -265,10 +265,12 @@ pub const BUFFER_EXPANSIONS: [(&str, &str); 5] = [
 ];
 
 /// The map fields of a Create `object` whose string values name buffers (§4.2).
-pub const MAP_FIELDS: [&str; 3] = [
+pub const MAP_FIELDS: [&str; 5] = [
     "edgeRadiusMap",
     "edgeVariableRadiusMap",
     "edgeChordLengthMap",
+    "faceRadiusMap",
+    "edgeAsymmetricMap",
 ];
 
 /// The error object of a buffer that is too large to expand (§4.2).
