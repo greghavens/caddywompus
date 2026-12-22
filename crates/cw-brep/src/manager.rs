@@ -2313,7 +2313,8 @@ mod tests {
     }
 
     /// Overlapping boxes through the manager: Difference modifies the target
-    /// in place (the recorded 24-face arrangement) and leaves the tool
+    /// in place (the box with its corner notched away: nine faces once the
+    /// split pieces merge) and leaves the tool
     /// unchanged; the call returns true.
     #[test]
     fn boolean_operation_subtract_modifies_target_in_place() {
