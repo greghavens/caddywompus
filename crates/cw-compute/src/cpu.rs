@@ -572,9 +572,11 @@ pub fn pair_distances(a: &[f64], b: &[f64], dst: &mut [f64]) {
 /// Minimum Euclidean distance over `n` pairs of 3D points and the index of the pair achieving
 /// it (smallest index wins ties).
 ///
-/// Non-finite distances follow the fold semantics on every path: a NaN candidate never
-/// replaces the running winner, and when every squared distance is infinite the first pair
-/// (index 0) wins with distance `inf`. See `UNCERTAIN.md` — not yet confirmed against Fusion.
+/// The running winner is seeded with pair 0 and replaced only by a strictly smaller squared
+/// distance, so non-finite input is never rejected: a NaN candidate never wins, a NaN at pair 0
+/// is never displaced (the result is index 0 with distance NaN), and when every squared
+/// distance is infinite pair 0 wins with distance `inf`. The serial, rayon and GPU paths all
+/// return the same pair.
 ///
 /// # Errors
 /// [`ComputeError::InvalidInput`] when the batch is empty.
