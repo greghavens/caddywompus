@@ -256,6 +256,18 @@ impl<'a> FaceEvaluator<'a> {
         false
     }
 
+    /// Inside the face's loops, without the boundary band of `is_parameter_on_face`: the
+    /// rule that trims iso and mapped curves, whose pieces end exactly on the boundary.
+    fn strictly_inside(&self, uv: Point2) -> bool {
+        if !uv.x.is_finite() || !uv.y.is_finite() {
+            return false;
+        }
+        let Ok(d) = self.surface.evaluate(self.canonical(uv), 0) else {
+            return false;
+        };
+        self.region.as_ref().is_none_or(|r| r.contains(d.point))
+    }
+
     /// The parameters of the same model point as `uv`, inside the surface's own range
     /// where the surface folds (a sphere latitude past a pole is the point on the far
     /// meridian).
@@ -757,8 +769,8 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
             return Ok(());
         }
         let inside = |t: f64| match direction {
-            IsoDirection::U => self.is_parameter_on_face(Point2::new(t, fixed)),
-            IsoDirection::V => self.is_parameter_on_face(Point2::new(fixed, t)),
+            IsoDirection::U => self.strictly_inside(Point2::new(t, fixed)),
+            IsoDirection::V => self.strictly_inside(Point2::new(fixed, t)),
         };
         Self::trimmed_pieces(lo, hi, &inside, out);
         Ok(())
@@ -779,7 +791,7 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
         let inside = |t: f64| {
             curve
                 .evaluate(t, 0)
-                .is_ok_and(|d| self.is_parameter_on_face(d.point))
+                .is_ok_and(|d| self.strictly_inside(d.point))
         };
         Self::trimmed_pieces(range.start, range.end, &inside, out);
         Ok(())
