@@ -1,47 +1,68 @@
 //! The structural validity checks.
 //!
-//! [`check`] runs every check and collects all problems. The rules:
+//! [`check`] runs every check and collects all problems. The geometric
+//! checks work at the modelling resolution [`RESOLUTION`] (1e-6 cm). The
+//! rules:
 //!
-//! - **References**: every co-edge, loop and face reference must resolve
-//!   (a dangling one is `broken-coedge-structure`).
-//! - **Edges**: more than two co-edges is `edge-used-more-than-twice`. Two co-edges in
-//!   the same loop are a seam: they must be opposed and the loop's face surface
-//!   must be periodic in U or V (`broken-coedge-structure` /
-//!   `misoriented-faces` otherwise). Two co-edges in different loops of a
-//!   closed shell must run in opposite directions (`misoriented-faces`);
-//!   an open shell is two-sided, so the rule does not apply there. An edge
-//!   repeated on one face through different loops is outcome code 41.
-//! - **Degenerate edges** (zero-length, poles): co-edges in both directions
-//!   are `degenerate-edge-used-both-ways`; every use of a degenerate edge must lie on the
-//!   singular locus of the owning face's surface (a sphere pole, a cone
-//!   apex), and a collapsed trim is exempt from the shell closure rule only
-//!   after the collapse is validated on its owning surface.
+//! - **References**: every co-edge, loop, wire and face reference must
+//!   resolve (a dangling one is `broken-coedge-structure`); a co-edge is
+//!   owned by a loop or by a wire, and a wire by a shell or by its body.
+//! - **Edges**: an edge with a curve must agree with its end vertices
+//!   (outcome code 37); an edge without a curve (degenerate) must start and
+//!   end at one vertex (`edge-without-geometry`). Around every edge the
+//!   co-edges bounding single-sided faces must alternate in direction, in
+//!   ring order ([`traversal::coedge_ring`](crate::traversal::coedge_ring)):
+//!   two uses run opposite ways, including the two uses of a seam in one
+//!   loop, and a non-manifold edge (three or more uses, which is allowed)
+//!   needs its uses alternating around it (`misoriented-faces`).
+//!   Double-sided faces, as sheet bodies have, are exempt. An edge repeated
+//!   on one face through different loops is outcome code 41.
+//! - **Vertices**: the co-edges at a vertex form one fan (not checked where
+//!   a non-manifold edge meets the vertex), and no vertex lies on the
+//!   interior of an edge it does not bound (`vertex-on-edge`).
 //! - **Loops**: an empty loop is outcome code 43; consecutive co-edges must
-//!   chain vertex-to-vertex under the global point tolerance, cyclically
-//!   (`broken-coedge-structure`).
-//! - **Faces**: a face without loops is outcome code 33. On a planar face,
-//!   every loop must be simple (no two non-adjacent boundary segments
-//!   crossing or touching), every inner loop must lie strictly inside the
-//!   outer loop and must not cross or touch it, and holes must be disjoint
-//!   from each other. The winding direction of an inner loop is not a rule:
-//!   only containment is checked, so a hole wound like its outer loop is
-//!   valid.
-//!   Boundaries are sampled from the edge curves with an error-bounded
-//!   adaptive tessellation (curved edges); the containment rules need
-//!   p-curves on non-planar faces and are skipped there (deferred to the
-//!   construction round).
+//!   chain vertex-to-vertex, cyclically (`broken-coedge-structure`). Every
+//!   loop co-edge must lie on its face: its start and end vertices within
+//!   the resolution of the face surface (`vertex-not-on-face`), and its
+//!   edge curve too, sampled at 21 evenly spaced parameters
+//!   (`coedge-off-face`).
+//! - **Faces**: a face without loops is outcome code 33, except on a sphere
+//!   or a torus (a full sphere or torus face has none). The loops are
+//!   classified ([`loops::loop_type`](crate::loops::loop_type)): at most one
+//!   outer loop (so a hole wound like the outer loop fails); every hole and
+//!   unclassifiable loop inside the outer loop; holes outside each other;
+//!   at most two separating loops, each containing the other and every
+//!   hole; a face of holes only on a sphere or torus; no vertex shared by
+//!   two loops (`face-loop-error`). The loops causing a containment failure
+//!   are named (`inner-loop-outside-outer`). A cone face whose region
+//!   encloses the apex needs a degenerate edge or a loop vertex there
+//!   (`cone-apex-missing`). On a planar face every loop must also be simple
+//!   and holes must not cross or touch each other.
 //! - **Shells**: a shell marked closed must have no boundary edge (an edge
-//!   with a single co-edge reachable from its faces), `closed-shell-with-boundary`.
+//!   with a single co-edge reachable from its faces; degenerate edges do
+//!   not bound anything), `closed-shell-with-boundary`, and its faces must
+//!   be connected.
+//! - **Wires**: a wire must have co-edges (`wire-without-coedges`).
+
+use std::collections::{HashMap, HashSet};
 
 use cw_geom::{Curve3D, Surface};
 use cw_math::Tolerance;
-use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+use cw_math::eval::CurveEvaluator;
 
-use crate::entities::TopologyParts;
-use crate::error::{EntityKind, TopologyError};
-use crate::ids::{CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId};
+use crate::entities::{CoEdgeOwner, TopologyParts, WireOwner};
+use crate::error::{EntityKind, FaceLoopProblem, TopologyError};
+use crate::ids::{CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, VertexId, WireId};
+use crate::loops::{LoopType, UvLoop, singular_parameter};
 use crate::planar;
 use crate::topology::Topology;
+
+/// The modelling resolution (cm): the distance under which points, curves
+/// and surfaces count as touching in the geometric checks.
+pub const RESOLUTION: f64 = 1e-6;
+
+/// Samples per co-edge for the on-surface check (both ends included).
+const ON_FACE_SAMPLES: usize = 21;
 
 /// Below this projected area (cm²) a loop is too degenerate to wind-check.
 const AREA_EPS: f64 = 1e-12;
@@ -53,9 +74,11 @@ pub fn check(topo: &Topology) -> Vec<TopologyError> {
     problems.extend(check_references(topo));
     problems.extend(check_edges(topo));
     problems.extend(check_vertices(topo));
+    problems.extend(check_vertices_on_edges(topo));
     problems.extend(check_loops(topo));
     problems.extend(check_faces(topo));
     problems.extend(check_shells(topo));
+    problems.extend(check_wires(topo));
     problems
 }
 
