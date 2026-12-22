@@ -1,12 +1,20 @@
-//! Regression tests for the in-place repairs: `reverse_loop` reverses the
-//! cyclic order together with the directions (so the chain stays closed and
-//! the next/previous links swap), twice is the identity, and a malformed
-//! loop's membership cannot flip a foreign co-edge or flip a duplicate twice.
+//! Regression tests for the repairs: `reverse_loop` reverses the cyclic
+//! order from the same first co-edge together with the directions and the
+//! parameter-space curves (so the chain stays closed and the next/previous
+//! links swap), twice is the identity, and a malformed loop's membership
+//! cannot flip a foreign co-edge or flip a duplicate twice. `weld_vertices`
+//! merges strictly within its search distance, keeps shells and wires apart
+//! and collapses an edge joining two merged vertices.
 
 mod common;
 
 use common::{line, p3, parts_from, unit_z_plane};
-use cw_topology::{CoEdgeId, LoopId, Topology, TopologyError, repair, traversal, validity};
+use cw_geom::{Curve2D, Line2D};
+use cw_math::Point2;
+use cw_math::eval::CurveEvaluator;
+use cw_topology::{
+    CoEdgeId, LoopId, Topology, TopologyError, WireOwner, repair, traversal, validity,
+};
 
 /// A triangular loop over three distinct edges, all co-edges forward, plus
 /// the three co-edge ids.
@@ -45,7 +53,8 @@ fn reverse_loop_reverses_order_and_flips_directions() {
 
     repair::reverse_loop(&mut topo, loop_id);
 
-    // Every co-edge flipped, and the cyclic order reversed.
+    // Every co-edge flipped, and the cyclic order reversed from the same
+    // first co-edge.
     assert!(!topo.coedge(c01).unwrap().forward);
     assert!(!topo.coedge(c12).unwrap().forward);
     assert!(!topo.coedge(c20).unwrap().forward);
@@ -56,7 +65,7 @@ fn reverse_loop_reverses_order_and_flips_directions() {
         .iter()
         .map(|c| c.index())
         .collect();
-    assert_eq!(order, vec![c20.index(), c12.index(), c01.index()]);
+    assert_eq!(order, vec![c01.index(), c20.index(), c12.index()]);
 
     // Chaining preserved and the links swapped: the new next of a co-edge is
     // its old previous, and every co-edge still resolves both ways.
@@ -184,10 +193,10 @@ fn duplicate_corner_vertices_break_the_chain() {
     );
 }
 
-/// M5: welding compares against surviving representatives only. At 0, 0.9t
-/// and 1.8t in arena order with tolerance t, the last point matches the
-/// middle point, which itself inherited the representative at 0 — chaining
-/// through it would move the endpoint 1.8t, farther than the tolerance.
+/// Welding groups around a seed only. At 0, 0.9t and 1.8t with tolerance
+/// (and cap) t, the last point is close to the middle point but not to the
+/// seed at 0, so it is not merged: chaining through the middle point would
+/// move the endpoint 1.8t, farther than the tolerance.
 #[test]
 fn weld_vertices_never_moves_an_endpoint_further_than_the_tolerance() {
     let tolerance = 1.0_f64;
@@ -200,14 +209,15 @@ fn weld_vertices_never_moves_an_endpoint_further_than_the_tolerance() {
     topo.add_edge(line(p3(0.0, 0.0, 0.0), p3(1.8, 0.0, 0.0)), v0, v2)
         .unwrap();
 
-    let welded = repair::weld_vertices(&topo, tolerance);
+    let welded = repair::weld_vertices(&topo, tolerance, Some(tolerance));
 
-    // v1 welds into v0; v2 is farther than the tolerance from v0 and stays
-    // its own representative.
+    // v1 welds into v0, and the edge joining them collapses; v2 is farther
+    // than the tolerance from v0 and stays its own vertex.
     assert_eq!(welded.parts().vertices.len(), 2);
-    assert_eq!(welded.parts().edges[0].end.index(), 0);
+    assert_eq!(welded.parts().edges.len(), 1);
+    assert_eq!(welded.parts().edges[0].start.index(), 0);
     // The endpoint anchored at v2 did not move farther than the tolerance.
-    let end = usize::try_from(welded.parts().edges[1].end.index()).unwrap();
+    let end = usize::try_from(welded.parts().edges[0].end.index()).unwrap();
     assert!(
         welded.parts().vertices[end]
             .point
@@ -250,7 +260,7 @@ fn weld_vertices_merges_duplicate_corners() {
     topo.add_coedge(e_cd, loop_id, true).unwrap();
     topo.add_coedge(e_da, loop_id, true).unwrap();
 
-    let welded = repair::weld_vertices(&topo, 1e-9);
+    let welded = repair::weld_vertices(&topo, 1e-9, None);
 
     // The duplicates are gone and the closing edge now ends where the first
     // edge starts.
@@ -264,4 +274,202 @@ fn weld_vertices_merges_duplicate_corners() {
         }),
         "the welded topology must chain: {problems:?}"
     );
+}
+
+#[test]
+fn reverse_loop_reverses_parameter_space_curves() {
+    // c01's curve runs (0,0) to (1,0) over [0, 1]; reversed, it runs (1,0)
+    // to (0,0) over [-1, 0].
+    let mut topo = Topology::new();
+    let (loop_id, c01, _, _) = triangle(&mut topo);
+    let pcurve =
+        Curve2D::Line(Line2D::create(Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)).unwrap());
+    topo.parts_mut().coedges[c01.index() as usize].pcurve = Some(pcurve);
+    repair::reverse_loop(&mut topo, loop_id);
+    let reversed = topo.coedge(c01).unwrap().pcurve.clone().unwrap();
+    let range = reversed.parameter_range();
+    assert!(
+        (range.start + 1.0).abs() < 1e-12 && range.end.abs() < 1e-12,
+        "{range:?}"
+    );
+    let start = reversed.point_at(range.start).unwrap();
+    let end = reversed.point_at(range.end).unwrap();
+    assert!(
+        start.distance_to(Point2::new(1.0, 0.0)) < 1e-12,
+        "{start:?}"
+    );
+    assert!(end.distance_to(Point2::new(0.0, 0.0)) < 1e-12, "{end:?}");
+}
+
+#[test]
+fn flip_coedge_changes_only_the_sense() {
+    let mut topo = Topology::new();
+    let (loop_id, c01, _, _) = triangle(&mut topo);
+    let pcurve =
+        Curve2D::Line(Line2D::create(Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)).unwrap());
+    topo.parts_mut().coedges[c01.index() as usize].pcurve = Some(pcurve.clone());
+    let order = topo.loop_(loop_id).unwrap().coedges.clone();
+    let edge = topo.coedge(c01).unwrap().edge;
+    let edge_before = topo.edge(edge).unwrap().clone();
+    repair::flip_coedge(&mut topo, c01);
+    let c = topo.coedge(c01).unwrap();
+    assert!(!c.forward);
+    assert_eq!(c.pcurve, Some(pcurve));
+    assert_eq!(topo.loop_(loop_id).unwrap().coedges, order);
+    assert_eq!(topo.edge(edge).unwrap(), &edge_before);
+}
+
+/// Two free line edges, (0,0,0)–(1,0,0) and from `second` to (3,0,0).
+fn two_segments(second: cw_math::Point3) -> Topology {
+    let mut topo = Topology::new();
+    let a = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let b = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let c = topo.add_vertex(second);
+    let d = topo.add_vertex(p3(3.0, 0.0, 0.0));
+    topo.add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), a, b)
+        .unwrap();
+    topo.add_edge(line(second, p3(3.0, 0.0, 0.0)), c, d)
+        .unwrap();
+    topo
+}
+
+#[test]
+fn weld_is_strict() {
+    // exactly the tolerance apart: kept apart
+    let topo = two_segments(p3(1.05, 0.0, 0.0));
+    let welded = repair::weld_vertices(&topo, 0.05, Some(0.05));
+    assert_eq!(welded.parts().vertices.len(), 4);
+    // the same point with a zero tolerance: kept apart
+    let topo = two_segments(p3(1.0, 0.0, 0.0));
+    assert_eq!(
+        repair::weld_vertices(&topo, 0.0, None)
+            .parts()
+            .vertices
+            .len(),
+        4
+    );
+    // just inside: merged
+    let topo = two_segments(p3(1.04, 0.0, 0.0));
+    assert_eq!(
+        repair::weld_vertices(&topo, 0.05, Some(0.05))
+            .parts()
+            .vertices
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn weld_distance_is_limited() {
+    // 0.5 apart with tolerance 1: without a cap the search stops at 0.1
+    let topo = two_segments(p3(1.5, 0.0, 0.0));
+    assert_eq!(
+        repair::weld_vertices(&topo, 1.0, None)
+            .parts()
+            .vertices
+            .len(),
+        4
+    );
+    // a cap of 0.3 is below the distance
+    assert_eq!(
+        repair::weld_vertices(&topo, 1.0, Some(0.3))
+            .parts()
+            .vertices
+            .len(),
+        4
+    );
+    // a cap of 0.6 lets it merge
+    assert_eq!(
+        repair::weld_vertices(&topo, 1.0, Some(0.6))
+            .parts()
+            .vertices
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn weld_keeps_shells_apart() {
+    // two bodies with a triangle each, both with a corner at the origin
+    let mut topo = Topology::new();
+    for x in [1.0, -1.0] {
+        let body = topo.add_body();
+        let lump = topo.add_lump(body).unwrap();
+        let shell = topo.add_shell(lump, false).unwrap();
+        let face = topo.add_face(unit_z_plane(), shell).unwrap();
+        let l = topo.add_loop(face).unwrap();
+        let pts = [p3(0.0, 0.0, 0.0), p3(x, 0.0, 0.0), p3(0.0, 1.0, 0.0)];
+        let vs: Vec<_> = pts.iter().map(|&p| topo.add_vertex(p)).collect();
+        for i in 0..3 {
+            let j = (i + 1) % 3;
+            let e = topo.add_edge(line(pts[i], pts[j]), vs[i], vs[j]).unwrap();
+            topo.add_coedge(e, l, true).unwrap();
+        }
+    }
+    let welded = repair::weld_vertices(&topo, 1e-9, None);
+    assert_eq!(welded.parts().vertices.len(), 6);
+}
+
+#[test]
+fn weld_keeps_separate_wires_apart() {
+    // two wire bodies whose end vertices coincide at (1,0,0)
+    let mut topo = Topology::new();
+    for (a, b) in [(0.0, 1.0), (1.0, 2.0)] {
+        let body = topo.add_body();
+        let wire = topo.add_wire(WireOwner::Body(body)).unwrap();
+        let va = topo.add_vertex(p3(a, 0.0, 0.0));
+        let vb = topo.add_vertex(p3(b, 0.0, 0.0));
+        let e = topo
+            .add_edge(line(p3(a, 0.0, 0.0), p3(b, 0.0, 0.0)), va, vb)
+            .unwrap();
+        topo.add_wire_coedge(e, wire, true).unwrap();
+    }
+    let welded = repair::weld_vertices(&topo, 1e-9, None);
+    assert_eq!(welded.parts().vertices.len(), 4);
+}
+
+#[test]
+fn weld_collapses_an_edge_joining_merged_vertices() {
+    // loop v0 -> v1 -> v1b -> v2 -> v0 with v1b 5e-4 from v1: the short
+    // edge and its co-edge go, and the loop keeps three co-edges
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let l = topo.add_loop(face).unwrap();
+    let pts = [
+        p3(0.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0005, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+    ];
+    let vs: Vec<_> = pts.iter().map(|&p| topo.add_vertex(p)).collect();
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        let e = topo.add_edge(line(pts[i], pts[j]), vs[i], vs[j]).unwrap();
+        topo.add_coedge(e, l, true).unwrap();
+    }
+    let welded = repair::weld_vertices(&topo, 1e-3, None);
+    assert_eq!(welded.parts().vertices.len(), 3);
+    assert_eq!(welded.parts().edges.len(), 3);
+    assert_eq!(welded.parts().coedges.len(), 3);
+    assert_eq!(welded.loop_(l).unwrap().coedges.len(), 3);
+    // the edge leaving the removed vertex now starts at the survivor
+    assert_eq!(welded.parts().edges[1].start, vs[1]);
+}
+
+#[test]
+fn weld_ignores_vertices_without_edges() {
+    // a free vertex at the origin before a used one: the used one stays
+    let mut topo = Topology::new();
+    let free = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let used = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let other = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    topo.add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), used, other)
+        .unwrap();
+    let welded = repair::weld_vertices(&topo, 1e-9, None);
+    assert_eq!(welded.parts().vertices.len(), 3);
+    assert_eq!(welded.parts().edges[0].start, used);
+    let _ = free;
 }
