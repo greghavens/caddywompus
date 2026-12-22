@@ -241,7 +241,7 @@ fn plan_child(
             if radius <= 0.0 {
                 return Ok(None);
             }
-            let child = Arc3D::create_by_center(
+            let child = Arc3D::create_proper(
                 a.center(),
                 a.normal(),
                 a.reference_vector(),
@@ -258,7 +258,7 @@ fn plan_child(
             if radius <= 0.0 {
                 return Ok(None);
             }
-            let child = Circle3D::create_by_center(c.center(), c.normal(), radius)
+            let child = Circle3D::create_proper(c.center(), c.normal(), radius)
                 .map_err(|_| SketchError::InvalidGeometry("offset_curve_vanished"))?;
             Ok(Some((CurveKind::Circle, CurveGeometry::Circle(child))))
         }
@@ -858,8 +858,8 @@ mod tests {
     fn circle_positive_grows_radius() {
         // §13.1: a closed circle always flows CCW, so positive = outward.
         let mut s = sketch();
-        let circle = Circle3D::create_by_center(Point3::new(1.0, 1.0, 0.0), Vector3::Z, 2.0)
-            .expect("circle");
+        let circle =
+            Circle3D::create_proper(Point3::new(1.0, 1.0, 0.0), Vector3::Z, 2.0).expect("circle");
         let id = s.push_curve(CurveKind::Circle, CurveGeometry::Circle(circle), vec![]);
         let input = OffsetConstraintInput::new(vec![curve_of(&s, id)], ValueInput::Real(0.3))
             .expect("input");
@@ -887,7 +887,7 @@ mod tests {
     #[test]
     fn arc_positive_grows_radius() {
         let mut s = sketch();
-        let arc = Arc3D::create_by_center(
+        let arc = Arc3D::create_proper(
             Point3::new(1.0, 1.0, 0.0),
             Vector3::Z,
             Vector3::X,
@@ -917,7 +917,7 @@ mod tests {
     fn vanished_arc_fails_when_matched() {
         // §13.1: an inward offset larger than the radius fails when topology is matched.
         let mut s = sketch();
-        let arc = Arc3D::create_by_center(
+        let arc = Arc3D::create_proper(
             Point3::ORIGIN,
             Vector3::Z,
             Vector3::X,
@@ -944,7 +944,7 @@ mod tests {
     fn unmatched_drops_vanished_child() {
         // §13.1: with isTopologyMatched = false such curves may drop out.
         let mut s = sketch();
-        let arc = Arc3D::create_by_center(
+        let arc = Arc3D::create_proper(
             Point3::ORIGIN,
             Vector3::Z,
             Vector3::X,
@@ -1095,8 +1095,9 @@ mod tests {
         // yields a SketchControlPointSpline with a hidden frame and zero listed controls
         // and frame lines); the crate rejects them at apply time.
         let mut s = sketch();
-        let ellipse = cw_geom::Ellipse3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0)
-            .expect("ellipse");
+        let ellipse =
+            cw_geom::Ellipse3D::create_proper(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0)
+                .expect("ellipse");
         let id = s.push_curve(CurveKind::Ellipse, CurveGeometry::Ellipse(ellipse), vec![]);
         let input = OffsetConstraintInput::new(vec![curve_of(&s, id)], ValueInput::Real(0.1))
             .expect("input");
@@ -1116,7 +1117,7 @@ mod tests {
         // crate applies it to arcs (travel CCW about the stored normal). A line parallel to
         // the sketch normal has no in-plane perpendicular: the crate rejects it.
         let mut s = sketch();
-        let arc = Arc3D::create_by_center(
+        let arc = Arc3D::create_proper(
             Point3::ORIGIN,
             Vector3::Z,
             Vector3::X,
@@ -1150,7 +1151,7 @@ mod tests {
         // Item 31: the vanish failure is verified as a failure (§13.1); Fusion's code for it
         // is not recorded, and the crate reports code 3 (the InvalidGeometry family).
         let mut s = sketch();
-        let arc = Arc3D::create_by_center(
+        let arc = Arc3D::create_proper(
             Point3::ORIGIN,
             Vector3::Z,
             Vector3::X,
@@ -1447,8 +1448,8 @@ mod tests {
         // This pin records the crate's choice on a circle: a direction point farther
         // than the radius is outward (positive, radius grows).
         let mut s = sketch();
-        let circle = Circle3D::create_by_center(Point3::new(0.0, 0.0, 0.0), Vector3::Z, 1.0)
-            .expect("circle");
+        let circle =
+            Circle3D::create_proper(Point3::new(0.0, 0.0, 0.0), Vector3::Z, 1.0).expect("circle");
         let id = s.push_curve(CurveKind::Circle, CurveGeometry::Circle(circle), vec![]);
         let ids = s
             .offset(&[curve_of(&s, id)], Point3::new(3.0, 0.0, 0.0), Some(0.3))
