@@ -344,8 +344,11 @@ fn check_references(topo: &Topology) -> Vec<TopologyError> {
     let parts = topo.parts();
     for (index, coedge) in parts.coedges.iter().enumerate() {
         let edge_ok = parts.edges.get(coedge.edge.index() as usize).is_some();
-        let loop_ok = parts.loops.get(coedge.in_loop.index() as usize).is_some();
-        if !edge_ok || !loop_ok {
+        let owner_ok = match coedge.owner {
+            CoEdgeOwner::Loop(l) => parts.loops.get(l.index() as usize).is_some(),
+            CoEdgeOwner::Wire(w) => parts.wires.get(w.index() as usize).is_some(),
+        };
+        if !edge_ok || !owner_ok {
             problems.push(TopologyError::BrokenCoedgeStructure {
                 index: index as u32,
             });
@@ -353,7 +356,7 @@ fn check_references(topo: &Topology) -> Vec<TopologyError> {
         // A dangling edge reference sits outside the hierarchy (edges are
         // not parent-child entities), so the hierarchy pass does not report
         // it: name it here with both the referring entity and the bad
-        // reference. A dangling loop reference is a hierarchy reference and
+        // reference. A dangling owner reference is a hierarchy reference and
         // the hierarchy pass reports it.
         if !edge_ok {
             problems.push(TopologyError::DanglingReference {
@@ -391,10 +394,10 @@ fn check_references(topo: &Topology) -> Vec<TopologyError> {
     problems
 }
 
-/// The hierarchy and loop membership, in both directions: every child exists
-/// exactly once under its declared parent, names an existing parent that
-/// lists it, and every listed child names the parent back. The validating
-/// constructors keep this consistent; stored parts may not.
+/// The hierarchy, loop and wire membership, in both directions: every child
+/// exists exactly once under its declared parent, names an existing parent
+/// that lists it, and every listed child names the parent back. The
+/// validating constructors keep this consistent; stored parts may not.
 fn check_hierarchy(parts: &TopologyParts, problems: &mut Vec<TopologyError>) {
     let bodies: Vec<&[LumpId]> = parts.bodies.iter().map(|b| b.lumps.as_slice()).collect();
     check_level(
@@ -404,7 +407,7 @@ fn check_hierarchy(parts: &TopologyParts, problems: &mut Vec<TopologyError>) {
         &bodies,
         parts.lumps.len(),
         |l| l.index(),
-        |l| parts.lumps.get(l as usize).map(|x| x.body.index()),
+        |l| parts.lumps.get(l as usize).map(|x| Some(x.body.index())),
     );
     let lumps: Vec<&[ShellId]> = parts.lumps.iter().map(|l| l.shells.as_slice()).collect();
     check_level(
@@ -414,7 +417,7 @@ fn check_hierarchy(parts: &TopologyParts, problems: &mut Vec<TopologyError>) {
         &lumps,
         parts.shells.len(),
         |s| s.index(),
-        |s| parts.shells.get(s as usize).map(|x| x.lump.index()),
+        |s| parts.shells.get(s as usize).map(|x| Some(x.lump.index())),
     );
     let shells: Vec<&[FaceId]> = parts.shells.iter().map(|s| s.faces.as_slice()).collect();
     check_level(
@@ -424,7 +427,7 @@ fn check_hierarchy(parts: &TopologyParts, problems: &mut Vec<TopologyError>) {
         &shells,
         parts.faces.len(),
         |f| f.index(),
-        |f| parts.faces.get(f as usize).map(|x| x.shell.index()),
+        |f| parts.faces.get(f as usize).map(|x| Some(x.shell.index())),
     );
     let faces: Vec<&[LoopId]> = parts.faces.iter().map(|f| f.loops.as_slice()).collect();
     check_level(
@@ -434,7 +437,7 @@ fn check_hierarchy(parts: &TopologyParts, problems: &mut Vec<TopologyError>) {
         &faces,
         parts.loops.len(),
         |l| l.index(),
-        |l| parts.loops.get(l as usize).map(|x| x.face.index()),
+        |l| parts.loops.get(l as usize).map(|x| Some(x.face.index())),
     );
     let loops: Vec<&[CoEdgeId]> = parts.loops.iter().map(|l| l.coedges.as_slice()).collect();
     check_level(
@@ -444,16 +447,69 @@ fn check_hierarchy(parts: &TopologyParts, problems: &mut Vec<TopologyError>) {
         &loops,
         parts.coedges.len(),
         |c| c.index(),
-        |c| parts.coedges.get(c as usize).map(|x| x.in_loop.index()),
+        |c| {
+            parts
+                .coedges
+                .get(c as usize)
+                .map(|x| x.in_loop().map(LoopId::index))
+        },
+    );
+    let wires: Vec<&[CoEdgeId]> = parts.wires.iter().map(|w| w.coedges.as_slice()).collect();
+    check_level(
+        problems,
+        EntityKind::Wire,
+        EntityKind::CoEdge,
+        &wires,
+        parts.coedges.len(),
+        |c| c.index(),
+        |c| {
+            parts
+                .coedges
+                .get(c as usize)
+                .map(|x| x.in_wire().map(WireId::index))
+        },
+    );
+    let shell_wires: Vec<&[WireId]> = parts.shells.iter().map(|s| s.wires.as_slice()).collect();
+    check_level(
+        problems,
+        EntityKind::Shell,
+        EntityKind::Wire,
+        &shell_wires,
+        parts.wires.len(),
+        |w| w.index(),
+        |w| {
+            parts.wires.get(w as usize).map(|x| match x.owner {
+                WireOwner::Shell(s) => Some(s.index()),
+                WireOwner::Body(_) => None,
+            })
+        },
+    );
+    let body_wires: Vec<&[WireId]> = parts.bodies.iter().map(|b| b.wires.as_slice()).collect();
+    check_level(
+        problems,
+        EntityKind::Body,
+        EntityKind::Wire,
+        &body_wires,
+        parts.wires.len(),
+        |w| w.index(),
+        |w| {
+            parts.wires.get(w as usize).map(|x| match x.owner {
+                WireOwner::Body(b) => Some(b.index()),
+                WireOwner::Shell(_) => None,
+            })
+        },
     );
 }
 
 /// One parent → child incidence level. Every listed child is checked for
 /// existence, single occurrence and agreement with its reverse reference;
 /// every existing child at this level must also name an existing parent that
-/// lists it (the orphan direction). The level's incidences are indexed once
-/// up front, so duplicate detection, the reverse agreement and the orphan
-/// pass are linear in the lists instead of rescanning them per parent.
+/// lists it (the orphan direction). `named_parent` gives `None` for a
+/// missing child, `Some(None)` for a child owned by a parent of another kind
+/// (a wire co-edge seen from the loop level) and `Some(Some(p))` otherwise.
+/// The level's incidences are indexed once up front, so duplicate
+/// detection, the reverse agreement and the orphan pass are linear in the
+/// lists instead of rescanning them per parent.
 fn check_level<I: Copy>(
     problems: &mut Vec<TopologyError>,
     parent_kind: EntityKind,
@@ -461,7 +517,7 @@ fn check_level<I: Copy>(
     parents: &[&[I]],
     child_count: usize,
     child_index_of: impl Fn(I) -> u32,
-    named_parent: impl Fn(u32) -> Option<u32>,
+    named_parent: impl Fn(u32) -> Option<Option<u32>>,
 ) {
     let parent_label = parent_kind.name();
     let child_label = child_kind.name();
@@ -477,7 +533,7 @@ fn check_level<I: Copy>(
     // Forward: the listed children — existence, single occurrence within the
     // listing parent and agreement with the child's declared parent.
     for (pi, list) in parents.iter().enumerate() {
-        let mut listed: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut listed: HashSet<u32> = HashSet::new();
         for &child in *list {
             let ci = child_index_of(child);
             if !listed.insert(ci) {
@@ -491,7 +547,11 @@ fn check_level<I: Copy>(
                     entity: format!("{parent_label} {pi}"),
                     reference: format!("{child_label} {ci}"),
                 }),
-                Some(named) if (named as usize) < parent_count && named as usize != pi => {
+                Some(None) => problems.push(TopologyError::HierarchyMismatch {
+                    entity: format!("{parent_label} {pi}"),
+                    reference: format!("{child_label} {ci} is owned by no {parent_label}"),
+                }),
+                Some(Some(named)) if (named as usize) < parent_count && named as usize != pi => {
                     problems.push(TopologyError::HierarchyMismatch {
                         entity: format!("{parent_label} {pi}"),
                         reference: format!("{child_label} {ci} names {parent_label} {named}"),
@@ -499,7 +559,7 @@ fn check_level<I: Copy>(
                 }
                 // A dangling parent reference is reported by the reverse
                 // pass below, whether or not the child is listed here.
-                Some(_) => {}
+                Some(Some(_)) => {}
             }
         }
     }
@@ -514,7 +574,7 @@ fn check_level<I: Copy>(
         let Some(ci) = u32::try_from(ci).ok() else {
             break;
         };
-        if let Some(named) = named_parent(ci) {
+        if let Some(Some(named)) = named_parent(ci) {
             if (named as usize) >= parent_count {
                 problems.push(TopologyError::DanglingReference {
                     entity: format!("{child_label} {ci}"),
