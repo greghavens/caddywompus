@@ -193,12 +193,11 @@ impl fmt::Display for ModelParameter {
 
 /// Roles created unitless by the modeling layer (§24.6): tangency weights, pattern counts.
 /// `MidParams` (the fillet mid-point position) and `Revolutions` (coil) are unitless.
-/// `countV` is confirmed by the rectangular-pattern data (a count parameter) — §24.6 is silent
-/// but the count is a count.
+/// `CountV` is the rectangular pattern's second count.
 /// (The same set is encoded in [`role_units`]; the table exists for documentation reads.)
 pub const UNITLESS_ROLES: &[&str] = &[
     "countU",
-    "countV",
+    "CountV",
     "TangencyWeight",
     "Start Weight",
     "End Weight",
@@ -239,7 +238,7 @@ pub fn role_units(role: &str) -> &'static str {
         | "rDraftAngle"
         | "TwistAngle" => "rad",
         // Unitless counts, weights and scale factors.
-        "countU" | "countV" | "TangencyWeight" | "Start Weight" | "End Weight" | "MidParams"
+        "countU" | "CountV" | "TangencyWeight" | "Start Weight" | "End Weight" | "MidParams"
         | "Revolutions" | "DistanceOne" | "DistanceTwo" => "",
         "ScaleFactor" | "ScaleX" | "ScaleY" | "ScaleZ" => "",
         // Everything else in the §24.6 list is a length (cm internally), including the
