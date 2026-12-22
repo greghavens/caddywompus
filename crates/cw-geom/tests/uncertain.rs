@@ -309,7 +309,6 @@ fn setter_messages() {
 
 /// Item 11.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn clockwise_arc_parameterisation() {
     let a = Arc2D::create_by_center(Point2::ORIGIN, 1.0, 0.0, -FRAC_PI_2, true).unwrap();
     let (s, e) = a.parameter_extents().unwrap();
@@ -329,7 +328,6 @@ fn clockwise_arc_parameterisation() {
 
 /// Item 12.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn three_point_arc_frames() {
     let a = Arc2D::create_by_three_points(p2(1.0, 0.0), p2(0.0, 1.0), p2(-1.0, 0.0)).unwrap();
     assert!(near2(a.center(), Point2::ORIGIN));
@@ -400,7 +398,6 @@ fn as_infinite_line_direction() {
 
 /// Item 15.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn is_circular_tolerance() {
     let mk =
         |b: f64| EllipticalArc2D::create(Point2::ORIGIN, Vector2::X, 1.0, b, 0.0, 1.0).unwrap();
@@ -411,7 +408,6 @@ fn is_circular_tolerance() {
 
 /// Item 16.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn colinear_rule() {
     let a = Line3D::create(Point3::ORIGIN, p3(1.0, 0.0, 0.0)).unwrap();
     let b = Line3D::create(p3(7.0, 0.0, 0.0), p3(5.0, 0.0, 0.0)).unwrap();
@@ -556,7 +552,6 @@ fn non_uniform_transform_is_rejected() {
 
 /// Item 23.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn overlaps_report_nothing() {
     const { assert!(OVERLAP_REPORTS_NOTHING) };
     let a = Line3D::create(Point3::ORIGIN, p3(2.0, 0.0, 0.0)).unwrap();
@@ -718,7 +713,6 @@ fn intersection_order() {
 
 /// Item 26.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn plane_plane_line_origin() {
     let xy = Plane::create(Point3::ORIGIN, Vector3::Z).unwrap();
     let x1 = Plane::create(p3(1.0, 5.0, 5.0), Vector3::X).unwrap();
