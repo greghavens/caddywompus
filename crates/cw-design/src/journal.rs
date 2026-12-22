@@ -172,6 +172,7 @@ pub struct ComponentTree {
 }
 
 /// One operation of a transaction.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Op {
     /// Switch the design type (parametric to direct deletes the history).
