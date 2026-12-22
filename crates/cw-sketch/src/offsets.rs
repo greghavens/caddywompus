@@ -207,6 +207,10 @@ pub struct OffsetConstraint {
     is_linked: bool,
     /// The automatically created offset dimension's id.
     pub(crate) dimension: Option<crate::dimensions::DimensionId>,
+    /// The input curve the dimension is anchored on: the first input curve through the
+    /// dimension point, or the first input curve when the point was left unset. `None` on
+    /// the retired paths, which record no dimension.
+    reference_curve: Option<EntityId>,
 }
 
 impl OffsetConstraint {
@@ -218,12 +222,14 @@ impl OffsetConstraint {
     }
 
     /// Drop a deleted entity from the parent and child lists. Returns true when the
-    /// constraint no longer relates anything — no parent or no child left — and must be
-    /// retired together with its dimension.
+    /// constraint must be retired together with its dimension: its reference curve was
+    /// deleted, or it no longer relates anything (no parent or no child left).
     pub(crate) fn forget(&mut self, id: EntityId) -> bool {
         self.parent_curve_ids.retain(|p| *p != id);
         self.child_curve_ids.retain(|c| *c != id);
-        self.parent_curve_ids.is_empty() || self.child_curve_ids.is_empty()
+        self.reference_curve == Some(id)
+            || self.parent_curve_ids.is_empty()
+            || self.child_curve_ids.is_empty()
     }
 
     /// `childCurves` getter: the created children's ids.
@@ -1022,6 +1028,16 @@ impl Sketch {
             child_curve_ids.push(self.push_curve(kind, geometry, refs));
         }
         let mut dimension = None;
+        let reference_curve = dimension_text_position.map(|p| {
+            curves
+                .iter()
+                .find(|c| {
+                    Shape::of(&c.curve)
+                        .is_some_and(|s| s.point(s.nearest_param(p)).distance_to(p) <= OFFSET_TOL)
+                })
+                .unwrap_or(&curves[0])
+                .id()
+        });
         if let Some(text_position) = dimension_text_position {
             let dim = self
                 .commit_dimension(
@@ -1042,6 +1058,7 @@ impl Sketch {
             is_topology_matched,
             is_linked,
             dimension,
+            reference_curve,
         };
         self.offsets.push(constraint.clone());
         constraint
@@ -1764,7 +1781,10 @@ mod tests {
         let mut s = sketch();
         let id1 = push_line(&mut s, p(0.0, 0.0), p(2.0, 0.0));
         let id2 = push_line(&mut s, p(2.0, 0.0), p(2.0, 2.0));
-        let constraint = s.add_offset2(&input(&s, &[id1, id2], 0.3)).unwrap();
+        // The dimension point on the second curve makes it the reference curve.
+        let mut off = input(&s, &[id1, id2], 0.3);
+        off.set_dimension_point(Some(p(2.0, 1.0)));
+        let constraint = s.add_offset2(&off).unwrap();
         let kids = constraint.child_curve_ids().to_vec();
         assert!(s.delete_entity(kids[0]));
         assert_eq!(s.offset_constraints()[0].child_curve_ids(), &kids[1..]);
@@ -1772,6 +1792,42 @@ mod tests {
         assert!(s.delete_entity(id1));
         assert_eq!(s.offset_constraints()[0].parent_curve_ids(), &[id2]);
         assert!(s.offset_constraints()[0].dimension().is_some());
+    }
+
+    #[test]
+    fn deleting_the_reference_curve_dissolves_the_offset_and_its_dimension() {
+        // Without a dimension point the first input curve is the reference curve.
+        let mut s = sketch();
+        let id1 = push_line(&mut s, p(0.0, 0.0), p(2.0, 0.0));
+        let id2 = push_line(&mut s, p(2.0, 0.0), p(2.0, 2.0));
+        s.add_offset2(&input(&s, &[id1, id2], 0.3)).unwrap();
+        let unrelated = push_line(&mut s, p(5.0, 5.0), p(6.0, 5.0));
+        s.add_offset2(&input(&s, &[unrelated], 0.2)).unwrap();
+        assert_eq!(s.dimensions().len(), 2);
+        assert!(s.delete_entity(id1));
+        assert_eq!(s.offset_constraints().len(), 1);
+        assert_eq!(s.offset_constraints()[0].parent_curve_ids(), &[unrelated]);
+        assert_eq!(s.dimensions().len(), 1);
+        assert_eq!(s.dimensions()[0].offset_constraint(), Some(0));
+        // With the dimension point on the second curve, deleting that curve dissolves it.
+        let id3 = push_line(&mut s, p(0.0, 9.0), p(2.0, 9.0));
+        let id4 = push_line(&mut s, p(2.0, 9.0), p(2.0, 11.0));
+        let mut off = input(&s, &[id3, id4], 0.3);
+        off.set_dimension_point(Some(p(2.0, 10.0)));
+        s.add_offset2(&off).unwrap();
+        assert_eq!(s.offset_constraints().len(), 2);
+        assert!(s.delete_entity(id4));
+        assert_eq!(s.offset_constraints().len(), 1);
+        assert_eq!(s.dimensions().len(), 1);
+        // The retired form has no reference curve: deleting one of two parents keeps it.
+        let id5 = push_line(&mut s, p(0.0, 20.0), p(2.0, 20.0));
+        let id6 = push_line(&mut s, p(2.0, 20.0), p(2.0, 22.0));
+        let curves = vec![curve_of(&s, id5), curve_of(&s, id6)];
+        s.add_offset(&curves, &ValueInput::Real(0.3), p(1.0, 20.0))
+            .unwrap();
+        assert!(s.delete_entity(id5));
+        assert_eq!(s.offset_constraints().len(), 2);
+        assert_eq!(s.offset_constraints()[1].parent_curve_ids(), &[id6]);
     }
 
     #[test]
