@@ -31,7 +31,6 @@
 //!
 //! Units: lengths in centimetres, angles in radians everywhere; counts, fractions (corner
 //! `overlap`) and K factors are unitless (§1.5).
-//!
 
 // Core entity types the sheet-metal API surface hands out and takes: the feature
 // identity/class model from `cw-features` and the body type from `cw-brep`.
