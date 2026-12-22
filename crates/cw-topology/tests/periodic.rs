@@ -350,27 +350,33 @@ fn seam_on_doubly_periodic_surface_is_valid() {
 #[test]
 fn seam_on_a_v_only_periodic_surface_is_valid() {
     // Review finding 13: the seam rule required periodicity in U, so a
-    // valid V seam on a surface periodic only in V was rejected. Uniform
-    // cubic in V (7 rows, the last three repeating the first three, the
-    // periodic part [knots[degree], knots[count]] = [3, 7] long), linear
-    // in U: period_u() is None, period_v() is Some(4.0). Which direction
+    // valid V seam on a surface periodic only in V was rejected. Clamped
+    // cubic in V over [0, 3] whose first and last rows coincide with
+    // parallel end tangents, which makes V periodic; linear in U:
+    // period_u() is None, period_v() is Some(3.0). Which direction
     // the seam runs and whether the paired trims straddle it need the UV
     // trim data (UNCERTAIN item 8); periodicity alone must accept the
     // opposed pair.
-    let base = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+    let row = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
     let mut pts = Vec::new();
     for i in 0..2 {
-        for j in 0..7 {
-            let (x, y) = base[j % 4];
+        for &(x, y) in &row {
             pts.push(p3(x, y, i as f64));
         }
     }
-    let kv: Vec<f64> = (0..11).map(f64::from).collect();
+    let kv = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0];
     let nurbs = NurbsSurface::create(
         1,
         3,
         2,
-        7,
+        6,
         &pts,
         &[0.0, 0.0, 1.0, 1.0],
         &kv,
@@ -380,7 +386,7 @@ fn seam_on_a_v_only_periodic_surface_is_valid() {
     )
     .unwrap();
     assert_eq!(nurbs.period_u(), None);
-    assert_eq!(nurbs.period_v(), Some(4.0));
+    assert_eq!(nurbs.period_v(), Some(3.0));
 
     let mut topo = Topology::new();
     let body = topo.add_body();
