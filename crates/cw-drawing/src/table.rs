@@ -1389,15 +1389,7 @@ impl Drawing {
             if columns == 0 {
                 continue;
             }
-            let widths: Vec<f64> = (0..columns)
-                .map(|c| {
-                    rows.iter()
-                        .filter_map(|r| r.get(c))
-                        .map(|s| crate::render::text_width_mm(&font, false, false, s, th))
-                        .fold(4.0 * th, f64::max)
-                        + 2.0 * CELL_PAD_MM
-                })
-                .collect();
+            let widths = column_widths(&rows, columns, &font, th);
             let total_w: f64 = widths.iter().sum();
             // Lines in reading order from the anchor: title, header, rows (or reversed).
             let mut lines: Vec<Vec<String>> = Vec::new();
