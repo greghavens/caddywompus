@@ -25,9 +25,7 @@ use crate::error::VolumeError;
 use crate::evaluator;
 use crate::graph::{GraphNode, PinRef};
 use crate::model::{SharedModel, VolFieldModel};
-use crate::types::{
-    Color, FieldValue, GraphOutputNodeTypes, GraphTypes, Point3D, Vector3D, VolFieldModelType,
-};
+use crate::types::{Color, FieldValue, GraphOutputNodeTypes, GraphTypes, Point3D, Vector3D};
 use cw_math::BoundingBox3;
 
 /// A plane for [`VolumetricSampler::set_plane_sampling`]: the API `Plane` object with its
@@ -554,9 +552,10 @@ impl VolumetricSampler {
 
     /// `evaluateLevelSet`: one scalar sample per point holding the signed level-set value.
     ///
-    /// The model type enables the terms: a lattice model (type 1) the lattice term, a
-    /// textured model (type 2) the texture term, a textured lattice model (type 3) both. At a
-    /// sample point `p`, starting from `v = boundary_sdf(p)`:
+    /// The model's stored level-set terms (see [`VolFieldModel::level_set_terms`]) enable the
+    /// lattice and texture terms: they follow the model type after each successful edit and
+    /// keep their last value while the type is 0, so a type-0 model normally still needs the
+    /// channels of its last type. At a sample point `p`, starting from `v = boundary_sdf(p)`:
     ///
     /// - texture term: `q = fract(voltex_cellmapping(p))` per component (`x − floor(x)`), the
     ///   cell shape `s = voltex_cellshape` evaluated in the cell graph at `q`, and
@@ -576,15 +575,7 @@ impl VolumetricSampler {
         use GraphTypes::{Cell, Primary};
         let guard = self.live_model()?;
         let model = &*guard;
-        let model_type = model.model_type()?;
-        let lattice = matches!(
-            model_type,
-            VolFieldModelType::Lattice | VolFieldModelType::TexturedLattice
-        );
-        let texture = matches!(
-            model_type,
-            VolFieldModelType::Textured | VolFieldModelType::TexturedLattice
-        );
+        let (lattice, texture) = model.level_set_terms();
         let boundary = Self::channel_pin(model, Primary, O::BoundarySdf)?;
         let term = |enabled: bool, density, mapping, shape| -> Result<_, VolumeError> {
             if !enabled {
@@ -678,6 +669,7 @@ mod tests {
     use crate::graph::{Graph, NodeId};
     use crate::properties::NodePropertyValue;
     use crate::timeline::EditContext;
+    use crate::types::VolFieldModelType;
 
     /// An editable context (the default model marker is editable).
     fn ctx() -> EditContext {
