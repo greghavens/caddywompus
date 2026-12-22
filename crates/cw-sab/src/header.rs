@@ -72,13 +72,20 @@ pub const FUSION_UNITS: f64 = 10.0;
 /// whose minor version it cannot parse: 30.0, the value the 227.3 kernel writes.
 pub const FALLBACK_HISTORY_UNITS: f64 = 30.0;
 
-/// The absolute resolution observed in the sample headers; this crate's writer stores it
-/// in new headers.
+/// The kernel's absolute resolution, which Fusion never changes: a restore compares the
+/// stored value with it, and this crate's writer stores it in new headers.
 pub const FUSION_RESABS: f64 = 1e-6;
 
-/// The normal resolution observed in the sample headers; this crate's writer stores it
-/// in new headers.
+/// The kernel's normal resolution, which Fusion never changes: a restore compares the stored
+/// value with it, and this crate's writer stores it in new headers.
 pub const FUSION_RESNOR: f64 = 1e-10;
+
+/// How far a stored resolution may differ from the kernel's before a restore warns
+/// ([`Header::tolerance_mismatch`]); a difference of exactly this much does not warn.
+pub const TOLERANCE_MISMATCH_LIMIT: f64 = 1e-11;
+
+/// The code of the warning [`Header::tolerance_mismatch`] reports; the restore continues.
+pub const TOLERANCE_MISMATCH_CODE: u32 = 65014;
 
 /// The units value Fusion stores in the header of a body with modelling history: the writing
 /// kernel's own minor version × 10.0 (20.0 for `ASM 227.2.x`, 30.0 for `227.3.x` and
@@ -539,6 +546,16 @@ impl<'a> Header<'a> {
     /// version [`BLOCK_MIN_FULL_VERSION`] on.
     pub const fn has_block(&self) -> bool {
         self.full_version() >= BLOCK_MIN_FULL_VERSION
+    }
+
+    /// Whether a restore warns that the stored resolutions differ from the kernel's own
+    /// ([`FUSION_RESABS`], [`FUSION_RESNOR`]): a header with the block whose resabs, or else
+    /// resnor, differs from it by more than [`TOLERANCE_MISMATCH_LIMIT`]. The warning carries
+    /// code [`TOLERANCE_MISMATCH_CODE`] and the restore continues.
+    pub fn tolerance_mismatch(&self) -> bool {
+        self.has_block()
+            && ((self.resabs - FUSION_RESABS).abs() > TOLERANCE_MISMATCH_LIMIT
+                || (self.resnor - FUSION_RESNOR).abs() > TOLERANCE_MISMATCH_LIMIT)
     }
 
     /// The word that names the product in the stream's markers
