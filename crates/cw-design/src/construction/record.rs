@@ -85,14 +85,14 @@ pub enum ConstructionOp {
         /// The entity.
         index: u64,
         /// The new definition (values as expressions or reals).
-        definition: Definition,
+        definition: Box<Definition>,
     },
     /// Replaces the fixed definition of an entity without history.
     SetFixed {
         /// The entity.
         index: u64,
         /// The new fixed definition.
-        definition: Definition,
+        definition: Box<Definition>,
     },
     /// Renames an entity.
     Rename(u64, String),
@@ -108,7 +108,7 @@ pub enum ConstructionOp {
         /// The coordinate system.
         index: u64,
         /// The new definition.
-        definition: super::ucs::UcsDef,
+        definition: Box<super::ucs::UcsDef>,
     },
     /// Renames a coordinate system without history.
     RenameUcs(u64, String),
@@ -369,7 +369,7 @@ impl State {
                     ));
                 }
                 r.shape = fixed_shape(definition);
-                r.definition = definition.clone();
+                r.definition = (**definition).clone();
                 self.touch(r_component(self, *index));
                 Ok(())
             }
