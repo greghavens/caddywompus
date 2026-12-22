@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cw_c3d::Container;
 use cw_f3d::manifest::{DESIGN_SEGMENT_TYPE, FORMAT_CONSTANT_2707, segment_folder};
+use cw_f3d::meta::BUILD_VERSION_2707;
 use cw_f3d::{
     BlobName, Design as F3dDesign, F3dDocument, Manifest, MetaHeader, ModuleVersions, Properties,
     RecordData, SaveOptions, Segment, SubAssetManifest, TypeEntry,
@@ -68,9 +69,6 @@ const PAYLOAD_ROOT: &str = "CaddywompusDesign";
 /// The build stamp of the current archive grammar: a fixed placeholder in the document
 /// manifest and every stream header.
 const EXPORT_BUILD_STAMP: u32 = 1234;
-/// The two words after the format constant of the current grammar, in the document
-/// manifest and the stream header (they encode the writing build).
-const FORMAT_WORDS: [u32; 2] = [38, 0x2A4C_0040];
 /// The trailing name of a document manifest written by an export.
 const EXPORT_TRAILING_NAME: &str = "NA_EXPORT";
 
@@ -611,7 +609,7 @@ pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
         vec!["FusionAssetName".into()],
     );
     manifest.format_constant = FORMAT_CONSTANT_2707;
-    manifest.format_words = Some(FORMAT_WORDS);
+    manifest.build_version = Some(BUILD_VERSION_2707);
     manifest.trailing_name = Some(EXPORT_TRAILING_NAME.into());
     doc.set_manifest(manifest);
     doc.set_properties(Properties::default());
@@ -649,7 +647,6 @@ pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
     }];
     let mut header = MetaHeader::design_2707(EXPORT_BUILD_STAMP);
     header.segment_name = DESIGN_SEGMENT_TYPE.into();
-    header.format_words = Some(FORMAT_WORDS);
     let segment = F3dDesign::build(header, types, &records, 1)
         .map_err(|e| DesignError::internal(format!("cannot build the design segment: {e}")))?;
     doc.set_design(
