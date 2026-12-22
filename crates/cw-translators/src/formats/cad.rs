@@ -296,14 +296,14 @@ impl Default for CadDatabase {
 
 impl CadDatabase {
     /// An empty database as a fresh drawing has it: layer `0`, no units, surface
-    /// densities 6, metric measurement.
+    /// densities 6, imperial measurement.
     #[must_use]
     pub fn new() -> Self {
         Self {
             insunits: 0,
             surfu: 6,
             surfv: 6,
-            measurement: 1,
+            measurement: 0,
             layers: vec![CadLayer::new("0")],
             blocks: Vec::new(),
             entities: Vec::new(),
