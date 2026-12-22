@@ -36,22 +36,20 @@ pub fn add_thread(
 ///
 /// The checks run in this order:
 ///
-/// - the face list is not empty (code 3);
 /// - the thread info is attached (code 3);
 /// - for each face in order: it is cylindrical (code 3); its inside/outside
 ///   sense agrees with the thread gender — an internal thread wants inside
 ///   faces, an external thread outside faces (code 3); its usable axial length
 ///   is positive (code 2); for a partial thread, the offset and then the length
 ///   lie within `0 ..= axial length` (code 3);
-/// - a tapered standalone thread: modeled → code 3, cosmetic → straight
-///   readback (§22.1).
+/// - no face at all: nothing is created (code 2);
+/// - a modeled thread of a tapered family: code 3 (a tapered thread can only
+///   be cut by a tapped hole). A cosmetic one is created; its attached info
+///   reads straight because the thread belongs to no hole.
 fn create_thread(
     comp: &mut Component,
     input: &ThreadFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    if input.input_cylindrical_faces().is_empty() {
-        return Err(FeatureError::NullArgument("faces"));
-    }
     let mut info = input
         .thread_info()
         .cloned()
@@ -59,20 +57,15 @@ fn create_thread(
     for face in input.input_cylindrical_faces() {
         check_thread_face(face, &info, input)?;
     }
-
-    // Check 4: a tapered standalone thread (M–Z §14.2 create table: "Tapered
-    // threads are allowed only for tapped holes, not for thread features").
-    // The modeled add failed during thread-tool construction with code 3, while
-    // the cosmetic add returned a healthy feature whose attached info reported
-    // a straight thread (§22.1, run 20261221T152827Z). The modeled check must
-    // run before the readback flag is set: the flag flips `is_tapered()` to
-    // false. The generalization of the readback beyond NPT is CF-40.
-    if info.is_tapered() {
-        if input.is_modeled() {
-            return Err(FeatureError::InvalidArgument("thread tool"));
-        }
-        info.cosmetic_straight_readback = true;
+    if input.input_cylindrical_faces().is_empty() {
+        return Err(FeatureError::InternalValidation(
+            "a thread needs at least one face",
+        ));
     }
+    if info.family_is_tapered() && input.is_modeled() {
+        return Err(FeatureError::InvalidArgument("thread tool"));
+    }
+    info.attached_taper = None;
 
     // The standalone thread is a timeline feature (§14.3): the class's initial
     // roles (ThreadOffset, ThreadDepth) allocate with the placeholder
@@ -154,12 +147,10 @@ pub fn add_hidden_thread_for_hole(comp: &mut Component, hole: FeatureId) -> Opti
         HoleTapType::TaperTapped => true,
         HoleTapType::Simple | HoleTapType::Clearance => return None,
     };
-    let tapped = hole_state.tapped.as_ref()?;
-    // The tapped record carries no family key: the first family within the
-    // mode whose designation table carries the string wins (CF-37).
-    let thread_type = crate::thread::family_for_designation(&tapped.designation, is_tapered)?;
-    let mut info =
-        ThreadInfo::for_tapped_hole(is_tapered, true, thread_type, &tapped.designation).ok()?;
+    // The hidden thread copies the resolved record the tapped hole was given
+    // (family, size, designation and class).
+    let mut info: ThreadInfo = hole_state.tapped.as_ref()?.info.clone();
+    info.attached_taper = None;
     // The flags the stored state takes from the hole, extracted before the
     // mutable feature allocation.
     let (is_modeled, is_full_length, thread_length, thread_offset) = (
@@ -168,15 +159,6 @@ pub fn add_hidden_thread_for_hole(comp: &mut Component, hole: FeatureId) -> Opti
         hole_state.thread_length.clone(),
         hole_state.thread_offset.clone(),
     );
-    // A cosmetic tapered tap reads back straight (§22.1, run 20261221T152827Z:
-    // the cosmetic thread's attached info reported isTapered=false). The
-    // tapped-hole path also allows a modeled tapered tap (M–Z §14.2 create
-    // table), which keeps its modeled readback; the standalone add path
-    // rejects that case with code 3 instead.
-    if is_tapered && !is_modeled {
-        info.cosmetic_straight_readback = true;
-    }
-
     // The hole-owned thread gets no timeline node: the hole represents it (§14.3).
     let id = comp.add_feature_without_timeline(
         FeatureClass::Thread,
