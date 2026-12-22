@@ -34,15 +34,24 @@
 
 use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
+use std::io::Write;
 
 use crate::codepages::CodePages;
 use crate::error::{Result, ZipError};
+use crate::format::{DosDateTime, Method};
 use crate::msvc_sort;
 use crate::read::{Entry, ZipArchive};
+use crate::write::{PackageEntry, WriterOptions, ZipWriter};
 
 /// Folder parts (up to and including the last `\`) of this many UTF-16 units or more stop the
 /// process.
 pub const MAX_FOLDER_PART: usize = 260;
+
+/// Longest member name a save writes, in UTF-16 units (a folder's trailing `\` included).
+pub const MAX_NAME: usize = 259;
+
+/// The original index of a folder created while opening: none.
+const NO_ORIGIN: u32 = u32::MAX;
 
 const BACKSLASH: u16 = b'\\' as u16;
 const SLASH: u16 = b'/' as u16;
@@ -136,12 +145,15 @@ pub struct Folder {
     folders: Vec<usize>,
     files: Vec<usize>,
     keys: HashSet<Vec<u16>>,
+    /// Index of the entry it was read from, or [`NO_ORIGIN`].
+    origin: u32,
 }
 
 impl Folder {
-    fn new(name: Vec<u16>) -> Self {
+    fn new(name: Vec<u16>, origin: u32) -> Self {
         Self {
             name,
+            origin,
             folders: Vec::new(),
             files: Vec::new(),
             keys: HashSet::new(),
@@ -178,6 +190,8 @@ impl Folder {
 pub struct PackageFile<'a> {
     name: Vec<u16>,
     data: FileData<'a>,
+    /// Index of the entry it was read from.
+    origin: u32,
 }
 
 impl<'a> PackageFile<'a> {
@@ -215,6 +229,7 @@ pub struct PackageMember<'p, 'a> {
 pub struct Package<'a> {
     folders: Vec<Folder>,
     files: Vec<PackageFile<'a>>,
+    case: CaseFolding,
 }
 
 impl<'a> Package<'a> {
@@ -239,12 +254,14 @@ impl<'a> Package<'a> {
     pub fn open_with(archive: &ZipArchive<'a>, options: OpenOptions) -> Result<Self> {
         let case = options.case;
         let mut package = Self {
-            folders: vec![Folder::new(Vec::new())],
+            folders: vec![Folder::new(Vec::new(), NO_ORIGIN)],
             files: Vec::new(),
+            case,
         };
         let mut sorted = Vec::new();
         let mut files = Vec::new();
-        for entry in archive.entries() {
+        for (index, entry) in archive.entries().iter().enumerate() {
+            let origin = u32::try_from(index).unwrap_or(NO_ORIGIN);
             let mut name: Vec<u16> = entry
                 .decoded_name_with(options.pages)
                 .encode_utf16()
@@ -256,18 +273,18 @@ impl<'a> Package<'a> {
             }
             if folder {
                 sorted.push(package.folders.len());
-                package.folders.push(Folder::new(name));
+                package.folders.push(Folder::new(name, origin));
             } else {
-                files.push((name, read(archive, entry)?));
+                files.push((name, read(archive, entry)?, origin));
             }
         }
         let mut less =
             |a: &usize, b: &usize| case.less(&package.folders[*a].name, &package.folders[*b].name);
         msvc_sort::sort(&mut sorted, &mut less);
 
-        for (name, data) in files {
+        for (name, data, origin) in files {
             let Some(k) = name.iter().rposition(|&u| u == BACKSLASH) else {
-                package.add_file(Self::ROOT, name, data, case);
+                package.add_file(Self::ROOT, name, data, origin);
                 continue;
             };
             check_folder_part(k)?;
@@ -275,7 +292,7 @@ impl<'a> Package<'a> {
             let at = sorted.partition_point(|&f| case.less(&package.folders[f].name, key));
             let folder = if at == sorted.len() {
                 let id = package.folders.len();
-                package.folders.push(Folder::new(key.to_vec()));
+                package.folders.push(Folder::new(key.to_vec(), NO_ORIGIN));
                 sorted.push(id);
                 let mut less = |a: &usize, b: &usize| {
                     case.less(&package.folders[*a].name, &package.folders[*b].name)
@@ -285,7 +302,7 @@ impl<'a> Package<'a> {
             } else {
                 sorted[at]
             };
-            package.add_file(folder, name[k + 1..].to_vec(), data, case);
+            package.add_file(folder, name[k + 1..].to_vec(), data, origin);
         }
 
         for i in (0..sorted.len()).rev() {
@@ -324,11 +341,11 @@ impl<'a> Package<'a> {
         Ok(package)
     }
 
-    fn add_file(&mut self, folder: usize, name: Vec<u16>, data: FileData<'a>, case: CaseFolding) {
-        let key: Vec<u16> = name.iter().map(|&u| case.narrow(u)).collect();
+    fn add_file(&mut self, folder: usize, name: Vec<u16>, data: FileData<'a>, origin: u32) {
+        let key: Vec<u16> = name.iter().map(|&u| self.case.narrow(u)).collect();
         if self.folders[folder].keys.insert(key) {
             self.folders[folder].files.push(self.files.len());
-            self.files.push(PackageFile { name, data });
+            self.files.push(PackageFile { name, data, origin });
         }
     }
 
@@ -346,36 +363,169 @@ impl<'a> Package<'a> {
 
     /// Every folder (the root excluded) and file reachable from the root, in the order a save
     /// writes them: the folders breadth first, then the files of each folder in the same order.
+    /// A path joins the names from the root down, each followed by `\` (a file's own name by
+    /// nothing); an empty name adds nothing, not even its `\`.
     #[must_use]
     pub fn members(&self) -> Vec<PackageMember<'_, 'a>> {
+        self.walk()
+            .into_iter()
+            .map(|(path, file, _)| PackageMember {
+                path,
+                file: file.map(|f| &self.files[f]),
+            })
+            .collect()
+    }
+
+    /// [`Self::members`] as `(path, file index, origin)`.
+    fn walk(&self) -> Vec<(Vec<u16>, Option<usize>, u32)> {
         let mut levels = vec![(Self::ROOT, Vec::new())];
         let mut queue = VecDeque::from([(Self::ROOT, Vec::<u16>::new())]);
         let mut out = Vec::new();
         while let Some((id, path)) = queue.pop_front() {
             for &child in &self.folders[id].folders {
+                let folder = &self.folders[child];
                 let mut p = path.clone();
-                p.extend_from_slice(&self.folders[child].name);
-                p.push(BACKSLASH);
-                out.push(PackageMember {
-                    path: p.clone(),
-                    file: None,
-                });
+                if !folder.name.is_empty() {
+                    p.extend_from_slice(&folder.name);
+                    p.push(BACKSLASH);
+                }
+                out.push((p.clone(), None, folder.origin));
                 levels.push((child, p.clone()));
                 queue.push_back((child, p));
             }
         }
         for (id, path) in levels {
             for &f in &self.folders[id].files {
-                let file = &self.files[f];
                 let mut p = path.clone();
-                p.extend_from_slice(&file.name);
-                out.push(PackageMember {
-                    path: p,
-                    file: Some(file),
-                });
+                p.extend_from_slice(&self.files[f].name);
+                out.push((p, Some(f), self.files[f].origin));
             }
         }
         out
+    }
+
+    /// Save the package as Fusion does, compressing files longer than
+    /// [`crate::STORED_MAX_SIZE`] bytes with `method` (see [`crate::archive_method_for_path`]).
+    ///
+    /// Members go in [`Self::members`] order, each timestamped when it is added. A path is
+    /// written with `/` for `\`, without leading separators; then:
+    ///
+    /// * A member whose original entry index (its low 16 bits; a folder created while
+    ///   opening has none, which reads as 65535) names a member already written whose name
+    ///   matches its path without regard to case is not added again: a folder is skipped and a
+    ///   file replaces that member's data in place.
+    /// * A path longer than [`MAX_NAME`] UTF-16 units is written empty, unless such a member
+    ///   is already written at its index, which stops Fusion ([`ZipError::PackageRefused`]).
+    /// * An empty folder name is written as `/`, an empty file name as `file<N>`, `N` being
+    ///   the member's index in the new archive.
+    /// * A file whose path ends in `\` (its own name is empty) is written as a folder entry
+    ///   with a file's attributes, without its data.
+    ///
+    /// # Errors
+    ///
+    /// [`ZipError::PackageRefused`], or any error writing the archive.
+    pub fn write<W: Write>(&self, out: W, options: WriterOptions, method: Method) -> Result<W> {
+        let mut planned: Vec<Planned<'_, 'a>> = Vec::new();
+        for (path, file, origin) in self.walk() {
+            let path = (path.len() <= MAX_NAME).then_some(path);
+            let slot = usize::from(origin as u16);
+            let mut replace = None;
+            if let Some(existing) = planned.get(slot) {
+                let Some(path) = &path else {
+                    return Err(ZipError::PackageRefused(
+                        "member name of 260 or more characters",
+                    ));
+                };
+                if self.case.equal(&existing.name, path) {
+                    if file.is_none() {
+                        continue;
+                    }
+                    replace = Some(slot);
+                }
+            }
+            let index = replace.unwrap_or(planned.len());
+            let item = Planned::new(
+                path.unwrap_or_default(),
+                file.map(|f| &self.files[f].data),
+                index,
+                options.clock.now(),
+            );
+            match replace {
+                Some(slot) => planned[slot] = item,
+                None => planned.push(item),
+            }
+        }
+        let mut writer = ZipWriter::new(out, options);
+        writer.set_method(method);
+        for item in &planned {
+            let name = String::from_utf16_lossy(&item.name).replace('\\', "/");
+            let zeros;
+            let kind = match item.data {
+                None => PackageEntry::Folder {
+                    file_attributes: false,
+                },
+                Some(_) if item.name.last() == Some(&BACKSLASH) => PackageEntry::Folder {
+                    file_attributes: true,
+                },
+                Some(FileData::Bytes(b)) => PackageEntry::File(b),
+                Some(FileData::Zeros(n)) => {
+                    let n = usize::try_from(*n).map_err(|_| ZipError::TooLarge("member size"))?;
+                    zeros = vec![0; n];
+                    PackageEntry::File(&zeros)
+                }
+            };
+            writer.add_package_entry(&name, kind, item.modified)?;
+        }
+        writer.finish()
+    }
+
+    /// [`Self::write`] into a new buffer.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::write`].
+    pub fn to_vec(&self, options: WriterOptions, method: Method) -> Result<Vec<u8>> {
+        self.write(Vec::new(), options, method)
+    }
+}
+
+/// One member of a package being saved.
+struct Planned<'p, 'a> {
+    /// The stored name, with `\` separators.
+    name: Vec<u16>,
+    /// The file's data, or `None` for a folder.
+    data: Option<&'p FileData<'a>>,
+    modified: DosDateTime,
+}
+
+impl<'p, 'a> Planned<'p, 'a> {
+    /// The member for `path`, written at `index` of the new archive.
+    fn new(
+        mut name: Vec<u16>,
+        data: Option<&'p FileData<'a>>,
+        index: usize,
+        modified: DosDateTime,
+    ) -> Self {
+        let folder = data.is_none();
+        if !(folder && name == [BACKSLASH]) {
+            let lead = name
+                .iter()
+                .take_while(|&&u| u == BACKSLASH || u == SLASH)
+                .count();
+            name.drain(..lead);
+        }
+        if name.is_empty() {
+            name = if folder {
+                vec![BACKSLASH]
+            } else {
+                format!("file{index}").encode_utf16().collect()
+            };
+        }
+        Self {
+            name,
+            data,
+            modified,
+        }
     }
 }
 
