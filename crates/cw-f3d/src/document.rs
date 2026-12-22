@@ -10,7 +10,6 @@ use std::io::{Read, Write};
 use cw_sab::SabFile;
 use cw_zip::{
     Clock, DosDateTime, Entry, Method, WriterOptions, ZipArchive, ZipWriter, member_order,
-    method_for_size,
 };
 
 use crate::blob::{
@@ -20,9 +19,7 @@ use crate::blob::{
 use crate::codec::{ModuleVersions, NarrowString};
 use crate::design::{Design, Issue};
 use crate::error::{F3dError, Result};
-use crate::manifest::{
-    ACTIVE_SUFFIX, FORMAT_CONSTANT_2707, Manifest, SubAssetManifest, asset_folder, segment_folder,
-};
+use crate::manifest::{ACTIVE_SUFFIX, Manifest, SubAssetManifest, asset_folder, segment_folder};
 use crate::preview::{
     PREVIEWS_FOLDER, Png, PreviewPatterns, PreviewSize, SMALL_PREVIEW, select_preview,
 };
@@ -962,8 +959,8 @@ impl<'a> F3dDocument<'a> {
         }
     }
 
-    /// The compression method the 2707 grammar writes a member of `size` uncompressed bytes
-    /// with: Stored for members of at most [`cw_zip::STORED_MAX_SIZE`] bytes, zstd for
+    /// The compression method Fusion 2707 writes a member of `size` uncompressed bytes with,
+    /// in any `.f3d` it saves: Stored for members of at most [`cw_zip::STORED_MAX_SIZE`] bytes, zstd for
     /// everything above (size is the only test: a member that grows when compressed stays
     /// compressed). No member of any 2707 sample is Deflated.
     pub const fn method_2707(size: u64) -> Method {
@@ -1002,13 +999,10 @@ impl<'a> F3dDocument<'a> {
             .into_iter()
             .map(|k| live[k])
             .collect();
-        // The compression method of the members this save compresses follows the document's
-        // grammar: 2707 writes zstd above the stored size, the older grammar deflates. A
-        // document whose manifest cannot be read keeps the older rule.
-        let method_of: fn(u64) -> Method = match self.manifest() {
-            Ok(m) if m.format_constant == FORMAT_CONSTANT_2707 => Self::method_2707,
-            _ => method_for_size,
-        };
+        // Fusion picks the method from the file extension alone, so every member this save
+        // compresses is zstd above the stored size, whatever grammar the document is in (an
+        // older document Fusion re-saves is never deflated).
+        let method_of: fn(u64) -> Method = Self::method_2707;
         let mut writer = ZipWriter::new(out, opts);
         for i in order {
             let m = &self.members[i];
