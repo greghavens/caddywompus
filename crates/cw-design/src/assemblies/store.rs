@@ -144,6 +144,119 @@ pub(crate) struct TangentRecord {
     pub tangent_faces: RefSpec,
 }
 
+/// One side of a stored centered definition.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum StoredCentered {
+    /// The midplane of two planes, with its secondary bias point.
+    Midplane {
+        /// `planeOne`.
+        one: RefSpec,
+        /// `planeTwo`.
+        two: RefSpec,
+        /// The secondary bias point.
+        bias: Option<[f64; 3]>,
+    },
+    /// A single entity.
+    Single(RefSpec),
+}
+
+impl StoredCentered {
+    /// The reference whose occurrence the side is on.
+    #[must_use]
+    pub const fn first(&self) -> &RefSpec {
+        match self {
+            Self::Midplane { one, .. } => one,
+            Self::Single(r) => r,
+        }
+    }
+}
+
+/// The stored form of an assembly constraint definition.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum StoredDefinition {
+    /// Align.
+    Align {
+        /// `entityOne`.
+        one: RefSpec,
+        /// `entityTwo`.
+        two: RefSpec,
+    },
+    /// Angle.
+    Angle {
+        /// `entityOne`.
+        one: RefSpec,
+        /// `entityTwo`.
+        two: RefSpec,
+        /// `angleReferenceEntity`.
+        reference: Option<RefSpec>,
+    },
+    /// Centered.
+    Centered {
+        /// `componentOneGeometry`.
+        one: StoredCentered,
+        /// `componentTwoGeometry`.
+        two: StoredCentered,
+    },
+    /// Tangent.
+    Tangent {
+        /// `entityOne`.
+        one: RefSpec,
+        /// `entityTwo`.
+        two: RefSpec,
+        /// `isAllFaces`.
+        all_faces: bool,
+    },
+}
+
+impl StoredDefinition {
+    /// The references whose occurrences are sides one and two.
+    #[must_use]
+    pub const fn sides(&self) -> (&RefSpec, &RefSpec) {
+        match self {
+            Self::Align { one, two } | Self::Angle { one, two, .. } | Self::Tangent { one, two, .. } => (one, two),
+            Self::Centered { one, two } => (one.first(), two.first()),
+        }
+    }
+}
+
+/// The limits of a stored constraint: the flags and the limit parameters.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ConstraintLimits {
+    pub minimum_enabled: bool,
+    pub maximum_enabled: bool,
+    pub rest: bool,
+    pub minimum: Option<u64>,
+    pub maximum: Option<u64>,
+}
+
+/// One assembly constraint of a set.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ConstraintRecord {
+    /// The id within the set.
+    pub id: u64,
+    pub name: String,
+    pub definition: StoredDefinition,
+    pub flipped: bool,
+    pub suppressed: bool,
+    pub light_bulb: bool,
+    /// The `Offset` or `Angle` parameter.
+    pub value: Option<u64>,
+    pub limits: ConstraintLimits,
+    /// The bias points given at creation.
+    pub bias: Option<([f64; 3], [f64; 3])>,
+}
+
+/// An assembly constraint set.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ConstraintSetRecord {
+    pub component: u64,
+    pub name: String,
+    pub constraints: Vec<ConstraintRecord>,
+    /// The next constraint id.
+    pub next_id: u64,
+    pub light_bulb: bool,
+}
+
 /// The assembly objects of a design.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct AssemblyStore {
@@ -152,6 +265,7 @@ pub(crate) struct AssemblyStore {
     pub rigid_groups: BTreeMap<u64, RigidGroupRecord>,
     pub links: BTreeMap<u64, MotionLinkRecord>,
     pub tangents: BTreeMap<u64, TangentRecord>,
+    pub sets: BTreeMap<u64, ConstraintSetRecord>,
     /// What each assembly entry's solve gave.
     pub solved: BTreeMap<u64, Solved>,
     /// Joint values driven since the last position capture (parametric designs).
@@ -202,6 +316,9 @@ impl AssemblyStore {
         if self.tangents.contains_key(&index) {
             return Some(AssemblyKind::TangentRelationship);
         }
+        if self.sets.contains_key(&index) {
+            return Some(AssemblyKind::ConstraintSet);
+        }
         None
     }
 
@@ -214,6 +331,7 @@ impl AssemblyStore {
             .or_else(|| self.rigid_groups.get(&index).map(|r| r.name.as_str()))
             .or_else(|| self.links.get(&index).map(|r| r.name.as_str()))
             .or_else(|| self.tangents.get(&index).map(|r| r.name.as_str()))
+            .or_else(|| self.sets.get(&index).map(|r| r.name.as_str()))
     }
 
     /// Renames an object.
@@ -230,6 +348,8 @@ impl AssemblyStore {
             r.name = n;
         } else if let Some(r) = self.tangents.get_mut(&index) {
             r.name = n;
+        } else if let Some(r) = self.sets.get_mut(&index) {
+            r.name = n;
         }
     }
 
@@ -240,6 +360,7 @@ impl AssemblyStore {
         self.rigid_groups.remove(&index);
         self.links.remove(&index);
         self.tangents.remove(&index);
+        self.sets.remove(&index);
         self.solved.remove(&index);
     }
 }
