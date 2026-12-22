@@ -83,6 +83,7 @@ pub mod pipe;
 pub(crate) mod polyhedral;
 pub mod primitives;
 pub mod rectangular_pattern;
+pub mod revolve;
 pub mod rollback;
 pub mod ruled_surface;
 pub mod scale;
