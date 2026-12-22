@@ -1306,7 +1306,7 @@ fn counterbore_countersink_factories_seed_the_head() {
     let mut input = HoleFeatureInput::create_countersink_input(
         Some(ValueInput::Real(1.0)),
         Some(ValueInput::Real(2.0)),
-        Some(ValueInput::Real(1.5708)),
+        Some(ValueInput::Real(std::f64::consts::FRAC_PI_2)),
         true,
     )
     .unwrap();
@@ -3673,7 +3673,7 @@ fn combine_target_base_feature_and_new_component() {
     input.set_target_base_feature(None);
     let id = add_combine(&mut comp, &mut input).unwrap().unwrap();
     let feature = CombineFeatures::new(&comp)
-        .item_by_name(&comp.feature(id).unwrap().name())
+        .item_by_name(comp.feature(id).unwrap().name())
         .unwrap();
     assert_eq!(feature.is_new_component(), Some(true));
 }
