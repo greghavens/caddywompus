@@ -1058,7 +1058,7 @@ fn fitted_spline_length_and_entry_errors() {
         CurveGeometry::FittedSpline {
             degree, fit_points, ..
         } => {
-            assert_eq!(*degree, 3);
+            assert_eq!(*degree, 5);
             assert_eq!(fit_points.len(), 2);
         }
         _ => panic!("not a fitted spline"),

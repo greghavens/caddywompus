@@ -1358,7 +1358,7 @@ impl Sketch {
             self,
             CurveKind::FittedSpline,
             CurveGeometry::FittedSpline {
-                degree: 3,
+                degree: crate::spline_fit::FIT_DEGREE as u32,
                 fit_points,
             },
             vec![r1, mid1, mid2, r2],
@@ -1487,8 +1487,8 @@ impl Sketch {
     // ------------------------------------------------------------------
 
     /// §8.10 `SketchFitSpline::add(ObjectCollection fitPoints)`: the fitted spline through the
-    /// fit points. The public API takes **no degree**; the stored degree is 3 (the cubic
-    /// interpolation default — Fusion's fit is not modelled yet).
+    /// fit points. The public API takes **no degree**; the curve is the minimum-energy
+    /// degree-5 B-spline through the fit points (`spline_fit`), so the stored degree is 5.
     ///
     /// Checked (2026-12-21): the collection count is checked before the entries are examined:
     /// a collection with fewer than two items fails code 3 with
@@ -1517,7 +1517,7 @@ impl Sketch {
             || SketchError::InternalValidation("fit_point_foreign"),
         )?;
         let geometry = CurveGeometry::FittedSpline {
-            degree: 3,
+            degree: crate::spline_fit::FIT_DEGREE as u32,
             fit_points: resolved.iter().map(|(p, _)| *p).collect(),
         };
         let refs = self.spline_point_refs(&resolved);

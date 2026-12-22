@@ -5,7 +5,7 @@
 //! boundary set is every sketch curve except construction curves: reference
 //! (projected or included) curves and centerlines take part (§22.1: marking an edge as
 //! a centerline keeps the profile; making it construction removes it). Fitted splines
-//! take part through the cubic interpolating their fit points.
+//! take part through the minimum-energy curve fitted to their fit points.
 //!
 //! # The engine
 //!
@@ -1866,7 +1866,7 @@ fn monomial_integral(
 
 // ────────────────────────────── intersections ──────────────────────────────
 
-/// Map a sketch curve to its `Curve3D` form: a fitted spline becomes the cubic through
+/// Map a sketch curve to its `Curve3D` form: a fitted spline becomes the fitted curve through
 /// its fit points; `None` for a definition the kernel refuses.
 fn curve_to_curve3d(geometry: &CurveGeometry) -> Option<Curve3D> {
     match geometry {
@@ -1916,7 +1916,7 @@ fn curve_to_curve3d(geometry: &CurveGeometry) -> Option<Curve3D> {
             .map(Curve3D::Nurbs),
         },
         CurveGeometry::FittedSpline { fit_points, .. } => {
-            crate::spline_fit::interpolate(fit_points).map(Curve3D::Nurbs)
+            crate::spline_fit::fitted_curve(fit_points).map(Curve3D::Nurbs)
         }
     }
 }
@@ -3068,7 +3068,7 @@ mod tests {
         let args: Vec<SplinePointArg<'_>> = pts.iter().map(|p| SplinePointArg::Raw(*p)).collect();
         s.add_fitted_spline(&args).expect("spline");
         let want = curve_area(&Curve3D::Nurbs(
-            crate::spline_fit::interpolate(&pts).expect("interpolant"),
+            crate::spline_fit::fitted_curve(&pts).expect("interpolant"),
         ));
         let got = areas(&s, CalculationAccuracy::High);
         assert_eq!(got.len(), 1);

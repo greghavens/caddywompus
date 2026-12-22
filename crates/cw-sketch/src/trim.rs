@@ -37,7 +37,7 @@ use crate::sketch::{
     line_circle_params, line_line_param,
 };
 use crate::solve::features;
-use crate::spline_fit::{chord_parameters, interpolate};
+use crate::spline_fit::{fit_parameters, fitted_curve};
 
 /// The distance within which a split or cut point lies on a curve, and within which an
 /// existing sketch point is reused as a boundary point (cm).
@@ -142,7 +142,9 @@ impl Shape {
                 }
                 .ok()?,
             ),
-            CurveGeometry::FittedSpline { fit_points, .. } => Self::Nurbs(interpolate(fit_points)?),
+            CurveGeometry::FittedSpline { fit_points, .. } => {
+                Self::Nurbs(fitted_curve(fit_points)?)
+            }
         })
     }
 
@@ -670,7 +672,7 @@ struct Boundary {
 /// The geometry of a fitted spline's piece between `t0` and `t1`: the point at `t0`, the
 /// fit points strictly between (on the interpolant's chord parameters), the point at `t1`.
 fn fitted_piece(fit_points: &[Point3], shape: &Shape, t0: f64, t1: f64) -> Option<CurveGeometry> {
-    let params = chord_parameters(fit_points)?;
+    let params = fit_parameters(fit_points)?;
     let mut points = vec![shape.point(t0)];
     for (p, u) in fit_points.iter().zip(params) {
         if u > t0 + PARAM_TOL && u < t1 - PARAM_TOL {
@@ -679,7 +681,7 @@ fn fitted_piece(fit_points: &[Point3], shape: &Shape, t0: f64, t1: f64) -> Optio
     }
     points.push(shape.point(t1));
     Some(CurveGeometry::FittedSpline {
-        degree: 3,
+        degree: crate::spline_fit::FIT_DEGREE as u32,
         fit_points: points,
     })
 }

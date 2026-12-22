@@ -4090,8 +4090,8 @@ mod tests {
         );
         assert_eq!(s.entity_count(), before);
         // A point on the interpolant between the second and third fit points.
-        let curve = crate::spline_fit::interpolate(&fit).unwrap();
-        let u = crate::spline_fit::chord_parameters(&fit).unwrap();
+        let curve = crate::spline_fit::fitted_curve(&fit).unwrap();
+        let u = crate::spline_fit::fit_parameters(&fit).unwrap();
         let t = (u[1] + u[2]) / 2.0;
         let d = curve.eval_mapped(curve.map_parameter(t), 0)[0];
         let split = Point3::new(d[0], d[1], d[2]);

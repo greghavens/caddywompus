@@ -1,10 +1,122 @@
 //! Spline construction the sketch needs beyond its stored definitions: the curve a fitted
-//! spline describes (the cubic interpolating its fit points) and cubic approximations of
-//! curves known only pointwise (offsets of ellipses and splines).
+//! spline describes, and cubic approximations of curves known only pointwise (offsets of
+//! ellipses and splines).
+//!
+//! A fitted spline is the minimum-energy degree-5 B-spline through its fit points:
+//! - knots: clamped and uniform on [0, 1] with 5·(n − 1) equal spans, so 5·n control points;
+//! - fit-point parameters, offset centripetal: `w_i = √(|P_i − P_(i−1)| + e)` with
+//!   `e = 1.1 / (5·(n − 1))`, `t_0 = 0`, `t_i = t_(i−1) + w_i / Σw`, the last exactly 1;
+//! - the curve minimises `∫ |C′|² + 0.0390625·|C″|² + 0.008·|C‴|²` over [0, 1] (the second
+//!   weight to the last digit below) subject only to `C(t_i) = P_i`; no end conditions.
 
 use cw_geom::NurbsCurve3;
 use cw_math::Point3;
-use cw_nurbs::basis::{basis_functions, find_span};
+use cw_nurbs::basis::{basis_function_derivatives, basis_functions, find_span};
+
+/// The degree of a fitted spline.
+pub(crate) const FIT_DEGREE: usize = 5;
+
+/// The energy weights on |C′|², |C″|² and |C‴|².
+const ENERGY: [f64; 3] = [1.0, 0.039_062_497_620_798_24, 0.008];
+
+/// Eight-point Gauss–Legendre nodes and weights on [−1, 1] (exact for the energy's
+/// polynomial integrands on each span).
+const GAUSS: [(f64, f64); 8] = [
+    (-0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
+    (-0.796_666_477_413_626_7, 0.222_381_034_453_374_47),
+    (-0.525_532_409_916_329, 0.313_706_645_877_887_3),
+    (-0.183_434_642_495_649_8, 0.362_683_783_378_362),
+    (0.183_434_642_495_649_8, 0.362_683_783_378_362),
+    (0.525_532_409_916_329, 0.313_706_645_877_887_3),
+    (0.796_666_477_413_626_7, 0.222_381_034_453_374_47),
+    (0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
+];
+
+/// The parameters of a fitted spline's fit points (module docs); `None` for fewer than two
+/// points or a non-finite one.
+pub(crate) fn fit_parameters(points: &[Point3]) -> Option<Vec<f64>> {
+    let n = points.len();
+    if n < 2 {
+        return None;
+    }
+    let e = 1.1 / (5.0 * (n - 1) as f64);
+    let w: Vec<f64> = points
+        .windows(2)
+        .map(|p| (p[0].distance_to(p[1]) + e).sqrt())
+        .collect();
+    let total: f64 = w.iter().sum();
+    if !total.is_finite() {
+        return None;
+    }
+    let mut t = vec![0.0];
+    for wi in &w[..w.len() - 1] {
+        t.push(t[t.len() - 1] + wi / total);
+    }
+    t.push(1.0);
+    Some(t)
+}
+
+/// The fitted spline through `points` (module docs); `None` for fewer than two points or an
+/// unsolvable fit.
+pub(crate) fn fitted_curve(points: &[Point3]) -> Option<NurbsCurve3> {
+    let params = fit_parameters(points)?;
+    let n = points.len();
+    let p = FIT_DEGREE;
+    let spans = 5 * (n - 1);
+    let mut knots = vec![0.0; p + 1];
+    knots.extend((1..spans).map(|i| i as f64 / spans as f64));
+    knots.extend(std::iter::repeat_n(1.0, p + 1));
+    let m = spans + p;
+    let size = m + n;
+    let mut a = vec![vec![0.0; size]; size];
+    // The energy's quadratic form, 2·Q in the top-left block.
+    let mut ders = vec![0.0; 4 * (p + 1)];
+    for s in 0..spans {
+        let (lo, hi) = (s as f64 / spans as f64, (s + 1) as f64 / spans as f64);
+        let half = (hi - lo) / 2.0;
+        for (x, wq) in GAUSS {
+            let u = lo + half * (x + 1.0);
+            let span = find_span(p, &knots, m, u);
+            basis_function_derivatives(p, &knots, span, u, 3, &mut ders);
+            for (k, weight) in ENERGY.iter().enumerate() {
+                let row = &ders[(k + 1) * (p + 1)..(k + 2) * (p + 1)];
+                let f = 2.0 * weight * wq * half;
+                for (i, bi) in row.iter().enumerate() {
+                    for (j, bj) in row.iter().enumerate() {
+                        a[span - p + i][span - p + j] += f * bi * bj;
+                    }
+                }
+            }
+        }
+    }
+    // The interpolation constraints C(t_i) = P_i; the last pins the last control point.
+    let mut basis = [0.0; FIT_DEGREE + 1];
+    for (row, &u) in params.iter().enumerate() {
+        let r = m + row;
+        if row == n - 1 {
+            a[r][m - 1] = 1.0;
+            a[m - 1][r] = 1.0;
+            continue;
+        }
+        let span = find_span(p, &knots, m, u);
+        basis_functions(p, &knots, span, u, &mut basis);
+        for (j, &b) in basis.iter().enumerate() {
+            a[r][span - p + j] = b;
+            a[span - p + j][r] = b;
+        }
+    }
+    let mut rhs = vec![[0.0; 3]; m];
+    rhs.extend(points.iter().map(|q| [q.x, q.y, q.z]));
+    let x = solve(a, rhs)?;
+    let mut controls: Vec<Point3> = x[..m]
+        .iter()
+        .map(|c| Point3::new(c[0], c[1], c[2]))
+        .collect();
+    // The clamped ends are the end fit points exactly.
+    controls[0] = points[0];
+    controls[m - 1] = points[n - 1];
+    NurbsCurve3::create_non_rational(&controls, p, &knots, false).ok()
+}
 
 /// The degree of an interpolating spline: cubic, or lower when there are too few points.
 fn interpolation_degree(count: usize) -> usize {
@@ -12,7 +124,7 @@ fn interpolation_degree(count: usize) -> usize {
 }
 
 /// Chord-length parameters in `[0, 1]`; `None` when two consecutive points coincide.
-pub(crate) fn chord_parameters(points: &[Point3]) -> Option<Vec<f64>> {
+fn chord_parameters(points: &[Point3]) -> Option<Vec<f64>> {
     let mut acc = vec![0.0];
     let mut total = 0.0;
     for w in points.windows(2) {
@@ -78,7 +190,7 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<[f64; 3]>) -> Option<Vec<[f64; 3]>> {
 /// The spline interpolating `points` in order: cubic (lower degree below four points),
 /// chord-length parameters on `[0, 1]`, clamped knots by averaging. `None` for fewer than
 /// two points or two consecutive equal points.
-pub(crate) fn interpolate(points: &[Point3]) -> Option<NurbsCurve3> {
+fn interpolate(points: &[Point3]) -> Option<NurbsCurve3> {
     if points.len() < 2 {
         return None;
     }
@@ -172,6 +284,53 @@ mod tests {
         assert_eq!(c.degree(), 2);
         assert!(interpolate(&[Point3::ORIGIN, Point3::ORIGIN]).is_none());
         assert!(interpolate(&[Point3::ORIGIN]).is_none());
+    }
+
+    #[test]
+    fn a_fitted_spline_is_the_minimum_energy_quintic_through_its_points() {
+        let points = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(2.0, 1.0, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+        ];
+        let params = fit_parameters(&points).expect("params");
+        assert_eq!(params, vec![0.0, 0.5, 1.0]);
+        let c = fitted_curve(&points).expect("fit");
+        assert_eq!(c.degree(), 5);
+        assert_eq!(c.control_point_count(), 15);
+        for (p, u) in points.iter().zip(&params) {
+            assert!(at(&c, *u).distance_to(*p) < 1e-9, "{u}: {:?}", at(&c, *u));
+        }
+        // The x control points are linear (x = 4u at their Greville abscissae); the y ones rise
+        // to the middle and mirror.
+        let ys = [
+            0.0,
+            0.075_847_6,
+            0.220_919_1,
+            0.418_655_7,
+            0.641_904_3,
+            0.849_061_4,
+            0.977_889_0,
+            1.021_994_7,
+        ];
+        let knots = c.knots();
+        for (i, q) in c.control_points().iter().enumerate() {
+            let greville: f64 = knots[i + 1..i + 6].iter().sum::<f64>() / 5.0;
+            assert!((q.x - 4.0 * greville).abs() < 1e-9, "x{i}: {}", q.x);
+            let y = ys[i.min(14 - i)];
+            assert!((q.y - y).abs() < 1e-6, "y{i}: {}", q.y);
+        }
+        // Uneven spacing: offset centripetal parameters.
+        let params = fit_parameters(&[
+            Point3::ORIGIN,
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(5.0, 0.0, 0.0),
+        ])
+        .expect("params");
+        let e = 1.1 / 10.0;
+        let (w1, w2) = ((1.0f64 + e).sqrt(), (4.0f64 + e).sqrt());
+        assert!((params[1] - w1 / (w1 + w2)).abs() < 1e-15);
+        assert!(fitted_curve(&[Point3::ORIGIN]).is_none());
     }
 
     #[test]

@@ -18,7 +18,7 @@ use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntit
 use crate::error::SketchError;
 use crate::sketch::{Sketch, conic_nurbs};
 use crate::solve::features;
-use crate::spline_fit::interpolate;
+use crate::spline_fit::fitted_curve;
 use crate::trim::Shape;
 
 /// The distance below which a projected curve collapses to a point, points coincide and a
@@ -256,7 +256,7 @@ fn flatten_curve(curve: &SketchCurve) -> Result<PlannedShape, SketchError> {
             } else {
                 // The projection of the interpolant: its control points dropped onto the
                 // plane (re-interpolating flattened fit points would change the curve).
-                let n = interpolate(fit_points).ok_or_else(projection_failed)?;
+                let n = fitted_curve(fit_points).ok_or_else(projection_failed)?;
                 PlannedShape::Curve(
                     CurveKind::ControlPointSpline,
                     CurveGeometry::ControlPointSpline {

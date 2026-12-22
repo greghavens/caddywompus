@@ -442,7 +442,7 @@ impl SketchCurve {
     /// sketch origin within tolerance of it and the unit normal within tolerance of ±Z).
     /// Splines and conics are 3D only when their control polygon is not coplanar with the
     /// sketch plane AND some control point lies strictly off the plane; a fitted spline tests
-    /// its fit points (the crate keeps them in place of interpolated control points), a fixed
+    /// its fit points (the crate keeps them in place of the fitted control points), a fixed
     /// spline its NURBS control points.
     #[must_use]
     pub fn is2d(&self) -> bool {
