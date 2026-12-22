@@ -622,6 +622,35 @@ mod tests {
     }
 
     #[test]
+    fn default_registration_order() {
+        let h = HotKeys::defaults();
+        let names = |key: u32| -> Vec<String> { h.bindings(key).iter().map(|(c, _)| c.clone()).collect() };
+        // Generic first, design next, drawing last: the drawing command wins when it is
+        // available, then the design one.
+        assert_eq!(
+            names(KEY_DELETE),
+            ["DeleteCommand", "FusionDeleteCommand", "FusionDrawingEraseCmd"]
+        );
+        assert_eq!(names(KEY_BACKSPACE), names(KEY_DELETE));
+        // The paste command keeps the key of the first module that bound it.
+        assert_eq!(names(CTRL | 0x56), ["PasteCommand"]);
+        assert_eq!(names(CTRL | 0x53), ["PLM360SaveCommand"]);
+        // A shared show/hide key carries both commands.
+        assert_eq!(names(ALT | CTRL | 0x43).len(), 2);
+        let design = |c: &str| c != "FusionDrawingEraseCmd";
+        assert_eq!(
+            h.key_press(KEY_DELETE, false, &design, None),
+            KeyOutcome::Run("FusionDeleteCommand".into(), String::new())
+        );
+        let mut user = h.clone();
+        // A user binding goes through the plain registration and always wins.
+        user.register(KEY_DELETE, "PasteCommand", "");
+        assert!(user.bindings(CTRL | 0x56).is_empty());
+        user.register_default(CTRL | 0x56, "PasteCommand", "");
+        assert!(user.bindings(CTRL | 0x56).is_empty());
+    }
+
+    #[test]
     fn default_table_and_edit_routing() {
         let table = default_bindings();
         assert_eq!(table.len(), 178);
