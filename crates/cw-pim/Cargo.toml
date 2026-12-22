@@ -11,6 +11,9 @@ cw-math = { path = "../cw-math" }
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 # Regular expressions for JSON Schema `pattern` and `patternProperties`; already in the lock file.
 regex = "1.13.2"
+# SHA-256 and base64url for the export hashes; both already in the lock file.
+sha2 = "0.10.9"
+base64 = "0.22.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 
