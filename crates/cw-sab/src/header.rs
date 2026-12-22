@@ -42,7 +42,7 @@ pub const REVISED_MIN_VERSION: i64 = 21000;
 /// The first full version whose header carries the block of three strings and three doubles.
 pub const BLOCK_MIN_FULL_VERSION: i64 = 20000;
 
-/// The first full version whose flags carry the history bit.
+/// The first save version (header version times 100) whose flags carry the history bit.
 pub const HISTORY_BIT_MIN_FULL_VERSION: i64 = 10700;
 
 /// The first full version whose markers name the product `ASM` rather than `ACIS`.
@@ -463,8 +463,9 @@ pub struct Header<'a> {
 impl<'a> Header<'a> {
     /// A header as Fusion builds it for the kernel named by `kernel_version`: that kernel's
     /// header version ([`version_for_kernel`]), record count 0, flags with that version's
-    /// file-format revision ([`format_revision_for_version`]) and the history bit (each
-    /// written only from the full version that carries it), product id
+    /// file-format revision ([`format_revision_for_version`]) above save version 2,100,000
+    /// (the header version times 100, without the revision) and the history bit from save
+    /// version [`HISTORY_BIT_MIN_FULL_VERSION`], product id
     /// [`PRODUCT_ID`], and units [`FUSION_UNITS`] (or [`history_units`] with history).
     /// The magic is `ASM BinaryFile4` (4-byte little-endian integers), or the legacy magic
     /// in the same format below [`ASM_MAGIC_MIN_FULL_VERSION`]. A header that was read is
@@ -482,8 +483,10 @@ impl<'a> Header<'a> {
         let revision = format_revision_for_version(version)
             .ok_or(SabError::new(ErrorKind::UnsupportedVersion(version), 0))?;
         let full = version * 100 + revision;
-        let mut flags = if full > 2_100_000 { revision << 1 } else { 0 };
-        if history && full >= HISTORY_BIT_MIN_FULL_VERSION {
+        // The flags depend on the save version: the header version without the revision.
+        let save = version * 100;
+        let mut flags = if save > 2_100_000 { revision << 1 } else { 0 };
+        if history && save >= HISTORY_BIT_MIN_FULL_VERSION {
             flags |= HISTORY_FLAG;
         }
         let units = if history {
