@@ -311,7 +311,7 @@ impl Mesh {
 /// Settings of the overhang bar-support generator (cm and radians).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BarSupportSettings {
-    /// Faces whose downward tilt from horizontal is within this angle need support.
+    /// Faces whose outward normal is within this angle of straight down need support.
     pub critical_angle: f64,
     /// Grid spacing of the bar anchors.
     pub anchor_distance: f64,
