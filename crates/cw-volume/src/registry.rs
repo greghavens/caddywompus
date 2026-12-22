@@ -210,7 +210,7 @@ macro_rules! prop {
 
 /// The 53 registered node descriptions, in registration order.
 ///
-/// The table transcribes the registry table of feature map §10.3: registered names with their
+/// The table follows the registry table of feature map §10.3: registered names with their
 /// pins (inputs → outputs) and property names as declared. The split of non-`xyz` pins into
 /// inputs and outputs follows the order of the initialiser code; for pins whose value type the
 /// text does not say, the type is inferred from the node name suffix and pinned (UNCERTAIN-55).
