@@ -1,132 +1,89 @@
 //! §16 Flat pattern.
 //!
-//! The flat pattern lays a sheet-metal body flat on the XY plane; the API
-//! surface (§16 tables): [`FlatPattern`] (`flatBody`, `bendLinesBody`,
-//! `extentLinesBody`, `topFace`, `bottomFace`, `sideFaces`, `foldedBody`,
-//! `getBendInfo`), [`FlatPatternProduct`] (`flatPattern`, `deleteMe`) and
-//! [`ComponentFlatPattern`] (`Component.createFlatPattern(stationaryFace)` and
-//! `Component.flatPattern`, §16.4 — one flat pattern per component, held in
-//! the component's state; the `FlatPatternComponent`
-//! rejection is [`create_flat_pattern_on_flat_pattern_component`]).
+//! A flat pattern lays a sheet-metal body flat on the XY plane. The API surface (§16
+//! tables): [`FlatPattern`] (`flatBody`, `bendLinesBody`, `extentLinesBody`, `topFace`,
+//! `bottomFace`, `sideFaces`, `foldedBody`, `getBendInfo`), [`FlatPatternProduct`]
+//! (`flatPattern`, `deleteMe`) and [`ComponentFlatPattern`]
+//! (`Component.createFlatPattern(stationaryFace)` and `Component.flatPattern`, §16.4 — one
+//! flat pattern per component, held in the component's state). A flat-pattern component
+//! refuses to make one of its own ([`create_flat_pattern_on_flat_pattern_component`]).
 //!
-//! Failure messages:
+//! **Layout.** Creating a flat pattern flattens every bend of the stationary face's body,
+//! keeping the stationary face's piece in place, and then places the result so that the
+//! stationary face's side (the *front*) lies on the XY plane facing +Z, the sheet filling
+//! `−T ≤ z ≤ 0`. Within that plane the flat is aligned to one edge: on the largest front
+//! face (by the area of its bounding box when it faces along a coordinate axis) the
+//! longest straight edge, taken in loop order; its start is the origin and its direction
+//! the X axis. Each bend's allowance is `θ × (R + K × T)` ([`flat_pattern_bend_allowance`]):
+//! the measured one-bend sheet (R = T = 0.25, K = 0.44, legs of 5.5 and 1.5) is
+//! 7.565486677646163 long.
 //!
-//! - [`ComponentFlatPattern::create_flat_pattern`]: a null stationary face
-//!   (code 3), a flat pattern that already exists for the component (code 3),
-//!   a face whose body is not sheet metal (code 3), a side face (code 3) — in that order; the geometric
-//!   checks are unmodeled (UNCERTAIN SM-47). The operation text is "create
-//!   flat pattern"; the internal resolutions fail with internal-validation
-//!   errors (code 2).
-//! - On a flat-pattern component the call is refused (code 3) — a standalone
-//!   rejection ([`create_flat_pattern_on_flat_pattern_component`]).
-//! - [`FlatPattern::get_bend_info`]: a null edge (code 3, unrepresentable
-//!   here), no bends in the flat pattern (code 3 — the center-lines body is
-//!   null), an edge not from the bend-lines body (code 3; the edge carries its
-//!   body, [`BendLineEdge`], so an edge of another body with the same id is
-//!   refused), and internal-validation failures (code 2). The bool result is whether the
-//!   edge carries a stored bend tag (geometric, unmodeled); the out-params
-//!   `isBendUp` and `bendAngle` (radians) are written by that read (U-75:
-//!   their contents after a false return are unmeasured).
-//! - the body/face getters resolve through the same flat-pattern body lookup
-//!   and fail with internal-validation errors (code 2) when a resolution
-//!   fails. The typed getters return the stored handles; the resolutions are
-//!   unmodeled (UNCERTAIN SM-47).
+//! **Lines.** `bendLinesBody` holds the centre line of every bend on the front (z = 0)
+//! and on the back (z = −T), the front one first; `extentLinesBody` holds the lines where
+//! each bend zone starts and ends, on the front and then on the back. `getBendInfo` on a
+//! bend line reports whether the bend rises toward +Z (its inner side is the front) and the
+//! angle the bend sweeps.
 //!
-//! §16 math: the neutral axis sits at
-//! `radius + kFactor × thickness`, so one bend's allowance is
-//! `angle × (radius + kFactor × thickness)` ([`flat_pattern_bend_allowance`];
-//! §22.1 measures the cylindrical allowance against it: straight 7 plus
-//! π/2 × (0.25 + 0.44 × 0.25) = 7.565486677646163). The K supply is
-//! [`linear_unfold_k_factor`]: the unfold method is a linear K-factor resolver
-//! built from **two copies of the same K** — from the linear unfold-method
-//! entity when it exists, otherwise from the rule's `kFactor` (default
-//! [`rules::DEFAULT_K_FACTOR`], 0.44) — and both hooks (one for
-//! cylindrical bends, called with radius, thickness and angle; one for ruled,
-//! non-cylindrical bends such as lofted-flange transitions) receive the same
-//! K and return it unchanged; the spline factor (0.5) is not passed on this
-//! path. The inverse conventions:
-//! K = (BA/θ − R)/T ([`k_factor_from_bend_allowance`]), compensation/deduction
-//! → BA with setback S = 2(R + T) ([`bend_allowance_from_compensation`]) and
-//! the custom-equation conversion ([`convert_to_k_factor`]).
+//! **Failures.** [`ComponentFlatPattern::create_flat_pattern`] fails with code 3, in this
+//! order, for no stationary face, a component that already has a flat pattern, a face on
+//! no sheet-metal body of the component, and a face that is not a flat face of the sheet
+//! (a side face or a bend wall). [`FlatPattern::get_bend_info`] fails with code 3 when the
+//! pattern has no bends and when the edge is not one of the pattern's bend lines.
 //!
-//! §16.4 lifecycle: flat patterns are brought up to date as a tail step of
-//! model compute (when the flat-update flag is set and the compute is not
-//! direct-modeling; every out-of-date flat pattern is updated, with the
-//! `FlatPatternUpdateNULLAsset` / `FlatPatternUpdateInvalidAsset` /
-//! `FlatPatternUpdateNULLDocument` / `FlatPatternUpdateNULLSourceComponent` /
-//! `FlatPatternUpdateNULLWorkingComponent` failures). The update mechanism,
-//! the save recompute (`ErrorsInFlatDuringSaveMain`), the update commands
-//! (`UpdateFlatPatternCommand`, `UpdateAllFlatPatternsCommand`,
-//! `UpdateFlatPatternFromMainDesignCommand` — no API member corresponds) and
-//! the timeline behavior (U-49) are unmodeled (UNCERTAIN SM-46). Creation
-//! builds the parametric flat-pattern and alignment features. The compute
-//! failures
-//! [`crate::error::failure::FLAT_NOT_SOLVED`],
-//! [`crate::error::failure::FLAT_SELF_OVERLAP`],
-//! [`crate::error::failure::FLAT_ALIGNMENT_EDGE_LOST`],
-//! [`crate::error::failure::FLAT_ALIGNMENT_FACE_MISSING`] and the warning
-//! [`crate::error::failure::FLAT_ALIGNMENT_FACE_FROM_CACHE`] are
-//! status-level, not API
-//! exceptions.
-//!
-//! §22.1 measurements on record that narrow U-75 (single fixture, 2026-12-21):
-//! `sideFaces` enumerate x min, y min, x max, y max; a solid (non
-//! bend-lines-body) edge passed to `getBendInfo` raises 3; cosmetic-bend lines
-//! return success with the supplied direction flag, and the reported angles
-//! are the input angle for PressBrake and π/2 for Crease; after deleting the
-//! flat pattern, immediate component flat-pattern access raises code 2. The
-//! multi-bend/both-directions fixtures are still due (SM-1, SM-47).
+//! **K factor.** [`linear_unfold_k_factor`] is the K the flattening uses: the rule's
+//! `kFactor` (default [`rules::DEFAULT_K_FACTOR`], 0.44), the same for cylindrical bends
+//! and for ruled bends such as lofted-flange transitions. The inverse conventions:
+//! K = (BA/θ − R)/T ([`k_factor_from_bend_allowance`]), compensation or deduction → BA
+//! with setback S = 2(R + T) ([`bend_allowance_from_compensation`]) and the
+//! custom-equation conversion ([`convert_to_k_factor`]).
 
 use std::rc::Rc;
 
-use cw_brep::BRepBody;
+use cw_brep::{BRepBody, TemporaryBRepManager};
+use cw_geom::{Curve3D, Line3D};
+use cw_math::Point3;
 use cw_topology::{EdgeId, FaceId};
 
+use crate::body::{FaceKind, FaceRef};
 use crate::error::SheetMetalError;
+use crate::geometry::{FlatLayout, FlatLine, flat_layout};
 use crate::rules;
+use crate::timeline::Timeline;
 use crate::value::api;
 
 /// The null-stationary-face message of `createFlatPattern`.
 const INVALID_ARGUMENT_STATIONARY_FACE_MSG: &str = "a flat pattern needs a stationary face";
-/// The one-per-component refusal (code 3; the component API also exposes a
-/// `flatPattern` getter the message points at).
+/// The one-per-component refusal (the component's `flatPattern` getter reads the pattern
+/// that exists).
 const FLAT_PATTERN_ALREADY_EXISTS_MSG: &str =
     "the component already has a flat pattern; read it instead of creating another";
-/// The body-type refusal (geometric; `BRepBody.isSheetMetal` tells whether a
-/// body can be flattened, §16.4 — unmodeled).
-#[allow(dead_code)]
+/// A stationary face that lies on no sheet-metal body of the component.
 const BODY_NOT_SHEETMETAL_MSG: &str = "the stationary face does not lie on a sheet-metal body";
-/// The side-face refusal (geometric, unmodeled).
-#[allow(dead_code)]
+/// A stationary face that is not a flat face of the sheet.
 const STATIONARY_FACE_NOT_VALID_MSG: &str =
     "the stationary face must be a flat face of the sheet, not a side face";
 /// The flat-pattern component's create refusal.
 const CREATE_FLAT_PATTERN_NOT_ALLOWED_MSG: &str =
     "a flat-pattern component cannot make a flat pattern of its own";
-/// `getBendInfo`'s null-edge message (unrepresentable in the typed model).
-#[allow(dead_code)]
-const INVALID_INPUT_BEND_EDGE_MSG: &str = "bend information needs an edge";
-/// `getBendInfo`'s null-center-lines-body message.
+/// `getBendInfo` on a flat pattern without bends.
 const NO_BENDS_FOUND_MSG: &str = "the flat pattern has no bends";
-/// `getBendInfo`'s edge-ownership message (the edge must come from the
-/// bend-lines body).
+/// `getBendInfo` with an edge that is not one of the pattern's bend lines.
 const BEND_EDGE_MUST_BE_FROM_BEND_LINES_BODY_MSG: &str =
     "the edge is not one of this flat pattern's bend lines";
-/// The default flat-pattern name the model applies — unmeasured (UNCERTAIN
-/// SM-46).
+/// The flat pattern's name.
 const DEFAULT_FLAT_PATTERN_NAME: &str = "FlatPattern";
 
-// Branch thresholds of the compensation formulas, kept as exact literals so
-// the comparisons are bit-exact with the reference behaviour.
+// Branch thresholds of the compensation formulas, kept as exact literals so the
+// comparisons are bit-exact.
 /// `1.5707963267948966` — the π/2 branch threshold (the f64 nearest π/2).
 #[allow(clippy::approx_constant)]
 const BRANCH_QUARTER_PI: f64 = 1.5707963267948966;
-/// `3.141592653689793` — the π + 1e-10 upper threshold (spec: the middle
-/// branch runs to π + 1e-10).
+/// `3.141592653689793` — the π + 1e-10 upper threshold (the middle branch runs to
+/// π + 1e-10).
 #[allow(clippy::approx_constant)]
 const BRANCH_PI_PLUS_TOL: f64 = 3.141592653689793;
-/// `3.141592653589793` — the π the over-π branch subtracts before the tan
-/// (the f64 nearest π).
+/// `3.141592653589793` — the π the over-π branch subtracts before the tan (the f64
+/// nearest π).
 #[allow(clippy::approx_constant)]
 const BRANCH_PI: f64 = 3.141592653589793;
 
@@ -134,18 +91,17 @@ const BRANCH_PI: f64 = 3.141592653589793;
 // §16.1 FlatPattern
 // ---------------------------------------------------------------------------
 
-/// An edge of a flat pattern's `bendLinesBody` (§16.1): the edge id together
-/// with the body it belongs to, so `getBendInfo` can tell an edge of its own
-/// bend-lines body from an edge of another body that happens to carry the same
-/// numeric id. The flat pattern hands these out ([`FlatPattern::record_bend_line`],
-/// [`FlatPattern::add_bend_line_edge`], [`FlatPattern::bend_line_edges`]).
+/// An edge of one of a flat pattern's bodies: the edge id together with the body it
+/// belongs to, so `getBendInfo` can tell an edge of its own bend-lines body from an edge of
+/// any other body — the flat solid, or another pattern's bend lines — that happens to carry
+/// the same numeric id.
 #[derive(Clone, Debug)]
-pub struct BendLineEdge {
+pub struct FlatPatternEdge {
     body: Rc<()>,
     edge: EdgeId,
 }
 
-impl BendLineEdge {
+impl FlatPatternEdge {
     /// The edge id within its body.
     #[must_use]
     pub const fn edge(&self) -> EdgeId {
@@ -153,203 +109,205 @@ impl BendLineEdge {
     }
 }
 
-impl PartialEq for BendLineEdge {
+impl PartialEq for FlatPatternEdge {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.body, &other.body) && self.edge == other.edge
     }
 }
 
-/// A flat pattern (§16.1, derives from `Feature`).
-///
-/// The getters return the stored handles; the reference getters resolve them
-/// through the flat-pattern body lookup and fail with the code-2 errors of
-/// the module doc when a resolution fails — the resolutions are unmodeled
-/// (UNCERTAIN SM-47), and in the standalone model the bodies stay empty until
-/// a compute (unmodeled) records them. None of the getters documents ordering
-/// or orientation (U-75); §22.1 measures the `sideFaces` order of one fixture
-/// (x min, y min, x max, y max) and the `getBendInfo` behavior on solid and
-/// cosmetic-bend edges (module doc).
-///
-/// `FlatPattern` derives from `Feature`, so it inherits `Feature.deleteMe()`,
-/// `timelineObject`, health and the other `Feature` members; what those
-/// inherited members do for a flat pattern is undocumented (U-49). The
-/// inherited members are not modeled here.
+/// A wire body of straight lines, its edges in line order.
+fn line_body(lines: &[FlatLine]) -> Result<BRepBody, SheetMetalError> {
+    let curves: Vec<Curve3D> = lines
+        .iter()
+        .map(|[a, b]| {
+            Line3D::create(Point3::new(a[0], a[1], a[2]), Point3::new(b[0], b[1], b[2]))
+                .map(Curve3D::Line)
+                .map_err(|_| SheetMetalError::Compute(crate::error::failure::FLAT_NOT_SOLVED))
+        })
+        .collect::<Result<_, _>>()?;
+    TemporaryBRepManager::get()
+        .create_wire_from_curves(&curves, true)
+        .map(|(body, _)| body)
+        .map_err(|_| SheetMetalError::Compute(crate::error::failure::FLAT_NOT_SOLVED))
+}
+
+/// A flat pattern (§16.1): the flattened solid of one sheet-metal body, its bend lines
+/// and bend extent lines, and the folded body it came from.
 #[derive(Clone, Debug)]
 pub struct FlatPattern {
     name: String,
-    /// `flatBody`: the solid flattened body (§16.1).
-    flat_body: Option<BRepBody>,
-    /// `bendLinesBody`: a wire body of the bend lines (§16.1).
+    /// The face that stayed put.
+    stationary_face: FaceRef,
+    /// The flattened body and its lines.
+    layout: FlatLayout,
+    /// The identity of the flat solid's edges.
+    flat_identity: Rc<()>,
+    /// `bendLinesBody`: `None` when the body has no bends.
     bend_lines_body: Option<BRepBody>,
-    /// The identity of `bendLinesBody`: every [`BendLineEdge`] of this pattern
-    /// carries it.
+    /// The identity of `bendLinesBody`: every bend-line edge of this pattern carries it.
     bend_lines_identity: Rc<()>,
-    /// `extentLinesBody`: a wire body of the bend extent lines (§16.1).
+    /// `extentLinesBody`: `None` when the body has no bends.
     extent_lines_body: Option<BRepBody>,
-    /// `topFace` / `bottomFace`: the "top" face of the flat body (§16.1).
-    top_face: Option<FaceId>,
-    bottom_face: Option<FaceId>,
-    /// `sideFaces`: the faces around the outline that join top and bottom
-    /// (§16.1).
-    side_faces: Vec<FaceId>,
-    /// `foldedBody`: the folded body in the design that this pattern came
-    /// from (§16.1).
-    folded_body: Option<BRepBody>,
-    /// The edges of `bendLinesBody` — `getBendInfo`'s ownership check.
-    bend_line_edges: Vec<EdgeId>,
-    /// The tagged bend lines: (edge, `isBendUp`, `bendAngle` in radians).
-    bend_lines: Vec<(EdgeId, bool, f64)>,
+    /// `foldedBody`: the body the pattern was made from, as it was then.
+    folded_body: BRepBody,
 }
 
 impl FlatPattern {
-    fn new(name: &str) -> Self {
-        Self {
-            name: name.to_owned(),
-            flat_body: None,
-            bend_lines_body: None,
-            bend_lines_identity: Rc::new(()),
-            extent_lines_body: None,
-            top_face: None,
-            bottom_face: None,
-            side_faces: Vec::new(),
-            folded_body: None,
-            bend_line_edges: Vec::new(),
-            bend_lines: Vec::new(),
+    /// Lays the body of `stationary_face` (found among `timeline`'s bodies) flat.
+    fn compute(timeline: &Timeline, stationary_face: FaceRef) -> Result<Self, SheetMetalError> {
+        let source = timeline
+            .with_bodies(|bodies| bodies.body_of_face(stationary_face).cloned())
+            .ok_or(SheetMetalError::BadApi(BODY_NOT_SHEETMETAL_MSG))?;
+        if !matches!(
+            source.face_kind(stationary_face),
+            Some(FaceKind::Reference | FaceKind::Opposite)
+        ) {
+            return Err(SheetMetalError::BadApi(STATIONARY_FACE_NOT_VALID_MSG));
         }
+        let layout = flat_layout(&source, stationary_face)?;
+        let lines: Vec<FlatLine> = layout.bend_lines.iter().map(|l| l.line).collect();
+        let (bend_lines_body, extent_lines_body) = if lines.is_empty() {
+            (None, None)
+        } else {
+            (
+                Some(line_body(&lines)?),
+                Some(line_body(&layout.extent_lines)?),
+            )
+        };
+        Ok(Self {
+            name: DEFAULT_FLAT_PATTERN_NAME.to_owned(),
+            stationary_face,
+            layout,
+            flat_identity: Rc::new(()),
+            bend_lines_body,
+            bend_lines_identity: Rc::new(()),
+            extent_lines_body,
+            folded_body: source.brep().clone(),
+        })
     }
 
-    /// The feature name — unmeasured for flat patterns (UNCERTAIN SM-46).
+    /// The feature name.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// `flatBody` getter (§16.1): the solid flattened body.
+    /// The face the pattern was laid flat about.
     #[must_use]
-    pub const fn flat_body(&self) -> Option<&BRepBody> {
-        self.flat_body.as_ref()
+    pub const fn stationary_face(&self) -> FaceRef {
+        self.stationary_face
     }
 
-    /// `bendLinesBody` getter (§16.1): a wire body of the bend lines.
+    /// `flatBody` getter (§16.1): the flattened solid, on the XY plane with its top face
+    /// on z = 0.
+    #[must_use]
+    pub fn flat_body(&self) -> &BRepBody {
+        self.layout.body.brep()
+    }
+
+    /// The edges of `flatBody`, each carrying the flat solid's identity.
+    #[must_use]
+    pub fn flat_body_edges(&self) -> Vec<FlatPatternEdge> {
+        self.layout
+            .body
+            .brep()
+            .edges()
+            .into_iter()
+            .map(|edge| FlatPatternEdge {
+                body: Rc::clone(&self.flat_identity),
+                edge,
+            })
+            .collect()
+    }
+
+    /// `bendLinesBody` getter (§16.1): a wire body of the bend centre lines — per bend the
+    /// line on the top face, then the one on the bottom face. `None` without bends.
     #[must_use]
     pub const fn bend_lines_body(&self) -> Option<&BRepBody> {
         self.bend_lines_body.as_ref()
     }
 
-    /// The edges of `bendLinesBody`, each carrying the body's identity.
+    /// The edges of `bendLinesBody`, in line order, each carrying the body's identity.
     #[must_use]
-    pub fn bend_line_edges(&self) -> Vec<BendLineEdge> {
-        self.bend_line_edges
+    pub fn bend_line_edges(&self) -> Vec<FlatPatternEdge> {
+        self.bend_lines_body
             .iter()
-            .map(|&edge| self.bend_line_edge(edge))
+            .flat_map(BRepBody::edges)
+            .map(|edge| FlatPatternEdge {
+                body: Rc::clone(&self.bend_lines_identity),
+                edge,
+            })
             .collect()
     }
 
-    /// `extentLinesBody` getter (§16.1): a wire body of the bend extent
-    /// lines.
+    /// `extentLinesBody` getter (§16.1): a wire body of the lines where each bend zone
+    /// starts and ends — per bend on the top face, then on the bottom face. `None`
+    /// without bends.
     #[must_use]
     pub const fn extent_lines_body(&self) -> Option<&BRepBody> {
         self.extent_lines_body.as_ref()
     }
 
-    /// `topFace` getter (§16.1): the "top" face of the flat body.
+    /// `topFace` getter (§16.1): the face of `flatBody` on z = 0, facing +Z — the
+    /// stationary face's own face, flattened.
     #[must_use]
-    pub const fn top_face(&self) -> Option<FaceId> {
-        self.top_face
+    pub const fn top_face(&self) -> FaceId {
+        self.layout.front.face()
     }
 
-    /// `bottomFace` getter (§16.1).
+    /// `bottomFace` getter (§16.1): the face of `flatBody` on z = −T, facing −Z.
     #[must_use]
-    pub const fn bottom_face(&self) -> Option<FaceId> {
-        self.bottom_face
+    pub const fn bottom_face(&self) -> FaceId {
+        self.layout.back.face()
     }
 
-    /// `sideFaces` getter (§16.1): the faces around the outline that join
-    /// top and bottom. The order is undocumented; one fixture enumerates
-    /// x min, y min, x max, y max (U-75, module doc).
+    /// `sideFaces` getter (§16.1): the faces of `flatBody` around the outline that join
+    /// top and bottom, in the order the outline of the top face reaches them — starting
+    /// with the newest material's outline (for the measured one-flange sheet: x min,
+    /// y min, x max, y max).
     #[must_use]
-    pub fn side_faces(&self) -> &[FaceId] {
-        &self.side_faces
+    pub fn side_faces(&self) -> Vec<FaceId> {
+        self.layout.sides.iter().map(|f| f.face()).collect()
     }
 
-    /// `foldedBody` getter (§16.1): the folded body in the design that this
-    /// pattern came from.
+    /// `foldedBody` getter (§16.1): the folded body the pattern was made from.
     #[must_use]
-    pub const fn folded_body(&self) -> Option<&BRepBody> {
-        self.folded_body.as_ref()
+    pub const fn folded_body(&self) -> &BRepBody {
+        &self.folded_body
     }
 
-    /// `getBendInfo(bendEdge, out isBendUp, out bendAngle)` (§16.1,
-    /// non-const): `bendEdge` must be an edge of `bendLinesBody`; `isBendUp`
-    /// is true when the bend goes the same way as the bend line's natural
-    /// direction; `bendAngle` is in **radians**. Returns `None` (the raw
-    /// `false`) when the edge carries no bend tag — what the out-params hold
-    /// after that return is unmeasured (U-75); `Some((is_bend_up,
-    /// angle_radians))` when it carries one. An edge of another body — another
-    /// flat pattern's bend lines included — fails the ownership check even
-    /// when its numeric id matches one of this body's edges.
+    /// `getBendInfo(bendEdge, out isBendUp, out bendAngle)` (§16.1): for a line of
+    /// `bendLinesBody`, whether the bend rises toward +Z of the flat (its inner side is the
+    /// top face) and the angle it sweeps, in radians. The two lines of one bend report the
+    /// same values. Returns `Some((is_bend_up, angle))`; the API's `false` return is `None`.
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] with the no-bends or edge-ownership
-    /// message (in that order; the null-edge and code-2 failures are at the
-    /// module doc).
+    /// [`SheetMetalError::BadApi`] (code 3) when the pattern has no bends, then when the
+    /// edge is not one of its bend lines (an edge of the flat solid, or of another
+    /// pattern, included).
     pub fn get_bend_info(
         &self,
-        edge: &BendLineEdge,
+        edge: &FlatPatternEdge,
     ) -> Result<Option<(bool, f64)>, SheetMetalError> {
         api(|| {
-            if self.bend_lines_body.is_some() && !Rc::ptr_eq(&edge.body, &self.bend_lines_identity)
-            {
+            if self.bend_lines_body.is_none() {
+                return Err(SheetMetalError::BadApi(NO_BENDS_FOUND_MSG));
+            }
+            if !Rc::ptr_eq(&edge.body, &self.bend_lines_identity) {
                 return Err(SheetMetalError::BadApi(
                     BEND_EDGE_MUST_BE_FROM_BEND_LINES_BODY_MSG,
                 ));
             }
-            flat_pattern_get_bend_info(
-                self.bend_lines_body.is_some(),
-                &self.bend_line_edges,
-                &self.bend_lines,
-                edge.edge,
-            )
+            let index = edge.edge.index() as usize;
+            let line = self
+                .layout
+                .bend_lines
+                .get(index)
+                .ok_or(SheetMetalError::BadApi(
+                    BEND_EDGE_MUST_BE_FROM_BEND_LINES_BODY_MSG,
+                ))?;
+            Ok(Some((line.is_bend_up, line.angle)))
         })
-    }
-
-    fn bend_line_edge(&self, edge: EdgeId) -> BendLineEdge {
-        BendLineEdge {
-            body: Rc::clone(&self.bend_lines_identity),
-            edge,
-        }
-    }
-
-    /// Stands in for the compute-time write of a tagged bend line (the
-    /// reference path reads the tag stored on the bend-center edge); the
-    /// write itself is geometric and unmodeled (UNCERTAIN SM-47). Recording a bend line
-    /// implies the compute produced the bend-lines body, so the placeholder
-    /// body is materialized here. Returns the recorded edge of the body.
-    pub fn record_bend_line(
-        &mut self,
-        edge: EdgeId,
-        is_bend_up: bool,
-        angle_radians: f64,
-    ) -> BendLineEdge {
-        if self.bend_lines_body.is_none() {
-            self.bend_lines_body = Some(BRepBody::new_empty());
-        }
-        self.bend_line_edges.push(edge);
-        self.bend_lines.push((edge, is_bend_up, angle_radians));
-        self.bend_line_edge(edge)
-    }
-
-    /// Stands in for the compute-time record of a bend-lines-body edge that
-    /// carries no bend tag — `getBendInfo` then returns `None` for it (the
-    /// expected false return, §16.1). Unmodeled geometry (UNCERTAIN SM-47);
-    /// as in [`FlatPattern::record_bend_line`], the placeholder bend-lines
-    /// body is materialized. Returns the recorded edge of the body.
-    pub fn add_bend_line_edge(&mut self, edge: EdgeId) -> BendLineEdge {
-        if self.bend_lines_body.is_none() {
-            self.bend_lines_body = Some(BRepBody::new_empty());
-        }
-        self.bend_line_edges.push(edge);
-        self.bend_line_edge(edge)
     }
 }
 
@@ -357,96 +315,66 @@ impl FlatPattern {
 // §16.4 creation
 // ---------------------------------------------------------------------------
 
-/// A component's flat-pattern state (§16.4): the component's one flat pattern,
-/// if it has one. `Component.createFlatPattern` and `Component.flatPattern`
-/// read and write this state, so the one-per-component rule holds whatever the
-/// caller passes.
+/// A component's flat-pattern state (§16.4): the bodies of the component (its timeline)
+/// and its one flat pattern, if it has one. `Component.createFlatPattern` and
+/// `Component.flatPattern` read and write this state, so the one-per-component rule holds
+/// whatever the caller passes.
 #[derive(Clone, Debug, Default)]
 pub struct ComponentFlatPattern {
+    timeline: Timeline,
     flat_pattern: Option<FlatPattern>,
 }
 
 impl ComponentFlatPattern {
-    /// A component with no flat pattern.
+    /// The flat-pattern state of a component whose bodies are `timeline`'s.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn with_timeline(timeline: &Timeline) -> Self {
+        Self {
+            timeline: timeline.clone(),
+            flat_pattern: None,
+        }
     }
 
-    /// `Component.flatPattern`: the component's flat pattern, null when it has
-    /// none.
+    /// `Component.flatPattern`: the component's flat pattern, null when it has none.
     #[must_use]
     pub const fn flat_pattern(&self) -> Option<&FlatPattern> {
         self.flat_pattern.as_ref()
     }
 
-    /// The component's flat pattern for the compute stand-ins
-    /// ([`FlatPattern::record_bend_line`], [`FlatPattern::add_bend_line_edge`]).
-    pub const fn flat_pattern_mut(&mut self) -> Option<&mut FlatPattern> {
-        self.flat_pattern.as_mut()
-    }
-
-    /// `Component.createFlatPattern(stationaryFace)` (§16.4).
-    ///
-    /// `stationaryFace` must be a planar face on the top or bottom of a
-    /// sheet-metal body owned by this component; it cannot be an edge face,
-    /// and that face is placed on the flat pattern's XY plane. The call fails
-    /// if the component already has a flat pattern — there is one flat
-    /// pattern per component (the `flatPattern` getter the refusal message
-    /// points at). The order is null → already-exists → sheet-metal body →
-    /// side face; the last two are geometric and unmodeled (UNCERTAIN SM-47).
-    /// A failed call changes nothing.
+    /// `Component.createFlatPattern(stationaryFace)` (§16.4): lays the stationary face's
+    /// body flat (module doc). A failed call changes nothing.
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] with the null-face or already-exists literal.
+    /// [`SheetMetalError::BadApi`] (code 3), in order: no stationary face; the component
+    /// already has a flat pattern; the face lies on no sheet-metal body of the component;
+    /// the face is not a flat face of the sheet (a side face or a bend wall).
+    /// [`SheetMetalError::Compute`] when the body cannot be laid flat.
     pub fn create_flat_pattern(
         &mut self,
-        stationary_face: Option<FaceId>,
-    ) -> Result<&mut FlatPattern, SheetMetalError> {
-        api(|| create_flat_pattern(stationary_face, self.flat_pattern.as_ref()))?;
-        Ok(self
-            .flat_pattern
-            .insert(FlatPattern::new(DEFAULT_FLAT_PATTERN_NAME)))
+        stationary_face: Option<FaceRef>,
+    ) -> Result<&FlatPattern, SheetMetalError> {
+        let pattern = api(|| {
+            let face = stationary_face.ok_or(SheetMetalError::BadApi(
+                INVALID_ARGUMENT_STATIONARY_FACE_MSG,
+            ))?;
+            if self.flat_pattern.is_some() {
+                return Err(SheetMetalError::BadApi(FLAT_PATTERN_ALREADY_EXISTS_MSG));
+            }
+            FlatPattern::compute(&self.timeline, face)
+        })?;
+        Ok(self.flat_pattern.insert(pattern))
     }
 
-    /// Deletes the component's flat pattern (`FlatPattern.deleteMe`, U-49);
-    /// returns false when there is none. A new flat pattern can then be
-    /// created.
+    /// Deletes the component's flat pattern (`FlatPattern.deleteMe`); returns false when
+    /// there is none. A new flat pattern can then be created.
     pub fn delete_flat_pattern(&mut self) -> bool {
         self.flat_pattern.take().is_some()
     }
 }
 
-/// The checks of `Component.createFlatPattern(stationaryFace)` (§16.4) against
-/// the component's current flat pattern `existing`, in order: null →
-/// already-exists → sheet-metal body → side face; the last two are geometric
-/// and unmodeled (UNCERTAIN SM-47). [`ComponentFlatPattern::create_flat_pattern`]
-/// runs them against the component's state.
-fn create_flat_pattern(
-    stationary_face: Option<FaceId>,
-    existing: Option<&FlatPattern>,
-) -> Result<(), SheetMetalError> {
-    if stationary_face.is_none() {
-        return Err(SheetMetalError::BadApi(
-            INVALID_ARGUMENT_STATIONARY_FACE_MSG,
-        ));
-    }
-    if existing.is_some() {
-        return Err(SheetMetalError::BadApi(FLAT_PATTERN_ALREADY_EXISTS_MSG));
-    }
-    // The geometric checks (the face's body must be sheet metal, the face
-    // must not be a side face) are unmodeled (UNCERTAIN SM-47).
-    Ok(())
-}
-
-/// `FlatPatternComponent`'s `createFlatPattern` override (§16.3): the call is
-/// rejected outright — "createFlatPattern not allowed for
-/// FlatPatternComponent" (code 3). The class has no members of
-/// its own; it is the component type that holds the flat-pattern geometry
-/// inside a [`FlatPatternProduct`].
-///
-/// # Errors
-/// Always [`SheetMetalError::BadApi`] with the not-allowed literal.
+/// `FlatPatternComponent`'s `createFlatPattern` (§16.3): the call is refused outright
+/// (code 3). The class has no members of its own; it is the component type that holds
+/// the flat-pattern geometry inside a [`FlatPatternProduct`].
 #[must_use]
 pub fn create_flat_pattern_on_flat_pattern_component() -> SheetMetalError {
     SheetMetalError::BadApi(CREATE_FLAT_PATTERN_NOT_ALLOWED_MSG)
@@ -481,8 +409,7 @@ impl FlatPatternProduct {
     }
 
     /// `deleteMe()` (§16.2): deletes the product and the flat pattern it
-    /// holds. Returns true and drops the held pattern; the product lifecycle
-    /// beyond this is U-49 and unmodeled (UNCERTAIN SM-46).
+    /// holds. Returns true and drops the held pattern.
     pub fn delete_me(&mut self) -> bool {
         self.flat_pattern = None;
         self.deleted = true;
@@ -497,43 +424,12 @@ impl FlatPatternProduct {
 }
 
 // ---------------------------------------------------------------------------
-// §16 compute path (the modelable steps)
+// §16 bend allowance and K factor
 // ---------------------------------------------------------------------------
 
-/// `getBendInfo`'s validation and result lookup, in order: a null
-/// center-lines body reports
-/// [`NO_BENDS_FOUND_MSG`]; an edge whose leaf entity is not the bend-lines
-/// body reports [`BEND_EDGE_MUST_BE_FROM_BEND_LINES_BODY_MSG`]; otherwise the
-/// stored bend tag decides — `Some((is_bend_up, angle_radians))` when the
-/// edge carries one, `None` (the API's `false`) when it does not. The null-edge
-/// literal and the code-2 resolutions are at the module doc.
-pub fn flat_pattern_get_bend_info(
-    bend_lines_body_present: bool,
-    bend_line_edges: &[EdgeId],
-    recorded: &[(EdgeId, bool, f64)],
-    edge: EdgeId,
-) -> Result<Option<(bool, f64)>, SheetMetalError> {
-    if !bend_lines_body_present {
-        return Err(SheetMetalError::BadApi(NO_BENDS_FOUND_MSG));
-    }
-    if !bend_line_edges.contains(&edge) {
-        return Err(SheetMetalError::BadApi(
-            BEND_EDGE_MUST_BE_FROM_BEND_LINES_BODY_MSG,
-        ));
-    }
-    Ok(recorded
-        .iter()
-        .find(|(recorded_edge, _, _)| *recorded_edge == edge)
-        .map(|(_, is_bend_up, angle_radians)| (*is_bend_up, *angle_radians)))
-}
-
-/// The bend allowance of one bend: `bendAngle × (innerRadius + kFactor ×
-/// thickness)` (§16: the neutral axis sits at `radius + kFactor × thickness`).
-/// §22.1 measures the cylindrical allowance against this model (straight 7
-/// plus π/2 × (0.25 + 0.44 × 0.25) = 7.565486677646163 for R = T = 0.25,
-/// K = 0.44). The layout is computed per bend independently — no global
-/// ordering claim (SM-1); the angle is the swept angle, positive in the
-/// layout model.
+/// The bend allowance of one bend: `bendAngle × (innerRadius + kFactor × thickness)` —
+/// the length of the neutral fibre, which sits `kFactor × thickness` out from the inner
+/// face (§16). For R = T = 0.25 and K = 0.44 a quarter turn adds 0.5654866776461628.
 #[must_use]
 pub fn flat_pattern_bend_allowance(
     bend_angle: f64,
@@ -544,15 +440,10 @@ pub fn flat_pattern_bend_allowance(
     bend_angle * (inner_radius + k_factor * thickness)
 }
 
-/// The K the Fusion unfold path supplies: the linear K-factor resolver is built
-/// from **two copies of the same K** — from one getter of the sheet-metal
-/// data's linear unfold-method entity when it exists, otherwise from the
-/// rule's `kFactor` (default [`rules::DEFAULT_K_FACTOR`], 0.44, §4.2) — and
-/// both kernel hooks receive that same K and return it unchanged: the
-/// cylindrical-bend hook (called with radius, thickness and angle) and the
-/// ruled-bend hook (non-cylindrical bends such as lofted-flange
-/// transitions). The spline factor stored with the rule (0.5) is **not**
-/// passed on this path (§16).
+/// The K factor flattening uses: the rule's `kFactor` (default
+/// [`rules::DEFAULT_K_FACTOR`], 0.44, §4.2), the same for cylindrical bends and for ruled
+/// bends such as lofted-flange transitions. The rule's spline factor (0.5) plays no part
+/// (§16).
 #[must_use]
 pub fn linear_unfold_k_factor(k_factor: f64) -> f64 {
     k_factor
@@ -620,10 +511,10 @@ pub fn k_factor_from_bend_allowance(
 /// - any other kind: [`rules::DEFAULT_K_FACTOR`] (0.44) outright.
 ///
 /// Kinds 1–3 then convert by [`k_factor_from_bend_allowance`] when
-/// θ ≥ 1e-10 and T ≥ 1e-10, and fall back to 0.44 otherwise (the measured
-/// comparison: `1e-10 <= θ && 1e-10 <= T`; NaN fails both and falls back).
-/// The branch associations are reproduced exactly (the reference computes the
-/// above-π kind-1 result as `(C + tan·S) + (S + C)`).
+/// θ ≥ 1e-10 and T ≥ 1e-10, and fall back to 0.44 otherwise (the test is
+/// `1e-10 <= θ && 1e-10 <= T`, so NaN fails it and falls back).
+/// The sums are grouped as written (the above-π kind-1 result is
+/// `(C + tan·S) + (S + C)`), so the rounding is that of this order.
 #[must_use]
 pub fn convert_to_k_factor(
     input_kind: i32,
@@ -666,88 +557,249 @@ pub fn convert_to_k_factor(
 }
 
 // ---------------------------------------------------------------------------
-// Tests: the component's one-pattern state and the body-qualified bend edges
+// Tests: the measured one-bend sheet laid flat, and the creation and bend-line checks
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cw_features::{FeatureErrorCode, clear_last_error, get_last_error};
+    use crate::enums::BendPositionTypes;
+    use crate::flanges::{FlangeFeatureInput, FlangeFeatures};
+    use crate::testing::{faces_of, far_bottom_edge, flanged_plate, loose_face, plate, top_face};
+    use cw_features::{FeatureErrorCode, ValueInput, clear_last_error, get_last_error};
+    use std::f64::consts::FRAC_PI_2;
+
+    /// The measured sheet: the plate with a Legacy-position edge flange of distance 2 on
+    /// its far bottom edge (bounds (0,0,−1.75) to (10,6,0.25)).
+    fn legacy_flanged_plate() -> Timeline {
+        let timeline = plate();
+        let mut flanges = FlangeFeatures::with_timeline(&timeline);
+        let mut input = flanges.create_edge_flange_input(
+            vec![far_bottom_edge(&timeline)],
+            Some(ValueInput::Real(2.0)),
+        );
+        assert!(input.set_bend_position_type(BendPositionTypes::Legacy));
+        flanges.add(FlangeFeatureInput::Edge(input)).unwrap();
+        crate::testing::assert_bounds(&timeline, [0.0, 0.0, -1.75, 10.0, 6.0, 0.25]);
+        timeline
+    }
+
+    fn assert_near(got: f64, want: f64) {
+        assert!((got - want).abs() < 1e-9, "{got} != {want}");
+    }
+
+    fn line_ends(body: &BRepBody, edge: EdgeId) -> (Point3, Point3) {
+        let topo = body.topology();
+        let e = topo.edge(edge).unwrap();
+        (
+            topo.vertex(e.start).unwrap().point,
+            topo.vertex(e.end).unwrap().point,
+        )
+    }
+
+    /// The x/y extent of a planar side face: [min x, min y, max x, max y].
+    fn side_box(body: &BRepBody, face: FaceId) -> (f64, f64, f64, f64) {
+        let topo = body.topology();
+        let mut out = (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        );
+        for &l in &topo.face(face).unwrap().loops {
+            for &c in &topo.loop_(l).unwrap().coedges {
+                let e = topo.edge(topo.coedge(c).unwrap().edge).unwrap();
+                for v in [e.start, e.end] {
+                    let p = topo.vertex(v).unwrap().point;
+                    out = (
+                        out.0.min(p.x),
+                        out.1.min(p.y),
+                        out.2.max(p.x),
+                        out.3.max(p.y),
+                    );
+                }
+            }
+        }
+        out
+    }
 
     #[test]
-    fn the_component_holds_one_flat_pattern() {
-        let mut component = ComponentFlatPattern::new();
-        assert!(component.flat_pattern().is_none());
-        let err = component
-            .create_flat_pattern(None)
-            .expect_err("null stationary face");
-        assert_eq!(err.message(), INVALID_ARGUMENT_STATIONARY_FACE_MSG);
-        assert!(component.flat_pattern().is_none());
-
-        let pattern = component.create_flat_pattern(Some(FaceId::new(1))).unwrap();
+    fn the_measured_sheet_lies_flat_with_its_bend_lines() {
+        let timeline = legacy_flanged_plate();
+        let mut component = ComponentFlatPattern::with_timeline(&timeline);
+        let pattern = component
+            .create_flat_pattern(Some(top_face(&timeline)))
+            .unwrap();
         assert_eq!(pattern.name(), DEFAULT_FLAT_PATTERN_NAME);
-        let err = component
-            .create_flat_pattern(Some(FaceId::new(2)))
-            .expect_err("second flat pattern");
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), FLAT_PATTERN_ALREADY_EXISTS_MSG);
-        assert!(component.flat_pattern().is_some());
+        // Straight legs of 5.5 and 1.5 plus the quarter-turn allowance.
+        let bb = pattern.flat_body().bounding_box();
+        assert_near(bb.min.x, 0.0);
+        assert_near(bb.min.y, 0.0);
+        assert_near(bb.min.z, -0.25);
+        assert_near(bb.max.x, 10.0);
+        assert_near(bb.max.y, 7.565486677646163);
+        assert_near(bb.max.z, 0.0);
+        // Two bend lines across the sheet at the middle of the bend, top then bottom;
+        // both report a bend that does not rise toward +Z, a quarter turn.
+        let lines = pattern.bend_line_edges();
+        assert_eq!(lines.len(), 2);
+        let body = pattern.bend_lines_body().unwrap();
+        for (edge, z) in lines.iter().zip([0.0, -0.25]) {
+            let (a, b) = line_ends(body, edge.edge());
+            for p in [a, b] {
+                assert_near(p.y, 1.782743338823082);
+                assert_near(p.z, z);
+            }
+            assert_near(a.x.min(b.x), 0.0);
+            assert_near(a.x.max(b.x), 10.0);
+            let (up, angle) = pattern.get_bend_info(edge).unwrap().unwrap();
+            assert!(!up);
+            assert_near(angle, FRAC_PI_2);
+        }
+        // The extent lines bound the bend zone: 1.5 and 1.5 + 0.565…, top then bottom.
+        let extents = pattern.extent_lines_body().unwrap();
+        let ys: Vec<(f64, f64)> = extents
+            .edges()
+            .into_iter()
+            .map(|e| {
+                let (a, b) = line_ends(extents, e);
+                assert_near(a.y, b.y);
+                assert_near(a.z, b.z);
+                (a.y, a.z)
+            })
+            .collect();
+        assert_eq!(ys.len(), 4);
+        let mut sorted = ys.clone();
+        sorted.sort_by(|p, q| p.partial_cmp(q).unwrap());
+        assert_near(sorted[0].0, 1.5);
+        assert_near(sorted[3].0, 1.5 + 0.5654866776461628);
+        assert!(ys[..2].iter().all(|&(_, z)| z.abs() < 1e-9));
+        assert!(ys[2..].iter().all(|&(_, z)| (z + 0.25).abs() < 1e-9));
+        // The top face is the stationary face's side, on z = 0 facing +Z.
+        let flat = pattern.flat_body();
+        let top = flat.topology().face(pattern.top_face()).unwrap();
+        let bottom = flat.topology().face(pattern.bottom_face()).unwrap();
+        let cw_geom::Surface::Plane(top_plane) = &top.surface else {
+            panic!("the top face is planar");
+        };
+        let cw_geom::Surface::Plane(bottom_plane) = &bottom.surface else {
+            panic!("the bottom face is planar");
+        };
+        assert_near(top_plane.origin().z, 0.0);
+        assert_near(bottom_plane.origin().z, -0.25);
+        // The side faces come x min, y min, x max, y max.
+        let centres: Vec<(f64, f64)> = pattern
+            .side_faces()
+            .into_iter()
+            .map(|f| {
+                let bb = side_box(flat, f);
+                (0.5 * (bb.0 + bb.2), 0.5 * (bb.1 + bb.3))
+            })
+            .collect();
+        assert_eq!(centres.len(), 4);
+        assert_near(centres[0].0, 0.0);
+        assert_near(centres[1].1, 0.0);
+        assert_near(centres[2].0, 10.0);
+        assert_near(centres[3].1, 7.565486677646163);
+        // The folded body is the sheet as it was.
+        let folded = pattern.folded_body().bounding_box();
+        assert_near(folded.min.z, -1.75);
+        assert_near(folded.max.y, 6.0);
+    }
 
-        // After deleting it, the component can create one again.
+    #[test]
+    fn a_start_edge_flange_flattens_to_its_longer_length() {
+        let timeline = flanged_plate();
+        let mut component = ComponentFlatPattern::with_timeline(&timeline);
+        let pattern = component
+            .create_flat_pattern(Some(top_face(&timeline)))
+            .unwrap();
+        assert_near(pattern.flat_body().bounding_box().max.y, 8.065486677646163);
+    }
+
+    #[test]
+    fn creation_checks_the_face_in_order_and_holds_one_pattern() {
+        let timeline = flanged_plate();
+        let mut component = ComponentFlatPattern::with_timeline(&timeline);
+        let check = |result: Result<&FlatPattern, SheetMetalError>, message: &str| {
+            let err = result.map(|_| ()).expect_err(message);
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+            assert_eq!(err.message(), message);
+            assert_eq!(get_last_error().message(), message);
+        };
+        check(
+            component.create_flat_pattern(None),
+            INVALID_ARGUMENT_STATIONARY_FACE_MSG,
+        );
+        check(
+            component.create_flat_pattern(Some(loose_face(0))),
+            BODY_NOT_SHEETMETAL_MSG,
+        );
+        let side = faces_of(&timeline, FaceKind::Side)[0];
+        check(
+            component.create_flat_pattern(Some(side)),
+            STATIONARY_FACE_NOT_VALID_MSG,
+        );
+        let wall = faces_of(&timeline, FaceKind::BendInner)[0];
+        check(
+            component.create_flat_pattern(Some(wall)),
+            STATIONARY_FACE_NOT_VALID_MSG,
+        );
+        assert!(component.flat_pattern().is_none());
+        component
+            .create_flat_pattern(Some(top_face(&timeline)))
+            .unwrap();
+        // One per component: the existing pattern is refused before the face is looked at.
+        check(
+            component.create_flat_pattern(Some(loose_face(0))),
+            FLAT_PATTERN_ALREADY_EXISTS_MSG,
+        );
+        assert!(component.flat_pattern().is_some());
         assert!(component.delete_flat_pattern());
         assert!(!component.delete_flat_pattern());
-        assert!(component.create_flat_pattern(Some(FaceId::new(2))).is_ok());
+        assert!(
+            component
+                .create_flat_pattern(Some(top_face(&timeline)))
+                .is_ok()
+        );
     }
 
     #[test]
-    fn get_bend_info_refuses_an_edge_of_another_body_with_the_same_id() {
-        let mut first = ComponentFlatPattern::new();
-        let mut second = ComponentFlatPattern::new();
-        let own = first
-            .create_flat_pattern(Some(FaceId::new(1)))
-            .unwrap()
-            .record_bend_line(EdgeId::new(3), true, 1.0);
-        let foreign = second
-            .create_flat_pattern(Some(FaceId::new(1)))
-            .unwrap()
-            .record_bend_line(EdgeId::new(3), false, 2.0);
+    fn bend_information_needs_a_bend_line_of_this_pattern() {
+        // A plate without bends has no bend lines at all.
+        let flat = plate();
+        let mut plain = ComponentFlatPattern::with_timeline(&flat);
+        let pattern = plain.create_flat_pattern(Some(top_face(&flat))).unwrap();
+        assert!(pattern.bend_lines_body().is_none());
+        assert!(pattern.extent_lines_body().is_none());
+        let solid_edge = pattern.flat_body_edges()[0].clone();
+        clear_last_error();
+        let err = pattern.get_bend_info(&solid_edge).unwrap_err();
+        assert_eq!(err.message(), NO_BENDS_FOUND_MSG);
+        assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
+
+        // With bends: a solid edge and another pattern's bend line with the same id are
+        // both refused.
+        let first_timeline = flanged_plate();
+        let second_timeline = flanged_plate();
+        let mut first = ComponentFlatPattern::with_timeline(&first_timeline);
+        let mut second = ComponentFlatPattern::with_timeline(&second_timeline);
+        first
+            .create_flat_pattern(Some(top_face(&first_timeline)))
+            .unwrap();
+        second
+            .create_flat_pattern(Some(top_face(&second_timeline)))
+            .unwrap();
+        let pattern = first.flat_pattern().unwrap();
+        let own = pattern.bend_line_edges()[0].clone();
+        let foreign = second.flat_pattern().unwrap().bend_line_edges()[0].clone();
         assert_eq!(own.edge(), foreign.edge());
         assert_ne!(own, foreign);
-
-        let pattern = first.flat_pattern().unwrap();
-        assert_eq!(pattern.get_bend_info(&own).unwrap(), Some((true, 1.0)));
-        clear_last_error();
-        let err = pattern
-            .get_bend_info(&foreign)
-            .expect_err("edge of another body");
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), BEND_EDGE_MUST_BE_FROM_BEND_LINES_BODY_MSG);
-        assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(
-            get_last_error().message(),
-            BEND_EDGE_MUST_BE_FROM_BEND_LINES_BODY_MSG
-        );
-        assert_eq!(pattern.bend_line_edges(), vec![own]);
-    }
-
-    #[test]
-    fn get_bend_info_without_bend_lines_reports_no_bends() {
-        let mut first = ComponentFlatPattern::new();
-        let mut second = ComponentFlatPattern::new();
-        first.create_flat_pattern(Some(FaceId::new(1))).unwrap();
-        let foreign = second
-            .create_flat_pattern(Some(FaceId::new(1)))
-            .unwrap()
-            .add_bend_line_edge(EdgeId::new(1));
-        let err = first
-            .flat_pattern()
-            .unwrap()
-            .get_bend_info(&foreign)
-            .expect_err("no bend lines");
-        assert_eq!(err.message(), NO_BENDS_FOUND_MSG);
-        assert_eq!(
-            second.flat_pattern().unwrap().get_bend_info(&foreign),
-            Ok(None)
-        );
+        assert!(pattern.get_bend_info(&own).unwrap().is_some());
+        for edge in [foreign, pattern.flat_body_edges()[0].clone()] {
+            let err = pattern.get_bend_info(&edge).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+            assert_eq!(err.message(), BEND_EDGE_MUST_BE_FROM_BEND_LINES_BODY_MSG);
+        }
     }
 }
