@@ -34,8 +34,8 @@ pub enum Expected {
     /// A unit; a dimensionless result is read in it, any other result must be dimensionally
     /// equivalent to it. The unitless unit accepts only dimensionless results.
     Unit(ComplexUnit),
-    /// Internal units of whatever dimension the expression has (`internalUnits`); bare
-    /// numbers stay unitless.
+    /// Internal units of whatever dimension the expression has (the internal-units
+    /// sentinel); bare numbers stay unitless.
     Internal,
     /// A text result (a text parameter).
     Text,
@@ -1246,7 +1246,7 @@ impl Expression {
         self.ast.source()
     }
 
-    /// The type of the result (`unitEvaluate`).
+    /// The type of the result (the reference's unit-evaluation entry).
     #[must_use]
     pub fn result_type(&self) -> ResultType {
         self.result

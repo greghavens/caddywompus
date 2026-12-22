@@ -88,8 +88,9 @@ impl ParameterError {
         }
     }
 
-    /// The API error code of a failed user-parameter creation (`UserParameters.add`, which
-    /// returns null): the expression passes through the units manager's standardization, and
+    /// The API error code of a failed user-parameter creation (the parameter table's add
+    /// entry, which returns null): the expression passes through the units manager's
+    /// standardization, and
     /// any failure, an expression that does not parse or evaluate included, is reported as a
     /// bad API call (3).
     #[must_use]
@@ -492,7 +493,7 @@ impl ParameterTable {
         }
     }
 
-    /// Adds a user parameter (`UserParameters.add` with a string value).
+    /// Adds a user parameter (the parameter table's add entry with a string value).
     ///
     /// `unit` is a unit string, `""` for a unitless parameter or `"Text"` for a text parameter
     /// (whose expression must be text, such as a quoted literal). Bare numbers are read in
@@ -514,7 +515,7 @@ impl ParameterTable {
 
     /// Adds a user parameter from a value in internal units of the unit's type (5 with any
     /// length unit is 5 cm). The expression is the value formatted in `unit` with 7 decimals,
-    /// trailing zeros hidden (`formatInternalValue`); for a unitless parameter, the bare
+    /// trailing zeros hidden (the reference's internal-value formatter); for a unitless parameter, the bare
     /// value with 17 significant digits.
     ///
     /// # Errors

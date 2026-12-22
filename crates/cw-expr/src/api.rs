@@ -1,5 +1,5 @@
-//! The units-manager calls built on the expression language: `evaluateExpression`,
-//! `isValidExpression`, `standardizeExpression`.
+//! The units-manager calls built on the expression language: expression evaluation, the
+//! validity check and standardization.
 //!
 //! A failed call in Fusion's API returns [`cw_units::API_FAILURE_VALUE`] (or an empty string)
 //! and records [`ExprError::api_code`] as the application's last error; these functions return
@@ -11,8 +11,8 @@ use crate::compile::{CompileOptions, Expected, Expression, ResultType, VariableR
 use crate::error::{ErrorKind, ExprError};
 use crate::vm::VariableValues;
 
-/// Resolves a units argument (`internalUnits`, `DefaultDistance`, a unit string, empty for
-/// unitless, `Text` for a text result) to the expected result.
+/// Resolves a units argument (the internal-units sentinel, the default-distance sentinel,
+/// a unit string, empty for unitless, `Text` for a text result) to the expected result.
 ///
 /// # Errors
 /// [`ErrorKind::BadUnitString`] when the string is not a unit.
@@ -42,7 +42,8 @@ fn compile_for<S: VariableResolver + ?Sized>(
     Expression::compile(expression, &opts, scope)
 }
 
-/// Evaluates an expression to a value in internal units (`evaluateExpression`). A bare number
+/// Evaluates an expression to a value in internal units (the reference's evaluation entry).
+/// A bare number
 /// is read in `units` (`"1"` with `"mm"` gives 0.1); `"1cm + 1in"` gives 3.54.
 ///
 /// # Errors
@@ -61,7 +62,8 @@ pub fn evaluate_expression<S: VariableResolver + VariableValues + ?Sized>(
     e.evaluate(scope)
 }
 
-/// Whether the expression evaluates and its dimension matches `units` (`isValidExpression`).
+/// Whether the expression evaluates and its dimension matches `units` (the reference's
+/// validity check).
 #[must_use]
 pub fn is_valid_expression<S: VariableResolver + VariableValues + ?Sized>(
     expression: &str,
@@ -72,7 +74,8 @@ pub fn is_valid_expression<S: VariableResolver + VariableValues + ?Sized>(
     evaluate_expression(expression, units, context, scope).is_ok()
 }
 
-/// The canonical text of an expression (`standardizeExpression`): spacing normalized, unit
+/// The canonical text of an expression (the units-manager standardization entry): spacing
+/// normalized, unit
 /// names written as abbreviations, numbers re-printed with 7 decimals and trailing zeros
 /// hidden, and the implicit unit appended to bare numbers.
 ///
@@ -96,7 +99,8 @@ pub fn standardize_expression<S: VariableResolver + VariableValues + ?Sized>(
 }
 
 /// The API error code of a failed [`standardize_expression`] call: 3 (a bad API call) for
-/// empty text, 6 (`ExpressionError`) for every other failure, blank text included (blank text
+/// empty text, 6 (the reference's expression-error class) for every other failure, blank text
+/// included (blank text
 /// reaches the parser, which fails on it).
 #[must_use]
 pub fn standardize_error_code(expression: &str, error: &ExprError) -> i32 {

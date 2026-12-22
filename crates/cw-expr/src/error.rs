@@ -119,8 +119,8 @@ impl ExprError {
         }
     }
 
-    /// The API error code a failed `evaluateExpression`, `isValidExpression` or
-    /// `standardizeExpression` reports with this error (`ExpressionError`, 6).
+    /// The API error code a failed evaluation, validity check or standardization reports
+    /// with this error (the reference's expression-error class, 6).
     #[must_use]
     pub const fn api_code(&self) -> i32 {
         cw_units::EXPRESSION_ERROR_CODE
@@ -139,13 +139,11 @@ impl fmt::Display for ExprError {
 
 impl std::error::Error for ExprError {}
 
-/// Error code of a cyclic parameter reference reported by a parameter setter
-/// (`CyclicParameterReferenceError`).
+/// Error code of a cyclic parameter reference reported by a parameter setter.
 pub const CYCLIC_PARAMETER_REFERENCE_ERROR: i32 = 200;
 
-/// Error code of a parameter deletion refused because other parameters reference it
-/// (`ParameterReferencedByOtherParameterError`).
+/// Error code of a parameter deletion refused because other parameters reference it.
 pub const PARAMETER_REFERENCED_BY_OTHER_PARAMETER_ERROR: i32 = 200;
 
-/// Error code `standardizeExpression` reports for a null or empty expression (a bad API call).
+/// Error code the standardization entry reports for a null or empty expression (a bad API call).
 pub const STANDARDIZE_EMPTY_ERROR_CODE: i32 = 3;

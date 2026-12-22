@@ -1,4 +1,5 @@
-//! Canonical expression text (`standardizeExpression`), equations and formatted values.
+//! Canonical expression text (the units-manager standardization entry), equations and
+//! formatted values.
 
 use core::fmt::Write as _;
 
