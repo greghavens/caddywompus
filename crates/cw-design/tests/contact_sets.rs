@@ -11,7 +11,9 @@ fn code<T: std::fmt::Debug>(r: DesignResult<T>) -> i32 {
 
 fn occurrence(d: &mut Design, x: f64) -> OccurrencePath {
     let r = d.root_component_key();
-    d.add_new_component(r, translation(x, 0.0, 0.0)).unwrap().into()
+    d.add_new_component(r, translation(x, 0.0, 0.0))
+        .unwrap()
+        .into()
 }
 
 #[test]
@@ -20,12 +22,21 @@ fn contact_sets_need_two_occurrence_paths_and_number_their_names() {
     let a = occurrence(&mut d, 0.0);
     let b = occurrence(&mut d, 5.0);
     assert_eq!(code(d.add_contact_set(&[])), 3);
-    assert_eq!(code(d.add_contact_set(&[ContactMember::Occurrence(a.clone())])), 3);
+    assert_eq!(
+        code(d.add_contact_set(&[ContactMember::Occurrence(a.clone())])),
+        3
+    );
     let s1 = d
-        .add_contact_set(&[ContactMember::Occurrence(a.clone()), ContactMember::Occurrence(b.clone())])
+        .add_contact_set(&[
+            ContactMember::Occurrence(a.clone()),
+            ContactMember::Occurrence(b.clone()),
+        ])
         .unwrap();
     let s2 = d
-        .add_contact_set(&[ContactMember::Occurrence(b.clone()), ContactMember::Occurrence(a.clone())])
+        .add_contact_set(&[
+            ContactMember::Occurrence(b.clone()),
+            ContactMember::Occurrence(a.clone()),
+        ])
         .unwrap();
     assert_eq!(d.contact_set_name(s1).unwrap(), "ContactSet1");
     assert_eq!(d.contact_set_name(s2).unwrap(), "ContactSet2");
@@ -46,7 +57,8 @@ fn contact_sets_need_two_occurrence_paths_and_number_their_names() {
 fn root_bodies_count_as_one_member() {
     let mut d = Design::new_parametric();
     for _ in 0..2 {
-        d.add_feature(FeatureClass::Box, &["1 cm", "1 cm", "1 cm"]).unwrap();
+        d.add_feature(FeatureClass::Box, &["1 cm", "1 cm", "1 cm"])
+            .unwrap();
     }
     let bodies = d.component_bodies(d.root_component_key()).unwrap();
     assert_eq!(bodies.len(), 2);
