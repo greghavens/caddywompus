@@ -44,6 +44,7 @@ pub mod header;
 pub mod read;
 pub mod record;
 pub mod token;
+pub mod typed;
 pub mod write;
 
 pub use error::{ErrorKind, Result, SabError};
@@ -52,4 +53,5 @@ pub use header::{HISTORY_FLAG, Header};
 pub use read::Tokenizer;
 pub use record::{Item, Items, Marker, Record, RecordIndex, SabFile, Section, StreamEnd, TypeName};
 pub use token::{Str, StrForm, Token};
+pub use typed::TypedReader;
 pub use write::{Writer, encode_token};

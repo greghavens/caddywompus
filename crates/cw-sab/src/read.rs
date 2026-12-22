@@ -124,6 +124,31 @@ impl<'a> Tokenizer<'a> {
         }))
     }
 
+    /// Moves past `n` bytes the caller has looked at.
+    pub(crate) const fn advance(&mut self, n: usize) {
+        self.pos += n;
+    }
+
+    /// The next `len` bytes.
+    pub(crate) fn take_bytes(&mut self, len: usize) -> Result<&'a [u8]> {
+        self.take(len)
+    }
+
+    /// One byte.
+    pub(crate) fn take_u8(&mut self) -> Result<u8> {
+        self.u8()
+    }
+
+    /// A signed 2-byte value in the stream's byte order.
+    pub(crate) fn take_i16(&mut self) -> Result<i16> {
+        self.u16().map(u16::cast_signed)
+    }
+
+    /// A double in the stream's byte order, unchecked.
+    pub(crate) fn take_f64(&mut self) -> Result<f64> {
+        self.f64()
+    }
+
     #[inline]
     fn f64x2(&mut self) -> Result<[f64; 2]> {
         Ok([self.finite()?, self.finite()?])
