@@ -15,11 +15,15 @@
 //!   first: code 3 unless the timeline marker sits at or before the
 //!   feature (`isRolledBack`; adjacency not tested), and code 3 when that
 //!   feature is suppressed;
-//! - reading the *selection* properties also requires the marker position
-//!   (UNCERTAIN-79 resolved): `mesh` on Reduce, Remesh, Repair,
-//!   ReverseNormal, Separate, Shell and Smooth; `inputFaceGroups` on
-//!   CombineFaceGroups; `inputBodies` on Tessellate. All other getters make no
-//!   marker check;
+//! - no getter makes a marker check: the selection properties (`mesh`,
+//!   `inputFaceGroups`, `inputBodies`) and every other value read back from
+//!   any marker position, suppressed or not;
+//! - each collection holds one record per feature: `add` returns that record
+//!   (not a copy), and `item`, `item_mut` and `itemByName` reach the same
+//!   one, so an edit is visible through every path;
+//! - Reverse Normal applies its operation: the selected body, or the
+//!   selected face groups of their body, is reversed (winding, derived
+//!   normals and display mesh) before `add` returns, in both design modes;
 //! - `ValueInput` properties start **unset**: their setters reject only null
 //!   (code 3) with no range check, and their getters fail with an internal
 //!   error (code 2) when unset — except `MeshConvertFeatureInput.numberOfFaces`,
@@ -662,8 +666,7 @@ impl MeshCombineFeatureInput {
 ///
 /// Every setter calls the §8.1 item 6 marker gate first. `targetBody` and
 /// `toolBodies` are rw; `isNewComponent` is **read-only** on the feature.
-/// `targetBody`/`toolBodies` are not in the UNCERTAIN-79 selection list, so
-/// their getters make no marker check.
+/// Like every getter, theirs make no marker check.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshCombineFeature {
     timeline: Arc<MeshTimeline>,
@@ -835,6 +838,13 @@ impl MeshCombineFeatures {
         self.entries.get(index)
     }
 
+    /// The feature at `index` for editing, or `None`. This is the same record
+    /// [`item`](Self::item), `item_by_name` and the value `add` returned refer
+    /// to, so an edit made through any of them is seen by all.
+    pub fn item_mut(&mut self, index: usize) -> Option<&mut MeshCombineFeature> {
+        self.entries.get_mut(index)
+    }
+
     /// The feature with the given timeline name, or `None` (§8.1 item 4).
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<&MeshCombineFeature> {
@@ -865,7 +875,7 @@ impl MeshCombineFeatures {
     pub fn add(
         &mut self,
         input: Option<MeshCombineFeatureInput>,
-    ) -> Result<Option<MeshCombineFeature>, MeshError> {
+    ) -> Result<Option<&mut MeshCombineFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
@@ -873,9 +883,9 @@ impl MeshCombineFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshCombine{}", self.entries.len() + 1));
-        let feature = MeshCombineFeature::from_input(&self.timeline, index, &input);
-        self.entries.push(feature.clone());
-        Ok(Some(feature))
+        self.entries
+            .push(MeshCombineFeature::from_input(&self.timeline, index, &input));
+        Ok(self.entries.last_mut())
     }
 }
 
@@ -943,9 +953,9 @@ impl MeshCombineFaceGroupsFeatureInput {
 
 /// The existing `MeshCombineFaceGroupsFeature` (§8.3). `mesh` is a
 /// **read-only** Base giving the implied body (the single body the input
-/// face groups belong to); `inputFaceGroups` can be read and set — reading is
-/// marker-gated (UNCERTAIN-79), setting requires roll-to-before like every
-/// setter.
+/// face groups belong to); `inputFaceGroups` can be read from any marker
+/// position and set only with the marker at or before the feature, like
+/// every setter.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshCombineFaceGroupsFeature {
     timeline: Arc<MeshTimeline>,
@@ -975,17 +985,18 @@ impl MeshCombineFaceGroupsFeature {
         self.index
     }
 
-    /// `mesh` (read-only): the implied body. Not marker-gated (only
-    /// `inputFaceGroups` is in the UNCERTAIN-79 list).
+    /// `mesh` (read-only): the implied body. No marker check.
     #[must_use]
     pub fn mesh(&self) -> &MeshBody {
         &self.mesh
     }
 
-    /// `inputFaceGroups` (rw getter): marker-gated per UNCERTAIN-79.
-    pub fn input_face_groups(&self) -> Result<&[FaceGroup], MeshError> {
-        check_feature_edit(&self.timeline, self.index)?;
-        Ok(&self.input_face_groups)
+    /// `inputFaceGroups` (rw getter): the stored value, readable from any
+    /// marker position and whether or not the feature is suppressed
+    /// (§8.1 item 6: getters make no marker check; only the setter is gated).
+    #[must_use]
+    pub fn input_face_groups(&self) -> &[FaceGroup] {
+        &self.input_face_groups
     }
 
     /// `inputFaceGroups` setter (gated); empty is code 3.
@@ -1054,6 +1065,13 @@ impl MeshCombineFaceGroupsFeatures {
         self.entries.get(index)
     }
 
+    /// The feature at `index` for editing, or `None`. This is the same record
+    /// [`item`](Self::item), `item_by_name` and the value `add` returned refer
+    /// to, so an edit made through any of them is seen by all.
+    pub fn item_mut(&mut self, index: usize) -> Option<&mut MeshCombineFaceGroupsFeature> {
+        self.entries.get_mut(index)
+    }
+
     /// The feature with the given timeline name, or `None`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<&MeshCombineFaceGroupsFeature> {
@@ -1082,7 +1100,7 @@ impl MeshCombineFaceGroupsFeatures {
     pub fn add(
         &mut self,
         input: Option<MeshCombineFaceGroupsFeatureInput>,
-    ) -> Result<Option<MeshCombineFaceGroupsFeature>, MeshError> {
+    ) -> Result<Option<&mut MeshCombineFaceGroupsFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
@@ -1090,9 +1108,9 @@ impl MeshCombineFaceGroupsFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshCombineFaceGroups{}", self.entries.len() + 1));
-        let feature = MeshCombineFaceGroupsFeature::from_input(&self.timeline, index, &input);
-        self.entries.push(feature.clone());
-        Ok(Some(feature))
+        self.entries
+            .push(MeshCombineFaceGroupsFeature::from_input(&self.timeline, index, &input));
+        Ok(self.entries.last_mut())
     }
 }
 
@@ -1447,6 +1465,13 @@ impl MeshConvertFeatures {
         self.entries.get(index)
     }
 
+    /// The feature at `index` for editing, or `None`. This is the same record
+    /// [`item`](Self::item), `item_by_name` and the value `add` returned refer
+    /// to, so an edit made through any of them is seen by all.
+    pub fn item_mut(&mut self, index: usize) -> Option<&mut MeshConvertFeature> {
+        self.entries.get_mut(index)
+    }
+
     /// The feature with the given timeline name, or `None`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<&MeshConvertFeature> {
@@ -1473,7 +1498,7 @@ impl MeshConvertFeatures {
     pub fn add(
         &mut self,
         input: Option<MeshConvertFeatureInput>,
-    ) -> Result<Option<MeshConvertFeature>, MeshError> {
+    ) -> Result<Option<&mut MeshConvertFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
@@ -1481,9 +1506,9 @@ impl MeshConvertFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshConvert{}", self.entries.len() + 1));
-        let feature = MeshConvertFeature::from_input(&self.timeline, index, &input);
-        self.entries.push(feature.clone());
-        Ok(Some(feature))
+        self.entries
+            .push(MeshConvertFeature::from_input(&self.timeline, index, &input));
+        Ok(self.entries.last_mut())
     }
 }
 
@@ -1639,8 +1664,7 @@ impl MeshGenerateFaceGroupsFeature {
         self.index
     }
 
-    /// `mesh` (rw getter). Not marker-gated (GenerateFaceGroups is not in the
-    /// UNCERTAIN-79 list).
+    /// `mesh` (rw getter). No marker check.
     #[must_use]
     pub fn mesh(&self) -> &MeshBody {
         &self.mesh
@@ -1743,6 +1767,13 @@ impl MeshGenerateFaceGroupsFeatures {
         self.entries.get(index)
     }
 
+    /// The feature at `index` for editing, or `None`. This is the same record
+    /// [`item`](Self::item), `item_by_name` and the value `add` returned refer
+    /// to, so an edit made through any of them is seen by all.
+    pub fn item_mut(&mut self, index: usize) -> Option<&mut MeshGenerateFaceGroupsFeature> {
+        self.entries.get_mut(index)
+    }
+
     /// The feature with the given timeline name, or `None`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<&MeshGenerateFaceGroupsFeature> {
@@ -1767,7 +1798,7 @@ impl MeshGenerateFaceGroupsFeatures {
     pub fn add(
         &mut self,
         input: Option<MeshGenerateFaceGroupsFeatureInput>,
-    ) -> Result<Option<MeshGenerateFaceGroupsFeature>, MeshError> {
+    ) -> Result<Option<&mut MeshGenerateFaceGroupsFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
@@ -1775,9 +1806,9 @@ impl MeshGenerateFaceGroupsFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshGenerateFaceGroups{}", self.entries.len() + 1));
-        let feature = MeshGenerateFaceGroupsFeature::from_input(&self.timeline, index, &input);
-        self.entries.push(feature.clone());
-        Ok(Some(feature))
+        self.entries
+            .push(MeshGenerateFaceGroupsFeature::from_input(&self.timeline, index, &input));
+        Ok(self.entries.last_mut())
     }
 }
 
@@ -1914,8 +1945,7 @@ impl MeshPlaneCutFeature {
         self.index
     }
 
-    /// `mesh` (rw getter). Not marker-gated (PlaneCut is not in the
-    /// UNCERTAIN-79 list).
+    /// `mesh` (rw getter). No marker check.
     #[must_use]
     pub fn mesh(&self) -> &MeshBody {
         &self.mesh
@@ -2022,6 +2052,13 @@ impl MeshPlaneCutFeatures {
         self.entries.get(index)
     }
 
+    /// The feature at `index` for editing, or `None`. This is the same record
+    /// [`item`](Self::item), `item_by_name` and the value `add` returned refer
+    /// to, so an edit made through any of them is seen by all.
+    pub fn item_mut(&mut self, index: usize) -> Option<&mut MeshPlaneCutFeature> {
+        self.entries.get_mut(index)
+    }
+
     /// The feature with the given timeline name, or `None`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<&MeshPlaneCutFeature> {
@@ -2048,7 +2085,7 @@ impl MeshPlaneCutFeatures {
     pub fn add(
         &mut self,
         input: Option<MeshPlaneCutFeatureInput>,
-    ) -> Result<Option<MeshPlaneCutFeature>, MeshError> {
+    ) -> Result<Option<&mut MeshPlaneCutFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
@@ -2056,9 +2093,9 @@ impl MeshPlaneCutFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshPlaneCut{}", self.entries.len() + 1));
-        let feature = MeshPlaneCutFeature::from_input(&self.timeline, index, &input);
-        self.entries.push(feature.clone());
-        Ok(Some(feature))
+        self.entries
+            .push(MeshPlaneCutFeature::from_input(&self.timeline, index, &input));
+        Ok(self.entries.last_mut())
     }
 }
 
@@ -2184,8 +2221,8 @@ impl MeshReduceFeatureInput {
     }
 }
 
-/// The existing `MeshReduceFeature` (§8.7). rw: `mesh` (marker-gated getter,
-/// UNCERTAIN-79), method type, target type; ro: the three quantities as
+/// The existing `MeshReduceFeature` (§8.7). rw: `mesh` (getter readable from
+/// any marker position), method type, target type; ro: the three quantities as
 /// `ModelParameter`s named `maxdev`, `proportion` and `facecount` (`None`
 /// when the input left them unset).
 #[derive(Clone, Debug, PartialEq)]
@@ -2232,11 +2269,12 @@ impl MeshReduceFeature {
         self.index
     }
 
-    /// `mesh` (rw getter): marker-gated per UNCERTAIN-79 (reading the mesh
-    /// needs the marker before the feature).
-    pub fn mesh(&self) -> Result<&MeshBody, MeshError> {
-        check_feature_edit(&self.timeline, self.index)?;
-        Ok(&self.mesh)
+    /// `mesh` (rw getter): the stored value, readable from any
+    /// marker position and whether or not the feature is suppressed
+    /// (§8.1 item 6: getters make no marker check; only the setter is gated).
+    #[must_use]
+    pub fn mesh(&self) -> &MeshBody {
+        &self.mesh
     }
 
     /// `mesh` setter (gated).
@@ -2345,6 +2383,13 @@ impl MeshReduceFeatures {
         self.entries.get(index)
     }
 
+    /// The feature at `index` for editing, or `None`. This is the same record
+    /// [`item`](Self::item), `item_by_name` and the value `add` returned refer
+    /// to, so an edit made through any of them is seen by all.
+    pub fn item_mut(&mut self, index: usize) -> Option<&mut MeshReduceFeature> {
+        self.entries.get_mut(index)
+    }
+
     /// The feature with the given timeline name, or `None`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<&MeshReduceFeature> {
@@ -2369,7 +2414,7 @@ impl MeshReduceFeatures {
     pub fn add(
         &mut self,
         input: Option<MeshReduceFeatureInput>,
-    ) -> Result<Option<MeshReduceFeature>, MeshError> {
+    ) -> Result<Option<&mut MeshReduceFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
@@ -2377,9 +2422,9 @@ impl MeshReduceFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshReduce{}", self.entries.len() + 1));
-        let feature = MeshReduceFeature::from_input(&self.timeline, index, &input);
-        self.entries.push(feature.clone());
-        Ok(Some(feature))
+        self.entries
+            .push(MeshReduceFeature::from_input(&self.timeline, index, &input));
+        Ok(self.entries.last_mut())
     }
 }
 
@@ -2530,8 +2575,8 @@ impl MeshRemeshFeatureInput {
     }
 }
 
-/// The existing `MeshRemeshFeature` (§8.8). rw: `mesh` (marker-gated getter,
-/// UNCERTAIN-79), method type, target type, the two preserve flags; ro:
+/// The existing `MeshRemeshFeature` (§8.8). rw: `mesh` (getter readable from
+/// any marker position), method type, target type, the two preserve flags; ro:
 /// `density`, `shapePreservation` and `edgeLength` as `ModelParameter`s.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshRemeshFeature {
@@ -2579,10 +2624,12 @@ impl MeshRemeshFeature {
         self.index
     }
 
-    /// `mesh` (rw getter): marker-gated per UNCERTAIN-79.
-    pub fn mesh(&self) -> Result<&MeshBody, MeshError> {
-        check_feature_edit(&self.timeline, self.index)?;
-        Ok(&self.mesh)
+    /// `mesh` (rw getter): the stored value, readable from any
+    /// marker position and whether or not the feature is suppressed
+    /// (§8.1 item 6: getters make no marker check; only the setter is gated).
+    #[must_use]
+    pub fn mesh(&self) -> &MeshBody {
+        &self.mesh
     }
 
     /// `mesh` setter (gated).
@@ -2717,6 +2764,13 @@ impl MeshRemeshFeatures {
         self.entries.get(index)
     }
 
+    /// The feature at `index` for editing, or `None`. This is the same record
+    /// [`item`](Self::item), `item_by_name` and the value `add` returned refer
+    /// to, so an edit made through any of them is seen by all.
+    pub fn item_mut(&mut self, index: usize) -> Option<&mut MeshRemeshFeature> {
+        self.entries.get_mut(index)
+    }
+
     /// The feature with the given timeline name, or `None`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<&MeshRemeshFeature> {
@@ -2741,7 +2795,7 @@ impl MeshRemeshFeatures {
     pub fn add(
         &mut self,
         input: Option<MeshRemeshFeatureInput>,
-    ) -> Result<Option<MeshRemeshFeature>, MeshError> {
+    ) -> Result<Option<&mut MeshRemeshFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
@@ -2749,9 +2803,9 @@ impl MeshRemeshFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshRemesh{}", self.entries.len() + 1));
-        let feature = MeshRemeshFeature::from_input(&self.timeline, index, &input);
-        self.entries.push(feature.clone());
-        Ok(Some(feature))
+        self.entries
+            .push(MeshRemeshFeature::from_input(&self.timeline, index, &input));
+        Ok(self.entries.last_mut())
     }
 }
 
@@ -2836,7 +2890,7 @@ impl MeshRemoveFeature {
         self.index
     }
 
-    /// `inputBodies` (**read-only** on the feature, §8.16). Not marker-gated.
+    /// `inputBodies` (**read-only** on the feature, §8.16). No marker check.
     #[must_use]
     pub fn input_bodies(&self) -> &[MeshBody] {
         &self.input_bodies
@@ -2931,24 +2985,23 @@ impl MeshRemoveFeatures {
     pub fn add(
         &mut self,
         input: Option<MeshRemoveFeatureInput>,
-    ) -> Result<Vec<MeshRemoveFeature>, MeshError> {
+    ) -> Result<&[MeshRemoveFeature], MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
             // UNCERTAIN-38 (narrowed): the direct-modeling behaviour of the
             // execute helper is not confirmed; modelled as no features.
-            return Ok(Vec::new());
+            return Ok(&[]);
         }
         let base = self.entries.len();
-        let mut produced = Vec::with_capacity(input.input_bodies.len());
-        for (i, _) in input.input_bodies.iter().enumerate() {
+        for i in 0..input.input_bodies.len() {
             let index = self
                 .timeline
                 .push_feature(format!("MeshRemove{}", base + i + 1));
-            let feature = MeshRemoveFeature::from_input(&self.timeline, index, &input);
-            self.entries.push(feature.clone());
-            produced.push(feature);
+            self.entries
+                .push(MeshRemoveFeature::from_input(&self.timeline, index, &input));
         }
-        Ok(produced)
+        // The features just added, as stored in the collection.
+        Ok(&self.entries[base..])
     }
 }
 
@@ -3056,8 +3109,8 @@ impl MeshRepairFeatureInput {
     }
 }
 
-/// The existing `MeshRepairFeature` (§8.9). rw: `mesh` (marker-gated getter,
-/// UNCERTAIN-79), repair type, rebuild type; ro: `density` and `offset` as
+/// The existing `MeshRepairFeature` (§8.9). rw: `mesh` (getter readable from
+/// any marker position), repair type, rebuild type; ro: `density` and `offset` as
 /// `ModelParameter`s.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshRepairFeature {
@@ -3097,10 +3150,12 @@ impl MeshRepairFeature {
         self.index
     }
 
-    /// `mesh` (rw getter): marker-gated per UNCERTAIN-79.
-    pub fn mesh(&self) -> Result<&MeshBody, MeshError> {
-        check_feature_edit(&self.timeline, self.index)?;
-        Ok(&self.mesh)
+    /// `mesh` (rw getter): the stored value, readable from any
+    /// marker position and whether or not the feature is suppressed
+    /// (§8.1 item 6: getters make no marker check; only the setter is gated).
+    #[must_use]
+    pub fn mesh(&self) -> &MeshBody {
+        &self.mesh
     }
 
     /// `mesh` setter (gated).
@@ -3203,6 +3258,13 @@ impl MeshRepairFeatures {
         self.entries.get(index)
     }
 
+    /// The feature at `index` for editing, or `None`. This is the same record
+    /// [`item`](Self::item), `item_by_name` and the value `add` returned refer
+    /// to, so an edit made through any of them is seen by all.
+    pub fn item_mut(&mut self, index: usize) -> Option<&mut MeshRepairFeature> {
+        self.entries.get_mut(index)
+    }
+
     /// The feature with the given timeline name, or `None`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<&MeshRepairFeature> {
@@ -3227,7 +3289,7 @@ impl MeshRepairFeatures {
     pub fn add(
         &mut self,
         input: Option<MeshRepairFeatureInput>,
-    ) -> Result<Option<MeshRepairFeature>, MeshError> {
+    ) -> Result<Option<&mut MeshRepairFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
@@ -3235,9 +3297,9 @@ impl MeshRepairFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshRepair{}", self.entries.len() + 1));
-        let feature = MeshRepairFeature::from_input(&self.timeline, index, &input);
-        self.entries.push(feature.clone());
-        Ok(Some(feature))
+        self.entries
+            .push(MeshRepairFeature::from_input(&self.timeline, index, &input));
+        Ok(self.entries.last_mut())
     }
 }
 
@@ -3293,8 +3355,45 @@ impl MeshReverseNormalFeatureInput {
     }
 }
 
-/// The existing `MeshReverseNormalFeature` (§8.10). `mesh` is rw — the getter
-/// is marker-gated per UNCERTAIN-79. No other members.
+/// Applies Reverse Normal (§8.10) to a selection: a whole body has every face
+/// reversed; a face-group selection has the triangles of the selected groups
+/// reversed in their parent body, and every selected group then refers to
+/// that reversed body. The winding, the derived normals and the display mesh
+/// all change together ([`MeshBody::edit_mesh`]).
+fn reverse_selection(selection: &mut MeshSelection) {
+    match selection {
+        MeshSelection::Body(body) => {
+            body.edit_mesh(|mesh| {
+                mesh.reverse_all_faces();
+            });
+        }
+        MeshSelection::FaceGroups(groups) => {
+            // The temp ids selected on each group's own body, collected before
+            // any body changes.
+            let ids: Vec<Vec<i32>> = groups
+                .iter()
+                .map(|group| {
+                    groups
+                        .iter()
+                        .filter(|other| other.parent_body == group.parent_body)
+                        .map(|other| other.temp_id)
+                        .collect()
+                })
+                .collect();
+            for (group, ids) in groups.iter_mut().zip(ids) {
+                group.parent_body.edit_mesh(|mesh| {
+                    mesh.reverse_triangles_in_groups(&ids);
+                });
+            }
+        }
+    }
+}
+
+/// The existing `MeshReverseNormalFeature` (§8.10). `mesh` is rw; its getter
+/// is readable from any marker position. No other members.
+///
+/// The stored `mesh` is the selection as the feature left it: its body (or
+/// the parent body of its face groups) already reversed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshReverseNormalFeature {
     timeline: Arc<MeshTimeline>,
@@ -3308,10 +3407,12 @@ impl MeshReverseNormalFeature {
         index: usize,
         input: &MeshReverseNormalFeatureInput,
     ) -> Self {
+        let mut mesh = input.mesh.clone();
+        reverse_selection(&mut mesh);
         Self {
             timeline: Arc::clone(timeline),
             index,
-            mesh: input.mesh.clone(),
+            mesh,
         }
     }
 
@@ -3321,13 +3422,16 @@ impl MeshReverseNormalFeature {
         self.index
     }
 
-    /// `mesh` (rw getter): marker-gated per UNCERTAIN-79.
-    pub fn mesh(&self) -> Result<&MeshSelection, MeshError> {
-        check_feature_edit(&self.timeline, self.index)?;
-        Ok(&self.mesh)
+    /// `mesh` (rw getter): the stored value, readable from any
+    /// marker position and whether or not the feature is suppressed
+    /// (§8.1 item 6: getters make no marker check; only the setter is gated).
+    #[must_use]
+    pub fn mesh(&self) -> &MeshSelection {
+        &self.mesh
     }
 
-    /// `mesh` setter (gated); an empty face-group list is code 3.
+    /// `mesh` setter (gated); an empty face-group list is code 3. The feature
+    /// recomputes on the new selection, so the stored selection is reversed.
     pub fn set_mesh(&mut self, value: MeshSelection) -> Result<(), MeshError> {
         check_feature_edit(&self.timeline, self.index)?;
         if let Some(groups) = value.face_groups()
@@ -3335,6 +3439,8 @@ impl MeshReverseNormalFeature {
         {
             return Err(MeshError::validation("mesh"));
         }
+        let mut value = value;
+        reverse_selection(&mut value);
         self.mesh = value;
         Ok(())
     }
@@ -3346,6 +3452,8 @@ pub struct MeshReverseNormalFeatures {
     design_mode: DesignMode,
     timeline: Arc<MeshTimeline>,
     entries: Vec<MeshReverseNormalFeature>,
+    /// The selections the direct-mode adds reversed, in call order.
+    direct_results: Vec<MeshSelection>,
 }
 
 impl MeshReverseNormalFeatures {
@@ -3356,6 +3464,7 @@ impl MeshReverseNormalFeatures {
             design_mode,
             timeline: Arc::new(MeshTimeline::new()),
             entries: Vec::new(),
+            direct_results: Vec::new(),
         }
     }
 
@@ -3394,6 +3503,13 @@ impl MeshReverseNormalFeatures {
         self.entries.get(index)
     }
 
+    /// The feature at `index` for editing, or `None`. This is the same record
+    /// [`item`](Self::item), `item_by_name` and the value `add` returned refer
+    /// to, so an edit made through any of them is seen by all.
+    pub fn item_mut(&mut self, index: usize) -> Option<&mut MeshReverseNormalFeature> {
+        self.entries.get_mut(index)
+    }
+
     /// The feature with the given timeline name, or `None`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<&MeshReverseNormalFeature> {
@@ -3403,6 +3519,15 @@ impl MeshReverseNormalFeatures {
                 .as_deref()
                 .is_some_and(|n| n == name)
         })
+    }
+
+    /// The selections reversed by direct-mode adds, in call order: each one's
+    /// body (or the parent body of its face groups) as the operation left it.
+    /// `add` returns null in a direct-modeling design, so this is where the
+    /// result is read.
+    #[must_use]
+    pub fn direct_results(&self) -> &[MeshSelection] {
+        &self.direct_results
     }
 
     /// §8.10 `createInput(mesh)`: `mesh` is a body or a face-group
@@ -3424,17 +3549,22 @@ impl MeshReverseNormalFeatures {
     pub fn add(
         &mut self,
         input: Option<MeshReverseNormalFeatureInput>,
-    ) -> Result<Option<MeshReverseNormalFeature>, MeshError> {
+    ) -> Result<Option<&mut MeshReverseNormalFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
+            // The operation is applied to the selection's body even though
+            // nothing is returned (§8.1 item 3).
+            let mut selection = input.mesh;
+            reverse_selection(&mut selection);
+            self.direct_results.push(selection);
             return Ok(None);
         }
         let index = self
             .timeline
             .push_feature(format!("MeshReverseNormal{}", self.entries.len() + 1));
-        let feature = MeshReverseNormalFeature::from_input(&self.timeline, index, &input);
-        self.entries.push(feature.clone());
-        Ok(Some(feature))
+        self.entries
+            .push(MeshReverseNormalFeature::from_input(&self.timeline, index, &input));
+        Ok(self.entries.last_mut())
     }
 }
 
@@ -3523,8 +3653,8 @@ impl MeshSeparateFeatureInput {
     }
 }
 
-/// The existing `MeshSeparateFeature` (§8.12). rw: `mesh` (marker-gated
-/// getter, UNCERTAIN-79), separate type, `isKeepBody`, `isMultipleBodies`.
+/// The existing `MeshSeparateFeature` (§8.12). rw: `mesh` (getter readable from
+/// any marker position), separate type, `isKeepBody`, `isMultipleBodies`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshSeparateFeature {
     timeline: Arc<MeshTimeline>,
@@ -3557,10 +3687,12 @@ impl MeshSeparateFeature {
         self.index
     }
 
-    /// `mesh` (rw getter): marker-gated per UNCERTAIN-79.
-    pub fn mesh(&self) -> Result<&MeshSelection, MeshError> {
-        check_feature_edit(&self.timeline, self.index)?;
-        Ok(&self.mesh)
+    /// `mesh` (rw getter): the stored value, readable from any
+    /// marker position and whether or not the feature is suppressed
+    /// (§8.1 item 6: getters make no marker check; only the setter is gated).
+    #[must_use]
+    pub fn mesh(&self) -> &MeshSelection {
+        &self.mesh
     }
 
     /// `mesh` setter (gated); an empty face-group list is code 3.
@@ -3669,6 +3801,13 @@ impl MeshSeparateFeatures {
         self.entries.get(index)
     }
 
+    /// The feature at `index` for editing, or `None`. This is the same record
+    /// [`item`](Self::item), `item_by_name` and the value `add` returned refer
+    /// to, so an edit made through any of them is seen by all.
+    pub fn item_mut(&mut self, index: usize) -> Option<&mut MeshSeparateFeature> {
+        self.entries.get_mut(index)
+    }
+
     /// The feature with the given timeline name, or `None`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<&MeshSeparateFeature> {
@@ -3699,7 +3838,7 @@ impl MeshSeparateFeatures {
     pub fn add(
         &mut self,
         input: Option<MeshSeparateFeatureInput>,
-    ) -> Result<Option<MeshSeparateFeature>, MeshError> {
+    ) -> Result<Option<&mut MeshSeparateFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
@@ -3707,9 +3846,9 @@ impl MeshSeparateFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshSeparate{}", self.entries.len() + 1));
-        let feature = MeshSeparateFeature::from_input(&self.timeline, index, &input);
-        self.entries.push(feature.clone());
-        Ok(Some(feature))
+        self.entries
+            .push(MeshSeparateFeature::from_input(&self.timeline, index, &input));
+        Ok(self.entries.last_mut())
     }
 }
 
@@ -3771,8 +3910,8 @@ impl MeshShellFeatureInput {
     }
 }
 
-/// The existing `MeshShellFeature` (§8.13). rw: `mesh` (marker-gated getter,
-/// UNCERTAIN-79); ro: `thickness` as a `ModelParameter`.
+/// The existing `MeshShellFeature` (§8.13). rw: `mesh` (getter readable from
+/// any marker position); ro: `thickness` as a `ModelParameter`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshShellFeature {
     timeline: Arc<MeshTimeline>,
@@ -3803,10 +3942,12 @@ impl MeshShellFeature {
         self.index
     }
 
-    /// `mesh` (rw getter): marker-gated per UNCERTAIN-79.
-    pub fn mesh(&self) -> Result<&MeshBody, MeshError> {
-        check_feature_edit(&self.timeline, self.index)?;
-        Ok(&self.mesh)
+    /// `mesh` (rw getter): the stored value, readable from any
+    /// marker position and whether or not the feature is suppressed
+    /// (§8.1 item 6: getters make no marker check; only the setter is gated).
+    #[must_use]
+    pub fn mesh(&self) -> &MeshBody {
+        &self.mesh
     }
 
     /// `mesh` setter (gated).
@@ -3877,6 +4018,13 @@ impl MeshShellFeatures {
         self.entries.get(index)
     }
 
+    /// The feature at `index` for editing, or `None`. This is the same record
+    /// [`item`](Self::item), `item_by_name` and the value `add` returned refer
+    /// to, so an edit made through any of them is seen by all.
+    pub fn item_mut(&mut self, index: usize) -> Option<&mut MeshShellFeature> {
+        self.entries.get_mut(index)
+    }
+
     /// The feature with the given timeline name, or `None`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<&MeshShellFeature> {
@@ -3898,7 +4046,7 @@ impl MeshShellFeatures {
     pub fn add(
         &mut self,
         input: Option<MeshShellFeatureInput>,
-    ) -> Result<Option<MeshShellFeature>, MeshError> {
+    ) -> Result<Option<&mut MeshShellFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
@@ -3906,9 +4054,9 @@ impl MeshShellFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshShell{}", self.entries.len() + 1));
-        let feature = MeshShellFeature::from_input(&self.timeline, index, &input);
-        self.entries.push(feature.clone());
-        Ok(Some(feature))
+        self.entries
+            .push(MeshShellFeature::from_input(&self.timeline, index, &input));
+        Ok(self.entries.last_mut())
     }
 }
 
@@ -3968,8 +4116,8 @@ impl MeshSmoothFeatureInput {
     }
 }
 
-/// The existing `MeshSmoothFeature` (§8.14). rw: `mesh` (marker-gated getter,
-/// UNCERTAIN-79); ro: `smoothness` as a `ModelParameter`.
+/// The existing `MeshSmoothFeature` (§8.14). rw: `mesh` (getter readable from
+/// any marker position); ro: `smoothness` as a `ModelParameter`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshSmoothFeature {
     timeline: Arc<MeshTimeline>,
@@ -4000,10 +4148,12 @@ impl MeshSmoothFeature {
         self.index
     }
 
-    /// `mesh` (rw getter): marker-gated per UNCERTAIN-79.
-    pub fn mesh(&self) -> Result<&MeshBody, MeshError> {
-        check_feature_edit(&self.timeline, self.index)?;
-        Ok(&self.mesh)
+    /// `mesh` (rw getter): the stored value, readable from any
+    /// marker position and whether or not the feature is suppressed
+    /// (§8.1 item 6: getters make no marker check; only the setter is gated).
+    #[must_use]
+    pub fn mesh(&self) -> &MeshBody {
+        &self.mesh
     }
 
     /// `mesh` setter (gated).
@@ -4074,6 +4224,13 @@ impl MeshSmoothFeatures {
         self.entries.get(index)
     }
 
+    /// The feature at `index` for editing, or `None`. This is the same record
+    /// [`item`](Self::item), `item_by_name` and the value `add` returned refer
+    /// to, so an edit made through any of them is seen by all.
+    pub fn item_mut(&mut self, index: usize) -> Option<&mut MeshSmoothFeature> {
+        self.entries.get_mut(index)
+    }
+
     /// The feature with the given timeline name, or `None`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<&MeshSmoothFeature> {
@@ -4098,7 +4255,7 @@ impl MeshSmoothFeatures {
     pub fn add(
         &mut self,
         input: Option<MeshSmoothFeatureInput>,
-    ) -> Result<Option<MeshSmoothFeature>, MeshError> {
+    ) -> Result<Option<&mut MeshSmoothFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
@@ -4106,9 +4263,9 @@ impl MeshSmoothFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshSmooth{}", self.entries.len() + 1));
-        let feature = MeshSmoothFeature::from_input(&self.timeline, index, &input);
-        self.entries.push(feature.clone());
-        Ok(Some(feature))
+        self.entries
+            .push(MeshSmoothFeature::from_input(&self.timeline, index, &input));
+        Ok(self.entries.last_mut())
     }
 }
 
@@ -4266,8 +4423,8 @@ impl TessellateFeatureInput {
     }
 }
 
-/// The existing `TessellateFeature` (§8.15). rw: `inputBodies` (marker-gated
-/// getter, UNCERTAIN-79), refinement type, `createQuads`; ro: the four Custom
+/// The existing `TessellateFeature` (§8.15). rw: `inputBodies` (getter readable from
+/// any marker position), refinement type, `createQuads`; ro: the four Custom
 /// quantities as `ModelParameter`s.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TessellateFeature {
@@ -4315,10 +4472,12 @@ impl TessellateFeature {
         self.index
     }
 
-    /// `inputBodies` (rw getter): marker-gated per UNCERTAIN-79.
-    pub fn input_bodies(&self) -> Result<&[BRepBody], MeshError> {
-        check_feature_edit(&self.timeline, self.index)?;
-        Ok(&self.input_bodies)
+    /// `inputBodies` (rw getter): the stored value, readable from any
+    /// marker position and whether or not the feature is suppressed
+    /// (§8.1 item 6: getters make no marker check; only the setter is gated).
+    #[must_use]
+    pub fn input_bodies(&self) -> &[BRepBody] {
+        &self.input_bodies
     }
 
     /// `inputBodies` setter (gated); empty is code 3.
@@ -4439,6 +4598,13 @@ impl TessellateFeatures {
         self.entries.get(index)
     }
 
+    /// The feature at `index` for editing, or `None`. This is the same record
+    /// [`item`](Self::item), `item_by_name` and the value `add` returned refer
+    /// to, so an edit made through any of them is seen by all.
+    pub fn item_mut(&mut self, index: usize) -> Option<&mut TessellateFeature> {
+        self.entries.get_mut(index)
+    }
+
     /// The feature with the given timeline name, or `None`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<&TessellateFeature> {
@@ -4462,7 +4628,7 @@ impl TessellateFeatures {
     pub fn add(
         &mut self,
         input: Option<TessellateFeatureInput>,
-    ) -> Result<Option<TessellateFeature>, MeshError> {
+    ) -> Result<Option<&mut TessellateFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
@@ -4470,9 +4636,9 @@ impl TessellateFeatures {
         let index = self
             .timeline
             .push_feature(format!("Tessellate{}", self.entries.len() + 1));
-        let feature = TessellateFeature::from_input(&self.timeline, index, &input);
-        self.entries.push(feature.clone());
-        Ok(Some(feature))
+        self.entries
+            .push(TessellateFeature::from_input(&self.timeline, index, &input));
+        Ok(self.entries.last_mut())
     }
 }
 
@@ -4523,16 +4689,31 @@ mod tests {
         let mut coll = MeshReduceFeatures::new(DesignMode::Parametric);
         coll.roll_to(0);
         let input = coll.create_input(Some(body("a"))).unwrap();
-        let mut feature = coll.add(Some(input)).unwrap().unwrap();
+        // An edit through the value `add` returned is the collection's edit.
+        let feature = coll.add(Some(input)).unwrap().unwrap();
         feature.set_mesh(body("b")).unwrap();
-        assert_eq!(coll.item(0).unwrap().mesh().unwrap().name(), "b");
+        assert_eq!(coll.item(0).unwrap().mesh().name(), "b");
+        assert_eq!(coll.item_by_name("MeshReduce1").unwrap().mesh().name(), "b");
+        // And an edit through `item_mut` is seen by both lookups.
+        coll.item_mut(0).unwrap().set_mesh(body("c")).unwrap();
+        assert_eq!(coll.item(0).unwrap().mesh().name(), "c");
+        assert_eq!(coll.item_by_name("MeshReduce1").unwrap().mesh().name(), "c");
+        // A failed (gated) edit changes nothing on any path.
+        coll.roll_to(1);
+        assert!(coll.item_mut(0).unwrap().set_mesh(body("d")).is_err());
+        assert_eq!(coll.item(0).unwrap().mesh().name(), "c");
+
+        // The same holds for a feature with an enum property.
+        let mut coll = MeshCombineFeatures::new(DesignMode::Parametric);
+        coll.roll_to(0);
+        let input = coll.create_input(Some(body("a")), vec![body("b")]).unwrap();
+        let feature = coll.add(Some(input)).unwrap().unwrap();
+        feature
+            .set_operation_type(MeshCombineOperationTypes::Cut)
+            .unwrap();
         assert_eq!(
-            coll.item_by_name("MeshReduce1")
-                .unwrap()
-                .mesh()
-                .unwrap()
-                .name(),
-            "b"
+            coll.item(0).unwrap().operation_type(),
+            MeshCombineOperationTypes::Cut
         );
     }
 
@@ -4558,57 +4739,54 @@ mod tests {
         let mut c = MeshReduceFeatures::new(DesignMode::Parametric);
         let i = c.create_input(Some(body("a"))).unwrap();
         c.add(Some(i)).unwrap();
-        readable!(c, |f: &MeshReduceFeature| f.mesh().is_ok_and(named));
+        readable!(c, |f: &MeshReduceFeature| named(f.mesh()));
 
         let mut c = MeshRemeshFeatures::new(DesignMode::Parametric);
         let i = c.create_input(Some(body("a"))).unwrap();
         c.add(Some(i)).unwrap();
-        readable!(c, |f: &MeshRemeshFeature| f.mesh().is_ok_and(named));
+        readable!(c, |f: &MeshRemeshFeature| named(f.mesh()));
 
         let mut c = MeshRepairFeatures::new(DesignMode::Parametric);
         let i = c.create_input(Some(body("a"))).unwrap();
         c.add(Some(i)).unwrap();
-        readable!(c, |f: &MeshRepairFeature| f.mesh().is_ok_and(named));
+        readable!(c, |f: &MeshRepairFeature| named(f.mesh()));
 
         let mut c = MeshShellFeatures::new(DesignMode::Parametric);
         let i = c.create_input(Some(body("a"))).unwrap();
         c.add(Some(i)).unwrap();
-        readable!(c, |f: &MeshShellFeature| f.mesh().is_ok_and(named));
+        readable!(c, |f: &MeshShellFeature| named(f.mesh()));
 
         let mut c = MeshSmoothFeatures::new(DesignMode::Parametric);
         let i = c.create_input(Some(body("a"))).unwrap();
         c.add(Some(i)).unwrap();
-        readable!(c, |f: &MeshSmoothFeature| f.mesh().is_ok_and(named));
+        readable!(c, |f: &MeshSmoothFeature| named(f.mesh()));
 
         let mut c = MeshReverseNormalFeatures::new(DesignMode::Parametric);
         let i = c
             .create_input(Some(MeshSelection::Body(body("a"))))
             .unwrap();
         c.add(Some(i)).unwrap();
-        readable!(c, |f: &MeshReverseNormalFeature| f
-            .mesh()
-            .is_ok_and(selected));
+        readable!(c, |f: &MeshReverseNormalFeature| selected(f.mesh()));
 
         let mut c = MeshSeparateFeatures::new(DesignMode::Parametric);
         let i = c
             .create_input(Some(MeshSelection::Body(body("a"))))
             .unwrap();
         c.add(Some(i)).unwrap();
-        readable!(c, |f: &MeshSeparateFeature| f.mesh().is_ok_and(selected));
+        readable!(c, |f: &MeshSeparateFeature| selected(f.mesh()));
 
         let mut c = MeshCombineFaceGroupsFeatures::new(DesignMode::Parametric);
         let i = c.create_input(vec![face_group(&body("a"), 1)]).unwrap();
         c.add(Some(i)).unwrap();
         readable!(c, |f: &MeshCombineFaceGroupsFeature| f
             .input_face_groups()
-            .is_ok_and(|g| g.len() == 1));
+            .len()
+            == 1);
 
         let mut c = TessellateFeatures::new(DesignMode::Parametric);
         let i = c.create_input(vec![BRepBody::new_empty()]).unwrap();
         c.add(Some(i)).unwrap();
-        readable!(c, |f: &TessellateFeature| f
-            .input_bodies()
-            .is_ok_and(|b| b.len() == 1));
+        readable!(c, |f: &TessellateFeature| f.input_bodies().len() == 1);
     }
 
     // -- §8.10 Reverse Normal applies the reversal --------------------------
@@ -4620,7 +4798,7 @@ mod tests {
             .create_input(Some(MeshSelection::Body(two_triangle_body("a"))))
             .unwrap();
         let feature = coll.add(Some(input)).unwrap().unwrap();
-        let MeshSelection::Body(reversed) = feature.mesh().unwrap() else {
+        let MeshSelection::Body(reversed) = feature.mesh() else {
             panic!("body selection expected");
         };
         assert_eq!(
@@ -4634,6 +4812,44 @@ mod tests {
         let display = reversed.display_meshes().item(0).unwrap();
         assert_eq!(display.node_indices(), &[0, 2, 1, 3, 5, 4]);
         assert_eq!(display.normal_vectors_as_double(), vec![[0.0, 0.0, -1.0]; 6]);
+        assert_eq!(coll.count(), 1);
+
+        // Direct modeling: `add` returns null, but the body is reversed.
+        let mut direct = MeshReverseNormalFeatures::new(DesignMode::Direct);
+        let input = direct
+            .create_input(Some(MeshSelection::Body(two_triangle_body("a"))))
+            .unwrap();
+        assert!(direct.add(Some(input)).unwrap().is_none());
+        assert_eq!(direct.count(), 0);
+        let [MeshSelection::Body(reversed)] = direct.direct_results() else {
+            panic!("one body result expected");
+        };
+        assert_eq!(
+            reversed.mesh().triangle_node_indices(),
+            vec![0, 2, 1, 3, 5, 4]
+        );
+        assert_eq!(
+            reversed.display_meshes().item(0).unwrap().node_indices(),
+            &[0, 2, 1, 3, 5, 4]
+        );
+
+        // Setting a new selection on the feature reverses that selection.
+        let mut coll = MeshReverseNormalFeatures::new(DesignMode::Parametric);
+        coll.roll_to(0);
+        let input = coll
+            .create_input(Some(MeshSelection::Body(body("a"))))
+            .unwrap();
+        let feature = coll.add(Some(input)).unwrap().unwrap();
+        feature
+            .set_mesh(MeshSelection::Body(two_triangle_body("b")))
+            .unwrap();
+        let MeshSelection::Body(reversed) = coll.item(0).unwrap().mesh() else {
+            panic!("body selection expected");
+        };
+        assert_eq!(
+            reversed.mesh().triangle_node_indices(),
+            vec![0, 2, 1, 3, 5, 4]
+        );
     }
 
     #[test]
@@ -4646,7 +4862,7 @@ mod tests {
             )])))
             .unwrap();
         let feature = coll.add(Some(input)).unwrap().unwrap();
-        let groups = feature.mesh().unwrap().face_groups().unwrap();
+        let groups = feature.mesh().face_groups().unwrap();
         let reversed = groups[0].parent_body();
         assert_eq!(
             reversed.mesh().triangle_node_indices(),
@@ -4667,7 +4883,7 @@ mod tests {
     fn setter_gate_marker_and_suppression() {
         let mut coll = MeshCombineFeatures::new(DesignMode::Parametric);
         let input = coll.create_input(Some(body("a")), vec![body("b")]).unwrap();
-        let mut feature = coll.add(Some(input)).unwrap().unwrap();
+        let feature = coll.add(Some(input)).unwrap().unwrap();
 
         // No marker placed yet: every setter is code 3.
         assert_code(
@@ -4677,6 +4893,7 @@ mod tests {
 
         // Marker immediately before entry 0: setters work.
         coll.roll_to(0);
+        let feature = coll.item_mut(0).unwrap();
         assert!(feature.set_keep_tool_bodies(true).is_ok());
         assert!(
             feature
@@ -4687,17 +4904,25 @@ mod tests {
         // A suppressed feature fails the gate too.
         assert!(coll.timeline().set_suppressed(0, true));
         assert_code(
-            &feature.set_target_body(body("c")).unwrap_err(),
+            &coll
+                .item_mut(0)
+                .unwrap()
+                .set_target_body(body("c"))
+                .unwrap_err(),
             ErrorCode::BadApiCallError,
         );
         assert!(coll.timeline().set_suppressed(0, false));
-        assert!(feature.set_target_body(body("c")).is_ok());
+        assert!(coll.item_mut(0).unwrap().set_target_body(body("c")).is_ok());
 
         // Marker after the feature (immediately before entry 1): the feature
         // is no longer rolled back, so setters fail again.
         coll.roll_to(1);
         assert_code(
-            &feature.set_keep_tool_bodies(false).unwrap_err(),
+            &coll
+                .item_mut(0)
+                .unwrap()
+                .set_keep_tool_bodies(false)
+                .unwrap_err(),
             ErrorCode::BadApiCallError,
         );
     }
@@ -4783,11 +5008,11 @@ mod tests {
         let produced = coll.add(Some(input)).unwrap();
         // One feature per input body, in input order [I].
         assert_eq!(produced.len(), 3);
-        assert_eq!(coll.count(), 3);
         for (i, feature) in produced.iter().enumerate() {
             assert_eq!(feature.index(), i);
             assert_eq!(feature.input_bodies().len(), 3);
         }
+        assert_eq!(coll.count(), 3);
         assert_eq!(coll.timeline().name(0).as_deref(), Some("MeshRemove1"));
         assert_eq!(coll.timeline().name(2).as_deref(), Some("MeshRemove3"));
         // inputBodies on the feature is read-only (no setter exists).
@@ -4930,51 +5155,6 @@ mod tests {
             .set_angle_threshold(Some(ValueInput::new(0.436)))
             .unwrap();
         assert_eq!(input.angle_threshold().unwrap(), 0.436);
-    }
-
-    // -- §8.1 item 6 strict note (UNCERTAIN-79): gated getters -------------
-
-    #[test]
-    fn selection_getters_are_marker_gated() {
-        // Reduce: `mesh` is in the UNCERTAIN-79 list.
-        let mut coll = MeshReduceFeatures::new(DesignMode::Parametric);
-        let input = coll.create_input(Some(body("a"))).unwrap();
-        let feature = coll.add(Some(input)).unwrap().unwrap();
-        assert_code(&feature.mesh().unwrap_err(), ErrorCode::BadApiCallError);
-        coll.roll_to(0);
-        assert!(feature.mesh().is_ok());
-
-        // CombineFaceGroups: `inputFaceGroups` gated, `mesh` (implied body)
-        // not gated.
-        let mut coll = MeshCombineFaceGroupsFeatures::new(DesignMode::Parametric);
-        let group = face_group(&body("a"), 1);
-        let input = coll.create_input(vec![group.clone()]).unwrap();
-        let feature = coll.add(Some(input)).unwrap().unwrap();
-        assert_code(
-            &feature.input_face_groups().unwrap_err(),
-            ErrorCode::BadApiCallError,
-        );
-        assert_eq!(feature.mesh(), group.parent_body());
-        coll.roll_to(0);
-        assert_eq!(feature.input_face_groups().unwrap().len(), 1);
-
-        // Tessellate: `inputBodies` gated.
-        let mut coll = TessellateFeatures::new(DesignMode::Parametric);
-        let input = coll.create_input(vec![BRepBody::new_empty()]).unwrap();
-        let feature = coll.add(Some(input)).unwrap().unwrap();
-        assert_code(
-            &feature.input_bodies().unwrap_err(),
-            ErrorCode::BadApiCallError,
-        );
-        coll.roll_to(0);
-        assert_eq!(feature.input_bodies().unwrap().len(), 1);
-
-        // Combine: targetBody/toolBodies are NOT in the list — ungated.
-        let mut coll = MeshCombineFeatures::new(DesignMode::Parametric);
-        let input = coll.create_input(Some(body("a")), vec![body("b")]).unwrap();
-        let feature = coll.add(Some(input)).unwrap().unwrap();
-        assert_eq!(feature.target_body(), &body("a"));
-        assert_eq!(feature.tool_bodies().len(), 1);
     }
 
     // -- §7.5 FaceGroup: area-weighted centroid ----------------------------
