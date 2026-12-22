@@ -62,7 +62,7 @@ pub(super) struct Prepared {
 }
 
 /// Which piece layout a build made (the re-projection reads it).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Shape {
     /// No pieces: the constraint is solved as itself.
     Direct,
@@ -170,8 +170,9 @@ impl ConstraintSystem {
             .collect();
         for (id, c, sense) in items {
             let value = c.value().unwrap_or(0.0);
+            // A constraint never built compares against the sentinel value.
             let rebuild = match self.prepared.get(&id) {
-                None => true,
+                None => (UNBUILT - value).abs() >= lin,
                 Some(p) => (p.value - value).abs() >= lin || p.sense != sense,
             };
             if rebuild {
@@ -419,8 +420,7 @@ impl ConstraintSystem {
                     {
                         *point = to_local(stick, origin);
                     }
-                    if let Some((_, Constraint2D::Parallel { dir1, .. })) = prep.pieces.get_mut(1)
-                    {
+                    if let Some((_, Constraint2D::Parallel { dir1, .. })) = prep.pieces.get_mut(1) {
                         *dir1 = dir_to_local(stick, d);
                     }
                 } else {
@@ -452,18 +452,18 @@ impl ConstraintSystem {
                 Some(p) if !p.pieces.is_empty() => {
                     for (seq, piece) in &p.pieces {
                         let mut piece = piece.clone();
-                        let mut ok = true;
+                        let ok = std::cell::Cell::new(true);
                         piece.map_bodies(|b| {
                             if b >= HELPER_BASE {
                                 self.helper_index(id, b - HELPER_BASE).unwrap_or_else(|| {
-                                    ok = false;
+                                    ok.set(false);
                                     0
                                 })
                             } else {
                                 b
                             }
                         });
-                        if ok {
+                        if ok.get() {
                             out.push((*seq, piece));
                         }
                     }
