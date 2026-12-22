@@ -102,3 +102,38 @@ fn interference_reports_overlapping_pairs_and_touching_ones_on_request() {
         }
     );
 }
+
+#[test]
+fn the_four_box_fixture_gives_the_measured_pairs_and_appends_the_touching_one() {
+    let mut d = Design::new_parametric();
+    let at = |x: f64| ([x, 2.0, 0.0], [x + 2.0, 4.0, 4.0]);
+    d.set_computer(boxes(&[at(1.0), at(1.0), at(2.0), at(4.0)]));
+    for _ in 0..4 {
+        feature(&mut d, FeatureClass::Box, &[]);
+    }
+    let bodies = d.component_bodies(d.root_component_key()).unwrap();
+    let entity = |i: usize| InterferenceEntity::Body {
+        body: bodies[i],
+        context: None,
+    };
+    let mut input = d
+        .create_interference_input((0..4).map(entity).collect())
+        .unwrap();
+    let pairs = |r: &[cw_design::properties::interference::InterferenceResult]| {
+        r.iter()
+            .map(|x| {
+                let i = (0..4).find(|i| entity(*i) == x.entity_one).unwrap();
+                let j = (0..4).find(|j| entity(*j) == x.entity_two).unwrap();
+                (i + 1, j + 1, x.volume)
+            })
+            .collect::<Vec<_>>()
+    };
+    let r = d.analyze_interference(&input).unwrap();
+    assert_eq!(pairs(&r), vec![(1, 2, 16.0), (1, 3, 8.0), (2, 3, 8.0)]);
+    input.set_are_coincident_faces_included(true);
+    let r = d.analyze_interference(&input).unwrap();
+    assert_eq!(
+        pairs(&r),
+        vec![(1, 2, 16.0), (1, 3, 8.0), (2, 3, 8.0), (3, 4, 0.0)]
+    );
+}
