@@ -1,0 +1,20 @@
+{
+	"version":	"0.2.0",
+	"configurations":	[{
+			"name":	"Attach to the running program",
+			"type":	"debugpy",
+			"request":	"attach",
+			"pathMappings":	[{
+					"localRoot":	"${workspaceFolder}",
+					"remoteRoot":	"${workspaceFolder}"
+				}],
+			"osx":	{
+				"filePath":	"${file}"
+			},
+			"windows":	{
+				"filePath":	"${file}"
+			},
+			"port":	9000,
+			"host":	"localhost"
+		}]
+}
