@@ -22,6 +22,44 @@ feature map (section 12) where an item exists there.
    parses binary minus at the `+` precedence level left-associative, makes `^` right-associative,
    and seeds the argument-taking `rnd` from the first generator. Isolated in `formula.rs`; test
    `uncertain_formula_gaps`.
+   **Resolved (2026-12-21, decompiled):** all six gaps settle. Operator table (180375890
+   fills the context's +0x30 slot from the char map at +0x70; context ctor 180376890): `^` →
+   prec 0, `*`/`/`/`%` → prec 1, `+`/`-` → prec 2 — binary minus shares `+` precedence, and
+   `-` has both a tag-2 binary node and a tag-1 unary node (ctor 180372120); the crate
+   matches. Grouping pass (180377f70): precedence buckets sorted ascending (`^`=0 → `*/%`=1 →
+   `+-`=2); each bucket pass scans the flat list, an operator absorbs the items before and
+   after it, and the assembled node stays in the list and becomes the left operand of the next
+   same-precedence operator → LEFT-associative for every operator including `^`; the crate's
+   binary minus matches, but the crate's `^` is right-associative — divergence: `2^3^2` is 64
+   on the host, 512 in the crate. AST compiler (1803788e0): binary op with 2 operands →
+   FFunction2 (entry+8), with 1 operand → FFunction1 (entry+0x10, unary fallback); a
+   0-operand operator node returns NULL. Tokenizer (1803776f0) scans chars [0x21..0x7a],
+   skips whitespace silently (matches the crate), reads numbers as digit-then-optional-`.`+digit
+   and everything else as an identifier; the parse loop (180377130) recurses into paren groups
+   and silently skips an unterminated `(`. `"1 +"`: no parse-time error — the trailing
+   operator is never absorbed, compiles to NULL, the list compiler (1803786c0) silently drops
+   NULL items and the batch compiler (180096720) stores the result without a NULL check; the
+   only arity errors ("Operator had too few operands" 1805f6450 / "Operator had too many
+   operands" 1805f64a8, via 1800295c0) come from 1800cc1a0, whose sole caller is
+   `avkTest::PortableRepresentationEval::process_scalar_function` — harness-only, not
+   production. The crate's parse-time `Err` is a local design; the host surfaces the failure
+   at eval-time (harness) or silently (production) — divergence. `rnd` evaluator (180375250,
+   registered as "rnd" @1806045c0): 0 args → 53-bit uniform [0,1) from a 624-word TLS table
+   seeded by `std::_Random_device()` (non-reproducible across runs); 1 arg → uniform [min(x,0),
+   max(x,0)]; 2+ args → `(hi−lo)·u + lo` (1800b1210 — the same formula as the crate's
+   `lo + u*(hi−lo)`); the seeding is runtime-only and the crate's system random device matches
+   in spirit. Variable names: `FunctionBinaryVectorScalar` (name @1805ee430, signature string
+   "f(xyz, t)" @1805ee450); the node's evaluator vfunction18 (1800905d0) pushes 0x78/0x79/
+   0x7a/0x74 = x/y/z/t — the crate's `t` binding matches; the doc string "'x', 'y' and 'z'
+   should be used for the 3 components of the input" (@1805ee170) corroborates the vector
+   names, and the x/y/z function properties are @1805ee230-250. Bonus: the registered name
+   set matches the crate's `Function::from_name` exactly — atan, atan2, exp, log, sqrt, pow,
+   abs, floor, ceil, round, isnan, min, max, mod, rnd, sum, product, norm, norm2, sin, cos,
+   tan, sinh, cosh, tanh, acos, asin, clamp, select, plus constants pi/pi2/e (180372610) and
+   the single-char aliases "S"=sum (1806107d0) / "P"=product (1806107c4); an earlier "sign"
+   reading was a misdecode — 180375860 is the `isnan` evaluator (the name bytes at
+   1806036e4/1806036e8 decode to "isnan"). The pin is un-ignored with the crate-value
+   assertions kept as active regressions of the documented divergences.
 4. **U-62 — control-point interpolator maths.** Empty map 0, ends clamp, the left point's
    interpolator is used, and a Hermite segment form with zero end slopes exist (settled); which of
    Cubic and Smooth uses the Hermite form, each one's tangent rule, and Nearest's tie at the

@@ -13,9 +13,13 @@
 //! Variables are the node's input names (`x`; `x`, `y`; `x`, `y`, `z` for a vector input).
 //! Numbers are read with `std::stod` semantics.
 //!
-//! Still open (UNCERTAIN-59, narrowed): binary minus and its precedence, associativity of `^`,
-//! whitespace and error handling, the seeding of the one- and two-argument `rnd` generator, and
-//! the variable names of `FunctionBinaryVectorScalar` (`t` is the scalar pin name).
+//! Settled from the decompile (UNCERTAIN-59): binary minus shares `+` precedence and is
+//! left-associative; the original's grouping is left-associative for every operator including
+//! `^` (the crate is right-associative — a documented divergence); the tokenizer skips
+//! whitespace silently; a trailing operator compiles to NULL and is dropped without an error
+//! on the original (the crate fails at parse time); `rnd` is seeded from the system random
+//! device at runtime (non-reproducible, matches in spirit); the `FunctionBinaryVectorScalar`
+//! scalar variable is `t` ("f(xyz, t)", bound with x/y/z).
 
 use crate::types::Color;
 
@@ -906,23 +910,29 @@ mod tests {
 
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
-    /// U-59: the formula engine gaps — binary minus and its precedence, the associativity
-    /// of `^`, whitespace and error handling, the seeding of the one- and two-argument `rnd`
-    /// generator, and the variable names of `FunctionBinaryVectorScalar`. The crate parses
-    /// binary minus at the `+` precedence level left-associative, makes `^` right-
-    /// associative, and seeds the argument-taking `rnd` from the first generator. Compare
-    /// against Fusion: `2 - 3 - 4`, `2 ^ 3 ^ 2`, whitespace-laden expressions, the error
-    /// text of malformed formulas, and the `rnd` seeding behaviour.
+    /// U-59 (resolved 2026-12-21): the formula engine gaps are settled from the AVKCoreGraph
+    /// decompile. Operator table (180375890): `^` prec 0, `*`/`/`/`%` prec 1, `+`/`-` prec 2 —
+    /// binary minus sits at `+` precedence, left-associative (matches). The grouping pass
+    /// (180377f70) scans each precedence bucket absorbing items left-to-right, so every
+    /// operator including `^` is LEFT-associative on the original (`2^3^2` = 64) — divergence
+    /// from the crate's right-associative parse (512), which the assertion pins. The tokenizer
+    /// (1803776f0) skips whitespace silently (matches). A trailing operator is never absorbed,
+    /// compiles to NULL and is dropped without error on the original — divergence from the
+    /// crate's parse-time `Err`. `rnd` is seeded from the system random device at runtime
+    /// (non-reproducible); the `FunctionBinaryVectorScalar` scalar variable is `t`
+    /// ("f(xyz, t)" 1805ee450; the node's evaluator binds x/y/z/t).
     #[test]
-    #[ignore = "needs differential confirmation"]
     fn uncertain_formula_gaps() {
         let mut e = env();
-        // Settled part: the local conventions.
+        // Settled: the original parses binary minus at the `+` precedence, left-associative.
         assert_eq!(evaluate("2 - 3 - 4", &mut e).unwrap(), -5.0); // left-assoc
+        // Divergence: the original's bucket scan is left-associative for every operator
+        // including `^`, so it computes 64; the crate is right-associative.
         assert_eq!(evaluate("2 ^ 3 ^ 2", &mut e).unwrap(), 512.0); // right-assoc
+        // Settled: the original's tokenizer skips whitespace silently.
         assert_eq!(evaluate(" 1 + 2 ", &mut e).unwrap(), 3.0); // whitespace tolerated
+        // Divergence: the original drops the 0-operand node without an error (NULL compile);
+        // the crate fails at parse time.
         assert!(evaluate("1 +", &mut e).is_err()); // malformed → error
-        // Open part: the original's precedence for binary minus, its `^` associativity,
-        // its whitespace/error handling, and the `rnd` generator seeding.
     }
 }
