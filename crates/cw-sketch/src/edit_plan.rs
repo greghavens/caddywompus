@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use cw_geom::Arc3D;
-use cw_math::{Matrix4, Point3, Vector3};
+use cw_math::{Matrix4, Point3};
 
 use crate::constraints::GeometricConstraint;
 use crate::entity::{
@@ -22,13 +22,9 @@ use crate::entity::{
 use crate::error::SketchError;
 use crate::sketch::{Sketch, all_finite, transform_curve, transform_entity};
 use crate::solve::features;
-use crate::trim::nearest_on_carrier;
 
 /// The tolerance within which a sketch point sits on a curve's defining point or carrier.
 const REF_TOL: f64 = 1e-6;
-
-/// The tolerance of the drag's hold checks.
-const HOLD_TOL: f64 = 1e-9;
 
 /// True for the curve kinds whose first defining point is a centre.
 fn has_centre(kind: CurveKind) -> bool {
@@ -36,105 +32,6 @@ fn has_centre(kind: CurveKind) -> bool {
         kind,
         CurveKind::Arc | CurveKind::Circle | CurveKind::Ellipse | CurveKind::EllipticalArc
     )
-}
-
-/// The turn about `centre` that carries the sketch origin nearest to its position shifted by
-/// `shift` (no turn when the origin is the centre).
-fn turn_about(centre: Point3, shift: Vector3) -> Matrix4 {
-    let a = Point3::ORIGIN - centre;
-    let b = a + shift;
-    if a.length() <= HOLD_TOL {
-        return Matrix4::IDENTITY;
-    }
-    let angle = a.cross(b).z.atan2(a.dot(b));
-    Matrix4::rotation(angle, Vector3::Z, centre)
-}
-
-/// What a drag's held geometry demands of the rigid motion.
-#[derive(Clone, Copy, Debug)]
-enum Hold {
-    /// A fixed point of the set stays.
-    Point(Point3),
-    /// A fixed line of the set stays on its carrier.
-    Carrier(SketchLine),
-    /// A fixed point stays on a dragged line's carrier.
-    OnLine(Point3, SketchLine),
-    /// A fixed point stays on a dragged circle (centre, radius).
-    OnCircle(Point3, Point3, f64),
-    /// Nothing may move.
-    Locked,
-}
-
-impl Hold {
-    fn allows(&self, m: &Matrix4) -> bool {
-        match *self {
-            Hold::Point(p) => m.transform_point(p).distance_to(p) <= HOLD_TOL,
-            Hold::Carrier(l) => {
-                let d = l.direction().normalized();
-                let moved_d = m.transform_vector(d);
-                let off = m.transform_point(l.start()) - l.start();
-                moved_d.cross(d).length() <= HOLD_TOL && off.cross(d).length() <= HOLD_TOL
-            }
-            Hold::OnLine(q, l) => {
-                let a = m.transform_point(l.start());
-                let d = m.transform_vector(l.direction()).normalized();
-                (q - a).cross(d).length() <= HOLD_TOL
-            }
-            Hold::OnCircle(q, c, r) => (q.distance_to(m.transform_point(c)) - r).abs() <= HOLD_TOL,
-            Hold::Locked => {
-                m.m.iter()
-                    .flatten()
-                    .zip(Matrix4::IDENTITY.m.iter().flatten())
-                    .all(|(a, b)| (a - b).abs() <= HOLD_TOL)
-            }
-        }
-    }
-}
-
-/// Where the carriers of `moved` and `fixed` (lines or circles) meet, nearest `near`.
-fn crossing_nearest(moved: &CurveGeometry, fixed: &CurveGeometry, near: Point3) -> Option<Point3> {
-    let circle = |g: &CurveGeometry| match g {
-        CurveGeometry::Arc(a) => Some((a.center(), a.radius())),
-        CurveGeometry::Circle(c) => Some((c.center(), c.radius())),
-        _ => None,
-    };
-    let candidates: Vec<Point3> = match (moved, fixed) {
-        (CurveGeometry::Line(a), CurveGeometry::Line(b)) => {
-            let (da, db) = (a.direction(), b.direction());
-            let den = da.cross(db).z;
-            if den.abs() <= 1e-15 {
-                return None;
-            }
-            let t = (b.start() - a.start()).cross(db).z / den;
-            vec![a.start() + da * t]
-        }
-        (CurveGeometry::Line(l), other) | (other, CurveGeometry::Line(l)) => {
-            let (c, r) = circle(other)?;
-            let d = l.direction().normalized();
-            let foot = l.start() + d * (c - l.start()).dot(d);
-            let h2 = r * r - foot.distance_to(c).powi(2);
-            if h2 < 0.0 {
-                return None;
-            }
-            vec![foot + d * h2.sqrt(), foot - d * h2.sqrt()]
-        }
-        (a, b) => {
-            let ((c1, r1), (c2, r2)) = (circle(a)?, circle(b)?);
-            let v = c2 - c1;
-            let d = v.length();
-            if !(d > 0.0) || d > r1 + r2 || d < (r1 - r2).abs() {
-                return None;
-            }
-            let u = v * (1.0 / d);
-            let along = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
-            let across = (r1 * r1 - along * along).max(0.0).sqrt();
-            let n = Vector3::Z.cross(u);
-            vec![c1 + u * along + n * across, c1 + u * along - n * across]
-        }
-    };
-    candidates
-        .into_iter()
-        .min_by(|a, b| a.distance_to(near).total_cmp(&b.distance_to(near)))
 }
 
 /// Planned entity replacements keyed by id, plus the old and new position of every sketch
@@ -537,31 +434,26 @@ impl Sketch {
         Ok(plan)
     }
 
-    /// Plan a drag of `ids` by the translation `m` (`Sketch::move` with a pure translation).
-    /// `None` when the drag is blocked and nothing moves.
-    ///
-    /// The dragged set — the selected points and curves, each curve's centre and the end
-    /// points no unselected curve uses, and the entities tied to them by coincident,
-    /// midpoint and concentric constraints — moves as one rigid body. Of the motions the
-    /// held geometry leaves it, it takes the one that carries the sketch origin nearest to
-    /// its translated position: the full translation when nothing holds it; a slide along a
-    /// fixed line in the set (or along a dragged line through a fixed point it shares); a
-    /// turn about a fixed point or the centre of a fixed arc or circle in the set (or about a
-    /// fixed point a dragged curve shares); none with a fixed ellipse or spline in the set.
-    ///
-    /// A point a dragged curve shares with an unselected curve moves the least it can to stay
-    /// on the dragged curve: a fixed point stays, a point on a fixed line or circle slides
-    /// to where the two meet, any other point goes to its nearest point on the dragged curve.
-    /// The dragged curve is refit to its points, and so are the unselected curves using a
-    /// moved point (a line stretches; any other curve must still pass through it, otherwise
-    /// the drag is blocked).
-    pub(crate) fn plan_drag(
-        &self,
-        ids: &[EntityId],
-        m: &Matrix4,
-    ) -> Result<Option<EditPlan>, SketchError> {
-        let shift = m.transform_point(Point3::ORIGIN) - Point3::ORIGIN;
-        // The selection and the entities tied to it.
+    /// Plan a drag of `ids` by the translation `m`. The selection first takes in the
+    /// unselected entities tied to it by coincident, midpoint and concentric constraints, so
+    /// they follow. A point that is fixed or belongs to a fixed curve holds still: a selected
+    /// line with one end held stretches from that end, any other selected curve with a held
+    /// point (and a fixed curve) stays where it is. The curves sharing a moved point are
+    /// reattached (module rules).
+    pub(crate) fn plan_drag(&self, ids: &[EntityId], m: &Matrix4) -> Result<EditPlan, SketchError> {
+        let mut held: Vec<EntityId> = Vec::new();
+        for e in self.iter() {
+            match e {
+                SketchEntity::Point(p) if p.is_fixed => held.push(p.id),
+                SketchEntity::Curve(c) if c.is_fixed => held.extend(c.point_refs.iter().copied()),
+                _ => {}
+            }
+        }
+        let movable = |id: EntityId| match self.entity_by_id(id) {
+            Some(SketchEntity::Point(_)) => !held.contains(&id),
+            Some(SketchEntity::Curve(c)) => !c.is_fixed,
+            _ => false,
+        };
         let mut selection: Vec<EntityId> = ids.to_vec();
         loop {
             let before = selection.len();
@@ -573,7 +465,7 @@ impl Sketch {
                     _ => continue,
                 };
                 for (a, b) in [pair, (pair.1, pair.0)] {
-                    if selection.contains(&a) && !selection.contains(&b) {
+                    if selection.contains(&a) && !selection.contains(&b) && movable(b) {
                         selection.push(b);
                     }
                 }
@@ -582,196 +474,70 @@ impl Sketch {
                 break;
             }
         }
-        let curves: Vec<SketchCurve> = selection
-            .iter()
-            .filter_map(|id| match self.entity_by_id(*id) {
-                Some(SketchEntity::Curve(c)) => Some(c.clone()),
-                _ => None,
-            })
-            .collect();
-        let curve_ids: Vec<EntityId> = curves.iter().map(|c| c.id).collect();
-        // The rigid set's points and the shared points.
-        let mut set_points: Vec<EntityId> = selection
-            .iter()
-            .copied()
-            .filter(|id| matches!(self.entity_by_id(*id), Some(SketchEntity::Point(_))))
-            .collect();
-        let mut shared: Vec<(EntityId, Vec<EntityId>)> = Vec::new();
-        for c in &curves {
-            for (i, r) in c.point_refs.iter().enumerate() {
-                let centre = i == 0 && has_centre(c.kind);
-                if centre || self.users_of(*r, &curve_ids).is_empty() {
-                    if !set_points.contains(r) {
-                        set_points.push(*r);
-                    }
-                } else if !set_points.contains(r) {
-                    match shared.iter_mut().find(|(p, _)| p == r) {
-                        Some((_, users)) => users.push(c.id),
-                        None => shared.push((*r, vec![c.id])),
-                    }
-                }
-            }
-        }
-        shared.retain(|(p, _)| !set_points.contains(p));
-        // The holds on the rigid motion and the candidate motions they leave.
-        let mut candidates: Vec<Matrix4> = Vec::new();
-        let mut checks: Vec<Hold> = Vec::new();
-        for p in &set_points {
-            if let Some(SketchEntity::Point(q)) = self.entity_by_id(*p)
-                && q.is_fixed
-            {
-                candidates.push(turn_about(q.point, shift));
-                checks.push(Hold::Point(q.point));
-            }
-        }
-        for c in &curves {
-            if !c.is_fixed {
-                continue;
-            }
-            match &c.curve {
-                CurveGeometry::Line(l) => {
-                    let d = l.direction().normalized();
-                    candidates.push(Matrix4::from_translation(d * shift.dot(d)));
-                    checks.push(Hold::Carrier(*l));
-                }
-                CurveGeometry::Arc(a) => {
-                    candidates.push(turn_about(a.center(), shift));
-                    checks.push(Hold::Point(a.center()));
-                }
-                CurveGeometry::Circle(k) => {
-                    candidates.push(turn_about(k.center(), shift));
-                    checks.push(Hold::Point(k.center()));
-                }
-                _ => checks.push(Hold::Locked),
-            }
-        }
-        for (p, users) in &shared {
-            let Some(SketchEntity::Point(q)) = self.entity_by_id(*p) else {
-                continue;
-            };
-            if !q.is_fixed {
-                continue;
-            }
-            for u in users {
-                let Some(c) = curves.iter().find(|c| c.id == *u) else {
-                    continue;
-                };
-                candidates.push(turn_about(q.point, shift));
-                match &c.curve {
-                    CurveGeometry::Line(l) => {
-                        let d = l.direction().normalized();
-                        candidates.push(Matrix4::from_translation(d * shift.dot(d)));
-                        checks.push(Hold::OnLine(q.point, *l));
-                    }
-                    CurveGeometry::Arc(a) => {
-                        candidates.push(turn_about(a.center(), shift));
-                        checks.push(Hold::OnCircle(q.point, a.center(), a.radius()));
-                    }
-                    CurveGeometry::Circle(k) => {
-                        candidates.push(turn_about(k.center(), shift));
-                        checks.push(Hold::OnCircle(q.point, k.center(), k.radius()));
-                    }
-                    _ => checks.push(Hold::Locked),
-                }
-            }
-        }
-        let motion = if checks.is_empty() {
-            *m
-        } else {
-            candidates.push(Matrix4::IDENTITY);
-            let target = Point3::ORIGIN + shift;
-            candidates
-                .into_iter()
-                .filter(|c| checks.iter().all(|h| h.allows(c)))
-                .min_by(|a, b| {
-                    a.transform_point(Point3::ORIGIN)
-                        .distance_to(target)
-                        .total_cmp(&b.transform_point(Point3::ORIGIN).distance_to(target))
-                })
-                .unwrap_or(Matrix4::IDENTITY)
-        };
-        // Move the rigid set.
         let mut plan = EditPlan::default();
-        for p in &set_points {
-            if let Some(q) = self.point_now(&plan, *p) {
-                let to = motion.transform_point(q);
-                if to.distance_to(q) > 0.0 {
-                    self.place_point(&mut plan, *p, to)?;
-                }
-            }
-        }
-        for c in &curves {
-            plan.set(transform_entity(&SketchEntity::Curve(c.clone()), &motion)?);
-        }
         for id in &selection {
-            if let Some(t @ SketchEntity::Text(_)) = self.entity_by_id(*id) {
-                plan.set(transform_entity(t, &motion)?);
-            }
-        }
-        // The shared points: the least move that keeps them on the dragged curves.
-        for (p, users) in &shared {
-            let Some(SketchEntity::Point(q)) = self.entity_by_id(*p) else {
+            let Some(entity) = self.entity_by_id(*id) else {
                 continue;
             };
-            if q.is_fixed {
+            if plan.planned(*id).is_some() {
                 continue;
             }
-            let moved: Vec<CurveGeometry> = users
-                .iter()
-                .filter_map(|u| self.curve_now(&plan, *u).map(|c| c.curve))
-                .collect();
-            let fixed: Vec<CurveGeometry> = self
-                .users_of(*p, &curve_ids)
-                .into_iter()
-                .filter(|c| c.is_fixed)
-                .map(|c| c.curve.clone())
-                .collect();
-            let to = if moved.len() > 1 {
-                motion.transform_point(q.point)
-            } else if let Some(f) = fixed.first() {
-                match crossing_nearest(&moved[0], f, q.point) {
-                    Some(x) => x,
-                    None => return Ok(None),
+            match entity {
+                SketchEntity::Point(p) => {
+                    if !held.contains(id) {
+                        plan.move_point(self, *id, m.transform_point(p.point))?;
+                    }
                 }
-            } else {
-                match nearest_on_carrier(&moved[0], q.point) {
-                    Some(x) => x,
-                    None => return Ok(None),
+                SketchEntity::Curve(c) => {
+                    if c.is_fixed {
+                        continue;
+                    }
+                    let any_held = c.point_refs.iter().any(|r| held.contains(r));
+                    if !any_held {
+                        plan.set(transform_entity(entity, m)?);
+                        for r in &c.point_refs {
+                            if !plan.moves_point(*r)
+                                && let Some(SketchEntity::Point(p)) = self.entity_by_id(*r)
+                            {
+                                plan.move_point(self, *r, m.transform_point(p.point))?;
+                            }
+                        }
+                        continue;
+                    }
+                    let CurveGeometry::Line(line) = &c.curve else {
+                        continue;
+                    };
+                    let end_held = |i: usize| c.point_refs.get(i).is_some_and(|r| held.contains(r));
+                    let start = if end_held(0) {
+                        line.start()
+                    } else {
+                        m.transform_point(line.start())
+                    };
+                    let end = if end_held(1) {
+                        line.end()
+                    } else {
+                        m.transform_point(line.end())
+                    };
+                    if !all_finite(start) || !all_finite(end) {
+                        return Err(SketchError::EditInput("degenerate_transform"));
+                    }
+                    let mut stretched = c.clone();
+                    stretched.curve = CurveGeometry::Line(SketchLine::new(start, end));
+                    plan.set(SketchEntity::Curve(stretched));
+                    for (i, r) in c.point_refs.iter().enumerate().take(2) {
+                        if !end_held(i) && !plan.moves_point(*r) {
+                            plan.move_point(self, *r, if i == 0 { start } else { end })?;
+                        }
+                    }
                 }
-            };
-            if to.distance_to(q.point) > 0.0 {
-                self.place_point(&mut plan, *p, to)?;
+                SketchEntity::Text(_) => plan.set(transform_entity(entity, m)?),
             }
         }
-        // Refit the dragged curves with shared ends, and the unselected curves using a
-        // moved point.
-        for (_, users) in &shared {
-            for u in users {
-                self.refit(&mut plan, *u)?;
-            }
-        }
-        let moved: Vec<EntityId> = plan.moved_points.keys().copied().collect();
-        for e in self.iter() {
-            let SketchEntity::Curve(c) = e else { continue };
-            if curve_ids.contains(&c.id) || !c.point_refs.iter().any(|r| moved.contains(r)) {
-                continue;
-            }
-            if c.kind == CurveKind::Line {
-                self.refit(&mut plan, c.id)?;
-            } else if c.point_refs.iter().filter(|r| moved.contains(r)).any(|r| {
-                self.point_now(&plan, *r).is_some_and(|q| {
-                    nearest_on_carrier(&c.curve, q).is_none_or(|n| n.distance_to(q) > REF_TOL)
-                })
-            }) {
-                return Ok(None);
-            } else {
-                self.refit(&mut plan, c.id)?;
-            }
-        }
-        Ok(Some(plan))
+        self.reattach(&mut plan, Some(m))?;
+        Ok(plan)
     }
 
-    /// Commit every planned replacement; path text then takes the new plane of its path.    /// Reattach every curve that shares a point the plan moves and is not itself planned
+    /// Reattach every curve that shares a point the plan moves and is not itself planned
     /// (module rules). `carried` is the edit's transform, when it has one: a curve whose
     /// every defining point moves is carried by it.
     pub(crate) fn reattach(
