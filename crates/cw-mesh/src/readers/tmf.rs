@@ -24,8 +24,7 @@
 //! The 0.1, 25.4 and 304.8 constants (and the final 0.1 factor) are not
 //! exact binary values (1, 10 and 1000 are exact), so even millimetre files
 //! are scaled by 0.10000000149011612 rather than exactly 0.1 (the native
-//! table's single-precision-widened construction is recorded at registry
-//! C2).
+//! table's construction is recorded at registry C2).
 //! **The micrometre entry is 0.1 mm, not 0.001 mm**, so micrometre files
 //! come in 100 times too large [N; confirm with a fixture].
 //!

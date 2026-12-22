@@ -129,10 +129,9 @@ stating what to compare against Fusion.
 8. **PolygonMesh normals: is `k` always `nodeCount`?** (register 46) —
    **resolved 2026-12-22**. Confirmed from the native chain (registry
    D5): yes — the normal array length always equals `nodeCount`; the
-   backing is recorded at registry D5. Storage
-   holds exactly one normal per vertex: the normal-data getter emits one
-   normal per live vertex id, ascending, and there is no per-corner normal
-   storage. Creases are not stored in the mesh — a sharp edge needing two
+   backing is recorded at registry D5. The normal-data getter emits one
+   normal per live vertex id, ascending. Creases are not stored in the
+   mesh — a sharp edge needing two
    normals forces the node to appear twice as distinct vertices, never a
    longer normal array. Normals transform together
    with the mesh. The crate addresses normals per node and
@@ -148,9 +147,8 @@ stating what to compare against Fusion.
    slot-write condition are recorded at registry D11, so an ungrouped
    triangle reads 0.
    The getter emits exactly one entry per live triangle in increasing
-   triangle-id order, and every layer (native object, wrapper, script
-   bindings) passes the recorded values through verbatim — no sentinel
-   mapping anywhere. The crate's store-as-given
+   triangle-id order (every layer's pass-through behavior is recorded at
+   registry D11). The crate's store-as-given
    container matches: a native-filled array carries 0 for ungrouped
    triangles and is never empty for a non-empty mesh. Compare: import a mesh
    with no groups (optional runtime differential). Isolated in `PolygonMesh`;
@@ -221,9 +219,8 @@ stating what to compare against Fusion.
     **resolved 2026-12-22**. Confirmed from the native consumer path
     (the canonical home is the registry's "items 1/5/13 disposition"
     subsection, which records the exclusive-source fact and the importer's
-    feed chain): a fresh import has an empty texture store, so the imported
-    geometry's texture-coordinate array is empty and the file's `vt` lines
-    never reach the geometry. The crate's
+    feed chain): the imported geometry's texture-coordinate array is
+    empty and the file's `vt` lines never reach the geometry. The crate's
     `PolygonMesh` (§9.5) carries positions, normals and faces only — no
     texture-coordinate storage — the faithful encoding of the fresh-import
     case. Divergences recorded in the registry: the producer-side
@@ -264,16 +261,17 @@ stating what to compare against Fusion.
     `BaseFeatureMeshConvertOperationType` (the result would go into a base
     feature instead of a parametric convert feature). The crate returns the
     parametric feature regardless of the operation type. The operation
-    type rides into the convert request context (the context's branching
-    handling is recorded at registry cw-mesh pin table row 16), so
+    type's handling in the convert request context is recorded at
+    registry cw-mesh pin table row 16, so
     the base-feature routing is command/kernel behavior — Wine-differential
     parity target. Compare: differential
     test under Wine. Isolated in `MeshConvertFeatures::add`; test
     `convert_base_feature_mode_returns_parametric`.
 17. **`boundaryTolerance` unit** (register 35) — **pin stands, ignored**. Open: the unit of
     `boundaryTolerance` (cm or relative). The crate stores the raw value in the
-    `ModelParameter` either way. The face-groups request context stores
-    the boundary-tolerance value (the stored type is recorded at registry
+    `ModelParameter` either way. The face-groups request context's
+    boundary-tolerance storage is recorded at registry cw-mesh pin
+    table row 17, so
     cw-mesh pin table row 17), so
     the unit convention is a kernel/consumer question — Wine-differential
     parity target. Compare: check the ModelParameter's unit under
@@ -281,9 +279,8 @@ stating what to compare against Fusion.
     `boundary_tolerance_stored_raw`.
 18. **Plane Cut trim side when `isFlip=false`** (register 36) — **pin stands, ignored**. Open: which side
     Plane Cut trims when `isFlip` is false. The crate stores the flag and the
-    cut plane and reproduces no geometry. The plane-cut request context
-    mirrors those inputs and reproduces no geometry (the stored payload is
-    recorded at registry cw-mesh pin table row 18),
+    cut plane and reproduces no geometry. The plane-cut request context's
+    stored payload is recorded at registry cw-mesh pin table row 18,
     so the trimmed side is kernel behavior — Wine-differential parity target. Compare: differential test under
     Wine. Isolated in `MeshPlaneCutFeature`; test
     `plane_cut_is_flip_round_trips`.
@@ -291,8 +288,8 @@ stating what to compare against Fusion.
     are unset on a fresh input (the getters fail, code 2); the header defaults
     are not even documented. Open: the values `add` uses when they are unset.
     The crate leaves the feature parameters unset (`None`). The reduce
-    request context holds them (the optional storage form is recorded at
-    registry cw-mesh pin table row 19), so
+    request context's parameter handling is recorded at registry
+    cw-mesh pin table row 19, so
     unset means "no value carried" and the kernel's use of unset values is
     Wine-differential parity. Compare: create the
     feature without setting them, read the ModelParameters. Isolated in
@@ -323,9 +320,8 @@ stating what to compare against Fusion.
     `ValueInput`s (`surfaceDeviation`, `normalDeviation`, `maximumEdgeLength`,
     `aspectRatio`) are unset on the input. Open: the values `add` uses when
     they are unset. The crate leaves the feature parameters unset (`None`).
-    The tessellate request context
-    holds the four Custom inputs (the optional storage form is recorded at
-    registry cw-mesh pin table row 22), so unset means "no value carried"
+    The tessellate request context's parameter handling is recorded at
+    registry cw-mesh pin table row 22, so unset means "no value carried"
     and the kernel's use of unset values is Wine-differential parity. Compare: create a
     Custom feature without setting them, read the
     ModelParameters. Isolated in `TessellateFeature`; test
