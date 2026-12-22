@@ -1299,11 +1299,7 @@ impl Preferences {
             "isCreateNewShortcutsWhenUpdatingFusionEnabled",
             gp.create_new_shortcuts_when_updating
         );
-        set_b!(
-            g,
-            "areHubNotificationsShown",
-            gp.are_notifications_shown
-        );
+        set_b!(g, "areHubNotificationsShown", gp.are_notifications_shown);
         set_b!(
             g,
             "isWindowsTouchpadUsedForGestures",
