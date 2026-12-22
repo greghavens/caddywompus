@@ -39,7 +39,7 @@ pub mod units;
 pub use assembly::InsertMode;
 pub use components::NewComponentKind;
 pub use csv::{ImportReport, RowStatus};
-pub use design::{DEFAULT_NEW_DESIGN_INTENT, Design, NewDesignOptions, ROLL_LABEL};
+pub use design::{DEFAULT_NEW_DESIGN_INTENT, Design, EditedNode, NewDesignOptions, ROLL_LABEL};
 pub use document::{Document, Snapshot};
 pub use error::{DesignError, DesignResult, ErrorCode, last_error};
 pub use events::{DesignEvent, SubscriptionId};
