@@ -17,7 +17,7 @@
 //! - **Angle**: `acos(a·b / (|a||b|))`; a quotient above 1 gives 0, below −1 gives π, and a
 //!   zero vector (quotient NaN) gives 0.
 //!
-//! Fusion's in-place `add`/`subtract` are the `+=`/`-=` operators here.
+//! The in-place `add`/`subtract` operations are the `+=`/`-=` operators.
 
 use std::fmt::Debug;
 use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
