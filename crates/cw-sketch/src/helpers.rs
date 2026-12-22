@@ -221,8 +221,7 @@ fn flatten_curve(curve: &SketchCurve) -> Result<PlannedShape, SketchError> {
             ..
         } => {
             let pts: Vec<Point3> = control_points.iter().copied().map(flat).collect();
-            let nurbs =
-                conic_nurbs(pts[0], pts[1], pts[2], *rho).map_err(|_| projection_failed())?;
+            let nurbs = conic_nurbs(pts[0], pts[1], pts[2], *rho);
             PlannedShape::Curve(
                 CurveKind::Conic,
                 CurveGeometry::Conic {
