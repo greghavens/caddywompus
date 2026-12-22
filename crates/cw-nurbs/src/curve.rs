@@ -19,7 +19,7 @@ pub const KNOT_TOLERANCE: f64 = 1e-9;
 
 /// A NURBS curve with control points of type `P` ([`Point2`] or [`Point3`]).
 ///
-/// Matches Fusion's `NurbsCurve2D` / `NurbsCurve3D`.
+/// Matches API `NurbsCurve2D` / `NurbsCurve3D`.
 ///
 /// A non-periodic curve has `N` control points, a degree `d ≥ 1` and `N + d + 1` knots. It is
 /// kept clamped: a knot vector whose two ends are not already repeated `d + 1` times is
@@ -86,12 +86,12 @@ impl PartialEq for OwnState {
     }
 }
 
-/// A 2D NURBS curve (Fusion's `NurbsCurve2D`).
+/// A 2D NURBS curve (API `NurbsCurve2D`).
 pub type NurbsCurve2 = NurbsCurve<Point2>;
-/// A 3D NURBS curve (Fusion's `NurbsCurve3D`).
+/// A 3D NURBS curve (API `NurbsCurve3D`).
 pub type NurbsCurve3 = NurbsCurve<Point3>;
 
-/// The full definition of a curve, as Fusion's `getData` returns it.
+/// The full definition of a curve, as API `getData` returns it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NurbsCurveData<P> {
     /// Control points.
@@ -108,7 +108,7 @@ pub struct NurbsCurveData<P> {
     pub is_periodic: bool,
 }
 
-/// Validates a curve definition in Fusion's order: knots present, weights present (rational
+/// Validates a curve definition in this order: knots present, weights present (rational
 /// creation), degree, knot count, weight count.
 fn validate(
     n: usize,
@@ -243,10 +243,10 @@ fn eval_layout(
 impl<P: ControlPoint> NurbsCurve<P> {
     // ----- construction -----
 
-    /// Fusion's `createNonRational`.
+    /// API `createNonRational`.
     ///
     /// # Errors
-    /// In Fusion's order: `invalid argument knots` (no knots), `degree` (below 1),
+    /// In this order: `invalid argument knots` (no knots), `degree` (below 1),
     /// `controlPoints` (a non-periodic curve without exactly `N + degree + 1` knots) or `knots`
     /// (a periodic curve without exactly `N` knots).
     pub fn create_non_rational(
@@ -265,7 +265,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         ))
     }
 
-    /// Fusion's `createRational`: as [`create_non_rational`](Self::create_non_rational) plus
+    /// API `createRational`: as [`create_non_rational`](Self::create_non_rational) plus
     /// one weight per control point. The weights are used as given (zero, negative and
     /// non-finite weights included); the curve is rational because weights were given.
     ///
@@ -391,7 +391,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
     }
 
-    /// Fusion's `getData`. `weights` is empty for a non-rational curve.
+    /// API `getData`. `weights` is empty for a non-rational curve.
     #[must_use]
     pub fn get_data(&self) -> NurbsCurveData<P> {
         NurbsCurveData {
@@ -404,12 +404,12 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
     }
 
-    /// Fusion's `set`: replaces the whole definition. On failure the curve is unchanged.
+    /// API `set`: replaces the whole definition. On failure the curve is unchanged.
     ///
     /// The weights are read only when `is_rational` is true and `weights` is not empty; with
     /// `is_rational` true and no weights the curve becomes non-rational.
     ///
-    /// Returns `Ok(false)` on success, as Fusion's `set` does: it reports `false` even
+    /// Returns `Ok(false)` on success, as API `set` does: it reports `false` even
     /// though the curve has been replaced.
     ///
     /// # Errors
@@ -643,7 +643,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
     }
 
-    /// Fusion's on-curve parameter test: the start and end points are evaluated, then `t` is
+    /// The on-curve parameter test: the start and end points are evaluated, then `t` is
     /// accepted when it lies in the parameter range (a NaN parameter is accepted too) or when
     /// the point at `t` coincides within [`POINT_TOLERANCE`] with the start or the end point.
     #[must_use]
@@ -715,7 +715,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
 
     // ----- editing -----
 
-    /// Fusion's `reverse`: flips the parameter direction in place.
+    /// API `reverse`: flips the parameter direction in place.
     ///
     /// A non-periodic curve keeps its knot span: knot `i` becomes
     /// `(k₀ + k_last) − k_(last − i)`, and the control points and weights are reversed. A
@@ -810,7 +810,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         Self::from_stored(p, s.knots, s.cps, self.rational, self.periodic)
     }
 
-    /// Fusion's `transformBy`: maps every control point by `m` (with the projective division
+    /// API `transformBy`: maps every control point by `m` (with the projective division
     /// by the last row) and keeps the weights.
     pub fn transform_by(&mut self, m: &P::Matrix) {
         let rational = self.rational;
@@ -832,7 +832,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         self.replace_keeping_mode(next);
     }
 
-    /// Fusion's `extract`: the part of the curve from `start_param` to `end_param`.
+    /// API `extract`: the part of the curve from `start_param` to `end_param`.
     ///
     /// The parameters are checked against the parameter range with no tolerance; their order
     /// is not checked. The curve is then trimmed (see [`trimmed`](Self::trimmed)).
@@ -916,7 +916,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         Self::from_stored(p, s.knots, s.cps, self.rational, periodic)
     }
 
-    /// Fusion's `merge`: a new curve made of this curve followed by `other`, its start
+    /// API `merge`: a new curve made of this curve followed by `other`, its start
     /// attached to this curve's end even when the two are apart (callers check the gap).
     ///
     /// A curve whose reported range ends (for `other`: starts) inside its knot range is first
