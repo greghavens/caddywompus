@@ -137,10 +137,11 @@ fn number_literal_forms() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native function evaluator calls the CRT directly on the raw evaluated argument — no document-angle-unit conversion and no angle classification for the hyperbolic functions — so sin(30) is sin(30 rad) ≈ -0.988 where cw reads 30° = 0.5"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native function evaluator invokes the math runtime directly on the raw evaluated argument (the runtime-call mechanics are recorded in the private registry) — no document-angle-unit conversion and no angle classification for the hyperbolic functions — so sin(30) is sin(30 rad) ≈ -0.988 where cw reads 30° = 0.5"]
 fn trigonometric_argument_unit() {
     // cw reads a dimensionless argument in the document angle unit; Fusion's function
-    // evaluator calls the CRT on the raw value with no conversion, so `sin(30)` is 0.5 here
+    // evaluator invokes the math runtime on the raw value with no conversion (the runtime
+    // call is recorded in the private registry), so `sin(30)` is 0.5 here
     // but sin(30 rad) ≈ -0.988 there, and the hyperbolic functions are not angle-taking in
     // Fusion (item 13). The values asserted are cw's confirmed behavior.
     close(ev("sin(30)", "").unwrap(), (30.0 * DEG).sin());
@@ -179,7 +180,7 @@ fn rounding_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (settled divergence): the native modulo path unit-evaluates both operands and requires them dimensionally equivalent, with no adoption of a dimensionless operand's sibling unit (unlike the additive path), so 7 in % 2 fails unit evaluation and Fusion gives no value, where cw's unify adopts in onto the bare 2 (2 in = 5.08 cm) and returns fmod(17.78, 5.08) = 2.54 = 1 in; the value half matches: -7 % 3 = -1 in both (fmod on the raw internal values, sign of the dividend, empty result unit)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (settled divergence): the native modulo path unit-evaluates both operands and requires them dimensionally equivalent before the operation, with no adoption of a dimensionless operand's sibling unit (unlike the additive path; the unit-evaluation order is recorded in the private registry), so 7 in % 2 fails unit evaluation and Fusion gives no value, where cw's unify adopts in onto the bare 2 (2 in = 5.08 cm) and returns fmod(17.78, 5.08) = 2.54 = 1 in; the value half matches: -7 % 3 = -1 in both (fmod on the raw internal values, sign of the dividend, empty result unit)"]
 fn modulo_rules() {
     // "-7 % 3" is -1 (sign of the dividend); "7 in % 2" is 1 in, computed in cm.
     // Native modulo unit-evaluates both operands with no unit adoption, so the 7 in % 2 half
@@ -189,7 +190,7 @@ fn modulo_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native max/min fold compares the first two children's raw evaluated values with a single SIMD comparison instruction (the instruction-level comparison is recorded at registry r2 item 18) and builds the result as a bare success result with an empty unit, so a multi-argument max/min is dimensionless and only a single argument copies through with its unit; cw returns the first dimensioned argument's unit, so max(1; 2 in; 3 mm) carries in in cw and no unit in Fusion"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native max/min fold compares the first two children's raw evaluated values with a single comparison instruction (the instruction-level comparison is recorded in the private registry) and builds the result as a bare success result with an empty unit, so a multi-argument max/min is dimensionless and only a single argument copies through with its unit; cw returns the first dimensioned argument's unit, so max(1; 2 in; 3 mm) carries in in cw and no unit in Fusion"]
 fn max_min_arity_and_unit() {
     // "max(4)" is 4; the result unit is the first dimensioned argument's.
     assert_eq!(ev("max(4)", "").unwrap(), 4.0);

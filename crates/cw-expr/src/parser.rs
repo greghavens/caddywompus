@@ -256,9 +256,8 @@ impl Parser<'_> {
         } else {
             self.primary()?
         };
-        // Fusion's power level is a do-while left fold: the accumulator is the
-        // left operand of each new power node (the fold's construction is recorded
-        // at registry r2 item 1), so `2^3^2` is `(2^3)^2`.
+        // Fusion's power level folds left (the fold's construction is recorded
+        // in the private registry), so `2^3^2` is `(2^3)^2`.
         while self.peek() == &Tok::Caret {
             self.bump();
             self.enter()?;

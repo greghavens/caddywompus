@@ -36,21 +36,24 @@ and each has a test in `tests/uncertain.rs` marked
    does not count, so `7 % -3` is `7% - 3`, not a modulo by -3 (write `7 % (-3)`).
    `policy::percent_sign_is_unit`; test `percent_sign_versus_modulo`.
    RESOLVED WITH DIVERGENCE: `%` is always tokenized as an operator type and is never a unit
-   factor — the tokenize loop runs the operator scanner FIRST at every position (emitting the
-   modulo token at the percent char), the string table holds no `%` unit entry, and the unit parser
-   accepts only identifier tokens (each of these is recorded at registry r2 item 4) — so the
+   factor — the tokenize loop gives the operator scanner priority at every position, the
+   string table holds no `%` unit entry, and the unit parser
+   accepts only identifier tokens (the scanner's dispatch priority, the token string table
+   and the parser's token acceptance are recorded in the private registry) — so the
    percent reading of `50%` is cw-specific.
-   `50%`: the unit-parse failure rewinds the cursor to the number, the multiply level sees
-   `%` as an operator, its right operand (the end token) produces no node, so the level
-   returns the left value with the cursor still on the number — and the post-parse check
-   then reports FailedToParse with the operator flag (the leftover is a lone operator
-   before the end; the cursor handling and the post-parse check are recorded at registry r2
-   item 4). The driver discards the node, so the result is no value. `50% + 1`:
+   `50%`: the failed unit parse leaves the operator in place, the multiply level sees
+   `%` as an operator, its right operand produces no node, so the level
+   returns the left value — and the post-parse check
+   then reports FailedToParse with the operator flag (the cursor rewind, the leftover's
+   classification and the post-parse check are recorded in the private registry). The driver
+   discards the node, so the result is no value. `50% + 1`:
    same left half (the right operand `+` produces no node), but the post-parse check is
-   silent here (the token after the leftover is not the end) — the driver's tail still
+   silent here (the check's condition on the token after the leftover is recorded in the
+   private registry) — the driver's tail still
    discards the node, so the result is no value with no error, not 50. `7 % 3` is a genuine
-   modulo and matches: the cursor lands on the last real token, the expression counts as
-   fully consumed, and the other post-parse path accepts it. `7 % -3` is 7 modulo (−3):
+   modulo and matches: the expression counts as
+   fully consumed and the other post-parse path accepts it (the fully-consumed condition is
+   recorded in the private registry). `7 % -3` is 7 modulo (−3):
    unary minus binds into the modulo's right operand. Confirmed: `7 % 3` = 1 and
    `7 % (-3)` = 1 on both sides. The pin stands (ignored); three of its five assertions
    diverge.
@@ -134,12 +137,13 @@ and each has a test in `tests/uncertain.rs` marked
     (`10 mm^2^2` is still ten square millimetres natively, where cw reports UnitMismatch).
 11. **Standalone unit names** are operands worth one of the unit (`10 m / s`, `mm`). Compiler
     `resolve_name` (parameters are looked up first); test `standalone_units`.
-    RESOLVED: a standalone unit name resolves through the name chain — variable, function,
-    numeric constant, boolean constant, then a unit lookup that builds a numeric node worth
-    one of the unit — and a fully-consumed expression passes an evaluation path (unit
-    evaluation, dimension check against the expected units, unitless-rescue); the resolution
-    order, the fully-consumed condition and the evaluation path's stages are recorded at
-    registry r2 item 11. `mm` alone is 1 mm and `10 m / s` is 10 m/s on both sides (the unit
+    RESOLVED: a standalone unit name resolves through the name chain — the name classes in
+    their fixed order, then a unit lookup that builds a numeric node worth
+    one of the unit (the full resolution order is recorded in the private registry) — and a
+    fully-consumed expression passes an evaluation path (unit
+    evaluation, dimension check against the expected units, unitless-rescue; the
+    fully-consumed condition and the evaluation path's stages are recorded in the private
+    registry). `mm` alone is 1 mm and `10 m / s` is 10 m/s on both sides (the unit
     chain's `*`/`/` handling inverts denominator factors). The test is active.
 12. **Syntax error kinds.** An operator without operand is an incomplete expression; text that
     ends inside parentheses, a call or a quote is an abrupt termination; a wrong argument count
@@ -245,14 +249,15 @@ and each has a test in `tests/uncertain.rs` marked
     backwards): the additive unit path unit-evaluates both operands and requires both to be
     numbers; when exactly one side is unitless, the unitless side adopts the dimensioned
     sibling's unit — but the adoption entry point is gated on a per-class predicate only
-    numeric-constant nodes pass: the constant node's gate always returns true,
-    the variable node's gate always returns false, and the predicate's construction, the
-    adoption's unit assignment, the cache invalidation and the short-circuit re-evaluation
-    are recorded at registry r2 item 21. The dimensional-equivalence check passes
+    numeric-constant nodes pass: the constant node's gate always admits,
+    the variable node's gate always refuses (the predicate's construction, the gates'
+    polarity, the adoption's unit assignment, the cache invalidation and the short-circuit
+    re-evaluation are recorded in the private registry). The dimensional-equivalence check passes
     and the result carries the unified unit — so
     `3 + 1 mm` is 4 mm = 0.4 cm internal in both. A unitless variable cannot adopt: the
-    adoption call's failure is ignored, the variable re-evaluates unitless, the equivalence
-    check fails and the whole expression fails unit evaluation with no value — so `n + 1 mm`
+    adoption call's failure is ignored and the variable's re-evaluation fails the equivalence
+    check, so the whole expression fails unit evaluation with no value (the failure path's
+    re-evaluation mechanics are recorded in the private registry) — so `n + 1 mm`
     (n unitless = 3) errors in Fusion, where cw's unify adopts mm onto n and returns 4 mm
     = 0.4. No rescue follows (rescue requires a successful unit evaluation). Pin stays
     ignored.
@@ -287,14 +292,14 @@ and each has a test in `tests/uncertain.rs` marked
     compute-error hook invocation are recorded at registry r2 item 24), so `sqrt(-1)` is a
     compute error, not a successful not-a-number. Every intermediate goes through the same
     entry point, so every successful numeric value is checked; a parent that receives a failed
-    child copies the failed result wholesale instead of computing (the copied payload's field
-    layout is recorded at registry r2 item 24). For `max(1; sqrt(-1))` the min/max helper
-    evaluates its second argument through the checked path and copies its failure. For
+    child propagates the failed result instead of computing (the propagation's payload
+    layout is recorded in the private registry). For `max(1; sqrt(-1))` the min/max helper
+    evaluates its second argument through the checked path and propagates its failure. For
     `if(sqrt(-1) > 0; 1; 2)` the comparison inherits the generic binary compute entry, which
     evaluates both children through the checked path and only reaches the comparison itself
     when both succeeded — the failed operand propagates first; the `if` node evaluates its
-    first child (the condition) unconditionally before dispatching and copies a failed
-    condition wholesale, so branch selection (essentially-zero test for a numeric condition,
+    first child (the condition) unconditionally before dispatching and propagates a failed
+    condition, so branch selection (essentially-zero test for a numeric condition,
     boolean payload otherwise) is reached only for successful conditions. Division by zero is
     its own status (its number and the divisor-magnitude threshold are recorded at registry r2
     item 24), which cw folds together with the compute-error status into the single
@@ -326,13 +331,14 @@ and each has a test in `tests/uncertain.rs` marked
     sub-expression (`20 + 5` expected in Celsius is 25 °C). Parser `negate`,
     `policy::offset_unit_reads_whole_value`; test `temperatures_are_absolute`.
     RESOLVED: a temperature literal is internalized at parse time — the atom dispatcher
-    converts the literal's value into its unit and stores the internalized value with the unit
-    label (the internalization, the plus value hook's numeric branch and the unary-minus
-    in-place mirror's construction are recorded at registry r2 item 26) — so literals are
+    converts the literal's value into its unit as it builds the node (the internalization
+    mechanics, the plus value hook's numeric branch and the unary-minus
+    in-place mirror's construction are recorded in the private registry) — so literals are
     absolute temperatures and a binary plus raw-adds the internalized values (293.15 + 278.15
     = 571.3 K). A unary minus before a numeric atom mirrors the atom's value in place and
-    reuses the same node when the atom's unit is a simple unit with a nonzero offset, so "-20
-    C" is 253.15 K with no wrapper; any other atom gets a sign-flipping wrapper node. The
+    reuses the same node for offset-unit atoms, so "-20
+    C" is 253.15 K with no wrapper; any other atom gets a sign-flipping wrapper node (the
+    mirror's unit condition and construction are recorded in the private registry). The
     evaluation entry returns the internalized value as-is, with no boundary conversion. The
     pin's two values match; the test is active. The remaining clause — an implicit Celsius or
     Fahrenheit unit applying once to a whole bare sub-expression — is cw policy: the
