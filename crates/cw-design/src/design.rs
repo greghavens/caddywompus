@@ -1945,7 +1945,9 @@ impl Design {
         for node in &self.state.edited {
             match node {
                 Node::Entry(index) => entries.push(EditedNode::Entry(self.state.entry_key(*index))),
-                Node::Param(index) => params.push(EditedNode::Parameter(self.state.param_key(*index))),
+                Node::Param(index) => {
+                    params.push(EditedNode::Parameter(self.state.param_key(*index)))
+                }
             }
         }
         entries.extend(params);
