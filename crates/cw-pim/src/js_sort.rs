@@ -368,9 +368,7 @@ impl<T: Clone, F: FnMut(&T, &T) -> i32> State<'_, T, F> {
                     let key = self.work[cb].clone();
                     wins_a = self.gallop_right(Src::Temp, &temp, &key, ct, len_a, 0);
                     if wins_a > 0 {
-                        for k in 0..wins_a {
-                            self.work[dest + k] = temp[ct + k].clone();
-                        }
+                        self.work[dest..dest + wins_a].clone_from_slice(&temp[ct..ct + wins_a]);
                         dest += wins_a;
                         ct += wins_a;
                         len_a -= wins_a;
@@ -415,9 +413,7 @@ impl<T: Clone, F: FnMut(&T, &T) -> i32> State<'_, T, F> {
         };
         match end {
             End::Succeed => {
-                for k in 0..len_a {
-                    self.work[dest + k] = temp[ct + k].clone();
-                }
+                self.work[dest..dest + len_a].clone_from_slice(&temp[ct..ct + len_a]);
             }
             End::CopyB => {
                 for k in 0..len_b {
@@ -516,9 +512,7 @@ impl<T: Clone, F: FnMut(&T, &T) -> i32> State<'_, T, F> {
                     if wins_b > 0 {
                         dest -= wins_b;
                         ct -= wins_b;
-                        for j in 0..wins_b {
-                            self.work[dest + j] = temp[ct + j].clone();
-                        }
+                        self.work[dest..dest + wins_b].clone_from_slice(&temp[ct..ct + wins_b]);
                         len_b -= wins_b;
                         if len_b == 1 {
                             break 'outer End::CopyA;
@@ -543,9 +537,7 @@ impl<T: Clone, F: FnMut(&T, &T) -> i32> State<'_, T, F> {
             End::Succeed => {
                 if len_b > 0 {
                     let start = dest - len_b;
-                    for j in 0..len_b {
-                        self.work[start + j] = temp[j].clone();
-                    }
+                    self.work[start..start + len_b].clone_from_slice(&temp[..len_b]);
                 }
             }
             End::CopyA => {
