@@ -297,6 +297,8 @@ pub struct Drawing {
     pub(crate) created: Option<i64>,
     /// Time of the last save, seconds since 1970 (UTC).
     pub(crate) modified: Option<i64>,
+    /// Preferences of automatic drawing creation and automatic dimensioning.
+    pub(crate) automation: crate::preferences::AutomationPreferences,
 }
 
 /// The current time in seconds since 1970 (UTC), if the clock is readable.
@@ -345,6 +347,7 @@ impl Drawing {
             stored_model: None,
             sketch_symbols: Vec::new(),
             sketch_counter: 0,
+            automation: crate::preferences::AutomationPreferences::default(),
             author: std::env::var("USER").unwrap_or_default(),
             created: now_seconds(),
             modified: None,
@@ -414,6 +417,17 @@ impl Drawing {
     /// The document settings for writing; every write applies to the whole document.
     pub fn document_settings_mut(&mut self) -> &mut DocumentSettings {
         &mut self.settings
+    }
+
+    /// The preferences used by automatic drawing creation and automatic dimensioning.
+    #[must_use]
+    pub fn automation_preferences(&self) -> &crate::preferences::AutomationPreferences {
+        &self.automation
+    }
+
+    /// The automation preferences for writing.
+    pub fn automation_preferences_mut(&mut self) -> &mut crate::preferences::AutomationPreferences {
+        &mut self.automation
     }
 
     /// Conversion between paper millimetres and the document dimension unit.
