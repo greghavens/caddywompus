@@ -34,14 +34,14 @@ pub fn circle_radius_flips_reference(radius: f64) -> bool {
 }
 
 /// The radius check of `Ellipse2D`/`Ellipse3D`/`EllipticalArc2D`/`EllipticalArc3D.set`: a
-/// negative major radius names `majorRadius` (NaN passes), a negative or NaN minor radius
+/// negative or NaN major radius names `majorRadius`, a negative or NaN minor radius
 /// names `minorRadius`. The factories check nothing.
 ///
 /// # Errors
 /// As described.
 #[inline]
 pub fn ellipse_set_radii(major: f64, minor: f64) -> Result<(), GeomError> {
-    if major < 0.0 {
+    if major < 0.0 || major.is_nan() {
         return Err(GeomError::InvalidArgument(
             "argument majorRadius is invalid",
         ));
@@ -438,7 +438,12 @@ mod tests {
                 "argument minorRadius is invalid"
             ))
         );
-        assert_eq!(ellipse_set_radii(f64::NAN, 2.0), Ok(()));
+        assert_eq!(
+            ellipse_set_radii(f64::NAN, 2.0),
+            Err(GeomError::InvalidArgument(
+                "argument majorRadius is invalid"
+            ))
+        );
         assert_eq!(ellipse_set_radii(1.0, 2.0), Ok(()));
         assert!(!ellipse_setter_value_is_valid(-0.5));
         assert!(!ellipse_setter_value_is_valid(f64::NAN));
