@@ -613,8 +613,7 @@ mod tests {
         let kept = read(r#"{"product": "Fusion", "author": "", "description": "x"}"#);
         assert_eq!(kept.author, "Header Author");
         assert_eq!(kept.description, "Header text");
-        let replaced =
-            read(r#"{"product": "Fusion", "author": "M", "description": {"": "D"}}"#);
+        let replaced = read(r#"{"product": "Fusion", "author": "M", "description": {"": "D"}}"#);
         assert_eq!(replaced.author, "M");
         assert_eq!(replaced.description, "D");
     }
@@ -633,10 +632,7 @@ mod tests {
             .unwrap()
             .kind
         };
-        assert_eq!(
-            in_addins(r#"{"product": "Fusion"}"#),
-            ScriptKind::AddIn
-        );
+        assert_eq!(in_addins(r#"{"product": "Fusion"}"#), ScriptKind::AddIn);
         assert_eq!(
             in_addins(r#"{"product": "Fusion", "type": "AddIn"}"#),
             ScriptKind::Script
@@ -656,11 +652,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let entry = folder.join("Old.py");
         std::fs::write(&entry, "#Author-Legacy\n#Description-Old style\n").unwrap();
-        std::fs::write(
-            folder.join("Old.manifest"),
-            r#"{"product": "Fusion"}"#,
-        )
-        .unwrap();
+        std::fs::write(folder.join("Old.manifest"), r#"{"product": "Fusion"}"#).unwrap();
         let manifest = Manifest::read(&entry, &settings(), false).unwrap();
         assert_eq!(manifest.author, "Legacy");
         assert_eq!(manifest.description, "Old style");
@@ -670,11 +662,7 @@ mod tests {
         ));
         let other = folder.join("Old.txt");
         std::fs::write(&other, "x").unwrap();
-        std::fs::write(
-            folder.join("Old.manifest"),
-            r#"{"product": "Fusion"}"#,
-        )
-        .unwrap();
+        std::fs::write(folder.join("Old.manifest"), r#"{"product": "Fusion"}"#).unwrap();
         assert!(matches!(
             Manifest::read(&other, &settings(), false),
             Err(ManifestRejection::UnexpectedEntryType(_))
