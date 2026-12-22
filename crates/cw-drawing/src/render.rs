@@ -244,6 +244,41 @@ pub enum Primitive {
     },
 }
 
+impl Primitive {
+    /// The primitive with its points sent through `f`: shapes as
+    /// [`ViewGeometry::mapped_points`] does, filled marks, texts and images moved as a whole
+    /// with their first point.
+    #[must_use]
+    pub fn mapped(&self, f: &dyn Fn(Point2) -> Point2) -> Primitive {
+        match self {
+            Primitive::Shape { geometry, stroke } => Primitive::Shape {
+                geometry: geometry.mapped_points(f),
+                stroke: stroke.clone(),
+            },
+            Primitive::Fill { points, color } => {
+                let delta = points.first().map_or(Vector2::ZERO, |p| f(*p) - *p);
+                Primitive::Fill {
+                    points: points.iter().map(|p| *p + delta).collect(),
+                    color: *color,
+                }
+            }
+            Primitive::Text { position, .. } => {
+                let mut t = self.clone();
+                if let Primitive::Text { position: at, .. } = &mut t {
+                    *at = f(*position);
+                }
+                t
+            }
+            Primitive::Image { data, origin, u, v } => Primitive::Image {
+                data: data.clone(),
+                origin: f(*origin),
+                u: *u,
+                v: *v,
+            },
+        }
+    }
+}
+
 /// A named group of primitives.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
@@ -489,7 +524,16 @@ impl Drawing {
             .content
             .dimensions
             .iter()
-            .flat_map(|d| crate::dimension::dimension_shapes(self, d, &style, p))
+            .flat_map(|d| {
+                let shapes = crate::dimension::dimension_shapes(self, d, &style, p);
+                match self.view(d.view) {
+                    Ok(v) if !v.breaks.is_empty() => shapes
+                        .iter()
+                        .map(|x| x.mapped(&|q| v.break_map(q)))
+                        .collect(),
+                    _ => shapes,
+                }
+            })
             .collect();
         if !out.is_empty() {
             pic.layer(layers::DIMENSIONS).extend(out);
@@ -803,14 +847,14 @@ impl Drawing {
                 let out = pic.layer(layer);
                 for g in pieces {
                     out.push(Primitive::Shape {
-                        geometry: g,
+                        geometry: g.mapped_points(&|q| v.break_map(q)),
                         stroke: stroke.clone(),
                     });
                 }
             }
             let out = pic.layer(layers::CENTER);
             for (a, b) in &v.axis_lines {
-                out.push(line(*a, *b, &center));
+                out.push(line(v.break_map(*a), v.break_map(*b), &center));
             }
             // Only auxiliary views carry a label: the letter with the scale under it.
             if !v.label.is_empty()
@@ -847,7 +891,12 @@ impl Drawing {
             .center_marks
             .iter()
             .flat_map(|m| {
-                let c = m.center;
+                let c = s
+                    .content
+                    .views
+                    .iter()
+                    .find(|v| v.id == m.curve.view)
+                    .map_or(m.center, |v| v.break_map(m.center));
                 let half = CENTER_MARK_CROSS_MM / 2.0;
                 let mut v = Vec::new();
                 for dir in [Vector2::X, Vector2::Y] {
