@@ -494,8 +494,11 @@ fn library_text(shared: &CollectionShared) -> String {
     text
 }
 
+/// A library read from its profile file: the rules and the default name.
+type ParsedLibrary = (Vec<Rc<RefCell<RuleData>>>, Option<String>);
+
 /// Reads a library profile file's text: the rules and the default name.
-fn parse_library(text: &str) -> Option<(Vec<Rc<RefCell<RuleData>>>, Option<String>)> {
+fn parse_library(text: &str) -> Option<ParsedLibrary> {
     let mut lines = text.lines();
     if lines.next()? != LIBRARY_FILE_HEADER {
         return None;
