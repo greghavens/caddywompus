@@ -24,6 +24,7 @@ pub mod enums;
 pub mod export;
 pub mod forge;
 pub mod fremont;
+pub mod json_text;
 pub mod pim_blob;
 pub mod properties;
 pub mod schema;
