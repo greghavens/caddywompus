@@ -669,10 +669,10 @@ impl<P: ControlPoint> NurbsCurve<P> {
     ///
     /// A non-periodic curve keeps its knot span: knot `i` becomes
     /// `(k₀ + k_last) − k_(last − i)`, and the control points and weights are reversed. A
-    /// periodic curve is first opened into its clamped form over one period, reversed that
-    /// way, and closed again: its knots become `k′₀` repeated `d` times followed by
-    /// `k′₁ … k′_L` (with `k′ⱼ = t₀ + t_L − t_(L − j)`), its `N + d − 1` control points the
-    /// reversed open points from the second one on, followed by that second point again.
+    /// periodic curve is opened (see [`Spline::opened_periodic`]), reversed that way and
+    /// closed again into the compact layout, after which the seam copy of the first knot is
+    /// removed when the curve is continuous there: its knots become `k′₀` repeated `d` times
+    /// followed by `k′₁ … k′_L` (with `k′ⱼ = t₀ + t_L − t_(L − j)`).
     pub fn reverse(&mut self) {
         if !self.periodic {
             let s = reversed_spline(&self.to_spline());
@@ -680,16 +680,40 @@ impl<P: ControlPoint> NurbsCurve<P> {
             return;
         }
         let p = self.degree;
-        let r = self.parameter_range();
-        let open = self.eval_spline().sub_spline(r.start, r.end);
-        let rev = reversed_spline(&open);
-        let m = rev.knots.len();
-        // Close: drop the trailing `p` knots and the first knot (one seam copy), and keep the
-        // points from the second one on, then repeat that second point.
-        let knots: Vec<f64> = rev.knots[1..m - p].to_vec();
-        let mut cps: Vec<Homogeneous> = rev.cps[1..].to_vec();
-        cps.push(rev.cps[1.min(rev.cps.len() - 1)]);
-        *self = Self::from_stored(p, knots, cps, self.rational, true);
+        let open = self.to_spline().opened_periodic(self.rational);
+        let closed = reversed_spline(&open).closed_periodic();
+        *self = Self::from_stored(p, closed.knots, closed.cps, self.rational, true);
+        self.remove_seam_copy();
+    }
+
+    /// After closing a curve into the compact periodic layout: when the first knot has
+    /// multiplicity `degree + 1` and the curve is continuous across the seam within
+    /// [`POINT_TOLERANCE`] (compared one rounding step before and after the first knot), one
+    /// copy of the first knot and the first control point are removed and the new first
+    /// control point is copied over the last one.
+    fn remove_seam_copy(&mut self) {
+        let p = self.degree;
+        let Some(&u) = self.knots.first() else {
+            return;
+        };
+        if knot_multiplicity_near(&self.knots, u) != p + 1 || self.hw.len() < 2 {
+            return;
+        }
+        let left = self.eval_at(step_off(u, -1.0), 0)[0];
+        let right = self.eval_at(step_off(u, 1.0), 0)[0];
+        let d2: f64 = (0..3).map(|i| (left[i] - right[i]) * (left[i] - right[i])).sum();
+        if d2 > POINT_TOLERANCE * POINT_TOLERANCE {
+            return;
+        }
+        let mut knots = self.knots.clone();
+        let mut hw = self.hw.clone();
+        knots.remove(p);
+        hw.remove(0);
+        let first = hw[0];
+        if let Some(last) = hw.last_mut() {
+            *last = first;
+        }
+        *self = Self::from_stored(p, knots, hw, self.rational, true);
     }
 
     /// Fusion's `transformBy`: maps every control point by `m` (with the projective division
@@ -740,7 +764,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
             return Ok(self.clone());
         }
         let mut s = if self.periodic {
-            self.eval_spline().sub_spline(r.start, r.end)
+            self.to_spline().opened_periodic(self.rational)
         } else {
             self.to_spline()
         };
@@ -788,6 +812,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         let shift = junction - b.knots[0];
         let mut knots = a.knots;
         knots.extend(b.knots.iter().skip(p + 1).map(|&k| k + shift));
+        let a_count = a.cps.len();
         let mut cps = a.cps;
         cps.extend_from_slice(&b.cps);
         let mut s = Spline {
@@ -795,14 +820,26 @@ impl<P: ControlPoint> NurbsCurve<P> {
             knots,
             cps,
         };
-        s.remove_junction_copy(junction, POINT_TOLERANCE);
+        let first_count = a_count;
         let rational = ra || rb;
-        let hw = if rational {
-            s.cps
-        } else {
-            s.cps.iter().map(|h| [h[0], h[1], h[2], 1.0]).collect()
+        let hw = |s: Spline| -> Vec<Homogeneous> {
+            if rational {
+                s.cps
+            } else {
+                s.cps.iter().map(|h| [h[0], h[1], h[2], 1.0]).collect()
+            }
         };
-        Self::from_stored(p, s.knots, hw, rational, self.periodic)
+        if knot_multiplicity_near(&s.knots, junction) == p + 1 {
+            // Compare the curve one rounding step before and after the junction.
+            let joined = Self::from_stored(p, s.knots.clone(), hw(s.clone()), rational, self.periodic);
+            let left = joined.eval_at(step_off(junction, -1.0), 0)[0];
+            let right = joined.eval_at(step_off(junction, 1.0), 0)[0];
+            let d2: f64 = (0..3).map(|i| (left[i] - right[i]) * (left[i] - right[i])).sum();
+            if d2 <= POINT_TOLERANCE * POINT_TOLERANCE {
+                s.remove_copy_and_point(junction, first_count);
+            }
+        }
+        Self::from_stored(p, s.knots.clone(), hw(s), rational, self.periodic)
     }
 
     /// The bounding box of the stored control points (Cartesian), as `(min, max)`
@@ -842,4 +879,19 @@ fn reversed_spline(s: &Spline) -> Spline {
         knots: (0..m).map(|i| sum - s.knots[m - 1 - i]).collect(),
         cps: s.cps.iter().rev().copied().collect(),
     }
+}
+
+/// `u` moved by the smallest offset `e = 1e-20 · 2^k` that changes it, in the direction of
+/// `sign`.
+fn step_off(u: f64, sign: f64) -> f64 {
+    let mut e = 1e-20;
+    while u + sign * e == u && e.is_finite() {
+        e *= 2.0;
+    }
+    u + sign * e
+}
+
+/// Number of knots within [`KNOT_TOLERANCE`] of `u`.
+fn knot_multiplicity_near(knots: &[f64], u: f64) -> usize {
+    knots.iter().filter(|&&k| (k - u).abs() < KNOT_TOLERANCE).count()
 }
