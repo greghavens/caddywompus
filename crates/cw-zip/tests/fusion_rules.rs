@@ -656,49 +656,33 @@ fn descriptor((crc, csize, size): (u32, u32, u32), signature: bool) -> Vec<u8> {
 }
 
 #[test]
-fn data_descriptors_are_required_and_checked() {
+fn data_descriptors_are_never_read() {
     let data = b"described member";
     let fields = (crc32fast::hash(data), data.len() as u32, data.len() as u32);
     let bit3 = FLAG_DATA_DESCRIPTOR;
-    // With bit 3 the local CRC-32 and sizes are not compared; the descriptor, with or without
-    // its signature, must repeat the central directory's.
-    for signature in [true, false] {
-        let bytes = described(
-            data,
-            0,
-            bit3,
-            (0, 0, 0),
-            fields,
-            &descriptor(fields, signature),
-        );
-        assert_reads(&bytes, data);
-        let bytes = described(
-            data,
-            0,
-            bit3,
-            (7, 9, 9),
-            fields,
-            &descriptor(fields, signature),
-        );
-        assert_reads(&bytes, data);
+    // With bit 3 the local CRC-32 and sizes are not compared, and whatever follows the data —
+    // a matching descriptor with or without its signature, nothing, or garbage — is not read.
+    for local in [(0, 0, 0), (7, 9, 9)] {
+        for following in [
+            descriptor(fields, true),
+            descriptor(fields, false),
+            Vec::new(),
+            descriptor((fields.0 ^ 1, fields.1 + 1, fields.2 + 1), true),
+            b"garbage, not a descriptor".to_vec(),
+        ] {
+            assert_reads(&described(data, 0, bit3, local, fields, &following), data);
+        }
     }
-    // A missing descriptor: the reader reads the central directory instead, and rejects it.
-    assert_rejected(&described(data, 0, bit3, (0, 0, 0), fields, &[]));
-    // A descriptor disagreeing on any field.
-    for wrong in [
-        (fields.0 ^ 1, fields.1, fields.2),
-        (fields.0, fields.1 + 1, fields.2),
-        (fields.0, fields.1, fields.2 + 1),
-    ] {
-        assert_rejected(&described(
-            data,
-            0,
-            bit3,
-            (0, 0, 0),
-            fields,
-            &descriptor(wrong, true),
-        ));
-    }
+    // The CRC-32 is still checked against the central directory.
+    let wrong = (fields.0 ^ 1, fields.1, fields.2);
+    assert_rejected(&described(
+        data,
+        0,
+        bit3,
+        (0, 0, 0),
+        wrong,
+        &descriptor(wrong, true),
+    ));
 
     // Without bit 3 the local header carries the fields: its CRC-32 and size must match, its
     // compressed size may be 0.
@@ -738,40 +722,27 @@ fn data_descriptors_are_required_and_checked() {
 }
 
 #[test]
-fn a_zstd_descriptor_is_read_where_the_reader_stands() {
-    // A zstd member whose frame ends within the first 128 KiB piece but whose stored bytes run
-    // past it leaves the reader inside the member: the descriptor is looked for there, so
-    // with bit 3 such a member is rejected even with a valid descriptor after it.
+fn a_zstd_member_with_bit_3_ignores_what_follows_its_frame() {
+    // Whether the frame ends inside the first 128 KiB piece or the stored bytes run past it,
+    // nothing after the frame is read: no descriptor is looked for.
     let plain = b"zstd member".repeat(10);
     let frame = frame_of(&plain);
     let crc = crc32fast::hash(&plain);
     let size = plain.len() as u32;
     let bit3 = FLAG_DATA_DESCRIPTOR;
-    let small = [frame.clone(), b"tail".to_vec()].concat();
-    let fields = (crc, small.len() as u32, size);
-    assert_reads(
-        &described(
-            &small,
-            93,
-            bit3,
-            (0, 0, 0),
-            fields,
-            &descriptor(fields, true),
-        ),
-        &plain,
-    );
-    let large = [frame, noise(200 * 1024)].concat();
-    let fields = (crc, large.len() as u32, size);
-    assert_rejected(&described(
-        &large,
-        93,
-        bit3,
-        (0, 0, 0),
-        fields,
-        &descriptor(fields, true),
-    ));
-    // Without bit 3 nothing is read after the frame, and the member is accepted.
-    assert_reads(&described(&large, 93, 0, fields, fields, &[]), &plain);
+    for stored in [
+        [frame.clone(), b"tail".to_vec()].concat(),
+        [frame, noise(200 * 1024)].concat(),
+    ] {
+        let fields = (crc, stored.len() as u32, size);
+        for following in [descriptor(fields, true), Vec::new()] {
+            assert_reads(
+                &described(&stored, 93, bit3, (0, 0, 0), fields, &following),
+                &plain,
+            );
+        }
+        assert_reads(&described(&stored, 93, 0, fields, fields, &[]), &plain);
+    }
 }
 
 #[test]
