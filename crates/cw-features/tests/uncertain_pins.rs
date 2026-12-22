@@ -2251,10 +2251,7 @@ fn combine_item_by_name_unread() {
     // empty name are None without an error (the §24.7 general rule; §10 "was
     // not read").
     let combines = CombineFeatures::new(&comp);
-    assert_eq!(
-        combines.item_by_name("Combine1").map(|f| f.id()),
-        Some(id)
-    );
+    assert_eq!(combines.item_by_name("Combine1").map(|f| f.id()), Some(id));
     assert!(combines.item_by_name("Combine2").is_none());
     assert!(combines.item_by_name("").is_none());
 }

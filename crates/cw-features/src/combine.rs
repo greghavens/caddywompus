@@ -157,10 +157,7 @@ impl CombineFeatureInput {
     /// `toolBodies(value)` (§10): a null collection fails with code 3. An
     /// empty (non-null) collection is accepted (the ground truth is silent —
     /// CF-74).
-    pub fn set_tool_bodies(
-        &mut self,
-        bodies: Option<Vec<BodyId>>,
-    ) -> Result<(), FeatureError> {
+    pub fn set_tool_bodies(&mut self, bodies: Option<Vec<BodyId>>) -> Result<(), FeatureError> {
         let Some(bodies) = bodies else {
             return Err(FeatureError::NullArgument("toolBodies"));
         };
@@ -676,8 +673,7 @@ mod tests {
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         let err = CombineFeatures::create_input_raw(Some(body(0)), None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        let input =
-            CombineFeatures::create_input_raw(Some(body(0)), Some(vec![body(1)])).unwrap();
+        let input = CombineFeatures::create_input_raw(Some(body(0)), Some(vec![body(1)])).unwrap();
         assert_eq!(input.target_body(), body(0));
     }
 
@@ -744,7 +740,10 @@ mod tests {
         let feature = CombineFeatures::new(&comp).item(0).unwrap().unwrap();
         assert_eq!(feature.target_body().unwrap(), body(0));
         assert_eq!(feature.tool_bodies().unwrap(), &[body(1), body(2)]);
-        assert_eq!(feature.operation().unwrap(), FeatureOperations::JoinFeatureOperation);
+        assert_eq!(
+            feature.operation().unwrap(),
+            FeatureOperations::JoinFeatureOperation
+        );
     }
 
     #[test]
@@ -753,8 +752,9 @@ mod tests {
         let mut input = CombineFeatures::create_input(body(0), vec![body(1)]);
         let id = add_combine(&mut comp, &mut input).unwrap().unwrap();
         // Without the roll-back: every [RB] setter fails with code 3.
-        let err = CombineFeature::set_operation(&mut comp, id, FeatureOperations::CutFeatureOperation)
-            .unwrap_err();
+        let err =
+            CombineFeature::set_operation(&mut comp, id, FeatureOperations::CutFeatureOperation)
+                .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         let err = CombineFeature::set_target_body(&mut comp, id, Some(body(5))).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
@@ -762,11 +762,16 @@ mod tests {
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         // With the roll-back: the setters store.
         comp.roll_to(id).unwrap();
-        CombineFeature::set_operation(&mut comp, id, FeatureOperations::CutFeatureOperation).unwrap();
+        CombineFeature::set_operation(&mut comp, id, FeatureOperations::CutFeatureOperation)
+            .unwrap();
         // The feature setter runs the gate first, then the range check
         // (U-CB1).
-        let err = CombineFeature::set_operation(&mut comp, id, FeatureOperations::NewComponentFeatureOperation)
-            .unwrap_err();
+        let err = CombineFeature::set_operation(
+            &mut comp,
+            id,
+            FeatureOperations::NewComponentFeatureOperation,
+        )
+        .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         // The null checks run after the gate.
         let err = CombineFeature::set_target_body(&mut comp, id, None).unwrap_err();
@@ -776,7 +781,10 @@ mod tests {
         CombineFeature::set_target_body(&mut comp, id, Some(body(5))).unwrap();
         CombineFeature::set_is_keep_tool_bodies(&mut comp, id, true).unwrap();
         let feature = CombineFeatures::new(&comp).item(0).unwrap().unwrap();
-        assert_eq!(feature.operation().unwrap(), FeatureOperations::CutFeatureOperation);
+        assert_eq!(
+            feature.operation().unwrap(),
+            FeatureOperations::CutFeatureOperation
+        );
         assert_eq!(feature.target_body().unwrap(), body(5));
         assert_eq!(feature.is_keep_tool_bodies(), Some(true));
     }
