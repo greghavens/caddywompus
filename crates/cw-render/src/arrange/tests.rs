@@ -20,9 +20,10 @@ const SHARED_PROFILE: EntityRef = EntityRef::Profile(3);
 const FLAT_FACE: EntityRef = EntityRef::Face(50);
 const ROUND_FACE: EntityRef = EntityRef::Face(60);
 const EDGE: EntityRef = EntityRef::Edge(70);
+const TILTED_EDGE: EntityRef = EntityRef::Edge(71);
 
-/// A design with boxes for parts, two construction planes, two profiles, two faces and one
-/// edge. Copies are added below the root.
+/// A design with boxes for parts, two construction planes, two profiles, two faces and two
+/// edges (faces and edges belong to the first part). Copies are added below the root.
 struct TestHost {
     assembly: StaticAssembly,
     volumes: Vec<(OccurrencePath, f64)>,
@@ -135,17 +136,21 @@ impl ArrangeHost for TestHost {
         *entity == FLAT_FACE || *entity == ROUND_FACE
     }
     fn is_edge(&self, entity: &EntityRef) -> bool {
-        *entity == EDGE
+        *entity == EDGE || *entity == TILTED_EDGE
     }
     fn owning_occurrence(&self, entity: &EntityRef) -> Option<OccurrencePath> {
         match entity {
             EntityRef::Occurrence(p) => Some(p.clone()),
-            EntityRef::Face(_) => Some(self.first_part()),
+            EntityRef::Face(_) | EntityRef::Edge(_) => Some(self.first_part()),
             _ => None,
         }
     }
     fn edge_direction(&self, edge: &EntityRef) -> Option<Vector3> {
-        (*edge == EDGE).then(|| Vector3::new(1.0, 1.0, 0.0))
+        match *edge {
+            EDGE => Some(Vector3::new(1.0, 1.0, 0.0)),
+            TILTED_EDGE => Some(Vector3::new(1.0, -1.0, 1.0)),
+            _ => None,
+        }
     }
     fn part_orientation(&self, part: &EntityRef, face_up: bool) -> Option<(Vector3, Vector3)> {
         let path = self.owning_occurrence(part)?;
@@ -425,10 +430,18 @@ fn components_add_and_setter_rules() {
     let bare = host.part(2, "Bare", Point3::new(0.0, 0.0, 0.0), None);
     let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, false);
     assert_eq!(code(input.add_component(&host, &EDGE)), 3);
-    assert_eq!(code(input.add_component(&host, &ROUND_FACE)), 3);
+    // The input has no feature definition to orient a face with.
+    assert_eq!(code(input.add_component(&host, &ROUND_FACE)), 2);
+    assert_eq!(code(input.add_component(&host, &FLAT_FACE)), 2);
     assert_eq!(code(input.add_component(&host, &occ(&bare))), 3);
-    let i = input.add_component(&host, &occ(&a)).unwrap();
-    assert_eq!(code(input.add_component(&host, &FLAT_FACE)), 3);
+    assert_eq!(
+        code(input.add_component(&host, &EntityRef::Occurrence(OccurrencePath::root()))),
+        3
+    );
+    let i = input.add_component(&host, &occ(&a)).unwrap().unwrap();
+    // The same occurrence again is not added and is not an error.
+    assert_eq!(input.add_component(&host, &occ(&a)).unwrap(), None);
+    assert_eq!(input.arrange_components().count(), 1);
     let c = input.arrange_components().item(i).unwrap();
     assert_eq!(c.occurrence(), &a);
     assert_eq!(c.quantity(), -1);
@@ -441,32 +454,46 @@ fn components_add_and_setter_rules() {
 
     let mut c = input.component_mut(i).unwrap();
     assert_eq!(code(c.set_quantity(3)), 3);
-    c.set_is_direction_flipped(true);
-    assert_eq!(c.get().up_direction(), Vector3::new(0.0, 0.0, -1.0));
-    c.set_is_direction_flipped(false);
     c.set_is_filler(true).unwrap();
     c.set_priority(ArrangePriority::VeryHigh).unwrap();
     c.set_rotation(1.0).unwrap();
     assert_eq!(code(c.set_rotation_using_edge(&host, None)), 3);
     assert_eq!(code(c.set_rotation_using_edge(&host, Some(&FLAT_FACE))), 3);
+    // The chord (1, 1, 0) in the laid-flat frame.
     c.set_rotation_using_edge(&host, Some(&EDGE)).unwrap();
     assert!((c.get().rotation() - FRAC_PI_4).abs() < 1e-15);
+    // The chord (1, −1, 1) is not projected: the 3D angle from X, negative because the Z
+    // of X × chord is negative.
+    c.set_rotation_using_edge(&host, Some(&TILTED_EDGE)).unwrap();
+    let tilted = 2f64.sqrt().atan2(1.0);
+    assert!((c.get().rotation() + tilted).abs() < 1e-15);
+    // Flipped, the frame's Y and Z reverse, so the first chord turns the other way.
+    c.set_is_direction_flipped(true);
+    assert_eq!(c.get().up_direction(), Vector3::new(0.0, 0.0, -1.0));
+    c.set_rotation_using_edge(&host, Some(&EDGE)).unwrap();
+    assert!((c.get().rotation() + FRAC_PI_4).abs() < 1e-15);
+    c.set_is_direction_flipped(false);
+    // An edge of another occurrence is refused.
+    let b = host.part(3, "B", Point3::new(0.0, 0.0, 0.0), Some([1.0, 1.0, 1.0]));
+    let j = input.add_component(&host, &occ(&b)).unwrap().unwrap();
+    let mut c = input.component_mut(j).unwrap();
+    assert_eq!(code(c.set_rotation_using_edge(&host, Some(&EDGE))), 3);
 
     // Move mode refuses a quantity and fillers even with the entitlement.
     let mut adv = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
-    let i = adv.add_component(&host, &occ(&a)).unwrap();
+    let i = adv.add_component(&host, &occ(&a)).unwrap().unwrap();
     let mut c = adv.component_mut(i).unwrap();
     assert_eq!(code(c.set_quantity(-2)), 3);
     c.set_quantity(-1).unwrap();
     c.set_quantity(0).unwrap();
     c.set_quantity(4).unwrap();
-    adv.set_is_create_copies(false);
+    assert!(!adv.set_is_create_copies(false));
     let mut c = adv.component_mut(i).unwrap();
     assert_eq!(code(c.set_quantity(2)), 3);
     assert_eq!(code(c.set_is_filler(true)), 3);
 
     let mut rect = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, true);
-    let i = rect.add_component(&host, &occ(&a)).unwrap();
+    let i = rect.add_component(&host, &occ(&a)).unwrap().unwrap();
     let mut c = rect.component_mut(i).unwrap();
     assert_eq!(code(c.set_rotation(1.0)), 3);
     assert_eq!(code(c.set_is_filler(true)), 3);
@@ -474,15 +501,54 @@ fn components_add_and_setter_rules() {
     c.set_priority(ArrangePriority::Low).unwrap();
 
     let mut three = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, true);
-    // A face names its occurrence; the orientation is kept.
-    let i = three.add_component(&host, &ROUND_FACE).unwrap();
-    assert_eq!(three.arrange_components().item(i).unwrap().occurrence(), &a);
+    let i = three.add_component(&host, &occ(&a)).unwrap().unwrap();
+    {
+        let c = three.arrange_components().item(i).unwrap();
+        // 3D components read: quantity 0 until set, no rotation type, never flipped or filler.
+        assert_eq!(c.quantity(), 0);
+        assert_eq!(c.rotation_type(), ArrangeRotationType::NoRotation);
+        assert!(!c.is_direction_flipped());
+        assert!(!c.is_filler());
+    }
     let mut c = three.component_mut(i).unwrap();
     assert_eq!(code(c.set_priority(ArrangePriority::High)), 3);
     assert_eq!(code(c.set_rotation(1.0)), 3);
+    // Silently ignored for 3D.
+    c.set_is_direction_flipped(true);
+    c.set_rotation_type(ArrangeRotationType::AllRotations);
+    assert!(!c.get().is_direction_flipped());
+    assert_eq!(
+        c.get().rotation_type(),
+        ArrangeRotationType::NoRotation
+    );
     three.delete_component(i).unwrap();
     assert_eq!(three.arrange_components().count(), 0);
     assert_eq!(code(three.delete_component(0)), 3);
+
+    // On a 2D arrangement a face orients its part: a curved face is accepted (compute
+    // reports it), and a face added while the global direction is face down starts flipped.
+    let mut faces = ArrangeComponents::default();
+    let f = faces
+        .add(&host, ArrangeSolverType::TrueShape2D, false, &FLAT_FACE)
+        .unwrap()
+        .unwrap();
+    assert!(faces.item(f).unwrap().is_direction_flipped());
+    faces
+        .add(&host, ArrangeSolverType::TrueShape2D, true, &ROUND_FACE)
+        .unwrap()
+        .unwrap();
+    // A face and the occurrence it belongs to are different entries.
+    faces
+        .add(&host, ArrangeSolverType::TrueShape2D, true, &occ(&a))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        faces
+            .add(&host, ArrangeSolverType::TrueShape2D, true, &FLAT_FACE)
+            .unwrap(),
+        None
+    );
+    assert_eq!(faces.count(), 3);
 }
 
 #[test]
