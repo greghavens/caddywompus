@@ -5,29 +5,27 @@
 //! same lexicographic sort +
 //! dimension detection (Hull0/1/2/3), the planar-hull projection through the
 //! 2-D divide-and-conquer hull (`ConvexHull2`) and incremental
-//! visible-triangle insertion. Provenance established against the public
-//! upstream source (2026-12-22); the native-binary-specific mechanics are
-//! recorded in the registry (A1, A3-A16).
+//! visible-triangle insertion, following the public upstream source.
 //! Predicates: the public kernel blends float interval arithmetic
 //! (`SWInterval`) with an exact rational (`BSNumber`) fallback when the
-//! interval is indeterminate (registry A15); this port's 3-D side tests use exact
+//! interval is indeterminate; this port's 3-D side tests use exact
 //! `i128` scaled-integer arithmetic (exact whenever the products fit) with
 //! an `f64` fallback when the coordinate exponent spread overflows the exact
 //! path — sign divergence only for near-degenerate determinants whose
 //! coordinates span more than ~16 decades of exponent. The 2-D hull
 //! predicates (tangent walks) evaluate the f32-difference determinants in
 //! `f64` (products exact; the collinear tie-breakers likewise), diverging
-//! from the native rational fallback in the same near-degenerate regime.
+//! from the upstream rational fallback in the same near-degenerate regime.
 //!
 //! Ordering contract (UNCERTAIN-49): this port records hull vertices
-//! under **explicit sparse ids equal to the GTE input indices** (gaps where
+//! under **explicit sparse ids equal to the hull input indices** (gaps where
 //! non-hull vertices are), and triangles under sequential ids; the consumer
 //! emits vertices in ascending sparse-id order (widened to `double`) and
 //! triangles in hull-mesh triangle-storage order, remapped through a compact
-//! table (registry A18). The native triangle order is implementation-defined
-//! (registry A4); this port orders triangles by ascending
+//! table. The upstream triangle order is implementation-defined;
+//! this port orders triangles by ascending
 //! rotation-canonicalized key — the same key structure, a deterministic
-//! stand-in for the native order. Winding (counterclockwise viewed from
+//! stand-in for the upstream order. Winding (counterclockwise viewed from
 //! outside) survives the key rotation, so it is preserved, not destroyed.
 
 use std::cmp::Ordering;
@@ -48,7 +46,7 @@ pub struct ConvexHull {
     /// so the order is fixed by the output contract). Dimension 0: the
     /// single point. Dimension 1: the lexicographic segment endpoints.
     /// Dimension 2: the planar polygon vertices in counterclockwise order
-    /// as seen from the positive side of the plane (the native
+    /// as seen from the positive side of the plane (the upstream
     /// `GetVertices` contract; the wrapper discards degenerate
     /// hulls, so the consumer never sees this case).
     pub vertices: Vec<u32>,
@@ -58,13 +56,12 @@ pub struct ConvexHull {
     pub triangles: Vec<[u32; 3]>,
 }
 
-/// The 3-D convex hull of `points` (already narrowed to float, as the
-/// native consumer does before the call).
+/// The 3-D convex hull of `points` (already narrowed to float by the
+/// caller).
 ///
-/// Empty input has no hull; the caller guards it (the native assert is
-/// recorded at registry A3). Duplicate points collapse to the lowest input index (stable
-/// sort + unique; the native sort leaves the survivor among equals
-/// implementation-defined — registry A3).
+/// Empty input has no hull; the caller guards it. Duplicate points collapse to the lowest input index (stable
+/// sort + unique; the upstream sort leaves the survivor among equals
+/// implementation-defined).
 #[must_use]
 pub fn convex_hull_3(points: &[[f32; 3]]) -> ConvexHull {
     if points.is_empty() {
@@ -75,7 +72,7 @@ pub fn convex_hull_3(points: &[[f32; 3]]) -> ConvexHull {
         };
     }
 
-    // Sort all the points indirectly (lexicographic, as native), then
+    // Sort all the points indirectly (lexicographic, as upstream), then
     // collapse adjacent duplicates.
     let mut sorted: Vec<u32> = (0..u32::try_from(points.len()).unwrap_or(u32::MAX)).collect();
     sorted.sort_by(|&a, &b| point_lex(&points[a as usize], &points[b as usize]));
@@ -102,7 +99,7 @@ pub fn convex_hull_3(points: &[[f32; 3]]) -> ConvexHull {
     }
 
     // Hull1: collect the points collinear with hull[0..2]; the collinear
-    // chain is then trimmed to its two lexicographic extremes (native:
+    // chain is then trimmed to its two lexicographic extremes (upstream:
     // unconditional whenever the chain holds more than two points).
     hull.push(sorted[current]);
     let mut k = current + 1;
@@ -177,7 +174,7 @@ pub fn convex_hull_3(points: &[[f32; 3]]) -> ConvexHull {
 
     // Final hull-mesh contents. Vertices: the live triangle vertices,
     // ascending. Triangles: live, ascending rotation-canonicalized key
-    // (native order: implementation-defined — registry A4).
+    // (upstream order: implementation-defined).
     let mut vertices: Vec<u32> = mesh
         .tris
         .iter()
@@ -196,7 +193,7 @@ pub fn convex_hull_3(points: &[[f32; 3]]) -> ConvexHull {
     }
 }
 
-/// The planar-hull projection step of Hull2 (native `ConvexHull3::Hull2`):
+/// The planar-hull projection step of Hull2 (upstream `ConvexHull3::Hull2`):
 /// project the coplanar `hull` points onto the coordinate pair selected by
 /// the maximum absolute component of the plane normal of `hull[0..3]`, run
 /// the 2-D divide-and-conquer hull on the projections and map the result
@@ -207,8 +204,8 @@ pub fn convex_hull_3(points: &[[f32; 3]]) -> ConvexHull {
 /// Hull0/Hull1 stages guarantee it), so the normal never vanishes and the
 /// projection is injective on the plane.
 fn hull2_projection(points: &[[f32; 3]], hull: &[u32]) -> Vec<u32> {
-    // Exact normal of the first triangle (native: rational cross product —
-    // registry A5).
+    // Exact normal of the first triangle (upstream: rational cross
+    // product).
     let n = exact_3d_cross(points, hull[0] as usize, hull[1] as usize, hull[2] as usize);
 
     // Select the two components with the largest absolute normal values;
@@ -302,10 +299,8 @@ fn hull3(points: &[[f32; 3]], sorted: &[u32], hull: &[u32], start: usize, mesh: 
     let mut h0 = sorted[start];
     for &h1 in &sorted[(start + 1)..] {
         // Seed: the first adjacent live triangle of h0 visible to h1.
-        // The native seed choice is implementation-dependent (registry
-        // A9); the visible component is seed-independent, and the
-        // terminator order does not affect the final triangle set
-        // (registry A6).
+        // The upstream seed choice is implementation-dependent; the visible component is seed-independent, and the
+        // terminator order does not affect the final triangle set.
         let mut seed = NO_ADJ;
         for &t in &mesh.v_tris[h0 as usize] {
             if mesh.tris[t].dead {
@@ -325,9 +320,8 @@ fn hull3(points: &[[f32; 3]], sorted: &[u32], hull: &[u32], start: usize, mesh: 
             }
         }
         if seed == NO_ADJ {
-            // The native handling of the removal/insertion step is
-            // recorded at registry A7 — the port
-            // degrades gracefully.
+            // No visible seed: the port skips the point and degrades
+            // gracefully.
             h0 = h1;
             continue;
         }
@@ -377,7 +371,7 @@ fn hull3(points: &[[f32; 3]], sorted: &[u32], hull: &[u32], start: usize, mesh: 
 
 // ---------------------------------------------------------------------------
 // The 2-D divide-and-conquer hull (public upstream `ConvexHull2`: `Order`,
-// `ToLineExtended`, `GetTangent`, `Merge` — registry A8).
+// `ToLineExtended`, `GetTangent`, `Merge`).
 // ---------------------------------------------------------------------------
 
 /// The point-to-line-segment classification of the public `Order` enum.
@@ -439,7 +433,7 @@ fn to_line_extended(points: &[[f32; 2]], p: usize, q0: usize, q1: usize) -> Line
     LineOrder::CollinearContain
 }
 
-/// The 2-D convex hull of the projected points (native `ConvexHull2`):
+/// The 2-D convex hull of the projected points (upstream `ConvexHull2`):
 /// sort + unique, divide-and-conquer (midpoint split, tangent merge),
 /// counterclockwise vertex order. Returns the indices into `points`;
 /// dimensions 0/1 (all points equal, collinear) cannot occur for the
@@ -457,16 +451,16 @@ fn convex_hull_2(points: &[[f32; 2]]) -> Vec<usize> {
     }
 
     // Divide-and-conquer over the whole sorted range; `merged` is the
-    // reusable merge buffer (native allocates it once).
+    // reusable merge buffer (upstream allocates it once).
     let mut merged = vec![0usize; num_unique];
     let (_, i1) = hull2_get_hull(points, &mut hull, &mut merged, 0, num_unique - 1);
     hull.truncate(i1 + 1);
     hull
 }
 
-/// Recursive hull of `hull[i0..=i1]`: midpoint split, then merge (native
+/// Recursive hull of `hull[i0..=i1]`: midpoint split, then merge (upstream
 /// `GetHull`); returns the merged range boundaries (the recursion leaves
-/// the subhull boundaries unchanged, as native).
+/// the subhull boundaries unchanged, as upstream).
 fn hull2_get_hull(
     points: &[[f32; 2]],
     hull: &mut [usize],
@@ -486,7 +480,7 @@ fn hull2_get_hull(
 }
 
 /// Merge the two subhulls `hull[j0..=j1]` and `hull[j2..=j3]` into one
-/// counterclockwise polygon (native `Merge`): the rightmost point of the
+/// counterclockwise polygon (upstream `Merge`): the rightmost point of the
 /// left subhull and the leftmost point of the right subhull seed the lower
 /// and upper tangent walks; the merged vertex order runs from the upper
 /// tangent along the left subhull to the lower tangent, then from the
@@ -538,7 +532,7 @@ fn hull2_merge(
     // Construct the counterclockwise-ordered merged-hull vertices. Each
     // walk is bounded by its subhull size and terminates when it reaches
     // the tangent point; vertices of a subhull strictly inside the merged
-    // hull are skipped (native: `LogAssert(k < size0)` sanity check).
+    // hull are skipped (upstream: `LogAssert(k < size0)` sanity check).
     let mut num_merged = 0usize;
     let mut i = iul;
     for _ in 0..size0 {
@@ -568,10 +562,10 @@ fn hull2_merge(
     (j0, next - 1)
 }
 
-/// The tangent walk between the two subhulls (native `GetTangent`): step
+/// The tangent walk between the two subhulls (upstream `GetTangent`): step
 /// the left seed backwards while the right seed is not the tangent point,
 /// then step the right seed forwards while the left seed is not; the
-/// iteration bound `size0 + size1` guards the walk (native: the exact
+/// iteration bound `size0 + size1` guards the walk (upstream: the exact
 /// rational predicate guarantees termination).
 #[allow(clippy::too_many_arguments)]
 fn hull2_get_tangent(
@@ -618,7 +612,7 @@ fn hull2_get_tangent(
     }
 }
 
-/// Lexicographic 2-D point order (native `Vector2` operator `<`).
+/// Lexicographic 2-D point order (upstream `Vector2` operator `<`).
 fn point_lex2(a: &[f32; 2], b: &[f32; 2]) -> Ordering {
     a[0].partial_cmp(&b[0])
         .unwrap_or(Ordering::Equal)
@@ -626,7 +620,7 @@ fn point_lex2(a: &[f32; 2], b: &[f32; 2]) -> Ordering {
 }
 
 // ---------------------------------------------------------------------------
-// The manifold triangle mesh (native VETManifoldMesh semantics).
+// The manifold triangle mesh (upstream VETManifoldMesh semantics).
 // ---------------------------------------------------------------------------
 
 const NO_ADJ: usize = usize::MAX;
@@ -654,14 +648,14 @@ struct Mesh {
     tri_at: HashMap<[u32; 3], usize>,
     edge_at: HashMap<[u32; 2], usize>,
     /// Per input index: adjacent triangle indices in insertion order (the
-    /// native vertex adjacency set — registry A9; scanned with a
+    /// upstream vertex adjacency set; scanned with a
     /// dead-triangle filter).
     v_tris: Vec<Vec<usize>>,
 }
 
 /// Rotation-canonicalized triangle key: the minimum vertex first, cyclic
 /// order preserved (winding survives the rotation; identity = rotation
-/// class — public `TriangleKey<true>`, registry A10).
+/// class — public `TriangleKey<true>`).
 fn tri_key(v: &[u32; 3]) -> [u32; 3] {
     let (a, b, c) = (v[0], v[1], v[2]);
     if a <= b && a <= c {
@@ -685,8 +679,8 @@ impl Mesh {
     }
 
     /// Insert `<v0,v1,v2>`; false when the triangle already exists or the
-    /// mesh would become non-manifold (native behaviour recorded at
-    /// registry A11; hull inputs never trigger it).
+    /// mesh would become non-manifold (hull inputs never
+    /// trigger it).
     fn insert(&mut self, v0: u32, v1: u32, v2: u32) -> bool {
         let key = tri_key(&[v0, v1, v2]);
         if self.tri_at.contains_key(&key) {
@@ -761,8 +755,8 @@ impl Mesh {
     }
 
     /// Remove `<v0,v1,v2>`; false when absent. Unlinks edges and adjacent
-    /// triangles exactly as native (the last-reference edge is erased —
-    /// registry A12).
+    /// triangles exactly as upstream (the last-reference edge is
+    /// erased).
     fn remove(&mut self, v0: u32, v1: u32, v2: u32) -> bool {
         let key = tri_key(&[v0, v1, v2]);
         let idx = match self.tri_at.get(&key) {
@@ -968,13 +962,13 @@ fn colinear(pts: &[[f32; 3]], v0: usize, v1: usize, v2: usize) -> bool {
 }
 
 /// True when v0 and v1 hold the same point (value equality; NaN never
-/// equals, matching the native rational equality — registry A13).
+/// equals, matching the upstream rational equality).
 fn colocated(pts: &[[f32; 3]], v0: usize, v1: usize) -> bool {
     pts[v0] == pts[v1]
 }
 
 /// The 3-D cross product of (v1-v0) × (v2-v0) for the plane normal
-/// (native: rational cross product — registry A14; the Hull2 projection
+/// (upstream: rational cross product; the Hull2 projection
 /// needs the components and their signs, not a determinant). Exact `i128`
 /// scaled-integer evaluation when the exponent spread and the products
 /// allow; `f64` evaluation with saturating conversion otherwise (the
@@ -1055,8 +1049,8 @@ fn exact_3d_cross(pts: &[[f32; 3]], v0: usize, v1: usize, v2: usize) -> [i128; 3
     ]
 }
 
-/// The sign of the 2-D determinant of the f32 edge differences (native:
-/// interval + rational blend — registry A15). The f32 products are exact in
+/// The sign of the 2-D determinant of the f32 edge differences (upstream:
+/// interval + rational blend). The f32 products are exact in
 /// `f64`; the subtraction rounds only near the f64 resolution limit — the
 /// documented near-degenerate regime. The 0 case is collinear.
 fn exact_2d_det(a0: f32, a1: f32, b0: f32, b1: f32) -> i32 {
@@ -1136,7 +1130,7 @@ mod tests {
 
         // Coplanar: the projected polygon. The ring is ordered
         // counterclockwise as seen from the side the plane normal of the
-        // first triangle points to (native contract — registry A16). The
+        // first triangle points to (upstream contract). The
         // lexicographic sort puts (0,0,0), (0,1,0), (1,0,0) first, whose
         // normal is -z, so the ring is clockwise viewed from +z.
         let pts = [
@@ -1165,7 +1159,7 @@ mod tests {
         let hull = convex_hull_3(&pts);
         assert_eq!(hull.dimension, 2);
         // Interior and edge points are dropped: only the four corners
-        // remain (the native tangent walks skip collinear boundary points).
+        // remain (the upstream tangent walks skip collinear boundary points).
         assert_eq!(hull.vertices.len(), 4);
         // The lexicographic sort puts (0,0,0), (0,2,0), (1,0,0) first;
         // their triangle normal is -z, so the ring is counterclockwise
@@ -1235,8 +1229,8 @@ mod tests {
         let pts = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5]];
         let hull = convex_hull_2(&pts);
         // The divide-and-conquer merge emits a deterministic rotation of
-        // the counterclockwise corner cycle (native algorithm order —
-        // registry A16); the interior point is dropped.
+        // the counterclockwise corner cycle (upstream algorithm
+        // order); the interior point is dropped.
         assert_eq!(hull, [3, 0, 1, 2]);
     }
 }
