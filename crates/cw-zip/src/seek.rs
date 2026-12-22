@@ -6,7 +6,8 @@ use std::sync::OnceLock;
 
 use crate::error::{Result, ZipError};
 use crate::format::{
-    DATA_DESCRIPTOR_MAX_LEN, END_OF_CENTRAL_DIRECTORY_LEN, LOCAL_HEADER_LEN, MAX_COMMENT_LEN, Method,
+    DATA_DESCRIPTOR_MAX_LEN, END_OF_CENTRAL_DIRECTORY_LEN, LOCAL_HEADER_LEN, MAX_COMMENT_LEN,
+    Method,
 };
 use crate::read::{Entry, EntryReader, find_end_record, name_index, walk_central_directory};
 use crate::zstd::INITIAL_RESERVE;
