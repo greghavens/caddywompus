@@ -66,7 +66,7 @@ impl Default for NewDesignOptions {
 
 /// A design.
 pub struct Design {
-    state: State,
+    pub(crate) state: State,
     seed: Seed,
     journal: Vec<Transaction>,
     redo: Vec<Transaction>,
@@ -196,7 +196,7 @@ impl Design {
     // =================================================================== transactions
 
     /// Applies and records one transaction, then recomputes and delivers the events.
-    fn commit(&mut self, label: &str, undoable: bool, ops: Vec<Op>) -> DesignResult<()> {
+    pub(crate) fn commit(&mut self, label: &str, undoable: bool, ops: Vec<Op>) -> DesignResult<()> {
         let mut events = Vec::new();
         for op in &ops {
             match self.state.apply(op) {
@@ -315,7 +315,7 @@ impl Design {
 
     // =================================================================== handle checks
 
-    fn entry_index(&self, key: EntryKey) -> DesignResult<u64> {
+    pub(crate) fn entry_index(&self, key: EntryKey) -> DesignResult<u64> {
         if key.design != self.state.uid {
             return Err(DesignError::bad_call(
                 "the object belongs to another design",
@@ -341,7 +341,7 @@ impl Design {
         Ok(key.index)
     }
 
-    fn occurrence_index(&self, key: OccurrenceKey) -> DesignResult<u64> {
+    pub(crate) fn occurrence_index(&self, key: OccurrenceKey) -> DesignResult<u64> {
         if key.design != self.state.uid {
             return Err(DesignError::bad_call(
                 "the occurrence belongs to another design",

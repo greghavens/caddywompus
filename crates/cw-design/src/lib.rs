@@ -18,6 +18,7 @@ pub mod events;
 pub mod health;
 pub mod journal;
 pub mod matrix;
+pub mod occurrences;
 pub(crate) mod params;
 pub mod preferences;
 pub mod recompute;
