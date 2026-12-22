@@ -408,16 +408,17 @@ impl TemporaryBRepManager {
     /// taperAngle)` (§8): the helix wire body — one edge around the axis
     /// through `axis_point` along `axis_vector`, starting at `start_point`,
     /// whose distance from the axis is the start radius. `pitch` is the axial
-    /// distance per turn; fractional turns work. A +Z axis through zero with
-    /// start (1,0,0), zero taper, pitch 1 and .25 turn gives (0,1,.25). Pitch
-    /// 0, turns 0 and turns −1 raise a code-3 validation failure (the
-    /// parameter names and the non-finite checks are the crate's mapping; the
-    /// edge representation, the taper sign, a negative pitch and the turn
-    /// where the taper reaches the axis are open — `UNCERTAIN.md` item 15).
+    /// distance per turn (negative descends); fractional turns work. A +Z axis
+    /// through zero with start (1,0,0), zero taper, pitch 1 and .25 turn gives
+    /// (0,1,.25). The radius changes linearly to `r0 + tan(taperAngle)·pitch·turns`
+    /// at the far end. The curve's parameter is the angle in radians.
     ///
     /// # Errors
-    /// A code-3 validation failure for `pitch`, `turns`, `taperAngle`,
-    /// `axisVector` or `startPoint`.
+    /// A code-3 validation failure naming `axisPoint`, `axisVector`, `startPoint`
+    /// or `taperAngle` for a non-finite value; a code-3 kernel failure for an
+    /// axis without direction, a start point within the kernel point tolerance
+    /// of the axis, a pitch magnitude at most that tolerance, or fewer turns
+    /// than it (pitch 0, turns 0 and turns −1 are the recorded cases).
     pub fn create_helix_wire(
         &self,
         axis_point: Point3,
