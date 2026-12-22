@@ -281,12 +281,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_in_canvas_session_and_events() {
-        // U-REN-21: a start resets the counters; a stop before convergence fires nothing;
-        // one event per converged start. U-GEN-4: handlers run in registration order.
+    fn in_canvas_session_and_events() {
+        // A start keeps the last reported counters; a stop makes the renderer inactive so a
+        // later converged report fires nothing; a new start completes once, notifying the
+        // handlers in registration order.
         use std::cell::RefCell;
         use std::rc::Rc;
+        let _g = in_canvas::settings_test_guard();
         let order = Rc::new(RefCell::new(Vec::new()));
         let mut r = InCanvasRendering::new();
         r.set_advanced(true);
@@ -295,15 +296,16 @@ mod tests {
             r.render_complete.add(move |_| o.borrow_mut().push(tag));
         }
         r.start(0.5, 9, (100, 50)).unwrap();
-        r.report_progress(3, 10, false);
+        r.report_progress(10, 3, 10.0);
         r.start(0.5, 9, (100, 50)).unwrap();
-        assert_eq!((r.elapsed_time(), r.iterations()), (0, 0));
+        assert_eq!((r.elapsed_time(), r.iterations()), (3, 10));
         r.stop();
-        r.report_progress(4, 11, true);
+        r.report_progress(100, 4, 11.0);
         assert!(order.borrow().is_empty());
+        assert_eq!((r.elapsed_time(), r.iterations()), (4, 11));
         r.start(0.5, 9, (100, 50)).unwrap();
-        r.report_progress(4, 11, true);
-        r.report_progress(5, 12, true);
+        r.report_progress(100, 4, 11.0);
+        r.report_progress(100, 5, 12.0);
         assert_eq!(*order.borrow(), vec![1, 2]);
     }
 }

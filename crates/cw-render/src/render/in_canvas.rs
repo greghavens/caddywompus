@@ -61,7 +61,7 @@ pub struct RenderEventArgs {
 
 type Handler = Box<dyn FnMut(&RenderEventArgs)>;
 
-/// `RenderEvent`: handlers are notified in registration order (`UNCERTAIN.md` U-GEN-4).
+/// `RenderEvent`: handlers are notified in registration order.
 #[derive(Default)]
 pub struct RenderEvent {
     handlers: Vec<(HandlerId, Handler)>,
@@ -263,22 +263,29 @@ mod tests {
 
     #[test]
     fn ranges_and_process_wide_settings() {
+        let _g = settings_test_guard();
         let mut a = InCanvasRendering::new();
         let b = InCanvasRendering::new();
+        // A new process: advanced, full resolution, quality 0.75.
+        assert!(b.is_advanced());
+        assert_eq!(b.limit_resolution(), 100.0);
+        assert_eq!(rapid_render_settings().quality, 0.75);
         assert!(a.set_limit_resolution(19.99).is_err());
         assert!(a.set_limit_resolution(100.01).is_err());
         assert!(a.set_limit_resolution(f64::NAN).is_err());
-        a.set_limit_resolution(40.0).unwrap();
-        // Shared by every session.
-        assert!((b.limit_resolution() - 40.0).abs() < 1e-12);
+        a.set_limit_resolution(33.0).unwrap();
+        // Shared by every session, stored as a 32-bit fraction.
+        assert_eq!(b.limit_resolution(), f64::from(0.33f32) * 100.0);
+        a.set_advanced(false);
+        assert!(!b.is_advanced());
         assert!(a.start(1.5, 1, (100, 100)).is_err());
-        a.start(1.0, 1, (100, 100)).unwrap();
-        assert_eq!(rapid_render_settings().quality, 1.0);
-        a.set_limit_resolution(100.0).unwrap();
+        a.start(0.3, 1, (100, 100)).unwrap();
+        assert_eq!(rapid_render_settings().quality, 0.3f32);
     }
 
     #[test]
     fn completion_fires_once_in_advanced_mode() {
+        let _g = settings_test_guard();
         let mut r = InCanvasRendering::new();
         let count = Rc::new(Cell::new(0));
         let c = count.clone();
@@ -286,14 +293,18 @@ mod tests {
             assert_eq!(args.viewport, 9);
             c.set(c.get() + 1);
         });
+        r.set_advanced(false);
         r.start(0.5, 9, (640, 480)).unwrap();
-        r.report_progress(3, 10, true);
+        r.report_progress(100, 3, 10.0);
         assert_eq!(count.get(), 0, "fast mode never completes");
         r.set_advanced(true);
-        r.report_progress(5, 20, true);
-        r.report_progress(6, 21, true);
+        r.report_progress(49, 4, 15.0);
+        assert_eq!(count.get(), 0, "below the requested quality");
+        r.report_progress(50, 5, 20.9);
+        r.report_progress(60, 6, 21.0);
         assert_eq!(count.get(), 1);
-        assert_eq!((r.elapsed_time(), r.iterations()), (5, 20));
+        // Reports are recorded even after completion; iterations are truncated.
+        assert_eq!((r.elapsed_time(), r.iterations()), (6, 21));
         assert!(r.render_complete.remove(h));
         assert!(!r.render_complete.remove(h));
     }
