@@ -1117,6 +1117,40 @@ impl Drawing {
             return check_status(EngineStatus::InvalidInput, "projected view creation")
                 .map(|()| ViewId(0));
         };
+        self.insert_projected(sheet, &parent, (sx, sy), at)
+    }
+
+    /// Adds a view projected from `parent` toward a known sheet side `(sx, sy)` (automatic
+    /// creation, which knows the zone of each view): placed at the paper point `at_mm`,
+    /// snapped into line with the parent for an orthographic side. A flat-pattern view may
+    /// be the parent here.
+    pub(crate) fn add_projected_view_toward(
+        &mut self,
+        sheet: SheetId,
+        parent: ViewId,
+        side: (i32, i32),
+        at_mm: Point2,
+    ) -> DrawingResult<ViewId> {
+        let parent = self.view(parent)?.clone();
+        if !matches!(
+            parent.kind,
+            ViewTypes::Base | ViewTypes::Projected | ViewTypes::FlatPattern
+        ) {
+            return Err(DrawingError::bad_call(
+                "the parent must be a base, projected or flat-pattern view",
+            ));
+        }
+        self.sheet(sheet)?;
+        self.insert_projected(sheet, &parent, side, at_mm)
+    }
+
+    fn insert_projected(
+        &mut self,
+        sheet: SheetId,
+        parent: &View,
+        (sx, sy): (i32, i32),
+        at: Point2,
+    ) -> DrawingResult<ViewId> {
         let frame = parent
             .frame
             .projected(sx, sy, self.third_angle())
