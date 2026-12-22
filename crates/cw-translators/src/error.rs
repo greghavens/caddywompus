@@ -22,8 +22,8 @@ pub enum ErrorKind {
     NumericConversion,
     /// `ATF::TranslationFailedException`: the run as a whole failed.
     TranslationFailed,
-    /// A capability whose byte layout is not settled by the specification, or whose engine
-    /// lives in an unlanded crate (see `UNCERTAIN.md`).
+    /// A request this crate does not carry out: a format variant it does not write, or
+    /// geometry a format cannot represent.
     Unsupported,
 }
 

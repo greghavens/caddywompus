@@ -24,11 +24,10 @@ pub const PLANE_FACE_SEGMENT_BOUNDARY: &str = "C5CF904D-D9EE-4B17-9FFD-189E196C0
 pub const MATERIAL_LAYER_SET_USAGE: &str = "28993057-A441-42C4-B9A6-66DB83BA9DAB";
 /// `MaterialSetUsageExtensionData::MaterialProfileSetUsage::TypeId`.
 pub const MATERIAL_PROFILE_SET_USAGE: &str = "28245822-F7C5-47F6-82CE-0C2EF09CD002";
-/// The two module ids whose class mapping is open (U-TD-10).
-pub const UNMAPPED_IDS: [&str; 2] = [
-    "26C45EC8-C6DA-4836-90A9-C50421B25686",
-    "DF592103-ECD0-4312-A2CC-2E527358641E",
-];
+/// The phantom-object extension data (version 2).
+pub const PHANTOM_OBJECT: &str = "26C45EC8-C6DA-4836-90A9-C50421B25686";
+/// The face-delta map from data ids to persistent ids.
+pub const FACE_DELTA_PERSISTENT_ID_MAP: &str = "DF592103-ECD0-4312-A2CC-2E527358641E";
 
 /// `FaceSegmentBoundaryData`: a boundary kind and its vertex indices.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

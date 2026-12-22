@@ -3,11 +3,15 @@
 //! The crate follows the translation framework the reference product uses underneath its
 //! per-format translators (translators-and-derivatives.md, cited below by section):
 //!
+//! - [`atf`]: the translation processor, the object model, producers and consumers (§2);
+//! - [`options`]: the per-format option classes with their defaults (§3);
+//! - [`neutron`]: the bridge between the object model and a design (§4);
+//! - [`ext`]: the extension data the formats carry (§5);
+//! - [`formats`]: the format readers and writers (§6 onwards);
+//! - [`tess`]: the B-Rep faceter the mesh writers use;
 //! - [`error`], [`units`]: the error model and the unit tables.
 //!
 //! Units: lengths are centimetres and angles radians unless a format says otherwise.
-//! Open questions are registered in `UNCERTAIN.md`, each with a pin in
-//! `tests/uncertain.rs` (`#[ignore = "needs differential confirmation"]` while open).
 
 pub mod atf;
 pub mod error;
