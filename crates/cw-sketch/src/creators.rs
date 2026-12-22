@@ -207,9 +207,9 @@ impl Sketch {
         point_two: PointArg,
     ) -> Result<Vec<EntityId>, SketchError> {
         let (p1, _) =
-            self.resolve_owned("pointOne", CONV_COND, point_one, ForeignStyle::Rectangle)?;
+            self.resolve_owned("pointOne", CONV_COND, point_one, ForeignStyle::Internal)?;
         let (p2, _) =
-            self.resolve_owned("pointTwo", CONV_COND, point_two, ForeignStyle::Rectangle)?;
+            self.resolve_owned("pointTwo", CONV_COND, point_two, ForeignStyle::Internal)?;
         if !is_finite(p1.x) || !is_finite(p1.y) || !is_finite(p2.x) || !is_finite(p2.y) {
             return Err(SketchError::InvalidArgument("pointOne"));
         }
@@ -236,9 +236,9 @@ impl Sketch {
         point_three: Point3,
     ) -> Result<Vec<EntityId>, SketchError> {
         let (p1, _) =
-            self.resolve_owned("pointOne", CONV_COND, point_one, ForeignStyle::Rectangle)?;
+            self.resolve_owned("pointOne", CONV_COND, point_one, ForeignStyle::Internal)?;
         let (p2, _) =
-            self.resolve_owned("pointTwo", CONV_COND, point_two, ForeignStyle::Rectangle)?;
+            self.resolve_owned("pointTwo", CONV_COND, point_two, ForeignStyle::Internal)?;
         if !is_finite(point_three.x) || !is_finite(point_three.y) || !is_finite(point_three.z) {
             return Err(SketchError::InvalidArgument("pointThree"));
         }
@@ -275,7 +275,7 @@ impl Sketch {
             "cornerPoint",
             CONV_COND,
             corner_point,
-            ForeignStyle::Rectangle,
+            ForeignStyle::Internal,
         )?;
         let dx = corner.x - center_point.x;
         let dy = corner.y - center_point.y;
