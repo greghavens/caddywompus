@@ -1278,8 +1278,8 @@ fn unfold_refold_naming_and_grouping() {
     // (first plain, nth name+count) for both unfolds and refolds; the timeline
     // group name a user sees (`UnfoldRefoldGroupModeName` is the
     // internal grouping mode) is not established by it (U-45, U-73 residue).
-    // The pairing is modeled with an explicit link standing in for the group
-    // mechanism (§13.4: the two features are created together in a group).
+    // The refold's add pairs it with its unfold (§13.4: the two features are
+    // created together in a group).
     use cw_sheetmetal::unfold::{RefoldFeatures, UnfoldFeatures};
     use cw_topology::FaceId;
 
@@ -1293,14 +1293,13 @@ fn unfold_refold_naming_and_grouping() {
     let second = unfolds.add(input).unwrap();
     assert_eq!(second.name(), "Unfold2");
 
-    let mut refolds = RefoldFeatures::new();
+    let mut refolds = RefoldFeatures::with_timeline(&unfolds.timeline());
     let rinput = refolds.create_input(Some(&first)).unwrap();
     let refold = refolds.add(rinput).unwrap();
     assert_eq!(refold.name(), "Refold");
     // RefoldFeature.unfoldFeature is never null (§13.4).
     assert_eq!(refold.unfold_feature_id(), first.id());
-    // The pairing link stands in for the group mechanism.
-    assert!(unfolds.link_refold(0, refold.id()));
+    // The add pairs the unfold with its refold.
     assert_eq!(
         unfolds.item(0).unwrap().refold_feature_id(),
         Some(refold.id())
@@ -1328,19 +1327,19 @@ fn unfold_geometry_checks_unmodeled() {
     assert!(input.set_stationary_face(Some(FaceId::new(1))).unwrap());
     assert!(input.set_bend_faces(vec![FaceId::new(2), FaceId::new(3)]));
     let feature = features.add(input).unwrap();
-    assert_eq!(feature.bend_faces(), &[FaceId::new(2), FaceId::new(3)]);
+    assert_eq!(feature.bend_faces(), vec![FaceId::new(2), FaceId::new(3)]);
+    // Edits need the roll-back (§1.4).
+    assert!(feature.timeline_object().roll_to(true));
 
     // setUnfoldBends: empty + all-off fails with its message before
     // anything changes (U-72); all=true clears the selection.
     let err = feature
-        .clone()
         .set_unfold_bends(false, vec![])
         .expect_err("empty list fails");
     assert_eq!(
         err.message(),
         "When isUnfoldAllBends is false, at least one bend face must be provided"
     );
-    let mut feature = feature;
     assert!(
         feature
             .set_unfold_bends(true, vec![FaceId::new(5)])
