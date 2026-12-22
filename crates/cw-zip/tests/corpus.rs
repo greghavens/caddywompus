@@ -5,10 +5,42 @@ mod common;
 use std::fs;
 use std::io::{Cursor, Read};
 
-use common::{samples, short};
+use common::{CORPUS_2707_VAR, samples, short};
 use cw_zip::format::{
-    DOS_DIRECTORY_ATTRIBUTE, VERSION_MADE_BY, VERSION_NEEDED_DIRECTORY, VERSION_NEEDED_FILE,
+    DEFAULT_DIRECTORY_MODE, DEFAULT_FILE_MODE, DOS_DIRECTORY_ATTRIBUTE, VERSION_MADE_BY,
+    VERSION_NEEDED_DIRECTORY, VERSION_NEEDED_FILE,
 };
+
+/// The Unix file-type bits of a mode (`S_IFMT`).
+const UNIX_TYPE_MASK: u32 = 0o170_000;
+
+/// Checks an entry's complete 32-bit external attributes against the value the writer emits
+/// (`expected_mode` in the upper half, `dos` in the lower). On the designated 2707 corpus every
+/// member carries exactly that value. Older saves use other permission bits (for example
+/// 040755 on folders), so a generic run compares the complete lower half and the file-type
+/// bits of the mode, and reports permission differences instead of failing.
+fn check_external_attributes(
+    actual: u32,
+    expected_mode: u32,
+    dos: u32,
+    at: &str,
+    differing_permissions: &mut usize,
+) {
+    let expected = (expected_mode << 16) | dos;
+    if std::env::var_os(CORPUS_2707_VAR).is_some() {
+        assert_eq!(actual, expected, "{at}: external attributes {actual:#010x}");
+        return;
+    }
+    assert_eq!(actual & 0xffff, dos, "{at}: DOS attributes {actual:#010x}");
+    assert_eq!(
+        (actual >> 16) & UNIX_TYPE_MASK,
+        expected_mode & UNIX_TYPE_MASK,
+        "{at}: Unix file type {actual:#010x}"
+    );
+    if actual != expected {
+        *differing_permissions += 1;
+    }
+}
 use cw_zip::{
     ArchiveBuilder, Deflater, Inflater, MemberClass, Method, SeekArchive, WriterOptions,
     ZipArchive, ZipWriter, ZstdDeflater, classify, member_order, method_for_size,
@@ -302,6 +334,7 @@ fn every_sample_has_fusion_header_fields() {
         return;
     };
     let mut entries = 0;
+    let mut differing_permissions = 0;
     for path in &paths {
         let bytes = fs::read(path).unwrap();
         let archive = ZipArchive::new(&bytes).unwrap();
@@ -327,7 +360,13 @@ fn every_sample_has_fusion_header_fields() {
                 assert_eq!(e.version_needed(), VERSION_NEEDED_DIRECTORY, "{at} {name}");
                 assert_eq!(e.method(), Some(Method::Stored), "{at} {name}");
                 assert_eq!((e.size(), e.crc32()), (0, 0), "{at} {name}");
-                assert_eq!(e.external_attributes() & 0xff, DOS_DIRECTORY_ATTRIBUTE);
+                check_external_attributes(
+                    e.external_attributes(),
+                    DEFAULT_DIRECTORY_MODE,
+                    DOS_DIRECTORY_ATTRIBUTE,
+                    &format!("{at} {name}"),
+                    &mut differing_permissions,
+                );
             } else {
                 seen_file = true;
                 assert_eq!(e.version_needed(), VERSION_NEEDED_FILE, "{at} {name}");
@@ -337,7 +376,13 @@ fn every_sample_has_fusion_header_fields() {
                     Some(Method::Zstd) => {}
                     _ => assert_eq!(e.method(), Some(method_for_size(e.size())), "{at} {name}"),
                 }
-                assert_eq!(e.external_attributes() & 0xffff, 0, "{at} {name}");
+                check_external_attributes(
+                    e.external_attributes(),
+                    DEFAULT_FILE_MODE,
+                    0,
+                    &format!("{at} {name}"),
+                    &mut differing_permissions,
+                );
             }
             // Every folder that holds a member has its own entry.
             let body = name.strip_suffix('/').unwrap_or(name);
@@ -349,7 +394,10 @@ fn every_sample_has_fusion_header_fields() {
             }
         }
     }
-    eprintln!("checked {entries} entries in {} samples", paths.len());
+    eprintln!(
+        "checked {entries} entries in {} samples ({differing_permissions} with permission bits other than the writer default)",
+        paths.len()
+    );
 }
 
 #[test]
