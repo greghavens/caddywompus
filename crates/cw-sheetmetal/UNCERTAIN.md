@@ -23,7 +23,7 @@ x max, y max; a solid (non bend-lines-body) edge passed to `getBendInfo` raises 
 cosmetic-bend lines return success with the supplied direction flag, and the reported
 angles are the input angle for PressBrake and π/2 for Crease; after deleting the flat
 pattern, immediate component flat-pattern access raises code 2.
-**Checked (2026-12-21, decompiled):** the TypeScript-bridge `getBendInfo` (180933090) is a
+**Checked (2026-12-21, decompiled):** the TypeScript-bridge `getBendInfo` is a
 V8 wrapper that unwraps the object and delegates through a virtual call on the flat-pattern
 instance; the ordering and sign conventions live in the kernel-side implementation the
 bridge delegates to, not in any dumped Fusion-layer body. No dumped body answers the
@@ -37,17 +37,17 @@ custom-equation paths are not reached by any traced call path. No local call pat
 **Modeled:** the linear K-factor method only (rule K, default 0.44, spline factor 0.5 stored
 but unused on the compute path).
 **Confirmed (2026-12-21, decompiled):** the Na-side unfold-method surface is
-`LinearUnfoldMethodData` only — `kDefaultKFactor` (18225bd20), `kDefaultSplineFactor`
-(18225bd18), `kFactor` (180a801c0), `splineFactor` (1813bea40); `createFromJson` (1813be680)
-accepts only `type` 0 or 1 and returns null for anything else, `toJson` (1813bea50) writes
+`LinearUnfoldMethodData` only — `kDefaultKFactor`, `kDefaultSplineFactor`, `kFactor`, `splineFactor`;
+`createFromJson`
+accepts only `type` 0 or 1 and returns null for anything else, `toJson` writes
 the linear record. No Na-side bend-table or custom-equation unfold class exists. The
-toolkit implementations exist in SMTK only — `BendTableComputeCache::computeKFactor`
-(1800d94a0), `computeKFactorFromParams` (1800d9590, fallback K 0.44, status 2/3 lookup
+toolkit implementations exist in SMTK only — `BendTableComputeCache::computeKFactor`, `computeKFactorFromParams` (fallback K 0.44, status 2/3
+lookup
 failures and status 4 degeneracy all return the fallback, bilinear table interpolation,
 final K = (BA/θ − R)/T gated on θ ≥ 1.7453292519943294e-06, BA ≥ 1e-10, R ≥ 1e-10),
-`createBendTableData` (1800d9f30), `createBendTableDataFromCsv` (1800d9f90),
-`CustomEquationData::computeKFactor` (1800ce480), `LinearUnfoldData::computeKFactor`
-(1800d0650) — and no rule-API path reaches them, so a stored document cannot carry a
+`createBendTableData`, `createBendTableDataFromCsv`,
+`CustomEquationData::computeKFactor`, `LinearUnfoldData::computeKFactor` — and no rule-API path reaches them, so a stored document cannot carry
+a
 bend-table method. The pin test `linear_method_only` runs active.
 **Needs:** nothing further; the differential fixture request (a stored document with a
 bend-table unfold method) is answered by the export surface — none can be produced.
@@ -59,8 +59,8 @@ The relief shape validation bounds are settled (§4.3, §6.10, §10.4, §12.6) b
 bends) is not specified beyond the toolkit's replacement failure code 86.
 **Modeled:** validation only; no relief geometry.
 **Checked (2026-12-21, decompiled):** the corner/relief failure surface is the
-`SM_CORNER_*` and `SM_UNFOLDER_*` codes of `Na::SMTKErrorCodes::convertToString`
-(18001a330) with the user messages in `getErrorMessage` (18001c1f0) — `SM_CORNER_INVALID_
+`SM_CORNER_*` and `SM_UNFOLDER_*` codes of `Na::SMTKErrorCodes::convertToString` with the user messages in `getErrorMessage` —
+`SM_CORNER_INVALID_
 RELIEF_GEOMETRY`, `SM_CORNER_MISSING_FLANGE`, `SM_CORNER_EDGES_DONT_MEET`,
 `SM_CORNER_DISCONNECTED_FACES`, `SM_UNFOLDER_CENTERLINE_ERROR` and
 `SM_UNFOLDER_REPLACEMENT_WARNING` (code 86) among them. The corner-relief implementation
@@ -68,8 +68,8 @@ is `ST::CornerReliefReplaceImpl` (`initialize`, `compute_corner_relief_location`
 `calculate_influence_radius`, `relief_was_modeled`,
 `adjust_center_pos_for_two_bend_relief`, `handle_vent_edge`) alongside
 `ST::JacobiCornerReliefReplaceImpl`; the `Na*Relief*::compute` classes (e.g.
-`NaBendReliefRemove::compute` 180001d20, `NaCornerReliefReplace::compute` 180002480,
-`NaJacobiReliefReplace::compute` 180002820) are thin delegates into SMTK. The exact
+`NaBendReliefRemove::compute`, `NaCornerReliefReplace::compute`,
+`NaJacobiReliefReplace::compute`) are thin delegates into SMTK. The exact
 geometric predicates behind the codes are not extracted; the measured corner fixtures
 still decide the item.
 **Needs:** measured corner fixtures (map §23 items 6, 18).
@@ -81,11 +81,11 @@ birthday below 75 get an inverted alignment transform (legacy). The seam choice 
 of a bend wall the unfold starts from) is not settled.
 **Modeled:** the flat layout places bends in input order; no seam claim.
 **Checked (2026-12-21, decompiled):** the alignment and seam logic sits in the unfold
-kernel, not the Fusion layer — `NaUnfold::set_alignment` (180013a40) delegates to
-`ST::Unfold::set_alignment` (18011afb0) after setting body, thickness and the stationary
-attribute, and `ST::Unfold::get_align_face` (1801119e0) delegates to `SMI_UNFOLD::
-get_align_face` in ASMUFLD232 (18002dd70 plus three further overloads); the kernel-side
-`SMI_UNFOLD::set_alignment` (180032ac0) takes the face, a `par_pos` and a `par_dir`. The
+kernel, not the Fusion layer — `NaUnfold::set_alignment` delegates to
+`ST::Unfold::set_alignment` after setting body, thickness and the stationary
+attribute, and `ST::Unfold::get_align_face` delegates to `SMI_UNFOLD::
+get_align_face` in ASMUFLD232 (four overloads total); the kernel-side
+`SMI_UNFOLD::set_alignment` takes the face, a `par_pos` and a `par_dir`. The
 seam choice is an ACIS-kernel decision; the alignment transform inputs come from the
 stationary entity as modeled.
 **Needs:** measure `flatBody` against known bends (map U-50 residue).
@@ -97,14 +97,14 @@ gap, rolled-hem angle above 2π), whether `radius` measures to the inside or out
 curl, and how `length`/`setback` are measured on the body.
 **Modeled:** the toolkit value tests (§8.5) only.
 **Checked (2026-12-21, decompiled):** the builders fail with the `SM_HEM_*_INVALID_INPUTS`
-codes (0x7e flat .. 0x83 rolled) of `Na::SMTKErrorCodes::convertToString` (18001a330);
-`getErrorMessage` (18001c1f0) maps them to the per-kind messages naming the fields each
+codes (0x7e flat .. 0x83 rolled) of `Na::SMTKErrorCodes::convertToString`;
+`getErrorMessage` maps them to the per-kind messages naming the fields each
 kind adjusts — open: "Adjust the length or gap", teardrop: "length, gap, or radius",
 double: "length, gap, or setback", rolled: "radius or angle" (flat and rope carry the code
-with no dedicated message). The wire builders are `NaTagMgrFlangeProfile::tagHemWireBody`
-(18002ced0) and `tag_double_hem_wire` (18002d320), `tag_open_hem_wire` (18002dbc0),
-`tag_rolled_hem_wire` (18002e210), `tag_rope_hem_wire` (18002e4d0); the SMTK option
-builders run on `ManipulatorInfo` (e.g. `OpenHemOptionsImpl::vfunction3` 18008c880). The
+with no dedicated message). The wire builders are `NaTagMgrFlangeProfile::tagHemWireBody` and `tag_double_hem_wire`,
+`tag_open_hem_wire`,
+`tag_rolled_hem_wire`, `tag_rope_hem_wire`; the SMTK option
+builders run on `ManipulatorInfo` (e.g. `OpenHemOptionsImpl::vfunction3`). The
 numeric thresholds and the inside/outside radius convention are not extracted from the
 builder bodies; the §8.5 boundary fixtures still decide the item.
 **Needs:** measure curl and straight portions at each §8.5 boundary.
@@ -117,12 +117,12 @@ not settled.
 **Modeled:** the toolkit test (§6.11).
 **Checked (2026-12-21, decompiled):** the builder failure surface is `SM_FLANGE_ANGLE_TOO_
 SMALL` (SMRESULT 0x1a) and `SM_FLANGE_ANGLE_INVALID` (0x19) of
-`Na::SMTKErrorCodes::convertToString` (18001a330); `getErrorMessage` (18001c1f0) maps them
+`Na::SMTKErrorCodes::convertToString`; `getErrorMessage` maps them
 to "Can't create Flange. Bend angle is too small. Adjust parameters, then try again." and
 "Can't create Flange because of a problem with the bend angle. Adjust parameters, then try
 again." The trim/extend path also reports "Cannot create flange because the angle is too
-sharp.\nAdjust the Angle value to create a bend that is less extreme." (string 18003c380,
-surfaced as `SM_TRIM_EXTEND_FAILED`). The numeric thresholds are not extracted; the angle
+sharp.\nAdjust the Angle value to create a bend that is less extreme." (surfaced
+as `SM_TRIM_EXTEND_FAILED`). The numeric thresholds are not extracted; the angle
 sweep still decides the item.
 **Needs:** angle sweep against NaSheetmetal10.
 **Pin:** `flange_angle_toolkit_test_only`.
@@ -133,9 +133,9 @@ kernel `resabs` and the destructor restores them. `cw-math` models the global to
 compile-time constant (`Tolerance::GLOBAL`) with no runtime store, so the guard models the
 window as a value pair rather than a live global swap.
 **Modeled:** the window's installed values (point = vector = `resabs`) and the restore pair.
-**Checked (2026-12-21, decompiled):** the constructor (1800bb110) saves the current global
+**Checked (2026-12-21, decompiled):** the constructor saves the current global
 pair (`gTol_exref` point + vector slots) into the guard, then installs `ASM::get_resabs()`
-into both slots; the destructor (1800bb170) writes the saved pair back — exactly the modeled
+into both slots; the destructor writes the saved pair back — exactly the modeled
 installed values and restore pair. What decompilation does **not** answer is the register's
 open point: which predicates inside a sheet-metal callback observe the swapped global during
 the window.
@@ -149,8 +149,8 @@ accepted inside a rule value (which `Thickness` self-reference forms fail: text 
 eight characters containing `Thickness`) is modelled from the decompiled description.
 **Modeled:** the eight-character self-reference guard.
 **Confirmed (2026-12-21, decompiled):** the guard sits in the Thickness-kind branch of the
-shared set routine only — a single literal `"\"Thickness\" cannot be used in Thickness param"`
-(180b15338), a single call site, tested as `len > 8 && contains "Thickness"`; every other
+shared set routine only — a single literal `"\"Thickness\" cannot be used in Thickness param"`, a single call site, tested as `len > 8 && contains "Thickness"`; every
+other
 kind branch evaluates `Thickness`-referencing expressions freely. The scope binds the name
 case-sensitively, so lower-case `thickness` skips the guard and fails at evaluation with
 `"Invalid expression"` (0xb5). The pin test `rule_value_expression_checks` runs active.
@@ -190,15 +190,14 @@ WithChecks` refreshes the dependent rule parameters; if the refresh fails the ca
 and whether the refresh re-checks bounds on the dependents (e.g. relief width vs. the new
 thickness) is unsettled.
 **Confirmed (2026-12-21, decompiled):** the refresh `updateSMRuleParametersForThicknessChange
-WithChecks` (181d6efa0) takes `(asset, rule)` and returns a report string; it evaluates each
+WithChecks` takes `(asset, rule)` and returns a report string; it evaluates each
 dependent expression against the new thickness and re-checks the evaluated value against that
 parameter's bound, short-circuiting at the first violation. Check order: miter gap, bend
 radius, relief depth, relief width, remnant, two-bend size, three-bend radius. The bounds are
 strict (`value < min` fails) — unlike the at-or-below set-time check — and the bend radius
 additionally fails within 1e-6 of its 0.001 bound. Each site's report is the dynamic literal
-`"<name> %1% < %2% min"` (1822fb7d8, 1822fb7f0, 1822fb810, 1822fb830, 1822fb850, 1822fb878,
-1822fb8a0); on success the re-evaluated values are written back to the rule. The XLayer caller
-(18075c480) runs the refresh **before** the whole-rule Round relief check (the model had the
+`"<name> %1% < %2% min"`; on success the re-evaluated values are written back to the rule. The XLayer caller runs the refresh **before** the whole-rule Round relief check (the model had
+the
 order reversed), throws `"Thickness set failed: " + report` on a non-empty report (code 3,
 throw line 0xaf), and the success path commits the rule through one settings request —
 failures leave the live rule untouched. The model now carries the dynamic per-parameter
@@ -214,9 +213,9 @@ dumped string table (the null-name literal `"Invalid sheetmetalrule name"` is a 
 throw site).
 **Modeled:** the null-check literal `"Invalid name"` (code 3).
 **Checked (2026-12-21, decompiled):** no empty-name validation exists anywhere in the dumped
-rename chain — the raw name path (180758db0) throws only on a NULL name (`"Invalid name"`,
+rename chain — the raw name path throws only on a NULL name (`"Invalid name"`,
 code 3, line 0x40) and on duplicates; the by-name lookup returns null for `""`; the Na-side
-`ruleName` setter (1812a72c0) copies unconditionally. §22.1's "empty rename fails code 3" is
+`ruleName` setter copies unconditionally. §22.1's "empty rename fails code 3" is
 not reproducible from the dumped bodies; the working hypothesis is that an empty string
 arrives as NULL through the JSON bridge. The pin stands on the modeled null-check literal.
 **Needs:** oracle capture of the empty-rename message.
@@ -228,8 +227,8 @@ the preference (or clears it) is unsettled.
 **Modeled:** rename leaves the preference untouched; `defaultRule` then reads `None` for the
 renamed rule (the stored active name no longer matches).
 **Confirmed (2026-12-21, decompiled):** the active-rule preference is stored by **name** —
-`getActiveRule` (1814ec450) is `getRuleByName(getActiveRuleName())`, and `setActiveRule`
-(1814ed790) takes a rule name; nothing on the rename path updates the stored name. After
+`getActiveRule` is `getRuleByName(getActiveRuleName())`, and `setActiveRule` takes a rule name; nothing on the rename path updates the stored name.
+After
 renaming the active rule the preference still names the old name, so `defaultRule` reads
 None. The pin test `rename_keeps_default_preference` runs active.
 **Needs:** nothing further.
@@ -240,7 +239,7 @@ Whether setting a rule's name to its own current name passes the
 `"Invalid name, rule already exists"` check is unsettled.
 **Modeled:** the uniqueness check excludes the rule itself; rename-to-self succeeds.
 **Refuted (2026-12-21, decompiled):** the duplicate check is the collection's name lookup —
-vtable slot 0xd0 of the rule collection (`itemByName_raw`, 1807609f0): a pure name match
+vtable slot 0xd0 of the rule collection (`itemByName_raw`): a pure name match
 with **no self-exclusion** — so renaming a rule to its own current name fails with
 `"Invalid name, rule already exists"` (code 3). The model's self-exclusion was dropped and
 the pin rewritten as `rename_to_self_fails`, active.
@@ -251,8 +250,8 @@ the pin rewritten as `rename_to_self_fails`, active.
 §4.4: the built-in rule display names may be localized (LOCID keys); the dumped table gives
 the English literals only.
 **Modeled:** the English literals as LOCID keys; no localization table exists in the crate.
-**Checked (2026-12-21, decompiled):** the built-in-rule loader `initADSKProvidedRules`
-(1814ec9c0) disables the locale fix and switches to the classic locale before reading
+**Checked (2026-12-21, decompiled):** the built-in-rule loader `initADSKProvidedRules` disables the locale fix and switches to the classic locale before
+reading
 `SheetMetalADSKRules.xml`, and the dumped corpus carries the English literals only — both
 consistent with the names staying English regardless of UI locale. Whether a localized rule
 table can still override them elsewhere is not answered by the dumped bodies.
@@ -279,8 +278,8 @@ captured.
 **Modeled:** `"corner relief override is not available when the corner closure type is
 undefined"` (code 3).
 **Checked (2026-12-21, decompiled):** the modeled literal is absent from every string table;
-the dumped corner-closure region carries the gate literals `"Not a two-bend corner closure"`
-(180af1cf0) and `"Not a three-bend corner closure"` (180af1d50), but no dumped body maps which
+the dumped corner-closure region carries the gate literals `"Not a two-bend corner closure"` and `"Not a three-bend corner closure"`, but no dumped body maps
+which
 accessor throws which, and the Undefined-type case is not answered by any dumped body. The pin
 stands on the modeled literal.
 **Needs:** oracle capture of the Undefined-type getter failure.
@@ -293,10 +292,10 @@ unsettled.
 **Modeled:** the setter only stores; activation still requires `setOverride` (the getter
 reads null until then).
 **Checked (2026-12-21, decompiled):** the TypeScript bridge delegates unconditionally — the
-setter (1808ae5b0) calls the C++ object's vtable slot 0x1c8 and the getter (1808ae300) calls
+setter calls the C++ object's vtable slot 0x1c8 and the getter calls
 slot 0x1d0, with no `isOverridden` gating at the bridge; the gating C++ bodies are not dumped.
 The XLayer string table carries `"bendRadiusValue can only be set on temporary (input)
-overrides"` (180aed498) and `"Invalid bendRadiusValue argument"` (180aed4d8), confirming the
+overrides"` and `"Invalid bendRadiusValue argument"`, confirming the
 input-only settability the model assumes; the reads-null-while-inactive behaviour is not
 answered by any dumped body.
 **Needs:** oracle: set an `*Value` on an inactive input override, read `isOverridden` and the
@@ -312,8 +311,8 @@ Round, TwoBendCornerOverridePlacements Tangent, ThreeBendReliefShapes NoReplacem
 `setPlacement` returns true and changes nothing in the ineffective states.
 **Checked (2026-12-21, decompiled):** the Python API docstrings confirm the no-effect reading:
 the two-bend placement setter "has no effect unless isOverridden is true and the current shape
-is Round or Square" (181a612f0), and both corner shape setters have "no effect" when no
-override is active (181a4c470, 181a61000). The placeholder values a never-activated override
+is Round or Square", and both corner shape setters have "no effect" when no
+override is active. The placeholder values a never-activated override
 reads before its first `setOverride`, and the `setPlacement` return value, are not answered by
 any dumped body.
 **Needs:** oracle: read the accessors before the first `setOverride`; call `setPlacement` in
@@ -329,11 +328,11 @@ and −1 at set time, so the single-edge rejection is at add or nowhere.
 checkable without geometry; a ConstructionPoint has no `ExtentEntity` variant); the negative
 offset is stored as given; the single-edge check runs at `add` with the verified literal.
 **Checked (2026-12-21, decompiled):** the add-time single-edge check sits in the dumped
-EdgeFlangeInput validation cluster (throw site 180704527, code 3, source line 0x395 of the
-XLayerEdgeFlangeInput source file), alongside `"at least one edge must be defined"` (180af8400),
-`" call setToObjectExtent() before add()"` (180af8440), `" call setDistanceExtent() before
-add()"` (180af84c0) and `"setToObjectExtent: toEntity is not reachable from the component
-context"` (180af8500); the set-time kind-gate literal (180af7a90) is confirmed. The
+EdgeFlangeInput validation cluster (throw site, code 3, source line 0x395 of the
+XLayerEdgeFlangeInput source file), alongside `"at least one edge must be defined"`,
+`" call setToObjectExtent() before add()"`, `" call setDistanceExtent() before
+add()"` and `"setToObjectExtent: toEntity is not reachable from the component
+context"`; the set-time kind-gate literal is confirmed. The
 negative-offset semantics are not answered by any dumped body.
 **Needs:** oracle sweep of offsets (negative/zero/positive) × entity kinds × edge counts,
 comparing set-time and add-time failures.
@@ -350,8 +349,8 @@ type change) is also unsettled, as is "the next success reuses the failed featur
 (measured after the π-angle add failure).
 **Modeled:** the feature keeps its id; the name comes from a per-kind counter (first plain,
 then `BaseFlange2`, …); the parameter fate is not modeled (no ModelParameters here).
-**Checked (2026-12-21, decompiled):** the three base-name literals `"BaseFlange"` (1821b3aa0),
-`"ContourFlange"` (1821b3ac8) and `"EdgeFlange"` (1821b3af0) exist in the Na-layer string
+**Checked (2026-12-21, decompiled):** the three base-name literals `"BaseFlange"`,
+`"ContourFlange"` and `"EdgeFlange"` exist in the Na-layer string
 table, but no dumped body maps the per-kind naming counter or the parameter fate across a type
 change; the measured `BaseFlange2` suffix stays unresolved.
 **Needs:** all six Base ↔ Contour ↔ Edge directions with parameter names, body tokens and
@@ -366,10 +365,10 @@ input-side message; the modeled text is the verified definition-side literal
 **Modeled:** the fragment verbatim for the wrong-mode error; the definition-side literal for
 the null rejection.
 **Checked (2026-12-21, decompiled):** all three literals are confirmed in the dumped string
-table — the wrong-mode fragment `" call setTwoSidesDirection() first"` (180af01d5), the
-definition-side `"distanceOne must not be null"` (180aef4a8) and `"distanceTwo must not be
-null"` (180aef4c8) — plus the internal-validation pair `"InternalValidationError :
-distanceTwoValue"` (180aef680) and its call-site literal (180aef6b0). No dumped body maps the
+table — the wrong-mode fragment `" call setTwoSidesDirection() first"`, the
+definition-side `"distanceOne must not be null"` and `"distanceTwo must not be
+null"` — plus the internal-validation pair `"InternalValidationError :
+distanceTwoValue"` and its call-site literal. No dumped body maps the
 input-side throw site, so the message prefix stays unsettled.
 **Needs:** oracle capture of both messages from `ContourFlangeInput::distanceTwo_raw`.
 **Pin:** `contour_distance_two_messages`.
@@ -385,11 +384,10 @@ definition may be removed from an input") is modeled permissively.
 **Modeled:** the set/positive width literals at add; the geometry-dependent literals are
 not checked; the feature-context setter literals follow the override message shape.
 **Checked (2026-12-21, decompiled):** every geometry-dependent literal is confirmed in the
-dumped string table — `"component has no sheet metal rule"` (180af7b30), `"all flange edges
-must be from the same body"` (180af7c08), `"edge is not suitable for a sheet metal flange"`
-(180af7c38), the width-vs-edge-length pair `"symmetric flange width exceeds edge length"`
-(180af7cc0) / `"two-sided flange width exceeds edge length"` (180af7d48) and `"failed to
-resolve the end vertices of a two-offsets edge"` (180af7e30). Their throw sites need real
+dumped string table — `"component has no sheet metal rule"`, `"all flange edges
+must be from the same body"`, `"edge is not suitable for a sheet metal flange"`, the width-vs-edge-length pair `"symmetric flange width exceeds edge length"` / `"two-sided flange width exceeds edge length"` and `"failed
+to
+resolve the end vertices of a two-offsets edge"`. Their throw sites need real
 geometry, so the checks stay unmodeled.
 **Needs:** oracle capture of each literal's throw site and the feature-context texts.
 **Pin:** `edge_definition_geometry_checks_unmodeled`.
@@ -406,10 +404,10 @@ definitions are not modeled as separate feature-context objects yet).
 **Modeled:** the reachable paths with their verified literals; the unreachable ones are
 documented at their members.
 **Checked (2026-12-21, decompiled):** the unrepresentable-path literals are all confirmed in
-the dumped string table — `"profile must not be null"` (180a2e0f8), `"Unsupported flange
-type"` (180a2d858), the factory-gate literal `"input must be created by calling
+the dumped string table — `"profile must not be null"`, `"Unsupported flange
+type"`, the factory-gate literal `"input must be created by calling
 flangeFeatures.createBaseFlangeInput(), createContourFlangeInput(), or
-createEdgeFlangeInput()"` (180a2d8d0) and `"invalid flange orientation"` (180aeca78). Whether
+createEdgeFlangeInput()"` and `"invalid flange orientation"`. Whether
 each path fires only for the unrepresentable inputs is not answerable from the dumped bodies.
 **Needs:** oracle confirmation that each path exists only for the unrepresentable inputs.
 **Pin:** `unrepresentable_factory_literals`.
@@ -422,8 +420,8 @@ the null-array/count/null-entry checks with their verified literals; the pair ch
 pure helper `lofted_pair_check(start_closed, end_closed)` the caller runs with resolved
 closedness, and `add` never inspects geometry (a mixed pair passes both).
 **Checked (2026-12-21, decompiled):** the pair-check literal `"All profiles must be of the
-same type: either both open or both closed"` is confirmed in the dumped string table
-(180b09450) and in the Python lofted-input docstring (181c0ca90); no dumped body maps its
+same type: either both open or both
+closed"` is confirmed in the dumped string table and in the Python lofted-input docstring; no dumped body maps its
 throw site, so whether the setter rejects a mixed pair at set time and `add` re-runs the check
 stays unsettled.
 **Needs:** oracle confirmation that the setter rejects a mixed pair at set time (the
@@ -434,13 +432,14 @@ literal's throw site suggests yes) and that `add` re-runs the check.
 The input-side `setFacetControlBy*` setters check only for null and carry no visible
 literal (§7.2, U-35). **Modeled:** null returns `false` and stores nothing (the raw return
 is false either way; only the logged string differs); a facet-number `Expression` is
-stored untruncated — the kernel truncates reals before the request (`LoftedFlangeRequest::setFacetNumber`),
+stored untruncated — the kernel truncates reals before the request
+(`LoftedFlangeRequest::setFacetNumber`),
 but whether it truncates after evaluating a string is unverified ("test a fractional
 string separately").
-**Checked (2026-12-21, decompiled):** the four input-side facet-setter member names are dumped
-(180b09550, 180b095a0, 180b095f0, 180b09640) with no throw literal between them — consistent
+**Checked (2026-12-21, decompiled):** the four input-side facet-setter member names are dumped with no throw literal between them —
+consistent
 with the modeled null-only path — and the add-path literal `"Facet control must be set before
-executing"` (180b096c0) is confirmed (already modeled and unit-tested). The string-evaluation
+executing"` is confirmed (already modeled and unit-tested). The string-evaluation
 truncation question is not answered by any dumped body.
 **Needs:** oracle capture of the input-side null log text and a fractional-string facet
 number.
@@ -453,8 +452,8 @@ a lightweight `LoftedFacetParameter { value, units }` — null for DieForm and f
 expression values; the feature-side facet setters accept DieForm unconditionally (no
 verified gate; the edit-request/roll-back behavior of a live feature is not modeled, and
 what the kernel does with the stored facet control when DieForm is the U-69 residue).
-**Checked (2026-12-21, decompiled):** the feature-side member `facetControlParameter_raw`
-(180b08530) and its sibling facet-control members (`facetControlType_raw`,
+**Checked (2026-12-21, decompiled):** the feature-side member `facetControlParameter_raw` and its sibling facet-control members
+(`facetControlType_raw`,
 `setFacetControlByChordTolerance_raw` and friends) are dumped, but no dumped body maps the
 `d<N>` parameter name/role, the DieForm outcome on a live feature, or the expression-value
 parameter text — all live below the XLayer bridge.
@@ -465,13 +464,13 @@ DieForm facet-setter outcome on a live feature, and the expression-value paramet
 ### SM-28 — hem Undefined-type add literal and naming convention
 §8.1 confirms an input whose type is still Undefined fails `add`, but the add-path
 literal was not captured; the modeled candidate "Unsupported Hem Feature Definition
-Type" (`180b04550`) sits in the HemFeature string region. Hem naming is modeled by
+Type" sits in the HemFeature string region. Hem naming is modeled by
 flange analogy (first plain `Hem`, nth `Hem{n}`); no hem-name measurement exists.
 **Modeled:** `add` fails with code 3 and the candidate literal; naming by flange analogy.
 **Checked (2026-12-21, decompiled):** the candidate literal `"Unsupported Hem Feature
-Definition Type"` (180b04550) is confirmed in the dumped string table, and the neighboring
-add-path literals `"Failed to create Hem: "` (180b05508), `"InternalValidationError :
-dcHemFeature"` (180b05538) and `"InternalValidationError : createdHemFeature"` (180b05560)
+Definition Type"` is confirmed in the dumped string table, and the neighboring
+add-path literals `"Failed to create Hem: "`, `"InternalValidationError :
+dcHemFeature"` and `"InternalValidationError : createdHemFeature"`
 are present too — but no dumped body maps which path throws the candidate, so its
 attribution to the Undefined-type add stays a candidate. No hem naming string exists
 anywhere in the dumped tables.
@@ -481,18 +480,18 @@ hem's timeline name.
 
 ### SM-29 — hem null-value literal attribution
 The verified `set*Hem`-path literals are the flat bend-position check ("Invalid
-bendPositionType argument", `180b05170`) and the rolled radius check ("Invalid radius
-argument", `180b05268`); the open/teardrop/rope/double setters expose no literal. The
-add path carries the "Invalid length/gap/radius/angle/setback distance" family
-(`180b05488`–`180b054e8`), and "Invalid edge." (`180b05378`) has ambiguous attribution.
+bendPositionType argument") and the rolled radius check ("Invalid radius
+argument"); the open/teardrop/rope/double setters expose no literal. The
+add path carries the "Invalid length/gap/radius/angle/setback distance" family, and "Invalid edge." has ambiguous
+attribution.
 **Modeled:** every setter rejects null values with the "Invalid … distance" family —
 including the rolled null radius, where the verified setter literal says "Invalid radius
 argument" — and the add path re-checks with the same family.
 **Checked (2026-12-21, decompiled):** every literal named here is confirmed in the dumped
-string table — `"Invalid bendPositionType argument"` (180b05170), `"Invalid radius
-argument"` (180b05268), `"Invalid edge."` (180b05378) and the family `"Invalid length
+string table — `"Invalid bendPositionType argument"`, `"Invalid radius
+argument"`, `"Invalid edge."` and the family `"Invalid length
 distance"` / `"Invalid gap distance"` / `"Invalid radius distance"` / `"Invalid angle
-distance"` / `"Invalid setback distance"` (180b05488–180b054e8) — but no dumped body maps a
+distance"` / `"Invalid setback distance"` — but no dumped body maps a
 throw site for any of them, so the per-setter attribution stays unsettled.
 **Needs:** oracle capture of each setter's null-value and null-edge literals.
 **Pin:** `hem_null_value_literal_attribution`.
@@ -505,9 +504,9 @@ the typed model.
 **Modeled:** the members are typed getters throwing the verified "This hem feature is
 not a … hem" guard on another type; `hemEdge` is get/set without the internal-error path.
 **Checked (2026-12-21, decompiled):** the full guard family is confirmed in the dumped string
-table — `"This hem feature is not a double hem"` (180af5ac0), `"...flat hem"` (180afa270),
-`"...open hem"` (180b0a180), `"...rolled hem"` (180b0d848), `"...rope hem"` (180b0ddc0) and
-`"...teardrop hem"` (180b16a48) — and `"InternalValidationError : hemEdge"` (180b04b80) is
+table — `"This hem feature is not a double hem"`, `"...flat hem"`,
+`"...open hem"`, `"...rolled hem"`, `"...rope hem"` and
+`"...teardrop hem"` — and `"InternalValidationError : hemEdge"` is
 confirmed too; the `d<N>` names/roles and the live `hemEdge` edit behavior are not answered
 by any dumped body.
 **Needs:** oracle confirmation of the hem members' `d<N>` names/roles and of the live
@@ -522,8 +521,8 @@ path retains the input's parameter names (`d<N>`), are unverified (map U-70).
 **Modeled:** a failed call changes nothing (checks run before storing); a successful
 redefine replaces type, parameters, flip and bend position and keeps `hemEdge`.
 **Checked (2026-12-21, decompiled):** the redefine member names (`redefineAsFlatHem_raw`,
-`redefineAsOpenHem_raw`, `redefineAsRolledHem_raw`, `redefineAsTeardropHem_raw` and friends,
-180b03ef0 region) are dumped, but no dumped body maps the check-then-store order or the
+`redefineAsOpenHem_raw`, `redefineAsRolledHem_raw`, `redefineAsTeardropHem_raw` and friends) are dumped, but no dumped body maps the check-then-store order or
+the
 edit-request/roll-back path, so the failed-redefine state and the parameter-name fate stay
 unsettled.
 **Needs:** oracle measurement of the failed-redefine state and the parameter-name fate.
@@ -535,14 +534,14 @@ rips). The rip naming is flange/hem analogy.
 **Modeled:** the first rip is `Rip`, the nth `Rip{n}` (the add counter semantics mirror
 the hem collection: the counter increments per successful `add`).
 **Checked (2026-12-21, decompiled):** no rip naming string exists in any dumped string table
-— the only `"Rip"`-bearing strings are class names (`"Xl::Fusion::RipFeature"` 180b0b728,
-`"Na::DesignCapture::DcRipFeature"` 1821ba020); the counter semantics are not answerable
+— the only `"Rip"`-bearing strings are class names (`"Xl::Fusion::RipFeature"`,
+`"Na::DesignCapture::DcRipFeature"`); the counter semantics are not answerable
 from the dumped bodies.
 **Needs:** oracle naming of two rip features in one design.
 **Pin:** `rip_default_naming`.
 
 ### SM-33 — null point two in `setBetweenPoints`
-The raw setter (`18073ecb0` era `XLayerRipFeatureInput.cpp`) null-checks point one
+The raw setter (`XLayerRipFeatureInput.cpp`) null-checks point one
 ("Invalid pointOneEntity argument", `0xf0`) and the gap ("Invalid gapDistance argument",
 `0xf2`) but has **no** null check for point two — it dereferences the pointer directly,
 and no "Invalid pointTwoEntity argument" string exists in the binary. A null point two
@@ -550,10 +549,10 @@ would crash the raw host; the typed model must reject it somehow.
 **Modeled:** a null point two is rejected with the verified second type literal
 ("Invalid pointTwoEntity type", `0x115`).
 **Checked (2026-12-21, decompiled):** the string-table asymmetry is confirmed —
-`"Invalid pointOneEntity argument"` (180b0c930) and `"Invalid gapDistance argument"`
-(180b0c878) exist, `"Invalid pointTwoEntity type"` (180b0c970) exists, but no
+`"Invalid pointOneEntity argument"` and `"Invalid gapDistance argument"` exist, `"Invalid pointTwoEntity type"` exists, but
+no
 `"Invalid pointTwoEntity argument"` string exists anywhere in the dumped tables; the
-definition-side redefine call sites (180aee880, 180aee9f0) pass point one/two entities by
+definition-side redefine call sites pass point one/two entities by
 direct dereference. Whether a scripted null point two fails at the binding or crashes the
 raw host stays unsettled.
 **Needs:** oracle behavior of a scripted null point two (binding-level null vs crash).
@@ -565,7 +564,7 @@ the offset parameter (and with what value), or whether switching to a vertex del
 nor whether an out-of-range offset is clamped in the stored value or only the resolved
 point moves (§22.1 measured the getter gating — each offset getter is null precisely for
 its own vertex endpoint — but not the switch behavior).
-**Modeled:** the resolver reading (`18073fde0`) prefers the edge slot when both are set;
+**Modeled:** the resolver reading prefers the edge slot when both are set;
 the entity/offset getters read through it; a kind switch writes only the new kind's slot
 (residue preserved); the stored offset value is never clamped (the §9.2 snap happens at
 compute).
@@ -587,8 +586,8 @@ target body") need real geometry and are not evaluable standalone.
 **Modeled:** arbitrary ids succeed at set time and at add (mirroring SM-23 for flange
 edges); the verified literals are recorded at the setter/add doc sites.
 **Checked (2026-12-21, decompiled):** the geometry literals are confirmed in the dumped string
-table — `"The input points do not lie on the same sheet metal top face."` (180b0cb08),
-`"Invalid target body"` (180b0ca58) — and the dumped add-path request builder carries the
+table — `"The input points do not lie on the same sheet metal top face."`,
+`"Invalid target body"` — and the dumped add-path request builder carries the
 inline check cluster `"Invalid face"` (line 0x146), `"Invalid target body"` (0x14a, 0x15a),
 `"Invalid edge"` (0x156) and `"Invalid gap distance"` (0x15f), all code 3; the checks need
 real geometry and stay unmodeled.
@@ -602,7 +601,7 @@ of the second one) has no captured string. The model applies the flange/hem conv
 **Modeled:** `Corner` first, `Corner{n}` from the second on.
 **Checked (2026-12-21, decompiled):** no corner-closure naming string exists in any dumped
 string table — the Python binding carries only the `name` get/set symbols
-(`CornerClosureFeature__get_name`/`__set_name`, 181b81208/181c20258); the default-name
+(`CornerClosureFeature__get_name`/`__set_name`); the default-name
 convention is not answerable from the dumped bodies.
 **Needs:** oracle capture of a created corner closure's timeline name.
 **Pin:** `corner_default_naming`.
@@ -610,7 +609,7 @@ convention is not answerable from the dumped bodies.
 ### SM-37 — corner geometry checks and kind recompute unmodeled
 The edge-path resolution at `add` (the two edges must meet, the closure kind is derived
 from the edge geometry) and the feature-side re-execute trace
-("Update Corner Closure dominant/submissive edge", `1810e8c10`: the toolkit
+("Update Corner Closure dominant/submissive edge": the toolkit
 classification maps two/three-bend results to the kinds, a kind mismatch raises
 CORNER_BEND_TYPE_CHANGED, a 0 result writes Undefined and raises
 CORNER_INVALID_BEND_TYPE) are geometric and not evaluable standalone. The §10.4
@@ -618,7 +617,7 @@ validation runs on the stored record, which is what the model checks.
 **Modeled:** arbitrary edge ids pass the resolution and the recompute leaves the stored
 kind untouched; the verified validation literals and conditions are recorded at the
 `add`/setter doc sites.
-**Checked (2026-12-21, decompiled):** the recompute trace body (1810e8c10) is dumped and
+**Checked (2026-12-21, decompiled):** the recompute trace body is dumped and
 carries the full error family inline — `"CORNER_INVALID_EDGE_SELECTION"`,
 `"CORNER_NO_SHEET_METAL_DATA"`, `"CORNER_BEND_TYPE_CHANGED"`, `"CORNER_INVALID_BEND_TYPE"`,
 `"CORNER_UNKNOWN_BEND_TYPE"`, `"CORNER_DETERMINE_BEND_TYPE_FAILED"`,
@@ -638,10 +637,10 @@ support gate always passes, a null overlap is rejected with "Invalid overlap arg
 **Modeled:** the unconditional path (null overlap rejected, value stored, trace
 recorded); the state-machine expectation is not enforced.
 **Confirmed (2026-12-21, decompiled):** the dumped feature-side switcher bodies confirm the
-unconditional path — `setToOverlapAlignmentType` (1806efb40) runs the support gate
+unconditional path — `setToOverlapAlignmentType` runs the support gate
 (`"Feature not supported"`, line 0xc0, code 3), the null-overlap rejection (`"Invalid overlap
-argument"`, line 0xc1, code 3) and the input delegation (1806ef3f0 → vfunction30) with **no**
-state consultation; `setToSymmetricGapAlignmentType` (1806efe10) is the same shape without
+argument"`, line 0xc1, code 3) and the input delegation (to vfunction30) with **no**
+state consultation; `setToSymmetricGapAlignmentType` is the same shape without
 the overlap argument (lines 0xae–0xb1). The pin test `corner_alignment_state_machine` runs
 active.
 **Needs:** nothing further.
@@ -651,8 +650,8 @@ active.
 The join's body-level behavior needs real bodies: the `createInput` same-body check
 (`SM_BEND_SAME_BODY` is the matching failure), the executeRequest parent-body
 resolution ("Could not determine parent bodies of the input edges") and the
-distinct-body check ("edgeOne and edgeTwo must belong to different bodies",
-`180b06ee0`–`180b06f48`), the request-level body union (U-41: a copy of body two
+distinct-body check ("edgeOne and edgeTwo must belong to different bodies"), the request-level body union (U-41: a copy of body
+two
 unites into body one; the original first body survives; `JOIN_BY_BEND_BODY_SPLIT`,
 `JOIN_BY_BEND_EDGE_REFERENCE_LOST`), the compute failure strings
 (`SM_BEND_GEOMETRY_ELIMINATES_PLATE`, `SM_BEND_JUNCTION_INTERSECTION_FAILED`) and
@@ -663,11 +662,11 @@ angle sign) and the created parameters are unsettled (U-41).
 passes (radius, the Tear depth substitution, the toolkit relief check) are free
 functions; the verified literals are recorded at the factory/add/setter doc sites.
 **Checked (2026-12-21, decompiled):** the body-resolution literals are confirmed —
-`"Could not determine parent bodies of the input edges"` (180b06f10), `"edgeOne and
-edgeTwo must belong to different bodies"` (180b06f48), `"JOIN_BY_BEND_EDGE_REFERENCE_LOST"`
-(1821b9438), `"JOIN_BY_BEND_BODY_SPLIT"` (1821b9460) and `"SM_BEND_SAME_BODY"` (18003bd88),
-with the compute-failure pair `"SM_BEND_JUNCTION_INTERSECTION_FAILED"` (18003bbe8) and
-`"SM_BEND_GEOMETRY_ELIMINATES_PLATE"` (18003bcb0) in the NaSheetmetal table; the checks
+`"Could not determine parent bodies of the input edges"`, `"edgeOne and
+edgeTwo must belong to different
+bodies"`, `"JOIN_BY_BEND_EDGE_REFERENCE_LOST"`, `"JOIN_BY_BEND_BODY_SPLIT"` and `"SM_BEND_SAME_BODY"`,
+with the compute-failure pair `"SM_BEND_JUNCTION_INTERSECTION_FAILED"` and
+`"SM_BEND_GEOMETRY_ELIMINATES_PLATE"` in the NaSheetmetal table; the checks
 need real bodies and stay unmodeled.
 **Needs:** the U-41 fixture (two flat plates in one component with measured edge
 positions: body names, entity tokens, bend face geometry, parameters, relief
@@ -675,16 +674,16 @@ readback) and persistent-token resolution through recompute (§23 items 5, 18).
 **Pin:** `join_geometry_checks_unmodeled`.
 
 ### SM-40 — join shape → toolkit relief kind mapping
-The decompiled `Na::JoinByBendComputeUtil::compute` call (`1810f78a0`) passes the
+The decompiled `Na::JoinByBendComputeUtil::compute` call passes the
 Fusion-shape → toolkit-kind mapping in a register the decompiled call does not
 show; only the Tear depth substitution (fixed 0.001 cm) suggests kind 1 is Tear.
-The toolkit relief check (`SMTK FUN_180028680`, code 99) itself is settled
+The toolkit relief check (`SMTK`, code 99) itself is settled
 (negative width/depth/remnant and kinds outside 0..3 fail; kind 0 needs width ≠ 0
 and depth ≥ width/2; kind 1 needs width ≠ 0 and depth ≠ 0).
 **Modeled:** the check takes the kind explicitly; the mapping function models
 Tear → 1 (the suggestion) with Straight → 0 and Round → 2 by the internal enum
 order.
-**Checked (2026-12-21, decompiled):** the compute body (1810f78a0) is dumped and confirms
+**Checked (2026-12-21, decompiled):** the compute body is dumped and confirms
 the depth-substitution branch: the relief shape is read via `getReliefShapeOverride` (with
 a rule width/depth/remnant fallback), and when the shape equals 1 the depth is replaced
 with 0.001 before `set_bend_relief` — matching the kind-1 check's "depth ≠ 0" requirement.
@@ -700,8 +699,8 @@ string. The model applies the flange/hem convention (first plain `JoinByBend`, n
 `JoinByBend{n}`).
 **Modeled:** `JoinByBend` first, `JoinByBend{n}` from the second on.
 **Checked (2026-12-21, decompiled):** no timeline-naming string exists for joins — the
-NaFusion table carries only DesignCapture metadata (`"Join by bend"` 1821b9410 and
-`"JoinByBendFeature"` 1821b9420, next to the `DcJoinByBendFeature` class name), the same
+NaFusion table carries only DesignCapture metadata (`"Join by bend"` and
+`"JoinByBendFeature"`, next to the `DcJoinByBendFeature` class name), the same
 metadata-cluster reading as the unfold/refold strings; the counter semantics are not
 answerable from the dumped bodies.
 **Needs:** oracle capture of a created join's timeline name.
@@ -713,8 +712,8 @@ string. The model applies the flange/hem convention (first plain `Fold`, nth
 `Fold{n}`).
 **Modeled:** `Fold` first, `Fold{n}` from the second on.
 **Checked (2026-12-21, decompiled):** no timeline-naming string exists for folds — the
-NaFusion table carries only `"Fold/16x16"` (1821bdbe0, an icon path) and the fold
-config name `"SMFoldFeatAngleConfig"` (1821bdbf8); no bare `"Fold"` name string exists,
+NaFusion table carries only `"Fold/16x16"` (an icon path) and the fold
+config name `"SMFoldFeatAngleConfig"`; no bare `"Fold"` name string exists,
 so the modeled plain first name is analogy only.
 **Needs:** oracle capture of a created fold's timeline name.
 **Pin:** `fold_default_naming`.
@@ -736,12 +735,11 @@ modelable compute steps (§12.6 steps 4–8: angles with the resabs floor, K fac
 radius, relief bounds, corner-relief size) are free functions; the verified
 literals are recorded at the factory/setter/add doc sites.
 **Checked (2026-12-21, decompiled):** every literal is confirmed in the dumped string
-tables — `"The stationary face must be on a sheet metal body."` (180b02360), `"The
-stationary face for a fold must be planar."` (180b02398), `"BEND_LINE_OUTSIDE_FACE_ERROR"`
-(1822bc890) and the compute-failure family `"FOLD_INVALID_BEND_LINE"` (1821bdbc8),
-`"FOLD_LOST_STATIONARY_FACE"` (18222e0c8), `"FOLD_UNEXPECTED_SPLIT_DETECTED"`
-(18222e0e8), `"FOLD_RELIEF_BODY_FAILURE"` (18222e288), `"FOLD_INSUFFICIENT_REMNANT_ERROR"`
-(18222e2a8), `"CORNER_RELIEF_WIRE_FAILURE"` (18222e1c0) — but no dumped body maps a throw
+tables — `"The stationary face must be on a sheet metal body."`, `"The
+stationary face for a fold must be
+planar."`, `"BEND_LINE_OUTSIDE_FACE_ERROR"` and the compute-failure family `"FOLD_INVALID_BEND_LINE"`,
+`"FOLD_LOST_STATIONARY_FACE"`, `"FOLD_UNEXPECTED_SPLIT_DETECTED"`, `"FOLD_RELIEF_BODY_FAILURE"`, `"FOLD_INSUFFICIENT_REMNANT_ERROR"`, `"CORNER_RELIEF_WIRE_FAILURE"` — but no dumped body maps a
+throw
 site for the stationary-face or bend-line checks, so the check order stays per the
 registry trace.
 **Needs:** a measured fold fixture (sheet-metal body, planar stationary face,
@@ -753,19 +751,19 @@ resolution through recompute (§23 items 5, 18).
 Naming for unfolds and refolds is unmeasured; the model applies the flange/hem
 convention (first plain `Unfold`/`Refold`, nth `Unfold{n}`/`Refold{n}`). The
 timeline group name a user sees is not established by the internal
-`UnfoldRefoldGroupModeName` (180ae9340): U-45 and the U-73 residue ask whether
+`UnfoldRefoldGroupModeName`: U-45 and the U-73 residue ask whether
 the group exists as soon as unfold is added (§22.1), whether custom group
 nesting (`UnfoldInsideOtherGroup`) and command restriction (`CommandsInsideUnfold`)
 behave as documented, and how the pairing (`UnfoldFeature.refoldFeature`, often
 grouped rather than guaranteed; `RefoldFeature.unfoldFeature` never null)
 survives suppression and reopening. The model stands the pairing in with an
 explicit link (`UnfoldFeatures::link_refold`) for the group mechanism.
-**Checked (2026-12-21, decompiled):** bare `"Unfold"` (1821be768) and `"Refold"`
-(1821b9fd0) strings do exist in the NaFusion table, but they sit in the
+**Checked (2026-12-21, decompiled):** bare `"Unfold"` and `"Refold"` strings do exist in the NaFusion table, but they sit in
+the
 DesignCapture metadata cluster next to the `DcUnfoldFeature`/`DcRefoldFeature` class
 names and the icon paths (`"Unfold/16x16"`, `"Refold/16x16"`), so they read as feature
 metadata, not timeline instance names; the `UnfoldRefoldGroupModeName` symbol
-(18292c772, mangled) is confirmed too. No timeline-naming measurement exists.
+(mangled) is confirmed too. No timeline-naming measurement exists.
 **Needs:** a measured unfold fixture (default names, the group name in the
 timeline, pairing after suppression/reopen).
 **Pin:** `unfold_refold_naming_and_grouping`.
@@ -796,17 +794,16 @@ unassociated, `hasValidInputsForRefold`'s REFOLD_NO_BODY_INPUT →
 REFOLD_NO_TARGET_COMPONENT order) are free functions; the verified literals are
 recorded at the factory/setter/add doc sites.
 **Checked (2026-12-21, decompiled):** every literal is confirmed in the dumped string
-tables — `"Invalid bend face"` (180b19908), `"Invalid bend face argument"` (180b19ca8),
-`"One or more bend faces are invalid for unfold: ..."` (180b19d50), `"The stationary
-face for unfold must be planar."` (180b1a320), `"Each bend face for unfold must be
-cylindrical (inner or outer bend wall on sheet metal)."` (180b1a350), `"All bend faces
-must be on the same sheet metal body."` (180b1a538), `"Stationary face must be on a
-sheet metal body"` (180b1a718), `"Each bend face must belong to the same component ..."`
-(180b1a750), `"Each bend face must be associated with a valid body."` (180b1a7b8),
-`"Each bend face must be on a sheet metal body."` (180b1a7f0) — and the compute-failure
-family `"UNFOLD_FEATURE_NO_STATIONARY_FACE"` (1821be788), `"UNFOLD_FEATURE_BENDFACE_REF_LOST"`
-(1822bb070), `"UNFOLD_NO_BENDS_FOR_STATIONARAY"` (1822bafb8), `"NoStationaryEntity"`
-(18003ae80), `"RefoldComputeError"` (18003ac28) — but no dumped body maps a throw site
+tables — `"Invalid bend face"`, `"Invalid bend face argument"`,
+`"One or more bend faces are invalid for unfold: ..."`, `"The stationary
+face for unfold must be planar."`, `"Each bend face for unfold must be
+cylindrical (inner or outer bend wall on sheet metal)."`, `"All bend faces
+must be on the same sheet metal body."`, `"Stationary face must be on a
+sheet metal body"`, `"Each bend face must belong to the same component ..."`, `"Each bend face must be associated with a valid
+body."`,
+`"Each bend face must be on a sheet metal body."` — and the compute-failure
+family `"UNFOLD_FEATURE_NO_STATIONARY_FACE"`, `"UNFOLD_FEATURE_BENDFACE_REF_LOST"`, `"UNFOLD_NO_BENDS_FOR_STATIONARAY"`, `"NoStationaryEntity"`, `"RefoldComputeError"` — but no dumped body maps a throw
+site
 for the setter checks, so their order stays per the registry trace.
 **Needs:** a measured unfold fixture (sheet-metal body, planar stationary face,
 known bend faces, computed flat layout) and refold pairing through recompute.
@@ -818,9 +815,9 @@ The lifecycle beyond the verified factory order and `deleteMe` is unmodeled: the
 one-per-component rule is modeled through the factory's `existing` argument, but the
 raw component API's `flatPattern` getter (the refusal message points at it), the
 product's `deleteMe` semantics beyond dropping the held pattern, the automatic
-update tail of model compute (`Na::ComputeRequest::onPostExecute` 1816270c0 with
-the flat-update flag at byte +0xd1, `SheetMetalUtil::getAllOutOfDateFlats`
-181d63910, `Na::UpdateFlatPatternRequest::onExecute` 181918e80 with the
+update tail of model compute (`Na::ComputeRequest::onPostExecute` with
+the flat-update flag at byte +0xd1, `SheetMetalUtil::getAllOutOfDateFlats`, `Na::UpdateFlatPatternRequest::onExecute` with
+the
 `FlatPatternUpdateNULLAsset` / `FlatPatternUpdateInvalidAsset` /
 `FlatPatternUpdateNULLDocument` / `FlatPatternUpdateNULLSourceComponent` /
 `FlatPatternUpdateNULLWorkingComponent` failures), the save recompute
@@ -834,19 +831,18 @@ through the same flat object still gives the old bounds — the flat pattern is
 not recomputed on API edit; the model has no recompute at all.
 **Modeled:** the factory's verified order (null stationary face → already-exists),
 the one-per-component refusal literal, the FlatPatternComponent rejection
-("createFlatPattern not allowed for FlatPatternComponent", 1807106c0), the
+("createFlatPattern not allowed for FlatPatternComponent"), the
 product holding the pattern and `deleteMe` dropping it, and the default name
 (unmeasured).
-**Checked (2026-12-21, decompiled):** the factory body itself is dumped (1801fc030) and
+**Checked (2026-12-21, decompiled):** the factory body itself is dumped and
 confirms the modeled order — null stationary face throws `"Invalid argument
 stationaryFace"` (line 0x765, code 3) first, then the existing-pattern lookup throws
 `"Flat pattern already exists for component, you may want to use flatPattern instead
 of createFlatPattern"` (line 0x76b, code 3), then the body-type check throws `"Body of
 selected face is not sheetmetal type"` (line 0x771, code 3), then the smData null check
 (code 2, line 0x774) and the stationary-face validity check; the FlatPatternComponent
-refusal literal (180afe2e8) and the update failures `"FlatPatternUpdateNULLAsset"`
-(1822a28d0), `"FlatPatternUpdateNULLDocument"` (1822a2930), `"FlatPatternUpdateInvalidAsset"`
-(1822a29a0), `"ErrorsInFlatDuringSaveMain"` (1801f0000) are confirmed in the dumped
+refusal literal and the update failures `"FlatPatternUpdateNULLAsset"`, `"FlatPatternUpdateNULLDocument"`, `"FlatPatternUpdateInvalidAsset"`, `"ErrorsInFlatDuringSaveMain"` are confirmed in the
+dumped
 tables. The default name, the timeline behavior (U-49) and the automatic-update tail
 stay unmeasured, so the pin stands.
 **Needs:** a measured fixture (default name, timeline object after create/edit/
@@ -873,19 +869,19 @@ as free functions: the allowance θ × (R + K × T) measured by §22.1 (straight
 plus π/2 × (0.25 + 0.44 × 0.25) = 7.565486677646163), the linear-K supply
 (both hooks receive the same K and return it unchanged; the spline factor 0.5
 is not passed), the compensation branches (S = 2(R + T); C applied a second
-time above π, `bendAllowanceFromCompensation` 1800ce1b0, no fallback), the
-convention fix K = (BA/θ − R)/T and `convertToKFactor` 1800ce8d0 (kinds 1–4,
+time above π, `bendAllowanceFromCompensation`, no fallback), the
+convention fix K = (BA/θ − R)/T and `convertToKFactor` (kinds 1–4,
 fallback 0.44 when θ or T < 1e-10 or unknown kind).
 **Checked (2026-12-21, decompiled):** the stationary-face literals are confirmed —
-`"Body of selected face is not sheetmetal type"` (1809a1ae8) and `"stationaryFace is
-not valid, a side face may have been selected."` (1809a1b40) — and the former now has a
+`"Body of selected face is not sheetmetal type"` and `"stationaryFace is
+not valid, a side face may have been selected."` — and the former now has a
 dumped throw site: it is the body-type check inside the flat-pattern factory body
-(1801fc030, line 0x771, code 3), not a standalone geometry pass; `"Invalid input
-bendEdge"` (180afb280) is confirmed in the table with no dumped throw site; the
-compute-failure family `"FLATPATTERN_ERROR"` (1821b6740), `"FLATPATTERN_COLLISION"`
-(18222dae0), `"FLATPATTERN_ALIGNMENT_LOST_EDGE_REF"` (1821b72c0),
-`"FLATPATTERN_FEATURE_NO_ALIGN_FACE"` (1821b7e48) and the warning
-`"FLATPATTERN_USING_CACHE_ALIGN_FACE"` (1822bab18) are confirmed in the NaFusion table.
+(line 0x771, code 3), not a standalone geometry pass; `"Invalid input
+bendEdge"` is confirmed in the table with no dumped throw site; the
+compute-failure family `"FLATPATTERN_ERROR"`, `"FLATPATTERN_COLLISION"`,
+`"FLATPATTERN_ALIGNMENT_LOST_EDGE_REF"`,
+`"FLATPATTERN_FEATURE_NO_ALIGN_FACE"` and the warning
+`"FLATPATTERN_USING_CACHE_ALIGN_FACE"` are confirmed in the NaFusion table.
 **Needs:** measured flat-pattern fixtures (bodies, faces, multi-bend layouts,
 both bend directions, ruled/lofted transitions, cosmetic bends beyond the
 single §22.1 fixture).

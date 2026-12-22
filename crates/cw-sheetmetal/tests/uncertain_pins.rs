@@ -27,7 +27,7 @@ fn rule_value_expression_checks() {
     // SM-8 settled 2026-12-21: the Thickness self-reference guard lives in the
     // Thickness-kind branch of the shared set routine only — text longer than eight
     // characters containing `Thickness` is rejected pre-evaluation with the verified
-    // literal (code 3, 180b15338); other kinds evaluate Thickness expressions freely.
+    // literal (code 3); other kinds evaluate Thickness expressions freely.
     // Lower-case `thickness` skips the guard (the check is case-sensitive) and fails at
     // evaluation with "Invalid expression" (0xb5).
     let library = SheetMetalRules::library();
@@ -107,7 +107,7 @@ fn no_parameter_allocation_model() {
 #[test]
 fn thickness_refresh_report_text() {
     // SM-11 settled 2026-12-21: the refresh `updateSMRuleParametersForThicknessChangeWithChecks`
-    // (181d6efa0) re-checks every dependent expression against the new thickness — strict `<`
+    // re-checks every dependent expression against the new thickness — strict `<`
     // bounds, short-circuit at the first violation — and its dynamic report
     // "<name> %1% < %2% min" is appended to "Thickness set failed: " by the XLayer caller
     // (code 3, throw line 0xaf). The refresh runs before the whole-rule Round relief check.
@@ -674,8 +674,8 @@ fn hem_null_value_literal_attribution() {
         .unwrap_err();
     assert_eq!(err.message(), "Invalid length distance");
 
-    // Rolled null radius: the verified setter literal is "Invalid radius argument"
-    // (180b05268); the model uses the distance family instead.
+    // Rolled null radius: the verified setter literal is "Invalid radius argument";
+    // the model uses the distance family instead.
     let err = input
         .set_rolled_hem(
             Some(EdgeId::new(7)),
@@ -687,7 +687,7 @@ fn hem_null_value_literal_attribution() {
         .unwrap_err();
     assert_eq!(err.message(), "Invalid radius distance");
 
-    // The verified flat bend-position literal (180b05170).
+    // The verified flat bend-position literal.
     let err = input
         .set_flat_hem(
             Some(EdgeId::new(7)),
@@ -862,7 +862,7 @@ fn rip_null_point_two_rejection() {
 
 /// SM-34 (map U-38): the between-points offset parameter lifecycle across
 /// endpoint-kind switches. Modeled: the resolver reading prefers the edge slot
-/// when both are set (the raw resolver `18073fde0`), the offset getter is null
+/// when both are set (the raw resolver), the offset getter is null
 /// precisely for a vertex endpoint (§22.1), and the stored offset value is
 /// never clamped (the §9.2 snap happens at compute). Whether a definition edit
 /// switching vertex→edge creates the offset parameter, or edge→vertex deletes
@@ -999,8 +999,8 @@ fn corner_default_naming() {
 
 /// SM-37: the corner geometry checks and the kind recompute are unmodeled —
 /// the edge-path resolution at `add` and the feature-side re-execute trace
-/// (`1810e8c10`) need real geometry, so arbitrary edge ids pass and the
-/// edge setters leave the stored closure kind untouched.
+/// need real geometry, so arbitrary edge ids pass and the edge setters
+/// leave the stored closure kind untouched.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn corner_geometry_checks_unmodeled() {
@@ -1239,7 +1239,7 @@ fn fold_geometry_checks_unmodeled() {
 fn unfold_refold_naming_and_grouping() {
     // SM-44: naming and grouping. The modeled convention is the flange/hem one
     // (first plain, nth name+count) for both unfolds and refolds; the timeline
-    // group name a user sees (`UnfoldRefoldGroupModeName`, 180ae9340, is the
+    // group name a user sees (`UnfoldRefoldGroupModeName` is the
     // internal grouping mode) is not established by it (U-45, U-73 residue).
     // The pairing is modeled with an explicit link standing in for the group
     // mechanism (§13.4: the two features are created together in a group).
@@ -1377,8 +1377,8 @@ fn flat_pattern_creation_and_lifecycle() {
     // already-exists) is modeled; the one-per-component rule, the product's
     // deleteMe, the FlatPatternComponent rejection and the default name
     // ("FlatPattern", unmeasured) are modeled; the automatic update
-    // (ComputeRequest::onPostExecute 1816270c0, UpdateFlatPatternRequest
-    // 181918e80, the FlatPatternUpdateNULL* failures), the save recompute and
+    // (ComputeRequest::onPostExecute, UpdateFlatPatternRequest, the
+    // FlatPatternUpdateNULL* failures), the save recompute and
     // the timeline behavior (U-49) are unmodeled.
     use cw_sheetmetal::flatpattern::{
         FlatPatternProduct, create_flat_pattern, create_flat_pattern_on_flat_pattern_component,
@@ -1512,7 +1512,7 @@ fn flat_pattern_geometry_unmodeled() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn sheet_metal_tol_window_values() {
-    // SM-7: the SMTK SheetMetalTol window (1800bb110 ctor / 1800bb170 dtor):
+    // SM-7: the SMTK SheetMetalTol window, ctor and dtor:
     // the constructor saves the current global pair, then sets BOTH fields to
     // a fresh resabs read (one ASM::get_resabs call per field); the dtor
     // writes the saved pair back. cw-math has no runtime store for the global
@@ -1532,7 +1532,7 @@ fn sheet_metal_tol_window_values() {
     assert_eq!(guard.saved().equal_point, 1e-10);
     assert_eq!(guard.saved().equal_vector, 1e-12);
 
-    // operator= (1800b6dd0) is a plain copy of the saved pair: Clone keeps
+    // operator= is a plain copy of the saved pair: Clone keeps
     // both the window and the restore pair.
     let copy = guard;
     assert_eq!(copy.installed(), guard.installed());
@@ -1549,15 +1549,13 @@ fn sheet_metal_tol_window_values() {
 fn linear_method_only() {
     // SM-2: settled by the decompiled surface (2026-12-21). The Na-side
     // unfold-method surface is LinearUnfoldMethodData only — kDefaultKFactor
-    // (18225bd20), kDefaultSplineFactor (18225bd18), kFactor (180a801c0),
-    // splineFactor (1813bea40); createFromJson (1813be680) accepts only
-    // type 0 or 1 and returns null for anything else, and toJson (1813bea50)
+    // kDefaultSplineFactor, kFactor, splineFactor; createFromJson accepts only
+    // type 0 or 1 and returns null for anything else, and toJson
     // writes the linear record. The toolkit's bend-table and custom-equation
     // paths exist in SMTK only (BendTableComputeCache::computeKFactor
-    // 1800d94a0, computeKFactorFromParams 1800d9590, createBendTableData
-    // 1800d9f30, createBendTableDataFromCsv 1800d9f90,
-    // CustomEquationData::computeKFactor 1800ce480, LinearUnfoldData::
-    // computeKFactor 1800d0650) and no rule-API path reaches them. The
+    // computeKFactorFromParams, createBendTableData,
+    // createBendTableDataFromCsv, CustomEquationData::computeKFactor,
+    // LinearUnfoldData::computeKFactor) and no rule-API path reaches them. The
     // model: the linear K-factor method only — rule K, default 0.44, spline
     // factor 0.5 stored but unused on the compute path.
     use cw_sheetmetal::flatpattern::linear_unfold_k_factor;
@@ -1597,8 +1595,8 @@ fn relief_geometry_unmodeled() {
     // adjacent bends interact and the remnant behavior at three bends — is
     // not modeled. Checked against the decompiled code (2026-12-21): the
     // corner/relief failure surface is the SM_CORNER_* and SM_UNFOLDER_*
-    // codes of Na::SMTKErrorCodes::convertToString (18001a330) with the user
-    // messages in getErrorMessage (18001c1f0) — SM_CORNER_INVALID_RELIEF_
+    // codes of Na::SMTKErrorCodes::convertToString with the user messages
+    // in getErrorMessage — SM_CORNER_INVALID_RELIEF_
     // GEOMETRY, SM_CORNER_MISSING_FLANGE, SM_CORNER_EDGES_DONT_MEET,
     // SM_CORNER_DISCONNECTED_FACES and SM_UNFOLDER_REPLACEMENT_WARNING
     // (code 86) among them. The corner relief implementation is
@@ -1646,10 +1644,10 @@ fn unfold_layout_order() {
     // SM-4: the seam choice (which edge of a bend wall the unfold starts
     // from) is not settled. Checked against the decompiled code (2026-12-21):
     // the alignment and seam logic sits in the unfold kernel — NaUnfold::
-    // set_alignment (180013a40) delegates to ST::Unfold::set_alignment
-    // (18011afb0), and ST::Unfold::get_align_face (1801119e0) delegates to
-    // SMI_UNFOLD in ASMUFLD232 (set_alignment 180032ac0, get_align_face
-    // 18002dd70 plus three further overloads) — the ACIS kernel's choice,
+    // set_alignment delegates to ST::Unfold::set_alignment, and
+    // ST::Unfold::get_align_face delegates to SMI_UNFOLD in ASMUFLD232
+    // (set_alignment, get_align_face plus three further overloads) — the
+    // ACIS kernel's choice,
     // not a Fusion-layer rule. The model places bends in input order and
     // makes no seam claim.
     use cw_sheetmetal::flatpattern::{create_flat_pattern, flat_pattern_bend_allowance};
@@ -1684,14 +1682,13 @@ fn hem_toolkit_tests_only() {
     // and how `length`/`setback` are measured on the body are not settled.
     // Checked against the decompiled code (2026-12-21): the builders fail
     // with the SM_HEM_*_INVALID_INPUTS codes (0x7e flat .. 0x83 rolled) of
-    // Na::SMTKErrorCodes::convertToString (18001a330), whose user messages
-    // name the fields each kind adjusts (getErrorMessage 18001c1f0: open —
+    // Na::SMTKErrorCodes::convertToString, whose user messages
+    // name the fields each kind adjusts (getErrorMessage: open —
     // "length or gap", teardrop — "length, gap, or radius", double —
     // "length, gap, or setback", rolled — "radius or angle"); the wire
-    // builders are NaTagMgrFlangeProfile::tagHemWireBody (18002ced0) and
-    // tag_{double,open,rolled,rope}_hem_wire (18002d320, 18002dbc0,
-    // 18002e210, 18002e4d0), and the SMTK option builders run on
-    // ManipulatorInfo (e.g. OpenHemOptionsImpl::vfunction3 18008c880). The
+    // builders are NaTagMgrFlangeProfile::tagHemWireBody and
+    // tag_{double,open,rolled,rope}_hem_wire, and the SMTK option builders
+    // run on ManipulatorInfo (e.g. OpenHemOptionsImpl::vfunction3). The
     // numeric thresholds and measurement conventions still need the §8.5
     // boundary fixtures.
     use cw_math::tolerance::application_point_tolerance;
@@ -1787,12 +1784,12 @@ fn flange_angle_toolkit_test_only() {
     // beyond the toolkit test is not settled. Checked against the decompiled
     // code (2026-12-21): the builder failure surface is SM_FLANGE_ANGLE_TOO_
     // SMALL (SMRESULT 0x1a) and SM_FLANGE_ANGLE_INVALID (0x19) of
-    // Na::SMTKErrorCodes::convertToString (18001a330), with the user messages
-    // in getErrorMessage (18001c1f0) — "Can't create Flange. Bend angle is
+    // Na::SMTKErrorCodes::convertToString, with the user messages
+    // in getErrorMessage — "Can't create Flange. Bend angle is
     // too small. Adjust parameters, then try again." and "Can't create Flange
     // because of a problem with the bend angle. Adjust parameters, then try
     // again."; the trim/extend path also reports "Cannot create flange because
-    // the angle is too sharp." (string 18003c380). The numeric thresholds
+    // the angle is too sharp.". The numeric thresholds
     // still need the angle sweep against NaSheetmetal10.
     use cw_sheetmetal::flanges::{FlangeAngleOutcome, flange_angle_outcome};
 
