@@ -75,6 +75,9 @@ const BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG: &str =
 /// §5.6: the corner-relief overrides do not apply to hem geometry (code 3).
 const CORNER_OVERRIDE_NOT_SUPPORTED_MSG: &str =
     "corner relief overrides are not supported for hems";
+/// §5.6: a bend-relief override on a hem other than an open or double one (code 3).
+const BEND_RELIEF_OVERRIDE_NOT_SUPPORTED_MSG: &str =
+    "bendReliefOverride is supported on open and double hems only";
 
 /// Identity of a created hem feature, allocated by [`HemFeatures::add`].
 ///
@@ -321,13 +324,15 @@ pub struct HemFeatureInput {
     parameters: Option<HemParameters>,
     bend_radius_override: BendRadiusOverride,
     bend_relief_override: BendReliefOverride,
+    two_bend_corner_override: TwoBendCornerOverride,
+    three_bend_corner_override: ThreeBendCornerOverride,
 }
 
 impl HemFeatureInput {
     /// An empty input: type Undefined, no edge, no parameters (§8.1).
     #[must_use]
     pub fn new() -> Self {
-        Self {
+        let mut input = Self {
             hem_type: HemFeatureDefinitionTypes::Undefined,
             edge: None,
             is_flipped: false,
@@ -335,7 +340,25 @@ impl HemFeatureInput {
             parameters: None,
             bend_radius_override: BendRadiusOverride::input(),
             bend_relief_override: BendReliefOverride::input(),
-        }
+            two_bend_corner_override: TwoBendCornerOverride::input(),
+            three_bend_corner_override: ThreeBendCornerOverride::input(),
+        };
+        input.sync_override_support();
+        input
+    }
+
+    /// Points the overrides' `setOverride` refusals at the hem kind the input holds now
+    /// (§5.6). Overrides that are already on stay on; `add` checks them.
+    fn sync_override_support(&mut self) {
+        let kind = self.hem_type;
+        self.bend_radius_override
+            .set_refusal(bend_radius_refusal(kind));
+        self.bend_relief_override
+            .set_refusal(bend_relief_refusal(kind));
+        self.two_bend_corner_override
+            .set_refusal(Some(CORNER_OVERRIDE_NOT_SUPPORTED_MSG));
+        self.three_bend_corner_override
+            .set_refusal(Some(CORNER_OVERRIDE_NOT_SUPPORTED_MSG));
     }
 
     /// `setFlatHem(edge, length, isFlipped, bendPositionType)` (§8.2): replaces the
@@ -353,6 +376,7 @@ impl HemFeatureInput {
             let length = check_value(length, INVALID_LENGTH_MSG)?;
             check_bend_position(bend_position)?;
             self.hem_type = HemFeatureDefinitionTypes::Flat;
+            self.sync_override_support();
             self.edge = Some(edge);
             self.is_flipped = is_flipped;
             self.bend_position = Some(bend_position);
@@ -377,6 +401,7 @@ impl HemFeatureInput {
             let gap = check_value(gap, INVALID_GAP_MSG)?;
             check_bend_position(bend_position)?;
             self.hem_type = HemFeatureDefinitionTypes::Open;
+            self.sync_override_support();
             self.edge = Some(edge);
             self.is_flipped = is_flipped;
             self.bend_position = Some(bend_position);
@@ -401,6 +426,7 @@ impl HemFeatureInput {
             let angle = check_value(angle, INVALID_ANGLE_MSG)?;
             check_bend_position(bend_position)?;
             self.hem_type = HemFeatureDefinitionTypes::Rolled;
+            self.sync_override_support();
             self.edge = Some(edge);
             self.is_flipped = is_flipped;
             self.bend_position = Some(bend_position);
@@ -427,6 +453,7 @@ impl HemFeatureInput {
             let radius = check_value(radius, INVALID_RADIUS_MSG)?;
             check_bend_position(bend_position)?;
             self.hem_type = HemFeatureDefinitionTypes::Rope;
+            self.sync_override_support();
             self.edge = Some(edge);
             self.is_flipped = is_flipped;
             self.bend_position = Some(bend_position);
@@ -457,6 +484,7 @@ impl HemFeatureInput {
             let radius = check_value(radius, INVALID_RADIUS_MSG)?;
             check_bend_position(bend_position)?;
             self.hem_type = HemFeatureDefinitionTypes::Teardrop;
+            self.sync_override_support();
             self.edge = Some(edge);
             self.is_flipped = is_flipped;
             self.bend_position = Some(bend_position);
@@ -487,6 +515,7 @@ impl HemFeatureInput {
             let setback = check_value(setback, INVALID_LENGTH_MSG)?;
             check_bend_position(bend_position)?;
             self.hem_type = HemFeatureDefinitionTypes::Double;
+            self.sync_override_support();
             self.edge = Some(edge);
             self.is_flipped = is_flipped;
             self.bend_position = Some(bend_position);
@@ -521,21 +550,56 @@ impl HemFeatureInput {
         &mut self.bend_relief_override
     }
 
-    /// `twoBendCornerOverride` (§8.2, §5.6): corner relief does not apply to hem
-    /// geometry, so the override is not supported (code 3).
-    ///
-    /// # Errors
-    /// Always [`SheetMetalError::BadApi`] (code 3).
-    pub fn two_bend_corner_override(&self) -> Result<TwoBendCornerOverride, SheetMetalError> {
-        api(|| Err(SheetMetalError::BadApi(CORNER_OVERRIDE_NOT_SUPPORTED_MSG)))
+    /// `twoBendCornerOverride` (§8.2, §5.6): never null. Corner relief does not apply to
+    /// hem geometry: its `setOverride` is refused (code 3) whatever the hem kind.
+    #[must_use]
+    pub fn two_bend_corner_override(&self) -> &TwoBendCornerOverride {
+        &self.two_bend_corner_override
     }
 
-    /// `threeBendCornerOverride` (§8.2, §5.6): not supported on a hem (code 3).
-    ///
-    /// # Errors
-    /// Always [`SheetMetalError::BadApi`] (code 3).
-    pub fn three_bend_corner_override(&self) -> Result<ThreeBendCornerOverride, SheetMetalError> {
-        api(|| Err(SheetMetalError::BadApi(CORNER_OVERRIDE_NOT_SUPPORTED_MSG)))
+    /// The mutable two-bend corner override (see [`Self::two_bend_corner_override`]).
+    pub fn two_bend_corner_override_mut(&mut self) -> &mut TwoBendCornerOverride {
+        &mut self.two_bend_corner_override
+    }
+
+    /// `threeBendCornerOverride` (§8.2, §5.6): never null; its `setOverride` is refused
+    /// (code 3) whatever the hem kind.
+    #[must_use]
+    pub fn three_bend_corner_override(&self) -> &ThreeBendCornerOverride {
+        &self.three_bend_corner_override
+    }
+
+    /// The mutable three-bend corner override (see [`Self::three_bend_corner_override`]).
+    pub fn three_bend_corner_override_mut(&mut self) -> &mut ThreeBendCornerOverride {
+        &mut self.three_bend_corner_override
+    }
+
+    /// The first override that is on although the hem kind does not support it (§5.6), in
+    /// the order bend radius, bend relief, two-bend corner, three-bend corner. An override
+    /// can be on there when it was turned on before the kind changed, or through
+    /// `bendRadiusValue`, which turns the radius override on without the check.
+    fn unsupported_active_override(&self) -> Option<&'static str> {
+        let kind = self.hem_type;
+        [
+            (
+                self.bend_radius_override.is_overridden(),
+                bend_radius_refusal(kind),
+            ),
+            (
+                self.bend_relief_override.is_overridden(),
+                bend_relief_refusal(kind),
+            ),
+            (
+                self.two_bend_corner_override.is_overridden(),
+                Some(CORNER_OVERRIDE_NOT_SUPPORTED_MSG),
+            ),
+            (
+                self.three_bend_corner_override.is_overridden(),
+                Some(CORNER_OVERRIDE_NOT_SUPPORTED_MSG),
+            ),
+        ]
+        .into_iter()
+        .find_map(|(on, refusal)| refusal.filter(|_| on))
     }
 }
 
@@ -659,31 +723,37 @@ fn compute_values(parameters: &HemParameters) -> Result<HemComputeValues, SheetM
     Ok(values)
 }
 
-/// Whether the hem kind takes a bend-radius override (§5.6): Rolled, Rope and Teardrop
-/// define their curl with their own radius, so the override is not supported there.
-const fn supports_bend_radius_override(kind: HemFeatureDefinitionTypes) -> bool {
-    !matches!(
-        kind,
+/// The refusal of a bend-radius override on a hem kind (§5.6): Rolled, Rope and Teardrop
+/// define their curl with their own radius. An Undefined kind is not refused.
+const fn bend_radius_refusal(kind: HemFeatureDefinitionTypes) -> Option<&'static str> {
+    match kind {
         HemFeatureDefinitionTypes::Rolled
-            | HemFeatureDefinitionTypes::Rope
-            | HemFeatureDefinitionTypes::Teardrop
-    )
+        | HemFeatureDefinitionTypes::Rope
+        | HemFeatureDefinitionTypes::Teardrop => Some(BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG),
+        _ => None,
+    }
 }
 
-/// The compute-time checks of a hem definition (§5.6, §8.5): an active bend-radius
-/// override on a hem kind that does not support it, a value that does not evaluate, then
-/// the per-kind value test against the sheet thickness. The first failure is returned with
-/// code 3.
+/// The refusal of a bend-relief override on a hem kind (§5.6): only open and double hems
+/// (and an input whose kind is not chosen yet) take it.
+const fn bend_relief_refusal(kind: HemFeatureDefinitionTypes) -> Option<&'static str> {
+    match kind {
+        HemFeatureDefinitionTypes::Flat
+        | HemFeatureDefinitionTypes::Rolled
+        | HemFeatureDefinitionTypes::Rope
+        | HemFeatureDefinitionTypes::Teardrop => Some(BEND_RELIEF_OVERRIDE_NOT_SUPPORTED_MSG),
+        _ => None,
+    }
+}
+
+/// The compute-time checks of a hem definition (§8.5): a value that does not evaluate,
+/// then the per-kind value test against the sheet thickness. The first failure is
+/// returned with code 3. Override support is not checked here: an override a redefine
+/// carried onto a kind that does not take it stays stored and the hem still computes.
 fn check_definition(
     definition: &DefinitionData,
-    bend_radius_override: &BendRadiusOverride,
     thickness: f64,
 ) -> Result<(), SheetMetalError> {
-    if bend_radius_override.is_overridden() && !supports_bend_radius_override(definition.hem_type) {
-        return Err(SheetMetalError::BadApi(
-            BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG,
-        ));
-    }
     let values = compute_values(&definition.parameters)?;
     match hem_compute_check(
         definition.hem_type,
@@ -1191,30 +1261,20 @@ impl HemFeature {
     }
 
     /// `bendRadiusOverride` (§8.3, preview): the feature's override, a live view whose
-    /// changes edit the feature (they need the roll-back). Not supported on Rolled, Rope
-    /// and Teardrop hems (§5.6), which fail with code 3.
-    ///
-    /// # Errors
-    /// [`SheetMetalError::BadApi`] (code 3) on a Rolled, Rope or Teardrop hem.
-    pub fn bend_radius_override(&self) -> Result<BendRadiusOverride, SheetMetalError> {
-        api(|| {
-            self.radius_override_supported()?;
-            let (read, write) = (self.clone(), self.clone());
-            Ok(BendRadiusOverride::hosted(OverrideHost::new(
-                move || read.record.borrow().bend_radius_override.clone(),
-                move |change| write.edit_record(|record| change(&mut record.bend_radius_override)),
-            )))
+    /// changes edit the feature (they need the roll-back). Never null; on a Rolled, Rope
+    /// or Teardrop hem its `setOverride` is refused (code 3) before the roll-back is
+    /// looked at (§5.6).
+    #[must_use]
+    pub fn bend_radius_override(&self) -> BendRadiusOverride {
+        let (read, write, kind) = (self.clone(), self.clone(), self.clone());
+        BendRadiusOverride::hosted(OverrideHost::new(
+            move || read.record.borrow().bend_radius_override.clone(),
+            move |change| write.edit_record(|record| change(&mut record.bend_radius_override)),
+        ))
+        .with_support(move || {
+            bend_radius_refusal(kind.record.borrow().definition.hem_type)
+                .map_or(Ok(()), |refusal| Err(SheetMetalError::BadApi(refusal)))
         })
-    }
-
-    fn radius_override_supported(&self) -> Result<(), SheetMetalError> {
-        if supports_bend_radius_override(self.record.borrow().definition.hem_type) {
-            Ok(())
-        } else {
-            Err(SheetMetalError::BadApi(
-                BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG,
-            ))
-        }
     }
 
     /// An override change: needs the roll-back (§1.10).
@@ -1225,31 +1285,38 @@ impl HemFeature {
     }
 
     /// `bendReliefOverride` (§8.3, preview): the feature's override, a live view whose
-    /// changes edit the feature (they need the roll-back).
+    /// changes edit the feature (they need the roll-back). Never null; on a hem other
+    /// than an open or double one its `setOverride` is refused (code 3) before the
+    /// roll-back is looked at (§5.6).
     #[must_use]
     pub fn bend_relief_override(&self) -> BendReliefOverride {
-        let (read, write) = (self.clone(), self.clone());
+        let (read, write, kind) = (self.clone(), self.clone(), self.clone());
         BendReliefOverride::hosted(OverrideHost::new(
             move || read.record.borrow().bend_relief_override.clone(),
             move |change| write.edit_record(|record| change(&mut record.bend_relief_override)),
         ))
+        .with_support(move || {
+            bend_relief_refusal(kind.record.borrow().definition.hem_type)
+                .map_or(Ok(()), |refusal| Err(SheetMetalError::BadApi(refusal)))
+        })
     }
 
-    /// `twoBendCornerOverride` (§8.3, §5.6): corner relief does not apply to hem
-    /// geometry, so the override is not supported (code 3).
-    ///
-    /// # Errors
-    /// Always [`SheetMetalError::BadApi`] (code 3).
-    pub fn two_bend_corner_override(&self) -> Result<TwoBendCornerOverride, SheetMetalError> {
-        api(|| Err(SheetMetalError::BadApi(CORNER_OVERRIDE_NOT_SUPPORTED_MSG)))
+    /// `twoBendCornerOverride` (§8.3, §5.6): never null and never on. Corner relief does
+    /// not apply to hem geometry: its `setOverride` is refused (code 3).
+    #[must_use]
+    pub fn two_bend_corner_override(&self) -> TwoBendCornerOverride {
+        let mut override_ = TwoBendCornerOverride::feature();
+        override_.set_refusal(Some(CORNER_OVERRIDE_NOT_SUPPORTED_MSG));
+        override_
     }
 
-    /// `threeBendCornerOverride` (§8.3, §5.6): not supported on a hem (code 3).
-    ///
-    /// # Errors
-    /// Always [`SheetMetalError::BadApi`] (code 3).
-    pub fn three_bend_corner_override(&self) -> Result<ThreeBendCornerOverride, SheetMetalError> {
-        api(|| Err(SheetMetalError::BadApi(CORNER_OVERRIDE_NOT_SUPPORTED_MSG)))
+    /// `threeBendCornerOverride` (§8.3, §5.6): never null and never on; its
+    /// `setOverride` is refused (code 3).
+    #[must_use]
+    pub fn three_bend_corner_override(&self) -> ThreeBendCornerOverride {
+        let mut override_ = ThreeBendCornerOverride::feature();
+        override_.set_refusal(Some(CORNER_OVERRIDE_NOT_SUPPORTED_MSG));
+        override_
     }
 }
 
@@ -1264,20 +1331,14 @@ const HEM_EDGE_BODY_MISSING_MSG: &str = "the hem edge does not lie on a sheet-me
 /// with until the record exists), checked like `add` and then built on its edge.
 struct HemStep {
     record: OnceCell<Weak<RefCell<HemRecord>>>,
-    initial: (DefinitionData, BendRadiusOverride),
+    initial: DefinitionData,
     shared: Weak<RefCell<HemShared>>,
 }
 
 impl ComputeStep for HemStep {
     fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError> {
-        let (definition, bend_radius_override) = match self.record.get().and_then(Weak::upgrade) {
-            Some(record) => {
-                let record = record.borrow();
-                (
-                    record.definition.clone(),
-                    record.bend_radius_override.clone(),
-                )
-            }
+        let definition = match self.record.get().and_then(Weak::upgrade) {
+            Some(record) => record.borrow().definition.clone(),
             None => self.initial.clone(),
         };
         let rule = self
@@ -1292,7 +1353,7 @@ impl ComputeStep for HemStep {
                     .unwrap_or_else(SheetMetalRule::fail_safe)
             });
         let thickness = rule.thickness().value()?;
-        check_definition(&definition, &bend_radius_override, thickness)?;
+        check_definition(&definition, thickness)?;
         let values = compute_values(&definition.parameters)?;
         let mut body = bodies
             .take_copy(definition.edge.body())
@@ -1426,6 +1487,9 @@ impl HemFeatures {
     /// overrides (`isTemporary` false, §1.6) and goes into the timeline at the marker.
     pub fn add(&mut self, input: HemFeatureInput) -> Result<HemFeature, SheetMetalError> {
         api(|| {
+            if let Some(refusal) = input.unsupported_active_override() {
+                return Err(SheetMetalError::BadApi(refusal));
+            }
             let edge = input
                 .edge
                 .ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
@@ -1450,11 +1514,11 @@ impl HemFeatures {
                 parameters,
             };
             let thickness = self.shared.borrow().thickness()?;
-            check_definition(&definition, &input.bend_radius_override, thickness)?;
+            check_definition(&definition, thickness)?;
             let bend_radius_override = input.bend_radius_override.materialized();
             let step = Rc::new(HemStep {
                 record: OnceCell::new(),
-                initial: (definition.clone(), bend_radius_override.clone()),
+                initial: definition.clone(),
                 shared: Rc::downgrade(&self.shared),
             });
             let timeline = self.timeline.add_step(step.clone())?;
@@ -1485,6 +1549,10 @@ impl HemFeatures {
 mod tests {
     use super::*;
     use cw_features::FeatureErrorCode;
+    use crate::enums::{
+        BendReliefShapes, ThreeBendReliefShapes, TwoBendCornerOverridePlacements,
+        TwoBendReliefShapes,
+    };
 
     thread_local! {
         /// The measured plate each test hems (one per test thread).
@@ -2488,7 +2556,7 @@ mod tests {
         assert!(
             feature
                 .bend_radius_override()
-                .and_then(|mut o| o.set_override(Some(real(0.1))))
+                .set_override(Some(real(0.1)))
                 .is_err()
         );
         // A second feature added after it puts the first behind the marker.
@@ -2535,8 +2603,9 @@ mod tests {
 
     #[test]
     fn override_support_follows_the_hem_kind() {
-        // §5.6: a bend-radius override is not supported on Rolled/Rope/Teardrop hems and
-        // the corner-relief overrides are not supported on any hem.
+        // §5.6: setOverride is refused (code 3) for a bend radius on Rolled, Rope and
+        // Teardrop hems, for a bend relief on every hem but open and double ones, and for
+        // the corner overrides on every hem. The getters always return the object.
         let mut input = HemFeatureInput::new();
         input
             .set_rolled_hem(
@@ -2547,37 +2616,93 @@ mod tests {
                 BendPositionTypes::StartEdge,
             )
             .unwrap();
-        input
+        let err = input
             .bend_radius_override_mut()
             .set_override(Some(real(0.1)))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG);
+        assert!(!input.bend_radius_override().is_overridden());
+        let err = input
+            .bend_relief_override_mut()
+            .set_override(BendReliefShapes::Tear, None, None, None)
+            .unwrap_err();
+        assert_eq!(err.message(), BEND_RELIEF_OVERRIDE_NOT_SUPPORTED_MSG);
+        let err = input
+            .two_bend_corner_override_mut()
+            .set_override(
+                TwoBendReliefShapes::Tear,
+                None,
+                TwoBendCornerOverridePlacements::Intersection,
+            )
+            .unwrap_err();
+        assert_eq!(err.message(), CORNER_OVERRIDE_NOT_SUPPORTED_MSG);
+        let err = input
+            .three_bend_corner_override_mut()
+            .set_override(ThreeBendReliefShapes::NoReplacement, None)
+            .unwrap_err();
+        assert_eq!(err.message(), CORNER_OVERRIDE_NOT_SUPPORTED_MSG);
+        // The value setter turns the radius override on without the check; add then
+        // refuses the input before it looks at anything else.
+        input
+            .bend_radius_override_mut()
+            .set_bend_radius_value(Some(real(0.1)))
             .unwrap();
         let mut features = plate_features();
         let err = features.add(input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG);
+        assert_eq!(features.count(), 0);
+        // An override turned on while the kind allowed it stays on when the kind changes;
+        // add checks it then.
+        let mut input = HemFeatureInput::new();
+        input
+            .bend_relief_override_mut()
+            .set_override(BendReliefShapes::Tear, None, None, None)
+            .unwrap();
+        input
+            .set_flat_hem(
+                Some(edge()),
+                Some(real(2.0)),
+                false,
+                BendPositionTypes::StartEdge,
+            )
+            .unwrap();
         assert_eq!(
-            HemFeatureInput::new()
-                .two_bend_corner_override()
-                .unwrap_err()
-                .message(),
-            CORNER_OVERRIDE_NOT_SUPPORTED_MSG
+            features.add(input).unwrap_err().message(),
+            BEND_RELIEF_OVERRIDE_NOT_SUPPORTED_MSG
         );
-        assert!(HemFeatureInput::new().three_bend_corner_override().is_err());
-        // A flat hem takes the override; the created feature keeps a feature-side copy,
-        // and redefining it as rolled with the override active fails.
+        // A flat hem takes the radius override; the created feature keeps a feature-side
+        // copy.
         let mut input = flat_input();
         input
             .bend_radius_override_mut()
             .set_override(Some(real(0.1)))
             .unwrap();
         let feature = features.add(input).unwrap();
-        let override_ = feature.bend_radius_override().unwrap();
+        let override_ = feature.bend_radius_override();
         assert!(!override_.is_temporary());
         assert!(override_.is_overridden());
         assert!(!feature.bend_relief_override().is_temporary());
-        assert!(feature.two_bend_corner_override().is_err());
-        // Redefining it as rolled with the override on is accepted; the feature then
-        // fails to compute.
+        assert!(!feature.two_bend_corner_override().is_overridden());
+        // On the feature the support check comes before the roll-back: at the end of the
+        // timeline a relief override on a flat hem is refused as unsupported.
+        let err = feature
+            .bend_relief_override()
+            .set_override(BendReliefShapes::Tear, None, None, None)
+            .unwrap_err();
+        assert_eq!(err.message(), BEND_RELIEF_OVERRIDE_NOT_SUPPORTED_MSG);
+        let err = feature
+            .two_bend_corner_override()
+            .set_override(
+                TwoBendReliefShapes::Tear,
+                None,
+                TwoBendCornerOverridePlacements::Intersection,
+            )
+            .unwrap_err();
+        assert_eq!(err.message(), CORNER_OVERRIDE_NOT_SUPPORTED_MSG);
+        // Redefining it as rolled carries the active override over silently: the
+        // feature still computes.
         feature.timeline_object().roll_to(true);
         assert!(
             feature
@@ -2590,13 +2715,14 @@ mod tests {
                 .unwrap()
         );
         features.timeline().move_to_end();
-        assert_eq!(
-            feature
-                .timeline_object()
-                .compute_error()
-                .map(|e| e.message()),
-            Some(BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG.to_owned())
-        );
+        assert!(feature.bend_radius_override().is_overridden());
+        assert_eq!(feature.timeline_object().compute_error(), None);
+        // Now a rolled hem, a new radius override is refused.
+        let err = feature
+            .bend_radius_override()
+            .set_override(Some(real(0.2)))
+            .unwrap_err();
+        assert_eq!(err.message(), BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG);
     }
 
     #[test]
