@@ -21,8 +21,8 @@
 //! Shared rules, decided in one place each so every implementation agrees:
 //!
 //! - Parameter validation: [`check_parameter`] / [`check_uv`].
-//! - Batch handling: [`check_batch`] and [`run_batch`]. A batch fails as a whole on the first
-//!   failing element; outputs before it may already be written.
+//! - Batch handling: [`check_batch`] and [`run_batch`]. A batch stops at the first failing
+//!   element: the writes before it remain in the caller's slice, later ones are never written.
 //! - Units are centimetres and radians, as everywhere in this crate.
 
 mod adapters;
