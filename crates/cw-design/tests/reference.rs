@@ -378,15 +378,15 @@ fn snapshots_and_groups_are_not_deletable_without_an_error() {
 // ------------------------------------------------------------------ parameters
 
 #[test]
-fn a_string_user_parameter_with_empty_units_keeps_a_length() {
+fn a_string_user_parameter_with_empty_units_is_kept_as_typed() {
     let mut d = Design::new_parametric();
     let a = d
         .add_user_parameter("a", &ValueInput::Expression("3".into()), "", "")
         .unwrap();
     assert_eq!(last_error().0, 0);
     assert_eq!(d.parameter_unit(a).unwrap(), "");
-    assert_eq!(d.parameter_expression(a).unwrap(), "3 mm");
-    assert!((d.parameter_value(a).unwrap() - 0.3).abs() < 1e-12);
+    assert_eq!(d.parameter_expression(a).unwrap(), "3");
+    assert_eq!(d.parameter_value(a).unwrap(), 3.0);
     let b = d
         .add_user_parameter("b", &ValueInput::Expression("true".into()), "", "")
         .unwrap();
@@ -640,7 +640,8 @@ fn change_events_come_before_compute_events_and_failures_emit_nothing() {
         .add_user_parameter("p", &ValueInput::Expression("1 mm".into()), "mm", "")
         .unwrap();
     log.borrow_mut().clear();
-    assert!(d.set_parameter_expression(p, "1 mm / 0").is_err());
+    // A unit failure is refused before anything changes.
+    assert!(d.set_parameter_expression(p, "1 kg").is_err());
     assert!(log.borrow().is_empty());
 }
 
