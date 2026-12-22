@@ -5,9 +5,7 @@
 //! and is checked only for the kinds of its entities. Its offset and angle are value
 //! inputs (`offsetValue`, `angleValue`); once added, they become model parameters.
 
-use crate::construction::{
-    ConstructionEntity, ConstructionKind, CurveGeometry, SurfaceGeometry,
-};
+use crate::construction::{ConstructionEntity, ConstructionKind, CurveGeometry, SurfaceGeometry};
 use crate::error::{DesignError, DesignResult, api};
 use crate::types::ValueInput;
 
@@ -45,7 +43,9 @@ pub fn is_align_entity(e: &ConstructionEntity) -> bool {
     match e {
         ConstructionEntity::Face(f) => matches!(
             f.surface,
-            SurfaceGeometry::Plane(_) | SurfaceGeometry::Cylinder { .. } | SurfaceGeometry::Torus { .. }
+            SurfaceGeometry::Plane(_)
+                | SurfaceGeometry::Cylinder { .. }
+                | SurfaceGeometry::Torus { .. }
         ),
         ConstructionEntity::Edge(ed) => !matches!(ed.curve, CurveGeometry::Nurbs { .. }),
         ConstructionEntity::SketchCurve(c) => !matches!(c.curve, CurveGeometry::Nurbs { .. }),
@@ -64,7 +64,9 @@ pub fn is_angle_entity(e: &ConstructionEntity) -> bool {
     match e {
         ConstructionEntity::Face(f) => matches!(
             f.surface,
-            SurfaceGeometry::Plane(_) | SurfaceGeometry::Cylinder { .. } | SurfaceGeometry::Torus { .. }
+            SurfaceGeometry::Plane(_)
+                | SurfaceGeometry::Cylinder { .. }
+                | SurfaceGeometry::Torus { .. }
         ),
         ConstructionEntity::Edge(ed) => !matches!(ed.curve, CurveGeometry::Nurbs { .. }),
         ConstructionEntity::SketchCurve(c) => !matches!(c.curve, CurveGeometry::Nurbs { .. }),
@@ -149,7 +151,9 @@ impl CenteredPlane {
             };
             for p in [a, b] {
                 if !is_centered_plane(p) {
-                    return Err(bad("a plane must be a planar face, a construction plane or a profile"));
+                    return Err(bad(
+                        "a plane must be a planar face, a construction plane or a profile",
+                    ));
                 }
                 if !parametric && matches!(p, ConstructionEntity::Profile(_)) {
                     return Err(bad("profiles are only accepted in a parametric design"));
@@ -354,7 +358,10 @@ impl ConstraintDefinition {
     ///
     /// # Errors
     /// Code 3 for a null entity or one that is neither a face nor an edge.
-    pub fn tangent(one: Option<&ConstructionEntity>, two: Option<&ConstructionEntity>) -> DesignResult<Self> {
+    pub fn tangent(
+        one: Option<&ConstructionEntity>,
+        two: Option<&ConstructionEntity>,
+    ) -> DesignResult<Self> {
         api(|| {
             let (a, b) = pair(one, two, is_tangent_entity)?;
             Ok(Self::new(DefinitionKind::Tangent {
@@ -423,7 +430,10 @@ impl ConstraintDefinition {
     ///
     /// # Errors
     /// Code 3 for an entity of the wrong kind or a definition that is not an angle.
-    pub fn set_angle_reference(&mut self, entity: Option<&ConstructionEntity>) -> DesignResult<bool> {
+    pub fn set_angle_reference(
+        &mut self,
+        entity: Option<&ConstructionEntity>,
+    ) -> DesignResult<bool> {
         api(|| {
             if let Some(e) = entity
                 && !is_angle_reference(e)
@@ -486,7 +496,9 @@ impl ConstraintDefinition {
     #[must_use]
     pub const fn limits(&self) -> Option<&InputLimits> {
         match &self.kind {
-            DefinitionKind::Align { limits, .. } | DefinitionKind::Angle { limits, .. } => Some(limits),
+            DefinitionKind::Align { limits, .. } | DefinitionKind::Angle { limits, .. } => {
+                Some(limits)
+            }
             _ => None,
         }
     }
@@ -494,7 +506,9 @@ impl ConstraintDefinition {
     /// The limits of an align or angle definition, for editing.
     pub const fn limits_mut(&mut self) -> Option<&mut InputLimits> {
         match &mut self.kind {
-            DefinitionKind::Align { limits, .. } | DefinitionKind::Angle { limits, .. } => Some(limits),
+            DefinitionKind::Align { limits, .. } | DefinitionKind::Angle { limits, .. } => {
+                Some(limits)
+            }
             _ => None,
         }
     }
@@ -553,7 +567,11 @@ impl ConstraintDefinitions {
     ///
     /// # Errors
     /// As [`ConstraintDefinition::centered`].
-    pub fn add_centered(&mut self, one: Option<&CenteredSide>, two: Option<&CenteredSide>) -> DesignResult<usize> {
+    pub fn add_centered(
+        &mut self,
+        one: Option<&CenteredSide>,
+        two: Option<&CenteredSide>,
+    ) -> DesignResult<usize> {
         let d = ConstraintDefinition::centered(one, two)?;
         Ok(self.push(d))
     }
@@ -644,17 +662,21 @@ mod tests {
     #[test]
     fn null_entities_and_wrong_kinds_are_refused_with_code_3() {
         let p = construction(ConstructionKind::Plane);
-        let e = ConstraintDefinition::align(Some(&p), None, Some(&ValueInput::Real(0.0))).unwrap_err();
+        let e =
+            ConstraintDefinition::align(Some(&p), None, Some(&ValueInput::Real(0.0))).unwrap_err();
         assert_eq!(e.code(), ErrorCode::BadApiCall);
         let e = ConstraintDefinition::align(Some(&p), Some(&p), None).unwrap_err();
         assert_eq!(e.code(), ErrorCode::BadApiCall);
         // A transient plane is not an assembly entity.
-        let e = ConstraintDefinition::align(Some(&plane()), Some(&p), Some(&ValueInput::Real(0.0))).unwrap_err();
+        let e = ConstraintDefinition::align(Some(&plane()), Some(&p), Some(&ValueInput::Real(0.0)))
+            .unwrap_err();
         assert_eq!(e.code(), ErrorCode::BadApiCall);
         // A construction point defines no axis.
         let pt = construction(ConstructionKind::Point);
         assert!(ConstraintDefinition::angle(Some(&pt), Some(&p), None).is_err());
-        assert!(ConstraintDefinition::align(Some(&pt), Some(&p), Some(&ValueInput::Real(0.0))).is_ok());
+        assert!(
+            ConstraintDefinition::align(Some(&pt), Some(&p), Some(&ValueInput::Real(0.0))).is_ok()
+        );
         assert!(ConstraintDefinition::tangent(Some(&p), Some(&p)).is_err());
     }
 
@@ -679,10 +701,15 @@ mod tests {
         let p = construction(ConstructionKind::Plane);
         let single = CenteredSide::Single(p.clone());
         assert!(ConstraintDefinition::centered(Some(&single), Some(&single)).is_err());
-        let mid = CenteredSide::Midplane(Box::new(CenteredPlane::create(Some(&p), Some(&p), false).unwrap()));
+        let mid = CenteredSide::Midplane(Box::new(
+            CenteredPlane::create(Some(&p), Some(&p), false).unwrap(),
+        ));
         let mut d = ConstraintDefinition::centered(Some(&mid), Some(&single)).unwrap();
         assert!(d.set_secondary_bias_points(None, Some([0.0; 3])).is_err());
-        assert!(d.set_secondary_bias_points(Some([1.0, 2.0, 3.0]), None).unwrap());
+        assert!(
+            d.set_secondary_bias_points(Some([1.0, 2.0, 3.0]), None)
+                .unwrap()
+        );
         let DefinitionKind::Centered {
             one: CenteredSide::Midplane(m),
             ..
@@ -701,11 +728,16 @@ mod tests {
         let p = construction(ConstructionKind::Plane);
         let a = construction(ConstructionKind::Axis);
         let mut defs = ConstraintDefinitions::default();
-        defs.add_align(Some(&p), Some(&p), Some(&ValueInput::Real(1.0))).unwrap();
-        defs.add_angle(Some(&a), Some(&p), Some(&ValueInput::Real(0.5))).unwrap();
+        defs.add_align(Some(&p), Some(&p), Some(&ValueInput::Real(1.0)))
+            .unwrap();
+        defs.add_angle(Some(&a), Some(&p), Some(&ValueInput::Real(0.5)))
+            .unwrap();
         assert_eq!(defs.count(), 2);
         assert!(defs.remove(5).is_err());
         assert!(defs.remove(0).unwrap());
-        assert_eq!(defs.item(0).unwrap().constraint_type(), ConstraintType::Angle);
+        assert_eq!(
+            defs.item(0).unwrap().constraint_type(),
+            ConstraintType::Angle
+        );
     }
 }
