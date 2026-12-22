@@ -4,6 +4,7 @@ mod common;
 
 use common::{close, feature};
 use cw_design::properties::physical::{CalculationAccuracy, MassInput};
+use cw_design::properties::interference::InterferenceEntity;
 use cw_design::properties::solid::BodySolid;
 use cw_design::recompute::{ComputeInput, ComputeOutput, FeatureComputer};
 use cw_design::{Design, EntryKind};
@@ -54,4 +55,50 @@ fn the_extruded_rectangle_fixture_has_the_measured_mass_properties() {
     close(m[3], -0.7536);
     close(m[4], -0.7536);
     close(m[5], -0.5024);
+}
+
+#[test]
+fn interference_reports_overlapping_pairs_and_touching_ones_on_request() {
+    let mut d = Design::new_parametric();
+    d.set_computer(boxes(&[
+        ([0.0, 0.0, 0.0], [2.0, 2.0, 2.0]),
+        ([1.0, 1.0, 1.0], [3.0, 3.0, 3.0]),
+        ([-1.0, 0.0, 0.0], [0.0, 2.0, 2.0]),
+    ]));
+    for _ in 0..3 {
+        feature(&mut d, FeatureClass::Box, &[]);
+    }
+    let bodies = d.component_bodies(d.root_component_key()).unwrap();
+    assert_eq!(bodies.len(), 3);
+    let entities: Vec<InterferenceEntity> = bodies
+        .iter()
+        .map(|b| InterferenceEntity::Body {
+            body: *b,
+            context: None,
+        })
+        .collect();
+    let mut input = d.create_interference_input(entities).unwrap();
+    assert!(!input.are_coincident_faces_included());
+    let r = d.analyze_interference(&input).unwrap();
+    assert_eq!(r.len(), 1);
+    close(r[0].volume, 1.0);
+    assert_eq!(
+        r[0].entity_one,
+        InterferenceEntity::Body {
+            body: bodies[0],
+            context: None
+        }
+    );
+    assert!(r[0].is_create_body);
+    input.set_are_coincident_faces_included(true);
+    let r = d.analyze_interference(&input).unwrap();
+    assert_eq!(r.len(), 2);
+    assert_eq!(r[1].volume, 0.0);
+    assert_eq!(
+        r[1].entity_two,
+        InterferenceEntity::Body {
+            body: bodies[2],
+            context: None
+        }
+    );
 }
