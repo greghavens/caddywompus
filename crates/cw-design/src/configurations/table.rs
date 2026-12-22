@@ -660,7 +660,7 @@ impl ConfigStore {
         let mut theme = Table::new(theme_id, name, TableKind::CustomTheme);
         let mut combos: Vec<Vec<Cell>> = Vec::new();
         let mut row_of: Vec<String> = Vec::new();
-        for p in 0..top.rows.len() {
+        for (p, _) in top.rows.iter().enumerate() {
             let combo: Vec<Cell> = sorted
                 .iter()
                 .map(|&c| top.columns[c].cells[p].clone())
