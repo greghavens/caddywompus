@@ -441,11 +441,11 @@ mod tests {
         assert!(s.param(2).unwrap().is_favorite());
         assert_eq!(s.param(1).unwrap().comment(), "c");
         assert_eq!(s.index_by_name("b"), Some(2));
-        // A bare number of a later edit is read in the design's new default length unit,
-        // not in the parameter's own millimetre unit (§6.1).
+        // A bare number of a later edit of a user parameter is read in the parameter's own
+        // millimetre unit, whatever the design's default length unit.
         s.modify(&[(1, ParamEdit::Expression("10".into()))])
             .unwrap();
-        assert!((s.value(1).unwrap() - 25.4).abs() < 1e-12);
+        assert!((s.value(1).unwrap() - 1.0).abs() < 1e-12);
     }
 
     #[test]
