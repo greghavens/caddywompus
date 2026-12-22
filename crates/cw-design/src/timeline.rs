@@ -113,10 +113,17 @@ impl State {
     /// The entries an entry consumes: recorded dependencies and the owners of the
     /// parameters its own parameters reference.
     pub fn suppliers_of(&self, index: u64) -> BTreeSet<u64> {
+        self.suppliers_with(index, u16::MAX)
+    }
+
+    /// The entries an entry consumes through edges whose bits meet `mask`: recorded
+    /// dependencies with such bits, and the owners of the parameters its own parameters
+    /// reference (parameter edges carry the input bit, which every selector follows).
+    pub fn suppliers_with(&self, index: u64, mask: u16) -> BTreeSet<u64> {
         let mut out: BTreeSet<u64> = self
             .deps
             .iter()
-            .filter(|d| d.consumer == index)
+            .filter(|d| d.consumer == index && d.bits & mask != 0)
             .map(|d| d.supplier)
             .collect();
         for p in self.params.owned_by(index) {
@@ -133,10 +140,15 @@ impl State {
 
     /// The entries that consume an entry.
     pub fn consumers_of(&self, index: u64) -> BTreeSet<u64> {
+        self.consumers_with(index, u16::MAX)
+    }
+
+    /// The entries that consume an entry through edges whose bits meet `mask`.
+    pub fn consumers_with(&self, index: u64, mask: u16) -> BTreeSet<u64> {
         self.entries
             .iter()
             .map(|e| e.index)
-            .filter(|e| *e != index && self.suppliers_of(*e).contains(&index))
+            .filter(|e| *e != index && self.suppliers_with(*e, mask).contains(&index))
             .collect()
     }
 
@@ -169,37 +181,65 @@ impl State {
             .collect()
     }
 
-    /// The legal `beforeIndex` window of an item, in item indices (inclusive): after
-    /// every item it consumes and no later than the first item that consumes it.
-    /// `None` when the window is empty.
+    /// The legal `beforeIndex` window of an item, in item indices (inclusive), following
+    /// the reorder selector's dependency bits. For every entry the item moves (a
+    /// collapsed group moves with its members) the nearest supplier before it and the
+    /// nearest consumer after it are found, ignoring the moved entries; the latest supplier
+    /// is the lower bound and the earliest consumer the upper bound. A supplier between two
+    /// moved entries, or a lower bound not before the upper bound, leaves no window. The
+    /// bounds become the indices of the items that show them (a bound hidden in a collapsed
+    /// group is that group's index; no supplier is 0, no consumer is `count`). The lower
+    /// index is inclusive: the item may go directly before its nearest supplier's item.
+    /// Equal indices leave no window. `None` when the window is empty.
     pub fn reorder_window(&self, index: u64) -> Option<(usize, usize)> {
+        let mask = crate::recompute::supported_dependencies(crate::recompute::REORDER_SELECTOR);
         let items = self.represented();
         let members = self.item_members(index);
-        let mut lower = 0usize;
-        let mut upper = items.len();
+        let member_positions: Vec<usize> = members.iter().filter_map(|m| self.pos(*m)).collect();
+        let (first, last) = (
+            member_positions.iter().copied().min()?,
+            member_positions.iter().copied().max()?,
+        );
+        let mut lower: Option<usize> = None;
+        let mut upper: Option<usize> = None;
         for m in &members {
-            for s in self.suppliers_of(*m) {
+            for s in self.suppliers_with(*m, mask) {
                 if members.contains(&s) {
                     continue;
                 }
-                if let Some(item) = self.item_of(s)
-                    && let Some(p) = items.iter().position(|i| *i == item)
-                {
-                    lower = lower.max(p + 1);
+                let Some(p) = self.pos(s) else { continue };
+                if p > first && p < last {
+                    return None;
                 }
+                lower = Some(lower.map_or(p, |l| l.max(p)));
             }
-            for c in self.consumers_of(*m) {
+            for c in self.consumers_with(*m, mask) {
                 if members.contains(&c) {
                     continue;
                 }
-                if let Some(item) = self.item_of(c)
-                    && let Some(p) = items.iter().position(|i| *i == item)
-                {
-                    upper = upper.min(p);
-                }
+                let Some(p) = self.pos(c) else { continue };
+                upper = Some(upper.map_or(p, |u| u.min(p)));
             }
         }
-        (lower <= upper).then_some((lower, upper))
+        if let (Some(l), Some(u)) = (lower, upper)
+            && l >= u
+        {
+            return None;
+        }
+        let item_index = |pos: usize| -> Option<usize> {
+            let entry = self.entries.get(pos)?.index;
+            let item = self.item_of(entry)?;
+            items.iter().position(|i| *i == item)
+        };
+        let lower = match lower {
+            Some(p) => item_index(p)?,
+            None => 0,
+        };
+        let upper = match upper {
+            Some(p) => item_index(p)?,
+            None => items.len(),
+        };
+        (lower < upper).then_some((lower, upper))
     }
 
     /// The flattened target of a reorder to `before` (an item index, or the end).
