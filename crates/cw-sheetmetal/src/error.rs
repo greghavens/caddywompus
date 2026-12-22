@@ -1,12 +1,10 @@
 //! Failure identifiers and the error type of the sheet-metal layer.
 //!
-//! The XLayer API wraps every validation failure as `Xl::Exception(file, line, message, code)`;
-//! the raw member catches it, logs the message and code and returns its zero value — null for
-//! factories, `false` for setters. [`SheetMetalError`] reproduces the (message, code) pairs;
+//! Every validation failure of an API member is logged as a (message, code) pair to the
+//! last-error record, and the member returns its zero value — null for factories, `false`
+//! for setters. [`SheetMetalError`] reproduces the (message, code) pairs;
 //! [`SheetMetalError::code`] gives the Fusion error code and [`SheetMetalError::message`] the
-//! exact logged string. Every literal below was taken from the decompiled throw sites of
-//! `FusionXLayer10` (`XLayerSheetMetalRule.cpp`, `XLayerSheetMetalRuleValue.cpp`,
-//! `XLayerSheetMetalRules.cpp`, `XLayer*Override.cpp`), byte for byte.
+//! logged string, which matches the reference behaviour.
 //!
 //! The `failure` module holds the compute failure identifiers the sheet-metal compute reports
 //! into the compute status (§6.10, §12.5, §12.6, §16.4); [`failure::code`] maps an identifier
@@ -17,8 +15,8 @@ use std::fmt;
 
 /// The compute failure identifiers of the sheet-metal area, as reported into the compute status.
 ///
-/// The identifiers are the status IDs the decompiled compute utilities add (`Na::Status::add`);
-/// they are not thrown codes. [`code`] gives the feature-layer code the identifier surfaces
+/// The identifiers are the status IDs the sheet-metal compute reports into the compute
+/// status; they are not thrown codes. [`code`] gives the feature-layer code the identifier surfaces
 /// with when it reaches the API layer.
 pub mod failure {
     use super::FeatureErrorCode;
@@ -85,15 +83,15 @@ pub mod failure {
     pub const SM_FLANGE_INVALID_CONDITIONS: &str = "SM_FLANGE_INVALID_CONDITIONS";
     /// Flange (§6.5): the trim/extend of the flange failed.
     pub const SM_TRIM_EXTEND_FAILED: &str = "SM_TRIM_EXTEND_FAILED";
-    /// Contour flange (§6.11, toolkit code 40): the profile wire is closed.
+    /// Contour flange (§6.11): the profile wire is closed.
     pub const CFLANGE_CLOSE_LOOP: &str = "CFLANGE_CLOSE_LOOP";
-    /// Contour flange (§6.11, toolkit code 38): an arc (or an ellipse's major radius) is
+    /// Contour flange (§6.11): an arc (or an ellipse's major radius) is
     /// at most thickness + ε and its centre lies on the thickening side.
     pub const CFLANGE_CURVE_RADIUS_TOO_SMALL: &str = "CFLANGE_CURVE_RADIUS_TOO_SMALL";
-    /// Contour flange (§6.11, toolkit code 39): a kernel intcurve edge (neither line nor
+    /// Contour flange (§6.11): a general curve edge (neither line nor
     /// circular/elliptical arc).
     pub const CFLANGE_INVALID_GEOM: &str = "CFLANGE_INVALID_GEOM";
-    /// Contour flange (§6.11, toolkit code 36): a curved edge meets its neighbour at a
+    /// Contour flange (§6.11): a curved edge meets its neighbour at a
     /// corner (the tangents are not codirectional).
     pub const CFLANGE_CURVE_NOT_TANGENT: &str = "CFLANGE_CURVE_NOT_TANGENT";
     /// Contour flange (§6.11 step 1): the profile does not suit a multi-edge contour
@@ -116,8 +114,7 @@ pub mod failure {
     pub const REFOLD_NO_VALID_INPUT: &str = "REFOLD_NO_VALID_INPUT";
     /// Refold: no body input (§13.4, §13.5).
     pub const REFOLD_NO_BODY_INPUT: &str = "REFOLD_NO_BODY_INPUT";
-    /// Refold: no target component resolves (§13.5, `hasValidInputsForRefold`
-    /// 181903940).
+    /// Refold: no target component resolves (§13.5, the refold input check).
     pub const REFOLD_NO_TARGET_COMPONENT: &str = "REFOLD_NO_TARGET_COMPONENT";
     /// Flat pattern: the compute failed (§16.4).
     pub const FLATPATTERN_ERROR: &str = "FLATPATTERN_ERROR";
@@ -154,17 +151,17 @@ pub mod failure {
     /// Lofted flange (§7.1): the two sketch profiles could not be merged.
     pub const LOFTED_FLANGE_UNABLE_TO_MERGE_SKETCH_PROFILES: &str =
         "LoftedFlangeUnableToMergeSketchProfiles";
-    /// Hem (§8.4, toolkit code 126): the flat-hem inputs failed the compute validation.
+    /// Hem (§8.4): the flat-hem inputs failed the compute validation.
     pub const SM_HEM_FLAT_INVALID_INPUTS: &str = "SM_HEM_FLAT_INVALID_INPUTS";
-    /// Hem (§8.4, toolkit code 127): the open-hem inputs failed the compute validation.
+    /// Hem (§8.4): the open-hem inputs failed the compute validation.
     pub const SM_HEM_OPEN_INVALID_INPUTS: &str = "SM_HEM_OPEN_INVALID_INPUTS";
-    /// Hem (§8.4, toolkit code 131): the rolled-hem inputs failed the compute validation.
+    /// Hem (§8.4): the rolled-hem inputs failed the compute validation.
     pub const SM_HEM_ROLLED_INVALID_INPUTS: &str = "SM_HEM_ROLLED_INVALID_INPUTS";
-    /// Hem (§8.4, toolkit code 129): the rope-hem inputs failed the compute validation.
+    /// Hem (§8.4): the rope-hem inputs failed the compute validation.
     pub const SM_HEM_ROPE_INVALID_INPUTS: &str = "SM_HEM_ROPE_INVALID_INPUTS";
-    /// Hem (§8.4, toolkit code 128): the teardrop-hem inputs failed the compute validation.
+    /// Hem (§8.4): the teardrop-hem inputs failed the compute validation.
     pub const SM_HEM_TEARDROP_INVALID_INPUTS: &str = "SM_HEM_TEARDROP_INVALID_INPUTS";
-    /// Hem (§8.4, toolkit code 130): the double-hem inputs failed the compute validation.
+    /// Hem (§8.4): the double-hem inputs failed the compute validation.
     pub const SM_HEM_DOUBLE_INVALID_INPUTS: &str = "SM_HEM_DOUBLE_INVALID_INPUTS";
     /// Rip (§9.4): a reference resolved to more than one entity (e.g. after an upstream split).
     pub const RIP_AMBIGUOUS_INPUTS: &str = "RIP_AMBIGUOUS_INPUTS";
@@ -228,9 +225,9 @@ pub mod failure {
     /// Join by bend (§11): a stored edge reference no longer resolves.
     pub const JOIN_BY_BEND_EDGE_REFERENCE_LOST: &str = "JOIN_BY_BEND_EDGE_REFERENCE_LOST";
     /// Join by bend (§11): the effective bend radius is below 0.001 cm or not finite; the
-    /// message is looked up under this key with a built-in English fallback.
+    /// failure is reported under this key.
     pub const JOIN_BY_BEND_INVALID_BEND_RADIUS: &str = "JoinByBendComputeUtil.InvalidBendRadius";
-    /// Join by bend (§11): the compute has no valid context (localized message).
+    /// Join by bend (§11): the compute has no valid context.
     pub const JOIN_BY_BEND_INVALID_CONTEXT: &str = "JoinByBendComputeUtil.InvalidContext";
 
     /// The feature-layer code a compute failure identifier surfaces with. Compute failures are
@@ -245,16 +242,16 @@ pub mod failure {
 /// Failure of a sheet-metal factory, setter or editing operation.
 ///
 /// Factories return `Err` where Fusion returns null, setters `Err` where Fusion returns
-/// `false`. [`SheetMetalError::message`] is the exact string Fusion logs (the interpolations
-/// follow the `boost::format` patterns of the throw sites).
+/// `false`. [`SheetMetalError::message`] is the string Fusion logs (values are interpolated
+/// with the default six-significant-digit float formatting).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SheetMetalError {
     /// An internal check failed: message `"InternalValidationError : <cond>"`, code
-    /// [`FeatureErrorCode::InternalValidationError`]. The condition string is reproduced
-    /// verbatim from the throw sites; conditions this crate models without a verified literal
-    /// are registered in `UNCERTAIN.md`.
+    /// [`FeatureErrorCode::InternalValidationError`]. The condition string names the broken
+    /// internal state; conditions this crate models without a confirmed text are registered
+    /// in `UNCERTAIN.md`.
     InternalValidation(&'static str),
-    /// An argument was rejected: the message is the exact literal of the throw site, code
+    /// An argument was rejected: the message names the rejected argument, code
     /// [`FeatureErrorCode::BadApiCallError`].
     BadApi(&'static str),
     /// A rule value evaluated at or below its lower bound: message
