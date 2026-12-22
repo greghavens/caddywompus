@@ -635,8 +635,7 @@ mod tests {
     use crate::entity::SketchPoint;
     use crate::error::SketchErrorCode;
     use crate::sketch::PointArg;
-    use cw_geom::Circle3D;
-    use cw_math::{Matrix4, Vector3};
+    use cw_math::Matrix4;
 
     fn sketch_at(placement: Matrix4) -> Sketch {
         Sketch::new("s", placement)
@@ -665,7 +664,7 @@ mod tests {
         }
     }
 
-    // §6.3 ------------------------------------------------------------------
+    // Coordinate helpers -------------------------------------------------------
 
     #[test]
     fn sketch_to_model_space_applies_a_translated_placement() {
@@ -709,7 +708,21 @@ mod tests {
         assert_eq!(s.model_to_sketch_space(p), p);
     }
 
-    // §6.4 project/project2/include ------------------------------------------
+    // Projection, inclusion ----------------------------------------------------
+
+    fn text(s: &mut Sketch) -> EntityId {
+        let input =
+            crate::text::SketchTextInput::create_input("t", 1.0, Point3::ORIGIN).expect("input");
+        s.add_text(input).expect("text")
+    }
+
+    fn tilted(s: &mut Sketch, geometry: CurveGeometry, kind: CurveKind) -> EntityId {
+        s.push_curve_for_test(SketchCurve::fresh(0, kind, geometry, Vec::new()))
+    }
+
+    fn assert_near(a: Point3, b: Point3) {
+        assert!(a.distance_to(b) < 1e-9, "{a:?} != {b:?}");
+    }
 
     #[test]
     fn project2_linked_line_keeps_planar_geometry_and_flags() {
@@ -729,17 +742,59 @@ mod tests {
         assert_eq!(l.end(), Point3::new(2.0, 0.0, 0.0));
         assert!(copy.is_reference && copy.is_projected);
         assert!(copy.is_visible && !copy.is_fixed);
-        assert!(copy.point_refs.is_empty());
-        // The input is untouched.
+        // Its end points are linked points of their own, not the input's.
+        assert_eq!(copy.point_refs.len(), 2);
+        for r in &copy.point_refs {
+            let p = point_of(&s, *r);
+            assert!(p.is_reference && p.is_projected);
+            assert!(!curve_of(&s, line).point_refs.contains(r));
+        }
         assert!(!curve_of(&s, line).is_reference);
+    }
+
+    #[test]
+    fn project2_returns_points_before_curves() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let p = add_point(&mut s, Point3::new(1.0, 2.0, 0.0));
+        let l = add_line(&mut s, Point3::ORIGIN, Point3::new(3.0, 0.0, 0.0));
+        for (batch, linked) in [([l, p], true), ([p, l], false)] {
+            let ids = s.project2(&batch, linked).expect("project");
+            assert_eq!(ids.len(), 2);
+            let point = point_of(&s, ids[0]);
+            assert_eq!(point.geometry(), Point3::new(1.0, 2.0, 0.0));
+            assert_eq!(point.is_reference, linked);
+            assert_eq!(point.is_projected, linked);
+            let line = curve_of(&s, ids[1]);
+            let CurveGeometry::Line(g) = &line.curve else {
+                panic!("expected a line");
+            };
+            assert_eq!(g.start(), Point3::ORIGIN);
+            assert_eq!(g.end(), Point3::new(3.0, 0.0, 0.0));
+            assert_eq!(line.is_reference, linked);
+            assert_eq!(line.is_projected, linked);
+        }
+    }
+
+    #[test]
+    fn projected_lines_meeting_at_a_corner_share_their_point() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let a = add_line(&mut s, Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0));
+        let b = add_line(
+            &mut s,
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+        );
+        let ids = s.project2(&[a, b], true).expect("project");
+        assert_eq!(
+            curve_of(&s, ids[0]).point_refs[1],
+            curve_of(&s, ids[1]).point_refs[0]
+        );
     }
 
     #[test]
     fn project2_flattens_points_and_off_plane_line_endpoints() {
         let mut s = sketch_at(Matrix4::IDENTITY);
         let p = add_point(&mut s, Point3::new(1.0, 2.0, 5.0));
-        // A line the is2d test accepts (z within the curve tolerance) still flattens to
-        // exact zero.
         let line = s
             .add_line_by_two_points(
                 Some(PointArg::Raw(Point3::new(0.0, 0.0, 1e-7))),
@@ -747,9 +802,7 @@ mod tests {
             )
             .expect("valid line");
         let ids = s.project2(&[p, line], true).expect("project");
-        let copy_p = point_of(&s, ids[0]);
-        assert_eq!(copy_p.geometry(), Point3::new(1.0, 2.0, 0.0));
-        assert!(copy_p.is_reference && copy_p.is_projected);
+        assert_eq!(point_of(&s, ids[0]).geometry(), Point3::new(1.0, 2.0, 0.0));
         let CurveGeometry::Line(l) = &curve_of(&s, ids[1]).curve else {
             panic!("expected a line");
         };
@@ -758,67 +811,191 @@ mod tests {
     }
 
     #[test]
+    fn project2_projects_tilted_curves_orthogonally() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        // A circle tilted 60° about X: an ellipse with major radius 2 along X, minor 1.
+        let (sin, cos) = 60f64.to_radians().sin_cos();
+        let circle = Circle3D::create_by_center(
+            Point3::new(0.0, 0.0, 1.0),
+            Vector3::new(0.0, sin, cos),
+            2.0,
+        )
+        .unwrap();
+        let id = tilted(&mut s, CurveGeometry::Circle(circle), CurveKind::Circle);
+        let ids = s.project2(&[id], true).expect("project");
+        assert_eq!(ids.len(), 1);
+        let CurveGeometry::Ellipse(e) = &curve_of(&s, ids[0]).curve else {
+            panic!("expected an ellipse");
+        };
+        assert_near(e.center(), Point3::ORIGIN);
+        assert!((e.major_radius() - 2.0).abs() < 1e-12);
+        assert!((e.minor_radius() - 1.0).abs() < 1e-12);
+        assert!(e.major_axis().cross(Vector3::X).length() < 1e-12);
+        assert!((e.normal().z - 1.0).abs() < 1e-12);
+        // Edge-on: the line across the diameter.
+        let circle =
+            Circle3D::create_by_center(Point3::new(0.0, 0.0, 1.0), Vector3::Y, 2.0).unwrap();
+        let id = tilted(&mut s, CurveGeometry::Circle(circle), CurveKind::Circle);
+        let ids = s.project2(&[id], true).expect("project");
+        let CurveGeometry::Line(l) = &curve_of(&s, ids[0]).curve else {
+            panic!("expected a line");
+        };
+        let ends = [l.start(), l.end()];
+        assert!(
+            ends.iter()
+                .any(|p| p.distance_to(Point3::new(-2.0, 0.0, 0.0)) < 1e-9)
+        );
+        assert!(
+            ends.iter()
+                .any(|p| p.distance_to(Point3::new(2.0, 0.0, 0.0)) < 1e-9)
+        );
+        // A line along the normal: a point at its projected start.
+        let line = SketchLine::new(Point3::new(1.0, 1.0, 0.0), Point3::new(1.0, 1.0, 5.0));
+        let id = tilted(&mut s, CurveGeometry::Line(line), CurveKind::Line);
+        let ids = s.project2(&[id], true).expect("project");
+        assert_eq!(point_of(&s, ids[0]).geometry(), Point3::new(1.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn projected_arcs_run_counter_clockwise_about_the_sketch_normal() {
+        // A quarter arc about −Z from (1, 0) to (0, −1): projected it runs counter-clockwise
+        // from (0, −1) to (1, 0).
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let arc = Arc3D::create_by_center(
+            Point3::ORIGIN,
+            -Vector3::Z,
+            Vector3::X,
+            1.0,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .unwrap();
+        let id = tilted(&mut s, CurveGeometry::Arc(arc), CurveKind::Arc);
+        let ids = s.project2(&[id], true).expect("project");
+        let CurveGeometry::Arc(a) = &curve_of(&s, ids[0]).curve else {
+            panic!("expected an arc");
+        };
+        assert!((a.normal().z - 1.0).abs() < 1e-12);
+        assert_near(a.start_point(), Point3::new(0.0, -1.0, 0.0));
+        assert_near(a.end_point(), Point3::new(1.0, 0.0, 0.0));
+        // Tilted 60° about X, the arc becomes an elliptical arc with the same ends.
+        let (sin, cos) = 60f64.to_radians().sin_cos();
+        let n = Vector3::new(0.0, sin, cos);
+        let arc = Arc3D::create_by_center(
+            Point3::ORIGIN,
+            n,
+            Vector3::X,
+            2.0,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .unwrap();
+        let (start, end) = (arc.start_point(), arc.end_point());
+        let id = tilted(&mut s, CurveGeometry::Arc(arc), CurveKind::Arc);
+        let ids = s.project2(&[id], true).expect("project");
+        let geometry = curve_of(&s, ids[0]).curve.clone();
+        assert!(matches!(geometry, CurveGeometry::EllipticalArc(_)));
+        let shape = Shape::of(&geometry).unwrap();
+        let (lo, hi) = shape.domain();
+        assert_near(shape.point(lo), Point3::new(start.x, start.y, 0.0));
+        assert_near(shape.point(hi), Point3::new(end.x, end.y, 0.0));
+    }
+
+    #[test]
+    fn a_projected_spline_that_crosses_itself_fails() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        // A spline that passes over itself only in projection.
+        let spline = CurveGeometry::ControlPointSpline {
+            degree: 1,
+            control_points: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(2.0, 2.0, 1.0),
+                Point3::new(2.0, 0.0, 2.0),
+                Point3::new(0.0, 2.0, 3.0),
+            ],
+            knots: vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0],
+        };
+        let id = tilted(&mut s, spline, CurveKind::ControlPointSpline);
+        let count = s.entity_count();
+        let err = s.project2(&[id], true).unwrap_err();
+        assert_eq!(
+            err,
+            SketchError::InvalidGeometry("project_self_intersecting")
+        );
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(s.entity_count(), count);
+        // Its control points dropped onto the plane otherwise.
+        let spline = CurveGeometry::ControlPointSpline {
+            degree: 1,
+            control_points: vec![
+                Point3::new(0.0, 0.0, 1.0),
+                Point3::new(1.0, 1.0, 2.0),
+                Point3::new(2.0, 0.0, 3.0),
+            ],
+            knots: vec![0.0, 0.0, 1.0, 2.0, 2.0],
+        };
+        let id = tilted(&mut s, spline, CurveKind::ControlPointSpline);
+        let ids = s.project2(&[id], true).expect("project");
+        let CurveGeometry::ControlPointSpline { control_points, .. } = &curve_of(&s, ids[0]).curve
+        else {
+            panic!("expected a spline");
+        };
+        assert_eq!(control_points[1], Point3::new(1.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn texts_are_skipped() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let t = text(&mut s);
+        let line = add_line(&mut s, Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0));
+        let ids = s.project2(&[t, line], true).expect("project");
+        assert_eq!(ids.len(), 1);
+        assert!(matches!(curve_of(&s, ids[0]).curve, CurveGeometry::Line(_)));
+        let count = s.entity_count();
+        let err = s.project2(&[t], true).unwrap_err();
+        assert_eq!(err, SketchError::InternalValidation("project_nothing"));
+        assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
+        assert_eq!(s.entity_count(), count);
+        assert!(s.include(&[t]).expect("include").is_empty());
+        assert!(s.project(&[t]).expect("project").is_empty());
+    }
+
+    #[test]
     fn project2_unlinked_results_are_independent() {
         let mut s = sketch_at(Matrix4::IDENTITY);
-        let line = add_line(
-            &mut s,
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(1.0, 0.0, 0.0),
-        );
+        let line = add_line(&mut s, Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0));
         let ids = s.project2(&[line], false).expect("project");
         let copy = curve_of(&s, ids[0]);
-        // Item 35 (U-21): the crate's choice for isLinked = false.
         assert!(!copy.is_reference && !copy.is_projected);
     }
 
     #[test]
     fn project2_rejects_unknown_ids_atomically() {
         let mut s = sketch_at(Matrix4::IDENTITY);
-        let line = add_line(
-            &mut s,
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(1.0, 0.0, 0.0),
-        );
+        let line = add_line(&mut s, Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0));
         let count = s.entity_count();
         let err = s.project2(&[line, 999], true).unwrap_err();
         assert_eq!(err, SketchError::NotOnSketch("entities"));
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        // Atomic: nothing was created.
         assert_eq!(s.entity_count(), count);
     }
 
     #[test]
-    fn project2_empty_batch_raises_code_3() {
+    fn empty_inputs_raise_code_3() {
         let mut s = sketch_at(Matrix4::IDENTITY);
         let count = s.entity_count();
-        let err = s.project2(&[], true).unwrap_err();
-        // §22.3: an empty project2 fails code 3 (U-3 partial).
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        assert_eq!(s.entity_count(), count);
-    }
-
-    #[test]
-    fn project2_rejects_non_planar_curves() {
-        let mut s = sketch_at(Matrix4::IDENTITY);
-        // A circle whose normal is tilted out of ±Z is not 2D.
-        let normal = Vector3::new(1.0, 1.0, 0.0).normalized();
-        let tilted = SketchCurve::fresh(
-            0,
-            CurveKind::Circle,
-            CurveGeometry::Circle(
-                Circle3D::create_proper(Point3::ORIGIN, normal, 1.0).expect("valid circle"),
-            ),
-            Vec::new(),
-        );
-        assert!(!tilted.is2d());
-        let id = s.push_curve_for_test(tilted);
-        let count = s.entity_count();
-        let err = s.project2(&[id], true).unwrap_err();
         assert_eq!(
-            err,
-            SketchError::InvalidGeometry("project_curve_not_in_plane")
+            s.project2(&[], true).unwrap_err(),
+            SketchError::InvalidParameter("entities")
         );
-        // Atomic: nothing was added.
+        assert_eq!(
+            s.project(&[]).unwrap_err(),
+            SketchError::InvalidParameter("entity")
+        );
+        assert_eq!(
+            s.include(&[]).unwrap_err(),
+            SketchError::InvalidParameter("entity")
+        );
         assert_eq!(s.entity_count(), count);
     }
 
@@ -828,78 +1005,128 @@ mod tests {
         let p = add_point(&mut s, Point3::new(1.0, 2.0, 5.0));
         let ids = s.include(&[p]).expect("include");
         let copy = point_of(&s, ids[0]);
-        // In place: the z survives (no flattening).
         assert_eq!(copy.geometry(), Point3::new(1.0, 2.0, 5.0));
-        // Item 35 (U-21): the working assumption's flags.
         assert!(copy.is_reference && copy.is_projected);
     }
 
     #[test]
     fn project_is_project2_linked() {
         let mut s = sketch_at(Matrix4::IDENTITY);
-        let line = add_line(
-            &mut s,
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(1.0, 0.0, 0.0),
-        );
+        let line = add_line(&mut s, Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0));
         let ids = s.project(&[line]).expect("project");
         let copy = curve_of(&s, ids[0]);
         assert!(copy.is_reference && copy.is_projected);
     }
 
-    // §6.4 intersectWithSketchPlane ------------------------------------------
+    // Intersection with the sketch plane ---------------------------------------
+
+    fn intersect_points(s: &mut Sketch, ids: &[EntityId]) -> Vec<Point3> {
+        let out = s.intersect_with_sketch_plane(ids).expect("intersect");
+        out.iter()
+            .map(|id| {
+                let p = point_of(s, *id);
+                assert!(p.is_reference && p.is_projected);
+                p.geometry()
+            })
+            .collect()
+    }
 
     #[test]
-    fn intersect_line_crossing_plane_creates_linked_point() {
+    fn intersect_lines() {
         let mut s = sketch_at(Matrix4::IDENTITY);
-        let line = add_line(
+        let crossing = add_line(
             &mut s,
             Point3::new(0.0, 0.0, -1.0),
             Point3::new(2.0, 0.0, 1.0),
         );
-        let ids = s.intersect_with_sketch_plane(&[line]).expect("intersect");
-        assert_eq!(ids.len(), 1);
-        let p = point_of(&s, ids[0]);
-        // The crossing of (0,0,-1)→(2,0,1) with z = 0 is (1,0,0).
-        assert_eq!(p.geometry(), Point3::new(1.0, 0.0, 0.0));
-        assert!(p.is_reference && p.is_projected);
-    }
-
-    #[test]
-    fn intersect_parallel_lines_yield_nothing() {
-        let mut s = sketch_at(Matrix4::IDENTITY);
+        assert_eq!(
+            intersect_points(&mut s, &[crossing]),
+            vec![Point3::new(1.0, 0.0, 0.0)]
+        );
+        let vertical = tilted(
+            &mut s,
+            CurveGeometry::Line(SketchLine::new(
+                Point3::new(0.0, 0.0, -1.0),
+                Point3::new(0.0, 0.0, 1.0),
+            )),
+            CurveKind::Line,
+        );
+        assert_eq!(intersect_points(&mut s, &[vertical]), vec![Point3::ORIGIN]);
+        // In the plane: both ends.
         let in_plane = add_line(
             &mut s,
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(4.0, 1.0, 0.0),
         );
-        let off_plane = add_line(
+        assert_eq!(
+            intersect_points(&mut s, &[in_plane]),
+            vec![Point3::new(1.0, 1.0, 0.0), Point3::new(4.0, 1.0, 0.0)]
+        );
+        // Parallel and off the plane, or ending before it: nothing.
+        let off = tilted(
             &mut s,
-            Point3::new(0.0, 0.0, 2.0),
-            Point3::new(1.0, 0.0, 2.0),
+            CurveGeometry::Line(SketchLine::new(
+                Point3::new(0.0, 0.0, 1.0),
+                Point3::new(3.0, 0.0, 1.0),
+            )),
+            CurveKind::Line,
         );
-        let ids = s
-            .intersect_with_sketch_plane(&[in_plane, off_plane])
-            .expect("intersect");
-        // An empty result is legitimate (§6.4).
-        assert!(ids.is_empty());
+        let short = tilted(
+            &mut s,
+            CurveGeometry::Line(SketchLine::new(
+                Point3::new(0.0, 0.0, 1.0),
+                Point3::new(0.0, 0.0, 2.0),
+            )),
+            CurveKind::Line,
+        );
+        assert!(intersect_points(&mut s, &[off, short]).is_empty());
+        assert!(intersect_points(&mut s, &[]).is_empty());
     }
 
     #[test]
-    fn intersect_rejects_non_line_curves_and_empty_is_ok() {
+    fn intersect_every_curve_kind() {
         let mut s = sketch_at(Matrix4::IDENTITY);
-        let circle = s
+        // A circle standing in the Y-Z plane crosses at (0, ±2, 0).
+        let circle = Circle3D::create_by_center(Point3::ORIGIN, Vector3::X, 2.0).unwrap();
+        let id = tilted(&mut s, CurveGeometry::Circle(circle), CurveKind::Circle);
+        let mut points = intersect_points(&mut s, &[id]);
+        points.sort_by(|a, b| a.y.total_cmp(&b.y));
+        assert_eq!(points.len(), 2);
+        assert_near(points[0], Point3::new(0.0, -2.0, 0.0));
+        assert_near(points[1], Point3::new(0.0, 2.0, 0.0));
+        // A circle in the plane: its start point.
+        let flat_circle = s
             .add_circle_by_center_radius(Some(PointArg::Raw(Point3::ORIGIN)), 1.0)
-            .expect("valid circle");
-        let err = s.intersect_with_sketch_plane(&[circle]).unwrap_err();
+            .expect("circle");
+        assert_eq!(intersect_points(&mut s, &[flat_circle]).len(), 1);
+        // A circle touching the plane from above: one point.
+        let touching =
+            Circle3D::create_by_center(Point3::new(0.0, 0.0, 1.0), Vector3::X, 1.0).unwrap();
+        let id = tilted(&mut s, CurveGeometry::Circle(touching), CurveKind::Circle);
+        let points = intersect_points(&mut s, &[id]);
+        assert_eq!(points.len(), 1);
+        assert_near(points[0], Point3::ORIGIN);
+        // A spline crossing the plane once.
+        let spline = CurveGeometry::ControlPointSpline {
+            degree: 2,
+            control_points: vec![
+                Point3::new(0.0, 0.0, -1.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(2.0, 0.0, 1.0),
+            ],
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        };
+        let id = tilted(&mut s, spline, CurveKind::ControlPointSpline);
+        let points = intersect_points(&mut s, &[id]);
+        assert_eq!(points.len(), 1);
+        assert_near(points[0], Point3::new(1.0, 0.0, 0.0));
+        // Points: only those on the plane.
+        let on = add_point(&mut s, Point3::new(5.0, 5.0, 0.0));
+        let above = add_point(&mut s, Point3::new(5.0, 5.0, 1.0));
+        let t = text(&mut s);
         assert_eq!(
-            err,
-            SketchError::InvalidGeometry("intersect_unsupported_curve")
-        );
-        assert!(
-            s.intersect_with_sketch_plane(&[])
-                .expect("empty batch")
-                .is_empty()
+            intersect_points(&mut s, &[on, above, t]),
+            vec![Point3::new(5.0, 5.0, 0.0)]
         );
     }
 
@@ -908,98 +1135,5 @@ mod tests {
         let mut s = sketch_at(Matrix4::IDENTITY);
         let err = s.intersect_with_sketch_plane(&[999]).unwrap_err();
         assert_eq!(err, SketchError::NotOnSketch("entities"));
-    }
-
-    // Ignored pins ------------------------------------------------------------
-
-    #[ignore = "needs differential confirmation"]
-    #[test]
-    fn project2_multi_result_order_unconfirmed() {
-        // U-22 (item 35): single-result-per-input order is recorded (§§22.1/22.4); the
-        // order of multi-result inputs and the include/intersect flag values are not.
-        // The crate returns one result per input, in input order.
-        let mut s = sketch_at(Matrix4::IDENTITY);
-        let p = add_point(&mut s, Point3::new(3.0, 1.0, 0.0));
-        let line = add_line(
-            &mut s,
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(1.0, 0.0, 0.0),
-        );
-        let ids = s.project2(&[line, p], true).expect("project");
-        assert_eq!(ids.len(), 2);
-        assert!(matches!(curve_of(&s, ids[0]).curve, CurveGeometry::Line(_)));
-        assert_eq!(point_of(&s, ids[1]).geometry(), Point3::new(3.0, 1.0, 0.0));
-    }
-
-    #[ignore = "needs differential confirmation"]
-    #[test]
-    fn project_text_acceptance_unconfirmed() {
-        // U-21 (item 36): §6.4 lists sketch curves and points; whether Fusion accepts a
-        // SketchText input to project2/include is unrecorded. The crate rejects it, code 3,
-        // creating nothing.
-        let mut s = sketch_at(Matrix4::IDENTITY);
-        let input =
-            crate::text::SketchTextInput::create_input("t", 1.0, Point3::ORIGIN).expect("input");
-        let text = s.add_text(input).expect("text");
-        let count = s.entity_count();
-        for err in [
-            s.project2(&[text], true).unwrap_err(),
-            s.include(&[text]).unwrap_err(),
-        ] {
-            assert_eq!(
-                err,
-                SketchError::InvalidGeometry("project_unsupported_entity")
-            );
-            assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        }
-        assert_eq!(s.entity_count(), count);
-    }
-
-    #[ignore = "needs differential confirmation"]
-    #[test]
-    fn project_nonplanar_geometry_unconfirmed() {
-        // Item 37: the crate rejects non-2D non-line curves in project2; Fusion may
-        // project tilted circles/splines onto the plane (e.g. a tilted circle to an
-        // ellipse) rather than failing. include copies the tilted circle unchanged.
-        let mut s = sketch_at(Matrix4::IDENTITY);
-        let normal = Vector3::new(0.0, 1.0, 1.0).normalized();
-        let tilted = SketchCurve::fresh(
-            0,
-            CurveKind::Circle,
-            CurveGeometry::Circle(
-                Circle3D::create_proper(Point3::ORIGIN, normal, 1.0).expect("valid circle"),
-            ),
-            Vec::new(),
-        );
-        let id = s.push_curve_for_test(tilted);
-        assert_eq!(
-            s.project2(&[id], true).unwrap_err(),
-            SketchError::InvalidGeometry("project_curve_not_in_plane")
-        );
-        let ids = s.include(&[id]).expect("include");
-        assert!(matches!(
-            curve_of(&s, ids[0]).curve,
-            CurveGeometry::Circle(c) if (c.normal() - normal).length() < 1e-12
-        ));
-    }
-
-    #[ignore = "needs differential confirmation"]
-    #[test]
-    fn intersect_in_plane_curve_unconfirmed() {
-        // Item 38: an in-plane line contributes nothing; Fusion may contribute the curve
-        // itself or its endpoints, and the non-line arms may behave differently.
-        let mut s = sketch_at(Matrix4::IDENTITY);
-        let line = add_line(
-            &mut s,
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(1.0, 0.0, 0.0),
-        );
-        let count = s.entity_count();
-        assert!(
-            s.intersect_with_sketch_plane(&[line])
-                .expect("intersect")
-                .is_empty()
-        );
-        assert_eq!(s.entity_count(), count);
     }
 }
