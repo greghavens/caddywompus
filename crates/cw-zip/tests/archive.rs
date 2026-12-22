@@ -60,10 +60,14 @@ fn header_fields_match_fusion() {
             assert_eq!(e.version_needed(), VERSION_NEEDED_DIRECTORY);
             assert_eq!(e.method(), Some(Method::Stored));
             assert_eq!(e.unix_mode(), Some(DEFAULT_DIRECTORY_MODE));
-            assert_eq!(e.external_attributes() & 0xffff, 0x10);
+            assert_eq!(
+                e.external_attributes(),
+                (DEFAULT_DIRECTORY_MODE << 16) | 0x10
+            );
         } else {
             assert_eq!(e.version_needed(), VERSION_NEEDED_FILE);
             assert_eq!(e.unix_mode(), Some(DEFAULT_FILE_MODE));
+            assert_eq!(e.external_attributes(), DEFAULT_FILE_MODE << 16);
             assert_eq!(e.method(), Some(method_for_size(e.size())));
         }
     }
