@@ -409,7 +409,12 @@ impl DialogSort {
 
     /// The order of two rows under this sort state.
     #[must_use]
-    pub fn compare(&self, a: &DialogRow, b: &DialogRow, collator: &CollatorBorrowed<'_>) -> Ordering {
+    pub fn compare(
+        &self,
+        a: &DialogRow,
+        b: &DialogRow,
+        collator: &CollatorBorrowed<'_>,
+    ) -> Ordering {
         for (column, direction) in &self.keys {
             let order = match column {
                 DialogColumn::Name => collator.compare(&a.name, &b.name),
@@ -766,6 +771,7 @@ mod tests {
             is_running: false,
             run_on_startup: false,
             is_favorite: false,
+            version: String::new(),
             can_unlink: false,
             can_reset_permissions: false,
         }
@@ -818,7 +824,8 @@ mod tests {
             location: None,
             ..script.clone()
         };
-        assert!(!mine.passes(&unknown));
+        // A row of an unknown location passes the source part.
+        assert!(mine.passes(&unknown));
         let favorites = DialogFilters {
             favorites: true,
             ..DialogFilters::default()
@@ -899,5 +906,204 @@ mod tests {
         assert!(super::details(&fixture.manager, &EntryPath::new("/x/X.py")).is_none());
         assert_eq!(os_label(OperatingSystem::WindowsAndMac), "Windows and Mac");
         assert_eq!(language_label(ProgrammingLanguage::Cpp), "C++");
+        assert_eq!(details.last_updated, "");
+    }
+
+    #[test]
+    fn search_is_an_unanchored_case_insensitive_regular_expression() {
+        let script = row(ScriptKind::Script, ScriptSourceLocation::Samples);
+        let passes = |search: &str| {
+            DialogFilters {
+                search: search.to_owned(),
+                ..DialogFilters::default()
+            }
+            .passes(&script)
+        };
+        assert!(passes(""));
+        assert!(passes("tool"));
+        assert!(passes("^ALPHA"));
+        assert!(passes("l.h"));
+        assert!(passes("beta|TOOL"));
+        assert!(passes("(?<=alpha )tool"));
+        assert!(!passes("beta"));
+        assert!(!passes("^tool"));
+        // A literal dot is not needed for a match: `.` is any character.
+        assert!(passes("Alpha.Tool"));
+        // A pattern that does not compile matches nothing.
+        assert!(!passes("["));
+        assert!(!passes("(tool"));
+    }
+
+    #[test]
+    fn quick_filters() {
+        let mut filters = DialogFilters {
+            search: "x".to_owned(),
+            linked: true,
+            ..DialogFilters::default()
+        };
+        filters.toggle_favorites();
+        assert!(filters.favorites && filters.linked);
+        filters.toggle_favorites();
+        assert!(!filters.favorites && filters.linked);
+        filters.set_installed(true);
+        assert!(filters.app_store && filters.installed);
+        filters.set_installed(false);
+        assert!(!filters.app_store && !filters.installed);
+        filters.show_all();
+        assert_eq!(filters, DialogFilters::default());
+    }
+
+    #[test]
+    fn hidden_program_prompt_reads_internal_and_mine_swapped() {
+        let mut fixture = Fixture::new();
+        let entry = fixture.add_program("Inside", "addin", Script::default());
+        fixture.manager.record_mut(&entry).unwrap().location = LocationType::INTERNAL;
+        let mine_only = DialogFilters {
+            mine: true,
+            ..DialogFilters::default()
+        };
+        // The table hides the internal program, yet the prompt judges it visible.
+        assert!(filtered_rows(&fixture.manager, &mine_only).is_empty());
+        assert!(!would_hide(&fixture.manager, &mine_only, &entry));
+        let internal_only = DialogFilters {
+            internal: true,
+            ..DialogFilters::default()
+        };
+        assert_eq!(filtered_rows(&fixture.manager, &internal_only).len(), 1);
+        assert!(would_hide(&fixture.manager, &internal_only, &entry));
+    }
+
+    #[test]
+    fn sorting_by_columns_with_collation_and_tie_breakers() {
+        let collator = table_collator(&Locale::UNKNOWN);
+        let named = |name: &str| DialogRow {
+            name: name.to_owned(),
+            ..row(ScriptKind::AddIn, ScriptSourceLocation::UserDefined)
+        };
+        let mut rows = vec![named("Beta"), named("alpha"), named("Alpha!")];
+        rows[0].is_running = true;
+        let names =
+            |rows: &[DialogRow]| rows.iter().map(|row| row.name.clone()).collect::<Vec<_>>();
+        let mut sort = DialogSort::default();
+        assert_eq!(
+            sort.keys(),
+            [(DialogColumn::Name, SortDirection::Ascending)]
+        );
+        sort.sort(&mut rows, &collator);
+        // Case and punctuation are ignored; equal names keep their earlier order.
+        assert_eq!(names(&rows), ["alpha", "Alpha!", "Beta"]);
+        sort.click(DialogColumn::Run);
+        assert_eq!(
+            sort.direction(DialogColumn::Run),
+            Some(SortDirection::Descending)
+        );
+        sort.sort(&mut rows, &collator);
+        assert_eq!(names(&rows), ["Beta", "alpha", "Alpha!"]);
+        sort.click(DialogColumn::Run);
+        sort.sort(&mut rows, &collator);
+        assert_eq!(names(&rows), ["alpha", "Alpha!", "Beta"]);
+        sort.click(DialogColumn::Name);
+        assert_eq!(
+            sort.keys(),
+            [
+                (DialogColumn::Name, SortDirection::Descending),
+                (DialogColumn::Run, SortDirection::Ascending)
+            ]
+        );
+        sort.sort(&mut rows, &collator);
+        assert_eq!(names(&rows), ["Beta", "alpha", "Alpha!"]);
+        assert_eq!(sort.direction(DialogColumn::Version), None);
+        assert_eq!(DialogColumn::ALL.len(), 4);
+        // Booleans: false before true; versions compare as text.
+        let mut startup = named("x");
+        startup.run_on_startup = true;
+        let plain = named("x");
+        let mut by_startup = DialogSort::default();
+        by_startup.click(DialogColumn::RunOnStartup);
+        by_startup.click(DialogColumn::RunOnStartup);
+        assert_eq!(
+            by_startup.compare(&plain, &startup, &collator),
+            Ordering::Less
+        );
+        let mut by_version = DialogSort::default();
+        by_version.click(DialogColumn::Version);
+        let (mut one, mut two) = (named("x"), named("x"));
+        one.version = "1.0".to_owned();
+        two.version = "2.0".to_owned();
+        assert_eq!(by_version.compare(&one, &two, &collator), Ordering::Greater);
+    }
+
+    #[test]
+    fn collation_locale_from_posix_names() {
+        assert_eq!(collation_locale("de_DE.UTF-8@euro").to_string(), "de-DE");
+        assert_eq!(collation_locale("sv_SE").to_string(), "sv-SE");
+        assert_eq!(collation_locale("C"), Locale::UNKNOWN);
+        assert_eq!(collation_locale("POSIX.UTF-8"), Locale::UNKNOWN);
+        assert_eq!(collation_locale(""), Locale::UNKNOWN);
+        assert_eq!(collation_locale("not a locale!"), Locale::UNKNOWN);
+        // Swedish sorts `ä` after `z`; the root collation does not.
+        let swedish = table_collator(&collation_locale("sv_SE"));
+        let root = table_collator(&Locale::UNKNOWN);
+        assert_eq!(swedish.compare("ä", "z"), Ordering::Greater);
+        assert_eq!(root.compare("ä", "z"), Ordering::Less);
+    }
+
+    #[test]
+    fn new_program_dialog_defaults_and_following_fields() {
+        let mut dialog = NewProgramDialog::new("/u/Scripts", "/u/AddIns", "true");
+        assert!(!dialog.is_add_in());
+        assert_eq!(dialog.language(), NewProgramLanguage::Python);
+        assert_eq!(dialog.name(), NEW_SCRIPT_NAME);
+        assert_eq!(dialog.folder(), "/u/Scripts");
+        assert_eq!(dialog.target(), OperatingSystem::WindowsAndMac);
+        assert!(dialog.typescript_offered());
+        dialog.set_add_in(true);
+        assert_eq!(
+            (dialog.name(), dialog.folder()),
+            (NEW_ADDIN_NAME, "/u/AddIns")
+        );
+        dialog.edit_name("Gear");
+        dialog.set_add_in(false);
+        assert_eq!((dialog.name(), dialog.folder()), ("Gear", "/u/Scripts"));
+        dialog.edit_folder("/elsewhere");
+        dialog.set_add_in(true);
+        assert_eq!((dialog.name(), dialog.folder()), ("Gear", "/elsewhere"));
+        dialog.set_target_index(2);
+        assert_eq!(dialog.target(), OperatingSystem::Mac);
+        dialog.set_target_index(3);
+        assert_eq!(dialog.target(), OperatingSystem::Mac);
+        // The dialog numbers languages its own way.
+        assert_eq!(NewProgramLanguage::Cpp as i32, 0);
+        assert_eq!(NewProgramLanguage::TypeScript as i32, 2);
+        assert_eq!(
+            NewProgramLanguage::Cpp.api_language(),
+            ProgrammingLanguage::Cpp
+        );
+        // TypeScript shows only for the exact text `true`; a hidden choice becomes Python.
+        let mut hidden = NewProgramDialog::new("/s", "/a", "True");
+        assert!(!hidden.typescript_offered());
+        hidden.set_language(NewProgramLanguage::TypeScript);
+        hidden.show();
+        assert_eq!(hidden.language(), NewProgramLanguage::Python);
+        dialog.set_language(NewProgramLanguage::TypeScript);
+        dialog.show();
+        assert_eq!(dialog.language(), NewProgramLanguage::TypeScript);
+    }
+
+    #[test]
+    fn new_program_dialog_creates_and_keeps_its_fields() {
+        let mut fixture = Fixture::new();
+        let dialog = NewProgramDialog::for_manager(&fixture.manager, "true");
+        std::fs::create_dir_all(dialog.folder()).unwrap();
+        let entry = dialog.create(&mut fixture.manager).unwrap();
+        assert_eq!(entry.name(), NEW_SCRIPT_NAME);
+        assert!(entry.path().is_file());
+        let record = fixture.manager.record(&entry).unwrap();
+        assert_eq!(record.kind(), ScriptKind::Script);
+        assert_eq!(record.manifest.supported_os, "windows|mac");
+        // A second create of the same name fails; the dialog is unchanged.
+        let before = dialog.clone();
+        assert!(dialog.create(&mut fixture.manager).is_err());
+        assert_eq!(dialog, before);
     }
 }
