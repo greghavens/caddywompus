@@ -75,6 +75,17 @@ feature map (section 12) where an item exists there.
 15. **Plane SDF formula.** `PlaneSDF` defaults (origin (0,0,0), normal (0,0,1)) are settled but
     its evaluation formula is not recorded. The crate uses the signed plane distance
     `dot(p − origin, normal/|normal|)`. Isolated in `eval::sdf`; test `uncertain_plane_sdf`.
+    **Resolved (2026-12-21, decompiled):** the evaluator is a plain dot product with no
+    normalization anywhere. `AVKPlaneSDF::getEvaluatorForPin` (1803061c0) builds a closure
+    capturing the node's stored origin/normal fields; the lambda `operator()` (1803149a0)
+    computes `d = (p.x − origin.x)·normal.x + (p.y − origin.y)·normal.y + (p.z − origin.z)·normal.z`.
+    No division by |normal| exists in the constructor (1801854d0), the property binders, or the
+    evaluator, so a non-unit normal is stored and used as-is. The crate normalizes, so it
+    matches the original only for unit normals: for a non-unit normal the original returns the
+    raw dot product (e.g. normal (0,2,0) gives 10 where the crate gives 5) and for a
+    zero-length normal the original returns 0 where the crate returns NaN. The pin's test values
+    use unit normals, so they hold under both conventions; the divergence assertions below are
+    active regressions of the documented crate convention.
 16. **Boundary SDF source.** The feature map settles that the level-set formula reads a
     `boundary_sdf` channel but not what fills it when nothing is connected to the BoundarySDF
     output node (the boundary body's own SDF would need the geometry crates). The crate fails

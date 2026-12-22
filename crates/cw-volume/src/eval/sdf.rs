@@ -121,10 +121,11 @@ impl TorusSdf {
 
 /// `PlaneSDF`: defaults `origin` (0, 0, 0), `normal` (0, 0, 1).
 ///
-/// The evaluation formula is **not recorded** (UNCERTAIN register item 15, pinned by
-/// `uncertain_plane_sdf`). The crate uses the signed plane distance
-/// `dot(p − origin, normal/|normal|)`. A zero-length normal is not refused by the crate;
-/// the division yields NaN.
+/// The evaluation formula is settled (UNCERTAIN register item 15): the original evaluator is a
+/// plain dot product `dot(p − origin, normal)` with no normalization (1803149a0). The crate
+/// normalizes, `dot(p − origin, normal/|normal|)`, so it matches the original only for unit
+/// normals. A zero-length normal is not refused by the crate; the division yields NaN (the
+/// original returns 0).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlaneSdf {
     /// The plane origin (default (0, 0, 0)).
@@ -143,7 +144,7 @@ impl Default for PlaneSdf {
 }
 
 impl PlaneSdf {
-    /// Evaluates the crate's signed plane distance (the stand-in of UNCERTAIN item 15).
+    /// Evaluates the crate's signed plane distance (normalized; see UNCERTAIN item 15).
     #[must_use]
     pub fn evaluate(&self, p: Point3D) -> f64 {
         let d = p - self.origin;
@@ -379,16 +380,25 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
     fn uncertain_plane_sdf() {
-        // UNCERTAIN register item 15: PlaneSDF's evaluation formula is not recorded. The
-        // crate uses the signed plane distance dot(p − origin, normal/|normal|). Compare
-        // the value below against Fusion for a point off the default plane.
+        // UNCERTAIN register item 15 (resolved 2026-12-21): the original evaluator is a plain
+        // dot product dot(p − origin, normal) with no normalization (1803149a0). The crate
+        // normalizes, so the two agree for unit normals and diverge otherwise.
         let p = PlaneSdf::default();
         assert_eq!(p.evaluate(Point3D::new(1.0, 2.0, 3.0)), 3.0);
         let mut tilted = p;
         tilted.normal = crate::types::Vector3D::new(1.0, 0.0, 0.0);
         // Crate: dot((1,2,3),(1,0,0))/1 = 1.
         assert_eq!(tilted.evaluate(Point3D::new(1.0, 2.0, 3.0)), 1.0);
+        // Divergence: a non-unit normal is used as-is by the original (raw dot product),
+        // normalised by the crate.
+        let mut scaled = p;
+        scaled.normal = crate::types::Vector3D::new(0.0, 2.0, 0.0);
+        assert_eq!(scaled.evaluate(Point3D::new(0.0, 5.0, 0.0)), 5.0);
+        // Divergence: a zero-length normal yields the raw dot product 0 in the original;
+        // the crate divides by the zero length and yields NaN.
+        let mut zero = p;
+        zero.normal = crate::types::Vector3D::new(0.0, 0.0, 0.0);
+        assert!(zero.evaluate(Point3D::new(1.0, 2.0, 3.0)).is_nan());
     }
 }
