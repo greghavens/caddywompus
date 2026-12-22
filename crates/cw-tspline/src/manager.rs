@@ -24,7 +24,7 @@ use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 
 use crate::body::{is_finite_affine, is_valid_unscaled_transform, next_transaction};
 use crate::cage::{CageEdgeId, CageFaceId, CageGripId, CageVertexId};
-use crate::design::OccurrenceId;
+use crate::design::{BodiesOwner, OccurrenceId};
 use crate::enums::{FormEdgeInsertionSide, FormInsertionMode, RelationshipType};
 use crate::error::TsplineError;
 use crate::ops::{self, PointLocation, SnapTarget, SubdividePlan};
@@ -327,12 +327,16 @@ impl<'a> Manager<'a> {
         if self.snap_targets.is_empty() {
             return Ok(());
         }
+        let edited_feature = match self.bodies[index].context().owner() {
+            BodiesOwner::FormFeature(handle) => Some(handle),
+            BodiesOwner::Component => None,
+        };
         let to_world = self.context_matrix(index, occurrence)?;
         let to_body = crate::body::finite_inverse(&to_world)
             .ok_or_else(|| TsplineError::internal("the occurrence transform is singular"))?;
         for position in positions.values_mut() {
             let world = to_world.transform_point(*position);
-            let snapped = ops::snap(&self.snap_targets, world, offset);
+            let snapped = ops::snap(&self.snap_targets, edited_feature, world, offset);
             *position = to_body.transform_point(snapped);
         }
         Ok(())
