@@ -1561,6 +1561,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-render"
+version = "0.1.0"
+dependencies = [
+ "cw-expr",
+ "cw-features",
+ "cw-math",
+ "cw-units",
+]
+
+[[package]]
 name = "cw-sab"
 version = "0.1.0"
 dependencies = [
