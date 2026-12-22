@@ -14,8 +14,7 @@
 //! - §13.1 null order (§24.7 ExtendFeatures row): `createInput` checks null
 //!   edges, then null distance, then `extendType` out of range (code 3 each).
 //! - §13.2 `ExtendFeatureInput` defaults: `isChainingEnabled` **true**,
-//!   `extendAlignment` **FreeEdges** (0; U-XT1: the constructor
-//!   `Xl::Fusion::ExtendFeatureInput::ExtendFeatureInput` @ `1803e6440`
+//!   `extendAlignment` **FreeEdges** (0; U-XT1: the input constructor
 //!   zeroes it and `createInput` does not set it), `extendType`
 //!   **NaturalSurfaceExtendType** (0). `distance` comes from `createInput` (it
 //!   has no default of its own).
@@ -34,7 +33,7 @@
 //!   give the per-member order for the extend setters, so the model runs the
 //!   argument checks first, then the gate (the §9.3 circular-pattern precedent)
 //!   — capture item (`UNCERTAIN.md`).
-//! - §23.3 default-name key: `DcSurfaceExtendFeature::make` reads
+//! - §23.3 default-name key: the extend creation reads
 //!   `FeatureSurfaceExtend` (the `FeatureClass::Extend` default-name key).
 
 use cw_topology::EdgeId;
@@ -472,9 +471,8 @@ pub fn add_extend(
     }
 }
 
-/// The §24.6 role of `DcSurfaceExtendFeature::make`: `extendDistance` (the
-/// single role parameter; §24.6 line "Extend (`DcSurfaceExtendFeature::make`)
-/// | `extendDistance`").
+/// The §24.6 role of the extend creation: `extendDistance` (the single role
+/// parameter; the §24.6 Extend row lists only `extendDistance`).
 const EXTEND_ROLES: &[&str] = &["extendDistance"];
 
 /// The creation checks and the feature creation (§13.1): the distance is
