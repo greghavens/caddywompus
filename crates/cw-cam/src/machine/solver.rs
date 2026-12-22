@@ -550,13 +550,12 @@ impl MachineSolver {
         }
     }
 
-    /// The ordering slot of the table's spindle axis. Walking up from the table part, the table
+    /// The part id of the table's spindle axis. Walking up from the table part, the table
     /// or a non-axis part on the way must define a spindle; the first axis part reached decides:
     /// it must be rotary, and its axis (in machine coordinates at the current pose) parallel to
-    /// the z axis of the table's attach frame (|dot| > 0.999999999). `None` otherwise or when
-    /// that axis is not in the ordering.
+    /// the z axis of the table's attach frame (|dot| > 0.999999999). `None` otherwise.
     #[must_use]
-    pub fn table_spindle_slot(&self) -> Option<usize> {
+    pub fn table_spindle_part_id(&self) -> Option<String> {
         let table = self.table?;
         let mut seen = false;
         let mut j = Some(table);
@@ -578,7 +577,7 @@ impl MachineSolver {
                     if dot.abs() <= 0.999_999_999 {
                         return None;
                     }
-                    return self.ordering.iter().position(|&i| i == k);
+                    return Some(p.id.clone());
                 }
             }
         }
@@ -729,6 +728,25 @@ pub(crate) mod tests {
 
     fn close(a: [f64; 3], b: [f64; 3]) -> bool {
         (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)
+    }
+
+    #[test]
+    fn table_spindle_axis_is_the_first_parallel_rotary_above_a_spindle() {
+        let spindle = r#"{"id": "table", "type": "table", "spindle": {"min_speed": 0, "max_speed": 2000, "peak_torque_speed": 500}}"#;
+        let with = TRUNNION.replace(r#"{"id": "table", "type": "table"}"#, spindle);
+        let solver = |t: &str| {
+            let d = MachineDefinition::from_json_text(t).unwrap();
+            MachineSolver::new(&d, None).unwrap().unwrap()
+        };
+        assert_eq!(solver(&with).table_spindle_part_id().as_deref(), Some("c"));
+        // No spindle on the table or a static part below the axis.
+        assert_eq!(solver(TRUNNION).table_spindle_part_id(), None);
+        // The first axis above the table decides: a C across the table z axis is no spindle.
+        let across = with.replace(
+            r#""point": [10,0,0], "direction": [0,0,-1]"#,
+            r#""point": [10,0,0], "direction": [0,1,0]"#,
+        );
+        assert_eq!(solver(&across).table_spindle_part_id(), None);
     }
 
     #[test]
