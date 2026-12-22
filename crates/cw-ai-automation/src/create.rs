@@ -49,77 +49,8 @@ pub const FEATURE_TYPES: [&str; 24] = [
     "userParameter",
 ];
 
-/// The buffer-field to array-field expansion table (§4.2).
-pub const BUFFER_EXPANSIONS: [(&str, &str); 5] = [
-    ("edgeTokenBuffer", "edgeTokens"),
-    ("entityTokenBuffer", "entityTokens"),
-    ("faceTokenBuffer", "faceTokens"),
-    ("profileTokenBuffer", "profileTokens"),
-    ("targetFaceEntityTokenBuffer", "targetFaceEntityTokens"),
-];
-
-/// The map fields whose string values are buffer names (§4.2).
-pub const MAP_FIELDS: [&str; 5] = [
-    "edgeRadiusMap",
-    "edgeVariableRadiusMap",
-    "edgeChordLengthMap",
-    "faceRadiusMap",
-    "edgeAsymmetricMap",
-];
-
 fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
-}
-
-/// Resolves one compressed handle through the cache (§4.2).
-fn resolve(tokens: &TokenCache, handle: u32) -> Option<String> {
-    tokens.peek(handle).map(str::to_owned)
-}
-
-/// Expands the buffer fields of the `object` in place (§4.2): each buffer name is
-/// replaced by its API tokens. Map fields expand their string values the same way; an
-/// unknown buffer name is an error (U-13).
-fn expand_buffers(
-    object: &mut Map<String, Value>,
-    tokens: &TokenCache,
-    buffers: &TokenBufferStore,
-) -> Result<(), String> {
-    for (buffer_key, array_key) in BUFFER_EXPANSIONS {
-        let Some(Value::String(name)) = object.get(buffer_key) else {
-            continue;
-        };
-        let Some(stored) = buffers.get(name) else {
-            return Err(format!("unknown token buffer {name}"));
-        };
-        let resolved: Vec<Value> = stored
-            .iter()
-            .filter_map(|handle| resolve(tokens, *handle).map(|t| json!(t)))
-            .collect();
-        object.insert(array_key.to_owned(), Value::Array(resolved));
-        object.remove(buffer_key);
-    }
-    for map_field in MAP_FIELDS {
-        let Some(Value::Object(map)) = object.get(map_field).cloned() else {
-            continue;
-        };
-        let mut expanded = Map::new();
-        for (key, value) in map {
-            if let Value::String(name) = &value {
-                let Some(stored) = buffers.get(name) else {
-                    return Err(format!("unknown token buffer {name}"));
-                };
-                let resolved: Vec<Value> = stored
-                    .iter()
-                    .filter_map(|handle| resolve(tokens, *handle).map(|t| json!(t)))
-                    .collect();
-                expanded.insert(key, Value::Array(resolved));
-            } else {
-                expanded.insert(key, value);
-            }
-        }
-        object.insert(map_field.to_owned(), Value::Object(expanded));
-    }
-    Ok(())
 }
 
 /// The string value of an object field, or the default (§4.3).
@@ -217,9 +148,9 @@ pub fn run(
         Some(map) => map.clone(),
         None => Map::new(),
     };
-    // §4.2: buffer names become token arrays before dispatch.
-    if let Err(message) = expand_buffers(&mut object, tokens, buffers) {
-        return failure_object(message);
+    // §4.2: buffer names become arrays of compressed ids before dispatch.
+    if let Err(error) = crate::tokens::expand_create_buffers(&mut object, buffers) {
+        return error;
     }
     let object = Value::Object(object);
 
@@ -567,52 +498,6 @@ mod tests {
             &buffers,
         );
         assert_eq!(value["error"], "missing required property parameters");
-    }
-
-    #[test]
-    fn buffer_expansion_replaces_names_with_tokens() {
-        let mut tokens = TokenCache::new();
-        let mut buffers = TokenBufferStore::new();
-        let h1 = tokens.encode("face:1");
-        let h2 = tokens.encode("face:2");
-        buffers.store("faces", vec![h1, h2]);
-        let mut object = Map::new();
-        object.insert("faceTokenBuffer".to_owned(), json!("Faces_000"));
-        expand_buffers(&mut object, &tokens, &buffers).unwrap();
-        let expanded = object["faceTokens"].as_array().unwrap();
-        assert_eq!(expanded.len(), 2);
-        assert_eq!(expanded[0], "face:1");
-        // The buffer key is gone.
-        assert!(object.get("faceTokenBuffer").is_none());
-    }
-
-    #[test]
-    fn map_fields_expand_their_string_values() {
-        let mut tokens = TokenCache::new();
-        let mut buffers = TokenBufferStore::new();
-        let h1 = tokens.encode("edge:1");
-        buffers.store("faces", vec![h1]);
-        let mut object = Map::new();
-        object.insert(
-            "edgeRadiusMap".to_owned(),
-            json!({"edge:1": "Faces_000", "edge:9": 2.0}),
-        );
-        expand_buffers(&mut object, &tokens, &buffers).unwrap();
-        let map = object["edgeRadiusMap"].as_object().unwrap();
-        // A string value is a buffer name and becomes its tokens (§4.5).
-        assert_eq!(map["edge:1"], json!(["edge:1"]));
-        // A non-string value stays.
-        assert_eq!(map["edge:9"], json!(2.0));
-    }
-
-    #[test]
-    fn unknown_buffer_name_errors() {
-        let tokens = TokenCache::new();
-        let buffers = TokenBufferStore::new();
-        let mut object = Map::new();
-        object.insert("entityTokenBuffer".to_owned(), json!("Faces_007"));
-        let error = expand_buffers(&mut object, &tokens, &buffers).unwrap_err();
-        assert!(error.contains("unknown token buffer"));
     }
 
     #[test]
