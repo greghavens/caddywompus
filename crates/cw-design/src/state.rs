@@ -330,6 +330,8 @@ pub(crate) struct State {
     pub names: NameCounters,
     /// The construction entities.
     pub construction: crate::construction::record::ConstructionStore,
+    /// The design analyses.
+    pub analyses: crate::analyses::AnalysisStore,
 }
 
 /// Interns a role string for the feature layer, which keeps roles as static strings.
