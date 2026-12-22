@@ -1845,7 +1845,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_pinned() {
+    fn defaults_match_the_recorded_values() {
         let def = BRepBodyDefinition::create();
         assert!(def.do_full_healing());
         assert!(def.set_do_full_healing(false));
