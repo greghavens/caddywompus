@@ -32,24 +32,30 @@ impl SphereSdf {
     }
 }
 
-/// `BoxSDF`: with per-axis excess `d = |p − center| − h` (`h` half of `dimensions`), the
-/// value is `length(max(d, 0)) + min(max(dx, dy, dz), 0) − radius`, so `radius` rounds and
-/// grows the box. Defaults: `radius` 0, `center` (0.5, 0.5, 0.5), `dimensions` (1, 1, 1),
-/// `wireframe` false, `edge thickness` 0.1.
+/// `BoxSDF`. Defaults: `radius` 0, `center` (0.5, 0.5, 0.5), `dimensions` (1, 1, 1),
+/// `wireframe` false, `edge thickness` 0.1. With `h` half of `dimensions`:
 ///
-/// The distance uses neither `wireframe` nor `edge thickness`; they are stored as
-/// properties only.
+/// - solid (`wireframe` false): per axis `q = |p − center| − (h − radius)`, the value is
+///   `length(max(q, 0)) + min(max(qx, qy, qz), 0) − radius` — the box keeps its dimensions
+///   and `radius` rounds its edges;
+/// - `wireframe`: the edges of the box as square bars of `edge thickness`; `radius` is not
+///   used. Per axis `q = |p − center| − h` and `w = |q + e| − e` (`e` the edge thickness);
+///   the value is the least of the three bar terms over `(wx, wy, qz)`, `(wx, qy, wz)` and
+///   `(qx, wy, wz)`, each `length(max(v, 0)) + min(max(v), 0)`.
+///
+/// The positive parts are summed x, y, z in order, NaN components count as not positive, and a
+/// NaN maximum gives a zero inner term.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoxSdf {
     /// The box radius (default 0): rounds and grows the box.
     pub radius: f64,
     /// The box centre (default (0.5, 0.5, 0.5)).
     pub center: Point3D,
-    /// The box dimensions (default (1, 1, 1)); `h` is half of it [I].
+    /// The box dimensions (default (1, 1, 1)); `h` is half of it.
     pub dimensions: crate::types::Vector3D,
-    /// The wireframe flag (default false); no effect on the distance.
+    /// The wireframe flag (default false): the distance to the box edges.
     pub wireframe: bool,
-    /// The edge thickness (default 0.1); no effect on the distance.
+    /// The edge thickness (default 0.1) of the wireframe bars.
     pub edge_thickness: f64,
 }
 
@@ -69,16 +75,50 @@ impl BoxSdf {
     /// Evaluates the box distance.
     #[must_use]
     pub fn evaluate(&self, p: Point3D) -> f64 {
-        let h = self.dimensions * 0.5;
-        let dx = (p.x - self.center.x).abs() - h.x;
-        let dy = (p.y - self.center.y).abs() - h.y;
-        let dz = (p.z - self.center.z).abs() - h.z;
-        let outside =
-            (dx.max(0.0) * dx.max(0.0) + dy.max(0.0) * dy.max(0.0) + dz.max(0.0) * dz.max(0.0))
-                .sqrt();
-        let inside = dx.max(dy).max(dz).min(0.0);
-        outside + inside - self.radius
+        let d = [
+            (p.x - self.center.x).abs(),
+            (p.y - self.center.y).abs(),
+            (p.z - self.center.z).abs(),
+        ];
+        let h = [
+            self.dimensions.x * 0.5,
+            self.dimensions.y * 0.5,
+            self.dimensions.z * 0.5,
+        ];
+        if !self.wireframe {
+            let r = self.radius;
+            let q = [d[0] - (h[0] - r), d[1] - (h[1] - r), d[2] - (h[2] - r)];
+            return box_term(q) - r;
+        }
+        let e = self.edge_thickness;
+        let q = [d[0] - h[0], d[1] - h[1], d[2] - h[2]];
+        let w = [
+            (e + q[0]).abs() - e,
+            (e + q[1]).abs() - e,
+            (e + q[2]).abs() - e,
+        ];
+        let a = box_term([w[0], w[1], q[2]]);
+        let b = box_term([w[0], q[1], w[2]]);
+        let c = box_term([q[0], w[1], w[2]]);
+        let bc = if c <= b { c } else { b };
+        if bc <= a { bc } else { a }
     }
+}
+
+/// `length(max(v, 0)) + min(max(v), 0)`: the positive parts summed x, y, z (a NaN component
+/// counts as not positive), the maximum taken as `vz ≤ vy ? vy : vz`, then `vx < m ? m : vx`,
+/// and the inner term `m ≤ 0 ? m : 0`.
+fn box_term(v: [f64; 3]) -> f64 {
+    let mut sum = 0.0;
+    for c in v {
+        if 0.0 < c {
+            sum += c * c;
+        }
+    }
+    let m1 = if v[2] <= v[1] { v[1] } else { v[2] };
+    let m = if v[0] < m1 { m1 } else { v[0] };
+    let inner = if m <= 0.0 { m } else { 0.0 };
+    sum.sqrt() + inner
 }
 
 /// `TorusSDF`: the axis is local Z; `q = sqrt(dx² + dy²) − ring radius`, value
@@ -270,10 +310,39 @@ mod tests {
         assert_eq!(b.evaluate(Point3D::new(0.5, 0.5, 0.5)), -0.5);
         // Along +x beyond the face: excess 1.5 on x only.
         assert_eq!(b.evaluate(Point3D::new(2.5, 0.5, 0.5)), 1.5);
-        // Radius grows the box.
-        let mut grown = b;
-        grown.radius = 0.25;
-        assert_eq!(grown.evaluate(Point3D::new(0.5, 0.5, 0.5)), -0.75);
+        // The radius rounds the edges and keeps the dimensions.
+        let mut rounded = b;
+        rounded.radius = 0.25;
+        assert_eq!(rounded.evaluate(Point3D::new(0.5, 0.5, 0.5)), -0.5);
+        assert_eq!(rounded.evaluate(Point3D::new(2.5, 0.5, 0.5)), 1.5);
+        assert_eq!(
+            rounded.evaluate(Point3D::new(1.5, 1.5, 0.5)),
+            1.125f64.sqrt() - 0.25
+        );
+        // NaN coordinates count as not positive and give a zero inner term.
+        assert_eq!(b.evaluate(Point3D::new(f64::NAN, 0.5, 0.5)), 0.0);
+    }
+
+    #[test]
+    fn wireframe_box_measures_to_the_edge_bars() {
+        let mut b = BoxSdf {
+            wireframe: true,
+            ..BoxSdf::default()
+        };
+        // The centre: every bar term is length(w, w, 0) with w = |0.1 − 0.5| − 0.1.
+        let w = (0.1f64 - 0.5).abs() - 0.1;
+        assert_eq!(
+            b.evaluate(Point3D::new(0.5, 0.5, 0.5)),
+            (w * w + w * w).sqrt()
+        );
+        // On an edge.
+        assert_eq!(b.evaluate(Point3D::new(0.0, 0.0, 0.5)), 0.0);
+        // Inside a bar: the depth to its nearest side.
+        let inside = b.evaluate(Point3D::new(0.0625, 0.0625, 0.5));
+        assert!((inside - (-0.0375)).abs() < 1e-15, "{inside}");
+        // The radius is not used.
+        b.radius = 0.3;
+        assert_eq!(b.evaluate(Point3D::new(0.0, 0.0, 0.5)), 0.0);
     }
 
     #[test]
