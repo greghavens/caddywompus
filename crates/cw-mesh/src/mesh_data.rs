@@ -318,8 +318,12 @@ pub struct PolygonMesh {
     normals: Vec<[f32; 3]>,
     faces: Vec<PolygonFace>,
     /// Face-group `tempId` for each triangle, aligned with
-    /// `triangleNodeIndices` (§9.5 `triangleFaceGroupTempIds`). The value for
-    /// triangles with no group is whatever `get_group_id` returns (UNCERTAIN-47).
+    /// `triangleNodeIndices` (§9.5 `triangleFaceGroupTempIds`): one entry per
+    /// triangle in increasing triangle-id order. Group ids are 1-based; the
+    /// value 0 marks a triangle with no group (the mesh's group counter
+    /// starts at 1, reserving 0, and the per-triangle record area is
+    /// zero-initialized). Native getters pass recorded values through
+    /// unchanged at every layer (UNCERTAIN-47, resolved 2026-12-22).
     triangle_face_group_temp_ids: Vec<i32>,
     /// Per-node wall thickness, cm (§9.5 `wallThickness`).
     wall_thickness: Vec<f32>,

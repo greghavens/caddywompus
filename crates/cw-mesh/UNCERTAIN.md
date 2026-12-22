@@ -110,12 +110,22 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    node and expects `k == nodeCount`. Compare: array lengths on a cube import
    with creases. Isolated in `PolygonMesh`; test
    `polygon_mesh_normals_are_per_node`.
-9. **`triangleFaceGroupTempIds` for ungrouped triangles** (register 47). The
-   array is `AMM::MESH::get_group_id` per live triangle id in increasing
-   order; the ungrouped value is defined in `mmsdk` (no output). The crate
-   stores the array as given and leaves it empty when nothing was recorded.
-   Compare: import a mesh with no groups. Isolated in `PolygonMesh`; test
-   `ungrouped_temp_ids_stored_as_given`.
+9. **`triangleFaceGroupTempIds` for ungrouped triangles** (register 47) —
+   **resolved 2026-12-22**. Confirmed from the decompiled chain (the
+   private registry holds the addresses): group ids are 1-based and 0 is
+   reserved for "no group" — the mesh's group counter starts at 1 and the
+   first created group is assigned id 1 ("max group id" reports 0 when no
+   group exists). The per-triangle group record area is zero-initialized
+   (empty chunks are explicitly zeroed on copy), and the builder writes a
+   triangle's group slot only when the input mesh carries group information,
+   so an ungrouped triangle reads 0. The getter emits exactly one entry per
+   live triangle in increasing triangle-id order, and every layer (native
+   object, X-layer, script bindings) passes the recorded values through
+   verbatim — no sentinel mapping anywhere. The crate's store-as-given
+   container matches: a native-filled array carries 0 for ungrouped
+   triangles and is never empty for a non-empty mesh. Compare: import a mesh
+   with no groups (optional runtime differential). Isolated in `PolygonMesh`;
+   test `ungrouped_temp_ids_stored_as_given` (active regression).
 10. **`wallThickness` direction and no-hit value** (register 48). Computed by
     `AMM::MMI_THICKNESS` with a float argument 1.0 and the body transform; the
     ray direction (inward normal [I]) and the value when there is no hit are in

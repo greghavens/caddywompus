@@ -5,7 +5,7 @@
 //! executable statement of what must be compared against Fusion (under Wine)
 //! when the register rows are resolved; questions settled from decompiled
 //! evidence become active regression tests (2026-12-21 wave: items 2, 3 and 4;
-//! 2026-12-22: item 6). Run the remaining pins with
+//! 2026-12-22: items 6 and 9). Run the remaining pins with
 //! `cargo test -p cw-mesh -- --ignored`.
 
 use std::path::PathBuf;
@@ -358,20 +358,26 @@ fn polygon_mesh_normals_are_per_node() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 9: ungrouped temp ids stored as given (register 47).
+// UNCERTAIN 9: ungrouped temp ids stored as given (register 47) — active
+// regression since 2026-12-22: group ids are 1-based with 0 reserved for "no
+// group"; the per-triangle record area is zero-initialized and the builder
+// writes the group slot only when the input carries group info, so ungrouped
+// triangles read 0. Getters pass values through verbatim at every layer.
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn ungrouped_temp_ids_stored_as_given() {
     let mut mesh = PolygonMesh::new();
     mesh.add_node([0.0, 0.0, 0.0]);
     mesh.add_node([1.0, 0.0, 0.0]);
     mesh.add_node([0.0, 1.0, 0.0]);
     mesh.add_face(PolygonFace::Triangle([0, 1, 2]));
+    // No group info recorded: the crate's container stays empty until set.
     assert!(mesh.triangle_face_group_temp_ids().is_empty());
-    mesh.set_triangle_face_group_temp_ids(vec![0, -1, 0]);
-    assert_eq!(mesh.triangle_face_group_temp_ids(), [0, -1, 0]);
+    // A native-filled array carries 0 for ungrouped triangles (group ids are
+    // 1-based, 0 reserved); the container stores whatever it is given.
+    mesh.set_triangle_face_group_temp_ids(vec![0, 1, 0]);
+    assert_eq!(mesh.triangle_face_group_temp_ids(), [0, 1, 0]);
 }
 
 // ---------------------------------------------------------------------------
