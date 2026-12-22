@@ -10,7 +10,7 @@
 //! - `add` returns the feature in a parametric design and **null in direct
 //!   modeling** even on success ([`DesignMode`]); `MeshRemoveFeatures.add` is
 //!   the exception: parametric-only, returning one feature per input body in
-//!   input order (direct mode: UNCERTAIN-38);
+//!   input order (direct mode: UNCERTAIN.md item 20);
 //! - every setter on the 14 existing-feature classes calls the marker gate
 //!   first: code 3 unless the timeline marker sits at or before the
 //!   feature (`isRolledBack`; adjacency not tested), and code 3 when that
@@ -33,12 +33,11 @@
 //! - enum setters check the ordinal range
 //!   (the raw boundary lives in [`from_raw`](crate::enums) and
 //!   is unit-tested there); selection setters reject null or empty (code 3);
-//! - `add` refuses a null input (code 3); a failing execute helper would be
-//!   code 2 — the helpers themselves are not reproduced here (the faceter gap).
+//! - `add` refuses a null input (code 3); a failing feature computation would
+//!   be code 2 — those computations are not reproduced here (the faceter gap).
 //!
-//! Not modelled (documented only): `nativeObject()`,
-//! `createForAssemblyContext(occurrence)`, the private placeholder members,
-//! and `Feature.bodies`/`faces` returning null on
+//! Not modelled (documented only): assembly-context proxies
+//! (`createForAssemblyContext(occurrence)`) and `Feature.bodies`/`faces` returning null on
 //! `MeshFeature`. `MeshConvertFeature` derives from
 //! `Feature` directly (§8.4).
 
@@ -71,7 +70,7 @@ use crate::error::MeshError;
 /// geometric surface of a [`MeshBody`].
 ///
 /// `area` is in cm², `boundingBox`/`centroid` in the document units (cm). The
-/// centroid is the **area-weighted** centre of the group's triangles [I].
+/// centroid is the **area-weighted** centre of the group's triangles.
 /// `tempId` is valid only while the document is open and the owning body is
 /// unchanged, and matches the values in `PolygonMesh.triangleFaceGroupTempIds`
 /// (§9.5); `entityToken` is valid only for non-temporary face groups.
@@ -109,7 +108,7 @@ impl FaceGroup {
 
     /// A face group covering `triangles` (index triples into `coords`) of the
     /// parent body's display mesh: the area, bounding box and the
-    /// **area-weighted** centroid [I] are computed from the triangles.
+    /// **area-weighted** centroid are computed from the triangles.
     #[must_use]
     pub fn from_triangles(
         parent_body: MeshBody,
@@ -174,7 +173,7 @@ impl FaceGroup {
         &self.bounding_box
     }
 
-    /// The area-weighted centre (§7.5 `centroid`) [I].
+    /// The area-weighted centre (§7.5 `centroid`).
     #[must_use]
     pub fn centroid(&self) -> Point3 {
         self.centroid
@@ -412,7 +411,7 @@ impl ValueInput {
 /// §8.1 item 9.
 fn unset_value_input(property: &str) -> MeshError {
     MeshError::internal(format!(
-        "the `{property}` ValueInput is unset (a fresh input never returns its header default)"
+        "the `{property}` ValueInput is unset (a fresh input never returns its documented default)"
     ))
 }
 
@@ -483,9 +482,9 @@ pub struct PlaneCutPlane;
 
 /// The local entitlement inputs of the §8.4 Convert method gate: the
 /// settled flag pairs (read as "known and
-/// restricted" [I]) and the feature-pack switch for the organic mesh pack.
-/// Fusion fills this cache from
-/// Autodesk's servers (out of scope); the host keeps these local inputs so
+/// restricted") and the feature-pack switch for the organic mesh pack.
+/// In Fusion these come from the
+/// online account (out of scope); the host keeps these local inputs so
 /// tests can drive both branches. Defaults: the restriction flags are "not
 /// restricted" and the organic feature pack is not enabled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -660,8 +659,7 @@ impl MeshCombineFeatureInput {
 }
 
 /// The existing `MeshCombineFeature` (§8.2). Derives from `MeshFeature`;
-/// `nativeObject()`, `createForAssemblyContext(occurrence)`, the private
-/// placeholder members and `Feature.bodies`/`faces`
+/// assembly-context proxies and `Feature.bodies`/`faces`
 /// returning null are documented, not modelled.
 ///
 /// Every setter calls the §8.1 item 6 marker gate first. `targetBody` and
@@ -899,7 +897,7 @@ impl MeshCombineFeatures {
 /// The `MeshCombineFaceGroupsFeatureInput` (§8.3): `createInput(inputFaceGroups)`
 /// — all face groups must belong to one mesh body (checked here, code 3
 /// otherwise). No defaults beyond the empty selections; the output is one
-/// merged face group [I].
+/// merged face group.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshCombineFaceGroupsFeatureInput {
     input_face_groups: Vec<FaceGroup>,
@@ -1130,7 +1128,7 @@ impl MeshCombineFaceGroupsFeatures {
 /// restricted, organic pack not enabled).
 ///
 /// `numberOfFaces` starts **unset**: its getter returns null **without** an
-/// error (§8.4); the value `add` uses when unset is UNCERTAIN-33.
+/// error (§8.4); the value `add` uses when unset is UNCERTAIN.md item 15.
 /// `meshConvertOperationType` is **input only**.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshConvertFeatureInput {
@@ -1192,7 +1190,7 @@ impl MeshConvertFeatureInput {
         self
     }
 
-    /// `meshConvertAccuracyType` (rw). Default `Medium` (the header names a
+    /// `meshConvertAccuracyType` (rw). Default `Medium` (the API documentation names a
     /// non-existent "MediumMeshConvertResolutionType" — it means
     /// `MediumMeshConvertAccuracyType` = 1). Organic + ByAccuracy only.
     pub fn set_accuracy_type(&mut self, value: MeshConvertAccuracyTypes) -> &Self {
@@ -1216,7 +1214,7 @@ impl MeshConvertFeatureInput {
     /// `meshConvertOperationType` (**input only**). Default
     /// `ParametricFeatureMeshConvertOperationType`; with `BaseFeature...` the
     /// result goes into a base feature instead of a parametric convert feature
-    /// (what `add` returns then is UNCERTAIN-34).
+    /// (what `add` returns then is UNCERTAIN.md item 16).
     pub fn set_operation_type(&mut self, value: MeshConvertOperationTypes) -> &Self {
         self.operation_type = value;
         self
@@ -1321,7 +1319,7 @@ impl MeshConvertFeature {
             accuracy_type: input.accuracy_type,
             is_preprocess_holes: input.is_preprocess_holes,
             // The ModelParameter exists only when the input carried a value;
-            // the add-path value for an unset input is UNCERTAIN-33.
+            // the add-path value for an unset input is UNCERTAIN.md item 15.
             number_of_faces: input
                 .number_of_faces
                 .map(|v| ModelParameter::new("numberOfFaces", v.value())),
@@ -1408,7 +1406,7 @@ impl MeshConvertFeature {
     }
 
     /// `numberOfFaces` (**read-only**, a `ModelParameter`): `None` when the
-    /// input left it unset (UNCERTAIN-33).
+    /// input left it unset (UNCERTAIN.md item 15).
     #[must_use]
     pub fn number_of_faces(&self) -> Option<&ModelParameter> {
         self.number_of_faces.as_ref()
@@ -1417,7 +1415,7 @@ impl MeshConvertFeature {
 
 /// The `MeshConvertFeatures` collection (§8.4). `add` returns null for
 /// non-parametric designs; the output is a B-Rep solid if the mesh is closed,
-/// otherwise a surface body [I] — the conversion itself is not reproduced.
+/// otherwise a surface body — the conversion itself is not reproduced.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshConvertFeatures {
     design_mode: DesignMode,
@@ -1526,12 +1524,12 @@ impl MeshConvertFeatures {
 // ---------------------------------------------------------------------------
 
 /// The `MeshGenerateFaceGroupsFeatureInput` (§8.5). All three `ValueInput`
-/// properties start **unset** (§8.1 item 9); the header defaults (0.436 rad,
+/// properties start **unset** (§8.1 item 9); the documented defaults (0.436 rad,
 /// 0.02 of total area, 0.001) are at most the values the `add` path uses when
 /// the property is unset — never readable from a fresh input. The ranges
-/// ([0, π/2], [0, 1], [0, 0.01]) are header-documented; the setter makes no
+/// ([0, π/2], [0, 1], [0, 0.01]) are documented in the API; the setter makes no
 /// range check, and what `add` does with an out-of-range value is
-/// UNCERTAIN-31. `boundaryTolerance`'s unit (cm or relative) is UNCERTAIN-35.
+/// UNCERTAIN.md item 14. `boundaryTolerance`'s unit (cm or relative) is UNCERTAIN.md item 17.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshGenerateFaceGroupsFeatureInput {
     mesh: MeshBody,
@@ -1571,7 +1569,7 @@ impl MeshGenerateFaceGroupsFeatureInput {
         Ok(())
     }
 
-    /// `boundaryTolerance` (rw `ValueInput`; Accurate only). Unit UNCERTAIN-35.
+    /// `boundaryTolerance` (rw `ValueInput`; Accurate only). Unit UNCERTAIN.md item 17.
     pub fn set_boundary_tolerance(&mut self, value: Option<ValueInput>) -> Result<(), MeshError> {
         self.boundary_tolerance =
             Some(value.ok_or_else(|| MeshError::validation("boundaryTolerance"))?);
@@ -1874,7 +1872,7 @@ impl MeshPlaneCutFeatureInput {
     }
 
     /// `isFlip` (rw). Default false; selects which side is trimmed — which
-    /// side is removed when false is UNCERTAIN-36.
+    /// side is removed when false is UNCERTAIN.md item 18.
     pub fn set_is_flip(&mut self, value: bool) -> &Self {
         self.is_flip = value;
         self
@@ -2119,10 +2117,10 @@ impl MeshPlaneCutFeatures {
 // ---------------------------------------------------------------------------
 
 /// The `MeshReduceFeatureInput` (§8.7). The three `ValueInput` properties
-/// start **unset**; the header defaults are at most add-path values
-/// (UNCERTAIN-37 — the defaults of `proportion` and `facecount` are not even
+/// start **unset**; the documented defaults are at most add-path values
+/// (UNCERTAIN.md item 19 — the defaults of `proportion` and `facecount` are not even
 /// documented). `meshReduceMethodType` is forced to adaptive when the target
-/// is MaximumDeviation — what `add` does with that is UNCERTAIN-31.
+/// is MaximumDeviation — what `add` does with that is UNCERTAIN.md item 14.
 ///
 /// The parameter identifiers are settled: `maximumDeviation` is created as
 /// **`maxdev`**, the other two as `proportion` and **`facecount`** (the
@@ -2264,7 +2262,7 @@ impl MeshReduceFeature {
             mesh: input.mesh.clone(),
             method_type: input.method_type,
             target_type: input.target_type,
-            // §8.7: the execute helper creates the model parameters named
+            // §8.7: adding the feature creates the model parameters named
             // `maxdev`, `proportion` and `facecount`.
             maximum_deviation: input
                 .maximum_deviation
@@ -2448,10 +2446,10 @@ impl MeshReduceFeatures {
 // ---------------------------------------------------------------------------
 
 /// The `MeshRemeshFeatureInput` (§8.8). The three `ValueInput` properties
-/// start **unset**; the header defaults (density 0.25, shapePreservation 0.5,
-/// edgeLength 0.5 cm) are at most add-path values (UNCERTAIN-31/37/40).
+/// start **unset**; the documented defaults (density 0.25, shapePreservation 0.5,
+/// edgeLength 0.5 cm) are at most add-path values (UNCERTAIN.md items 14, 19 and 22).
 /// `edgeLength` must be > 0.001 cm and `density`/`shapePreservation` are in
-/// [0, 1] — header ranges, not checked at set time (§8.1 item 9).
+/// [0, 1] — documented ranges, not checked at set time (§8.1 item 9).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshRemeshFeatureInput {
     mesh: MeshBody,
@@ -2494,7 +2492,7 @@ impl MeshRemeshFeatureInput {
     }
 
     /// `edgeLength` (rw `ValueInput`, cm; must be > 0.001 cm; EdgeLength
-    /// target only). The > 0.001 cm rule is a header range, not a set-time
+    /// target only). The > 0.001 cm rule is a documented range, not a set-time
     /// check (§8.1 item 9).
     pub fn set_edge_length(&mut self, value: Option<ValueInput>) -> Result<(), MeshError> {
         self.edge_length = Some(value.ok_or_else(|| MeshError::validation("edgeLength"))?);
@@ -2877,7 +2875,7 @@ impl MeshRemoveFeatureInput {
 
 /// The existing `MeshRemoveFeature` (§8.11). `inputBodies` is **read-only**
 /// on the feature; the feature has no other members. One feature is produced
-/// per input body, in input order [I] — each feature stores the full input
+/// per input body, in input order — each feature stores the full input
 /// list (the per-feature granularity is not settled beyond the order).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshRemoveFeature {
@@ -2913,10 +2911,10 @@ impl MeshRemoveFeature {
 }
 
 /// The `MeshRemoveFeatures` collection (§8.11): **parametric only** — `add`
-/// returns an **array** with one feature per input body, in input order [I].
-/// What the execute helper does in a direct-modeling design is UNCERTAIN-38
-/// (narrowed); modelled here as an empty array. The helper itself is not
-/// reproduced, so the code 2 "helper reported failure" path has no trigger.
+/// returns an **array** with one feature per input body, in input order.
+/// What `add` produces in a direct-modeling design is UNCERTAIN.md item 20
+/// (narrowed); modelled here as an empty array. The feature computation is not
+/// reproduced, so its code 2 failure path has no trigger.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshRemoveFeatures {
     design_mode: DesignMode,
@@ -2994,8 +2992,8 @@ impl MeshRemoveFeatures {
     }
 
     /// §8.11 `add`: **parametric only**. A null input is code 3; the parametric
-    /// path returns one feature per input body in input order [I]. In a
-    /// direct-modeling design the helper's behaviour is UNCERTAIN-38 —
+    /// path returns one feature per input body in input order. In a
+    /// direct-modeling design the result is UNCERTAIN.md item 20 —
     /// modelled as an empty array.
     pub fn add(
         &mut self,
@@ -3003,8 +3001,8 @@ impl MeshRemoveFeatures {
     ) -> Result<&[MeshRemoveFeature], MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
-            // UNCERTAIN-38 (narrowed): the direct-modeling behaviour of the
-            // execute helper is not confirmed; modelled as no features.
+            // UNCERTAIN.md item 20 (narrowed): the direct-modeling result is not
+            // confirmed; modelled as no features.
             return Ok(&[]);
         }
         let base = self.entries.len();
@@ -3026,7 +3024,7 @@ impl MeshRemoveFeatures {
 
 /// The `MeshRepairFeatureInput` (§8.9). The two `ValueInput` properties start
 /// **unset**. The settled non-zero default: `meshRepairType` defaults to
-/// `StitchAndRemoveMeshRepairType` (=1, §8.1 item 9); the header defaults of
+/// `StitchAndRemoveMeshRepairType` (=1, §8.1 item 9); the documented defaults of
 /// `density` (128) and `offset` (0) are at most add-path values. Ranges:
 /// density [8, 256] (Rebuild only), offset — Rebuild + Accurate only; not
 /// checked at set time (§8.1 item 9).
@@ -3061,7 +3059,7 @@ impl MeshRepairFeatureInput {
 
     /// `meshRepairRebuildType` (rw). Default `FastMeshRepairRebuildType`;
     /// Rebuild only. All six declared values are accepted (validator settled;
-    /// UNCERTAIN-03).
+    /// UNCERTAIN.md item 24).
     pub fn set_rebuild_type(&mut self, value: MeshRepairRebuildTypes) -> &Self {
         self.rebuild_type = value;
         self
@@ -3628,7 +3626,7 @@ impl MeshSeparateFeatureInput {
 
     /// `isMultipleBodies` (rw). Default false; applies only to face-group
     /// input: each group becomes its own body instead of all selected groups
-    /// becoming one body [I].
+    /// becoming one body.
     pub fn set_is_multiple_bodies(&mut self, value: bool) -> &Self {
         self.is_multiple_bodies = value;
         self
@@ -3878,10 +3876,10 @@ impl MeshSeparateFeatures {
 // ---------------------------------------------------------------------------
 
 /// The `MeshShellFeatureInput` (§8.13). `thickness` starts **unset**; the
-/// header default 0.2 (unit not given — cm assumed from the internal-unit
-/// rule [I], confirm through the `ModelParameter` unit) is at most an add-path
+/// documented default 0.2 (unit not given — cm assumed from the internal-unit
+/// rule, confirm through the `ModelParameter` unit) is at most an add-path
 /// value. Whether the shell grows inward or outward, and whether negative
-/// values are accepted, is UNCERTAIN-39.
+/// values are accepted, is UNCERTAIN.md item 21.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshShellFeatureInput {
     mesh: MeshBody,
@@ -4086,7 +4084,7 @@ impl MeshShellFeatures {
 // ---------------------------------------------------------------------------
 
 /// The `MeshSmoothFeatureInput` (§8.14). `smoothness` starts **unset**; the
-/// header default 0.02 (unitless in [0, 1], higher values smooth more) is at
+/// documented default 0.02 (unitless in [0, 1], higher values smooth more) is at
 /// most an add-path value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshSmoothFeatureInput {
@@ -4301,8 +4299,8 @@ impl MeshSmoothFeatures {
 ///
 /// The four Custom `ValueInput` setters reject only null; all four start **unset** and
 /// their getters fail with code 2 (§8.1 item 9). The values `add` uses when
-/// unset are UNCERTAIN-40, and the High/Medium/Low presets map to concrete
-/// deviation values that must be measured (UNCERTAIN-41).
+/// unset are UNCERTAIN.md item 22, and the High/Medium/Low presets map to concrete
+/// deviation values that must be measured (UNCERTAIN.md item 23).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TessellateFeatureInput {
     input_bodies: Vec<BRepBody>,
@@ -4379,7 +4377,7 @@ impl TessellateFeatureInput {
 
     /// `createQuads` (rw). Default false; when true the output mesh may contain
     /// four-sided faces wherever the tessellator can pair triangles, when
-    /// false it is all triangles [I].
+    /// false it is all triangles.
     pub fn set_create_quads(&mut self, value: bool) -> &Self {
         self.create_quads = value;
         self
@@ -5030,7 +5028,7 @@ mod tests {
             .create_input(vec![body("a"), body("b"), body("c")])
             .unwrap();
         let produced = coll.add(Some(input)).unwrap();
-        // One feature per input body, in input order [I].
+        // One feature per input body, in input order.
         assert_eq!(produced.len(), 3);
         for (i, feature) in produced.iter().enumerate() {
             assert_eq!(feature.index(), i);
@@ -5046,7 +5044,7 @@ mod tests {
     fn remove_direct_empty_and_null_input() {
         let mut direct = MeshRemoveFeatures::new(DesignMode::Direct);
         let input = direct.create_input(vec![body("a")]).unwrap();
-        // UNCERTAIN-38 (narrowed): modelled as an empty array.
+        // UNCERTAIN.md item 20 (narrowed): modelled as an empty array.
         assert!(direct.add(Some(input)).unwrap().is_empty());
 
         let mut coll = MeshRemoveFeatures::new(DesignMode::Parametric);
@@ -5085,7 +5083,7 @@ mod tests {
         assert_eq!(parameter.name(), "numberOfFaces");
         assert_eq!(parameter.value(), 12.0);
 
-        // An unset input leaves the ModelParameter None (UNCERTAIN-33).
+        // An unset input leaves the ModelParameter None (UNCERTAIN.md item 15).
         let input = coll.create_input(vec![body("a")]).unwrap();
         let feature = coll.add(Some(input)).unwrap().unwrap();
         assert!(feature.number_of_faces().is_none());
