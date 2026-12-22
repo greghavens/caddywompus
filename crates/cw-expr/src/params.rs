@@ -690,6 +690,28 @@ impl ParameterTable {
     /// # Errors
     /// The first failing edit's error; nothing changes.
     pub fn modify(&mut self, edits: &[(ParamId, ParameterEdit)]) -> Result<(), ParameterError> {
+        self.modify_with(edits, false)
+    }
+
+    /// [`ParameterTable::modify`], except that a dependent that no longer evaluates (a
+    /// non-finite result, a unit that no longer fits) keeps its previous value and
+    /// compiled expression instead of failing the batch, as [`ParameterTable::recompute_all`]
+    /// does. The edited parameters themselves must still evaluate.
+    ///
+    /// # Errors
+    /// The first failing edit's error; nothing changes.
+    pub fn modify_keeping_failed_dependents(
+        &mut self,
+        edits: &[(ParamId, ParameterEdit)],
+    ) -> Result<(), ParameterError> {
+        self.modify_with(edits, true)
+    }
+
+    fn modify_with(
+        &mut self,
+        edits: &[(ParamId, ParameterEdit)],
+        keep_failed_dependents: bool,
+    ) -> Result<(), ParameterError> {
         if edits.is_empty() {
             // An empty batch changes no parameter but still runs its one recompute.
             self.recompute_all();
@@ -712,12 +734,12 @@ impl ParameterTable {
             }
         }
         if runs.is_empty() {
-            return self.modify_distinct(edits);
+            return self.modify_distinct(edits, keep_failed_dependents);
         }
         runs.push(&edits[start..]);
         let mut scratch = self.clone();
         for run in runs {
-            scratch.modify_distinct(run)?;
+            scratch.modify_distinct(run, keep_failed_dependents)?;
         }
         *self = scratch;
         Ok(())
@@ -727,6 +749,7 @@ impl ParameterTable {
     fn modify_distinct(
         &mut self,
         edits: &[(ParamId, ParameterEdit)],
+        keep_failed_dependents: bool,
     ) -> Result<(), ParameterError> {
         let n = self.slots.len();
         // 1. New expression texts and the units their bare numbers are read in. `edit_of[id]`
@@ -821,7 +844,7 @@ impl ParameterTable {
                 .as_ref()
                 .ok_or(ParameterError::NotFound)?;
             let edit = edit_of[id as usize];
-            let (v, t, e) = {
+            let result = {
                 let scope = Scope {
                     table: self,
                     values: &values,
@@ -830,8 +853,8 @@ impl ParameterTable {
                 };
                 if edit == NO_EDIT && !p.compiled.has_value_dependent_unit() {
                     // Units cannot have changed: re-evaluate the stored program.
-                    let (v, t) = self.evaluate_into(&p.compiled, p.unit, &scope)?;
-                    (v, t, None)
+                    self.evaluate_into(&p.compiled, p.unit, &scope)
+                        .map(|(v, t)| (v, t, None))
                 } else {
                     let (text, bare) = match edit {
                         NO_EDIT => (p.expression.as_str(), p.bare_unit),
@@ -840,10 +863,18 @@ impl ParameterTable {
                             (t.as_str(), *b)
                         }
                     };
-                    let e = self.compile(&p.name, p.unit, bare, text, &scope)?;
-                    let (v, t) = self.evaluate_into(&e, p.unit, &scope)?;
-                    (v, t, Some(e))
+                    self.compile(&p.name, p.unit, bare, text, &scope)
+                        .and_then(|e| {
+                            self.evaluate_into(&e, p.unit, &scope)
+                                .map(|(v, t)| (v, t, Some(e)))
+                        })
                 }
+            };
+            let (v, t, e) = match result {
+                Ok(r) => r,
+                // A dependent that fails keeps its previous value and program.
+                Err(_) if keep_failed_dependents && edit == NO_EDIT => continue,
+                Err(err) => return Err(err.into()),
             };
             values[id as usize] = v;
             if p.unit == ParameterUnit::Text {
