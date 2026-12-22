@@ -1354,6 +1354,32 @@ impl Drawing {
         })
     }
 
+    /// The paper box a table is drawn in (lower-left and upper-right corners), `None` for a
+    /// table without columns.
+    pub(crate) fn table_box_mm(&self, table: EntityId) -> DrawingResult<Option<(Point2, Point2)>> {
+        let t = self.table(table)?;
+        let p = Painter::new(self);
+        let th = p.text_height();
+        let (title, rows) = self.table_cells(table)?;
+        let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+        if columns == 0 {
+            return Ok(None);
+        }
+        let total_w: f64 = column_widths(&rows, columns, &p.font(), th).iter().sum();
+        let n = rows.len() + usize::from(title.is_some());
+        let total_h = ROW_PITCH * th * n as f64;
+        let (left, top) = match t.corner {
+            TableLocationTypes::TopRight => (t.anchor.x - total_w, t.anchor.y),
+            TableLocationTypes::TopLeft => (t.anchor.x, t.anchor.y),
+            TableLocationTypes::BottomRight => (t.anchor.x - total_w, t.anchor.y + total_h),
+            TableLocationTypes::BottomLeft => (t.anchor.x, t.anchor.y + total_h),
+        };
+        Ok(Some((
+            Point2::new(left, top - total_h),
+            Point2::new(left + total_w, top),
+        )))
+    }
+
     pub(crate) fn render_tables(
         &self,
         sheet: SheetId,
