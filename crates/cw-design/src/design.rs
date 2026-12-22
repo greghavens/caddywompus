@@ -22,7 +22,7 @@ use crate::error::{DesignError, DesignResult, api};
 use crate::events::{DesignEvent, EventBus, SubscriptionId};
 use crate::health::{DefaultCatalog, MessageCatalog, error_or_warning_message};
 use crate::journal::{BulbTarget, Op, ParamEdit, Seed, Transaction, UserParamSource};
-use crate::params::{ParamOwner, ParamStore, is_text, request_error, setter_error};
+use crate::params::{ParamOwner, ParamStore, is_text, request_error};
 use crate::recompute::{
     DEP_GEOMETRY, DefaultComputer, FeatureComputer, compute_all, compute_minimum, would_cycle,
 };
@@ -1974,7 +1974,7 @@ impl Design {
         let mut probe = self.params().clone();
         probe
             .modify(&[(index, edit.clone())])
-            .map_err(|e| setter_error(&e))?;
+            .map_err(|e| request_error(&e))?;
         self.commit(label, true, vec![Op::ModifyParameters(vec![(index, edit)])])?;
         Ok(true)
     }
@@ -1995,15 +1995,18 @@ impl Design {
     }
 
     /// `Parameter.name` setter: unique among all parameters of the design; references
-    /// follow the rename.
+    /// follow the rename. An invalid or duplicate name is skipped: the call returns true
+    /// without an error and the name stays.
     ///
     /// # Errors
-    /// Code 3 for an invalid or duplicate name.
+    /// Code 3 for a stale parameter.
     pub fn set_parameter_name(&mut self, key: ParamKey, name: &str) -> DesignResult<bool> {
         api(|| {
             let i = self.param_index(key)?;
             let mut probe = self.params().clone();
-            probe.rename(i, name).map_err(|e| setter_error(&e))?;
+            if probe.rename(i, name).is_err() {
+                return Ok(true);
+            }
             self.commit(
                 "rename parameter",
                 true,
@@ -2032,8 +2035,9 @@ impl Design {
     /// parameter's unit type; dependents recompute.
     ///
     /// # Errors
-    /// Code 200 for a cyclic reference, 6 for another expression failure, 3 for a stale
-    /// parameter.
+    /// Code 3 for every failure: an expression that does not parse, has the wrong unit,
+    /// refers back to the parameter, or evaluates to a non-finite number, and a stale
+    /// parameter. Nothing changes on failure.
     pub fn set_parameter_expression(
         &mut self,
         key: ParamKey,
@@ -2114,11 +2118,7 @@ impl Design {
     pub fn parameter_unit(&self, key: ParamKey) -> DesignResult<String> {
         api(|| {
             let i = self.param_index(key)?;
-            Ok(self
-                .params()
-                .param(i)
-                .map(|p| p.unit_text().to_owned())
-                .unwrap_or_default())
+            Ok(self.params().unit_text(i).unwrap_or_default())
         })
     }
 
@@ -2309,8 +2309,8 @@ impl Design {
     }
 
     /// `UserParameter.deleteMe` / `ModelParameter.deleteMe`. A user parameter that other
-    /// parameters reference is **not** deleted, yet the call returns true (the documented
-    /// anomaly). A model parameter is deleted only when it is deletable.
+    /// parameters reference is not deleted: the call returns false without an error. A
+    /// model parameter is deleted only when it is deletable.
     ///
     /// # Errors
     /// Code 3 for a model parameter that is not deletable or a stale parameter.
@@ -2323,7 +2323,7 @@ impl Design {
             );
             if !self.param_deletable(i) {
                 if user {
-                    return Ok(true);
+                    return Ok(false);
                 }
                 return Err(DesignError::bad_call("the parameter cannot be deleted"));
             }
