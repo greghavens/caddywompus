@@ -35,7 +35,7 @@ use std::path::Path;
 use cw_c3d::Container;
 use cw_c3d::RECORD_GROUP;
 use cw_c3d::chunk::ChunkCodec;
-use cw_zip::{DosDateTime, WriterOptions};
+use cw_zip::{Clock, DosDateTime, WriterOptions};
 use serde_json::{Value, json};
 
 use crate::Design;
@@ -340,11 +340,15 @@ fn record_groups(meta: &[u8], bulk: &[u8]) -> Result<Vec<(Vec<u8>, ChunkCodec)>>
     Ok(groups)
 }
 
-/// The writer options as a JSON object; the DOS date and time are the raw header words.
+/// The writer options as a JSON object; a fixed clock's DOS date and time are the raw header
+/// words, any other clock is `null` (the system clock when read back).
 fn options_to_json(options: &WriterOptions) -> Value {
+    let modified = match options.clock {
+        Clock::Fixed(t) => json!({ "date": t.date, "time": t.time }),
+        Clock::System | Clock::Custom(_) => Value::Null,
+    };
     json!({
-        "modified": { "date": options.modified.date, "time": options.modified.time },
-        "flags": options.flags,
+        "modified": modified,
         "directory_mode": options.directory_mode,
         "file_mode": options.file_mode,
     })
@@ -377,11 +381,14 @@ fn writer_options_from_json(value: &Value) -> Result<WriterOptions> {
         })
     };
     Ok(WriterOptions {
-        modified: DosDateTime::from_raw(
-            word16(&["modified", "date"])?,
-            word16(&["modified", "time"])?,
-        ),
-        flags: word16(&["flags"])?,
+        clock: if value.get("modified").is_some_and(Value::is_null) {
+            Clock::System
+        } else {
+            Clock::Fixed(DosDateTime::from_raw(
+                word16(&["modified", "date"])?,
+                word16(&["modified", "time"])?,
+            ))
+        },
         directory_mode: word32(&["directory_mode"])?,
         file_mode: word32(&["file_mode"])?,
     })
