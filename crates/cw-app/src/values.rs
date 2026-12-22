@@ -447,7 +447,7 @@ pub struct ObjectCollection<T> {
     read_only: bool,
 }
 
-impl<T> Default for ObjectCollection<T> {
+impl<T: PartialEq + Clone> Default for ObjectCollection<T> {
     fn default() -> Self {
         Self::create()
     }
