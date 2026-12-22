@@ -119,16 +119,16 @@ internally is unverified.
 
 ## U-SOL-5 — Offset phase
 
-**Unknown:** the offset-discovery branch that binds the sketch to an offset
-solver, and the dimension-scene updates around it. The `(1,0,1)` triple itself
-is confirmed in both solve paths under the legacy-offset gate (the
-multi-constraint path can reach it on failure after entering), which this crate
-does not model.
+**Resolved (2026-12-21):** the `(1,0,1)` triple is produced only behind the
+legacy-offset gate: `solveWithOffsets` (1800292e0) checks `hasLegacyOffsets`
+(36227/36422) before binding the offset solver
+(`OffsetAssociation::offsetConstraint`, 36769), and the offset triple is set
+via `updateSolveStatus(true,false,true)` (36717). The crate has no legacy
+offsets and no offset solver, so no modelled path can produce `(1,0,1)`.
 **Modelled:** the triple is defined for parity with the observed shape, but no
-solve path in this crate produces it (there is no offset solver here); every
-modelled path ends at `(0,0,0)`, success or failure, and records its local
-transition sequence separately.
-**Pins:** `pin_offset_phase_never_produced_by_modelled_paths`
+solve path in this crate produces it; every modelled path ends at `(0,0,0)`,
+success or failure, and records its local transition sequence separately.
+**Pins:** `pin_offset_phase_never_produced_by_modelled_paths` (active).
 
 ## U-SOL-8 — Version string
 
