@@ -4,8 +4,7 @@
 //!   the phase transitions and the abort behaviour observed in the bridge replay;
 //! - the assembly-side [`VCSInterface`]: one system per assembly solve, null-system guards
 //!   and the min-movement solve call the crate's wrapper forwards (option 0, redundancy
-//!   check on, disturbance tolerance 0.0002, restore on — the crate's wrapper defaults;
-//!   native routing: registry §11).
+//!   check on, disturbance tolerance 0.0002, restore on — the crate's wrapper defaults).
 //!
 //! Convergence details behind the solve status triple are internal to the solver library;
 //! the observable phase transitions and return values are modelled here and the unknowns
@@ -16,20 +15,16 @@ use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, Vc
 
 /// The sketch solve status triple: `(started, entered, offset)`.
 ///
-/// Observable phase values (one status bit per triple position; native
-/// bit values: private registry §11): `(1,0,0)` solve entry / abort reset,
-/// `(1,1,0)` the entered transition, `(1,0,1)` the observed offset phase, `(0,0,0)` CLEAN —
-/// every exit ends at CLEAN, success or failure. The recorded transition
-/// orderings per entry, the write timing of the entered transition relative
-/// to the native solve, the offset-branch and gate assignments and the
-/// abort-site structure: registry §11 (UNCERTAIN U-SOL-1/U-SOL-5 for the
-/// rollback and graph effects).
+/// Observable phase values (one status bit per triple position): `(1,0,0)` solve entry /
+/// abort reset, `(1,1,0)` the entered transition, `(1,0,1)` the observed offset phase,
+/// `(0,0,0)` CLEAN — every exit ends at CLEAN, success or failure (UNCERTAIN
+/// U-SOL-1/U-SOL-5 for the rollback and graph effects).
 ///
 /// The crate's modelled traces (what `solve_transitions` records here):
 /// - single-constraint `solve`: `(1,0,0)` entry, `(0,0,0)` terminus — no
 ///   entered step; a failed solve re-sets the status `(1,0,0)` and resets the
 ///   derived constraint statuses before the terminus.
-/// - `solveWithMultiCons`: `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)`
+/// - [`SketchConstraintSolver::solve_with_multi_cons`]: `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)`
 ///   terminus; failures end at CLEAN with no status re-set.
 ///
 /// This crate has no legacy-offset concept, so `(1,0,1)` is never produced by the modelled
@@ -71,10 +66,9 @@ impl SolvePhase {
     };
 }
 
-/// Error codes reported through `errorCode` after a failed solve. UNCERTAIN (U-SOL-3): the
-/// native error-code container: registry §11; its code strings
-/// are not verified against the crate's — the observable failure classes are modelled here
-/// as crate-assigned codes, native parity unverified.
+/// Error codes reported through [`SketchConstraintSolver::error_code`] after a failed solve.
+/// UNCERTAIN (U-SOL-3): the observable failure classes are modelled here as crate-assigned
+/// codes; parity with the reference codes is unverified.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolveErrorCode {
     /// No error.
@@ -93,7 +87,7 @@ pub enum SolveErrorCode {
 }
 
 impl SolveErrorCode {
-    /// The numeric code reported by `errorCode`.
+    /// The numeric code reported by [`SketchConstraintSolver::error_code`].
     #[must_use]
     pub fn as_i32(self) -> i32 {
         match self {
@@ -107,10 +101,8 @@ impl SolveErrorCode {
     }
 
     /// String key of the observable failure class (F8: the crate's `error_key` accessor
-    /// returns this string, mirroring the native diagnostic accessor's string return —
-    /// qualified native spelling: registry §11; the native key strings are unverified —
-    /// the native error-code container's location, U-SOL-3: registry §11 — so the keys
-    /// are the crate-assigned class names, native parity unverified).
+    /// returns this string; the keys are the crate-assigned class names, and parity with
+    /// the reference keys is unverified, U-SOL-3).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -190,7 +182,7 @@ impl SketchConstraintSolver {
         &self.transitions
     }
 
-    /// `errorCode`: 0 on success, non-zero after a failed solve. The numeric protocol
+    /// The error code: 0 on success, non-zero after a failed solve. The numeric protocol
     /// view; the typed class is [`SketchConstraintSolver::error`].
     #[must_use]
     pub fn error_code(&self) -> i32 {
@@ -205,22 +197,20 @@ impl SketchConstraintSolver {
         self.error_code
     }
 
-    /// `errorMessage`: the failure text (empty on success).
+    /// The failure text (empty on success).
     #[must_use]
     pub fn error_message(&self) -> &str {
         &self.error_message
     }
 
     /// The single-constraint solve path: status triple `(1,0,0)` on entry, then the solve
-    /// (the crate's execution order; native phase ordering: registry §11).
+    /// (the crate's execution order).
     /// On failure the crate's recorded abort outcome re-sets the status `(1,0,0)` and
     /// resets the derived constraint statuses; every exit ends at `(0,0,0)` and returns
-    /// the outcome with the error code and message (the native abort-site structure:
-    /// registry §11). The moved poses are not rolled back here —
-    /// the bodies stay at the VCS layer (the native rollback placement: registry §11),
-    /// and the multi-constraint entry reports failure by returning `false` and
-    /// exposing the recorded error code and message through its accessors (the
-    /// native failure route: registry §11; UNCERTAIN U-SOL-1).
+    /// the outcome with the error code and message. The moved poses are not rolled back
+    /// here — the bodies stay at the system layer, and the multi-constraint entry reports
+    /// failure by returning `false` and exposing the recorded error code and message
+    /// through its accessors (UNCERTAIN U-SOL-1).
     pub fn solve(&mut self) -> bool {
         self.transitions.clear();
         self.set_phase(SolvePhase::ENTRY);
@@ -233,8 +223,8 @@ impl SketchConstraintSolver {
             }
             Err(e) => {
                 // Crate abort outcome: the recorded phase re-set to (1,0,0) and the
-                // derived constraint statuses reset (modelled here; the native abort
-                // sites: registry §11). The crate has no graph; the observable derived
+                // derived constraint statuses reset (modelled here). The crate has no
+                // graph; the observable derived
                 // state is the constraint status, which is reset here.
                 self.set_phase(SolvePhase::ENTRY);
                 self.reset_handle_statuses();
@@ -248,15 +238,13 @@ impl SketchConstraintSolver {
     }
 
     /// The constraint overload of the solve path: the crate's recorded trace for
-    /// this entry is `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)` (the native
-    /// write placement of the entered transition relative to the solve: registry §11).
-    /// Unlike the single-constraint path there is no abort-boundary re-set on this path
-    /// (the reference's abort sites: registry §11), and
-    /// every exit of this entry — success or failure — ends at the `(0,0,0)` phase with
-    /// the outcome returned. The entry takes the constraint set it operates on
-    /// (the crate models the set as the handle slice `cons: &[usize]`; the native
-    /// signature: registry §11) and fails closed on an unknown id —
-    /// the crate's handle-validation convention — before the solve. The VCS-level
+    /// this entry is `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)`.
+    /// Unlike the single-constraint path there is no abort-boundary re-set on this path,
+    /// and every exit of this entry — success or failure — ends at the `(0,0,0)` phase
+    /// with the outcome returned. The entry takes the constraint set it operates on
+    /// (the crate models the set as the handle slice `cons: &[usize]`) and fails closed on
+    /// an unknown id — the crate's handle-validation convention — before the solve. The
+    /// system-level
     /// effect of a non-empty set on the solved subset is unverified (U-SOL-1):
     /// the modelled solve covers the whole system.
     pub fn solve_with_multi_cons(&mut self, cons: &[usize]) -> bool {
@@ -264,8 +252,7 @@ impl SketchConstraintSolver {
         self.set_phase(SolvePhase::ENTRY);
         self.set_phase(SolvePhase::ENTERED);
         // The modelled iteration of the handle slice happens after the entered
-        // phase: an unknown handle fails the entry before the solve (the native
-        // iteration evidence: registry §11).
+        // phase: an unknown handle fails the entry before the solve.
         if let Some(missing) = cons.iter().find(|id| self.system.handle(**id).is_none()) {
             self.set_phase(SolvePhase::CLEAN);
             self.error_code = SolveErrorCode::InvalidHandle;
@@ -294,14 +281,14 @@ impl SketchConstraintSolver {
     }
 
     /// Reset every constraint handle status to `Unsolved` (the crate's recorded abort
-    /// outcome resets the derived statuses — the abort boundary: registry §11).
+    /// outcome resets the derived statuses at the abort boundary).
     fn reset_handle_statuses(&mut self) {
         for h in self.system.constraint_handles_mut() {
             h.status = ConStatus::Unsolved;
         }
     }
 
-    /// `drag`: drags a body to the target pose while the rest of the system follows.
+    /// Drags a body to the target pose while the rest of the system follows.
     /// The code and the message are always updated together (F8: the drag path used to
     /// update the code and leave the message stale).
     pub fn drag(&mut self, body: usize, target: (f64, f64, f64)) -> bool {
@@ -318,21 +305,22 @@ impl SketchConstraintSolver {
         self.error_code == SolveErrorCode::Ok
     }
 
-    /// String-valued diagnostic: the key of the observable failure class (F8 — the
-    /// `errorCode` accessor returns a string; keys are crate-assigned, U-SOL-3).
+    /// String-valued diagnostic: the key of the observable failure class (F8 — a
+    /// string-returning error accessor; keys are crate-assigned, U-SOL-3).
     #[must_use]
     pub fn error_key(&self) -> &'static str {
         self.error_code.as_str()
     }
 
-    /// `checkFullyConstrained`. A numerical (non-finite) Jacobian cannot certify full
+    /// Whether the whole system is fully constrained. A numerical (non-finite) Jacobian
+    /// cannot certify full
     /// constraint, so the conservative answer is `false`.
     #[must_use]
     pub fn check_fully_constrained(&self) -> bool {
         self.system.is_fully_constrained().unwrap_or(false)
     }
 
-    /// `checkFullyConstrainedLight`: the rank-wise status variant. A numerical
+    /// The light fully-constrained check: the rank-wise status variant. A numerical
     /// (non-finite) Jacobian cannot certify constraint, so the conservative answer
     /// is `false`.
     #[must_use]
@@ -343,8 +331,8 @@ impl SketchConstraintSolver {
             .unwrap_or(false)
     }
 
-    /// `checkFullyConstrainedLight` with an explicit exclusion set of constraint handle
-    /// ids (F7; the native parameter's spelling: registry §11). Excluded constraints are
+    /// The light fully-constrained check with an explicit exclusion set of constraint
+    /// handle ids (F7). Excluded constraints are
     /// dropped BEFORE
     /// the Jacobian is formed, so they contribute no rows.
     #[must_use]
@@ -355,72 +343,73 @@ impl SketchConstraintSolver {
             .unwrap_or(false)
     }
 
-    /// `isConstraintMet`.
+    /// Whether every active constraint is met.
     #[must_use]
     pub fn is_constraint_met(&self) -> bool {
         self.system.is_constraint_met()
     }
 
-    /// `failedConstraints`.
+    /// The constraints that failed the last solve.
     #[must_use]
     pub fn failed_constraints(&self) -> Vec<ConHandle> {
         self.system.failed_constraints()
     }
 
-    /// `getChangedGeometries`.
+    /// The bodies the last solve moved.
     #[must_use]
     pub fn changed_geometries(&self) -> &[usize] {
         self.system.changed_geometries()
     }
 
-    /// `vcsSolveChangedAnyGeometry`.
+    /// Whether the last solve moved any body.
     #[must_use]
     pub fn solve_changed_any_geometry(&self) -> bool {
         self.system.solve_changed_any_geometry()
     }
 
-    /// `use2DVCS`: this crate models the 2D system only, so always true.
+    /// Whether the 2D system is in use: this crate models the 2D system only, so always
+    /// true.
     #[must_use]
     pub fn use_2d_vcs(&self) -> bool {
         true
     }
 
-    /// `isLeafGeometrySet`: true when no constraint touches any body.
+    /// True when no constraint touches any body.
     #[must_use]
     pub fn is_leaf_geometry_set(&self) -> bool {
         self.system.leaf_bodies().is_empty()
     }
 
-    /// `autoConstraining`.
+    /// The system's auto-constraining flag.
     #[must_use]
     pub fn auto_constraining(&self) -> bool {
         self.system.auto_constraining()
     }
 
-    /// `needCheckOverconstraint`.
+    /// The system's over-constraint check flag.
     #[must_use]
     pub fn need_check_overconstraint(&self) -> bool {
         self.system.need_check_overconstraint()
     }
 
-    /// `setInterruptTestFlag`.
+    /// Sets the system's interrupt-test flag.
     pub fn set_interrupt_test_flag(&mut self, value: bool) {
         self.system.set_interrupt_tester(value);
     }
 
-    /// `hasInterruptTester`.
+    /// Whether an interrupt tester is set.
     #[must_use]
     pub fn has_interrupt_tester(&self) -> bool {
         self.system.has_interrupt_tester()
     }
 
-    /// `birthday`.
+    /// The system's creation instant.
     #[must_use]
     pub fn birthday(&self) -> Option<std::time::SystemTime> {
         self.system.birthday()
     }
 
-    /// `fillupIds`.
+    /// Assigns ids to bodies that lack one.
     pub fn fillup_ids(&mut self) {
         self.system.fillup_ids();
     }
@@ -435,7 +424,7 @@ pub struct VCSInterface {
 }
 
 impl VCSInterface {
-    /// `make`: a fresh system.
+    /// A wrapper over a fresh system.
     #[must_use]
     pub fn make() -> Self {
         Self {
@@ -443,19 +432,19 @@ impl VCSInterface {
         }
     }
 
-    /// `destroy`: drops the system; later calls take the null path.
+    /// Drops the system; later calls take the null path.
     pub fn destroy(&mut self) {
         self.system = None;
     }
 
-    /// `clear`: empties the system in place (the system handle stays valid).
+    /// Empties the system in place (the system handle stays valid).
     pub fn clear(&mut self) {
         if let Some(s) = &mut self.system {
             *s = VcssSystem::new();
         }
     }
 
-    /// `vcsSystem`.
+    /// The system, or None when it is null.
     #[must_use]
     pub fn vcs_system(&self) -> Option<&VcssSystem> {
         self.system.as_ref()
@@ -466,7 +455,7 @@ impl VCSInterface {
         self.system.as_mut()
     }
 
-    /// `createRBody`: None when the system is null.
+    /// Adds a rigid body. None when the system is null.
     pub fn create_rbody(&mut self, body: RigidBody) -> Option<usize> {
         self.system.as_mut().map(|s| s.add_body(body))
     }
@@ -477,25 +466,23 @@ impl VCSInterface {
         self.system.as_mut().map(|s| s.solve())
     }
 
-    /// `solve1Body`. None when the system is null.
+    /// Solves for one body. None when the system is null.
     pub fn solve1body(&mut self, body: usize) -> Option<Result<SolveReport, VcssError>> {
         self.system.as_mut().map(|s| s.solve1body(body))
     }
 
     /// The min-movement solve slot: the crate's wrapper defaults are option 0,
-    /// redundancy check on, disturbance tolerance 0.0002 and restore on (the assembly
-    /// wrapper's native argument list: registry §11). The slot call's argument shape (registry §11). The
-    /// replay returns true unconditionally (status-check mechanics: registry §11); the wrapper
-    /// returns false only when the system is null.
+    /// redundancy check on, disturbance tolerance 0.0002 and restore on. The replay
+    /// returns true unconditionally; the wrapper returns false only when the system is
+    /// null.
     pub fn min_movement_solve(&mut self) -> bool {
-        // The crate's assembly-side wrapper defaults (F9; native argument list: registry §11).
+        // The crate's assembly-side wrapper defaults (F9).
         self.min_movement_solve_with(&[], &[], true, &[], 0.0002, true)
     }
 
     /// Carries the six Rust inputs through both entries (F9: the bridge used to
     /// hardcode them with no way to carry the inputs). The replay returns true
-    /// unconditionally (status-check mechanics: registry §11); false only when the system is
-    /// null.
+    /// unconditionally; false only when the system is null.
     #[allow(clippy::too_many_arguments)]
     pub fn min_movement_solve_with(
         &mut self,
@@ -519,11 +506,10 @@ impl VCSInterface {
         }
     }
 
-    /// `minMovementSolveForEqualCons`: the equal-constraint replay entry, forwarding
-    /// the six Rust inputs (P-F9: the bridge used to forward only the ordinary variant,
-    /// so the test claiming both entries exercised one). The replay returns true
-    /// unconditionally (status-check mechanics: registry §11); false only when the system is
-    /// null.
+    /// The equal-constraint replay entry, forwarding the six Rust inputs (P-F9: the
+    /// bridge used to forward only the ordinary variant, so the test claiming both
+    /// entries exercised one). The replay returns true unconditionally; false only when
+    /// the system is null.
     #[allow(clippy::too_many_arguments)]
     pub fn min_movement_solve_for_equal_cons_with(
         &mut self,
@@ -547,7 +533,7 @@ impl VCSInterface {
         }
     }
 
-    /// `drag`. None when the system is null.
+    /// Drags a body. None when the system is null.
     pub fn drag(
         &mut self,
         body: usize,
@@ -556,7 +542,7 @@ impl VCSInterface {
         self.system.as_mut().map(|s| s.drag(body, target))
     }
 
-    /// `prioritizedDrag`. None when the system is null.
+    /// Prioritized drag of a body. None when the system is null.
     pub fn prioritized_drag(
         &mut self,
         body: usize,
@@ -567,13 +553,13 @@ impl VCSInterface {
             .map(|s| s.prioritized_drag(body, target))
     }
 
-    /// `formRigidSet`. None when the system is null.
+    /// The rigid sets of the system. None when the system is null.
     #[must_use]
     pub fn form_rigid_set(&self) -> Option<Vec<Vec<usize>>> {
         self.system.as_ref().map(|s| s.form_rigid_set())
     }
 
-    /// `bodyConstrainedStatusAnalysis`. None when the system is null; `Err` when the
+    /// Per-body constrained-status analysis. None when the system is null; `Err` when the
     /// rank computation hits a non-finite Jacobian (never a silent status).
     #[must_use]
     pub fn body_constrained_status_analysis(
@@ -585,7 +571,7 @@ impl VCSInterface {
             .map(|s| s.body_constrained_status_analysis(light))
     }
 
-    /// `deleteConstraint`. None when the system is null.
+    /// Deletes a constraint. None when the system is null.
     pub fn delete_constraint(&mut self, handle: usize) -> Option<Result<(), VcssError>> {
         self.system.as_mut().map(|s| s.delete_constraint(handle))
     }
@@ -632,8 +618,8 @@ mod tests {
     fn failed_solve_ends_at_clean_with_error_recorded() {
         // A negative distance cannot be met. The crate's recorded failure sequence:
         // the phase re-set (1,0,0) and the derived constraint statuses reset, with
-        // the bodies kept in place (native failure-path details are in registry
-        // §11); every exit ends at (0,0,0) — the final observable phase is CLEAN
+        // the bodies kept in place; every exit ends at (0,0,0) — the final observable
+        // phase is CLEAN
         // after a failed solve too.
         let mut s = solver_with_distance(-5.0);
         assert!(!s.solve());
@@ -662,9 +648,8 @@ mod tests {
     #[test]
     fn constraint_overload_has_its_own_entered_transition() {
         // F5: the multi-constraint path has its own recorded phase sequence — entry,
-        // entered, then the (0,0,0) terminus — with no abort-boundary re-set
-        // (the reference's abort sites: registry §11), and every exit of this
-        // entry ends at the (0,0,0) phase.
+        // entered, then the (0,0,0) terminus — with no abort-boundary re-set, and
+        // every exit of this entry ends at the (0,0,0) phase.
         let mut s = solver_with_distance(10.0);
         assert!(s.solve_with_multi_cons(&[]));
         assert_eq!(
@@ -675,8 +660,8 @@ mod tests {
 
         let mut bad = solver_with_distance(-5.0);
         assert!(!bad.solve_with_multi_cons(&[]));
-        // No abort-boundary re-set on this path (abort-site presence: registry §11):
-        // the recorded sequence stays entry → entered → (0,0,0).
+        // No abort-boundary re-set on this path: the recorded sequence stays
+        // entry → entered → (0,0,0).
         assert_eq!(
             bad.solve_transitions(),
             &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
@@ -786,7 +771,7 @@ mod tests {
                 dir: Local::pt(1.0, 0.0),
             })
             .unwrap();
-        // Even an unsatisfiable system returns true (status-check mechanics: registry §11).
+        // Even an unsatisfiable system returns true.
         assert!(i.min_movement_solve());
     }
 }
