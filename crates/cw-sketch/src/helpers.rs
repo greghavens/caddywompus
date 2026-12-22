@@ -46,16 +46,11 @@ impl Sketch {
     }
 
     /// §6.3 `modelToSketchSpace(Point3D modelCoordinate)`: a model-space point in sketch
-    /// space, through the placement's inverse. cw-math's `Matrix4::inverse` rejects a
-    /// singular placement; the crate fails with [`SketchError::InvalidGeometry`] in that
-    /// case. A placement built by [`Sketch::new`] is a frame, so this is a robustness path
-    /// rather than a modelled Fusion failure.
-    pub fn model_to_sketch_space(&self, p: Point3) -> Result<Point3, SketchError> {
-        let inverse = self
-            .placement()
-            .inverse()
-            .map_err(|_| SketchError::InvalidGeometry("sketch_placement_not_invertible"))?;
-        Ok(inverse.transform_point(p))
+    /// space, through the placement's inverse. Matrix inversion never fails, so neither does
+    /// this; a singular placement yields non-finite coordinates.
+    #[must_use]
+    pub fn model_to_sketch_space(&self, p: Point3) -> Point3 {
+        self.placement().inverse().transform_point(p)
     }
 
     // ------------------------------------------------------------------
@@ -307,7 +302,7 @@ mod tests {
             model.distance_to(Point3::new(11.0, 0.0, 0.0)) < 1e-12,
             "{model:?}"
         );
-        let back = s.model_to_sketch_space(model).expect("invertible");
+        let back = s.model_to_sketch_space(model);
         assert!(back.distance_to(Point3::new(1.0, 0.0, 0.0)) < 1e-12);
     }
 
@@ -326,7 +321,7 @@ mod tests {
         assert!(a.distance_to(Point3::new(0.0, 2.0, 5.0)) < 1e-12, "{a:?}");
         let b = s.sketch_to_model_space(Point3::new(0.0, 1.0, 0.0));
         assert!(b.distance_to(Point3::new(-1.0, 0.0, 5.0)) < 1e-12, "{b:?}");
-        let back = s.model_to_sketch_space(a).expect("invertible");
+        let back = s.model_to_sketch_space(a);
         assert!(back.distance_to(Point3::new(2.0, 0.0, 0.0)) < 1e-12);
         // The world mapping agrees.
         assert_eq!(s.world_point(Point3::new(2.0, 0.0, 0.0)), a);
@@ -337,7 +332,7 @@ mod tests {
         let s = sketch_at(Matrix4::IDENTITY);
         let p = Point3::new(1.0, 2.0, 3.0);
         assert_eq!(s.sketch_to_model_space(p), p);
-        assert_eq!(s.model_to_sketch_space(p).expect("identity invertible"), p);
+        assert_eq!(s.model_to_sketch_space(p), p);
     }
 
     // §6.4 project/project2/include ------------------------------------------
