@@ -3,7 +3,7 @@
 //! Settled behavior reproduced:
 //!
 //! - the file is read with a zip reader and a model reader (a read failure
-//!   fails the whole import — code 2 here; registry C3);
+//!   fails the whole import — code 2 here);
 //! - the **build items** are walked in document order; each item contributes
 //!   its results in iterator order, so the bodies are one per mesh leaf in
 //!   build-item document order (settled 2026-12-21 against the settled walk);
@@ -13,31 +13,27 @@
 //! - a mesh object with **no triangles adds nothing**;
 //! - a components object is expanded through a recursive helper that carries
 //!   the accumulated transform; at each mesh leaf the same unit scale is
-//!   applied (registry C5);
+//!   applied;
 //! - the `units` argument of `MeshBodies.add` is **not used** on this path;
 //! - a reference to a missing object (build item or component) fails the
-//!   whole import (registry C3; code 2 here).
+//!   whole import (code 2 here).
 //!
 //! Unit table (settled [N]): unit 0 (micrometre) ×0.1 mm, 1
 //! (millimetre) ×1 mm, 2 (centimetre) ×10 mm, 3 (inch) ×25.4 mm, 4 (foot)
 //! ×304.8 mm, 5 (metre) ×1000 mm, each then multiplied by 0.1 to give cm.
 //! The 0.1, 25.4 and 304.8 constants (and the final 0.1 factor) are not
 //! exact binary values (1, 10 and 1000 are exact), so even millimetre files
-//! are scaled by 0.10000000149011612 rather than exactly 0.1 (the native
-//! table's construction is recorded at registry C2).
+//! are scaled by 0.10000000149011612 rather than exactly 0.1.
 //! **The micrometre entry is 0.1 mm, not 0.001 mm**, so micrometre files
 //! come in 100 times too large [N; confirm with a fixture].
 //!
-//! Composition (settled 2026-12-21; registry C4/C6): a component child
+//! Composition (settled 2026-12-21): a component child
 //! composes as `accumulated * child-local`, and the unit scale is composed
-//! onto each mesh leaf's transform (the native composition order is recorded
-//! in the registry) — so
+//! onto each mesh leaf's transform — so
 //! build-item translations are scaled with the unit. Scaling the composed
 //! coordinates here is the equivalent. Repeated instances of one resource
-//! each contribute their own body; a cyclic component reference's native
-//! handling is recorded at registry C5, so the depth guard below is a deliberate
-//! robustness divergence. The settled native walk internals are recorded in
-//! the registry (C1-C6).
+//! each contribute their own body; the depth guard below against a cyclic
+//! component reference is a deliberate robustness divergence.
 
 use cw_zip::ZipArchive;
 use xml::attribute::OwnedAttribute;
@@ -47,20 +43,19 @@ use crate::MeshError;
 use crate::body::MeshBody;
 use crate::mesh_data::{PolygonFace, PolygonMesh};
 
-/// The settled unit table (§7.1 step 8): millimetres per file unit. The
-/// native table's storage precision and widening are recorded at
-/// registry C2 (this table is bit-identical to the native builder's).
+/// The settled unit table (§7.1 step 8): millimetres per file unit
+/// (bit-identical to Fusion's table).
 ///
 /// **Quirk**: the micrometre entry is 0.1 mm, not the correct 0.001 mm — that
-/// is the native value — so micrometre files come in 100 times too large [N].
+/// is Fusion's value — so micrometre files come in 100 times too large [N].
 const UNIT_MM: [f32; 6] = [0.1, 1.0, 10.0, 25.4, 304.8, 1000.0];
 
 /// The final ×0.1 factor (mm → cm), single-precision widened to double:
 /// 0.10000000149011612.
 const MM_TO_CM: f64 = 0.1f32 as f64;
 
-/// The 3MF core namespace (elements are matched by local name; the settled
-/// native reader does not namespace-check either).
+/// The 3MF core namespace (elements are matched by local name; Fusion's
+/// reader does not namespace-check either).
 const MODEL_PART: &str = "3D/3dmodel.model";
 
 /// One parsed `<object>` resource.
@@ -93,7 +88,7 @@ struct BuildItem {
 /// part, or invalid XML (the settled error texts are UNCERTAIN-01).
 pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
     // The file is read with a model and reader; a read failure fails the
-    // import (registry C3).
+    // import.
     let archive = ZipArchive::new(bytes)
         .map_err(|e| MeshError::internal(format!("3mf: cannot open package: {e}")))?;
     let model = find_model_part(&archive)?;
@@ -106,14 +101,14 @@ pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
     let doc = parse_model(text)?;
 
     // Walk the build items; each item contributes its results in document
-    // order (settled 2026-12-21 — registry C3).
+    // order (settled 2026-12-21).
     let unit_mm = f64::from(UNIT_MM[doc.unit]);
     let cm_per_unit = unit_mm * MM_TO_CM;
     let mut bodies = Vec::new();
     for item in &doc.build {
         let Some(object) = doc.object(item.object_id) else {
-            // Settled (2026-12-21): the native walk fails the whole import
-            // when a build item's object lookup is null (registry C3).
+            // Settled (2026-12-21): Fusion fails the whole import
+            // when a build item's object lookup is null.
             return Err(MeshError::internal(format!(
                 "3mf: build item references missing object {}",
                 item.object_id
@@ -334,7 +329,7 @@ fn parse_transform(text: &str) -> Option<cw_math::Matrix4> {
 
 /// Composes two transforms: `parent` after `local` (the local transform applies
 /// first, then the parent places the result). Settled (2026-12-21): this is
-/// the native order (registry C4).
+/// Fusion's order.
 fn compose(parent: &cw_math::Matrix4, local: &cw_math::Matrix4) -> cw_math::Matrix4 {
     let mut out = cw_math::Matrix4::IDENTITY;
     for r in 0..4 {
@@ -353,10 +348,10 @@ fn compose(parent: &cw_math::Matrix4, local: &cw_math::Matrix4) -> cw_math::Matr
 ///
 /// A mesh object with no triangles adds nothing. A components object is
 /// expanded through the recursive helper carrying the accumulated transform
-/// (the settled per-item routine — registry C5); at each mesh leaf the same
+/// (the settled per-item routine); at each mesh leaf the same
 /// unit scale is applied. The `depth` guard breaks cyclic component references
-/// — a deliberate divergence: the settled counterpart's cycle handling is
-/// recorded at registry C5.
+/// — a deliberate divergence: Fusion's cycle handling is
+/// not reproduced.
 fn emit_leaves(
     object: &ObjectResource,
     accumulated: &cw_math::Matrix4,
@@ -372,7 +367,7 @@ fn emit_leaves(
         for (child_id, transform) in &object.components {
             let Some(child) = objects.get(*child_id as usize).and_then(|o| o.as_ref()) else {
                 // Settled (2026-12-21): a null component reference fails the
-                // native walk — the import fails (registry C3).
+                // walk — the import fails.
                 return Err(MeshError::internal(format!(
                     "3mf: component references missing object {child_id}"
                 )));
@@ -619,7 +614,7 @@ mod tests {
 </model>"#;
         let bodies = read(&make_3mf(model)).expect("read");
         let nodes = bodies[0].mesh().node_coordinates_as_double();
-        // 1000 µm should be 0.1 cm; the native table gives 1000 × 0.1 mm × 0.1
+        // 1000 µm should be 0.1 cm; Fusion's table gives 1000 × 0.1 mm × 0.1
         // = 10 cm — 100 times too large.
         assert!((nodes[1][0] - 10.0).abs() < 1e-6);
     }
@@ -663,7 +658,7 @@ mod tests {
 
     /// Settled (2026-12-21): a reference to a missing object — from a build
     /// item or from a component — fails the whole import with code 2 (the
-    /// settled disposition — registry C3).
+    /// settled disposition).
     #[test]
     fn missing_object_reference_fails_import() {
         let model = r#"<?xml version="1.0" encoding="UTF-8"?>
