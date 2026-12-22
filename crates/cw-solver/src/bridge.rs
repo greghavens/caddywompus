@@ -69,9 +69,9 @@ impl SolvePhase {
 }
 
 /// Error codes reported through `errorCode` after a failed solve. UNCERTAIN (U-SOL-3): the
-/// native error-code container lives outside the solver library (component: registry §11)
-/// and its code strings are not verified against the crate's — the observable failure
-/// classes are modelled here as crate-assigned codes, native parity unverified.
+/// native error-code container's location and component: registry §11; its code strings
+/// are not verified against the crate's — the observable failure classes are modelled here
+/// as crate-assigned codes, native parity unverified.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolveErrorCode {
     /// No error.
@@ -103,9 +103,10 @@ impl SolveErrorCode {
         }
     }
 
-    /// String key of the observable failure class (F8: `NaSketch10::errorCode` returns a
-    /// string; the native key strings are unverified — the native error-code container
-    /// lives outside the solver library, U-SOL-3; component: registry §11 — so the keys
+    /// String key of the observable failure class (F8: the crate's `error_key` accessor
+    /// returns this string, mirroring the native diagnostic accessor's string return —
+    /// qualified native spelling: registry §11; the native key strings are unverified —
+    /// the native error-code container's location, U-SOL-3: registry §11 — so the keys
     /// are the crate-assigned class names, native parity unverified).
     #[must_use]
     pub fn as_str(self) -> &'static str {

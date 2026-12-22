@@ -51,10 +51,10 @@ whole system. Both entry points clear and record their transition sequence
 
 **Checked 2026-12-21 — iteration cap (stands):** the cap of 100 is not
 attributable to the constraint Newton loop. The candidate native iteration
-loops found in the solver library were examined and classified as
-non-Newton (loop identities, the exact bound each carries, and
-classifications: registry §11); none is confirmed as the main constraint
-Newton loop. The cap stays a crate convention.
+loops found in the solver library were examined and classified (loop
+identities, the exact bound each carries, and classifications: registry §11);
+none is confirmed as the main constraint Newton loop. The cap stays a crate
+convention.
 **Checked 2026-12-21 — status analysis / dependency ordering (stands):** no
 new evidence this wave for the full `bodyConstrainedStatusAnalysis` variant or
 the parametric dependency ordering.
@@ -92,24 +92,25 @@ function names and the field offset: registry §11) and on the min-movement repl
 journaling convention; the wire format / binary serialization of the typed
 records remains unverified (P-F8).
 **Checked 2026-12-21 — status enum (revised on review):** the status
-formatter is a 21-case switch over the status enum, with a fixed
-fallback string for values without a case (native case labels, numeric
-ranges, the unenumerated case and the fallback string: registry §11). The
+formatter is a case switch over the status enum, with a fixed
+fallback string for values without a case (the exact case count, native case
+labels, numeric ranges, the unenumerated case and the fallback string:
+registry §11). The
 same type is the return type of the
 constraint-handle status getter AND the argument
 type of the transcript-manager status logger (vtable index: registry §11),
 so the earlier "per-constraint vs system-level" framing was a false
 choice: one shared status enum feeds both the per-constraint getter and the
-transcript logger. The crate's four states are a projection of the 21-state
-native enum; the full enum stays unverified against crate behaviour, and the
+transcript logger. The crate's four states are a projection of the native
+enum; the full enum stays unverified against crate behaviour, and the
 pin below remains ignored.
 **Checked 2026-12-21 — DOF-mode encoding (stands):** the four DOF entry points
 are verified as separate replay calls (above), but the exact DOF-mode encoding
 behind `setDOFMode` is not captured; the accumulate-removals model is a crate
 convention consistent with separate per-DOF-kind calls.
-**Checked 2026-12-21 — error codes (stands):** the native error-code
-container lives outside the solver library (component: registry §11); the
-crate's 0–4 code strings are not verified against it.
+**Checked 2026-12-21 — error codes (stands):** the crate's 0–4 code
+strings are crate-assigned and not verified against the native error-code
+container (its location and component: registry §11).
 **Unknown (stands):** the preference enum behind `setSolvePreference`; the
 wire format / binary serialization of the typed transcript records (P-F8: how
 VCS serializes a replay record is not verified).
@@ -180,16 +181,15 @@ equal-cons slot does with the recorded flag is unverified.
 
 **Resolved (2026-12-21), refined on review:** `(1,0,1)` is written on
 DISTINCT paths — the exclusive-gate reading was too strong.
-`solveWithMultiCons` writes `(1,0,1)` directly at TWO sites of its own body:
-the branch taken when the collection built while walking the entered set is
-empty (the legacy-offset check did NOT fire), and the branch where that
-collection is non-empty (write-site source lines, the full branch predicates
-and the second write's placement relative to the offset-constraint-type
-scan: registry §11). `solveWithOffsets` enters offset processing through EITHER
-the legacy-offset check OR a populated
-offset-association collection, and only then binds the offset solver
+`solveWithMultiCons` writes `(1,0,1)` directly at TWO sites of its own body —
+one branch per state of the walked-set collection built while walking the
+entered set (write-site source lines, the full branch predicates including
+the legacy-offset check, and the second write's placement relative to the
+offset-constraint-type scan: registry §11). `solveWithOffsets` enters offset
+processing through either entry family, binds the offset solver
 (native binding call) and sets the triple via
-the status-update call (source lines: registry §11). The crate has no offsets and no
+the status-update call (the entry predicates, source lines and the
+binding/write ordering: registry §11). The crate has no offsets and no
 offset solver, so no modelled path can produce `(1,0,1)`; the active
 regression keeps the crate-level claim honest, and a future offset
 implementation must model both entry families.
@@ -202,11 +202,10 @@ success or failure, and records its local transition sequence separately.
 
 **Resolved (2026-12-21):** `VCSSystem::versionNumber` is a static getter
 returning a fixed build string (native literal: registry §11) — the crate's
-default is its own package version (`env!("CARGO_PKG_VERSION")`). A second
-version-like string exists in the binary but carries no solver-version role
-(its identity and the cross-reference evidence: registry §11). The export
+default is its own package version (`env!("CARGO_PKG_VERSION")`). The export
 table carries no version setter, so the host-settable round trip stays a
-crate convention.
+crate convention; the binary's second version-like string and the evidence
+that it carries no solver-version role: registry §11.
 **Pins:** `pin_version_string_roundtrip` (active).
 
 ## U-TOL-1 — Tolerance defaults
@@ -227,28 +226,30 @@ writer path is verified (mechanism and provenance: registry §11).
 ## U-CRT-1 — Unmodelled creator inventory
 
 **Resolved (2026-12-21) — inventory:** the 86 `create2d*` constraint-creator
-exports (88 create2d exports minus `create2dRBody` and `create2dVCSSystem`)
-match the export-to-implementation mapping in private registry §11 exactly
-— every export spelling present, no `VectorsRectangularPattern2`, and the
-four label-space divergences (`AngVecVec`/`AngleVecVec`, `EqualCirCir`/
-`EqualRadii`, `TanCirCir`/`TangencyCirCir`, `SymmPtPtLn`/`SymmetryPtPtLn`)
-confirmed (full classification: registry §11). The public pin
-(`tests/uncertain_gaps.rs`) carries the crate-owned checks: the 86 total and
-the 7-implemented/79-gap counts, the dedup and implemented→modelled
-cross-mapping, the modelled-inventory partition (ten families: six
-implemented labels plus four palette-side variants) and one representative
-spelling per gap family; the exact 79-entry gap enumeration is verified in
-registry §11.
+exports (the 88 create2d exports minus the two non-constraint creators — the
+body and the system: registry §11) match the export-to-implementation mapping
+in private registry §11 exactly — every export spelling present, no
+vector-pattern rectangular variant (the specifically absent export: registry
+§11), and the four label-space divergences (`AngVecVec`/`AngleVecVec`,
+`EqualCirCir`/`EqualRadii`, `TanCirCir`/`TangencyCirCir`,
+`SymmPtPtLn`/`SymmetryPtPtLn`) confirmed (full classification: registry §11).
+The public pin (`tests/uncertain_gaps.rs`) carries the crate-owned checks:
+the 86 total and the 7-implemented/79-gap counts (a consistency check
+against the recorded values), the dedup and
+implemented→modelled cross-mapping, the modelled-inventory partition (ten
+families: six implemented labels plus four palette-side variants) and
+selected representative spellings per gap family; the exact 79-entry gap
+enumeration is verified in registry §11.
 **Unresolved — radii:** the export table confirms the variable-radius creators
-(`VariableCircle`, `VariableEllipse`, `VariableBSplineCurve`) and the
-variable-radius handle type (`VCSVarGeomHandle`); the crate's static radii
-(`setRadius`) is a registered simplification, not a verified reference
-convention. `pin_radii_are_static` stands.
+(circle, ellipse and B-spline-curve variants) and a variable-radius geometry
+handle type (the creator and handle spellings: registry §11); the crate's
+static radii (`setRadius`) is a registered simplification, not a verified
+reference convention. `pin_radii_are_static` stands.
 **Unresolved — 3D:** the whole 3D set (`create3d*`: planes, cylinders, cones,
 spheres, tori, surfaces, joints) and the BRep/external-geometry handles
-(`VCSExt*`) remain unmodelled; the crate's identity 3D operations are
-placeholders until the 3D creators land. `pin_3d_operations_are_identity`
-stands.
+(native type family: registry §11) remain unmodelled; the crate's identity 3D
+operations are placeholders until the 3D creators land.
+`pin_3d_operations_are_identity` stands.
 **Unknown (expanded against the full `create2d*` export inventory — 86 variant
 names in the VCS export table):** the remaining 2D families, in geometry terms:
 line-line distance; the signed distance forms (point-line, line-line and the
@@ -263,10 +264,10 @@ circular/rectangular patterns, plus vector patterns — the export table has no
 rectangular pattern-2 of the vector kind); the variable-radius creators; and
 ellipse-ellipse equality. The exact spellings and suffix sequences of every
 gap family — and the full 86-entry classification: registry §11; the public
-pin carries one representative spelling per gap family. The whole 3D set
-(`create3d*`: planes, cylinders, cones, spheres, tori, surfaces, joints), the
-variable-radius handles (`VCSVarGeomHandle`) and the BRep/external-geometry
-handles (`VCSExt*`) remain unmodelled as before.
+pin carries selected representative spellings per gap family. The whole 3D
+set (`create3d*`: planes, cylinders, cones, spheres, tori, surfaces, joints),
+the variable-radius handles and the BRep/external-geometry handles (native
+spellings: registry §11) remain unmodelled as before.
 **Notes:** `EqualEllEll` (ellipse-ellipse equality) cannot be represented by the
 crate's `EqualRadii` — one scalar radius per body, no ellipse geometry — so the
 `EqualRadii` family covers `EqualCirCir` only. Four modelled families have no

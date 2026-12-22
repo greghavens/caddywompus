@@ -147,7 +147,8 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
 /// `SymmPtPtLn` vs `SymmetryPtPtLn`), so comparing the two label spaces
 /// directly could miss a landed family under its other label — and the
 /// hand-written label list the gap pin used to check had itself drifted (it
-/// carried a `VectorsRectangularPattern2` the export table does not have).
+/// carried a vector-pattern rectangular variant the export table does not
+/// have — the export spelling: registry §11).
 /// `SignedDistPtPt` and `DistPtPt` are both implemented by the `DistPtPt`
 /// variant (its `signed` flag selects the signed projection form), so two
 /// exports map to one label.
@@ -166,9 +167,9 @@ const EXPORT_IMPLEMENTED: &[(&str, &str)] = &[
 /// enumeration is verified in private registry §11.
 const EXPORT_GAP_COUNT: usize = 79;
 
-/// Representative confirmed-gap spellings (no implementation) — one per gap
-/// family (a few for the tangency subfamilies), so the pin checks the family
-/// absence against the modelled inventory without carrying the full
+/// Selected representative confirmed-gap spellings (no implementation) — one
+/// per gap family (a few for the tangency subfamilies), so the pin checks the
+/// family absence against the modelled inventory without carrying the full
 /// 79-entry enumeration. Full per-entry classification: private registry §11.
 const EXPORT_GAPS_REPRESENTATIVE: &[&str] = &[
     "BodiesRectangularPattern2",
@@ -198,10 +199,12 @@ const PALETTE_SIDE_VARIANTS: &[&str] = &["MatePtPt", "Perpendicular", "Parallel"
 
 /// U-CRT-1: every confirmed gap family is still absent from the modelled
 /// creator inventory. The check runs through the explicit export-to-
-/// implementation mapping (P-F11), verified 2026-12-21 against the export
-/// table exactly (86 exports, identical spellings — the exact per-entry
-/// enumeration is checked in private verification, registry §11; the
-/// committed pin keeps the counts, partition and representative spellings).
+/// implementation mapping (P-F11); the mapping itself was verified
+/// 2026-12-21 against the export table exactly (86 exports, identical
+/// spellings — the exact per-entry enumeration is checked in private
+/// verification, registry §11). The committed pin keeps the counts as a
+/// consistency check against the recorded values, the partition and 16
+/// selected representative spellings.
 /// The partition check is
 /// the tripwire: every modelled variant must be accounted for by the mapping
 /// or the palette-side list, so a gap family landing under a new Rust label
@@ -221,8 +224,8 @@ fn pin_missing_creator_families() {
         .collect();
     assert_eq!(modelled.len(), 10, "modelled inventory size changed");
 
-    // The mapping covers the export inventory exactly once: the implemented
-    // partition plus the confirmed-gap count.
+    // The count is a consistency check against the recorded values: the
+    // implemented partition plus the confirmed-gap count must total 86.
     assert_eq!(
         EXPORT_IMPLEMENTED.len() + EXPORT_GAP_COUNT,
         86,

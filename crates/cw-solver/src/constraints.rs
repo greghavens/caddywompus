@@ -77,8 +77,8 @@ pub enum Constraint2D {
     /// `equalCirCir` — radii of the two bodies are equal. The `equalEllEll`
     /// (ellipse-ellipse equality) export is NOT covered: an ellipse carries two
     /// radii and the crate has no ellipse geometry (UNCERTAIN U-CRT-1). Radii are
-    /// static here; the variable-radius handles (`VCSVarGeomHandle`) are UNCERTAIN
-    /// U-CRT-1.
+    /// static here; the variable-radius handles are UNCERTAIN U-CRT-1 (the
+    /// native handle spelling: registry §11).
     EqualRadii { geom: GeomPair },
     /// Mate (coincidence) of a point of body1 with a point of body2 — two residual rows.
     MatePtPt {

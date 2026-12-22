@@ -227,11 +227,12 @@ fn pin_light_status_analysis_is_projected_motion() {
 /// U-SOL-3: the constraint status enum carries the four observable states; a
 /// fresh constraint is Unsolved, and a successful solve marks every satisfied
 /// constraint Met. Checked 2026-12-21 (revised on review): the native status
-/// formatter is a 21-case switch over the same status enum that the
+/// formatter is a case switch over the same status enum that the
 /// constraint-handle status getter returns and that
 /// the transcript-manager status logger accepts — one shared enum, not two
-/// candidates — so the crate's four states are a projection of the 21-state
-/// native enum; the full enum stays unverified against crate behaviour.
+/// candidates (the exact case count and labels: registry §11) — so the
+/// crate's four states are a projection of the native enum; the full enum
+/// stays unverified against crate behaviour.
 #[test]
 #[ignore = "U-SOL-3: complete status enum unverified"]
 fn pin_status_enum_observable_states() {
@@ -327,8 +328,9 @@ fn pin_transcript_records_structured_calls() {
 }
 
 /// U-SOL-3: the error codes reported through `errorCode` map to 0–4. Checked
-/// 2026-12-21: the native error-code container lives outside the solver library
-/// (component: registry §11); the 0–4 strings are not verified against it.
+/// 2026-12-21: the native error-code container's location and component
+/// (registry §11); the 0–4 strings are crate-assigned and not verified
+/// against the native container.
 #[test]
 #[ignore = "U-SOL-3: error code set unverified"]
 fn pin_error_code_mapping() {
@@ -364,10 +366,9 @@ fn pin_min_movement_replay_shape() {
 /// written on DISTINCT paths — `solveWithMultiCons` has two direct writes
 /// (write-site source lines, branch predicates and the second write's
 /// placement relative to the offset-constraint-type scan: registry §11),
-/// and `solveWithOffsets` enters offset processing through the
-/// legacy-offset check OR a populated offset-association
-/// collection before binding and setting the triple (source lines: registry
-/// §11).
+/// and `solveWithOffsets` enters offset processing through either entry
+/// family (the entry predicates, source lines and the binding/write
+/// ordering: registry §11).
 /// This crate models no offsets, so every modelled solve path ends at CLEAN,
 /// success or failure, and records its local transition sequence separately;
 /// the regression below keeps that crate-level claim honest.
@@ -418,10 +419,10 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
 
 /// U-SOL-8 (resolved): the version number defaults to the crate's own package
 /// version (`env!("CARGO_PKG_VERSION")`); the native build-string literal is
-/// in registry §11. The second version-like string carries no solver-version
-/// role (its identity: registry §11), so the override value is just an arbitrary
-/// crate-owned string. The host-settable round trip
-/// stays a crate convention: the export table carries no version setter.
+/// in registry §11. The binary's second version-like string and the evidence
+/// that it carries no solver-version role: registry §11 — so the override
+/// value is just an arbitrary crate-owned string. The host-settable round
+/// trip stays a crate convention: the export table carries no version setter.
 #[test]
 fn pin_version_string_roundtrip() {
     let s = VcssSystem::new();
@@ -493,12 +494,13 @@ fn pin_default_tolerances() {
 /// count and the body lists covering the per-variant body fields (P-F11: the
 /// pin used to exercise five of the ten modelled variants). Checked
 /// 2026-12-21: with the `tests/uncertain_gaps.rs` checks, the active
-/// inventory verifies the export counts (86 total: 7 implemented + 79 gaps),
-/// the implemented/palette-side partition of the modelled inventory (six
-/// implemented families + four palette-side variants) and one representative
-/// spelling per gap family — the counts, the partition and the
-/// representatives, not an exact match against the full export table (the
-/// exact 86-entry classification: registry §11).
+/// inventory checks the export counts as a consistency check against the
+/// recorded values (the seven implemented rows added to the stored gap count
+/// of 79 must total 86), the implemented/palette-side partition of the
+/// modelled inventory (six implemented families + four palette-side
+/// variants) and 16 selected representative spellings (one per gap family,
+/// a few for the tangency subfamilies) — a change to an unrepresented export
+/// can leave the check green; the exact 86-entry classification: registry §11.
 #[test]
 fn pin_modelled_creator_inventory() {
     let dpl = Constraint2D::DistPtLn {
@@ -579,9 +581,10 @@ fn pin_modelled_creator_inventory() {
 
 /// U-CRT-1: radii are static — the residual reads the radius table directly
 /// (no variable-radius handles). Checked 2026-12-21: the export table confirms
-/// the variable-radius creators (`VariableCircle`, `VariableEllipse`,
-/// `VariableBSplineCurve`) and the `VCSVarGeomHandle` type — the crate's static
-/// radii are a registered simplification, not a verified reference convention.
+/// the variable-radius creators (circle, ellipse and B-spline-curve variants)
+/// and the variable-radius geometry handle type (creator and handle
+/// spellings: registry §11) — the crate's static radii are a registered
+/// simplification, not a verified reference convention.
 #[test]
 #[ignore = "U-CRT-1: variable-radius handles unverified"]
 fn pin_radii_are_static() {
@@ -602,8 +605,9 @@ fn pin_radii_are_static() {
 }
 
 /// U-CRT-1: the 3D operations are identity operations returning true until the
-/// 3D creators land. Checked 2026-12-21: the `create3d*` set and the `VCSExt*`
-/// handles remain unmodelled; the identity operations are crate placeholders.
+/// 3D creators land. Checked 2026-12-21: the `create3d*` set and the
+/// BRep/external-geometry handles (native type family: registry §11) remain
+/// unmodelled; the identity operations are crate placeholders.
 #[test]
 #[ignore = "U-CRT-1: 3D operations unverified"]
 fn pin_3d_operations_are_identity() {
