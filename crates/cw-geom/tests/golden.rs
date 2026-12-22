@@ -54,7 +54,9 @@ fn recorded_circle_radius_readback() {
     assert_eq!(Circle2D::create_by_center(o2, 0.0).unwrap().radius(), 0.0);
     assert_eq!(Circle2D::create_by_center(o2, -1.0).unwrap().radius(), 1.0);
     assert_eq!(
-        Circle3D::create_by_center(o3, Vector3::Z, 0.0).unwrap().radius(),
+        Circle3D::create_by_center(o3, Vector3::Z, 0.0)
+            .unwrap()
+            .radius(),
         0.0
     );
     assert_eq!(
