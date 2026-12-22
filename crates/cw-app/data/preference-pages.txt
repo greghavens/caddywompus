@@ -394,3 +394,38 @@ item N_s_/_m^2 N s / m^2
 item lbforce_s_/_ft^2 lbforce s / ft^2
 item g_/_(cm_s) g / (cm s)
 item mPa_s mPa s
+
+# Unit and Value Display for Simulation and Generative Design: its own precision settings,
+# used instead of the general ones while the first box is on.
+page Unit and Value Display/Simulation and Generative Design
+bool SimDifferentSettingsId 1 Set precision preferences for simulation and generative design studies
+> choice UnitScientificPrecisionId 3 Scientific notation precision
+item 0 1E+04
+item 1 1.1E+04
+item 2 1.12E+04
+item 3 1.123E+04
+item 4 1.1234E+04
+item 5 1.12345E+04
+item 6 1.123456E+04
+item 7 1.1234567E+04
+item 8 1.12345678E+04
+item 9 1.123456789E+04
+> choice UnitDisplayscientificNotationAboveThresholdId 999999.9999 Use scientific notation above
+item 9.9999 9.9999
+item 99.9999 99.9999
+item 999.9999 999.9999
+item 9999.9999 9999.9999
+item 99999.9999 99999.9999
+item 999999.9999 999999.9999
+item 9999999.9999 9999999.9999
+item 99999999.9999 99999999.9999
+> choice UnitDisplayscientificNotationBelowThresholdId 0.001 Use scientific notation below
+item 0.1 0.1
+item 0.01 0.01
+item 0.001 0.001
+item 0.0001 0.0001
+item 0.00001 0.00001
+item 0.000001 0.000001
+item 0.0000001 0.0000001
+item 0.00000001 0.00000001
+> bool UnitDisplayHideTrailingZeroesId 1 Hide trailing zeroes
