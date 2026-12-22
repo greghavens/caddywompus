@@ -234,9 +234,7 @@ impl Curve3D {
         }
         let mut t = self.clone();
         match &mut t {
-            Curve3D::Nurbs(c) => c
-                .transform_by(matrix)
-                .or_else(|_| invalid(MATRIX_MESSAGE))?,
+            Curve3D::Nurbs(c) => c.transform_by(matrix),
             other => other.transform_by(matrix)?,
         }
         let ok = match (&*self, &t) {

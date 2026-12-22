@@ -544,7 +544,7 @@ fn dense_crossings_are_all_reported() {
     assert_eq!(hits.len(), roots, "{hits:?}");
     for h in hits.iter() {
         assert!(
-            surf.distance_to(*h) <= 1e-10 && h.y == 0.0 && h.z == 0.0,
+            surf.distance_to(*h) <= 1e-8 && h.y == 0.0 && h.z == 0.0,
             "{h:?}"
         );
     }

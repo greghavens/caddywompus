@@ -1017,9 +1017,9 @@ mod tests {
                 SurfaceIntersection::Curve(Curve3D::Nurbs(c)) => {
                     // The branch leaves the world box on the plane z = 1e4.
                     let cap_z = SECTION_WORLD_BOX_EXTENT;
-                    let r = c.parameter_range();
-                    for t in [r.start, r.end] {
-                        let e = c.point_at(t).unwrap();
+                    // The ends of the clamped section are its first and last control points.
+                    let cps = c.control_points();
+                    for e in [cps[0], cps[cps.len() - 1]] {
                         assert!((e.z - cap_z).abs() < 1e-6, "{e:?}");
                         assert!((e.x - x).abs() <= x * 1e-12, "{e:?}");
                     }
@@ -1084,8 +1084,8 @@ mod tests {
                     assert!((implicit - 1.0).abs() < 1e-9, "{implicit}");
                     assert!(steep.distance_to(q) < 1e-12, "{}", steep.distance_to(q));
                 }
-                for t in [r.start, r.end] {
-                    let e = c.point_at(t).unwrap();
+                let cps = c.control_points();
+                for e in [cps[0], cps[cps.len() - 1]] {
                     assert!((e.x - 0.5).abs() < 1e-12, "{e:?}");
                     assert!((e.z - SECTION_WORLD_BOX_EXTENT).abs() < 1e-9, "{e:?}");
                     assert!((e.y.abs() - y_exp).abs() < 1e-7, "{e:?}");

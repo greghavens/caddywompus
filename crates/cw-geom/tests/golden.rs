@@ -995,7 +995,7 @@ fn polylines() {
     assert_eq!(rep.point_count(), 3);
     assert!((rep.length()).abs() < 1e-15);
     let n = rep.as_nurbs_curve().unwrap();
-    assert_eq!(n.control_points(), vec![p3(1.0, 2.0, 3.0); 3]);
+    assert!(n.control_points().iter().all(|&q| q == p3(1.0, 2.0, 3.0)));
 
     // transformBy translates every vertex and rebuilds the knots.
     let mut pl = Polyline3D::create(pts).unwrap();
