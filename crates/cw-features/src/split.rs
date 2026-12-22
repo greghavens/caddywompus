@@ -1996,11 +1996,11 @@ mod tests {
         assert_eq!(FeatureClass::SplitFace.index(), 26);
         assert_eq!(
             FeatureClass::SplitBody.class_type(),
-            "adsk::fusion::SplitBodyFeature"
+            "cw::features::SplitBodyFeature"
         );
         assert_eq!(
             FeatureClass::SplitFace.class_type(),
-            "adsk::fusion::SplitFaceFeature"
+            "cw::features::SplitFaceFeature"
         );
         // Both carry nativeObject and createForAssemblyContext.
         assert!(FeatureClass::SplitBody.is_proxyable());

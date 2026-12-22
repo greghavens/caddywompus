@@ -1327,8 +1327,8 @@ impl<'a> VolumetricModelFeature<'a> {
     }
 
     /// `volumetricModel` (§19.1, RO): the feature's volumetric model
-    /// (`adsk::volume::VolumetricModel`, typed `core::Base` in the fusion
-    /// headers). The model is created at compute time; the handle is unsettled
+    /// (a volumetric model handle, typed as a plain base object in the API
+    /// surface). The model is created at compute time; the handle is unsettled
     /// at this layer and the readback returns null until the compute wiring
     /// (item 9) supplies it (CF-204/CF-205).
     #[must_use]
@@ -2339,15 +2339,15 @@ mod tests {
     fn class_types_and_name_keys() {
         assert_eq!(
             FeatureClass::VolumetricModel.class_type(),
-            "adsk::fusion::VolumetricModelFeature"
+            "cw::features::VolumetricModelFeature"
         );
         assert_eq!(
             FeatureClass::VolumetricCustom.class_type(),
-            "adsk::fusion::VolumetricCustomFeature"
+            "cw::features::VolumetricCustomFeature"
         );
         assert_eq!(
             FeatureClass::VolumetricModelToMesh.class_type(),
-            "adsk::fusion::VolumetricModelToMeshFeature"
+            "cw::features::VolumetricModelToMeshFeature"
         );
         // The name keys are provisional (§23.3 silent, CF-201); the classes
         // carry nativeObject, so they are proxyable like every modelled class

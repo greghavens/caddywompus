@@ -294,11 +294,11 @@ mod tests {
         // The marker views carry the settled classType strings (§1.10).
         assert_eq!(
             spheres.item(0).unwrap().class_type(),
-            "adsk::fusion::SphereFeature"
+            "cw::features::SphereFeature"
         );
         assert_eq!(
             tori.item(0).unwrap().class_type(),
-            "adsk::fusion::TorusFeature"
+            "cw::features::TorusFeature"
         );
         assert!(!FeatureClass::Sphere.is_proxyable());
         assert!(!FeatureClass::Torus.is_proxyable());

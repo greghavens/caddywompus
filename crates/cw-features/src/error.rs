@@ -2,10 +2,10 @@
 //! call-scope lock that clears the record.
 //!
 //! A failed call returns false/null/empty string AND records a last error carrying a numeric
-//! `adsk::core::GenericErrors` code, an English message and the failure site's source location
+//! generic error code, an English message and the failure site's source location
 //! (§1.2, §24.7). Codes: **2** (`InternalValidationError`) for failed internal sanity checks
 //! and **3** (`BadApiCallError`) for caller mistakes; the rest of the generic-error set is
-//! modelled for completeness. The sink is thread-local (the original's per-thread record):
+//! modelled for completeness. The sink is thread-local (one record per thread):
 //! an outermost call clears it before the member runs, nested calls do not, and reading it
 //! does not clear it.
 //!
@@ -19,7 +19,7 @@
 
 use std::cell::{Cell, RefCell};
 
-/// Fusion's generic error codes (`adsk::core::GenericErrors`), as the feature layer reports
+/// The generic error codes the feature layer reports
 /// them through `getLastError`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]

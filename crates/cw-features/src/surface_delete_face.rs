@@ -418,7 +418,7 @@ mod tests {
         assert_eq!(FeatureClass::COUNT, 53);
         assert_eq!(
             FeatureClass::SurfaceDeleteFace.class_type(),
-            "adsk::fusion::SurfaceDeleteFaceFeature"
+            "cw::features::SurfaceDeleteFaceFeature"
         );
         assert!(FeatureClass::SurfaceDeleteFace.is_proxyable());
     }

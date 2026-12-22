@@ -627,11 +627,11 @@ mod tests {
         assert_eq!(FeatureClass::COUNT, 53);
         assert_eq!(
             FeatureClass::CopyPasteBodies.class_type(),
-            "adsk::fusion::CopyPasteBody"
+            "cw::features::CopyPasteBody"
         );
         assert_eq!(
             FeatureClass::CutPasteBodies.class_type(),
-            "adsk::fusion::CutPasteBody"
+            "cw::features::CutPasteBody"
         );
         assert!(!FeatureClass::CopyPasteBodies.is_proxyable());
         assert!(!FeatureClass::CutPasteBodies.is_proxyable());

@@ -103,6 +103,7 @@ pub mod sweep;
 pub mod thicken;
 pub mod thread;
 pub mod thread_add;
+pub(crate) mod topology_query;
 pub mod trim;
 pub mod unstitch;
 pub mod untrim;

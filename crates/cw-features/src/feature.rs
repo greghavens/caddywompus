@@ -38,7 +38,7 @@ impl FeatureId {
 }
 
 /// Every feature class the foundation models (§3, §23.3, m-z §8/§13/§15). `class_type` is
-/// the settled `adsk::fusion::<Class>` string (§1.10, U-GEN6 resolved: always exactly this,
+/// the settled `cw::features::<Class>` string (§1.10, U-GEN6 resolved: always exactly this,
 /// no exceptions or aliases).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FeatureClass {
@@ -169,64 +169,64 @@ impl FeatureClass {
     /// The number of classes (the size of the per-class counter array).
     pub const COUNT: usize = 53;
 
-    /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
+    /// The `classType()` string: exactly `cw::features::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
     #[must_use]
     pub const fn class_type(self) -> &'static str {
         match self {
-            Self::Extrude => "adsk::fusion::ExtrudeFeature",
-            Self::Hole => "adsk::fusion::HoleFeature",
-            Self::Fillet => "adsk::fusion::FilletFeature",
-            Self::Chamfer => "adsk::fusion::ChamferFeature",
-            Self::CircularPattern => "adsk::fusion::CircularPatternFeature",
-            Self::Combine => "adsk::fusion::CombineFeature",
-            Self::Draft => "adsk::fusion::DraftFeature",
-            Self::Emboss => "adsk::fusion::EmbossFeature",
-            Self::Extend => "adsk::fusion::ExtendFeature",
-            Self::Loft => "adsk::fusion::LoftFeature",
-            Self::BoundaryFill => "adsk::fusion::BoundaryFillFeature",
-            Self::BaseFeature => "adsk::fusion::BaseFeature",
-            Self::Form => "adsk::fusion::FormFeature",
-            Self::CopyPasteBodies => "adsk::fusion::CopyPasteBody",
-            Self::CutPasteBodies => "adsk::fusion::CutPasteBody",
-            Self::DeleteFace => "adsk::fusion::DeleteFaceFeature",
-            Self::Box => "adsk::fusion::BoxFeature",
-            Self::Cylinder => "adsk::fusion::CylinderFeature",
-            Self::Coil => "adsk::fusion::CoilFeature",
-            Self::Thread => "adsk::fusion::ThreadFeature",
-            Self::Revolve => "adsk::fusion::RevolveFeature",
-            Self::Custom => "adsk::fusion::CustomFeature",
-            Self::Derive => "adsk::fusion::DeriveFeature",
-            Self::Sweep => "adsk::fusion::SweepFeature",
-            Self::Pipe => "adsk::fusion::PipeFeature",
-            Self::SplitBody => "adsk::fusion::SplitBodyFeature",
-            Self::SplitFace => "adsk::fusion::SplitFaceFeature",
-            Self::Mirror => "adsk::fusion::MirrorFeature",
-            Self::PathPattern => "adsk::fusion::PathPatternFeature",
-            Self::RectangularPattern => "adsk::fusion::RectangularPatternFeature",
-            Self::Move => "adsk::fusion::MoveFeature",
-            Self::Offset => "adsk::fusion::OffsetFeature",
-            Self::Patch => "adsk::fusion::PatchFeature",
-            Self::Stitch => "adsk::fusion::StitchFeature",
-            Self::SurfaceDeleteFace => "adsk::fusion::SurfaceDeleteFaceFeature",
-            Self::Thicken => "adsk::fusion::ThickenFeature",
-            Self::Trim => "adsk::fusion::TrimFeature",
-            Self::Unstitch => "adsk::fusion::UnstitchFeature",
-            Self::Untrim => "adsk::fusion::UntrimFeature",
-            Self::Web => "adsk::fusion::WebFeature",
-            Self::VolumetricModel => "adsk::fusion::VolumetricModelFeature",
-            Self::VolumetricCustom => "adsk::fusion::VolumetricCustomFeature",
-            Self::VolumetricModelToMesh => "adsk::fusion::VolumetricModelToMeshFeature",
-            Self::OffsetFaces => "adsk::fusion::OffsetFacesFeature",
-            Self::ReplaceFace => "adsk::fusion::ReplaceFaceFeature",
-            Self::ReverseNormal => "adsk::fusion::ReverseNormalFeature",
-            Self::Remove => "adsk::fusion::RemoveFeature",
-            Self::Sphere => "adsk::fusion::SphereFeature",
-            Self::Torus => "adsk::fusion::TorusFeature",
-            Self::RuledSurface => "adsk::fusion::RuledSurfaceFeature",
-            Self::Scale => "adsk::fusion::ScaleFeature",
-            Self::Rib => "adsk::fusion::RibFeature",
-            Self::Shell => "adsk::fusion::ShellFeature",
+            Self::Extrude => "cw::features::ExtrudeFeature",
+            Self::Hole => "cw::features::HoleFeature",
+            Self::Fillet => "cw::features::FilletFeature",
+            Self::Chamfer => "cw::features::ChamferFeature",
+            Self::CircularPattern => "cw::features::CircularPatternFeature",
+            Self::Combine => "cw::features::CombineFeature",
+            Self::Draft => "cw::features::DraftFeature",
+            Self::Emboss => "cw::features::EmbossFeature",
+            Self::Extend => "cw::features::ExtendFeature",
+            Self::Loft => "cw::features::LoftFeature",
+            Self::BoundaryFill => "cw::features::BoundaryFillFeature",
+            Self::BaseFeature => "cw::features::BaseFeature",
+            Self::Form => "cw::features::FormFeature",
+            Self::CopyPasteBodies => "cw::features::CopyPasteBody",
+            Self::CutPasteBodies => "cw::features::CutPasteBody",
+            Self::DeleteFace => "cw::features::DeleteFaceFeature",
+            Self::Box => "cw::features::BoxFeature",
+            Self::Cylinder => "cw::features::CylinderFeature",
+            Self::Coil => "cw::features::CoilFeature",
+            Self::Thread => "cw::features::ThreadFeature",
+            Self::Revolve => "cw::features::RevolveFeature",
+            Self::Custom => "cw::features::CustomFeature",
+            Self::Derive => "cw::features::DeriveFeature",
+            Self::Sweep => "cw::features::SweepFeature",
+            Self::Pipe => "cw::features::PipeFeature",
+            Self::SplitBody => "cw::features::SplitBodyFeature",
+            Self::SplitFace => "cw::features::SplitFaceFeature",
+            Self::Mirror => "cw::features::MirrorFeature",
+            Self::PathPattern => "cw::features::PathPatternFeature",
+            Self::RectangularPattern => "cw::features::RectangularPatternFeature",
+            Self::Move => "cw::features::MoveFeature",
+            Self::Offset => "cw::features::OffsetFeature",
+            Self::Patch => "cw::features::PatchFeature",
+            Self::Stitch => "cw::features::StitchFeature",
+            Self::SurfaceDeleteFace => "cw::features::SurfaceDeleteFaceFeature",
+            Self::Thicken => "cw::features::ThickenFeature",
+            Self::Trim => "cw::features::TrimFeature",
+            Self::Unstitch => "cw::features::UnstitchFeature",
+            Self::Untrim => "cw::features::UntrimFeature",
+            Self::Web => "cw::features::WebFeature",
+            Self::VolumetricModel => "cw::features::VolumetricModelFeature",
+            Self::VolumetricCustom => "cw::features::VolumetricCustomFeature",
+            Self::VolumetricModelToMesh => "cw::features::VolumetricModelToMeshFeature",
+            Self::OffsetFaces => "cw::features::OffsetFacesFeature",
+            Self::ReplaceFace => "cw::features::ReplaceFaceFeature",
+            Self::ReverseNormal => "cw::features::ReverseNormalFeature",
+            Self::Remove => "cw::features::RemoveFeature",
+            Self::Sphere => "cw::features::SphereFeature",
+            Self::Torus => "cw::features::TorusFeature",
+            Self::RuledSurface => "cw::features::RuledSurfaceFeature",
+            Self::Scale => "cw::features::ScaleFeature",
+            Self::Rib => "cw::features::RibFeature",
+            Self::Shell => "cw::features::ShellFeature",
         }
     }
 
@@ -624,7 +624,7 @@ impl Feature {
         &self.extent_bindings
     }
 
-    /// The feature class; `class_type` gives the settled `adsk::fusion::<Class>` string.
+    /// The feature class; `class_type` gives the settled `cw::features::<Class>` string.
     #[must_use]
     pub const fn class(&self) -> FeatureClass {
         self.class
@@ -881,33 +881,33 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn class_type_strings_are_always_adsk_fusion_class() {
+    fn class_type_strings_are_always_cw_features_class() {
         assert_eq!(
             FeatureClass::Extrude.class_type(),
-            "adsk::fusion::ExtrudeFeature"
+            "cw::features::ExtrudeFeature"
         );
-        assert_eq!(FeatureClass::Hole.class_type(), "adsk::fusion::HoleFeature");
-        assert_eq!(FeatureClass::Box.class_type(), "adsk::fusion::BoxFeature");
+        assert_eq!(FeatureClass::Hole.class_type(), "cw::features::HoleFeature");
+        assert_eq!(FeatureClass::Box.class_type(), "cw::features::BoxFeature");
         assert_eq!(
             FeatureClass::CopyPasteBodies.class_type(),
-            "adsk::fusion::CopyPasteBody"
+            "cw::features::CopyPasteBody"
         );
         assert_eq!(
             FeatureClass::BaseFeature.class_type(),
-            "adsk::fusion::BaseFeature"
+            "cw::features::BaseFeature"
         );
         assert_eq!(
             FeatureClass::RuledSurface.class_type(),
-            "adsk::fusion::RuledSurfaceFeature"
+            "cw::features::RuledSurfaceFeature"
         );
         assert_eq!(
             FeatureClass::Scale.class_type(),
-            "adsk::fusion::ScaleFeature"
+            "cw::features::ScaleFeature"
         );
-        assert_eq!(FeatureClass::Rib.class_type(), "adsk::fusion::RibFeature");
+        assert_eq!(FeatureClass::Rib.class_type(), "cw::features::RibFeature");
         assert_eq!(
             FeatureClass::Shell.class_type(),
-            "adsk::fusion::ShellFeature"
+            "cw::features::ShellFeature"
         );
     }
 

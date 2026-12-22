@@ -1009,7 +1009,7 @@ mod tests {
     fn web_feature_class_surface() {
         assert_eq!(FeatureClass::Web.index(), 39);
         assert_eq!(FeatureClass::COUNT, 53);
-        assert_eq!(FeatureClass::Web.class_type(), "adsk::fusion::WebFeature");
+        assert_eq!(FeatureClass::Web.class_type(), "cw::features::WebFeature");
         // CF-195: the provisional default-name key (Revolve precedent).
         assert_eq!(FeatureClass::Web.default_name_key(), "FeatureWeb");
         // Web carries nativeObject / createForAssemblyContext (§25).

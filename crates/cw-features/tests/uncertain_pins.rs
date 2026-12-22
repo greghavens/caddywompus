@@ -4348,7 +4348,7 @@ fn mirror_default_name_key() {
     assert_eq!(FeatureClass::Mirror.default_name_key(), "FeatureMirror");
     assert_eq!(
         FeatureClass::Mirror.class_type(),
-        "adsk::fusion::MirrorFeature"
+        "cw::features::MirrorFeature"
     );
     assert_eq!(FeatureClass::Mirror.default_name(), "Mirror");
     assert!(FeatureClass::Mirror.is_proxyable());
@@ -4561,7 +4561,7 @@ fn path_pattern_default_name_key() {
     );
     assert_eq!(
         FeatureClass::PathPattern.class_type(),
-        "adsk::fusion::PathPatternFeature"
+        "cw::features::PathPatternFeature"
     );
     assert_eq!(FeatureClass::PathPattern.default_name(), "Path Pattern");
     assert!(FeatureClass::PathPattern.is_proxyable());
@@ -4842,7 +4842,7 @@ fn rectangular_default_name_key() {
     );
     assert_eq!(
         FeatureClass::RectangularPattern.class_type(),
-        "adsk::fusion::RectangularPatternFeature"
+        "cw::features::RectangularPatternFeature"
     );
     assert_eq!(
         FeatureClass::RectangularPattern.default_name(),
@@ -5737,7 +5737,7 @@ fn stitch_default_name_key() {
     assert_eq!(FeatureClass::Stitch.default_name_key(), "FeatureStitch");
     assert_eq!(
         FeatureClass::Stitch.class_type(),
-        "adsk::fusion::StitchFeature"
+        "cw::features::StitchFeature"
     );
     assert_eq!(FeatureClass::Stitch.default_name(), "Stitch");
     assert!(FeatureClass::Stitch.is_proxyable());
@@ -5835,7 +5835,7 @@ fn thicken_default_name_key() {
     assert_eq!(FeatureClass::Thicken.default_name_key(), "FeatureThicken");
     assert_eq!(
         FeatureClass::Thicken.class_type(),
-        "adsk::fusion::ThickenFeature"
+        "cw::features::ThickenFeature"
     );
     assert_eq!(FeatureClass::Thicken.default_name(), "Thicken");
     assert!(FeatureClass::Thicken.is_proxyable());
