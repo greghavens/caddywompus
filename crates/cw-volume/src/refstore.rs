@@ -13,7 +13,7 @@
 //! read back unchanged. The box only reports the field's extent: evaluation is never
 //! clipped to it. `signedDistanceAt` receives the point of the `ReferencedGeometrySDF` node
 //! that references the id, already mapped by the node's transform references (see
-//! [`crate::eval::referenced`]), in centimetres; its value is passed through unchanged — no
+//! `referenced_point`), in centimetres; its value is passed through unchanged — no
 //! clipping, no NaN check, no sign flip. Evaluation calls it once per sample point per path
 //! through the node, in sample order, on the calling thread; a handler that panics fails
 //! the evaluation with code 1. Handlers are `Send + Sync` so hosts may share them.
