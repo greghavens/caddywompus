@@ -60,37 +60,36 @@ use crate::timeline::{BodySet, ComputeStep, Timeline, TimelineObject};
 use crate::value::api;
 
 /// The `createInput` null-edge message (first edge).
-const INVALID_EDGE_ONE_MSG: &str = "invalid argument edgeOne";
+const INVALID_EDGE_ONE_MSG: &str = "a join needs its first edge";
 /// The `createInput` null-edge message (second edge).
-const INVALID_EDGE_TWO_MSG: &str = "invalid argument edgeTwo";
+const INVALID_EDGE_TWO_MSG: &str = "a join needs its second edge";
 /// The request's unset-edge message (edge one).
 #[allow(dead_code)]
-const EDGE_ONE_NOT_SET_MSG: &str = "edgeOne must be set";
+const EDGE_ONE_NOT_SET_MSG: &str = "the join has no first edge";
 /// The request's unset-edge message (edge two).
 #[allow(dead_code)]
-const EDGE_TWO_NOT_SET_MSG: &str = "edgeTwo must be set";
+const EDGE_TWO_NOT_SET_MSG: &str = "the join has no second edge";
 /// The request's parent-body failure.
 #[allow(dead_code)]
-const PARENT_BODIES_MSG: &str = "Could not determine parent bodies of the input edges";
+const PARENT_BODIES_MSG: &str = "the joined edges do not lie on sheet-metal bodies";
 /// The request's same-body failure.
 #[allow(dead_code)]
-const DIFFERENT_BODIES_MSG: &str = "edgeOne and edgeTwo must belong to different bodies";
+const DIFFERENT_BODIES_MSG: &str = "the joined edges must lie on two different bodies";
 /// The add's non-`createInput` message.
 #[allow(dead_code)]
-const INPUT_NOT_FROM_CREATE_MSG: &str =
-    "input must be created by calling joinByBendFeatures.createInput()";
+const INPUT_NOT_FROM_CREATE_MSG: &str = "the input must come from this collection's factory";
 /// The feature edge setters' roll-back message.
-const ROLL_BACK_MSG: &str = "Must roll timeline to immediately before this feature to edit edges";
+const ROLL_BACK_MSG: &str = "roll the timeline back to just before this join to change its edges";
 /// The create-failure wrapper prefix.
 #[allow(dead_code)]
-const FAILED_CREATE_PREFIX: &str = "Failed to create Join By Bend: ";
+const FAILED_CREATE_PREFIX: &str = "the join could not be built: ";
 /// The edge-edit-failure wrapper prefix.
 #[allow(dead_code)]
-const FAILED_EDIT_EDGE_PREFIX: &str = "Failed to edit Join By Bend edge: ";
+const FAILED_EDIT_EDGE_PREFIX: &str = "the join edge could not be changed: ";
 /// The entitlement refusal — out of scope (caddywompus never refuses for a
 /// missing entitlement); never raised.
 #[allow(dead_code)]
-const ENTITLEMENT_MSG: &str = "Join by Bend is not available since the user is restricted.";
+const ENTITLEMENT_MSG: &str = "joins are not available";
 /// §11 the join compute's radius floor (cm) — an effective radius below it, or
 /// not finite, fails with `JoinByBendComputeUtil.InvalidBendRadius`.
 const MIN_JOIN_BEND_RADIUS_CM: f64 = 0.001;
@@ -381,8 +380,8 @@ impl ComputeStep for JoinStep {
 ///
 /// The edge setters need the timeline marker immediately before the feature
 /// ([`JoinBendFeature::timeline_object`] → `roll_to(true)`); otherwise they fail with
-/// "Must roll timeline to immediately before this feature to edit edges" (code 3) and
-/// change nothing. The edit-failure wrapper "Failed to edit Join By Bend edge: "
+/// `ROLL_BACK_MSG` (code 3) and
+/// change nothing. The edit-failure wrapper `FAILED_EDIT_EDGE_PREFIX`
 /// covers the geometric edit failure — unmodeled (UNCERTAIN SM-39). The null
 /// handling of the edge setters was not captured.
 #[derive(Clone, Debug)]
@@ -534,8 +533,8 @@ impl JoinByBendFeatures {
     }
 
     /// `createInput(edgeOne, edgeTwo)` (§11): the factory — both edges required
-    /// ("invalid argument edgeOne" checked first, then
-    /// "invalid argument edgeTwo", code 3). Both must be straight
+    /// (`INVALID_EDGE_ONE_MSG` checked first, then
+    /// `INVALID_EDGE_TWO_MSG`, code 3). Both must be straight
     /// sheet-metal edges and `edgeTwo` must be on a **different body** from
     /// `edgeOne` (`SM_BEND_SAME_BODY` is the matching failure) — the
     /// straightness and the body resolution are geometric and unmodeled
@@ -565,12 +564,12 @@ impl JoinByBendFeatures {
     /// The execute path runs first the refusals: the non-`createInput` input
     /// ("input must be created by calling
     /// joinByBendFeatures.createInput()") and the unset edges
-    /// ("edgeOne must be set"/"edgeTwo must be set") —
+    /// (`EDGE_ONE_NOT_SET_MSG`/`EDGE_TWO_NOT_SET_MSG`) —
     /// unreachable here, the typed factory requires both edges — then the
     /// parent-body resolution ("Could not determine parent bodies of the input
     /// edges") and the distinct-body check ("edgeOne and edgeTwo must belong to
     /// different bodies") — geometric and unmodeled (UNCERTAIN SM-39). The
-    /// create-failure wrapper is "Failed to create Join By Bend: ".
+    /// create-failure wrapper is `FAILED_CREATE_PREFIX`.
     ///
     /// The compute's radius pass then runs over the effective radius (the active
     /// override's evaluated value, otherwise the rule's): a radius below 0.001 cm, or
@@ -635,11 +634,11 @@ mod tests {
             .create_join_by_bend_feature_input(None, Some(crate::testing::loose_edge(2)))
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "invalid argument edgeOne");
+        assert_eq!(err.message(), INVALID_EDGE_ONE_MSG);
         let err = features
             .create_join_by_bend_feature_input(Some(crate::testing::loose_edge(1)), None)
             .unwrap_err();
-        assert_eq!(err.message(), "invalid argument edgeTwo");
+        assert_eq!(err.message(), INVALID_EDGE_TWO_MSG);
     }
 
     #[test]
