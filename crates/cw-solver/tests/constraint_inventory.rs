@@ -27,6 +27,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::TangentCircles { .. } => "TangentCircles",
         Constraint2D::PointOnLine { .. } => "PointOnLine",
         Constraint2D::MirroredPoints { .. } => "MirroredPoints",
+        Constraint2D::AngleLimit { .. } => "AngleLimit",
     }
 }
 
@@ -34,6 +35,17 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
 /// label.
 fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
     vec![
+        (
+            "AngleLimit",
+            Constraint2D::AngleLimit {
+                geom: geom(),
+                v1: Local::dir(1.0, 0.0),
+                v2: Local::dir(1.0, 0.0),
+                upper: true,
+                lower_bound: -3.0,
+                upper_bound: 3.0,
+            },
+        ),
         (
             "PointPointDistance",
             Constraint2D::PointPointDistance {
@@ -134,10 +146,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 10);
+    assert_eq!(names.len(), 11);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 10);
+    assert_eq!(names.len(), 11);
 }
 
 #[test]
