@@ -827,9 +827,8 @@ fn relationships_on_the_default_box() {
     use RelationshipType::*;
     let mut collection = collection();
     create_box(&mut collection);
-    let cage = collection.item(0).unwrap().cage().clone();
-    let c = &cage;
     let manager = collection.manager();
+    let c = manager.bodies().next().unwrap().cage();
     let run = |inputs: &[Entity], kind: RelationshipType| -> Vec<Entity> {
         let out = manager
             .get_related_entities(inputs, kind, None)
