@@ -901,11 +901,11 @@ mod tests {
     fn drc_results() {
         let mut b = Board::new("b.brd");
         b.set_drc_results(vec![Error {
-            code: "Clearance".into(),
+            code: 5,
             ..Error::default()
         }]);
         assert!(b.checked());
-        assert_eq!(b.errors()[0].code, "Clearance");
+        assert_eq!(b.errors()[0].code, 5);
         assert_eq!(
             b.errors()[0].state,
             crate::enums::ErrorStates::ActiveErrorState

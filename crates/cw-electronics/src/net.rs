@@ -2962,10 +2962,26 @@ enum StepAt {
 /// length for a routed part's body (second pass) and 4 for a node next to a body.
 /// The heap orders by the cost so far plus the length weight times the Manhattan
 /// distance to the nearest goal, with no other key.
+#[cfg(test)]
 fn search_route(
     grid: &RouteGrid,
     from: &[Cell],
     to: &[Cell],
+    second_pass: bool,
+) -> Option<Vec<Cell>> {
+    search_route_landing(grid, from, to, &[], &[], second_pass)
+}
+
+/// [`search_route`] with the two extra landing sets of the original: `dead_ends`
+/// (cells of connections already routed in this batch: a step may end there but the
+/// search does not go on from them) and `own_wires` (cells of the existing wires of
+/// the routed pins' nets: a step may end there and go on).
+fn search_route_landing(
+    grid: &RouteGrid,
+    from: &[Cell],
+    to: &[Cell],
+    dead_ends: &[Cell],
+    own_wires: &[Cell],
     second_pass: bool,
 ) -> Option<Vec<Cell>> {
     let n = grid.flags.len();
@@ -2982,9 +2998,20 @@ fn search_route(
             start[i] = true;
         }
     }
+    let mark = |cells: &[Cell]| {
+        let mut v = vec![false; n];
+        for c in cells {
+            if let Some(i) = grid.index(*c) {
+                v[i] = true;
+            }
+        }
+        v
+    };
+    let dead = mark(dead_ends);
+    let own = mark(own_wires);
     let h = grid.distances(&goal);
     let at = |j: usize| -> StepAt {
-        if start[j] || goal[j] {
+        if start[j] || goal[j] || dead[j] || own[j] {
             return StepAt::Land;
         }
         let f = grid.flags[j];
@@ -3047,6 +3074,9 @@ fn search_route(
                 }
             }
             return Some(cells);
+        }
+        if dead[i] && !start[i] {
+            continue;
         }
         let c = grid.cell(i);
         for (d, (dx, dy)) in PIN_ROUTE_STEPS.iter().enumerate() {
@@ -3567,55 +3597,102 @@ impl Schematic {
                 t
             })
             .collect();
-        let group_rank = |g: usize| set.groups[g].1.iter().map(|m| set.rank(*m)).min();
         let manhattan = |a: &[Cell], b: &[Cell]| -> i64 {
             a.iter()
                 .flat_map(|x| b.iter().map(move |y| (x.0 - y.0).abs() + (x.1 - y.1).abs()))
                 .min()
                 .unwrap_or(i64::MAX)
         };
-        // The closest pair starts the tree.
-        let mut first = pending[0];
-        let mut best = (i64::MAX, None, None);
-        for (x, a) in pending.iter().enumerate() {
-            for b in &pending[x + 1..] {
-                let key = (
-                    manhattan(&targets[*a], &targets[*b]),
-                    group_rank(*a),
-                    group_rank(*b),
-                );
-                if key < best {
-                    best = key;
-                    first = *a;
+        // Cells of the existing wires of the routed pins' nets: steps may end there.
+        let own_wires: Vec<Cell> = pending
+            .iter()
+            .flat_map(|g| set.net_cells[*g].iter().copied())
+            .filter(|c| grid.bounds.contains(*c))
+            .collect();
+        let lead = |g: usize| -> usize {
+            members(g)
+                .into_iter()
+                .min_by_key(|m| set.rank(*m))
+                .unwrap_or(set.groups[g].1[0])
+        };
+        // A connection starts on the pin's escape, or, when the pin's net already has
+        // wires, on the wire cell nearest that escape (the first of equals in column,
+        // then row order).
+        let start_cell = |g: usize| -> Cell {
+            let e = cell_of(escape(lead(g)));
+            let mut cells: Vec<Cell> = set.net_cells[g]
+                .iter()
+                .copied()
+                .filter(|c| grid.bounds.contains(*c))
+                .collect();
+            cells.sort_unstable();
+            cells.dedup();
+            cells
+                .into_iter()
+                .min_by_key(|c| (c.0 - e.0).abs() + (c.1 - e.1).abs())
+                .unwrap_or(e)
+        };
+        // The first connection joins the two batch pins whose escapes are closest
+        // (Manhattan; the first such pair in batch order). It runs from one pin to
+        // the other's escape and net wires; when only one of the two has net wires,
+        // that one is the goal, otherwise the later pin is.
+        let has_wires = |g: usize| set.net_cells[g].iter().any(|c| grid.bounds.contains(*c));
+        let mut pair = (set.group_of(batch[0]), set.group_of(batch[1]));
+        let mut best = i64::MAX;
+        for (x, i) in batch.iter().enumerate() {
+            for j in &batch[x + 1..] {
+                let (gi, gj) = (set.group_of(*i), set.group_of(*j));
+                if gi == gj {
+                    continue;
+                }
+                let d = manhattan(&[cell_of(escape(*i))], &[cell_of(escape(*j))]);
+                if d < best {
+                    best = d;
+                    pair = (gi, gj);
                 }
             }
         }
-        let mut tree: Vec<Cell> = targets[first].clone();
-        pending.retain(|g| *g != first);
+        let (mut first, mut second) = (pair.0, pair.1);
+        if has_wires(first) && !has_wires(second) {
+            std::mem::swap(&mut first, &mut second);
+        }
+        let mut tree: Vec<Cell> = Vec::new();
+        let mut dead_ends: Vec<Cell> = Vec::new();
         let mut stubbed: Vec<usize> = Vec::new();
         let mut lines = Vec::new();
         let mut joins = Vec::new();
-        let first_line = |lines: &Vec<Vec<EcadPoint2D>>| lines.is_empty();
-        while !pending.is_empty() {
-            let Some((k, g)) = pending
-                .iter()
-                .copied()
-                .enumerate()
-                .filter(|(_, g)| !targets[*g].is_empty())
-                .min_by_key(|(_, g)| (manhattan(&targets[*g], &tree), group_rank(*g)))
-            else {
-                return Err(EcadError::caller_kind(
-                    "net.no_terminal",
-                    "no pin left to route has a terminal inside the grid",
-                ));
+        let mut next = Some((first, targets[second].clone(), second));
+        loop {
+            let (g, goals, joined) = match next.take() {
+                Some(x) => x,
+                None => {
+                    if pending.is_empty() {
+                        break;
+                    }
+                    // The pending pin, in batch order, whose escape is nearest the tree.
+                    let Some(g) = batch
+                        .iter()
+                        .map(|m| set.group_of(*m))
+                        .filter(|g| pending.contains(g) && !targets[*g].is_empty())
+                        .min_by_key(|g| manhattan(&[cell_of(escape(lead(*g)))], &tree))
+                    else {
+                        return Err(EcadError::caller_kind(
+                            "net.no_terminal",
+                            "no pin left to route has a terminal inside the grid",
+                        ));
+                    };
+                    (g, tree.clone(), g)
+                }
             };
-            pending.remove(k);
-            let path = search_route(&grid, &tree, &targets[g], false)
-                .or_else(|| search_route(&grid, &tree, &targets[g], true))
+            pending.retain(|x| *x != g && *x != joined);
+            let from = [start_cell(g)];
+            let path = search_route_landing(&grid, &from, &goals, &dead_ends, &own_wires, false)
+                .or_else(|| {
+                    search_route_landing(&grid, &from, &goals, &dead_ends, &own_wires, true)
+                })
                 .ok_or_else(|| {
                     EcadError::caller_kind("net.no_route", "no path connects the pins")
                 })?;
-            // Tree side first, with tip stubs on the ends that are unstubbed escapes.
             let stub_at = |c: Cell, stubbed: &Vec<usize>| {
                 batch
                     .iter()
@@ -3623,8 +3700,8 @@ impl Schematic {
                     .find(|m| !stubbed.contains(m) && cell_of(escape(*m)) == c)
             };
             let mut line: Vec<EcadPoint2D> = Vec::new();
-            let tree_end = path[0];
-            if let Some(m) = stub_at(tree_end, &stubbed) {
+            let near = path[0];
+            if let Some(m) = stub_at(near, &stubbed) {
                 line.push(set.tips[m]);
                 stubbed.push(m);
             }
@@ -3635,15 +3712,19 @@ impl Schematic {
                 stubbed.push(m);
             }
             line.dedup();
-            if !first_line(&lines) {
-                joins.push(cell_point(tree_end));
-                line.reverse();
+            if !tree.is_empty() {
+                joins.push(cell_point(far));
             }
             if line.len() >= 2 {
                 lines.push(line);
             }
+            if tree.is_empty() {
+                tree.extend(targets[first].iter().copied());
+                tree.extend(targets[second].iter().copied());
+            }
             tree.extend(path.iter().copied());
             tree.extend(targets[g].iter().copied());
+            dead_ends.extend(path.iter().copied());
         }
         Ok((lines, joins))
     }
@@ -5466,6 +5547,34 @@ mod tests {
         path.windows(3)
             .filter(|w| (w[1].0 - w[0].0, w[1].1 - w[0].1) != (w[2].0 - w[1].0, w[2].1 - w[1].1))
             .count()
+    }
+
+    #[test]
+    fn routed_cells_end_steps_and_own_net_wires_carry_them() {
+        // A wall of blocked nodes at x = 2 except at (2, 0).
+        let mut grid = open_grid();
+        for y in -20..=40 {
+            if y != 0 {
+                grid.mark((2, y), CELL_BLOCKED);
+            }
+        }
+        // Through the gap a path exists.
+        assert!(search_route_landing(&grid, &[(0, 0)], &[(4, 0)], &[], &[], false).is_some());
+        // When the gap is a routed cell, a step may end there but nothing goes on.
+        assert!(search_route_landing(&grid, &[(0, 0)], &[(4, 0)], &[(2, 0)], &[], false).is_none());
+        // A cell of the pins' own net wires takes the step and the search goes on.
+        let path =
+            search_route_landing(&grid, &[(0, 0)], &[(4, 0)], &[], &[(2, 0)], false).unwrap();
+        assert!(path.contains(&(2, 0)));
+        // A goal on a foreign wire node is a landing point, not a jump.
+        let mut wire = open_grid();
+        wire.mark((1, 0), CELL_FOREIGN_WIRE);
+        let path = search_route_landing(&wire, &[(0, 0)], &[(1, 0)], &[], &[], false).unwrap();
+        assert_eq!(
+            path,
+            [(0, 0), (1, 0)],
+            "the goal itself always takes the step"
+        );
     }
 
     #[test]

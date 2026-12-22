@@ -135,6 +135,59 @@ impl EcadDesign {
         out
     }
 
+    /// `Signal.name` on the linked board: renames the signal and the schematic net
+    /// of the same name together; renames never merge. Either refusal changes
+    /// nothing.
+    pub fn set_signal_name(
+        &mut self,
+        s: crate::ids::SignalId,
+        name: &str,
+    ) -> Result<(), EcadError> {
+        let before = self.clone();
+        let out = (|| {
+            let old = self
+                .board
+                .copper()
+                .signal(s)
+                .ok_or_else(|| EcadError::caller("the signal does not exist on this board"))?
+                .name()
+                .to_owned();
+            self.board.set_signal_name(s, name)?;
+            if let Some(net) = self.schematic.net_by_name(&old).map(crate::net::Net::id) {
+                self.schematic.set_net_name(net, name)?;
+            }
+            self.sync_board()
+        })();
+        if out.is_err() {
+            *self = before;
+        }
+        out
+    }
+
+    /// `Signal.netClass` on the linked board: changes the signal and the schematic
+    /// net of the same name together.
+    pub fn set_signal_class(
+        &mut self,
+        s: crate::ids::SignalId,
+        class: usize,
+    ) -> Result<(), EcadError> {
+        let before = self.clone();
+        let out = (|| {
+            self.board.set_signal_class(s, class)?;
+            let name = self.board.copper().signal(s).map(|x| x.name().to_owned());
+            if let Some(net) =
+                name.and_then(|n| self.schematic.net_by_name(&n).map(crate::net::Net::id))
+            {
+                self.schematic.set_net_class(net, class)?;
+            }
+            self.sync_board()
+        })();
+        if out.is_err() {
+            *self = before;
+        }
+        out
+    }
+
     /// Runs a board change (placement, angle, mirror, locks, layers, wires, rules,
     /// classes); element creation, renaming and deletion are refused on a linked board
     /// and go through the design. Class changes reach the schematic too.
@@ -288,10 +341,10 @@ impl EcadDesign {
     /// stays with no contacts; contacts follow the nets.
     fn sync_signals(&mut self) {
         let mut bound: Vec<crate::copper::ContactRef> = Vec::new();
-        for net in self.schematic.nets().to_vec() {
+        for sig in self.schematic.board_signals() {
             let mut refs = Vec::new();
-            for pin in self.schematic.net_pins(net.id()) {
-                let Some(ip) = self.schematic.pin(pin) else {
+            for (pin, path) in &sig.pins {
+                let Some(ip) = self.schematic.pin(*pin) else {
                     continue;
                 };
                 let Some(inst) = self.schematic.instance(ip.instance()) else {
@@ -301,7 +354,7 @@ impl EcadDesign {
                     .board
                     .elements
                     .iter()
-                    .find(|e| e.part == Some(inst.part()) && e.module_path.is_empty())
+                    .find(|e| e.part == Some(inst.part()) && e.module_path == *path)
                 else {
                     continue;
                 };
@@ -312,9 +365,9 @@ impl EcadDesign {
             if refs.is_empty() {
                 continue;
             }
-            let s = self.board.add_linked_signal(net.name(), net.net_class());
-            if let Some(sig) = self.board.copper.signals.iter_mut().find(|x| x.id == s) {
-                sig.class = net.net_class();
+            let s = self.board.add_linked_signal(&sig.name, sig.class);
+            if let Some(x) = self.board.copper.signals.iter_mut().find(|x| x.id == s) {
+                x.class = sig.class;
             }
             for (element, contact) in refs {
                 bound.push(crate::copper::ContactRef {
@@ -423,10 +476,11 @@ mod tests {
         let sig = board
             .copper()
             .signal_by_name("SIG")
-            .expect("the net's signal");
+            .expect("the net's signal")
+            .id();
         let names: Vec<String> = board
             .copper()
-            .contact_refs(sig.id())
+            .contact_refs(sig)
             .iter()
             .map(|c| {
                 let e = board.element(c.element()).unwrap();
@@ -436,6 +490,27 @@ mod tests {
         assert_eq!(names, [format!("R1.{pad_a}"), format!("R2.{pad_b}")]);
         // Linked boards take no signals of their own.
         assert!(d.edit_board(|b| b.add_signal("X", None)).is_err());
+        // Renaming the signal renames the net; the signal keeps its id and contacts.
+        let id = sig;
+        d.set_signal_name(id, "OUT").unwrap();
+        assert!(d.schematic().net_by_name("OUT").is_some());
+        assert!(d.schematic().net_by_name("SIG").is_none());
+        assert_eq!(
+            d.board().copper().signal_by_name("OUT").map(|x| x.id()),
+            Some(id)
+        );
+        assert_eq!(d.board().copper().contact_refs(id).len(), 2);
+        assert!(
+            d.set_signal_name(id, "A:B").is_err(),
+            "':' on a linked board"
+        );
+        assert!(d.board().copper().signal_by_name("OUT").is_some());
+        let class = d
+            .edit_board(|b| b.classes_mut().add("power", 0, 0, 0))
+            .unwrap();
+        d.set_signal_class(id, class).unwrap();
+        assert_eq!(d.schematic().net_by_name("OUT").unwrap().net_class(), class);
+        assert_eq!(d.board().copper().signal(id).unwrap().net_class(), class);
     }
 
     #[test]
