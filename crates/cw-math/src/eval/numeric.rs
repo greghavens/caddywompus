@@ -10,10 +10,10 @@ use crate::point::EuclideanPoint;
 use crate::vector::EuclideanVector;
 
 /// `2π` as the length and stroke algorithms use it.
-const TURN: f64 = 6.283_185_307_179_586;
+const TURN: f64 = std::f64::consts::TAU;
 
 /// `π` as the length algorithms use it.
-const HALF_TURN: f64 = 3.141_592_653_589_793;
+const HALF_TURN: f64 = std::f64::consts::PI;
 
 /// Accuracy target of the length integral and of the parameter-at-length search (cm).
 pub const LENGTH_TOLERANCE: f64 = 1e-10;
@@ -414,7 +414,8 @@ fn midpoint<P: EuclideanPoint>(a: P, b: P) -> P {
 }
 
 /// One recursion of [`subdivision_strokes`] between `(ta, pa)` and `(tb, pb)`.
-#[allow(clippy::too_many_arguments)]
+// The comparisons are written negated so that a NaN span or deviation splits.
+#[allow(clippy::too_many_arguments, clippy::neg_cmp_op_on_partial_ord)]
 fn subdivide<E: CurveEvaluator + ?Sized>(
     e: &E,
     ta: f64,
