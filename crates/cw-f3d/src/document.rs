@@ -571,8 +571,8 @@ impl<'a> F3dDocument<'a> {
         sub_assets.into_iter().find(SubAsset::is_active)
     }
 
-    /// The thumbnail member cw-f3d selects for the requested pattern set and size (the
-    /// native lookup sequence is in the registry, H1).
+    /// The thumbnail member cw-f3d selects for the requested pattern set and size (Fusion's
+    /// selection is unconfirmed; see the private registry, H1).
     #[must_use]
     pub fn preview_member(&self, patterns: PreviewPatterns, size: PreviewSize) -> Option<&str> {
         let names: Vec<&str> = self.member_names().collect();
@@ -1059,8 +1059,8 @@ const BODY_HEADER_PREFIX: usize = 4096;
 /// The rule [`F3dDocument::preview`] uses: cw-f3d's in-application pattern set, small size.
 ///
 /// cw-f3d also carries the shell-style set ([`PreviewPatterns::Shell`]); which pattern set
-/// and size the native document reports is not confirmed (the native lookup sequence is in
-/// the registry, H1); saved documents hold both a small and a big preview (see item 4 of
+/// and size Fusion's document reports is unconfirmed (see the private registry, H1); saved
+/// documents hold both a small and a big preview (see item 4 of
 /// `UNCERTAIN.md`).
 pub const DEFAULT_PREVIEW: (PreviewPatterns, PreviewSize) =
     (PreviewPatterns::InApp, PreviewSize::Small);
