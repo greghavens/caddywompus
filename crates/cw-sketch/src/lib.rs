@@ -2,9 +2,7 @@
 //! entity collections, and the creation/editing methods with validation semantics that match
 //! the reference behaviour.
 //!
-//! Source of truth: the sketch behaviour specification, checked against the reference. Where
-//! a behaviour is not yet confirmed, the crate registers it in `UNCERTAIN.md` with an ignored
-//! pin test.
+//! Source of truth: the sketch behaviour specification, checked against the reference.
 
 pub mod auto_constrain;
 pub mod collections;
