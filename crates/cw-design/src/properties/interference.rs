@@ -271,4 +271,68 @@ impl Design {
             Ok(out)
         })
     }
+
+    /// `InterferenceResults.createBodies(allInterferenceBodies)` in a direct design: the
+    /// solid interference bodies of every result (or of the results flagged
+    /// `isCreateBody`) go, in result order, into one new component named
+    /// `Intersections<n>` (the first number not in use) placed once under the root at
+    /// identity. Nothing is created when no solid result is chosen. One undoable step.
+    /// Returns the new bodies.
+    ///
+    /// # Errors
+    /// Code 3 in a parametric design.
+    pub fn create_interference_bodies(
+        &mut self,
+        results: &[InterferenceResult],
+        all: bool,
+    ) -> DesignResult<Vec<BodyKey>> {
+        api(|| {
+            if self.state().parametric() {
+                return Err(DesignError::bad_call(
+                    "interference bodies can only be created in a direct design",
+                ));
+            }
+            let solids: Vec<BodySolid> = results
+                .iter()
+                .filter(|r| (all || r.is_create_body) && r.volume > 0.0)
+                .map(|r| r.body.clone())
+                .collect();
+            if solids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let names: std::collections::BTreeSet<String> = self
+                .state()
+                .components
+                .keys()
+                .map(|c| self.state().component_name(*c))
+                .collect();
+            let name = (1..)
+                .map(|n| format!("Intersections{n}"))
+                .find(|n| !names.contains(n))
+                .unwrap_or_default();
+            // The component takes the first index, its occurrence the next, and the
+            // bodies the ones after.
+            let component = self.state().next_index;
+            let first_body = component + 2;
+            let count = solids.len() as u64;
+            self.commit(
+                "Create Bodies",
+                true,
+                vec![
+                    crate::journal::Op::AddOccurrence {
+                        name: Some(name),
+                        transform: IDENTITY,
+                        parent: crate::components::ROOT,
+                        id: Some(crate::document::random_guid()),
+                        kind: crate::components::NewComponentKind::Local,
+                        color: Some(crate::components::next_cycle_color()),
+                    },
+                    crate::journal::Op::AddSolidBodies(component, solids),
+                ],
+            )?;
+            Ok((first_body..first_body + count)
+                .map(|source| self.body_key(source, 0))
+                .collect())
+        })
+    }
 }
