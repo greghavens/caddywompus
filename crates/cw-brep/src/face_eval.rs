@@ -446,8 +446,230 @@ impl<'a> FaceEvaluator<'a> {
         })
     }
 
+    /// The area of a torus face with loops, whichever way they wrap and whether or not
+    /// they bound a valid face: the boundary integral of θ·dF(φ) with the major angle θ
+    /// taken in [0, 2π) at every point, where F(φ) = r·(R·φ + r·sin φ) is the area
+    /// between minor angles 0 and φ per unit of major angle, plus a seam term for the
+    /// meridian at θ = 0 where θ jumps. A boundary edge lying on that meridian counts at
+    /// θ = 2π when the face runs towards increasing φ along it and at θ = 0 otherwise.
+    /// Each crossing of the seam is classed from the face side of the crossing co-edge
+    /// alone; every stretch of the seam over φ in (−π, π] that lies inside the face
+    /// adds 2π·(F(upper) − F(lower)). With no crossing, the seam is inside the face when
+    /// the outer-equator point at θ = 0 is, adding the whole torus 4π²Rr. Nothing is
+    /// reduced or made positive here: loops that bound no face give whatever the sum is.
+    fn torus_area(&self, region: &FaceRegion<'_>, big: f64, r: f64) -> Result<f64, EvalError> {
+        /// Samples per co-edge when tracing the loops across the seam.
+        const SAMPLES: usize = 64;
+        /// Angular distance from the seam within which a point lies on it.
+        const SEAM_EPS: f64 = 1e-9;
+        let orientation = region.orientation;
+        let f = |phi: f64| r * (big * phi + r * phi.sin());
+        let df = |phi: f64| r * (big + r * phi.cos());
+        let seam_distance = |theta: f64| {
+            let w = theta.rem_euclid(TAU);
+            w.min(TAU - w)
+        };
+        let surface = self.surface;
+        let angles = |p: Point3| -> Result<Point2, EvalError> { surface.parameter_at_point(p) };
+
+        let mut total = 0.0;
+        // Seam crossings over all loops: the minor angle in (−π, π] and whether the face
+        // lies on the +φ side of the crossing.
+        let mut crossings: Vec<(f64, bool)> = Vec::new();
+        for coedges in self.loop_coedges() {
+            // The loop's edges in traversal order, each with its curve parameters from
+            // start to end.
+            let mut edges = Vec::new();
+            for (edge_id, forward) in coedges {
+                let Some(edge) = self.topo.edge(edge_id) else {
+                    continue;
+                };
+                if edge.is_degenerate() {
+                    continue;
+                }
+                let range = edge.curve.parameter_range();
+                let (t0, t1) = if forward {
+                    (range.start, range.end)
+                } else {
+                    (range.end, range.start)
+                };
+                edges.push((edge, t0, t1));
+            }
+            // Samples along each edge, ends included: (edge, t, raw angles).
+            let mut samples: Vec<(usize, f64, Point2)> = Vec::new();
+            let mut on_seam = vec![true; edges.len()];
+            for (i, (edge, t0, t1)) in edges.iter().enumerate() {
+                for k in 0..=SAMPLES {
+                    let t = t0 + (t1 - t0) * k as f64 / SAMPLES as f64;
+                    let q = angles(edge.curve.evaluate(t, 0)?.point)?;
+                    if seam_distance(q.x) > SEAM_EPS {
+                        on_seam[i] = false;
+                    }
+                    samples.push((i, t, q));
+                }
+            }
+            // Edges on the seam meridian: θ = 2π running towards +φ, 0 otherwise.
+            for (i, _) in edges.iter().enumerate().filter(|(i, _)| on_seam[*i]) {
+                let mut phi = None::<f64>;
+                let (mut first, mut last) = (0.0, 0.0);
+                for (_, _, q) in samples.iter().filter(|s| s.0 == i) {
+                    let lifted = match phi {
+                        None => {
+                            first = q.y;
+                            q.y
+                        }
+                        Some(p) => unwrap_near(q.y, p, Some(TAU)),
+                    };
+                    phi = Some(lifted);
+                    last = lifted;
+                }
+                let rise = (f(last) - f(first)) * orientation;
+                if rise > 0.0 {
+                    total += TAU * rise;
+                }
+            }
+            if on_seam.iter().all(|&s| s) {
+                continue;
+            }
+
+            // Trace the loop from the sample farthest from the seam with the major angle
+            // lifted continuously; it crosses the seam where it passes a multiple of 2π.
+            let n = samples.len();
+            let start = (0..n)
+                .max_by(|&a, &b| {
+                    seam_distance(samples[a].2.x).total_cmp(&seam_distance(samples[b].2.x))
+                })
+                .unwrap_or(0);
+            let mut cuts: Vec<Vec<f64>> = vec![Vec::new(); edges.len()];
+            let mut band = 0.0_f64;
+            let mut prev = samples[start].2.x.rem_euclid(TAU);
+            for step in 1..=n {
+                let j = (start + step) % n;
+                let i_prev = (start + step - 1) % n;
+                let theta = unwrap_near(samples[j].2.x, prev, Some(TAU));
+                loop {
+                    let (boundary, up) = if theta > TAU * (band + 1.0) + SEAM_EPS {
+                        (TAU * (band + 1.0), true)
+                    } else if theta < TAU * band - SEAM_EPS {
+                        (TAU * band, false)
+                    } else {
+                        break;
+                    };
+                    // The crossing lies on the edge of the earlier sample (consecutive
+                    // samples on different edges are the same vertex).
+                    let (edge_ix, ta, _) = samples[i_prev];
+                    let (_, tb, _) = samples[j];
+                    let edge = edges[edge_ix].0;
+                    let (mut lo, mut hi) = (ta, tb);
+                    let mut lo_theta = prev;
+                    for _ in 0..80 {
+                        let mid = 0.5 * (lo + hi);
+                        let q = angles(edge.curve.evaluate(mid, 0)?.point)?;
+                        let m = unwrap_near(q.x, lo_theta, Some(TAU));
+                        if (m > boundary) == up {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                            lo_theta = m;
+                        }
+                    }
+                    let t_cross = 0.5 * (lo + hi);
+                    let q = angles(edge.curve.evaluate(t_cross, 0)?.point)?;
+                    let mut phi = q.y.rem_euclid(TAU);
+                    if phi > PI {
+                        phi -= TAU;
+                    }
+                    // Moving towards +θ the face is on the +φ side of a forward face.
+                    crossings.push((phi, up == (orientation > 0.0)));
+                    cuts[edge_ix].push(t_cross);
+                    band += if up { 1.0 } else { -1.0 };
+                }
+                prev = theta;
+            }
+
+            // ∫ θ dF over the edges off the seam, θ in [0, 2π), split at the crossings.
+            for (i, (edge, t0, t1)) in edges.iter().enumerate() {
+                if on_seam[i] {
+                    continue;
+                }
+                let mut stops = vec![*t0];
+                let mut inner = cuts[i].clone();
+                inner.sort_by(|a, b| {
+                    if t1 >= t0 {
+                        a.total_cmp(b)
+                    } else {
+                        b.total_cmp(a)
+                    }
+                });
+                stops.extend(inner);
+                stops.push(*t1);
+                for w in stops.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    if a == b {
+                        continue;
+                    }
+                    // The wrapped θ is continuous inside a piece: lift every node near
+                    // the piece's middle.
+                    let mid_q = angles(edge.curve.evaluate(0.5 * (a + b), 0)?.point)?;
+                    let mid_theta = mid_q.x.rem_euclid(TAU);
+                    total += orientation
+                        * integrate(a, b, EDGE_PANELS, &mut |t| {
+                            let c = edge.curve.evaluate(t, 1)?;
+                            let q = surface.parameter_at_point(c.point)?;
+                            let theta = unwrap_near(q.x, mid_theta, Some(TAU));
+                            let d = surface.evaluate(q, 1)?;
+                            let (e, fm, g) = (d.du.dot(d.du), d.du.dot(d.dv), d.dv.dot(d.dv));
+                            let det = e * g - fm * fm;
+                            if det <= f64::EPSILON * (e * g).max(f64::MIN_POSITIVE) {
+                                return Ok(0.0);
+                            }
+                            let (pa, pb) = (d.du.dot(c.d1), d.dv.dot(c.d1));
+                            let dphi_dt = (e * pb - fm * pa) / det;
+                            Ok(theta * df(q.y) * dphi_dt)
+                        })?;
+                }
+            }
+        }
+
+        // The seam term.
+        if crossings.is_empty() {
+            // A point on the boundary is not inside: a seam meridian that is itself a
+            // boundary edge has already counted through its θ rule.
+            let seam_point = Point2::new(0.0, 0.0);
+            let on_edge = surface
+                .evaluate(seam_point, 0)
+                .is_ok_and(|d| self.on_boundary(d.point));
+            if !on_edge && self.strictly_inside(seam_point) {
+                total += TAU * (f(PI) - f(-PI));
+            }
+            return Ok(total);
+        }
+        crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let stretch = |lo: f64, hi: f64| TAU * (f(hi) - f(lo));
+        let (first, last) = (crossings[0], crossings[crossings.len() - 1]);
+        if !first.1 {
+            total += stretch(-PI, first.0);
+        }
+        for w in crossings.windows(2) {
+            if w[0].1 {
+                total += stretch(w[0].0, w[1].0);
+            }
+        }
+        if last.1 {
+            total += stretch(last.0, PI);
+        }
+        Ok(total)
+    }
+
     /// The trimmed area of a face with loops.
     fn trimmed_area(&self, region: &FaceRegion<'_>) -> Result<f64, EvalError> {
+        if let Surface::Torus(t) = self.surface {
+            let (big, r) = (t.major_radius(), t.minor_radius());
+            // Tori this lopsided or large are areas of their spline form: the general path.
+            if big / r <= 150.0 && big <= 1000.0 && r <= 1000.0 && big * r <= 1000.0 {
+                return self.torus_area(region, big, r);
+            }
+        }
         let (pu, pv) = (self.surface.period_u(), self.surface.period_v());
         let wraps_u = region.loops.iter().any(|l| wraps(l.wrap_u, pu));
         let wraps_v = region.loops.iter().any(|l| wraps(l.wrap_v, pv));
@@ -900,15 +1122,16 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
     /// The face's area in cm²: holes subtracted, a face without loops the whole surface,
     /// positive whichever way the face runs, a double-sided face counted once. The area is
     /// the native face's (an occurrence transform does not apply). A computed area just
-    /// below zero (above −1e-12 cm²) is zero. On a doubly periodic surface every valid
-    /// face gets its exact area, whichever way its loops wrap.
+    /// below zero (above −1e-12 cm²) is zero. A torus face gets the torus boundary
+    /// integral whatever its loops are, so loops that bound no valid face (crossing each
+    /// other, or running the wrong way) give that sum as it is, possibly above the whole
+    /// torus, or negative and so a failure.
     ///
     /// # Errors
     /// An unbounded face (an infinite surface with no boundary, or only holes in an open
-    /// surface), loops that wrap different directions of a doubly periodic surface (they
-    /// cross and bound no face), an evaluation
-    /// failure along the boundary, or a computed area at or below −1e-12 cm². Each is an
-    /// internal failure (code 2) at the API.
+    /// surface), loops that wrap different directions of a doubly periodic surface other
+    /// than a torus, an evaluation failure along the boundary, or a computed area at or
+    /// below −1e-12 cm². Each is an internal failure (code 2) at the API.
     fn area(&self) -> Result<f64, EvalError> {
         let raw = match &self.region {
             None => self.whole_area()?,
