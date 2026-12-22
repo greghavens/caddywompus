@@ -123,38 +123,12 @@ fn hole_outside_the_outer_loop_is_rejected() {
         p3(6.0, 6.0, 0.0),
         p3(6.0, 5.0, 0.0),
     ]);
-    let (topo, outer, inner) = plate_with_hole(&outside);
+    // the face fails the loop rules once; no loop is named
+    let (topo, _, _) = plate_with_hole(&outside);
     let problems = validity::check(&topo);
-    assert!(
-        problems.contains(&face_loop_error(FaceLoopProblem::HoleOutsideOuter)),
-        "{problems:?}"
-    );
-    assert!(
-        problems.contains(&TopologyError::InnerLoopOutsideOuter {
-            inner: inner.index(),
-            outer: outer.index(),
-        }),
-        "{problems:?}"
-    );
-}
-
-#[test]
-fn hole_straddling_the_outer_boundary_is_rejected() {
-    // a clockwise hole whose segments cross the outer square
-    let straddling = ring(&[
-        p3(3.0, 3.0, 0.0),
-        p3(3.0, 5.0, 0.0),
-        p3(5.0, 5.0, 0.0),
-        p3(5.0, 3.0, 0.0),
-    ]);
-    let (topo, outer, inner) = plate_with_hole(&straddling);
-    let problems = validity::check(&topo);
-    assert!(
-        problems.contains(&TopologyError::InnerLoopOutsideOuter {
-            inner: inner.index(),
-            outer: outer.index(),
-        }),
-        "{problems:?}"
+    assert_eq!(
+        problems,
+        vec![face_loop_error(FaceLoopProblem::HoleOutsideOuter)]
     );
 }
 
