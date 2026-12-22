@@ -137,16 +137,17 @@ macro_rules! segment_common {
                 Interval::new(0.0, 1.0)
             }
 
+            /// Point and derivatives at `t` as given: `start + t·(end − start)`, extrapolated
+            /// outside `[0, 1]`. The end point is returned exactly at `t = 1`
+            /// (`start + 1·(end − start)` can round away from it when the coordinates differ
+            /// greatly in magnitude).
             #[inline]
             fn evaluate(
                 &self,
                 t: f64,
                 order: usize,
             ) -> Result<CurveDerivatives<$P, $V>, EvalError> {
-                check_parameter(Interval::new(0.0, 1.0), None, t)?;
                 let d = self.end - self.start;
-                // The end point is returned exactly (`start + 1·(end − start)` can round away
-                // from it when the coordinates differ greatly in magnitude).
                 let p = if t == 1.0 {
                     self.end
                 } else {
@@ -171,43 +172,40 @@ macro_rules! segment_common {
                 Ok(t.clamp(0.0, 1.0))
             }
 
+            /// The segment rule ([`segment_parameter_valid`]): a parameter outside `[0, 1]`
+            /// is accepted while its point lies within the equal-point tolerance of either
+            /// end point.
             #[inline]
-            fn length_between(&self, from: f64, to: f64) -> Result<f64, EvalError> {
-                let r = Interval::new(0.0, 1.0);
-                check_parameter(r, None, from)?;
-                check_parameter(r, None, to)?;
-                Ok((to - from).abs() * self.length())
+            fn validate_parameter(&self, t: f64) -> Result<(), EvalError> {
+                let at_t = self.start + (self.end - self.start) * t;
+                if segment_parameter_valid(t, at_t, self.start, self.end) {
+                    Ok(())
+                } else {
+                    Err(EvalError::ParameterOutOfRange { parameter: t })
+                }
             }
 
-            fn parameter_at_length(&self, from: f64, length: f64) -> Result<f64, EvalError> {
-                if !length.is_finite() {
-                    return Err(EvalError::NonFinite);
-                }
-                let r = Interval::new(0.0, 1.0);
-                check_parameter(r, None, from)?;
-                let t = from + length / self.length();
-                check_parameter(r, None, t)?;
-                Ok(t.clamp(0.0, 1.0))
+            /// The chord distance between the two parameters' points, never negative
+            /// ([`numeric::line_length`]).
+            #[inline]
+            fn raw_length_between(&self, from: f64, to: f64) -> Result<f64, EvalError> {
+                Ok(numeric::line_length(
+                    self.start,
+                    self.end - self.start,
+                    from,
+                    to,
+                ))
             }
 
-            fn strokes(
-                &self,
-                from: f64,
-                to: f64,
-                tolerance: f64,
-                out: &mut Vec<$P>,
-            ) -> Result<(), EvalError> {
-                if tolerance.is_nan() || tolerance <= 0.0 {
-                    return Err(EvalError::InvalidTolerance);
-                }
-                let a = self.point_at(from)?;
-                let b = self.point_at(to)?;
-                out.clear();
-                out.push(a);
-                if from != to {
-                    out.push(b);
-                }
-                Ok(())
+            /// `from + length / |end − start|`, extrapolated past either end
+            /// ([`numeric::line_parameter_at_length`]).
+            #[inline]
+            fn raw_parameter_at_length(&self, from: f64, length: f64) -> Result<f64, EvalError> {
+                Ok(numeric::line_parameter_at_length(
+                    from,
+                    length,
+                    self.length(),
+                ))
             }
         }
     };
