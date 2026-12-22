@@ -257,7 +257,8 @@ pub(crate) struct Inserted {
 /// rail id: the rail keeps the piece at the selected edge and the new edge
 /// the rest, the new vertex on the straight rail. Each side face is then
 /// split between its two new vertices by an edge with the selected edge's
-/// interval.
+/// interval. Exact mode then refines each rail's line of control points by
+/// cubic knot insertion, rail by rail in ascending id (see [`refine_line`]).
 ///
 /// Refused (code 3, nothing written) when an edge is not on the first
 /// edge's loop, a face lies beside two selected edges, no face lies on an
@@ -337,11 +338,27 @@ pub(crate) fn insert_edges(
     let mut pieces = Pieces::default();
     let mut rail_points: HashMap<u32, u32> = HashMap::new();
     let mut result = Inserted::default();
+    let mut lines: Vec<RailLine> = Vec::new();
     for (&(rail, vertex), &t) in rails.iter().zip(&fractions) {
         let (point, tail) = pieces.split_with_tail(cage, rail, vertex, t);
         rail_points.insert(rail, point);
         result.vertices.push(point);
         result.edges.push(tail);
+        let touches = |edge: u32| {
+            let e = cage.raw_edge(edge).expect("live");
+            e.start().index() == vertex || e.end().index() == vertex
+        };
+        let (near, far) = if touches(rail) {
+            (rail, tail)
+        } else {
+            (tail, rail)
+        };
+        lines.push(RailLine {
+            chain: vertex,
+            point,
+            near,
+            far,
+        });
     }
     for side_face in &plan {
         let a = rail_points[&side_face.rails[0].1];
@@ -352,8 +369,76 @@ pub(crate) fn insert_edges(
         result.edges.push(edge);
     }
     pieces.mark_t_junctions(cage, &HashSet::new());
+    if exact {
+        for line in &lines {
+            refine_line(cage, line);
+        }
+    }
     result.edges.sort_unstable();
     Ok(result)
+}
+
+/// A rail split by an exact insertion: the selected-edge vertex, the new
+/// vertex, and the pieces of the rail on either side of the new vertex.
+#[derive(Clone, Copy, Debug)]
+struct RailLine {
+    chain: u32,
+    point: u32,
+    near: u32,
+    far: u32,
+}
+
+/// The control point one step further along a straight line of edges from
+/// `edge` through `vertex`, with that step's knot interval; where the line
+/// stops (a vertex whose valence is not 4) the knot vector is cut: the point
+/// is `vertex` itself and the span is 0.
+fn step_along(cage: &Cage, edge: u32, vertex: u32) -> (u32, u32, f64) {
+    match relations::loop_continuation(cage, edge, vertex) {
+        Some(next) => {
+            let e = cage.raw_edge(next).expect("live");
+            (next, e.other(vertex), e.knot_interval())
+        }
+        None => (edge, vertex, 0.0),
+    }
+}
+
+/// Exact mode's local refinement along one split rail: cubic knot insertion
+/// on the line of control points through the rail. With the points
+/// `P(i−1), P(i)` (the selected-edge vertex), `P(i+1)` (the rail's far
+/// vertex), `P(i+2)`, the spans `d(i−2) … d(i+2)` (`d(i)` the rail's) and the
+/// offset `s` from `P(i)`:
+///
+/// * `P(i)' = [(d(i) − s)·P(i−1) + (d(i−2) + d(i−1) + s)·P(i)] / (d(i−2) + d(i−1) + d(i))`
+/// * new point `= [(d(i) + d(i+1) − s)·P(i) + (d(i−1) + s)·P(i+1)] / (d(i−1) + d(i) + d(i+1))`
+/// * `P(i+1)' = [(d(i) + d(i+1) + d(i+2) − s)·P(i+1) + s·P(i+2)] / (d(i) + d(i+1) + d(i+2))`
+///
+/// `P(i−1)` and `P(i+2)` stay. A cut knot vector (see [`step_along`])
+/// collapses the spans beyond it.
+fn refine_line(cage: &mut Cage, line: &RailLine) {
+    let interval = |cage: &Cage, edge: u32| cage.raw_edge(edge).expect("live").knot_interval();
+    let s = interval(cage, line.near);
+    let d = s + interval(cage, line.far);
+    let far_vertex = cage.raw_edge(line.far).expect("live").other(line.point);
+    let (e1, before, d1) = step_along(cage, line.near, line.chain);
+    let (_, _, d2) = if d1 > 0.0 {
+        step_along(cage, e1, before)
+    } else {
+        (e1, before, 0.0)
+    };
+    let (e3, after, d3) = step_along(cage, line.far, far_vertex);
+    let (_, _, d4) = if d3 > 0.0 {
+        step_along(cage, e3, after)
+    } else {
+        (e3, after, 0.0)
+    };
+    let at = |v: u32| cage.position_of(v).as_vector();
+    let (p0, p1, p2, p3) = (at(before), at(line.chain), at(far_vertex), at(after));
+    let chain = (p0 * (d - s) + p1 * (d2 + d1 + s)) * (1.0 / (d2 + d1 + d));
+    let point = (p1 * (d + d3 - s) + p2 * (d1 + s)) * (1.0 / (d1 + d + d3));
+    let far = (p2 * (d + d3 + d4 - s) + p3 * s) * (1.0 / (d + d3 + d4));
+    cage.set_vertex_position(line.chain, Point3::ORIGIN + chain);
+    cage.set_vertex_position(line.point, Point3::ORIGIN + point);
+    cage.set_vertex_position(far_vertex, Point3::ORIGIN + far);
 }
 
 // ---------------------------------------------------------------------------
@@ -1343,6 +1428,47 @@ mod tests {
             .collect();
         assert!(ys.iter().any(|y| (y - 1.25).abs() < 1e-12));
         assert!(ys.iter().any(|y| (y - 0.75).abs() < 1e-12));
+    }
+
+    #[test]
+    fn exact_insertion_refines_regular_lines_by_cubic_knot_insertion() {
+        let (mut cage, v) = grid(4, 6);
+        let chain = [cage.find_edge(v[3][2], v[3][3]).unwrap()];
+        let result =
+            insert_edges(&mut cage, &chain, FormEdgeInsertionSide::Single, 0.5, true).unwrap();
+        // The edge runs (3,3) → (2,3), so the positive side is the face
+        // below. Uniform spans and half a span: the weights 1/6–5/6, 1/2–1/2 and
+        // 5/6–1/6 along each rail line; the outer points stay.
+        for x in [2.0, 3.0] {
+            let at = |y: f64| Point3::new(x, y, 0.0);
+            let find = |p: Point3| cage.vertices().any(|c| c.position().distance_to(p) < 1e-12);
+            assert!(find(at(3.0 + 1.0 / 6.0)), "{x}");
+            assert!(find(at(2.5)), "{x}");
+            assert!(find(at(2.0 - 1.0 / 6.0)), "{x}");
+            assert!(find(at(1.0)) && find(at(4.0)), "{x}");
+        }
+        assert_eq!(result.vertices.len(), 2);
+        // The split rails carry the offset and the rest.
+        for &p in &result.vertices {
+            let intervals: Vec<f64> = cage
+                .raw_vertex(p)
+                .unwrap()
+                .edges()
+                .iter()
+                .map(|e| cage.raw_edge(e.index()).unwrap().knot_interval())
+                .collect();
+            assert_eq!(intervals.iter().filter(|&&i| i == 0.5).count(), 2);
+        }
+        // A line that reaches the border is cut there: the far point blends
+        // only with what the line still holds.
+        let (mut cage, v) = grid(4, 4);
+        let chain = [cage.find_edge(v[2][1], v[2][2]).unwrap()];
+        insert_edges(&mut cage, &chain, FormEdgeInsertionSide::Single, 0.5, true).unwrap();
+        let far = Point3::new(1.0, 0.75, 0.0);
+        assert!(
+            cage.vertices()
+                .any(|c| c.position().distance_to(far) < 1e-12)
+        );
     }
 
     #[test]

@@ -158,7 +158,7 @@ pub(crate) fn edge_ring(cage: &Cage, edge: u32) -> Vec<u32> {
 /// The edge that continues `edge` straight through `vertex`: only a vertex
 /// with exactly four edges continues, to the one edge that shares no face
 /// with `edge`.
-fn loop_continuation(cage: &Cage, edge: u32, vertex: u32) -> Option<u32> {
+pub(crate) fn loop_continuation(cage: &Cage, edge: u32, vertex: u32) -> Option<u32> {
     let incident = edges_of_vertex(cage, vertex);
     if incident.len() != 4 {
         return None;
