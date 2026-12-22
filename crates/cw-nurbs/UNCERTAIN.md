@@ -91,6 +91,20 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
    other direction (enough to bound their polynomial difference per span). Where:
    `closure_tolerance`.
    Test: `is_closed_uses_the_global_point_tolerance`.
+   **Checked (2026-12-21, decompiled):** the curve rule is confirmed exactly. The API
+   passes the global tolerance reference (not a caller-supplied one) into the shared
+   spline-ent `isClosed`, which (1) returns true immediately when the curve is periodic —
+   the periodicity flag is the same bit the periodic constructors set — and (2) otherwise
+   compares the evaluated start and end points with point equality: the sum of squared
+   coordinate differences is at most the squared tolerance, so a gap of 0.9e-10 is closed
+   and 1.1e-10 is not (the relative-tolerance mode of the tolerance object scales the
+   threshold by the point magnitudes; the default absolute tolerance is 1e-10). An
+   unwrapped-periodic storage layout gets one extra comparison of the first against the
+   last control point when the end knot multiplicities reach the curve order. The surface
+   Closed check uses the same tolerance mechanism but a different algorithm (envelope
+   flags plus two evaluated-point comparisons); the crate's per-span iso-curve sampling at
+   `2 · degree + 3` points is local policy for detecting the coincidence reliably, and
+   Fusion's exact surface-Closed derivation is only partially confirmed.
 10. **Surface properties**: on input only the four defined bits are allowed and Open and
     Closed may not both be set; Periodic makes the direction periodic, the other flags are
     descriptive. On output exactly one of Open, Closed, Periodic is reported, plus Rational

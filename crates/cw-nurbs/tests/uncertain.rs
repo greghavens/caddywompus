@@ -151,9 +151,10 @@ fn periodic_encoding_is_wrapped() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn is_closed_uses_the_global_point_tolerance() {
-    // Fusion: isClosed for a curve whose end points are 0.9e-10 and 1.1e-10 cm apart.
+    // Confirmed: Fusion's isClosed passes the global tolerance into point equality
+    // (sum-of-squared-differences <= 1e-10^2) and returns true immediately for periodic
+    // curves; a 0.9e-10 gap is closed, 1.1e-10 is not.
     let mk = |gap: f64| {
         NurbsCurve3::create_non_rational(
             &[
