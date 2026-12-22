@@ -7,5 +7,7 @@
 //! (`Math.*`, `Util.*`) and its own error codes.
 
 pub mod units;
+pub mod value;
 
 pub use units::{Quantity, Unit};
+pub use value::{ExprCode, Value};
