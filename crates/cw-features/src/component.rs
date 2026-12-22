@@ -3482,6 +3482,16 @@ impl Component {
         self.params.allocate(role, expression)
     }
 
+    /// Adds a user parameter with a chosen name; it uses up one number of the shared
+    /// `d<n>` counter (an empty or taken name is code 3).
+    pub fn add_user_parameter(
+        &mut self,
+        name: &str,
+        expression: &str,
+    ) -> Result<ParamId, FeatureError> {
+        self.params.add_user(name, expression)
+    }
+
     /// Frees a parameter this component owns: the delete paths free a feature's
     /// parameters without compacting the numbering (U-GEN4) and the names stay
     /// burned. Used by the fillet edge-set deletes (§7.7).
