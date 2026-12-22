@@ -13,13 +13,11 @@ use cw_features::{
     BaseMember, Component, ExtentDefinition, ExtentDirection, ExtentEntity, ExtentOwner,
     FeatureClass, FeatureError, FeatureErrorCode, FeatureId, ModelParameter, ParamId,
     ParameterRegistry, ValueInput, clear_last_error, get_last_error, record_feature_error,
-    role_units, unique_name,
+    call_member, role_units, unique_name,
 };
 
-/// CF-1: the modeled message shapes (codes settled; exact texts are the capture item),
-/// exercised through the last-error sink.
+/// The message shapes and the last-error retention rule, exercised through the sink.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn last_error_message_shapes() {
     // The modeled code-2 shape: "InternalValidationError : <cond>".
     let err = FeatureError::InternalValidation("cond");
@@ -30,7 +28,7 @@ fn last_error_message_shapes() {
     assert_eq!(err3.code(), FeatureErrorCode::BadApiCallError);
     let err_expr = FeatureError::Expression("parse error".to_owned());
     assert_eq!(err_expr.code(), FeatureErrorCode::ExpressionError);
-    // Through the sink (finding 16): recording stores the message as the description.
+    // Through the sink: recording stores the message as the description.
     clear_last_error();
     record_feature_error(&err);
     assert_eq!(
@@ -40,11 +38,24 @@ fn last_error_message_shapes() {
     );
     // The read does not clear: a second read returns the same record.
     assert_eq!(get_last_error().message(), err.message());
-    // The settled retention rule: a non-3 record after a code-3 record keeps the
-    // code-3 record.
+    // The retention rule: a non-3 record after a code-3 record keeps the code-3 record.
     record_feature_error(&err3);
     record_feature_error(&err);
     assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
+    // A code-1 record after a code-3 record is dropped as well.
+    record_feature_error(&FeatureError::Unexpected("boom"));
+    assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
+    // A code-3 record after a code-2 record replaces it.
+    clear_last_error();
+    record_feature_error(&err);
+    record_feature_error(&err3);
+    assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(get_last_error().message(), err3.message());
+    // A new outermost call resets the sink to "no error".
+    let ok: Result<(), FeatureError> = call_member(|| Ok(()));
+    assert!(ok.is_ok());
+    assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
+    assert_eq!(get_last_error().message(), "");
 }
 
 /// CF-2: a later feature with different options (thin wall) continues the component-wide
