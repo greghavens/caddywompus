@@ -1340,9 +1340,7 @@ mod tests {
     fn a_driven_diameter_resizes_the_circle_about_its_centre() {
         let mut s = sketch();
         let c = push_circle(&mut s, Point3::new(2.0, 1.0, 0.0), 1.0);
-        let d = s
-            .add_diameter_dimension(c, ORIGIN, true)
-            .expect("diameter");
+        let d = s.add_diameter_dimension(c, ORIGIN, true).expect("diameter");
         s.set_dimension_value(d.id(), 5.0).expect("drive");
         match s.entity_by_id(c) {
             Some(SE::Curve(curve)) => match curve.geometry() {
@@ -1648,10 +1646,11 @@ mod tests {
         let driven = s
             .add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, false)
             .expect("driven");
-        let err = s
-            .set_dimension_value(driven.id(), 2.0)
-            .expect_err("driven");
-        assert!(matches!(err, SketchError::InvalidArgument("dimensionValue")));
+        let err = s.set_dimension_value(driven.id(), 2.0).expect_err("driven");
+        assert!(matches!(
+            err,
+            SketchError::InvalidArgument("dimensionValue")
+        ));
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
         assert_eq!(dimension_of(&s, driven.id()).value(), 1.0);
         assert!(!dimension_of(&s, driven.id()).is_driving());
