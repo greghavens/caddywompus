@@ -56,10 +56,10 @@ pub struct ServerState {
     /// The active local design and its document (§2.6, §7.2); tools act on it.
     pub design: Option<Arc<Mutex<Document>>>,
     /// The measurement seam for the geometry Read queries (§3.2, §3.3); `None` until
-    /// the geometry kernel lands (pin).
+    /// a geometry kernel is attached.
     pub geometry: Option<Arc<dyn GeometrySeam>>,
     /// The graphics-view seam for the `screenshot` Read query (§3.10); `None` until a
-    /// graphics view is present (pin). The capture mutates the camera, so the seam is
+    /// graphics view is present. The capture mutates the camera, so the seam is
     /// held by value, not behind a shared reference.
     pub graphics: Option<Box<dyn GraphicsView>>,
     /// The open electronics document the electronics tool and its resources read
@@ -453,7 +453,7 @@ mod tests {
         let mut server = test_server();
         server.state.active_command = true;
         // readOnly: true lifts the interactive command check (§7.1): the call reaches
-        // the runtime pin instead of the conflict.
+        // the script runtime instead of the conflict.
         let value = server.dispatch(
             registry::TOOL_EXECUTE,
             &json!({
