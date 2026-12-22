@@ -170,14 +170,15 @@ fn pin_convergence_report_shape() {
     }
 }
 
-/// U-SOL-2: both status-analysis variants use the same count proxy when no
-/// constraints are excluded; the light variant's exclusion set drops touching
-/// constraints from the count. Checked 2026-12-21: no new evidence for the full
-/// `bodyConstrainedStatusAnalysis` variant this wave — the count proxy stays a
-/// crate convention.
+/// U-SOL-2: both status-analysis variants share ONE rank-wise computation —
+/// the full active Jacobian is formed once (the exclusion set drops handles
+/// before it is formed) and each body's status is the projection of the
+/// Jacobian null space onto that body's DOF columns. Checked 2026-12-21: no
+/// new evidence this wave for the native `bodyConstrainedStatusAnalysis`
+/// rank-wise reading — native parity stays open, so the pin stays ignored.
 #[test]
-#[ignore = "U-SOL-2: light status analysis proxy unverified"]
-fn pin_light_status_analysis_is_count_proxy() {
+#[ignore = "U-SOL-2: rank-wise status analysis parity unverified"]
+fn pin_light_status_analysis_is_projected_motion() {
     let mut s = VcssSystem::new();
     let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
     anchored.set_grounded(true);
@@ -205,6 +206,21 @@ fn pin_light_status_analysis_is_count_proxy() {
     under.add_constraint(dist(5.0)).unwrap();
     let statuses = under.body_constrained_status_analysis(false).unwrap();
     assert!(!statuses[1].constrained); // 1 row < 3 DOF
+
+    // Redundant-row discriminator (F5): two identical mates produce four rows,
+    // but the duplicate adds no rank — the body keeps its rotation, so the
+    // projected-motion analysis reports unconstrained. A row-counting proxy
+    // comparing 4 rows against 3 DOF would report constrained.
+    let mut dup = VcssSystem::new();
+    let mut dup_anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
+    dup_anchored.set_grounded(true);
+    dup.add_body(dup_anchored);
+    dup.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    dup.add_constraint(mate()).unwrap();
+    dup.add_constraint(mate()).unwrap();
+    let dup_statuses = dup.body_constrained_status_analysis(false).unwrap();
+    assert!(!dup_statuses[1].constrained); // 4 rows, rank 2 -> motion 1
+    assert_eq!(dup_statuses[1].independent_constraints, 2);
 }
 
 /// U-SOL-3: the constraint status enum carries the four observable states; a

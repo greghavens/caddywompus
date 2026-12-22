@@ -62,15 +62,20 @@ parametric dependency ordering (not observable without a per-body solve order).
 verified); convergence is decided per row — angular rows against `angTol`, the
 rest against `linTol` (verified per-row tolerance selection; the max absolute
 residual is a diagnostic, not the convergence gate); both status-analysis
-variants use the same count proxy (residual rows touching the body must cover
-its DOF count). The weighted Newton step is `Jᵀ(JM Jᵀ)⁻¹(−r)` with
+variants share ONE rank-wise computation (P-F7): the full active Jacobian is
+formed once — the exclusion set drops handles BEFORE it is formed — and each
+body's status is the projection of the Jacobian null space onto that body's
+DOF columns, so redundant rows add no rank and motion coupled through a free
+partner is not frozen (the earlier count-proxy description — residual rows
+touching the body must cover its DOF count — was the superseded convention). The weighted Newton step is `Jᵀ(JM Jᵀ)⁻¹(−r)` with
 `M = diag(w)²` (P-F4): the unscaled step's eigenvalues can fall outside (0, 2),
 so the modelled weighted iteration is not guaranteed to converge — observed:
 the hub-at-last ordering (weight 0.5) diverges to the iteration cap, hub-first
 orderings converge. The light variant additionally takes the verified replay's
 explicit exclusion set (VCS spells the parameter `exludedCons`): excluded
-handles drop out of the count.
-**Pins:** `pin_convergence_report_shape`, `pin_light_status_analysis_is_count_proxy`
+handles drop out before the Jacobian is formed. Native parity of the
+rank-wise reading stays open (Unknown above).
+**Pins:** `pin_convergence_report_shape`, `pin_light_status_analysis_is_projected_motion`
 
 ## U-SOL-3 — Status, preference and encoding enums
 
