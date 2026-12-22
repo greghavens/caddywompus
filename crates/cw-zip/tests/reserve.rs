@@ -33,7 +33,7 @@ fn payload() -> Vec<u8> {
 }
 
 /// A zstd member of `data` whose central-directory uncompressed size is patched to
-/// `recorded_size` — the kind of forgery an archive carries without failing any check
+/// `recorded_size` in both headers — the kind of forgery an archive carries without failing any check
 /// the reader makes before decompression.
 fn forged_zstd_archive(data: &[u8], recorded_size: u32) -> Vec<u8> {
     let mut w = ZipWriter::new(Vec::new(), options());
@@ -44,6 +44,8 @@ fn forged_zstd_archive(data: &[u8], recorded_size: u32) -> Vec<u8> {
     let n = bytes.len();
     let cd = u32::from_le_bytes(bytes[n - 6..n - 2].try_into().unwrap()) as usize;
     bytes[cd + 24..cd + 28].copy_from_slice(&recorded_size.to_le_bytes());
+    // The local header (the first) must agree, so it carries the forged size too.
+    bytes[22..26].copy_from_slice(&recorded_size.to_le_bytes());
     bytes
 }
 
