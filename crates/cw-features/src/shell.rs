@@ -58,7 +58,6 @@ use crate::component::Component;
 use crate::csg::{CsgOp, csg, faces_polygons, polygons_to_shells};
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;
-use crate::extrude::value_text;
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::parameter::{ModelParameter, ParamId};
 use crate::polyhedral::{POINT_TOL, PlanarFace, ShellSpec, build_topology, newell, outward_faces};
@@ -1536,12 +1535,12 @@ fn create_shell(
         .inside_thickness
         .as_ref()
         .filter(|_| inside > ZERO_THICKNESS)
-        .map(|v| comp.allocate_param(INNER_ROLE, &value_text(v)));
+        .map(|v| comp.allocate_value_param(INNER_ROLE, v));
     let outside = input
         .outside_thickness
         .as_ref()
         .filter(|_| outside > ZERO_THICKNESS)
-        .map(|v| comp.allocate_param(OUTER_ROLE, &value_text(v)));
+        .map(|v| comp.allocate_value_param(OUTER_ROLE, v));
     comp.set_sketch_driven_state(
         id,
         SketchDrivenState::Shell(ShellState {
@@ -1691,12 +1690,10 @@ impl<'a> ShellFeature<'a> {
             old, value,
         ) {
             (Some(pid), Some(v)) => {
-                if let Some(param) = comp.param_mut(pid) {
-                    param.set_expression(&value_text(&v));
-                }
+                comp.write_value(pid, &v);
                 Some(pid)
             }
-            (None, Some(v)) => Some(comp.allocate_param(role, &value_text(&v))),
+            (None, Some(v)) => Some(comp.allocate_value_param(role, &v)),
             (Some(pid), None) => {
                 comp.remove_param(pid);
                 None
