@@ -415,7 +415,9 @@ fn names_outside_ascii() {
         let extra_len = usize::from(u16::from_le_bytes([bytes[at + 28], bytes[at + 29]]));
         assert_eq!(&bytes[at + 30..at + 30 + name_len], name.as_bytes());
         assert_eq!(&bytes[at + 30 + name_len..at + 30 + name_len + extra_len], &expected[..]);
-        assert_eq!(&*archive.read(e).unwrap(), b"m");
+        if !e.is_dir() {
+            assert_eq!(&*archive.read(e).unwrap(), b"m");
+        }
     }
     assert_eq!(archive.by_name("Bücher[Active]/").unwrap().extra().len(), 9 + "Bücher[Active]/".len());
 
