@@ -15,7 +15,7 @@ use cw_math::{Point2, Vector2};
 use serde::{Deserialize, Serialize};
 
 use crate::drawing::{Drawing, EntityId, SheetId, ViewId};
-use crate::enums::{TableDirectionTypes, ViewTypes};
+use crate::enums::{TableDirectionTypes, TableLocationTypes, ViewTypes};
 use crate::error::{DrawingError, DrawingResult, EngineStatus, check_status, rejected_index};
 use crate::geometry2d::ViewGeometry;
 use crate::render::{Painter, SheetPicture, TextAnchor, layers, line};
@@ -135,6 +135,11 @@ pub(crate) enum TableKind {
         auto_populate_sheet: bool,
         auto_update_zone: bool,
     },
+    PartsList {
+        all_levels: bool,
+        visible_only: bool,
+        omissions: crate::preferences::GlobalPreferences,
+    },
 }
 
 /// The kinds of table.
@@ -150,6 +155,8 @@ pub enum TableType {
     Hole,
     /// Revision table.
     Revision,
+    /// Parts list (made by automatic drawing creation).
+    PartsList,
 }
 
 impl TableKind {
@@ -160,6 +167,7 @@ impl TableKind {
             TableKind::Configuration { .. } => TableType::Configuration,
             TableKind::Hole { .. } => TableType::Hole,
             TableKind::Revision { .. } => TableType::Revision,
+            TableKind::PartsList { .. } => TableType::PartsList,
         }
     }
 }
@@ -173,6 +181,13 @@ pub struct Table {
     #[serde(with = "crate::serde_util::p2")]
     pub(crate) anchor: Point2,
     pub(crate) direction: TableDirectionTypes,
+    /// Which table corner the anchor is (top-right unless placed by automatic creation).
+    #[serde(default = "top_right")]
+    pub(crate) corner: TableLocationTypes,
+}
+
+fn top_right() -> TableLocationTypes {
+    TableLocationTypes::TopRight
 }
 
 impl Table {
@@ -485,6 +500,7 @@ fn table_kind_name(t: TableType) -> &'static str {
         TableType::Configuration => "configuration",
         TableType::Hole => "hole",
         TableType::Revision => "revision",
+        TableType::PartsList => "parts list",
     }
 }
 
@@ -550,6 +566,7 @@ impl Drawing {
             kind,
             anchor,
             direction,
+            corner: TableLocationTypes::TopRight,
         });
         Ok(id)
     }
@@ -728,6 +745,7 @@ impl Drawing {
             TableKind::Bend { .. } => self.bend_table_rows(table)?.len(),
             TableKind::Revision { rows, .. } => rows.len(),
             TableKind::Configuration { .. } => self.configuration_names().len(),
+            TableKind::PartsList { .. } => self.parts_list_rows(table)?.len(),
             TableKind::Hole { .. } => self.hole_table_holes(table)?.len(),
         };
         Ok(i32::try_from(n).unwrap_or(i32::MAX))
@@ -740,6 +758,7 @@ impl Drawing {
             TableKind::Bend { .. } | TableKind::Hole { .. } => 4,
             TableKind::Revision { .. } => 6,
             TableKind::Configuration { .. } => 1,
+            TableKind::PartsList { .. } => 5,
         })
     }
 
@@ -1120,6 +1139,95 @@ impl Drawing {
         Ok(())
     }
 
+    /// Adds a parts list (automatic creation) anchored at a sheet corner, 10 mm in from the
+    /// paper edge. Components are listed per the omission rules: keywords and, when asked,
+    /// fasteners are left out; `visible_only` drops hidden components.
+    pub(crate) fn add_parts_list(
+        &mut self,
+        sheet: SheetId,
+        corner: TableLocationTypes,
+        all_levels: bool,
+        visible_only: bool,
+        omissions: crate::preferences::GlobalPreferences,
+    ) -> DrawingResult<EntityId> {
+        let (w, h) = self.sheet(sheet)?.paper_mm;
+        let anchor = match corner {
+            TableLocationTypes::TopLeft => Point2::new(TABLE_INSET_MM, h - TABLE_INSET_MM),
+            TableLocationTypes::TopRight => Point2::new(w - TABLE_INSET_MM, h - TABLE_INSET_MM),
+            TableLocationTypes::BottomLeft => Point2::new(TABLE_INSET_MM, TABLE_INSET_MM),
+            TableLocationTypes::BottomRight => Point2::new(w - TABLE_INSET_MM, TABLE_INSET_MM),
+        };
+        let direction = self
+            .settings
+            .table_settings
+            .parts_list_settings
+            .table_direction;
+        let id = self.push_table(
+            sheet,
+            TableKind::PartsList {
+                all_levels,
+                visible_only,
+                omissions,
+            },
+            anchor,
+            direction,
+        )?;
+        self.table_mut(id)?.corner = corner;
+        Ok(id)
+    }
+
+    /// Moves a table so that the given corner sits at a paper point.
+    pub(crate) fn place_table_corner(
+        &mut self,
+        table: EntityId,
+        corner: TableLocationTypes,
+        at: Point2,
+    ) -> DrawingResult<()> {
+        let t = self.table_mut(table)?;
+        t.corner = corner;
+        t.anchor = at;
+        Ok(())
+    }
+
+    /// The rows of a parts list: item number, quantity, part number, description, material.
+    pub fn parts_list_rows(&self, table: EntityId) -> DrawingResult<Vec<Vec<String>>> {
+        let TableKind::PartsList {
+            all_levels,
+            visible_only,
+            omissions,
+        } = &self.table(table)?.kind
+        else {
+            return Err(DrawingError::bad_call("the table is not a parts list"));
+        };
+        let Some(r) = self.reference.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let rows = r
+            .model
+            .components(r.configuration.as_deref())
+            .into_iter()
+            .filter(|c| *all_levels || c.level <= 1)
+            .filter(|c| !*visible_only || c.visible)
+            .filter(|c| !omissions.omits(&c.name))
+            .filter(|c| !(omissions.is_detect_and_omit_fasteners && c.is_fastener))
+            .enumerate()
+            .map(|(i, c)| {
+                vec![
+                    (i + 1).to_string(),
+                    c.quantity.to_string(),
+                    if c.part_number.is_empty() {
+                        c.name.clone()
+                    } else {
+                        c.part_number.clone()
+                    },
+                    c.description.clone(),
+                    c.material.clone(),
+                ]
+            })
+            .collect();
+        Ok(rows)
+    }
+
     /// The cells of a table as drawn: an optional title, the header and the rows.
     pub fn table_cells(
         &self,
@@ -1201,6 +1309,16 @@ impl Drawing {
                 }
                 (Some("REVISION HISTORY".to_string()), out)
             }
+            TableKind::PartsList { .. } => {
+                let mut out = vec![
+                    ["ITEM", "QTY", "PART NUMBER", "DESCRIPTION", "MATERIAL"]
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect::<Vec<_>>(),
+                ];
+                out.extend(self.parts_list_rows(table)?);
+                (Some("PARTS LIST".to_string()), out)
+            }
         })
     }
 
@@ -1222,6 +1340,7 @@ impl Drawing {
                 TableType::Configuration => &g.configuration_table,
                 TableType::Hole => &g.hole_table,
                 TableType::Revision => &g.revision_history_table,
+                TableType::PartsList => &g.custom_table,
             };
             let stroke = p.stroke(appearance);
             let color = appearance.color;
@@ -1249,16 +1368,18 @@ impl Drawing {
             if t.direction == TableDirectionTypes::Up {
                 lines.reverse();
             }
-            let left = t.anchor.x - total_w;
-            let top = t.anchor.y;
             let n = lines.len();
+            let total_h = row_h * n as f64;
+            let (left, top) = match t.corner {
+                TableLocationTypes::TopRight => (t.anchor.x - total_w, t.anchor.y),
+                TableLocationTypes::TopLeft => (t.anchor.x, t.anchor.y),
+                TableLocationTypes::BottomRight => (t.anchor.x - total_w, t.anchor.y + total_h),
+                TableLocationTypes::BottomLeft => (t.anchor.x, t.anchor.y + total_h),
+            };
+            let right = left + total_w;
             for k in 0..=n {
                 let y = top - row_h * k as f64;
-                out.push(line(
-                    Point2::new(left, y),
-                    Point2::new(t.anchor.x, y),
-                    &stroke,
-                ));
+                out.push(line(Point2::new(left, y), Point2::new(right, y), &stroke));
             }
             for (k, cells) in lines.iter().enumerate() {
                 let y0 = top - row_h * k as f64;
@@ -1278,8 +1399,8 @@ impl Drawing {
                         &stroke,
                     ));
                     out.push(line(
-                        Point2::new(t.anchor.x, y0),
-                        Point2::new(t.anchor.x, y0 - row_h),
+                        Point2::new(right, y0),
+                        Point2::new(right, y0 - row_h),
                         &stroke,
                     ));
                     continue;
@@ -1529,5 +1650,65 @@ mod tests {
         let copy = d.copy_sheet(s, "", false).unwrap();
         let t2 = d.revision_table(copy).unwrap().unwrap();
         assert_ne!(t, t2);
+    }
+
+    #[test]
+    fn parts_lists_follow_the_omission_rules() {
+        use crate::model::ModelComponent;
+        let comp = |name: &str, level: u32, fastener: bool, visible: bool| ModelComponent {
+            name: name.into(),
+            quantity: 2,
+            level,
+            is_fastener: fastener,
+            visible,
+            ..ModelComponent::default()
+        };
+        let (mut d, s) = plain();
+        d.set_model_reference(
+            StaticModel::new("Asm")
+                .with_component(comp("Plate", 1, false, true))
+                .with_component(comp("Hex Bolt M6", 1, false, true))
+                .with_component(comp("Pin", 1, true, true))
+                .with_component(comp("Cover", 1, false, false))
+                .with_component(comp("Inner", 2, false, true))
+                .into_ref(),
+            None,
+        );
+        let mut g = crate::preferences::GlobalPreferences::default();
+        let t = d
+            .add_parts_list(s, TableLocationTypes::TopLeft, false, false, g.clone())
+            .unwrap();
+        let names: Vec<String> = d
+            .parts_list_rows(t)
+            .unwrap()
+            .into_iter()
+            .map(|r| r[2].clone())
+            .collect();
+        assert_eq!(names, ["Plate", "Pin", "Cover"]);
+        g.is_detect_and_omit_fasteners = true;
+        let t = d
+            .add_parts_list(s, TableLocationTypes::BottomRight, true, true, g)
+            .unwrap();
+        let names: Vec<String> = d
+            .parts_list_rows(t)
+            .unwrap()
+            .into_iter()
+            .map(|r| r[2].clone())
+            .collect();
+        assert_eq!(names, ["Plate", "Inner"]);
+        assert_eq!(d.table(t).unwrap().anchor_mm(), Point2::new(410.0, 10.0));
+        let pic = d.render_sheet(s).unwrap();
+        // Every table line stays on the paper.
+        for p in pic
+            .layers
+            .iter()
+            .filter(|l| l.name == layers::TABLES)
+            .flat_map(|l| &l.primitives)
+        {
+            if let crate::render::Primitive::Shape { geometry, .. } = p {
+                let (lo, hi) = geometry.extent().unwrap();
+                assert!(lo.x >= 0.0 && lo.y >= 0.0 && hi.x <= 420.0 && hi.y <= 297.0);
+            }
+        }
     }
 }
