@@ -44,7 +44,7 @@ fn dangling_neighbour_is_skipped_not_panicked() {
 }
 
 #[test]
-fn nonmanifold_edge_contributes_every_face_use() {
+fn edge_used_more_than_twice_contributes_every_face_use() {
     // One edge used by three co-edges in three loops of three faces (the
     // non-manifold fan the full adjacency must not drop).
     let parts = parts_from(
