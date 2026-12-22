@@ -2179,33 +2179,52 @@ pub fn boolean_union(target: &Topology, tool: &Topology) -> Result<Topology, BRe
 // ---------------------------------------------------------------------------
 // helix (§8 `createHelixWire`)
 
-/// Samples per turn of the helix's polyline approximation. The helix edge is a
-/// degree-1 NURBS through these samples: the two ends are exact, the interior
-/// is chordal within the sampling error (the representation is not recorded —
-/// `UNCERTAIN.md` item 15).
-const HELIX_SAMPLES_PER_TURN: f64 = 256.0;
+/// The longest angular span of one quintic piece of the helix curve (radians). Each
+/// piece matches the helix's position, first and second derivative at both of its
+/// ends, so the interpolation error is about `r·Δ⁶/46080`: below 1e-11 cm per unit of
+/// radius at this span. Larger radii get proportionally shorter spans (see
+/// [`helix_span_count`]).
+const HELIX_MAX_SPAN: f64 = std::f64::consts::TAU / 64.0;
+
+/// The worst helix deviation allowed per piece (cm).
+const HELIX_MAX_DEVIATION: f64 = 1e-11;
+
+/// The number of quintic pieces for a helix sweeping `total_angle` with the largest
+/// radius `max_radius`: spans no longer than [`HELIX_MAX_SPAN`], and short enough that
+/// `max_radius·Δ⁶/46080` stays within [`HELIX_MAX_DEVIATION`].
+fn helix_span_count(total_angle: f64, max_radius: f64) -> usize {
+    let by_error = if max_radius > 0.0 {
+        (46080.0 * HELIX_MAX_DEVIATION / max_radius).powf(1.0 / 6.0)
+    } else {
+        HELIX_MAX_SPAN
+    };
+    let span = HELIX_MAX_SPAN.min(by_error);
+    ((total_angle / span).ceil() as usize).max(1)
+}
 
 /// The wire body of §8 `createHelixWire`: one edge around the axis through
-/// `axis_point` along `axis_vector`, starting at `start_point` — whose distance
-/// from the axis is the start radius — advancing `turns` turns (fractional turns
-/// included) with `pitch` centimetres of axial rise per turn. The radius tapers
-/// by `tan(taper_angle)` per unit of axial rise measured from the start (the
-/// taper sign convention is not recorded — `UNCERTAIN.md` item 15). Recorded:
-/// pitch 0, turns 0 and turns −1 raise a code-3 validation failure; the
-/// parameter names and the non-finite checks are the crate's mapping of
-/// "raises 3" onto this layer. A negative pitch runs the formula (descends) and
-/// is allowed; where the taper reaches the axis mid-helix the radius continues
-/// linearly through zero.
+/// `axis_point` along `axis_vector`, starting at `start_point`, advancing `turns` turns
+/// counter-clockwise about the unit axis with `pitch` centimetres of axial travel per
+/// turn — a negative pitch descends. The start radius is the start point's distance
+/// from the axis; the radius changes linearly with the angle, reaching
+/// `r0 + tan(taper_angle)·pitch·turns` at the far end, so a positive taper with a
+/// positive pitch widens as the helix rises. The radius is not bounded: it may reach
+/// zero (the end lies on the axis) or pass through it.
 ///
-/// The edge is a degree-1 NURBS through a polyline approximation of the helix:
-/// the start vertex is `start_point` exactly, the far vertex the helix point
-/// after `turns` turns. The extent is the bounding box of the samples — the
-/// builder's vertex-sampling precedent does not apply to a wire body, whose
-/// only vertices are the two ends.
+/// The curve's parameter is the angle in radians. It starts at `2π·h/pitch`, where `h`
+/// is the start point's offset along the axis from `axis_point`, and spans
+/// `2π·turns`. The edge is a quintic NURBS through the helix: every piece matches the
+/// helix's position and first two derivatives at its ends, which holds it to the
+/// helix within 1e-11 cm per unit radius. The wire body has the one edge and its two
+/// end vertices; its extent is the exact extent of the curve.
 ///
 /// # Errors
-/// A code-3 validation failure for `pitch`, `turns`, `taperAngle`, `axisVector`
-/// or `startPoint` as described above.
+/// A validation failure naming the parameter (code 3) for a non-finite `startPoint`,
+/// `axisPoint`, `axisVector` or `taperAngle`. The kernel's refusals, in order, each a
+/// code-3 failure that names no parameter: an axis vector no longer than 1e-10; a
+/// start point within the kernel point tolerance of the axis; a pitch whose magnitude
+/// is at most that tolerance (or not a number); fewer turns than that tolerance (zero
+/// and negative turns included).
 pub fn build_helix_wire(
     axis_point: Point3,
     axis_vector: Vector3,
@@ -2214,73 +2233,191 @@ pub fn build_helix_wire(
     turns: f64,
     taper_angle: f64,
 ) -> Result<BRepBody, BRepError> {
-    if !start_point.x.is_finite() || !start_point.y.is_finite() || !start_point.z.is_finite() {
-        return Err(BRepError::validation("startPoint"));
-    }
-    // Recorded: pitch 0 raises 3. A negative pitch is not recorded either way;
-    // the formula runs, so the crate allows it.
-    if !pitch.is_finite() || pitch == 0.0 {
-        return Err(BRepError::validation("pitch"));
-    }
-    // Recorded: turns 0 and turns -1 raise 3; fractional positive turns work.
-    if !turns.is_finite() || turns <= 0.0 {
-        return Err(BRepError::validation("turns"));
-    }
-    if !taper_angle.is_finite() {
-        return Err(BRepError::validation("taperAngle"));
+    let finite = |p: Point3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
+    if !finite(axis_point) {
+        return Err(BRepError::validation("axisPoint"));
     }
     if !axis_vector.x.is_finite() || !axis_vector.y.is_finite() || !axis_vector.z.is_finite() {
         return Err(BRepError::validation("axisVector"));
     }
-    let axis = axis_vector
-        .try_normalized()
-        .ok_or_else(|| BRepError::validation("axisVector"))?;
-
-    // The start frame: the perpendicular offset of the start point from the
-    // axis is the start radius, and its direction is the u axis, so the helix
-    // starts at the parameter-0 angle. A start point on (or within a tolerance
-    // of) the axis leaves u arbitrary (not recorded; the crate picks the first
-    // perpendicular direction).
+    if !finite(start_point) {
+        return Err(BRepError::validation("startPoint"));
+    }
+    if !taper_angle.is_finite() {
+        return Err(BRepError::validation("taperAngle"));
+    }
+    if !(axis_vector.length() > POINT_EQUALITY_TOL) {
+        return Err(BRepError::validation_message("the helix axis has no direction"));
+    }
+    let axis = axis_vector.normalized();
     let w = start_point - axis_point;
     let w_perp = w - axis * w.dot(axis);
     let r0 = w_perp.length();
-    let u = w_perp.try_normalized().unwrap_or_else(|| {
-        let seed = if axis.x.abs() < 0.9 {
-            Vector3::X
-        } else {
-            Vector3::Y
-        };
-        (seed - axis * seed.dot(axis)).normalized()
-    });
-    let v = axis.cross(u);
-
-    // The samples. Parameter t is the angle travelled; the axial rise is
-    // pitch·t/2π on top of the start point's own axial offset, and the radius
-    // tapers by tan(taper_angle) per unit of rise.
-    let n = ((turns * HELIX_SAMPLES_PER_TURN) as usize).max(1) + 1;
-    let total_angle = turns * std::f64::consts::TAU;
-    let taper = taper_angle.tan();
-    let z0 = w.dot(axis);
-    let mut samples = Vec::with_capacity(n);
-    for k in 0..n {
-        let t = total_angle * (k as f64) / (n - 1) as f64;
-        let rise = pitch * t / std::f64::consts::TAU;
-        let radius = r0 - taper * rise;
-        samples.push(
-            axis_point + axis * (z0 + rise) + u * (radius * t.cos()) + v * (radius * t.sin()),
-        );
+    if !(r0 > KERNEL_POINT_TOL) {
+        return Err(BRepError::validation_message(
+            "the helix start point lies on its axis",
+        ));
+    }
+    if !(pitch.abs() > KERNEL_POINT_TOL) {
+        return Err(BRepError::validation_message("the helix pitch is zero"));
+    }
+    if !(turns >= KERNEL_POINT_TOL) || !turns.is_finite() {
+        return Err(BRepError::validation_message(
+            "the helix needs a positive number of turns",
+        ));
     }
 
-    let nurbs = cw_nurbs::convert::polyline(&samples)
+    // The frame: u points from the axis to the start point, v = axis × u.
+    let u = w_perp / r0;
+    let v = axis.cross(u);
+    let h = w.dot(axis);
+    let tau = std::f64::consts::TAU;
+    let t0 = tau * h / pitch;
+    let total = tau * turns;
+    // dr/ds: the radius grows by tan(taper)·pitch per turn.
+    let k = taper_angle.tan() * pitch / tau;
+    // Position, first and second derivative at angle travelled s.
+    let frame = |s: f64| -> (Point3, Vector3, Vector3) {
+        let (sin, cos) = s.sin_cos();
+        let radial = u * cos + v * sin;
+        let tangential = v * cos - u * sin;
+        let r = r0 + k * s;
+        let p = axis_point + axis * (h + pitch * s / tau) + radial * r;
+        let d1 = axis * (pitch / tau) + radial * k + tangential * r;
+        let d2 = tangential * (2.0 * k) - radial * r;
+        (p, d1, d2)
+    };
+
+    let max_radius = r0.abs().max((r0 + k * total).abs());
+    let spans = helix_span_count(total, max_radius);
+    let mut points: Vec<Point3> = Vec::with_capacity(5 * spans + 1);
+    let mut knots: Vec<f64> = Vec::with_capacity(5 * spans + 7);
+    knots.extend([t0; 6]);
+    for i in 0..spans {
+        let sa = total * i as f64 / spans as f64;
+        let sb = if i + 1 == spans {
+            total
+        } else {
+            total * (i + 1) as f64 / spans as f64
+        };
+        let dh = sb - sa;
+        let (pa, da, aa) = frame(sa);
+        let (pb, db, ab) = frame(sb);
+        // The quintic Bézier with the given ends and end derivatives (in the angle).
+        let p1 = pa + da * (dh / 5.0);
+        let p2 = p1 + (p1 - pa) + aa * (dh * dh / 20.0);
+        let p4 = pb - db * (dh / 5.0);
+        let p3 = p4 + (p4 - pb) + ab * (dh * dh / 20.0);
+        if i == 0 {
+            points.push(pa);
+        }
+        points.extend([p1, p2, p3, p4, pb]);
+        if i + 1 < spans {
+            knots.extend([t0 + sb; 5]);
+        }
+    }
+    knots.extend([t0 + total; 6]);
+    // The exact ends: the start point itself, and the helix point after the turns.
+    let start = start_point;
+    let end = frame(total).0;
+    points[0] = start;
+    let last = points.len() - 1;
+    points[last] = end;
+    let curve = cw_nurbs::NurbsCurve::create_non_rational(&points, 5, &knots, false)
         .map_err(|_| BRepError::internal("helix curve construction failed"))?;
+    let curve = Curve3D::Nurbs(curve);
+
     let mut topo = Topology::new();
     topo.add_body();
-    let v_start = topo.add_vertex(samples[0]);
-    let v_end = topo.add_vertex(samples[n - 1]);
-    topo.add_edge(Curve3D::Nurbs(nurbs), v_start, v_end)
-        .expect("the samples' ends match the vertices just added");
-    let extent = BoundingBox3::from_points(&samples).unwrap_or(BoundingBox3::EMPTY);
+    let v_start = topo.add_vertex(start);
+    let v_end = topo.add_vertex(end);
+    let extent = curve_extent(&curve);
+    topo.add_edge(curve, v_start, v_end)
+        .expect("the vertices were just added");
     Ok(BRepBody::from_topology(topo, extent))
+}
+
+// ---------------------------------------------------------------------------
+// exact extents
+
+/// The exact axis-aligned extent of a bounded curve over its parameter range: the end
+/// points plus every interior point where a coordinate's derivative vanishes. The
+/// range is cut into small intervals; an interval whose ends disagree in the sign of
+/// a coordinate's derivative holds an extreme of that coordinate, found by bisection
+/// to the parameter's resolution. An unbounded curve, or one that cannot be
+/// evaluated, gives the empty box.
+pub(crate) fn curve_extent(curve: &Curve3D) -> BoundingBox3 {
+    use cw_math::eval::CurveEvaluator;
+    let range = curve.parameter_range();
+    if !range.start.is_finite() || !range.end.is_finite() {
+        return BoundingBox3::EMPTY;
+    }
+    let (a, b) = (range.start, range.end);
+    let mut points: Vec<Point3> = Vec::new();
+    let eval = |t: f64| curve.evaluate(t.clamp(a, b), 1).ok();
+    let (Some(da), Some(db)) = (eval(a), eval(b)) else {
+        return BoundingBox3::EMPTY;
+    };
+    points.push(da.point);
+    points.push(db.point);
+    if let Curve3D::Line(_) = curve {
+        return BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
+    }
+    // Enough intervals that no coordinate turns twice within one: 64 per unit of
+    // parameter-per-radian scale is far finer than any curve this layer builds, with
+    // a floor of 256 and per-knot-span sampling for NURBS.
+    let pieces = match curve {
+        Curve3D::Nurbs(n) => (n.knots().len().saturating_sub(1)).max(1) * 16,
+        _ => 256,
+    }
+    .max(256);
+    let coord = |v: Vector3, k: usize| match k {
+        0 => v.x,
+        1 => v.y,
+        _ => v.z,
+    };
+    let mut prev_t = a;
+    let mut prev = da;
+    for i in 1..=pieces {
+        let t = if i == pieces {
+            b
+        } else {
+            a + (b - a) * i as f64 / pieces as f64
+        };
+        let Some(cur) = eval(t) else {
+            continue;
+        };
+        for k in 0..3 {
+            let (fa, fb) = (coord(prev.d1, k), coord(cur.d1, k));
+            if fa == 0.0 {
+                points.push(prev.point);
+            }
+            if fa * fb < 0.0 {
+                let (mut lo, mut hi) = (prev_t, t);
+                let mut flo = fa;
+                for _ in 0..80 {
+                    let mid = 0.5 * (lo + hi);
+                    if mid <= lo || mid >= hi {
+                        break;
+                    }
+                    let Some(dm) = eval(mid) else { break };
+                    let fm = coord(dm.d1, k);
+                    if (fm < 0.0) == (flo < 0.0) {
+                        lo = mid;
+                        flo = fm;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                if let Some(d) = eval(0.5 * (lo + hi)) {
+                    points.push(d.point);
+                }
+            }
+        }
+        prev_t = t;
+        prev = cur;
+    }
+    BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY)
 }
 
 // ---------------------------------------------------------------------------
