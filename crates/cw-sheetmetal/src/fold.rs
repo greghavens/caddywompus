@@ -57,9 +57,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::body::FaceRef;
 use cw_features::ValueInput;
 use cw_math::tolerance::kernel;
-use cw_topology::FaceId;
 
 use crate::enums::{BendReliefShapes, FoldBendLinePositionTypes, TwoBendReliefShapes};
 use crate::error::{SheetMetalError, failure};
@@ -482,7 +482,7 @@ impl FoldBendLineDefinitions {
 /// on a fold (§12.2).
 #[derive(Clone, Debug)]
 pub struct FoldFeatureInput {
-    stationary_face: Option<FaceId>,
+    stationary_face: Option<FaceRef>,
     bend_lines: Rc<RefCell<LinesState>>,
     is_use_corner_relief: bool,
     bend_radius_override: BendRadiusOverride,
@@ -492,7 +492,7 @@ pub struct FoldFeatureInput {
 
 impl FoldFeatureInput {
     /// Builds the input from the factory (the stationary face required).
-    fn new(stationary_face: FaceId) -> Self {
+    fn new(stationary_face: FaceRef) -> Self {
         Self {
             stationary_face: Some(stationary_face),
             bend_lines: Rc::default(),
@@ -506,7 +506,7 @@ impl FoldFeatureInput {
     /// `stationaryFace` (§12.2): get — the face that does not move during the
     /// fold.
     #[must_use]
-    pub const fn stationary_face(&self) -> Option<FaceId> {
+    pub const fn stationary_face(&self) -> Option<FaceRef> {
         self.stationary_face
     }
 
@@ -519,7 +519,7 @@ impl FoldFeatureInput {
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the null-face literal.
-    pub fn set_stationary_face(&mut self, face: Option<FaceId>) -> Result<bool, SheetMetalError> {
+    pub fn set_stationary_face(&mut self, face: Option<FaceRef>) -> Result<bool, SheetMetalError> {
         api(|| {
             let Some(face) = face else {
                 return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
@@ -598,7 +598,7 @@ impl FoldFeatureInput {
 /// The state of a fold: what `add` validates and a created feature stores.
 #[derive(Clone, Debug)]
 struct FoldState {
-    stationary_face: Option<FaceId>,
+    stationary_face: Option<FaceRef>,
     lines: LinesState,
     is_use_corner_relief: bool,
     bend_radius_override: BendRadiusOverride,
@@ -726,7 +726,7 @@ impl FoldFeature {
 
     /// `stationaryFace` (§12.5): get.
     #[must_use]
-    pub fn stationary_face(&self) -> Option<FaceId> {
+    pub fn stationary_face(&self) -> Option<FaceRef> {
         self.record.borrow().state.stationary_face
     }
 
@@ -735,7 +735,7 @@ impl FoldFeature {
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] (code 3) for the roll-back gate or the null face.
-    pub fn set_stationary_face(&self, face: Option<FaceId>) -> Result<bool, SheetMetalError> {
+    pub fn set_stationary_face(&self, face: Option<FaceRef>) -> Result<bool, SheetMetalError> {
         api(|| {
             self.edit(|state| {
                 let Some(face) = face else {
@@ -918,7 +918,7 @@ impl FoldFeatures {
     /// [`SheetMetalError::BadApi`] with the null-face literal.
     pub fn create_fold_feature_input(
         &self,
-        stationary_face: Option<FaceId>,
+        stationary_face: Option<FaceRef>,
     ) -> Result<FoldFeatureInput, SheetMetalError> {
         api(|| {
             let Some(stationary_face) = stationary_face else {
@@ -1185,8 +1185,8 @@ mod tests {
         ValueInput::Real(value)
     }
 
-    fn face(id: u32) -> FaceId {
-        FaceId::new(id)
+    fn face(id: u32) -> FaceRef {
+        crate::testing::loose_face(id)
     }
 
     fn line(id: u32) -> FoldSketchLineId {
