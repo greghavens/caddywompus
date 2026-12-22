@@ -819,6 +819,9 @@ mod tests {
         assert_eq!(d.entry_name(extrude).as_deref(), Ok("Extrude1"));
         assert_eq!(d.feature_profile_input(extrude), Ok(Some((sketch, 0, 3))));
         assert!(d.has_bodies());
+        let bodies = d.feature_bodies(extrude).expect("bodies");
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(d.body_name(bodies[0]).as_deref(), Ok("Body1"));
     }
 
     #[test]
