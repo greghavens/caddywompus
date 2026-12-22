@@ -311,6 +311,16 @@ pub struct Shell {
     pub(crate) close_prompts: crate::save_prompt::ClosePrompts,
     /// The Grid Settings or Set Increments dialog while open.
     pub(crate) grid_dialog: Option<crate::grid_dialogs::GridDialog>,
+    /// The sketch being edited.
+    pub(crate) sketch: Option<crate::modeling::SketchSession>,
+    /// The open Create Sketch, Extrude, Hole or Circular Pattern command.
+    pub(crate) feature_dialog: Option<crate::modeling::FeatureDialog>,
+    /// The sketch tool chosen before a sketch was placed.
+    pub(crate) pending_tool: Option<crate::modeling::SketchTool>,
+    /// The meshes of the active design's bodies.
+    pub(crate) meshes: crate::modeling::MeshCache,
+    /// The sketch whose contextual tab was last brought forward.
+    pub(crate) sketch_tab_for: Option<String>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -387,6 +397,11 @@ impl Shell {
             ground_dialog: None,
             design_dialog: None,
             picking_orbit_center: false,
+            sketch: None,
+            feature_dialog: None,
+            pending_tool: None,
+            meshes: None,
+            sketch_tab_for: None,
         }
     }
 
@@ -405,7 +420,10 @@ impl Shell {
     /// Whether a command id can run now.
     #[must_use]
     pub fn is_available(&self, id: &str) -> bool {
-        SHELL_COMMANDS.contains(&id) || is_chrome_command(id) || self.app.definitions.contains(id)
+        SHELL_COMMANDS.contains(&id)
+            || crate::modeling::IDS.contains(&id)
+            || is_chrome_command(id)
+            || self.app.definitions.contains(id)
     }
 
     pub(crate) fn report_result<T>(
@@ -529,6 +547,7 @@ impl Shell {
                 );
             }
             other if self.run_design_command(other) => {}
+            other if self.run_modeling_command(other) => {}
             other if self.run_canvas_command(other, argument) => {}
             other if self.run_menu_command(other) => {}
             other => {
@@ -782,6 +801,7 @@ impl Shell {
         self.units_dialog_window(&ctx, canvas);
         self.ground_dialog_window(&ctx, canvas);
         self.design_dialog_window(&ctx, canvas);
+        self.feature_dialog_window(&ctx, canvas);
         self.menu_dialogs(&ctx, canvas);
         self.rename_dialog(&ctx);
         self.preferences_window(&ctx);
