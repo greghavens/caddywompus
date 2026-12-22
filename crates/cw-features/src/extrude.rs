@@ -2417,4 +2417,54 @@ mod tests {
             },
         }
     }
+
+    #[test]
+    fn a_removed_to_entity_body_or_creation_occurrence_is_refused() {
+        // §3.5: a to-entity body or a creation occurrence an active Remove
+        // has removed is absent from the end of the Remove onward, so add
+        // refuses it (code 3); rolled back before the Removes it is an input
+        // again.
+        let (mut comp, profile) = circle_component();
+        let gone = cw_topology::BodyId::new(9);
+        let occurrence = comp.allocate_occurrence();
+        let first = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(gone)),
+        )
+        .unwrap();
+        crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Occurrence(occurrence)),
+        )
+        .unwrap();
+
+        let mut to_gone = ExtrudeFeatures::new(&comp)
+            .create_input(Some(profile), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
+        to_gone
+            .set_one_side_to_extent(Some(ExtentEntity::BRepBody), false, None)
+            .unwrap();
+        to_gone
+            .extent_one
+            .as_mut()
+            .unwrap()
+            .set_to_entity_identity(Some(crate::extent::GeometryIdentity::Body(gone)))
+            .unwrap();
+        let err = ExtrudeFeatures::add(&mut comp, &to_gone).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        let mut in_gone = ExtrudeFeatures::new(&comp)
+            .create_input(Some(profile), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
+        in_gone
+            .set_distance_extent(false, Some(ValueInput::Real(1.0)))
+            .unwrap();
+        in_gone.set_creation_occurrence(Some(occurrence));
+        let err = ExtrudeFeatures::add(&mut comp, &in_gone).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        comp.roll_to(first).unwrap();
+        assert!(ExtrudeFeatures::add(&mut comp, &to_gone).is_ok());
+        assert!(ExtrudeFeatures::add(&mut comp, &in_gone).is_ok());
+    }
 }
