@@ -101,16 +101,10 @@ impl Shell {
             return;
         };
         let planes = selected_constructions(self);
-        let (id, title) = match &dialog {
-            DesignDialog::OffsetPlane { .. } => (
-                "ConstructionPlaneOffsetFromPlaneCommand",
-                crate::labels::label("ConstructionPlaneOffsetFromPlaneCommand"),
-            ),
-            DesignDialog::Midplane => (
-                "ConstructionMidPlaneCommand",
-                crate::labels::label("ConstructionMidPlaneCommand"),
-            ),
-        };
+        let title = crate::labels::label(match &dialog {
+            DesignDialog::OffsetPlane { .. } => "ConstructionPlaneOffsetFromPlaneCommand",
+            DesignDialog::Midplane => "ConstructionMidPlaneCommand",
+        });
         let unit = crate::grid_dialogs::active_unit(self).unit();
         let (mut ok, mut cancel) = (false, false);
         egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.0))
