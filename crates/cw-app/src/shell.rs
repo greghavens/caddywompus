@@ -145,31 +145,73 @@ pub fn key_value(key: egui::Key, mods: egui::Modifiers) -> Option<u32> {
     Some(value)
 }
 
+/// The Unsaved changes prompt: Save, Don't Save, Cancel.
+fn ask_save(message: &str) -> SaveChoice {
+    let answer = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("Unsaved changes")
+        .set_description(message)
+        .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
+            "Save".to_owned(),
+            "Don't Save".to_owned(),
+            "Cancel".to_owned(),
+        ))
+        .show();
+    match answer {
+        rfd::MessageDialogResult::Custom(t) if t == "Save" => SaveChoice::Save,
+        rfd::MessageDialogResult::Yes => SaveChoice::Save,
+        rfd::MessageDialogResult::Custom(t) if t == "Don't Save" => SaveChoice::DontSave,
+        rfd::MessageDialogResult::No => SaveChoice::DontSave,
+        _ => SaveChoice::Cancel,
+    }
+}
+
 /// The desktop dialogs as the documents' prompter.
 #[derive(Debug, Default)]
 pub struct DesktopPrompter;
 
 impl Prompter for DesktopPrompter {
     fn save_changes(&mut self, name: &str) -> SaveChoice {
-        let answer = rfd::MessageDialog::new()
+        ask_save(&format!(
+            "Changes to {name} have not been saved. They are lost unless you save them now."
+        ))
+    }
+
+    fn save_recovered_changes(&mut self, name: &str) -> SaveChoice {
+        ask_save(
+            &format!("If you don't save {name}, its recovery copy is deleted."),
+        )
+    }
+
+    fn open_recovered_instead(&mut self, name: &str) -> bool {
+        rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
-            .set_title("Unsaved changes")
+            .set_title("Open recovery document instead?")
             .set_description(format!(
-                "Changes to {name} have not been saved. They are lost unless you save them now."
+                "{name} has a recovery copy left when the application last closed unexpectedly. \
+                 Open the recovery copy instead? If you don't, the copy is deleted."
             ))
-            .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
-                "Save".to_owned(),
-                "Don't Save".to_owned(),
-                "Cancel".to_owned(),
-            ))
-            .show();
-        match answer {
-            rfd::MessageDialogResult::Custom(t) if t == "Save" => SaveChoice::Save,
-            rfd::MessageDialogResult::Yes => SaveChoice::Save,
-            rfd::MessageDialogResult::Custom(t) if t == "Don't Save" => SaveChoice::DontSave,
-            rfd::MessageDialogResult::No => SaveChoice::DontSave,
-            _ => SaveChoice::Cancel,
-        }
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            == rfd::MessageDialogResult::Yes
+    }
+
+    fn confirm_delete_recovered(&mut self, names: &[String]) -> bool {
+        let (title, text) = if let [one] = names {
+            ("Delete recovery document", format!("Delete {one}?"))
+        } else {
+            (
+                "Delete recovery documents",
+                format!("Delete these recovery documents?\n{}", names.join("\n")),
+            )
+        };
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title(title)
+            .set_description(text)
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            == rfd::MessageDialogResult::Yes
     }
 
     fn save_path(&mut self, suggested_name: &str) -> Option<PathBuf> {
@@ -221,6 +263,12 @@ pub struct Shell {
     pub(crate) prefs: Option<crate::prefs_dialog::PrefsDialog>,
     /// The window context while a frame is drawn.
     pub(crate) ctx: Option<egui::Context>,
+    /// Crash recovery: this session's backups and the recovered documents.
+    pub(crate) recovery: Option<crate::recovery::Recovery>,
+    /// The Recovered Documents dialog while open.
+    pub(crate) recovery_dialog: Option<crate::recovery_ui::RecoveryDialog>,
+    /// When the last backup round ran.
+    pub(crate) last_backup: Option<std::time::Instant>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -247,9 +295,11 @@ pub fn run() -> eframe::Result {
         "caddywompus",
         options,
         Box::new(|_cc| {
-            Ok(Box::new(Shell::new(Application::start(
-                UserFiles::for_user(),
-            ))))
+            let mut shell = Shell::new(Application::start(UserFiles::for_user()));
+            let recovery = crate::recovery::Recovery::default_root()
+                .and_then(|root| crate::recovery::Recovery::start(&root).ok());
+            shell.start_recovery(recovery);
+            Ok(Box::new(shell))
         }),
     )
 }
@@ -278,6 +328,9 @@ impl Shell {
             marking_sketch: false,
             ctx: None,
             prefs: None,
+            recovery: None,
+            recovery_dialog: None,
+            last_backup: None,
         }
     }
 
@@ -330,7 +383,7 @@ impl Shell {
                     .add_filter("Designs", &["c3d", "f3d"])
                     .pick_file()
                 {
-                    self.open(&path);
+                    self.open_file(&path, prompter);
                 }
             }
             "SaveDocumentCommand" | "PLM360SaveCommand" => {
@@ -394,6 +447,7 @@ impl Shell {
                 }
             }
             "PreferencesCommand" => self.show_preferences = true,
+            "NotifyAutoSaveFilesCommand" => self.open_recovery_dialog(),
             "ViewVisualStyleCommand" => {
                 if let Some(i) = VISUAL_STYLES.iter().position(|s| *s == argument) {
                     self.visual_style = i32::try_from(i).unwrap_or(DEFAULT_VISUAL_STYLE);
@@ -436,11 +490,6 @@ impl Shell {
                 }
             }
         }
-    }
-
-    fn open(&mut self, path: &std::path::Path) {
-        let r = self.app.open(path);
-        self.report("Open", r);
     }
 
     fn cancel(&mut self) {
@@ -687,6 +736,10 @@ impl Shell {
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
         self.rename_dialog(&ctx);
         self.preferences_window(&ctx);
+        self.recovery_window(&ctx, &mut DesktopPrompter);
+        if let Some(wait) = self.recovery_tick(std::time::Instant::now()) {
+            ctx.request_repaint_after(wait);
+        }
     }
 }
 
