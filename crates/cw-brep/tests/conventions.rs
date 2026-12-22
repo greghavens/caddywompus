@@ -1,8 +1,5 @@
-//! Differential pins: one test per `UNCERTAIN.md` item, stating the crate's current
-//! choice where the reference implementation leaves a behaviour open and what to compare
-//! against Fusion. Marked `#[ignore = "needs differential confirmation"]` so the
-//! default suite does not depend on unconfirmed behaviour;
-//! `cargo test -p cw-brep -- --ignored` runs them.
+//! The conventions of the builder and the temporary-body manager: topology, ordering,
+//! tolerances and error codes of each operation on the edge cases that settle them.
 
 use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
 use cw_math::{Point3, Vector3};
