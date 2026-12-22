@@ -49,7 +49,7 @@ fn angle() -> Constraint2D {
     }
 }
 
-/// Same-direction angle constraint with an explicit target value (P-F12: the
+/// Same-direction angle constraint with an explicit target value (the
 /// residual is `atan2(0, 1) - value`, so the residual magnitude is exactly
 /// the value for parallel directions).
 fn angle_value(value: f64) -> Constraint2D {
@@ -205,7 +205,7 @@ fn pin_quick_freedom_report_is_projected_motion() {
     let statuses = under.body_freedom_report(false).unwrap();
     assert!(!statuses[1].constrained); // 1 row < 3 DOF
 
-    // Redundant-row discriminator (F5): two identical mates produce four rows,
+    // Redundant-row discriminator: two identical mates produce four rows,
     // but the duplicate adds no rank — the body keeps its rotation, so the
     // projected-motion analysis reports unconstrained. A row-counting proxy
     // comparing 4 rows against 3 DOF would report constrained.
@@ -231,7 +231,7 @@ fn pin_quick_freedom_report_is_projected_motion() {
 #[test]
 #[ignore = "U-SOL-3: complete status enum unverified"]
 fn pin_status_enum_observable_states() {
-    // Tripwire (P-F12: the pin used to check the enum with pairwise
+    // Tripwire (the pin used to check the enum with pairwise
     // inequalities, which establish no behavior for any state): the exhaustive
     // match accounts for every modelled status state and forces an update here
     // when the enum grows.
@@ -308,7 +308,7 @@ fn pin_dof_mode_locks_accumulate() {
 /// journal records carry the call name plus the arguments/mutations (handles,
 /// counts). The record shape
 /// is the crate's journaling convention. The wire format of the typed records
-/// stays unverified (P-F8); the pin checks the record shape.
+/// stays unverified; the pin checks the record shape.
 #[test]
 fn pin_transcript_records_structured_calls() {
     let (mut s, _h) = two_body_solver_with_handle(10.0);
@@ -318,7 +318,7 @@ fn pin_transcript_records_structured_calls() {
     sys.explode(0.5);
     let t = sys.transcript();
     assert_eq!(t.len(), 2);
-    // F4: the record shape is checked on the typed fields, not the rendered
+    // The record shape is checked on the typed fields, not the rendered
     // projection — exact call names plus the complete argument list. solve
     // takes no arguments; explode carries its factor as a Number argument.
     assert_eq!(t[0].call, "solve");
@@ -424,7 +424,7 @@ fn pin_version_string_roundtrip() {
 
 /// U-TOL-1 (resolved): the modelled tolerance defaults are the verified
 /// initials — linear `1e-5`, angular `1e-4` (see `UNCERTAIN.md`).
-/// P-F12: the pin drives the defaults THROUGH the residual decisions — the
+/// The pin drives the defaults THROUGH the residual decisions — the
 /// boundary at the default tolerance (inclusive `abs() <= tol`) and the
 /// per-row-kind selection (angular rows against `angular_tolerance`, the rest against
 /// `linear_tolerance`) — not just the stored values.
@@ -481,7 +481,7 @@ fn pin_default_tolerances() {
 }
 
 /// U-CRT-1 (resolved): the modelled creator inventory — every variant's row
-/// count and the body lists covering the per-variant body fields (P-F11: the
+/// count and the body lists covering the per-variant body fields (the
 /// pin used to exercise five of the ten modelled variants). Checked
 /// 2026-12-21: with the `tests/uncertain_gaps.rs` checks, the active
 /// inventory checks the implemented/palette-side partition of the
