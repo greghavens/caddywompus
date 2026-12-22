@@ -243,7 +243,7 @@ impl Drawing {
     fn default_text_style(&self) -> TextStyle {
         let s = &self.settings.text_settings;
         TextStyle {
-            height: Some(s.text_height(crate::enums::TextHeightTypes::Small)),
+            height: Some(s.text_height(crate::enums::TextHeightTypes::Medium)),
             bold: Some(false),
             italic: Some(false),
             underlined: Some(false),
