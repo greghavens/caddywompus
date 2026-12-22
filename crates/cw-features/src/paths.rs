@@ -203,6 +203,11 @@ fn registered_geometry(entity: &PathEntity) -> Option<PathEntityGeometry> {
     path_geometry_lock().get(entity).cloned()
 }
 
+/// The registered curve of `entity`, when the registry knows it.
+pub(crate) fn registered_curve(entity: &PathEntity) -> Option<Curve3D> {
+    registered_geometry(entity).map(|geometry| geometry.curve().clone())
+}
+
 /// Two points agree within the global point tolerance — the same convention
 /// the evaluator's `is_closed` reads (squared distance at most
 /// `equal_point²`).
