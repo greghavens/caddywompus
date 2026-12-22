@@ -24,6 +24,7 @@ pub mod ids;
 pub mod inputs;
 pub mod labels;
 pub mod menu_commands;
+pub mod modeling;
 pub mod pref_pages;
 pub mod preferences;
 pub mod prefs_dialog;
