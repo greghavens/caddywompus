@@ -12,7 +12,7 @@ use cw_c3d::{
 /// Scratch directory under the maintainer's sanctioned scratch area (never `/tmp`).
 fn scratch_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
-    let dir = PathBuf::from(home).join("tmp/fusion-re/cw-c3d-container");
+    let dir = PathBuf::from(home).join("tmp/caddywompus-test/cw-c3d-container");
     let _ = fs::create_dir_all(&dir);
     dir
 }
