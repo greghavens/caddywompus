@@ -514,3 +514,10 @@ heading Simulation
 bool SimulationStockSafeMode 0 Stock safe mode
 heading CAM Data
 bool ImportLinkedCAMData 1 Enable CAM data import
+
+# Default units for Manufacture. The product names the units in full when unit
+# abbreviations are turned off; they are shown abbreviated, the default.
+page Default Units/Manufacture
+choice UnitGeneralUnitsId 0 Default units
+item 0 mm
+item 1 in
