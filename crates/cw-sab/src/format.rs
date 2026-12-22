@@ -12,7 +12,7 @@ pub const LEGACY_MAGIC: &[u8; MAGIC_LEN] = b"ACIS BinaryFile";
 /// Byte order of the multi-byte numbers in a stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Endian {
-    /// Least significant byte first (the byte order of every stream in the recovered corpus).
+    /// Least significant byte first (the byte order of every stream in the sample corpus).
     Little,
     /// Most significant byte first.
     Big,
