@@ -362,8 +362,9 @@ fn batch_evaluation() {
 
 #[test]
 fn plane_rules() {
-    // U is the unit cross of the least-parallel world axis with the (unit) normal, V = N × U.
-    // All six axis normals, as confirmed by the differential harness.
+    // cw-geom computes U as the unit cross of the least-parallel world axis with the (unit)
+    // normal and V = N × U. The returned directions for all six axis normals were confirmed
+    // by the differential harness.
     let cases = [
         (v3(0.0, 0.0, 1.0), Vector3::X, Vector3::Y),
         (v3(0.0, 0.0, -1.0), v3(-1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0)),

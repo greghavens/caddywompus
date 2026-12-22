@@ -549,9 +549,8 @@ fn trapped_section_component_is_found() {
     // two residuals separately and takes the worst of them — the radial residual (the offset
     // of the point's distance from the circle's centre from the radius 1/256) and the axial
     // residual (the height off the plane `z = h`) — rather than measuring the true distance
-    // to the section. The tracer re-checks spans in the danger zone at their quarter points,
-    // so the claimed geometric tolerance holds at the 401 samples checked here, not only at
-    // span midpoints.
+    // to the section. Those two residuals are what the assertion bounds: the worst of them
+    // stays below 1e-6 at all 401 samples.
     let mut worst: f64 = 0.0;
     for k in 0..=400 {
         let t = k as f64 / 400.0;

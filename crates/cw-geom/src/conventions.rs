@@ -203,8 +203,9 @@ pub const SPHERE_LATITUDE_RANGE: (f64, f64) = (-FRAC_PI_2, FRAC_PI_2);
 /// qualification: the surface constructors pass a unit axis, while the circle construction
 /// applies the rule to the raw normal, so the same input direction can select a different
 /// rule branch before normalisation. Note this is *not* the least-parallel-axis rule the
-/// plane's U direction uses (confirmed by the harness); the two agree on every axis normal
-/// but can differ for oblique axes.
+/// plane's U direction uses: cw-geom computes the two rules separately. The returned
+/// reference directions agree on every axis normal but can differ for oblique axes
+/// (confirmed by the harness).
 #[inline]
 #[must_use]
 pub fn surface_reference_direction(axis: Vector3) -> Vector3 {
@@ -240,8 +241,8 @@ pub fn cone_half_angle_is_valid(_half_angle: f64) -> bool {
 /// Normalises a cone half-angle to its canonical representative in `[−π/2, π/2]` (the
 /// triangle wave of period `2π`): recorded factory readbacks are `0 → 0`, `−1 → −1`,
 /// `2 → π−2` and `±π/2 → ±π/2`. cw-geom's half-angle setter takes the absolute value of its
-/// argument first and then applies this reflection; for the circular cone the recorded
-/// readback of that step is `−1 → +1`. Non-finite inputs
+/// argument first and then applies this reflection. For the circular cone, assigning `−1`
+/// reads back `+1`. Non-finite inputs
 /// (including NaN, which the acceptance above lets through) pass through unchanged and make
 /// the cone unevaluable: the slope `tan` of the stored angle is then non-finite and
 /// evaluation fails. Current choice: the reflection rule derived from the recorded

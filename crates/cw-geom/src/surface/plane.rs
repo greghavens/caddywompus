@@ -12,11 +12,13 @@ use crate::util::{check_affine4, finite_p3, finite3, normalized_guarded3, unit_s
 /// An infinite plane (Fusion's `Plane`).
 ///
 /// cw-geom stores a point and two in-plane vectors `u`, `v`; its [`create`](Self::create)
-/// derives them from the normal (`u` is the arbitrary perpendicular of the normal,
-/// `v = normal × u`, both through guarded normalisation, so `(u, v, unit(normal))` is a
-/// right-handed unit frame whenever the normal is above the equal-vector tolerance — the frame
-/// is on the normalised direction, not the supplied vector, so an input of `2·Z` gives the
-/// unit frame on `Z`);
+/// derives them from the supplied normal through cw-geom's guarded normalisation first — `n`
+/// is the supplied vector kept as is at or below the equal-vector tolerance, otherwise scaled
+/// to unit length — then `u` is the arbitrary perpendicular of `n` and `v = n × u` (both cross
+/// products through guarded normalisation), so `(u, v, n)` is a right-handed unit frame
+/// whenever the supplied normal is above the equal-vector tolerance — the frame is on the
+/// normalised direction, not the supplied vector, so an input of `2·Z` gives the unit frame
+/// on `Z`);
 /// [`create_using_directions`](Self::create_using_directions) stores them as given. The
 /// getters normalise on the way out through cw-geom's guarded normalisation (skipped at or
 /// below the equal-vector tolerance; registry):
@@ -73,8 +75,8 @@ impl Frame3 {
 /// above the tolerance; for a nonzero sub-tolerance normal both cross products are at or below
 /// the tolerance and stay unnormalised, so the identity does not hold; a zero normal is the
 /// degenerate case — both cross products are zero, so `u = v = n = 0` and the derived frame is
-/// the zero frame. Confirmed by the differential harness for all six axis normals and
-/// a tilted normal.
+/// the zero frame. The returned frame vectors were confirmed by the differential harness
+/// for all six axis normals and a tilted normal (registry).
 #[inline]
 fn axes_from_normal(normal: Vector3) -> (Vector3, Vector3) {
     let n = normalized_guarded3(normal);
@@ -216,9 +218,9 @@ impl Plane {
     }
 
     /// Replaces the normal. The origin is kept and U, V are recomputed from the new normal as
-    /// in [`create`](Self::create), discarding the old U. A zero normal is accepted (cw-geom's
-    /// setter does not check the length; registry): it stores zero U and V,
-    /// and every direction then reads back as the zero vector.
+    /// in [`create`](Self::create), discarding the old U. A zero normal is accepted: cw-geom's
+    /// setter does not check the length. The plane then stores zero U and V, and every
+    /// direction reads back as the zero vector (registry).
     ///
     /// # Errors
     /// `invalid argument for value` for a non-finite vector; the plane is unchanged.
@@ -312,8 +314,9 @@ impl Plane {
     /// the global tolerance.
     ///
     /// The direction is `normal × other normal` (unnormalised); the origin is the point of
-    /// the line closest to this plane's origin (the in-plane line construction is recorded in
-    /// the registry).
+    /// the line closest to this plane's origin (returned origin and direction: recorded in
+    /// the registry). cw-geom constructs the origin by stepping from this plane's origin
+    /// along `normal × direction` by the factor that lands the point on `plane`.
     #[must_use]
     pub fn intersect_with_plane(&self, plane: &Plane) -> Option<InfiniteLine3D> {
         let n1 = self.unit_normal();
