@@ -934,3 +934,21 @@ fn header_text_carries_into_the_first_name() {
     assert_eq!(e.kind, ErrorKind::MissingTypeName);
     assert_eq!(e.kind.restore_code(), Some(75005));
 }
+
+#[test]
+fn text_blocks_above_the_stop_limit_round_trip_when_carrying_on() {
+    let len = 1_000_000_001usize;
+    let mut bytes = Vec::with_capacity(len + 5);
+    bytes.push(tag::TEXT);
+    bytes.extend_from_slice(&(len as i32).to_le_bytes());
+    bytes.resize(len + 5, b' ');
+    let token = Tokenizer::new(&bytes, Format::LE4)
+        .with_problems(Problems::Continue)
+        .next_token()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(token, Token::Text(t) if t.len() == len));
+    let mut w = Writer::with_buffer(Vec::with_capacity(len + 5), Format::LE4);
+    w.token(&token).unwrap();
+    assert!(w.as_bytes() == bytes.as_slice());
+}
