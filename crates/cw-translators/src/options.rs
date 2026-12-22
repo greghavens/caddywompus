@@ -125,7 +125,8 @@ pub struct StepProducerOptions {
     pub want_associative_tessellation: bool,
     /// `WantConstructiveGeometry`.
     pub want_constructive_geometry: bool,
-    /// `WantUserDefinedAttributes`: emit validation properties and user attributes.
+    /// `WantUserDefinedAttributes`: read user-defined attributes into the property database
+    /// (validation properties follow the consumer's accepted extension ids instead).
     pub want_user_defined_attributes: bool,
 }
 

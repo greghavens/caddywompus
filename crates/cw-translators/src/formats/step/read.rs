@@ -1051,8 +1051,8 @@ struct ProductInfo {
     name: String,
     /// The shape representations of the product.
     reps: Vec<u64>,
-    /// (child product definition, instance name, child-to-parent placement)
-    children: Vec<(u64, String, Matrix4)>,
+    /// (child product definition, instance name, child-to-parent placement, usage occurrence)
+    children: Vec<(u64, String, Matrix4, u64)>,
     material: Option<(String, Option<f64>)>,
 }
 
@@ -1108,11 +1108,837 @@ fn rep_items(ex: &Exchange, rep: u64) -> Vec<u64> {
         .unwrap_or_default()
 }
 
-/// Reads a STEP file into a universe.
+/// The nodes the reader made, by source entity.
+struct Links<'l> {
+    /// Product definition -> part or assembly node.
+    built: &'l HashMap<u64, NodeId>,
+    /// Representation item -> nodes.
+    item_nodes: &'l HashMap<u64, Vec<NodeId>>,
+    /// Assembly usage occurrence -> instance nodes.
+    instances: &'l HashMap<u64, Vec<NodeId>>,
+    /// Product definition -> the part node holding its bodies.
+    parts: &'l HashMap<u64, NodeId>,
+}
+
+/// The product definition a product definition shape stands for (none when it stands
+/// for an assembly usage).
+fn shape_product(ex: &Exchange, pds: u64) -> Option<u64> {
+    let t = ex
+        .record(pds, "PRODUCT_DEFINITION_SHAPE")?
+        .params
+        .get(2)?
+        .as_ref()?;
+    ex.is(t, "PRODUCT_DEFINITION").then_some(t)
+}
+
+/// The factor taking a value in the unit `unit` to centimetres raised to `dim`; `None`
+/// for units that are not lengths, areas or volumes.
+fn length_power_factor(ex: &Exchange, unit: u64, dim: i32) -> Option<f64> {
+    if let Some(si) = ex.record(unit, "SI_UNIT") {
+        let (k, base) = match si.params.get(1).and_then(Param::as_enum)? {
+            "METRE" => (1, 100.0),
+            "SQUARE_METRE" => (2, 100.0),
+            "CUBIC_METRE" => (3, 100.0),
+            _ => return None,
+        };
+        if k != dim {
+            return None;
+        }
+        let prefix = si
+            .params
+            .first()
+            .and_then(Param::as_enum)
+            .map_or(1.0, si_prefix);
+        return Some((prefix * base).powi(k));
+    }
+    if let Some(d) = ex.record(unit, "DERIVED_UNIT") {
+        let mut f = 1.0;
+        let mut total = 0;
+        for e in d
+            .params
+            .first()?
+            .as_list()?
+            .iter()
+            .filter_map(Param::as_ref)
+        {
+            let el = ex.record(e, "DERIVED_UNIT_ELEMENT")?;
+            let exp = el.params.get(1)?.as_f64()?;
+            let k = exp.round() as i32;
+            f *= length_power_factor(ex, el.params.first()?.as_ref()?, 1)?.powi(k);
+            total += k;
+        }
+        return (total == dim).then_some(f);
+    }
+    if let Some(c) = ex.record(unit, "CONVERSION_BASED_UNIT") {
+        let m = c.params.get(1)?.as_ref()?;
+        let mr = ex
+            .get(m)?
+            .iter()
+            .find(|r| r.name.ends_with("MEASURE_WITH_UNIT"))?;
+        let v = mr.params.first()?.as_f64()?;
+        let base = mr.params.get(1)?.as_ref()?;
+        // A conversion-based length unit scales an area or volume by its power.
+        return if dim > 1 && ex.is(unit, "LENGTH_UNIT") {
+            Some((v * length_power_factor(ex, base, 1)?).powi(dim))
+        } else {
+            Some(v * length_power_factor(ex, base, dim)?)
+        };
+    }
+    None
+}
+
+/// The factor of an SI prefix.
+fn si_prefix(p: &str) -> f64 {
+    match p {
+        "EXA" => 1e18,
+        "PETA" => 1e15,
+        "TERA" => 1e12,
+        "GIGA" => 1e9,
+        "MEGA" => 1e6,
+        "KILO" => 1e3,
+        "HECTO" => 1e2,
+        "DECA" => 1e1,
+        "DECI" => 1e-1,
+        "CENTI" => 1e-2,
+        "MILLI" => 1e-3,
+        "MICRO" => 1e-6,
+        "NANO" => 1e-9,
+        "PICO" => 1e-12,
+        "FEMTO" => 1e-15,
+        "ATTO" => 1e-18,
+        _ => 1.0,
+    }
+}
+
+/// Where one validation value goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ValidationSlot {
+    Volume,
+    SurfaceArea,
+    WettedArea,
+    IndependentSurfaceArea,
+    CurveLength,
+    Centroid,
+    CurveCentroid,
+    SurfaceCentroid,
+    BoxCorner,
+    Children,
+    NotionalCentroid,
+}
+
+/// (representation name, item name, item entity, slot) of the validation values.
+const VALIDATION_ITEMS: [(&str, &str, &str, ValidationSlot); 12] = [
+    (
+        "volume",
+        "volume measure",
+        "MEASURE_REPRESENTATION_ITEM",
+        ValidationSlot::Volume,
+    ),
+    (
+        "surface area",
+        "surface area measure",
+        "MEASURE_REPRESENTATION_ITEM",
+        ValidationSlot::SurfaceArea,
+    ),
+    (
+        "surface area",
+        "wetted area measure",
+        "MEASURE_REPRESENTATION_ITEM",
+        ValidationSlot::WettedArea,
+    ),
+    (
+        "independent surface area",
+        "independent surface area measure",
+        "MEASURE_REPRESENTATION_ITEM",
+        ValidationSlot::IndependentSurfaceArea,
+    ),
+    (
+        "independent curve length",
+        "curve length measure",
+        "MEASURE_REPRESENTATION_ITEM",
+        ValidationSlot::CurveLength,
+    ),
+    (
+        "centroid",
+        "centre point",
+        "CARTESIAN_POINT",
+        ValidationSlot::Centroid,
+    ),
+    (
+        "independent curve centroid",
+        "curve centre point",
+        "CARTESIAN_POINT",
+        ValidationSlot::CurveCentroid,
+    ),
+    (
+        "independent surface centroid",
+        "surface centre point",
+        "CARTESIAN_POINT",
+        ValidationSlot::SurfaceCentroid,
+    ),
+    (
+        "bounding box",
+        "bounding box corner point",
+        "CARTESIAN_POINT",
+        ValidationSlot::BoxCorner,
+    ),
+    (
+        "number of children",
+        "number of children",
+        "VALUE_REPRESENTATION_ITEM",
+        ValidationSlot::Children,
+    ),
+    (
+        "number of children",
+        "number of children",
+        "INTEGER_REPRESENTATION_ITEM",
+        ValidationSlot::Children,
+    ),
+    (
+        "notional solids centroid",
+        "centre point",
+        "CARTESIAN_POINT",
+        ValidationSlot::NotionalCentroid,
+    ),
+];
+
+/// Curve entities a geometric validation property may measure.
+const VALIDATION_CURVES: [&str; 13] = [
+    "CURVE",
+    "GEOMETRIC_CURVE_SET",
+    "EDGE_BASED_WIREFRAME_MODEL",
+    "LINE",
+    "CIRCLE",
+    "ELLIPSE",
+    "POLYLINE",
+    "TRIMMED_CURVE",
+    "COMPOSITE_CURVE",
+    "BOUNDED_CURVE",
+    "B_SPLINE_CURVE",
+    "B_SPLINE_CURVE_WITH_KNOTS",
+    "SURFACE_CURVE",
+];
+
+/// Surface entities a geometric validation property may measure.
+const VALIDATION_SURFACES: [&str; 5] = [
+    "ADVANCED_FACE",
+    "SHELL_BASED_SURFACE_MODEL",
+    "FACE_BASED_SURFACE_MODEL",
+    "OPEN_SHELL",
+    "CLOSED_SHELL",
+];
+
+/// The single representation item a shape aspect stands for: the item of a specific
+/// usage naming the aspect with exactly one item, else the only item of a shape
+/// representation defined on the aspect.
+fn aspect_item(ex: &Exchange, aspect: u64) -> Option<u64> {
+    for kind in [
+        "GEOMETRIC_ITEM_SPECIFIC_USAGE",
+        "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
+    ] {
+        for u in ex.all(kind) {
+            let Some(r) = ex.record(u, kind) else {
+                continue;
+            };
+            if r.params.get(2).and_then(Param::as_ref) != Some(aspect) {
+                continue;
+            }
+            match r.params.get(4) {
+                Some(Param::Ref(i)) => return Some(*i),
+                Some(Param::List(l)) if l.len() == 1 => return l[0].as_ref(),
+                _ => {}
+            }
+        }
+    }
+    for sdr in ex.all("SHAPE_DEFINITION_REPRESENTATION") {
+        let Some(r) = ex.record(sdr, "SHAPE_DEFINITION_REPRESENTATION") else {
+            continue;
+        };
+        let on_aspect = r
+            .params
+            .first()
+            .and_then(Param::as_ref)
+            .and_then(|d| ex.record(d, "PROPERTY_DEFINITION"))
+            .and_then(|d| d.params.get(2))
+            .and_then(Param::as_ref)
+            == Some(aspect);
+        if on_aspect
+            && let Some(rep) = r.params.get(1).and_then(Param::as_ref)
+            && let [item] = rep_items(ex, rep).as_slice()
+        {
+            return Some(*item);
+        }
+    }
+    None
+}
+
+/// The values gathered for one target; a later value wins, the first two box corners
+/// are kept.
+#[derive(Debug, Default)]
+struct Gathered {
+    volume: Option<f64>,
+    area: Option<f64>,
+    wetted_area: Option<f64>,
+    independent_area: Option<f64>,
+    curve_length: Option<f64>,
+    centroid: Option<Point3>,
+    curve_centroid: Option<Point3>,
+    surface_centroid: Option<Point3>,
+    corners: Vec<Point3>,
+    children: Option<i32>,
+    notional_centroid: Option<Point3>,
+}
+
+/// What a validation target is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetKind {
+    Product,
+    Solid,
+    Surface,
+    Curve,
+    Other,
+}
+
+fn target_kind(ex: &Exchange, id: u64) -> TargetKind {
+    let Some(recs) = ex.get(id) else {
+        return TargetKind::Other;
+    };
+    let has = |names: &[&str]| recs.iter().any(|r| names.contains(&r.name.as_str()));
+    if has(&["PRODUCT_DEFINITION"]) {
+        TargetKind::Product
+    } else if has(&["MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS", "FACETED_BREP"]) {
+        TargetKind::Solid
+    } else if has(&VALIDATION_SURFACES) {
+        TargetKind::Surface
+    } else if has(&VALIDATION_CURVES) {
+        TargetKind::Curve
+    } else {
+        TargetKind::Other
+    }
+}
+
+/// Attaches the CAx-IF validation properties. Values are gathered per target (a
+/// product definition, or the single item a shape aspect stands for) from every
+/// representation of the "geometric validation property" definitions, and per product
+/// definition from the "assembly validation property" ones. Each target gives, in this
+/// order, a solid set (volume, centroid, area, wetted area; made when the volume or the
+/// centroid is known), an independent surface set, an independent curve set and a
+/// bounding box (made from two corners), as its kind allows; a product's assembly
+/// values give one assembly set. Lengths, areas and volumes are converted to
+/// centimetres. Geometric sets of a product go to the part holding its bodies, those
+/// of an item to the item's node; assembly sets to the assembly node; each node gets
+/// one extension-data object.
+fn attach_validation(u: &mut Universe, rd: &Reader<'_>, links: &Links<'_>) {
+    use crate::ext::step::{Bounded, ValidationPropertiesExtensionData, ValidationProperty};
+    let ex = rd.ex;
+    // (target, assembly table) -> gathered values, in first-seen order.
+    let mut gathered: Vec<((u64, bool), Gathered)> = Vec::new();
+    for pdr in ex.all("PROPERTY_DEFINITION_REPRESENTATION") {
+        let Some(r) = ex.record(pdr, "PROPERTY_DEFINITION_REPRESENTATION") else {
+            continue;
+        };
+        let (Some(def), Some(rep)) = (
+            r.params.first().and_then(Param::as_ref),
+            r.params.get(1).and_then(Param::as_ref),
+        ) else {
+            continue;
+        };
+        let Some(d) = ex.record(def, "PROPERTY_DEFINITION") else {
+            continue;
+        };
+        let assembly = match d.params.first().and_then(Param::as_str) {
+            Some("geometric validation property") => false,
+            Some("assembly validation property") => true,
+            _ => continue,
+        };
+        let Some(t) = d.params.get(2).and_then(Param::as_ref) else {
+            continue;
+        };
+        let target = if ex.is(t, "PRODUCT_DEFINITION_SHAPE") {
+            shape_product(ex, t)
+        } else if !assembly && ex.is(t, "SHAPE_ASPECT") {
+            aspect_item(ex, t)
+        } else {
+            None
+        };
+        let Some(target) = target else {
+            continue;
+        };
+        let kind = target_kind(ex, target);
+        let rep_name = ex
+            .get(rep)
+            .and_then(|v| v.iter().find(|r| r.name.ends_with("REPRESENTATION")))
+            .and_then(|r| r.params.first())
+            .and_then(Param::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let gi = match gathered.iter().position(|(k, _)| *k == (target, assembly)) {
+            Some(i) => i,
+            None => {
+                gathered.push(((target, assembly), Gathered::default()));
+                gathered.len() - 1
+            }
+        };
+        let g = &mut gathered[gi].1;
+        for it in rep_items(ex, rep) {
+            let Some(recs) = ex.get(it) else {
+                continue;
+            };
+            let iname = recs
+                .iter()
+                .find_map(|r| r.params.first().and_then(Param::as_str))
+                .unwrap_or_default();
+            let Some(&(_, _, _, slot)) = VALIDATION_ITEMS.iter().find(|(rn, inm, ent, slot)| {
+                let rep_ok = rep_name.is_empty()
+                    || rep_name == *rn
+                    || (*slot == ValidationSlot::CurveLength && kind == TargetKind::Product);
+                rep_ok && iname == *inm && recs.iter().any(|r| r.name == *ent)
+            }) else {
+                continue;
+            };
+            let is_assembly_slot = matches!(
+                slot,
+                ValidationSlot::Children | ValidationSlot::NotionalCentroid
+            );
+            if is_assembly_slot != assembly {
+                continue;
+            }
+            let measure = |dim: i32| -> Option<f64> {
+                let m = ex.record(it, "MEASURE_REPRESENTATION_ITEM")?;
+                let v = m.params.get(1)?.as_f64()?;
+                let f = m
+                    .params
+                    .get(2)
+                    .and_then(Param::as_ref)
+                    .and_then(|u| length_power_factor(ex, u, dim))
+                    .unwrap_or_else(|| rd.scale.powi(dim));
+                Some(v * f)
+            };
+            let point = || rd.point(it).ok();
+            let set = |slot: &mut Option<f64>, v: Option<f64>| {
+                if v.is_some() {
+                    *slot = v;
+                }
+            };
+            let set_p = |slot: &mut Option<Point3>, v: Option<Point3>| {
+                if v.is_some() {
+                    *slot = v;
+                }
+            };
+            match slot {
+                ValidationSlot::Volume => set(&mut g.volume, measure(3)),
+                ValidationSlot::SurfaceArea => set(&mut g.area, measure(2)),
+                ValidationSlot::WettedArea => set(&mut g.wetted_area, measure(2)),
+                ValidationSlot::IndependentSurfaceArea => {
+                    set(&mut g.independent_area, measure(2));
+                }
+                ValidationSlot::CurveLength => set(&mut g.curve_length, measure(1)),
+                ValidationSlot::Centroid => set_p(&mut g.centroid, point()),
+                ValidationSlot::CurveCentroid => set_p(&mut g.curve_centroid, point()),
+                ValidationSlot::SurfaceCentroid => set_p(&mut g.surface_centroid, point()),
+                ValidationSlot::BoxCorner => {
+                    if g.corners.len() < 2
+                        && let Some(p) = point()
+                    {
+                        g.corners.push(p);
+                    }
+                }
+                ValidationSlot::Children => {
+                    if let Some(v) = recs.iter().find_map(|r| r.params.get(1)?.as_f64()) {
+                        g.children = Some(v as i32);
+                    }
+                }
+                ValidationSlot::NotionalCentroid => set_p(&mut g.notional_centroid, point()),
+            }
+        }
+    }
+    let unit = AtfUnit::Centimeter.code();
+    let mut per_node: Vec<(NodeId, Vec<ValidationProperty>)> = Vec::new();
+    for ((target, assembly), g) in gathered {
+        let kind = target_kind(ex, target);
+        let mut found = Vec::new();
+        let receiver = if assembly {
+            if g.children.is_some() || g.notional_centroid.is_some() {
+                found.push(ValidationProperty::Assembly {
+                    length_unit: unit,
+                    children: g.children.unwrap_or(0),
+                    notional_solids_centroid: g.notional_centroid,
+                });
+            }
+            links
+                .built
+                .get(&target)
+                .copied()
+                .filter(|n| matches!(u.node(*n).data, AtfData::Assembly { .. }))
+        } else {
+            let solid = matches!(kind, TargetKind::Product | TargetKind::Solid);
+            let surface = matches!(kind, TargetKind::Product | TargetKind::Surface);
+            let curve = matches!(kind, TargetKind::Product | TargetKind::Curve);
+            if solid && (g.volume.is_some() || g.centroid.is_some()) {
+                found.push(ValidationProperty::Solid {
+                    length_unit: unit,
+                    bounded: Bounded {
+                        centroid: g.centroid,
+                        independent_geometry: false,
+                    },
+                    area: g.area,
+                    volume: g.volume,
+                    wetted_area: g.wetted_area,
+                });
+            }
+            if surface && (g.independent_area.is_some() || g.surface_centroid.is_some()) {
+                found.push(ValidationProperty::Surface {
+                    length_unit: unit,
+                    bounded: Bounded {
+                        centroid: g.surface_centroid,
+                        independent_geometry: true,
+                    },
+                    area: g.independent_area,
+                });
+            }
+            if curve && (g.curve_length.is_some() || g.curve_centroid.is_some()) {
+                found.push(ValidationProperty::Curve {
+                    length_unit: unit,
+                    bounded: Bounded {
+                        centroid: g.curve_centroid,
+                        independent_geometry: true,
+                    },
+                    length: g.curve_length,
+                });
+            }
+            if kind != TargetKind::Other
+                && let [a, b] = g.corners.as_slice()
+            {
+                found.push(ValidationProperty::BoundingBox {
+                    length_unit: unit,
+                    min: Point3::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)),
+                    max: Point3::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)),
+                });
+            }
+            if kind == TargetKind::Product {
+                links.parts.get(&target).copied()
+            } else {
+                links
+                    .item_nodes
+                    .get(&target)
+                    .or_else(|| {
+                        // A shell of a surface model stands for the model's body.
+                        ex.all("SHELL_BASED_SURFACE_MODEL")
+                            .into_iter()
+                            .find_map(|m| {
+                                let shells = ex
+                                    .record(m, "SHELL_BASED_SURFACE_MODEL")?
+                                    .params
+                                    .get(1)?
+                                    .as_list()?;
+                                shells
+                                    .iter()
+                                    .any(|s| s.as_ref() == Some(target))
+                                    .then(|| links.item_nodes.get(&m))
+                                    .flatten()
+                            })
+                    })
+                    .and_then(|v| v.first())
+                    .copied()
+            }
+        };
+        let Some(receiver) = receiver else {
+            continue;
+        };
+        if found.is_empty() {
+            continue;
+        }
+        match per_node.iter_mut().find(|(n, _)| *n == receiver) {
+            Some((_, v)) => v.extend(found),
+            None => per_node.push((receiver, found)),
+        }
+    }
+    for (node, mut properties) in per_node {
+        // The fixed class order: solid, surface, curve, bounding box, assembly.
+        properties.sort_by_key(|p| match p {
+            ValidationProperty::Solid { .. } => 0,
+            ValidationProperty::Surface { .. } => 1,
+            ValidationProperty::Curve { .. } => 2,
+            ValidationProperty::PointSet { .. } => 3,
+            ValidationProperty::BoundingBox { .. } => 4,
+            ValidationProperty::Assembly { .. } => 5,
+        });
+        let data = ValidationPropertiesExtensionData { properties };
+        let mut content = crate::atf::extension::ExtensionDataContent::new(
+            crate::ext::step::VALIDATION_PROPERTIES_TYPE_ID,
+            crate::atf::extension::ExtensionData::to_bytes(&data),
+        );
+        content.length_unit = Some(AtfUnit::Centimeter);
+        u.node_mut(node).extensions.push(content);
+    }
+}
+
+/// The name of a length, area, volume or mass unit (`millimetre`, `square inch`,
+/// `kilogram`); `None` for derived units and unknown forms.
+fn unit_name(ex: &Exchange, unit: u64) -> Option<String> {
+    if let Some(si) = ex.record(unit, "SI_UNIT") {
+        let prefix = si
+            .params
+            .first()
+            .and_then(Param::as_enum)
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let name = si.params.get(1)?.as_enum()?;
+        let (power, base) = match name {
+            "METRE" => ("", "metre"),
+            "SQUARE_METRE" => ("square ", "metre"),
+            "CUBIC_METRE" => ("cubic ", "metre"),
+            "GRAM" => ("", "gram"),
+            _ => return None,
+        };
+        return Some(format!("{power}{prefix}{base}"));
+    }
+    let c = ex.record(unit, "CONVERSION_BASED_UNIT")?;
+    let name = c.params.first()?.as_str()?.to_ascii_lowercase();
+    // A conversion-based length unit names areas and volumes by its power.
+    let power = ex
+        .get(unit)?
+        .iter()
+        .find_map(|r| match r.name.as_str() {
+            "AREA_UNIT" => Some("square "),
+            "VOLUME_UNIT" => Some("cubic "),
+            _ => None,
+        })
+        .unwrap_or("");
+    Some(format!("{power}{name}"))
+}
+
+/// The value of one representation item of a user-defined attribute.
+fn attribute_value(ex: &Exchange, item: u64) -> Option<crate::atf::model::PropertyValue> {
+    use crate::atf::model::PropertyValue;
+    let recs = ex.get(item)?;
+    let r = recs.first()?;
+    let p1 = r.params.get(1);
+    match r.name.as_str() {
+        "DESCRIPTIVE_REPRESENTATION_ITEM" => Some(PropertyValue::Text(p1?.as_str()?.to_string())),
+        "INTEGER_REPRESENTATION_ITEM" => Some(PropertyValue::Integer(p1?.as_f64()? as i32)),
+        "REAL_REPRESENTATION_ITEM" => Some(PropertyValue::Real(p1?.as_f64()?)),
+        "BOOLEAN_REPRESENTATION_ITEM" => Some(PropertyValue::Boolean(p1?.as_bool()?)),
+        "VALUE_REPRESENTATION_ITEM" => match p1? {
+            Param::Typed(t, v) if t == "COUNT_MEASURE" => {
+                Some(PropertyValue::Integer(v.as_f64()? as i32))
+            }
+            Param::Typed(t, v) if t == "NUMERIC_MEASURE" || t == "PARAMETER_VALUE" => {
+                Some(PropertyValue::Real(v.as_f64()?))
+            }
+            _ => None,
+        },
+        "MEASURE_REPRESENTATION_ITEM" => {
+            let Param::Typed(t, v) = p1? else {
+                return None;
+            };
+            if !matches!(
+                t.as_str(),
+                "LENGTH_MEASURE"
+                    | "POSITIVE_LENGTH_MEASURE"
+                    | "AREA_MEASURE"
+                    | "VOLUME_MEASURE"
+                    | "MASS_MEASURE"
+            ) {
+                return None;
+            }
+            let value = v.as_f64()?;
+            Some(
+                match r
+                    .params
+                    .get(2)
+                    .and_then(Param::as_ref)
+                    .and_then(|u| unit_name(ex, u))
+                {
+                    Some(unit) => PropertyValue::Measure { value, unit },
+                    None => PropertyValue::Real(value),
+                },
+            )
+        }
+        _ => None,
+    }
+}
+
+/// Reads user-defined attributes into the property database: a property definition
+/// tied by a general property association to a general property is one attribute,
+/// named after the definition, valued from its representation's items (several values
+/// make a set). Attributes on a product definition (directly or through its shape) go
+/// to the part or assembly node, those on an assembly usage to the instance node.
+/// Groups (property definition relationships) come first per node, as a property
+/// referring to its members; the rest are linked in file order. Property ids are the
+/// file name, a hyphen and the definition's instance number.
+fn attach_user_attributes(u: &mut Universe, ex: &Exchange, links: &Links<'_>, prefix: &str) {
+    use crate::atf::model::{Property, PropertyValue};
+    let uda: std::collections::HashSet<u64> = ex
+        .all("GENERAL_PROPERTY_ASSOCIATION")
+        .into_iter()
+        .filter_map(|a| {
+            let r = ex.record(a, "GENERAL_PROPERTY_ASSOCIATION")?;
+            let gp = r.params.get(2)?.as_ref()?;
+            ex.is(gp, "GENERAL_PROPERTY").then_some(())?;
+            let d = r.params.get(3)?.as_ref()?;
+            ex.is(d, "PROPERTY_DEFINITION").then_some(d)
+        })
+        .collect();
+    let node_of = |d: u64| -> Option<NodeId> {
+        let t = ex
+            .record(d, "PROPERTY_DEFINITION")?
+            .params
+            .get(2)?
+            .as_ref()?;
+        if ex.is(t, "PRODUCT_DEFINITION") {
+            links.built.get(&t).copied()
+        } else if ex.is(t, "PRODUCT_DEFINITION_SHAPE") {
+            links.built.get(&shape_product(ex, t)?).copied()
+        } else if ex.is(t, "NEXT_ASSEMBLY_USAGE_OCCURRENCE") {
+            links.instances.get(&t)?.first().copied()
+        } else {
+            None
+        }
+    };
+    let name_of = |d: u64| -> String {
+        ex.record(d, "PROPERTY_DEFINITION")
+            .and_then(|r| r.params.first())
+            .and_then(Param::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    // The representations of each definition, in file order.
+    let mut reps: HashMap<u64, Vec<u64>> = HashMap::new();
+    for pdr in ex.all("PROPERTY_DEFINITION_REPRESENTATION") {
+        if let Some(r) = ex.record(pdr, "PROPERTY_DEFINITION_REPRESENTATION")
+            && let (Some(d), Some(rep)) = (
+                r.params.first().and_then(Param::as_ref),
+                r.params.get(1).and_then(Param::as_ref),
+            )
+        {
+            reps.entry(d).or_default().push(rep);
+        }
+    }
+    let value_of = |rep: u64| -> Option<PropertyValue> {
+        let mut values: Vec<PropertyValue> = rep_items(ex, rep)
+            .into_iter()
+            .filter_map(|i| attribute_value(ex, i))
+            .collect();
+        let several = rep_items(ex, rep).len() > 1;
+        match values.len() {
+            0 => None,
+            1 if !several => values.pop(),
+            _ => Some(PropertyValue::Set(values)),
+        }
+    };
+    let id_of = |d: u64| format!("{prefix}-{d}");
+    // Nodes in the order their first attribute appears.
+    let defs: Vec<u64> = ex
+        .all("PROPERTY_DEFINITION")
+        .into_iter()
+        .filter(|d| uda.contains(d))
+        .collect();
+    let relationships: Vec<(u64, u64)> = ex
+        .all("PROPERTY_DEFINITION_RELATIONSHIP")
+        .into_iter()
+        .filter_map(|r| {
+            let r = ex.record(r, "PROPERTY_DEFINITION_RELATIONSHIP")?;
+            Some((r.params.get(2)?.as_ref()?, r.params.get(3)?.as_ref()?))
+        })
+        .filter(|(g, m)| uda.contains(g) && uda.contains(m))
+        .collect();
+    let mut nodes: Vec<NodeId> = Vec::new();
+    for &d in &defs {
+        if let Some(n) = node_of(d)
+            && !nodes.contains(&n)
+        {
+            nodes.push(n);
+        }
+    }
+    for node in nodes {
+        let mut members_used: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        let mut groups: Vec<(u64, Vec<String>)> = Vec::new();
+        for &(g, m) in &relationships {
+            if node_of(g) != Some(node) {
+                continue;
+            }
+            let gi = match groups.iter().position(|(x, _)| *x == g) {
+                Some(i) => i,
+                None => {
+                    groups.push((g, Vec::new()));
+                    groups.len() - 1
+                }
+            };
+            if node_of(m) != Some(node) {
+                continue;
+            }
+            let Some(value) = reps
+                .get(&m)
+                .and_then(|v| v.first())
+                .and_then(|&r| value_of(r))
+            else {
+                continue;
+            };
+            u.properties.push(Property {
+                id: id_of(m),
+                name: name_of(m),
+                value,
+            });
+            groups[gi].1.push(id_of(m));
+            members_used.insert(m);
+        }
+        let group_defs: Vec<u64> = groups.iter().map(|(g, _)| *g).collect();
+        for (g, members) in groups {
+            u.properties.push(Property {
+                id: id_of(g),
+                name: name_of(g),
+                value: PropertyValue::References(members),
+            });
+            u.node_mut(node).property_ids.push(id_of(g));
+        }
+        for &d in &defs {
+            if members_used.contains(&d) || group_defs.contains(&d) || node_of(d) != Some(node) {
+                continue;
+            }
+            for &rep in reps.get(&d).map(Vec::as_slice).unwrap_or_default() {
+                let Some(value) = value_of(rep) else {
+                    continue;
+                };
+                u.properties.push(Property {
+                    id: id_of(d),
+                    name: name_of(d),
+                    value,
+                });
+                u.node_mut(node).property_ids.push(id_of(d));
+            }
+        }
+    }
+}
+
+/// What the reader attaches beyond the geometry and structure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadOptions {
+    /// Attach the geometric and assembly validation properties as extension data (on
+    /// when the consumer accepts their type id).
+    pub validation_properties: bool,
+    /// Read user-defined attributes into the property database (the producer option).
+    pub user_defined_attributes: bool,
+}
+
+/// Reads a STEP file into a universe with the default options.
 ///
 /// # Errors
 /// Text that is not STEP (file error 4) or a file with no body (file error 5).
 pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Universe> {
+    read_with_options(text, name, &ReadOptions::default(), events)
+}
+
+/// Reads a STEP file into a universe.
+///
+/// # Errors
+/// Text that is not STEP (file error 4) or a file with no body (file error 5).
+pub fn read_with_options(
+    text: &[u8],
+    name: &str,
+    options: &ReadOptions,
+    events: &mut EventManager,
+) -> Result<Universe> {
     let ex = super::p21::parse(text).map_err(|e| bad(e.to_string()))?;
     let (unit, scale, angle) = units(&ex);
     let rd = Reader {
@@ -1224,7 +2050,7 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
             }
         }
         if let Some(p) = products.get_mut(&parent) {
-            p.children.push((child, iname, m));
+            p.children.push((child, iname, m, nauo));
             used_as_child.push(child);
         }
     }
@@ -1379,6 +2205,8 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
         styles: &'s mut HashMap<(String, [u8; 4]), NodeId>,
         bodies: &'s mut usize,
         item_nodes: HashMap<u64, Vec<NodeId>>,
+        instances: HashMap<u64, Vec<NodeId>>,
+        parts: HashMap<u64, NodeId>,
     }
     /// The style node of a colour, made once per name and colour.
     fn style_node(u: &mut Universe, st: &mut State<'_>, name: &str, c: Rgba) -> NodeId {
@@ -1517,7 +2345,9 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
                         }
                     },
                 };
-                children.push(u.add(node));
+                let id = u.add(node);
+                st.item_nodes.entry(m).or_default().push(id);
+                children.push(id);
             }
             if children.is_empty() {
                 return None;
@@ -1598,6 +2428,9 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
         } else {
             node
         };
+        if !has_children || body_parent != node {
+            st.parts.insert(pd, body_parent);
+        }
         if let Some((mname, density)) = &p.material {
             let m = u.add(AtfNode::new(
                 mname.clone(),
@@ -1612,12 +2445,12 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
             let id = u.add_child(body_parent, n);
             st.item_nodes.entry(it).or_default().push(id);
         }
-        for (child, iname, m) in &p.children {
+        for (child, iname, m, nauo) in &p.children {
             if !st.products.contains_key(child) {
                 continue;
             }
             let target = build(u, st, *child, events, depth + 1)?;
-            u.add_child(
+            let inst = u.add_child(
                 node,
                 AtfNode::new(
                     iname.clone(),
@@ -1627,6 +2460,7 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
                     },
                 ),
             );
+            st.instances.entry(*nauo).or_default().push(inst);
         }
         Ok(node)
     }
@@ -1640,6 +2474,8 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
         styles: &mut styles,
         bodies: &mut bodies,
         item_nodes: HashMap::new(),
+        instances: HashMap::new(),
+        parts: HashMap::new(),
     };
     let root = u.root();
     match roots.as_slice() {
@@ -1657,6 +2493,9 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
             u.node_mut(n).data = AtfData::Part {
                 children: Vec::new(),
             };
+            if st.parts.get(single) == Some(&n) {
+                st.parts.insert(*single, root);
+            }
             st.built.insert(*single, root);
         }
         many => {
@@ -1711,6 +2550,18 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
             let root = u.root();
             u.add_child(root, AtfNode::new(name.clone(), AtfData::Layer { members }));
         }
+    }
+    let links = Links {
+        built: &*st.built,
+        item_nodes: &st.item_nodes,
+        instances: &st.instances,
+        parts: &st.parts,
+    };
+    if options.validation_properties {
+        attach_validation(&mut u, &rd, &links);
+    }
+    if options.user_defined_attributes {
+        attach_user_attributes(&mut u, &ex, &links, name);
     }
     drop(st);
     if bodies == 0 {
@@ -2288,5 +3139,253 @@ END-ISO-10303-21;
         assert_eq!(layer.0, "Layer A");
         assert_eq!(layer.1.len(), 2);
         assert!(layer.1.contains(&mesh));
+    }
+
+    #[test]
+    fn validation_properties_and_user_attributes() {
+        use crate::atf::extension::ExtensionData;
+        use crate::atf::model::{Property, PropertyValue};
+        use crate::ext::step::{
+            Bounded, VALIDATION_PROPERTIES_TYPE_ID, ValidationPropertiesExtensionData,
+            ValidationProperty,
+        };
+        let text = br"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('x'),'2;1');
+FILE_NAME('f','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#3=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2))REPRESENTATION_CONTEXT('',''));
+#4=DERIVED_UNIT((#5));
+#5=DERIVED_UNIT_ELEMENT(#1,3.);
+#6=(AREA_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.SQUARE_METRE.));
+#7=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT(.KILO.,.GRAM.));
+#10=CARTESIAN_POINT('',(0.,0.,0.));
+#11=CARTESIAN_POINT('',(10.,0.,0.));
+#12=CARTESIAN_POINT('',(0.,10.,0.));
+#13=VERTEX_POINT('',#10);
+#14=VERTEX_POINT('',#11);
+#15=VERTEX_POINT('',#12);
+#20=DIRECTION('',(1.,0.,0.));
+#21=VECTOR('',#20,1.);
+#22=LINE('',#10,#21);
+#23=EDGE_CURVE('',#13,#14,#22,.T.);
+#24=DIRECTION('',(0.,1.,0.));
+#25=VECTOR('',#24,1.);
+#26=LINE('',#10,#25);
+#27=EDGE_CURVE('',#15,#13,#26,.F.);
+#28=DIRECTION('',(-1.,1.,0.));
+#29=VECTOR('',#28,1.);
+#30=LINE('',#11,#29);
+#31=EDGE_CURVE('',#14,#15,#30,.T.);
+#32=ORIENTED_EDGE('',*,*,#23,.T.);
+#33=ORIENTED_EDGE('',*,*,#31,.T.);
+#34=ORIENTED_EDGE('',*,*,#27,.T.);
+#35=EDGE_LOOP('',(#32,#33,#34));
+#36=FACE_OUTER_BOUND('',#35,.T.);
+#37=DIRECTION('',(0.,0.,1.));
+#38=AXIS2_PLACEMENT_3D('',#10,#37,#20);
+#39=PLANE('',#38);
+#40=ADVANCED_FACE('',(#36),#39,.T.);
+#41=OPEN_SHELL('',(#40));
+#42=SHELL_BASED_SURFACE_MODEL('tri',(#41));
+#100=PRODUCT('A','asm','',());
+#101=PRODUCT_DEFINITION_FORMATION('','',#100);
+#102=PRODUCT_DEFINITION('','',#101,$);
+#103=PRODUCT_DEFINITION_SHAPE('','',#102);
+#104=AXIS2_PLACEMENT_3D('',#10,#37,#20);
+#105=SHAPE_REPRESENTATION('',(#104),#3);
+#106=SHAPE_DEFINITION_REPRESENTATION(#103,#105);
+#110=PRODUCT('P','part','',());
+#111=PRODUCT_DEFINITION_FORMATION('','',#110);
+#112=PRODUCT_DEFINITION('','',#111,$);
+#113=PRODUCT_DEFINITION_SHAPE('','',#112);
+#115=SHAPE_REPRESENTATION('',(#42,#104),#3);
+#116=SHAPE_DEFINITION_REPRESENTATION(#113,#115);
+#120=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','inst','',#102,#112,$);
+#121=PRODUCT_DEFINITION_SHAPE('','',#120);
+#122=ITEM_DEFINED_TRANSFORMATION('','',#104,#104);
+#123=(REPRESENTATION_RELATIONSHIP('','',#115,#105)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#122)SHAPE_REPRESENTATION_RELATIONSHIP());
+#124=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#123,#121);
+#200=PROPERTY_DEFINITION('geometric validation property','volume of P',#113);
+#201=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1000.),#4);
+#202=REPRESENTATION('volume',(#201),#3);
+#203=PROPERTY_DEFINITION_REPRESENTATION(#200,#202);
+#204=PROPERTY_DEFINITION('geometric validation property','area of P',#113);
+#205=MEASURE_REPRESENTATION_ITEM('surface area measure',AREA_MEASURE(200.),#6);
+#206=REPRESENTATION('surface area',(#205),#3);
+#207=PROPERTY_DEFINITION_REPRESENTATION(#204,#206);
+#208=PROPERTY_DEFINITION('geometric validation property','centroid of P',#113);
+#209=CARTESIAN_POINT('centre point',(10.,20.,30.));
+#210=REPRESENTATION('centroid',(#209),#3);
+#211=PROPERTY_DEFINITION_REPRESENTATION(#208,#210);
+#212=PROPERTY_DEFINITION('geometric validation property','box of P',#113);
+#213=CARTESIAN_POINT('bounding box corner point',(10.,0.,0.));
+#214=CARTESIAN_POINT('bounding box corner point',(0.,10.,0.));
+#215=CARTESIAN_POINT('bounding box corner point',(99.,99.,99.));
+#216=REPRESENTATION('bounding box',(#213,#214,#215),#3);
+#217=PROPERTY_DEFINITION_REPRESENTATION(#212,#216);
+#218=MEASURE_REPRESENTATION_ITEM('wetted area measure',AREA_MEASURE(5.),#6);
+#219=REPRESENTATION('volume',(#218),#3);
+#220=PROPERTY_DEFINITION_REPRESENTATION(#204,#219);
+#230=SHAPE_ASPECT('face','',#113,.T.);
+#231=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#230,#115,#42);
+#232=PROPERTY_DEFINITION('geometric validation property','model',#230);
+#233=MEASURE_REPRESENTATION_ITEM('independent surface area measure',AREA_MEASURE(50.),#6);
+#234=REPRESENTATION('independent surface area',(#233),#3);
+#235=PROPERTY_DEFINITION_REPRESENTATION(#232,#234);
+#240=PROPERTY_DEFINITION('assembly validation property','children',#103);
+#241=VALUE_REPRESENTATION_ITEM('number of children',COUNT_MEASURE(1.));
+#242=REPRESENTATION('number of children',(#241),#3);
+#243=PROPERTY_DEFINITION_REPRESENTATION(#240,#242);
+#300=GENERAL_PROPERTY('1','user defined attribute',$);
+#301=PROPERTY_DEFINITION('Supplier','',#112);
+#302=GENERAL_PROPERTY_ASSOCIATION('','',#300,#301);
+#303=DESCRIPTIVE_REPRESENTATION_ITEM('Supplier','ACME');
+#304=REPRESENTATION('',(#303),#3);
+#305=PROPERTY_DEFINITION_REPRESENTATION(#301,#304);
+#310=PROPERTY_DEFINITION('Shop','',#113);
+#311=GENERAL_PROPERTY_ASSOCIATION('','',#300,#310);
+#312=PROPERTY_DEFINITION('Qty','',#112);
+#313=GENERAL_PROPERTY_ASSOCIATION('','',#300,#312);
+#314=INTEGER_REPRESENTATION_ITEM('Qty',3);
+#315=REAL_REPRESENTATION_ITEM('Qty',2.5);
+#316=REPRESENTATION('',(#314,#315),#3);
+#317=PROPERTY_DEFINITION_REPRESENTATION(#312,#316);
+#318=PROPERTY_DEFINITION_RELATIONSHIP('','',#310,#312);
+#320=PROPERTY_DEFINITION('Mass','',#120);
+#321=GENERAL_PROPERTY_ASSOCIATION('','',#300,#320);
+#322=MEASURE_REPRESENTATION_ITEM('m',MASS_MEASURE(2.5),#7);
+#323=REPRESENTATION('',(#322),#3);
+#324=PROPERTY_DEFINITION_REPRESENTATION(#320,#323);
+#330=PROPERTY_DEFINITION('NotAnAttribute','',#112);
+#331=DESCRIPTIVE_REPRESENTATION_ITEM('x','y');
+#332=REPRESENTATION('',(#331),#3);
+#333=PROPERTY_DEFINITION_REPRESENTATION(#330,#332);
+ENDSEC;
+END-ISO-10303-21;
+";
+        let mut ev = EventManager::default();
+        // Off by default.
+        let plain = read(text, "f", &mut ev).unwrap();
+        assert!(plain.nodes().iter().all(|n| n.extensions.is_empty()));
+        assert!(plain.properties.is_empty());
+
+        let options = ReadOptions {
+            validation_properties: true,
+            user_defined_attributes: true,
+        };
+        let u = read_with_options(text, "f", &options, &mut ev).unwrap();
+        let find = |name: &str, part: bool| {
+            u.nodes()
+                .iter()
+                .find(|n| {
+                    n.name == name
+                        && (matches!(n.data, AtfData::Part { .. }) == part
+                            || matches!(n.data, AtfData::Instance { .. }) && !part)
+                })
+                .unwrap()
+        };
+        let props = |n: &AtfNode| {
+            ValidationPropertiesExtensionData::from_bytes(
+                &n.extension(VALIDATION_PROPERTIES_TYPE_ID).unwrap().data,
+            )
+            .unwrap()
+            .properties
+        };
+        let cm = AtfUnit::Centimeter.code();
+        // The part: one solid set merged from three definitions (the wetted area under
+        // the wrong representation name is ignored) and the box of the first two corners.
+        let part = find("part", true);
+        let mut found = props(part);
+        // Exact values after rounding away the unit-conversion noise.
+        for p in &mut found {
+            if let ValidationProperty::Solid { area, volume, .. } = p {
+                *area = area.map(|a| (a * 1e9).round() / 1e9);
+                *volume = volume.map(|v| (v * 1e9).round() / 1e9);
+            }
+        }
+        assert_eq!(
+            found,
+            [
+                ValidationProperty::Solid {
+                    length_unit: cm,
+                    bounded: Bounded {
+                        centroid: Some(Point3::new(1.0, 2.0, 3.0)),
+                        independent_geometry: false,
+                    },
+                    area: Some(2.0),
+                    volume: Some(1.0),
+                    wetted_area: None,
+                },
+                ValidationProperty::BoundingBox {
+                    length_unit: cm,
+                    min: Point3::ORIGIN,
+                    max: Point3::new(1.0, 1.0, 0.0),
+                },
+            ]
+        );
+        // The surface model's body node, through the shape aspect.
+        let body = u
+            .nodes()
+            .iter()
+            .find(|n| matches!(n.data, AtfData::Brep { .. }))
+            .unwrap();
+        assert_eq!(body.name, "tri");
+        let ValidationProperty::Surface { bounded, area, .. } = props(body)[0] else {
+            panic!()
+        };
+        assert!(bounded.independent_geometry);
+        assert!((area.unwrap() - 0.5).abs() < 1e-12);
+        // The assembly (the root).
+        let root = u.node(u.root());
+        assert_eq!(
+            props(root),
+            [ValidationProperty::Assembly {
+                length_unit: cm,
+                children: 1,
+                notional_solids_centroid: None,
+            }]
+        );
+
+        // User-defined attributes: the group first, then the ungrouped attribute; the
+        // assembly usage's attribute on the instance; the unassociated definition left out.
+        assert_eq!(part.property_ids, ["f-310", "f-301"]);
+        let inst = find("inst", false);
+        assert_eq!(inst.property_ids, ["f-320"]);
+        assert_eq!(
+            u.properties,
+            [
+                Property {
+                    id: "f-312".into(),
+                    name: "Qty".into(),
+                    value: PropertyValue::Set(vec![
+                        PropertyValue::Integer(3),
+                        PropertyValue::Real(2.5)
+                    ]),
+                },
+                Property {
+                    id: "f-310".into(),
+                    name: "Shop".into(),
+                    value: PropertyValue::References(vec!["f-312".into()]),
+                },
+                Property {
+                    id: "f-301".into(),
+                    name: "Supplier".into(),
+                    value: PropertyValue::Text("ACME".into()),
+                },
+                Property {
+                    id: "f-320".into(),
+                    name: "Mass".into(),
+                    value: PropertyValue::Measure {
+                        value: 2.5,
+                        unit: "kilogram".into(),
+                    },
+                },
+            ]
+        );
     }
 }

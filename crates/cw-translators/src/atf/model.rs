@@ -553,6 +553,8 @@ pub struct AtfNode {
     pub attributes: Vec<(String, String)>,
     /// Extension data attached to the object (§2.8).
     pub extensions: Vec<ExtensionDataContent>,
+    /// The ids of the properties in the universe's property database linked to the object.
+    pub property_ids: Vec<String>,
     /// The payload.
     pub data: AtfData,
 }
@@ -569,6 +571,7 @@ impl AtfNode {
             persistent_id: None,
             attributes: Vec::new(),
             extensions: Vec::new(),
+            property_ids: Vec::new(),
             data,
         }
     }
@@ -620,6 +623,41 @@ impl FileProperties {
     }
 }
 
+/// The value of a property in the property database.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PropertyValue {
+    /// A string.
+    Text(String),
+    /// A 32-bit integer.
+    Integer(i32),
+    /// A double.
+    Real(f64),
+    /// A boolean.
+    Boolean(bool),
+    /// A number with its unit, stored as given in the source (not converted).
+    Measure {
+        /// The number.
+        value: f64,
+        /// The unit's name (`millimetre`, `square inch`, `kilogram`, ...).
+        unit: String,
+    },
+    /// Several values, in order.
+    Set(Vec<PropertyValue>),
+    /// References to other properties by id (a group of properties).
+    References(Vec<String>),
+}
+
+/// One property of the property database.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Property {
+    /// The property id (unique per source entity).
+    pub id: String,
+    /// The display name.
+    pub name: String,
+    /// The value.
+    pub value: PropertyValue,
+}
+
 /// `IFile`: the root of a translated file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AtfFile {
@@ -653,6 +691,8 @@ pub struct Universe {
     nodes: Vec<AtfNode>,
     /// The root file.
     pub file: AtfFile,
+    /// The property database: typed properties nodes refer to by id.
+    pub properties: Vec<Property>,
 }
 
 impl Universe {
@@ -676,6 +716,7 @@ impl Universe {
                 properties: FileProperties::default(),
                 root: 0,
             },
+            properties: Vec::new(),
         }
     }
 

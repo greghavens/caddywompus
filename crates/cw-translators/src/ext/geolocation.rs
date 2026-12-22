@@ -1,18 +1,15 @@
 //! `atf_sketchup_extension_data` (§5.5): the geolocation payload, a Boost text archive
 //! of latitude, longitude and the "has location" flag.
 
+use super::boost::{ArchiveReader, ArchiveWriter};
 use crate::atf::extension::ExtensionData;
-use crate::error::{Result, TranslatorError};
+use crate::error::Result;
 
 /// The extension type id.
 pub const GEOLOCATION_TYPE_ID: &str = "CA795228-7B67-433D-81C7-E71B2936ECE0";
 
-/// The Boost serialization library version written in the archive header (readers
-/// accept any).
-pub const BOOST_ARCHIVE_LIBRARY_VERSION: u32 = 20;
-
-/// The Boost archive signature.
-pub const BOOST_ARCHIVE_SIGNATURE: &str = "serialization::archive";
+/// The class key the payload's pointer is saved under.
+const CLASS_KEY: &str = "GeolocationExtensionData";
 
 /// `GeolocationExtensionData`: (latitude, longitude, has-location).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,24 +62,6 @@ impl GeolocationExtensionData {
     }
 }
 
-/// A double as the archive prints it: scientific notation with 17 digits after the
-/// point and an exponent of at least two digits (`4.00000000000000000e+01`).
-fn boost_double(v: f64) -> String {
-    if !v.is_finite() {
-        return if v.is_nan() {
-            "nan".into()
-        } else if v > 0.0 {
-            "inf".into()
-        } else {
-            "-inf".into()
-        };
-    }
-    let s = format!("{v:.17e}");
-    let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
-    let e: i32 = e.parse().unwrap_or(0);
-    format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
-}
-
 impl ExtensionData for GeolocationExtensionData {
     const TYPE_ID: &'static str = GEOLOCATION_TYPE_ID;
 
@@ -91,40 +70,21 @@ impl ExtensionData for GeolocationExtensionData {
     /// id 0, tracking 1, version 0), the object id 0 and the three members; the flag is
     /// written 0/1 and nothing follows the last member.
     fn to_bytes(&self) -> Vec<u8> {
-        format!(
-            "{} {} {} 0 1 0\n0 {} {} {}",
-            BOOST_ARCHIVE_SIGNATURE.len(),
-            BOOST_ARCHIVE_SIGNATURE,
-            BOOST_ARCHIVE_LIBRARY_VERSION,
-            boost_double(self.latitude),
-            boost_double(self.longitude),
-            u8::from(self.has_location)
-        )
-        .into_bytes()
+        let mut w = ArchiveWriter::new();
+        w.pointer(CLASS_KEY, false, true);
+        w.double(self.latitude);
+        w.double(self.longitude);
+        w.boolean(self.has_location);
+        w.finish()
     }
 
     fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let text = std::str::from_utf8(bytes)
-            .map_err(|_| TranslatorError::parse("geolocation archive is not text"))?;
-        let tokens: Vec<&str> = text.split_whitespace().collect();
-        if tokens.len() < 6 || tokens[1] != BOOST_ARCHIVE_SIGNATURE {
-            return Err(TranslatorError::parse("not a Boost text archive"));
-        }
-        // The members are the last three tokens (the class-information prefix varies with
-        // the tracking level).
-        let n = tokens.len();
-        let num = |s: &str| {
-            s.parse::<f64>()
-                .map_err(|_| TranslatorError::parse(format!("bad archive number '{s}'")))
-        };
+        let mut r = ArchiveReader::new(bytes)?;
+        r.pointer(Some(CLASS_KEY))?;
         Ok(Self {
-            latitude: num(tokens[n - 3])?,
-            longitude: num(tokens[n - 2])?,
-            has_location: match tokens[n - 1] {
-                "0" => false,
-                "1" => true,
-                t => return Err(TranslatorError::parse(format!("bad archive flag '{t}'"))),
-            },
+            latitude: r.double()?,
+            longitude: r.double()?,
+            has_location: r.boolean()?,
         })
     }
 }
@@ -159,9 +119,6 @@ mod tests {
             GeolocationExtensionData::from_bytes(text.as_bytes()).unwrap(),
             g
         );
-        assert_eq!(boost_double(40.0), "4.00000000000000000e+01");
-        assert_eq!(boost_double(0.0), "0.00000000000000000e+00");
-        assert_eq!(boost_double(1.5e-107), "1.49999999999999985e-107");
         assert!(GeolocationExtensionData::from_bytes(b"garbage").is_err());
     }
 }

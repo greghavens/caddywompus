@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::PathBuf;
 
-use super::read::read;
+use super::read::{ReadOptions, read_with_options};
 use super::write::write_admitted;
 use crate::atf::extension::ExtensionIdSet;
 use crate::atf::model::{NodeId, Universe};
@@ -223,7 +223,13 @@ impl Producer for StepProducer {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        read(&text, &name, events)
+        let options = ReadOptions {
+            validation_properties: self
+                .accepted
+                .contains(crate::ext::step::VALIDATION_PROPERTIES_TYPE_ID),
+            user_defined_attributes: self.options.want_user_defined_attributes,
+        };
+        read_with_options(&text, &name, &options, events)
     }
 }
 
