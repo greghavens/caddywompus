@@ -157,3 +157,65 @@ fn hole_straddling_the_outer_boundary_is_rejected() {
         "{problems:?}"
     );
 }
+
+#[test]
+fn hole_vertex_on_an_outer_edge_is_rejected() {
+    // a clockwise triangle whose vertex (2,0), a vertex of its own, lies on
+    // the outer bottom edge (0,0)-(4,0)
+    let (topo, _, _) = plate_with_hole(&ring(&[
+        p3(2.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+        p3(3.0, 1.0, 0.0),
+    ]));
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::VertexOnEdge { vertex: 4, edge: 0 }),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn hole_sharing_a_segment_with_the_outer_loop_is_rejected() {
+    // a clockwise square whose bottom side runs along the outer bottom
+    // edge: both of its bottom vertices lie on that edge
+    let (topo, _, _) = plate_with_hole(&ring(&[
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+        p3(3.0, 1.0, 0.0),
+        p3(3.0, 0.0, 0.0),
+    ]));
+    let problems = validity::check(&topo);
+    for vertex in [4, 7] {
+        assert!(
+            problems.contains(&TopologyError::VertexOnEdge { vertex, edge: 0 }),
+            "{problems:?}"
+        );
+    }
+}
+
+#[test]
+fn hole_passing_close_to_an_outer_edge_is_valid() {
+    // the triangle's vertex sits two resolutions above the bottom edge
+    let gap = 2.0 * validity::RESOLUTION;
+    let (topo, _, _) = plate_with_hole(&ring(&[
+        p3(2.0, gap, 0.0),
+        p3(1.0, 1.0, 0.0),
+        p3(3.0, 1.0, 0.0),
+    ]));
+    let problems = validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn coedge_opposition_is_the_reverse_of_its_direction() {
+    let (topo, outer, _) = plate_with_hole(&clockwise_inside());
+    for &id in topo.loop_coedges(outer) {
+        let coedge = topo.coedge(id).unwrap();
+        assert!(coedge.forward);
+        assert!(!coedge.is_opposed_to_edge());
+    }
+    let (topo, _, uses) = common::half_plane_fan(&[(0.0, true), (1.0, false)]);
+    let reversed = topo.coedge(uses[1]).unwrap();
+    assert!(!reversed.forward);
+    assert!(reversed.is_opposed_to_edge());
+}
