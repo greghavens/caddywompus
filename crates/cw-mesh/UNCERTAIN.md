@@ -165,14 +165,19 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
     the no-vertices failure and leaves the hull kernel a known gap. Compare:
     record the original arrays on fixed fixtures. Isolated in `PolygonMesh`;
     test `convex_hull_empty_fails_and_kernel_is_gap`.
-12. **`TextureImage` provenance** (register 50). The class is hidden (§9.6);
-    the settled record has a single member, `transform`, returning the
-    `core::Matrix2D` placing the texture image in parametric (UV) space — and
-    the workspace has no `Matrix2D` type (cw-math stops at `Matrix3`). Where
-    instances come from is open. The crate exposes `TextureImage` as a
-    documented placeholder rather than a guess. Compare: search other headers;
-    decompile `FusionXInterface10`. Isolated in `TextureImage`; test
-    `texture_image_is_a_placeholder`.
+12. **`TextureImage` provenance** (register 50) —
+    **resolved 2026-12-22**. Confirmed from the decompiled surfaces (the
+    private registry holds the addresses): the class is a declared but
+    unreachable interface stub — `FusionXInterface10` exports only
+    `classType` and `queryInterface`, and the settled API surface (both the
+    TypeScript and Python bindings) carries a single getter-only data member,
+    `transform`, returning a `core::Matrix2D` that places the texture image in
+    parametric (UV) space. No factory, no collection and no getter on any
+    class produces a `TextureImage` instance, so instances never originate in
+    client code; the workspace has no `Matrix2D` type (cw-math stops at
+    `Matrix3`), and the crate's empty placeholder is the faithful encoding.
+    No runtime differential applies — the class is unreachable. Isolated in
+    `TextureImage`; test `texture_image_is_a_placeholder` (active regression).
 13. **Texture-coordinate arrays** (register 80). Open: the texture-coordinate
     arrays of body-level and untextured `TriangleMesh`es, and which node the
     parsed `vt` references belong to. §9.3 records `(u, v)` per node. The OBJ

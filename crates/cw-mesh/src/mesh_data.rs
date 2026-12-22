@@ -568,9 +568,10 @@ impl PolygonMesh {
 ///
 /// **Hidden** (§9.6): the settled record has a single member, `transform`,
 /// returning the `core::Matrix2D` placing the texture image in parametric (UV)
-/// space. The workspace has no `Matrix2D` type yet (cw-math stops at `Matrix3`),
-/// and where instances come from is UNCERTAIN-50 — so the type is a documented
-/// placeholder rather than a guess.
+/// space (UNCERTAIN-50 resolved: the class is an unreachable interface stub —
+/// no factory, collection or getter on any class produces an instance). The
+/// workspace has no `Matrix2D` type yet (cw-math stops at `Matrix3`), so the
+/// type is a documented placeholder rather than a guess.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TextureImage;
 

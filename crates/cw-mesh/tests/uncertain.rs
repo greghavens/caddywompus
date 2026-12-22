@@ -5,7 +5,7 @@
 //! executable statement of what must be compared against Fusion (under Wine)
 //! when the register rows are resolved; questions settled from decompiled
 //! evidence become active regression tests (2026-12-21 wave: items 2, 3 and 4;
-//! 2026-12-22: items 6, 8 and 9). Run the remaining pins with
+//! 2026-12-22: items 6, 8, 9 and 12). Run the remaining pins with
 //! `cargo test -p cw-mesh -- --ignored`.
 
 use std::path::PathBuf;
@@ -438,11 +438,15 @@ fn convex_hull_empty_fails_and_kernel_is_gap() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 12: TextureImage is a placeholder (register 50).
+// UNCERTAIN 12: TextureImage is a placeholder (register 50) — settled
+// 2026-12-22 from the decompiled surfaces. TextureImage is a declared but
+// unreachable interface stub (classType/queryInterface only) whose sole
+// data member is the getter-only `transform` (a Matrix2D-class object); no
+// factory, collection or getter on any class produces an instance. The
+// workspace has no Matrix2D type, so the empty placeholder is faithful.
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn texture_image_is_a_placeholder() {
     let image = cw_mesh::TextureImage::new();
     // The single settled member is `transform` (core::Matrix2D); the
