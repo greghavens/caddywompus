@@ -322,9 +322,9 @@ pub(crate) fn insert_edges(
     let mut result = Inserted::default();
     for side_face in &plan {
         for &(vertex, rail) in &side_face.rails {
-            if !rail_points.contains_key(&rail) {
+            if let std::collections::hash_map::Entry::Vacant(slot) = rail_points.entry(rail) {
                 let point = pieces.split(cage, rail, vertex, side_face.fraction);
-                rail_points.insert(rail, point);
+                slot.insert(point);
                 result.vertices.push(point);
             }
         }
@@ -751,7 +751,7 @@ pub(crate) fn subdivide(cage: &mut Cage, faces: &[u32], plan: &SubdividePlan) ->
         match plan {
             SubdividePlan::Grid(counts) => {
                 let (m, n) = counts[&face];
-                fractions(if side % 2 == 0 { m } else { n })
+                fractions(if side.is_multiple_of(2) { m } else { n })
             }
             SubdividePlan::PerSide(k) => {
                 let mut f = fractions(*k);
