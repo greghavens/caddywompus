@@ -76,8 +76,8 @@ impl ValueInput {
 /// `createRectangularPatternInput(entities, distanceType)` (§11@1713).
 #[derive(Clone, Debug)]
 pub struct RectangularPatternConstraintInput {
-    /// The patterned entities (§12.1: "points and curves"). The reference's "entity from
-    /// another sketch → code 3" rejection (§12.1 direction rules family) is unrepresentable
+    /// The patterned entities (§12.1: sketch points and curves). Fusion's code-3 rejection of
+    /// an entity from another sketch (§12.1 direction rules family) is unrepresentable
     /// in Rust (entities are owned values); noted in the report, not registered.
     entities: Vec<SketchEntity>,
     /// §12.1: `null` = sketch X axis. Setting null also clears direction two.
@@ -326,8 +326,8 @@ pub struct RectangularPatternConstraint {
     created_entities: Vec<EntityId>,
     direction_one: Option<SketchLine>,
     direction_two: Option<SketchLine>,
-    /// The effective counts (after the §22.5 zero-step collapse); §22.5: "the recorded
-    /// quantity becomes 1" when the step is 0.
+    /// The effective counts (after the §22.5 zero-step collapse); §22.5: the recorded
+    /// quantity becomes 1 when the step is 0.
     quantity_one: usize,
     quantity_two: usize,
     distance_one: ValueInput,
@@ -542,7 +542,7 @@ fn translate_entity(e: &SketchEntity, delta: Vector3) -> SketchEntity {
             };
             SketchEntity::Curve(SketchCurve::fresh(0, c.kind, geometry, Vec::new()))
         }
-        // Text is not a §12.1 pattern input ("points and curves"); the variant is copied
+        // Text is not a §12.1 pattern input (points and curves only); the variant is copied
         // unchanged for exhaustiveness, as in `mirror_entity`.
         SketchEntity::Text(t) => SketchEntity::Text(SketchText {
             id: 0,
@@ -818,7 +818,7 @@ mod tests {
     fn suppression_length_rule_matches_12_1() {
         let mut input = input_with(3.0, 0.7);
         input.set_quantity_two(ValueInput::Real(2.0));
-        // 3×2 → 5 entries required (§22.4: "a 3×2 pattern rejects a one-element mask").
+        // 3×2 → 5 entries required (§22.4: a 3×2 pattern refuses a one-entry mask).
         assert!(input.set_suppressed(vec![false]).is_err());
         assert!(input.suppressed().is_empty()); // the old array is kept (U-67)
         input
@@ -833,7 +833,7 @@ mod tests {
     #[test]
     fn compound_setters_reject_nulls_22_3() {
         let mut input = input_with(3.0, 0.7);
-        // §22.3: "a null first direction passed to setDirectionOne raises code 3".
+        // §22.3: setDirectionOne with a null first direction fails code 3.
         let err = input
             .set_direction_one_compound(
                 None,
@@ -872,7 +872,7 @@ mod tests {
             )))
             .expect("direction two after direction one");
         assert!(input.direction_two().is_some());
-        // §12.1@1757: "setting null also clears directionTwoEntity".
+        // §12.1@1757: clearing direction one also clears directionTwoEntity.
         input.set_direction_one(None);
         assert!(input.direction_one().is_none());
         assert!(input.direction_two().is_none());
@@ -942,7 +942,7 @@ mod tests {
             constraint.suppressed(),
             vec![false, true, false, false, true]
         );
-        // The suppressed copies exist but are hidden (§12.1: "true hides that instance";
+        // The suppressed copies exist but are hidden (§12.1: a true entry hides its instance;
         // item 25 pins whether Fusion keeps them at all).
         let hidden = s
             .entity_by_id(constraint.created_entities()[0])
@@ -985,7 +985,7 @@ mod tests {
         let constraint = s
             .add_rectangular_pattern(&input)
             .expect("zero-step pattern");
-        // §22.5: "the recorded quantity becomes 1 and no copies are created".
+        // §22.5: the recorded quantity becomes 1 and no copies are made.
         assert_eq!(constraint.quantity_one(), 1);
         assert!(constraint.created_entities().is_empty());
         assert_eq!(s.entity_count(), before);
@@ -1025,7 +1025,7 @@ mod tests {
         // Item 22: an unevaluable expression fails code 3 at apply time in this crate
         // (no parameter table). Whether Fusion's expression quantities evaluate through
         // the parameter table (and what a non-evaluable expression does) is unconfirmed;
-        // §22.3's "quantity 2.5 retains that expression" is ambiguous whether 2.5 is
+        // §22.3's record that a quantity of 2.5 is kept as given is ambiguous whether 2.5 is
         // stored as an expression or a value.
         let mut s = sketch();
         let ab = push_ab(&mut s);
@@ -1144,13 +1144,16 @@ mod tests {
     #[test]
     #[ignore = "needs differential confirmation"]
     fn pattern_rejection_strings_are_unconfirmed() {
-        // Item 26: the §12 rejection message strings follow the verified §11.2
-        // "Invalid parameter/argument <name>" interpolation pattern with `_` fallbacks;
-        // the verbatim strings at the §12 throw sites are unconfirmed.
+        // Item 26: the §12 rejections are code-3 failures (checked); the crate words the
+        // messages itself, naming the rejected member, with `_` fallbacks; which member
+        // each rejection reports is unconfirmed.
         let err = SketchError::InvalidParameter("quantityOne");
-        assert_eq!(err.message(), "Invalid parameter quantityOne");
+        assert_eq!(
+            err.message(),
+            "required argument quantityOne was not supplied"
+        );
         let err = SketchError::InvalidArgument("isSuppressed");
-        assert_eq!(err.message(), "invalid argument isSuppressed");
+        assert_eq!(err.message(), "isSuppressed has an unacceptable value");
     }
 
     #[test]
