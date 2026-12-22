@@ -378,11 +378,6 @@ impl FormulaError {
     pub fn new(what: impl Into<String>) -> Self {
         Self { what: what.into() }
     }
-
-    /// The description.
-    pub fn what(&self) -> &str {
-        &self.what
-    }
 }
 
 impl std::fmt::Display for FormulaError {
