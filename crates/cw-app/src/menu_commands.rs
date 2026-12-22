@@ -107,6 +107,13 @@ impl Shell {
                 }
             }
             "AddNamedViewCommand" => self.add_named_view(),
+            "IsolateCmd" => self.isolate(true),
+            "UnisolateCmd" => self.isolate(false),
+            "UnisolateAllCmd" => {
+                if let Some(id) = self.app.documents.active_id() {
+                    self.isolated.remove(&id);
+                }
+            }
             _ => return false,
         }
         true
@@ -277,7 +284,47 @@ impl Shell {
         }
     }
 
-    fn add_named_view(&mut self) {
+/// Isolates the selected bodies and components (`on`), replacing what was isolated,
+    /// or takes the selected ones out of isolation.
+    fn isolate(&mut self, on: bool) {
+        let Some(id) = self.app.documents.active_id() else {
+            return;
+        };
+        let Some(doc) = self.app.documents.active() else {
+            return;
+        };
+        let picked: Vec<String> = doc
+            .selection
+            .iter()
+            .filter(|s| s.entity.matches_filter("Bodies") || s.entity.matches_filter("Occurrences"))
+            .map(|s| s.entity.id().to_owned())
+            .collect();
+        if on {
+            self.isolated.insert(id, picked);
+        } else if let Some(list) = self.isolated.get_mut(&id) {
+            list.retain(|i| !picked.contains(i));
+            if list.is_empty() {
+                self.isolated.remove(&id);
+            }
+        }
+    }
+
+    /// Whether anything is isolated in the active document, and whether a selected entity
+    /// is.
+    pub(crate) fn isolation_state(&self) -> (bool, bool) {
+        let Some(id) = self.app.documents.active_id() else {
+            return (false, false);
+        };
+        let Some(list) = self.isolated.get(&id) else {
+            return (false, false);
+        };
+        let picked = self.app.documents.active().is_some_and(|d| {
+            d.selection.iter().any(|s| list.iter().any(|i| i == s.entity.id()))
+        });
+        (!list.is_empty(), picked)
+    }
+
+        fn add_named_view(&mut self) {
         let Some(id) = self.app.documents.active_id() else {
             return;
         };

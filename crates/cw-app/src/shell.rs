@@ -281,6 +281,8 @@ pub struct Shell {
     pub(crate) saved_views: std::collections::HashMap<DocId, Vec<crate::menu_commands::SavedView>>,
     /// Change Design Type while open: the chosen type's index.
     pub(crate) design_type_dialog: Option<usize>,
+    /// The isolated bodies and components per document (selection ids).
+    pub(crate) isolated: std::collections::HashMap<DocId, Vec<String>>,
     /// The component being renamed and the name typed so far.
     pub(crate) component_rename: Option<(cw_design::ComponentKey, String)>,
     /// The Preferences dialog while open.
@@ -368,6 +370,7 @@ impl Shell {
             split_views: None,
             saved_views: std::collections::HashMap::new(),
             design_type_dialog: None,
+            isolated: std::collections::HashMap::new(),
             component_rename: None,
             ctx: None,
             prefs: None,

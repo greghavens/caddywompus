@@ -400,6 +400,10 @@ pub struct MenuContext {
     pub design_type: bool,
     /// Whether the menu is for the named views folder.
     pub named_views: bool,
+    /// Whether anything is isolated.
+    pub anything_isolated: bool,
+    /// Whether a picked body or component is isolated.
+    pub isolated_picked: bool,
 }
 
 impl MenuContext {
@@ -418,6 +422,8 @@ impl MenuContext {
             units: false,
             design_type: false,
             named_views: false,
+            anything_isolated: false,
+            isolated_picked: false,
         }
     }
 
@@ -452,7 +458,11 @@ impl MenuContext {
             "CreateSelectionGroupCmd" | "FusionPropertiesCommand" => deletable,
             "FusionDeleteCommand" => deletable,
             "SoftDeleteCommand" => deletable && !self.direct_modeling,
-            "IsolateCmd" => self.any("Bodies") || self.any("Occurrences"),
+            "IsolateCmd" => {
+                (self.any("Bodies") || self.any("Occurrences")) && !self.isolated_picked
+            }
+            "UnisolateCmd" => self.isolated_picked,
+            "UnisolateAllCmd" => self.anything_isolated,
             "AppearanceCommand" => {
                 self.any("Occurrences") || self.any("Bodies") || self.any("Faces")
             }
@@ -846,6 +856,7 @@ impl Shell {
             return MenuContext::new(source);
         };
         let mut ctx = design_context(d.design(), source);
+        (ctx.anything_isolated, ctx.isolated_picked) = self.isolation_state();
         ctx.picks = d
             .selection
             .iter()
@@ -1504,7 +1515,8 @@ impl Shell {
             .map(|s| s.entity.id().to_owned())
             .collect();
         let prims = viewport::construction_scene(doc.design());
-        let base_ctx = design_context(doc.design(), MenuSource::Browser);
+        let mut base_ctx = design_context(doc.design(), MenuSource::Browser);
+        (base_ctx.anything_isolated, _) = self.isolation_state();
         let mut toggle: Option<String> = None;
         let mut bulb: Option<(NodeKind, bool)> = None;
         let mut pick: Option<Selection> = None;
