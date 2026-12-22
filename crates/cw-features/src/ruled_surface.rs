@@ -65,7 +65,7 @@ use crate::brep_build::BodyBuilder;
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::{PlaneId, ValueInput};
-use crate::extrude::{FeatureOperations, ProfileId, ProfileShape, value_text};
+use crate::extrude::{FeatureOperations, ProfileId, ProfileShape};
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::parameter::{ModelParameter, ParamId};
 use crate::polyhedral::{POINT_TOL, newell, same_point, signed_area};
@@ -768,9 +768,7 @@ fn create_ruled_surface(
         FeatureError::InternalValidation("the fresh ruled-surface feature is not live"),
     )?;
     for (pid, value) in params.iter().zip([&distance, &angle]) {
-        if let Some(param) = comp.param_mut(*pid) {
-            param.set_expression(&value_text(value));
-        }
+        comp.write_value(*pid, value);
     }
     let new_component_occurrence = (input.operation
         == FeatureOperations::NewComponentFeatureOperation)
@@ -2215,7 +2213,7 @@ mod tests {
         );
         assert!(view.direction().is_none());
         assert_eq!(view.distance().unwrap().role(), "ruledDistance");
-        assert_eq!(view.distance().unwrap().expression(), "1");
+        assert_eq!(view.distance().unwrap().expression(), "1.00 cm");
         assert_eq!(view.angle().unwrap().role(), "ruledAngle");
         assert_eq!(view.angle().unwrap().name(), "d2");
         assert!(matches!(
