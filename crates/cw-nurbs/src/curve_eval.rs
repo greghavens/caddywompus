@@ -1,13 +1,13 @@
-//! [`CurveEvaluator`] implementation for NURBS curves: evaluation, batch evaluation with span
-//! caching and closest-point projection.
+//! [`CurveEvaluator`] implementation for NURBS curves: evaluation, batch evaluation,
+//! closest-point parameters, arc length and stroking.
 
 use cw_compute::{Compute, Target};
 use cw_math::Interval;
 use cw_math::eval::{CurveDerivatives, CurveEvaluator, EvalError, check_batch};
 
-use crate::basis::find_span_hinted;
-use crate::candidates::Candidates;
-use crate::curve::NurbsCurve;
+use crate::basis::curve_span_parameter;
+use crate::curve::{NurbsCurve, POINT_TOLERANCE};
+use crate::curve_length::EvalCache;
 use crate::eval::MAX_DERIVATIVE_ORDER;
 use crate::point::{ControlPoint, axpy};
 
@@ -18,32 +18,26 @@ use crate::point::{ControlPoint, axpy};
 /// overhead that only large batches amortize.
 pub(crate) const COMPUTE_BATCH_MIN: usize = 4096;
 
-/// Samples per knot span used to seed the closest-point search: `2 · (degree + 1)`, at least
-/// 4.
+/// Number of stroke-tolerance steps per knot span in the closest-point search: the span is
+/// sampled with a chord tolerance of its width divided by this.
+const PROJECTION_STEPS_PER_SPAN: f64 = 91.0;
+
+/// Golden-section fractions of the closest-point line search.
+const GOLDEN_SHORT: f64 = 0.381966;
+const GOLDEN_LONG: f64 = 0.618034;
+
+/// Bisection steps of the closest-point line search.
+const PROJECTION_BISECTION_STEPS: usize = 44;
+
+/// Smallest squared length a curvature direction is normalised at, and the threshold below
+/// which it is left as computed.
+const VECTOR_TOLERANCE: f64 = 1e-12;
+
+/// `x·y + …` sums in x, y, z order.
 #[inline]
-fn samples_per_span(degree: usize) -> usize {
-    (2 * (degree + 1)).max(4)
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-
-/// Number of sampled local minima per knot span refined by Newton iteration in the
-/// closest-point search.
-const SPAN_CANDIDATES: usize = 4;
-
-/// Relative distance below which a projection pass counts as having found the point on the
-/// curve (scaled by `1 + |q|`).
-pub(crate) const PROJECTION_HIT_TOLERANCE: f64 = 1e-12;
-
-/// Maximum number of sampling refinements (each doubles the samples per span) after the first
-/// projection pass.
-pub const PROJECTION_MAX_LEVELS: usize = 4;
-
-/// Largest number of samples one projection pass may take. A refinement level that would
-/// exceed it is not run, which bounds the cost of projecting points that are off very large
-/// curves or surfaces.
-pub const PROJECTION_SAMPLE_BUDGET: usize = 1 << 16;
-
-/// Maximum Newton iterations of the closest-point refinement.
-const PROJECTION_MAX_ITERATIONS: usize = 50;
 
 impl<P: ControlPoint> NurbsCurve<P> {
     #[inline]
@@ -56,7 +50,18 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
     }
 
-    /// Batch evaluation of one derivative row with span caching.
+    /// Fusion's parameter check for evaluation (see
+    /// [`accepts_parameter`](NurbsCurve::accepts_parameter)).
+    #[inline]
+    fn check(&self, t: f64) -> Result<(), EvalError> {
+        if self.accepts_parameter(t) {
+            Ok(())
+        } else {
+            Err(EvalError::ParameterOutOfRange { parameter: t })
+        }
+    }
+
+    /// Batch evaluation of one derivative row.
     fn batch_row<T>(
         &self,
         params: &[f64],
@@ -65,14 +70,12 @@ impl<P: ControlPoint> NurbsCurve<P> {
         pick: impl Fn([[f64; 3]; 4]) -> T,
     ) -> Result<(), EvalError> {
         check_batch(params.len(), out.len())?;
-        // Every parameter is validated before anything is written, so a rejected element
-        // leaves `out` untouched; large batches then route through cw-compute, falling back
-        // to the serial loop when the compute path fails.
-        for &t in params {
-            self.validate_parameter(t)?;
-        }
-        let n = self.control_point_count();
+        // Large, fully valid batches route through cw-compute; validating every parameter
+        // first lets the routed path compute the whole batch before writing anything. Any
+        // failure falls through to the serial loop below, which writes up to the first
+        // refused parameter.
         if params.len() >= COMPUTE_BATCH_MIN
+            && params.iter().all(|&t| self.accepts_parameter(t))
             && let Ok(ders) = self.compute_derivatives(params, order)
         {
             crate::routing::note_routed_batch();
@@ -81,27 +84,22 @@ impl<P: ControlPoint> NurbsCurve<P> {
             }
             return Ok(());
         }
-        let mut hint = self.degree();
         for (o, &t) in out.iter_mut().zip(params) {
-            let t = self.evaluation_parameter(t);
-            hint = find_span_hinted(self.degree(), self.knots(), n, t, hint);
-            *o = pick(self.eval_span_unchecked(hint, t, order));
+            self.check(t)?;
+            *o = pick(self.eval_at(t, order));
         }
         Ok(())
     }
+
     /// Batch knot spans and basis derivatives through cw-compute (GPU backend when selected
     /// and available, CPU reference otherwise), then the homogeneous assembly and the quotient
-    /// rule per element. The backend is selected once for the whole batch: every kernel call
-    /// shares the one [`select`](cw_compute::select) result instead of probing again per call.
+    /// rule per element. The backend is selected once for the whole batch.
     ///
-    /// Bit-identical to the serial path: the kernels mirror `find_span` and the basis dispatch
-    /// of `curve_hders` cell for cell (order 0 runs the flat basis recurrence, higher orders
-    /// algorithm A2.3, both at any buffer tier and row stride — only the written location, not
-    /// the value, depends on those), the homogeneous accumulation repeats `curve_hders_k`
-    /// operation for operation, and [`rational_curve_ders`](crate::eval::rational_curve_ders)
-    /// is the reference quotient rule itself. The homogeneous control points come from the
-    /// public [`homogeneous_points`](NurbsCurve::homogeneous_points) accessor, so no rebuild
-    /// is involved.
+    /// Bit-identical to the serial path: the span kernel runs on the same span-selection
+    /// parameters, the basis kernels mirror the basis dispatch of the serial kernel cell for
+    /// cell, the homogeneous accumulation repeats it operation for operation, and
+    /// [`rational_curve_ders`](crate::eval::rational_curve_ders) is the serial quotient rule
+    /// itself.
     fn compute_derivatives(
         &self,
         params: &[f64],
@@ -109,279 +107,281 @@ impl<P: ControlPoint> NurbsCurve<P> {
     ) -> Result<Vec<[[f64; 3]; 4]>, cw_compute::ComputeError> {
         let order = order.min(MAX_DERIVATIVE_ORDER);
         let degree = self.degree();
-        let n = self.control_point_count();
-        let knots = self.knots();
-        let hw = self.homogeneous_points();
-        let rational = self.weights().is_some();
+        let n = self.ev_count();
+        let knots = self.ev_knots();
+        let hw = self.ev_points();
+        let rational = self.ev_rational();
         let count = params.len();
         let row = (order + 1) * (degree + 1);
-        let mut ts = vec![0.0; count];
-        for (t, &p) in ts.iter_mut().zip(params) {
-            *t = self.evaluation_parameter(p);
-        }
+        let ts: Vec<f64> = params.iter().map(|&p| self.wrap(p)).collect();
+        let sel: Vec<f64> = ts
+            .iter()
+            .map(|&t| curve_span_parameter(degree, knots, t))
+            .collect();
         let selected = cw_compute::select(Target::Auto)?;
         let mut spans = vec![0.0; count];
-        Compute::find_spans_selected(&selected, degree, knots, n, &ts, &mut spans)?;
+        Compute::find_spans_selected(&selected, degree, knots, n, &sel, &mut spans)?;
         let mut ders = vec![0.0; count * row];
         Compute::basis_derivatives_selected(
             &selected, degree, knots, &spans, &ts, order, &mut ders,
         )?;
+        let top = if order == 0 { 0 } else { order.min(degree) };
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
             let base = spans[i] as usize - degree;
-            // Same headroom retry as the serial kernel: the accumulation below is
-            // homogeneous of degree one in the cache, so a power-of-two scale rounds
-            // exactly and the quotient rule is scale invariant.
-            let h = crate::point::with_eval_headroom(
-                rational,
-                &hw[base..base + degree + 1],
-                |cache| {
-                    let mut h = [[0.0; 4]; 4];
-                    for k in 0..=order {
-                        let mut acc = [0.0; 4];
-                        for j in 0..=degree {
-                            acc = axpy(acc, ders[i * row + k * (degree + 1) + j], cache[j]);
-                        }
-                        h[k] = acc;
-                    }
-                    h
-                },
-                |h| h.iter().flatten().all(|c| c.is_finite()),
-                |h, s| {
-                    for r in h.iter_mut() {
-                        for c in r.iter_mut() {
-                            *c *= s;
-                        }
-                    }
-                },
-            );
+            let mut h = [[0.0; 4]; 4];
+            for k in 0..=top {
+                let mut acc = [0.0; 4];
+                for j in 0..=degree {
+                    acc = axpy(acc, ders[i * row + k * (degree + 1) + j], hw[base + j]);
+                }
+                h[k] = acc;
+            }
             out.push(crate::eval::rational_curve_ders(&h, order, rational));
         }
         Ok(out)
     }
 
-    /// Squared distance from `q` to the point at `t` of the polynomial piece of `span`.
-    #[inline]
-    fn dist2(&self, span: usize, t: f64, q: [f64; 3]) -> f64 {
-        let c = self.eval_span_unchecked(span, t, 0)[0];
-        (0..3).map(|i| (c[i] - q[i]) * (c[i] - q[i])).sum()
-    }
-
-    /// Newton refinement of the closest parameter inside one knot span (the span's own
-    /// polynomial piece is used, so the derivatives are the one-sided ones at its ends), with
-    /// step halving so the distance never increases. Returns `(t, distance²)`.
-    fn refine_projection(&self, q: [f64; 3], t0: f64, span: usize, max_step: f64) -> (f64, f64) {
-        let knots = self.knots();
-        let r = Interval::new(knots[span], knots[span + 1]);
-        let mut t = t0;
-        let mut d2 = self.dist2(span, t, q);
-        for _ in 0..PROJECTION_MAX_ITERATIONS {
-            let c = self.eval_span_unchecked(span, t, 2);
-            let diff = [c[0][0] - q[0], c[0][1] - q[1], c[0][2] - q[2]];
-            let f: f64 = (0..3).map(|i| diff[i] * c[1][i]).sum();
-            let fp: f64 = (0..3).map(|i| c[1][i] * c[1][i] + diff[i] * c[2][i]).sum();
-            if f == 0.0 {
-                break;
-            }
-            // Newton where the second-order model is convex, otherwise a gradient step.
-            let mut step = if fp > 0.0 {
-                -f / fp
-            } else {
-                let s2: f64 = (0..3).map(|i| c[1][i] * c[1][i]).sum();
-                if s2 > 0.0 { -f / s2 } else { break }
-            };
-            // Trust region: at most one sampling cell per iteration, so the iteration stays in
-            // the basin of the sample it started from.
-            step = step.clamp(-max_step, max_step);
-            let mut moved = false;
-            for _ in 0..40 {
-                let next = r.clamp(t + step);
-                let nd2 = self.dist2(span, next, q);
-                if nd2 <= d2 {
-                    moved = next != t;
-                    t = next;
-                    d2 = nd2;
-                    break;
-                }
-                step *= 0.5;
-            }
-            if !moved || step.abs() <= 4.0 * f64::EPSILON * t.abs().max(1.0) {
-                break;
-            }
-        }
-        (t, d2)
-    }
-
-    /// Fast path for points on the curve: starts Newton at the Greville abscissa of the
-    /// nearest control point and returns `(distance², t, span)` when it lands on the curve.
-    fn greville_guess(&self, q: [f64; 3], m: usize, hit: f64) -> Option<(f64, f64, usize)> {
-        let p = self.degree();
-        let n = self.control_point_count();
-        let knots = self.knots();
-        let mut nearest = (f64::INFINITY, 0);
-        for (i, pt) in self.control_points().iter().enumerate() {
-            let c = pt.xyz();
-            let d2: f64 = (0..3).map(|k| (c[k] - q[k]).powi(2)).sum();
-            if d2 < nearest.0 {
-                nearest = (d2, i);
-            }
-        }
-        let i = nearest.1;
-        let r = self.parameter_range();
-        let g = r.clamp(knots[i + 1..=i + p].iter().sum::<f64>() / p as f64);
-        let span = crate::basis::find_span(p, knots, n, g);
-        let cell = (knots[span + 1] - knots[span]) / m as f64;
-        let (t, d2) = self.refine_projection(q, g, span, cell);
-        (d2 <= hit).then_some((d2, t, span))
-    }
-
-    /// Squared distance from `q` to the bounding box of the control points of `span` (a lower
-    /// bound of the distance to that piece, by the convex hull property), and the squared
-    /// distance to the nearest of those control points.
-    fn span_bound(&self, s: usize, q: [f64; 3]) -> (f64, f64) {
-        let p = self.degree();
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
-        let mut near = f64::INFINITY;
-        for pt in &self.control_points()[s - p..=s] {
-            let c = pt.xyz();
-            near = near.min((0..3).map(|k| (c[k] - q[k]).powi(2)).sum());
-            for k in 0..3 {
-                lo[k] = lo[k].min(c[k]);
-                hi[k] = hi[k].max(c[k]);
-            }
-        }
-        let bound = (0..3)
-            .map(|k| {
-                let d = (lo[k] - q[k]).max(q[k] - hi[k]).max(0.0);
-                d * d
-            })
-            .sum();
-        (bound, near)
-    }
-
-    /// Samples one knot span at `m + 1` evenly spaced parameters, refines the best local
-    /// minima of the sampled distance (up to [`SPAN_CANDIDATES`]) by Newton iteration and
-    /// folds the results into `best` (`(distance², t, span)`, ties to the smaller `t`).
-    fn project_on_span(&self, q: [f64; 3], s: usize, m: usize, best: &mut (f64, f64, usize)) {
-        let knots = self.knots();
-        let (a, b) = (knots[s], knots[s + 1]);
-        let at = |i: usize| {
-            if i == m {
-                b
-            } else {
-                a + (b - a) * (i as f64 / m as f64)
-            }
+    /// Fusion's curvature at `t`: for `d1 = C′`, `d2 = C″`, the vector
+    /// `((d1 × d2) × d1) / (|d1|²)²` (in 2D `(−y′·c, x′·c) / (|d1|²)²` with
+    /// `c = x′y″ − y′x″`) and its length. The direction is the vector normalised when it is
+    /// longer than `1e-12` and left as it is otherwise; a zero first derivative gives NaN.
+    fn curvature_at(&self, t: f64) -> (P::Vector, f64) {
+        let c = self.eval_at(t, 2);
+        let (d1, d2) = (c[1], c[2]);
+        let s2 = dot(d1, d1);
+        let s4 = s2 * s2;
+        let v = if P::DIM == 2 {
+            let cr = d1[0] * d2[1] - d1[1] * d2[0];
+            [-d1[1] * cr / s4, d1[0] * cr / s4, 0.0]
+        } else {
+            let a = [
+                d1[1] * d2[2] - d1[2] * d2[1],
+                d1[2] * d2[0] - d1[0] * d2[2],
+                d1[0] * d2[1] - d1[1] * d2[0],
+            ];
+            let b = [
+                a[1] * d1[2] - a[2] * d1[1],
+                a[2] * d1[0] - a[0] * d1[2],
+                a[0] * d1[1] - a[1] * d1[0],
+            ];
+            [b[0] / s4, b[1] / s4, b[2] / s4]
         };
-        let mut minima: Candidates<f64, SPAN_CANDIDATES> = Candidates::new(0.0);
-        // Sliding window over the samples: a sample is a local minimum when it is not above
-        // either neighbour (the span ends count with their one neighbour).
-        let mut prev = f64::INFINITY;
-        let mut cur = self.dist2(s, a, q);
-        for i in 0..=m {
-            let next = if i < m {
-                self.dist2(s, at(i + 1), q)
+        let k = dot(v, v).sqrt();
+        let dir = if k > VECTOR_TOLERANCE {
+            [v[0] / k, v[1] / k, v[2] / k]
+        } else {
+            v
+        };
+        (P::vector_from_xyz(dir), k)
+    }
+
+    /// Squared distance `dy² + dx² + dz²` from `q` to the curve point at `t`.
+    fn proj_f(ev: &mut EvalCache<'_, P>, q: [f64; 3], t: f64) -> f64 {
+        let c = ev.point(t);
+        let (dx, dy, dz) = (c[0] - q[0], c[1] - q[1], c[2] - q[2]);
+        dy * dy + dx * dx + dz * dz
+    }
+
+    /// Derivative of the squared distance from `q` at `t`.
+    fn proj_g(ev: &mut EvalCache<'_, P>, q: [f64; 3], t: f64) -> f64 {
+        let (c, d) = ev.d1(t);
+        let v = ((c[0] - q[0]) * d[0] + (c[1] - q[1]) * d[1]) + (c[2] - q[2]) * d[2];
+        v + v
+    }
+
+    /// Bisection on the sign of the squared-distance derivative over `[a, b]`, splitting at
+    /// the golden section toward the end with the smaller slope magnitude.
+    fn proj_bisect(ev: &mut EvalCache<'_, P>, q: [f64; 3], mut a: f64, mut b: f64) -> f64 {
+        let eps = (POINT_TOLERANCE * POINT_TOLERANCE).max(1e-16);
+        let mut ga = Self::proj_g(ev, q, a);
+        let mut gb = Self::proj_g(ev, q, b);
+        let thr = (if -ga > gb { -ga } else { gb }) * eps;
+        let mut x = a;
+        for _ in 0..PROJECTION_BISECTION_STEPS {
+            x = if (gb - eps) > -ga {
+                b * GOLDEN_SHORT + a * GOLDEN_LONG
+            } else if -ga > (gb + eps) {
+                b * GOLDEN_LONG + a * GOLDEN_SHORT
             } else {
-                f64::INFINITY
+                (a + b) * 0.5
             };
-            if cur <= prev && cur <= next {
-                minima.offer(cur, at(i), |_| false);
+            let gx = Self::proj_g(ev, q, x);
+            if thr > gx.abs() || eps > (b - a) {
+                break;
             }
-            prev = cur;
-            cur = next;
-        }
-        let cell = (b - a) / m as f64;
-        for &(_, t) in minima.as_slice() {
-            let (rt, rd2) = self.refine_projection(q, t, s, cell);
-            if rd2 < best.0 || (rd2 == best.0 && rt < best.1) {
-                *best = (rd2, rt, s);
+            if gx * ga > 0.0 {
+                a = x;
+                ga = gx;
+            } else {
+                b = x;
+                gb = gx;
             }
         }
+        x
     }
 
-    /// One projection pass with `m` samples per knot span. Every span whose control points
-    /// may hold a point closer than the best found so far (starting from `best`) is sampled
-    /// and its local minima refined. Returns the improved `(distance², t, span)`.
-    fn projection_pass(
-        &self,
-        q: [f64; 3],
-        m: usize,
-        mut best: (f64, f64, usize),
-    ) -> (f64, f64, usize) {
-        let p = self.degree();
-        let n = self.control_point_count();
-        let knots = self.knots();
-        // Start with the span whose control points come closest, so pruning bites early.
-        let mut first = ((f64::INFINITY, f64::INFINITY), p);
-        for s in p..n {
-            if knots[s] < knots[s + 1] {
-                let lb = self.span_bound(s, q);
-                if lb.0 < first.0.0 || (lb.0 == first.0.0 && lb.1 < first.0.1) {
-                    first = (lb, s);
+    /// The local minimum of the squared distance from `q` over `[a, b]`, starting from `x`.
+    fn proj_solve(ev: &mut EvalCache<'_, P>, q: [f64; 3], a: f64, b: f64, x: f64) -> f64 {
+        let eps = (POINT_TOLERANCE * POINT_TOLERANCE).max(1e-16);
+        let (mut a, mut b, mut x) = (a, b, x);
+        let fa = Self::proj_f(ev, q, a);
+        let fb = Self::proj_f(ev, q, b);
+        if x <= a || x >= b {
+            x = if (fb - eps) > fa {
+                b * GOLDEN_SHORT + a * GOLDEN_LONG
+            } else if (fa - eps) > fb {
+                a * GOLDEN_SHORT + b * GOLDEN_LONG
+            } else {
+                (b + a) * 0.5
+            };
+        }
+        let fx = Self::proj_f(ev, q, x);
+        if fx < fa - eps && fx < fb - eps {
+            return Self::proj_bisect(ev, q, a, b);
+        }
+        if fx > fa - eps && fx > fb - eps {
+            return if fb < fa { b } else { a };
+        }
+        let zero = |v: f64| if v.abs() < eps { 0.0 } else { v };
+        let ga = zero(Self::proj_g(ev, q, a));
+        let gb = zero(Self::proj_g(ev, q, b));
+        let gx = zero(Self::proj_g(ev, q, x));
+        if (fx + eps) > fa && (fb + eps) > fx {
+            if gx >= 0.0 {
+                if ga >= 0.0 {
+                    return a;
                 }
+                b = x;
+                Self::proj_bisect(ev, q, a, b)
+            } else {
+                let a0 = a;
+                let r = Self::proj_bisect(ev, q, a, b);
+                if Self::proj_f(ev, q, r) > fa { a0 } else { r }
             }
-        }
-        self.project_on_span(q, first.1, m, &mut best);
-        for s in p..n {
-            if knots[s] >= knots[s + 1] || s == first.1 || self.span_bound(s, q).0 > best.0 {
-                continue;
+        } else if gx <= 0.0 {
+            if gb <= 0.0 {
+                return b;
             }
-            self.project_on_span(q, s, m, &mut best);
+            a = x;
+            Self::proj_bisect(ev, q, a, b)
+        } else {
+            let b0 = b;
+            let r = Self::proj_bisect(ev, q, a, b);
+            if Self::proj_f(ev, q, r) > fb { b0 } else { r }
         }
-        best
     }
 
-    /// Makes a projection result agree with the public evaluation convention. A point found
-    /// at the right end of its span is the left-hand limit there; when the public evaluation
-    /// at that parameter gives a different point (a jump at a full-multiplicity knot, or the
-    /// seam of periodic input that does not wrap), the parameter just below is returned
-    /// instead, whose public point is that limit.
-    fn settle_projection(&self, q: [f64; 3], (d2, t, span): (f64, f64, usize)) -> f64 {
-        if t < self.knots()[span + 1] || t <= self.parameter_range().start {
-            return t;
-        }
-        let public = self.eval_mapped(self.map_parameter(t), 0)[0];
-        let pd2: f64 = (0..3).map(|i| (public[i] - q[i]).powi(2)).sum();
-        if pd2 <= d2 + 1e-24 * (1.0 + d2) {
-            return t;
-        }
-        let below = t.next_down();
-        let lower = self.eval_mapped(self.map_parameter(below), 0)[0];
-        let ld2: f64 = (0..3).map(|i| (lower[i] - q[i]).powi(2)).sum();
-        if ld2 < pd2 { below } else { t }
-    }
-
-    /// Parameter of the curve point closest to `q` (Cartesian coordinates, `z = 0` in 2D).
+    /// Fusion's `getParameterAtPoint`: the parameter of the curve point closest to `q`
+    /// (Cartesian, `z = 0` in 2D). There is no distance limit.
     ///
-    /// Points on the curve are found directly by Newton iteration from the Greville abscissa
-    /// of the nearest control point. Otherwise every knot span whose control-point box may
-    /// hold a closer point is sampled (`2 · (degree + 1)` samples per span) and the local
-    /// minima of each are refined by Newton iteration inside the span. Sampling is doubled
-    /// (up to [`PROJECTION_MAX_LEVELS`] times, within [`PROJECTION_SAMPLE_BUDGET`]) until a
-    /// pass finds the point on the curve. Ties go to
-    /// the smaller parameter. At a jump the returned parameter is the one whose public
-    /// evaluation is the closest point. Allocation-free.
+    /// The best so far starts at the range start. Each knot span (spans narrower than a
+    /// quarter of the point tolerance merge into the next) is stroked with the chord
+    /// tolerance `width / 91`; when the stroke polyline comes within
+    /// `2·step + 4·1e-10 + best` of `q`, a line search over the two stroke segments around
+    /// the nearest polyline point refines it, and the result replaces the best when strictly
+    /// closer. Ties keep the earlier parameter.
     #[must_use]
     pub fn closest_parameter(&self, q: P) -> f64 {
         let q = q.xyz();
-        let qn = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt();
-        let hit = (PROJECTION_HIT_TOLERANCE * (1.0 + qn)).powi(2);
-        let mut m = samples_per_span(self.degree());
-        if let Some(found) = self.greville_guess(q, m, hit) {
-            return self.settle_projection(q, found);
-        }
-        let start = (f64::INFINITY, self.knots()[self.degree()], self.degree());
-        let mut best = self.projection_pass(q, m, start);
-        let spans = self.control_point_count() - self.degree();
-        for _ in 0..PROJECTION_MAX_LEVELS {
-            if best.0 <= hit || (2 * m + 1) * spans > PROJECTION_SAMPLE_BUDGET {
+        let tol = POINT_TOLERANCE;
+        let r = self.parameter_range();
+        let start = self.eval_at(r.start, 0)[0];
+        let mut best_dist = {
+            let (dx, dy, dz) = (q[0] - start[0], q[1] - start[1], q[2] - start[2]);
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        };
+        let mut best_t = r.start;
+        let mut result_ev = EvalCache::new(self);
+        let k = self.knots();
+        let p = self.degree();
+        let iend = k.len().saturating_sub(p);
+        let mut i = p;
+        let sq = |a: [f64; 3], b: [f64; 3]| {
+            let mut s = 0.0;
+            for c in 0..3 {
+                s += (a[c] - b[c]) * (a[c] - b[c]);
+            }
+            s
+        };
+        let mut prm = Vec::new();
+        let mut pts = Vec::new();
+        while i < iend {
+            let ta = k[i];
+            while i < iend && !(k[i] - ta > tol * 0.25) {
+                i += 1;
+            }
+            if i >= iend {
                 break;
             }
-            m *= 2;
-            let next = self.projection_pass(q, m, best);
-            best = next;
+            let tb = k[i];
+            let step = (tb - ta) / PROJECTION_STEPS_PER_SPAN;
+            prm.clear();
+            pts.clear();
+            let mut ev = EvalCache::new(self);
+            Self::sample(&mut ev, ta, tb, step, &mut prm, &mut pts);
+            let n = pts.len();
+            let mut best2 = sq(q, pts[0]);
+            let (mut seg, mut frac) = (0usize, 0.0f64);
+            for s in 0..n - 1 {
+                let mut e = [0.0; 3];
+                let mut f = [0.0; 3];
+                for c in 0..3 {
+                    e[c] = pts[s + 1][c] - pts[s][c];
+                    f[c] = q[c] - pts[s][c];
+                }
+                let (mut l, mut d, mut pa) = (0.0, 0.0, 0.0);
+                for c in 0..3 {
+                    l += e[c] * e[c];
+                }
+                for c in 0..3 {
+                    d += e[c] * f[c];
+                }
+                for c in 0..3 {
+                    pa += f[c] * f[c];
+                }
+                let (d2, fr) = if tol * tol < l {
+                    if d > l {
+                        continue;
+                    } else if d >= 0.0 {
+                        (pa - (d * d) / l, d / l)
+                    } else {
+                        (pa, 0.0)
+                    }
+                } else {
+                    (sq(q, pts[s + 1]), 1.0)
+                };
+                if d2 < best2 {
+                    best2 = d2;
+                    seg = s;
+                    frac = fr;
+                }
+            }
+            if sq(q, pts[n - 1]) < best2 {
+                best2 = sq(q, pts[n - 1]);
+                seg = n - 2;
+                frac = 1.0;
+            }
+            let poly = best2.max(0.0).sqrt();
+            if !(poly < ((step + step) + tol * 4.0) + best_dist) {
+                continue;
+            }
+            let x = (prm[seg + 1] - prm[seg]) * frac + prm[seg];
+            let mut lo = if seg >= 1 { prm[seg - 1] } else { prm[seg] };
+            let mut hi = if seg + 2 < n { prm[seg + 2] } else { prm[seg + 1] };
+            if hi < lo {
+                std::mem::swap(&mut lo, &mut hi);
+            }
+            let mut ev = EvalCache::new(self);
+            let t = Self::proj_solve(&mut ev, q, lo, hi, x);
+            let c = result_ev.point(t);
+            let dist = crate::curve_length::distance(c, q);
+            if dist < best_dist {
+                best_dist = dist;
+                best_t = t;
+            }
         }
-        self.settle_projection(q, best)
+        best_t
     }
 }
 
@@ -394,18 +394,19 @@ impl<P: ControlPoint> CurveEvaluator for NurbsCurve<P> {
         NurbsCurve::parameter_range(self)
     }
 
-    /// Evaluates at `t` as given: outside the range of an open curve the end piece's
-    /// polynomial is extrapolated, and a periodic curve repeats with its period.
+    /// Point and derivatives at `t`. A parameter outside the range is accepted when the point
+    /// there is within the point tolerance of the start or end point (a NaN parameter gives
+    /// NaN values).
+    ///
+    /// # Errors
+    /// [`EvalError::ParameterOutOfRange`] for other parameters.
     #[inline]
     fn evaluate(&self, t: f64, order: usize) -> Result<CurveDerivatives<P, P::Vector>, EvalError> {
-        let t = self.evaluation_parameter(t);
-        Ok(Self::to_derivatives(self.eval_mapped(t, order)))
+        self.check(t)?;
+        Ok(Self::to_derivatives(self.eval_at(t, order)))
     }
 
     fn parameter_at_point(&self, point: P) -> Result<f64, EvalError> {
-        if !point.is_finite() {
-            return Err(EvalError::NonFinite);
-        }
         Ok(self.closest_parameter(point))
     }
 
@@ -417,6 +418,37 @@ impl<P: ControlPoint> CurveEvaluator for NurbsCurve<P> {
     #[inline]
     fn is_closed(&self) -> bool {
         NurbsCurve::is_closed(self)
+    }
+
+    /// The first derivative itself (not normalised; zero where the curve stops).
+    fn tangent(&self, t: f64) -> Result<P::Vector, EvalError> {
+        self.check(t)?;
+        Ok(P::vector_from_xyz(self.eval_at(t, 1)[1]))
+    }
+
+    /// Curvature direction and magnitude (see [`NurbsCurve::curvature_at`]); NaN where the
+    /// first derivative is zero.
+    fn curvature(&self, t: f64) -> Result<(P::Vector, f64), EvalError> {
+        self.check(t)?;
+        Ok(self.curvature_at(t))
+    }
+
+    fn length_between(&self, from: f64, to: f64) -> Result<f64, EvalError> {
+        self.arc_length(from, to)
+    }
+
+    fn parameter_at_length(&self, from: f64, length: f64) -> Result<f64, EvalError> {
+        self.parameter_at_arc_length(from, length)
+    }
+
+    fn strokes(
+        &self,
+        from: f64,
+        to: f64,
+        tolerance: f64,
+        out: &mut Vec<P>,
+    ) -> Result<(), EvalError> {
+        self.stroke(from, to, tolerance, out)
     }
 
     fn points_at(&self, params: &[f64], out: &mut [P]) -> Result<(), EvalError> {
@@ -433,5 +465,9 @@ impl<P: ControlPoint> CurveEvaluator for NurbsCurve<P> {
 
     fn third_derivatives(&self, params: &[f64], out: &mut [P::Vector]) -> Result<(), EvalError> {
         self.batch_row(params, out, 3, |c| P::vector_from_xyz(c[3]))
+    }
+
+    fn tangents(&self, params: &[f64], out: &mut [P::Vector]) -> Result<(), EvalError> {
+        self.batch_row(params, out, 1, |c| P::vector_from_xyz(c[1]))
     }
 }
