@@ -915,9 +915,9 @@ mod tests {
     /// binary minus sits at `+` precedence, left-associative (matches). Every operator
     /// including `^` is LEFT-associative on the original (`2^3^2` = 64) — divergence
     /// from the crate's right-associative parse (512), which the assertion pins; the
-    /// grouping pass's per-bucket scan order is recorded in the registry. The tokenizer
+    /// grouping pass recorded in the registry. The tokenizer
     /// skips whitespace silently (matches). A trailing operator
-    /// is dropped without error on the original (the compile chain recorded in the
+    /// is dropped without error on the original (recorded in the
     /// registry) — divergence from the
     /// crate's parse-time `Err`. `rnd` is seeded from the system random device at runtime
     /// (non-reproducible); the `FunctionBinaryVectorScalar` scalar variable is `t`

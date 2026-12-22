@@ -1076,12 +1076,12 @@ mod tests {
     /// evaluator — a caller names
     /// the struct `ControlPointMapEval<double>`; also called from two-map
     /// component evals (dump-line locators recorded in the registry). Structure: empty → 0.0; clamp at both ends (x ≤ first key → first
-    /// value; x ≥ last key → last value); the scan picks the first entry with key ≥ x and
-    /// evaluates it with that entry's interpolation (record layout and call convention
-    /// recorded in the registry). The
+    /// value; x ≥ last key → last value); the first entry with key ≥ x supplies the
+    /// evaluation (the entry scan, record layout and call convention recorded in the
+    /// registry). The
     /// interpolation-type strings exist (type name, unsupported-type diagnostic and the
-    /// cubic/smooth/linear/nearest kind names — recorded in the registry), and a callable region is referenced as stored function
-    /// pointers (locators recorded in the registry; one site builds a
+    /// cubic/smooth/linear/nearest kind names — recorded in the registry), and a callable region is
+    /// referenced (locators recorded in the registry; one site builds a
     /// "linear" record)
     /// — but the bodies are not emitted in the dump. Open: which of Cubic and Smooth uses
     /// the Hermite form, each one's tangent rule, and Nearest's tie at the midpoint.
@@ -1121,11 +1121,11 @@ mod tests {
 
     /// U-63 (item 10): settled (2026-12-21, decompiled): `BeamNetworkData` stores the
     /// segments and the radii (element types, accessors and object offsets recorded in the
-    /// registry); `operator_bool` is only a null check. No explicit odd-length
+    /// registry); `operator_bool` is a null check (recorded in the registry). No explicit odd-length
     /// rejection appears in the dumped constructors or accessors, and the stored segments
     /// are consistent with left-to-right pair reading where a trailing odd index
-    /// is left unpaired; the pair iteration lives in the SDF consumer, outside the
-    /// dumped accessors. See UNCERTAIN.md item 10.
+    /// is left unpaired; the pair iteration lives in the SDF consumer (recorded in the
+    /// registry), outside the dumped accessors. See UNCERTAIN.md item 10.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_odd_beams() {

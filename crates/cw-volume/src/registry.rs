@@ -10,8 +10,8 @@
 //! `Texture2dScalar`, `Texture2dVector`, `Texture2dColor`, `Texture3dScalar`, `Texture3dVector`,
 //! `Texture3dColor`, `ScalarChannel`, `VectorChannel`, `ColorChannel`. Removing them leaves
 //! **44** names. The registry **order** of `allPossibleNodeTypes` is the iteration order of
-//! the registry's name-keyed hash map, which depends on the hash of each name, the bucket
-//! count and the load-time registration order (UNCERTAIN-54, narrowed to the order); this
+//! the registry's name-keyed hash map (the hash, bucket
+//! count and load-time registration order recorded in the registry) (UNCERTAIN-54, narrowed to the order); this
 //! crate keeps registration order and pins the divergence.
 //!
 //! Pin records hold a value type and an input kind: value type 1 is scalar, 3 is vector (three
@@ -1187,11 +1187,10 @@ mod tests {
     /// growth guard, the uuid-map seed and the chain-node layout recorded in the registry); a
     /// parallel uuid-keyed map backs a uuid-keyed lookup helper. Per-node registration records
     /// name + uuid + create/deserialise functors only. `allPossibleNodeTypes_raw`
-    /// (Graph::vfunction26) iterates the vector returned by `avksdk::get_node_descriptions`,
-    /// built by the registration helper (chain traversal recorded in the registry). The crate
+    /// (Graph::vfunction26) iterates the vector returned by `avksdk::get_node_descriptions`
+    /// (chain traversal recorded in the registry). The crate
     /// returns the static registration order.
-    /// Open: the bucket count and rehash history at enumeration time fix the chain order,
-    /// which is runtime-only. Compare against Fusion: enumerate `allPossibleNodeTypes` on
+    /// Open: the exact chain order is runtime-only. Compare against Fusion: enumerate `allPossibleNodeTypes` on
     /// a fresh model and capture the exact order; the membership (44 visible names) is
     /// settled.
     #[test]

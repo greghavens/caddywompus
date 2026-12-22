@@ -571,7 +571,7 @@ impl Graph {
         }
     }
 
-    /// AVK's `add_connector` checks, in order (section 10.6): source and destination nodes
+    /// AVK's `add_connector` checks (section 10.6): source and destination nodes
     /// present (outcome 6); the connection would not join a node to itself and would not
     /// close a cycle (outcome 24; the upstream walk recorded in the registry); both pin
     /// indexes in range
@@ -584,8 +584,8 @@ impl Graph {
             return Err(VolumeError::NodeNotPresent);
         }
         // Outcome 24: no self-join, and no cycle — a path target ⇝ source already running
-        // means the new source → target edge closes a cycle (the upstream walk from the
-        // source node recorded in the registry).
+        // means the new source → target edge closes a cycle (the upstream walk recorded in
+        // the registry).
         if source.node == target.node || self.upstream_reaches(source.node, target.node) {
             return Err(VolumeError::CycleBlocked);
         }
@@ -693,8 +693,7 @@ impl Graph {
     ///
     /// Settled against the decompiled `canEvaluateGraph_raw`
     /// (`VolumetricXLayer10`): the original resolves each channel node's channel descriptor
-    /// (the loop, the resolution call and the vtable slot recorded in the
-    /// registry). Types 1/2 only
+    /// (recorded in the registry). Types 1/2 only
     /// check nodes whose descriptor is in the required set (others are skipped) and require
     /// `Outcome::ok` with a non-null payload; type 3 checks every channel node and requires
     /// `Outcome::ok` alone; any other model type breaks on the first channel node. An empty
@@ -1231,7 +1230,7 @@ mod tests {
 
     /// U-56 (item 6): the gate mechanism is settled; the per-node rules stand open.
     /// Settled (2026-12-21, decompiled): `node_has_good_inputs` gates on a property fetch
-    /// and a usability check (the two-helper virtual chain recorded in the registry); false throws code 0x16 = 22, an input UUID absent from the graph throws code
+    /// and a usability check (recorded in the registry); false throws code 0x16 = 22, an input UUID absent from the graph throws code
     /// 0x18 = 24. The dumped bodies do not enumerate each node type's rule, and the
     /// outcome-22 message literal is not pinned. The crate treats every stored property
     /// value as usable, so `has_valid_properties` is always true and outcome 22 never
@@ -1260,8 +1259,8 @@ mod tests {
     /// crate's cell graph creates only 6/7). Outside the graph's set → null without an
     /// exception; a missing channel node throws code 2 with the node validation diagnostic
     /// (recorded in the registry). Each descriptor carries a kind tag ("density" = scalar,
-    /// "lattice_coords" = vector) plus a name; the cell-mapping names are stored truncated
-    /// (the truncation limit and native names recorded in the registry). The scalar/vector/colour
+    /// "lattice_coords" = vector); the cell-mapping names are stored truncated
+    /// (recorded in the registry). The scalar/vector/colour
     /// split matches the kind tags and the output-channel type assertions. Open part: the
     /// original's name strings — in Fusion a node's name is the optional "name" property
     /// (the read path and change notification recorded in the registry), `outputNode_raw` never assigns one, and VolumetricXLayer10
@@ -1284,8 +1283,7 @@ mod tests {
     /// UNCERTAIN-14 (settled): the decompiled `canEvaluateGraph_raw` checks
     /// every channel node for `VolFieldModelType::TexturedLattice` (type 3) with no
     /// descriptor filter and no required-channel presence test — each channel node's
-    /// descriptor is resolved through the registry lookup (the resolution call and vtable
-    /// slot recorded in the registry) and only
+    /// descriptor is resolved through the registry lookup (recorded in the registry) and only
     /// `Outcome::ok` is required (types 1/2 additionally require a non-null payload and
     /// skip descriptors outside their set). The crate checks every channel node for type 3
     /// via the input walk. Divergences: the original has no presence test (a missing

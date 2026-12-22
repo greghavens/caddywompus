@@ -87,7 +87,7 @@ struct StructuredLayout {
 const POINT_BUDGET: u64 = 1 << 24;
 
 /// The grid count from an `extent / elementSize` quotient: truncated toward zero; a NaN or
-/// overflowing quotient becomes an enormous count (the original's unsigned conversion), which
+/// overflowing quotient becomes an enormous count (the conversion recorded in the registry), which
 /// passes the `≥ 2` test and then fails the allocation.
 fn count_of(quotient: f64) -> u64 {
     if quotient.is_nan() {
@@ -807,8 +807,8 @@ mod tests {
         // UNCERTAIN item 12 (U-64b): a NaN element size is not refused by the `≤ 0` check
         // (`NaN <= 0` is false); the resulting counts pass the unsigned `≥ 2` count test,
         // and the fill ends in an escaping std::bad_alloc that
-        // `setBoundingBoxSampling_raw` does not catch (the NaN-quotient → count →
-        // allocation trace recorded in the registry). The crate's code-2
+        // `setBoundingBoxSampling_raw` does not catch (the NaN count conversion, guard and
+        // allocation path recorded in the registry). The crate's code-2
         // allocation failure is a local model (POINT_BUDGET); what code the host logs for
         // the escaping allocation exception (its bridge model suggests 1, UnexpectedError)
         // is runtime-only. Isolated in `sampler::set_bounding_box_sampling`; the same
@@ -937,10 +937,10 @@ mod tests {
         // `isPerpendicularTo` test and its code 100 propagates out of
         // `setPlaneSampling_raw` unwrapped — the call site (`isPerpendicularTo_raw`,
         // vtable slot recorded in the registry) has no try/catch. The host's
-        // guards pass a zero-length axis (the null/`isValid` chain recorded in the
-        // registry; `isValid` is the proxy-state check, not a magnitude check), and the
-        // normalised copy of the axis stays zero-length (the copy/normalise chain
-        // recorded in the registry), so the test runs on the zero vector. The host's code-3 "not orthogonal" branch is only reached for
+        // guards pass a zero-length axis (recorded in the registry; `isValid` is the
+        // proxy-state check, not a magnitude check), and the
+        // normalised copy of the axis stays zero-length (recorded in the registry), so the
+        // test runs on the zero vector. The host's code-3 non-orthogonal-axis branch is only reached for
         // non-zero non-perpendicular axes. Isolated in `sampler::set_plane_sampling`.
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
         let mut s = VolumetricSampler::new(&model);
@@ -1095,8 +1095,8 @@ mod tests {
         // with a texture, B = boundary_sdf + cell shape × density (product first); with
         // a lattice, level = max(1 − clamp(density, 0, 1) − clamp(cell shape, 0, 1), B).
         // The original's `evaluateLevelSet_raw` does not inline the formula:
-        // it evaluates the volume's boundary field per point (the field-ref fetch and
-        // the per-point evaluate calls recorded in the registry). The formula is built only by
+        // it evaluates the volume's boundary field per point (recorded in the
+        // registry). The formula is built only by
         // the export path `TexturedLatticeVolume::make_portable_representation`
         // and its builder chain. The crate's hard-coded formula is a
         // reimplementation-level equivalence assumption; whether the boundary field
@@ -1284,8 +1284,7 @@ mod tests {
     /// the BoundarySDF output node. Settled in the crate: the evaluation fails with code 3
     /// (no synthesis from the boundary body, which would need the geometry crates).
     /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): Fusion wires a geometry
-    /// reference into that channel (the wiring steps recorded in the
-    /// registry); the sampling evidence is item 7's chain — `evaluateLevelSet_raw`
+    /// reference into that channel (recorded in the registry); the sampling evidence is item 7's evaluation — `evaluateLevelSet_raw`
     /// evaluates `field_ref_for_boundary` per point, and that boundary field is built
     /// from the volume's boundary_sdf descriptor (the export-path builder is export-only,
     /// recorded in the registry). Open: whether Fusion fills it from the boundary body's

@@ -9,19 +9,17 @@ the volumetric feature map (section 12) where an item exists there.
 
 1. **U-54 — order of `allPossibleNodeTypes`.** The membership is settled (53 registry ids, 44
    visible after removing the nine hidden ones), but the order is the iteration order of the
-   registry's name-keyed hash map, which depends on the hash of each name, the bucket count and
-   the load-time registration order. The crate returns the static registration order. Isolated in
+   registry's name-keyed hash map (the hash, bucket count and load-time registration order
+   recorded in the registry). The crate returns the static registration order. Isolated in
    `registry::all_possible_node_types`; test `uncertain_node_type_order`.
    **Checked (2026-12-21, decompiled): the mechanism is settled; the exact sequence stands
-   open.** The registry is a name-keyed hash map: insertion hashes each name, with growth on
-   load factor (hash function, constants, growth guard and uuid-map seed
-   recorded in the registry); a parallel uuid-keyed map
+   open.** The registry is a name-keyed hash map (hash function, constants, growth guard
+   and uuid-map seed recorded in the registry); a parallel uuid-keyed map
    backs the uuid-keyed lookup. Per-node registration records name + uuid + create/deserialise functors only; pins are not in the
    registry. `allPossibleNodeTypes_raw` (Graph::vfunction26) iterates the vector from
-   `avksdk::get_node_descriptions`, built by the registration helper (the chain traversal
+   `avksdk::get_node_descriptions` (the chain traversal
    and chain-node layout recorded in the
-   registry). The order within a bucket depends on insertion and rehash
-   history, so the exact sequence is runtime-only; membership (44 visible names) stays
+   registry). The exact sequence is runtime-only; membership (44 visible names) stays
    settled. The pin stands.
 2. **U-55 — full ordered pin tuples and per-property ranges.** The registry table in the spec
    gives value types and input kinds only where the decompile text says so; for the operator,
@@ -54,14 +52,12 @@ the volumetric feature map (section 12) where an item exists there.
    registry) → LEFT-associative for every operator including `^`; the crate's
    binary minus matches, but the crate's `^` is right-associative — divergence: `2^3^2` is 64
    on the host, 512 in the crate. AST compiler: a
-   0-operand operator node is accepted without error (the per-arity node classes and the
-   NULL return are recorded in the
+   0-operand operator node is accepted without error (recorded in the
    registry). Tokenizer (char range and number/identifier rules
    recorded in the registry) skips whitespace silently (matches the crate); the parse loop
    silently skips an unterminated `(`. `"1 +"`: no parse-time error — the trailing
-   operator is silently dropped (the list/batch compiler chain is
-   recorded in the registry); the
-   only arity errors ("too few"/"too many operands" diagnostics, recorded in the
+   operator is silently dropped (recorded in the registry); the
+   only arity errors (too-few/too-many operand failures, recorded in the
    registry) come from the harness-only arity path, whose sole caller is
    `avkTest::PortableRepresentationEval::process_scalar_function` — harness-only, not
    production. The crate's parse-time `Err` is a local design; the host surfaces the failure
@@ -90,13 +86,12 @@ the volumetric feature map (section 12) where an item exists there.
    stands open.** The AVKCoreGraph control-point-map segment evaluator — a caller names the
    struct `ControlPointMapEval<double>`; other callers are two-map component evals
    (dump-line locators recorded in the registry). Structure: empty map → 0.0;
-   clamp at both ends (x ≤ first key → first value; x ≥ last key → last value); the scan
-   picks the first entry with key ≥ x and evaluates it with that entry's interpolation
-   (record layout and call convention recorded in the
-   registry).
+   clamp at both ends (x ≤ first key → first value; x ≥ last key → last value); the first
+   entry with key ≥ x supplies the evaluation (the entry scan, record layout and call
+   convention recorded in the registry).
    The interpolation-type strings exist (type name, an unsupported-type diagnostic
    and the cubic/smooth/linear/nearest kind names — recorded in the registry), and a callable
-   region is referenced as stored function pointers (one site builds a "linear" record;
+   region is referenced (one site builds a "linear" record;
    locators recorded in the registry) — but
    the bodies are not emitted in the dump, so the tangent rules, the Cubic/Smooth Hermite
    assignment and Nearest's midpoint tie remain open. Caution: two of the referenced
@@ -147,13 +142,12 @@ the volumetric feature map (section 12) where an item exists there.
    `uncertain_property_usability`.
    **Checked (2026-12-21, decompiled):** the original does gate on per-node property usability.
    `FieldGraph::node_has_good_inputs` gates on a property fetch and a usability
-   check (the two-helper virtual chain recorded in the registry); if
+   check (recorded in the registry); if
    that bool is false it throws an `AvkException` with code 0x16 = 22 (the bad-property outcome),
    and a second path throws code 0x18 = 24 when an input UUID is absent from the graph. So
    outcome 22 is real and per node type (the usability virtual is polymorphic); the dumped
    bodies do not enumerate each node type's usability rule, and the exact 22 message literal is
-   not pinned (the exception is built from a datum that falls between two adjacent
-   string-table entries recorded in the registry). The crate's always-usable stance simplifies this
+   not pinned (the message datum recorded in the registry). The crate's always-usable stance simplifies this
    gate; the pin stands.
 7. **U-66 — level-set formula link.** The portable level-set formula is settled
    (`max(1 − clamp(lattice_density,0,1) − clamp(lattice_cellshape,0,1), B)` with a lattice, B =
@@ -164,12 +158,11 @@ the volumetric feature map (section 12) where an item exists there.
    **Resolved (2026-12-21, decompiled):** the original `evaluateLevelSet_raw` (dump-mislabelled
    "deleting_destructor" — the body carries the scoped-lock name
    string) does not inline the formula. It evaluates the volume's boundary field per
-   point (the chain steps and vtable-slot identification
-   recorded in the registry): a null model ref gives code 2 with the volFieldModel
+   point (recorded in the registry): a null model ref gives code 2 with the volFieldModel
    validation diagnostic (recorded in the registry), the boundary field ref must give
    `Outcome::ok` (false → code 3 with the graph-evaluation diagnostic, recorded in the
    registry), a null evaluator gives code 2 with the evaluator validation diagnostic
-   (recorded in the registry), and the field is then evaluated per point and wrapped as
+   (recorded in the registry), and the field is then wrapped as
    a scalar sample. `field_ref_for_boundary`
    builds an `avk::TexturedLatticeField` from the volume's
    boundary_sdf / lattice_cellshape / lattice_density descriptors. The portable formula is
@@ -199,11 +192,12 @@ the volumetric feature map (section 12) where an item exists there.
    current transform at evaluation time. Isolated in `model`; test `uncertain_transform_reference`.
    **Checked (2026-12-21, decompiled): the pickup mechanism is settled; the eval-time behaviour
    stands open.** Transforms are picked up at the design-capture recompute boundary, not at
-   evaluation: `DcVolFieldCustomModel::compute` walks the transform-ref list
-   (field offset and the revalidation call chain recorded in the
+   evaluation: `DcVolFieldCustomModel::compute` revalidates the transform-ref list
+   (the revalidation call chain recorded in the
    registry): an empty path gives false, a dead path leaf resolves to a nil UUID, and the
-   recompute ends with `VolFieldModel::onGraphChanged(true,false)` (or `createAVKContextFromPersistedState` → the
-   compute-failure diagnostics, recorded in the registry); with no volumetric model: the
+   recompute ends with the graph-changed notification (the terminal call recorded in the
+   registry; the persistence path surfaces the compute-failure diagnostics, recorded in the
+   registry); with no volumetric model: the
    no-model diagnostic, recorded in the registry. `addTransformRef` tracks a
    `Na::ET::OccurrenceDataRef` with an `ODRMatchContext`; `getTransformRefForAvkUuid` maps
    UUID → object path, missing → empty path. The transaction path (`VolFieldNodePropertyUpdateRequest<AvkUuid>::setTransformReference`,
@@ -218,11 +212,11 @@ the volumetric feature map (section 12) where an item exists there.
     **Checked (2026-12-21, decompiled):** `BeamNetworkData` stores the segments
     and the radii (element types, accessors and object
     offsets recorded in the registry);
-    `operator_bool` is only a null check. No explicit odd-length rejection appears in the dumped
+    `operator_bool` is a null check (recorded in the registry). No explicit odd-length rejection appears in the dumped
     constructors or accessors, and the stored segments
     are consistent with left-to-right pair
-    reading where a trailing odd index is left unpaired. The pair iteration itself lives in the
-    SDF consumer rather than the dumped accessors, so the exact trailing-index behaviour is not
+    reading where a trailing odd index is left unpaired. The pair iteration lives in the
+    SDF consumer rather than the dumped accessors (recorded in the registry), so the exact trailing-index behaviour is not
     directly shown; the pin stands.
 11. **U-86 — zero-length `primaryAxis` code.** Whether `setPlaneSampling` with a zero-length
     `primaryAxis` reports the core code 100 from `isPerpendicularTo` or its own code 3 is open;
@@ -231,10 +225,10 @@ the volumetric feature map (section 12) where an item exists there.
     **Resolved (2026-12-21, decompiled): code 100 propagates unwrapped.**
     `setPlaneSampling_raw` copies the axis and normalises
     the copy, so a zero-length copy
-    stays zero-length (the copy/normalise chain recorded in the registry). The null/`isValid`
+    stays zero-length (recorded in the registry). The null/`isValid`
     guards pass a zero-length axis: `isValid` is the
     proxy-state check, not a
-    magnitude check (the guard chain recorded in the registry). The perpendicularity call (vtable slot recorded in the registry =
+    magnitude check (recorded in the registry). The perpendicularity call (vtable slot recorded in the registry =
     `isPerpendicularTo_raw`, XLayer10) throws code 100 with the zero-length-vector
     diagnostic, recorded in the registry, for either zero-length vector, and the call site has no try/catch — the
     exception escapes `setPlaneSampling_raw`. The host's code-3 non-orthogonal-axis
@@ -247,9 +241,8 @@ the volumetric feature map (section 12) where an item exists there.
     **Mechanism traced (2026-12-21, decompiled); the original's surfaced code stands open.**
     `setBoundingBoxSampling_raw`: the `elementSize ≤ 0` test is false for NaN; the resulting
     counts pass the unsigned count test, and the fill ends in an escaping
-    std::bad_alloc that the function does not catch (the NaN-quotient → count → allocation
-    trace is recorded in the registry; the reserve
-    helper's length guard is unreachable before the allocation fails). The crate's code-2
+    std::bad_alloc that the function does not catch (the NaN count conversion, guard and
+    allocation path are recorded in the registry). The crate's code-2
     allocation failure (POINT_BUDGET + checked product) is a local model with no original
     counterpart; the host's logging of an escaping non-Xl exception (its bridge model: code 1,
     UnexpectedError) is runtime-only. The pin stands; the same mechanism applies to
@@ -270,8 +263,8 @@ the volumetric feature map (section 12) where an item exists there.
     acceptance). Outside the set → null without an exception; missing channel node → code 2
     with the node validation diagnostic, recorded in the registry. The ChannelDescriptor
     factories give each descriptor a kind tag ("density" = scalar,
-    "lattice_coords" = vector) plus a name; the cell-mapping names are stored truncated
-    (the truncation limit and native names recorded in the registry). The
+    "lattice_coords" = vector); the cell-mapping names are stored truncated
+    (recorded in the registry). The
     scalar/vector/colour split matches the kind tags and the output-channel type assertions
     (boundary/lat-density/tex-density/cell channels → ScalarChannel, color → ColorChannel,
     lat/tex coords → VectorChannel; the cell graph asserts !boundary/!color/!coords
@@ -287,8 +280,7 @@ the volumetric feature map (section 12) where an item exists there.
     channel node for type 3. Isolated in `graph::can_evaluate_graph`; test
     `uncertain_can_evaluate_textured_lattice`.
     **Resolved (2026-12-21, decompiled):** `canEvaluateGraph_raw` resolves each channel
-    node's channel descriptor (the loop, the resolution call and
-    vtable slot recorded in the registry). Type 1 scans the lattice set {lattice_density,
+    node's channel descriptor (recorded in the registry). Type 1 scans the lattice set {lattice_density,
     lattice_cellmapping, lattice_cellshape}, type 2 the voltex set {voltex_density,
     voltex_cellmapping, voltex_cellshape}; descriptors outside the set are skipped, and a hit
     must give `Outcome::ok` with a non-null payload. Type 3 has no filter — every channel node
@@ -324,12 +316,11 @@ the volumetric feature map (section 12) where an item exists there.
     `boundary_sdf` channel, so the channel is not necessarily empty when the BoundarySDF output
     node is unconnected. `NaVF::VolFieldModel::setBoundaryBodyDesc` (BaseModelDesc /
     VolumetricModelDesc, addresses recorded in the registry) stores the boundary body as a
-    `GeomRefDesc`; a wiring helper then wires that reference to the channel (the
-    helper's step sequence recorded in the
+    `GeomRefDesc`; a wiring helper then wires that reference to the channel (recorded in the
     registry). The boundary body is also fed to the model as an AvkRef (object path +
     transform) by `updateBoundaryBodyAvkRef`, and a `ReferencedGeometrySDF` node type
     is registered with reference-geometry and source/target-transform properties. The sampling
-    evidence is item 7's chain: `evaluateLevelSet_raw` evaluates `field_ref_for_boundary` per
+    evidence is item 7's evaluation: `evaluateLevelSet_raw` evaluates `field_ref_for_boundary` per
     point, and that boundary field is built from the volume's boundary_sdf descriptor; the
     level-set builder cited earlier is the export-path builder (recorded in the registry as
     export-only) and is not the sampling path. Still not settled: the three callers of the
