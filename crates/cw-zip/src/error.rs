@@ -53,6 +53,9 @@ pub enum ZipError {
     InvalidDateTime,
     /// A package holds a name Fusion's package reader stops the process on.
     PackageRefused(&'static str),
+    /// A package could not be opened. Fusion's package open reports every archive or member
+    /// failure this way, whatever the cause; the cause is the first failure in its check order.
+    PackageOpen(Box<ZipError>),
 }
 
 impl fmt::Display for ZipError {
@@ -82,6 +85,7 @@ impl fmt::Display for ZipError {
             Self::TooLarge(what) => write!(f, "too large for a non-ZIP64 archive: {what}"),
             Self::InvalidDateTime => f.write_str("date or time not representable in MS-DOS format"),
             Self::PackageRefused(why) => write!(f, "package refused: {why}"),
+            Self::PackageOpen(cause) => write!(f, "failed to open the zip package: {cause}"),
         }
     }
 }
@@ -90,6 +94,7 @@ impl std::error::Error for ZipError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) => Some(e),
+            Self::PackageOpen(cause) => Some(cause.as_ref()),
             _ => None,
         }
     }
