@@ -516,8 +516,11 @@ fn typescript_files(
         .map_err(|error| io_error("could not read", &launch, &error))?;
     if launch_text.contains(TS_DEBUG_PORT_PLACEHOLDER) {
         let port = manager.ts_debug_port().to_string();
-        std::fs::write(&launch, launch_text.replace(TS_DEBUG_PORT_PLACEHOLDER, &port))
-            .map_err(|error| io_error("could not write", &launch, &error))?;
+        std::fs::write(
+            &launch,
+            launch_text.replace(TS_DEBUG_PORT_PLACEHOLDER, &port),
+        )
+        .map_err(|error| io_error("could not write", &launch, &error))?;
     }
     let config_template = languages.join("tsconfig.template.json");
     let text = std::fs::read_to_string(&config_template).map_err(|error| {
@@ -947,6 +950,7 @@ mod tests {
     #[test]
     fn add_new_typescript_writes_config_and_launch() {
         let mut fixture = Fixture::new();
+        fixture.manager.set_ts_debug_port(9333);
         let script = input(&fixture, "Probe", ProgrammingLanguage::TypeScript, false);
         let entry = add_new(&mut fixture.manager, Some(&script), 0).unwrap();
         let folder = entry.folder();
@@ -965,6 +969,18 @@ mod tests {
         assert!(config.contains(&generic_form(
             &fixture.manager.paths().typescript_api.to_string_lossy()
         )));
+        // The port placeholder is filled in the launch file only.
+        let launch = std::fs::read_to_string(folder.join(".vscode/launch.json")).unwrap();
+        let value = JsonValue::parse(&launch).unwrap();
+        let configurations = value.as_object().unwrap()["configurations"]
+            .as_array()
+            .unwrap();
+        assert_eq!(configurations.len(), 2);
+        assert!(!launch.contains(TS_DEBUG_PORT_PLACEHOLDER));
+        assert_eq!(launch.matches("ws://127.0.0.1:9333/id-").count(), 2);
+        assert_eq!(launch.matches(".ts?run\"").count(), 1);
+        assert!(!config.contains("9333"));
+        assert_eq!(fixture.manager.ts_debug_port(), 9333);
         assert_eq!(
             fixture.manager.record(&entry).unwrap().host_type,
             HostType::TypeScript
