@@ -1321,14 +1321,6 @@ impl ComputeStep for HemStep {
         let mut body = bodies
             .take_copy(definition.edge.body())
             .ok_or(SheetMetalError::Compute(HEM_EDGE_BODY_MISSING_MSG))?;
-        let rule_radius = if bend_radius_override.is_overridden() {
-            bend_radius_override
-                .bend_radius()
-                .and_then(|v| value::evaluate(v, value::LENGTH))
-                .ok_or(SheetMetalError::BadApi(INVALID_RADIUS_MSG))?
-        } else {
-            rule.bend_radius().value()?
-        };
         geometry::hem(
             &mut body,
             definition.edge,
@@ -1345,7 +1337,6 @@ impl ComputeStep for HemStep {
                 setback: values.setback,
                 flipped: definition.is_flipped,
                 position: definition.bend_position,
-                rule_radius,
                 k_factor: rule.k_factor(),
             },
         )?;
@@ -1901,6 +1892,128 @@ mod tests {
         assert_eq!(feature.definition().teardrop_radius().unwrap(), real(0.5));
         assert_eq!(feature.definition().teardrop_length().unwrap(), real(2.0));
         assert_eq!(feature.definition().teardrop_gap().unwrap(), real(0.2));
+    }
+
+    /// Hems the far bottom edge (y = 6, z = 0) of a fresh plate and returns the bounds.
+    fn hemmed_bounds(set: impl FnOnce(&mut HemFeatureInput, EdgeRef)) -> [f64; 6] {
+        let timeline = crate::testing::plate();
+        let mut features = HemFeatures::with_timeline(&timeline);
+        let mut input = features.create_hem_feature_input();
+        set(&mut input, crate::testing::far_bottom_edge(&timeline));
+        features.add(input).unwrap();
+        crate::testing::bounds(&timeline)
+    }
+
+    fn assert_near(got: [f64; 6], expected: [f64; 6]) {
+        for (g, e) in got.iter().zip(expected) {
+            assert!(
+                (g - e).abs() < 1e-9,
+                "bounds {got:?}, expected {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hems_build_their_measured_and_derived_shapes() {
+        let start = BendPositionTypes::StartEdge;
+        // §22.1 measured: a flat hem of length 2 reaches y = 6 + T + 0.001 and folds
+        // under to z = −(0.002 + T); an open hem with gap 0.2 to 6.35 and −0.45.
+        assert_near(
+            hemmed_bounds(|i, e| {
+                i.set_flat_hem(Some(e), Some(real(2.0)), false, start)
+                    .unwrap();
+            }),
+            [0.0, 0.0, -0.252, 10.0, 6.251, 0.25],
+        );
+        assert_near(
+            hemmed_bounds(|i, e| {
+                i.set_open_hem(Some(e), Some(real(2.0)), Some(real(0.2)), false, start)
+                    .unwrap();
+            }),
+            [0.0, 0.0, -0.45, 10.0, 6.35, 0.25],
+        );
+        // A half-turn roll of inner radius 0.5: its outer face reaches R + T past the
+        // edge and 2R + T under the sheet.
+        assert_near(
+            hemmed_bounds(|i, e| {
+                i.set_rolled_hem(
+                    Some(e),
+                    Some(real(0.5)),
+                    Some(real(std::f64::consts::PI)),
+                    false,
+                    start,
+                )
+                .unwrap();
+            }),
+            [0.0, 0.0, -1.25, 10.0, 6.75, 0.25],
+        );
+        // Rope and teardrop curls of radius 0.5 pass over the top of the curl.
+        assert_near(
+            hemmed_bounds(|i, e| {
+                i.set_rope_hem(
+                    Some(e),
+                    Some(real(2.0)),
+                    Some(real(0.2)),
+                    Some(real(0.5)),
+                    false,
+                    start,
+                )
+                .unwrap();
+            }),
+            [0.0, 0.0, -1.25, 10.0, 6.75, 0.25],
+        );
+        assert_near(
+            hemmed_bounds(|i, e| {
+                i.set_teardrop_hem(
+                    Some(e),
+                    Some(real(0.5)),
+                    Some(real(2.0)),
+                    Some(real(0.2)),
+                    false,
+                    start,
+                )
+                .unwrap();
+            }),
+            [0.0, 0.0, -1.25, 10.0, 6.75, 0.25],
+        );
+        // A double hem with gap 0.2 stacks gap, layer, gap, layer under the sheet; its
+        // first fold's outer face is gap/2 + T past the edge.
+        assert_near(
+            hemmed_bounds(|i, e| {
+                i.set_double_hem(
+                    Some(e),
+                    Some(real(0.2)),
+                    Some(real(2.0)),
+                    Some(real(0.0)),
+                    false,
+                    start,
+                )
+                .unwrap();
+            }),
+            [0.0, 0.0, -0.9, 10.0, 6.35, 0.25],
+        );
+        // TangentToSide moves the fold in so its outer face is the old side face; flipped,
+        // the open hem folds over the top instead.
+        assert_near(
+            hemmed_bounds(|i, e| {
+                i.set_open_hem(
+                    Some(e),
+                    Some(real(2.0)),
+                    Some(real(0.2)),
+                    false,
+                    BendPositionTypes::TangentToSide,
+                )
+                .unwrap();
+            }),
+            [0.0, 0.0, -0.45, 10.0, 6.0, 0.25],
+        );
+        assert_near(
+            hemmed_bounds(|i, e| {
+                i.set_open_hem(Some(e), Some(real(2.0)), Some(real(0.2)), true, start)
+                    .unwrap();
+            }),
+            [0.0, 0.0, 0.0, 10.0, 6.35, 0.7],
+        );
     }
 
     #[test]
