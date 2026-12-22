@@ -1282,6 +1282,7 @@ impl<'a> SweepFeature<'a> {
         bodies: Vec<BodyId>,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        comp.check_body_inputs(&bodies)?;
         if let Some(state) = comp.sweep_state_mut(feature) {
             state.set_participant_bodies(bodies);
         }
@@ -1359,6 +1360,7 @@ impl<'a> SweepFeature<'a> {
         body: Option<BodyId>,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        comp.check_body_inputs(&body)?;
         if let Some(state) = comp.sweep_state_mut(feature) {
             state.set_solid_body(body);
         }
@@ -1559,6 +1561,9 @@ fn create_sweep(
             ));
         }
     }
+    // §3.5: a participant body or solid body an active Remove has removed is
+    // absent (code 3).
+    comp.check_body_inputs(input.participant_bodies.iter().chain(&input.solid_body))?;
 
     // The four ModelParameters in the provisional SWEEP_ROLES order (CF-69);
     // the settled expressions overwrite the "0" placeholders (§24.6).
@@ -2040,5 +2045,44 @@ mod tests {
             s.solid_twist_axis(),
             Some(SweepAxisSource::Face(_))
         ));
+    }
+
+    #[test]
+    fn a_body_a_remove_has_removed_is_refused() {
+        // §3.5: a participant or solid body an active Remove has removed is
+        // absent from the end of the Remove onward: add and the gated
+        // setters refuse it (code 3); rolled back before the Remove it is an
+        // input again.
+        let mut comp = Component::new();
+        let gone = body(9);
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(gone)),
+        )
+        .unwrap();
+        let mut input = SweepFeatureInput::new();
+        input.set_path(open_path());
+        input.set_participant_bodies(vec![gone]);
+        let err = add_sweep(&mut comp, &mut input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let mut solid = SweepFeatures::create_input_for_solid(
+            gone,
+            open_path(),
+            FeatureOperations::NewBodyFeatureOperation,
+        );
+        let err = add_sweep(&mut comp, &mut solid).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        let mut ok = SweepFeatureInput::new();
+        ok.set_path(open_path());
+        let id = add_sweep(&mut comp, &mut ok).unwrap();
+        comp.roll_to(id).unwrap();
+        let err = SweepFeature::set_participant_bodies(&mut comp, id, vec![gone]).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err = SweepFeature::set_solid_body(&mut comp, id, Some(gone)).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        comp.roll_to(remove).unwrap();
+        assert!(add_sweep(&mut comp, &mut solid).is_ok());
     }
 }
