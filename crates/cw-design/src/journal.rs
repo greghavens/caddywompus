@@ -393,6 +393,8 @@ pub enum Op {
     DeleteParameter(u64),
     /// A construction operation.
     Construction(crate::construction::record::ConstructionOp),
+    /// An analysis operation.
+    Analysis(crate::analyses::AnalysisOp),
 }
 
 /// Serializes an `f32` as its bit pattern.
