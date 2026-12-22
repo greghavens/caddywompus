@@ -4,9 +4,9 @@
 //! code and message through `getLastError`. The volume area uses code **3** (`BadApiCallError`) for caller mistakes — null or out-of-range
 //! arguments, wrong state (edit preconditions), duplicate names, unknown node types — and code
 //! **2** (`InternalValidationError`) for internal post-condition failures (control-point
-//! validation, missing model, evaluator-creation failures). `VolumetricSampler::set_plane_sampling`
-//! can also report code **100**, the zero-length-vector failure of
-//! `Vector3D.isPerpendicularTo`.
+//! validation, missing model, evaluator-creation failures), and code **1**
+//! (`UnexpectedError`) for failures outside those paths: an unresolved level-set channel, a
+//! sample-point allocation that cannot be made, a custom SDF handler that panics.
 //!
 //! The message texts are the crate's own descriptive messages; the codes match Fusion's.
 
@@ -24,8 +24,6 @@ pub enum VolumeErrorCode {
     InternalValidationError = 2,
     /// An argument was rejected or the object is in the wrong state.
     BadApiCallError = 3,
-    /// A failure specific to the class (the perpendicularity test on a zero-length vector).
-    ClassSpecificError = 100,
 }
 
 /// Failure of a volumetric model, graph or sampler operation.
@@ -78,8 +76,6 @@ pub enum VolumeError {
     MissingRequiredInput,
     /// A node's own properties are not usable (outcome 22): code 3.
     BadProperty,
-    /// A channel uuid is not present in the graph (outcome 6): code 3.
-    ChannelNotPresent,
     /// A control-point parameter exactly equals an existing one: code 2, map unchanged.
     DuplicateControlPointParameter,
     /// An interpolator value outside the four enum values: code 2.
@@ -102,9 +98,8 @@ pub enum VolumeError {
     NoResolvableGeometry,
     /// A `BeamNetwork` failed validation when assigned to a geometry property: code 3.
     InvalidBeamNetwork,
-    /// The perpendicularity test was asked for a zero-length vector: code 100
-    /// (`Vector3D.isPerpendicularTo`).
-    ZeroLengthPerpendicularTest,
+    /// A failure outside the validation paths: code 1. The payload names the failing step.
+    Unexpected(&'static str),
 }
 
 impl VolumeError {
@@ -129,7 +124,6 @@ impl VolumeError {
             | Self::PinIndexOutOfRange
             | Self::MissingRequiredInput
             | Self::BadProperty
-            | Self::ChannelNotPresent
             | Self::EvaluatorCannotBeBuilt
             | Self::UnsupportedPinType
             | Self::UnresolvableGeometryContext
@@ -141,7 +135,7 @@ impl VolumeError {
             | Self::InvalidInterpolator
             | Self::NoModel
             | Self::Internal(_) => VolumeErrorCode::InternalValidationError,
-            Self::ZeroLengthPerpendicularTest => VolumeErrorCode::ClassSpecificError,
+            Self::Unexpected(_) => VolumeErrorCode::UnexpectedError,
         }
     }
 
@@ -173,7 +167,6 @@ impl VolumeError {
             Self::PinIndexOutOfRange => "Pin index out of range".to_owned(),
             Self::MissingRequiredInput => "Required input is not connected".to_owned(),
             Self::BadProperty => "Node properties are not usable".to_owned(),
-            Self::ChannelNotPresent => "Channel is not present in the graph".to_owned(),
             Self::DuplicateControlPointParameter => {
                 "A control point with the same parameter already exists".to_owned()
             }
@@ -190,9 +183,7 @@ impl VolumeError {
                 "None of the geometry references resolves to a live object".to_owned()
             }
             Self::InvalidBeamNetwork => "The beam network is invalid".to_owned(),
-            Self::ZeroLengthPerpendicularTest => {
-                "zero-length vectors cannot be tested for perpendicularity".to_owned()
-            }
+            Self::Unexpected(step) => format!("unexpected failure: {step}"),
         }
     }
 }
@@ -221,10 +212,10 @@ mod tests {
             VolumeError::DuplicateControlPointParameter.code(),
             VolumeErrorCode::InternalValidationError
         );
-        // The perpendicularity test on a zero-length vector gives code 100.
+        // Failures outside the validation paths give code 1.
         assert_eq!(
-            VolumeError::ZeroLengthPerpendicularTest.code(),
-            VolumeErrorCode::ClassSpecificError
+            VolumeError::Unexpected("x").code(),
+            VolumeErrorCode::UnexpectedError
         );
         assert_eq!(VolumeErrorCode::BadApiCallError as i32, 3);
         assert_eq!(VolumeErrorCode::InternalValidationError as i32, 2);
