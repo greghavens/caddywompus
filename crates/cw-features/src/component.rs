@@ -220,7 +220,7 @@ pub struct Component {
     /// Creation-sequence counter (monotonic, per component).
     next_creation_seq: u64,
     /// The undo labels of executed requests, in order (the rename request's label is of
-    /// the form "rename old to new", §3.1). The compute layer consumes them; the harness
+    /// the form `Rename "old" to "new"`, §3.1). The compute layer consumes them; the harness
     /// reads them.
     undo_log: Vec<String>,
     /// The profile geometries of the extrude family (§5), indexed by [`ProfileId`]:
@@ -2904,36 +2904,32 @@ impl Component {
 
     /// `Feature.name` setter (§3.1, U-NM2):
     ///
-    /// - an **empty** name fails with code 3 **before any request**;
-    /// - for a direct-design feature (no parametric object) the setter does nothing and
-    ///   returns false **without** recording an error;
-    /// - for a parametric feature the setter builds a rename request (an
-    ///   undo label of the form "rename old to new") and executes it; a failed execution
-    ///   is code 2. No uniqueness check happens in the API layer, but the renamed
-    ///   feature replaces an unacceptable name with the unique-name helper
-    ///   — the model applies the same replacement.
+    /// - a feature with no parametric object (a direct-design feature, or a deleted one)
+    ///   does nothing and returns false **without** recording an error; no other check
+    ///   runs, not even the empty-name check;
+    /// - an **empty** name fails with code 3 before any request;
+    /// - otherwise the setter executes a rename request whose undo label names the
+    ///   current name and the requested text, each in double quotes. Execution itself
+    ///   never fails: a taken name is replaced with the unique-name helper's result
+    ///   (the label keeps the requested text).
     pub fn rename(&mut self, id: FeatureId, new_name: &str) -> Result<bool, FeatureError> {
+        let Some(f) = self.feature(id) else {
+            return Ok(false);
+        };
+        if !f.is_parametric() {
+            return Ok(false);
+        }
         if new_name.is_empty() {
             return Err(FeatureError::InvalidArgument("name"));
         }
-        let Some(f) = self.feature(id) else {
-            return Err(FeatureError::InternalValidation(
-                "rename of a deleted feature",
-            ));
-        };
-        if !f.is_parametric() {
-            // Direct design: nothing, false, no error.
-            return Ok(false);
-        }
         let old = f.name().to_owned();
-        // The rename-target path: an unacceptable (taken) name becomes the unique name.
+        // An unacceptable (taken) name becomes the unique name.
         let mut new = new_name.to_owned();
         if self.taken_names.contains(&new) {
             new = crate::feature::unique_name(&new, &self.taken_names);
         }
-        // Execute the rename request (the model records the undo label; a failed execution
-        // is code 2 — no execution failure is settled, so the model always succeeds).
-        self.undo_log.push(format!("rename {old} to {new}"));
+        self.undo_log
+            .push(format!("Rename \"{old}\" to \"{new_name}\""));
         self.taken_names.remove(&old);
         self.taken_names.insert(new.clone());
         if let Some(f) = self.feature_mut(id) {
@@ -2954,8 +2950,8 @@ impl Component {
     // ---------------------------------------------------------------------
 
     /// `Feature.deleteMe()` (§3.1): deletes the feature. Works for both parametric and
-    /// direct features. An already-deleted feature fails (the settled code is not pinned;
-    /// the model reports code 2 — `UNCERTAIN.md`); a failed request fails with code 3
+    /// direct features. An already-deleted feature fails with code 3 (the feature has
+    /// already been deleted); a failed request fails with code 3
     /// carrying the request's status text (§24.7 lists deleteMe among the requests that
     /// pass status text through).
     ///
@@ -2972,8 +2968,8 @@ impl Component {
             .get(id.index() as usize)
             .and_then(Option::as_ref)
         else {
-            return Err(FeatureError::InternalValidation(
-                "deleteMe of an already-deleted feature",
+            return Err(FeatureError::RequestFailed(
+                "the feature has already been deleted",
             ));
         };
         let name = f.name().to_owned();
@@ -3234,31 +3230,39 @@ impl Component {
     // isSuppressed (§3.1)
     // ---------------------------------------------------------------------
 
-    /// `Feature.isSuppressed` getter (§3.1): **parametric only**. The settled behaviour
-    /// on a direct design is not pinned (`UNCERTAIN.md`); the model returns the stored
-    /// flag.
+    /// `Feature.isSuppressed` getter (§3.1): the parametric feature's suppressed flag. A
+    /// feature with no parametric object (a direct feature, or a deleted one) reads false
+    /// with no error.
     #[must_use]
-    pub fn is_suppressed(&self, id: FeatureId) -> Option<bool> {
-        self.feature(id).map(Feature::is_suppressed)
+    pub fn is_suppressed(&self, id: FeatureId) -> bool {
+        self.feature(id)
+            .is_some_and(|f| f.is_parametric() && f.is_suppressed())
     }
 
-    /// `Feature.isSuppressed` setter (§3.1): parametric only. Suppressing excludes the
-    /// feature from compute; the effective health state derives to
-    /// `SuppressedFeatureHealthState` (3) while suppressed and derives back to the
-    /// compute health when unsuppressed (finding 6: health never sticks — the flag is
-    /// the only state the transition writes). A failed request fails with code 3 (§24.7).
-    /// The rollback gating of suppression is not settled (`UNCERTAIN.md`); the model
-    /// does not gate it.
-    pub fn set_suppressed(&mut self, id: FeatureId, suppressed: bool) -> Result<(), FeatureError> {
+    /// `Feature.isSuppressed` setter (§3.1). Suppressing excludes the feature from
+    /// compute; the effective health state derives to `SuppressedFeatureHealthState` (3)
+    /// while suppressed and derives back to the compute health when unsuppressed (health
+    /// never sticks — the flag is the only state the transition writes).
+    ///
+    /// The setter is not roll-back gated: the request rolls to the feature, applies the
+    /// change and restores the marker. A feature with no parametric object (direct or
+    /// deleted) returns false with no error and changes nothing. Re-suppressing a
+    /// suppressed feature succeeds; unsuppressing a feature that is not suppressed leaves
+    /// the request without a target and fails with code 3.
+    pub fn set_suppressed(
+        &mut self,
+        id: FeatureId,
+        suppressed: bool,
+    ) -> Result<bool, FeatureError> {
         let Some(f) = self.feature(id) else {
-            return Err(FeatureError::InternalValidation(
-                "suppress of a deleted feature",
-            ));
+            return Ok(false);
         };
         if !f.is_parametric() {
-            // Parametric only; the direct-design failure mode is not settled.
-            return Err(FeatureError::InternalValidation(
-                "isSuppressed on a direct feature",
+            return Ok(false);
+        }
+        if !suppressed && !f.is_suppressed() {
+            return Err(FeatureError::RequestFailed(
+                "no suppressed feature to unsuppress",
             ));
         }
         if let Some(f) = self.feature_mut(id) {
@@ -3266,7 +3270,7 @@ impl Component {
         }
         // A suppression change is a timeline evaluation.
         self.evaluate_timeline();
-        Ok(())
+        Ok(true)
     }
 
     // ---------------------------------------------------------------------
@@ -3587,7 +3591,7 @@ impl Component {
     }
 
     /// The undo labels of executed requests, in order (§3.1: the rename request's label is
-    /// of the form "rename old to new").
+    /// of the form `Rename "old" to "new"`).
     #[must_use]
     pub fn undo_log(&self) -> &[String] {
         &self.undo_log
@@ -3763,9 +3767,9 @@ mod tests {
         let f = c.add_feature(FeatureClass::Extrude);
         assert!(c.rename(f, "MyExtrude").unwrap());
         assert_eq!(c.name(f).unwrap(), "MyExtrude");
-        // The undo label is of the form "rename old to new".
+        // The undo label names both names in double quotes.
         assert_eq!(c.undo_log().len(), 1);
-        assert_eq!(c.undo_log()[0], "rename Extrude1 to MyExtrude");
+        assert_eq!(c.undo_log()[0], "Rename \"Extrude1\" to \"MyExtrude\"");
     }
 
     #[test]
@@ -3814,7 +3818,7 @@ mod tests {
         let mut c = Component::new();
         let f = c.add_feature(FeatureClass::Extrude);
         c.set_suppressed(f, true).unwrap();
-        assert!(c.is_suppressed(f).unwrap());
+        assert!(c.is_suppressed(f));
         assert_eq!(
             c.feature(f).unwrap().health_state(),
             crate::feature::FeatureHealthState::SuppressedFeatureHealthState
@@ -3829,7 +3833,7 @@ mod tests {
         let f = c.add_feature(FeatureClass::Extrude);
         c.set_suppressed(f, true).unwrap();
         c.set_suppressed(f, false).unwrap();
-        assert!(!c.is_suppressed(f).unwrap());
+        assert!(!c.is_suppressed(f));
         assert_eq!(
             c.feature(f).unwrap().health_state(),
             crate::feature::FeatureHealthState::HealthyFeatureHealthState
