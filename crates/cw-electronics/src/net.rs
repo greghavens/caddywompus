@@ -25,7 +25,9 @@
 //! segment per sheet.
 
 use crate::bus::BusSpec;
-use crate::enums::{BendStyles, Fonts, NetMergePolicies, PinDirections, TextAlignments};
+use crate::enums::{
+    BendStyles, Fonts, NetMergePolicies, PinDirections, PinLengths, TextAlignments,
+};
 use crate::error::EcadError;
 use crate::ids::{
     BusDefinitionId, BusId, InstanceId, JunctionId, LabelId, ModuleId, NetId, PinId,
@@ -2265,7 +2267,7 @@ impl Schematic {
         self.busses.push(bus);
         let mut seg = Segment::new(SegmentOwner::Bus(id), sheet);
         for (a, b) in wires {
-            let w = Wire::new(*a, *b);
+            let w = Wire::new(*a, *b, BUS_WIRE_LAYER);
             seg.wires.push(w.id);
             self.wires.push(w);
         }
@@ -2417,8 +2419,44 @@ impl Schematic {
     }
 }
 
-/// Validates a net name given by the caller: not empty, no whitespace, no `;`.
-fn validate_net_name(name: &str) -> Result<(), EcadError> {
+/// Checks a non-empty net name passed to `addByPath` / `addByPins` (§9.1): a space,
+/// `;` and `:` are looked for in that order, then control characters (below 0x20,
+/// or 0x7F) from left to right (`name.forbidden_char`); then a name that starts with
+/// `N$` once ASCII upper-cased is reserved for generated names
+/// (`net.reserved_name`). Other Unicode whitespace and the no-connect net's name
+/// pass.
+pub fn validate_net_name(name: &str) -> Result<(), EcadError> {
+    check_name_chars(name, "net")?;
+    if name.to_ascii_uppercase().starts_with(GENERATED_NET_PREFIX) {
+        return Err(EcadError::caller_kind(
+            "net.reserved_name",
+            format!("net names starting with {GENERATED_NET_PREFIX} are reserved"),
+        ));
+    }
+    Ok(())
+}
+
+/// The forbidden characters of net and port names: a space, `;` and `:` looked for
+/// in that order, then control characters (below 0x20, or 0x7F) from left to right.
+pub(crate) fn check_name_chars(name: &str, what: &str) -> Result<(), EcadError> {
+    let found = [' ', ';', ':']
+        .into_iter()
+        .find(|c| name.contains(*c))
+        .or_else(|| {
+            name.chars()
+                .find(|c| u32::from(*c) < 0x20 || u32::from(*c) == 0x7F)
+        });
+    match found {
+        Some(c) => Err(EcadError::caller_kind(
+            "name.forbidden_char",
+            format!("the {what} name {name:?} must not contain {c:?}"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The rename rules of `Net.name`: not empty, no whitespace, no `;`.
+fn check_rename_net_name(name: &str) -> Result<(), EcadError> {
     if name.is_empty() {
         return Err(EcadError::caller("the net name must not be empty"));
     }
@@ -2430,15 +2468,23 @@ fn validate_net_name(name: &str) -> Result<(), EcadError> {
     Ok(())
 }
 
-/// The path with bend-style corners inserted on legs that change both X and Y.
-pub(crate) fn expand_path(points: &[EcadPoint2D], bend: BendStyles) -> Vec<EcadPoint2D> {
-    let mut out = vec![points[0]];
-    for w in points.windows(2) {
+/// The path with bend-style corners inserted on legs that change both X and Y; each
+/// vertex carries the index of the point it reports failures under (a corner that
+/// of the following point).
+pub(crate) fn expand_path_indexed(
+    points: &[EcadPoint2D],
+    bend: BendStyles,
+) -> Vec<(EcadPoint2D, usize)> {
+    let Some(first) = points.first() else {
+        return Vec::new();
+    };
+    let mut out = vec![(*first, 0)];
+    for (i, w) in points.windows(2).enumerate() {
         let (a, b) = ((w[0].x(), w[0].y()), (w[1].x(), w[1].y()));
         for q in bend.wire_points(a, b).into_iter().skip(1) {
             let p = EcadPoint2D::create(q.0, q.1);
-            if out.last() != Some(&p) {
-                out.push(p);
+            if out.last().map(|l| l.0) != Some(p) {
+                out.push((p, i + 1));
             }
         }
     }
@@ -2448,7 +2494,16 @@ pub(crate) fn expand_path(points: &[EcadPoint2D], bend: BendStyles) -> Vec<EcadP
 /// The grid step of `Nets.addByPins`: 0.1 inch.
 pub const PIN_ROUTE_GRID: i32 = INCH_01_U;
 
-/// How far (in grid steps) the router may leave the box around the terminals.
+/// Most cells a routing grid may hold, in either dimension and in total.
+pub const PIN_ROUTE_MAX_CELLS: i64 = 160_000;
+
+/// How many attempts (escape distances) a batch makes.
+pub const PIN_ESCAPE_ATTEMPTS: i32 = 5;
+
+/// The first snap of an escape point: 0.01 inch.
+const PIN_ESCAPE_FINE_SNAP: i64 = 81_280;
+
+/// The margin, in grid cells, around the escape points and routed bodies.
 const PIN_ROUTE_MARGIN: i64 = 20;
 /// Most pins routed in one `addByPins` batch.
 const PIN_ROUTE_BATCH: usize = 20;
@@ -2510,89 +2565,572 @@ fn pin_route_order(positions: &[EcadPoint2D]) -> Vec<usize> {
     units.into_iter().flatten().collect()
 }
 
+/// A grid cell: absolute column and row, `floor(coordinate / 0.1 inch)`.
 type Cell = (i64, i64);
 
-/// Splits every leg at the end points of other legs that lie strictly inside it, so
-/// T-joins between routed legs become wire ends.
-fn split_legs(legs: &[(EcadPoint2D, EcadPoint2D)]) -> Vec<(EcadPoint2D, EcadPoint2D)> {
-    let ends: Vec<EcadPoint2D> = legs.iter().flat_map(|(a, b)| [*a, *b]).collect();
-    let mut out = Vec::new();
-    for (a, b) in legs {
-        let probe = Wire::new(*a, *b);
-        let mut cuts: Vec<EcadPoint2D> = ends
-            .iter()
-            .copied()
-            .filter(|p| probe.interior(*p))
-            .collect();
-        cuts.sort_by_key(|p| {
-            (i64::from(p.x()) - i64::from(a.x())).abs()
-                + (i64::from(p.y()) - i64::from(a.y())).abs()
-        });
-        cuts.dedup();
-        let mut from = *a;
-        for c in cuts {
-            out.push((from, c));
-            from = c;
+/// Rounds `v` to a multiple of `step`, halves away from zero.
+fn snap_half_away(v: i64, step: i64) -> i64 {
+    let m = (v.abs() + step / 2) / step * step;
+    if v < 0 { -m } else { m }
+}
+
+/// The unit step of a quarter-turn direction (degrees); `None` for other angles.
+fn quarter_step(direction: i32) -> Option<(i64, i64)> {
+    match direction.rem_euclid(360) {
+        0 => Some((1, 0)),
+        90 => Some((0, 1)),
+        180 => Some((-1, 0)),
+        270 => Some((0, -1)),
+        _ => None,
+    }
+}
+
+/// The escape point of a pin for `attempt` (1..=5): the tip moved away from the
+/// symbol along the pin axis by the length's enum value (in internal units) plus
+/// `attempt` × 0.1 inch, then both coordinates snapped to 0.01 inch and then to 0.1
+/// inch, halves away from zero. A pin that is not at a quarter turn escapes at its
+/// tip.
+fn escape_point(
+    tip: EcadPoint2D,
+    outward: i32,
+    length: PinLengths,
+    attempt: i32,
+) -> EcadPoint2D {
+    let Some((dx, dy)) = quarter_step(outward) else {
+        return tip;
+    };
+    let g = i64::from(PIN_ROUTE_GRID);
+    let d = i64::from(length.value()) + i64::from(attempt) * g;
+    let snap = |v: i64| snap_half_away(snap_half_away(v, PIN_ESCAPE_FINE_SNAP), g);
+    let clamp = |v: i64| i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX });
+    EcadPoint2D::create(
+        clamp(snap(i64::from(tip.x()) + dx * d)),
+        clamp(snap(i64::from(tip.y()) + dy * d)),
+    )
+}
+
+/// The cell holding `p`.
+fn cell_of(p: EcadPoint2D) -> Cell {
+    let g = i64::from(PIN_ROUTE_GRID);
+    (i64::from(p.x()).div_euclid(g), i64::from(p.y()).div_euclid(g))
+}
+
+/// The grid point of cell `c` (its lower-left corner).
+fn cell_point(c: Cell) -> EcadPoint2D {
+    let g = i64::from(PIN_ROUTE_GRID);
+    let clamp = |v: i64| i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX });
+    EcadPoint2D::create(clamp(c.0 * g), clamp(c.1 * g))
+}
+
+/// The cells a straight wire from `a` to `b` passes, in order.
+fn raster(a: EcadPoint2D, b: EcadPoint2D) -> Vec<Cell> {
+    let (ca, cb) = (cell_of(a), cell_of(b));
+    let n = ((cb.0 - ca.0).abs().max((cb.1 - ca.1).abs()) * 2 + 1).max(1);
+    let (ax, ay) = (i128::from(a.x()), i128::from(a.y()));
+    let (bx, by) = (i128::from(b.x()), i128::from(b.y()));
+    let mut out: Vec<Cell> = Vec::new();
+    for k in 0..=i128::from(n) {
+        let x = ax + (bx - ax) * k / i128::from(n);
+        let y = ay + (by - ay) * k / i128::from(n);
+        let p = EcadPoint2D::create(
+            i32::try_from(x).unwrap_or_default(),
+            i32::try_from(y).unwrap_or_default(),
+        );
+        let c = cell_of(p);
+        if out.last() != Some(&c) {
+            out.push(c);
         }
-        out.push((from, *b));
     }
     out
 }
 
+/// An inclusive box of cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CellBox {
+    lo: Cell,
+    hi: Cell,
+}
+
+impl CellBox {
+    fn around(cells: impl IntoIterator<Item = Cell>) -> Option<Self> {
+        let mut it = cells.into_iter();
+        let first = it.next()?;
+        let mut b = Self {
+            lo: first,
+            hi: first,
+        };
+        for c in it {
+            b = b.union(Self { lo: c, hi: c });
+        }
+        Some(b)
+    }
+
+    fn union(self, o: Self) -> Self {
+        Self {
+            lo: (self.lo.0.min(o.lo.0), self.lo.1.min(o.lo.1)),
+            hi: (self.hi.0.max(o.hi.0), self.hi.1.max(o.hi.1)),
+        }
+    }
+
+    fn grow(self, m: i64) -> Self {
+        Self {
+            lo: (self.lo.0 - m, self.lo.1 - m),
+            hi: (self.hi.0 + m, self.hi.1 + m),
+        }
+    }
+
+    fn contains(self, c: Cell) -> bool {
+        c.0 >= self.lo.0 && c.0 <= self.hi.0 && c.1 >= self.lo.1 && c.1 <= self.hi.1
+    }
+}
+
+/// Cell kinds of the routing grid.
+const CELL_FREE: u8 = 0;
+const CELL_BLOCKED: u8 = 1;
+const CELL_ROUTED_BODY: u8 = 2;
+
+/// The dense grid of one routing attempt. Row 0 is the top row.
+#[derive(Debug)]
+struct RouteGrid {
+    bounds: CellBox,
+    width: i64,
+    kind: Vec<u8>,
+    near: Vec<bool>,
+    /// The step from a cell to its +X neighbour runs along a foreign net wire.
+    run_x: Vec<bool>,
+    /// The step from a cell to its +Y neighbour runs along a foreign net wire.
+    run_y: Vec<bool>,
+}
+
+impl RouteGrid {
+    /// An empty grid over `bounds`; more than 160 000 cells in a dimension or in
+    /// total fails with `net.grid_too_large`.
+    fn new(bounds: CellBox) -> Result<Self, EcadError> {
+        let width = bounds.hi.0 - bounds.lo.0 + 1;
+        let height = bounds.hi.1 - bounds.lo.1 + 1;
+        if width > PIN_ROUTE_MAX_CELLS
+            || height > PIN_ROUTE_MAX_CELLS
+            || width * height > PIN_ROUTE_MAX_CELLS
+        {
+            return Err(EcadError::caller_kind(
+                "net.grid_too_large",
+                format!("the routing grid would hold {width} × {height} cells"),
+            ));
+        }
+        let n = usize::try_from(width * height).unwrap_or(0);
+        Ok(Self {
+            bounds,
+            width,
+            kind: vec![CELL_FREE; n],
+            near: vec![false; n],
+            run_x: vec![false; n],
+            run_y: vec![false; n],
+        })
+    }
+
+    fn height(&self) -> i64 {
+        self.bounds.hi.1 - self.bounds.lo.1 + 1
+    }
+
+    /// The storage index of `c`: rows counted from the top.
+    fn index(&self, c: Cell) -> Option<usize> {
+        if !self.bounds.contains(c) {
+            return None;
+        }
+        usize::try_from((self.bounds.hi.1 - c.1) * self.width + (c.0 - self.bounds.lo.0)).ok()
+    }
+
+    fn cell(&self, i: usize) -> Cell {
+        let i = i64::try_from(i).unwrap_or(0);
+        (
+            self.bounds.lo.0 + i % self.width,
+            self.bounds.hi.1 - i / self.width,
+        )
+    }
+
+    fn set_kind(&mut self, c: Cell, kind: u8) {
+        if let Some(i) = self.index(c) {
+            self.kind[i] = self.kind[i].max(kind);
+        }
+    }
+
+    /// Marks the steps between consecutive cells of a foreign wire.
+    fn mark_run(&mut self, cells: &[Cell]) {
+        for w in cells.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let (from, along_x) = match (b.0 - a.0, b.1 - a.1) {
+                (1, 0) => (a, true),
+                (-1, 0) => (b, true),
+                (0, 1) => (a, false),
+                (0, -1) => (b, false),
+                _ => continue,
+            };
+            if let Some(i) = self.index(from) {
+                if along_x {
+                    self.run_x[i] = true;
+                } else {
+                    self.run_y[i] = true;
+                }
+            }
+        }
+    }
+
+    /// A bus wire's cell: free, unpenalised, and every step touching it allowed.
+    fn free(&mut self, c: Cell) {
+        if let Some(i) = self.index(c) {
+            self.kind[i] = CELL_FREE;
+            self.near[i] = false;
+            self.run_x[i] = false;
+            self.run_y[i] = false;
+        }
+        if let Some(i) = self.index((c.0 - 1, c.1)) {
+            self.run_x[i] = false;
+        }
+        if let Some(i) = self.index((c.0, c.1 - 1)) {
+            self.run_y[i] = false;
+        }
+    }
+
+    /// Whether the step from `c` in direction `d` runs along a foreign wire.
+    fn runs_along(&self, c: Cell, d: usize) -> bool {
+        let (from, x) = match d {
+            0 => ((c.0 - 1, c.1), true),
+            1 => (c, true),
+            2 => (c, false),
+            _ => ((c.0, c.1 - 1), false),
+        };
+        self.index(from)
+            .is_some_and(|i| if x { self.run_x[i] } else { self.run_y[i] })
+    }
+
+    /// Manhattan distance of every cell to the nearest goal (two-pass transform).
+    fn distances(&self, goal: &[bool]) -> Vec<i64> {
+        let (w, h) = (self.width, self.height());
+        let at = |x: i64, y: i64| usize::try_from(y * w + x).unwrap_or(0);
+        let mut d: Vec<i64> = goal
+            .iter()
+            .map(|g| if *g { 0 } else { i64::MAX / 4 })
+            .collect();
+        for y in 0..h {
+            for x in 0..w {
+                let mut v = d[at(x, y)];
+                if x > 0 {
+                    v = v.min(d[at(x - 1, y)] + 1);
+                }
+                if y > 0 {
+                    v = v.min(d[at(x, y - 1)] + 1);
+                }
+                d[at(x, y)] = v;
+            }
+        }
+        for y in (0..h).rev() {
+            for x in (0..w).rev() {
+                let mut v = d[at(x, y)];
+                if x + 1 < w {
+                    v = v.min(d[at(x + 1, y)] + 1);
+                }
+                if y + 1 < h {
+                    v = v.min(d[at(x, y + 1)] + 1);
+                }
+                d[at(x, y)] = v;
+            }
+        }
+        d
+    }
+}
+
+/// Neighbour steps in search order: −X, +X, +Y, −Y.
+const PIN_ROUTE_STEPS: [(i64, i64); 4] = [(-1, 0), (1, 0), (0, 1), (0, -1)];
+
+/// A search node: estimated total, cost so far (length, turns, penalties), state.
+#[derive(Clone, Copy, Debug)]
+struct SearchNode {
+    f: i64,
+    g: (i64, i64, i64),
+    state: usize,
+}
+
+/// A binary min-heap on `f` with the push and pop sequences of the C++ standard
+/// library heap algorithms, so nodes of equal `f` leave in the same order.
+#[derive(Debug, Default)]
+struct StdHeap {
+    v: Vec<SearchNode>,
+}
+
+impl StdHeap {
+    /// `a` ranks below `b` (leaves later).
+    fn below(a: &SearchNode, b: &SearchNode) -> bool {
+        a.f > b.f
+    }
+
+    fn push(&mut self, node: SearchNode) {
+        self.v.push(node);
+        let hole = self.v.len() - 1;
+        self.sift_up(hole, 0, node);
+    }
+
+    fn sift_up(&mut self, mut hole: usize, top: usize, node: SearchNode) {
+        while hole > top {
+            let parent = (hole - 1) / 2;
+            if !Self::below(&self.v[parent], &node) {
+                break;
+            }
+            self.v[hole] = self.v[parent];
+            hole = parent;
+        }
+        self.v[hole] = node;
+    }
+
+    fn pop(&mut self) -> Option<SearchNode> {
+        let len = self.v.len();
+        if len > 1 {
+            let last = self.v[len - 1];
+            self.v[len - 1] = self.v[0];
+            self.adjust(len - 1, last);
+        }
+        self.v.pop()
+    }
+
+    /// Moves the hole at the root down to a leaf along the better children, then
+    /// sifts `node` up from there, over the first `len` slots.
+    fn adjust(&mut self, len: usize, node: SearchNode) {
+        let mut hole = 0;
+        let mut child = 0;
+        while child < (len - 1) / 2 {
+            child = 2 * (child + 1);
+            if Self::below(&self.v[child], &self.v[child - 1]) {
+                child -= 1;
+            }
+            self.v[hole] = self.v[child];
+            hole = child;
+        }
+        if len % 2 == 0 && child == (len - 2) / 2 {
+            child = 2 * (child + 1);
+            self.v[hole] = self.v[child - 1];
+            hole = child - 1;
+        }
+        self.sift_up(hole, 0, node);
+    }
+}
+
+/// The cost added for a step into the body of a part being routed (second pass).
+const PIN_ROUTE_BODY_PENALTY: i64 = 1_000;
+
+/// A* from any cell of `from` to any cell of `to`. A state is a cell with the
+/// direction it was entered in; a step never goes straight back. Costs compare as
+/// (length, turns, penalties); the heap orders by length plus the Manhattan
+/// distance to the nearest goal only. Blocked cells are never entered (goals
+/// excepted); bodies of the parts being routed are blocked in the first pass and
+/// cost a large penalty in the second; cells next to a body cost a small penalty.
+fn search_route(
+    grid: &RouteGrid,
+    from: &[Cell],
+    to: &[Cell],
+    second_pass: bool,
+) -> Option<Vec<Cell>> {
+    let n = grid.kind.len();
+    let mut goal = vec![false; n];
+    for c in to {
+        if let Some(i) = grid.index(*c) {
+            goal[i] = true;
+        }
+    }
+    let h = grid.distances(&goal);
+    let mut best: Vec<Option<(i64, i64, i64)>> = vec![None; n * 5];
+    let mut parent: Vec<usize> = vec![usize::MAX; n * 5];
+    let mut heap = StdHeap::default();
+    for c in from {
+        let Some(i) = grid.index(*c) else { continue };
+        let s = i * 5 + 4;
+        if best[s].is_none() {
+            best[s] = Some((0, 0, 0));
+            heap.push(SearchNode {
+                f: h[i],
+                g: (0, 0, 0),
+                state: s,
+            });
+        }
+    }
+    while let Some(node) = heap.pop() {
+        if best[node.state].is_some_and(|b| b < node.g) {
+            continue;
+        }
+        let (i, incoming) = (node.state / 5, node.state % 5);
+        if goal[i] {
+            let mut cells = Vec::new();
+            let mut s = node.state;
+            while s != usize::MAX {
+                cells.push(grid.cell(s / 5));
+                s = parent[s];
+            }
+            cells.reverse();
+            return Some(cells);
+        }
+        let c = grid.cell(i);
+        for (d, (dx, dy)) in PIN_ROUTE_STEPS.iter().enumerate() {
+            if incoming < 4 && d == incoming ^ 1 {
+                continue;
+            }
+            let next = (c.0 + dx, c.1 + dy);
+            let Some(j) = grid.index(next) else { continue };
+            if grid.runs_along(c, d) {
+                continue;
+            }
+            let mut extra = 0;
+            if !goal[j] {
+                match grid.kind[j] {
+                    CELL_BLOCKED => continue,
+                    CELL_ROUTED_BODY if !second_pass => continue,
+                    CELL_ROUTED_BODY => extra = PIN_ROUTE_BODY_PENALTY,
+                    _ => {}
+                }
+            }
+            let g = (
+                node.g.0 + 1 + extra,
+                node.g.1 + i64::from(incoming < 4 && incoming != d),
+                node.g.2 + i64::from(grid.near[j]),
+            );
+            let s = j * 5 + d;
+            if best[s].is_none_or(|b| g < b) {
+                best[s] = Some(g);
+                parent[s] = node.state;
+                heap.push(SearchNode {
+                    f: g.0 + h[j],
+                    g,
+                    state: s,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// The corner points of a cell path: first cell, every turn, last cell.
+fn path_corners(path: &[Cell]) -> Vec<EcadPoint2D> {
+    let mut corners: Vec<Cell> = path.first().copied().into_iter().collect();
+    for w in path.windows(3) {
+        if (w[1].0 - w[0].0, w[1].1 - w[0].1) != (w[2].0 - w[1].0, w[2].1 - w[1].1) {
+            corners.push(w[1]);
+        }
+    }
+    if path.len() > 1 {
+        corners.push(path[path.len() - 1]);
+    }
+    corners.into_iter().map(cell_point).collect()
+}
+
+/// What `addByPins` knows about its pins while routing.
+#[derive(Debug)]
+struct PinRouteSet {
+    tips: Vec<EcadPoint2D>,
+    outward: Vec<i32>,
+    lengths: Vec<PinLengths>,
+    instances: Vec<InstanceId>,
+    /// Pins sharing a net form one group: (net, member indices).
+    groups: Vec<(Option<NetId>, Vec<usize>)>,
+    /// The grid cells of each group's net wires on the sheet.
+    net_cells: Vec<Vec<Cell>>,
+    /// The nets the pins already belong to.
+    involved: Vec<NetId>,
+    /// Routing order (indices into `pins`).
+    order: Vec<usize>,
+}
+
+impl PinRouteSet {
+    fn group_of(&self, i: usize) -> usize {
+        self.groups
+            .iter()
+            .position(|(_, m)| m.contains(&i))
+            .unwrap_or(0)
+    }
+
+    fn rank(&self, i: usize) -> usize {
+        self.order.iter().position(|o| *o == i).unwrap_or(usize::MAX)
+    }
+}
+
+/// The routed polylines of one batch and the points where a route joined the tree.
+type BatchRoutes = (Vec<Vec<EcadPoint2D>>, Vec<EcadPoint2D>);
+
 impl Schematic {
     /// `Nets.addByPins(pins, netName, netClass, mergePolicy)` on sheet `sheet`
-    /// (§9.1): connects two or more distinct pins of the sheet by a path routed on a
-    /// 0.1 inch grid anchored at the leftmost pin. Each pin leaves its symbol by a stub
-    /// to the grid point one step outside its tip. The pins are ordered by
-    /// the row/column rule of `pin_route_order` and routed in batches of up to 20 (each later batch repeats
-    /// the previous batch's last pin): the first batch starts from its closest pair,
-    /// then the nearest unconnected pin (or group of pins already sharing a net) joins
-    /// the tree, ties by that order, each connection found by an A* search that
-    /// avoids other nets' wires and foreign pins. A pin already on a
-    /// net may be reached anywhere on that net's wires. When all pins already share
-    /// one net nothing changes. Fails when no path is found, or for a pin marked not
-    /// connected or of direction NC; naming and merging follow `addByPath`.
+    /// (§9.1).
+    ///
+    /// Checks, first failure wins: the sheet; the name and class as for `addByPath`;
+    /// at least two pins; then pin by pin: its instance lies on this sheet, the pin
+    /// belongs to that instance's gate, it is not repeated; then pin by pin: not
+    /// marked not-connected, not of direction NC. When all pins already share one
+    /// net that net is returned unchanged.
+    ///
+    /// Routing works on the absolute 0.1 inch grid. Pins are taken in the order of
+    /// `pin_route_order`, in batches of 20, each later batch repeating the previous
+    /// batch's last pin. Each batch makes up to 5 attempts; attempt `k` moves every
+    /// pin's terminal to its escape point (see `escape_point`) and builds a grid
+    /// around the escape points and the routed parts' bodies with a margin of 20
+    /// cells. Pins and the bodies of other parts are blocked, foreign net wires may
+    /// be crossed but not run along, bus wires are free. The closest pair connects
+    /// first, then the unconnected pin nearest the tree joins it. Every connection
+    /// becomes one polyline (pin tip, escape point, corners, end), checked against
+    /// existing nets and then drawn through the `addByPath` vertex machinery with the
+    /// call's name, class and policy.
     pub fn add_by_pins(
         &mut self,
         sheet: SheetId,
         pins: &[PinId],
         net_name: &str,
-        net_class: Option<usize>,
+        net_class: Option<i32>,
         policy: NetMergePolicies,
     ) -> Result<NetRouteResult, EcadError> {
         if self.sheet(sheet).is_none() {
-            return Err(EcadError::caller(
-                "the collection is not of a sheet of this schematic",
+            return Err(sheet_not_found());
+        }
+        let (given, class) = self.check_route_name_and_class(net_name, net_class)?;
+        if pins.len() < 2 {
+            return Err(EcadError::caller_kind(
+                "value.too_few_items",
+                "pins needs at least two pins",
             ));
         }
-        if pins.len() < 2 {
-            return Err(EcadError::caller("at least two pins are needed"));
-        }
         for (i, p) in pins.iter().enumerate() {
-            let pin = self
+            let on_sheet = self
                 .pin(*p)
-                .ok_or_else(|| EcadError::caller(format!("pins[{i}] does not exist")))?;
-            if self.pin_sheet(*p) != Some(sheet) {
-                return Err(EcadError::caller(format!("pins[{i}] is not on this sheet")));
+                .and_then(|x| self.instance(x.instance))
+                .is_some_and(|inst| inst.sheet == sheet);
+            if !on_sheet {
+                return Err(EcadError::caller_kind(
+                    "net.instance_not_found",
+                    format!("pins[{i}] is not a pin of an instance on this sheet"),
+                ));
+            }
+            if !self.pin_on_its_gate(*p) {
+                return Err(EcadError::caller_kind(
+                    "net.pin_not_on_instance",
+                    format!("pins[{i}] is not a pin of its instance"),
+                ));
             }
             if pins[..i].contains(p) {
-                return Err(EcadError::caller(format!(
-                    "pins[{i}] repeats an earlier pin"
-                )));
-            }
-            if self.pin_is_unconnect_marked(*p) {
-                return Err(EcadError::caller(format!(
-                    "pins[{i}] is marked as not connected"
-                )));
-            }
-            if pin.spec.direction == PinDirections::NCPinDirection {
-                return Err(EcadError::caller(format!(
-                    "pins[{i}] is a no-connection pin"
-                )));
+                return Err(EcadError::caller_kind(
+                    "net.pin_twice",
+                    format!("pins[{i}] repeats an earlier pin"),
+                ));
             }
         }
-        let first = self.pin_net(pins[0]);
-        if let Some(net) = first
+        for (i, p) in pins.iter().enumerate() {
+            let Some(pin) = self.pin(*p) else { continue };
+            if self.pin_is_unconnect_marked(*p) {
+                return Err(EcadError::caller_kind(
+                    "net.pin_has_mark",
+                    format!("pins[{i}] is marked as not connected"),
+                ));
+            }
+            if pin.spec.direction == PinDirections::NCPinDirection {
+                return Err(EcadError::caller_kind(
+                    "net.nc_pin",
+                    format!("pins[{i}] takes no connection"),
+                ));
+            }
+        }
+        if let Some(net) = self.pin_net(pins[0])
             && pins.iter().all(|p| self.pin_net(*p) == Some(net))
         {
             return Ok(NetRouteResult {
@@ -2604,51 +3142,68 @@ impl Schematic {
                 merged_net_names: Vec::new(),
             });
         }
+        let set = self.pin_route_set(sheet, pins);
+        let mut polylines: Vec<Vec<EcadPoint2D>> = Vec::new();
+        let mut joins: Vec<EcadPoint2D> = Vec::new();
+        let mut from = 0;
+        while from < set.order.len() {
+            let start = from.saturating_sub(1);
+            let end = (start + PIN_ROUTE_BATCH).min(set.order.len());
+            let batch = &set.order[start..end];
+            let mut last: Option<EcadError> = None;
+            let mut done: Option<BatchRoutes> = None;
+            for attempt in 1..=PIN_ESCAPE_ATTEMPTS {
+                match self.route_pin_batch(sheet, &set, batch, attempt) {
+                    Ok(routes) => {
+                        done = Some(routes);
+                        break;
+                    }
+                    Err(e) if e.kind() == Some("net.grid_too_large") => {
+                        return Err(last.unwrap_or(e));
+                    }
+                    Err(e) => last = Some(e),
+                }
+            }
+            let Some((lines, points)) = done else {
+                return Err(last.unwrap_or_else(|| {
+                    EcadError::caller_kind("net.no_route", "no path connects the pins")
+                }));
+            };
+            polylines.extend(lines);
+            joins.extend(points);
+            from = end;
+        }
+        self.check_pin_routes(sheet, &set, &polylines)?;
+        let paths: Vec<Vec<(EcadPoint2D, usize)>> = polylines
+            .iter()
+            .map(|l| l.iter().map(|p| (*p, 0)).collect())
+            .collect();
+        self.route_paths(sheet, &paths, &joins, given, class, policy)
+    }
 
-        // The grid, anchored at the leftmost (then lowest) pin.
-        let positions: Vec<EcadPoint2D> = pins
+    /// Whether pin `pin` is one of the pins its instance's gate defines.
+    fn pin_on_its_gate(&self, pin: PinId) -> bool {
+        let Some(p) = self.pin(pin) else {
+            return false;
+        };
+        let Some(inst) = self.instance(p.instance) else {
+            return false;
+        };
+        self.part(inst.part).is_some_and(|part| {
+            part.definition
+                .gates
+                .iter()
+                .filter(|g| g.name == inst.gate)
+                .any(|g| g.pins.iter().any(|s| s.name == p.spec.name))
+        })
+    }
+
+    /// Collects tips, directions, groups and the routing order of `pins`.
+    fn pin_route_set(&self, sheet: SheetId, pins: &[PinId]) -> PinRouteSet {
+        let tips: Vec<EcadPoint2D> = pins
             .iter()
             .map(|p| self.pin_position(*p).unwrap_or_default())
             .collect();
-        let anchor = (0..pins.len())
-            .min_by_key(|i| (positions[*i].x(), positions[*i].y()))
-            .unwrap_or(0);
-        let origin = positions[anchor];
-        let g = i64::from(PIN_ROUTE_GRID);
-        let to_cell = |p: EcadPoint2D| -> Cell {
-            let dx = i64::from(p.x()) - i64::from(origin.x());
-            let dy = i64::from(p.y()) - i64::from(origin.y());
-            (
-                (dx as f64 / g as f64).round() as i64,
-                (dy as f64 / g as f64).round() as i64,
-            )
-        };
-        let to_point = |c: Cell| -> EcadPoint2D {
-            let x = i64::from(origin.x()) + c.0 * g;
-            let y = i64::from(origin.y()) + c.1 * g;
-            EcadPoint2D::create(
-                i32::try_from(x).unwrap_or(i32::MAX),
-                i32::try_from(y).unwrap_or(i32::MAX),
-            )
-        };
-        let on_grid = |p: EcadPoint2D| to_point(to_cell(p)) == p;
-
-        // Terminals one step outside each pin tip.
-        let mut terminals: Vec<Cell> = Vec::with_capacity(pins.len());
-        for (i, p) in pins.iter().enumerate() {
-            let dir = self.pin_outward(*p).unwrap_or(0);
-            let (sx, sy) = match dir {
-                90 => (0, 1),
-                180 => (-1, 0),
-                270 => (0, -1),
-                _ => (1, 0),
-            };
-            let near = to_cell(positions[i]);
-            terminals.push((near.0 + sx, near.1 + sy));
-        }
-
-        // Groups: pins sharing a net form one group, which may be reached anywhere on
-        // that net's wires on this sheet.
         let mut groups: Vec<(Option<NetId>, Vec<usize>)> = Vec::new();
         for (i, p) in pins.iter().enumerate() {
             let net = self.pin_net(*p);
@@ -2657,254 +3212,359 @@ impl Schematic {
                 None => groups.push((net, vec![i])),
             }
         }
-        let involved: Vec<NetId> = groups.iter().filter_map(|(n, _)| *n).collect();
-        let net_cells = |net: NetId| -> Vec<Cell> {
-            let mut cells = Vec::new();
-            for seg in self
-                .segments
-                .iter()
-                .filter(|s| s.sheet == sheet && s.owner == SegmentOwner::Net(net))
-            {
-                for w in seg.wires.iter().filter_map(|w| self.wire(*w)) {
-                    let (a, b) = (to_cell(w.start), to_cell(w.end));
-                    if !on_grid(w.start) || !on_grid(w.end) || (a.0 != b.0 && a.1 != b.1) {
-                        continue;
-                    }
-                    let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs());
-                    for k in 0..=steps {
-                        cells.push((
-                            a.0 + (b.0 - a.0).signum() * k,
-                            a.1 + (b.1 - a.1).signum() * k,
-                        ));
-                    }
-                }
-            }
-            cells
-        };
-        let targets: Vec<Vec<Cell>> = groups
+        let net_cells = groups
             .iter()
-            .map(|(net, members)| {
-                let mut t: Vec<Cell> = members.iter().map(|i| terminals[*i]).collect();
-                if let Some(n) = net {
-                    t.extend(net_cells(*n));
-                }
-                t
+            .map(|(net, _)| match net {
+                Some(n) => self.net_grid_cells(sheet, *n),
+                None => Vec::new(),
             })
             .collect();
+        PinRouteSet {
+            outward: pins
+                .iter()
+                .map(|p| self.pin_outward(*p).unwrap_or(0))
+                .collect(),
+            lengths: pins
+                .iter()
+                .map(|p| {
+                    self.pin(*p)
+                        .map_or(PinLengths::PointPinLength, |x| x.spec.length)
+                })
+                .collect(),
+            instances: pins
+                .iter()
+                .filter_map(|p| self.pin(*p).map(|x| x.instance))
+                .collect(),
+            involved: groups.iter().filter_map(|(n, _)| *n).collect(),
+            groups,
+            net_cells,
+            order: pin_route_order(&tips),
+            tips,
+        }
+    }
 
-        // Obstacles: other nets' wires and pins outside the routed set.
-        let mut blocked: std::collections::HashSet<Cell> = std::collections::HashSet::new();
-        for seg in self.segments.iter().filter(|s| s.sheet == sheet) {
-            if let SegmentOwner::Net(n) = seg.owner
-                && involved.contains(&n)
-            {
-                continue;
-            }
+    /// The cells of net `net`'s on-grid, axis-aligned wires on `sheet`.
+    fn net_grid_cells(&self, sheet: SheetId, net: NetId) -> Vec<Cell> {
+        let mut cells = Vec::new();
+        for seg in self
+            .segments
+            .iter()
+            .filter(|s| s.sheet == sheet && s.owner == SegmentOwner::Net(net))
+        {
             for w in seg.wires.iter().filter_map(|w| self.wire(*w)) {
-                let (a, b) = (to_cell(w.start), to_cell(w.end));
-                let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()).max(1);
+                let (a, b) = (cell_of(w.start), cell_of(w.end));
+                let on_grid = |p: EcadPoint2D| cell_point(cell_of(p)) == p;
+                if !on_grid(w.start) || !on_grid(w.end) || (a.0 != b.0 && a.1 != b.1) {
+                    continue;
+                }
+                let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs());
                 for k in 0..=steps {
-                    let x = a.0 as f64 + (b.0 - a.0) as f64 * k as f64 / steps as f64;
-                    let y = a.1 as f64 + (b.1 - a.1) as f64 * k as f64 / steps as f64;
-                    blocked.insert((x.round() as i64, y.round() as i64));
+                    cells.push((
+                        a.0 + (b.0 - a.0).signum() * k,
+                        a.1 + (b.1 - a.1).signum() * k,
+                    ));
+                }
+            }
+        }
+        cells
+    }
+
+    /// The body box of an instance: around the inner ends of its pins.
+    fn instance_body(&self, inst: InstanceId) -> Option<CellBox> {
+        CellBox::around(self.instance_pins(inst).into_iter().map(|p| {
+            let tip = self.pin_position(p.id).unwrap_or_default();
+            let (dx, dy) = quarter_step(self.pin_outward(p.id).unwrap_or(0)).unwrap_or((0, 0));
+            let len = i64::from(p.spec.length.length_units());
+            let x = i64::from(tip.x()) - dx * len;
+            let y = i64::from(tip.y()) - dy * len;
+            cell_of(EcadPoint2D::create(
+                i32::try_from(x).unwrap_or_default(),
+                i32::try_from(y).unwrap_or_default(),
+            ))
+        }))
+    }
+
+    /// The grid of one attempt for the batch whose escape cells are `escapes` and
+    /// whose parts are `routed`.
+    fn pin_route_grid(
+        &self,
+        sheet: SheetId,
+        set: &PinRouteSet,
+        escapes: &[Cell],
+        routed: &[InstanceId],
+    ) -> Result<RouteGrid, EcadError> {
+        let mut bounds = CellBox::around(escapes.iter().copied())
+            .unwrap_or(CellBox {
+                lo: (0, 0),
+                hi: (0, 0),
+            })
+            .grow(PIN_ROUTE_MARGIN);
+        for inst in routed {
+            if let Some(b) = self.instance_body(*inst) {
+                bounds = bounds.union(b.grow(PIN_ROUTE_MARGIN));
+            }
+        }
+        let mut grid = RouteGrid::new(bounds)?;
+        let bodies: Vec<(CellBox, bool)> = self
+            .sheet_instances(sheet)
+            .iter()
+            .filter_map(|i| {
+                self.instance_body(i.id)
+                    .map(|b| (b, routed.contains(&i.id)))
+            })
+            .collect();
+        for (b, is_routed) in &bodies {
+            let kind = if *is_routed {
+                CELL_ROUTED_BODY
+            } else {
+                CELL_BLOCKED
+            };
+            for x in b.lo.0.max(bounds.lo.0)..=b.hi.0.min(bounds.hi.0) {
+                for y in b.lo.1.max(bounds.lo.1)..=b.hi.1.min(bounds.hi.1) {
+                    grid.set_kind((x, y), kind);
+                }
+            }
+        }
+        for (b, _) in &bodies {
+            let ring = b.grow(1);
+            for x in ring.lo.0.max(bounds.lo.0)..=ring.hi.0.min(bounds.hi.0) {
+                for y in ring.lo.1.max(bounds.lo.1)..=ring.hi.1.min(bounds.hi.1) {
+                    let corner = (x == ring.lo.0 || x == ring.hi.0)
+                        && (y == ring.lo.1 || y == ring.hi.1);
+                    if corner || bodies.iter().any(|(o, _)| o.contains((x, y))) {
+                        continue;
+                    }
+                    if let Some(i) = grid.index((x, y)) {
+                        grid.near[i] = true;
+                    }
                 }
             }
         }
         for pin in &self.pins {
             if self.pin_sheet(pin.id) == Some(sheet)
                 && let Some(p) = self.pin_position(pin.id)
-                && on_grid(p)
             {
-                blocked.insert(to_cell(p));
+                grid.set_kind(cell_of(p), CELL_BLOCKED);
             }
         }
-        for t in targets.iter().flatten() {
-            blocked.remove(t);
+        for seg in self.segments.iter().filter(|s| s.sheet == sheet) {
+            let SegmentOwner::Net(n) = seg.owner else {
+                continue;
+            };
+            if set.involved.contains(&n) {
+                continue;
+            }
+            for w in seg.wires.iter().filter_map(|w| self.wire(*w)) {
+                grid.mark_run(&raster(w.start, w.end));
+            }
         }
+        for seg in self
+            .segments
+            .iter()
+            .filter(|s| s.sheet == sheet && matches!(s.owner, SegmentOwner::Bus(_)))
+        {
+            for w in seg.wires.iter().filter_map(|w| self.wire(*w)) {
+                for c in raster(w.start, w.end) {
+                    grid.free(c);
+                }
+            }
+        }
+        Ok(grid)
+    }
 
-        // The search box.
-        let all: Vec<Cell> = targets.iter().flatten().copied().collect();
-        let lo = (
-            all.iter().map(|c| c.0).min().unwrap_or(0) - PIN_ROUTE_MARGIN,
-            all.iter().map(|c| c.1).min().unwrap_or(0) - PIN_ROUTE_MARGIN,
-        );
-        let hi = (
-            all.iter().map(|c| c.0).max().unwrap_or(0) + PIN_ROUTE_MARGIN,
-            all.iter().map(|c| c.1).max().unwrap_or(0) + PIN_ROUTE_MARGIN,
-        );
-
-        // Routing order: pins sharing exact rows (or columns, when more pins share
-        // columns) form units, ordered by Manhattan distance from the leftmost (then
-        // highest) pin; the sequence is routed in batches of up to 20 pins, each later
-        // batch repeating the previous batch's last pin.
-        let order = pin_route_order(&positions);
-        let rank_of_group = |gi: usize| -> usize {
-            groups[gi]
+    /// One attempt at one batch: the polylines of its connections and the points
+    /// where later connections joined the tree.
+    fn route_pin_batch(
+        &self,
+        sheet: SheetId,
+        set: &PinRouteSet,
+        batch: &[usize],
+        attempt: i32,
+    ) -> Result<BatchRoutes, EcadError> {
+        let escape = |i: usize| escape_point(set.tips[i], set.outward[i], set.lengths[i], attempt);
+        let escapes: Vec<Cell> = batch.iter().map(|i| cell_of(escape(*i))).collect();
+        let mut routed: Vec<InstanceId> = Vec::new();
+        for i in batch {
+            if let Some(inst) = set.instances.get(*i)
+                && !routed.contains(inst)
+            {
+                routed.push(*inst);
+            }
+        }
+        let grid = self.pin_route_grid(sheet, set, &escapes, &routed)?;
+        let mut pending: Vec<usize> = Vec::new();
+        for i in batch {
+            let g = set.group_of(*i);
+            if !pending.contains(&g) {
+                pending.push(g);
+            }
+        }
+        if pending.len() < 2 {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let members = |g: usize| -> Vec<usize> {
+            set.groups[g]
                 .1
                 .iter()
-                .filter_map(|i| order.iter().position(|o| o == i))
-                .min()
-                .unwrap_or(usize::MAX)
+                .copied()
+                .filter(|m| batch.contains(m))
+                .collect()
         };
-        let group_of =
-            |i: usize| -> usize { groups.iter().position(|(_, m)| m.contains(&i)).unwrap_or(0) };
+        let targets: Vec<Vec<Cell>> = set
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(g, _)| {
+                let mut t: Vec<Cell> = members(g).iter().map(|m| cell_of(escape(*m))).collect();
+                t.extend(set.net_cells[g].iter().copied());
+                t.retain(|c| grid.bounds.contains(*c));
+                t
+            })
+            .collect();
+        let group_rank = |g: usize| set.groups[g].1.iter().map(|m| set.rank(*m)).min();
         let manhattan = |a: &[Cell], b: &[Cell]| -> i64 {
             a.iter()
                 .flat_map(|x| b.iter().map(move |y| (x.0 - y.0).abs() + (x.1 - y.1).abs()))
                 .min()
                 .unwrap_or(i64::MAX)
         };
-        let mut tree: Vec<Cell> = Vec::new();
-        let mut connected: Vec<usize> = Vec::new();
-        let mut paths: Vec<Vec<Cell>> = Vec::new();
-        let mut from = 0;
-        while from < order.len() {
-            let start = if from == 0 { 0 } else { from - 1 };
-            let end = (start + PIN_ROUTE_BATCH).min(order.len());
-            let mut pending: Vec<usize> = Vec::new();
-            for i in &order[start..end] {
-                let g = group_of(*i);
-                if !connected.contains(&g) && !pending.contains(&g) {
-                    pending.push(g);
+        // The closest pair starts the tree.
+        let mut first = pending[0];
+        let mut best = (i64::MAX, None, None);
+        for (x, a) in pending.iter().enumerate() {
+            for b in &pending[x + 1..] {
+                let key = (
+                    manhattan(&targets[*a], &targets[*b]),
+                    group_rank(*a),
+                    group_rank(*b),
+                );
+                if key < best {
+                    best = key;
+                    first = *a;
                 }
             }
-            pending.sort_by_key(|g| rank_of_group(*g));
-            if tree.is_empty() {
-                // The first batch starts from its closest pair of groups.
-                let mut first = pending[0];
-                let mut best = (i64::MAX, usize::MAX, usize::MAX);
-                for (x, a) in pending.iter().enumerate() {
-                    for b in &pending[x + 1..] {
-                        let key = (
-                            manhattan(&targets[*a], &targets[*b]),
-                            rank_of_group(*a),
-                            rank_of_group(*b),
-                        );
-                        if key < best {
-                            best = key;
-                            first = *a;
-                        }
-                    }
-                }
-                tree = targets[first].clone();
-                connected.push(first);
-                pending.retain(|g| *g != first);
-            }
-            while !pending.is_empty() {
-                let (k, gi) = pending
+        }
+        let mut tree: Vec<Cell> = targets[first].clone();
+        pending.retain(|g| *g != first);
+        let mut stubbed: Vec<usize> = Vec::new();
+        let mut lines = Vec::new();
+        let mut joins = Vec::new();
+        let first_line = |lines: &Vec<Vec<EcadPoint2D>>| lines.is_empty();
+        while !pending.is_empty() {
+            let Some((k, g)) = pending
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, g)| !targets[*g].is_empty())
+                .min_by_key(|(_, g)| (manhattan(&targets[*g], &tree), group_rank(*g)))
+            else {
+                return Err(EcadError::caller_kind(
+                    "net.no_terminal",
+                    "no pin left to route has a terminal inside the grid",
+                ));
+            };
+            pending.remove(k);
+            let path = search_route(&grid, &tree, &targets[g], false)
+                .or_else(|| search_route(&grid, &tree, &targets[g], true))
+                .ok_or_else(|| {
+                    EcadError::caller_kind("net.no_route", "no path connects the pins")
+                })?;
+            // Tree side first, with tip stubs on the ends that are unstubbed escapes.
+            let stub_at = |c: Cell, stubbed: &Vec<usize>| {
+                batch
                     .iter()
                     .copied()
-                    .enumerate()
-                    .min_by_key(|(_, gi)| (manhattan(&targets[*gi], &tree), rank_of_group(*gi)))
-                    .unwrap_or((0, pending[0]));
-                pending.remove(k);
-                let path = astar(&tree, &targets[gi], &blocked, lo, hi)
-                    .ok_or_else(|| EcadError::caller("no path connects the pins"))?;
-                tree.extend(path.iter().copied());
-                tree.extend(targets[gi].iter().copied());
-                connected.push(gi);
-                paths.push(path);
-            }
-            from = end;
-        }
-
-        // Legs: a stub for every pin not yet connected, and for a connected pin whose
-        // terminal a path uses off its net; then each routed path with collinear steps
-        // merged.
-        let used: Vec<Cell> = paths.iter().flat_map(|p| [p[0], p[p.len() - 1]]).collect();
-        let mut legs: Vec<(EcadPoint2D, EcadPoint2D)> = Vec::new();
-        for (i, t) in terminals.iter().enumerate() {
-            let needed = match self.pin_net(pins[i]) {
-                None => true,
-                Some(n) => used.contains(t) && !net_cells(n).contains(t),
+                    .find(|m| !stubbed.contains(m) && cell_of(escape(*m)) == c)
             };
-            if !needed {
+            let mut line: Vec<EcadPoint2D> = Vec::new();
+            let tree_end = path[0];
+            if let Some(m) = stub_at(tree_end, &stubbed) {
+                line.push(set.tips[m]);
+                stubbed.push(m);
+            }
+            line.extend(path_corners(&path));
+            let far = path[path.len() - 1];
+            if let Some(m) = stub_at(far, &stubbed) {
+                line.push(set.tips[m]);
+                stubbed.push(m);
+            }
+            line.dedup();
+            if !first_line(&lines) {
+                joins.push(cell_point(tree_end));
+                line.reverse();
+            }
+            if line.len() >= 2 {
+                lines.push(line);
+            }
+            tree.extend(path.iter().copied());
+            tree.extend(targets[g].iter().copied());
+        }
+        Ok((lines, joins))
+    }
+
+    /// The check before anything is drawn: a polyline vertex other than a pin tip
+    /// and off the pins' own nets must not land on anything of an existing net on
+    /// the sheet, unless a bus wire passes there.
+    fn check_pin_routes(
+        &self,
+        sheet: SheetId,
+        set: &PinRouteSet,
+        polylines: &[Vec<EcadPoint2D>],
+    ) -> Result<(), EcadError> {
+        let on_wire_of = |p: EcadPoint2D, owner: &dyn Fn(SegmentOwner) -> bool| {
+            self.segments
+                .iter()
+                .filter(|s| s.sheet == sheet && owner(s.owner))
+                .flat_map(|s| s.wires.iter().filter_map(|w| self.wire(*w)))
+                .any(|w| w.touches_end(p) || w.interior(p))
+        };
+        for p in polylines.iter().flatten() {
+            if set.tips.contains(p)
+                || on_wire_of(*p, &|o| matches!(o, SegmentOwner::Net(n) if set.involved.contains(&n)))
+            {
                 continue;
             }
-            let pts = expand_path(
-                &[positions[i], to_point(*t)],
-                BendStyles::HorizontalThenVerticalBendStyle,
-            );
-            legs.extend(pts.windows(2).map(|w| (w[0], w[1])));
-        }
-        for path in &paths {
-            let mut corners: Vec<Cell> = vec![path[0]];
-            for w in path.windows(3) {
-                if (w[1].0 - w[0].0, w[1].1 - w[0].1) != (w[2].0 - w[1].0, w[2].1 - w[1].1) {
-                    corners.push(w[1]);
-                }
+            let taken = self
+                .segments
+                .iter()
+                .filter(|s| s.sheet == sheet && matches!(s.owner, SegmentOwner::Net(_)))
+                .any(|s| {
+                    s.wires
+                        .iter()
+                        .filter_map(|w| self.wire(*w))
+                        .any(|w| w.touches_end(*p) || w.interior(*p))
+                        || s.junctions
+                            .iter()
+                            .any(|j| self.junction(*j).is_some_and(|j| j.position == *p))
+                        || s.labels
+                            .iter()
+                            .any(|l| self.label(*l).is_some_and(|l| l.position == *p))
+                        || s.pins.iter().any(|x| self.pin_position(*x) == Some(*p))
+                        || s.ports
+                            .iter()
+                            .any(|x| self.port_instance_position(*x) == Some(*p))
+                });
+            if taken && !on_wire_of(*p, &|o| matches!(o, SegmentOwner::Bus(_))) {
+                return Err(EcadError::caller_kind(
+                    "net.no_route",
+                    format!(
+                        "the route would touch another net at ({}, {})",
+                        p.x(),
+                        p.y()
+                    ),
+                ));
             }
-            if path.len() > 1 {
-                corners.push(path[path.len() - 1]);
-            }
-            legs.extend(corners.windows(2).map(|w| (to_point(w[0]), to_point(w[1]))));
         }
-        legs.retain(|(a, b)| a != b);
-        let mut unique: Vec<(EcadPoint2D, EcadPoint2D)> = Vec::new();
-        for l in legs {
-            if !unique.iter().any(|u| *u == l || (u.0 == l.1 && u.1 == l.0)) {
-                unique.push(l);
-            }
-        }
-        let legs = split_legs(&unique);
-        self.route_legs(sheet, &legs, net_name, net_class, policy)
+        Ok(())
     }
 }
 
-/// A* on the grid from any cell of `from` to any cell of `to`, 4-connected, staying
-/// inside `lo..=hi` and off `blocked`. Ties break on the lower cost so far, then the
-/// lower cell coordinates.
-fn astar(
-    from: &[Cell],
-    to: &[Cell],
-    blocked: &std::collections::HashSet<Cell>,
-    lo: Cell,
-    hi: Cell,
-) -> Option<Vec<Cell>> {
-    use std::cmp::Reverse;
-    use std::collections::{BinaryHeap, HashMap};
-    let goal: std::collections::HashSet<Cell> = to.iter().copied().collect();
-    let h = |c: Cell| {
-        to.iter()
-            .map(|t| (t.0 - c.0).abs() + (t.1 - c.1).abs())
-            .min()
-            .unwrap_or(0)
-    };
-    let mut open = BinaryHeap::new();
-    let mut best: HashMap<Cell, i64> = HashMap::new();
-    let mut came: HashMap<Cell, Cell> = HashMap::new();
-    for c in from {
-        best.insert(*c, 0);
-        open.push(Reverse((h(*c), 0i64, *c)));
-    }
-    while let Some(Reverse((_, g, c))) = open.pop() {
-        if best.get(&c).is_some_and(|b| *b < g) {
-            continue;
-        }
-        if goal.contains(&c) {
-            let mut path = vec![c];
-            let mut cur = c;
-            while let Some(prev) = came.get(&cur) {
-                path.push(*prev);
-                cur = *prev;
-            }
-            path.reverse();
-            return Some(path);
-        }
-        for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-            let n = (c.0 + dx, c.1 + dy);
-            if n.0 < lo.0 || n.1 < lo.1 || n.0 > hi.0 || n.1 > hi.1 || blocked.contains(&n) {
-                continue;
-            }
-            let ng = g + 1;
-            if best.get(&n).is_none_or(|b| ng < *b) {
-                best.insert(n, ng);
-                came.insert(n, c);
-                open.push(Reverse((ng + h(n), ng, n)));
-            }
-        }
-    }
-    None
+/// The failure for a sheet that is not one of this schematic.
+fn sheet_not_found() -> EcadError {
+    EcadError::caller_kind(
+        "net.sheet_not_found",
+        "sheet is not a sheet of this schematic",
+    )
 }
 
 #[cfg(test)]
