@@ -25,7 +25,7 @@ use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 use crate::body::{is_finite_affine, is_valid_unscaled_transform, next_transaction};
 use crate::cage::{CageEdgeId, CageFaceId, CageGripId, CageVertexId};
 use crate::design::{BodiesOwner, OccurrenceId};
-use crate::enums::{FormEdgeInsertionSide, FormInsertionMode, RelationshipType};
+use crate::enums::{DisplayMode, FormEdgeInsertionSide, FormInsertionMode, RelationshipType};
 use crate::error::TsplineError;
 use crate::ops::{self, PointLocation, SnapTarget, SubdividePlan};
 use crate::relations::{self, Kind};
@@ -1441,10 +1441,13 @@ impl FormInsertPointInput {
     }
 
     /// `addEdgePoint` (§6.5): records a point on an edge given as a point in
-    /// the space of the edge's context; it is projected onto the cage edge
-    /// and normalised to a fraction, then the rules of
+    /// the space of the edge's context. The point is mapped into body space
+    /// and projected to the closest parameter of the edge's smooth curve (in
+    /// the box display state, [`DisplayMode::ControlFrameOnly`], onto the
+    /// straight cage segment); the fraction along the edge is clamped to
+    /// [0, 1], so a point beyond an end fails the open-interval rule of
     /// [`add_edge_point_at_fraction`](Self::add_edge_point_at_fraction)
-    /// apply.
+    /// (code 3).
     pub fn add_edge_point(
         &mut self,
         manager: &Manager<'_>,
@@ -1473,16 +1476,41 @@ impl FormInsertPointInput {
             },
             Err(error) => return (false, Some(error)),
         };
-        let cage = manager.bodies[index].cage();
-        let e = cage.edge(id).expect("resolved");
-        let a = cage.position_of(e.start().index());
-        let b = cage.position_of(e.end().index());
-        let direction = b - a;
-        let length_squared = direction.dot(direction);
-        let fraction = if length_squared > 0.0 {
-            (body_point - a).dot(direction) / length_squared
+        let body = &manager.bodies[index];
+        let fraction = if body.display_mode() == DisplayMode::ControlFrameOnly {
+            // The box display state: the straight cage segment.
+            let cage = body.cage();
+            let e = cage.edge(id).expect("resolved");
+            let a = cage.position_of(e.start().index());
+            let b = cage.position_of(e.end().index());
+            let direction = b - a;
+            let length_squared = direction.dot(direction);
+            if length_squared > 0.0 {
+                (body_point - a).dot(direction) / length_squared
+            } else {
+                f64::NAN
+            }
         } else {
-            f64::NAN
+            match body.edge_smooth_geometry(id) {
+                Some(curve) => {
+                    let range = curve.parameter_range();
+                    let t = curve.closest_parameter(body_point);
+                    let span = range.end - range.start;
+                    if span > 0.0 {
+                        (t - range.start) / span
+                    } else {
+                        f64::NAN
+                    }
+                }
+                None => f64::NAN,
+            }
+        };
+        // The projection is clamped onto the edge; a clamped end then fails
+        // the open-interval check of the fraction.
+        let fraction = if fraction.is_nan() {
+            fraction
+        } else {
+            fraction.clamp(0.0, 1.0)
         };
         self.add_edge_point_at_fraction(manager, edge, fraction)
     }
@@ -2359,6 +2387,44 @@ mod tests {
         assert_eq!(code(error), ErrorCode::BadApiCallError);
         assert_eq!(*manager.bodies().next().unwrap().cage(), snapshot);
         drop(other);
+    }
+
+    #[test]
+    fn add_edge_point_projects_onto_the_smooth_curve_or_the_box_segment() {
+        let (mut body, v) = grid_body(3, 1);
+        let bottom = edge_between(&body, v[0][1], v[0][2]);
+        let EntityTarget::Edge(id) = bottom.target else {
+            unreachable!()
+        };
+        let curve = body.edge_smooth_geometry(id).expect("an edge curve");
+        let range = curve.parameter_range();
+        let mid = curve.eval_mapped(range.start + 0.3 * (range.end - range.start), 0)[0];
+        let on_curve = Point3::new(mid[0], mid[1], mid[2]);
+        for mode in [
+            DisplayMode::ControlFrameAndSmooth,
+            DisplayMode::ControlFrameOnly,
+        ] {
+            body.set_display_mode(mode);
+            let manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut body]);
+            // A point beyond an end clamps to the end and is refused.
+            let mut input = FormInsertPointInput::new();
+            let (ok, error) = input.add_edge_point(&manager, &bottom, Point3::new(9.0, 0.0, 0.0));
+            assert!(!ok);
+            assert_eq!(code(error), ErrorCode::BadApiCallError);
+            // A point on the smooth curve: its curve parameter in the smooth
+            // display states, the chord projection in the box state.
+            let mut input = FormInsertPointInput::new();
+            assert!(input.add_edge_point(&manager, &bottom, on_curve).0);
+            let InsertPointLocation::Fraction { fraction, .. } = input.locations()[0] else {
+                unreachable!()
+            };
+            let expected = if mode == DisplayMode::ControlFrameOnly {
+                on_curve.x - 1.0
+            } else {
+                0.3
+            };
+            assert!((fraction - expected).abs() < 1e-6, "{mode:?}: {fraction}");
+        }
     }
 
     #[test]
