@@ -117,39 +117,39 @@ impl DefinitionClass {
     #[must_use]
     pub const fn class_type(self) -> &'static str {
         match self {
-            Self::PlaneByPlane => "adsk::fusion::ConstructionPlaneByPlaneDefinition",
-            Self::PlaneOffset => "adsk::fusion::ConstructionPlaneOffsetDefinition",
-            Self::PlaneAtAngle => "adsk::fusion::ConstructionPlaneAtAngleDefinition",
+            Self::PlaneByPlane => "cw::fusion::ConstructionPlaneByPlaneDefinition",
+            Self::PlaneOffset => "cw::fusion::ConstructionPlaneOffsetDefinition",
+            Self::PlaneAtAngle => "cw::fusion::ConstructionPlaneAtAngleDefinition",
             Self::PlaneAtAngleOnCurvedFace => {
-                "adsk::fusion::ConstructionPlaneAtAngleOnCurvedFaceDefinition"
+                "cw::fusion::ConstructionPlaneAtAngleOnCurvedFaceDefinition"
             }
-            Self::PlaneTangent => "adsk::fusion::ConstructionPlaneTangentDefinition",
-            Self::PlaneMidplane => "adsk::fusion::ConstructionPlaneMidplaneDefinition",
-            Self::PlaneTwoEdges => "adsk::fusion::ConstructionPlaneTwoEdgesDefinition",
-            Self::PlaneThreePoints => "adsk::fusion::ConstructionPlaneThreePointsDefinition",
-            Self::PlaneTangentAtPoint => "adsk::fusion::ConstructionPlaneTangentAtPointDefinition",
-            Self::PlanePath => "adsk::fusion::ConstructionPlanePathDefinition",
+            Self::PlaneTangent => "cw::fusion::ConstructionPlaneTangentDefinition",
+            Self::PlaneMidplane => "cw::fusion::ConstructionPlaneMidplaneDefinition",
+            Self::PlaneTwoEdges => "cw::fusion::ConstructionPlaneTwoEdgesDefinition",
+            Self::PlaneThreePoints => "cw::fusion::ConstructionPlaneThreePointsDefinition",
+            Self::PlaneTangentAtPoint => "cw::fusion::ConstructionPlaneTangentAtPointDefinition",
+            Self::PlanePath => "cw::fusion::ConstructionPlanePathDefinition",
             Self::PlaneOffsetThroughPoint => {
-                "adsk::fusion::ConstructionPlaneOffsetThroughPointDefinition"
+                "cw::fusion::ConstructionPlaneOffsetThroughPointDefinition"
             }
-            Self::PlanePerpendicular => "adsk::fusion::ConstructionPlanePerpendicularDefinition",
-            Self::AxisByLine => "adsk::fusion::ConstructionAxisByLineDefinition",
-            Self::AxisCircularFace => "adsk::fusion::ConstructionAxisCircularFaceDefinition",
+            Self::PlanePerpendicular => "cw::fusion::ConstructionPlanePerpendicularDefinition",
+            Self::AxisByLine => "cw::fusion::ConstructionAxisByLineDefinition",
+            Self::AxisCircularFace => "cw::fusion::ConstructionAxisCircularFaceDefinition",
             Self::AxisPerpendicularAtPoint => {
-                "adsk::fusion::ConstructionAxisPerpendicularAtPointDefinition"
+                "cw::fusion::ConstructionAxisPerpendicularAtPointDefinition"
             }
-            Self::AxisTwoPlane => "adsk::fusion::ConstructionAxisTwoPlaneDefinition",
-            Self::AxisTwoPoint => "adsk::fusion::ConstructionAxisTwoPointDefinition",
-            Self::AxisEdge => "adsk::fusion::ConstructionAxisEdgeDefinition",
+            Self::AxisTwoPlane => "cw::fusion::ConstructionAxisTwoPlaneDefinition",
+            Self::AxisTwoPoint => "cw::fusion::ConstructionAxisTwoPointDefinition",
+            Self::AxisEdge => "cw::fusion::ConstructionAxisEdgeDefinition",
             Self::AxisNormalToFaceAtPoint => {
-                "adsk::fusion::ConstructionAxisNormalToFaceAtPointDefinition"
+                "cw::fusion::ConstructionAxisNormalToFaceAtPointDefinition"
             }
-            Self::PointPoint => "adsk::fusion::ConstructionPointPointDefinition",
-            Self::PointTwoEdges => "adsk::fusion::ConstructionPointTwoEdgesDefinition",
-            Self::PointThreePlanes => "adsk::fusion::ConstructionPointThreePlanesDefinition",
-            Self::PointEdgePlane => "adsk::fusion::ConstructionPointEdgePlaneDefinition",
-            Self::PointCenter => "adsk::fusion::ConstructionPointCenterDefinition",
-            Self::PointPath => "adsk::fusion::ConstructionPointPathDefinition",
+            Self::PointPoint => "cw::fusion::ConstructionPointPointDefinition",
+            Self::PointTwoEdges => "cw::fusion::ConstructionPointTwoEdgesDefinition",
+            Self::PointThreePlanes => "cw::fusion::ConstructionPointThreePlanesDefinition",
+            Self::PointEdgePlane => "cw::fusion::ConstructionPointEdgePlaneDefinition",
+            Self::PointCenter => "cw::fusion::ConstructionPointCenterDefinition",
+            Self::PointPath => "cw::fusion::ConstructionPointPathDefinition",
         }
     }
 
