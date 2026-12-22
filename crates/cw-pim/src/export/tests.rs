@@ -682,18 +682,11 @@ fn scratch(name: &str) -> PathBuf {
 fn export_refusals() {
     let t = Path::new("unused");
     assert_eq!(
-        export_active_document(ActiveDocument::None, None, t, false),
-        Err(ExportError::NotAllowed)
-    );
-    assert!(export_allowed(false, false));
-    assert!(!export_allowed(true, false));
-    assert!(export_allowed(true, true));
-    assert_eq!(
-        export_active_document(ActiveDocument::None, None, t, true),
+        export_active_document(ActiveDocument::None, None, t),
         Err(ExportError::NoActiveDocument)
     );
     assert_eq!(
-        export_active_document(ActiveDocument::NotADesign, None, t, true),
+        export_active_document(ActiveDocument::NotADesign, None, t),
         Err(ExportError::NoDesign)
     );
     let doc = ActiveDocument::Design {
@@ -703,9 +696,27 @@ fn export_refusals() {
         extraction_issues: &[],
     };
     assert_eq!(
-        export_active_document(doc, None, t, true),
+        export_active_document(doc, None, t),
         Err(ExportError::NoRootComponent)
     );
+}
+
+/// The export has no entitlement or user-class gate: a single-part design with a root
+/// component exports for anyone, and the only refusals are the document ones above.
+#[test]
+fn export_is_open_to_every_user() {
+    let dir = scratch("open");
+    let data = document();
+    let doc = ActiveDocument::Design {
+        display_name: "Part.f3d",
+        root_component_id: "R",
+        relationships: Some(&data),
+        extraction_issues: &[],
+    };
+    let outcome = export_active_document(doc, None, &dir).unwrap();
+    assert_eq!(outcome.path, default_export_path(&dir, "Part_R"));
+    assert_eq!(std::fs::read(&outcome.path).unwrap(), data.to_bytes());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -720,7 +731,7 @@ fn export_writes_the_given_and_the_default_path() {
         relationships: Some(&data),
         extraction_issues: &issues,
     };
-    let written = export_active_document(doc.clone(), Some(&explicit), &dir, true).unwrap();
+    let written = export_active_document(doc.clone(), Some(&explicit), &dir).unwrap();
     assert_eq!(written.path, explicit);
     assert!(written.partial);
     assert_eq!(std::fs::read(&explicit).unwrap(), data.to_bytes());
@@ -730,7 +741,7 @@ fn export_writes_the_given_and_the_default_path() {
         relationships: Some(&data),
         extraction_issues: &[],
     };
-    let default = export_active_document(doc.clone(), None, &dir, true).unwrap();
+    let default = export_active_document(doc.clone(), None, &dir).unwrap();
     assert_eq!(default.path, default_export_path(&dir, "Gearbox_R1"));
     assert!(!default.partial);
     assert!(default.path.exists());
@@ -739,12 +750,12 @@ fn export_writes_the_given_and_the_default_path() {
     std::fs::write(&blocker, b"x").unwrap();
     let under_file = blocker.join("sub/out.json");
     assert_eq!(
-        export_active_document(doc.clone(), Some(&under_file), &dir, true),
+        export_active_document(doc.clone(), Some(&under_file), &dir),
         Err(ExportError::CreateFolder(blocker.join("sub")))
     );
     let onto_folder = dir.join("new");
     assert_eq!(
-        export_active_document(doc, Some(&onto_folder), &dir, true),
+        export_active_document(doc, Some(&onto_folder), &dir),
         Err(ExportError::Write(Vec::new()))
     );
     std::fs::remove_dir_all(&dir).unwrap();
