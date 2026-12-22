@@ -7,4 +7,5 @@
 
 pub mod inertia;
 pub mod physical;
+pub mod region;
 pub mod solid;
