@@ -267,10 +267,19 @@ impl GraphNode {
         &self.node_type
     }
 
-    /// The node's description UUID (derived deterministically from the type name).
+    /// The node's fixed type UUID (not exposed by the API; documents store it).
     #[must_use]
     pub fn uuid(&self) -> [u8; 16] {
         self.uuid
+    }
+
+    /// `description`: the node type's fixed description text, empty for every type but
+    /// `FalloffMapping`, `SineWaveVectorScalar` and `ShellSDF`.
+    #[must_use]
+    pub fn description(&self) -> &'static str {
+        NodeRegistry::standard()
+            .get(&self.node_type)
+            .map_or("", |d| d.description)
     }
 
     /// `inputPins`, in registry order.
