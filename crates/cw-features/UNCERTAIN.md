@@ -833,3 +833,17 @@ handles) cannot supply; no simplification preserves the settled observables and
 the dispatch permits registering the compute gap.
 **Needs:** oracle volume reads for a split and a combine recompute.
 **Pin:** `split_and_combine_have_no_compute`.
+
+### CF-80 — combine `itemByName` was not read
+§10 settles `CombineFeatures.count` (0 in a direct design) and `item`
+(null for every index without error in a direct design; code 3 out of range
+on a parametric design), but the map records the collection's `itemByName`
+as "was not read". The model applies the §24.7 general rule: the first exact
+case-sensitive match in creation order, and an unknown name is `None` without
+an error; a null name fails with code 3 (structurally unreachable here — the
+parameter is `&str`). Whether the real `itemByName` records an error for an
+unknown name, and its direct-design behaviour beyond "no combines exist in a
+direct design", are unsettled.
+**Needs:** differential confirmation of Combine `itemByName` for an unknown
+name (error recording) and in a direct design.
+**Pin:** `combine_item_by_name_unread`.

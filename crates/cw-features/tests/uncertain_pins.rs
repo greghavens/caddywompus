@@ -2231,3 +2231,30 @@ fn split_and_combine_have_no_compute() {
         "the compute layer models no combine"
     );
 }
+
+/// CF-80: combine `itemByName` was not read in §10; the model applies the
+/// §24.7 general rule — the first exact case-sensitive match in creation
+/// order, an unknown name `None` without an error.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn combine_item_by_name_unread() {
+    use cw_features::combine::CombineFeatures;
+    use cw_features::{Component, add_combine};
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let mut input = CombineFeatures::create_input(BodyId::new(0), vec![BodyId::new(1)]);
+    let id = add_combine(&mut comp, &mut input).unwrap().unwrap();
+    // The settled §23.3 key "FeatureCombine" gives the display name "Combine1".
+    assert_eq!(comp.feature(id).unwrap().name(), "Combine1");
+    // The model's itemByName: an exact match finds it; an unknown name and an
+    // empty name are None without an error (the §24.7 general rule; §10 "was
+    // not read").
+    let combines = CombineFeatures::new(&comp);
+    assert_eq!(
+        combines.item_by_name("Combine1").map(|f| f.id()),
+        Some(id)
+    );
+    assert!(combines.item_by_name("Combine2").is_none());
+    assert!(combines.item_by_name("").is_none());
+}
