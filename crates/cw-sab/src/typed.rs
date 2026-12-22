@@ -155,9 +155,8 @@ fn parse_c_double(s: &[u8]) -> Option<(f64, usize)> {
     };
     let sign = |v: f64| if negative { -v } else { v };
     let rest = &s[i..];
-    let starts = |word: &[u8]| {
-        rest.len() >= word.len() && rest[..word.len()].eq_ignore_ascii_case(word)
-    };
+    let starts =
+        |word: &[u8]| rest.len() >= word.len() && rest[..word.len()].eq_ignore_ascii_case(word);
     if starts(b"infinity") {
         return Some((sign(f64::INFINITY), i + 8));
     }
@@ -177,7 +176,9 @@ fn parse_c_double(s: &[u8]) -> Option<(f64, usize)> {
         }
         return Some((f64::NAN, n));
     }
-    if (starts(b"0x")) && let Some((v, n)) = parse_hex(&rest[2..]) {
+    if (starts(b"0x"))
+        && let Some((v, n)) = parse_hex(&rest[2..])
+    {
         return Some((sign(v), i + 2 + n));
     }
     // Decimal: digits, optional point and digits (at least one digit in all), optional
@@ -447,9 +448,9 @@ impl<'a> TypedReader<'a> {
             // The C runtime's conversion to a 32-bit integer keeps the low 32 bits.
             Source::Text => Ok(self.text_mut().long(ErrorKind::MissingInteger)? as i32),
             Source::Binary(tag::INT | tag::STR_LONG, at) => Ok(self.width_int(at)? as i32),
-            Source::Binary(tag::STR_SHORT, at) => {
-                Ok(i32::from(self.t.take_u8().map_err(|e| self.fix_eof(e, at))?))
-            }
+            Source::Binary(tag::STR_SHORT, at) => Ok(i32::from(
+                self.t.take_u8().map_err(|e| self.fix_eof(e, at))?,
+            )),
             Source::Binary(tag::STR_MEDIUM, at) => Ok(i32::from(
                 self.t.take_i16().map_err(|e| self.fix_eof(e, at))?,
             )),
@@ -530,7 +531,7 @@ impl<'a> TypedReader<'a> {
     pub fn enumeration(&mut self) -> Result<i64> {
         match self.source()? {
             Source::Text => Ok(i64::from(
-                self.text_mut().long(ErrorKind::MissingEnum)? as i32,
+                self.text_mut().long(ErrorKind::MissingEnum)? as i32
             )),
             Source::Binary(tag::INT | tag::ENUM, at) => self.width_int(at),
             Source::Binary(_, at) => Err(SabError::new(ErrorKind::MissingEnum, at)),
@@ -557,7 +558,10 @@ impl<'a> TypedReader<'a> {
         if v.is_finite() {
             Ok(v)
         } else {
-            Err(SabError::new(ErrorKind::Inconsistent("non-finite number"), at))
+            Err(SabError::new(
+                ErrorKind::Inconsistent("non-finite number"),
+                at,
+            ))
         }
     }
 
