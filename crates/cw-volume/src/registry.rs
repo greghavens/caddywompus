@@ -1,4 +1,4 @@
-//! The `avksdk` node-description registry (the AVK core graph library, `AVKCoreGraph`).
+//! The `avksdk` node-description registry (the AVK core graph library).
 //!
 //! The registry holds **53** node descriptions. Each description carries a name, a UUID, a
 //! list of input pins, a list of output pins and a list of property declarations. Lookup by
@@ -1182,9 +1182,9 @@ mod tests {
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
     /// U-54: the order mechanism is settled; the exact sequence stands open. Settled
-    /// (2026-12-21, decompiled): the native registry's map layouts, the parallel uuid-keyed
+    /// (2026-12-21): the native registry's map layouts, the parallel uuid-keyed
     /// lookup and the per-node registration record contents (recorded in the registry).
-    /// `allPossibleNodeTypes_raw` iterates the collection the lookup returns
+    /// `allPossibleNodeTypes` iterates the collection the lookup returns
     /// (chain traversal and chain-node layout recorded in the registry). The crate
     /// returns the static registration order.
     /// Open: the exact sequence is runtime-only. Compare against Fusion: enumerate `allPossibleNodeTypes` on
@@ -1204,15 +1204,15 @@ mod tests {
     }
 
     /// U-55: the tuples are runtime-only; the inferred names stand. Settled
-    /// (2026-12-21, decompiled): registration record contents (record examples recorded in the
+    /// (2026-12-21): registration record contents (record examples recorded in the
     /// registry);
     /// the pin-record location and the TS-bridge read path for the runtime graph
     /// node model are recorded in the registry
     /// (accessor names included), so
-    /// ordered tuples are not statically enumerable from the dump. The literals
+    /// ordered tuples are not statically enumerable. The literals
     /// "sdf_a"/"sdf_b" are absent from every string pool — the crate's SmoothMinimum pin
     /// names are a local convention. The old note's addresses do
-    /// not exist anywhere in the decompiled tree (stale note; do not cite). Compare
+    /// not exist anywhere in the reference material (stale note; do not cite). Compare
     /// against Fusion: for each of those node types, the ordered (name, value type, input
     /// kind) pin tuples and the property ranges as the native registry declares them.
     #[test]
