@@ -8,7 +8,7 @@ use cw_design::construction::definition::RequestKind;
 use cw_design::construction::input::{PlaneSetting, PointSetting};
 use cw_design::construction::{
     ConstructionEntity, ConstructionKey, ConstructionKind, CurveGeometry, EdgeRef, OriginItem,
-    PathDistanceType, PlaneFrame,
+    PathDistanceType, PlaneFrame, VertexRef,
 };
 use cw_design::types::IDENTITY;
 use cw_design::{
@@ -274,7 +274,12 @@ fn a_path_plane_moves_between_distance_and_to_object_forms() {
     assert!(d.construction_definition_parameter(&p, DefinitionValue::Offset).unwrap().is_none());
     let to_object = PlaneSetting::PathToObject {
         path: edge.clone(),
-        to_object: ConstructionEntity::Construction(d.origin_construction(root(&d), OriginItem::YzPlane).unwrap()),
+        to_object: ConstructionEntity::Vertex(VertexRef {
+            body: None,
+            id: 2,
+            point: [4.0, 1.0, 0.0],
+            context: Vec::new(),
+        }),
         offset: ValueInput::Expression("1 cm".into()),
     };
     assert!(d.redefine_construction_plane(&p, &to_object).unwrap());
@@ -432,6 +437,7 @@ fn a_saved_design_reopens_with_its_construction_entities() {
     let dir = scratch_dir("construction");
     let mut doc = Document::new(d);
     doc.save_as(&dir.join("Datums.c3d"), "first").unwrap();
+    drop(doc);
     let reopened = Document::open(&dir.join("Datums.c3d")).unwrap();
     let r = reopened.design();
     let back = r
