@@ -2408,3 +2408,192 @@ created for a real body of a computed prism.
 same three features from the same inputs (the exclusion removes only the
 refusal branch).
 **Pin:** `volumetric_license_gate_excluded`.
+
+### CF-234 — Default names of the four new sketch-driven classes
+Ruled surface, scale, rib and shell are not in the §23.3 name-key table. The
+model follows the Revolve precedent: keys `FeatureRuledSurface`,
+`FeatureScale`, `FeatureRib`, `FeatureShell` and display strings
+"Ruled Surface", "Scale", "Rib", "Shell" (so the first features read
+`Ruled Surface1`, `Scale1`, `Rib1`, `Shell1`).
+**Needs:** the oracle's default names for one feature of each family.
+**Pin:** `sketch_driven_default_names`.
+
+### CF-235 — Role names of the sketch-driven parameters
+§24.6 has no row for the five families. The roles take the persisted field
+names of each feature: ruled surface `rDistance`, `rAngle`; scale
+`scaleFactor`, `xScaleFactor`, `yScaleFactor`, `zScaleFactor`; revolve
+`rAlongAngle`, `rAgainstAngle`; rib `rThickness`, `rDepth`, `rDraftAngle`,
+`rFilletRadius` (the Web precedent); shell the request's internal labels
+`innerThickness`, `outerThickness`. The angle roles are radians, the scale
+factors unitless, the rest lengths.
+**Needs:** the role strings the oracle reports for each parameter.
+**Pin:** `sketch_driven_provisional_roles`.
+
+### CF-236 — Ruled-surface compute scope
+The frozen B-Rep ruled-surface operation joins two straight wire sections
+into a sheet; it does not cover the feature's profile + distance + angle +
+direction semantics. The compute therefore composes the sheet itself: one
+planar strip per straight profile edge, ruled along the edge's ruling vector
+(tangent: away from the reference face, tilted by the angle about the edge;
+normal: along the face normal, tilted the same way; direction: along the
+entity). Curved profile edges, corners whose rulings leave the plane of the
+two edges, and the direction rule with a nonzero angle fail with code 2. An
+open sketch profile has no region; its outward side is to the right of the
+travel direction about the plane normal.
+**Needs:** oracle sheets for a curved profile, a non-planar corner, the
+direction rule with an angle, and an open sketch line.
+**Pin:** `ruled_surface_compute_scope`.
+
+### CF-237 — Ruled-surface refusals without a settled stage
+A Direction ruled surface whose input carries no direction entity fails
+`add` with code 3; an edge profile with no edges makes the profile setter
+report false, so `createInput` fails with code 2 (the setter-false rule).
+**Needs:** the oracle's result for both inputs.
+**Pin:** `ruled_surface_direction_without_entity`.
+
+### CF-238 — Ruled-surface corner shapes
+Between consecutive strips whose rulings differ, a rounded corner that opens
+is a circular sector about the corner vertex in the corner plane, and a
+mitered corner, or any corner that closes, extends both strips to the meeting
+point of their offset lines. The 4 × 4 square with tangent strips of width 1
+gives area 16 + π rounded and 20 mitered.
+**Needs:** oracle areas and face counts for both corner types.
+**Pin:** `ruled_surface_corner_shapes`.
+
+### CF-239 — Scale unchanged-geometry threshold
+§22.1 item 14 brackets the transition from unchanged geometry between 10⁻⁶
+and 1.0001 × 10⁻⁶ "for this box". The model reads it as an absolute limit on
+the uniform factor: at or below 10⁻⁶ the transform is the identity and the
+feature stays healthy. Non-uniform factors have no limit.
+**Needs:** the same bracket on a box of another size, and on a non-uniform
+scale.
+**Pin:** `scale_unchanged_geometry_threshold`.
+
+### CF-240 — Non-uniform scale factor rules
+A non-uniform axis factor at or below zero fails `add` with code 3 (the
+uniform rule extended). The feature's `setToUniform` / `setToNonUniform`
+refuse a factor at or below zero with code 2 (the edit-failure code) and
+change nothing. A mode switch reuses the slot parameters of the target mode
+when the feature has them and frees the other mode's parameters.
+**Needs:** oracle results for a zero and a negative axis factor at `add` and
+through both setters, and the parameter list after a mode switch.
+**Pin:** `scale_non_uniform_factor_rules`.
+
+### CF-241 — Scale entity rules
+The API caller of the scale request was not identified. The modelled
+reading of §9.3: in a parametric design a mesh body, the root component or an
+occurrence fails `add` with code 3; sketches and T-Spline bodies count as
+resolving targets but carry no geometry at this layer, so no copy is scaled;
+the mapping of the point into an occurrence's space is not modelled.
+**Needs:** oracle results for each entity kind in each design kind.
+**Pin:** `scale_entity_rules`.
+
+### CF-242 — Revolve result is measured, not built
+The frozen B-Rep layer has no revolve operation. The compute gives the
+§22.1 observables — the swept volume and the side, start and end face counts
+— without building a topology. The volume is the angle times the first
+moment of the profile about the axis taken through the profile normal, which
+is exact for sweeps that do not cross themselves. The direct branch runs the
+same request and keeps no parameter.
+**Needs:** a revolve topology builder and oracle face/edge structure.
+**Pin:** `revolve_result_is_measured_not_built`.
+
+### CF-243 — Revolve stops beyond axial planes
+To-entity stops are settled for points, vertices and planes that contain the
+axis (the first half-plane reached in the turning direction; the direction
+hint picks the direction). A plane that does not contain the axis — the
+§22.1 two-sided stop fixture, disks at x = 2 on z = ±0.5 giving 3.18439529
+with the finite faces extended — and a body are not settled: the request
+fails with code 3. The persisted extend-face option has no documented
+meaning and is not modelled.
+**Needs:** the stop geometry for non-axial planes and bodies.
+**Pin:** `revolve_stops_beyond_axial_planes`.
+
+### CF-244 — Inclined-axis revolve angle
+§22.1 items 12/41 record the inclined axis at "angle input 1.57 radians", but
+the recorded volumes (8.82764254 unprojected, 9.86960440 projected) are
+exactly those of a quarter turn; 1.57 gives 8.8232 and 9.8646. The model
+sweeps the angle it is given.
+**Needs:** the exact angle input of the recorded run.
+**Pin:** `revolve_inclined_axis_recorded_angle`.
+
+### CF-245 — Operations a surface revolve allows
+"An operation not allowed for surfaces" (code 3) is not listed. The model
+allows NewBody and NewComponent for `isSolid = false` and refuses Join, Cut
+and Intersect.
+**Needs:** the oracle result of each operation on a surface revolve.
+**Pin:** `revolve_surface_operations`.
+
+### CF-246 — Two-sided full turns and the 360° flag tolerance
+Two-sided angles whose sum reaches 360° are modelled as a full turn (as
+one-sided 450° and symmetric 180° are), with the full-revolve flag clear.
+The exact-360° flag test reads the angle in degrees with a 10⁻⁹° tolerance
+for the radian round trip.
+**Needs:** the oracle geometry for two-sided sums of 360° and more, and the
+flag for 2π entered as a real.
+**Pin:** `revolve_two_sided_full_turn`.
+
+### CF-247 — Rib solid not built; health only
+The §22.1 rib fixtures stand on a shelled box and a union this layer does
+not settle, so the rib solid is not built. The compute evaluates the four
+parameters and records the health: a nonzero draft is an error with or
+without a pull direction (no draft reblend is available), a nonpositive
+thickness is an error, and a fillet radius alone is healthy.
+**Needs:** the rib body for the hollow-box fixture, and the draft health
+with a pull direction.
+**Pin:** `rib_health_without_the_solid`.
+
+### CF-248 — Stage of the rib chain check
+"Must form one connected chain" names no stage. The model checks it at `add`
+and in the feature's `curves` setter (code 3), not at `createInput` or in
+the input setter.
+**Needs:** the oracle stage and code for two disconnected curves.
+**Pin:** `rib_chain_check_stage`.
+
+### CF-249 — Rib direct branch
+The rib's direct branch follows the Web precedent: the four role parameters
+exist on a direct design and the thickness getter resolves, while the
+state-backed members read null.
+**Needs:** oracle reads of a rib in a direct design.
+**Pin:** `rib_direct_branch_parameters`.
+
+### CF-250 — Shell compute scope
+The compute settles convex planar bodies: the skin pushes every kept face out
+by the outside thickness, the cavity pulls every kept face in by the inside
+thickness, and removed faces stay in place on both. Inward rounded offsets
+equal sharp ones on a convex body; a rounded outward offset and non-convex
+or curved bodies fail the request with code 3.
+**Needs:** the oracle's shell of a non-convex body, a curved body and a
+rounded outward offset.
+**Pin:** `shell_compute_scope`.
+
+### CF-251 — Promoted and directly selected shell bodies
+A body promoted from a full face selection and a directly selected body reach
+the request in different lists; the code alone does not prove they give the
+same result. The model shells both the same way (the §22.1 body and
+all-six-face cases agreed on the box).
+**Needs:** a body where the two could differ (tangent chains, multiple
+lumps).
+**Pin:** `shell_promoted_equals_direct_body`.
+
+### CF-252 — Shell explicit zero side
+"Both set → two parameter values" and "only the nonzero parameter exists"
+(§22.1) disagree for a side set explicitly to zero. The model allocates a
+parameter for every side the input sets; the feature getter returns null for
+a side whose value is zero.
+**Needs:** the oracle's parameter list for (0.2, 0) given as two values.
+**Pin:** `shell_explicit_zero_side`.
+
+### CF-253 — Stage of the shell face-with-owner refusal
+"The call fails if a face and the body that owns it are both included" names
+no creation stage. The model stores the pair at `createInput` and fails `add`
+with code 3; the feature's `setInputEntities` reports false as specified.
+**Needs:** the oracle's `createInput` / `add` result for the pair.
+**Pin:** `shell_face_with_owner_at_add`.
+
+### CF-254 — Order of the shelled bodies
+The result lists the partly selected bodies (by body handle), then the
+promoted ones, then the directly selected ones — the order of the sorted
+request.
+**Needs:** the oracle's body order for a mixed selection.
+**Pin:** `shell_result_order`.
