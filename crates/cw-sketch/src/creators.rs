@@ -386,90 +386,189 @@ impl Sketch {
         Ok(chamfer)
     }
 
-    /// Resolves and validates the two chamfer input lines (both must be curves on this sketch).
+    /// Resolves and validates the two chamfer input lines (both must be lines of this
+    /// sketch, looked up by id).
     fn chamfer_inputs(
         &self,
         line_one: Option<EntityId>,
         line_two: Option<EntityId>,
-    ) -> Result<(SketchLine, SketchLine), SketchError> {
-        let get = |s: &Sketch, id: Option<EntityId>| -> Result<SketchLine, SketchError> {
-            match id {
-                None => Err(SketchError::InvalidParameter("firstLine")),
-                Some(id) => match s.entities.get(id) {
-                    Some(crate::entity::SketchEntity::Curve(c)) if c.kind == CurveKind::Line => {
-                        match &c.curve {
-                            CurveGeometry::Line(l) => Ok(*l),
-                            _ => Err(SketchError::InvalidParameter("firstLine")),
-                        }
+    ) -> Result<((EntityId, SketchLine), (EntityId, SketchLine)), SketchError> {
+        let get = |s: &Sketch,
+                   id: Option<EntityId>,
+                   name: &'static str|
+         -> Result<(EntityId, SketchLine), SketchError> {
+            let id = id.ok_or(SketchError::InvalidParameter(name))?;
+            match s.entity_by_id(id) {
+                Some(crate::entity::SketchEntity::Curve(c)) if c.kind == CurveKind::Line => {
+                    match &c.curve {
+                        CurveGeometry::Line(l) => Ok((id, *l)),
+                        _ => Err(SketchError::InvalidParameter(name)),
                     }
-                    _ => Err(SketchError::InvalidParameter("secondLine")),
-                },
+                }
+                _ => Err(SketchError::InvalidParameter(name)),
             }
         };
-        let l1 = get(self, line_one)?;
-        let l2 = get(self, line_two)?;
+        let l1 = get(self, line_one, "firstLine")?;
+        let l2 = get(self, line_two, "secondLine")?;
         Ok((l1, l2))
     }
 
-    /// The distance chamfer geometry: the line between the points at `distance_one` along line
-    /// one from the side point and `distance_two` along line two, on the chamfer's own side.
+    /// The distance chamfer (§8.2.4): the distances are measured from the lines'
+    /// intersection along each line, towards the side its hint point selects; both inputs
+    /// are trimmed to the chamfer's ends and the chamfer line shares the two end points.
+    /// Everything is planned before the sketch changes.
     fn chamfer_lines_distance(
         &mut self,
-        l1: SketchLine,
+        (id1, l1): (EntityId, SketchLine),
         side_one: Point3,
-        l2: SketchLine,
+        (id2, l2): (EntityId, SketchLine),
         side_two: Point3,
         distance_one: f64,
         distance_two: f64,
     ) -> Result<EntityId, SketchError> {
-        let d1 = (l1.end() - l1.start()).normalized();
-        let d2 = (l2.end() - l2.start()).normalized();
-        let p1 = line_offset_point(l1.start(), d1, side_one, distance_one);
-        let p2 = line_offset_point(l2.start(), d2, side_two, distance_two);
-        let chamfer = SketchLine::new(p1, p2);
-        let id = push(
-            self,
-            CurveKind::Line,
-            CurveGeometry::Line(chamfer),
-            Vec::new(),
-        );
-        Ok(id)
+        let corner = chamfer_corner(&l1, &l2)?;
+        let dir1 = kept_direction(&l1, corner, side_one);
+        let dir2 = kept_direction(&l2, corner, side_two);
+        let p1 = corner + dir1 * distance_one;
+        let p2 = corner + dir2 * distance_two;
+        self.commit_chamfer((id1, l1, dir1, p1), (id2, l2, dir2, p2), corner)
     }
 
-    /// The angle chamfer geometry: the point at `distance` along line one, and the point on line
-    /// two whose distance from that point makes the chamfer line run at `angle` to line one.
+    /// The angle chamfer (§8.2.4): `distance` is measured along the first line from the
+    /// intersection, towards its hint side, and the chamfer leaves that point at `angle` to
+    /// the first line, turning towards the second line's kept side. Trimming and point
+    /// sharing are as for the distance chamfer.
     fn chamfer_lines_angle(
         &mut self,
-        l1: SketchLine,
+        (id1, l1): (EntityId, SketchLine),
         side_one: Point3,
-        l2: SketchLine,
-        _side_two: Point3,
+        (id2, l2): (EntityId, SketchLine),
+        side_two: Point3,
         distance: f64,
         angle: f64,
     ) -> Result<EntityId, SketchError> {
-        let d1 = (l1.end() - l1.start()).normalized();
-        let d2 = (l2.end() - l2.start()).normalized();
-        let p1 = line_offset_point(l1.start(), d1, side_one, distance);
-        // The chamfer direction: line one's direction turned by `angle` towards line two's side.
-        // (Registered placeholder: the signed-turn selection that faces the chamfer's side is
-        // not resolved yet; the +perp turn is what the WIP computes.)
-        let dir = d1 * angle.cos() + in_plane_perp(d1, Vector3::Z) * angle.sin();
-        // The intersection of the chamfer line (through p1 with direction `dir`) with line two:
-        // solve p1 + t*dir = l2.start + s*d2.
-        let denom = dir.dot(in_plane_perp(d2, Vector3::Z));
+        let corner = chamfer_corner(&l1, &l2)?;
+        let dir1 = kept_direction(&l1, corner, side_one);
+        let dir2 = kept_direction(&l2, corner, side_two);
+        let p1 = corner + dir1 * distance;
+        // From p1 the chamfer turns away from the corner by `angle`, towards line two.
+        let back = -dir1;
+        let turn = if back.cross(dir2).z >= 0.0 { 1.0 } else { -1.0 };
+        let perp = in_plane_perp(back, Vector3::Z) * turn;
+        let dir = back * angle.cos() + perp * angle.sin();
+        // p1 + t·dir = corner + s·dir2.
+        let n2 = in_plane_perp(dir2, Vector3::Z);
+        let denom = dir.dot(n2);
         if denom.abs() < 1e-15 {
-            return Err(SketchError::InternalValidation("chamfer angle"));
+            return Err(SketchError::InvalidGeometry("chamfer_angle_range"));
         }
-        let t = (l2.start() - p1).dot(in_plane_perp(d2, Vector3::Z)) / denom;
+        let t = (corner - p1).dot(n2) / denom;
         let p2 = p1 + dir * t;
-        let chamfer = SketchLine::new(p1, p2);
-        let id = push(
+        if t <= GEOMETRY_TOL || (p2 - corner).dot(dir2) <= GEOMETRY_TOL {
+            return Err(SketchError::InvalidGeometry("chamfer_angle_range"));
+        }
+        self.commit_chamfer((id1, l1, dir1, p1), (id2, l2, dir2, p2), corner)
+    }
+
+    /// Trim both inputs to the chamfer ends and add the chamfer line sharing those points.
+    /// A chamfer end beyond the kept part of its line fails (`chamfer_distance_range`).
+    fn commit_chamfer(
+        &mut self,
+        (id1, l1, dir1, p1): (EntityId, SketchLine, Vector3, Point3),
+        (id2, l2, dir2, p2): (EntityId, SketchLine, Vector3, Point3),
+        corner: Point3,
+    ) -> Result<EntityId, SketchError> {
+        for (line, dir, p) in [(&l1, dir1, p1), (&l2, dir2, p2)] {
+            let reach = (line.start() - corner)
+                .dot(dir)
+                .max((line.end() - corner).dot(dir));
+            if (p - corner).dot(dir) >= reach - GEOMETRY_TOL {
+                return Err(SketchError::InvalidGeometry("chamfer_distance_range"));
+            }
+        }
+        let trim1 = self.plan_line_trim(id1, &l1, trimmed_end(&l1, corner, dir1), p1)?;
+        let trim2 = self.plan_line_trim(id2, &l2, trimmed_end(&l2, corner, dir2), p2)?;
+        let a = self.commit_line_trim(trim1);
+        let b = self.commit_line_trim(trim2);
+        Ok(push(
             self,
             CurveKind::Line,
-            CurveGeometry::Line(chamfer),
-            Vec::new(),
-        );
-        Ok(id)
+            CurveGeometry::Line(SketchLine::new(p1, p2)),
+            vec![a, b],
+        ))
+    }
+
+    /// Plan moving end `end` (0 = start, 1 = end) of the line `id` to `to`. The sketch point
+    /// at that end moves with it when no other curve uses it; otherwise the trimmed line gets
+    /// a fresh point there and the shared point stays with the other curves.
+    fn plan_line_trim(
+        &self,
+        id: EntityId,
+        line: &SketchLine,
+        end: usize,
+        to: Point3,
+    ) -> Result<LineTrim, SketchError> {
+        let Some(crate::entity::SketchEntity::Curve(curve)) = self.entity_by_id(id) else {
+            return Err(SketchError::InvalidParameter("firstLine"));
+        };
+        let old = if end == 0 { line.start() } else { line.end() };
+        let point = curve.point_refs.iter().copied().find(|r| {
+            matches!(self.entity_by_id(*r),
+                Some(crate::entity::SketchEntity::Point(p)) if p.point.distance_to(old) <= GEOMETRY_TOL)
+        });
+        let reuse = point.is_some_and(|r| {
+            let shared = self.iter().any(|e| {
+                matches!(e, crate::entity::SketchEntity::Curve(c)
+                    if c.id != id && c.point_refs.contains(&r))
+            });
+            let fixed = matches!(self.entity_by_id(r),
+                Some(crate::entity::SketchEntity::Point(p)) if p.is_fixed);
+            !shared && !fixed
+        });
+        let new_line = if end == 0 {
+            SketchLine::new(to, line.end())
+        } else {
+            SketchLine::new(line.start(), to)
+        };
+        Ok(LineTrim {
+            id,
+            new_line,
+            to,
+            point,
+            reuse,
+        })
+    }
+
+    /// Apply a planned trim; returns the sketch point now at the trimmed end.
+    fn commit_line_trim(&mut self, trim: LineTrim) -> EntityId {
+        let point = match (trim.point, trim.reuse) {
+            (Some(p), true) => {
+                if let Some(index) = self.entity_index(p)
+                    && let crate::entity::SketchEntity::Point(sp) = &mut self.entities[index]
+                {
+                    sp.point = trim.to;
+                }
+                p
+            }
+            _ => self.add_raw_point(trim.to),
+        };
+        if let Some(index) = self.entity_index(trim.id)
+            && let crate::entity::SketchEntity::Curve(c) = &mut self.entities[index]
+        {
+            c.curve = CurveGeometry::Line(trim.new_line);
+            match trim.point {
+                Some(old) if old != point => {
+                    for r in &mut c.point_refs {
+                        if *r == old {
+                            *r = point;
+                        }
+                    }
+                }
+                Some(_) => {}
+                None => c.point_refs.push(point),
+            }
+        }
+        point
     }
 
     /// §8.2.5 polygons. The scribed polygon takes a centre, an edge count, a starting angle, a
@@ -684,9 +783,11 @@ impl Sketch {
 
     /// §8.3 fillet: trims both inputs at the tangency points (the corner-side endpoint is
     /// replaced, the hint side kept), stores the tangent arc and records one Tangent
-    /// constraint per trimmed input (§22.1: the fillet adds two tangencies). Fusion trims
-    /// each input line to the tangency point and ties the fillet to each input with a
-    /// point-on-curve constraint; it adds no dimension. Line-line pairs only — other pairs
+    /// constraint per trimmed input (§22.1: the fillet adds two tangencies). It adds no
+    /// dimension. The trimmed ends keep their sketch points when no other curve uses them
+    /// (a point shared with another curve stays there and the input gets a fresh point),
+    /// and the arc shares the two tangency points; its centre gets a point of its own.
+    /// Everything is planned before the sketch changes. Line-line pairs only — other pairs
     /// are a registered simplification (`UNCERTAIN.md` item 17).
     pub fn add_fillet(
         &mut self,
@@ -716,123 +817,39 @@ impl Sketch {
             _ => return Err(SketchError::InvalidParameter("firstEntity")),
         };
         let (c1, c2) = (self.curve_at(id1)?, self.curve_at(id2)?);
-        let (arc, corner, t1, t2) = self.fillet_arc(&c1, side_one, &c2, side_two, radius)?;
+        let (arc, corner, t1, t2) = fillet_arc(&c1, side_one, &c2, side_two, radius)?;
+        let (CurveGeometry::Line(l1), CurveGeometry::Line(l2)) = (&c1.curve, &c2.curve) else {
+            return Err(SketchError::InvalidGeometry("fillet_failed"));
+        };
         // Trim each input at its tangency point: the corner-side endpoint is replaced and
         // the hint-side portion kept (§22.1 fixture: AB (1,1)→(4.8,1), BD (5,1.2)→(5,4)).
-        self.trim_curve_line_to(id1, corner, t1);
-        self.trim_curve_line_to(id2, corner, t2);
+        let trim1 = self.plan_line_trim(id1, l1, corner_end(l1, corner), t1)?;
+        let trim2 = self.plan_line_trim(id2, l2, corner_end(l2, corner), t2)?;
+        let p1 = self.commit_line_trim(trim1);
+        let p2 = self.commit_line_trim(trim2);
+        let centre = self.add_raw_point(arc.center());
+        let arc_id = push(self, CurveKind::Arc, CurveGeometry::Arc(arc), vec![centre, p1, p2]);
         // One tangency constraint per trimmed input. Fusion ties the fillet to each input
         // with a point-on-curve constraint and the result is recorded as two tangencies;
         // the crate models the pair at curve level.
         self.constraints
             .push(crate::constraints::GeometricConstraint::Tangent {
-                first: arc,
+                first: arc_id,
                 second: id1,
             });
         self.constraints
             .push(crate::constraints::GeometricConstraint::Tangent {
-                first: arc,
+                first: arc_id,
                 second: id2,
             });
-        Ok(arc)
+        Ok(arc_id)
     }
 
-    /// The curve geometry at `id` on this sketch.
+    /// The curve geometry at `id` on this sketch, looked up by id.
     fn curve_at(&self, id: EntityId) -> Result<crate::entity::SketchCurve, SketchError> {
-        match self.entities.get(id) {
+        match self.entity_by_id(id) {
             Some(crate::entity::SketchEntity::Curve(c)) => Ok(c.clone()),
             _ => Err(SketchError::InvalidParameter("firstEntity")),
-        }
-    }
-
-    /// The fillet arc: the arc of `radius` tangent to both input curves on the side points'
-    /// side (the arc invariant: stored CCW about its own normal). Returns the arc's id with
-    /// the inputs' corner (their intersection, the vertex the fillet cuts) and the two
-    /// tangency points, so the caller can trim the inputs and record the tangency
-    /// constraints.
-    fn fillet_arc(
-        &mut self,
-        c1: &crate::entity::SketchCurve,
-        side_one: Point3,
-        c2: &crate::entity::SketchCurve,
-        side_two: Point3,
-        radius: f64,
-    ) -> Result<(EntityId, Point3, Point3, Point3), SketchError> {
-        let (l1, l2) = match (&c1.curve, &c2.curve) {
-            (CurveGeometry::Line(l1), CurveGeometry::Line(l2)) => (*l1, *l2),
-            _ => return Err(SketchError::InvalidGeometry("fillet_failed")),
-        };
-        // The corner: the two inputs' intersection — the vertex the fillet cuts (the
-        // same corner Fusion trims to). Parallel inputs fail here as they fail below via
-        // the offset lines.
-        let corner = match line_intersection(
-            l1.start(),
-            l1.end() - l1.start(),
-            l2.start(),
-            l2.end() - l2.start(),
-        ) {
-            Some(p) => p,
-            None => return Err(SketchError::InvalidGeometry("fillet_failed")),
-        };
-        // The two offset lines (each at `radius` from its input, on the side point's side) and
-        // their intersection is the arc centre.
-        let d1 = (l1.end() - l1.start()).normalized();
-        let d2 = (l2.end() - l2.start()).normalized();
-        let n1 = in_plane_perp(d1, Vector3::Z);
-        let n2 = in_plane_perp(d2, Vector3::Z);
-        let side1 = if (side_one - l1.start()).dot(n1) >= 0.0 {
-            n1
-        } else {
-            -n1
-        };
-        let side2 = if (side_two - l2.start()).dot(n2) >= 0.0 {
-            n2
-        } else {
-            -n2
-        };
-        let o1_start = l1.start() + side1 * radius;
-        let o1_end = l1.end() + side1 * radius;
-        let o2_start = l2.start() + side2 * radius;
-        let o2_end = l2.end() + side2 * radius;
-        let centre =
-            match line_intersection(o1_start, o1_end - o1_start, o2_start, o2_end - o2_start) {
-                Some(p) => p,
-                None => return Err(SketchError::InvalidGeometry("fillet_failed")),
-            };
-        // The tangency points are the feet of the perpendiculars from the centre onto the
-        // inputs.
-        let t1 = foot_of_perpendicular(l1.start(), d1, centre);
-        let t2 = foot_of_perpendicular(l2.start(), d2, centre);
-        // The arc: centre, normal, reference vector, radius, start angle, end angle.
-        let start_angle = angle_of(centre, Vector3::X, t1);
-        let end_angle = angle_of(centre, Vector3::X, t2);
-        let normal = Vector3::Z;
-        let reference = Vector3::X;
-        match Arc3D::create_by_center(centre, normal, reference, radius, start_angle, end_angle) {
-            Ok(arc) => Ok((
-                push(self, CurveKind::Arc, CurveGeometry::Arc(arc), Vec::new()),
-                corner,
-                t1,
-                t2,
-            )),
-            Err(_) => Err(SketchError::InvalidGeometry("fillet_failed")),
-        }
-    }
-
-    /// Trims (or extends) the line at `id` to the tangency point `trim`: the endpoint nearer
-    /// the corner `corner` is replaced by `trim` and the far endpoint is kept, cutting away
-    /// the corner-side stub and keeping the hint side (§22.1: fillet AB,BD hints A,D r=0.2
-    /// gives AB (1,1)→(4.8,1) and BD (5,1.2)→(5,4)).
-    fn trim_curve_line_to(&mut self, id: EntityId, corner: Point3, trim: Point3) {
-        if let Some(crate::entity::SketchEntity::Curve(c)) = self.entities.get_mut(id)
-            && let CurveGeometry::Line(l) = &mut c.curve
-        {
-            let kept = if l.start().distance_to(corner) <= l.end().distance_to(corner) {
-                SketchLine::new(trim, l.end())
-            } else {
-                SketchLine::new(l.start(), trim)
-            };
-            *l = kept;
         }
     }
 
@@ -1570,15 +1587,123 @@ fn curve_endpoints(c: &crate::entity::SketchCurve) -> Vec<Point3> {
     }
 }
 
-/// The offset point on a line at `distance` from its start, on the `side`'s side.
-fn line_offset_point(start: Point3, dir: Vector3, side: Point3, distance: f64) -> Point3 {
-    let n = in_plane_perp(dir, Vector3::Z);
-    let sign = if (side - start).dot(n) >= 0.0 {
-        1.0
+/// A planned line trim: the line's new geometry, the trimmed end's new position, the sketch
+/// point at that end (if the line references one) and whether that point can move with it.
+struct LineTrim {
+    id: EntityId,
+    new_line: SketchLine,
+    to: Point3,
+    point: Option<EntityId>,
+    reuse: bool,
+}
+
+/// The corner two chamfer lines cut: their intersection. Parallel or zero-length lines have
+/// none (`chamfer_distance_range`, the crate's key for an unusable chamfer corner).
+fn chamfer_corner(l1: &SketchLine, l2: &SketchLine) -> Result<Point3, SketchError> {
+    if l1.is_zero_length() || l2.is_zero_length() {
+        return Err(SketchError::InvalidGeometry("chamfer_distance_range"));
+    }
+    line_intersection(l1.start(), l1.direction(), l2.start(), l2.direction())
+        .ok_or(SketchError::InvalidGeometry("chamfer_distance_range"))
+}
+
+/// The unit direction from the corner along `line` towards the part that is kept: the side
+/// of the hint point, or — when the hint lies at the corner — the side of the endpoint
+/// farther from the corner.
+fn kept_direction(line: &SketchLine, corner: Point3, hint: Point3) -> Vector3 {
+    let d = line.direction().normalized();
+    let along = (hint - corner).dot(d);
+    let along = if along.abs() > GEOMETRY_TOL {
+        along
     } else {
-        -1.0
+        let s = (line.start() - corner).dot(d);
+        let e = (line.end() - corner).dot(d);
+        if s.abs() >= e.abs() { s } else { e }
     };
-    start + dir * distance + n * (sign * 0.0)
+    if along >= 0.0 { d } else { -d }
+}
+
+/// Which end of `line` the trim replaces: the one lying least far along the kept direction
+/// from the corner (0 = start, 1 = end).
+fn trimmed_end(line: &SketchLine, corner: Point3, kept: Vector3) -> usize {
+    if (line.start() - corner).dot(kept) <= (line.end() - corner).dot(kept) {
+        0
+    } else {
+        1
+    }
+}
+
+/// The end of `line` nearer the corner (0 = start, 1 = end).
+fn corner_end(line: &SketchLine, corner: Point3) -> usize {
+    if line.start().distance_to(corner) <= line.end().distance_to(corner) {
+        0
+    } else {
+        1
+    }
+}
+
+/// The fillet arc: the arc of `radius` tangent to both input lines on the side points'
+/// side (the arc invariant: stored CCW about its own normal). Returns the arc with the
+/// inputs' corner (their intersection, the vertex the fillet cuts) and the two tangency
+/// points, so the caller can trim the inputs and record the tangency constraints.
+fn fillet_arc(
+    c1: &crate::entity::SketchCurve,
+    side_one: Point3,
+    c2: &crate::entity::SketchCurve,
+    side_two: Point3,
+    radius: f64,
+) -> Result<(Arc3D, Point3, Point3, Point3), SketchError> {
+    let (l1, l2) = match (&c1.curve, &c2.curve) {
+        (CurveGeometry::Line(l1), CurveGeometry::Line(l2)) => (*l1, *l2),
+        _ => return Err(SketchError::InvalidGeometry("fillet_failed")),
+    };
+    // The corner: the two inputs' intersection — the vertex the fillet cuts. Parallel
+    // inputs fail here as they fail below via the offset lines.
+    let corner = line_intersection(
+        l1.start(),
+        l1.end() - l1.start(),
+        l2.start(),
+        l2.end() - l2.start(),
+    )
+    .ok_or(SketchError::InvalidGeometry("fillet_failed"))?;
+    // The two offset lines (each at `radius` from its input, on the side point's side) and
+    // their intersection is the arc centre.
+    let d1 = (l1.end() - l1.start()).normalized();
+    let d2 = (l2.end() - l2.start()).normalized();
+    let n1 = in_plane_perp(d1, Vector3::Z);
+    let n2 = in_plane_perp(d2, Vector3::Z);
+    let side1 = if (side_one - l1.start()).dot(n1) >= 0.0 {
+        n1
+    } else {
+        -n1
+    };
+    let side2 = if (side_two - l2.start()).dot(n2) >= 0.0 {
+        n2
+    } else {
+        -n2
+    };
+    let o1_start = l1.start() + side1 * radius;
+    let o1_end = l1.end() + side1 * radius;
+    let o2_start = l2.start() + side2 * radius;
+    let o2_end = l2.end() + side2 * radius;
+    let centre = line_intersection(o1_start, o1_end - o1_start, o2_start, o2_end - o2_start)
+        .ok_or(SketchError::InvalidGeometry("fillet_failed"))?;
+    // The tangency points are the feet of the perpendiculars from the centre onto the
+    // inputs.
+    let t1 = foot_of_perpendicular(l1.start(), d1, centre);
+    let t2 = foot_of_perpendicular(l2.start(), d2, centre);
+    let start_angle = angle_of(centre, Vector3::X, t1);
+    let end_angle = angle_of(centre, Vector3::X, t2);
+    let arc = Arc3D::create_by_center(
+        centre,
+        Vector3::Z,
+        Vector3::X,
+        radius,
+        start_angle,
+        end_angle,
+    )
+    .map_err(|_| SketchError::InvalidGeometry("fillet_failed"))?;
+    Ok((arc, corner, t1, t2))
 }
 
 /// The intersection of the two 3D lines (in-plane), or None when they are parallel.
