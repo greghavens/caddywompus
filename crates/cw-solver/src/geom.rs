@@ -1,0 +1,670 @@
+//! The 2D geometry the constraints act on, stored in the frame of the body that carries it.
+//!
+//! Every kind is body-local data: a constraint holds its own copy of the geometry it
+//! constrains and evaluates it in global coordinates through the body pose. Lines are
+//! infinite (a point and a unit direction); circles carry a reference axis (the zero-angle
+//! direction of the parametric point-on-circle constraint); ellipses carry unit major and
+//! minor directions and two radii; B-splines are a degree, a knot vector, control points
+//! and optional weights; polylines are vertices with a normalised arc-length parameter per
+//! vertex; host-evaluated curves are supplied by the caller through [`HostCurve`].
+
+use crate::real::Real;
+
+/// Knot comparisons of the B-spline span search use this tolerance.
+pub const KNOT_TOL: f64 = 1e-10;
+
+/// A curve whose parameter range reaches this bound counts as unbounded.
+pub const UNBOUNDED: f64 = 999_999_999.0;
+
+/// A 2D vector over a [`Real`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct V2<R> {
+    pub x: R,
+    pub y: R,
+}
+
+impl<R: Real> V2<R> {
+    #[must_use]
+    pub fn new(x: R, y: R) -> Self {
+        Self { x, y }
+    }
+    #[must_use]
+    pub fn c(x: f64, y: f64) -> Self {
+        Self {
+            x: R::c(x),
+            y: R::c(y),
+        }
+    }
+    #[must_use]
+    pub fn add(self, o: Self) -> Self {
+        Self::new(self.x + o.x, self.y + o.y)
+    }
+    #[must_use]
+    pub fn sub(self, o: Self) -> Self {
+        Self::new(self.x - o.x, self.y - o.y)
+    }
+    #[must_use]
+    pub fn scale(self, k: R) -> Self {
+        Self::new(self.x * k, self.y * k)
+    }
+    #[must_use]
+    pub fn dot(self, o: Self) -> R {
+        self.x * o.x + self.y * o.y
+    }
+    /// The z component of the cross product.
+    #[must_use]
+    pub fn cross(self, o: Self) -> R {
+        self.x * o.y - self.y * o.x
+    }
+    #[must_use]
+    pub fn len(self) -> R {
+        self.x.hypot(self.y)
+    }
+    /// The vector turned +90°.
+    #[must_use]
+    pub fn perp(self) -> Self {
+        Self::new(-self.y, self.x)
+    }
+    /// The unit vector (a zero vector stays zero).
+    #[must_use]
+    pub fn unit(self) -> Self {
+        let l = self.len();
+        if l.v() == 0.0 {
+            self
+        } else {
+            Self::new(self.x / l, self.y / l)
+        }
+    }
+    /// The plain values.
+    #[must_use]
+    pub fn val(self) -> V2<f64> {
+        V2::new(self.x.v(), self.y.v())
+    }
+}
+
+impl V2<f64> {
+    /// Lifts plain values into any [`Real`].
+    #[must_use]
+    pub fn lift<R: Real>(self) -> V2<R> {
+        V2::c(self.x, self.y)
+    }
+}
+
+/// An ellipse in its body frame: `E(t) = C + a·cos t·U + b·sin t·V`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ellipse {
+    pub center: V2<f64>,
+    /// Unit major direction.
+    pub major: V2<f64>,
+    /// Unit minor direction.
+    pub minor: V2<f64>,
+    pub a: f64,
+    pub b: f64,
+}
+
+impl Ellipse {
+    /// The short form: the minor direction is the major direction turned +90°.
+    #[must_use]
+    pub fn new(center: V2<f64>, major: V2<f64>, a: f64, b: f64) -> Self {
+        let major = major.unit();
+        Self {
+            center,
+            major,
+            minor: major.perp(),
+            a,
+            b,
+        }
+    }
+}
+
+/// A B-spline (optionally rational) curve in its body frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BSpline {
+    pub degree: usize,
+    pub knots: Vec<f64>,
+    pub points: Vec<V2<f64>>,
+    /// One weight per control point, or empty for a polynomial curve.
+    pub weights: Vec<f64>,
+    pub periodic: bool,
+}
+
+impl BSpline {
+    /// The parameter range `[knot[p], knot[m − 1 − p]]`.
+    #[must_use]
+    pub fn range(&self) -> (f64, f64) {
+        let p = self.degree;
+        let m = self.knots.len();
+        (self.knots[p], self.knots[m - 1 - p])
+    }
+
+    /// Whether the curve is rational: one weight per control point and some weight differs
+    /// from 1 by at least 1e-12.
+    #[must_use]
+    pub fn is_rational(&self) -> bool {
+        self.weights.len() == self.points.len()
+            && self.weights.iter().any(|w| (w - 1.0).abs() >= 1e-12)
+    }
+
+    /// The knot span holding `t`: the index `k` with `knot[k] <= t < knot[k+1]`, searched
+    /// within `[p, n − 1]` (n control points) with the knot tolerance; a parameter at or
+    /// beyond either end of the range snaps to the end span.
+    #[must_use]
+    pub fn span(&self, t: f64) -> usize {
+        let p = self.degree;
+        let n = self.points.len();
+        let last = n - 1;
+        if t >= self.knots[last + 1] - KNOT_TOL {
+            return last;
+        }
+        if t <= self.knots[p] + KNOT_TOL {
+            return p;
+        }
+        let mut k = p;
+        while k < last && t >= self.knots[k + 1] - KNOT_TOL {
+            k += 1;
+        }
+        k
+    }
+
+    /// The point and its first two derivatives at `t`. The evaluator never clamps: a
+    /// parameter outside the range evaluates the polynomial of the end span. A rational
+    /// weight sum smaller than `lin_tol` in size is taken as one.
+    #[must_use]
+    pub fn eval<R: Real>(&self, t: R, lin_tol: f64) -> [V2<R>; 3] {
+        let p = self.degree;
+        let k = self.span(t.v());
+        let ders = basis_ders(&self.knots, p, k, t);
+        let rational = self.is_rational();
+        let mut a = [V2::<R>::c(0.0, 0.0); 3];
+        let mut w = [R::c(0.0); 3];
+        for (j, der) in ders.iter().enumerate() {
+            let i = k - p + j;
+            let wi = if rational { self.weights[i] } else { 1.0 };
+            let pt = self.points[i];
+            for d in 0..3 {
+                let f = der[d] * wi;
+                a[d] = a[d].add(V2::new(f * pt.x, f * pt.y));
+                w[d] = w[d] + f;
+            }
+        }
+        if !rational {
+            return a;
+        }
+        let mut w0 = w[0];
+        if w0.v().abs() < lin_tol {
+            w0 = R::c(1.0);
+        }
+        let c = a[0].scale(R::c(1.0) / w0);
+        let c1 = a[1].scale(w0).sub(a[0].scale(w[1])).scale(R::c(1.0) / (w0 * w0));
+        let c2 = a[2]
+            .scale(w0 * w0)
+            .sub(a[1].scale(w0 * w[1] * 2.0))
+            .sub(a[0].scale(w0 * w[2]))
+            .add(a[0].scale(w[1] * w[1] * 2.0))
+            .scale(R::c(1.0) / (w0 * w0 * w0));
+        [c, c1, c2]
+    }
+}
+
+/// The non-zero basis functions of span `k` and their first two derivatives at `t`:
+/// `out[j][d]` is the `d`-th derivative of basis function `k − p + j`.
+fn basis_ders<R: Real>(knots: &[f64], p: usize, k: usize, t: R) -> Vec<[R; 3]> {
+    // Triangular table of basis functions of every degree up to p, with the knot
+    // differences kept for the derivatives.
+    let mut ndu = vec![vec![R::c(0.0); p + 1]; p + 1];
+    let mut left = vec![R::c(0.0); p + 1];
+    let mut right = vec![R::c(0.0); p + 1];
+    ndu[0][0] = R::c(1.0);
+    for j in 1..=p {
+        left[j] = t - knots[k + 1 - j];
+        right[j] = R::c(knots[k + j]) - t;
+        let mut saved = R::c(0.0);
+        for r in 0..j {
+            ndu[j][r] = right[r + 1] + left[j - r];
+            let temp = ndu[r][j - 1] / ndu[j][r];
+            ndu[r][j] = saved + right[r + 1] * temp;
+            saved = left[j - r] * temp;
+        }
+        ndu[j][j] = saved;
+    }
+    let mut out = vec![[R::c(0.0); 3]; p + 1];
+    for (j, o) in out.iter_mut().enumerate() {
+        o[0] = ndu[j][p];
+    }
+    let nd = p.min(2);
+    for r in 0..=p {
+        let mut s1 = 0usize;
+        let mut s2 = 1usize;
+        let mut a = [vec![R::c(0.0); p + 1], vec![R::c(0.0); p + 1]];
+        a[0][0] = R::c(1.0);
+        for kk in 1..=nd {
+            let mut d = R::c(0.0);
+            let rk = r as isize - kk as isize;
+            let pk = p - kk;
+            if r >= kk {
+                a[s2][0] = a[s1][0] / ndu[pk + 1][rk as usize];
+                d = a[s2][0] * ndu[rk as usize][pk];
+            }
+            let j1 = if rk >= -1 { 1 } else { (-rk) as usize };
+            let j2 = if r as isize - 1 <= pk as isize {
+                kk - 1
+            } else {
+                p - r
+            };
+            for j in j1..=j2 {
+                let idx = (rk + j as isize) as usize;
+                a[s2][j] = (a[s1][j] - a[s1][j - 1]) / ndu[pk + 1][idx];
+                d = d + a[s2][j] * ndu[idx][pk];
+            }
+            if r <= pk {
+                a[s2][kk] = -a[s1][kk - 1] / ndu[pk + 1][r];
+                d = d + a[s2][kk] * ndu[r][pk];
+            }
+            out[r][kk] = d;
+            std::mem::swap(&mut s1, &mut s2);
+        }
+    }
+    let mut f = p as f64;
+    for kk in 1..=nd {
+        for o in out.iter_mut() {
+            o[kk] = o[kk] * f;
+        }
+        f *= (p - kk) as f64;
+    }
+    out
+}
+
+/// A polyline in its body frame: vertices, one normalised arc-length parameter per vertex,
+/// and whether it is closed (an implicit closing segment back to the first vertex).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Polyline {
+    pub vertices: Vec<V2<f64>>,
+    /// The parameter of each vertex (and, when closed, a final 1 for the closing vertex).
+    pub params: Vec<f64>,
+    pub closed: bool,
+}
+
+impl Polyline {
+    /// Builds the polyline and its parameters: the cumulative length to each vertex over the
+    /// total length (closing segment included when closed), left unnormalised when the total
+    /// length is at most 1e-9.
+    #[must_use]
+    pub fn new(vertices: Vec<V2<f64>>, closed: bool) -> Self {
+        let mut params = Vec::with_capacity(vertices.len() + 1);
+        if !vertices.is_empty() {
+            params.push(0.0);
+        }
+        let mut acc = 0.0;
+        for w in vertices.windows(2) {
+            acc += w[1].sub(w[0]).len();
+            params.push(acc);
+        }
+        if closed && vertices.len() > 1 {
+            acc += vertices[0].sub(vertices[vertices.len() - 1]).len();
+            params.push(acc);
+        }
+        if acc > 1e-9 {
+            params.iter_mut().for_each(|p| *p /= acc);
+        }
+        Self {
+            vertices,
+            params,
+            closed,
+        }
+    }
+
+    /// Whether the polyline is empty: open with fewer than 2 vertices, or closed with
+    /// fewer than 3.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.vertices.len() < if self.closed { 3 } else { 2 }
+    }
+
+    /// The segment endpoints in parameter order (the closing segment last when closed).
+    fn segment(&self, i: usize) -> (V2<f64>, V2<f64>) {
+        let n = self.vertices.len();
+        (self.vertices[i], self.vertices[(i + 1) % n])
+    }
+
+    fn segment_count(&self) -> usize {
+        self.params.len().saturating_sub(1)
+    }
+
+    /// The point at parameter `t`. Open: below 0 is the first vertex, above 1 the last.
+    /// Closed: above 1 drops the whole turns (`t − trunc(t)`), below 0 is mirrored
+    /// (`trunc(t) − t`). The segment is the first one with `t_i <= t <= t_{i+1}`, so a
+    /// shared vertex belongs to the lower segment; the point blends its ends linearly.
+    #[must_use]
+    pub fn point_at<R: Real>(&self, t: R) -> V2<R> {
+        let mut t = t;
+        if self.closed {
+            if t.v() > 1.0 {
+                t = t - t.v().trunc();
+            } else if t.v() < 0.0 {
+                t = R::c(t.v().trunc()) - t;
+            }
+        } else if t.v() < 0.0 {
+            return self.vertices[0].lift();
+        } else if t.v() > 1.0 {
+            return self.vertices[self.vertices.len() - 1].lift();
+        }
+        for i in 0..self.segment_count() {
+            let (t0, t1) = (self.params[i], self.params[i + 1]);
+            if t0 <= t.v() && t.v() <= t1 {
+                let (p0, p1) = self.segment(i);
+                let span = t1 - t0;
+                if span == 0.0 {
+                    return p0.lift();
+                }
+                let u = (t - t0) / span;
+                return p0.lift().add(p1.sub(p0).lift().scale(u));
+            }
+        }
+        self.vertices[self.vertices.len() - 1].lift()
+    }
+
+    /// The parameter of the closest point to `q`: the vertices first (best distance
+    /// starting at 1e5, strictly smaller wins), then the segment interiors (foot strictly
+    /// inside the segment). Never extrapolates past an end.
+    #[must_use]
+    pub fn closest_param(&self, q: V2<f64>) -> f64 {
+        let mut best = 1e5;
+        let mut best_t = 0.0;
+        let nv = if self.closed {
+            self.vertices.len()
+        } else {
+            self.vertices.len().min(self.params.len())
+        };
+        for i in 0..nv {
+            let d = q.sub(self.vertices[i]).len();
+            if d < best {
+                best = d;
+                best_t = self.params[i];
+            }
+        }
+        for i in 0..self.segment_count() {
+            let (p0, p1) = self.segment(i);
+            let e = p1.sub(p0);
+            let ll = e.dot(e);
+            if ll == 0.0 {
+                continue;
+            }
+            let u = q.sub(p0).dot(e) / ll;
+            if u > 0.0 && u < 1.0 {
+                let foot = p0.add(e.scale(u));
+                let d = q.sub(foot).len();
+                if d < best {
+                    best = d;
+                    best_t = (1.0 - u) * self.params[i] + u * self.params[i + 1];
+                }
+            }
+        }
+        best_t
+    }
+}
+
+/// A curve the caller evaluates (a host-evaluated curve). Values are in the body frame of
+/// the body that carries the curve.
+pub trait HostCurve: std::fmt::Debug {
+    /// The point and its first two derivatives at `t` (no clamping).
+    fn eval(&self, t: f64) -> [V2<f64>; 3];
+    /// The parameter range `(lo, hi)`; an unbounded end reports [`UNBOUNDED`].
+    fn range(&self) -> (f64, f64);
+    /// The parameter of the point of the curve closest to `q`. The default is the built-in
+    /// search ([`builtin_closest_param`]); a host normally supplies its own.
+    fn closest_param(&self, q: V2<f64>, start: f64) -> f64 {
+        builtin_closest_param(self, q, start)
+    }
+    /// A clone behind a box (constraints hold their own copy of the curve).
+    fn box_clone(&self) -> Box<dyn HostCurve>;
+
+    /// Whether the curve is closed: its two ends lie within 1e-9 of each other.
+    fn is_closed(&self) -> bool {
+        let (lo, hi) = self.range();
+        self.eval(lo)[0].sub(self.eval(hi)[0]).len() < 1e-9
+    }
+}
+
+impl Clone for Box<dyn HostCurve> {
+    fn clone(&self) -> Self {
+        self.box_clone()
+    }
+}
+
+impl PartialEq for Box<dyn HostCurve> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(
+            std::ptr::from_ref(&**self).cast::<u8>(),
+            std::ptr::from_ref(&**other).cast::<u8>(),
+        )
+    }
+}
+
+/// The built-in closest-point search on a host curve. With both range ends bounded, the
+/// start is the best of 20 samples at `lo + i·(hi − lo)/19` (a tie goes to the later
+/// sample); otherwise it is `start`. Newton on `g = (P − q)·P'` with slope
+/// `(P − q)·P'' + |P'|²` then takes at most 20 accepted steps, stopping when the slope is
+/// below 1e-9 in size or the step below 1e-9; a trial is accepted only when `|g|` strictly
+/// drops, halving the step up to 10 times. No wrap, no clamp; on failure the last
+/// accepted parameter is returned.
+pub fn builtin_closest_param<C: HostCurve + ?Sized>(c: &C, q: V2<f64>, start: f64) -> f64 {
+    let (lo, hi) = c.range();
+    let mut t = start;
+    if lo.abs() < UNBOUNDED && hi.abs() < UNBOUNDED {
+        let mut best = f64::INFINITY;
+        for i in 0..20 {
+            let s = lo + f64::from(i) * (hi - lo) / 19.0;
+            let d = c.eval(s)[0].sub(q).len();
+            if d <= best {
+                best = d;
+                t = s;
+            }
+        }
+    }
+    let g_at = |t: f64| {
+        let [p, d1, d2] = c.eval(t);
+        let r = p.sub(q);
+        (r.dot(d1), r.dot(d2) + d1.dot(d1))
+    };
+    let (mut g, mut slope) = g_at(t);
+    for _ in 0..20 {
+        if slope.abs() < 1e-9 {
+            break;
+        }
+        let mut dt = -g / slope;
+        if dt.abs() < 1e-9 {
+            break;
+        }
+        let mut accepted = false;
+        for _ in 0..=10 {
+            let (g_new, s_new) = g_at(t + dt);
+            if g_new.abs() < g.abs() {
+                t += dt;
+                g = g_new;
+                slope = s_new;
+                accepted = true;
+                break;
+            }
+            dt *= 0.5;
+        }
+        if !accepted {
+            break;
+        }
+    }
+    t
+}
+
+/// Wraps a host-curve parameter after a Newton step: on a closed curve whose period
+/// `hi − lo` is at least `lin_tol`, a parameter below `lo` moves up by whole periods
+/// (`trunc((lo − t)/p)` of them, then one more if still below) and one above `hi` down
+/// likewise; on an open curve the parameter is left alone.
+#[must_use]
+pub fn wrap_host_param(t: f64, lo: f64, hi: f64, closed: bool, lin_tol: f64) -> f64 {
+    let p = hi - lo;
+    if !closed || p < lin_tol {
+        return t;
+    }
+    let mut t = t;
+    if t < lo {
+        t += ((lo - t) / p).trunc() * p;
+        if t < lo {
+            t += p;
+        }
+    } else if t > hi {
+        t -= ((t - hi) / p).trunc() * p;
+        if t > hi {
+            t -= p;
+        }
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::real::Dual;
+    use std::f64::consts::PI;
+
+    fn v(x: f64, y: f64) -> V2<f64> {
+        V2::new(x, y)
+    }
+
+    #[test]
+    fn polyline_parameters_are_normalised_arc_length() {
+        let p = Polyline::new(vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0)], false);
+        assert_eq!(p.params, vec![0.0, 0.5, 1.0]);
+        assert!((p.closest_param(v(4.0, 3.0)) - 0.2).abs() < 1e-15);
+        // Past the end the closest point snaps to a vertex: (10, 0) at 0.5.
+        assert_eq!(p.closest_param(v(15.0, -2.0)), 0.5);
+        let sq = Polyline::new(
+            vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0)],
+            true,
+        );
+        assert_eq!(sq.params, vec![0.0, 0.25, 0.5, 0.75, 1.0]);
+        assert!((sq.closest_param(v(-1.0, 5.0)) - 0.875).abs() < 1e-15);
+    }
+
+    #[test]
+    fn polyline_evaluation_ends_and_mirror() {
+        let p = Polyline::new(vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0)], false);
+        assert_eq!(p.point_at(-0.5), v(0.0, 0.0));
+        assert_eq!(p.point_at(1.5), v(10.0, 10.0));
+        assert_eq!(p.point_at(0.25), v(5.0, 0.0));
+        let sq = Polyline::new(
+            vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0)],
+            true,
+        );
+        // Closed: -0.3 mirrors to 0.3, 1.25 drops the whole turn to 0.25.
+        assert_eq!(sq.point_at(-0.3), sq.point_at(0.3));
+        assert_eq!(sq.point_at(1.25), v(10.0, 0.0));
+        // The closing segment: 0.875 is halfway from (0, 10) back to (0, 0).
+        assert_eq!(sq.point_at(0.875), v(0.0, 5.0));
+        assert!(Polyline::new(vec![v(0.0, 0.0), v(1.0, 0.0)], true).is_empty());
+        assert!(!Polyline::new(vec![v(0.0, 0.0), v(1.0, 0.0)], false).is_empty());
+    }
+
+    fn quad() -> BSpline {
+        BSpline {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            points: vec![v(0.0, 0.0), v(1.0, 2.0), v(2.0, 0.0)],
+            weights: Vec::new(),
+            periodic: false,
+        }
+    }
+
+    #[test]
+    fn bspline_evaluates_points_and_derivatives() {
+        let c = quad();
+        assert_eq!(c.range(), (0.0, 1.0));
+        let [p, d1, d2] = c.eval(0.5, 1e-5);
+        assert!((p.x - 1.0).abs() < 1e-15 && (p.y - 1.0).abs() < 1e-15);
+        // Bezier: C' = 2[(P1 − P0)(1 − t) + (P2 − P1)t], C'' = 2(P2 − 2P1 + P0).
+        assert!((d1.x - 2.0).abs() < 1e-14 && d1.y.abs() < 1e-14);
+        assert!(d2.x.abs() < 1e-14 && (d2.y + 8.0).abs() < 1e-14);
+        // Outside the range the end-span polynomial continues: t = 1.5.
+        let [p, ..] = c.eval(1.5, 1e-5);
+        assert!((p.x - 3.0).abs() < 1e-14 && (p.y + 3.0).abs() < 1e-14);
+        // The dual evaluation differentiates through the basis functions.
+        let [pd, ..] = c.eval(Dual::var(0.25), 1e-5);
+        let [_, d1, _] = c.eval(0.25, 1e-5);
+        assert!((pd.x.d - d1.x).abs() < 1e-14 && (pd.y.d - d1.y).abs() < 1e-14);
+    }
+
+    #[test]
+    fn rational_bspline_quarter_circle() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let c = BSpline {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            points: vec![v(1.0, 0.0), v(1.0, 1.0), v(0.0, 1.0)],
+            weights: vec![1.0, w, 1.0],
+            periodic: false,
+        };
+        assert!(c.is_rational());
+        for t in [0.0, 0.2, 0.5, 0.9, 1.0] {
+            let [p, d1, d2] = c.eval(t, 1e-5);
+            assert!((p.len() - 1.0).abs() < 1e-14, "t {t}");
+            // The tangent is perpendicular to the radius.
+            assert!(p.dot(d1).abs() < 1e-13, "t {t}");
+            // Second derivative by differentiating the first.
+            let [_, d1p, _] = c.eval(t + 1e-6, 1e-5);
+            let [_, d1m, _] = c.eval(t - 1e-6, 1e-5);
+            assert!(((d1p.x - d1m.x) / 2e-6 - d2.x).abs() < 1e-5, "t {t}");
+        }
+    }
+
+    #[test]
+    fn bspline_span_snaps_to_the_ends() {
+        let c = BSpline {
+            degree: 1,
+            knots: vec![0.0, 0.0, 0.5, 1.0, 1.0],
+            points: vec![v(0.0, 0.0), v(1.0, 0.0), v(1.0, 1.0)],
+            weights: Vec::new(),
+            periodic: false,
+        };
+        assert_eq!(c.span(-1.0), 1);
+        assert_eq!(c.span(0.25), 1);
+        assert_eq!(c.span(0.5), 2);
+        assert_eq!(c.span(0.5 - 1e-11), 2);
+        assert_eq!(c.span(1.0), 2);
+        assert_eq!(c.span(7.0), 2);
+    }
+
+    #[derive(Debug, Clone)]
+    struct UnitCircle;
+
+    impl HostCurve for UnitCircle {
+        fn eval(&self, t: f64) -> [V2<f64>; 3] {
+            [
+                v(t.cos(), t.sin()),
+                v(-t.sin(), t.cos()),
+                v(-t.cos(), -t.sin()),
+            ]
+        }
+        fn range(&self) -> (f64, f64) {
+            (0.0, 2.0 * PI)
+        }
+        fn box_clone(&self) -> Box<dyn HostCurve> {
+            Box::new(self.clone())
+        }
+    }
+
+    #[test]
+    fn host_parameter_wraps_only_on_closed_curves() {
+        let tp = 2.0 * PI;
+        assert!((wrap_host_param(7.0, 0.0, tp, true, 1e-6) - (7.0 - tp)).abs() < 1e-12);
+        assert!((wrap_host_param(-1.0, 0.0, tp, true, 1e-6) - (tp - 1.0)).abs() < 1e-12);
+        assert_eq!(wrap_host_param(7.0, 0.0, tp, false, 1e-6), 7.0);
+        assert!(UnitCircle.is_closed());
+    }
+
+    #[test]
+    fn builtin_search_prefers_the_later_tied_sample() {
+        // (1, 0) is both t = 0 and t = 2π; the later sample wins and Newton stays there.
+        let t = UnitCircle.closest_param(v(2.0, 0.0), 0.0);
+        assert!((t - 2.0 * PI).abs() < 1e-12, "t {t}");
+        let t = UnitCircle.closest_param(v(0.0, 3.0), 0.0);
+        assert!((t - PI / 2.0).abs() < 1e-9, "t {t}");
+    }
+}
