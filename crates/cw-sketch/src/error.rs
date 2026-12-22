@@ -522,6 +522,9 @@ impl SketchError {
                 }
                 // The retired Sketch.offset's empty-chain check.
                 "empty_curve_chain" => "internal check failed: the ordered curve chain is empty",
+                "polygon_out_of_memory" => {
+                    "internal check failed: there is not enough memory for a polygon with this many edges"
+                }
                 // SketchTexts.add produced no text: an input from createInput2/createInput3
                 // without a setAs* definition, or a multi-line box of zero width or height.
                 "text_not_created" => "internal check failed: no text was created",
