@@ -78,6 +78,8 @@ pub enum BulbTarget {
     Body(u64, u32),
     /// A browser group, by group index.
     Group(u64),
+    /// A construction entity, by index.
+    Construction(u64),
 }
 
 /// Something a browser group holds, by design-local indices.
