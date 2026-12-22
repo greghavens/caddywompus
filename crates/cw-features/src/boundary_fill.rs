@@ -961,7 +961,7 @@ pub(crate) fn compute_cells(
             }
             BoundaryFillTool::ConstructionPlane(id) => {
                 if let Some(plane) = comp.plane_geometry(*id) {
-                    planes.push((*tool, plane.clone()));
+                    planes.push((*tool, *plane));
                 }
             }
         }
