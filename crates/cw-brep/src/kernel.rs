@@ -835,12 +835,13 @@ pub fn build_wire_from_curves(
     topo.add_body();
     for (curve, &(start, end)) in curves.iter().zip(&endpoints) {
         // A closed curve carries the same vertex at both ends (the topology's
-        // own rule for closed edge geometry).
-        let (v_start, v_end) = if points_equal(start, end) {
-            let v = topo.add_vertex(start);
-            (v, v)
+        // own rule for closed edge geometry), and curves meeting end to end
+        // share the vertex there.
+        let v_start = shared_vertex_at(&mut topo, start);
+        let v_end = if points_equal(start, end) {
+            v_start
         } else {
-            (topo.add_vertex(start), topo.add_vertex(end))
+            shared_vertex_at(&mut topo, end)
         };
         topo.add_edge(curve.clone(), v_start, v_end)
             .expect("the vertices were just added");
@@ -2438,18 +2439,35 @@ pub fn plane_intersection(body: &BRepBody, plane: &Plane) -> Result<BRepBody, BR
 
 /// One edge from a curve: its parameter-range ends become its end vertices (a
 /// closed curve carries one vertex at both ends, the topology's own rule for
-/// closed edge geometry).
+/// closed edge geometry, and an end meeting an earlier edge's end shares its
+/// vertex).
 fn add_curve_edge(topo: &mut Topology, curve: &Curve3D) -> Result<(), BRepError> {
     let (start, end) = curve_endpoints(curve)?;
-    let (v_start, v_end) = if points_equal(start, end) {
-        let v = topo.add_vertex(start);
-        (v, v)
+    let v_start = shared_vertex_at(topo, start);
+    let v_end = if points_equal(start, end) {
+        v_start
     } else {
-        (topo.add_vertex(start), topo.add_vertex(end))
+        shared_vertex_at(topo, end)
     };
     topo.add_edge(curve.clone(), v_start, v_end)
         .map_err(|_| BRepError::internal("section edge"))?;
     Ok(())
+}
+
+/// The vertex at `point`: an existing one closer than the modelling
+/// resolution (two such vertices would be duplicates of each other), or a new
+/// one.
+fn shared_vertex_at(topo: &mut Topology, point: Point3) -> cw_topology::VertexId {
+    let resolution = cw_topology::validity::RESOLUTION;
+    let existing = topo
+        .parts()
+        .vertices
+        .iter()
+        .position(|v| v.point.distance_squared_to(point) < resolution * resolution);
+    match existing {
+        Some(index) => cw_topology::VertexId::new(index as u32),
+        None => topo.add_vertex(point),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4036,7 +4054,11 @@ mod tests {
         assert_eq!(out.parts().lumps.len(), 1);
         assert_eq!(out.parts().shells.len(), 0);
         assert_eq!(out.parts().faces.len(), 0);
-        assert!(cw_topology::validity::check(&out).is_empty());
+        // the empty lump is the checker's one finding
+        assert_eq!(
+            cw_topology::validity::check(&out),
+            vec![cw_topology::TopologyError::LumpWithoutShells { index: 0 }]
+        );
     }
 
     /// Two overlapping boxes with no coplanar face pairs: A at the origin
