@@ -483,6 +483,7 @@ impl Drawing {
         self.render_texts(sheet, &painter, &mut pic)?;
         self.render_dimensions(sheet, &painter, &mut pic)?;
         self.render_tables(sheet, &painter, &mut pic)?;
+        self.render_symbols(sheet, &painter, &mut pic)?;
         Ok(pic)
     }
 
