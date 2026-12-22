@@ -4,9 +4,10 @@
 //! the document is saved twice (copying unchanged members, and re-encoding everything) and
 //! compared with the original byte for byte.
 //!
-//! The corpus is 2707-only: the invariants require the 2707 format constant of every
-//! manifest, and no old-grammar (format constant 14) sample exists. The old grammar is
-//! covered by the in-memory tests (`document.rs`, `properties.rs`), not by the corpus.
+//! The invariants cover both grammars: the format constant of the document manifest (14 for
+//! the older builds, 20 for 2707) selects the header constants, the compression method,
+//! which previews are stored and their chunk layout. The samples bundled with the product
+//! (older builds) and documents saved by 2707 both pass.
 
 mod common;
 
