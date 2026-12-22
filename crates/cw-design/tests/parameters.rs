@@ -296,7 +296,7 @@ fn csv_round_trip_and_import_rules() {
     let path = dir.join("p.csv");
     assert!(d.export_user_parameters(&[a, b, t], &path).unwrap());
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.starts_with("Name,Unit,Expression,Value,Comment,Favorite\n"));
+    assert!(text.starts_with("Name,Unit,Expression,Value,Comments,Favorite\n"));
     assert!(text.contains("b,mm,a * 2,20,"));
 
     // Import into a design that already has `a`: the clash is renamed, references in the
