@@ -174,6 +174,27 @@ impl Design {
         )
     }
 
+    /// Removes the rules data (rules and statuses) from the design, as a step that cannot
+    /// be undone: what a Save As without the rules does to the open document.
+    pub(crate) fn drop_config_rules(&mut self) -> DesignResult<()> {
+        let c = self.configs();
+        if c.rules.is_empty() && c.statuses.is_empty() {
+            return Ok(());
+        }
+        let counter = c.rules_counter;
+        self.commit(
+            "drop rules",
+            false,
+            vec![
+                Op::Config(ConfigOp::Rules {
+                    rules: Vec::new(),
+                    counter,
+                }),
+                Op::Config(ConfigOp::Statuses(Vec::new())),
+            ],
+        )
+    }
+
     /// `Design.configurationRulesManager` is available: the design is configured.
     #[must_use]
     pub fn has_configuration_rules_manager(&self) -> bool {
