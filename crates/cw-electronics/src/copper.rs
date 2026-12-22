@@ -519,9 +519,20 @@ pub struct SignalRouteResult {
 /// One step of a [`RouteInput`].
 #[derive(Clone, Debug, PartialEq)]
 enum RouteStep {
-    Line { to: EcadPoint2D, width: i32 },
-    Arc { to: EcadPoint2D, curve: f64, width: i32 },
-    ChangeLayer { layer: usize, drill: i32, diameter: i32 },
+    Line {
+        to: EcadPoint2D,
+        width: i32,
+    },
+    Arc {
+        to: EcadPoint2D,
+        curve: f64,
+        width: i32,
+    },
+    ChangeLayer {
+        layer: usize,
+        drill: i32,
+        diameter: i32,
+    },
 }
 
 /// A route under construction (§12.4 `RouteInput`); every step returns the input and
@@ -561,16 +572,26 @@ impl RouteInput {
     }
 
     /// Adds straight wires to `to`, bent per `bend`.
-    pub fn line_to(&mut self, to: EcadPoint2D, bend: BendStyles, width: i32) -> Result<&mut Self, EcadError> {
+    pub fn line_to(
+        &mut self,
+        to: EcadPoint2D,
+        bend: BendStyles,
+        width: i32,
+    ) -> Result<&mut Self, EcadError> {
         check_point(to)?;
         if to == self.current_point {
             return Err(EcadError::caller("the point equals the current point"));
         }
         if !size_ok(width) {
-            return Err(EcadError::caller(format!("the width {width} is outside 0..64000000")));
+            return Err(EcadError::caller(format!(
+                "the width {width} is outside 0..64000000"
+            )));
         }
         let w = if width == 0 { self.width } else { width };
-        for p in bend_points(self.current_point, to, bend).into_iter().skip(1) {
+        for p in bend_points(self.current_point, to, bend)
+            .into_iter()
+            .skip(1)
+        {
             self.steps.push(RouteStep::Line { to: p, width: w });
         }
         self.current_point = to;
@@ -578,32 +599,58 @@ impl RouteInput {
     }
 
     /// Adds an arc to `to`; `curve` ≠ 0, |curve| < 360, positive = counterclockwise.
-    pub fn arc_to(&mut self, to: EcadPoint2D, curve: f64, width: i32) -> Result<&mut Self, EcadError> {
+    pub fn arc_to(
+        &mut self,
+        to: EcadPoint2D,
+        curve: f64,
+        width: i32,
+    ) -> Result<&mut Self, EcadError> {
         check_point(to)?;
         if curve == 0.0 || curve.abs() >= 360.0 {
-            return Err(EcadError::caller(format!("the curve {curve} must be non-zero and within ±360")));
+            return Err(EcadError::caller(format!(
+                "the curve {curve} must be non-zero and within ±360"
+            )));
         }
         if to == self.current_point {
             return Err(EcadError::caller("the point equals the current point"));
         }
         if !size_ok(width) {
-            return Err(EcadError::caller(format!("the width {width} is outside 0..64000000")));
+            return Err(EcadError::caller(format!(
+                "the width {width} is outside 0..64000000"
+            )));
         }
         let w = if width == 0 { self.width } else { width };
-        self.steps.push(RouteStep::Arc { to, curve, width: w });
+        self.steps.push(RouteStep::Arc {
+            to,
+            curve,
+            width: w,
+        });
         self.current_point = to;
         Ok(self)
     }
 
     /// Switches to `layer` with a via at the current point.
-    pub fn change_layer(&mut self, layer: usize, drill: i32, diameter: i32) -> Result<&mut Self, EcadError> {
+    pub fn change_layer(
+        &mut self,
+        layer: usize,
+        drill: i32,
+        diameter: i32,
+    ) -> Result<&mut Self, EcadError> {
         if !(1..=16).contains(&layer) {
-            return Err(EcadError::caller(format!("layer {layer} is not a copper layer")));
+            return Err(EcadError::caller(format!(
+                "layer {layer} is not a copper layer"
+            )));
         }
         if !size_ok(drill) || !size_ok(diameter) {
-            return Err(EcadError::caller("the drill and diameter must be within 0..64000000"));
+            return Err(EcadError::caller(
+                "the drill and diameter must be within 0..64000000",
+            ));
         }
-        self.steps.push(RouteStep::ChangeLayer { layer, drill, diameter });
+        self.steps.push(RouteStep::ChangeLayer {
+            layer,
+            drill,
+            diameter,
+        });
         self.current_layer = layer;
         Ok(self)
     }
@@ -710,7 +757,8 @@ fn segs_cross(a: P, b: P, c: P, d: P) -> bool {
     let d2 = cross(c, d, b);
     let d3 = cross(a, b, c);
     let d4 = cross(a, b, d);
-    ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+    ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
 }
 
 /// Distance between the segments a–b and c–d (0 when they cross).
@@ -763,7 +811,12 @@ impl Shape {
     fn contains(&self, p: P) -> bool {
         match self {
             Shape::Capsule { a, b, r } => point_seg(p, *a, *b) <= *r,
-            Shape::Polygon(v) => inside_polygon(p, v) || v.iter().zip(v.iter().cycle().skip(1)).any(|(a, b)| point_seg(p, *a, *b) == 0.0),
+            Shape::Polygon(v) => {
+                inside_polygon(p, v)
+                    || v.iter()
+                        .zip(v.iter().cycle().skip(1))
+                        .any(|(a, b)| point_seg(p, *a, *b) == 0.0)
+            }
         }
     }
 
@@ -827,10 +880,15 @@ fn nearest_on(p: P, a: P, b: P) -> P {
 /// A rectangle of `w` × `h` centred on `c`, turned by `angle` degrees.
 fn rect(c: P, w: f64, h: f64, angle: f64) -> Vec<P> {
     let (s, co) = angle.to_radians().sin_cos();
-    [(-w / 2.0, -h / 2.0), (w / 2.0, -h / 2.0), (w / 2.0, h / 2.0), (-w / 2.0, h / 2.0)]
-        .iter()
-        .map(|&(x, y)| (c.0 + x * co - y * s, c.1 + x * s + y * co))
-        .collect()
+    [
+        (-w / 2.0, -h / 2.0),
+        (w / 2.0, -h / 2.0),
+        (w / 2.0, h / 2.0),
+        (-w / 2.0, h / 2.0),
+    ]
+    .iter()
+    .map(|&(x, y)| (c.0 + x * co - y * s, c.1 + x * s + y * co))
+    .collect()
 }
 
 /// A regular octagon of width `d` centred on `c`.
@@ -967,7 +1025,12 @@ impl Board {
 
     /// Adds a package to the board library (elements name their package).
     pub fn add_package(&mut self, package: Package) {
-        match self.copper.packages.iter_mut().find(|p| p.name() == package.name()) {
+        match self
+            .copper
+            .packages
+            .iter_mut()
+            .find(|p| p.name() == package.name())
+        {
             Some(slot) => *slot = package,
             None => self.copper.packages.push(package),
         }
@@ -975,25 +1038,40 @@ impl Board {
 
     fn element_package(&self, e: ElementId) -> Option<(&crate::board::Element, &Package)> {
         let el = self.element(e)?;
-        let pkg = self.copper.packages.iter().find(|p| p.name() == el.package())?;
+        let pkg = self
+            .copper
+            .packages
+            .iter()
+            .find(|p| p.name() == el.package())?;
         Some((el, pkg))
     }
 
     /// The board position of a contact (`center` of §12.2).
     #[must_use]
     pub fn contact_center(&self, element: ElementId, contact: &str) -> Option<EcadPoint2D> {
-        self.contact_piece(element, contact, None).map(|p| round_point(p.anchors[0]))
+        self.contact_piece(element, contact, None)
+            .map(|p| round_point(p.anchors[0]))
     }
 
     /// Whether a contact connects on `layer`: a through-hole pad on every copper layer
     /// of the stack, an SMD on the outer layer it lands on after mirroring.
     #[must_use]
-    pub fn contact_connects_on_layer(&self, element: ElementId, contact: &str, layer: usize) -> bool {
+    pub fn contact_connects_on_layer(
+        &self,
+        element: ElementId,
+        contact: &str,
+        layer: usize,
+    ) -> bool {
         self.contact_piece(element, contact, None)
             .is_some_and(|p| p.layers.contains(&layer))
     }
 
-    fn contact_piece(&self, element: ElementId, contact: &str, signal: Option<SignalId>) -> Option<Piece> {
+    fn contact_piece(
+        &self,
+        element: ElementId,
+        contact: &str,
+        signal: Option<SignalId>,
+    ) -> Option<Piece> {
         let (el, pkg) = self.element_package(element)?;
         let o = (f64::from(el.x()), f64::from(el.y()));
         let (ang, mir) = (el.angle(), el.mirror());
@@ -1009,7 +1087,11 @@ impl Board {
             let shape = match pad.shape() {
                 crate::enums::PadShapes::SquarePadShape => Shape::Polygon(rect(c, df, df, a)),
                 crate::enums::PadShapes::OctagonPadShape => Shape::Polygon(octagon(c, df, a)),
-                _ => Shape::Capsule { a: c, b: c, r: df / 2.0 },
+                _ => Shape::Capsule {
+                    a: c,
+                    b: c,
+                    r: df / 2.0,
+                },
             };
             return Some(Piece {
                 kind: PieceKind::Pad(element, contact.to_owned()),
@@ -1022,7 +1104,11 @@ impl Board {
         }
         let smd = pkg.smd(contact)?;
         let c = place(pt(smd.center()), ang, mir, o);
-        let a = if mir { -(smd.angle() + ang) } else { smd.angle() + ang };
+        let a = if mir {
+            -(smd.angle() + ang)
+        } else {
+            smd.angle() + ang
+        };
         let layer = if (smd.layer() == 1) != mir { 1 } else { 16 };
         Some(Piece {
             kind: PieceKind::Smd(element, contact.to_owned()),
@@ -1049,7 +1135,11 @@ impl Board {
                 kind: PieceKind::Wire(w.id),
                 signal: Some(w.signal),
                 layers: vec![w.layer],
-                shape: Shape::Capsule { a, b, r: f64::from(w.width) / 2.0 },
+                shape: Shape::Capsule {
+                    a,
+                    b,
+                    r: f64::from(w.width) / 2.0,
+                },
                 anchors: vec![a, b],
                 drill: None,
             });
@@ -1060,12 +1150,20 @@ impl Board {
             let shape = match v.shape {
                 ViaShapes::SquareViaShape => Shape::Polygon(rect(c, d, d, 0.0)),
                 ViaShapes::OctagonViaShape => Shape::Polygon(octagon(c, d, 0.0)),
-                ViaShapes::RoundViaShape => Shape::Capsule { a: c, b: c, r: d / 2.0 },
+                ViaShapes::RoundViaShape => Shape::Capsule {
+                    a: c,
+                    b: c,
+                    r: d / 2.0,
+                },
             };
             out.push(Piece {
                 kind: PieceKind::Via(v.id),
                 signal: Some(v.signal),
-                layers: self.copper_layers().into_iter().filter(|l| v.spans(*l)).collect(),
+                layers: self
+                    .copper_layers()
+                    .into_iter()
+                    .filter(|l| v.spans(*l))
+                    .collect(),
                 shape,
                 anchors: vec![c],
                 drill: Some((c, v.drill)),
@@ -1088,7 +1186,12 @@ impl Board {
             }
         }
         for el in self.elements() {
-            if let Some(pkg) = self.copper.packages.iter().find(|p| p.name() == el.package()) {
+            if let Some(pkg) = self
+                .copper
+                .packages
+                .iter()
+                .find(|p| p.name() == el.package())
+            {
                 for name in pkg.contact_names() {
                     let bound = self
                         .copper
@@ -1119,19 +1222,34 @@ impl Board {
             return Err(EcadError::caller("the signal name must not be empty"));
         }
         if name.contains(' ') || name.contains(';') {
-            return Err(EcadError::caller(format!("the signal name {name:?} must not contain a space or ';'")));
+            return Err(EcadError::caller(format!(
+                "the signal name {name:?} must not contain a space or ';'"
+            )));
         }
-        if self.copper.signals.iter().any(|s| s.name == name && Some(s.id) != except) {
-            return Err(EcadError::caller(format!("a signal named {name:?} already exists")));
+        if self
+            .copper
+            .signals
+            .iter()
+            .any(|s| s.name == name && Some(s.id) != except)
+        {
+            return Err(EcadError::caller(format!(
+                "a signal named {name:?} already exists"
+            )));
         }
         Ok(())
     }
 
     /// `Signals.add`: a new empty signal; only on a board without a linked
     /// schematic. The name is stored as given and must be unique (case-sensitive).
-    pub fn add_signal(&mut self, name: &str, net_class: Option<usize>) -> Result<SignalId, EcadError> {
+    pub fn add_signal(
+        &mut self,
+        name: &str,
+        net_class: Option<usize>,
+    ) -> Result<SignalId, EcadError> {
         if self.linked {
-            return Err(EcadError::caller("signals of a linked board follow the schematic nets"));
+            return Err(EcadError::caller(
+                "signals of a linked board follow the schematic nets",
+            ));
         }
         self.check_signal_name(name, None)?;
         let class = net_class.unwrap_or(0);
@@ -1139,7 +1257,12 @@ impl Board {
             return Err(EcadError::caller(format!("there is no net class {class}")));
         }
         let id = SignalId::fresh();
-        self.copper.signals.push(Signal { id, name: name.to_owned(), class, air_wires_hidden: false });
+        self.copper.signals.push(Signal {
+            id,
+            name: name.to_owned(),
+            class,
+            air_wires_hidden: false,
+        });
         Ok(id)
     }
 
@@ -1149,7 +1272,12 @@ impl Board {
             return s.id;
         }
         let id = SignalId::fresh();
-        self.copper.signals.push(Signal { id, name: name.to_owned(), class, air_wires_hidden: false });
+        self.copper.signals.push(Signal {
+            id,
+            name: name.to_owned(),
+            class,
+            air_wires_hidden: false,
+        });
         id
     }
 
@@ -1159,7 +1287,9 @@ impl Board {
         let i = self.signal_index(s)?;
         self.check_signal_name(name, Some(s))?;
         if self.linked && name.contains(':') {
-            return Err(EcadError::caller(format!("the signal name {name:?} must not contain ':'")));
+            return Err(EcadError::caller(format!(
+                "the signal name {name:?} must not contain ':'"
+            )));
         }
         self.copper.signals[i].name = name.to_owned();
         Ok(())
@@ -1176,7 +1306,11 @@ impl Board {
     }
 
     /// `Signal.airWiresHidden` setter.
-    pub fn set_signal_air_wires_hidden(&mut self, s: SignalId, hidden: bool) -> Result<(), EcadError> {
+    pub fn set_signal_air_wires_hidden(
+        &mut self,
+        s: SignalId,
+        hidden: bool,
+    ) -> Result<(), EcadError> {
         let i = self.signal_index(s)?;
         self.copper.signals[i].air_wires_hidden = hidden;
         Ok(())
@@ -1184,16 +1318,30 @@ impl Board {
 
     /// Binds a contact of a placed element to a signal (the `SIGNAL` command; on a
     /// linked board the schematic does this). A contact belongs to one signal.
-    pub fn connect_contact(&mut self, s: SignalId, element: ElementId, contact: &str) -> Result<(), EcadError> {
+    pub fn connect_contact(
+        &mut self,
+        s: SignalId,
+        element: ElementId,
+        contact: &str,
+    ) -> Result<(), EcadError> {
         self.signal_index(s)?;
         let (_, pkg) = self
             .element_package(element)
             .ok_or_else(|| EcadError::caller("the element or its package is not on this board"))?;
         if !pkg.has_contact(contact) {
-            return Err(EcadError::caller(format!("the package has no contact {contact:?}")));
+            return Err(EcadError::caller(format!(
+                "the package has no contact {contact:?}"
+            )));
         }
-        if self.copper.contacts.iter().any(|c| c.element == element && c.contact == contact) {
-            return Err(EcadError::caller(format!("contact {contact:?} already belongs to a signal")));
+        if self
+            .copper
+            .contacts
+            .iter()
+            .any(|c| c.element == element && c.contact == contact)
+        {
+            return Err(EcadError::caller(format!(
+                "contact {contact:?} already belongs to a signal"
+            )));
         }
         self.copper.contacts.push(ContactRef {
             signal: s,
@@ -1210,7 +1358,10 @@ impl Board {
     pub fn contact_ref_by_name(&self, name: &str) -> Option<&ContactRef> {
         let (el, ct) = name.split_once('.')?;
         let e = self.elements().iter().find(|e| e.name() == el)?;
-        self.copper.contacts.iter().find(|c| c.element == e.id() && c.contact == ct)
+        self.copper
+            .contacts
+            .iter()
+            .find(|c| c.element == e.id() && c.contact == ct)
     }
 
     /// `Signal.deleteMe`: removes the signal's wires, vias and pours; its contacts
@@ -1219,13 +1370,29 @@ impl Board {
     pub fn delete_signal(&mut self, s: SignalId) -> Result<(), EcadError> {
         self.signal_index(s)?;
         if self.linked && self.copper.contacts.iter().any(|c| c.signal == s) {
-            return Err(EcadError::caller("the signal connects contacts of the linked schematic"));
+            return Err(EcadError::caller(
+                "the signal connects contacts of the linked schematic",
+            ));
         }
-        let locked = self.copper.wires.iter().any(|w| w.signal == s && (w.locked || self.layers.is_locked(w.layer)))
-            || self.copper.vias.iter().any(|v| v.signal == s && (v.locked || self.layers.is_locked(VIAS_LAYER)))
-            || self.copper.pours.iter().any(|p| p.signal == s && (p.locked || self.layers.is_locked(p.layer)));
+        let locked = self
+            .copper
+            .wires
+            .iter()
+            .any(|w| w.signal == s && (w.locked || self.layers.is_locked(w.layer)))
+            || self
+                .copper
+                .vias
+                .iter()
+                .any(|v| v.signal == s && (v.locked || self.layers.is_locked(VIAS_LAYER)))
+            || self
+                .copper
+                .pours
+                .iter()
+                .any(|p| p.signal == s && (p.locked || self.layers.is_locked(p.layer)));
         if locked {
-            return Err(EcadError::caller("copper of the signal is locked or on a locked layer"));
+            return Err(EcadError::caller(
+                "copper of the signal is locked or on a locked layer",
+            ));
         }
         self.copper.wires.retain(|w| w.signal != s);
         self.copper.vias.retain(|v| v.signal != s);
@@ -1239,7 +1406,13 @@ impl Board {
     /// thickness between the layers it joins (copper and dielectric of the stack).
     pub fn signal_total_length(&self, s: SignalId) -> Result<f64, EcadError> {
         self.signal_index(s)?;
-        let mut total: f64 = self.copper.wires.iter().filter(|w| w.signal == s).map(CopperWire::length).sum();
+        let mut total: f64 = self
+            .copper
+            .wires
+            .iter()
+            .filter(|w| w.signal == s)
+            .map(CopperWire::length)
+            .sum();
         let stack = self.design_rules.copper_stack()?;
         for v in self.copper.vias.iter().filter(|v| v.signal == s) {
             let mut mm = 0.0;
@@ -1266,7 +1439,11 @@ impl Board {
     /// The unrouted connections of a signal (§12.3).
     #[must_use]
     pub fn signal_air_wires(&self, s: SignalId) -> Vec<AirWire> {
-        let pieces: Vec<Piece> = self.pieces().into_iter().filter(|p| p.signal == Some(s)).collect();
+        let pieces: Vec<Piece> = self
+            .pieces()
+            .into_iter()
+            .filter(|p| p.signal == Some(s))
+            .collect();
         air_wires(s, &pieces)
     }
 
@@ -1278,7 +1455,11 @@ impl Board {
             .signals
             .iter()
             .flat_map(|s| {
-                let mine: Vec<Piece> = all.iter().filter(|p| p.signal == Some(s.id)).cloned().collect();
+                let mine: Vec<Piece> = all
+                    .iter()
+                    .filter(|p| p.signal == Some(s.id))
+                    .cloned()
+                    .collect();
                 air_wires(s.id, &mine)
             })
             .collect()
@@ -1288,7 +1469,9 @@ impl Board {
 
     fn check_route_layer(&self, layer: usize) -> Result<(), EcadError> {
         if !self.copper_layers().contains(&layer) {
-            return Err(EcadError::caller(format!("layer {layer} is not a signal layer of the stack")));
+            return Err(EcadError::caller(format!(
+                "layer {layer} is not a signal layer of the stack"
+            )));
         }
         if self.layers.is_locked(layer) {
             return Err(EcadError::caller(format!("layer {layer} is locked")));
@@ -1298,32 +1481,55 @@ impl Board {
 
     fn route_width(&self, s: SignalId, width: i32) -> Result<i32, EcadError> {
         if !(0..=64_000_000).contains(&width) {
-            return Err(EcadError::caller(format!("the width {width} is outside 0..64000000")));
+            return Err(EcadError::caller(format!(
+                "the width {width} is outside 0..64000000"
+            )));
         }
         if width > 0 {
             return Ok(width);
         }
         let class = self.copper.signals[self.signal_index(s)?].class;
-        let w = self.classes.item_by_number(class).map_or(0, crate::layers::Class::width);
+        let w = self
+            .classes
+            .item_by_number(class)
+            .map_or(0, crate::layers::Class::width);
         if w == 0 {
-            return Err(EcadError::caller("the width is 0 and the net class has no width"));
+            return Err(EcadError::caller(
+                "the width is 0 and the net class has no width",
+            ));
         }
         Ok(w)
     }
 
     /// Checks one end of a route on `layer` against the rules of §12.4.
-    fn check_route_end(&self, s: SignalId, p: EcadPoint2D, layer: usize, pieces: &[Piece]) -> Result<(), EcadError> {
+    fn check_route_end(
+        &self,
+        s: SignalId,
+        p: EcadPoint2D,
+        layer: usize,
+        pieces: &[Piece],
+    ) -> Result<(), EcadError> {
         let q = pt(p);
         for piece in pieces {
             match &piece.kind {
-                PieceKind::Pad(..) | PieceKind::Smd(..) | PieceKind::Via(_) if piece.anchors[0] == q => {
+                PieceKind::Pad(..) | PieceKind::Smd(..) | PieceKind::Via(_)
+                    if piece.anchors[0] == q =>
+                {
                     match piece.signal {
-                        None => return Err(EcadError::caller("a route end is on a contact of no signal")),
+                        None => {
+                            return Err(EcadError::caller(
+                                "a route end is on a contact of no signal",
+                            ));
+                        }
                         Some(o) if o != s => {
-                            return Err(EcadError::caller("a route end is on the centre of another signal's contact or via"));
+                            return Err(EcadError::caller(
+                                "a route end is on the centre of another signal's contact or via",
+                            ));
                         }
                         Some(_) if !piece.layers.contains(&layer) => {
-                            return Err(EcadError::caller(format!("a route end is on a contact of the signal that is not on layer {layer}")));
+                            return Err(EcadError::caller(format!(
+                                "a route end is on a contact of the signal that is not on layer {layer}"
+                            )));
                         }
                         Some(_) => {}
                     }
@@ -1332,7 +1538,9 @@ impl Board {
                     if let Shape::Capsule { a, b, .. } = piece.shape
                         && point_seg(q, a, b) == 0.0
                     {
-                        return Err(EcadError::caller("a route end is on the centre line of another signal's wire"));
+                        return Err(EcadError::caller(
+                            "a route end is on the centre line of another signal's wire",
+                        ));
                     }
                 }
                 _ => {}
@@ -1345,7 +1553,12 @@ impl Board {
     fn split_at(&mut self, s: SignalId, p: EcadPoint2D, layer: usize, out: &mut Vec<WireId>) {
         let q = pt(p);
         let Some(i) = self.copper.wires.iter().position(|w| {
-            w.signal == s && w.layer == layer && w.curve == 0.0 && w.start != p && w.end != p && point_seg(q, pt(w.start), pt(w.end)) == 0.0
+            w.signal == s
+                && w.layer == layer
+                && w.curve == 0.0
+                && w.start != p
+                && w.end != p
+                && point_seg(q, pt(w.start), pt(w.end)) == 0.0
         }) else {
             return;
         };
@@ -1361,15 +1574,38 @@ impl Board {
         self.copper.wires.insert(i + 1, second);
     }
 
-    fn lay_wire(&mut self, s: SignalId, layer: usize, a: EcadPoint2D, b: EcadPoint2D, width: i32, curve: f64) -> WireId {
+    fn lay_wire(
+        &mut self,
+        s: SignalId,
+        layer: usize,
+        a: EcadPoint2D,
+        b: EcadPoint2D,
+        width: i32,
+        curve: f64,
+    ) -> WireId {
         let id = WireId::fresh();
-        self.copper.wires.push(CopperWire { id, signal: s, layer, start: a, end: b, width, curve, locked: false });
+        self.copper.wires.push(CopperWire {
+            id,
+            signal: s,
+            layer,
+            start: a,
+            end: b,
+            width,
+            curve,
+            locked: false,
+        });
         id
     }
 
     /// `SignalRouting.routePath`: wires through `points` on `layer`, no optimisation
     /// or clearance check.
-    pub fn route_path(&mut self, s: SignalId, points: &[EcadPoint2D], layer: usize, width: i32) -> Result<SignalRouteResult, EcadError> {
+    pub fn route_path(
+        &mut self,
+        s: SignalId,
+        points: &[EcadPoint2D],
+        layer: usize,
+        width: i32,
+    ) -> Result<SignalRouteResult, EcadError> {
         self.signal_index(s)?;
         if points.len() < 2 {
             return Err(EcadError::caller("at least 2 points are required"));
@@ -1390,7 +1626,8 @@ impl Board {
         self.split_at(s, first, layer, &mut r.split_wires);
         self.split_at(s, last, layer, &mut r.split_wires);
         for w in points.windows(2) {
-            r.wires.push(self.lay_wire(s, layer, w[0], w[1], width, 0.0));
+            r.wires
+                .push(self.lay_wire(s, layer, w[0], w[1], width, 0.0));
         }
         r.air_wire_count = self.signal_air_wires(s).len();
         Ok(r)
@@ -1398,24 +1635,48 @@ impl Board {
 
     /// `SignalRouting.routeContacts`: a bent route between two contacts of the
     /// signal, both connecting on `layer`.
-    pub fn route_contacts(&mut self, s: SignalId, from: &ContactRef, to: &ContactRef, layer: usize, width: i32, bend: BendStyles) -> Result<SignalRouteResult, EcadError> {
+    pub fn route_contacts(
+        &mut self,
+        s: SignalId,
+        from: &ContactRef,
+        to: &ContactRef,
+        layer: usize,
+        width: i32,
+        bend: BendStyles,
+    ) -> Result<SignalRouteResult, EcadError> {
         for c in [from, to] {
             if c.signal != s {
-                return Err(EcadError::caller("the contact does not belong to this signal"));
+                return Err(EcadError::caller(
+                    "the contact does not belong to this signal",
+                ));
             }
             if !self.contact_connects_on_layer(c.element, &c.contact, layer) {
-                return Err(EcadError::caller(format!("contact {:?} does not connect on layer {layer}", c.contact)));
+                return Err(EcadError::caller(format!(
+                    "contact {:?} does not connect on layer {layer}",
+                    c.contact
+                )));
             }
         }
-        let a = self.contact_center(from.element, &from.contact).ok_or_else(|| EcadError::caller("the contact has no position"))?;
-        let b = self.contact_center(to.element, &to.contact).ok_or_else(|| EcadError::caller("the contact has no position"))?;
+        let a = self
+            .contact_center(from.element, &from.contact)
+            .ok_or_else(|| EcadError::caller("the contact has no position"))?;
+        let b = self
+            .contact_center(to.element, &to.contact)
+            .ok_or_else(|| EcadError::caller("the contact has no position"))?;
         self.route_path(s, &bend_points(a, b, bend), layer, width)
     }
 
     /// `SignalRouting.routeAirWires`: routes the given airwires in order in one
     /// change; an airwire that vanished because of earlier routes is skipped. A
     /// failure names the airwire's index and undoes the call.
-    pub fn route_air_wires(&mut self, s: SignalId, wires: &[AirWire], layer: usize, width: i32, bend: BendStyles) -> Result<SignalRouteResult, EcadError> {
+    pub fn route_air_wires(
+        &mut self,
+        s: SignalId,
+        wires: &[AirWire],
+        layer: usize,
+        width: i32,
+        bend: BendStyles,
+    ) -> Result<SignalRouteResult, EcadError> {
         if wires.is_empty() {
             return Err(EcadError::caller("at least one airwire is required"));
         }
@@ -1427,7 +1688,9 @@ impl Board {
                     return Err(EcadError::caller("the airwire belongs to another signal"));
                 }
                 if !aw.start_connects_on_layer(layer) || !aw.end_connects_on_layer(layer) {
-                    return Err(EcadError::caller(format!("the airwire does not connect on layer {layer}")));
+                    return Err(EcadError::caller(format!(
+                        "the airwire does not connect on layer {layer}"
+                    )));
                 }
                 Ok(())
             })();
@@ -1435,10 +1698,9 @@ impl Board {
                 self.copper = before;
                 return Err(EcadError::caller(format!("airwire {i}: {}", e.text())));
             }
-            let still = self
-                .signal_air_wires(s)
-                .iter()
-                .any(|x| (x.start == aw.start && x.end == aw.end) || (x.start == aw.end && x.end == aw.start));
+            let still = self.signal_air_wires(s).iter().any(|x| {
+                (x.start == aw.start && x.end == aw.end) || (x.start == aw.end && x.end == aw.start)
+            });
             if !still {
                 total.skipped_air_wire_count += 1;
                 continue;
@@ -1459,23 +1721,46 @@ impl Board {
     }
 
     /// `SignalRouting.createInput`: nothing changes.
-    pub fn create_route_input(&self, s: SignalId, start: EcadPoint2D, layer: usize, width: i32) -> Result<RouteInput, EcadError> {
+    pub fn create_route_input(
+        &self,
+        s: SignalId,
+        start: EcadPoint2D,
+        layer: usize,
+        width: i32,
+    ) -> Result<RouteInput, EcadError> {
         self.signal_index(s)?;
         check_point(start)?;
-        Ok(RouteInput { signal: s, start_point: start, start_layer: layer, width, current_point: start, current_layer: layer, steps: Vec::new() })
+        Ok(RouteInput {
+            signal: s,
+            start_point: start,
+            start_layer: layer,
+            width,
+            current_point: start,
+            current_layer: layer,
+            steps: Vec::new(),
+        })
     }
 
     /// `SignalRouting.route`: executes a route input; each layer change places a via
     /// spanning the two layers.
-    pub fn route(&mut self, s: SignalId, input: &RouteInput) -> Result<SignalRouteResult, EcadError> {
+    pub fn route(
+        &mut self,
+        s: SignalId,
+        input: &RouteInput,
+    ) -> Result<SignalRouteResult, EcadError> {
         if input.steps.is_empty() {
             return Err(EcadError::caller("the route input has no step"));
         }
         if input.signal != s {
-            return Err(EcadError::caller("the route input was created for another signal"));
+            return Err(EcadError::caller(
+                "the route input was created for another signal",
+            ));
         }
         self.check_route_layer(input.start_layer)?;
-        let has_via = input.steps.iter().any(|st| matches!(st, RouteStep::ChangeLayer { .. }));
+        let has_via = input
+            .steps
+            .iter()
+            .any(|st| matches!(st, RouteStep::ChangeLayer { .. }));
         if has_via && self.layers.is_locked(VIAS_LAYER) {
             return Err(EcadError::caller("the Vias layer is locked"));
         }
@@ -1487,7 +1772,11 @@ impl Board {
         result
     }
 
-    fn run_route(&mut self, s: SignalId, input: &RouteInput) -> Result<SignalRouteResult, EcadError> {
+    fn run_route(
+        &mut self,
+        s: SignalId,
+        input: &RouteInput,
+    ) -> Result<SignalRouteResult, EcadError> {
         let mut r = SignalRouteResult::default();
         let pieces = self.pieces();
         self.check_route_end(s, input.start_point, input.start_layer, &pieces)?;
@@ -1495,7 +1784,9 @@ impl Board {
         let (mut at, mut layer) = (input.start_point, input.start_layer);
         let class_drill = {
             let c = self.copper.signals[self.signal_index(s)?].class;
-            self.classes.item_by_number(c).map_or(0, crate::layers::Class::drill)
+            self.classes
+                .item_by_number(c)
+                .map_or(0, crate::layers::Class::drill)
         };
         for st in &input.steps {
             match st {
@@ -1509,11 +1800,17 @@ impl Board {
                     r.wires.push(self.lay_wire(s, layer, at, *to, w, *curve));
                     at = *to;
                 }
-                RouteStep::ChangeLayer { layer: next, drill, diameter } => {
+                RouteStep::ChangeLayer {
+                    layer: next,
+                    drill,
+                    diameter,
+                } => {
                     self.check_route_layer(*next)?;
                     let drill = if *drill == 0 { class_drill } else { *drill };
                     if drill == 0 {
-                        return Err(EcadError::caller("the drill is 0 and the net class has no drill"));
+                        return Err(EcadError::caller(
+                            "the drill is 0 and the net class has no drill",
+                        ));
                     }
                     let (top, bottom) = self.layer_order(layer, *next);
                     let id = ViaId::fresh();
@@ -1557,13 +1854,21 @@ impl Board {
         self.signal_index(s)?;
         check_point(input.center)?;
         if !(1..=64_000_000).contains(&input.drill) {
-            return Err(EcadError::caller(format!("the drill {} is outside 1..64000000", input.drill)));
+            return Err(EcadError::caller(format!(
+                "the drill {} is outside 1..64000000",
+                input.drill
+            )));
         }
         if !size_ok(input.diameter) {
-            return Err(EcadError::caller(format!("the diameter {} is outside 0..64000000", input.diameter)));
+            return Err(EcadError::caller(format!(
+                "the diameter {} is outside 0..64000000",
+                input.diameter
+            )));
         }
         if input.solder_mask == ViaSolderMasks::OffsetViaSolderMask {
-            return Err(EcadError::caller("a via solder mask must be auto or tented"));
+            return Err(EcadError::caller(
+                "a via solder mask must be auto or tented",
+            ));
         }
         if self.layers.is_locked(VIAS_LAYER) {
             return Err(EcadError::caller("the Vias layer is locked"));
@@ -1576,7 +1881,11 @@ impl Board {
                 let ib = stack.iter().position(|l| *l == b);
                 match (ia, ib) {
                     (Some(x), Some(y)) if x < y => (a, b),
-                    _ => return Err(EcadError::caller(format!("layers {a} and {b} are not a via pair of the stack"))),
+                    _ => {
+                        return Err(EcadError::caller(format!(
+                            "layers {a} and {b} are not a via pair of the stack"
+                        )));
+                    }
                 }
             }
         };
@@ -1597,7 +1906,13 @@ impl Board {
     }
 
     /// `Vias.addByCenterDrill`: a round through via.
-    pub fn add_via_by_center_drill(&mut self, s: SignalId, center: EcadPoint2D, drill: i32, diameter: i32) -> Result<ViaId, EcadError> {
+    pub fn add_via_by_center_drill(
+        &mut self,
+        s: SignalId,
+        center: EcadPoint2D,
+        drill: i32,
+        diameter: i32,
+    ) -> Result<ViaId, EcadError> {
         let mut input = ViaInput::new(center, drill);
         input.diameter = diameter;
         self.add_via(s, &input)
@@ -1653,7 +1968,9 @@ impl Board {
     /// `Via.drill` setter (allowed while locked).
     pub fn set_via_drill(&mut self, v: ViaId, drill: i32) -> Result<(), EcadError> {
         if !(1..=64_000_000).contains(&drill) {
-            return Err(EcadError::caller(format!("the drill {drill} is outside 1..64000000")));
+            return Err(EcadError::caller(format!(
+                "the drill {drill} is outside 1..64000000"
+            )));
         }
         self.via_mut(v)?.drill = drill;
         Ok(())
@@ -1662,7 +1979,9 @@ impl Board {
     /// `Via.diameter` setter (allowed while locked; 0 = the minimum from the rules).
     pub fn set_via_diameter(&mut self, v: ViaId, diameter: i32) -> Result<(), EcadError> {
         if !size_ok(diameter) {
-            return Err(EcadError::caller(format!("the diameter {diameter} is outside 0..64000000")));
+            return Err(EcadError::caller(format!(
+                "the diameter {diameter} is outside 0..64000000"
+            )));
         }
         self.via_mut(v)?.diameter = diameter;
         Ok(())
@@ -1677,7 +1996,9 @@ impl Board {
     /// `Via.solderMask` setter: auto or tented.
     pub fn set_via_solder_mask(&mut self, v: ViaId, mask: ViaSolderMasks) -> Result<(), EcadError> {
         if mask == ViaSolderMasks::OffsetViaSolderMask {
-            return Err(EcadError::caller("a via solder mask cannot be set to offset"));
+            return Err(EcadError::caller(
+                "a via solder mask cannot be set to offset",
+            ));
         }
         self.via_mut(v)?.solder_mask = mask;
         Ok(())
@@ -1695,7 +2016,11 @@ impl Board {
 
     /// `PolyPours.add`: a closed outline of at least 3 vertices, consecutive vertices
     /// different, the last not equal to the first; vertices are kept as given.
-    pub fn add_pour(&mut self, s: SignalId, input: &PolyPourInput) -> Result<PolyPourId, EcadError> {
+    pub fn add_pour(
+        &mut self,
+        s: SignalId,
+        input: &PolyPourInput,
+    ) -> Result<PolyPourId, EcadError> {
         self.signal_index(s)?;
         let v = &input.vertices;
         if v.len() < 3 {
@@ -1705,19 +2030,33 @@ impl Board {
             check_point(*p)?;
         }
         if v.windows(2).any(|w| w[0] == w[1]) || v[0] == v[v.len() - 1] {
-            return Err(EcadError::caller("consecutive vertices must differ and the last must not equal the first"));
+            return Err(EcadError::caller(
+                "consecutive vertices must differ and the last must not equal the first",
+            ));
         }
         self.check_route_layer(input.layer)?;
-        for (what, x) in [("width", input.width), ("spacing", input.spacing), ("thermal width", input.thermal_width)] {
+        for (what, x) in [
+            ("width", input.width),
+            ("spacing", input.spacing),
+            ("thermal width", input.thermal_width),
+        ] {
             if !(1..=64_000_000).contains(&x) {
-                return Err(EcadError::caller(format!("the {what} {x} is outside 1..64000000")));
+                return Err(EcadError::caller(format!(
+                    "the {what} {x} is outside 1..64000000"
+                )));
             }
         }
         if !size_ok(input.isolate) {
-            return Err(EcadError::caller(format!("the isolation {} is outside 0..64000000", input.isolate)));
+            return Err(EcadError::caller(format!(
+                "the isolation {} is outside 0..64000000",
+                input.isolate
+            )));
         }
         if !(1..=6).contains(&input.rank) {
-            return Err(EcadError::caller(format!("the rank {} is outside 1..6", input.rank)));
+            return Err(EcadError::caller(format!(
+                "the rank {} is outside 1..6",
+                input.rank
+            )));
         }
         let id = PolyPourId::fresh();
         self.copper.pours.push(PolyPour {
@@ -1729,7 +2068,8 @@ impl Board {
             isolate: input.isolate,
             rank: input.rank,
             fill_style: input.fill_style,
-            spacing: (input.fill_style == PolyPourFillStyles::HatchPolyPourFillStyle).then_some(input.spacing),
+            spacing: (input.fill_style == PolyPourFillStyles::HatchPolyPourFillStyle)
+                .then_some(input.spacing),
             connection_style: input.connection_style,
             thermal_width: input.thermal_width,
             orphans: input.orphans,
@@ -1741,7 +2081,14 @@ impl Board {
     }
 
     /// `PolyPours.addByVertices` (width 0 → 6 mil).
-    pub fn add_pour_by_vertices(&mut self, s: SignalId, vertices: &[EcadPoint2D], layer: usize, width: i32, isolate: i32) -> Result<PolyPourId, EcadError> {
+    pub fn add_pour_by_vertices(
+        &mut self,
+        s: SignalId,
+        vertices: &[EcadPoint2D],
+        layer: usize,
+        width: i32,
+        isolate: i32,
+    ) -> Result<PolyPourId, EcadError> {
         let mut input = PolyPourInput::new(vertices.to_vec(), layer);
         if width != 0 {
             input.width = width;
@@ -1778,7 +2125,9 @@ impl Board {
     /// `PolyPour.rank` setter (1..6).
     pub fn set_pour_rank(&mut self, id: PolyPourId, rank: i32) -> Result<(), EcadError> {
         if !(1..=6).contains(&rank) {
-            return Err(EcadError::caller(format!("the rank {rank} is outside 1..6")));
+            return Err(EcadError::caller(format!(
+                "the rank {rank} is outside 1..6"
+            )));
         }
         self.pour_mut(id)?.rank = rank;
         Ok(())
@@ -1786,7 +2135,11 @@ impl Board {
 
     /// `PolyPour.fillStyle` setter; hatching sets the spacing a never-hatched pour
     /// reported.
-    pub fn set_pour_fill_style(&mut self, id: PolyPourId, style: PolyPourFillStyles) -> Result<(), EcadError> {
+    pub fn set_pour_fill_style(
+        &mut self,
+        id: PolyPourId,
+        style: PolyPourFillStyles,
+    ) -> Result<(), EcadError> {
         let p = self.pour_mut(id)?;
         p.fill_style = style;
         if style == PolyPourFillStyles::HatchPolyPourFillStyle && p.spacing.is_none() {
@@ -1824,10 +2177,20 @@ impl Board {
         // Copper Width.
         let min_width = rule_len(self, "msWidth", 6.0 * MIL);
         for w in &self.copper.wires {
-            let need = min_width.max(class_of(Some(w.signal)).map_or(0, crate::layers::Class::width));
+            let need =
+                min_width.max(class_of(Some(w.signal)).map_or(0, crate::layers::Class::width));
             if w.width < need {
-                let m = ((pt(w.start).0 + pt(w.end).0) / 2.0, (pt(w.start).1 + pt(w.end).1) / 2.0);
-                out.push(Finding::new("Copper Width", 3, w.layer, m, format!("{} < {}", w.width, need)));
+                let m = (
+                    (pt(w.start).0 + pt(w.end).0) / 2.0,
+                    (pt(w.start).1 + pt(w.end).1) / 2.0,
+                );
+                out.push(Finding::new(
+                    "Copper Width",
+                    3,
+                    w.layer,
+                    m,
+                    format!("{} < {}", w.width, need),
+                ));
             }
         }
         // Drill Size.
@@ -1836,7 +2199,13 @@ impl Board {
             if let Some((c, d)) = p.drill {
                 let need = min_drill.max(class_of(p.signal).map_or(0, crate::layers::Class::drill));
                 if d < need {
-                    out.push(Finding::new("Drill Size", 1, p.layers.first().copied().unwrap_or(1), c, format!("{d} < {need}")));
+                    out.push(Finding::new(
+                        "Drill Size",
+                        1,
+                        p.layers.first().copied().unwrap_or(1),
+                        c,
+                        format!("{d} < {need}"),
+                    ));
                 }
             }
         }
@@ -1846,7 +2215,10 @@ impl Board {
                 if a.signal.is_some() && a.signal == b.signal {
                     continue;
                 }
-                if same_element_contacts(&a.kind, &b.kind) && a.signal.is_none() && b.signal.is_none() {
+                if same_element_contacts(&a.kind, &b.kind)
+                    && a.signal.is_none()
+                    && b.signal.is_none()
+                {
                     continue;
                 }
                 let Some(layer) = a.layers.iter().find(|l| b.layers.contains(l)).copied() else {
@@ -1864,7 +2236,13 @@ impl Board {
                     need = need.max(class_of(s).map_or(0, crate::layers::Class::clearance));
                 }
                 if gap < f64::from(need) {
-                    out.push(Finding::new("Copper Clearance", 5, layer, at, format!("{gap:.0} < {need}")));
+                    out.push(Finding::new(
+                        "Copper Clearance",
+                        5,
+                        layer,
+                        at,
+                        format!("{gap:.0} < {need}"),
+                    ));
                 }
             }
         }
@@ -1875,13 +2253,23 @@ impl Board {
                 .wires()
                 .iter()
                 .filter(|w| w.layer() == DIMENSION_LAYER)
-                .map(|w| Shape::Capsule { a: pt(w.start()), b: pt(w.end()), r: f64::from(w.width()) / 2.0 })
+                .map(|w| Shape::Capsule {
+                    a: pt(w.start()),
+                    b: pt(w.end()),
+                    r: f64::from(w.width()) / 2.0,
+                })
                 .collect();
             for p in &pieces {
                 for o in &outline {
                     if p.shape.gap(o) < f64::from(dim) {
                         let layer = p.layers.first().copied().unwrap_or(1);
-                        out.push(Finding::new("Board Outline Clearance", 4, layer, p.shape.between(o), String::new()));
+                        out.push(Finding::new(
+                            "Board Outline Clearance",
+                            4,
+                            layer,
+                            p.shape.between(o),
+                            String::new(),
+                        ));
                         break;
                     }
                 }
@@ -1902,7 +2290,13 @@ impl Board {
         // Air Wire.
         for aw in self.air_wires() {
             let (a, b) = (pt(aw.start), pt(aw.end));
-            let mut f = Finding::new("Air Wire", 19, aw.start_layers.first().copied().unwrap_or(1), ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), String::new());
+            let mut f = Finding::new(
+                "Air Wire",
+                19,
+                aw.start_layers.first().copied().unwrap_or(1),
+                ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
+                String::new(),
+            );
             f.airwire = true;
             out.push(f);
         }
@@ -1934,7 +2328,11 @@ fn clearance_rule(a: &PieceKind, b: &PieceKind) -> &'static str {
         K::Smd(..) => 2,
         K::Via(_) => 3,
     };
-    let (x, y) = if rank(a) <= rank(b) { (rank(a), rank(b)) } else { (rank(b), rank(a)) };
+    let (x, y) = if rank(a) <= rank(b) {
+        (rank(a), rank(b))
+    } else {
+        (rank(b), rank(a))
+    };
     match (x, y) {
         (0, 0) => "mdWireWire",
         (0, 1 | 2) => "mdWirePad",
@@ -1959,7 +2357,14 @@ struct Finding {
 
 impl Finding {
     fn new(code: &'static str, type_number: i32, layer: usize, at: P, description: String) -> Self {
-        Self { code, type_number, layer, at, description, airwire: false }
+        Self {
+            code,
+            type_number,
+            layer,
+            at,
+            description,
+            airwire: false,
+        }
     }
 
     fn into_error(self, id: usize) -> Error {
@@ -1985,7 +2390,11 @@ impl Finding {
             layer,
             signature: format!("{},{},{h:016x}", self.type_number, layer),
             state: ErrorStates::ActiveErrorState,
-            error_type: if self.airwire { ErrorTypes::AirwireErrorType } else { ErrorTypes::FailureErrorType },
+            error_type: if self.airwire {
+                ErrorTypes::AirwireErrorType
+            } else {
+                ErrorTypes::FailureErrorType
+            },
             x: at.x(),
             y: at.y(),
             ..Error::default()
@@ -2048,7 +2457,12 @@ fn air_wires(s: SignalId, pieces: &[Piece]) -> Vec<AirWire> {
     in_tree[0] = true;
     for _ in 1..groups.len() {
         let mut best: Option<(f64, usize, usize, P, usize, P)> = None;
-        for g in groups.iter().enumerate().filter(|(i, _)| in_tree[*i]).map(|(_, g)| g) {
+        for g in groups
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| in_tree[*i])
+            .map(|(_, g)| g)
+        {
             for (hj, h) in groups.iter().enumerate().filter(|(i, _)| !in_tree[*i]) {
                 for &pa in g {
                     for &pb in h {
@@ -2064,7 +2478,9 @@ fn air_wires(s: SignalId, pieces: &[Piece]) -> Vec<AirWire> {
                 }
             }
         }
-        let Some((_, joined, pa, a, pb, b)) = best else { break };
+        let Some((_, joined, pa, a, pb, b)) = best else {
+            break;
+        };
         in_tree[joined] = true;
         let contact = |p: &Piece| match &p.kind {
             PieceKind::Pad(e, c) | PieceKind::Smd(e, c) => Some((*e, c.clone())),
@@ -2106,7 +2522,9 @@ mod tests {
         let mut b = Board::new("b");
         b.add_package(lib.package(pkg).unwrap().clone());
         let r1 = b.insert_element("R1", "1k", "R", false, p(0, 0)).unwrap();
-        let r2 = b.insert_element("R2", "1k", "R", false, p(mil2u(500.0), 0)).unwrap();
+        let r2 = b
+            .insert_element("R2", "1k", "R", false, p(mil2u(500.0), 0))
+            .unwrap();
         let s = b.add_signal("N1", None).unwrap();
         b.connect_contact(s, r1, "2").unwrap();
         b.connect_contact(s, r2, "1").unwrap();
@@ -2124,7 +2542,10 @@ mod tests {
         // Mirroring turns the element by 180° and flips x: pad 2 lands back on +x.
         assert_eq!(b.contact_center(r1, "2"), Some(p(mil2u(50.0), 0)));
         assert!(b.contact_connects_on_layer(r1, "2", 16));
-        assert_eq!(b.contact_ref_by_name("R1.2").map(ContactRef::contact), Some("2"));
+        assert_eq!(
+            b.contact_ref_by_name("R1.2").map(ContactRef::contact),
+            Some("2")
+        );
         assert!(b.contact_ref_by_name("R1.1").is_none());
     }
 
@@ -2132,7 +2553,11 @@ mod tests {
     fn smd_lands_on_the_side_of_its_element() {
         let mut lib = Library::new("lib");
         let pkg = lib.add_package("C", "").unwrap();
-        lib.add_smd_inputs(pkg, &[SmdInput::new("1", p(0, 0), mil2u(40.0), mil2u(20.0))]).unwrap();
+        lib.add_smd_inputs(
+            pkg,
+            &[SmdInput::new("1", p(0, 0), mil2u(40.0), mil2u(20.0))],
+        )
+        .unwrap();
         let mut b = Board::new("b");
         b.add_package(lib.package(pkg).unwrap().clone());
         let c = b.insert_element("C1", "", "C", false, p(0, 0)).unwrap();
@@ -2150,12 +2575,16 @@ mod tests {
         assert_eq!(aw[0].start_contact, Some((r1, "2".to_owned())));
         assert_eq!(aw[0].end_contact, Some((r2, "1".to_owned())));
         assert!((aw[0].length() - f64::from(mil2u(400.0))).abs() < 1.0);
-        let r = b.route_air_wires(s, &aw, 1, mil2u(10.0), BendStyles::StraightBendStyle).unwrap();
+        let r = b
+            .route_air_wires(s, &aw, 1, mil2u(10.0), BendStyles::StraightBendStyle)
+            .unwrap();
         assert_eq!(r.wires.len(), 1);
         assert_eq!(r.air_wire_count, 0);
         assert!(b.signal_air_wires(s).is_empty());
         // Routing the same airwire again skips it.
-        let again = b.route_air_wires(s, &aw, 1, mil2u(10.0), BendStyles::StraightBendStyle).unwrap();
+        let again = b
+            .route_air_wires(s, &aw, 1, mil2u(10.0), BendStyles::StraightBendStyle)
+            .unwrap();
         assert_eq!(again.skipped_air_wire_count, 1);
     }
 
@@ -2164,22 +2593,45 @@ mod tests {
         let (mut b, s, _, _) = board();
         let other = b.add_signal("N2", None).unwrap();
         // R1.1 belongs to no signal.
-        let e = b.route_path(s, &[p(-mil2u(50.0), 0), p(0, mil2u(200.0))], 1, mil2u(10.0)).unwrap_err();
+        let e = b
+            .route_path(s, &[p(-mil2u(50.0), 0), p(0, mil2u(200.0))], 1, mil2u(10.0))
+            .unwrap_err();
         assert!(e.text().contains("no signal"), "{}", e.text());
         // The centre of N1's contact is not N2's.
-        let e = b.route_path(other, &[p(mil2u(50.0), 0), p(0, mil2u(200.0))], 1, mil2u(10.0)).unwrap_err();
+        let e = b
+            .route_path(
+                other,
+                &[p(mil2u(50.0), 0), p(0, mil2u(200.0))],
+                1,
+                mil2u(10.0),
+            )
+            .unwrap_err();
         assert!(e.text().contains("another signal"), "{}", e.text());
         // Width 0 with a class of width 0 fails.
-        assert!(b.route_path(s, &[p(0, mil2u(300.0)), p(0, mil2u(400.0))], 1, 0).is_err());
+        assert!(
+            b.route_path(s, &[p(0, mil2u(300.0)), p(0, mil2u(400.0))], 1, 0)
+                .is_err()
+        );
         // A layer outside the stack fails.
-        assert!(b.route_path(s, &[p(0, mil2u(300.0)), p(0, mil2u(400.0))], 2, 10).is_err());
+        assert!(
+            b.route_path(s, &[p(0, mil2u(300.0)), p(0, mil2u(400.0))], 2, 10)
+                .is_err()
+        );
     }
 
     #[test]
     fn a_route_end_inside_a_same_signal_wire_splits_it() {
         let (mut b, s, _, _) = board();
-        b.route_path(s, &[p(mil2u(50.0), 0), p(mil2u(450.0), 0)], 1, mil2u(10.0)).unwrap();
-        let r = b.route_path(s, &[p(mil2u(250.0), 0), p(mil2u(250.0), mil2u(200.0))], 1, mil2u(10.0)).unwrap();
+        b.route_path(s, &[p(mil2u(50.0), 0), p(mil2u(450.0), 0)], 1, mil2u(10.0))
+            .unwrap();
+        let r = b
+            .route_path(
+                s,
+                &[p(mil2u(250.0), 0), p(mil2u(250.0), mil2u(200.0))],
+                1,
+                mil2u(10.0),
+            )
+            .unwrap();
         assert_eq!(r.split_wires.len(), 2);
         assert_eq!(b.copper().signal_wires(s).len(), 3);
     }
@@ -2187,10 +2639,18 @@ mod tests {
     #[test]
     fn route_input_places_vias_on_layer_changes() {
         let (mut b, s, _, _) = board();
-        let mut ri = b.create_route_input(s, p(mil2u(50.0), 0), 1, mil2u(10.0)).unwrap();
-        ri.line_to(p(mil2u(200.0), mil2u(100.0)), BendStyles::HorizontalThenVerticalBendStyle, 0).unwrap();
+        let mut ri = b
+            .create_route_input(s, p(mil2u(50.0), 0), 1, mil2u(10.0))
+            .unwrap();
+        ri.line_to(
+            p(mil2u(200.0), mil2u(100.0)),
+            BendStyles::HorizontalThenVerticalBendStyle,
+            0,
+        )
+        .unwrap();
         ri.change_layer(16, mil2u(12.0), 0).unwrap();
-        ri.line_to(p(mil2u(450.0), 0), BendStyles::StraightBendStyle, 0).unwrap();
+        ri.line_to(p(mil2u(450.0), 0), BendStyles::StraightBendStyle, 0)
+            .unwrap();
         let r = b.route(s, &ri).unwrap();
         assert_eq!(r.wires.len(), 3);
         assert_eq!(r.vias.len(), 1);
@@ -2205,24 +2665,40 @@ mod tests {
     #[test]
     fn vias_and_pours_follow_their_rules() {
         let (mut b, s, _, _) = board();
-        assert!(b.add_via_by_center_drill(s, p(0, mil2u(300.0)), 0, 0).is_err());
-        let v = b.add_via_by_center_drill(s, p(0, mil2u(300.0)), mil2u(12.0), 0).unwrap();
+        assert!(
+            b.add_via_by_center_drill(s, p(0, mil2u(300.0)), 0, 0)
+                .is_err()
+        );
+        let v = b
+            .add_via_by_center_drill(s, p(0, mil2u(300.0)), mil2u(12.0), 0)
+            .unwrap();
         b.set_via_locked(v, true).unwrap();
         assert!(b.set_via_center(v, p(0, 0)).is_err());
         b.set_via_drill(v, mil2u(14.0)).unwrap();
         assert!(b.delete_via(v).is_err());
-        assert!(b.set_via_solder_mask(v, ViaSolderMasks::OffsetViaSolderMask).is_err());
+        assert!(
+            b.set_via_solder_mask(v, ViaSolderMasks::OffsetViaSolderMask)
+                .is_err()
+        );
         let sq = [p(0, 0), p(100, 0), p(100, 100), p(0, 100)];
         assert!(b.add_pour_by_vertices(s, &sq[..2], 1, 0, 0).is_err());
-        assert!(b.add_pour_by_vertices(s, &[p(0, 0), p(1, 0), p(0, 0)], 1, 0, 0).is_err());
+        assert!(
+            b.add_pour_by_vertices(s, &[p(0, 0), p(1, 0), p(0, 0)], 1, 0, 0)
+                .is_err()
+        );
         let pour = b.add_pour_by_vertices(s, &sq, 1, 0, 0).unwrap();
         let pp = &b.copper().pours()[0];
-        assert_eq!((pp.width(), pp.spacing(), pp.rank()), (DEFAULT_POUR_WIDTH, DEFAULT_POUR_SPACING, 1));
+        assert_eq!(
+            (pp.width(), pp.spacing(), pp.rank()),
+            (DEFAULT_POUR_WIDTH, DEFAULT_POUR_SPACING, 1)
+        );
         assert_eq!(pp.edges()[3], (p(0, 100), p(0, 0)));
         assert!(b.set_pour_rank(pour, 7).is_err());
         // A lone via's signal goes with it.
         let lone = b.add_signal("LONE", None).unwrap();
-        let lv = b.add_via_by_center_drill(lone, p(0, mil2u(900.0)), mil2u(12.0), 0).unwrap();
+        let lv = b
+            .add_via_by_center_drill(lone, p(0, mil2u(900.0)), mil2u(12.0), 0)
+            .unwrap();
         b.delete_via(lv).unwrap();
         assert!(b.copper().signal(lone).is_none());
     }
@@ -2235,7 +2711,8 @@ mod tests {
         assert!(b.add_signal("", None).is_err());
         let n = b.add_signal("n1", None).unwrap();
         assert!(b.set_signal_name(n, "N1").is_err());
-        b.route_path(s, &[p(mil2u(50.0), 0), p(mil2u(450.0), 0)], 1, mil2u(10.0)).unwrap();
+        b.route_path(s, &[p(mil2u(50.0), 0), p(mil2u(450.0), 0)], 1, mil2u(10.0))
+            .unwrap();
         assert!((b.signal_total_length(s).unwrap() - f64::from(mil2u(400.0))).abs() < 1.0);
         b.delete_signal(s).unwrap();
         assert!(b.copper().wires().is_empty());
@@ -2247,42 +2724,77 @@ mod tests {
         let (mut b, s, _, _) = board();
         // An airwire, nothing else.
         let errs = b.run_drc().to_vec();
-        assert_eq!(errs.iter().map(|e| e.code.as_str()).collect::<Vec<_>>(), ["Air Wire"]);
+        assert_eq!(
+            errs.iter().map(|e| e.code.as_str()).collect::<Vec<_>>(),
+            ["Air Wire"]
+        );
         assert_eq!(errs[0].error_type, ErrorTypes::AirwireErrorType);
         assert!(b.checked());
         // A 4 mil wire is narrower than 6 mil.
-        b.route_path(s, &[p(mil2u(50.0), 0), p(mil2u(450.0), 0)], 1, mil2u(4.0)).unwrap();
+        b.route_path(s, &[p(mil2u(50.0), 0), p(mil2u(450.0), 0)], 1, mil2u(4.0))
+            .unwrap();
         let codes: Vec<String> = b.run_drc().iter().map(|e| e.code.clone()).collect();
         assert_eq!(codes, ["Copper Width"]);
         // A wire of another signal 3 mil from N1's wire edge: clearance; touching it:
         // overlap.
         let o = b.add_signal("N2", None).unwrap();
         let y = mil2u(2.0) + mil2u(3.0) + mil2u(3.0);
-        b.route_path(o, &[p(mil2u(100.0), y), p(mil2u(200.0), y)], 1, mil2u(6.0)).unwrap();
+        b.route_path(o, &[p(mil2u(100.0), y), p(mil2u(200.0), y)], 1, mil2u(6.0))
+            .unwrap();
         let codes: Vec<String> = b.run_drc().iter().map(|e| e.code.clone()).collect();
         assert!(codes.contains(&"Copper Clearance".to_owned()), "{codes:?}");
-        b.route_path(o, &[p(mil2u(300.0), mil2u(4.0)), p(mil2u(300.0), mil2u(100.0))], 1, mil2u(6.0)).unwrap();
+        b.route_path(
+            o,
+            &[p(mil2u(300.0), mil2u(4.0)), p(mil2u(300.0), mil2u(100.0))],
+            1,
+            mil2u(6.0),
+        )
+        .unwrap();
         let errs = b.run_drc().to_vec();
         assert!(errs.iter().any(|e| e.code == "Overlap"));
         // Ids run 0.. in order, signatures are stable across runs.
         assert!(errs.iter().enumerate().all(|(i, e)| e.id == i));
         let again = b.run_drc().to_vec();
-        assert_eq!(errs.iter().map(|e| &e.signature).collect::<Vec<_>>(), again.iter().map(|e| &e.signature).collect::<Vec<_>>());
+        assert_eq!(
+            errs.iter().map(|e| &e.signature).collect::<Vec<_>>(),
+            again.iter().map(|e| &e.signature).collect::<Vec<_>>()
+        );
         // A 10 mil via drill is below 0.35 mm.
-        b.add_via_by_center_drill(s, p(mil2u(450.0), mil2u(300.0)), mil2u(10.0), 0).unwrap();
+        b.add_via_by_center_drill(s, p(mil2u(450.0), mil2u(300.0)), mil2u(10.0), 0)
+            .unwrap();
         assert!(b.run_drc().iter().any(|e| e.code == "Drill Size"));
     }
 
     #[test]
     fn drc_checks_the_outline_clearance() {
         let (mut b, s, _, _) = board();
-        b.add_wire(DIMENSION_LAYER, p(-mil2u(100.0), -mil2u(80.0)), p(mil2u(600.0), -mil2u(80.0)), 0, 0.0).unwrap();
-        b.route_path(s, &[p(mil2u(50.0), 0), p(mil2u(450.0), 0)], 1, mil2u(10.0)).unwrap();
+        b.add_wire(
+            DIMENSION_LAYER,
+            p(-mil2u(100.0), -mil2u(80.0)),
+            p(mil2u(600.0), -mil2u(80.0)),
+            0,
+            0.0,
+        )
+        .unwrap();
+        b.route_path(s, &[p(mil2u(50.0), 0), p(mil2u(450.0), 0)], 1, mil2u(10.0))
+            .unwrap();
         // Pads reach 30 mil below 0, leaving 50 mil to the outline: fine at 40 mil.
-        assert!(!b.run_drc().iter().any(|e| e.code == "Board Outline Clearance"));
+        assert!(
+            !b.run_drc()
+                .iter()
+                .any(|e| e.code == "Board Outline Clearance")
+        );
         b.design_rules_mut().set("mdCopperDimension", "60mil");
-        assert!(b.run_drc().iter().any(|e| e.code == "Board Outline Clearance"));
+        assert!(
+            b.run_drc()
+                .iter()
+                .any(|e| e.code == "Board Outline Clearance")
+        );
         b.design_rules_mut().set("mdCopperDimension", "0mil");
-        assert!(!b.run_drc().iter().any(|e| e.code == "Board Outline Clearance"));
+        assert!(
+            !b.run_drc()
+                .iter()
+                .any(|e| e.code == "Board Outline Clearance")
+        );
     }
 }
