@@ -19,8 +19,8 @@
 //!   the feature.
 //!
 //! The compute runs the value passes ([`join_bend_compute_check`]: the effective
-//! radius, then the effective relief sized by [`join_toolkit_relief_size`], kinded
-//! by [`join_shape_toolkit_kind`] and checked by [`join_toolkit_relief_check`]),
+//! radius, then the effective relief sized by [`join_relief_size`] and checked by
+//! [`join_relief_check`]),
 //! then resolves both edges (`JOIN_EDGE_LOST` when one no longer resolves) and
 //! refuses two edges on one body (`JOIN_SAME_BODY`). It then builds the bend on a
 //! copy of the first body, joins the second body's plate to it
@@ -60,7 +60,7 @@ const ROLL_BACK_MSG: &str = "roll the timeline back to just before this join to 
 /// not finite, fails with `JOIN_RADIUS_TOO_SMALL`.
 const MIN_JOIN_BEND_RADIUS_CM: f64 = 0.001;
 /// §11: the fixed relief width and depth a **Tear** relief is built with, cm.
-const TEAR_TOOLKIT_SIZE_CM: f64 = 0.001;
+const TEAR_RELIEF_SIZE_CM: f64 = 0.001;
 
 /// [`JoinBendId`]: the feature identity of a created join.
 ///
@@ -123,22 +123,20 @@ impl Default for JoinBendComputeValues {
 /// §11 the value passes of the join compute, in order: the effective radius
 /// (the override when active, otherwise the component rule's `bendRadius`)
 /// fails with `JOIN_RADIUS_TOO_SMALL` when it is below **0.001 cm** (0.01 mm)
-/// or not finite; then the effective relief, sized by
-/// [`join_toolkit_relief_size`] and kinded by [`join_shape_toolkit_kind`],
-/// fails with `JOIN_RELIEF_INVALID` when [`join_toolkit_relief_check`] refuses
-/// it. Returns the first failing identifier, or `None` when both pass.
+/// or not finite; then the effective relief, sized by [`join_relief_size`],
+/// fails with `JOIN_RELIEF_INVALID` when [`join_relief_check`] refuses it.
+/// Returns the first failing identifier, or `None` when both pass.
 #[must_use]
 pub fn join_bend_compute_check(values: &JoinBendComputeValues) -> Option<&'static str> {
     if !values.bend_radius.is_finite() || values.bend_radius < MIN_JOIN_BEND_RADIUS_CM {
         return Some(failure::JOIN_RADIUS_TOO_SMALL);
     }
-    let (width, depth) = join_toolkit_relief_size(
+    let (width, depth) = join_relief_size(
         values.relief_shape,
         values.relief_width,
         values.relief_depth,
     );
-    let kind = join_shape_toolkit_kind(values.relief_shape);
-    if !join_toolkit_relief_check(kind, width, depth, values.relief_remnant) {
+    if !join_relief_check(values.relief_shape, width, depth, values.relief_remnant) {
         return Some(failure::JOIN_RELIEF_INVALID);
     }
     None
@@ -148,44 +146,32 @@ pub fn join_bend_compute_check(values: &JoinBendComputeValues) -> Option<&'stati
 /// replaces both with a fixed **0.001 cm**; the other shapes keep their values.
 /// The remnant is always used as stored.
 #[must_use]
-pub const fn join_toolkit_relief_size(
-    shape: BendReliefShapes,
-    width: f64,
-    depth: f64,
-) -> (f64, f64) {
+pub const fn join_relief_size(shape: BendReliefShapes, width: f64, depth: f64) -> (f64, f64) {
     if matches!(shape, BendReliefShapes::Tear) {
-        (TEAR_TOOLKIT_SIZE_CM, TEAR_TOOLKIT_SIZE_CM)
+        (TEAR_RELIEF_SIZE_CM, TEAR_RELIEF_SIZE_CM)
     } else {
         (width, depth)
     }
 }
 
-/// The relief check of the bend geometry: rejects any negative width, depth or
-/// remnant and any relief kind outside 0 to 3; kind 0 (Round) also needs
-/// width ≠ 0 and depth ≥ width/2, and kind 1 (Straight) needs width ≠ 0 and
-/// depth ≠ 0. Kinds 2 (Tear) and 3 carry no further requirement. Returns true
-/// when the check passes.
+/// The relief the join's bend can be built with: no negative width, depth or remnant;
+/// a Round relief also needs a nonzero width and a depth of at least half the width,
+/// and a Straight relief a nonzero width and depth. A Tear relief has no further
+/// requirement. Returns true when the relief passes.
 #[must_use]
-pub const fn join_toolkit_relief_check(kind: i32, width: f64, depth: f64, remnant: f64) -> bool {
+pub const fn join_relief_check(
+    shape: BendReliefShapes,
+    width: f64,
+    depth: f64,
+    remnant: f64,
+) -> bool {
     if width < 0.0 || depth < 0.0 || remnant < 0.0 {
         return false;
     }
-    match kind {
-        0 => width != 0.0 && depth >= width / 2.0,
-        1 => width != 0.0 && depth != 0.0,
-        2 | 3 => true,
-        _ => false,
-    }
-}
-
-/// The relief shape → relief kind the bend check uses: Round 0, Straight 1,
-/// Tear 2.
-#[must_use]
-pub const fn join_shape_toolkit_kind(shape: BendReliefShapes) -> i32 {
     match shape {
-        BendReliefShapes::Round => 0,
-        BendReliefShapes::Straight => 1,
-        BendReliefShapes::Tear => 2,
+        BendReliefShapes::Round => width != 0.0 && depth >= width / 2.0,
+        BendReliefShapes::Straight => width != 0.0 && depth != 0.0,
+        BendReliefShapes::Tear => true,
     }
 }
 
@@ -834,49 +820,37 @@ mod tests {
         // §11: a Tear relief is built with width and depth both 0.001 cm; the
         // other shapes keep their sizes.
         assert_eq!(
-            join_toolkit_relief_size(BendReliefShapes::Tear, 5.0, 4.0),
+            join_relief_size(BendReliefShapes::Tear, 5.0, 4.0),
             (0.001, 0.001)
         );
         assert_eq!(
-            join_toolkit_relief_size(BendReliefShapes::Straight, 5.0, 4.0),
+            join_relief_size(BendReliefShapes::Straight, 5.0, 4.0),
             (5.0, 4.0)
         );
         assert_eq!(
-            join_toolkit_relief_size(BendReliefShapes::Round, 0.0, 0.0),
+            join_relief_size(BendReliefShapes::Round, 0.0, 0.0),
             (0.0, 0.0)
         );
     }
 
     #[test]
-    fn toolkit_relief_check_boundaries() {
-        // The relief check: negative width/depth/remnant and kinds outside
-        // 0..3 fail; kind 0 needs width ≠ 0 and depth ≥ width/2; kind 1 needs
-        // width ≠ 0 and depth ≠ 0.
-        assert!(!join_toolkit_relief_check(0, -1.0, 1.0, 0.0));
-        assert!(!join_toolkit_relief_check(0, 1.0, -1.0, 0.0));
-        assert!(!join_toolkit_relief_check(0, 1.0, 1.0, -0.1));
-        assert!(!join_toolkit_relief_check(4, 1.0, 1.0, 0.0));
-        assert!(!join_toolkit_relief_check(-1, 1.0, 1.0, 0.0));
-        // Kind 0: width ≠ 0 and depth ≥ width/2.
-        assert!(!join_toolkit_relief_check(0, 0.0, 1.0, 0.0));
-        assert!(!join_toolkit_relief_check(0, 1.0, 0.49, 0.0));
-        assert!(join_toolkit_relief_check(0, 1.0, 0.5, 0.0));
-        assert!(join_toolkit_relief_check(0, 1.0, 2.0, 0.0));
-        // Kind 1: width ≠ 0 and depth ≠ 0.
-        assert!(!join_toolkit_relief_check(1, 0.0, 0.001, 0.0));
-        assert!(!join_toolkit_relief_check(1, 1.0, 0.0, 0.0));
-        assert!(join_toolkit_relief_check(1, 1.0, 0.001, 0.0));
-        // Kinds 2 and 3: only the negative check applies.
-        assert!(join_toolkit_relief_check(2, 0.0, 0.0, 0.0));
-        assert!(join_toolkit_relief_check(3, 0.0, 0.0, 0.0));
-    }
-
-    #[test]
-    fn shape_kind_mapping() {
-        // §11: Round is kind 0, Straight kind 1, Tear kind 2.
-        assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Round), 0);
-        assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Straight), 1);
-        assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Tear), 2);
+    fn relief_check_boundaries() {
+        use BendReliefShapes::{Round, Straight, Tear};
+        // Negative values fail whatever the shape.
+        assert!(!join_relief_check(Round, -1.0, 1.0, 0.0));
+        assert!(!join_relief_check(Round, 1.0, -1.0, 0.0));
+        assert!(!join_relief_check(Tear, 1.0, 1.0, -0.1));
+        // Round: a nonzero width and a depth of at least half of it.
+        assert!(!join_relief_check(Round, 0.0, 1.0, 0.0));
+        assert!(!join_relief_check(Round, 1.0, 0.49, 0.0));
+        assert!(join_relief_check(Round, 1.0, 0.5, 0.0));
+        assert!(join_relief_check(Round, 1.0, 2.0, 0.0));
+        // Straight: a nonzero width and depth.
+        assert!(!join_relief_check(Straight, 0.0, 0.001, 0.0));
+        assert!(!join_relief_check(Straight, 1.0, 0.0, 0.0));
+        assert!(join_relief_check(Straight, 1.0, 0.001, 0.0));
+        // Tear: only the negative check applies.
+        assert!(join_relief_check(Tear, 0.0, 0.0, 0.0));
     }
 
     #[test]
