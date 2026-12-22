@@ -17,7 +17,7 @@
 
 use cw_features::extrude::ProfileId;
 use cw_features::{ExtentEntity, ValueInput};
-use cw_math::tolerance::application_point_tolerance;
+use cw_math::tolerance::kernel::resabs;
 use cw_topology::EdgeId;
 
 use crate::enums::{
@@ -880,7 +880,7 @@ pub enum FlangeAngleOutcome {
 /// `height_datum_toolkit` and `bend_position` are the raw toolkit values. The API
 /// height-datum enum tops at 2 and the toolkit's value 3 is not API-reachable, so a full
 /// fold-back is always rejected through the API (matches the measured π failure). ε is
-/// [`application_point_tolerance`] (the kernel `resabs`).
+/// the kernel [`resabs`].
 #[must_use]
 pub fn flange_angle_outcome(
     angle: f64,
@@ -888,7 +888,7 @@ pub fn flange_angle_outcome(
     bend_position: i32,
     bend_radius: f64,
 ) -> FlangeAngleOutcome {
-    let eps = application_point_tolerance();
+    let eps = resabs();
     if (angle.abs() - std::f64::consts::PI).abs() >= eps {
         return FlangeAngleOutcome::Accepted;
     }
@@ -1558,7 +1558,7 @@ mod tests {
     fn angle_toolkit_test_boundaries() {
         // §6.11: accepted ⇔ | |angle| − π | ≥ ε; the fold-back branch needs toolkit height
         // datum 3 (not API-reachable) with bend position 3 or 4.
-        let eps = application_point_tolerance();
+        let eps = resabs();
         assert_eq!(
             flange_angle_outcome(std::f64::consts::PI, 1, 3, 0.5),
             FlangeAngleOutcome::Rejected
