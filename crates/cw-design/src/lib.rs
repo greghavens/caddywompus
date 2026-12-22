@@ -11,6 +11,7 @@
 
 pub mod csv;
 pub mod design;
+pub mod document;
 pub mod error;
 pub mod events;
 pub mod health;
@@ -23,7 +24,9 @@ pub(crate) mod timeline;
 pub mod types;
 pub mod units;
 
+pub use csv::{ImportReport, RowStatus};
 pub use design::{DEFAULT_NEW_DESIGN_INTENT, Design, NewDesignOptions};
+pub use document::{Document, Snapshot};
 pub use error::{DesignError, DesignResult, ErrorCode, last_error};
 pub use events::{DesignEvent, SubscriptionId};
 pub use recompute::{ComputeInput, ComputeOutput, DefaultComputer, FeatureComputer};
