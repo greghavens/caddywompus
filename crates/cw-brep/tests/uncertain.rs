@@ -1,5 +1,5 @@
 //! Differential pins: one test per `UNCERTAIN.md` item, stating the crate's current
-//! choice where the decompiled bodies leave a behaviour open and what to compare
+//! choice where the reference implementation leaves a behaviour open and what to compare
 //! against Fusion. Marked `#[ignore = "needs differential confirmation"]` so the
 //! default suite does not depend on unconfirmed behaviour;
 //! `cargo test -p cw-brep -- --ignored` runs them.
@@ -463,7 +463,7 @@ fn face_from_planar_wires_open_conventions() {
 }
 
 /// Silhouette kernel tolerance and order (§8 `createSilhouetteCurves`, item 11):
-/// the kernel silhouette routine (`ASMINTR232`) decides the curve set and the
+/// the kernel silhouette routine decides the curve set and the
 /// order; the API checks and the two-stage zero-direction behaviour are settled.
 /// The crate's current choices, pinned here: a cylindrical face viewed across
 /// its axis gives exactly two lines at ±the radial direction at right angles to
@@ -549,8 +549,8 @@ fn silhouette_tolerance_and_order() {
 
 /// Outline tolerance clamping (§8 `createProjectedBodyOutline`, item 14): the
 /// crate passes `tolerance` unchanged; the negative-means-default rule (1/1000
-/// of the bbox diagonal) and the 1e-6 threshold live in the kernel call
-/// (`SMI_APPROX_OUTLINE::set_tolerance`). The recorded probes cannot
+/// of the bbox diagonal) and the 1e-6 threshold live in the kernel's
+/// outline-approximation call. The recorded probes cannot
 /// distinguish internal clamping on a straight outline. The crate's current
 /// choices, pinned here: the box outline is the identical single rectangle at
 /// every probed tolerance (−1, 0, 1e−9, 1e−6, 2e−6) with no approximation, and
