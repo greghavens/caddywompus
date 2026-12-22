@@ -24,13 +24,14 @@
 //!   radius parameter;
 //! - hem corner reliefs: corner relief does not apply to hem geometry.
 
-use cw_features::{FeatureErrorCode, ValueInput, log_error};
+use cw_features::{FeatureErrorCode, ValueInput};
 
 use crate::enums::{
     BendReliefShapes, CornerClosureTypes, ThreeBendReliefShapes, TwoBendCornerOverridePlacements,
     TwoBendReliefShapes,
 };
 use crate::error::SheetMetalError;
+use crate::value::api;
 
 /// The U-5 failure messages of the six `*Value` setters on a feature's override
 /// (BadApiCallError, code 3).
@@ -46,11 +47,6 @@ const RADIUS_VALUE_MSG: &str = "radiusValue can only be set on temporary (input)
 /// Undefined (0): code 3, exact literal not captured (UNCERTAIN.md).
 const CORNER_UNDEFINED_MSG: &str =
     "corner relief override is not available when the corner closure type is undefined";
-
-/// Records a failure in the last-error record (message and code).
-fn log(err: &SheetMetalError) {
-    log_error(err.message(), err.code());
-}
 
 /// §5.2 BendRadiusOverride: one length value, no shape.
 #[derive(Clone, Debug)]
@@ -78,6 +74,17 @@ impl BendRadiusOverride {
             temporary: false,
             overridden: false,
             radius: None,
+        }
+    }
+
+    /// The created feature's copy of this override (§1.6): the same state with
+    /// `isTemporary` false, so the feature-side accessors answer and the `*Value` setters
+    /// are refused.
+    #[must_use]
+    pub(crate) fn materialized(&self) -> Self {
+        Self {
+            temporary: false,
+            ..self.clone()
         }
     }
 
@@ -128,13 +135,13 @@ impl BendRadiusOverride {
     /// activates the override is unsettled (UNCERTAIN.md) — modelled as storing without
     /// activating.
     pub fn set_bend_radius_value(&mut self, radius: ValueInput) -> Result<bool, SheetMetalError> {
-        if !self.temporary {
-            let err = SheetMetalError::BadApi(BEND_RADIUS_VALUE_MSG);
-            log(&err);
-            return Err(err);
-        }
-        self.radius = Some(radius);
-        Ok(true)
+        api(|| {
+            if !self.temporary {
+                return Err(SheetMetalError::BadApi(BEND_RADIUS_VALUE_MSG));
+            }
+            self.radius = Some(radius);
+            Ok(true)
+        })
     }
 
     /// The feature-side counterpart (§1.6, §5.2): feature context only, while active.
@@ -181,6 +188,17 @@ impl BendReliefOverride {
         Self {
             temporary: false,
             ..Self::input()
+        }
+    }
+
+    /// The created feature's copy of this override (§1.6): the same state with
+    /// `isTemporary` false, so the feature-side accessors answer and the `*Value` setters
+    /// are refused.
+    #[must_use]
+    pub(crate) fn materialized(&self) -> Self {
+        Self {
+            temporary: false,
+            ..self.clone()
         }
     }
 
@@ -263,13 +281,13 @@ impl BendReliefOverride {
 
     /// `widthValue` setter (§1.6, U-5): input context only.
     pub fn set_width_value(&mut self, width: ValueInput) -> Result<bool, SheetMetalError> {
-        if !self.temporary {
-            let err = SheetMetalError::BadApi(WIDTH_VALUE_MSG);
-            log(&err);
-            return Err(err);
-        }
-        self.width = Some(width);
-        Ok(true)
+        api(|| {
+            if !self.temporary {
+                return Err(SheetMetalError::BadApi(WIDTH_VALUE_MSG));
+            }
+            self.width = Some(width);
+            Ok(true)
+        })
     }
 
     /// `width` (feature-side counterpart, §5.3).
@@ -290,13 +308,13 @@ impl BendReliefOverride {
 
     /// `depthValue` setter (§1.6, U-5).
     pub fn set_depth_value(&mut self, depth: ValueInput) -> Result<bool, SheetMetalError> {
-        if !self.temporary {
-            let err = SheetMetalError::BadApi(DEPTH_VALUE_MSG);
-            log(&err);
-            return Err(err);
-        }
-        self.depth = Some(depth);
-        Ok(true)
+        api(|| {
+            if !self.temporary {
+                return Err(SheetMetalError::BadApi(DEPTH_VALUE_MSG));
+            }
+            self.depth = Some(depth);
+            Ok(true)
+        })
     }
 
     /// `depth` (feature-side counterpart, §5.3).
@@ -317,13 +335,13 @@ impl BendReliefOverride {
 
     /// `remnantValue` setter (§1.6, U-5).
     pub fn set_remnant_value(&mut self, remnant: ValueInput) -> Result<bool, SheetMetalError> {
-        if !self.temporary {
-            let err = SheetMetalError::BadApi(REMNANT_VALUE_MSG);
-            log(&err);
-            return Err(err);
-        }
-        self.remnant = Some(remnant);
-        Ok(true)
+        api(|| {
+            if !self.temporary {
+                return Err(SheetMetalError::BadApi(REMNANT_VALUE_MSG));
+            }
+            self.remnant = Some(remnant);
+            Ok(true)
+        })
     }
 
     /// `remnant` (feature-side counterpart, §5.3).
@@ -366,6 +384,17 @@ impl TwoBendCornerOverride {
         Self {
             temporary: false,
             ..Self::input()
+        }
+    }
+
+    /// The created feature's copy of this override (§1.6): the same state with
+    /// `isTemporary` false, so the feature-side accessors answer and the `*Value` setters
+    /// are refused.
+    #[must_use]
+    pub(crate) fn materialized(&self) -> Self {
+        Self {
+            temporary: false,
+            ..self.clone()
         }
     }
 
@@ -468,13 +497,13 @@ impl TwoBendCornerOverride {
 
     /// `sizeValue` setter (§1.6, U-5).
     pub fn set_size_value(&mut self, size: ValueInput) -> Result<bool, SheetMetalError> {
-        if !self.temporary {
-            let err = SheetMetalError::BadApi(SIZE_VALUE_MSG);
-            log(&err);
-            return Err(err);
-        }
-        self.size = Some(size);
-        Ok(true)
+        api(|| {
+            if !self.temporary {
+                return Err(SheetMetalError::BadApi(SIZE_VALUE_MSG));
+            }
+            self.size = Some(size);
+            Ok(true)
+        })
     }
 
     /// `size` (feature-side counterpart, §5.4).
@@ -514,6 +543,17 @@ impl ThreeBendCornerOverride {
         Self {
             temporary: false,
             ..Self::input()
+        }
+    }
+
+    /// The created feature's copy of this override (§1.6): the same state with
+    /// `isTemporary` false, so the feature-side accessors answer and the `*Value` setters
+    /// are refused.
+    #[must_use]
+    pub(crate) fn materialized(&self) -> Self {
+        Self {
+            temporary: false,
+            ..self.clone()
         }
     }
 
@@ -583,13 +623,13 @@ impl ThreeBendCornerOverride {
 
     /// `radiusValue` setter (§1.6, U-5).
     pub fn set_radius_value(&mut self, radius: ValueInput) -> Result<bool, SheetMetalError> {
-        if !self.temporary {
-            let err = SheetMetalError::BadApi(RADIUS_VALUE_MSG);
-            log(&err);
-            return Err(err);
-        }
-        self.radius = Some(radius);
-        Ok(true)
+        api(|| {
+            if !self.temporary {
+                return Err(SheetMetalError::BadApi(RADIUS_VALUE_MSG));
+            }
+            self.radius = Some(radius);
+            Ok(true)
+        })
     }
 
     /// `radius` (feature-side counterpart, §5.5).
@@ -616,11 +656,7 @@ pub fn corner_override_access(
     three_bend: bool,
 ) -> Result<bool, SheetMetalError> {
     match closure_type {
-        CornerClosureTypes::Undefined => {
-            let err = SheetMetalError::BadApi(CORNER_UNDEFINED_MSG);
-            log(&err);
-            Err(err)
-        }
+        CornerClosureTypes::Undefined => api(|| Err(SheetMetalError::BadApi(CORNER_UNDEFINED_MSG))),
         CornerClosureTypes::TwoBend => Ok(!three_bend),
         CornerClosureTypes::ThreeBend => Ok(three_bend),
     }
@@ -919,5 +955,33 @@ mod tests {
         );
         assert_eq!(corner_gate_kind(CornerClosureTypes::TwoBend), 1);
         assert_eq!(corner_gate_kind(CornerClosureTypes::ThreeBend), 2);
+    }
+
+    #[test]
+    fn materialized_overrides_are_feature_side() {
+        // §1.6: the copy a created feature keeps is not temporary: the feature-side getter
+        // answers, the input-side getter reads null and the *Value setter is refused.
+        let mut input = BendRadiusOverride::input();
+        input.set_override(Some(ValueInput::Real(0.5)));
+        let mut feature = input.materialized();
+        assert!(!feature.is_temporary());
+        assert!(feature.is_overridden());
+        assert_eq!(feature.bend_radius(), Some(&ValueInput::Real(0.5)));
+        assert!(feature.bend_radius_value().is_none());
+        assert!(
+            feature
+                .set_bend_radius_value(ValueInput::Real(0.1))
+                .is_err()
+        );
+        // The input keeps its own state.
+        assert!(input.is_temporary());
+        let relief = BendReliefOverride::input().materialized();
+        assert!(!relief.is_temporary());
+        assert!(!TwoBendCornerOverride::input().materialized().is_temporary());
+        assert!(
+            !ThreeBendCornerOverride::input()
+                .materialized()
+                .is_temporary()
+        );
     }
 }
