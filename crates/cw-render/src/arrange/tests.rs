@@ -1360,9 +1360,9 @@ fn three_d_region_and_missing_bodies() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn pin_arrange_local_placements() {
-    // U-ARR-13, U-ARR-16, U-ARR-19: the local engines' placements and the result order.
+fn three_d_placements_follow_the_voxel_scan_in_component_order() {
+    // No spacing: 1 mm cells and no growth, so each part starts at the next free cell
+    // along X; results are listed in component order.
     let mut host = TestHost::new();
     let parts: Vec<_> = (1..=3)
         .map(|i| host.part(i, "P", Point3::new(0.0, 0.0, 0.0), Some([3.0, 3.0, 3.0])))

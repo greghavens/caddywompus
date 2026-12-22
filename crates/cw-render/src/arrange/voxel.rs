@@ -701,3 +701,73 @@ fn floor_snap(zmin: f64, part_min_z: f64, dz: f64) -> f64 {
     }
     dz2
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arrange::solver::{BoxPart, engine_parameters};
+
+    fn job(parts: &[([f64; 3], [f64; 3])], region_max: [f64; 3]) -> BoxPackingJob {
+        BoxPackingJob {
+            parts: parts
+                .iter()
+                .enumerate()
+                .map(|(item, (min, max))| BoxPart {
+                    item,
+                    min: *min,
+                    max: *max,
+                })
+                .collect(),
+            region_min: [0.0; 3],
+            region_max,
+            // 1 cm spacing: s = 10 mm, v = 5 mm, two spacing cells.
+            params: engine_parameters(1.0),
+        }
+    }
+
+    #[test]
+    fn first_fit_keeps_the_spacing_cells() {
+        let out = VoxelBoxPacker.pack(&job(
+            &[
+                ([0.0, 0.0, 0.0], [40.0, 40.0, 20.0]),
+                ([200.0, 0.0, 0.0], [240.0, 40.0, 20.0]),
+            ],
+            [100.0, 50.0, 100.0],
+        ));
+        assert_eq!(out, vec![(0, [0.0, 0.0, 0.0]), (1, [-150.0, 0.0, 0.0])]);
+    }
+
+    #[test]
+    fn partial_cells_are_centred() {
+        let out = VoxelBoxPacker.pack(&job(
+            &[
+                ([0.0, 0.0, 0.0], [42.0, 40.0, 21.0]),
+                ([200.0, 0.0, 0.0], [242.0, 40.0, 21.0]),
+            ],
+            [103.0, 50.0, 100.0],
+        ));
+        assert_eq!(out, vec![(0, [3.0, 0.0, 0.0]), (1, [-142.0, 0.0, 0.0])]);
+    }
+
+    #[test]
+    fn parts_are_never_turned() {
+        let out = VoxelBoxPacker.pack(&job(
+            &[
+                ([0.0, 0.0, 0.0], [60.0, 40.0, 20.0]),
+                ([0.0, 0.0, 0.0], [40.0, 60.0, 20.0]),
+            ],
+            [100.0, 50.0, 100.0],
+        ));
+        assert_eq!(out, vec![(0, [0.0, 0.0, 0.0])]);
+    }
+
+    #[test]
+    fn a_part_needs_whole_cells() {
+        // 48 mm gives nine 5 mm cells; a 46 mm part needs ten.
+        let out = VoxelBoxPacker.pack(&job(
+            &[([0.0, 0.0, 0.0], [40.0, 46.0, 20.0])],
+            [100.0, 48.0, 100.0],
+        ));
+        assert!(out.is_empty());
+    }
+}
