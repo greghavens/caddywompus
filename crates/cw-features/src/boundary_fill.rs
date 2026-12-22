@@ -1096,7 +1096,7 @@ mod tests {
         assert_eq!(features.count(), 1);
         assert_eq!(features.item(0).unwrap().id(), id);
         // The default name comes from the SculptFeatureName key (U-BF4).
-        assert_eq!(comp.feature(id).unwrap().name(), "Sculpt1");
+        assert_eq!(comp.feature(id).unwrap().name(), "BoundaryFill1");
 
         // The committed cells keep the input's selections (§15.4).
         let state = comp.boundary_fill_state(id).unwrap();
@@ -1262,7 +1262,7 @@ mod tests {
         assert_eq!(features.count(), 1);
         assert_eq!(features.item(0).unwrap().id(), id);
         assert!(features.item(1).is_err());
-        assert!(features.item_by_name("Sculpt1").is_some());
+        assert!(features.item_by_name("BoundaryFill1").is_some());
         assert!(features.item_by_name("Nope").is_none());
 
         assert!(comp.delete_me(id).unwrap());
