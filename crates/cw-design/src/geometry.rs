@@ -1,9 +1,11 @@
-//! Sketch planes and sketch curves, the geometric inputs of extrudes, holes and circular
-//! patterns, and the solid bodies the timeline builds from them.
+//! The shapes of a sketch's curves and profiles, the geometric inputs of holes and
+//! circular patterns, and the solid bodies the timeline builds from profile extrudes,
+//! holes and circular patterns.
 //!
-//! A sketch lies on a [`SketchPlane`] and holds lines and circles in its own 2D space
-//! (centimetres). Its profiles come from the sketch layer (`cw-sketch`): every closed
-//! region the curves bound is one profile, its outer loop plus the void loops inside it.
+//! A sketch's content is the sketch layer's (`cw-sketch`, held by
+//! [`crate::sketch_geometry`]); every closed region its curves bound is one profile, its
+//! outer loop plus the void loops inside it, read here as lines-and-circles shapes in
+//! sketch space (centimetres).
 //!
 //! The bodies are rebuilt from the live timeline in order: an extrude sweeps a profile
 //! along the sketch normal by its `AlongDistance` and adds, joins, cuts or intersects;
@@ -14,7 +16,7 @@
 use cw_brep::{BRepBody, BRepBodyDefinition, BRepEntity, BooleanType, TemporaryBRepManager};
 use cw_geom::{Curve3D, Line3D, Plane, Surface};
 use cw_math::{CurveEvaluator, Matrix4, Point3, Vector3};
-use cw_sketch::{CurveGeometry, PointArg, Sketch};
+use cw_sketch::{CurveGeometry, Sketch};
 use serde::{Deserialize, Serialize};
 
 /// The plane a sketch lies on: an origin and two perpendicular unit axes (cm).
@@ -101,8 +103,8 @@ impl SketchPlane {
     }
 }
 
-/// One curve of a sketch, in sketch space (cm).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// The shape of one sketch curve, in sketch space (cm).
+#[derive(Clone, Debug, PartialEq)]
 pub enum SketchCurve {
     /// A line segment.
     Line {
@@ -118,15 +120,23 @@ pub enum SketchCurve {
         /// The radius.
         radius: f64,
     },
+    /// A curve of another kind (an arc, a spline), drawn through sample points.
+    Polyline(
+        /// The points.
+        Vec<[f64; 2]>,
+    ),
 }
 
-/// The geometry of a sketch: its plane and its curves in creation order.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SketchGeometry {
+/// The shapes of a placed sketch: its plane, its curves in creation order and its profiles
+/// in the sketch layer's order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchShapes {
     /// The plane.
     pub plane: SketchPlane,
     /// The curves.
     pub curves: Vec<SketchCurve>,
+    /// The profiles.
+    pub profiles: Vec<SketchProfile>,
 }
 
 /// One closed loop of a profile, in sketch space.
@@ -152,46 +162,116 @@ pub struct SketchProfile {
     pub voids: Vec<ProfileLoop>,
 }
 
-impl SketchGeometry {
-    /// The profiles the curves bound, in the sketch layer's enumeration order. A profile
-    /// with a loop of other curve kinds (an arc or a spline) is left out.
-    #[must_use]
-    pub fn profiles(&self) -> Vec<SketchProfile> {
-        let mut sketch = Sketch::new("profiles", Matrix4::IDENTITY);
-        for curve in &self.curves {
-            // A curve the sketch layer refuses (a zero-length line, a zero radius) bounds
-            // nothing.
-            let _ = match *curve {
-                SketchCurve::Line { start, end } => sketch.add_line_by_two_points(
-                    Some(PointArg::Raw(Point3::new(start[0], start[1], 0.0))),
-                    Some(PointArg::Raw(Point3::new(end[0], end[1], 0.0))),
-                ),
-                SketchCurve::Circle { center, radius } => sketch.add_circle_by_center_radius(
-                    Some(PointArg::Raw(Point3::new(center[0], center[1], 0.0))),
-                    radius,
-                ),
-            };
-        }
-        let profiles = sketch.profiles();
-        profiles
-            .iter()
-            .filter_map(|profile| {
-                let mut outer = None;
-                let mut voids = Vec::new();
-                for lp in profile.profile_loops().iter() {
-                    let shape = loop_shape(lp.profile_curves().iter())?;
-                    if lp.is_outer() {
-                        outer = Some(shape);
-                    } else {
-                        voids.push(shape);
-                    }
+/// The profiles of a sketch, in the sketch layer's enumeration order. A profile with a
+/// loop of other curve kinds (an arc or a spline) is left out.
+#[must_use]
+pub(crate) fn profiles_of(sketch: &Sketch) -> Vec<SketchProfile> {
+    let profiles = sketch.profiles();
+    profiles
+        .iter()
+        .filter_map(|profile| {
+            let mut outer = None;
+            let mut voids = Vec::new();
+            for lp in profile.profile_loops().iter() {
+                let shape = loop_shape(lp.profile_curves().iter())?;
+                if lp.is_outer() {
+                    outer = Some(shape);
+                } else {
+                    voids.push(shape);
                 }
-                Some(SketchProfile {
-                    outer: outer?,
-                    voids,
-                })
+            }
+            Some(SketchProfile {
+                outer: outer?,
+                voids,
             })
-            .collect()
+        })
+        .collect()
+}
+
+/// The shape of a sketch curve's geometry in sketch space.
+#[must_use]
+pub(crate) fn curve_shape(geometry: &CurveGeometry) -> SketchCurve {
+    match geometry {
+        CurveGeometry::Line(l) => SketchCurve::Line {
+            start: [l.start().x, l.start().y],
+            end: [l.end().x, l.end().y],
+        },
+        CurveGeometry::Circle(c) => SketchCurve::Circle {
+            center: [c.center().x, c.center().y],
+            radius: c.radius(),
+        },
+        CurveGeometry::Arc(a) => SketchCurve::Polyline(sample(a)),
+        CurveGeometry::Ellipse(e) => SketchCurve::Polyline(sample(e)),
+        CurveGeometry::EllipticalArc(e) => SketchCurve::Polyline(sample(e)),
+        other => SketchCurve::Polyline(
+            other
+                .spline_points()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| [p.x, p.y])
+                .collect(),
+        ),
+    }
+}
+
+/// Points along a bounded curve, in sketch space.
+fn sample<C: CurveEvaluator<Point = Point3>>(curve: &C) -> Vec<[f64; 2]> {
+    let range = curve.parameter_range();
+    let (a, b) = (range.start, range.end);
+    if !a.is_finite() || !b.is_finite() {
+        return Vec::new();
+    }
+    (0..=48)
+        .filter_map(|i| {
+            let t = a + (b - a) * f64::from(i) / 48.0;
+            let p = curve.evaluate(t, 0).ok()?.point;
+            Some([p.x, p.y])
+        })
+        .collect()
+}
+
+impl From<crate::construction::PlaneFrame> for SketchPlane {
+    fn from(f: crate::construction::PlaneFrame) -> Self {
+        Self {
+            origin: f.origin,
+            x_axis: f.u_direction,
+            y_axis: f.v_direction,
+        }
+    }
+}
+
+impl From<SketchPlane> for crate::construction::PlaneFrame {
+    fn from(p: SketchPlane) -> Self {
+        Self {
+            origin: p.origin,
+            u_direction: p.x_axis,
+            v_direction: p.y_axis,
+        }
+    }
+}
+
+impl BodyOperation {
+    /// The operation of an API `FeatureOperations` value (a new component counts as a new
+    /// body).
+    #[must_use]
+    pub const fn from_api(value: i32) -> Self {
+        match value {
+            0 => Self::Join,
+            1 => Self::Cut,
+            2 => Self::Intersect,
+            _ => Self::NewBody,
+        }
+    }
+
+    /// The API `FeatureOperations` value.
+    #[must_use]
+    pub const fn api_value(self) -> i32 {
+        match self {
+            Self::Join => 0,
+            Self::Cut => 1,
+            Self::Intersect => 2,
+            Self::NewBody => 3,
+        }
     }
 }
 
@@ -287,7 +367,7 @@ pub(crate) struct LiveFeature<'a> {
 /// (a profile that no longer exists, a solid operation the kernel refuses) is skipped.
 pub(crate) fn build_bodies<'a>(
     features: &[LiveFeature<'a>],
-    sketch: &dyn Fn(u64) -> Option<SketchGeometry>,
+    sketch: &dyn Fn(u64) -> Option<(SketchPlane, Vec<SketchProfile>)>,
 ) -> Vec<BRepBody> {
     let mut bodies: Vec<BRepBody> = Vec::new();
     let mut tools: Vec<(u64, Tool)> = Vec::new();
@@ -301,17 +381,19 @@ pub(crate) fn build_bodies<'a>(
                 let Some(distance) = role(&f.parameters, "AlongDistance") else {
                     continue;
                 };
-                let Some(geometry) = sketch(*s) else { continue };
-                let Some(profile) = geometry.profiles().into_iter().nth(*profile) else {
+                let Some((plane, profiles)) = sketch(*s) else {
                     continue;
                 };
-                let Some(body) = extrude_body(&geometry.plane, &profile, distance, 0.0) else {
+                let Some(profile) = profiles.into_iter().nth(*profile) else {
+                    continue;
+                };
+                let Some(body) = extrude_body(&plane, &profile, distance, 0.0) else {
                     continue;
                 };
                 let pad = distance.abs() * 1e-4 + 1e-5;
                 let tool = Tool {
                     body,
-                    padded: extrude_body(&geometry.plane, &profile, distance, pad),
+                    padded: extrude_body(&plane, &profile, distance, pad),
                     operation: *operation,
                 };
                 apply_tool(&mut bodies, &tool);
