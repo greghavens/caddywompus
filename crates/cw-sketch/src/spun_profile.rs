@@ -323,7 +323,9 @@ mod tests {
                 .is_err()
         );
         assert_eq!(input.axis(), Some(&axis()));
-        input.set_entities(vec![SpunProfileEntityArg::Null]).unwrap();
+        input
+            .set_entities(vec![SpunProfileEntityArg::Null])
+            .unwrap();
         assert_eq!(input.entities(), &[SpunProfileEntityArg::Null]);
     }
 
