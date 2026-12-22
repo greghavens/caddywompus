@@ -58,13 +58,15 @@ impl Line3D {
     }
 
     /// True when `line` lies on the unbounded line through this segment: the directions are
-    /// parallel and both end points of `line` lie on this line, under the global tolerance.
+    /// parallel and the other line's start point lies on this line, under the global tolerance
+    /// — the same origin-and-direction rule the unbounded overload uses (with parallel
+    /// directions a far endpoint stays on the line by construction, and the kernel checks the
+    /// other line's origin only).
     #[must_use]
     pub fn is_colinear_to(&self, line: &Line3D) -> bool {
         let d = self.direction();
         d.is_parallel_to_with(line.direction(), Tolerance::GLOBAL)
             && point_on_line(self.start, d, line.start)
-            && point_on_line(self.start, d, line.end)
     }
 }
 

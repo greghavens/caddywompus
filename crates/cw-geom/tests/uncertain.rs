@@ -435,6 +435,13 @@ fn colinear_rule() {
     let c = Line3D::create(p3(0.0, 1.0, 0.0), p3(1.0, 1.0, 0.0)).unwrap();
     assert!(a.is_colinear_to(&b));
     assert!(!a.is_colinear_to(&c));
+    // The kernel checks the other line's origin and direction only: a far endpoint can
+    // leave the line by more than the point tolerance while the directions still read
+    // parallel (offset 1e-7 on the X axis, direction angle ~1e-13 within the vector
+    // tolerance 1e-12).
+    let far = Line3D::create(Point3::ORIGIN, p3(1e6, 1e-7, 0.0)).unwrap();
+    assert!(a.is_colinear_to(&far));
+    assert!(far.is_colinear_to(&a));
     let i = InfiniteLine3D::create(p3(3.0, 0.0, 0.0), v3(-5.0, 0.0, 0.0)).unwrap();
     let j = InfiniteLine3D::create(p3(3.0, 0.0, 1e-3), Vector3::X).unwrap();
     assert!(a.as_infinite_line().is_colinear_to(&i));

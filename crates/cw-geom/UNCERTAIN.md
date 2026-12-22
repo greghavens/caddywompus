@@ -73,9 +73,11 @@ needed and remove the `#[ignore]`.
     point tolerance — not when the radii differ by the tolerance, so with a far centre the two
     points can round to the same coordinates and a radius gap beyond the tolerance still reads
     circular. Where: `IS_CIRCULAR_TOLERANCE`. Test: `is_circular_tolerance`.
-16. **Colinearity**: parallel directions and the other line's points on this line, under the
-    global tolerances. Where: `Line3D::is_colinear_to`, `InfiniteLine3D::is_colinear_to`.
-    Test: `colinear_rule`.
+16. **Colinearity**: parallel directions and the other line's origin on this line, under the
+    global tolerances — both overloads check the other line's start point/origin only, so a
+    far bounded endpoint can leave the line by more than the point tolerance while its
+    direction still reads parallel. Where: `Line3D::is_colinear_to`,
+    `InfiniteLine3D::is_colinear_to`. Test: `colinear_rule`.
 
 ## Parameterisation of surfaces
 
