@@ -23,6 +23,7 @@ use crate::events::DesignEvent;
 use crate::health::ComputeStatus;
 use crate::journal::{BulbTarget, Op, Seed};
 use crate::params::{ParamOwner, ParamStore, request_error};
+use crate::recompute::BodyExtent;
 use crate::types::{
     DesignIntent, DesignType, EntryKey, EntryKind, OccurrenceKey, ParamKey, SketchDimensionKind,
     Transform, feature_class_from_index,
@@ -132,6 +133,32 @@ pub(crate) struct Occurrence {
     pub entry: Option<u64>,
 }
 
+/// A body of a direct design.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DirectBody {
+    /// The index of the feature or history entry that produced it.
+    pub source: u64,
+    /// Its position among the bodies of its source.
+    pub ordinal: u32,
+    /// The component that owns it.
+    pub component: u64,
+    /// Its size box, when known.
+    pub extent: Option<BodyExtent>,
+}
+
+/// A body that exists at the current marker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BodyRecord {
+    /// The index of the entry or direct feature that produced it.
+    pub source: u64,
+    /// Its position among the bodies of its source.
+    pub ordinal: u32,
+    /// The component that owns it.
+    pub component: u64,
+    /// Its size box, when known.
+    pub extent: Option<BodyExtent>,
+}
+
 /// A recorded dependency between two entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Dependency {
@@ -189,6 +216,14 @@ pub(crate) struct State {
     pub direct_features: Vec<FeatureId>,
     /// Bodies kept from a deleted history or a direct design.
     pub baked_bodies: u32,
+    /// The bodies of a direct design, in creation order: one per body-adding direct
+    /// feature, and the bodies a deleted history left behind.
+    pub direct_bodies: Vec<DirectBody>,
+    /// The owning component and size of each body a base feature holds, by entry index.
+    pub held_owners: HashMap<u64, Vec<(u64, Option<BodyExtent>)>>,
+    /// Body light bulbs that are off or were set, by (source, ordinal); a body without
+    /// an entry is on.
+    pub body_bulbs: BTreeMap<(u64, u32), bool>,
     /// The bodies a base feature holds, by entry index (the base feature that wraps the
     /// bodies of a direct design when it becomes parametric). An empty base feature has
     /// none.
@@ -330,6 +365,9 @@ impl State {
             marker: 0,
             direct_features: Vec::new(),
             baked_bodies: 0,
+            direct_bodies: Vec::new(),
+            held_owners: HashMap::new(),
+            body_bulbs: BTreeMap::new(),
             held_bodies: HashMap::new(),
             lost_references: BTreeMap::new(),
             param_counter: 0,
@@ -497,6 +535,58 @@ impl State {
                 && !e.suppressed
                 && self.results.get(&e.index).is_some_and(|r| r.bodies > 0)
         })
+    }
+
+    /// The bodies that exist at the current marker, in timeline order (parametric) or
+    /// creation order (direct).
+    pub fn bodies(&self) -> Vec<BodyRecord> {
+        let mut out = Vec::new();
+        if !self.parametric() {
+            for b in &self.direct_bodies {
+                if self.component_live(b.component) {
+                    out.push(BodyRecord {
+                        source: b.source,
+                        ordinal: b.ordinal,
+                        component: b.component,
+                        extent: b.extent,
+                    });
+                }
+            }
+            return out;
+        }
+        for e in self.entries.iter().take(self.marker) {
+            if e.suppressed {
+                continue;
+            }
+            let Some(r) = self.results.get(&e.index) else {
+                continue;
+            };
+            let held = self.held_owners.get(&e.index);
+            for k in 0..r.bodies {
+                let slot = k as usize;
+                let (component, held_extent) = held
+                    .and_then(|h| h.get(slot).copied())
+                    .unwrap_or((e.component, None));
+                if !self.component_live(component) {
+                    continue;
+                }
+                out.push(BodyRecord {
+                    source: e.index,
+                    ordinal: k,
+                    component,
+                    extent: r.extents.get(slot).copied().or(held_extent),
+                });
+            }
+        }
+        out
+    }
+
+    /// A body's light bulb.
+    pub fn body_bulb(&self, source: u64, ordinal: u32) -> bool {
+        self.body_bulbs
+            .get(&(source, ordinal))
+            .copied()
+            .unwrap_or(true)
     }
 
     /// The number of components other than the root component.
@@ -994,6 +1084,15 @@ impl State {
             // objects, so it consumes no parameter numbers.
             let fid = self.component.add_feature_with_roles(class, &[]);
             self.direct_features.push(fid);
+            if BODY_CLASSES.contains(&class) {
+                let source = self.alloc();
+                self.direct_bodies.push(DirectBody {
+                    source,
+                    ordinal: 0,
+                    component: self.active_component(),
+                    extent: None,
+                });
+            }
             return Ok(());
         }
         // The feature layer inserts the node at its marker, which sits before the first
@@ -1122,6 +1221,14 @@ impl State {
                     .filter_map(|(_, e)| self.results.get(&e.index).map(|r| r.bodies))
                     .sum();
                 self.baked_bodies += bodies;
+                for b in self.bodies() {
+                    self.direct_bodies.push(DirectBody {
+                        source: b.source,
+                        ordinal: b.ordinal,
+                        component: b.component,
+                        extent: b.extent,
+                    });
+                }
                 let rolled_back: Vec<u64> = self
                     .occurrences
                     .keys()
@@ -1156,6 +1263,7 @@ impl State {
                 self.deps.clear();
                 self.results.clear();
                 self.held_bodies.clear();
+                self.held_owners.clear();
                 self.lost_references.clear();
                 self.edited.clear();
                 self.component = Component::new_direct();
@@ -1193,6 +1301,19 @@ impl State {
                         events,
                     )?;
                     self.held_bodies.insert(entry, held);
+                    // The base feature holds the direct bodies in their order; each
+                    // keeps its owner, size and light bulb.
+                    let old = std::mem::take(&mut self.direct_bodies);
+                    let mut bulbs = BTreeMap::new();
+                    for (k, b) in old.iter().enumerate() {
+                        let k = u32::try_from(k).unwrap_or(u32::MAX);
+                        if let Some(on) = self.body_bulbs.get(&(b.source, b.ordinal)) {
+                            bulbs.insert((entry, k), *on);
+                        }
+                    }
+                    self.body_bulbs = bulbs;
+                    self.held_owners
+                        .insert(entry, old.iter().map(|b| (b.component, b.extent)).collect());
                     self.baked_bodies = 0;
                 }
             }
