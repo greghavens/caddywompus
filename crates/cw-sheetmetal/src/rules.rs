@@ -1185,6 +1185,15 @@ impl RuleBinding {
     }
 }
 
+impl Clone for RuleBinding {
+    /// Another holder of the same rule (a copied collection uses the rule too).
+    fn clone(&self) -> Self {
+        let mut binding = Self::default();
+        binding.set(self.rule.clone());
+        binding
+    }
+}
+
 impl Drop for RuleBinding {
     fn drop(&mut self) {
         self.set(None);
