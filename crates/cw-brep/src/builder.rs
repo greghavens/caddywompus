@@ -1277,11 +1277,10 @@ impl Model {
                 let rival = (0..areas.len())
                     .filter(|&i| i != outer && areas[i] > 0.0)
                     .max_by(|&i, &j| areas[i].abs().total_cmp(&areas[j].abs()));
-                if let Some(r) = rival {
-                    if (areas[outer].abs() - areas[r].abs()) <= 1e-3 * areas[outer].abs() {
+                if let Some(r) = rival
+                    && (areas[outer].abs() - areas[r].abs()) <= 1e-3 * areas[outer].abs() {
                         outer = r;
                     }
-                }
             }
             face.loops.rotate_left(outer);
             let mut areas = areas;
