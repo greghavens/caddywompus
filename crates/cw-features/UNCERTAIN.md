@@ -777,3 +777,59 @@ check), so the constraint has no surface to run on at the model layer.
 `isNewComponent = true` inside an active base-feature edit (error code and
 where it runs), outside it, and on a plain parametric design.
 **Pin:** `combine_is_new_component_base_feature_unmodelled`.
+
+### CF-76 — the loft compute gap
+The loft family has no compute seam: `LoftFeatures::add` records the settled
+state (sections, rails, centerlines, end conditions, flags) but no geometry is
+computed. The stored state is the settled API observable; what the kernel
+produces — the ruled/smooth loft through the sections, `SMILoft` (rails) and
+`SMICenterlineLoft` (centerline) via ASMSKIN232 (§24.4) — is the open part.
+The state layer is handle-only (sections are BRepFace/BRepEdge/Profile/
+SketchCurve/Path handles; the Path doc comment records that the handle layer
+carries no geometry) and cw-features has no geometry registry to resolve them,
+so no simplification preserves the settled observables and the dispatch permits
+registering the compute gap. cw-nurbs (`NurbsSurface::create`, the ruled-surface
+route) is now a workspace dependency of cw-features, reserved for when the
+compute layer lands; cw-topology supplies the handle types only.
+**Needs:** oracle volume reads for a loft recompute.
+**Pin:** `loft_has_no_compute`.
+
+### CF-77 — the sweep/pipe compute gap
+Sweep and pipe have no compute seam: creation records the path, profile and
+parameter state but no geometry is computed for either family. The kernel entry
+points are settled in the map but unreachable from the handle-only state: §24.4
+lists `SMIExtrude` (ASMSWP232/ASMKERN232) as the extrude-sweep entry and the
+dispatch groups sweep/pipe along the path; the §21.2 sweep line of
+features-m-z.md lists the `SMISweep_PERP`/`SMISweep_Rigid`/`SMISweep_TwoRail`/
+`SMISweep_GuideSurface`/`SMISolidSweep` kernel wrappers and the computeVersion
+birthday ladder. Pipe has no separate kernel line in the map. The state is
+handle-only (the Path carries no geometry; the sweep profile is a ProfileId/
+FaceId handle), so no simplification preserves the settled observables and the
+dispatch permits registering the compute gap.
+**Needs:** oracle volume reads for a sweep and a pipe recompute.
+**Pin:** `sweep_and_pipe_have_no_compute`.
+
+### CF-78 — the boundary-fill compute gap
+Boundary fill has no compute seam: the creation records the tools and the
+generated placeholder cells (one cell per tool, no cell bodies — CF-59) but no
+geometry is computed. The kernel entry points are settled — `SMISelectiveBoolean`
+(ASMSBOOL232, `SMI_SELECTIVE_BOOLEAN` stage one/two) with ASMCT232 cellular
+topology (§24.4's boundary-fill-cells row) — but the cell-based fill needs
+resolved BRep bodies, which the handle-only tool list (BodyId/PlaneId handles)
+cannot supply; no simplification preserves the settled observables and the
+dispatch permits registering the compute gap.
+**Needs:** oracle volume reads for a boundary-fill recompute.
+**Pin:** `boundary_fill_has_no_compute`.
+
+### CF-79 — the split/combine compute gap
+Split and combine have no compute seam: creation records the target/tool body
+handles but no geometry is computed. The kernel entry points are settled — the
+§24.4 boolean row (`intersect`/`subtract`/... via ASMBOOL232) for the combine
+join/cut/intersect operations and the §24.4 prose's `SMI_SELECTIVE_BOOLEAN` +
+`SMI_CTOP::get_cells` (ASMSBOOL232/ASMCT232) used by
+`PartingLineSplitComputeUtil::computeSplitComputeV2` for split — but both
+operations resolve full BRep bodies, which the handle-only state (BodyId
+handles) cannot supply; no simplification preserves the settled observables and
+the dispatch permits registering the compute gap.
+**Needs:** oracle volume reads for a split and a combine recompute.
+**Pin:** `split_and_combine_have_no_compute`.

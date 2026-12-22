@@ -9,6 +9,10 @@ cw-expr = { path = "../cw-expr" }
 cw-math = { path = "../cw-math" }
 cw-geom = { path = "../cw-geom" }
 cw-topology = { path = "../cw-topology" }
+# Reserved for the compute layer (CF-76..CF-79): NurbsSurface::create is the
+# ruled-surface route the loft compute would use; the state layer is
+# handle-only today, so nothing consumes it yet.
+cw-nurbs = { path = "../cw-nurbs" }
 
 [dev-dependencies]
 cw-math = { path = "../cw-math" }

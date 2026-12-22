@@ -2114,3 +2114,120 @@ fn combine_is_new_component_base_feature_unmodelled() {
     assert_eq!(feature.is_new_component(), Some(true));
     assert_eq!(feature.id(), id);
 }
+
+/// CF-76: the loft family has no compute seam — `LoftFeatures::add` records
+/// the settled state but the compute layer models no loft (the CF-47
+/// fillet/chamfer precedent); the handle-only state cannot resolve the
+/// sections to geometry.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn loft_has_no_compute() {
+    use cw_features::loft::{LoftFeatures, LoftSectionEntity};
+
+    let mut comp = Component::new();
+    let first = comp.add_profile(circle_geometry());
+    let second = comp.add_profile(circle_geometry());
+    let mut input = LoftFeatures::create_input(FeatureOperations::NewBodyFeatureOperation);
+    input
+        .loft_sections_mut()
+        .add(LoftSectionEntity::Profile(first))
+        .unwrap();
+    input
+        .loft_sections_mut()
+        .add(LoftSectionEntity::Profile(second))
+        .unwrap();
+    let id = LoftFeatures::add(&mut comp, &input).unwrap();
+    comp.roll_to(id).unwrap();
+    assert!(
+        comp.computed(id).is_none(),
+        "the compute layer models no loft"
+    );
+}
+
+/// CF-77: sweep and pipe have no compute seam — creation records the path and
+/// profile state but the compute layer models neither family (the CF-47
+/// precedent); the handle-only path carries no geometry.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn sweep_and_pipe_have_no_compute() {
+    use cw_features::loft::{Path, PathEntity};
+    use cw_features::pipe::PipeFeatures;
+    use cw_features::sweep::SweepFeatureInput;
+    use cw_features::{add_pipe, add_sweep};
+    use cw_topology::EdgeId;
+
+    let mut comp = Component::new();
+    let path = Path::from_entities(vec![PathEntity::BRepEdge(EdgeId::new(0))]);
+    // Sweep: the default input plus the path (the creation runs no profile
+    // geometry check at this layer).
+    let mut sweep_input = SweepFeatureInput::new();
+    sweep_input.set_path(path.clone());
+    let sweep_id = add_sweep(&mut comp, &mut sweep_input).unwrap();
+    comp.roll_to(sweep_id).unwrap();
+    assert!(
+        comp.computed(sweep_id).is_none(),
+        "the compute layer models no sweep"
+    );
+    // Pipe: the path-only input.
+    let mut pipe_input =
+        PipeFeatures::create_input(path, FeatureOperations::NewBodyFeatureOperation);
+    let pipe_id = add_pipe(&mut comp, &mut pipe_input).unwrap();
+    comp.roll_to(pipe_id).unwrap();
+    assert!(
+        comp.computed(pipe_id).is_none(),
+        "the compute layer models no pipe"
+    );
+}
+
+/// CF-78: boundary fill has no compute seam — the creation records the tools
+/// and the placeholder cells but the compute layer models no cell-based fill
+/// (the CF-47 precedent); the handle-only tools carry no geometry.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn boundary_fill_has_no_compute() {
+    use cw_features::add_boundary_fill;
+    use cw_features::boundary_fill::{BoundaryFillFeatures, BoundaryFillTool};
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let mut input = BoundaryFillFeatures::create_input(
+        vec![BoundaryFillTool::BRepBody(BodyId::new(0))],
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    let id = add_boundary_fill(&mut comp, &mut input).unwrap();
+    comp.roll_to(id).unwrap();
+    assert!(
+        comp.computed(id).is_none(),
+        "the compute layer models no boundary fill"
+    );
+}
+
+/// CF-79: split and combine have no compute seam — creation records the
+/// target/tool body handles but the compute layer models neither family (the
+/// CF-47 precedent); the kernel boolean operations resolve full BRep bodies
+/// that the handle-only state cannot supply.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn split_and_combine_have_no_compute() {
+    use cw_features::combine::CombineFeatures;
+    use cw_features::split::{SplitBodyFeatures, SplitTool, SplitToolSource};
+    use cw_features::{add_combine, add_split_body};
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let tool = SplitToolSource::Entity(SplitTool::BRepBody(BodyId::new(1)));
+    let mut split_input = SplitBodyFeatures::create_input(vec![BodyId::new(0)], tool, false);
+    let split_id = add_split_body(&mut comp, &mut split_input).unwrap();
+    comp.roll_to(split_id).unwrap();
+    assert!(
+        comp.computed(split_id).is_none(),
+        "the compute layer models no split"
+    );
+    let mut combine_input = CombineFeatures::create_input(BodyId::new(0), vec![BodyId::new(1)]);
+    let combine_id = add_combine(&mut comp, &mut combine_input).unwrap().unwrap();
+    comp.roll_to(combine_id).unwrap();
+    assert!(
+        comp.computed(combine_id).is_none(),
+        "the compute layer models no combine"
+    );
+}
