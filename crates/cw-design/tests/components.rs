@@ -120,7 +120,8 @@ fn the_root_is_named_after_its_file() {
 fn part_numbers_follow_the_name_until_set() {
     let mut d = Design::new_parametric();
     let root = d.root_component_key();
-    let c = comp(&d, add(&mut d, root));
+    let o = add(&mut d, root);
+    let c = comp(&d, o);
     assert_eq!(d.component_part_number(c).unwrap(), "Component1");
     d.set_component_name(c, "Bolt").unwrap();
     assert_eq!(d.component_part_number(c).unwrap(), "Bolt");
@@ -203,7 +204,8 @@ fn colours_are_shared_by_instances_and_set_explicitly() {
 fn opacity_is_single_precision_and_unclamped() {
     let mut d = Design::new_parametric();
     let root = d.root_component_key();
-    let c = comp(&d, add(&mut d, root));
+    let o = add(&mut d, root);
+    let c = comp(&d, o);
     d.set_component_opacity(c, 0.3).unwrap();
     assert_eq!(d.component_opacity(c).unwrap(), f64::from(0.3_f32));
     d.set_component_opacity(c, 1.5).unwrap();
@@ -216,7 +218,8 @@ fn opacity_is_single_precision_and_unclamped() {
 fn folder_bulbs_are_per_component_and_skip_unchanged_values() {
     let mut d = Design::new_parametric();
     let root = d.root_component_key();
-    let c = comp(&d, add(&mut d, root));
+    let o = add(&mut d, root);
+    let c = comp(&d, o);
     for f in ComponentFolder::ALL {
         assert!(d.component_folder_light_bulb(c, f).unwrap());
     }
@@ -571,9 +574,9 @@ fn a_parametric_path_move_is_pending_until_captured() {
     d.set_occurrence_transform2(a, translation(1.0, 1.0, 1.0))
         .unwrap();
     assert_eq!(d.timeline_count().unwrap(), count);
-    assert!(d.has_pending_snapshot().unwrap());
+    assert!(d.has_pending_snapshot());
     d.add_snapshot().unwrap();
-    assert!(!d.has_pending_snapshot().unwrap());
+    assert!(!d.has_pending_snapshot());
     assert!(close(
         &d.occurrence_transform2(a).unwrap(),
         &translation(1.0, 1.0, 1.0)
