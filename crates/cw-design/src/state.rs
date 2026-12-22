@@ -20,9 +20,9 @@ use cw_units::{ComplexUnit, DistanceUnits, MassUnits, UnitContext, UnitSystem};
 use crate::components::{
     ComponentData, NewComponentKind, ROOT, UNSAVED_ROOT_NAME, fallback_component_id,
 };
-use crate::groups::BrowserGroup;
 use crate::error::{DesignError, DesignResult};
 use crate::events::DesignEvent;
+use crate::groups::BrowserGroup;
 use crate::health::ComputeStatus;
 use crate::journal::{BulbTarget, Op, Seed};
 use crate::params::{ParamOwner, ParamStore, request_error};
@@ -608,7 +608,11 @@ impl State {
     pub fn occurrence_name(&self, occurrence: u64) -> Option<String> {
         let o = self.occurrences.get(&occurrence)?;
         self.components.get(&o.component)?;
-        Some(format!("{}:{}", self.component_name(o.component), o.instance))
+        Some(format!(
+            "{}:{}",
+            self.component_name(o.component),
+            o.instance
+        ))
     }
 
     /// Whether an occurrence exists at the current marker: its creation entry is live
@@ -617,8 +621,7 @@ impl State {
         self.occurrences.get(&occurrence).is_some_and(|o| {
             o.entry.is_none_or(|e| {
                 !self.is_rolled_back(e) && self.entry(e).is_none_or(|x| !x.suppressed)
-            })
-                && o.moved_by.is_none_or(|e| self.is_rolled_back(e))
+            }) && o.moved_by.is_none_or(|e| self.is_rolled_back(e))
                 && (o.parent == ROOT || self.component_live(o.parent))
         })
     }
@@ -630,10 +633,10 @@ impl State {
             .iter()
             .any(|(p, t)| self.path_context(p).is_some() && Some(*t) != self.captured_override(p))
             || self.occurrences.iter().any(|(i, o)| {
-            self.occurrence_live(*i)
-                && o.pending
-                    .is_some_and(|p| Some(p) != self.computed_transform(*i))
-        })
+                self.occurrence_live(*i)
+                    && o.pending
+                        .is_some_and(|p| Some(p) != self.computed_transform(*i))
+            })
     }
 
     /// Whether the root component has bodies at the current marker.
@@ -850,7 +853,9 @@ impl State {
                 color,
             } => {
                 if !self.component_live(*parent) {
-                    return Err(DesignError::internal("new component in a missing component"));
+                    return Err(DesignError::internal(
+                        "new component in a missing component",
+                    ));
                 }
                 let component = self.alloc();
                 let id = id
@@ -982,8 +987,9 @@ impl State {
                 }
                 self.names.snapshot += 1;
                 let name = format!("Position{}", self.names.snapshot);
-                let paths: Vec<(Vec<u64>, Transform)> =
-                    std::mem::take(&mut self.pending_paths).into_iter().collect();
+                let paths: Vec<(Vec<u64>, Transform)> = std::mem::take(&mut self.pending_paths)
+                    .into_iter()
+                    .collect();
                 self.insert_at_marker(
                     EntryData::Snapshot {
                         name,
@@ -1023,7 +1029,9 @@ impl State {
                             let component = self
                                 .browser_groups
                                 .get_mut(g)
-                                .ok_or_else(|| DesignError::internal("light bulb of an unknown group"))
+                                .ok_or_else(|| {
+                                    DesignError::internal("light bulb of an unknown group")
+                                })
                                 .map(|g| {
                                     g.light_bulb = *on;
                                     g.component
@@ -1552,8 +1560,9 @@ impl State {
                 }
             }
             EntryData::MovedOccurrence { .. } | EntryData::Ground { .. } => {
-                if let Some(EntryData::MovedOccurrence { name: n, .. } | EntryData::Ground { name: n, .. }) =
-                    self.entry_mut(index).map(|e| &mut e.data)
+                if let Some(
+                    EntryData::MovedOccurrence { name: n, .. } | EntryData::Ground { name: n, .. },
+                ) = self.entry_mut(index).map(|e| &mut e.data)
                 {
                     *n = name.to_owned();
                 }
@@ -1756,7 +1765,11 @@ impl State {
     }
 
     /// Deletes one entry with its feature, owned parameters and dependencies.
-    pub(crate) fn delete_entry(&mut self, index: u64, events: &mut Vec<DesignEvent>) -> DesignResult<()> {
+    pub(crate) fn delete_entry(
+        &mut self,
+        index: u64,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
         let pos = self
             .pos(index)
             .ok_or_else(|| DesignError::internal("delete of an unknown entry"))?;

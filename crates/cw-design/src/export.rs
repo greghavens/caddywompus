@@ -887,8 +887,7 @@ impl Design {
         filename: &str,
     ) -> DesignResult<ExportOptions> {
         api(|| {
-            if matches!(geometry, ExportGeometry::Sketch(_)) || !self.geometry_resolves(&geometry)
-            {
+            if matches!(geometry, ExportGeometry::Sketch(_)) || !self.geometry_resolves(&geometry) {
                 return Err(DesignError::bad_call(
                     "a mesh export takes a body, an occurrence or a component",
                 ));
@@ -1150,7 +1149,9 @@ mod tests {
 
     #[test]
     fn file_names_follow_the_acceptance_rules() {
-        for bad in ["", "dir/", " a.step", "a.step ", "a<b", "a|b", "a\"b", "a:b", "a.", "x\u{1}"] {
+        for bad in [
+            "", "dir/", " a.step", "a.step ", "a<b", "a|b", "a\"b", "a:b", "a.", "x\u{1}",
+        ] {
             assert!(!is_valid_filename(bad), "{bad:?}");
         }
         for good in ["a.step", "dir/a?b*.step", "dir/..", "."] {

@@ -17,7 +17,8 @@
 use std::fmt;
 
 use crate::types::{
-    ComponentKey, DesignIntent, DesignType, EntryKey, EntryKind, HealthState, OccurrenceKey, ParamKey,
+    ComponentKey, DesignIntent, DesignType, EntryKey, EntryKind, HealthState, OccurrenceKey,
+    ParamKey,
 };
 
 /// One change notification.

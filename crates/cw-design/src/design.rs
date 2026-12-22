@@ -74,7 +74,8 @@ pub struct Design {
     catalog: Box<dyn MessageCatalog>,
     events: EventBus,
     /// Colours taken from the cycle for components that store none, by component.
-    pub(crate) lazy_colors: std::cell::RefCell<std::collections::BTreeMap<u64, crate::types::Color>>,
+    pub(crate) lazy_colors:
+        std::cell::RefCell<std::collections::BTreeMap<u64, crate::types::Color>>,
 }
 
 impl fmt::Debug for Design {

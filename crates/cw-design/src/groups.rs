@@ -78,8 +78,10 @@ impl State {
                 .iter()
                 .any(|b| b.source == source && b.ordinal == ordinal),
             GroupMember::Sketch(e) => {
-                matches!(self.entry(e).map(|e| &e.data), Some(EntryData::Sketch { .. }))
-                    && !self.is_rolled_back(e)
+                matches!(
+                    self.entry(e).map(|e| &e.data),
+                    Some(EntryData::Sketch { .. })
+                ) && !self.is_rolled_back(e)
             }
             // The design holds no construction geometry entries of its own; a
             // construction member never resolves.
@@ -409,8 +411,7 @@ impl Design {
                 GroupMember::Group(g.index)
             }
         };
-        if !self.state.member_live(member) || member_family(&self.state, member) != Some(family)
-        {
+        if !self.state.member_live(member) || member_family(&self.state, member) != Some(family) {
             return Err(wrong());
         }
         Ok(member)
@@ -421,9 +422,7 @@ impl Design {
         collection: GroupCollection,
     ) -> DesignResult<(u64, GroupFamily, Option<u64>)> {
         match collection {
-            GroupCollection::Component(c, family) => {
-                Ok((self.component_index(c)?, family, None))
-            }
+            GroupCollection::Component(c, family) => Ok((self.component_index(c)?, family, None)),
             GroupCollection::Group(g) => {
                 let i = self.browser_group_index(g)?;
                 let group = &self.state.browser_groups[&i];
@@ -454,7 +453,10 @@ impl Design {
                     })
                     .collect(),
             };
-            Ok(list.into_iter().map(|g| self.browser_group_key(g)).collect())
+            Ok(list
+                .into_iter()
+                .map(|g| self.browser_group_key(g))
+                .collect())
         })
     }
 
@@ -542,7 +544,11 @@ impl Design {
                     "a group cannot be moved into itself or a group it encloses",
                 ));
             }
-            self.commit("move to group", true, vec![Op::MoveIntoGroup { group: g, member }])?;
+            self.commit(
+                "move to group",
+                true,
+                vec![Op::MoveIntoGroup { group: g, member }],
+            )?;
             Ok(true)
         })
     }
@@ -552,7 +558,12 @@ impl Design {
     /// # Errors
     /// As [`Design::browser_group_add`].
     pub fn browser_group_count(&self, group: GroupKey) -> DesignResult<usize> {
-        api(|| Ok(self.state.group_children(self.browser_group_index(group)?).len()))
+        api(|| {
+            Ok(self
+                .state
+                .group_children(self.browser_group_index(group)?)
+                .len())
+        })
     }
 
     /// `Group.item(i)`: the child groups first, then the items, each in added order.
@@ -625,7 +636,11 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::browser_group_add`].
-    pub fn set_browser_group_light_bulb(&mut self, group: GroupKey, on: bool) -> DesignResult<bool> {
+    pub fn set_browser_group_light_bulb(
+        &mut self,
+        group: GroupKey,
+        on: bool,
+    ) -> DesignResult<bool> {
         api(|| {
             let g = self.browser_group_index(group)?;
             if self.state.browser_groups[&g].light_bulb == on {

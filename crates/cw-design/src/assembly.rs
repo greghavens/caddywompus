@@ -9,17 +9,15 @@
 
 use std::path::Path;
 
-use crate::components::{
-    NewComponentKind, ROOT, is_rigid, next_cycle_color, strip_version_suffix,
-};
+use crate::components::{NewComponentKind, ROOT, is_rigid, next_cycle_color, strip_version_suffix};
 use crate::design::Design;
 use crate::document::{Document, random_guid};
 use crate::error::{DesignError, DesignResult, api};
 use crate::journal::{Op, PasteMode};
 use crate::matrix;
 use crate::types::{
-    BodyKey, Color, ComponentFolder, ComponentKey, DesignIntent, DesignType, EntryKey,
-    IDENTITY, OccurrenceKey, OccurrencePath, Transform,
+    BodyKey, Color, ComponentFolder, ComponentKey, DesignIntent, DesignType, EntryKey, IDENTITY,
+    OccurrenceKey, OccurrencePath, Transform,
 };
 
 /// How `Occurrences.addByInsert` places a design file.
@@ -42,8 +40,7 @@ impl Design {
                 "the component belongs to another design",
             ));
         }
-        if !self.state.components.contains_key(&key.index)
-            || !self.state.component_live(key.index)
+        if !self.state.components.contains_key(&key.index) || !self.state.component_live(key.index)
         {
             return Err(DesignError::internal("the component no longer exists"));
         }
@@ -143,11 +140,17 @@ impl Design {
     /// # Errors
     /// Code 3 for the root component or an empty name; otherwise as
     /// [`Design::component_index`].
-    pub fn set_component_name(&mut self, component: ComponentKey, name: &str) -> DesignResult<bool> {
+    pub fn set_component_name(
+        &mut self,
+        component: ComponentKey,
+        name: &str,
+    ) -> DesignResult<bool> {
         api(|| {
             let c = self.component_index(component)?;
             if c == ROOT {
-                return Err(DesignError::bad_call("the root component cannot be renamed"));
+                return Err(DesignError::bad_call(
+                    "the root component cannot be renamed",
+                ));
             }
             if name.is_empty() {
                 return Err(DesignError::bad_call("a component name must not be empty"));
@@ -156,7 +159,11 @@ impl Design {
             if self.state.component_name(c) == name {
                 return Ok(true);
             }
-            self.commit("rename", true, vec![Op::SetComponentName(c, name.to_owned())])?;
+            self.commit(
+                "rename",
+                true,
+                vec![Op::SetComponentName(c, name.to_owned())],
+            )?;
             Ok(true)
         })
     }
@@ -226,7 +233,11 @@ impl Design {
     /// # Errors
     /// As [`Design::component_index`].
     pub fn component_id(&self, component: ComponentKey) -> DesignResult<String> {
-        api(|| Ok(self.state.components[&self.component_index(component)?].id.clone()))
+        api(|| {
+            Ok(self.state.components[&self.component_index(component)?]
+                .id
+                .clone())
+        })
     }
 
     /// `Component.revisionId`: changes with every committed change to the component and
@@ -258,7 +269,11 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::component_index`].
-    pub fn set_component_opacity(&mut self, component: ComponentKey, opacity: f64) -> DesignResult<bool> {
+    pub fn set_component_opacity(
+        &mut self,
+        component: ComponentKey,
+        opacity: f64,
+    ) -> DesignResult<bool> {
         api(|| {
             let c = self.component_index(component)?;
             #[allow(clippy::cast_possible_truncation)]
@@ -310,7 +325,11 @@ impl Design {
                     next
                 }
             };
-            self.commit("component color", true, vec![Op::SetComponentColor(c, color)])?;
+            self.commit(
+                "component color",
+                true,
+                vec![Op::SetComponentColor(c, color)],
+            )?;
             Ok(true)
         })
     }
@@ -343,7 +362,11 @@ impl Design {
             if self.state.components[&c].folder_bulb(folder) == on {
                 return Ok(true);
             }
-            self.commit("change visibility", true, vec![Op::SetFolderBulb(c, folder, on)])?;
+            self.commit(
+                "change visibility",
+                true,
+                vec![Op::SetFolderBulb(c, folder, on)],
+            )?;
             Ok(true)
         })
     }
@@ -353,7 +376,11 @@ impl Design {
     /// # Errors
     /// As [`Design::component_index`].
     pub fn component_kind(&self, component: ComponentKey) -> DesignResult<NewComponentKind> {
-        api(|| Ok(self.state.components[&self.component_index(component)?].kind.clone()))
+        api(|| {
+            Ok(self.state.components[&self.component_index(component)?]
+                .kind
+                .clone())
+        })
     }
 
     /// `Component.bRepBodies`: the component's bodies that exist at the marker.
@@ -378,7 +405,10 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::component_index`].
-    pub fn component_occurrences(&self, component: ComponentKey) -> DesignResult<Vec<OccurrenceKey>> {
+    pub fn component_occurrences(
+        &self,
+        component: ComponentKey,
+    ) -> DesignResult<Vec<OccurrenceKey>> {
         api(|| {
             let c = self.component_index(component)?;
             Ok(self
@@ -723,9 +753,11 @@ impl Design {
         api(|| {
             let (p, c) = self.paste_checks(parent, component, &transform)?;
             let literal = false;
-            let tree = self.state.component_tree(c, true, false, literal, &mut |_| {
-                (random_guid(), Some(next_cycle_color()))
-            });
+            let tree = self
+                .state
+                .component_tree(c, true, false, literal, &mut |_| {
+                    (random_guid(), Some(next_cycle_color()))
+                });
             let occurrence = self.state.next_index + 1;
             self.commit(
                 "paste new",
@@ -780,9 +812,11 @@ impl Design {
                 .file_stem()
                 .map(|s| strip_version_suffix(&s.to_string_lossy()).to_owned());
             let as_bodies = mode == InsertMode::Referenced || !self.state.parametric();
-            let mut tree = source.state.component_tree(ROOT, true, as_bodies, true, &mut |_| {
-                (random_guid(), Some(next_cycle_color()))
-            });
+            let mut tree = source
+                .state
+                .component_tree(ROOT, true, as_bodies, true, &mut |_| {
+                    (random_guid(), Some(next_cycle_color()))
+                });
             tree.name = name;
             let mode = match mode {
                 InsertMode::Referenced => PasteMode::Reference {
@@ -835,8 +869,7 @@ impl Design {
         let mut out = Vec::new();
         for c in self.state.live_components() {
             if let NewComponentKind::External { folder, .. } = &self.state.components[&c].kind {
-                let file = Path::new(folder)
-                    .join(format!("{}.c3d", self.state.component_name(c)));
+                let file = Path::new(folder).join(format!("{}.c3d", self.state.component_name(c)));
                 out.push((file, self.extract_component(self.component_key(c))?));
             }
         }
@@ -860,7 +893,10 @@ impl Design {
     /// # Errors
     /// Code 2 for an occurrence the marker rolls back or an invalid path; otherwise as
     /// [`Design::path_indices`].
-    pub fn delete_occurrence(&mut self, occurrence: impl Into<OccurrencePath>) -> DesignResult<bool> {
+    pub fn delete_occurrence(
+        &mut self,
+        occurrence: impl Into<OccurrencePath>,
+    ) -> DesignResult<bool> {
         api(|| {
             let path = self.live_path(occurrence.into())?;
             let leaf = path[path.len() - 1];
@@ -897,7 +933,10 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::path_indices`].
-    pub fn occurrence_is_referenced(&self, occurrence: impl Into<OccurrencePath>) -> DesignResult<bool> {
+    pub fn occurrence_is_referenced(
+        &self,
+        occurrence: impl Into<OccurrencePath>,
+    ) -> DesignResult<bool> {
         api(|| {
             let path = self.path_indices(&occurrence.into())?;
             let c = self.state.occurrences[&path[path.len() - 1]].component;
@@ -925,7 +964,10 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::path_indices`].
-    pub fn occurrence_is_grounded(&self, occurrence: impl Into<OccurrencePath>) -> DesignResult<bool> {
+    pub fn occurrence_is_grounded(
+        &self,
+        occurrence: impl Into<OccurrencePath>,
+    ) -> DesignResult<bool> {
         api(|| {
             let path = self.path_indices(&occurrence.into())?;
             Ok(path.len() == 1 && self.state.is_grounded(path[0]))
@@ -990,7 +1032,11 @@ impl Design {
             if o.ground_to_parent == on {
                 return Ok(true);
             }
-            self.commit("ground to parent", true, vec![Op::SetGroundToParent(leaf, on)])?;
+            self.commit(
+                "ground to parent",
+                true,
+                vec![Op::SetGroundToParent(leaf, on)],
+            )?;
             Ok(true)
         })
     }
@@ -999,7 +1045,10 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::path_indices`].
-    pub fn occurrence_is_selectable(&self, occurrence: impl Into<OccurrencePath>) -> DesignResult<bool> {
+    pub fn occurrence_is_selectable(
+        &self,
+        occurrence: impl Into<OccurrencePath>,
+    ) -> DesignResult<bool> {
         api(|| {
             let path = self.path_indices(&occurrence.into())?;
             Ok(!self.state.unselectable.contains(&path))
@@ -1029,7 +1078,10 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::path_indices`].
-    pub fn occurrence_is_isolated(&self, occurrence: impl Into<OccurrencePath>) -> DesignResult<bool> {
+    pub fn occurrence_is_isolated(
+        &self,
+        occurrence: impl Into<OccurrencePath>,
+    ) -> DesignResult<bool> {
         api(|| {
             let path = self.path_indices(&occurrence.into())?;
             Ok(self.state.isolated.as_ref() == Some(&path))
@@ -1064,7 +1116,10 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::path_indices`].
-    pub fn occurrence_is_active(&self, occurrence: impl Into<OccurrencePath>) -> DesignResult<bool> {
+    pub fn occurrence_is_active(
+        &self,
+        occurrence: impl Into<OccurrencePath>,
+    ) -> DesignResult<bool> {
         api(|| {
             let path = self.path_indices(&occurrence.into())?;
             Ok(!self.state.active.is_empty()
@@ -1079,7 +1134,10 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for an occurrence of another design.
-    pub fn activate_occurrence(&mut self, occurrence: impl Into<OccurrencePath>) -> DesignResult<bool> {
+    pub fn activate_occurrence(
+        &mut self,
+        occurrence: impl Into<OccurrencePath>,
+    ) -> DesignResult<bool> {
         api(|| {
             let handle = occurrence.into();
             let Ok(path) = self.live_path(handle.clone()) else {
@@ -1134,8 +1192,15 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::path_indices`].
-    pub fn occurrence_light_bulb(&self, occurrence: impl Into<OccurrencePath>) -> DesignResult<bool> {
-        api(|| Ok(self.state.path_bulb(&self.path_indices(&occurrence.into())?)))
+    pub fn occurrence_light_bulb(
+        &self,
+        occurrence: impl Into<OccurrencePath>,
+    ) -> DesignResult<bool> {
+        api(|| {
+            Ok(self
+                .state
+                .path_bulb(&self.path_indices(&occurrence.into())?))
+        })
     }
 
     /// `Occurrence.isLightBulbOn` setter: on a native occurrence its own bulb, on a proxy
@@ -1163,7 +1228,10 @@ impl Design {
     ///
     /// # Errors
     /// Code 2 for an invalid path; otherwise as [`Design::path_indices`].
-    pub fn occurrence_is_visible(&self, occurrence: impl Into<OccurrencePath>) -> DesignResult<bool> {
+    pub fn occurrence_is_visible(
+        &self,
+        occurrence: impl Into<OccurrencePath>,
+    ) -> DesignResult<bool> {
         api(|| Ok(self.state.path_visible(&self.live_path(occurrence.into())?)))
     }
 
@@ -1241,7 +1309,11 @@ impl Design {
             let path = self.live_path(occurrence.into())?;
             let leaf = path[path.len() - 1];
             if path.len() == 1 {
-                self.commit("move", true, vec![Op::SetOccurrenceTransform(leaf, transform)])?;
+                self.commit(
+                    "move",
+                    true,
+                    vec![Op::SetOccurrenceTransform(leaf, transform)],
+                )?;
                 return Ok(true);
             }
             let parent = self
@@ -1367,7 +1439,6 @@ impl Design {
             Ok(true)
         })
     }
-
 }
 
 /// Opens a local design file: a `.f3d` archive or a native design file.
@@ -1380,5 +1451,5 @@ fn open_design_file(path: &Path) -> DesignResult<Design> {
     } else {
         Document::open(path)?
     };
-    Ok(Design::from_history(*doc.design().seed(), doc.design().history().to_vec())?)
+    Design::from_history(*doc.design().seed(), doc.design().history().to_vec())
 }

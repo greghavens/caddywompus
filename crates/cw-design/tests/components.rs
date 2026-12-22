@@ -6,8 +6,7 @@ use common::{feature, item_names, scratch_dir};
 use cw_design::types::{IDENTITY, translation};
 use cw_design::{
     Color, ComponentFolder, ComponentKey, Design, DesignResult, Document, Entity, GroupCollection,
-    GroupFamily, GroupItem, InsertMode, NewComponentKind, OccurrenceKey, OccurrencePath,
-    Transform,
+    GroupFamily, GroupItem, InsertMode, NewComponentKind, OccurrenceKey, OccurrencePath, Transform,
 };
 use cw_features::FeatureClass;
 
@@ -16,7 +15,8 @@ fn code<T: std::fmt::Debug>(r: DesignResult<T>) -> i32 {
 }
 
 fn add(d: &mut Design, parent: ComponentKey) -> OccurrenceKey {
-    d.add_new_component(parent, IDENTITY).expect("new component")
+    d.add_new_component(parent, IDENTITY)
+        .expect("new component")
 }
 
 fn comp(d: &Design, o: impl Into<OccurrencePath>) -> ComponentKey {
@@ -66,7 +66,8 @@ fn a_clashing_default_name_takes_a_suffix() {
     let mut d = Design::new_parametric();
     let root = d.root_component_key();
     let occ: Vec<_> = (0..4).map(|_| add(&mut d, root)).collect();
-    d.set_component_name(comp(&d, occ[1]), "Component5").unwrap();
+    d.set_component_name(comp(&d, occ[1]), "Component5")
+        .unwrap();
     let fifth = add(&mut d, root);
     assert_eq!(name(&d, comp(&d, fifth)), "Component5 (1)");
     let sixth = add(&mut d, root);
@@ -233,12 +234,14 @@ fn folder_bulbs_are_per_component_and_skip_unchanged_values() {
         .unwrap();
     assert_eq!(d.undo_labels().len(), steps + 1);
     assert_eq!(d.timeline_count().unwrap(), count);
-    assert!(!d
-        .component_folder_light_bulb(c, ComponentFolder::Bodies)
-        .unwrap());
-    assert!(d
-        .component_folder_light_bulb(root, ComponentFolder::Bodies)
-        .unwrap());
+    assert!(
+        !d.component_folder_light_bulb(c, ComponentFolder::Bodies)
+            .unwrap()
+    );
+    assert!(
+        d.component_folder_light_bulb(root, ComponentFolder::Bodies)
+            .unwrap()
+    );
 }
 
 // ======================================================================= instances
@@ -527,10 +530,7 @@ fn transform2_moves_one_path_only() {
     assert!(close(&d.occurrence_transform2(p.clone()).unwrap(), &twist));
     // Moving the parent carries the override path along.
     d.set_occurrence_transform2(a, rot_z90()).unwrap();
-    assert!(close(
-        &d.occurrence_transform2(a).unwrap(),
-        &rot_z90()
-    ));
+    assert!(close(&d.occurrence_transform2(a).unwrap(), &rot_z90()));
 }
 
 #[test]
@@ -732,7 +732,9 @@ fn proxy_bulb_records_apply_to_every_path_ending_in_them() {
     let sub = d.create_occurrence_for_assembly_context(inner, b).unwrap();
     d.set_occurrence_light_bulb(sub, false).unwrap();
     let pb = d.create_occurrence_for_assembly_context(b, a).unwrap();
-    let full = d.create_occurrence_for_assembly_context(inner, pb.clone()).unwrap();
+    let full = d
+        .create_occurrence_for_assembly_context(inner, pb.clone())
+        .unwrap();
     assert!(!d.occurrence_light_bulb(full.clone()).unwrap());
     // A record for the longer path wins.
     d.set_occurrence_light_bulb(full.clone(), true).unwrap();
@@ -763,7 +765,8 @@ fn bodies_and_sketches_are_seen_through_their_first_path() {
     assert!(!d.sketch_is_visible(sketch).unwrap());
     d.set_occurrence_light_bulb(a, true).unwrap();
     // Folder and group bulbs, and the design's sketch display filter.
-    d.set_visible(cw_design::VisibilityFlag::Sketches, false).unwrap();
+    d.set_visible(cw_design::VisibilityFlag::Sketches, false)
+        .unwrap();
     assert!(d.sketch_is_visible(sketch).unwrap());
     let g = d
         .add_browser_group(
@@ -819,7 +822,10 @@ fn moving_into_a_component_replaces_the_occurrence() {
     let moved = d.move_occurrence_to_component(b, a).unwrap();
     assert_eq!(moved.depth(), 2);
     assert_eq!(comp(&d, moved.clone()), cb);
-    assert_eq!(d.occurrence_name(moved.leaf()).unwrap(), name(&d, cb) + ":2");
+    assert_eq!(
+        d.occurrence_name(moved.leaf()).unwrap(),
+        name(&d, cb) + ":2"
+    );
     assert!(close(
         &d.occurrence_transform2(moved.clone()).unwrap(),
         &translation(0.0, 0.0, 7.0)
@@ -937,7 +943,10 @@ fn group_numbers_are_per_family_and_never_reused() {
     let again = d.add_browser_group(bodies, "", &[]).unwrap();
     assert_eq!(d.browser_group_name(again).unwrap(), "Group4");
     assert_eq!(code(d.browser_group_name(g2)), 4);
-    assert_eq!(d.browser_groups_by_name(bodies, "Group1").unwrap(), vec![g1]);
+    assert_eq!(
+        d.browser_groups_by_name(bodies, "Group1").unwrap(),
+        vec![g1]
+    );
     assert_eq!(code(d.browser_groups_by_name(bodies, "")), 3);
     d.set_browser_group_name(g1, "Named").unwrap();
     assert_eq!(
@@ -955,7 +964,9 @@ fn group_moves_check_family_and_nesting() {
     let bodies = body_items(&d);
     let top = GroupCollection::Component(root, GroupFamily::Body);
     let g = d.add_browser_group(top, "", &bodies).unwrap();
-    let n = d.add_browser_group(GroupCollection::Group(g), "", &[]).unwrap();
+    let n = d
+        .add_browser_group(GroupCollection::Group(g), "", &[])
+        .unwrap();
     assert_eq!(code(d.browser_group_add(g, GroupItem::Sketch(sketch))), 3);
     assert_eq!(code(d.browser_group_add(n, GroupItem::Group(g))), 3);
     assert_eq!(code(d.browser_group_add(g, GroupItem::Group(g))), 3);
@@ -965,7 +976,10 @@ fn group_moves_check_family_and_nesting() {
         code(d.add_browser_group(top, "", &[bodies[0], GroupItem::Sketch(sketch)])),
         3
     );
-    assert_eq!(code(d.add_browser_group(GroupCollection::Group(n), "", &[GroupItem::Group(g)])), 3);
+    assert_eq!(
+        code(d.add_browser_group(GroupCollection::Group(n), "", &[GroupItem::Group(g)])),
+        3
+    );
     assert_eq!(d.browser_groups(top).unwrap(), before);
     let sg = d
         .add_browser_group(
@@ -974,7 +988,10 @@ fn group_moves_check_family_and_nesting() {
             &[GroupItem::Sketch(sketch)],
         )
         .unwrap();
-    assert_eq!(d.browser_item_group(GroupItem::Sketch(sketch)).unwrap(), Some(sg));
+    assert_eq!(
+        d.browser_item_group(GroupItem::Sketch(sketch)).unwrap(),
+        Some(sg)
+    );
     assert_eq!(d.browser_item_group(bodies[0]).unwrap(), Some(g));
 }
 
@@ -992,7 +1009,9 @@ fn deleting_a_group_moves_its_contents_up() {
     let g = d.add_browser_group(inside, "G", &[]).unwrap();
     let b = d.add_browser_group(inside, "B", &[]).unwrap();
     d.browser_group_add(parent, bodies[0]).unwrap();
-    let n = d.add_browser_group(GroupCollection::Group(g), "N", &[]).unwrap();
+    let n = d
+        .add_browser_group(GroupCollection::Group(g), "N", &[])
+        .unwrap();
     d.browser_group_add(g, bodies[1]).unwrap();
     d.delete_browser_group(g).unwrap();
     let listed: Vec<GroupItem> = (0..d.browser_group_count(parent).unwrap())
@@ -1051,7 +1070,11 @@ fn the_component_tree_survives_save_and_reload() {
         .unwrap();
     d.set_occurrence_grounded(b, true).unwrap();
     let g = d
-        .add_browser_group(GroupCollection::Component(ca, GroupFamily::Body), "Kit", &[])
+        .add_browser_group(
+            GroupCollection::Component(ca, GroupFamily::Body),
+            "Kit",
+            &[],
+        )
         .unwrap();
     d.set_browser_group_light_bulb(g, false).unwrap();
     let id = d.component_id(ca).unwrap();

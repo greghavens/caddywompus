@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::{DesignError, DesignResult};
 use crate::events::DesignEvent;
 use crate::journal::{ComponentTree, CopiedChild, CopiedEntry, Op, PasteMode};
 use crate::matrix;
@@ -28,7 +29,6 @@ use crate::types::{
     Color, ComponentFolder, ComponentKey, IDENTITY, SketchDimensionKind, Transform,
     feature_class_from_index,
 };
-use crate::error::{DesignError, DesignResult};
 
 /// The index of the root component.
 pub(crate) const ROOT: u64 = 0;
@@ -200,8 +200,7 @@ pub fn is_rigid(t: &Transform) -> bool {
     if !matrix::is_finite(t) {
         return false;
     }
-    if t[12].abs() > TOL || t[13].abs() > TOL || t[14].abs() > TOL || (t[15] - 1.0).abs() > TOL
-    {
+    if t[12].abs() > TOL || t[13].abs() > TOL || t[14].abs() > TOL || (t[15] - 1.0).abs() > TOL {
         return false;
     }
     for a in 0..3 {
@@ -483,7 +482,11 @@ impl State {
 
     /// The part number of a component: the stored one, or the component name.
     pub fn part_number(&self, component: u64) -> String {
-        match self.components.get(&component).and_then(|c| c.part_number.clone()) {
+        match self
+            .components
+            .get(&component)
+            .and_then(|c| c.part_number.clone())
+        {
             Some(p) => p,
             None => self.component_name(component),
         }
@@ -706,10 +709,9 @@ impl State {
         let mut entries = Vec::new();
         if as_bodies || !self.parametric() {
             for b in self.bodies().iter().filter(|b| b.component == component) {
-                entries.push(CopiedEntry::Body(
-                    b.extent
-                        .map(|e| [e.min[0], e.min[1], e.min[2], e.max[0], e.max[1], e.max[2]]),
-                ));
+                entries.push(CopiedEntry::Body(b.extent.map(|e| {
+                    [e.min[0], e.min[1], e.min[2], e.max[0], e.max[1], e.max[2]]
+                })));
             }
         } else {
             for e in self.entries.iter().filter(|e| e.component == component) {
@@ -803,7 +805,13 @@ impl State {
             _ => NewComponentKind::Local,
         };
         let component = self.alloc();
-        self.new_component(component, tree.name.clone(), tree.id.clone(), tree.color, kind);
+        self.new_component(
+            component,
+            tree.name.clone(),
+            tree.id.clone(),
+            tree.color,
+            kind,
+        );
         if let Some(c) = self.components.get_mut(&component) {
             c.part_number.clone_from(&tree.part_number);
             c.description.clone_from(&tree.description);
@@ -875,8 +883,8 @@ impl State {
                         events,
                     )?;
                     for (role, expr) in dims {
-                        let kind =
-                            SketchDimensionKind::of_role(role).unwrap_or(SketchDimensionKind::Linear);
+                        let kind = SketchDimensionKind::of_role(role)
+                            .unwrap_or(SketchDimensionKind::Linear);
                         self.apply_sketch_dimension(sketch, kind, expr, events)?;
                     }
                 }
@@ -1037,7 +1045,9 @@ impl State {
             }
             Op::DeleteOccurrence(o) => {
                 self.known_occurrence(*o)?;
-                let entry = self.occurrences[o].entry.filter(|e| self.entry(*e).is_some());
+                let entry = self.occurrences[o]
+                    .entry
+                    .filter(|e| self.entry(*e).is_some());
                 match entry {
                     Some(e) => {
                         let replaced = match self.entry(e).map(|x| &x.data) {
@@ -1088,11 +1098,7 @@ impl State {
                 self.known_occurrence(*o)?;
                 if self.parametric() {
                     self.names.pin += 1;
-                    let name = format!(
-                        "{}{}",
-                        if *on { "Pin" } else { "Unpin" },
-                        self.names.pin
-                    );
+                    let name = format!("{}{}", if *on { "Pin" } else { "Unpin" }, self.names.pin);
                     self.insert_at_marker(
                         EntryData::Ground {
                             occurrence: *o,
@@ -1239,6 +1245,9 @@ mod tests {
         assert_eq!(a, revision_id("x", 1));
         assert_eq!(a.len(), 36);
         assert_eq!(a.matches('-').count(), 4);
-        assert!(a.chars().all(|c| c == '-' || c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(
+            a.chars()
+                .all(|c| c == '-' || c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
     }
 }
