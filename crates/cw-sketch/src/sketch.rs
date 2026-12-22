@@ -170,7 +170,7 @@ pub enum MirrorLineArg {
     Line(EntityId),
     /// A SketchLine of another sketch — rejected by the foreign-mirrorLine check.
     Foreign(SketchId),
-    /// An object type the mirror request does not support.
+    /// An object type mirror does not support.
     Unsupported,
     /// A projectable non-sketch source (linear BRepEdge, ConstructionAxis, …): its projection
     /// onto the sketch plane is used. The direction is projected onto the plane (a direction
