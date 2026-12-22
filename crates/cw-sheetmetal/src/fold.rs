@@ -1377,6 +1377,7 @@ pub fn fold_validate_inputs(values: &FoldComputeValues) -> Option<&'static str> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::held;
     use crate::body::FaceKind;
     use cw_features::FeatureErrorCode;
 
@@ -1634,10 +1635,7 @@ mod tests {
         assert_eq!(feature.bend_lines().count(), 1);
         assert!(!feature.bend_lines().item(0).unwrap().is_temporary());
         assert!(feature.bend_radius_override().is_overridden());
-        assert_eq!(
-            feature.bend_radius_override().bend_radius(),
-            Some(real(0.4))
-        );
+        assert_eq!(held(feature.bend_radius_override().bend_radius()), Some(real(0.4)));
         assert!(feature.bend_relief_override().is_overridden());
         assert_eq!(
             feature.bend_relief_override().shape(),
@@ -2063,21 +2061,14 @@ mod tests {
         assert!(feature.timeline_object().roll_to(true));
         let err = def.set_bend_angle_value(real(0.0)).unwrap_err();
         assert_eq!(err.message(), failure::FOLD_ANGLE_OUT_OF_RANGE);
-        assert_eq!(
-            def.bend_angle_value_stored().unwrap(),
-            real(-std::f64::consts::FRAC_PI_2)
-        );
+        // The angle keeps the value its parameter text holds: seven decimals in radians.
+        assert_eq!(held(def.bend_angle()), Some(real(-1.570_796_3)));
         assert!(def.set_bend_angle_value(real(1.0)).unwrap());
         // The edit is visible through every handle of the feature.
         let again = features.item(0).unwrap();
         assert_eq!(
-            again
-                .bend_lines()
-                .item(0)
-                .unwrap()
-                .bend_angle_value_stored()
-                .unwrap(),
-            real(1.0)
+            held(again.bend_lines().item(0).unwrap().bend_angle()),
+            Some(real(1.0))
         );
         assert!(
             again
