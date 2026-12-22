@@ -29,6 +29,9 @@ use cw_nurbs::basis::{basis_function_derivatives, basis_functions, find_span};
 
 use crate::entity::FitCondition;
 
+/// One constraint row: its (control point, coefficient) entries and its right-hand side.
+type Row = (Vec<(usize, f64)>, [f64; 3]);
+
 /// The degree of a fitted spline.
 pub(crate) const FIT_DEGREE: usize = 5;
 
@@ -151,7 +154,7 @@ fn derivative_targets(
         if let Some(kappa) = c.curvature {
             t = t * side_scale(t, d, dt, kappa);
         }
-        sum = sum + t * dt;
+        sum += t * dt;
         weight += dt;
     }
     let t = sum * (1.0 / weight);
@@ -183,7 +186,7 @@ pub(crate) fn handle_tangent_on(
     let mut sum = Vector3::ZERO;
     let mut weight = 0.0;
     for (d, dt) in sides(points, params, index) {
-        sum = sum + derivative * (dt * dt / side_length(derivative, d));
+        sum += derivative * (dt * dt / side_length(derivative, d));
         weight += dt;
     }
     Some(sum * (1.0 / weight))
@@ -227,7 +230,7 @@ pub(crate) fn fitted_curve_with(
     knots.extend(std::iter::repeat_n(1.0, p + 1));
     let m = spans + p;
     // The constraint rows: the fit points, the conditions, the closing rows.
-    let mut rows: Vec<(Vec<(usize, f64)>, [f64; 3])> = Vec::new();
+    let mut rows: Vec<Row> = Vec::new();
     let mut basis = [0.0; FIT_DEGREE + 1];
     let mut ders = vec![0.0; 5 * (p + 1)];
     let row_at = |u: f64, order: usize, ders: &mut Vec<f64>| -> Vec<(usize, f64)> {
