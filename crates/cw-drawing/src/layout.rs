@@ -17,8 +17,7 @@ use crate::drawing::{Drawing, SheetId, ViewId};
 use crate::enums::{ViewOrientationTypes, ViewTypes};
 use crate::error::DrawingResult;
 use crate::preferences::{
-    IsometricCornerTypes, KEEP_BOTTOM, KEEP_LEFT, KEEP_RIGHT, KEEP_TOP, NestTargetTypes,
-    ViewFitTypes,
+    IsometricCornerTypes, KEEP_LEFT, KEEP_TOP, NestTargetTypes, ViewFitTypes,
 };
 use crate::view::View;
 
@@ -1000,6 +999,7 @@ impl Drawing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preferences::{KEEP_BOTTOM, KEEP_RIGHT};
     use crate::enums::{DrawingStandardTypes, DrawingUnitTypes, SheetSizes};
     use crate::model::{ModelBody, StaticModel};
     use crate::test_support::block;
