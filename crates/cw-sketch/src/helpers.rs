@@ -544,15 +544,46 @@ mod tests {
     #[test]
     fn project2_multi_result_order_unconfirmed() {
         // U-22 (item 35): single-result-per-input order is recorded (§§22.1/22.4); the
-        // order of multi-result inputs (e.g. a curve contributing several entities) and
-        // the include/intersect flag values are not.
+        // order of multi-result inputs and the include/intersect flag values are not.
+        // The crate returns one result per input, in input order.
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let p = add_point(&mut s, Point3::new(3.0, 1.0, 0.0));
+        let line = add_line(
+            &mut s,
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+        );
+        let ids = s.project2(&[line, p], true).expect("project");
+        assert_eq!(ids.len(), 2);
+        assert!(matches!(
+            curve_of(&s, ids[0]).curve,
+            CurveGeometry::Line(_)
+        ));
+        assert_eq!(point_of(&s, ids[1]).geometry(), Point3::new(3.0, 1.0, 0.0));
     }
 
     #[ignore = "needs differential confirmation"]
     #[test]
     fn project_text_acceptance_unconfirmed() {
         // U-21 (item 36): §6.4 lists sketch curves and points; whether Fusion accepts a
-        // SketchText input to project2/include is unrecorded. The crate rejects it.
+        // SketchText input to project2/include is unrecorded. The crate rejects it, code 3,
+        // creating nothing.
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let input = crate::text::SketchTextInput::create_input("t", 1.0, Point3::ORIGIN)
+            .expect("input");
+        let text = s.add_text(input).expect("text");
+        let count = s.entity_count();
+        for err in [
+            s.project2(&[text], true).unwrap_err(),
+            s.include(&[text]).unwrap_err(),
+        ] {
+            assert_eq!(
+                err,
+                SketchError::InvalidGeometry("project_unsupported_entity")
+            );
+            assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        }
+        assert_eq!(s.entity_count(), count);
     }
 
     #[ignore = "needs differential confirmation"]
@@ -560,14 +591,42 @@ mod tests {
     fn project_nonplanar_geometry_unconfirmed() {
         // Item 37: the crate rejects non-2D non-line curves in project2; Fusion may
         // project tilted circles/splines onto the plane (e.g. a tilted circle to an
-        // ellipse) rather than failing.
+        // ellipse) rather than failing. include copies the tilted circle unchanged.
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let normal = Vector3::new(0.0, 1.0, 1.0).normalized();
+        let tilted = SketchCurve::fresh(
+            0,
+            CurveKind::Circle,
+            CurveGeometry::Circle(
+                Circle3D::create_by_center(Point3::ORIGIN, normal, 1.0).expect("valid circle"),
+            ),
+            Vec::new(),
+        );
+        let id = s.push_curve_for_test(tilted);
+        assert_eq!(
+            s.project2(&[id], true).unwrap_err(),
+            SketchError::InvalidGeometry("project_curve_not_in_plane")
+        );
+        let ids = s.include(&[id]).expect("include");
+        assert!(matches!(
+            curve_of(&s, ids[0]).curve,
+            CurveGeometry::Circle(c) if (c.normal() - normal).length() < 1e-12
+        ));
     }
 
     #[ignore = "needs differential confirmation"]
     #[test]
     fn intersect_in_plane_curve_unconfirmed() {
-        // Item 38: an in-plane line recorded as contributing nothing; Fusion may
-        // contribute the curve itself or its endpoints, and the non-line arms may
-        // behave differently.
+        // Item 38: an in-plane line contributes nothing; Fusion may contribute the curve
+        // itself or its endpoints, and the non-line arms may behave differently.
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let line = add_line(
+            &mut s,
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+        );
+        let count = s.entity_count();
+        assert!(s.intersect_with_sketch_plane(&[line]).expect("intersect").is_empty());
+        assert_eq!(s.entity_count(), count);
     }
 }
