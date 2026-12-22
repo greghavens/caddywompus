@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use cw_design::{Design, EntryKind, ParameterValueType};
 use cw_features::FeatureClass;
 
-use crate::geometry::{EdgeConvexity, GeometrySeam};
+use crate::geometry::{EdgeType, GeometrySeam};
 use crate::screenshot::GraphicsView;
 use crate::tokens::{
     TOKEN_BUFFER_MAX_TOKENS, TOKEN_INLINE_LIMIT, TokenBufferStore, TokenCache,
@@ -727,48 +727,41 @@ fn edges_by_type(
     let Some(seam) = geometry else {
         return error("no geometry backend is attached");
     };
-    let edge_type = match arg_str(args, "edgeType") {
+    // The edge type is compared case-insensitively.
+    let edge_type = match arg_str(args, "edgeType").map(str::to_lowercase) {
         None => return error("missing required parameter edgeType"),
-        Some(value) => match value {
-            "concave" | "convex" | "all" => value,
-            other => return error(format!("invalid edgeType {other}")),
+        Some(value) => match value.as_str() {
+            "convex" => EdgeType::Convex,
+            "concave" => EdgeType::Concave,
+            "all" => EdgeType::All,
+            _ => return error(format!("invalid edgeType {value}")),
         },
     };
-    let mut items: Vec<Value> = Vec::new();
-    // Gather the candidate measures first (the token cache is borrowed mutably by the
-    // encoding below, so the resolution loop cannot share the borrow).
-    let mut pairs: Vec<(crate::geometry::EdgeMeasure, Option<EdgeConvexity>)> = Vec::new();
-    match arg_u64(args, "bodyToken") {
-        Some(handle) => {
-            let api_token = match resolve_item(tokens, &TokenItem::of(&json!(handle))) {
-                Ok(token) => token,
-                Err(message) => return error(message),
-            };
-            for measure in seam.body_edges(&api_token) {
-                let convexity = seam.edge_convexity(&measure.token);
-                pairs.push((measure, convexity));
-            }
+    // Every body of the design, or only the one whose handle is bodyToken; a handle
+    // that matches no body yields no edges. Each body contributes its collection of
+    // the requested type, bodies in their natural order.
+    let wanted = arg_u64(args, "bodyToken").filter(|h| *h != 0);
+    let mut measures: Vec<crate::geometry::EdgeMeasure> = Vec::new();
+    for body in seam.list_bodies() {
+        if let Some(handle) = wanted
+            && u64::from(tokens.encode(&body.token)) != handle
+        {
+            continue;
         }
-        None => {
-            for measure in seam.list_edges() {
-                let convexity = seam.edge_convexity(&measure.token);
-                pairs.push((measure, convexity));
-            }
+        measures.extend(seam.body_edges_of_type(&body.token, edge_type));
+        if wanted.is_some() {
+            break;
         }
     }
-    for (measure, convexity) in pairs {
-        let keep = match edge_type {
-            "all" => true,
-            "concave" => convexity == Some(EdgeConvexity::Concave),
-            _ => convexity == Some(EdgeConvexity::Convex),
-        };
-        if keep {
-            items.push(json!({
+    let items: Vec<Value> = measures
+        .into_iter()
+        .map(|measure| {
+            json!({
                 "entityToken": tokens.encode(&measure.token),
                 "length": measure.length_cm,
-            }));
-        }
-    }
+            })
+        })
+        .collect();
     maybe_compress("edgesByType", "edges", items, buffers)
 }
 
@@ -1442,7 +1435,7 @@ fn timeline_status(design: &Design, tokens: &mut TokenCache) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::{BodyMeasure, EdgeConvexity, EdgeMeasure, FaceMeasure};
+    use crate::geometry::{BodyMeasure, EdgeMeasure, FaceMeasure};
     use cw_design::NewDesignOptions;
     use std::sync::{Arc, Mutex};
 
@@ -1487,12 +1480,16 @@ mod tests {
         fn list_edges(&self) -> Vec<EdgeMeasure> {
             self.edges.clone()
         }
-        fn edge_convexity(&self, token: &str) -> Option<EdgeConvexity> {
-            if token.ends_with('1') {
-                Some(EdgeConvexity::Concave)
-            } else {
-                Some(EdgeConvexity::Convex)
-            }
+        fn body_edges_of_type(&self, token: &str, edge_type: EdgeType) -> Vec<EdgeMeasure> {
+            // Body a holds every edge; edges ending in '1' are concave, the rest convex.
+            self.body_edges(token)
+                .into_iter()
+                .filter(|e| match edge_type {
+                    EdgeType::All => true,
+                    EdgeType::Concave => e.token.ends_with('1'),
+                    EdgeType::Convex => !e.token.ends_with('1'),
+                })
+                .collect()
         }
         fn body_edges(&self, token: &str) -> Vec<EdgeMeasure> {
             if token == "body:a" {
