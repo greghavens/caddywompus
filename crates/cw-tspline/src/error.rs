@@ -7,7 +7,7 @@
 //! request reports its status text with **code 3**. The caller then sees the
 //! method's neutral value (null, empty array, `false`, 0) and the code and
 //! message in `Application.getLastError`. The message texts are implementation
-//! strings; this crate spells its own (UNCERTAIN-01).
+//! strings; this crate spells its own.
 
 use cw_geom::ErrorCode;
 
@@ -56,7 +56,7 @@ impl TsplineError {
         }
     }
 
-    /// A failure with an explicit code (kernel-mapped outcomes carry codes
+    /// A failure with an explicit code (some refusals carry codes
     /// other than 3 in the recorded cases).
     pub fn with_code(message: impl Into<String>, code: ErrorCode) -> Self {
         Self {
