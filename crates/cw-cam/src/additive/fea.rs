@@ -287,7 +287,7 @@ impl DeckBuilder {
     }
 
     /// The analysis type the appended `*ANTP` cards set: exactly `2` is thermal, exactly `4`
-    /// mechanical, any other text thermo-mechanical (24).
+    /// mechanical, exactly `24` thermo-mechanical; any other text leaves it unchanged.
     #[must_use]
     pub fn analysis_type(&self) -> i32 {
         self.data.borrow().analysis_type
@@ -308,11 +308,12 @@ impl DeckBuilder {
         let copy = DeckCard::new(card.name(), card.string_value());
         let mut d = self.data.borrow_mut();
         if copy.name() == "*ANTP" {
-            d.analysis_type = match copy.string_value().as_str() {
-                "2" => AdditiveFEAAnalysisType::Thermal.value(),
-                "4" => AdditiveFEAAnalysisType::Mechanical.value(),
-                _ => AdditiveFEAAnalysisType::ThermoMechanical.value(),
-            };
+            match copy.string_value().as_str() {
+                "2" => d.analysis_type = AdditiveFEAAnalysisType::Thermal.value(),
+                "4" => d.analysis_type = AdditiveFEAAnalysisType::Mechanical.value(),
+                "24" => d.analysis_type = AdditiveFEAAnalysisType::ThermoMechanical.value(),
+                _ => {}
+            }
         }
         d.cards.push(copy);
         Ok(())
@@ -860,7 +861,15 @@ mod tests {
         assert!(stored[0].set_string_value("edited"));
         assert_eq!(b.cards()[0].string_value(), "edited");
         assert_eq!(b.cards()[1].string_value(), "x");
-        for (text, want) in [("4", 4), ("2", 2), ("24", 24), ("02", 24), ("", 24)] {
+        for (text, want) in [
+            ("4", 4),
+            ("2", 2),
+            ("24", 24),
+            ("02", 24),
+            ("", 24),
+            ("4", 4),
+            ("x", 4),
+        ] {
             b.append(Some(&b.create_generic_card("*ANTP", text)))
                 .unwrap();
             assert_eq!(b.analysis_type(), want, "{text:?}");
