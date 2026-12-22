@@ -1,15 +1,11 @@
 //! The measurement seam for the geometry Read queries (§3.2, §3.3).
 //!
-//! The design layer (`cw-design`) exposes the timeline, the features and the
-//! parameters, but no body, face or edge measurement: `cw-brep` has no volume, area or
-//! mass-properties kernel, and the design layer has no public geometry access at all.
 //! The six polymorphic queries (`volume`, `area`, `length`, `edges`, `centroid`,
-//! `similar`) and the list queries (`faces`, `bodies`, `edges`, `edgesByType`) therefore
-//! run against this trait, which the compute/geometry layer implements when it exists.
-//! The pin is recorded in the crate report: until a kernel lands, every geometry query
-//! fails with the seam's absence, and the handler logic (token resolution, batch shape,
-//! pagination, TokenBuffer compression, similarity comparison) is complete and tested
-//! against a stub implementation.
+//! `similar`) and the list queries (`faces`, `bodies`, `edges`, `edgesByType`) read the
+//! active design's bodies through this trait, which the geometry kernel implements:
+//! volumes, areas, lengths, a face's own centroid, a body's centre of mass and the
+//! kernel's convex and concave edge collections. Without an attached kernel every
+//! geometry query reports that no geometry backend is attached.
 
 /// One measured face: its API token and area in cm².
 #[derive(Clone, Debug, PartialEq)]
@@ -40,22 +36,17 @@ pub struct EdgeMeasure {
     pub length_cm: f64,
 }
 
-/// The kernel body the seam resolves to once `cw-brep` grows a volume and area kernel:
-/// `cw-brep` has no volume, area or mass-properties surface today, so the seam stays
-/// token-keyed (pin).
-pub type KernelBody = cw_brep::BRepBody;
-
-/// The convexity classification of an edge (§3.3): concave or convex by the dihedral
-/// angle between its two faces. Open-sheet and tangent edges are classified by the
-/// seam; the classification rule is UNCERTAIN U-22.
+/// Which edge collection of a body `edgesByType` reads (§3.3): the kernel's convex
+/// edges, its concave edges, or every edge. An edge that is neither convex nor
+/// concave (smooth, tangent or on an open sheet) appears only under `All`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EdgeConvexity {
-    /// The edge is concave.
-    Concave,
-    /// The edge is convex.
+pub enum EdgeType {
+    /// The body's convex edges.
     Convex,
-    /// The edge is neither (open sheet, tangent or smooth): U-22.
-    Other,
+    /// The body's concave edges.
+    Concave,
+    /// Every edge of the body.
+    All,
 }
 
 /// The measurement seam (§3.2, §3.3): volumes, areas, lengths, centroids and the
@@ -74,9 +65,9 @@ pub trait GeometrySeam: Send + Sync {
     /// The length of the edge in cm; `None` when the token is not an edge.
     fn edge_length(&self, token: &str) -> Option<f64>;
 
-    /// The centroid: a point on the face, or the centre of mass of the body, in cm.
-    /// `None` when the token is neither a face nor a body. The point a face reports is
-    /// UNCERTAIN U-20.
+    /// The centroid in cm: the face's own centroid for a face, the centre of mass of
+    /// the body's physical properties for a body. `None` when the token is neither a
+    /// face nor a body.
     fn centroid(&self, token: &str) -> Option<[f64; 3]>;
 
     /// Every face of the model in the API's natural order (body order).
@@ -95,8 +86,9 @@ pub trait GeometrySeam: Send + Sync {
     /// not a face.
     fn face_edges(&self, token: &str) -> Vec<EdgeMeasure>;
 
-    /// The convexity of the edge; `None` when the token is not an edge.
-    fn edge_convexity(&self, token: &str) -> Option<EdgeConvexity>;
+    /// One edge collection of the body, in the kernel's collection order; empty when
+    /// the token is not a body.
+    fn body_edges_of_type(&self, token: &str, edge_type: EdgeType) -> Vec<EdgeMeasure>;
 }
 
 /// Whether two measurements are similar (§3.2): two zeroes match; otherwise the
