@@ -49,7 +49,7 @@ use cw_geom::{
     Plane, Polyline3D, Sphere, Surface, Torus,
 };
 use cw_math::{Matrix4, Point3, Vector3};
-use cw_sab::{Header, Magic, Restore, SabFile, Str, Token, Writer};
+use cw_sab::{Header, Magic, Str, Token, Tokenizer, Writer};
 use cw_topology::{EdgeId, FaceId, LoopId, LumpId, ShellId, Topology, VertexId};
 
 use crate::body::BRepBody;
@@ -862,19 +862,40 @@ fn parse_text(bytes: &[u8]) -> Result<(ReadHeader, Vec<Record>), BRepError> {
 }
 
 fn parse_binary(bytes: &[u8]) -> Result<(ReadHeader, Vec<Record>), BRepError> {
-    // A standalone binary file: read without history, stopping on problems.
-    let file = SabFile::parse(bytes, Restore::FUSION_FILE).map_err(|_| unreadable())?;
-    let h = file.header();
+    // The records are this module's own layout, read token by token: names, fields, then the
+    // end-of-record token, up to the end marker.
+    let (h, start) = Header::parse(bytes).map_err(|_| unreadable())?;
     let header = ReadHeader {
         top_level: h.entity_count,
         units: h.units,
     };
+    let word = String::from_utf8_lossy(h.marker_word()).into_owned();
+    let end_marker = format!("End-of-{word}-data");
+    let mut t = Tokenizer::at(bytes, start, h.format());
     let mut records = Vec::new();
-    for record in file.records() {
+    loop {
+        let mut parts = Vec::new();
+        let name = loop {
+            match t.next_token().map_err(|_| unreadable())? {
+                Some(Token::SubIdent(p)) => parts.push(String::from_utf8_lossy(p).into_owned()),
+                Some(Token::Ident(p)) => {
+                    parts.push(String::from_utf8_lossy(p).into_owned());
+                    break parts.join("-");
+                }
+                _ => return Err(unreadable()),
+            }
+        };
+        if name == end_marker {
+            break;
+        }
         let mut fields = Vec::new();
-        for token in record.fields() {
-            let token = token.map_err(|_| unreadable())?;
+        loop {
+            let token = t
+                .next_token()
+                .map_err(|_| unreadable())?
+                .ok_or_else(unreadable)?;
             fields.push(match token {
+                Token::EndRecord => break,
                 Token::Int(i) | Token::Enum(i) => Field::Int(i),
                 Token::Double(r) => Field::Real(r),
                 Token::Float(r) => Field::Real(f64::from(r)),
@@ -884,10 +905,7 @@ fn parse_binary(bytes: &[u8]) -> Result<(ReadHeader, Vec<Record>), BRepError> {
                 _ => return Err(unreadable()),
             });
         }
-        records.push(Record {
-            name: record.type_name().to_string(),
-            fields,
-        });
+        records.push(Record { name, fields });
     }
     Ok((header, records))
 }
