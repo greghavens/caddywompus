@@ -5049,6 +5049,21 @@ mod tests {
         assert!(search_route(&body, &[(0, 0)], &[(4, 0)], false).is_none());
         let path = search_route(&body, &[(0, 0)], &[(4, 0)], true).unwrap();
         assert_eq!(path.len(), 5);
+        // The penalty is large: crossing one body cell far away beats crossing three.
+        let mut thick = open_grid();
+        for y in -20..=40 {
+            thick.set_kind((2, y), CELL_ROUTED_BODY);
+            if y < 5 {
+                thick.set_kind((1, y), CELL_ROUTED_BODY);
+                thick.set_kind((3, y), CELL_ROUTED_BODY);
+            }
+        }
+        let path = search_route(&thick, &[(0, 0)], &[(4, 0)], true).unwrap();
+        let crossings = path
+            .iter()
+            .filter(|c| thick.kind[thick.index(**c).unwrap()] == CELL_ROUTED_BODY)
+            .count();
+        assert_eq!(crossings, 1, "{path:?}");
         for y in -20..=40 {
             body.set_kind((2, y), CELL_BLOCKED);
         }
