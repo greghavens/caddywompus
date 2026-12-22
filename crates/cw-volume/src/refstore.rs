@@ -1,16 +1,14 @@
-//! `refstore`: `AvkRefStore` — the reference store of one model and the custom-SDF
-//! callback registry (sections 10.1/10.2).
+//! `refstore`: [`ReferenceStore`] — the reference store of one model and the custom-SDF
+//! callback registry.
 //!
 //! `registerCustomSDFCallback(id, callback)` registers a client-implemented SDF provider
-//! under a string id, referenced by `GeometryGraphNodeProperty.customSDFCallbackID`. The
-//! id lookup reuses the existing entry (recorded in the registry): a duplicate id
-//! silently rebinds and the call returns true (UNCERTAIN-51 resolved). Registration is per model (per reference store),
-//! not global, and the call has **no timeline-marker precondition**. The handler storage
-//! is non-owning (recorded in the registry), so the client must
-//! keep the handler alive until it is unregistered — modelled here with the `'store`
-//! lifetime on [`AvkRefStore`].
+//! under a string id, referenced by `GeometryGraphNodeProperty.customSDFCallbackID`.
+//! Registering an id that is already registered succeeds and returns true; the new handler
+//! replaces the old one. Registration is per model, not global, and the call has **no
+//! timeline-marker precondition**. The client must keep the handler alive until it is
+//! unregistered.
 //!
-//! The handler's two pure virtuals (§10.2): `boundingBox` writes the extent of the field
+//! The handler's two methods: `boundingBox` writes the extent of the field
 //! into a box object and returns true when that extent is meaningful (the host queries it
 //! only occasionally and ignores the bool); `signedDistanceAt` returns the signed distance
 //! at a point — every built-in SDF node is negative inside and positive outside, and the
@@ -18,14 +16,14 @@
 //! distance method many times and may call it concurrently, so implementations must be
 //! fast and safe to run in parallel (`Send + Sync` here). The coordinate frame passed to
 //! the callback, how downstream evaluation uses the box and the call count/order/batching/
-//! threading are open (U-52/U-52b, test `uncertain_callback_frame`).
+//! threading are open (`UNCERTAIN.md` item 8, test `uncertain_callback_frame`).
 
 use std::sync::Arc;
 
 use crate::error::VolumeError;
 use crate::types::Point3D;
 
-/// The client-implemented handler (`CustomSDFCallbackEventHandler`, §10.2): two pure
+/// The client-implemented handler (`CustomSDFCallbackEventHandler`): two
 /// virtuals the client subclasses.
 pub trait CustomSDFCallbackEventHandler: Send + Sync {
     /// `boundingBox(bboxOut)`: writes the extent of the field into the box and returns
@@ -40,9 +38,8 @@ pub trait CustomSDFCallbackEventHandler: Send + Sync {
     fn signed_distance_at(&self, x: f64, y: f64, z: f64) -> f64;
 }
 
-/// The box object the host passes to `boundingBox` (§10.2). The call sequence and the
-/// readback are recorded in the registry; a
-/// handler that never writes the box yields a degenerate box at the origin.
+/// The box object passed to `boundingBox`. A handler that never writes the box yields a
+/// degenerate box at the origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoundingBoxOut {
     /// The minimum corner.
@@ -52,8 +49,8 @@ pub struct BoundingBoxOut {
 }
 
 impl BoundingBoxOut {
-    /// The box created before calling the handler: both corners at the
-    /// origin, so a handler that never writes it yields this degenerate box.
+    /// A new box: both corners at the origin, so a handler that never writes it yields
+    /// this degenerate box.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -77,10 +74,8 @@ impl Default for BoundingBoxOut {
     }
 }
 
-/// One reference-store entry: the id the client registered under and the handler the
-/// entry currently points at (the non-owning storage recorded in the registry,
-/// modelled as a shared reference so the entry can replace it on
-/// re-registration).
+/// One store entry in this crate: the id the client registered under and its current
+/// handler (replaced on re-registration).
 #[derive(Clone)]
 struct Entry {
     id: String,
@@ -95,26 +90,23 @@ impl std::fmt::Debug for Entry {
     }
 }
 
-/// `AvkRefStore`: the reference store of one model. Registration is per model (per
-/// reference store), not global.
+/// The reference store of one model. Registration is per model, not global.
 #[derive(Clone, Debug, Default)]
-pub struct AvkRefStore {
+pub struct ReferenceStore {
     entries: Vec<Entry>,
 }
 
-impl AvkRefStore {
+impl ReferenceStore {
     /// An empty store.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// `ensureRefFromCustomCallback`: the id lookup reuses the existing entry (recorded in the
-    /// registry); the new handler replaces the old one, so a duplicate id silently
-    /// rebinds. Returns true on
-    /// success; the call only fails through internal errors (code 2), which the local
-    /// model does not produce.
-    pub fn ensure_ref_from_custom_callback(
+    /// Registers `handler` under `id`. An id that is already registered gets the new
+    /// handler. Returns true on success; the call only fails through internal errors
+    /// (code 2), which this crate does not produce.
+    pub fn register_callback(
         &mut self,
         id: &str,
         handler: Arc<dyn CustomSDFCallbackEventHandler>,
@@ -130,9 +122,9 @@ impl AvkRefStore {
         Ok(true)
     }
 
-    /// `removeRefFromCustomCallback`: true when an entry with that id existed and was
+    /// Unregisters `id`: true when an entry with that id existed and was
     /// removed, **false for an unknown id** (not an error).
-    pub fn remove_ref_from_custom_callback(&mut self, id: &str) -> bool {
+    pub fn unregister_callback(&mut self, id: &str) -> bool {
         let before = self.entries.len();
         self.entries.retain(|e| e.id != id);
         self.entries.len() != before
@@ -219,11 +211,11 @@ mod tests {
 
     #[test]
     fn register_then_lookup_forwards_unchanged() {
-        let mut store = AvkRefStore::new();
+        let mut store = ReferenceStore::new();
         let handler = CountingHandler::new();
         assert!(
             store
-                .ensure_ref_from_custom_callback("cb1", handler.clone())
+                .register_callback("cb1", handler.clone())
                 .unwrap()
         );
         assert_eq!(store.len(), 1);
@@ -239,19 +231,19 @@ mod tests {
 
     #[test]
     fn duplicate_id_silently_rebinds() {
-        let mut store = AvkRefStore::new();
+        let mut store = ReferenceStore::new();
         let first = CountingHandler::new();
         let second = CountingHandler::new();
         assert!(
             store
-                .ensure_ref_from_custom_callback("cb", first.clone())
+                .register_callback("cb", first.clone())
                 .unwrap()
         );
-        // Local model: the existing entry is reused and the new handler replaces the
-        // old one: the call returns true and the store still holds one entry.
+        // Crate behaviour: re-registering replaces the handler; the call returns true and
+        // the store still holds one entry.
         assert!(
             store
-                .ensure_ref_from_custom_callback("cb", second.clone())
+                .register_callback("cb", second.clone())
                 .unwrap()
         );
         assert_eq!(store.len(), 1);
@@ -265,26 +257,26 @@ mod tests {
 
     #[test]
     fn unregister_unknown_id_is_false_not_an_error() {
-        let mut store = AvkRefStore::new();
+        let mut store = ReferenceStore::new();
         let handler = CountingHandler::new();
         store
-            .ensure_ref_from_custom_callback("cb", handler)
+            .register_callback("cb", handler)
             .unwrap();
         // True when an entry existed and was removed.
-        assert!(store.remove_ref_from_custom_callback("cb"));
+        assert!(store.unregister_callback("cb"));
         assert!(store.is_empty());
         // False for an unknown id — not an error.
-        assert!(!store.remove_ref_from_custom_callback("cb"));
-        assert!(!store.remove_ref_from_custom_callback("never"));
+        assert!(!store.unregister_callback("cb"));
+        assert!(!store.unregister_callback("never"));
     }
 
     #[test]
     fn box_adapter_ignores_the_bool_and_reads_the_corners() {
         // The degenerate case: a handler that returns false without writing the box
         // yields the degenerate box at the origin rather than an error.
-        let mut store = AvkRefStore::new();
+        let mut store = ReferenceStore::new();
         store
-            .ensure_ref_from_custom_callback("deg", CountingHandler::new())
+            .register_callback("deg", CountingHandler::new())
             .unwrap();
         let mut box_out = BoundingBoxOut::new();
         assert_eq!(box_out, BoundingBoxOut::new()); // both corners (0, 0, 0)
@@ -294,9 +286,9 @@ mod tests {
         assert_eq!(box_out.min.x, 0.0);
         assert_eq!(box_out.max.z, 0.0);
         // A handler that writes the box: the written corners are read back.
-        let mut store2 = AvkRefStore::new();
+        let mut store2 = ReferenceStore::new();
         store2
-            .ensure_ref_from_custom_callback("w", Arc::new(WritingHandler))
+            .register_callback("w", Arc::new(WritingHandler))
             .unwrap();
         let mut box_out2 = BoundingBoxOut::new();
         let handler2 = store2.get("w").unwrap().clone();
@@ -324,9 +316,9 @@ mod tests {
         // The host may call the handler concurrently; implementations must be safe to
         // run in parallel (the trait is Send + Sync).
         let handler = CountingHandler::new();
-        let mut store = AvkRefStore::new();
+        let mut store = ReferenceStore::new();
         store
-            .ensure_ref_from_custom_callback("cb", handler.clone())
+            .register_callback("cb", handler.clone())
             .unwrap();
         let shared = store.get("cb").unwrap().clone();
         let mut handles = Vec::new();
@@ -344,32 +336,20 @@ mod tests {
         assert_eq!(handler.calls.load(Ordering::Relaxed), 100);
     }
 
-    // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
+    // --- UNCERTAIN pins -------------------------------
 
-    /// U-52/U-52b: the coordinate frame passed to the callback, whether evaluation or
-    /// rendering is clipped to the reported box, how downstream evaluation uses the box
-    /// (including the degenerate box at the origin), what happens when the callback
-    /// throws, and the call count/order/batching/threading are open. The crate forwards
-    /// the callback value unchanged and tolerates concurrent calls. Compare against
-    /// Fusion with a logging handler: the frame the callback receives, the box the host
-    /// clips to, the throw behaviour and the call pattern.
-    /// U-52/U-52b (item 8): the callback shape is settled; frame, clipping, throw
-    /// behaviour and scheduling stand open. Settled (2026-12-21):
-    /// a registered custom SDF carries a box callback `()→SDFBBox` plus an SDF callback
-    /// `(double,double,double)→double`, and the node reference reads and writes that
-    /// callback pair. Callbacks receive bare
-    /// (x, y, z) triples; the coordinate frame, box clipping, throw behaviour and call
-    /// count/order/batching/threading are kernel-side and runtime-only. The crate
-    /// forwards the callback value unchanged and tolerates concurrent calls. Compare
-    /// against Fusion with a logging handler: the frame the callback receives, the box
-    /// the host clips to, the throw behaviour and the call pattern.
+    /// `UNCERTAIN.md` item 8. Settled: a custom SDF has a bounding-box callback
+    /// `() → SDFBBox` and a distance callback `(x, y, z) → double` receiving bare coordinates.
+    /// The crate forwards the callback value unchanged and tolerates concurrent calls. Open:
+    /// the coordinate frame, clipping to the box, the throw behaviour and the call pattern.
+    /// Compare against Fusion with a logging handler.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_callback_frame() {
-        let mut store = AvkRefStore::new();
+        let mut store = ReferenceStore::new();
         let handler = CountingHandler::new();
         store
-            .ensure_ref_from_custom_callback("cb", handler.clone())
+            .register_callback("cb", handler.clone())
             .unwrap();
         // Settled part: value forwarding and the degenerate-box read-back.
         let found = store.get("cb").unwrap();
