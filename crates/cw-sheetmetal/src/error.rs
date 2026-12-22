@@ -276,6 +276,9 @@ pub enum SheetMetalError {
     /// The underlying model object is gone: code
     /// [`FeatureErrorCode::UnderlyingObjectDeletedError`].
     Deleted,
+    /// The feature's geometry could not be built: the message says why, code
+    /// [`FeatureErrorCode::BadApiCallError`] when it surfaces through `add`.
+    Compute(&'static str),
 }
 
 impl SheetMetalError {
@@ -287,7 +290,8 @@ impl SheetMetalError {
             Self::BadApi(_)
             | Self::ValueBelowMin { .. }
             | Self::ThicknessUpdateFailed(_)
-            | Self::RuleUpdateFailed(_) => FeatureErrorCode::BadApiCallError,
+            | Self::RuleUpdateFailed(_)
+            | Self::Compute(_) => FeatureErrorCode::BadApiCallError,
             Self::Deleted => FeatureErrorCode::UnderlyingObjectDeletedError,
         }
     }
@@ -317,6 +321,7 @@ impl SheetMetalError {
                 format!("Failed to update sheet metal rule value: {status}")
             }
             Self::Deleted => "UnderlyingObjectDeletedError".to_owned(),
+            Self::Compute(reason) => (*reason).to_owned(),
         }
     }
 }
