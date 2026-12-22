@@ -1138,17 +1138,27 @@ impl Schematic {
     }
 
     /// Routes vertex paths as one net (the engine of `addByPath` and `addByPins`);
-    /// each vertex carries the point index its failures report. All or nothing.
+    /// each vertex carries the point index its failures report. After every path,
+    /// each of its vertices gets the dot check that may also remove a dot; after all
+    /// paths, `extra_dots` get the add-only check. All or nothing.
     fn route_paths(
         &mut self,
         sheet: SheetId,
         paths: &[Vec<(EcadPoint2D, usize)>],
+        extra_dots: &[EcadPoint2D],
         given: Option<String>,
         given_class: Option<usize>,
         policy: NetMergePolicies,
     ) -> Result<NetRouteResult, EcadError> {
         let before = self.clone();
-        let outcome = self.route_paths_in_place(&before, sheet, paths, given, given_class, policy);
+        let outcome = self.route_paths_in_place(
+            &before,
+            sheet,
+            paths,
+            extra_dots,
+            (given, given_class),
+            policy,
+        );
         if outcome.is_err() {
             *self = before;
         }
@@ -1160,8 +1170,8 @@ impl Schematic {
         before: &Schematic,
         sheet: SheetId,
         paths: &[Vec<(EcadPoint2D, usize)>],
-        given: Option<String>,
-        given_class: Option<usize>,
+        extra_dots: &[EcadPoint2D],
+        (given, given_class): (Option<String>, Option<usize>),
         policy: NetMergePolicies,
     ) -> Result<NetRouteResult, EcadError> {
         let mut r = Router {
@@ -1200,11 +1210,17 @@ impl Schematic {
                 self.split_host_at(host, b);
                 self.check_dot(&r, b, false);
             }
+            for (v, _) in path {
+                self.check_dot(&r, *v, true);
+            }
+        }
+        for v in extra_dots {
+            self.check_dot(&r, *v, false);
         }
         let Some(mut net) = r.net else {
             return Err(EcadError::caller_kind(
-                "net.no_route",
-                "the request holds no wire to draw",
+                "net.create_failed",
+                "drawing produced no net segment",
             ));
         };
         if let Some(g) = given_class
@@ -1212,7 +1228,7 @@ impl Schematic {
             && (r.plan.class_conflict || r.plan.class.is_some_and(|c| c != g))
         {
             return Err(EcadError::caller_kind(
-                "net.merge_class_conflict",
+                "net.class_differs",
                 format!("net class {g} differs from the class of the connected net"),
             ));
         }
@@ -1231,18 +1247,19 @@ impl Schematic {
             net = other;
         }
         let class = given_class
-            .or_else(|| before.nets.iter().find(|n| n.name == name).map(|n| n.class))
+            .or_else(|| {
+                r.plan
+                    .touched
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, c)| *c)
+            })
             .or(r.plan.first_class)
+            .or_else(|| before.nets.iter().find(|n| n.name == name).map(|n| n.class))
             .unwrap_or(0);
         if let Some(n) = find_mut(&mut self.nets, net) {
             n.name.clone_from(&name);
             n.class = class;
-        }
-        r.net = Some(net);
-        for path in paths {
-            for (v, _) in path {
-                self.check_dot(&r, *v, true);
-            }
         }
         Ok(self.route_result(before, sheet, net, &name, paths))
     }
