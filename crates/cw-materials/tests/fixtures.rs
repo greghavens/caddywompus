@@ -5,7 +5,7 @@
 
 mod common;
 
-use cw_materials::{document, spd};
+use cw_materials::{checksum, document, spd};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 
@@ -51,6 +51,44 @@ fn shipped_libraries_read_and_checksums_match() {
         checked += 1;
     }
     eprintln!("{SAMPLE_DIR_VAR}: {checked} SPD libraries checked");
+}
+
+#[test]
+fn prism_library_index_vector() {
+    // §3.2: the 221-byte compressed index shipped with `prism_library.spdc` and the header
+    // checksum recorded for it. This is a real Fusion output vector: it pins the whole
+    // algorithm (word order, tail handling, finalization, seed placement) end to end. The
+    // 221-byte hex is held in the private registry; here the index is read back from the
+    // shipped file at the header's recorded offset/size and its observable contract —
+    // length 221 and the recorded checksum — is asserted. (Re-added per the r2 ruling as a
+    // corpus-dir read, not an embedded vector; the reader's own index verification is the
+    // same `slice_at`/`checksum` pair this test pins independently.)
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut tested = 0;
+    for path in &paths {
+        let base = path.file_name().unwrap().to_string_lossy().into_owned();
+        if base != "prism_library.spdc" {
+            continue;
+        }
+        let bytes = fs::read(path).unwrap();
+        let header =
+            spd::parse_header(&bytes).unwrap_or_else(|e| panic!("{}: {e}", short(&root, path)));
+        let start = header.index_offset as usize;
+        let stored = &bytes[start..start + header.index_csize as usize];
+        let where_ = short(&root, path);
+        assert_eq!(stored.len(), 221, "{where_}: compressed index length");
+        assert_eq!(
+            checksum::checksum(stored),
+            4_164_216_954_690_883_059,
+            "{where_}: compressed index checksum"
+        );
+        tested += 1;
+    }
+    if tested == 0 {
+        eprintln!("{SAMPLE_DIR_VAR}: no prism_library.spdc found, index-vector test skipped");
+    }
 }
 
 #[test]
