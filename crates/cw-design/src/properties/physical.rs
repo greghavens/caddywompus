@@ -265,6 +265,9 @@ impl Design {
         if !live {
             return None;
         }
+        if let Some(s) = self.state().direct_solids.get(&body.source) {
+            return (!s.is_empty()).then(|| s.clone());
+        }
         let solid = self
             .state()
             .results
