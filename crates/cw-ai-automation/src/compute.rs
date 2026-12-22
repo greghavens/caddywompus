@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
-use cw_design::{Design, DesignType};
+use cw_design::{Design, DesignType, EditedNode, HealthState};
 
 // ---------------------------------------------------------------- option groups
 
@@ -404,9 +404,7 @@ pub struct ComputeServer {
     pub compute_min_for_editing: bool,
     /// `Compute.enableShowComputedFeature`, default off, not persisted.
     pub show_computed_feature: bool,
-    /// The design's compute-earliest-for-project-face flag.
-    pub compute_earliest_for_project_face: bool,
-    /// The application-wide multi-thread option the parallel gate also requires.
+        /// The application-wide multi-thread option the parallel gate also requires.
     pub application_multi_thread: bool,
 }
 
@@ -418,7 +416,6 @@ impl Default for ComputeServer {
             xref: XRefOptions::default(),
             compute_min_for_editing: false,
             show_computed_feature: false,
-            compute_earliest_for_project_face: false,
             application_multi_thread: true,
         }
     }
@@ -554,65 +551,70 @@ impl ComputeServer {
                     "Compute all was aborted: the design's dependencies form a cycle.",
                 ),
             },
+            CMD_COMPUTE_MINIMUM => match design.compute_minimum() {
+                Ok(()) => self.after_compute(design, CommandOutput::ok("Compute minimum finished.")),
+                Err(error) => CommandOutput::failed(error.message()),
+            },
             CMD_COMPUTE_TIME => self.compute_time(design, parameters),
+            CMD_CHECK_NO_EDITED_NODES => check_no_edited_nodes(design),
+            CMD_DUMP_FEATURES_BY_COMPUTE_TIME => dump_features_by_compute_time(design, parameters),
             CMD_ENABLE_COMPUTE_EARLIEST => {
-                self.compute_earliest_for_project_face =
-                    apply_switch(self.compute_earliest_for_project_face, parameters);
-                CommandOutput::ok(state_line(
-                    "Compute earliest for project face",
-                    self.compute_earliest_for_project_face,
-                ))
+                let on = apply_switch(design.compute_earliest_for_project_face(), parameters);
+                design.set_compute_earliest_for_project_face(on);
+                CommandOutput::ok(state_line("Compute earliest for project face", on))
             }
-            // The design layer keeps no per-node edit flags, per-feature compute times or
-            // minimum-compute request on its public surface.
-            _ => CommandOutput::failed(format!(
-                "{name} is not available: the design does not expose the compute state it needs."
-            )),
+            _ => CommandOutput::failed(format!("Unknown command {name}.")),
         }
     }
 
     /// Appends the computed-feature listing when `Compute.enableShowComputedFeature` is
-    /// on (§12.2).
+    /// on (§12.2): every entry the compute computed, with its id, name and owning
+    /// component, between a start and an end line.
     fn after_compute(&self, design: &Design, mut output: CommandOutput) -> CommandOutput {
         if self.show_computed_feature {
+            let component = root_component_name(design);
             output.lines.push("Computed features:".to_owned());
-            for key in design.entries() {
-                if let Some(id) = design.feature_id(key) {
-                    let name = design.entry_name(key).unwrap_or_default();
-                    output.lines.push(format!("  {id:?} {name}"));
-                }
+            for key in design.last_computed_entries() {
+                let name = design.entry_name(key).unwrap_or_default();
+                output
+                    .lines
+                    .push(format!("  {} {name} ({component})", key.index()));
             }
             output.lines.push("End of computed features.".to_owned());
         }
         output
     }
 
-    /// `Fusion.ComputeTime` (§12.3). The forced mode (`/f`) times a compute-all with the
-    /// parallel option off and another with it on, then restores the option. Without `/f`
-    /// the times would be the engine's estimate, which the design layer does not offer.
-    /// Both modes print the CPU count, the serial and parallel times and their ratio.
+    /// `Fusion.ComputeTime` (§12.3). Without `/f` nothing is computed: the serial and
+    /// parallel times are the design's prediction from the last compute times. With `/f`
+    /// a compute-all is timed with the parallel option off and another with it on, then
+    /// the option is restored. Both modes print the CPU count, the serial and parallel
+    /// times and their ratio (1 when the parallel time is 0).
     fn compute_time(&mut self, design: &mut Design, parameters: &[String]) -> CommandOutput {
-        if !parameters.iter().any(|p| p == "/f") {
-            return CommandOutput::failed(
-                "Compute time estimates are not available; use /f to time real computes.",
-            );
-        }
-        let saved = self.parallel.multi_thread;
-        self.parallel.multi_thread = false;
-        let start = Instant::now();
-        let serial_ok = design.compute_all().unwrap_or(false);
-        let serial = start.elapsed().as_secs_f64();
-        self.parallel.multi_thread = true;
-        let start = Instant::now();
-        let parallel_ok = design.compute_all().unwrap_or(false);
-        let parallel = start.elapsed().as_secs_f64();
-        self.parallel.multi_thread = saved;
-        if !(serial_ok && parallel_ok) {
-            return CommandOutput::failed(
-                "Compute all was aborted: the design's dependencies form a cycle.",
-            );
-        }
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        let (serial, parallel) = if parameters.iter().any(|p| p == "/f") {
+            let saved = self.parallel.multi_thread;
+            self.parallel.multi_thread = false;
+            let start = Instant::now();
+            let serial_ok = design.compute_all().unwrap_or(false);
+            let serial = start.elapsed().as_secs_f64();
+            self.parallel.multi_thread = true;
+            let start = Instant::now();
+            let parallel_ok = design.compute_all().unwrap_or(false);
+            let parallel = start.elapsed().as_secs_f64();
+            self.parallel.multi_thread = saved;
+            if !(serial_ok && parallel_ok) {
+                return CommandOutput::failed(
+                    "Compute all was aborted: the design's dependencies form a cycle.",
+                );
+            }
+            (serial, parallel)
+        } else {
+            match design.compute_time_in_theory(cpus) {
+                Some(times) => times,
+                None => return CommandOutput::failed("The active design has no parametric history."),
+            }
+        };
         let mut line = String::new();
         let _ = write!(
             line,
@@ -677,6 +679,102 @@ impl ComputeServer {
         server.xref.x_ref_place = flag(OPTION_IDS[6], true);
         server
     }
+}
+
+/// The name of the design's root component.
+fn root_component_name(design: &Design) -> String {
+    design
+        .component_name(design.root_component_key())
+        .unwrap_or_default()
+}
+
+/// `Fusion.CheckNoEditedNodes` (§12.3): fails when the dependency sort is not current
+/// (the listing could not be trusted); otherwise lists every node still flagged for
+/// recompute, one line per node with its id and name, and fails, or reports that none
+/// is flagged and succeeds.
+fn check_no_edited_nodes(design: &Design) -> CommandOutput {
+    if !design.sort_is_current() {
+        return CommandOutput::failed(
+            "The dependency sort is not current, so the edited flags cannot be trusted.",
+        );
+    }
+    let nodes = design.edited_nodes();
+    if nodes.is_empty() {
+        return CommandOutput::ok("No node is flagged for recompute.");
+    }
+    let mut output = CommandOutput::failed("Nodes still flagged for recompute:");
+    for node in nodes {
+        let (id, name) = match node {
+            EditedNode::Entry(key) => (key.index(), design.entry_name(key).unwrap_or_default()),
+            EditedNode::Parameter(key) => (
+                key.index(),
+                design.parameter_name(key).unwrap_or_default(),
+            ),
+        };
+        output.lines.push(format!("  {id} {name}"));
+    }
+    output
+}
+
+/// A number the way a default C++ stream writes it: six significant digits, no
+/// trailing zeros, scientific notation below 1e-4 or from 1e6.
+fn general_number(value: f64) -> String {
+    if value == 0.0 || !value.is_finite() {
+        return format!("{value}");
+    }
+    let exponent = value.abs().log10().floor() as i32;
+    let trim = |text: String| {
+        if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            text
+        }
+    };
+    if !(-5..6).contains(&exponent) {
+        let mantissa = value / 10f64.powi(exponent);
+        let mut text = trim(format!("{mantissa:.5}"));
+        if text == "10" || text == "-10" {
+            return general_number(value * 1.000_000_1);
+        }
+        let sign = if exponent < 0 { '-' } else { '+' };
+        let _ = write!(text, "e{sign}{:02}", exponent.abs());
+        return text;
+    }
+    let decimals = usize::try_from(5 - exponent).unwrap_or(0);
+    trim(format!("{value:.decimals$}"))
+}
+
+/// `Fusion.DumpFeaturesByComputeTime` (§12.3): the root component's features with the
+/// time of their last compute, ascending by time (ties keep creation order). Each line
+/// holds the component name, the feature name, the time and the status (`error`,
+/// `warning`, otherwise `OK`), separated by tabs, or by commas with `/csv` or `/CSV`.
+fn dump_features_by_compute_time(design: &Design, parameters: &[String]) -> CommandOutput {
+    let csv = parameters.iter().any(|p| p == "/csv" || p == "/CSV");
+    let separator = if csv { "," } else { "\t" };
+    let component = root_component_name(design);
+    let mut rows: Vec<(f64, String, &'static str)> = design
+        .entries()
+        .into_iter()
+        .filter(|key| design.feature_id(*key).is_some())
+        .map(|key| {
+            let time = design.entry_compute_time(key).ok().flatten().unwrap_or(0.0);
+            let status = match design.health_state(key) {
+                Ok(HealthState::ErrorFeatureHealthState) => "error",
+                Ok(HealthState::WarningFeatureHealthState) => "warning",
+                _ => "OK",
+            };
+            (time, design.entry_name(key).unwrap_or_default(), status)
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut output = CommandOutput::ok(String::new());
+    output.lines = rows
+        .into_iter()
+        .map(|(time, name, status)| {
+            [component.as_str(), &name, &general_number(time), status].join(separator)
+        })
+        .collect();
+    output
 }
 
 /// The one-line state of a switch.
@@ -882,19 +980,51 @@ mod tests {
         assert!(out.ok);
         assert_eq!(out.lines.len(), 4, "{out:?}");
         assert_eq!(out.lines[1], "Computed features:");
-        assert!(out.lines[2].ends_with(&design.entry_name(design.entries()[0]).unwrap()));
+        let name = design.entry_name(design.entries()[0]).unwrap();
+        assert!(out.lines[2].contains(&format!(" {name} (")), "{out:?}");
     }
 
     #[test]
     fn compute_time_forced_mode_restores_the_option() {
         let mut server = ComputeServer::new();
         let mut design = Design::new(NewDesignOptions::default());
+        // Without /f the times are predicted; nothing is computed.
         let out = server.run(CMD_COMPUTE_TIME, &[], Some(&mut design));
-        assert!(!out.ok);
+        assert!(out.ok, "{out:?}");
+        assert!(out.lines[0].starts_with("CPUs "));
         let out = server.run(CMD_COMPUTE_TIME, &params(&["/f"]), Some(&mut design));
         assert!(out.ok, "{out:?}");
         assert!(out.lines[0].starts_with("CPUs "));
         assert!(!server.parallel.multi_thread);
+    }
+
+    #[test]
+    fn edited_nodes_check_and_compute_time_dump() {
+        let mut server = ComputeServer::new();
+        let mut design = Design::new(NewDesignOptions::default());
+        design
+            .add_feature(cw_features::FeatureClass::Box, &["1cm", "2cm", "3cm"])
+            .expect("box");
+        let out = server.run(CMD_CHECK_NO_EDITED_NODES, &[], Some(&mut design));
+        assert!(out.ok, "{out:?}");
+        assert!(server.run(CMD_COMPUTE_MINIMUM, &[], Some(&mut design)).ok);
+        let out = server.run(CMD_DUMP_FEATURES_BY_COMPUTE_TIME, &params(&["/csv"]), Some(&mut design));
+        assert!(out.ok);
+        assert_eq!(out.lines.len(), 1);
+        let columns: Vec<&str> = out.lines[0].split(',').collect();
+        assert_eq!(columns.len(), 4);
+        assert_eq!(columns[3], "OK");
+        let out = server.run(CMD_DUMP_FEATURES_BY_COMPUTE_TIME, &[], Some(&mut design));
+        assert_eq!(out.lines[0].split('\t').count(), 4);
+    }
+
+    #[test]
+    fn numbers_print_like_a_default_stream() {
+        assert_eq!(general_number(0.000_123_456_7), "0.000123457");
+        assert_eq!(general_number(0.000_012_3), "1.23e-05");
+        assert_eq!(general_number(1.5), "1.5");
+        assert_eq!(general_number(1_234_567.0), "1.23457e+06");
+        assert_eq!(general_number(0.0), "0");
     }
 
     #[test]
@@ -907,7 +1037,7 @@ mod tests {
             Some(&mut design),
         );
         assert!(out.ok);
-        assert!(server.compute_earliest_for_project_face);
+        assert!(design.compute_earliest_for_project_face());
     }
 
     #[test]
