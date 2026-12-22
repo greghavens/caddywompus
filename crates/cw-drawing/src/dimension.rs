@@ -31,6 +31,9 @@ pub enum AttachRole {
     Center,
     /// The point at a normalised parameter of the curve.
     Parameter(f64),
+    /// The centre of the paper extent of the curve's view: where its vertical and horizontal
+    /// centre lines cross. Symmetric automatic dimensions measure to it.
+    ViewCenter,
 }
 
 /// One end of a dimension: a curve and a point role on it.
@@ -285,6 +288,8 @@ fn role_point(g: &ViewGeometry, role: AttachRole) -> Option<Point2> {
         AttachRole::Mid => g.mid_point(),
         AttachRole::Center => g.center(),
         AttachRole::Parameter(t) => g.point_at(t),
+        // Depends on the whole view, not on the curve alone.
+        AttachRole::ViewCenter => None,
     }
 }
 
@@ -465,7 +470,12 @@ impl Drawing {
     }
 
     pub(crate) fn attachment_point(&self, a: &Attachment) -> Option<Point2> {
-        role_point(self.geometry_of(a.curve)?, a.role)
+        let g = self.geometry_of(a.curve)?;
+        if a.role == AttachRole::ViewCenter {
+            let (lo, hi) = self.view(a.curve.view).ok()?.extent_mm()?;
+            return Some(lo.midpoint(hi));
+        }
+        role_point(g, a.role)
     }
 
     /// Paper measurement of a dimension on the current curves.
