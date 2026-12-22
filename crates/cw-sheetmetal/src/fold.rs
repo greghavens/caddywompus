@@ -54,19 +54,21 @@
 //! crate's other feature types. Fusion's ModelParameters are not modeled (U-4,
 //! U-30): the `bendAngle` ModelParameter getter of §12.4 is unmodeled.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::cell::{OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 
 use crate::body::FaceRef;
 use cw_features::ValueInput;
+use cw_math::Point3;
 use cw_math::tolerance::kernel;
 
 use crate::enums::{BendReliefShapes, FoldBendLinePositionTypes, TwoBendReliefShapes};
 use crate::error::{SheetMetalError, failure};
 use crate::flanges::{EffectiveRuleValues, effective_rule};
+use crate::geometry;
 use crate::overrides::{BendRadiusOverride, BendReliefOverride, TwoBendCornerOverride};
 use crate::rules::{RuleBinding, SheetMetalRule};
-use crate::timeline::{CANNOT_BE_EDITED_MSG, Timeline, TimelineObject};
+use crate::timeline::{BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, Timeline, TimelineObject};
 use crate::value::{self, api};
 
 /// The null-stationary-face message (createInput and the input's setter).
@@ -140,26 +142,32 @@ impl FoldId {
     }
 }
 
-/// A bend line's sketch line.
-///
-/// The API takes a `SketchLine`; this crate has no sketch dependency (§1
-/// dispatch), so the line is an opaque id newtype — the same pattern as
-/// [`RipId`]. The `bendLine` getter's curve-path resolution failure (§1.10) is
-/// geometric and unmodeled (UNCERTAIN SM-43).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct FoldSketchLineId(u32);
+/// A bend line: the sketch line a fold bends along, by its two end points in model space.
+/// The line should lie in the plane of the stationary face; the part of it over the face
+/// is used and an overhang is ignored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FoldSketchLine {
+    start: Point3,
+    end: Point3,
+}
 
-impl FoldSketchLineId {
-    /// Wraps a raw sketch-line index.
+impl FoldSketchLine {
+    /// The line from `start` to `end`.
     #[must_use]
-    pub const fn new(index: u32) -> Self {
-        Self(index)
+    pub const fn new(start: Point3, end: Point3) -> Self {
+        Self { start, end }
     }
 
-    /// The raw sketch-line index.
+    /// The start point.
     #[must_use]
-    pub const fn index(self) -> u32 {
-        self.0
+    pub const fn start(self) -> Point3 {
+        self.start
+    }
+
+    /// The end point.
+    #[must_use]
+    pub const fn end(self) -> Point3 {
+        self.end
     }
 }
 
@@ -172,7 +180,7 @@ impl FoldSketchLineId {
 #[derive(Clone, Debug)]
 struct LineData {
     serial: u64,
-    bend_line: FoldSketchLineId,
+    bend_line: FoldSketchLine,
     angle: ValueInput,
     position: FoldBendLinePositionTypes,
     allow_relief: bool,
@@ -192,7 +200,7 @@ impl LinesState {
 
     fn push(
         &mut self,
-        bend_line: FoldSketchLineId,
+        bend_line: FoldSketchLine,
         angle: ValueInput,
         position: FoldBendLinePositionTypes,
         allow_relief: bool,
@@ -287,7 +295,7 @@ impl FoldBendLineDefinition {
     ///
     /// # Errors
     /// [`SheetMetalError::Deleted`] when the line was removed.
-    pub fn bend_line(&self) -> Result<FoldSketchLineId, SheetMetalError> {
+    pub fn bend_line(&self) -> Result<FoldSketchLine, SheetMetalError> {
         self.read(|line| line.bend_line)
     }
 
@@ -447,7 +455,7 @@ impl FoldBendLineDefinitions {
     /// edit's failure.
     pub fn add(
         &self,
-        bend_line: Option<FoldSketchLineId>,
+        bend_line: Option<FoldSketchLine>,
         bend_angle: Option<ValueInput>,
         line_position: FoldBendLinePositionTypes,
         allow_bend_relief: bool,
@@ -611,7 +619,10 @@ struct FoldState {
 /// string with bare numbers in degrees), then [`fold_validate_inputs`] over the
 /// effective values — `rule` with the active overrides applied. The first failure is
 /// returned with code 3 (the compute identifier is the message).
-fn validate_fold(state: &FoldState, rule: &SheetMetalRule) -> Result<(), SheetMetalError> {
+fn validate_fold(
+    state: &FoldState,
+    rule: &SheetMetalRule,
+) -> Result<(Vec<f64>, EffectiveRuleValues), SheetMetalError> {
     if state.stationary_face.is_none() {
         return Err(SheetMetalError::BadApi(STATIONARY_FACE_MUST_BE_SET_MSG));
     }
@@ -634,7 +645,7 @@ fn validate_fold(state: &FoldState, rule: &SheetMetalRule) -> Result<(), SheetMe
         .and_then(|()| effective.apply_two_bend(&state.two_bend_corner_override))
         .map_err(SheetMetalError::BadApi)?;
     let values = FoldComputeValues {
-        bend_angles,
+        bend_angles: bend_angles.clone(),
         k_factor: rule.k_factor(),
         bend_radius: effective.bend_radius,
         relief_shape: effective.relief_shape,
@@ -649,7 +660,66 @@ fn validate_fold(state: &FoldState, rule: &SheetMetalRule) -> Result<(), SheetMe
     };
     match fold_validate_inputs(&values) {
         Some(failure) => Err(SheetMetalError::BadApi(failure)),
-        None => Ok(()),
+        None => Ok((bend_angles, effective)),
+    }
+}
+
+/// The stationary face does not lie on a sheet-metal body of the design.
+const FOLD_BODY_MISSING: &str = failure::FOLD_INVALID_SHEET_METAL_BODY;
+
+/// The geometric step of a fold: the feature's current state (the one it was added with
+/// until the record exists), validated like `add` and then folded into its body.
+struct FoldStep {
+    record: OnceCell<Weak<RefCell<FoldRecord>>>,
+    initial: FoldState,
+    shared: Weak<RefCell<FoldShared>>,
+}
+
+impl ComputeStep for FoldStep {
+    fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError> {
+        let state = match self.record.get().and_then(Weak::upgrade) {
+            Some(record) => record.borrow().state.clone(),
+            None => self.initial.clone(),
+        };
+        let rule = self
+            .shared
+            .upgrade()
+            .map_or_else(SheetMetalRule::fail_safe, |shared| {
+                effective_rule(shared.borrow().active_rule.rule())
+            });
+        let (angles, effective) = validate_fold(&state, &rule)?;
+        let face = state
+            .stationary_face
+            .ok_or(SheetMetalError::BadApi(STATIONARY_FACE_MUST_BE_SET_MSG))?;
+        let mut body = bodies
+            .take_copy(face.body())
+            .ok_or(SheetMetalError::Compute(FOLD_BODY_MISSING))?;
+        let lines: Vec<geometry::FoldLine> = state
+            .lines
+            .lines
+            .iter()
+            .zip(angles)
+            .map(|(line, angle)| geometry::FoldLine {
+                start: line.bend_line.start(),
+                end: line.bend_line.end(),
+                angle,
+                position: match line.position {
+                    FoldBendLinePositionTypes::Start => geometry::FoldLinePosition::Start,
+                    FoldBendLinePositionTypes::Center => geometry::FoldLinePosition::Center,
+                    FoldBendLinePositionTypes::End => geometry::FoldLinePosition::End,
+                },
+            })
+            .collect();
+        geometry::fold(
+            &mut body,
+            face,
+            &lines,
+            geometry::BendValues {
+                radius: effective.bend_radius,
+                k_factor: rule.k_factor(),
+            },
+        )?;
+        bodies.replace(body)
     }
 }
 
@@ -958,7 +1028,12 @@ impl FoldFeatures {
             };
             let rule = effective_rule(self.shared.borrow().active_rule.rule());
             validate_fold(&state, &rule)?;
-            let timeline = self.timeline.insert();
+            let step = Rc::new(FoldStep {
+                record: OnceCell::new(),
+                initial: state.clone(),
+                shared: Rc::downgrade(&self.shared),
+            });
+            let timeline = self.timeline.add_step(step.clone())?;
             let mut shared = self.shared.borrow_mut();
             shared.count += 1;
             // Naming by the flange/hem convention (first plain, nth "Fold{n}") —
@@ -974,6 +1049,7 @@ impl FoldFeatures {
                 timeline,
                 state,
             }));
+            let _ = step.record.set(Rc::downgrade(&record));
             shared.records.push(Rc::clone(&record));
             drop(shared);
             Ok(FoldFeature {
@@ -1185,21 +1261,40 @@ mod tests {
         ValueInput::Real(value)
     }
 
-    fn face(id: u32) -> FaceRef {
-        crate::testing::loose_face(id)
+    thread_local! {
+        /// The measured plate each test folds (one per test thread).
+        static PLATE: Timeline = crate::testing::plate();
     }
 
-    fn line(id: u32) -> FoldSketchLineId {
-        FoldSketchLineId::new(id)
+    /// The plate's top face (`id` is ignored: every test folds the same face).
+    fn face(_id: u32) -> FaceRef {
+        PLATE.with(crate::testing::top_face)
+    }
+
+    /// The top-face line across the plate at x = `x`, drawn toward +y and overhanging
+    /// both long edges.
+    fn line(x: u32) -> FoldSketchLine {
+        let x = f64::from(x);
+        FoldSketchLine::new(Point3::new(x, -1.0, 0.25), Point3::new(x, 7.0, 0.25))
+    }
+
+    /// A fold collection on the plate's timeline.
+    fn plate_folds() -> FoldFeatures {
+        PLATE.with(FoldFeatures::with_timeline)
     }
 
     /// An input with one valid bend line, ready for `add`.
     fn one_line_input(features: &FoldFeatures) -> FoldFeatureInput {
+        one_line_input_at(features, 7)
+    }
+
+    /// A one-line fold of the plate's current top face along x = `x`.
+    fn one_line_input_at(features: &FoldFeatures, x: u32) -> FoldFeatureInput {
         let input = features.create_fold_feature_input(Some(face(1))).unwrap();
         input
             .bend_lines()
             .add(
-                Some(line(7)),
+                Some(line(x)),
                 Some(real(-std::f64::consts::FRAC_PI_2)),
                 FoldBendLinePositionTypes::Start,
                 true,
@@ -1211,7 +1306,7 @@ mod tests {
     #[test]
     fn create_input_null_stationary_face() {
         // §12.1: the factory rejects a null stationary face.
-        let features = FoldFeatures::new();
+        let features = plate_folds();
         let err = features.create_fold_feature_input(None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), "Invalid stationaryFace argument");
@@ -1223,7 +1318,7 @@ mod tests {
     fn input_defaults() {
         // §12.2: isUseCornerRelief defaults true (U-42 resolved); the three
         // overrides are temporary and inactive; the bend lines are empty.
-        let features = FoldFeatures::new();
+        let features = plate_folds();
         let input = features.create_fold_feature_input(Some(face(1))).unwrap();
         assert_eq!(input.stationary_face(), Some(face(1)));
         assert!(input.is_use_corner_relief());
@@ -1239,7 +1334,7 @@ mod tests {
     #[test]
     fn stationary_face_setter_null_literal() {
         // §12.2: the setter's null-face message.
-        let features = FoldFeatures::new();
+        let features = plate_folds();
         let mut input = features.create_fold_feature_input(Some(face(1))).unwrap();
         let err = input.set_stationary_face(None).unwrap_err();
         assert_eq!(err.message(), "Invalid stationaryFace argument");
@@ -1250,7 +1345,7 @@ mod tests {
     #[test]
     fn bend_line_add_null_literals() {
         // §12.3: the line first, then the angle.
-        let features = FoldFeatures::new();
+        let features = plate_folds();
         let input = features.create_fold_feature_input(Some(face(1))).unwrap();
         let err = input
             .bend_lines()
@@ -1293,7 +1388,7 @@ mod tests {
     fn add_zero_bend_lines_fails() {
         // §12.1/§1.10: add with an empty bendLines fails with code 3 and
         // leaves the collection unchanged.
-        let mut features = FoldFeatures::new();
+        let mut features = plate_folds();
         let input = features.create_fold_feature_input(Some(face(1))).unwrap();
         let err = features.add(input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
@@ -1301,11 +1396,72 @@ mod tests {
         assert_eq!(features.count(), 0);
     }
 
+    /// Folds a fresh plate along the line x = 4 (drawn toward +y across its top face) and
+    /// returns the body bounds.
+    fn folded_bounds(angle: f64, position: FoldBendLinePositionTypes) -> [f64; 6] {
+        let timeline = crate::testing::plate();
+        let mut features = FoldFeatures::with_timeline(&timeline);
+        let input = features
+            .create_fold_feature_input(Some(crate::testing::top_face(&timeline)))
+            .unwrap();
+        input
+            .bend_lines()
+            .add(Some(line(4)), Some(real(angle)), position, true)
+            .unwrap();
+        features.add(input).unwrap();
+        crate::testing::bounds(&timeline)
+    }
+
+    fn assert_near(got: [f64; 6], expected: [f64; 6]) {
+        for (g, e) in got.iter().zip(expected) {
+            assert!(
+                (g - e).abs() < 1e-8,
+                "bounds {got:?}, expected {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_measured_fold_keeps_the_reference_side_and_bends_the_other_down() {
+        // §22.1: the x ≥ 4 side (the one holding the face's centre) stays; −π/2 bends the
+        // rest toward −z with the bend starting on the line. R = T = 0.25, K = 0.44, so
+        // the moving leg is 4 − π/2·0.36 long and hangs from z = −0.25.
+        use std::f64::consts::FRAC_PI_2;
+        let allowance = FRAC_PI_2 * 0.36;
+        assert_near(
+            folded_bounds(-FRAC_PI_2, FoldBendLinePositionTypes::Start),
+            [3.5, 0.0, -0.25 - (4.0 - allowance), 10.0, 6.0, 0.25],
+        );
+        // Centre takes half the allowance from each side, End all of it from the
+        // stationary side.
+        assert_near(
+            folded_bounds(-FRAC_PI_2, FoldBendLinePositionTypes::Center),
+            [
+                3.5 + allowance / 2.0,
+                0.0,
+                -0.25 - (4.0 - allowance / 2.0),
+                10.0,
+                6.0,
+                0.25,
+            ],
+        );
+        assert_near(
+            folded_bounds(-FRAC_PI_2, FoldBendLinePositionTypes::End),
+            [3.5 + allowance, 0.0, -4.25, 10.0, 6.0, 0.25],
+        );
+        // A positive angle bends toward the face's outward normal (+z).
+        assert_near(
+            folded_bounds(FRAC_PI_2, FoldBendLinePositionTypes::Start),
+            [3.5, 0.0, 0.0, 10.0, 6.0, 0.5 + (4.0 - allowance)],
+        );
+    }
+
     #[test]
     fn add_success_naming_and_transfer() {
         // §12.1/§12.5: the feature carries the input snapshot; naming by
         // convention (UNCERTAIN SM-42); the overrides transfer.
-        let mut features = FoldFeatures::new();
+        let mut features = plate_folds();
+        let stationary = face(1);
         let mut input = one_line_input(&features);
         assert!(
             input
@@ -1327,7 +1483,7 @@ mod tests {
         let feature = features.add(input).unwrap();
         assert_eq!(feature.name(), "Fold");
         assert_eq!(feature.id(), FoldId::new(0));
-        assert_eq!(feature.stationary_face(), Some(face(1)));
+        assert_eq!(feature.stationary_face(), Some(stationary));
         assert!(!feature.is_use_corner_relief());
         assert_eq!(feature.bend_lines().count(), 1);
         assert!(!feature.bend_lines().item(0).unwrap().is_temporary());
@@ -1347,12 +1503,12 @@ mod tests {
             TwoBendReliefShapes::Square
         );
         // The second fold is named Fold2.
-        let second = features.add(one_line_input(&features)).unwrap();
+        let second = features.add(one_line_input_at(&features, 2)).unwrap();
         assert_eq!(second.name(), "Fold2");
         assert!(features.item_by_name("Fold2").is_some());
         // An input without overrides leaves the feature's overrides inactive.
-        let mut features = FoldFeatures::new();
-        let feature = features.add(one_line_input(&features)).unwrap();
+        let mut features = plate_folds();
+        let feature = features.add(one_line_input_at(&features, 5)).unwrap();
         assert!(!feature.bend_radius_override().is_overridden());
         assert!(!feature.bend_relief_override().is_overridden());
         assert!(!feature.two_bend_corner_override().is_overridden());
@@ -1362,7 +1518,7 @@ mod tests {
     fn bend_angle_value_contexts() {
         // §12.4: the getter returns the stored input on an input definition and
         // null on a feature; the setter works in both contexts.
-        let mut features = FoldFeatures::new();
+        let mut features = plate_folds();
         let input = one_line_input(&features);
         let stored = input.bend_lines().item(0).unwrap().bend_angle_value();
         assert_eq!(stored, Some(real(-std::f64::consts::FRAC_PI_2)));
@@ -1386,7 +1542,7 @@ mod tests {
     fn delete_me_input_side() {
         // §12.4: the input path removes the line; a second deleteMe throws the
         // not-attached message.
-        let features = FoldFeatures::new();
+        let features = plate_folds();
         let input = features.create_fold_feature_input(Some(face(1))).unwrap();
         let first = input
             .bend_lines()
@@ -1427,7 +1583,7 @@ mod tests {
     fn delete_me_feature_last_line_fails() {
         // §1.10: deleting the last line of an existing fold fails with code 3
         // (the builder's zero-bend-lines check) and leaves the fold unchanged.
-        let mut features = FoldFeatures::new();
+        let mut features = plate_folds();
         let input = one_line_input(&features);
         let feature = features.add(input).unwrap();
         assert!(feature.timeline_object().roll_to(true));
@@ -1637,7 +1793,7 @@ mod tests {
     fn add_runs_the_compute_validation() {
         // §12.6 at add: a fold at angle 0 fails with FOLD_INVALID_ANGLE (code 3) and is
         // not added; an angle string reads degrees, so "90" passes and "180" fails.
-        let mut features = FoldFeatures::new();
+        let mut features = plate_folds();
         for (angle, expected) in [
             (real(0.0), Some(failure::FOLD_INVALID_ANGLE)),
             (
@@ -1686,7 +1842,7 @@ mod tests {
         // §1.10: at the timeline end setting the bend angle fails with code 3 and the
         // line keeps its angle; rolled back, an invalid angle is refused and a valid one
         // stored.
-        let mut features = FoldFeatures::new();
+        let mut features = plate_folds();
         let feature = features.add(one_line_input(&features)).unwrap();
         let def = feature.bend_lines().item(0).unwrap();
         let err = def.set_bend_angle_value(real(1.0)).unwrap_err();
@@ -1740,7 +1896,7 @@ mod tests {
     #[test]
     fn a_line_handle_only_touches_its_own_collection() {
         // The first line of input A cannot delete the first line of input B.
-        let features = FoldFeatures::new();
+        let features = plate_folds();
         let a = one_line_input(&features);
         let b = one_line_input(&features);
         let line_a = a.bend_lines().item(0).unwrap();
@@ -1755,7 +1911,7 @@ mod tests {
             FeatureErrorCode::UnderlyingObjectDeletedError
         );
         // A feature-side handle refuses to delete a line removed from the feature.
-        let mut features = FoldFeatures::new();
+        let mut features = plate_folds();
         let input = one_line_input(&features);
         input
             .bend_lines()
