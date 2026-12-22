@@ -53,6 +53,28 @@ feature map (section 12) where an item exists there.
    `evaluateLevelSet` evaluates exactly this formula and whether the shader-only surface-pattern
    term is reachable. The crate evaluates the portable formula; test
    `uncertain_level_set_formula`.
+   **Resolved (2026-12-21, decompiled):** the original `evaluateLevelSet_raw` (1800627e0,
+   mislabelled "deleting_destructor" in the dump — the body carries the scoped-lock name
+   string) does not inline the formula. It validates the model ref (null → code 2
+   "InternalValidationError : volFieldModel"), takes `NaVF::VolFieldModel::getAvkVolume`
+   (18003b570, returns `shared_ptr<avksdk::TexturedLatticeVolume>`), calls vtable slot 0x38 —
+   identified by signature match as `avksdk::TexturedLatticeVolume::field_ref_for_boundary`
+   (1801cd7c0; sibling samplers pin slot 0x58 as `field_ref_for_channel`:
+   `evaluateDensity_raw` pairs it with `ChannelDescriptor::lattice_density`,
+   `evaluateColor_raw` with `color()`) — requires `Outcome::ok` (false → code 3 "Could not
+   evaluate graph."), builds `avksdk::Evaluator::create_from_field_ref` (null → code 2
+   "InternalValidationError : evaluator"), then evaluates that field per point with
+   `Evaluator::evaluate_1d` over a `Tensor<3,double>` and wraps the double in
+   `VolumetricSampleImpl<VolumetricScalarSample,double>`. `field_ref_for_boundary`
+   (1801dcbb0 → 1801c8750) builds an `avk::TexturedLatticeField` from the volume's
+   boundary_sdf / lattice_cellshape / lattice_density descriptors. The portable formula is
+   built only by the export path `TexturedLatticeVolume::make_portable_representation`
+   (1801ce040 → 1801c9460 → 18004cfa0, which emits the fragments ", 0.0, 1.0) - clamp(" and
+   the "lattice_cellshape" literal); the feature map's row-66 link from `evaluateLevelSet` to
+   1801c9460 is wrong — no such link exists. The crate hardcodes the formula, which is a
+   reimplementation-level equivalence assumption; whether the boundary field's kernel
+   evaluation produces the same values is untraced. The pin is un-ignored with the formula
+   assertions kept as active regressions.
 8. **U-52/U-52b — custom SDF callback frame and scheduling.** The coordinate frame passed to the
    callback, whether evaluation or rendering is clipped to the reported box, how downstream
    evaluation uses the box the adapter reads, what happens when the callback throws, and the call
@@ -91,6 +113,21 @@ feature map (section 12) where an item exists there.
     map only describes the lattice (type 1) and textured (type 2) sets. The crate checks every
     channel node for type 3. Isolated in `graph::can_evaluate_graph`; test
     `uncertain_can_evaluate_textured_lattice`.
+    **Resolved (2026-12-21, decompiled):** `canEvaluateGraph_raw` (180021fc0) loops the model's
+    channel nodes; per node it reads the node's channel descriptor and calls
+    `field_ref_for_channel` (vtable 0x58). Type 1 scans the lattice set {lattice_density,
+    lattice_cellmapping, lattice_cellshape}, type 2 the voltex set {voltex_density,
+    voltex_cellmapping, voltex_cellshape}; descriptors outside the set are skipped, and a hit
+    must give `Outcome::ok` with a non-null payload. Type 3 has no filter — every channel node
+    must give `Outcome::ok` alone. Any other model type breaks on the first channel node; an
+    empty channel-node list returns the initial true. There is no presence test anywhere: a
+    required channel with no channel node is never checked, so types 1/2 can return true where
+    the crate reports `ChannelNotPresent`, and extra channel nodes are skipped by both.
+    `field_ref_for_channel` (1801cda70 → 1801dccf0 → 1801c5e90 → 18028a320) resolves the
+    descriptor's uuid in the volume registry: not found → outcome 6, out-of-range entry →
+    code 9. The crate's type-3 walk structurally matches the decompiled type-3 branch; the
+    pin is un-ignored with the settled `MissingRequiredInput` assertion kept as an active
+    regression.
 15. **Plane SDF formula.** `PlaneSDF` defaults (origin (0,0,0), normal (0,0,1)) are settled but
     its evaluation formula is not recorded. The crate uses the signed plane distance
     `dot(p − origin, normal/|normal|)`. Isolated in `eval::sdf`; test `uncertain_plane_sdf`.

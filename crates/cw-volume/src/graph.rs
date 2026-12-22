@@ -681,13 +681,26 @@ impl Graph {
     /// `LatticeCoordinates`, `CellLatticeShape`; textured: `TextureDensity`,
     /// `TextureCoordinates`, `CellTextureShape` (the exact channel-descriptor mapping is
     /// UNCERTAIN-13 territory, pinned there). For `TexturedLattice` (type 3) no
-    /// required-channel presence test runs and every channel node is checked
-    /// (UNCERTAIN-14, pinned).
+    /// required-channel presence test runs and every channel node is checked.
     ///
     /// Each required channel is found among `graphs` (the model's graphs); a channel uuid
     /// that is not present gives outcome 6. Every failure carries its outcome code, so
     /// `Ok(false)` does not occur in this implementation — `canEvaluateGraph` is true only
     /// when every required channel passes.
+    ///
+    /// Settled against the decompiled `canEvaluateGraph_raw` (0x1800_21fc0,
+    /// `VolumetricXLayer10`): the original loops the model's channel nodes and, per node,
+    /// calls `field_ref_for_channel` on its descriptor (vtable slot 0x58). Types 1/2 only
+    /// check nodes whose descriptor is in the required set (others are skipped) and require
+    /// `Outcome::ok` with a non-null payload; type 3 checks every channel node and requires
+    /// `Outcome::ok` alone; any other model type breaks on the first channel node. An empty
+    /// channel-node list returns the initial true. There is no presence test anywhere: a
+    /// required channel with no channel node is never checked. The original can therefore
+    /// return false where this implementation returns `Ok(true)` or an `Err`, and returns
+    /// true where this implementation reports `ChannelNotPresent` for a missing required
+    /// channel. `field_ref_for_channel` (0x1801_cda70) resolves the descriptor against the
+    /// volume's registry: not found gives outcome 6, an out-of-range entry code 9 (see
+    /// UNCERTAIN item 14).
     pub fn can_evaluate_graph(
         graphs: &[&Graph],
         model_type: VolFieldModelType,
@@ -1250,14 +1263,19 @@ mod tests {
         // Open part: the original's name strings and channel-descriptor mapping.
     }
 
-    /// UNCERTAIN-14: the decompiled `canEvaluateGraph` branch checks every channel node
-    /// for `VolFieldModelType::TexturedLattice` (type 3) and no required-channel presence
-    /// test runs; the feature map only describes the lattice (type 1) and textured (type 2)
-    /// sets. The crate checks every channel node for type 3. Compare against Fusion:
-    /// `canEvaluateGraph` on a type-3 model with (a) every channel wired and (b) a channel
-    /// missing — the original's result and error code in each case.
+    /// UNCERTAIN-14 (settled): the decompiled `canEvaluateGraph_raw` (0x1800_21fc0) checks
+    /// every channel node for `VolFieldModelType::TexturedLattice` (type 3) with no
+    /// descriptor filter and no required-channel presence test — each channel node's
+    /// descriptor is passed to `field_ref_for_channel` (vtable 0x58) and only
+    /// `Outcome::ok` is required (types 1/2 additionally require a non-null payload and
+    /// skip descriptors outside their set). The crate checks every channel node for type 3
+    /// via the input walk. Divergences: the original has no presence test (a missing
+    /// required channel node is never checked, so types 1/2 can return true where the crate
+    /// reports `ChannelNotPresent`), it can return false where the crate returns `Ok(true)`,
+    /// and its type-3 failure condition is registry lookup (`field_ref_for_channel`:
+    /// unregistered descriptor → outcome 6, invalid entry → code 9) rather than the walk's
+    /// missing-required-input. See UNCERTAIN item 14.
     #[test]
-    #[ignore = "needs differential confirmation"]
     fn uncertain_can_evaluate_textured_lattice() {
         let graph = primary();
         // Settled part: type 3 runs no presence test — the unwired built-in channels fail
@@ -1266,7 +1284,7 @@ mod tests {
         let err =
             Graph::can_evaluate_graph(&graphs, VolFieldModelType::TexturedLattice).unwrap_err();
         assert_eq!(err, VolumeError::MissingRequiredInput);
-        // Open part: whether the original's type-3 branch can return true with channels
-        // unwired, and its result when every channel node passes.
+        // Settled part: the original's type-3 branch requires only `Outcome::ok` per
+        // channel node and returns its initial true for an empty channel-node list.
     }
 }

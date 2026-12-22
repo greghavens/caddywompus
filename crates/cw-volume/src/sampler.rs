@@ -504,8 +504,11 @@ impl<'a> VolumetricSampler<'a> {
     /// texture, `B = boundary_sdf + voltex_cellshape × voltex_density` (the product first),
     /// otherwise `B = boundary_sdf`; with neither lattice nor texture, `B` itself
     /// (unreachable for the three model types). Graph-evaluation failure is code 3,
-    /// evaluator-creation failure code 2. Whether this is exactly what the original
-    /// evaluates is UNCERTAIN item 7.
+    /// evaluator-creation failure code 2. The original's `evaluateLevelSet_raw`
+    /// (0x1800_627e0) instead evaluates the volume's `field_ref_for_boundary` field per
+    /// point (the portable formula is built only by the export path
+    /// `make_portable_representation`, 0x1801_ce040); whether that field evaluates to the
+    /// same values is kernel-level and untraced — UNCERTAIN item 7 (settled).
     pub fn evaluate_level_set(&self) -> Result<Vec<VolumetricSample>, VolumeError> {
         let lattice = matches!(
             self.model.model_type(),
@@ -1076,12 +1079,18 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
     fn uncertain_level_set_formula() {
-        // UNCERTAIN item 7 (U-66): the crate evaluates the portable formula — with a
-        // texture, B = boundary_sdf + cell shape × density (product first); with a
-        // lattice, level = max(1 − clamp(density, 0, 1) − clamp(cell shape, 0, 1), B).
-        // Whether `evaluateLevelSet` evaluates exactly this is open.
+        // UNCERTAIN item 7 (U-66, settled): the crate evaluates the portable formula —
+        // with a texture, B = boundary_sdf + cell shape × density (product first); with
+        // a lattice, level = max(1 − clamp(density, 0, 1) − clamp(cell shape, 0, 1), B).
+        // The original's `evaluateLevelSet_raw` (0x1800_627e0) does not inline the formula:
+        // it takes `field_ref_for_boundary` (0x1801_cd7c0) from the volume and evaluates
+        // that field per point with `Evaluator::evaluate_1d`. The formula is built only by
+        // the export path `TexturedLatticeVolume::make_portable_representation`
+        // (0x1801_ce040 → 0x1801_c9460 → 0x1800_4cfa0). The crate's hard-coded formula is a
+        // reimplementation-level equivalence assumption; whether the boundary field
+        // (`avk::TexturedLatticeField`, built at 0x1801_c8750) evaluates to the same values
+        // is kernel-level and untraced. See UNCERTAIN item 7.
         let mut model = VolFieldModel::new(VolFieldModelType::TexturedLattice);
         let b = add(&mut model, GraphTypes::Primary, "b", "ConstantScalar");
         set_scalar(&mut model, GraphTypes::Primary, b, "value", 0.0);
