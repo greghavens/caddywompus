@@ -32,6 +32,7 @@
 pub mod attributes;
 pub mod board;
 pub mod bus;
+pub mod clipper;
 pub mod command;
 pub mod copper;
 pub mod document;
@@ -48,5 +49,6 @@ pub mod net;
 pub mod primitives;
 pub mod schematic;
 pub mod stackup;
+pub mod stdsort;
 pub mod units;
 pub mod variant;
