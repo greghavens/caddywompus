@@ -135,7 +135,7 @@ fn arc_angles_round_trip() {
 fn cone_half_angle_range() {
     // cw-geom performs no half-angle validation: every value is accepted — the universal
     // rule attributed to cw-geom; the loop below is a local acceptance check over the
-    // fixture list. The recorded factory readbacks (registry; UNCERTAIN item 6) name their
+    // fixture list. The recorded factory readbacks (UNCERTAIN item 6) name their
     // inputs: a factory call with `2` returns a cone whose half-angle reads back `π−2`;
     // `0`, `−1` and `±π/2` round-trip.
     for h in [0.0, FRAC_PI_2, -FRAC_PI_2, 2.0, -1.5, f64::NAN] {
@@ -379,15 +379,14 @@ fn circle_parameter_origin() {
         p3(-1.0, 0.0, 0.0)
     ));
     // (0.01, 0.01, 1) normalised: cw-geom's implementation selects its (z, 0, −x) branch of
-    // the rule; the expected parameter-zero point (n.z, 0, −n.x) normalised is recorded
-    // (registry §14 M4).
+    // the rule; the expected parameter-zero point (n.z, 0, −n.x) normalised is recorded.
     let n = v3(0.01, 0.01, 1.0).normalized();
     let expect = v3(n.z, 0.0, -n.x).normalized();
     assert!(near3(c(n).point_at(0.0).unwrap(), Point3::ORIGIN + expect));
     // The check that separates the two readings of the rule: the same direction given with
     // length 2. cw-geom's raw-components implementation selects (−y, x, 0) = +Y as given; the
     // normalise-first reading would select (z, 0, −x) ≈ +X, so the expected parameter-zero
-    // point is +Y (registry §14 M4).
+    // point is +Y.
     let scaled = c(v3(0.02, 0.0, 2.0)).point_at(0.0).unwrap();
     assert!(near3(scaled, p3(0.0, 1.0, 0.0)), "{scaled:?}");
     let t =
@@ -1031,7 +1030,7 @@ fn cone_section_parabolic_boundary() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn plane_parametric_range_null() {
-    // Fusion's Plane parametricRange is a null box (call-path evidence: registry r5);
+    // Fusion's Plane parametricRange is a null box;
     // BoundingBox2 cannot represent null, so cw-geom reports the degenerate [0, 0] box that
     // cw-math uses for a fully unbounded direction, and the anomaly flags say the range is
     // unbounded.
