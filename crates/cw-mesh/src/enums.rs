@@ -115,8 +115,8 @@ pub enum MeshCombineAlgorithmTypes {
     Enhanced = 1,
 }
 
-/// `MeshConvertMethodTypes` (§3.2). Setter range: 3 values (0..=2). Organic needs
-/// the Product Design Extension (§8.4).
+/// `MeshConvertMethodTypes` (§3.2). Setter range: 3 values (0..=2). Every
+/// method is accepted (§8.4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum MeshConvertMethodTypes {
@@ -125,7 +125,7 @@ pub enum MeshConvertMethodTypes {
     Faceted = 0,
     /// PrismaticMeshConvertMethodType = 1 (merge face groups into analytic faces).
     Prismatic = 1,
-    /// OrganicMeshConvertMethodType = 2 (freeform; needs Product Design Extension).
+    /// OrganicMeshConvertMethodType = 2 (freeform).
     Organic = 2,
 }
 
