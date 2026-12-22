@@ -647,7 +647,7 @@ mod tests {
     #[test]
     fn matchers() {
         assert!(text_command_starts_with(
-            "Fusion.ShowLegalNotice x",
+            "Fusion.SampleCommand x",
             "Fusion."
         ));
         assert!(!text_command_starts_with("fusion.x", "Fusion."));
@@ -698,7 +698,7 @@ mod tests {
         assert_eq!(policy.check_text_command("Fusion.Open"), Ok(()));
         assert_eq!(
             policy
-                .check_text_command("Fusion.ShowLegalNotice")
+                .check_text_command("Fusion.SampleCommand")
                 .unwrap_err()
                 .stage,
             DenialStage::Blocked
