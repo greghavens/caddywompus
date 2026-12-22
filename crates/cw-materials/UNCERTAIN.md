@@ -432,15 +432,14 @@ both `/slib/resource` and `/user` trees are copied between the two config direct
 two physical file-copy calls — the physical
 cache migration the usage string conditions on "the schema set is the same".
 
-Analysis artifacts (do not change the observable contract): which `/data` the writer
+Still open (does not change the observable contract): which `/data` the writer
 reads versus writes, and what the matched config entry's data-directory field points at,
-are lost stack-slot assignments at the call site; the two short literals (six chars and
-one char) are below the analysis tool's string-extraction length floor and only the code section
-was extracted (the one-char literal is never appended on the migratelib path — its
-argument there is the empty string); the create step is recorded in the private registry
-as not fully resolved; migratecache throw paths
+are not settled; the two short literals (six chars and one char) are not recovered (the
+one-char literal is never appended on the migratelib path — its argument there is the
+empty string); the create step is recorded in the private registry
+as not fully resolved; migratecache failure paths
 are assumed to return 1 via the
-dispatcher's fixed failure line (§9.2) but were not traced per-throw.
+dispatcher's fixed failure line (§9.2) but were not checked one by one.
 
 The migrator side is unchanged: exactly three arguments, a wait of up to 1,800,000 ms, and
 the child's exit code never changes the migrator's own exit code. The pin
