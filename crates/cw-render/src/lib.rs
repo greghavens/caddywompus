@@ -19,6 +19,7 @@
 //! error carrying a generic error code (2 internal, 3 bad call, ...) and a message, and the
 //! [`error::call`] boundary records it in the shared last-error sink of `cw-features`.
 
+pub mod enums;
 pub mod error;
 
 pub use error::{ApiError, ApiResult, ErrorCode, call};
