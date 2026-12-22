@@ -9,7 +9,7 @@ use crate::basis::{
     LARGE_DEGREE_LIMIT, MAX_ORDER, SMALL_DEGREE_LIMIT, SMALL_ORDER, basis_functions, ders_core,
     ders_dispatch,
 };
-use crate::point::{Homogeneous, axpy, dehomogenize, divide_by_weight};
+use crate::point::{Homogeneous, axpy, divide_by_weight};
 
 /// Highest derivative order the evaluators compute.
 pub const MAX_DERIVATIVE_ORDER: usize = 3;
@@ -111,8 +111,9 @@ pub(crate) fn rational_curve_ders(
         }
         return c;
     }
-    let w0 = h[0][3];
-    c[0] = dehomogenize(h[0], true);
+    // The weight is inverted once and every component multiplied by the inverse.
+    let inv = 1.0 / h[0][3];
+    c[0] = [h[0][0] * inv, h[0][1] * inv, h[0][2] * inv];
     // C_k = (A_k − Σ_{i=1..k} C(k,i) w_i C_{k−i}) / w0
     const BIN: [[f64; 4]; 4] = [
         [1.0, 0.0, 0.0, 0.0],
@@ -128,7 +129,7 @@ pub(crate) fn rational_curve_ders(
                 v[d] -= f * c[k - i][d];
             }
         }
-        c[k] = divide_by_weight(v, w0);
+        c[k] = [v[0] * inv, v[1] * inv, v[2] * inv];
     }
     c
 }
