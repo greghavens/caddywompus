@@ -36,11 +36,13 @@ use crate::flanges::EffectiveRuleValues;
 use crate::geometry::{self, LoftFacets, LoftSpec};
 use crate::overrides::{BendRadiusOverride, OverrideHost};
 use crate::rules::{RuleBinding, SheetMetalRule};
-use crate::parameters::ParameterStore;
+use crate::parameters::{
+    Display, Numbers, ParameterStore, Quantity, Scope, SheetMetalParameter, Slot,
+};
 use crate::timeline::{
     BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, NameClass, Timeline, TimelineObject,
 };
-use crate::value::{self, api};
+use crate::value::api;
 
 /// §7.2: the null-array literal of the profiles setter.
 const PROFILES_NULL_MSG: &str = "a lofted flange needs its profiles";
@@ -140,14 +142,17 @@ pub fn loft_min_profiles_check(profile_body_count: usize) -> Option<&'static str
 fn resolve_facet(
     control: LoftedFlangeFacetControlTypes,
     value: &ValueInput,
+    scope: &Scope,
 ) -> Result<ValueInput, SheetMetalError> {
-    let (units, message) = match control {
-        LoftedFlangeFacetControlTypes::ChordTolerance => (value::LENGTH, CHORD_TOLERANCE_MSG),
-        LoftedFlangeFacetControlTypes::FacetDistance => (value::LENGTH, FACET_DISTANCE_MSG),
-        LoftedFlangeFacetControlTypes::FacetAngle => (value::ANGLE, FACET_ANGLE_MSG),
-        LoftedFlangeFacetControlTypes::FacetNumber => (value::UNITLESS, FACET_NUMBER_MSG),
+    let message = match control {
+        LoftedFlangeFacetControlTypes::ChordTolerance => CHORD_TOLERANCE_MSG,
+        LoftedFlangeFacetControlTypes::FacetDistance => FACET_DISTANCE_MSG,
+        LoftedFlangeFacetControlTypes::FacetAngle => FACET_ANGLE_MSG,
+        LoftedFlangeFacetControlTypes::FacetNumber => FACET_NUMBER_MSG,
     };
-    let number = value::evaluate(value, units).ok_or(SheetMetalError::BadApi(message))?;
+    let number = scope
+        .evaluate(value, facet_display(control).units())
+        .ok_or(SheetMetalError::BadApi(message))?;
     if control != LoftedFlangeFacetControlTypes::FacetNumber {
         return Ok(value.clone());
     }
@@ -195,40 +200,33 @@ fn profile_geometry(component: &Component, id: ProfileId) -> Option<ProfileGeome
     component.profile(id).cloned()
 }
 
-/// §7.3 `facetControlParameter`: the parameter a lofted-flange feature exposes for its
-/// facet control — null for DieForm (§7.2, §7.3). Its meaning depends on
-/// `facetControlType`: chord distance (cm), facet angle (rad), facet edge length (cm)
-/// or facet count (unitless integer; documented 1..1000, not enforced).
-///
-/// The parameter carries the value and the units of its role.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LoftedFacetParameter {
-    value: f64,
-    units: &'static str,
-}
-
-impl LoftedFacetParameter {
-    /// The parameter value in internal units (cm, rad or unitless count).
-    #[must_use]
-    pub const fn value(&self) -> f64 {
-        self.value
-    }
-
-    /// The expected unit string of the parameter's meaning: `cm` for lengths, `rad` for
-    /// the facet angle, empty for the unitless facet count.
-    #[must_use]
-    pub const fn units(&self) -> &'static str {
-        self.units
+/// The parameter role of a facet control type.
+const fn facet_role(control: LoftedFlangeFacetControlTypes) -> &'static str {
+    match control {
+        LoftedFlangeFacetControlTypes::ChordTolerance => "ChordTolerance",
+        LoftedFlangeFacetControlTypes::FacetDistance => "FacetDistance",
+        LoftedFlangeFacetControlTypes::FacetAngle => "FacetAngle",
+        LoftedFlangeFacetControlTypes::FacetNumber => "FacetNumber",
     }
 }
 
-/// The units string of a facet control type (the `facetControlParameter` role).
-fn facet_units(control: LoftedFlangeFacetControlTypes) -> &'static str {
+/// How a facet value is written and read: the chord tolerance and the facet distance in
+/// centimetres, the facet angle in radians, the facet count as a bare number.
+const fn facet_display(control: LoftedFlangeFacetControlTypes) -> Display {
     match control {
         LoftedFlangeFacetControlTypes::ChordTolerance
-        | LoftedFlangeFacetControlTypes::FacetDistance => "cm",
-        LoftedFlangeFacetControlTypes::FacetAngle => "rad",
-        LoftedFlangeFacetControlTypes::FacetNumber => "",
+        | LoftedFlangeFacetControlTypes::FacetDistance => Display::Centimetres,
+        LoftedFlangeFacetControlTypes::FacetAngle => Display::Radians,
+        LoftedFlangeFacetControlTypes::FacetNumber => Display::Bare,
+    }
+}
+
+const fn facet_quantity(control: LoftedFlangeFacetControlTypes) -> Quantity {
+    match control {
+        LoftedFlangeFacetControlTypes::ChordTolerance
+        | LoftedFlangeFacetControlTypes::FacetDistance => Quantity::Length,
+        LoftedFlangeFacetControlTypes::FacetAngle => Quantity::Angle,
+        LoftedFlangeFacetControlTypes::FacetNumber => Quantity::Unitless,
     }
 }
 
@@ -463,6 +461,35 @@ struct LoftedFlangeRecord {
     facet_value: Option<ValueInput>,
     operation: FeatureOperations,
     bend_radius_override: BendRadiusOverride,
+    /// The parameters that hold the facet value and the bend-radius override.
+    numbers: Numbers,
+}
+
+impl LoftedFlangeRecord {
+    /// Brings the flange's parameters in line with its values, in creation order: the
+    /// facet value of a brake-formed flange (a change of facet control replaces it), then
+    /// an active bend-radius override. The override is listed before the facet value.
+    fn reconcile(&mut self) {
+        let mut slots = Vec::new();
+        let mut rank = 0;
+        let override_slots = self.bend_radius_override.slots(&mut rank);
+        if self.forming_type == LoftedFlangeFormingTypes::BrakeForm
+            && let Some(value) = self.facet_value.as_mut()
+        {
+            slots.push(Slot {
+                role: facet_role(self.facet_control),
+                ordinal: 0,
+                quantity: facet_quantity(self.facet_control),
+                display: facet_display(self.facet_control),
+                rank: Some(rank),
+                value,
+            });
+        }
+        slots.extend(override_slots);
+        let timeline = self.timeline.timeline();
+        self.numbers
+            .reconcile(&timeline, self.timeline.entry(), slots);
+    }
 }
 
 /// [`LoftedFlangeFeature`]: the created lofted-flange feature (§7.3) — a handle onto the
@@ -487,7 +514,10 @@ impl LoftedFlangeFeature {
                 .borrow()
                 .timeline
                 .edit_gate(CANNOT_BE_EDITED_MSG)?;
-            edit(&mut self.record.borrow_mut())
+            let mut record = self.record.borrow_mut();
+            let result = edit(&mut record)?;
+            record.reconcile();
+            Ok(result)
         })
     }
 
@@ -589,30 +619,17 @@ impl LoftedFlangeFeature {
         self.record.borrow().facet_control
     }
 
-    /// `facetControlParameter` (§7.3): null for DieForm; otherwise the stored value in
-    /// internal units with the role units of the facet control type. An expression is
-    /// evaluated in its role's unit context (a facet count is truncated); null when there
-    /// is no value or the expression does not evaluate.
+    /// `facetControlParameter` (§7.3): the parameter that holds the facet value — a chord
+    /// tolerance, a facet distance, a facet angle or a facet count (`FacetNumber`, a whole
+    /// number), as `facetControlType` says; null for DieForm.
     #[must_use]
-    pub fn facet_control_parameter(&self) -> Option<LoftedFacetParameter> {
+    pub fn facet_control_parameter(&self) -> Option<SheetMetalParameter> {
         let record = self.record.borrow();
-        if record.forming_type == LoftedFlangeFormingTypes::DieForm {
-            return None;
-        }
-        let units = match record.facet_control {
-            LoftedFlangeFacetControlTypes::ChordTolerance
-            | LoftedFlangeFacetControlTypes::FacetDistance => value::LENGTH,
-            LoftedFlangeFacetControlTypes::FacetAngle => value::ANGLE,
-            LoftedFlangeFacetControlTypes::FacetNumber => value::UNITLESS,
-        };
-        let mut value = value::evaluate(record.facet_value.as_ref()?, units)?;
-        if record.facet_control == LoftedFlangeFacetControlTypes::FacetNumber {
-            value = value.trunc();
-        }
-        Some(LoftedFacetParameter {
-            value,
-            units: facet_units(record.facet_control),
-        })
+        record.numbers.parameter(
+            &record.timeline.timeline(),
+            facet_role(record.facet_control),
+            0,
+        )
     }
 
     /// The stored facet value (the input snapshot the feature was created from plus the
@@ -635,7 +652,8 @@ impl LoftedFlangeFeature {
             return api(|| Err(SheetMetalError::BadApi(message)));
         };
         self.edit(|record| {
-            record.facet_value = Some(resolve_facet(control, &value)?);
+            let scope = record.timeline.timeline().scope(None);
+            record.facet_value = Some(resolve_facet(control, &value, &scope)?);
             record.facet_control = control;
             Ok(true)
         })
@@ -717,6 +735,7 @@ impl LoftedFlangeFeature {
     pub fn bend_radius_override(&self) -> BendRadiusOverride {
         let (read, write) = (self.clone(), self.clone());
         BendRadiusOverride::hosted(OverrideHost::new(
+            self.record.borrow().timeline.timeline(),
             move || read.record.borrow().bend_radius_override.clone(),
             move |change| {
                 write.edit(|record| {
@@ -862,7 +881,14 @@ impl LoftedFlangeFeatures {
             let Some(value) = &facet_value else {
                 return Err(SheetMetalError::BadApi(FACET_GATE_MSG));
             };
-            facet_value = Some(resolve_facet(input.facet_control, value)?);
+            let thickness = self.rule.borrow().effective().thickness().value()?;
+            let scope = self.timeline.scope(Some(thickness));
+            let resolved = resolve_facet(input.facet_control, value, &scope)?;
+            // The flange computes with the value its parameter will hold.
+            let display = facet_display(input.facet_control);
+            facet_value = Some(ValueInput::Expression(
+                crate::parameters::expression_text(&resolved, display),
+            ));
         }
         let definition = LoftDefinition {
             geometry: input.geometry,
@@ -895,9 +921,13 @@ impl LoftedFlangeFeatures {
             facet_value: definition.facet_value,
             operation: definition.operation,
             bend_radius_override: definition.bend_radius_override,
+            numbers: Numbers::default(),
         }));
         let _ = step.record.set(Rc::downgrade(&record));
         self.records.push(Rc::clone(&record));
+        // The rule enters the design before the flange's values become parameters.
+        self.rule.borrow().enter_design(&self.timeline)?;
+        record.borrow_mut().reconcile();
         Ok(LoftedFlangeFeature { record })
     }
 }
@@ -934,7 +964,7 @@ impl LoftDefinition {
 
     /// The facet control the builder uses: the stored value in its role's unit context
     /// (a facet count truncated). A die-formed flange has none.
-    fn facets(&self) -> Result<LoftFacets, SheetMetalError> {
+    fn facets(&self, scope: &Scope) -> Result<LoftFacets, SheetMetalError> {
         if self.forming_type == LoftedFlangeFormingTypes::DieForm {
             return Ok(LoftFacets::Count(0));
         }
@@ -942,14 +972,9 @@ impl LoftDefinition {
             .facet_value
             .as_ref()
             .ok_or(SheetMetalError::BadApi(FACET_GATE_MSG))?;
-        let resolved = resolve_facet(self.facet_control, value)?;
-        let units = match self.facet_control {
-            LoftedFlangeFacetControlTypes::ChordTolerance
-            | LoftedFlangeFacetControlTypes::FacetDistance => value::LENGTH,
-            LoftedFlangeFacetControlTypes::FacetAngle => value::ANGLE,
-            LoftedFlangeFacetControlTypes::FacetNumber => value::UNITLESS,
-        };
-        let number = value::evaluate(&resolved, units)
+        let resolved = resolve_facet(self.facet_control, value, scope)?;
+        let number = scope
+            .evaluate(&resolved, facet_display(self.facet_control).units())
             .ok_or(SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT))?;
         Ok(match self.facet_control {
             LoftedFlangeFacetControlTypes::ChordTolerance => LoftFacets::ChordTolerance(number),
@@ -994,16 +1019,17 @@ impl ComputeStep for LoftStep {
             .and_then(|binding| binding.borrow().rule().cloned())
             .unwrap_or_else(SheetMetalRule::fail_safe);
         let thickness = rule.thickness().value()?;
+        let scope = parameters.scope(Some(thickness));
         let mut effective = EffectiveRuleValues::from_rule(&rule)?;
         effective
-            .apply_bend_radius(&definition.bend_radius_override)
+            .apply_bend_radius(&definition.bend_radius_override, &scope)
             .map_err(SheetMetalError::Compute)?;
         let spec = LoftSpec {
             thickness,
             radius: effective.bend_radius,
             die_form: definition.forming_type == LoftedFlangeFormingTypes::DieForm,
             side: definition.orientation,
-            facets: definition.facets()?,
+            facets: definition.facets(&scope)?,
         };
         let key = bodies.new_key();
         let body =
