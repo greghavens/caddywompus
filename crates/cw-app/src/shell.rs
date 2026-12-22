@@ -283,6 +283,10 @@ pub struct Shell {
     pub(crate) recovery_dialog: Option<crate::recovery_ui::RecoveryDialog>,
     /// When the last backup round ran.
     pub(crate) last_backup: Option<std::time::Instant>,
+    /// The orbit centre set by Set Orbit Center (none: the camera target).
+    pub(crate) orbit_center: Option<cw_math::Point3>,
+    /// Set Orbit Center waits for a click.
+    pub(crate) picking_orbit_center: bool,
     /// The documents waiting for the Unsaved changes prompt.
     pub(crate) close_prompts: crate::save_prompt::ClosePrompts,
     /// The Grid Settings or Set Increments dialog while open.
@@ -351,6 +355,8 @@ impl Shell {
             last_backup: None,
             grid_dialog: None,
             close_prompts: crate::save_prompt::ClosePrompts::default(),
+            orbit_center: None,
+            picking_orbit_center: false,
         }
     }
 
