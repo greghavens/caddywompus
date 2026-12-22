@@ -1,23 +1,27 @@
-//! Ignored pin tests for the conventions registered in `UNCERTAIN.md`.
-//!
-//! Each pin encodes the modelled observable behaviour of one Fusion-unknown
-//! convention. They are `#[ignore]`d until the convention is verified against the
-//! live solver; run them with `cargo test -p cw-solver -- --ignored`.
+//! Behaviour tests for the solve protocol, the statuses, the freedom analysis, the
+//! least-motion and assembly solves, the body freedoms, the journal, the radii and the
+//! group frames.
 
-use cw_solver::constraints::{BodyPair, Constraint2D, Local, pose_fn};
-use cw_solver::rigid::RigidBody;
+use cw_solver::bridge::{DISTURBANCE_TOLERANCE, OVER_CONSTRAINED};
+use cw_solver::constraints::{BodyPair, Constraint2D, Local};
+use cw_solver::rigid::{DofMode, KEEP_STILL, RigidBody};
+use cw_solver::system::solve_mode;
 use cw_solver::tol::Tolerances;
 use cw_solver::{
-    ConstraintStatus, ConstraintSystem, JournalArg, SketchSolveBridge, SolveErrorCode, SolvePhase,
-    SolverError,
+    AssemblyState, ConstraintStatus, ConstraintSystem, FailureClass, JournalArg, RecordKind,
+    SketchSolveBridge, SolvePhase, SolverError,
 };
 
-fn dist(value: f64) -> Constraint2D {
+fn pair(a: usize, b: usize) -> BodyPair {
+    BodyPair {
+        body_a: Some(a),
+        body_b: Some(b),
+    }
+}
+
+fn dist_between(a: usize, b: usize, value: f64) -> Constraint2D {
     Constraint2D::PointPointDistance {
-        geom: BodyPair {
-            body_a: Some(0),
-            body_b: Some(1),
-        },
+        geom: pair(a, b),
         local1: Local::pt(0.0, 0.0),
         local2: Local::pt(0.0, 0.0),
         value,
@@ -26,364 +30,121 @@ fn dist(value: f64) -> Constraint2D {
     }
 }
 
+fn dist(value: f64) -> Constraint2D {
+    dist_between(0, 1, value)
+}
+
 fn coincident() -> Constraint2D {
     Constraint2D::CoincidentPoints {
-        geom: BodyPair {
-            body_a: Some(0),
-            body_b: Some(1),
-        },
+        geom: pair(0, 1),
         local1: Local::pt(0.0, 0.0),
         local2: Local::pt(0.0, 0.0),
     }
 }
 
-fn angle() -> Constraint2D {
-    Constraint2D::DirectionAngle {
-        geom: BodyPair {
-            body_a: Some(0),
-            body_b: Some(1),
-        },
-        dir1: Local::pt(1.0, 0.0),
-        dir2: Local::pt(1.0, 0.0),
-        value: 0.0,
-    }
-}
-
-/// Same-direction angle constraint with an explicit target value (the
-/// residual is `atan2(0, 1) - value`, so the residual magnitude is exactly
-/// the value for parallel directions).
 fn angle_value(value: f64) -> Constraint2D {
     Constraint2D::DirectionAngle {
-        geom: BodyPair {
-            body_a: Some(0),
-            body_b: Some(1),
-        },
+        geom: pair(0, 1),
         dir1: Local::pt(1.0, 0.0),
         dir2: Local::pt(1.0, 0.0),
         value,
     }
 }
 
-fn mirrored() -> Constraint2D {
-    Constraint2D::MirroredPoints {
-        geom: BodyPair {
-            body_a: Some(0),
-            body_b: Some(1),
-        },
-        local1: Local::pt(0.0, 0.0),
-        local2: Local::pt(0.0, 0.0),
+fn angle() -> Constraint2D {
+    angle_value(0.0)
+}
+
+/// Body 1's origin on the x-axis of body 0.
+fn on_x_axis() -> Constraint2D {
+    Constraint2D::PointOnLine {
+        geom: pair(1, 0),
+        point: Local::pt(0.0, 0.0),
         line1: Local::pt(0.0, 0.0),
-        line1_body: 2,
         line2: Local::pt(1.0, 0.0),
-        line2_body: 2,
     }
+}
+
+fn grounded(id: usize, x: f64, y: f64) -> RigidBody {
+    let mut b = RigidBody::new(id, x, y, 0.0);
+    b.set_grounded(true);
+    b
+}
+
+/// Body 0 grounded at the origin, body 1 free at (3, 4).
+fn anchored_pair() -> ConstraintSystem {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    s
+}
+
+fn pose(s: &ConstraintSystem, i: usize) -> (f64, f64, f64) {
+    let b = s.body(i).unwrap();
+    (b.x, b.y, b.angle)
+}
+
+fn close(a: (f64, f64, f64), b: (f64, f64, f64)) -> bool {
+    (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9 && (a.2 - b.2).abs() < 1e-9
 }
 
 /// Two free bodies 5 apart plus one distance constraint.
 fn two_body_solver(value: f64) -> SketchSolveBridge {
-    two_body_solver_with_handle(value).0
-}
-
-/// As [`two_body_solver`], also returning the distance handle.
-fn two_body_solver_with_handle(value: f64) -> (SketchSolveBridge, cw_solver::ConstraintHandle) {
     let mut s = SketchSolveBridge::new();
     let sys = s.system_mut();
     sys.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-    let h = sys.add_constraint(dist(value)).unwrap();
-    (s, h)
+    sys.add_constraint(dist(value)).unwrap();
+    s
 }
 
-/// U-SOL-1 (resolved): a failed single-constraint solve records the phase
-/// re-set (1,0,0) and resets the derived constraint statuses, with the bodies
-/// kept in place; the final observable phase is CLEAN. The model keeps the
-/// bodies at the system layer (no pose rollback).
+/// Both bodies grounded 5 apart, held at a distance of 10.
+fn unsolvable_solver() -> SketchSolveBridge {
+    let mut s = two_body_solver(10.0);
+    s.system_mut().set_grounded(0, true).unwrap();
+    s.system_mut().set_grounded(1, true).unwrap();
+    s
+}
+
+// ------------------------------------------------------------------ solve protocol
+
 #[test]
-fn pin_abort_resets_phase_and_keeps_system() {
-    let (mut s, h) = two_body_solver_with_handle(-5.0); // cannot be met
+fn a_failed_solve_restores_the_poses_and_marks_the_unmet_constraints() {
+    let mut s = SketchSolveBridge::new();
+    let sys = s.system_mut();
+    sys.add_body(grounded(0, 0.0, 0.0));
+    sys.add_body(grounded(1, 3.0, 4.0));
+    sys.add_body(RigidBody::new(2, 1.0, 1.0, 0.0));
+    let h = sys.add_constraint(dist(10.0)).unwrap();
+    let free = sys.add_constraint(dist_between(0, 2, 2.0)).unwrap();
+    let before: Vec<_> = (0..3).map(|i| pose(s.system(), i)).collect();
     assert!(!s.solve());
     assert_eq!(s.phase(), SolvePhase::CLEAN);
-    assert!(s.solve_transitions().contains(&SolvePhase::ENTRY));
-    assert_ne!(s.error_code(), 0);
+    assert_eq!(s.solve_transitions(), &[SolvePhase::ENTRY, SolvePhase::CLEAN]);
+    assert_eq!(s.error_code(), 11);
+    assert_eq!(s.error(), Some(FailureClass::SolvingFailed));
     assert!(!s.error_message().is_empty());
-    assert!(s.system().body(0).is_some());
-    assert!(s.system().body(1).is_some());
-    assert_eq!(s.system().unmet_constraints().len(), 1);
-    // The failed solve leaves the constraint unsatisfied and its handle
-    // status reflects the failure (the crate's recorded failure path resets
-    // the derived statuses).
-    assert!(!s.system().all_constraints_met());
-    assert_eq!(
-        s.system().handle(h.id).unwrap().status,
-        ConstraintStatus::Unsolved
-    );
+    let after: Vec<_> = (0..3).map(|i| pose(s.system(), i)).collect();
+    assert_eq!(before, after);
+    let sys = s.system();
+    assert_eq!(sys.handle(h.id).unwrap().status, ConstraintStatus::Inconsistent);
+    assert_eq!(sys.rejected_constraints(), &[h.id]);
+    // The status is not reset by a later look at the system.
+    assert_eq!(sys.handle(h.id).unwrap().status, ConstraintStatus::Inconsistent);
+    assert_ne!(sys.handle(free.id).unwrap().status, ConstraintStatus::Solved);
 }
 
-/// U-SOL-1: the subset entry takes the modelled constraint set (the crate
-/// models the set as the handle slice `cons: &[usize]`). The crate's
-/// `solve_transitions` records the ordered trace
-/// `(1,0,0)` → `(1,1,0)` → `(0,0,0)` with no abort re-set; failure returns
-/// false, exposing the error code and the failure text through the accessors.
-/// Modelled: a valid set produces the same outcome as the empty set — the
-/// system-level subset effect is unverified — and an unknown handle fails the
-/// entry closed before the solve (the crate's handle-validation convention).
 #[test]
-#[ignore = "U-SOL-1: subset solve effect unverified"]
-fn pin_subset_solve_effect_unverified() {
-    let (mut whole, _) = two_body_solver_with_handle(10.0);
-    assert!(whole.solve_subset(&[]));
-    let whole_pose = whole.system().body(1).map(|b| (b.x, b.y));
-
-    let (mut subset, h) = two_body_solver_with_handle(10.0);
-    assert!(subset.solve_subset(&[h.id]));
-    assert_eq!(
-        whole_pose,
-        subset.system().body(1).map(|b| (b.x, b.y)),
-        "modelled: a valid constraint set does not change the outcome"
-    );
-
-    let (mut bad, _) = two_body_solver_with_handle(10.0);
-    assert!(!bad.solve_subset(&[99]));
-    assert_ne!(bad.error_code(), 0);
-    assert!(bad.error_message().contains("99"));
-}
-
-/// U-SOL-2: the convergence report is observable (iterations within the cap,
-/// residual within the linear tolerance); a system that cannot converge reports
-/// the iteration cap. Checked 2026-12-21: the cap of 100 is not confirmed as
-/// the reference solver's constraint iteration cap, so it stays a crate
-/// convention.
-#[test]
-#[ignore = "U-SOL-2: convergence internals unverified"]
-fn pin_convergence_report_shape() {
-    let mut s = two_body_solver(10.0);
-    let report = s.system_mut().solve().unwrap();
-    assert!(report.converged);
-    assert!((1..=100).contains(&report.iterations));
-    assert!(report.final_residual <= s.system().linear_tolerance());
-
-    let mut bad = two_body_solver(-5.0);
-    match bad.system_mut().solve() {
-        Err(SolverError::NonConvergent { iterations }) => assert_eq!(iterations, 100),
-        other => panic!("expected NonConvergent, got {other:?}"),
-    }
-}
-
-/// U-SOL-2: both status-analysis variants share ONE rank-wise computation —
-/// each movable body's status is the projection of the Jacobian null space
-/// onto that body's DOF columns, the full active Jacobian and its null space
-/// rebuilt per body (the exclusion set drops handles before the Jacobian is
-/// formed). Checked 2026-12-21: no new evidence for the reference solver's
-/// per-body freedom report being rank-wise — parity stays open, so the pin
-/// stays ignored.
-#[test]
-#[ignore = "U-SOL-2: rank-wise freedom report parity unverified"]
-fn pin_quick_freedom_report_is_projected_motion() {
-    let mut s = ConstraintSystem::new();
-    let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
-    anchored.set_grounded(true);
-    s.add_body(anchored);
-    s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-    let h_coincident = s.add_constraint(coincident()).unwrap();
-    s.add_constraint(angle()).unwrap();
-    s.add_constraint(dist(5.0)).unwrap();
-    let full = s.body_freedom_report(false).unwrap();
-    let quick = s.body_freedom_report(true).unwrap();
-    assert_eq!(full, quick);
-    assert!(full.iter().all(|st| st.constrained));
-    // Excluding the coincidence leaves angle + distance: two independent rows remove two
-    // of the three DOF (rotation about the grounded body's origin survives), so the
-    // body is not constrained.
-    let excluded = s.body_freedom_report_excluding(&[h_coincident.id]).unwrap();
-    assert!(!excluded[1].constrained);
-
-    // Under-constrained: the distance alone leaves the free body unconstrained.
-    let mut under = ConstraintSystem::new();
-    under.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
-    under.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-    under.add_constraint(dist(5.0)).unwrap();
-    let statuses = under.body_freedom_report(false).unwrap();
-    assert!(!statuses[1].constrained); // 1 row < 3 DOF
-
-    // Redundant-row discriminator: two identical mates produce four rows,
-    // but the duplicate adds no rank — the body keeps its rotation, so the
-    // projected-motion analysis reports unconstrained. A row-counting proxy
-    // comparing 4 rows against 3 DOF would report constrained.
-    let mut dup = ConstraintSystem::new();
-    let mut dup_anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
-    dup_anchored.set_grounded(true);
-    dup.add_body(dup_anchored);
-    dup.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-    dup.add_constraint(coincident()).unwrap();
-    dup.add_constraint(coincident()).unwrap();
-    let dup_statuses = dup.body_freedom_report(false).unwrap();
-    assert!(!dup_statuses[1].constrained); // 4 rows, rank 2 -> motion 1
-    assert_eq!(dup_statuses[1].independent_constraints, 2);
-}
-
-/// U-SOL-3: the constraint status enum carries the four observable states; a
-/// fresh constraint is Unsolved, and a successful solve marks every satisfied
-/// constraint Met. Checked 2026-12-21 (revised on review): one shared status
-/// enum (`ConstraintStatus`) covers both status roles — return and argument type in
-/// the crate's API — not two candidates — so the
-/// crate's API exposes four status states; the full enum
-/// stays unverified against crate behaviour.
-#[test]
-#[ignore = "U-SOL-3: complete status enum unverified"]
-fn pin_status_enum_observable_states() {
-    // Tripwire (the pin used to check the enum with pairwise
-    // inequalities, which establish no behavior for any state): the exhaustive
-    // match accounts for every modelled status state and forces an update here
-    // when the enum grows.
-    let label = |st: ConstraintStatus| match st {
-        ConstraintStatus::Met => "met",
-        ConstraintStatus::Unsolved => "unsolved",
-        ConstraintStatus::Conflict => "conflict",
-        ConstraintStatus::Ignored => "ignored",
-    };
-    assert_eq!(label(ConstraintStatus::Met), "met");
-    assert_eq!(label(ConstraintStatus::Unsolved), "unsolved");
-    assert_eq!(label(ConstraintStatus::Conflict), "conflict");
-    assert_eq!(label(ConstraintStatus::Ignored), "ignored");
-
-    // Observed transition 1: a fresh handle is Unsolved.
-    let mut s = ConstraintSystem::new();
-    s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
-    s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-    let h = s.add_constraint(coincident()).unwrap();
-    assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::Unsolved);
-
-    // Observed transition 2: a failed solve records the unsatisfied constraint
-    // Conflict at the system level (an unsatisfiable distance on a fixed
-    // system; the crate's recorded abort outcome resets it at the abort
-    // boundary).
-    let mut bad = ConstraintSystem::new();
-    let mut g0 = RigidBody::new(0, 0.0, 0.0, 0.0);
-    g0.set_grounded(true);
-    bad.add_body(g0);
-    let mut g1 = RigidBody::new(1, 3.0, 4.0, 0.0);
-    g1.set_grounded(true);
-    bad.add_body(g1);
-    let hb = bad.add_constraint(dist(-5.0)).unwrap();
-    assert!(bad.solve().is_err());
-    assert_eq!(
-        bad.handle(hb.id).unwrap().status,
-        ConstraintStatus::Conflict
-    );
-
-    // Observed transition 3: a successful solve flips the satisfied handle to
-    // Met. Ignored is modelled but no modelled call path produces it.
-    let mut s2 = ConstraintSystem::new();
-    let mut grounded = RigidBody::new(0, 0.0, 0.0, 0.0);
-    grounded.set_grounded(true);
-    s2.add_body(grounded);
-    s2.add_body(RigidBody::new(1, 1.0, 0.0, 0.0));
-    let h2 = s2.add_constraint(dist(1.0)).unwrap();
-    s2.solve().unwrap();
-    assert!(matches!(
-        s2.handle(h2.id).unwrap().status,
-        ConstraintStatus::Met
-    ));
-}
-
-/// U-SOL-3: freedom removals accumulate — removing translation after rotation
-/// fixes the body completely. Checked 2026-12-21: the crate models the DOF
-/// entry points as separate per-DOF-kind operations; the exact
-/// encoding of the reference DOF mode is not captured.
-#[test]
-#[ignore = "U-SOL-3: DOF-mode encoding unverified"]
-fn pin_dof_mode_locks_accumulate() {
-    let mut b = RigidBody::new(0, 0.0, 0.0, 0.0);
-    assert_eq!(b.dof_vars().len(), 3);
-    b.lock_rotation();
-    assert_eq!(b.dof_vars().len(), 2);
-    b.lock_translation();
-    assert_eq!(b.dof_vars().len(), 0);
-    assert_eq!(b.state().dof, 0);
-    b.unlock_all();
-    assert_eq!(b.dof_vars().len(), 3);
-}
-
-/// U-SOL-3 (resolved): the transcript journals structured calls — the crate's
-/// journal records carry the call name plus the arguments/mutations (handles,
-/// counts). The record shape
-/// is the crate's journaling convention. The wire format of the typed records
-/// stays unverified; the pin checks the record shape.
-#[test]
-fn pin_transcript_records_structured_calls() {
-    let (mut s, _h) = two_body_solver_with_handle(10.0);
-    let sys = s.system_mut();
-    sys.set_journaling(true);
-    sys.solve().unwrap();
-    sys.explode(0.5);
-    let t = sys.transcript();
-    assert_eq!(t.len(), 2);
-    // The record shape is checked on the typed fields, not the rendered
-    // projection — exact call names plus the complete argument list. solve
-    // takes no arguments; explode carries its factor as a Number argument.
-    assert_eq!(t[0].call, "solve");
-    assert!(t[0].args.is_empty(), "{:?}", t[0].args);
-    assert_eq!(t[1].call, "explode");
-    assert_eq!(t[1].args, vec![JournalArg::Number(0.5)]);
-}
-
-/// U-SOL-3: the error codes reported through `error_code` map to 0–4. Checked
-/// 2026-12-21: the 0–4 codes and their keys are crate-assigned and not
-/// verified against the reference error codes.
-#[test]
-#[ignore = "U-SOL-3: error code set unverified"]
-fn pin_error_code_mapping() {
-    assert_eq!(SolveErrorCode::Ok.as_i32(), 0);
-    assert_eq!(SolveErrorCode::NonConvergent.as_i32(), 1);
-    assert_eq!(SolveErrorCode::SingularSystem.as_i32(), 2);
-    assert_eq!(SolveErrorCode::NullSystem.as_i32(), 3);
-    assert_eq!(SolveErrorCode::InvalidHandle.as_i32(), 4);
-}
-
-/// U-SOL-4: the least-motion solve returns true unconditionally; the crate
-/// restores the pre-solve poses on failure, and the crate's equal-constraint
-/// convenience wrapper passes restore on as its default. Both entries take the
-/// same six inputs. Open check: run an unsatisfiable least-motion solve in
-/// Fusion with restore on and off and compare the body poses afterwards with
-/// this crate's.
-#[test]
-#[ignore = "U-SOL-4: assembly least-motion rule unverified"]
-fn pin_least_motion_run_shape() {
-    let mut s = two_body_solver(-5.0); // unsatisfiable
-    assert!(s.system_mut().least_motion_solve(0.0002, true));
-    let b0 = s.system().body(0).unwrap();
-    let b1 = s.system().body(1).unwrap();
-    assert_eq!((b0.x, b0.y), (0.0, 0.0));
-    assert_eq!((b1.x, b1.y), (3.0, 4.0));
-    assert!(s.system_mut().least_motion_solve_equal(0.0002));
-}
-
-/// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
-/// the observed offset phase.
-/// This crate models no offsets, so no current crate path produces it: every modelled solve
-/// path ends at CLEAN,
-/// success or failure, and records its local transition sequence separately;
-/// the regression below keeps that crate-level claim honest.
-#[test]
-fn pin_offset_phase_never_produced_by_modelled_paths() {
+fn the_offset_phase_is_never_produced_here() {
     let mut s = two_body_solver(10.0);
     assert!(s.solve());
-    assert_eq!(s.phase(), SolvePhase::CLEAN);
-    assert_eq!(
-        s.solve_transitions(),
-        &[SolvePhase::ENTRY, SolvePhase::CLEAN]
-    );
-
-    // Subset path: its own recorded sequence — entry → entered → CLEAN.
+    assert_eq!(s.solve_transitions(), &[SolvePhase::ENTRY, SolvePhase::CLEAN]);
     let mut m = two_body_solver(10.0);
     assert!(m.solve_subset(&[]));
     assert_eq!(
         m.solve_transitions(),
         &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
     );
-    assert_eq!(m.phase(), SolvePhase::CLEAN);
-
-    // The offset constant keeps the verified shape (1,0,1); no modelled path produces it.
     assert_eq!(
         SolvePhase::OFFSET,
         SolvePhase {
@@ -392,222 +153,690 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
             offset: 1
         }
     );
-    assert!(
-        m.solve_transitions()
-            .iter()
-            .all(|p| *p != SolvePhase::OFFSET)
-    );
-
-    // A failed single-constraint solve re-sets the status (1,0,0); every exit
-    // still ends at CLEAN.
-    let mut bad = two_body_solver(-5.0);
+    let mut bad = unsolvable_solver();
     assert!(!bad.solve());
-    assert_eq!(bad.phase(), SolvePhase::CLEAN);
+    assert!(!bad.solve_subset(&[]));
+    for t in [s.solve_transitions(), m.solve_transitions(), bad.solve_transitions()] {
+        assert!(t.iter().all(|p| *p != SolvePhase::OFFSET));
+    }
+}
+
+// ------------------------------------------------------------------ convergence
+
+#[test]
+fn a_solve_reports_its_steps_attempts_and_residual() {
+    let mut s = two_body_solver(10.0);
+    let report = s.system_mut().solve().unwrap();
+    assert!(report.converged);
+    assert_eq!(report.attempts, 1);
+    assert!((1..=cw_solver::system::STEP_LIMIT).contains(&report.iterations));
+    assert!(report.final_residual <= cw_solver::system::ATTEMPT_THRESHOLDS[0]);
+
+    let mut bad = unsolvable_solver();
+    match bad.system_mut().solve() {
+        Err(SolverError::Inconsistent { iterations }) => {
+            assert!(iterations <= 2 * cw_solver::system::STEP_LIMIT);
+        }
+        other => panic!("expected Inconsistent, got {other:?}"),
+    }
+}
+
+// ------------------------------------------------------------------ statuses
+
+#[test]
+fn the_status_enumeration_has_23_values() {
+    assert_eq!(ConstraintStatus::ALL.len(), 23);
+    for (i, st) in ConstraintStatus::ALL.iter().enumerate() {
+        assert_eq!(st.as_i32(), i as i32);
+        assert_eq!(ConstraintStatus::from_i32(i as i32), Some(*st));
+    }
+    assert_eq!(ConstraintStatus::from_i32(23), None);
+    assert_eq!(ConstraintStatus::from_i32(-1), None);
+    assert_eq!(ConstraintStatus::Null.as_i32(), 0);
+    assert_eq!(ConstraintStatus::Failed.as_i32(), 2);
+    assert_eq!(ConstraintStatus::SolvedExternally.as_i32(), 5);
+    assert_eq!(ConstraintStatus::Solved.as_i32(), 9);
+    assert_eq!(ConstraintStatus::Inconsistent.as_i32(), 11);
+    assert_eq!(ConstraintStatus::SolvedWithoutAnalysis.as_i32(), 12);
+    assert_eq!(ConstraintStatus::Redundant.as_i32(), 14);
+    assert_eq!(ConstraintStatus::NotSolved.as_i32(), 16);
+    assert!(ConstraintStatus::Solved.is_success());
+    assert!(ConstraintStatus::SolvedWithoutAnalysis.is_success());
+    assert!(!ConstraintStatus::Redundant.is_success());
+    assert_eq!(ConstraintStatus::describe(8), ConstraintStatus::describe(99));
+    assert_eq!(ConstraintStatus::describe(15), ConstraintStatus::describe(99));
+}
+
+#[test]
+fn statuses_follow_the_solve_and_are_never_reset() {
+    let mut s = anchored_pair();
+    let h = s.add_constraint(dist(10.0)).unwrap();
+    assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::NotSolved);
+    s.solve().unwrap();
+    assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::Solved);
+    // An inactive constraint keeps its status through later solves.
+    s.set_handle_active(h.id, false).unwrap();
+    s.set_value(h.id, 3.0).unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::Solved);
+    // A failed solve marks the unmet constraint Inconsistent.
+    s.set_grounded(1, true).unwrap();
+    s.set_handle_active(h.id, true).unwrap();
+    assert!(s.solve().is_err());
+    assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::Inconsistent);
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Inconsistent);
+    assert_eq!(s.check_constraint(99), ConstraintStatus::Failed);
+}
+
+// ------------------------------------------------------------------ error codes
+
+#[test]
+fn errors_map_to_solver_statuses_and_wrapper_codes() {
     assert_eq!(
-        bad.solve_transitions(),
-        &[SolvePhase::ENTRY, SolvePhase::ENTRY, SolvePhase::CLEAN]
+        SolverError::Inconsistent { iterations: 3 }.status(),
+        ConstraintStatus::Inconsistent
     );
+    assert_eq!(SolverError::NullSystem.status(), ConstraintStatus::Null);
+    for e in [
+        SolverError::InvalidHandle,
+        SolverError::Numerical,
+        SolverError::DependencyUnsolved,
+        SolverError::BodyNotPlaced,
+    ] {
+        assert_eq!(e.status(), ConstraintStatus::Failed);
+    }
+    let mut ok = two_body_solver(10.0);
+    assert!(ok.solve());
+    assert_eq!((ok.error_code(), ok.error_key()), (0, ""));
+    let mut bad = unsolvable_solver();
+    assert!(!bad.solve());
+    assert_eq!((bad.error_code(), bad.error_key()), (11, "SolvingFailed"));
+    let mut unknown = two_body_solver(10.0);
+    assert!(!unknown.solve_subset(&[42]));
+    assert_eq!((unknown.error_code(), unknown.error_key()), (0, "SolvingFailed"));
+    assert_eq!(OVER_CONSTRAINED, 14);
+    assert_eq!(FailureClass::of_code(14).key(), "OverConstrained");
 }
 
-/// U-SOL-8 (resolved): the version number defaults to the crate's own package
-/// version (`env!("CARGO_PKG_VERSION")`); the override value is just an
-/// arbitrary crate-owned string. The host-settable round trip stays a crate
-/// convention: the reference offers no version setter.
+// ------------------------------------------------------------------ freedom analysis
+
 #[test]
-fn pin_version_string_roundtrip() {
-    let s = ConstraintSystem::new();
-    assert_eq!(s.solver_version(), env!("CARGO_PKG_VERSION"));
-    let mut s2 = ConstraintSystem::new();
-    s2.set_solver_version("crate-owned-fixture");
-    assert_eq!(s2.solver_version(), "crate-owned-fixture");
+fn the_freedom_analysis_follows_the_known_side() {
+    let dof = |s: &mut ConstraintSystem, quick: bool| {
+        let r = s.body_freedom_report(quick).unwrap();
+        (
+            r.bodies[1].rotation_dof,
+            r.bodies[1].translation_dof,
+            r.bodies[1].constrained,
+        )
+    };
+    // Coincidence alone: pinned, can still turn.
+    let mut s = anchored_pair();
+    s.add_constraint(coincident()).unwrap();
+    assert_eq!(dof(&mut s, true), (1, 0, false));
+    // Coincidence plus angle: constrained.
+    s.add_constraint(angle()).unwrap();
+    assert_eq!(dof(&mut s, true), (0, 0, true));
+    assert_eq!(dof(&mut s, false), (0, 0, true));
+    // Point on a line alone: slides along it.
+    let mut l = anchored_pair();
+    l.add_constraint(on_x_axis()).unwrap();
+    assert_eq!(dof(&mut l, true), (1, 1, false));
+    // Point on a line, angle and a distance: constrained.
+    l.add_constraint(angle()).unwrap();
+    l.add_constraint(dist(5.0)).unwrap();
+    assert_eq!(dof(&mut l, true), (0, 0, true));
+    // A distance alone: one freedom gone, two left.
+    let mut d = anchored_pair();
+    d.add_constraint(dist(5.0)).unwrap();
+    assert_eq!(dof(&mut d, true), (1, 1, false));
+    // Equal radii alone: nothing removed.
+    let mut r = anchored_pair();
+    r.add_constraint(Constraint2D::EqualRadii { geom: pair(0, 1) })
+        .unwrap();
+    assert_eq!(dof(&mut r, true), (1, 2, false));
+    // Angle alone with neither side known: nothing removed from either body.
+    let mut free = ConstraintSystem::new();
+    free.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+    free.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    free.add_constraint(angle()).unwrap();
+    let report = free.body_freedom_report(true).unwrap();
+    for b in &report.bodies {
+        assert_eq!((b.rotation_dof, b.translation_dof, b.constrained), (1, 2, false));
+    }
 }
 
-/// U-TOL-1 (resolved): the modelled tolerance defaults are the verified
-/// initials — linear `1e-5`, angular `1e-4` (see `UNCERTAIN.md`).
-/// The pin drives the defaults THROUGH the residual decisions — the
-/// boundary at the default tolerance (inclusive `abs() <= tol`) and the
-/// per-row-kind selection (angular rows against `angular_tolerance`, the rest against
-/// `linear_tolerance`) — not just the stored values.
 #[test]
-fn pin_default_tolerances() {
+fn repeated_constraints_add_no_freedom_removal() {
+    let mut dup = anchored_pair();
+    dup.add_constraint(coincident()).unwrap();
+    dup.add_constraint(coincident()).unwrap();
+    let r = dup.body_freedom_report(false).unwrap();
+    assert_eq!((r.bodies[1].rotation_dof, r.bodies[1].translation_dof), (1, 0));
+    assert!(!r.bodies[1].constrained);
+}
+
+#[test]
+fn the_full_analysis_probes_a_body_left_with_one_freedom() {
+    // Body 1 is pinned at its origin to body 0 and a second point of body 1 sits on
+    // body 0's x-axis: the bookkeeping leaves the rotation (the point on the line only
+    // slides a pinned body by turning it), the probe finds it cannot turn.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
+    s.add_constraint(coincident()).unwrap();
+    s.add_constraint(Constraint2D::PointOnLine {
+        geom: pair(1, 0),
+        point: Local::pt(2.0, 0.0),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+    })
+    .unwrap();
+    let quick = s.body_freedom_report(true).unwrap();
+    let full = s.body_freedom_report(false).unwrap();
+    assert_eq!(full.status, ConstraintStatus::Solved);
+    assert!(full.bodies[1].constrained);
+    assert!(quick.bodies[1].rotation_dof <= 1);
+}
+
+#[test]
+fn exclusions_apply_for_the_analysis_only() {
+    let mut s = anchored_pair();
+    let h_coincident = s.add_constraint(coincident()).unwrap();
+    s.add_constraint(angle()).unwrap();
+    let excluded = s.body_freedom_report_excluding(&[h_coincident.id]).unwrap();
+    assert_eq!(
+        (excluded.bodies[1].rotation_dof, excluded.bodies[1].translation_dof),
+        (0, 2)
+    );
+    assert!(!excluded.bodies[1].constrained);
+    assert!(s.handle(h_coincident.id).unwrap().active);
+    // An excluded constraint that was inactive comes back active.
+    s.set_handle_active(h_coincident.id, false).unwrap();
+    s.body_freedom_report_excluding(&[h_coincident.id]).unwrap();
+    assert!(s.handle(h_coincident.id).unwrap().active);
+}
+
+// ------------------------------------------------------------------ one-body and ordered solves
+
+fn dependent_pair(dep_grounded: bool) -> ConstraintSystem {
+    let mut s = ConstraintSystem::new();
+    let mut d = RigidBody::new(0, 0.0, 0.0, 0.0);
+    d.set_grounded(dep_grounded);
+    s.add_body(d);
+    s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    s.add_dependency(1, 0).unwrap();
+    s.add_constraint(dist(10.0)).unwrap();
+    s
+}
+
+#[test]
+fn a_one_body_solve_needs_its_dependency_solved() {
+    // Grounded dependency: the body is placed.
+    let mut s = dependent_pair(true);
+    let report = s.solve_body(1).unwrap();
+    assert_eq!(report.status, ConstraintStatus::SolvedExternally);
+    assert!(s.all_constraints_met());
+    assert_eq!(pose(&s, 0), (0.0, 0.0, 0.0));
+    // Free dependency never solved: the call fails and nothing moves.
+    let mut f = dependent_pair(false);
+    assert_eq!(f.solve_body(1), Err(SolverError::DependencyUnsolved));
+    assert_eq!(pose(&f, 1), (3.0, 4.0, 0.0));
+    // Once the dependency is placed by a one-body solve, the dependent can follow.
+    f.solve_body(0).unwrap();
+    f.solve_body(1).unwrap();
+    // A dependency positioned by a full solve counts as solved too.
+    let mut p = dependent_pair(false);
+    p.solve().unwrap();
+    p.set_value(0, 12.0).unwrap();
+    p.solve_body(1).unwrap();
+    assert!(p.all_constraints_met());
+    // A dependency that asks to be kept still never counts as solved.
+    let mut k = dependent_pair(false);
+    k.solve().unwrap();
+    k.set_move_preference(0, KEEP_STILL).unwrap();
+    assert_eq!(k.solve_body(1), Err(SolverError::DependencyUnsolved));
+}
+
+#[test]
+fn a_one_body_solve_that_cannot_place_its_body() {
+    // Body 1 cannot be 10 from body 0 and 1 from body 2 (they are 4 apart).
+    let build = || {
+        let mut s = ConstraintSystem::new();
+        s.add_body(grounded(0, 0.0, 0.0));
+        s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+        s.add_body(grounded(2, 4.0, 0.0));
+        s.add_constraint(dist(10.0)).unwrap();
+        s.add_constraint(dist_between(2, 1, 1.0)).unwrap();
+        s
+    };
+    let mut s = build();
+    assert!(matches!(s.solve_body(1), Err(SolverError::Inconsistent { .. })));
+    assert_eq!(pose(&s, 1), (3.0, 4.0, 0.0));
+    let mut c = build();
+    c.set_solve_mode(solve_mode::CONTINUE_PAST_INCONSISTENT);
+    assert_eq!(c.solve_body(1), Err(SolverError::BodyNotPlaced));
+    assert_eq!(pose(&c, 1), (3.0, 4.0, 0.0));
+    // The body now counts as solved: a body depending on it can be solved.
+    c.add_body(RigidBody::new(3, 9.0, 9.0, 0.0));
+    c.add_dependency(3, 1).unwrap();
+    c.add_constraint(dist_between(1, 3, 2.0)).unwrap();
+    c.set_solve_mode(0);
+    c.solve_body(3).unwrap();
+}
+
+#[test]
+fn the_one_body_solve_applies_constraints_by_placement_priority() {
+    let parallel = Constraint2D::Parallel {
+        geom: pair(0, 1),
+        dir1: Local::dir(1.0, 0.0),
+        dir2: Local::dir(1.0, 0.0),
+    };
+    let perpendicular = Constraint2D::Perpendicular {
+        geom: pair(0, 1),
+        dir1: Local::dir(1.0, 0.0),
+        dir2: Local::dir(0.0, 1.0),
+    };
+    assert_eq!(parallel.placement_priority(), 0);
+    assert_eq!(angle_value(std::f64::consts::PI).placement_priority(), 0);
+    assert_eq!(angle_value(0.5).placement_priority(), 2);
+    assert_eq!(perpendicular.placement_priority(), 2);
+    assert_eq!(coincident().placement_priority(), 3);
+    assert_eq!(dist(5.0).placement_priority(), 3);
+    assert_eq!(on_x_axis().placement_priority(), 6);
+    assert_eq!(
+        Constraint2D::EqualRadii { geom: pair(0, 1) }.placement_priority(),
+        14
+    );
+    // A coincidence (3) and a point on a line (6) to different fixed bodies: the
+    // coincidence places the body, the point on the line is then only checked.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 2.0, 3.0, 0.0));
+    s.add_body(grounded(2, 0.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnLine {
+        geom: pair(1, 2),
+        point: Local::pt(0.0, 0.0),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+    })
+    .unwrap();
+    s.add_constraint(coincident()).unwrap();
+    s.solve_body(1).unwrap();
+    let (x, y, _) = pose(&s, 1);
+    assert!(x.abs() < 1e-9 && y.abs() < 1e-9, "({x}, {y})");
+}
+
+// ------------------------------------------------------------------ least motion
+
+#[test]
+fn least_motion_moves_only_the_free_side() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    s.add_body(RigidBody::new(2, 20.0, 20.0, 0.0));
+    let h = s.add_constraint(dist(10.0)).unwrap();
+    let status = s.least_motion_solve(Some(h.id), DISTURBANCE_TOLERANCE, true);
+    assert_eq!(status, ConstraintStatus::Solved);
+    assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::Solved);
+    assert_eq!(pose(&s, 2), (20.0, 20.0, 0.0));
+    let (x, y, _) = pose(&s, 1);
+    assert!((x.hypot(y) - 10.0).abs() < 1e-5);
+}
+
+#[test]
+fn least_motion_reports_a_redundant_new_constraint() {
+    let mut s = anchored_pair();
+    let first = s.add_constraint(coincident()).unwrap();
+    assert!(s.least_motion_solve(Some(first.id), DISTURBANCE_TOLERANCE, true).is_success());
+    let dup = s.add_constraint(coincident()).unwrap();
+    let out = s.least_motion_solve_with(
+        Some(dup.id),
+        &[],
+        0,
+        true,
+        true,
+        DISTURBANCE_TOLERANCE,
+        true,
+    );
+    assert_eq!(out.status, ConstraintStatus::Redundant);
+    assert_eq!(s.handle(dup.id).unwrap().status, ConstraintStatus::Redundant);
+    assert_eq!(s.handle(first.id).unwrap().status, ConstraintStatus::Solved);
+    // The equal-constraints variant: both new constraints implied by the others.
+    let a = s.add_constraint(coincident()).unwrap();
+    let b = s.add_constraint(coincident()).unwrap();
+    assert_eq!(
+        s.least_motion_solve_equal([Some(a.id), Some(b.id)], DISTURBANCE_TOLERANCE),
+        ConstraintStatus::Redundant
+    );
+    assert_eq!(s.handle(a.id).unwrap().status, ConstraintStatus::Redundant);
+    assert_eq!(s.handle(b.id).unwrap().status, ConstraintStatus::Redundant);
+}
+
+#[test]
+fn least_motion_failure_changes_nothing_with_restore_on_or_off() {
+    for restore in [true, false] {
+        let mut s = ConstraintSystem::new();
+        s.add_body(grounded(0, 0.0, 0.0));
+        s.add_body(grounded(1, 3.0, 4.0));
+        let h = s.add_constraint(dist(10.0)).unwrap();
+        let status = s.least_motion_solve(Some(h.id), DISTURBANCE_TOLERANCE, restore);
+        assert_eq!(status, ConstraintStatus::Inconsistent);
+        assert_eq!(pose(&s, 1), (3.0, 4.0, 0.0));
+        assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::NotSolved);
+    }
+}
+
+#[test]
+fn least_motion_leaves_excluded_bodies_alone() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    let h = s.add_constraint(dist(10.0)).unwrap();
+    let out = s.least_motion_solve_with(
+        Some(h.id),
+        &[1],
+        0,
+        false,
+        false,
+        DISTURBANCE_TOLERANCE,
+        true,
+    );
+    assert!(out.status.is_success(), "{out:?}");
+    assert_eq!(out.disturbed, [None, None]);
+    assert!(s.all_constraints_met());
+}
+
+// ------------------------------------------------------------------ assembly relaxation
+
+fn line_distance(value: f64) -> Constraint2D {
+    Constraint2D::PointLineDistance {
+        geom: pair(1, 0),
+        point: Local::pt(0.0, 0.0),
+        point_body: 1,
+        line1: Local::pt(0.0, 0.0),
+        line1_body: 0,
+        line2: Local::pt(1.0, 0.0),
+        line2_body: 0,
+        value,
+    }
+}
+
+#[test]
+fn the_assembly_solve_relaxes_the_lowest_priority_level() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 5.0, 0.0, 0.0));
+    let keep = s.add_constraint(dist(5.0)).unwrap();
+    s.set_priority(keep.id, 2).unwrap();
+    let drop = s.add_constraint(line_distance(7.0)).unwrap();
+    s.set_priority(drop.id, 0).unwrap();
+    let (status, state) = s.solve_assembly(true, false);
+    assert!(status.is_success(), "{status:?}");
+    assert_eq!(state, AssemblyState::Solved);
+    assert!(s.handle(drop.id).is_none());
+    assert!(s.handle(keep.id).is_some());
+}
+
+#[test]
+fn the_assembly_solve_never_relaxes_priority_four_or_above() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 5.0, 0.0, 0.0));
+    let a = s.add_constraint(dist(5.0)).unwrap();
+    s.set_priority(a.id, 4).unwrap();
+    let b = s.add_constraint(line_distance(7.0)).unwrap();
+    s.set_priority(b.id, 5).unwrap();
+    let (status, state) = s.solve_assembly(true, false);
+    assert_eq!(status, ConstraintStatus::Inconsistent);
+    assert_eq!(state, AssemblyState::Inconsistent);
+    assert!(s.handle(a.id).unwrap().active && s.handle(b.id).unwrap().active);
+    // Without retry nothing is relaxed either.
+    let (_, state) = s.solve_assembly(false, false);
+    assert_eq!(state, AssemblyState::Inconsistent);
+}
+
+#[test]
+fn the_targeted_pass_relaxes_other_value_constraints_of_the_failing_kind() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 5.0, 0.0, 0.0));
+    let met = s.add_constraint(dist(5.0)).unwrap();
+    s.set_priority(met.id, 2).unwrap();
+    let failing = s.add_constraint(dist(7.0)).unwrap();
+    s.set_priority(failing.id, 0).unwrap();
+    let (status, state) = s.solve_assembly(true, false);
+    assert!(status.is_success());
+    assert_eq!(state, AssemblyState::Solved);
+    assert!(s.handle(met.id).is_none() || s.handle(failing.id).is_none());
+    assert!(s.all_constraints_met());
+}
+
+// ------------------------------------------------------------------ body freedoms
+
+#[test]
+fn the_dof_mode_is_a_replaced_bitmask() {
+    let mut s = anchored_pair();
+    s.set_dof_mode(1, DofMode::DETERMINED_WHEN_TRANSLATION_FIXED).unwrap();
+    s.set_dof_mode(1, DofMode::DETERMINED_ONLY_WHEN_FIXED).unwrap();
+    assert_eq!(s.body(1).unwrap().dof_mode, DofMode(2));
+    // Saved and put back.
+    s.body_mut(1).unwrap().save_pose();
+    s.set_dof_mode(1, DofMode::NOT_PAIR_PLACED).unwrap();
+    assert!(s.restore_saved_dof(1).unwrap());
+    assert_eq!(s.body(1).unwrap().dof_mode, DofMode(2));
+    // A body counted as determined once its translation is fixed.
+    s.set_dof_mode(1, DofMode::DETERMINED_WHEN_TRANSLATION_FIXED).unwrap();
+    s.add_constraint(coincident()).unwrap();
+    assert!(s.body_freedom_report(true).unwrap().bodies[1].constrained);
+    // A body that is not pair-placed never counts as determined.
+    s.set_dof_mode(1, DofMode::NOT_PAIR_PLACED).unwrap();
+    s.add_constraint(angle()).unwrap();
+    assert!(!s.body_freedom_report(true).unwrap().bodies[1].constrained);
+}
+
+#[test]
+fn rotation_and_translation_locks() {
+    let mut b = RigidBody::new(0, 0.0, 0.0, 0.0);
+    assert_eq!(b.dof_vars().len(), 3);
+    b.lock_rotation();
+    assert_eq!(b.dof_vars().len(), 2);
+    assert_eq!(b.state().rotation_dof, 0);
+    // A translation lock ties the body's origin to a reference body's.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 1.0, 2.0));
+    s.add_body(RigidBody::new(1, 5.0, 5.0, 0.3));
+    s.lock_translation(1, Some(0)).unwrap();
+    s.lock_translation(1, Some(0)).unwrap(); // the same lock is not added twice
+    assert_eq!(s.handles().filter(|h| h.hidden).count(), 1);
+    s.lock_rotation(1, Some(0)).unwrap();
+    s.solve().unwrap();
+    let (x, y, a) = pose(&s, 1);
+    assert!((x - 1.0).abs() < 1e-9 && (y - 2.0).abs() < 1e-9 && a.abs() < 1e-9);
+    // Without a reference the translation lock does nothing; the rotation lock is the
+    // body flag.
+    s.lock_translation(1, None).unwrap();
+    assert_eq!(s.handles().filter(|h| h.hidden).count(), 2);
+    s.lock_rotation(1, None).unwrap();
+    assert_eq!(s.body(1).unwrap().state().rotation_dof, 0);
+}
+
+// ------------------------------------------------------------------ journal
+
+#[test]
+fn the_journal_records_calls_long_operations_and_mutations() {
+    let mut s = anchored_pair();
+    s.set_journaling(true);
+    let h = s.add_constraint(dist(10.0)).unwrap();
+    s.set_value(h.id, 9.0).unwrap();
+    s.solve().unwrap();
+    s.explode(0.5);
+    s.remove_constraint(h.id).unwrap();
+    let t = s.transcript();
+    let calls: Vec<(&str, RecordKind)> = t.iter().map(|r| (r.call, r.kind)).collect();
+    assert_eq!(
+        calls,
+        vec![
+            ("add_constraint", RecordKind::Call),
+            ("set_value", RecordKind::Call),
+            ("solve", RecordKind::Begin),
+            ("solve", RecordKind::End),
+            ("explode", RecordKind::Call),
+            ("remove_constraint", RecordKind::Call),
+        ]
+    );
+    assert_eq!(t[1].args, vec![JournalArg::Handle(h.id), JournalArg::Number(9.0)]);
+    assert!(t[2].args.is_empty());
+    assert_eq!(t[2].snapshot.len(), 2);
+    assert_eq!(t[3].status, Some(ConstraintStatus::SolvedWithoutAnalysis.as_i32()));
+    assert_eq!(t[4].args, vec![JournalArg::Number(0.5)]);
+    assert!(t.iter().all(|r| r.line().starts_with(r.call)));
+}
+
+// ------------------------------------------------------------------ tolerances
+
+#[test]
+fn the_met_test_is_strict_at_the_default_tolerances() {
     let t = Tolerances::default();
     assert_eq!(t.linear_tolerance(), 1e-5);
     assert_eq!(t.angular_tolerance(), 1e-4);
-
-    // The linear boundary at the default tolerance: a residual of exactly the
-    // tolerance is satisfied (the verdict is inclusive); one ulp above is not.
-    let tol = 1e-5f64;
-    let mut at = ConstraintSystem::new();
-    at.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
-    at.add_body(RigidBody::new(1, tol, 0.0, 0.0));
-    at.add_constraint(dist(0.0)).unwrap();
-    assert!(at.all_constraints_met());
-    let mut over = ConstraintSystem::new();
-    over.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
-    over.add_body(RigidBody::new(
-        1,
-        f64::from_bits(tol.to_bits() + 1),
-        0.0,
-        0.0,
-    ));
-    over.add_constraint(dist(0.0)).unwrap();
-    assert!(!over.all_constraints_met());
-
-    // The row-kind selection: a 5e-8 residual is satisfied as a linear row and
-    // unsatisfied as an angular row under the split tolerances (lin=1e-3,
-    // ang=1e-9), and satisfied as both rows under the default pair.
-    let mut split_lin = ConstraintSystem::new();
-    split_lin.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
-    split_lin.add_body(RigidBody::new(1, 5e-8, 0.0, 0.0));
-    split_lin.set_tolerances(1e-3, 1e-9);
-    split_lin.add_constraint(dist(0.0)).unwrap();
-    assert!(split_lin.all_constraints_met());
-    let mut split_ang = ConstraintSystem::new();
-    split_ang.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
-    split_ang.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
-    split_ang.set_tolerances(1e-3, 1e-9);
-    split_ang.add_constraint(angle_value(5e-8)).unwrap();
-    assert!(!split_ang.all_constraints_met());
-    let mut def_lin = ConstraintSystem::new();
-    def_lin.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
-    def_lin.add_body(RigidBody::new(1, 5e-8, 0.0, 0.0));
-    def_lin.add_constraint(dist(0.0)).unwrap();
-    assert!(def_lin.all_constraints_met());
-    let mut def_ang = ConstraintSystem::new();
-    def_ang.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
-    def_ang.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
-    def_ang.add_constraint(angle_value(5e-8)).unwrap();
-    assert!(def_ang.all_constraints_met());
+    let gap = |x: f64| {
+        let mut s = ConstraintSystem::new();
+        s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        s.add_body(RigidBody::new(1, x, 0.0, 0.0));
+        s.add_constraint(dist(0.0)).unwrap();
+        s.all_constraints_met()
+    };
+    // A residual of exactly the tolerance is unmet; one just below is met.
+    assert!(!gap(1e-5));
+    assert!(gap(f64::from_bits(1e-5f64.to_bits() - 1)));
+    // Angular rows are checked against the angular tolerance.
+    let turned = |value: f64, lin: f64, ang: f64| {
+        let mut s = ConstraintSystem::new();
+        s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        s.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
+        s.set_tolerances(lin, ang);
+        s.add_constraint(angle_value(value)).unwrap();
+        s.all_constraints_met()
+    };
+    assert!(!turned(5e-8, 1e-3, 1e-9));
+    assert!(turned(5e-8, 1e-5, 1e-4));
 }
 
-/// U-CRT-1 (resolved): the modelled creator inventory — every variant's row
-/// count and the body lists covering the per-variant body fields (the
-/// pin used to exercise five of the ten modelled variants). Checked
-/// 2026-12-21: with the `tests/uncertain_gaps.rs` checks, the active
-/// inventory checks the implemented/palette-side partition of the
-/// modelled inventory (six implemented families + four palette-side variants) and
-/// that the recorded gap families stay absent.
 #[test]
-fn pin_modelled_creator_inventory() {
-    let dpl = Constraint2D::PointLineDistance {
-        geom: BodyPair {
-            body_a: Some(0),
-            body_b: None,
-        },
-        point: Local::pt(0.0, 0.0),
-        point_body: 3,
-        line1: Local::pt(0.0, 0.0),
-        line1_body: 4,
-        line2: Local::pt(1.0, 0.0),
-        line2_body: 5,
-        value: 1.0,
-    };
-    let dpl_bodies = dpl.bodies();
-    let geom = || BodyPair {
-        body_a: Some(0),
-        body_b: Some(1),
-    };
-    // Row counts over the whole modelled inventory: two rows for the two-row
-    // families, one elsewhere.
-    let inventory: Vec<(Constraint2D, usize)> = vec![
-        (coincident(), 2),
-        (mirrored(), 2),
-        (dist(5.0), 1),
-        (angle(), 1),
-        (Constraint2D::EqualRadii { geom: geom() }, 1),
-        (
-            Constraint2D::Perpendicular {
-                geom: geom(),
-                dir1: Local::dir(1.0, 0.0),
-                dir2: Local::dir(0.0, 1.0),
-            },
-            1,
-        ),
-        (
-            Constraint2D::Parallel {
-                geom: geom(),
-                dir1: Local::dir(1.0, 0.0),
-                dir2: Local::dir(2.0, 0.0),
-            },
-            1,
-        ),
-        (
-            Constraint2D::TangentCircles {
-                geom: geom(),
-                internal: false,
-            },
-            1,
-        ),
-        (
-            Constraint2D::PointOnLine {
-                geom: geom(),
-                point: Local::pt(0.0, 0.0),
-                line1: Local::pt(0.0, 0.0),
-                line2: Local::pt(1.0, 0.0),
-            },
-            1,
-        ),
-        (dpl, 1),
-    ];
-    assert_eq!(inventory.len(), 10, "modelled inventory size changed");
-    for (c, rows) in &inventory {
-        assert_eq!(c.rows(), *rows, "{} row count", c.kind_name());
-    }
-    // The body fields ride on the geom pair: MirroredPoints's line bodies are
-    // part of its body list (the deletion/renumbering contract).
-    let sym_bodies = mirrored().bodies();
-    for b in [0, 1, 2] {
-        assert!(
-            sym_bodies.contains(&b),
-            "body {b} missing from {sym_bodies:?}"
-        );
-    }
-    assert_eq!(dpl_bodies, vec![3, 4, 5]);
+fn the_solver_version_defaults_to_the_package_version() {
+    let s = ConstraintSystem::new();
+    assert_eq!(s.solver_version(), env!("CARGO_PKG_VERSION"));
+    let mut s2 = ConstraintSystem::new();
+    s2.set_solver_version("fixture");
+    assert_eq!(s2.solver_version(), "fixture");
 }
 
-/// U-CRT-1: radii are static — the residual reads the radius table directly
-/// (no variable-radius handles). Checked 2026-12-21: the reference solver
-/// supports variable-radius circles, ellipses and B-spline curves — the
-/// crate's static radii are a registered simplification, not a verified
-/// reference convention.
+// ------------------------------------------------------------------ distances
+
 #[test]
-#[ignore = "U-CRT-1: variable-radius handles unverified"]
-fn pin_radii_are_static() {
-    let bs = vec![
-        RigidBody::new(0, 0.0, 0.0, 0.0),
-        RigidBody::new(1, 0.0, 0.0, 0.0),
-    ];
-    let rs = vec![1.0, 2.0];
-    let c = Constraint2D::EqualRadii {
-        geom: BodyPair {
-            body_a: Some(0),
-            body_b: Some(1),
-        },
-    };
-    let mut out = Vec::new();
-    c.residuals(0, pose_fn(&bs, &rs), &mut out);
-    assert!((out[0] - (1.0 - 2.0)).abs() < 1e-12);
+fn distance_targets_compare_by_magnitude_unless_signed() {
+    // Unsigned point-line distance of -2 is met two units from the line.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 2.0, 0.0));
+    let h = s.add_constraint(line_distance(-2.0)).unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // A signed point-point distance of -3 puts point 2 on the other side of point 1.
+    let mut p = ConstraintSystem::new();
+    p.add_body(grounded(0, 0.0, 0.0));
+    p.add_body(RigidBody::new(1, 3.0, 0.0, 0.0));
+    p.add_constraint(Constraint2D::PointPointDistance {
+        geom: pair(0, 1),
+        local1: Local::pt(0.0, 0.0),
+        local2: Local::pt(0.0, 0.0),
+        value: -3.0,
+        signed: true,
+        dir: Local::pt(1.0, 0.0),
+    })
+    .unwrap();
+    p.solve().unwrap();
+    let (x, y, _) = pose(&p, 1);
+    assert!((x + 3.0).abs() < 1e-6 && y.abs() < 1e-6, "({x}, {y})");
 }
 
-/// U-CRT-1: the 3D operations are identity operations returning true until the
-/// 3D creators land. Checked 2026-12-21: the 3D constraint set and the
-/// BRep/external-geometry handles remain unmodelled; the identity operations
-/// are crate placeholders.
+// ------------------------------------------------------------------ radii
+
 #[test]
-#[ignore = "U-CRT-1: 3D operations unverified"]
-fn pin_3d_operations_are_identity() {
-    let mut s = two_body_solver(10.0);
-    let poses = |s: &SketchSolveBridge| {
-        (0..2)
-            .map(|i| {
-                let b = s.system().body(i).unwrap();
-                (b.x, b.y, b.angle)
-            })
-            .collect::<Vec<(f64, f64, f64)>>()
+fn equal_radii_rewire_variable_radii() {
+    let circles = || {
+        let mut s = ConstraintSystem::new();
+        s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        s.add_body(RigidBody::new(1, 5.0, 0.0, 0.0));
+        s.set_radius(0, 1.0).unwrap();
+        s.set_radius(1, 2.0).unwrap();
+        s
     };
-    let before = poses(&s);
-    assert!(s.system_mut().flatten());
-    assert!(s.system_mut().to_global_frames());
-    assert!(s.system_mut().to_local_frames());
-    assert_eq!(before, poses(&s));
+    // A variable radius takes the fixed one's value and becomes fixed.
+    let mut s = circles();
+    s.set_radius_variable(0, true).unwrap();
+    s.add_constraint(Constraint2D::EqualRadii { geom: pair(0, 1) })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!((s.radius(0), s.radius(1)), (Some(2.0), Some(2.0)));
+    assert!(!s.is_radius_variable(0));
+    // Two variable radii share one value from then on (the first takes the second's).
+    let mut v = circles();
+    v.set_radius_variable(0, true).unwrap();
+    v.set_radius_variable(1, true).unwrap();
+    v.add_constraint(Constraint2D::EqualRadii { geom: pair(0, 1) })
+        .unwrap();
+    v.solve().unwrap();
+    assert_eq!((v.radius(0), v.radius(1)), (Some(2.0), Some(2.0)));
+    v.set_radius(1, 3.0).unwrap();
+    assert_eq!(v.radius(0), Some(3.0));
+    // Two fixed radii: a pure check, the solve fails when they differ.
+    let mut f = circles();
+    f.add_constraint(Constraint2D::EqualRadii { geom: pair(0, 1) })
+        .unwrap();
+    assert!(matches!(f.solve(), Err(SolverError::Inconsistent { .. })));
+    assert_eq!((f.radius(0), f.radius(1)), (Some(1.0), Some(2.0)));
+}
+
+// ------------------------------------------------------------------ group frames
+
+#[test]
+fn group_frames_compose_through_nested_groups() {
+    let half_turn = std::f64::consts::FRAC_PI_2;
+    let build = || {
+        let mut s = ConstraintSystem::new();
+        s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        s.add_body(RigidBody::new(1, 7.0, 7.0, 0.0));
+        let outer = s
+            .add_framed_group(Vec::new(), (1.0, 2.0, half_turn), None)
+            .unwrap();
+        s.add_framed_group(vec![0], (1.0, 0.0, 0.0), Some(outer))
+            .unwrap();
+        s
+    };
+    // Without framed groups the frame operations change nothing.
+    let mut plain = ConstraintSystem::new();
+    plain.add_body(RigidBody::new(0, 2.0, 3.0, 0.5));
+    plain.to_global_frames(false);
+    plain.to_local_frames();
+    assert_eq!(pose(&plain, 0), (2.0, 3.0, 0.5));
+
+    let mut s = build();
+    s.to_global_frames(false);
+    assert!(close(pose(&s, 0), (1.0, 3.0, half_turn)), "{:?}", pose(&s, 0));
+    assert_eq!(pose(&s, 1), (7.0, 7.0, 0.0));
+    s.to_local_frames();
+    assert!(close(pose(&s, 0), (0.0, 0.0, 0.0)), "{:?}", pose(&s, 0));
+
+    // Flatten pushes the frames into the members and dissolves the groups.
+    let mut f = build();
+    f.flatten();
+    assert!(close(pose(&f, 0), (1.0, 3.0, half_turn)), "{:?}", pose(&f, 0));
+    assert!(f.group(0).is_none() && f.group(1).is_none());
+    // A group marked not flattenable is kept with its members.
+    let mut k = build();
+    k.set_group_flattenable(1, false).unwrap();
+    k.flatten();
+    assert!(k.group(1).is_some());
+    assert_eq!(k.group_bodies(1), Some(&[0usize][..]));
 }
