@@ -67,7 +67,7 @@ fn periodic_faces_use_one_seam_loop() {
 /// co-edge in edge (back-reference) order; compare with Fusion.
 #[test]
 #[ignore = "UNCERTAIN: partner on non-manifold edges (spec section 6.8) — Fusion's choice not established; pin stands"]
-fn partner_on_nonmanifold_edge_returns_first_other() {
+fn partner_on_edge_used_more_than_twice_returns_first_other() {
     let parts = TopologyParts {
         // one edge for the three co-edges to share: without it the back
         // reference index is empty and every partner is None
@@ -339,7 +339,7 @@ fn wire_edges_have_no_owner() {
     let problems = validity::check(&topo);
     // the wire use fails closed as a dangling loop reference
     assert!(
-        problems.contains(&TopologyError::InconsistentCoedges { index: 0 }),
+        problems.contains(&TopologyError::BrokenCoedgeStructure { index: 0 }),
         "{problems:?}"
     );
 }
