@@ -1,0 +1,350 @@
+//! The right-click menu commands that act on the selection through the browser tree:
+//! Show/Hide, Show All Components, Show All Bodies, Activate Component, Find in Browser,
+//! Find in Window, Find in Timeline, Rename, Change Design Type and New Named View.
+
+use eframe::egui;
+
+use crate::browser::{self, Node, NodeKind};
+use crate::camera::Camera;
+use crate::shell::Shell;
+use crate::viewport::{self, Shape};
+
+/// The design types in the Change Design Type list.
+pub const DESIGN_TYPES: [&str; 3] = ["Part Design", "Assembly Design", "Hybrid Design"];
+
+/// A user-saved named view.
+#[derive(Clone, Debug)]
+pub struct SavedView {
+    /// Its name.
+    pub name: String,
+    /// The camera it restores.
+    pub camera: Camera,
+}
+
+impl Shell {
+    /// The active document's browser tree.
+    pub(crate) fn browser_tree(&self) -> Option<Node> {
+        let doc_id = self.app.documents.active_id()?;
+        let doc = self.app.documents.get(doc_id)?;
+        let units = doc.design().unit_context().length.to_string();
+        let name = if doc.is_saved() {
+            doc.name().to_owned()
+        } else {
+            "(Unsaved)".to_owned()
+        };
+        Some(browser::build(
+            doc.design(),
+            &name,
+            &units,
+            &self.named_view_names(),
+        ))
+    }
+
+    /// The names of the active document's named views: the standard ones, then the saved
+    /// ones.
+    pub(crate) fn named_view_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = browser::DEFAULT_NAMED_VIEWS
+            .iter()
+            .map(|v| (*v).to_owned())
+            .collect();
+        if let Some(id) = self.app.documents.active_id()
+            && let Some(saved) = self.saved_views.get(&id)
+        {
+            out.extend(saved.iter().map(|v| v.name.clone()));
+        }
+        out
+    }
+
+    /// The saved camera of the named view `name` in the active document.
+    pub(crate) fn saved_view(&self, name: &str) -> Option<Camera> {
+        let id = self.app.documents.active_id()?;
+        self.saved_views
+            .get(&id)?
+            .iter()
+            .find(|v| v.name == name)
+            .map(|v| v.camera)
+    }
+
+    /// The browser nodes of the selected entities, with their tree keys.
+    fn selected_nodes(&self) -> Vec<Node> {
+        let Some(tree) = self.browser_tree() else {
+            return Vec::new();
+        };
+        let Some(doc) = self.app.documents.active() else {
+            return Vec::new();
+        };
+        let picked: Vec<String> = doc
+            .selection
+            .iter()
+            .map(|s| s.entity.id().to_owned())
+            .collect();
+        let prims = viewport::construction_scene(doc.design());
+        tree.walk()
+            .into_iter()
+            .filter(|(_, n)| {
+                crate::shell::node_entity(&n.kind, &prims)
+                    .is_some_and(|e| picked.iter().any(|p| p == e.id()))
+            })
+            .map(|(_, n)| n.clone())
+            .collect()
+    }
+
+    /// Runs a right-click menu command on the selection. Returns whether `id` is one.
+    pub(crate) fn run_menu_command(&mut self, id: &str) -> bool {
+        match id {
+            "VisibilityToggleCmd" => self.toggle_visibility(),
+            "ShowAllComponentsCmd" => self.show_all(true),
+            "ShowAllBodiesCmd" => self.show_all(false),
+            "FusionActivateLocalCompCmd" => self.activate_component(),
+            "FindInBrowser" => self.find_in_browser(),
+            "FindInWindow" => self.find_in_window(),
+            "FusionFindInTimeline" => self.find_in_timeline(),
+            "RenameBrowserCmd" => self.rename_selected(),
+            "FusionChangeDesignDocTypeCmd" => {
+                if let Some(d) = self.app.documents.active() {
+                    self.design_type_dialog = Some(d.design().design_intent() as usize);
+                }
+            }
+            "AddNamedViewCommand" => self.add_named_view(),
+            _ => return false,
+        }
+        true
+    }
+
+    fn toggle_visibility(&mut self) {
+        let nodes = self.selected_nodes();
+        let Some(doc) = self.app.documents.active_mut() else {
+            return;
+        };
+        let mut failures = Vec::new();
+        for n in nodes {
+            if let Some(on) = n.bulb
+                && let Err(e) = browser::set_bulb(doc.design_mut(), &n.kind, !on)
+            {
+                failures.push(e.message().to_owned());
+            }
+        }
+        if !failures.is_empty() {
+            self.status = format!("Show/Hide: {}", failures.join("; "));
+        }
+    }
+
+    /// Turns on every component (`components`) or body below the selected components.
+    fn show_all(&mut self, components: bool) {
+        let roots: Vec<Node> = self
+            .selected_nodes()
+            .into_iter()
+            .filter(|n| matches!(n.kind, NodeKind::Occurrence(_)))
+            .collect();
+        let roots = if roots.is_empty() {
+            self.browser_tree().into_iter().collect()
+        } else {
+            roots
+        };
+        let Some(doc) = self.app.documents.active_mut() else {
+            return;
+        };
+        for root in roots {
+            for (_, n) in root.walk() {
+                let wanted = if components {
+                    matches!(n.kind, NodeKind::Occurrence(_))
+                } else {
+                    matches!(n.kind, NodeKind::Body(_))
+                };
+                if wanted && n.bulb == Some(false) {
+                    let _ = browser::set_bulb(doc.design_mut(), &n.kind, true);
+                }
+            }
+        }
+    }
+
+    fn activate_component(&mut self) {
+        let target = self.selected_nodes().into_iter().find_map(|n| match n.kind {
+            NodeKind::Occurrence(p) => Some(Some(p)),
+            NodeKind::Document(_) => Some(None),
+            _ => None,
+        });
+        let Some(target) = target else {
+            return;
+        };
+        let Some(doc) = self.app.documents.active_mut() else {
+            return;
+        };
+        let r = match target {
+            Some(p) => doc.design_mut().activate_occurrence(p),
+            None => doc.design_mut().activate_root_component(),
+        };
+        if let Err(e) = r {
+            self.status = format!("Activate Component: {}", e.message());
+        }
+    }
+
+    /// Opens the browser and expands the ancestors of each selected node.
+    fn find_in_browser(&mut self) {
+        let nodes = self.selected_nodes();
+        let Some(doc_id) = self.app.documents.active_id() else {
+            return;
+        };
+        self.chrome.browser = true;
+        let view = self.browsers.entry(doc_id).or_default();
+        for n in nodes {
+            // Tree keys are slash-separated paths from the root; open every prefix.
+            let mut prefix = String::new();
+            for part in n.key.split('/') {
+                if !prefix.is_empty() {
+                    view.set_expanded(&prefix, true);
+                    prefix.push('/');
+                }
+                prefix.push_str(part);
+            }
+        }
+    }
+
+    /// Zooms the view to the selected geometry.
+    fn find_in_window(&mut self) {
+        let aspect = self.rect.aspect();
+        let Some(doc) = self.app.documents.active() else {
+            return;
+        };
+        let picked: Vec<String> = doc
+            .selection
+            .iter()
+            .map(|s| s.entity.id().to_owned())
+            .collect();
+        let mut points = Vec::new();
+        for p in viewport::construction_scene(doc.design()) {
+            if !p.entity.as_ref().is_some_and(|e| picked.contains(&e.id().to_owned())) {
+                continue;
+            }
+            match p.shape {
+                Shape::Polygon(pts) => points.extend(pts),
+                Shape::Segment(a, b) => points.extend([a, b]),
+                Shape::Point(a) => points.push(a),
+            }
+        }
+        let Some(first) = points.first().copied() else {
+            self.status = "Find in Window: nothing selected has geometry to show".to_owned();
+            return;
+        };
+        let (mut min, mut max) = (first, first);
+        for q in &points {
+            min = min.min(*q);
+            max = max.max(*q);
+        }
+        let mut to = doc.camera;
+        to.fit_box(min, max, aspect);
+        self.transition_to(to);
+    }
+
+    /// Selects the timeline items of the selected sketches and features.
+    fn find_in_timeline(&mut self) {
+        self.chrome.timeline_highlight = self
+            .app
+            .documents
+            .active()
+            .map(|d| {
+                d.selection
+                    .iter()
+                    .map(|s| s.entity.id().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    fn rename_selected(&mut self) {
+        let Some(n) = self.selected_nodes().into_iter().next() else {
+            return;
+        };
+        match n.kind {
+            NodeKind::Sketch(e) => {
+                self.apply(vec![crate::chrome::Act::StartRename(e, n.label.clone())]);
+            }
+            NodeKind::Occurrence(p) => {
+                let Some(doc) = self.app.documents.active() else {
+                    return;
+                };
+                if let Ok(c) = doc.design().occurrence_component(p) {
+                    self.component_rename = Some((c, n.label.clone()));
+                }
+            }
+            _ => self.status = format!("{} cannot be renamed", n.label),
+        }
+    }
+
+    fn add_named_view(&mut self) {
+        let Some(id) = self.app.documents.active_id() else {
+            return;
+        };
+        let Some(doc) = self.app.documents.active() else {
+            return;
+        };
+        let camera = doc.camera;
+        let saved = self.saved_views.entry(id).or_default();
+        let name = format!("Named View{}", saved.len() + 1);
+        saved.push(SavedView { name, camera });
+    }
+
+    /// Draws Change Design Type and the component rename field while open.
+    pub(crate) fn menu_dialogs(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        if let Some(mut choice) = self.design_type_dialog.take() {
+            let title = crate::labels::label("FusionChangeDesignDocTypeCmd").to_uppercase();
+            let (mut ok, mut cancel) = (false, false);
+            egui::Window::new(egui::RichText::new(title).size(11.0))
+                .id(egui::Id::new("design-type-dialog"))
+                .collapsible(false)
+                .resizable(false)
+                .fixed_pos(egui::pos2(canvas.right() - 324.0, canvas.top() + 4.0))
+                .default_width(320.0)
+                .show(ctx, |ui| {
+                    for (i, t) in DESIGN_TYPES.iter().enumerate() {
+                        ui.radio_value(&mut choice, i, *t);
+                    }
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        cancel |= ui.button("Cancel").clicked();
+                        ok |= ui.button("OK").clicked();
+                    });
+                });
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                cancel = true;
+            }
+            if ok {
+                if let Some(d) = self.app.documents.active_mut() {
+                    let value = i32::try_from(choice).unwrap_or(2);
+                    if let Err(e) = d.design_mut().set_design_intent(value) {
+                        self.status = format!("Change Design Type: {}", e.message());
+                    }
+                }
+            } else if !cancel {
+                self.design_type_dialog = Some(choice);
+            }
+        }
+        if let Some((component, mut name)) = self.component_rename.take() {
+            let (mut ok, mut cancel) = (false, false);
+            egui::Window::new(egui::RichText::new("RENAME").size(11.0))
+                .id(egui::Id::new("component-rename"))
+                .collapsible(false)
+                .resizable(false)
+                .fixed_pos(egui::pos2(canvas.right() - 324.0, canvas.top() + 4.0))
+                .show(ctx, |ui| {
+                    let r = ui.text_edit_singleline(&mut name);
+                    r.request_focus();
+                    ok |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        cancel |= ui.button("Cancel").clicked();
+                        ok |= ui.button("OK").clicked();
+                    });
+                });
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                cancel = true;
+            }
+            if ok {
+                if let Some(d) = self.app.documents.active_mut() {
+                    d.design_mut().rename_component(component, &name);
+                }
+            } else if !cancel {
+                self.component_rename = Some((component, name));
+            }
+        }
+    }
+}
