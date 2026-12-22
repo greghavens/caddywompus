@@ -1224,6 +1224,9 @@ pub struct Preferences {
     pub grid: GridPreferences,
     /// The PMI defaults.
     pub pmi: PmiPreferences,
+    /// The values of the data-described pages ([`crate::pref_pages`]) by option id; a
+    /// missing option has its default.
+    pub pages: std::collections::BTreeMap<String, Value>,
 }
 
 impl Default for Preferences {
@@ -1241,6 +1244,7 @@ impl Default for Preferences {
             default_units: DefaultUnitsPreferences::default(),
             grid: GridPreferences::default(),
             pmi: PmiPreferences::default(),
+            pages: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -1546,6 +1550,7 @@ impl Preferences {
             "grid": { "isLayoutGridLockEnabled": self.is_layout_grid_lock_enabled },
             "gridSettings": self.grid.to_json(),
             "pmi": self.pmi.to_json(),
+            "pages": Value::Object(self.pages.clone().into_iter().collect()),
             "defaultUnits": default_units_json(&self.default_units),
             "network": { "networkProxySetting": self.network.proxy_setting },
         })
@@ -1821,6 +1826,7 @@ impl Preferences {
         );
         p.grid.read_json(section("gridSettings"));
         p.pmi.read_json(section("pmi"));
+        p.pages = section("pages").clone().into_iter().collect();
         if value.get("defaultUnits").is_some() {
             p.default_units = read_default_units(section("defaultUnits"));
         }

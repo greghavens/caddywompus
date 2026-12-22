@@ -114,7 +114,13 @@ impl PrefsDialog {
     /// Restore Defaults: the working copy of the shown page's group goes back to defaults.
     pub fn restore_defaults(&mut self) {
         let d = Preferences::default();
+        if let Some(items) = crate::pref_pages::page(&page_key(self.page)) {
+            crate::pref_pages::restore(items, &mut self.draft.pages);
+            self.dirty = true;
+            return;
+        }
         match CATEGORIES[self.page].1 {
+            "PMI" => self.draft.pmi = d.pmi,
             "Graphics" => self.draft.graphics = d.graphics,
             "Unit and Value Display" => self.draft.units = d.units,
             "API" => self.draft.api = d.api,
@@ -545,6 +551,21 @@ fn api_page(ui: &mut Ui, p: &mut Preferences) -> bool {
     c
 }
 
+/// The data key of the category at `index`: its name, prefixed by its parent's name
+/// (`Parent/Page`) when it is nested.
+#[must_use]
+pub fn page_key(index: usize) -> String {
+    let (depth, name) = CATEGORIES[index];
+    if depth == 0 {
+        return name.to_owned();
+    }
+    CATEGORIES[..index]
+        .iter()
+        .rev()
+        .find(|(d, _)| *d < depth)
+        .map_or_else(|| name.to_owned(), |(_, parent)| format!("{parent}/{name}"))
+}
+
 /// The PMI standards: stored value and shown name.
 const PMI_STANDARDS: [(&str, &str); 3] = [
     ("ISOStandard", "ISO"),
@@ -729,6 +750,10 @@ impl Shell {
                                     (_, "Compatibility & Troubleshooting") => compatibility_page(ui, p),
                                     (_, "API") => api_page(ui, p),
                                     (18, _) => default_units_design_page(ui, p),
+                                    (i, _) if crate::pref_pages::page(&page_key(i)).is_some() => {
+                                        let items = crate::pref_pages::page(&page_key(i)).unwrap_or(&[]);
+                                        crate::pref_pages::draw(ui, items, &mut p.pages)
+                                    }
                                     (2, _) => pmi_page(ui, p),
                                     (_, n) if CLOUD_PAGES.contains(&n) => {
                                         ui.label("These settings belong to the vendor's cloud services, which this application does not use.");

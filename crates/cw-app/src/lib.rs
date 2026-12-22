@@ -23,6 +23,7 @@ pub mod inputs;
 pub mod labels;
 pub mod menu_commands;
 pub mod preferences;
+pub mod pref_pages;
 pub mod prefs_dialog;
 pub mod recent;
 pub mod recovery;
