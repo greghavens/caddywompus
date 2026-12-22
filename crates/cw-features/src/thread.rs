@@ -11,10 +11,10 @@
 //! (the model unit) by multiplying by the family's unit factor — `in` × 2.54,
 //! `mm` × 0.1, anything else × 1.0 (M–Z §14.2, case-insensitive match).
 //!
-//! The face representation is a topology seam: the crate has no face model yet,
-//! so [`ThreadFace`] carries the three facts the settled add-time checks need
+//! A thread face is described by
+//! [`ThreadFace`]: the three facts the add-time checks need
 //! ([`ThreadFace::is_cylindrical`], [`ThreadFace::outside_sense`],
-//! [`ThreadFace::axial_length_cm`]). See `UNCERTAIN.md` CF-28 for the seam.
+//! [`ThreadFace::axial_length_cm`]).
 
 use crate::component::Component;
 use crate::error::FeatureError;
@@ -37,14 +37,12 @@ const fn unit_factor(unit: &str) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// ThreadFace: the topology seam placeholder (UNCERTAIN.md CF-28)
+// ThreadFace: the face facts the thread checks read
 // ---------------------------------------------------------------------------
 
 /// A cylindrical face fact for thread attachment (§14.1 `ThreadInfoInput`).
 ///
-/// The crate has no topology model yet; this placeholder carries the facts the
-/// settled add-time checks consume. The differential confirmation of the real
-/// face representation is registered as CF-28 in `UNCERTAIN.md`.
+/// The facts the add-time thread checks read from a face.
 #[derive(Clone, Debug)]
 pub struct ThreadFace {
     cylindrical: bool,
