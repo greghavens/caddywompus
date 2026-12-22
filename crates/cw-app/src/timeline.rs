@@ -1,8 +1,9 @@
 //! The timeline bar of a parametric design (core-app-ui.md §10).
 //!
-//! The bar shows the design's represented timeline items in order (an expanded group shows
-//! its own item followed by its members; a collapsed group shows as one item) and the
-//! marker between them. Every action is the design's own timeline member, so each is one
+//! The bar shows the design's represented timeline items in order and the marker between
+//! them. A collapsed group shows as one item; an expanded group shows its members, each
+//! naming the group (the bar draws the group's bracket over them). A new group starts
+//! collapsed. Every action is the design's own timeline member, so each is one
 //! undo step and follows the design's rules (a direct design has no timeline: the bar is
 //! empty and actions fail with code 3).
 
@@ -96,7 +97,8 @@ pub enum Action {
     Delete(EntryKey),
     /// Group the items from the first index through the second.
     Group(usize, usize),
-    /// Ungroup a group, keeping its members.
+    /// Ungroup a collapsed group, keeping its members (the bar offers it on collapsed
+    /// groups only, the items the design can ungroup).
     Ungroup(EntryKey),
     /// Collapse or expand a group.
     Collapse(EntryKey, bool),
@@ -164,10 +166,16 @@ mod tests {
         assert_eq!(bar(&d).items[2].name, "Last");
         assert!(apply(&mut d, &Action::Group(0, 1)).unwrap());
         let t = bar(&d);
-        let g = t.items.iter().find(|i| i.is_group).unwrap().key;
+        assert_eq!(t.items.len(), 2);
+        assert!(t.items[0].is_group && t.items[0].is_collapsed);
+        let g = t.items[0].key;
+        assert!(apply(&mut d, &Action::Collapse(g, false)).unwrap());
+        let t = bar(&d);
+        assert_eq!(t.items.len(), 3);
+        assert_eq!(t.items[0].parent_group, Some(g));
+        assert_eq!(t.items[2].parent_group, None);
+        assert!(apply(&mut d, &Action::Ungroup(g)).is_err());
         assert!(apply(&mut d, &Action::Collapse(g, true)).unwrap());
-        let collapsed = bar(&d).items.len();
-        assert!(collapsed < t.items.len());
         assert!(apply(&mut d, &Action::Ungroup(g)).unwrap());
         assert_eq!(bar(&d).items.len(), 3);
         assert!(apply(&mut d, &Action::Delete(c)).unwrap());
