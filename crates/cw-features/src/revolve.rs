@@ -678,7 +678,7 @@ fn resolve_region(comp: &Component, item: RevolveProfileItem) -> Option<Region> 
                 let c = polygon_centroid(l)?;
                 let sign = if i == 0 { 1.0 } else { -1.0 };
                 area += sign * a;
-                moment = moment + c.as_vector() * (sign * a);
+                moment += c.as_vector() * (sign * a);
             }
             if area <= POINT_TOL {
                 return None;
