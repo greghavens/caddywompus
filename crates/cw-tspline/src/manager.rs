@@ -23,7 +23,7 @@ use cw_math::tolerance::kernel;
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 
 use crate::body::{is_finite_affine, is_valid_unscaled_transform, next_transaction};
-use crate::cage::{Cage, CageEdgeId, CageFaceId, CageGripId, CageVertexId};
+use crate::cage::{CageEdgeId, CageFaceId, CageGripId, CageVertexId};
 use crate::design::OccurrenceId;
 use crate::enums::{FormEdgeInsertionSide, FormInsertionMode, RelationshipType};
 use crate::error::TsplineError;
@@ -244,7 +244,7 @@ impl<'a> Manager<'a> {
     }
 
     fn locate(&self, entity: &Entity) -> Located {
-        let (uid, live) = match entity.target {
+        let uid = match entity.target {
             EntityTarget::Null => return Located::Null,
             EntityTarget::Body(serial) => {
                 return self
@@ -253,28 +253,23 @@ impl<'a> Manager<'a> {
                     .position(|b| b.serial() == serial)
                     .map_or(Located::Outside, Located::Body);
             }
-            EntityTarget::Face(id) => (id.cage_uid(), |c: &Cage, e: &EntityTarget| match e {
-                EntityTarget::Face(id) => c.face(*id).is_some(),
-                _ => false,
-            }) as (u64, fn(&Cage, &EntityTarget) -> bool),
-            EntityTarget::Edge(id) => (id.cage_uid(), |c: &Cage, e: &EntityTarget| match e {
-                EntityTarget::Edge(id) => c.edge(*id).is_some(),
-                _ => false,
-            }),
-            EntityTarget::Vertex(id) => (id.cage_uid(), |c: &Cage, e: &EntityTarget| match e {
-                EntityTarget::Vertex(id) => c.vertex(*id).is_some(),
-                _ => false,
-            }),
-            EntityTarget::Grip(id) => (id.cage_uid(), |c: &Cage, e: &EntityTarget| match e {
-                EntityTarget::Grip(id) => c.grip(*id).is_some(),
-                _ => false,
-            }),
+            EntityTarget::Face(id) => id.cage_uid(),
+            EntityTarget::Edge(id) => id.cage_uid(),
+            EntityTarget::Vertex(id) => id.cage_uid(),
+            EntityTarget::Grip(id) => id.cage_uid(),
         };
-        match self.index_of_cage(uid) {
-            None => Located::Outside,
-            Some(index) if live(self.bodies[index].cage(), &entity.target) => Located::Body(index),
-            Some(_) => Located::Stale,
-        }
+        let Some(index) = self.index_of_cage(uid) else {
+            return Located::Outside;
+        };
+        let cage = self.bodies[index].cage();
+        let live = match entity.target {
+            EntityTarget::Face(id) => cage.face(id).is_some(),
+            EntityTarget::Edge(id) => cage.edge(id).is_some(),
+            EntityTarget::Vertex(id) => cage.vertex(id).is_some(),
+            EntityTarget::Grip(id) => cage.grip(id).is_some(),
+            EntityTarget::Body(_) | EntityTarget::Null => false,
+        };
+        if live { Located::Body(index) } else { Located::Stale }
     }
 
     /// Resolves a list of cage entities to one body (and one occurrence
@@ -1732,6 +1727,7 @@ impl EditFormInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cage::Cage;
     use crate::design::{BodiesContext, BodiesOwner, Design};
     use crate::symmetry::Symmetry;
     use crate::tsm::TsmSurface;
