@@ -93,13 +93,13 @@ done
 
 (
   cd "$source"
-  CPPFLAGS="$cppflags" LDFLAGS="$ldflags" PKG_CONFIG_PATH="$pkgconfig" \
+  # The build imports each extension module from its build folder, where the $ORIGIN run
+  # paths do not reach the prefix, and a system Tcl/Tk would be found instead: the prefix's
+  # own lib folder is named outright as well.
+  CPPFLAGS="$cppflags" LDFLAGS="$ldflags -Wl,-rpath,$prefix/lib" PKG_CONFIG_PATH="$pkgconfig" \
     ./configure --prefix="$prefix" --enable-shared --with-ensurepip=no \
     "${openssl[@]}" > "$work/configure.log" 2>&1
-  # The build imports each extension module from its build folder, where the run paths do
-  # not reach the prefix: point the loader at the Tcl/Tk just built.
-  LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-    make -j"$(nproc)" > "$work/make.log" 2>&1
+  make -j"$(nproc)" > "$work/make.log" 2>&1
   make install > "$work/install.log" 2>&1
 )
 
