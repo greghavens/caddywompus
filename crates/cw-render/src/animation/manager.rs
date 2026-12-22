@@ -181,6 +181,12 @@ impl AnimationManager {
         self.playback.is_some()
     }
 
+    pub(crate) fn animation_workspace_active(&self) -> bool {
+        self.playback
+            .as_ref()
+            .is_some_and(|p| p.is_animation_workspace_active())
+    }
+
     pub(crate) fn alloc_action(&mut self) -> ActionId {
         self.next_action += 1;
         ActionId(self.next_action)
@@ -1723,22 +1729,5 @@ pub(crate) mod tests {
         assert!(moves.contains(&ActionPayload::Move {
             translation: Vector3::new(-2.0, 0.0, 0.0)
         }));
-    }
-
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_publish_video_needs_no_animation_workspace() {
-        // U-ANI-3: with a user interface, publishing does not require the Animation
-        // workspace to be active.
-        // Open: the spec gives the headless failure but not whether an interactive session
-        // must be in the Animation workspace to publish.
-        let log = Rc::new(RefCell::new(UiLog::default()));
-        let mut m = AnimationManager::new();
-        m.set_playback_host(Some(Box::new(TestUi(log.clone()))));
-        assert!(!log.borrow().active);
-        let mut input = crate::animation::AnimationVideoInput::new();
-        input.set_file_name("clip");
-        input.set_local_folder("out");
-        assert!(m.publish_video(Some(&input)).is_ok());
     }
 }
