@@ -356,6 +356,40 @@ fn analytic_overlap(line: &LineRef, surface: &Surface) -> Option<(f64, f64)> {
     }
 }
 
+/// Hits of `line` on a ruled surface whose major radius is zero.
+///
+/// A cylinder (sine of the half-angle below the normal tolerance) is never met: its
+/// on-surface test divides by the zero major radius. A cone whose radius ratio is 0/0 (both
+/// radii zero) is met only by a line through its apex (the origin), at the apex: the line
+/// passes within the point tolerance of it, or the sine times its distance from the line is
+/// below the normal tolerance. The NaN ratio makes the line's direction NaN in the generator
+/// test, so a generator gives the same single point. Any other zero-major-radius cone gives
+/// nothing.
+fn degenerate_cone_apex_hit(line: &LineRef, surface: &Surface) -> PointHits {
+    let core = match surface {
+        Surface::Cone(c) => c.core(),
+        Surface::EllipticalCone(c) => c.core(),
+        _ => return PointHits::new(),
+    };
+    let resnor = cw_math::tolerance::kernel::resnor();
+    if core.b != 0.0 || core.sin_h.is_nan() || core.sin_h.abs() < resnor {
+        return PointHits::new();
+    }
+    let apex = core.frame.origin;
+    let len2 = line.dir.dot(line.dir);
+    let t = (apex - line.origin).dot(line.dir) / len2;
+    let dist = (line.origin + line.dir * t).distance_to(apex);
+    let through_apex = dist <= INTERSECTION_TOLERANCE || core.sin_h.abs() * dist < resnor;
+    if !through_apex {
+        return PointHits::new();
+    }
+    let mut out = PointHits::new();
+    if line.point_in_range(t).is_some() {
+        out.push(apex);
+    }
+    out
+}
+
 /// Points where `line` meets the (untrimmed) surface, in ascending line parameter.
 ///
 /// Each surface is solved in its own frame along the unit direction of the line, measured
@@ -367,7 +401,7 @@ fn analytic_overlap(line: &LineRef, surface: &Surface) -> Option<(f64, f64)> {
 /// only below starts 20000 cm before its high end.
 pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
     if surface.is_degenerate_ruled() {
-        return PointHits::new();
+        return degenerate_cone_apex_hit(line, surface);
     }
     if let Some((a, b)) = analytic_overlap(line, surface) {
         let (lo, hi) = (a.max(line.lo), b.min(line.hi));
