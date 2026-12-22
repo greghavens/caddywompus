@@ -2,7 +2,6 @@
 
 use cw_math::{EuclideanPoint, Matrix3, Matrix4, Point2, Point3, Vector2, Vector3};
 
-
 /// A homogeneous control point `(w·x, w·y, w·z, w)`. 2D points use `z = 0`.
 pub type Homogeneous = [f64; 4];
 
@@ -204,8 +203,6 @@ pub(crate) fn blend_pair(s: f64, t: f64, a: Homogeneous, b: Homogeneous) -> Homo
 pub(crate) fn scale(s: f64, a: Homogeneous) -> Homogeneous {
     [s * a[0], s * a[1], s * a[2], s * a[3]]
 }
-
-
 
 /// Homogeneous control points `(w·x, w·y, w·z, w)` of `points` with `weights` (all 1 when
 /// `None`). Each product is formed once in double precision and kept as it is: a product
