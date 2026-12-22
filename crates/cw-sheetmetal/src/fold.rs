@@ -57,6 +57,7 @@ use crate::overrides::{
     BendRadiusOverride, BendReliefOverride, OverrideHost, TwoBendCornerOverride,
 };
 use crate::rules::{RuleBinding, SheetMetalRule};
+use crate::parameters::ParameterStore;
 use crate::timeline::{
     BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, NameClass, Timeline, TimelineObject,
 };
@@ -733,7 +734,11 @@ struct FoldStep {
 }
 
 impl ComputeStep for FoldStep {
-    fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError> {
+    fn compute(
+        &self,
+        bodies: &mut BodySet,
+        parameters: &ParameterStore,
+    ) -> Result<(), SheetMetalError> {
         let state = match self.record.get().and_then(Weak::upgrade) {
             Some(record) => record.borrow().state.clone(),
             None => self.initial.clone(),
