@@ -162,6 +162,28 @@ fn sizes_of_family(family: usize) -> impl Iterator<Item = usize> {
     THREAD_FAMILY_SIZES[family].clone()
 }
 
+/// The size indices of a family in ascending UTF-16 code-unit order of the size
+/// string: the order a designation lookup walks the sizes in.
+fn sizes_in_lookup_order(family: usize) -> Vec<usize> {
+    let mut sizes: Vec<usize> = sizes_of_family(family).collect();
+    sizes.sort_by(|a, b| {
+        THREAD_SIZES[*a]
+            .0
+            .encode_utf16()
+            .cmp(THREAD_SIZES[*b].0.encode_utf16())
+    });
+    sizes
+}
+
+/// The size and designation of a family's live designation `name`: the sizes are
+/// walked in lookup order and the first exact, case-sensitive match wins.
+/// Obsolete designations are never loaded, so they never match.
+fn find_designation(family: usize, name: &str) -> Option<(usize, usize)> {
+    sizes_in_lookup_order(family)
+        .into_iter()
+        .find_map(|si| resolve_designation(si, name).map(|di| (si, di)))
+}
+
 /// Finds a size within a family (exact first, then case-insensitive).
 fn resolve_size(family: usize, name: &str) -> Option<usize> {
     let mut ci = None;
@@ -182,47 +204,13 @@ fn designations_of_size(size: usize) -> impl Iterator<Item = usize> {
     THREAD_SIZES[size].1.clone()
 }
 
-/// Finds a designation within a size (exact first, then case-insensitive).
+/// Finds a live designation within a size: exact and case-sensitive; obsolete
+/// designations are skipped.
 fn resolve_designation(size: usize, name: &str) -> Option<usize> {
-    let mut ci = None;
-    for di in designations_of_size(size) {
+    designations_of_size(size).find(|&di| {
         let d = &THREAD_DESIGNS[di];
-        if d.designation == name {
-            return Some(di);
-        }
-        if ci.is_none() && d.designation.eq_ignore_ascii_case(name) {
-            ci = Some(di);
-        }
-    }
-    ci
-}
-
-/// The effective pitch used to rank one size's designations: the raw
-/// `<Pitch>` value (family units), `2.54 / TPI` for per-inch designations,
-/// zero when neither is present — the shape of `ThreadInfo::thread_pitch`
-/// without the unit factor (the ranking stays within one family).
-fn effective_pitch(designation: usize) -> f64 {
-    let d = &THREAD_DESIGNS[designation];
-    match (d.pitch, d.tpi) {
-        (Some(pitch), _) => pitch,
-        (None, Some(tpi)) if tpi != 0.0 => 2.54 / tpi,
-        _ => 0.0,
-    }
-}
-
-/// The size's default designation when the input names a size instead of a
-/// designation: the coarse series — the largest effective pitch among the
-/// non-obsolete designations. The M6x1 / M10x1.5 defaults are inferred from
-/// the creation test and the M10 fixture, not settled by the spec
-/// (`UNCERTAIN.md` CF-32).
-fn coarse_designation(size: usize) -> Option<usize> {
-    designations_of_size(size)
-        .filter(|d| !THREAD_DESIGNS[*d].obsolete)
-        .max_by(|a, b| {
-            effective_pitch(*a)
-                .partial_cmp(&effective_pitch(*b))
-                .unwrap_or(core::cmp::Ordering::Equal)
-        })
+        !d.obsolete && d.designation == name
+    })
 }
 
 /// The entry indices of a designation (table order).
@@ -242,25 +230,14 @@ fn gender_bit(is_internal: bool) -> u8 {
     if is_internal { 1 } else { 2 }
 }
 
-/// The entry of a designation for a gender: exact class match first (the class
-/// string equals the entry's class), otherwise the first entry whose gender
-/// bit matches (the fallback the model registers as CF-36).
-fn resolve_entry(designation: usize, is_internal: bool, class: &str) -> Option<usize> {
+/// The entry of a designation for a gender. A straight thread's class must match
+/// a class of that gender exactly (case-sensitive); there is no fallback. A
+/// tapered thread ignores the class and takes the gender's entry.
+fn resolve_entry(designation: usize, is_internal: bool, class: &str, is_tapered: bool) -> Option<usize> {
     let bit = gender_bit(is_internal);
-    let mut first_gender: Option<usize> = None;
-    for ei in entries_of_designation(designation) {
-        if entry_gender(ei) != bit {
-            continue;
-        }
-        let e = &THREAD_ENTRIES[ei];
-        if e.class == class {
-            return Some(ei);
-        }
-        if first_gender.is_none() {
-            first_gender = Some(ei);
-        }
-    }
-    first_gender
+    entries_of_designation(designation)
+        .filter(|&ei| entry_gender(ei) == bit)
+        .find(|&ei| is_tapered || THREAD_ENTRIES[ei].class == class)
 }
 
 /// The `strToDoubleEx` size value (§14.2): split on spaces, each token a
@@ -375,11 +352,12 @@ pub struct ThreadInfo {
 }
 
 impl ThreadInfo {
-    /// Creates thread information (§14.1 `create`). A null type or designation
-    /// fails with code 3; a null class becomes the empty string (CF-31). The
-    /// lookup fails with code 3 when the family, size, designation or entry
-    /// cannot be resolved (the header "returns null" divergence is CF-29).
-    #[allow(clippy::too_many_arguments)]
+    /// Creates thread information (§14.1 `create`). The family name matches
+    /// case-insensitively; the sizes are walked in code-unit order of the size
+    /// string and the first size whose live designations contain the designation
+    /// exactly (case-sensitive) wins. A straight thread's class must match a class
+    /// of the gender exactly; a tapered thread ignores the class. An unknown family,
+    /// designation or class fails with code 3 (an empty string included).
     pub fn create(
         is_tapered: bool,
         is_internal: bool,
@@ -388,64 +366,64 @@ impl ThreadInfo {
         thread_class: &str,
         is_right_handed: bool,
     ) -> Result<Self, FeatureError> {
-        if thread_type.is_empty() {
-            return Err(FeatureError::NullArgument("threadType"));
-        }
-        if thread_designation.is_empty() {
-            return Err(FeatureError::NullArgument("threadDesignation"));
-        }
-        // Tapered infos ignore the class (§14.1: the class is only used for
-        // straight threads); the caller passes it through either way.
-        let class = if is_tapered { "" } else { thread_class };
-
-        let family = resolve_family(thread_type, is_tapered).ok_or_else(|| {
-            FeatureError::RequestFailedRuntime(format!("thread family not found: {thread_type}"))
-        })?;
-        // Designation-first resolution: walk the family's sizes in storage
-        // order and resolve the designation within each size; the first size
-        // that carries it wins. A designation is not a size name, so the
-        // size-first approach mis-resolves designations such as "M6x1".
-        let (size, designation) = match sizes_of_family(family)
-            .find_map(|si| resolve_designation(si, thread_designation).map(|di| (si, di)))
-        {
-            Some(pair) => pair,
-            // The input named a size instead of one of its designations:
-            // default to the coarse-series designation (CF-32).
-            None => {
-                let size = sizes_of_family(family)
-                    .find(|&si| THREAD_SIZES[si].0.eq_ignore_ascii_case(thread_designation))
-                    .ok_or_else(|| {
-                        FeatureError::RequestFailedRuntime(format!(
-                            "thread designation not found: {thread_designation}"
-                        ))
-                    })?;
-                let designation = coarse_designation(size).ok_or_else(|| {
-                    FeatureError::RequestFailedRuntime(format!(
-                        "thread designation not found: {thread_designation}"
-                    ))
-                })?;
-                (size, designation)
-            }
-        };
-        let entry = resolve_entry(designation, is_internal, class).ok_or_else(|| {
-            FeatureError::RequestFailedRuntime(format!("thread class not found: {thread_class}"))
-        })?;
-
-        Ok(Self {
-            resolved: Some(Resolved {
-                family,
-                size,
-                designation,
-                entry,
-            }),
-            thread_type: Some(thread_type.to_string()),
-            thread_designation: Some(thread_designation.to_string()),
-            thread_class: Some(THREAD_ENTRIES[entry].class.to_string()),
+        let mut info = Self {
+            resolved: None,
+            thread_type: None,
+            thread_designation: None,
+            thread_class: None,
             is_internal,
             is_right_handed,
             cosmetic_straight_readback: false,
             owner: None,
-        })
+        };
+        info.lookup(is_tapered, is_internal, thread_type, thread_designation, thread_class)?;
+        Ok(info)
+    }
+
+    /// Runs the table lookup into this info. An unknown family or designation
+    /// changes nothing; a designation whose class does not match has already
+    /// written the keys, the gender and the designation (so the pitch follows it)
+    /// while the diameters keep the previous entry's values.
+    fn lookup(
+        &mut self,
+        is_tapered: bool,
+        is_internal: bool,
+        thread_type: &str,
+        thread_designation: &str,
+        thread_class: &str,
+    ) -> Result<(), FeatureError> {
+        let family = resolve_family(thread_type, is_tapered).ok_or_else(|| {
+            FeatureError::RequestFailedRuntime(format!("thread family not found: {thread_type}"))
+        })?;
+        let (size, designation) = find_designation(family, thread_designation).ok_or_else(|| {
+            FeatureError::RequestFailedRuntime(format!(
+                "thread designation not found: {thread_designation}"
+            ))
+        })?;
+        self.thread_type = Some(thread_type.to_string());
+        self.thread_designation = Some(thread_designation.to_string());
+        self.thread_class = Some(thread_class.to_string());
+        self.is_internal = is_internal;
+        let found = resolve_entry(designation, is_internal, thread_class, is_tapered);
+        let class_missing = || {
+            FeatureError::RequestFailedRuntime(format!("thread class not found: {thread_class}"))
+        };
+        let entry = found
+            .or(self.resolved.map(|r| r.entry))
+            .ok_or_else(class_missing)?;
+        self.resolved = Some(Resolved {
+            family,
+            size,
+            designation,
+            entry,
+        });
+        if found.is_none() {
+            return Err(class_missing());
+        }
+        if is_tapered {
+            self.thread_class = Some(THREAD_ENTRIES[entry].class.to_string());
+        }
+        Ok(())
     }
 
     /// The resolved family name (`threadType`).
@@ -862,8 +840,7 @@ impl ThreadDataQuery {
         let family = resolve_family(thread_type, self.is_tapered).ok_or_else(|| {
             FeatureError::RequestFailedRuntime(format!("thread family not found: {thread_type}"))
         })?;
-        let designation = sizes_of_family(family)
-            .find_map(|si| resolve_designation(si, thread_designation))
+        let (_, designation) = find_designation(family, thread_designation)
             .ok_or_else(|| {
                 FeatureError::RequestFailedRuntime(format!(
                     "thread designation not found: {thread_designation}"
@@ -1424,27 +1401,13 @@ pub struct ThreadFeatureInput {
 
 impl ThreadFeatureInput {
     /// A fresh input (§14.3 `createInput(faces, threadInfo)`): faces set, info
-    /// required, defaults as above. A null or invalid face argument fails with
-    /// code 3; the collection must be uniform (all hole faces or all cylinder
-    /// faces, never a mix). An empty face list fails with code 3 (the empty
-    /// behaviour is CF-35). `createInput` sets ONLY faces and threadInfo.
+    /// required, defaults as above. The constructor checks only that a face
+    /// argument is present (code 3); the face geometry (cylindrical, inside or
+    /// outside sense against the thread gender, axial length) is checked when
+    /// the feature is added. `createInput` sets ONLY faces and threadInfo.
     pub fn new(faces: Vec<ThreadFace>, thread_info: ThreadInfo) -> Result<Self, FeatureError> {
         if faces.is_empty() {
             return Err(FeatureError::NullArgument("faces"));
-        }
-        for face in &faces {
-            if !face.is_cylindrical() {
-                return Err(FeatureError::InvalidArgument("face"));
-            }
-        }
-        // A collection must be uniform: all hole faces (inside sense) or all
-        // cylinder faces (outside sense), never a mix (§14.3). The internal-
-        // versus-external mismatch is caught at add, not here.
-        let sense = faces[0].outside_sense();
-        if !faces.iter().all(|f| f.outside_sense() == sense) {
-            return Err(FeatureError::InvalidArgument(
-                "face collection must not mix hole and cylinder faces",
-            ));
         }
         Ok(Self {
             faces,
