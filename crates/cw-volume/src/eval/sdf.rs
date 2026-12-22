@@ -122,8 +122,7 @@ impl TorusSdf {
 /// `PlaneSDF`: defaults `origin` (0, 0, 0), `normal` (0, 0, 1).
 ///
 /// The evaluation formula is settled (UNCERTAIN register item 15): the original evaluator is a
-/// plain dot product `dot(p − origin, normal)` with no normalization (function address
-/// recorded in the registry). The crate
+/// plain dot product `dot(p − origin, normal)` with no normalization. The crate
 /// normalizes, `dot(p − origin, normal/|normal|)`, so it matches the original only for unit
 /// normals. A zero-length normal is not refused by the crate; the division yields NaN (the
 /// original returns 0).
@@ -383,8 +382,7 @@ mod tests {
     #[test]
     fn uncertain_plane_sdf() {
         // UNCERTAIN register item 15 (resolved 2026-12-21): the original evaluator is a plain
-        // dot product dot(p − origin, normal) with no normalization (function address
-        // recorded in the registry). The crate
+        // dot product dot(p − origin, normal) with no normalization. The crate
         // normalizes, so the two agree for unit normals and diverge otherwise.
         let p = PlaneSdf::default();
         assert_eq!(p.evaluate(Point3D::new(1.0, 2.0, 3.0)), 3.0);
