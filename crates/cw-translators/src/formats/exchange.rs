@@ -18,7 +18,7 @@ use cw_geom::{Curve3D, Plane, Surface};
 use cw_math::eval::CurveEvaluator;
 use cw_math::{BoundingBox3, Point3, Vector3};
 use cw_nurbs::{NurbsSurface, NurbsSurfaceProperties};
-use cw_topology::{EdgeId, Topology, VertexId};
+use cw_topology::{EdgeId, FaceId, Topology, VertexId};
 
 use crate::error::{Result, TranslatorError};
 
@@ -202,6 +202,23 @@ pub fn from_body(body: &BRepBody) -> Result<XBody> {
         x.lumps.push(shells);
     }
     Ok(x)
+}
+
+/// The faces of a body in the exchange walk order (lumps, their shells, their faces):
+/// the order of the faces [`from_body`] produces and of the faces [`to_body`] creates.
+#[must_use]
+pub fn face_walk(body: &BRepBody) -> Vec<FaceId> {
+    let topo = body.topology();
+    let Some(b) = topo.body(body.body_id()) else {
+        return Vec::new();
+    };
+    b.lumps
+        .iter()
+        .filter_map(|&l| topo.lump(l))
+        .flat_map(|l| l.shells.iter())
+        .filter_map(|&s| topo.shell(s))
+        .flat_map(|s| s.faces.iter().copied())
+        .collect()
 }
 
 /// Builds a kernel body from the exchange form, straight into a topology (the builder
@@ -858,6 +875,26 @@ mod tests {
                 }
             }
             let back = to_body(&x).unwrap();
+            // The walk order is the exchange face order in both directions.
+            let xs: Vec<&Surface> = x
+                .lumps
+                .iter()
+                .flatten()
+                .flat_map(|s| &s.faces)
+                .map(|f| &f.surface)
+                .collect();
+            for (body, same_sense_only) in [(b, true), (&back, false)] {
+                let walk = face_walk(body);
+                assert_eq!(walk.len(), xs.len());
+                for (fid, s) in walk.iter().zip(&xs) {
+                    let fs = &body.topology().face(*fid).unwrap().surface;
+                    if same_sense_only {
+                        assert_eq!(fs, *s);
+                    } else {
+                        assert!(std::mem::discriminant(fs) == std::mem::discriminant(*s));
+                    }
+                }
+            }
             let (v0, v1) = (volume(b), volume(&back));
             // Equal up to faceting (the loops may start at another vertex).
             assert!((v0 - v1).abs() < 1e-3 * v0.abs(), "{v0} {v1}");
