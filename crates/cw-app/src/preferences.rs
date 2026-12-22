@@ -584,6 +584,15 @@ impl GraphicsPreferences {
         }
     }
 
+    /// Changes the canvas effects from the Effects menu: the settings in effect become the
+    /// custom profile with `effects`, and the preset becomes Custom.
+    pub fn choose_effects(&mut self, effects: CanvasEffects) {
+        let mut s = self.settings();
+        s.effects = effects;
+        self.custom = s;
+        self.preset = GraphicsPreset::Custom;
+    }
+
     /// `selectionDisplayStyle`.
     ///
     /// # Errors
@@ -1612,6 +1621,12 @@ mod tests {
         assert_eq!(g.settings().hidden_edge_dimming, 20);
         assert_eq!(g.settings().minimum_frames_per_second, 35.0);
         assert!(!g.settings().effects.object_shadow);
+        assert!(g.set_graphics_preset(1).unwrap());
+        let mut e = g.settings().effects;
+        e.ground_reflection = true;
+        g.choose_effects(e);
+        assert_eq!(g.graphics_preset(), GraphicsPreset::Custom);
+        assert!(g.settings().effects.ground_reflection && g.settings().effects.object_shadow);
     }
 
     #[test]
