@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use common::feature;
 use cw_design::health::ComputeStatus;
-use cw_design::recompute::{DEP_GEOMETRY, supported_dependencies};
+use cw_design::recompute::{DEP_INPUT, supported_dependencies};
 use cw_design::{
     ComputeInput, ComputeOutput, DefaultComputer, Design, EntryKey, FeatureComputer, HealthState,
 };
@@ -51,7 +51,7 @@ fn dependency_bits_outside_the_propagation_mask_do_not_propagate() {
     assert_eq!(count(&d, b), nb);
     // The same pair with the default bit propagates.
     let c = feature(&mut d, FeatureClass::Fillet, &[]);
-    d.add_dependency_with_bits(a, c, DEP_GEOMETRY).unwrap();
+    d.add_dependency_with_bits(a, c, DEP_INPUT).unwrap();
     let nc = count(&d, c);
     d.set_parameter_expression(d1, "12").unwrap();
     assert_eq!(count(&d, c), nc + 1);
@@ -179,6 +179,7 @@ fn the_default_compute_reports_bodies_by_class_and_held_bodies() {
         component: &component,
         feature: None,
         held_bodies: 0,
+        lost_references: &[],
     };
     let bodies = |class| {
         DefaultComputer
