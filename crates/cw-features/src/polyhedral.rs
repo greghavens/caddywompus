@@ -149,7 +149,7 @@ pub(crate) fn newell(points: &[Point3]) -> Vector3 {
     for i in 0..m {
         let a = points[i];
         let b = points[(i + 1) % m];
-        n = n + Vector3::new(
+        n += Vector3::new(
             (a.y - b.y) * (a.z + b.z),
             (a.z - b.z) * (a.x + b.x),
             (a.x - b.x) * (a.y + b.y),
@@ -179,7 +179,7 @@ pub(crate) fn polygon_centroid(points: &[Point3]) -> Option<Point3> {
         let a = points[i] - origin;
         let b = points[i + 1] - origin;
         let area = 0.5 * a.cross(b).dot(normal);
-        weighted = weighted + (a + b) * (area / 3.0);
+        weighted += (a + b) * (area / 3.0);
         total += area;
     }
     if total.abs() <= f64::EPSILON {
@@ -283,6 +283,7 @@ pub(crate) fn signed_volume(topo: &Topology) -> Result<f64, FeatureError> {
 ///
 /// # Errors
 /// Code 2 when a face is not planar with straight edges.
+#[cfg(test)]
 pub(crate) fn sheet_area(topo: &Topology) -> Result<f64, FeatureError> {
     let mut total = 0.0;
     for index in 0..topo.parts().faces.len() {
@@ -303,6 +304,9 @@ pub(crate) fn sheet_area(topo: &Topology) -> Result<f64, FeatureError> {
     Ok(total)
 }
 
+/// A face with its loops (outer first, then holes).
+pub(crate) type FaceLoops = (FaceId, Vec<Vec<Point3>>);
+
 /// The outward-oriented loops of every face of a closed planar body, with the
 /// face id: the loops are flipped when the body's own convention is inward
 /// (negative signed volume).
@@ -313,7 +317,7 @@ pub(crate) fn sheet_area(topo: &Topology) -> Result<f64, FeatureError> {
 pub(crate) fn outward_faces(
     topo: &Topology,
     body: BodyId,
-) -> Result<Vec<(FaceId, Vec<Vec<Point3>>)>, FeatureError> {
+) -> Result<Vec<FaceLoops>, FeatureError> {
     let volume = signed_volume(topo)?;
     if volume.abs() <= POINT_TOL {
         return Err(FeatureError::InternalValidation(
@@ -425,7 +429,7 @@ fn sort_ccw(points: &[Point3], normal: Vector3) -> Vec<Point3> {
     let count = points.len() as f64;
     let mut sum = Vector3::new(0.0, 0.0, 0.0);
     for p in points {
-        sum = sum + p.as_vector();
+        sum += p.as_vector();
     }
     let center = Point3::new(sum.x / count, sum.y / count, sum.z / count);
     let u = normal.arbitrary_perpendicular().normalized();
@@ -755,6 +759,7 @@ pub(crate) fn build_topology(shells: &[ShellSpec]) -> Result<Topology, FeatureEr
 }
 
 /// The convex faces as outward [`PlanarFace`]s.
+#[cfg(test)]
 pub(crate) fn convex_planar_faces(faces: &[ConvexFace], planes: &[HalfSpace]) -> Vec<PlanarFace> {
     faces
         .iter()
