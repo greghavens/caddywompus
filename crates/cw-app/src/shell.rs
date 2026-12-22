@@ -217,6 +217,8 @@ pub struct Shell {
     pub(crate) transition: Option<(Camera, Camera, Option<f64>)>,
     /// The marking menu shows the sketch ring.
     pub(crate) marking_sketch: bool,
+    /// The Preferences dialog while open.
+    pub(crate) prefs: Option<crate::prefs_dialog::PrefsDialog>,
     /// The window context while a frame is drawn.
     pub(crate) ctx: Option<egui::Context>,
 }
@@ -275,6 +277,7 @@ impl Shell {
             transition: None,
             marking_sketch: false,
             ctx: None,
+            prefs: None,
         }
     }
 
@@ -550,142 +553,6 @@ impl Shell {
         }
     }
 
-    fn preferences_window(&mut self, ctx: &egui::Context) {
-        if !self.show_preferences {
-            return;
-        }
-        let mut open = true;
-        let mut changed = false;
-        egui::Window::new("Preferences")
-            .open(&mut open)
-            .resizable(true)
-            .show(ctx, |ui| {
-                let p = &mut self.app.preferences;
-                ui.heading("General");
-                let mut orient = p.general.default_modeling_orientation();
-                ui.horizontal(|ui| {
-                    ui.label("Default modeling orientation");
-                    changed |= ui.radio_value(&mut orient, 0, "Y up").changed();
-                    changed |= ui.radio_value(&mut orient, 1, "Z up").changed();
-                });
-                let _ = p.general.set_default_modeling_orientation(orient);
-                let mut orbit = p.general.default_orbit();
-                ui.horizontal(|ui| {
-                    ui.label("Default orbit");
-                    changed |= ui.radio_value(&mut orbit, 0, "Constrained").changed();
-                    changed |= ui.radio_value(&mut orbit, 1, "Free").changed();
-                });
-                let _ = p.general.set_default_orbit(orbit);
-                changed |= ui
-                    .checkbox(
-                        &mut p.general.is_zoom_direction_reversed,
-                        "Reverse zoom direction",
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut p.general.is_touchpad_used_for_gestures,
-                        "Use touchpad gestures for navigation",
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(&mut p.general.are_tooltips_shown, "Show tooltips")
-                    .changed();
-                let mut theme = p.general.user_interface_theme();
-                ui.horizontal(|ui| {
-                    ui.label("Theme");
-                    changed |= ui.radio_value(&mut theme, 1, "Light gray").changed();
-                    changed |= ui.radio_value(&mut theme, 2, "Dark blue").changed();
-                    changed |= ui
-                        .radio_value(&mut theme, 4, "Follow the desktop")
-                        .changed();
-                });
-                let _ = p.general.set_user_interface_theme(theme);
-                ui.separator();
-                ui.heading("Auto-save and recovery");
-                changed |= ui
-                    .checkbox(
-                        &mut p.general.is_automatic_versioning_enabled,
-                        "Automatic versioning",
-                    )
-                    .changed();
-                let mut minutes = p.general.automate_versioning_time_interval();
-                changed |= ui
-                    .add(
-                        egui::Slider::new(&mut minutes, 15..=120)
-                            .step_by(5.0)
-                            .text("minutes between versions"),
-                    )
-                    .changed();
-                let _ = p.general.set_automate_versioning_time_interval(minutes);
-                let mut backup = p.general.automatic_recovery_backup_interval();
-                changed |= ui
-                    .add(
-                        egui::Slider::new(&mut backup, 5..=120)
-                            .text("minutes between recovery backups"),
-                    )
-                    .changed();
-                let _ = p.general.set_automatic_recovery_backup_interval(backup);
-                ui.separator();
-                ui.heading("Units and values");
-                let mut prec = p.units.general_precision();
-                changed |= ui
-                    .add(egui::Slider::new(&mut prec, 0..=9).text("general precision"))
-                    .changed();
-                let _ = p.units.set_general_precision(prec);
-                let mut ang = p.units.angular_precision();
-                changed |= ui
-                    .add(egui::Slider::new(&mut ang, 0..=9).text("angular precision"))
-                    .changed();
-                let _ = p.units.set_angular_precision(ang);
-                changed |= ui
-                    .checkbox(
-                        &mut p.units.is_period_decimal_point,
-                        "Period as decimal point",
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut p.units.are_trailing_zeros_hidden,
-                        "Hide trailing zeros",
-                    )
-                    .changed();
-                ui.separator();
-                ui.heading("Graphics");
-                let mut preset = p.graphics.graphics_preset() as i32;
-                ui.horizontal(|ui| {
-                    changed |= ui.radio_value(&mut preset, 0, "Performance").changed();
-                    changed |= ui.radio_value(&mut preset, 1, "Quality").changed();
-                    changed |= ui.radio_value(&mut preset, 2, "Custom").changed();
-                });
-                let _ = p.graphics.set_graphics_preset(preset);
-                ui.separator();
-                ui.heading("Design");
-                let mut direct = p.design.default_design_type
-                    == cw_design::preferences::DefaultDesignTypeOption::Direct;
-                if ui
-                    .checkbox(&mut direct, "New designs are direct (no timeline)")
-                    .changed()
-                {
-                    changed = true;
-                    p.design.default_design_type = if direct {
-                        cw_design::preferences::DefaultDesignTypeOption::Direct
-                    } else {
-                        cw_design::preferences::DefaultDesignTypeOption::Parametric
-                    };
-                }
-            });
-        if changed {
-            self.app.apply_preferences();
-        }
-        if !open {
-            self.show_preferences = false;
-            if let Err(e) = self.app.store_user_files() {
-                self.status = format!("Preferences were not saved: {e}");
-            }
-        }
-    }
-
     fn handle_close_request(&mut self, ctx: &egui::Context) {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
@@ -802,11 +669,12 @@ impl Shell {
             .frame(no_frame)
             .show_separator_line(false)
             .show(ui, |ui| self.command_toolbar(ui));
-        let timeline = self
-            .app
-            .documents
-            .active()
-            .is_some_and(|d| d.design().design_type() != cw_design::DesignType::Direct);
+        let timeline = self.chrome.timeline_window
+            && self
+                .app
+                .documents
+                .active()
+                .is_some_and(|d| d.design().design_type() != cw_design::DesignType::Direct);
         if timeline {
             egui::Panel::bottom("timeline")
                 .exact_size(size::TIMELINE + size::TIMELINE_GAP)
