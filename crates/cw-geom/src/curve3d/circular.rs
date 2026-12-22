@@ -100,7 +100,10 @@ impl Circle3D {
     }
 
     /// Creates the circle through three points; the normal is `(p2 − p1) × (p3 − p1)`,
-    /// normalised, so the points run counter-clockwise about it.
+    /// normalised, so the points run counter-clockwise about it. The reference direction is
+    /// the arbitrary perpendicular of the computed unit normal — normalisation precedes the
+    /// rule, so unlike the centre-and-normal constructor the raw components cannot reach it
+    /// (see [`three_point_circle3d_reference`](crate::conventions::three_point_circle3d_reference)).
     ///
     /// # Errors
     /// [`GeomError::CollinearPoints`] when two points coincide or the three are collinear.

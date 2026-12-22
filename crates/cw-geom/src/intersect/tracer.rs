@@ -708,10 +708,11 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
     // Refine: for every span whose fitted midpoint measures further than the refinement
     // target from the section under `measure` (the projection distance onto the section
     // where it converges, the larger of the plane and surface distances otherwise), insert
-    // the section point nearest the span's parameter midpoint and re-fit. The projection is
-    // seeded inside the span's parameter region (unwrapped across
-    // periodic seams), so it converges to the section point of this span and cannot jump to
-    // another part of the loop the way projecting the spatial curve midpoint can.
+    // the section point nearest the span's fitted midpoint — the evaluated point the error
+    // was measured at — and re-fit. The projection is seeded at the span's parameter
+    // midpoint, inside the span's parameter region (unwrapped across periodic seams), so it
+    // converges to the section point of this span and cannot jump to another part of the
+    // loop the way projecting the spatial curve midpoint can from a seed outside it.
     let period_u = surface.period_u();
     let period_v = surface.period_v();
     for _round in 0..MAX_REFINE_ROUNDS {
@@ -758,9 +759,11 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
                 }
                 let mid = Point2::new(uvs[si].x + 0.5 * du, uvs[si].y + 0.5 * dv);
                 // Project the fitted curve's midpoint `p` — the point where the error was just
-                // measured — onto the true section, seeded at the parameter midpoint. Projecting
-                // `S(mid)` instead places the seed at the surface point over the parameter chord,
-                // which leaves the true section on curved spans and never closes large gaps.
+                // measured — onto the true section, seeded at the parameter midpoint `mid`. When
+                // that projection fails, fall back to the surface point at the seed, `S(mid)`,
+                // projected from the same seed: `p` is the target that carries the measured
+                // error, while on curved spans `S(mid)` deviates from the fitted curve and its
+                // projection does not close the gap at `p`.
                 if let Some((_, quv)) = project_onto_section(surface, origin, normal, p, mid) {
                     insertions.push((li, si, quv));
                 } else if let Ok(target) = surface.evaluate(mid, 0)

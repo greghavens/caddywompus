@@ -60,12 +60,16 @@ needed and remove the `#[ignore]`.
     angle 0 and end angle equal to the sweep, with the normal `(p2 − p1) × (p3 − p1)`. Where:
     `three_point_arc2d_angles`, `three_point_arc3d_reference`. Test: `three_point_arc_frames`.
 13. **Circle parameter origin**: a 3D circle starts at the arbitrary perpendicular of its
-    normal **as given** — cw-geom applies the rule to the raw components and normalises the
-    result, not the other way round — also when built from three points. A normal given
-    with a large enough length can therefore land in a different rule branch than its unit
-    direction: `(0.02, 0, 2)` gives `+Y`, while the
-    unit direction gives about `+X`. Where: `circle_reference_direction`,
-    `three_point_circle3d_reference`. Test: `circle_parameter_origin`.
+    normal, with the input form per constructor. The centre-and-normal constructor passes
+    the supplied components **as given** — cw-geom applies the rule to the raw components
+    and normalises the result, not the other way round — so a normal given with a large
+    enough length can land in a different rule branch than its unit direction: `(0.02, 0, 2)`
+    gives `+Y`, while the unit direction gives about `+X`. The three-point constructor
+    computes the unit normal first (the unit direction of `(p2 − p1) × (p3 − p1)`) and the
+    rule then sees that unit normal, so normalisation precedes the rule and can change the
+    selected branch relative to the raw cross product, which never reaches the rule. Where:
+    `circle_reference_direction`, `three_point_circle3d_reference`. Test:
+    `circle_parameter_origin`.
 14. **`Line3D.asInfiniteLine` keeps the direction unnormalised** (`end − start`). Confirmed by
     the public call path (call-path evidence: registry §14 L7): the parameter-1 endpoint — the
     point at parameter 1 is the segment's end point — and the unnormalised direction are the

@@ -164,8 +164,12 @@ fn plane_cylinder(plane: &Plane, n: Vector3, surface: &Surface, core: &RuledCore
     let nz = n.dot(f.z);
     let o = plane.origin();
     if n.is_perpendicular_to_with(f.z, Tolerance::GLOBAL) {
-        // Plane parallel to the axis: lines along the axis through the points where the trace
-        // of the plane in the cross-section through the origin meets the cross-section.
+        // Plane parallel to the axis (within the global tolerance): lines along the axis
+        // through the points where the trace of the plane in the cross-section through the
+        // origin meets the cross-section. The parallelism is tolerance-classified, so the
+        // axis need not be exactly perpendicular to the plane normal: the returned lines
+        // run along the axis and can leave the plane, their distance from it growing along
+        // the line.
         let nl = Vector3::new(n.dot(f.x), n.dot(f.y), 0.0);
         let h = n.dot(f.origin - o);
         let nn = nl.length_squared();
@@ -233,7 +237,8 @@ fn plane_cone(plane: &Plane, n: Vector3, core: &RuledCore) -> Result<SurfaceHits
     let phi = beta.atan2(alpha);
     let rel = CONE_RELATIVE_TOLERANCE * r.max(gamma.abs());
     if d.abs() <= TOL {
-        // Through the apex: the generators in the plane.
+        // Through the apex (within the tolerance): the generators in the plane — the
+        // condition is tolerance-classified, so the returned lines can leave the plane.
         if r <= rel || gamma.abs() > r + rel {
             out.push(SurfaceIntersection::Point(apex_world));
         } else if (gamma.abs() - r).abs() <= rel {
@@ -471,9 +476,13 @@ impl Plane {
     ///   are traced as closed cubic NURBS curves.
     /// - NURBS surface: traced as cubic NURBS curves, as for a torus.
     ///
-    /// The closed-form result curves lie in this plane and use its normal; the traced
-    /// branches (oblique torus and NURBS-surface sections) are accepted under the sampled
-    /// fit tolerance (UNCERTAIN item 39) rather than lying in the plane exactly.
+    /// The closed-form circles and ellipses lie in this plane and use its normal; the
+    /// tolerance-classified lines (the cylinder's axis-parallel branch and the cone's
+    /// through-apex branch) can leave the plane — the parallelism or through-apex condition
+    /// holds only within the tolerance — their distance from the plane growing along the
+    /// line; the traced branches (oblique torus and NURBS-surface sections) are accepted
+    /// under the sampled fit tolerance (UNCERTAIN item 39) rather than lying in the plane
+    /// exactly.
     ///
     /// # Errors
     /// As listed.
