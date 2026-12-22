@@ -1369,7 +1369,7 @@ mod tests {
         let err = s
             .set_dimension_value(horizontal.id(), 4.0)
             .expect_err("conflict");
-        assert_eq!(err, SketchError::InvalidGeometry("constraint_conflict"));
+        assert_eq!(err, SketchError::InvalidGeometry("dimension_conflict"));
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
         assert_eq!(point_at(&s, b), Point3::new(3.0, 4.0, 0.0));
         assert_eq!(dimension_of(&s, horizontal.id()).value(), 3.0);
