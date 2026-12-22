@@ -463,7 +463,8 @@ and each has a test in `tests/uncertain.rs` marked
     sentinel routing, the expected-unit resolver and the default-length-unit lookup — is
     recorded in the private registry). Addresses and member spellings: registry §9. The exact
     strings the pin's assertions read back are not decoded from the parse tree, so the pin
-    stays a differential target. Remaining open differential checks: the reported open
+    stays a differential target. Remaining open differential checks: the empty-units
+    document-length route is traced only for the traced creation case; the reported open
     question is which case the public string call reaches (empty-units creation with a string
     value); the public call's numeric value and stored expression are open differential
     checks, not a demonstrated divergence — the pin's unitless-number assertion is a

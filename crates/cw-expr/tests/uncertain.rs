@@ -275,7 +275,7 @@ fn standardized_layout() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: an empty units string is routed through a default-distance sentinel that resolves to the active document's default length unit via the units manager's default-length-unit lookup (the full creation sequence — the value-input standardizer entry, the sentinel routing, the expected-unit resolver and the default-length-unit lookup — is recorded at registry r2 item 31), so the expected unit is a real unit and the fit check applies; which case the public string call reaches, and the public call's numeric value and stored expression, are open differential checks — not a demonstrated divergence"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: in the traced creation case, an empty units string is routed through a default-distance sentinel that resolves to the active document's default length unit via the units manager's default-length-unit lookup (the full creation sequence — the value-input standardizer entry, the sentinel routing, the expected-unit resolver and the default-length-unit lookup — is recorded in the private registry), so in that case the expected unit is a real unit and the fit check applies; which case the public string call reaches, and the public call's numeric value and stored expression, are open differential checks — not a demonstrated divergence"]
 fn parameter_bare_number_unit() {
     // A parameter-table add with ("a", "5", "in") in a mm document: 5 in here (12.7 cm),
     // stored as "5 in"; then a.expression = "5": 5 mm. An add with ("n", "5", ""): a
