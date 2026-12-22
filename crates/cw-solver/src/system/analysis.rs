@@ -28,9 +28,7 @@
 //! ten probes (fewer above 200 bodies: one less per 50 bodies). The analysis never changes
 //! a pose or a status.
 
-use super::{
-    BodyPair, ConstraintStatus, ConstraintSystem, JournalArg, Local, SolverError,
-};
+use super::{BodyPair, ConstraintStatus, ConstraintSystem, JournalArg, Local, SolverError};
 use crate::constraints::Constraint2D;
 use crate::rigid::{DofMode, RigidBody};
 
@@ -199,9 +197,8 @@ impl ConstraintSystem {
         applied: &mut Vec<(usize, usize)>,
     ) {
         let lin = self.tol.linear_tolerance();
-        let known = |rot: &[usize], trans: &[usize], i: usize| {
-            held[i] || (rot[i] == 0 && trans[i] == 0)
-        };
+        let known =
+            |rot: &[usize], trans: &[usize], i: usize| held[i] || (rot[i] == 0 && trans[i] == 0);
         let mut changed = true;
         while changed {
             changed = false;
@@ -391,7 +388,10 @@ fn determined(b: &RigidBody, rot: usize, trans: usize) -> bool {
     if b.dof_mode.contains(DofMode::NOT_PAIR_PLACED) {
         return false;
     }
-    if b.dof_mode.contains(DofMode::DETERMINED_WHEN_TRANSLATION_FIXED) && trans == 0 {
+    if b.dof_mode
+        .contains(DofMode::DETERMINED_WHEN_TRANSLATION_FIXED)
+        && trans == 0
+    {
         return true;
     }
     rot == 0 && trans == 0
@@ -440,7 +440,11 @@ fn remove_freedoms(
             local1,
             local2,
         } => {
-            let at = if geom.body_a == Some(u) { local1 } else { local2 };
+            let at = if geom.body_a == Some(u) {
+                local1
+            } else {
+                local2
+            };
             pin(rot, trans, (at.x, at.y));
         }
         Constraint2D::PointOnLine { .. } => slide(rot, trans),
@@ -452,7 +456,11 @@ fn remove_freedoms(
             signed,
             ..
         } => {
-            let at = if geom.body_a == Some(u) { local1 } else { local2 };
+            let at = if geom.body_a == Some(u) {
+                local1
+            } else {
+                local2
+            };
             let at_pin = *trans == 0
                 && pinned_before.is_some_and(|(px, py)| (px - at.x).hypot(py - at.y) < lin);
             if !*signed && value.abs() < lin {
