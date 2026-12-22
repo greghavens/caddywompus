@@ -1045,24 +1045,24 @@ mod tests {
     /// smooth-minimum, function, operator and referenced-geometry nodes. Settled
     /// (2026-12-21) for four families, all diverging from the crate's
     /// reference maths: Perlin is gradient noise (normalised sin-hash gradients,
-    /// cubic fade 3t^2-2t^3, cell = stride·2^−i, octave
+    /// cubic fade 3t^2-2t^3, the cell and corner construction recorded in the registry, octave
     /// weight (2·persistence)^i; defaults stride 0.5,
     /// persistence 0.35) where the crate runs value noise with a quintic fade, weight
     /// persistence^d and defaults stride 1, persistence 0.5; Voronoi gathers jittered
-    /// feature points from the cell neighbourhood (the neighbourhood scan and its extent
+    /// feature points from the cell neighbourhood (the neighbourhood scan
     /// recorded in the registry) and returns raw n-th-closest distances (FNumber =
     /// selection index over the cell neighbourhood, the selection and square-root order
     /// recorded in the registry; Manhattan = L1 without sqrt, weight (2p)^i;
     /// persistence default 0.35) where the crate maps distances onto
     /// [-1, 1] and reads FNumber as features per axis; SmoothMinimum's selected body
-    /// follows the `type` property (the six-body dispatch recorded in the registry; a
+    /// follows the `type` property (the body selection recorded in the registry; a
     /// non-matching string falls back to the first entry) and implements `maximum` as a
     /// sign flip (sign·f(sign·a, sign·b, tol); tolerance
     /// default 0.05) where the crate ignores the kind and
     /// clamps at `maximum`; SineWave is amplitude·sin(2π·(dot(direction, p) −
     /// shift)/wavelength) with the direction used raw and `cosine` never consumed on
     /// the evaluate path (a zero wavelength or zero-length direction
-    /// evaluates to nothing via a validity gate) where the crate normalises, applies
+    /// evaluates to nothing — the validity gate recorded in the registry) where the crate normalises, applies
     /// +shift and switches to cos — the pin's values use unit directions and shift 0,
     /// so they hold under both conventions. Open: the six smooth-min bodies (located,
     /// not transcribed), SphereUVW, TransformCoords (the companion

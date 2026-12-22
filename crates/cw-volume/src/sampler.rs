@@ -88,7 +88,7 @@ const POINT_BUDGET: u64 = 1 << 24;
 
 /// The grid count from an `extent / elementSize` quotient: truncated toward zero; a NaN or
 /// overflowing quotient becomes an enormous count (the conversion recorded in the registry), which
-/// fails the allocation (the guard path recorded in the registry).
+/// fails the allocation (the path recorded in the registry).
 fn count_of(quotient: f64) -> u64 {
     if quotient.is_nan() {
         u64::MAX
@@ -806,7 +806,7 @@ mod tests {
     fn uncertain_nan_element_size() {
         // UNCERTAIN item 12 (U-64b): a NaN element size is not refused by the `≤ 0` check
         // (`NaN <= 0` is false); the fill ends in an escaping allocation exception that
-        // `setBoundingBoxSampling` does not catch (the guard-to-allocation path
+        // `setBoundingBoxSampling` does not catch (the path
         // recorded in the registry). The crate's code-2
         // allocation failure is a local model (POINT_BUDGET); what code the host logs for
         // the escaping allocation exception (its bridge model suggests 1, UnexpectedError)
@@ -936,9 +936,9 @@ mod tests {
         // `isPerpendicularTo` test and its code 100 propagates out of
         // `setPlaneSampling` unwrapped — the call site (`isPerpendicularTo`,
         // core layer) has no try/catch. The host runs the axis
-        // normalisation (the copy + normalization path recorded in the registry),
+        // normalisation (recorded in the registry),
         // so a zero-length copy stays zero-length; the guards pass a
-        // zero-length axis (the null/proxy-state guard branching recorded in the registry), so the test
+        // zero-length axis (the guard branching recorded in the registry), so the test
         // runs on the zero vector. The host's code-3 non-orthogonal-axis branch is only reached for
         // non-zero non-perpendicular axes. Isolated in `sampler::set_plane_sampling`.
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
@@ -1096,8 +1096,7 @@ mod tests {
         // The original's `evaluateLevelSet` does not inline the formula:
         // it evaluates the volume's boundary field per point (recorded in the
         // registry). The formula is built only by
-        // the export path and its builder chain (the builder and the emitted
-        // formula fragments recorded in the registry). The crate's hard-coded formula is a
+        // the export path (the builder recorded in the registry). The crate's hard-coded formula is a
         // reimplementation-level equivalence assumption; whether the boundary field
         // evaluates to the same values
         // is kernel-level and untraced. See UNCERTAIN item 7.

@@ -427,7 +427,7 @@ impl GeometryProperty {
     }
 
     /// The `customSDFCallbackID` setter: a null string is an error (code 3). The id is
-    /// resolved through the reference store (the entry-creation timing recorded in the
+    /// resolved through the reference store (recorded in the
     /// registry), so an id may be set before its handler is registered.
     pub fn set_custom_sdf_callback_id(
         &mut self,
@@ -1076,14 +1076,14 @@ mod tests {
     /// evaluator (the struct name recorded in the registry); other callers exist (the
     /// caller set and call-site locators recorded in the registry). Structure: empty → 0.0; clamp at both ends (x ≤ first key → first
     /// value; x ≥ last key → last value); the selection rule supplies the
-    /// evaluation (the entry scan, record layout and call convention recorded in the
+    /// evaluation (recorded in the
     /// registry). The
     /// interpolation-type strings exist (type name, unsupported-type diagnostic and the
     /// cubic/smooth/linear/nearest kind names — recorded in the registry), and a callable region is
-    /// referenced (locators and the record-building site recorded in the registry)
+    /// referenced (locators recorded in the registry)
     /// — but the bodies are not transcribed. Open: which of Cubic and Smooth uses
     /// the Hermite form, each one's tangent rule, and Nearest's tie at the midpoint.
-    /// Caution: the pointer-reference bodies may be VolCircle-related (the RTTI name
+    /// Caution: the pointer-reference bodies may be VolCircle-related (the type name
     /// recorded in the registry) — verify linkage before citing them (addresses recorded in the
     /// registry). The crate uses the
     /// Hermite form with central-difference neighbour tangents for Cubic and Smooth
@@ -1118,8 +1118,8 @@ mod tests {
     }
 
     /// U-63 (item 10): settled (2026-12-21): `BeamNetworkData`'s stored record
-    /// (the record layout, element types, accessors and
-    /// object offsets recorded in the registry); the storage checks are recorded in the registry. No explicit odd-length
+    /// (the record layout and accessors
+    /// recorded in the registry); the storage checks are recorded in the registry. No explicit odd-length
     /// rejection appears in the recorded constructors or accessors, and the stored segments
     /// are consistent with left-to-right pair reading where a trailing odd index
     /// is left unpaired; the pair iteration's consumer and location are recorded in the

@@ -3,10 +3,10 @@
 //!
 //! `registerCustomSDFCallback(id, callback)` registers a client-implemented SDF provider
 //! under a string id, referenced by `GeometryGraphNodeProperty.customSDFCallbackID`. The
-//! id lookup and **existing-entry reuse** are recorded in the registry: a duplicate id
+//! id lookup reuses the existing entry (recorded in the registry): a duplicate id
 //! silently rebinds and the call returns true (UNCERTAIN-51 resolved). Registration is per model (per reference store),
 //! not global, and the call has **no timeline-marker precondition**. The handler storage
-//! is non-owning (storage layout recorded in the registry), so the client must
+//! is non-owning (recorded in the registry), so the client must
 //! keep the handler alive until it is unregistered — modelled here with the `'store`
 //! lifetime on [`AvkRefStore`].
 //!
@@ -41,7 +41,7 @@ pub trait CustomSDFCallbackEventHandler: Send + Sync {
 }
 
 /// The box object the host passes to `boundingBox` (§10.2). The call sequence and the
-/// readback layout are recorded in the registry; a
+/// readback are recorded in the registry; a
 /// handler that never writes the box yields a degenerate box at the origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoundingBoxOut {
@@ -109,9 +109,8 @@ impl AvkRefStore {
         Self::default()
     }
 
-    /// `ensureRefFromCustomCallback`: the id lookup and **existing-entry reuse** are
-    /// recorded in the registry; the new handler replaces the old one on the existing
-    /// entry (recorded in the registry), so a duplicate id silently
+    /// `ensureRefFromCustomCallback`: the id lookup reuses the existing entry (recorded in the
+    /// registry); the new handler replaces the old one, so a duplicate id silently
     /// rebinds. Returns true on
     /// success; the call only fails through internal errors (code 2), which the local
     /// model does not produce.
@@ -248,8 +247,8 @@ mod tests {
                 .ensure_ref_from_custom_callback("cb", first.clone())
                 .unwrap()
         );
-        // The existing entry is reused and the new handler replaces the old one: the
-        // call returns true and the store still holds one entry.
+        // Local model: the existing entry is reused and the new handler replaces the
+        // old one: the call returns true and the store still holds one entry.
         assert!(
             store
                 .ensure_ref_from_custom_callback("cb", second.clone())
@@ -359,7 +358,7 @@ mod tests {
     /// `NaVF::CustomCallbackSDF` (details
     /// recorded in the registry) carries a box
     /// callback `()→SDFBBox` plus an SDF callback `(double,double,double)→double`.
-    /// `AvkRefSDFCustom`'s get/set accessors (the accessor names and the wrap/unwrap
+    /// `AvkRefSDFCustom`'s get/set accessors (the accessor names
     /// recorded in the registry). Callbacks receive bare
     /// (x, y, z) triples; the coordinate frame, box clipping, throw behaviour and call
     /// count/order/batching/threading are kernel-side and runtime-only. The crate

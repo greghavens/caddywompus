@@ -171,7 +171,7 @@ pub enum CapStyle {
 
 /// `CylinderSDF`: the formula writer projects the point onto the axis (parameter t, 0 at
 /// the start point and 1 at the end point) and blends the two radii linearly, then branches
-/// on `cap style`. Defaults: `start point` (0, 0, 0), `end point` (0, 0, 1), both radii
+/// on `cap style` (the writer sequence recorded in the registry). Defaults: `start point` (0, 0, 0), `end point` (0, 0, 1), both radii
 /// 0.1, `cap style` 2 (round).
 ///
 /// The projection, the linear radius blend and the branch structure are settled; the

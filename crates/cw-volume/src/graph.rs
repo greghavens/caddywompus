@@ -10,7 +10,7 @@
 //! Edit flow per section 10: every mutating method runs the shared edit preconditions
 //! (code 3), the API-layer checks and the undoable request (modelled in
 //! [`crate::requests`]) with its own re-checks (the stage order recorded in the registry).
-//! AVK's `add_connector` outcome codes are reproduced as rejection conditions (each condition's native check position recorded in
+//! AVK's `add_connector` outcome codes are reproduced as rejection conditions (each condition's check position recorded in
 //! the registry): missing source/destination node → 6; self-join or closed cycle → 24;
 //! pin index out of range → 9; value types differ → 10; destination input already
 //! connected → 11 (unreachable through the API, recorded in the registry); connector
@@ -278,7 +278,7 @@ impl GraphNode {
 
 /// The hidden channel node type each built-in output type is an instance of. Settled
 /// (UNCERTAIN-13): `outputNode` maps the ordinal to a channel descriptor (the
-/// descriptor-factory routing recorded in the registry), and the scalar/vector/colour split
+/// descriptor routing recorded in the registry), and the scalar/vector/colour split
 /// matches the descriptor kind tags ("density" = scalar, "lattice_coords" = vector).
 fn channel_node_type_for(output_type: GraphOutputNodeTypes) -> &'static str {
     match output_type.value_type() {
@@ -574,9 +574,9 @@ impl Graph {
         }
     }
 
-    /// AVK's `add_connector` rejection conditions (section 10.6; the native check order
+    /// AVK's `add_connector` rejection conditions (section 10.6; the check order
     /// recorded in the registry): missing source or destination node → outcome 6; self-join
-    /// or closed cycle → outcome 24 (the upstream walk recorded in the registry); pin
+    /// or closed cycle → outcome 24 (the cycle check recorded in the registry); pin
     /// index out of range → outcome 9; value types differ — there is no implicit conversion
     /// → outcome 10; destination input already connected → outcome 11; connector already
     /// present → outcome 8.
@@ -586,7 +586,7 @@ impl Graph {
             return Err(VolumeError::NodeNotPresent);
         }
         // Outcome 24: no self-join, and no cycle — a path target ⇝ source already running
-        // means the new source → target edge closes a cycle (the upstream walk recorded in
+        // means the new source → target edge closes a cycle (the cycle check recorded in
         // the registry).
         if source.node == target.node || self.upstream_reaches(source.node, target.node) {
             return Err(VolumeError::CycleBlocked);
@@ -698,7 +698,7 @@ impl Graph {
     /// resolution (recorded in the registry). Rejection conditions: types 1/2
     /// check nodes whose descriptor is in the required set (others are skipped) and require
     /// `Outcome::ok` with a non-null payload; type 3 checks every channel node and requires
-    /// `Outcome::ok` alone; any other model type breaks (the first-channel-node early exit
+    /// `Outcome::ok` alone; any other model type breaks (the early exit
     /// recorded in the registry). Outcomes: an empty
     /// channel-node list returns the initial true; a required channel with no channel node is
     /// never checked (there is no presence test anywhere). The original can therefore
@@ -1232,7 +1232,7 @@ mod tests {
 
     /// U-56 (item 6): the gate mechanism is settled; the per-node rules stand open.
     /// Settled (2026-12-21): `node_has_good_inputs` runs the property usability
-    /// check (recorded in the registry); false throws code 0x16 = 22, an input UUID absent from the graph throws code
+    /// check (recorded in the registry); a failed check throws code 0x16 = 22, an input UUID absent from the graph throws code
     /// 0x18 = 24. The recorded bodies do not enumerate each node type's rule, and the
     /// outcome-22 message literal is not pinned. The crate treats every stored property
     /// value as usable, so `has_valid_properties` is always true and outcome 22 never
@@ -1254,7 +1254,7 @@ mod tests {
 
     /// UNCERTAIN-13: the built-in output nodes are instances of the hidden channel node
     /// types. Settled (2026-12-21): `outputNode` maps the ordinal to
-    /// a channel descriptor (the descriptor-factory routing recorded in the registry) —
+    /// a channel descriptor (the descriptor routing recorded in the registry) —
     /// primary graph:
     /// 0→boundary_sdf, 1→lattice_density, 2→color, 3→lattice_cellmapping, 4→voltex_density,
     /// 5→voltex_cellmapping; cell graph: 1/6→lattice_cellshape, 4/7→voltex_cellshape (the

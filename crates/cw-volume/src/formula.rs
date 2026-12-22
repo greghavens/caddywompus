@@ -212,7 +212,7 @@ impl Function {
 pub struct FormulaEnv {
     variables: Vec<(&'static str, f64)>,
     /// The `rnd` state: a 64-bit LCG stream, seeded from the system random device by default
-    /// (the per-thread native seeding and RNG family recorded in the registry — so
+    /// (the per-thread native seeding recorded in the registry — so
     /// results differ between runs; the exact seeding of the argument-taking `rnd` is
     /// UNCERTAIN-59).
     rnd_state: u64,
@@ -408,8 +408,8 @@ impl<'a> Parser<'a> {
         if self.peek() == Some(b'^') {
             self.pos += 1;
             self.skip_ws();
-            // `^` is right-associative (UNCERTAIN-59 settles associativity; the reading of
-            // the reference's recursive-descent shape is right association).
+            // `^` is right-associative (UNCERTAIN-59 settles associativity; the reference's
+            // parse shape is right association).
             let exp = self.parse_power()?;
             return Ok(Formula::Pow(Box::new(base), Box::new(exp)));
         }

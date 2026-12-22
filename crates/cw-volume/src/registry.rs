@@ -2,8 +2,8 @@
 //!
 //! The registry holds **53** node descriptions. Each description carries a name, a UUID, a
 //! list of input pins, a list of output pins and a list of property declarations. Lookup by
-//! name (the lookup helpers recorded in the registry) hashes the name bytes
-//! (the hash is recorded in the registry), so the match is exact and case-sensitive.
+//! name hashes the name bytes (the native lookup recorded in the registry), so the match is
+//! exact and case-sensitive.
 //!
 //! `Graph::all_possible_node_types` copies the registry names out **unless** they are in a
 //! fixed exclusion set initialised at load time: the nine hidden ids
@@ -994,8 +994,8 @@ pub const HIDDEN_IDS: [&str; 9] = [
     "ColorChannel",
 ];
 
-/// The FNV-1a 64-bit hash of the name bytes — this crate's local lookup hash
-/// (the native lookup hash recorded in the registry), so the match is exact and case-sensitive.
+/// The FNV-1a 64-bit hash of the name bytes — this crate's local lookup hash (the native
+/// lookup recorded in the registry), so the match is exact and case-sensitive.
 pub fn fnv1a(name: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in name.as_bytes() {
@@ -1040,7 +1040,7 @@ const fn uuid_of(name: &str) -> [u8; 16] {
 pub struct NodeRegistry {
     /// The descriptions in registration order.
     descriptions: Vec<NodeDescription>,
-    /// The name map, keyed by FNV-1a hash (the name-map layout recorded in the registry).
+    /// The name map, keyed by FNV-1a hash (the native name map recorded in the registry).
     by_name: std::collections::HashMap<u64, &'static str>,
 }
 
@@ -1182,10 +1182,10 @@ mod tests {
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
     /// U-54: the order mechanism is settled; the exact sequence stands open. Settled
-    /// (2026-12-21): the native registry's map layouts, the parallel uuid-keyed
-    /// lookup and the per-node registration record contents (recorded in the registry).
+    /// (2026-12-21): the native registry's map layouts, the lookup structure
+    /// and the per-node registration record contents (recorded in the registry).
     /// `allPossibleNodeTypes` iterates the collection the lookup returns
-    /// (chain traversal and chain-node layout recorded in the registry). The crate
+    /// (the traversal and record layout recorded in the registry). The crate
     /// returns the static registration order.
     /// Open: the exact sequence is runtime-only. Compare against Fusion: enumerate `allPossibleNodeTypes` on
     /// a fresh model and capture the exact order; the membership (44 visible names) is
@@ -1206,8 +1206,8 @@ mod tests {
     /// U-55: the tuples are runtime-only; the inferred names stand. Settled
     /// (2026-12-21): registration record contents (record examples recorded in the
     /// registry);
-    /// the pin-record location and the TS-bridge read path for the runtime graph
-    /// node model are recorded in the registry
+    /// the pin-record location and the runtime graph
+    /// node model read path are recorded in the registry
     /// (accessor names included), so
     /// ordered tuples are not statically enumerable. The literals
     /// "sdf_a"/"sdf_b" are absent from every string pool — the crate's SmoothMinimum pin
