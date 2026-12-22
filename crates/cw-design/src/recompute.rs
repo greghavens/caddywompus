@@ -23,7 +23,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
 
-use cw_features::{Component, FeatureId};
+use cw_features::{Component, FeatureClass, FeatureId};
 
 use crate::error::{DesignError, DesignResult};
 use crate::events::DesignEvent;
@@ -306,6 +306,9 @@ pub struct ComputeInput<'a> {
     pub component: &'a Component,
     /// The feature, for feature entries.
     pub feature: Option<FeatureId>,
+    /// The bodies a base feature holds (0 for every other entry and for an empty base
+    /// feature).
+    pub held_bodies: u32,
 }
 
 /// What a compute reports for one entry.
@@ -330,26 +333,20 @@ pub trait FeatureComputer {
     fn post_compute(&mut self, _entry: EntryKey, _output: &ComputeOutput) {}
 }
 
-/// The built-in compute: checks that every model parameter of the entry has a finite
-/// value and reports one body for the body-creating classes.
+/// The built-in compute: one body for the body-adding classes, the held bodies for a
+/// base feature, none otherwise. Parameter values are always finite here: the parameter
+/// table refuses an expression whose result is not finite, and a dependent whose
+/// re-evaluation is not finite keeps its last value.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DefaultComputer;
-
-/// The status identifier of a parameter without a finite value.
-pub const PARAMETER_VALUE_NOT_FINITE: &str = "PARAMETER_VALUE_NOT_FINITE";
 
 impl FeatureComputer for DefaultComputer {
     fn compute(&mut self, input: &ComputeInput<'_>) -> ComputeOutput {
         let mut out = ComputeOutput::default();
-        if input.parameters.iter().any(|(_, v)| !v.is_finite()) {
-            out.statuses
-                .push(ComputeStatus::error(PARAMETER_VALUE_NOT_FINITE));
-            return out;
-        }
-        if let EntryKind::Feature(class) = input.kind
-            && BODY_CLASSES.contains(&class)
-        {
-            out.bodies = 1;
+        match input.kind {
+            EntryKind::Feature(FeatureClass::BaseFeature) => out.bodies = input.held_bodies,
+            EntryKind::Feature(class) if BODY_CLASSES.contains(&class) => out.bodies = 1,
+            _ => {}
         }
         out
     }
@@ -400,6 +397,7 @@ fn compute_edited(
             parameters: &parameters,
             component: &state.component,
             feature,
+            held_bodies: state.held_bodies.get(&index).copied().unwrap_or(0),
         });
         computer.post_compute(key, &output);
         let r = state.results.entry(index).or_default();
