@@ -23,6 +23,7 @@ pub mod preferences;
 pub mod prefs_dialog;
 pub mod recent;
 pub mod recovery;
+pub mod recovery_ui;
 pub mod selection;
 pub mod shell;
 pub mod shortcuts;
