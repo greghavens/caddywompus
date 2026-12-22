@@ -8,8 +8,9 @@
 //! derivative, normal, curvature and parameter call evaluates the untrimmed surface at
 //! any parameter, inside the face or not. Normals are flipped on a reversed face;
 //! curvatures are not. Through an occurrence, outputs move into assembly space and a
-//! point given to `parameter_at_point` moves back first; the area and the membership
-//! test are the native face's.
+//! point given to the batch parameter lookup or a normal lookup moves back first (the
+//! single-point parameter lookup moves it forward, as the product does); the area and
+//! the membership test are the native face's.
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -188,6 +189,17 @@ enum Form {
 }
 
 impl<'a> FaceEvaluator<'a> {
+    /// The parameters of a point given in assembly space: moved back by the inverse of
+    /// the occurrence transform, then projected onto the native surface.
+    fn native_parameter(&self, point: Point3) -> Result<Point2, EvalError> {
+        let native = match (&self.transform, &self.inverse) {
+            (None, _) => point,
+            (Some(_), Some(inv)) => inv.transform_point(point),
+            (Some(_), None) => return Err(EvalError::Degenerate),
+        };
+        self.surface.parameter_at_point(native)
+    }
+
     /// The co-edges of the face's loops, loop by loop: `(edge, forward)`.
     fn loop_coedges(&self) -> Vec<Vec<(EdgeId, bool)>> {
         let mut out = Vec::new();
@@ -683,13 +695,20 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
         Ok(d)
     }
 
+    /// The single-point lookup moves `point` by the occurrence transform itself (not its
+    /// inverse) before projecting it onto the native surface, as the product does; the
+    /// batch [`parameters_at_points`](Self::parameters_at_points) and the normal lookups
+    /// move it back by the inverse. With no occurrence the two agree.
     fn parameter_at_point(&self, point: Point3) -> Result<Point2, EvalError> {
-        let native = match (&self.transform, &self.inverse) {
-            (None, _) => point,
-            (Some(_), Some(inv)) => inv.transform_point(point),
-            (Some(_), None) => return Err(EvalError::Degenerate),
+        let moved = match &self.transform {
+            None => point,
+            Some(m) => m.transform_point(point),
         };
-        self.surface.parameter_at_point(native)
+        self.surface.parameter_at_point(moved)
+    }
+
+    fn normal_at_point(&self, point: Point3) -> Result<Vector3, EvalError> {
+        self.normal_at_parameter(self.native_parameter(point)?)
     }
 
     fn period_u(&self) -> Option<f64> {
@@ -909,7 +928,7 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
     }
 
     fn parameters_at_points(&self, points: &[Point3], out: &mut [Point2]) -> Result<(), EvalError> {
-        all_or_nothing(points, &mut [out], |p| Ok([self.parameter_at_point(p)?]))
+        all_or_nothing(points, &mut [out], |p| Ok([self.native_parameter(p)?]))
     }
 
     fn curvatures(
