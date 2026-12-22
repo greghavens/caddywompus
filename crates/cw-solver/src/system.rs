@@ -278,9 +278,7 @@ impl ConstraintStatus {
             Some(Self::RotationRedundantOnly) => "only the rotation part is redundant",
             Some(Self::TranslationRedundantOnly) => "only the translation part is redundant",
             Some(Self::SolvedRotationRedundant) => "solved, the rotation part is redundant",
-            Some(Self::SolvedTranslationRedundant) => {
-                "solved, the translation part is redundant"
-            }
+            Some(Self::SolvedTranslationRedundant) => "solved, the translation part is redundant",
             Some(Self::Interrupted | Self::LimitInConflict) | None => "unknown status",
         }
     }
@@ -644,7 +642,10 @@ impl ConstraintSystem {
             .set_dof_mode(mode);
         self.journal_call(
             "set_dof_mode",
-            vec![JournalArg::Body(body), JournalArg::Integer(i64::from(mode.0))],
+            vec![
+                JournalArg::Body(body),
+                JournalArg::Integer(i64::from(mode.0)),
+            ],
             vec![body],
             format!("set_dof_mode(body={body}, mode={})", mode.0),
         );
@@ -660,7 +661,10 @@ impl ConstraintSystem {
             .move_preference = preference;
         self.journal_call(
             "set_move_preference",
-            vec![JournalArg::Body(body), JournalArg::Integer(i64::from(preference))],
+            vec![
+                JournalArg::Body(body),
+                JournalArg::Integer(i64::from(preference)),
+            ],
             vec![body],
             format!("set_move_preference(body={body}, preference={preference})"),
         );
@@ -672,7 +676,11 @@ impl ConstraintSystem {
     /// angle-zero constraint ties the body's orientation to the reference's (skipped
     /// when that lock already exists). A reference that is not a body of this system
     /// does nothing.
-    pub fn lock_rotation(&mut self, body: usize, reference: Option<usize>) -> Result<(), SolverError> {
+    pub fn lock_rotation(
+        &mut self,
+        body: usize,
+        reference: Option<usize>,
+    ) -> Result<(), SolverError> {
         if body >= self.bodies.len() {
             return Err(SolverError::InvalidHandle);
         }
@@ -744,9 +752,8 @@ impl ConstraintSystem {
 
     /// Adds a hidden lock constraint unless an equal hidden lock already exists.
     fn add_hidden_lock(&mut self, lock: Constraint2D) {
-        let same_kind_and_pair = |c: &Constraint2D| {
-            c.kind_name() == lock.kind_name() && c.geom() == lock.geom()
-        };
+        let same_kind_and_pair =
+            |c: &Constraint2D| c.kind_name() == lock.kind_name() && c.geom() == lock.geom();
         if self
             .constraints
             .iter()
@@ -1063,7 +1070,10 @@ impl ConstraintSystem {
         self.handle_mut(id)?.priority = priority;
         self.journal_call(
             "set_priority",
-            vec![JournalArg::Handle(id), JournalArg::Integer(i64::from(priority))],
+            vec![
+                JournalArg::Handle(id),
+                JournalArg::Integer(i64::from(priority)),
+            ],
             Vec::new(),
             format!("set_priority(handle={id}, priority={priority})"),
         );
@@ -1959,7 +1969,11 @@ impl ConstraintSystem {
     }
 
     /// Marks whether [`Self::flatten`] may dissolve a group.
-    pub fn set_group_flattenable(&mut self, id: usize, flattenable: bool) -> Result<(), SolverError> {
+    pub fn set_group_flattenable(
+        &mut self,
+        id: usize,
+        flattenable: bool,
+    ) -> Result<(), SolverError> {
         self.group_mut(id)?.flattenable = flattenable;
         Ok(())
     }
@@ -3145,7 +3159,10 @@ fn solve_attempts<P: AttemptProblem>(
     let plan: &[(f64, bool)] = if single_attempt {
         &[(ATTEMPT_THRESHOLDS[1], true)]
     } else {
-        &[(ATTEMPT_THRESHOLDS[0], true), (ATTEMPT_THRESHOLDS[1], false)]
+        &[
+            (ATTEMPT_THRESHOLDS[0], true),
+            (ATTEMPT_THRESHOLDS[1], false),
+        ]
     };
     let mut steps = 0;
     for (i, &(threshold, first)) in plan.iter().enumerate() {
@@ -3488,7 +3505,6 @@ fn null_space(a: &[f64], rows: usize, cols: usize) -> Result<Vec<Vec<f64>>, Solv
     Ok(out)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3599,7 +3615,9 @@ mod tests {
         let mut g = two_bodies();
         g.set_grounded(0, true).unwrap();
         g.set_grounded(1, true).unwrap();
-        let hg = g.add_constraint(s.constraint(h.id).unwrap().clone()).unwrap();
+        let hg = g
+            .add_constraint(s.constraint(h.id).unwrap().clone())
+            .unwrap();
         assert_eq!(
             g.least_motion_solve(Some(hg.id), 0.0002, true),
             ConstraintStatus::Inconsistent
@@ -3862,7 +3880,10 @@ mod tests {
             dir: Local::pt(1.0, 0.0),
         };
         let mut s = ConstraintSystem::new();
-        for (i, pos) in [(0.0, 0.0), (10.0, 0.0), (5.0, 5.0)].into_iter().enumerate() {
+        for (i, pos) in [(0.0, 0.0), (10.0, 0.0), (5.0, 5.0)]
+            .into_iter()
+            .enumerate()
+        {
             let mut b = RigidBody::new(i, pos.0, pos.1, 0.0);
             b.dependency_a = if i == 0 { Some(2) } else { None };
             s.add_body(b);
@@ -3880,7 +3901,10 @@ mod tests {
             s.handle(a.id).unwrap().status,
             s.handle(b.id).unwrap().status,
         ];
-        assert!(statuses.contains(&ConstraintStatus::Inconsistent), "{statuses:?}");
+        assert!(
+            statuses.contains(&ConstraintStatus::Inconsistent),
+            "{statuses:?}"
+        );
     }
 
     #[test]
@@ -4783,7 +4807,9 @@ mod tests {
         // The 1e-12 attempt stagnates (no 1% decrease from step 21 on) without
         // converging; the 1e-9 attempt starts below its threshold and is accepted.
         match solve_attempts(&mut Stalled, &[0.0], false, 1e-5).unwrap() {
-            AttemptsOutcome::Accepted { attempts, steps, .. } => {
+            AttemptsOutcome::Accepted {
+                attempts, steps, ..
+            } => {
                 assert_eq!(attempts, 2);
                 assert_eq!(steps, STAGNATION_FROM_STEP);
             }
@@ -4791,7 +4817,9 @@ mod tests {
         }
         // The single-attempt mode goes straight to 1e-9: one attempt, no step.
         match solve_attempts(&mut Stalled, &[0.0], true, 1e-5).unwrap() {
-            AttemptsOutcome::Accepted { attempts, steps, .. } => {
+            AttemptsOutcome::Accepted {
+                attempts, steps, ..
+            } => {
                 assert_eq!((attempts, steps), (1, 0));
             }
             other => panic!("{other:?}"),
@@ -5059,7 +5087,10 @@ mod tests {
         assert!(!statuses.bodies[0].constrained);
         assert!(!statuses.bodies[1].constrained);
         assert_eq!(
-            (statuses.bodies[0].rotation_dof, statuses.bodies[0].translation_dof),
+            (
+                statuses.bodies[0].rotation_dof,
+                statuses.bodies[0].translation_dof
+            ),
             (1, 2)
         );
         assert_eq!(s.retained_motion(0).unwrap(), Some(3));
