@@ -5,7 +5,9 @@ use std::io::{BufReader, Read, Seek, SeekFrom, Take};
 use std::sync::OnceLock;
 
 use crate::error::{Result, ZipError};
-use crate::format::{END_OF_CENTRAL_DIRECTORY_LEN, LOCAL_HEADER_LEN, MAX_COMMENT_LEN, Method};
+use crate::format::{
+    DATA_DESCRIPTOR_MAX_LEN, END_OF_CENTRAL_DIRECTORY_LEN, LOCAL_HEADER_LEN, MAX_COMMENT_LEN, Method,
+};
 use crate::read::{Entry, EntryReader, find_end_record, name_index, walk_central_directory};
 use crate::zstd::INITIAL_RESERVE;
 
@@ -108,7 +110,7 @@ impl<R: Read + Seek> SeekArchive<R> {
     }
 
     /// A streaming reader of the uncompressed data of the entry at `index`, reading from the
-    /// source as it goes. Size and CRC-32 are checked at the end, as for
+    /// source as it goes. Size, CRC-32 and any data descriptor are checked at the end, as for
     /// [`crate::ZipArchive::reader`].
     ///
     /// # Errors
@@ -138,10 +140,21 @@ impl<R: Read + Seek> SeekArchive<R> {
         // The central name has the same length (checked), so this is at most 65,535 bytes.
         let mut local_name = vec![0; entry.check_local_header(&header)?];
         self.source.read_exact(&mut local_name).map_err(truncated)?;
-        let (data_offset, _) = entry.data_range(&header, &local_name, self.cd_offset)?;
+        let (data_offset, data_end) = entry.data_range(&header, &local_name, self.cd_offset)?;
+        // The bytes after the member, where a data descriptor is read from.
+        let descriptor = if entry.has_data_descriptor() {
+            self.source.seek(SeekFrom::Start(data_end))?;
+            let mut following = Vec::with_capacity(DATA_DESCRIPTOR_MAX_LEN);
+            (&mut self.source)
+                .take(DATA_DESCRIPTOR_MAX_LEN as u64)
+                .read_to_end(&mut following)?;
+            Some(following)
+        } else {
+            None
+        };
         self.source.seek(SeekFrom::Start(data_offset))?;
         let raw = BufReader::new(&mut self.source).take(entry.compressed_size());
-        EntryReader::new(raw, method, &entry)
+        EntryReader::new(raw, method, &entry, descriptor)
     }
 
     /// Read the whole uncompressed data of the entry at `index` and append it to `out`.
