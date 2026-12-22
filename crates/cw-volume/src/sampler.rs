@@ -583,13 +583,14 @@ impl<'a> VolumetricSampler<'a> {
             let q = Vector3D::new(m.x - m.x.floor(), m.y - m.y.floor(), m.z - m.z.floor());
             self.scalar_at(Cell, shape, q)
         };
+        // Below 0 gives 0, above 1 gives 1, and NaN gives 1.
         let clamp = |x: f64| {
-            if !(x >= 0.0) {
+            if x < 0.0 {
                 0.0
-            } else if !(x <= 1.0) {
-                1.0
-            } else {
+            } else if x <= 1.0 {
                 x
+            } else {
+                1.0
             }
         };
         let mut samples = Vec::with_capacity(self.points.len());
@@ -1214,7 +1215,12 @@ mod tests {
 
     #[test]
     fn evaluate_with_no_points_is_an_empty_array() {
-        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let mut model = level_set_model(
+            VolFieldModelType::Lattice,
+            &Channels::lattice(0.0, 0.5, 0.5),
+        );
+        let c = add(&mut model, GraphTypes::Primary, "c", "ConstantColor");
+        to_channel(&mut model, GraphTypes::Primary, GraphOutputNodeTypes::Color, c);
         let id = add(&mut model, GraphTypes::Primary, "s", "SphereSDF");
         let s = VolumetricSampler::new(&model);
         let node = model.get_graph(GraphTypes::Primary).node_by_id(id).unwrap();
@@ -1238,16 +1244,13 @@ mod tests {
             d,
         );
         let c = add(&mut model, GraphTypes::Primary, "c", "ConstantColor");
-        model
-            .get_graph_mut(GraphTypes::Primary)
-            .node_by_id_mut(c)
-            .unwrap()
-            .properties_mut()
-            .push(NodePropertyInstance {
-                name: "value".to_owned(),
-                description: String::new(),
-                value: NodePropertyValue::Color(Color::new(0.1, 0.2, 0.3, 1.0)),
-            });
+        set(
+            &mut model,
+            GraphTypes::Primary,
+            c,
+            "value",
+            NodePropertyValue::Color(Color::new(0.1, 0.2, 0.3, 1.0)),
+        );
         to_channel(
             &mut model,
             GraphTypes::Primary,

@@ -599,13 +599,20 @@ pub fn transform_coords_matrix(
         [0.0, 0.0, 1.0, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ]);
-    let s = Matrix4::from_rows([
-        [scaling.x, 0.0, 0.0, 0.0],
-        [0.0, scaling.y, 0.0, 0.0],
-        [0.0, 0.0, scaling.z, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-    let m = Matrix4::from_translation(translation) * (rx * (ry * rz)) * s;
+    // T·R·S written out entry by entry: the rotation columns scaled, the translation in the
+    // last column. Multiplying the factors would turn an infinite translation into NaN
+    // through 0·∞.
+    let r = rx * (ry * rz);
+    let s = [scaling.x, scaling.y, scaling.z];
+    let t = [translation.x, translation.y, translation.z];
+    let mut rows = [[0.0, 0.0, 0.0, 1.0]; 4];
+    for (i, row) in rows.iter_mut().take(3).enumerate() {
+        for j in 0..3 {
+            row[j] = r.m[i][j] * s[j];
+        }
+        row[3] = t[i];
+    }
+    let m = Matrix4::from_rows(rows);
     if inverse { m.inverse() } else { m }
 }
 
