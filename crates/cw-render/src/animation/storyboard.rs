@@ -73,12 +73,14 @@ impl Storyboard {
         &self.actions
     }
 
-    /// The actions the API reports: annotation actions excluded.
+    /// The actions the API reports, annotation actions excluded: actor by actor in actor
+    /// order, each actor's actions in storyboard order (by start time).
     #[must_use]
     pub fn actions(&self) -> Vec<&Action> {
-        self.actions
+        self.actor_order
             .iter()
-            .filter(|a| !matches!(a.actor, ActorKey::Annotation(_)))
+            .filter(|k| !matches!(k, ActorKey::Annotation(_)))
+            .flat_map(|k| self.actions.iter().filter(move |a| &a.actor == k))
             .collect()
     }
 
@@ -500,6 +502,18 @@ mod tests {
         assert_eq!(sb.neighbour(ActionId(1), true).unwrap().id, ActionId(3));
         assert_eq!(sb.neighbour(ActionId(1), false).unwrap().id, ActionId(2));
         assert!(sb.neighbour(ActionId(2), false).is_none());
+    }
+
+    #[test]
+    fn api_actions_are_grouped_by_actor() {
+        let (_, p) = assembly();
+        let q = OccurrencePath::root().child(7);
+        let mut sb = Storyboard::new("id".into(), "S".into());
+        sb.add_action(mv(1, &p, Vector3::X, 2.0, 3.0));
+        sb.add_action(mv(2, &q, Vector3::X, 0.0, 1.0));
+        sb.add_action(mv(3, &p, Vector3::X, 1.0, 2.0));
+        let ids: Vec<u64> = sb.actions().iter().map(|a| a.id.0).collect();
+        assert_eq!(ids, vec![3, 1, 2]);
     }
 
     #[test]
