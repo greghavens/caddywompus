@@ -511,6 +511,34 @@ impl TsplineBody {
         (true, None)
     }
 
+    /// Immobilizes (or frees) a face, edge or vertex of this body: one
+    /// undoable change. Simple-mode insertions refuse immobilized entities
+    /// (§6.4-§6.6). A body, grip, null entity or an entity of another body is
+    /// code 3.
+    pub fn set_is_immobilized(
+        &mut self,
+        target: EntityTarget,
+        value: bool,
+    ) -> (bool, Option<TsplineError>) {
+        let resolved = match target {
+            EntityTarget::Face(id) => self.cage.face(id).is_some(),
+            EntityTarget::Edge(id) => self.cage.edge(id).is_some(),
+            EntityTarget::Vertex(id) => self.cage.vertex(id).is_some(),
+            _ => false,
+        };
+        if !resolved {
+            return (false, Some(TsplineError::validation("entity")));
+        }
+        self.record(next_transaction());
+        match target {
+            EntityTarget::Face(id) => self.cage.set_face_immobilized(id.index(), value),
+            EntityTarget::Edge(id) => self.cage.set_edge_immobilized(id.index(), value),
+            EntityTarget::Vertex(id) => self.cage.set_vertex_immobilized(id.index(), value),
+            _ => unreachable!("checked above"),
+        }
+        (true, None)
+    }
+
     // ------------------------------------------------------------------
     // TSM (§4.1, §5.4)
     // ------------------------------------------------------------------
