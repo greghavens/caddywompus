@@ -127,23 +127,21 @@ impl ViewFrame {
     /// to the 2D line direction `line_dir`, from the side `toward` (a 2D vector pointing
     /// from the line toward the placement), with the line running horizontally.
     #[must_use]
-    pub fn auxiliary(&self, line_dir: Vector2, toward: Vector2) -> Option<Self> {
+    pub fn auxiliary(&self, line_dir: Vector2, toward: Vector2, third_angle: bool) -> Option<Self> {
         let d = line_dir.try_normalized()?;
         let mut n = d.perp();
         if n.dot(toward) < 0.0 {
             n *= -1.0;
         }
-        // The new eye looks from the placement side, perpendicular to the edge: it is the
-        // in-plane normal of the edge. The edge stays along the new screen x.
-        let eye = self.x * n.x + self.y * n.y;
+        // The view is the parent folded about the edge: the edge keeps its direction on the
+        // sheet, and the parent's depth runs along the fold normal `n`, toward the parent in
+        // third-angle projection (the view looks from the placement side) and away from it in
+        // first-angle projection.
         let along = self.x * d.x + self.y * d.y;
-        let x = along;
-        let y = self.z * -1.0;
-        let z = eye;
-        // Keep a right-handed frame: x × y must equal z.
-        if x.cross(y).dot(z) < 0.0 {
-            return Some(Self { x: x * -1.0, y, z });
-        }
+        let depth = if third_angle { self.z * -1.0 } else { self.z };
+        let x = along * d.x + depth * n.x;
+        let y = along * d.y + depth * n.y;
+        let z = x.cross(y);
         Some(Self { x, y, z })
     }
 
@@ -2078,5 +2076,29 @@ mod tests {
         let expected = size / 2.0 + size / (2.0 * (18.0f64 / 50.0).atan().tan());
         assert!((focus - expected).abs() < 1e-9);
         assert!((eye.z - expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn auxiliary_view_is_the_parent_folded_about_the_edge() {
+        let front = ViewFrame::for_orientation(ViewOrientationTypes::Front).unwrap();
+        let close = |a: Vector3, b: Vector3| (a - b).length() < 1e-12;
+        // A vertical edge with the view placed to the right: exactly the right view in
+        // third-angle projection, the left side in first-angle projection.
+        let aux = front
+            .auxiliary(Vector2::new(0.0, 1.0), Vector2::new(1.0, 0.0), true)
+            .unwrap();
+        let right = front.projected(1, 0, true).unwrap();
+        assert!(close(aux.x, right.x) && close(aux.y, right.y) && close(aux.z, right.z));
+        let first = front
+            .auxiliary(Vector2::new(0.0, 1.0), Vector2::new(1.0, 0.0), false)
+            .unwrap();
+        assert!(close(first.z, -Vector3::X));
+        // A slanted edge keeps its direction on the sheet.
+        let d = Vector2::new(1.0, 1.0).normalized();
+        let aux = front.auxiliary(d, Vector2::new(-1.0, 1.0), true).unwrap();
+        let edge3 = front.x * d.x + front.y * d.y;
+        let on_sheet = Vector2::new(edge3.dot(aux.x), edge3.dot(aux.y));
+        assert!((on_sheet - d).length() < 1e-12);
+        assert!((aux.x.cross(aux.y).dot(aux.z) - 1.0).abs() < 1e-12);
     }
 }
