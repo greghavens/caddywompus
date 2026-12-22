@@ -298,3 +298,18 @@ fn joint_origins_take_their_offsets_and_names() {
     assert_eq!(code(d.create_joint_origin_input(r, None)), 3);
     let _ = IDENTITY;
 }
+
+#[test]
+fn a_default_joint_name_follows_the_joint_type_and_keeps_its_number() {
+    let mut d = Design::new_parametric();
+    let (_, _, j) = joined(&mut d, None);
+    assert_eq!(d.assembly_name(&j).unwrap(), "Rigid 1");
+    let entry = d.assembly_timeline_object(&j).unwrap().unwrap();
+    d.roll_to(entry, true).unwrap();
+    d.set_joint_motion(&j, &InputMotion::Revolute(InputDirection::Z), None).unwrap();
+    assert_eq!(d.assembly_name(&j).unwrap(), "Revolute 1");
+    // A name set explicitly is kept.
+    d.set_assembly_name(&j, "Hinge").unwrap();
+    d.set_joint_motion(&j, &InputMotion::Slider(InputDirection::Z), None).unwrap();
+    assert_eq!(d.assembly_name(&j).unwrap(), "Hinge");
+}
