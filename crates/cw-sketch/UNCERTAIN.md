@@ -46,16 +46,28 @@ that state what to compare against Fusion.
    computed point equals the given one within the tolerance (X14:42140–42150); otherwise a
    fresh point is created at the projected position. The crate matches. Active regression
    `arc_end_off_circle_projection` in `tests/uncertain.rs`.
-5. **U-88 — the order of mirror auxiliary points.** `mirror` returns the direct mirrors in
-   input order, then every auxiliary `SketchPoint` it created (line endpoints, arc/circle
-   centres, spline fit points, and so on). The order of the auxiliary points among themselves
-   is U-88; the crate groups them per source entity, in input order. The per-kind auxiliary
-   behaviour is verified (§6.6): a control-point spline mirror creates no auxiliary points (it
-   carries no fit points; the crate reflects the control polygon without adding points), while
-   a fitted spline's mirror returns the reflected fit points as auxiliary points — the crate
-   matches both. Isolated in `Sketch::mirror`; test `mirror_auxiliary_order` (the open order)
-   and the ignored in-crate pin `mirror_spline_no_auxiliary` in `sketch.rs` (the public API has
-   no spline creator).
+5. **U-88 — the order of mirror auxiliary points. Pin stands (annotated).** `mirror` returns
+   the direct mirrors in input order, then every auxiliary `SketchPoint` it created (line
+   endpoints, arc/circle centres, spline fit points, and so on). The order of the auxiliary
+   points among themselves is U-88; the crate groups them per source entity, in input order.
+   The per-kind auxiliary behaviour is verified (§6.6): a control-point spline mirror creates
+   no auxiliary points (it carries no fit points; the crate reflects the control polygon
+   without adding points), while a fitted spline's mirror returns the reflected fit points as
+   auxiliary points — the crate matches both. `MirrorSketchRequest::onExecute` (@1801e8c60)
+   settles two of the three U-88 sub-questions: it pre-sizes its output vector (request
+   offsets 0x70–0x80) to the input count and writes each direct mirror into the slot at its
+   input index, so direct mirrors come back in input order; and
+   `MirrorSketchRequest::mirrorPoint` (@1801e8a20) is a dedup cache keyed by the source
+   point's `PassiveRef` — a `std::map` at request offset 0x60, erased in the epilogue: a
+   repeated source point reuses its existing mirrored point instead of creating a second one.
+   The crate's per-source-entity dedup (`aux_by_source` keyed by the source id) reproduces
+   that sharing. What stays open: the order among the auxiliary points themselves — the
+   map's comparison (`PassiveRefBase::operator<`) body is not in the decompiled output (the
+   same situation as item 1's `getResabs()`), and the point where the auxiliary tail is
+   appended to the return collection is not visible in either body; the leftover-axis-on-
+   failure sub-question (§6.6) is likewise untouched. Isolated in `Sketch::mirror`; test
+   `mirror_auxiliary_order` (the open order) and the ignored in-crate pin
+   `mirror_spline_no_auxiliary` in `sketch.rs` (the public API has no spline creator).
 6. **U-32 — the order of split/trim results and the constraint kinds.** `split` returns the
    original (shortened) and the new curve; which comes first is U-32 (the crate returns the
    original first). `trim` returns the kept portions; their order is U-32 (the crate follows
@@ -74,14 +86,23 @@ that state what to compare against Fusion.
    line and circle curves only; an arc target is returned with an empty result (the arc
    boundary computation is not implemented). Isolated in the arc branch of `Sketch::trim`; test
    `arc_trim_is_divergence`.
-9. **Mirrored copies get fresh flags.** The exact flag values a mirror copy carries are DT;
-   the crate gives copies the fresh-geometry defaults (visible, not fixed, not a reference, not
-   construction, not projected) rather than the source's flags. Isolated in
-   `Sketch::mirror`; test `mirror_copies_get_fresh_flags`.
-10. **Mirror symmetry constraints attach at entity level.** For lines, Fusion's symmetry
-    constraints attach to the endpoint `SketchPoint`s; the crate models the pair at entity
-    level — the constraint references the original curve and its mirror. Isolated in the
-    constraint push in `Sketch::mirror`; test `mirror_symmetry_attaches_to_curves`.
+9. **Mirrored copies get fresh flags. Pin stands (annotated).** The exact flag values a mirror
+   copy carries are DT; the crate gives copies the fresh-geometry defaults (visible, not fixed,
+   not a reference, not construction, not projected) rather than the source's flags. Annotated
+   check: the mirror request body (@1801e8c60 and its helpers) contains no flag-setting code —
+   only reference validation — and the feature map records nothing about the copies' flags, so
+   no reference counterpart exists to verify against; differential confirmation is the only
+   path. Isolated in `Sketch::mirror`; test `mirror_copies_get_fresh_flags`.
+10. **Mirror symmetry constraints attach at entity level. Pin stands (annotated).** For lines,
+    Fusion's symmetry constraints attach to the endpoint `SketchPoint`s (§6.6, recorded); the
+    crate models the pair at entity level — the constraint references the original curve and
+    its mirror. The request-side mechanism is now verified: `MirrorSketchRequest::
+    addInferredConstraint` (@1801e86b0) walks the source→mirror dedup map and submits one
+    constraint per pair with raw type `0x400` through `SketchRequest::addGeomConstraint`, its
+    two references being the source key and the mirrored value — the point-vs-entity attachment
+    question lives in how those references resolve, which the recorded §6.6 line already
+    answers for lines (endpoint points). Isolated in the constraint push in `Sketch::mirror`;
+    test `mirror_symmetry_attaches_to_curves`.
 11. **Mirror check message strings. RESOLVED (verified).** Every §6.6 mirror check fails the
     whole call with code 3 (`BadApiCallError`) and an empty result, and the per-check strings
     are verified verbatim (X14:28575–28853): the null-mirrorLine message is the check-specific
