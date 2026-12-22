@@ -491,6 +491,7 @@ impl State {
             next_index: 1,
             names: NameCounters::default(),
             construction: crate::construction::record::ConstructionStore::default(),
+            analyses: crate::analyses::AnalysisStore::default(),
         }
     }
 
