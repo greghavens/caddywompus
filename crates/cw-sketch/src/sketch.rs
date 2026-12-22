@@ -4186,6 +4186,60 @@ mod tests {
         assert_point_refs_resolve(&s, &out[1..]);
     }
 
+    #[test]
+    fn split_fitted_spline_pieces_are_exact_parts_with_split_point_tangents() {
+        // (0,0), (2,1), (4,0) split at parameter 0.25, the point (1, 0.736093).
+        let mut s = sketch();
+        let fit = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(2.0, 1.0, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+        ];
+        let args: Vec<crate::creators::SplinePointArg<'_>> = fit
+            .iter()
+            .map(|p| crate::creators::SplinePointArg::Raw(*p))
+            .collect();
+        let spline = s.add_fitted_spline(&args).unwrap();
+        let curve = crate::spline_fit::fitted_curve(&fit).unwrap();
+        let on = |c: &NurbsCurve3, t: f64| {
+            let d = c.eval_mapped(c.map_parameter(t), 0)[0];
+            Point3::new(d[0], d[1], d[2])
+        };
+        let split = on(&curve, 0.25);
+        assert!(split.distance_to(Point3::new(1.0, 0.736_093, 0.0)) < 1e-5);
+        let out = s.split(spline, split, true).unwrap();
+        assert_eq!(out.len(), 3);
+        let piece = |id| match curve_geometry(&s, id) {
+            CurveGeometry::FittedSpline {
+                fit_points,
+                conditions,
+                curve,
+                ..
+            } => (fit_points, conditions, curve.expect("stored part")),
+            other => panic!("expected a fitted spline, got {other:?}"),
+        };
+        let (head_fit, head_conditions, head) = piece(out[1]);
+        let (tail_fit, tail_conditions, tail) = piece(out[2]);
+        assert_eq!(head_fit.len(), 2);
+        assert_eq!(tail_fit.len(), 3);
+        for i in 0..=10 {
+            let t = f64::from(i) / 10.0;
+            assert!(on(&head, t).distance_to(on(&curve, 0.25 * t)) < 1e-9);
+            assert!(on(&tail, t).distance_to(on(&curve, 0.25 + 0.75 * t)) < 1e-9);
+        }
+        // One tangent condition each, at the split point: the handles a piece would show
+        // (half-lengths (0.099371, 0.051132) and (0.302209, 0.155504) at handle scales
+        // 0.124171 and 0.316228).
+        assert_eq!(head_conditions.len(), 1);
+        assert_eq!(head_conditions[0].index, 1);
+        let h = head_conditions[0].tangent * 0.124_171;
+        assert!((h - Vector3::new(0.099_371, 0.051_132, 0.0)).length() < 1e-5, "{h:?}");
+        assert_eq!(tail_conditions.len(), 1);
+        assert_eq!(tail_conditions[0].index, 0);
+        let h = tail_conditions[0].tangent * 0.316_228;
+        assert!((h - Vector3::new(0.302_209, 0.155_504, 0.0)).length() < 1e-5, "{h:?}");
+    }
+
     use cw_geom::{Ellipse3D, EllipticalArc3D};
 
     fn push_ellipse(s: &mut Sketch, centre: Point3) -> EntityId {
