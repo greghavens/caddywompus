@@ -4,8 +4,8 @@
 use core::fmt::Write as _;
 
 use cw_units::{
-    ComplexUnit, DisplaySettings, FormatOptions, SimpleUnit, UnitFactor, format_value_in,
-    display::unit_display_symbol,
+    ComplexUnit, DisplaySettings, FormatOptions, SimpleUnit, UnitFactor,
+    display::unit_display_symbol, format_value_in,
 };
 
 use crate::ast::{BinOp, NodeId, NodeKind, NumberForm, NumericDetails};
@@ -561,7 +561,9 @@ impl Expression {
         match &self.ast.node(id).kind {
             NodeKind::Name => self.kept(id, ctx),
             NodeKind::Neg(a) | NodeKind::Paren(a) => self.has_kept(*a, ctx),
-            NodeKind::Binary { lhs, rhs, .. } => self.has_kept(*lhs, ctx) || self.has_kept(*rhs, ctx),
+            NodeKind::Binary { lhs, rhs, .. } => {
+                self.has_kept(*lhs, ctx) || self.has_kept(*rhs, ctx)
+            }
             NodeKind::Call { .. } => self
                 .ast
                 .call_args(id)

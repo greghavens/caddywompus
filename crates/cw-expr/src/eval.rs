@@ -139,8 +139,8 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
             _ => {}
         }
         let tolerant = policy::comparisons_use_tolerance(self.version);
-        let v = vm::apply_binary(binop_code(op, tolerant), l.num(), r.num())
-            .map_err(ExprError::new)?;
+        let v =
+            vm::apply_binary(binop_code(op, tolerant), l.num(), r.num()).map_err(ExprError::new)?;
         Ok(
             if op.is_comparison() || matches!(op, BinOp::And | BinOp::Or) {
                 Val::Bool(v != 0.0)

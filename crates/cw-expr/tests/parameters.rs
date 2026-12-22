@@ -4,9 +4,8 @@ mod common;
 
 use common::{close, mm};
 use cw_expr::{
-    CompileOptions, ErrorKind, Expected, Expression,
-    ParameterEdit, ParameterError, ParameterTable, ParameterUnit, Variable, VariableKind,
-    VariableResolver, is_valid_parameter_name,
+    CompileOptions, ErrorKind, Expected, Expression, ParameterEdit, ParameterError, ParameterTable,
+    ParameterUnit, Variable, VariableKind, VariableResolver, is_valid_parameter_name,
 };
 use cw_units::parse_unit;
 
@@ -23,12 +22,14 @@ fn expr_err(r: Result<impl core::fmt::Debug, ParameterError>) -> ErrorKind {
 
 #[test]
 fn names() {
-    for ok in ["d1", "width", "_x", "Länge", "a_b_2", "true", "false", "xor"] {
+    for ok in [
+        "d1", "width", "_x", "Länge", "a_b_2", "true", "false", "xor",
+    ] {
         assert!(is_valid_parameter_name(ok), "{ok}");
     }
     for bad in [
-        "", "1d", "a b", "a-b", "a.b", "and", "or", "not", "PI", "E", "Gravity", "sin",
-        "max", "mm", "in", "ft", "deg", "km", "min", "s",
+        "", "1d", "a b", "a-b", "a.b", "and", "or", "not", "PI", "E", "Gravity", "sin", "max",
+        "mm", "in", "ft", "deg", "km", "min", "s",
     ] {
         assert!(!is_valid_parameter_name(bad), "{bad}");
     }
@@ -397,7 +398,10 @@ fn api_codes_of_parameter_failures() {
     assert_eq!(e.add_api_code("mm"), 3);
     // A unitless parameter is created in error instead.
     let bad = t.add("bad", "1 / 0", "", "").unwrap();
-    assert_eq!(t.get(bad).unwrap().error().unwrap().kind, ErrorKind::DivisionByZero);
+    assert_eq!(
+        t.get(bad).unwrap().error().unwrap().kind,
+        ErrorKind::DivisionByZero
+    );
     // The setter reports every refusal as a bad API call (3), self references included.
     let w = t.add("w", "1", "mm", "").unwrap();
     let e = t.set_expression(w, "w + 1").unwrap_err();
@@ -429,7 +433,10 @@ fn repeated_edits_of_one_parameter_apply_in_order() {
             (w, ParameterEdit::Expression("3".into())),
         ])
         .unwrap_err();
-    assert_eq!(expr_err(Err::<(), _>(e)), ErrorKind::CyclicDependentVariable);
+    assert_eq!(
+        expr_err(Err::<(), _>(e)),
+        ErrorKind::CyclicDependentVariable
+    );
     assert_eq!(t.get(w).unwrap().expression(), "1 mm");
     close(t.value(d).unwrap(), 0.2);
     // Valid repeated edits: the last one stays, and the others in the batch apply too.
@@ -457,7 +464,10 @@ fn batches_with_text_parameters() {
     // A refused batch leaves the text values as they were.
     let e = t.modify(&[
         (label, ParameterEdit::TextValue("a".into())),
-        (k, ParameterEdit::Expression("if(label == 'a'; 1 mm; 1)".into())),
+        (
+            k,
+            ParameterEdit::Expression("if(label == 'a'; 1 mm; 1)".into()),
+        ),
     ]);
     assert!(e.is_err());
     assert_eq!(t.text_value(label).unwrap(), "b");

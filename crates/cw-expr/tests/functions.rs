@@ -106,7 +106,10 @@ fn abs_keeps_the_unit_and_sign_is_unitless() {
     assert_eq!(ev("sign(-3 mm)", "").unwrap(), 0.0);
     assert_eq!(ev("sign(3 in)", "").unwrap(), 1.0);
     assert_eq!(ev("sign(0)", "").unwrap(), 0.0);
-    assert_eq!(compile_any("sign(3 in)").unit(), Some(cw_units::ComplexUnit::UNITLESS));
+    assert_eq!(
+        compile_any("sign(3 in)").unit(),
+        Some(cw_units::ComplexUnit::UNITLESS)
+    );
 }
 
 #[test]
@@ -156,7 +159,11 @@ fn random_is_in_unit_interval() {
         .collect();
     // A whole number from 0 to 32767 over 32767: the interval is closed.
     assert!(draws.iter().all(|v| (0.0..=1.0).contains(v)));
-    assert!(draws.iter().all(|v| (v * 32767.0 - (v * 32767.0).round()).abs() < 1e-6));
+    assert!(
+        draws
+            .iter()
+            .all(|v| (v * 32767.0 - (v * 32767.0).round()).abs() < 1e-6)
+    );
     // Spread over the interval, not a constant: every tenth of it is hit about equally.
     let mut buckets = [0usize; 10];
     for v in &draws {

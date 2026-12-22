@@ -66,7 +66,9 @@ pub enum Lookup {
 /// [`ErrorKind::IncompleteExpression`] at an index for syntax errors,
 /// [`ErrorKind::NoResult`] when more than one token is left over.
 pub fn parse(src: &str) -> Result<Ast, ExprError> {
-    parse_with(src, &ParseOptions::default(), &mut |_| Ok(Lookup::Unchecked))
+    parse_with(src, &ParseOptions::default(), &mut |_| {
+        Ok(Lookup::Unchecked)
+    })
 }
 
 /// Parses expression text, looking names up as they are met: a name that is not a parameter,
@@ -461,8 +463,7 @@ impl Parser<'_, '_> {
         } else if name == "true" || name == "false" {
             NodeKind::Bool(name == "true")
         } else if unit_name(name).is_some() {
-            let (unit, factors, end) =
-                self.unit()?.ok_or_else(|| Fail::Hard(self.hard_here()))?;
+            let (unit, factors, end) = self.unit()?.ok_or_else(|| Fail::Hard(self.hard_here()))?;
             return self.push(
                 NodeKind::Unit {
                     unit,

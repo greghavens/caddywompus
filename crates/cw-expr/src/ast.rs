@@ -134,12 +134,7 @@ impl NumericDetails {
     /// Whether the literal used an exponent (`1.5e3`).
     #[must_use]
     pub const fn is_scientific(&self) -> bool {
-        matches!(
-            self.form,
-            NumberForm::Decimal {
-                exponent: Some(_)
-            }
-        )
+        matches!(self.form, NumberForm::Decimal { exponent: Some(_) })
     }
 }
 

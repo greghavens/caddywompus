@@ -66,7 +66,8 @@ pub use params::{
 };
 pub use parser::{Lookup, ParseOptions, parse, parse_value_input, parse_with};
 pub use text::{
-    TextPart, compile_curly_braces, curly_braces_to_expression, evaluate_curly_braces, expression_to_curly_braces,
-    expression_to_literal_text, literal_text_to_expression, split_curly_braces,
+    TextPart, compile_curly_braces, curly_braces_to_expression, evaluate_curly_braces,
+    expression_to_curly_braces, expression_to_literal_text, literal_text_to_expression,
+    split_curly_braces,
 };
 pub use vm::{VariableValues, set_random_seed};

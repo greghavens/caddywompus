@@ -4,8 +4,8 @@ mod common;
 
 use common::{mm, u};
 use cw_expr::{
-    CompileOptions, ErrorKind, Expected, Expression, NoVariables, ParameterTable, TextPart,
-    Value, compile_curly_braces, curly_braces_to_expression, evaluate_curly_braces,
+    CompileOptions, ErrorKind, Expected, Expression, NoVariables, ParameterTable, TextPart, Value,
+    compile_curly_braces, curly_braces_to_expression, evaluate_curly_braces,
     expression_to_curly_braces, expression_to_literal_text, literal_text_to_expression,
     split_curly_braces, standardize_expression,
 };
@@ -217,10 +217,7 @@ fn curly_brace_inch_marks() {
     );
     assert_eq!(split_curly_braces("{2 \"}"), vec![expr("2 \"")]);
     // A `}` inside single-quoted text does not close the brace.
-    assert_eq!(
-        split_curly_braces("{'5' + '}'}"),
-        vec![expr("'5' + '}'")]
-    );
+    assert_eq!(split_curly_braces("{'5' + '}'}"), vec![expr("'5' + '}'")]);
     // Many quoted fragments split in linear time.
     let long = format!("{{{}'x'}}", "'x' + ".repeat(50_000));
     assert_eq!(split_curly_braces(&long).len(), 1);
@@ -230,7 +227,10 @@ fn curly_brace_inch_marks() {
 fn curly_brace_error_positions_point_into_the_text() {
     let ev = |s: &str| evaluate_curly_braces(s, &mm(), &NoVariables).unwrap_err();
     let e = ev("x {  foo }");
-    assert_eq!((e.kind, e.name.as_deref()), (ErrorKind::InvalidVariable, Some("foo")));
+    assert_eq!(
+        (e.kind, e.name.as_deref()),
+        (ErrorKind::InvalidVariable, Some("foo"))
+    );
     // An error at an inserted parenthesis is at 0.
     let e = ev("ab{1+}");
     assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 0));

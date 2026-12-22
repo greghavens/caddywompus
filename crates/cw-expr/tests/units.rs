@@ -48,7 +48,9 @@ fn bare_sibling_keeps_its_own_default_unit() {
     assert_eq!(ev("if(1 in > 0.5; 1; 2)", "mm").unwrap(), 0.1);
     assert_eq!(ev("if(1 in > 30; 1; 2)", "mm").unwrap(), 0.2);
     assert_eq!(
-        compile_any("1 s > 2").evaluate(&cw_expr::NoVariables).unwrap(),
+        compile_any("1 s > 2")
+            .evaluate(&cw_expr::NoVariables)
+            .unwrap(),
         0.0
     );
     close(ev("max(1; 0.1 in)", "mm").unwrap(), 0.254);
@@ -154,7 +156,10 @@ fn units_dont_eval() {
     assert_eq!(kind("sqrt(1 mm)", "mm"), ErrorKind::UnitsDontEval);
     assert_eq!(kind("sin(1 mm)", ""), ErrorKind::UnitsDontEval);
     // Inverse functions take the raw internal value.
-    close(ev("asin(1 deg)", "deg").unwrap(), (1f64.to_radians()).asin());
+    close(
+        ev("asin(1 deg)", "deg").unwrap(),
+        (1f64.to_radians()).asin(),
+    );
     assert_eq!(kind("exp(1 mm)", ""), ErrorKind::UnitsDontEval);
     assert_eq!(kind("'a' * 2", ""), ErrorKind::UnitsDontEval);
     // Logic does not check dimensions either: the bare 1 takes mm, and a length is a

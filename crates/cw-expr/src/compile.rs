@@ -600,7 +600,10 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
             NodeKind::Call { func, .. } => {
                 let args: Vec<NodeId> = self.ast.call_args(id).to_vec();
                 let arg_def = if func.is_trig() {
-                    policy::trig_argument_unit(self.opts.expected.unit().as_ref(), &self.opts.context)
+                    policy::trig_argument_unit(
+                        self.opts.expected.unit().as_ref(),
+                        &self.opts.context,
+                    )
                 } else {
                     ComplexUnit::UNITLESS
                 };
@@ -663,9 +666,7 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                 match (tl, tr) {
                     (Ty::Text, Ty::Text) if !ordering => Ok(Ty::Bool(ComplexUnit::UNITLESS)),
                     (Ty::Text, _) | (_, Ty::Text) => Err(dont()),
-                    (Ty::Bool(_), Ty::Bool(_)) if !ordering => {
-                        Ok(Ty::Bool(ComplexUnit::UNITLESS))
-                    }
+                    (Ty::Bool(_), Ty::Bool(_)) if !ordering => Ok(Ty::Bool(ComplexUnit::UNITLESS)),
                     (Ty::Num(_), Ty::Num(_)) => {
                         self.sibling(lhs, rhs, def, Sibling::Compare)?;
                         let mut u = self.ty(lhs).unit();

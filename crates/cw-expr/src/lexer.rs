@@ -384,8 +384,7 @@ fn scan_dms(s: &str) -> Option<(usize, Tok)> {
             end = close + 1;
         }
     }
-    let value =
-        degrees as f64 + minutes as f64 / 60.0 + seconds.map_or(0.0, |(v, _)| v) / 3600.0;
+    let value = degrees as f64 + minutes as f64 / 60.0 + seconds.map_or(0.0, |(v, _)| v) / 3600.0;
     Some((
         end,
         Tok::Num {

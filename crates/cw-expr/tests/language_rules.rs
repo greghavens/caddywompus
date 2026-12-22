@@ -153,10 +153,31 @@ fn escapes_and_curly_brace_text() {
 #[test]
 fn parameter_name_rules() {
     let ok = cw_expr::is_valid_parameter_name;
-    for name in ["Länge", "_x1", "true", "false", "xor", "And", "andy", "orb", "a°$µ\""] {
+    for name in [
+        "Länge", "_x1", "true", "false", "xor", "And", "andy", "orb", "a°$µ\"",
+    ] {
         assert!(ok(name), "{name}");
     }
-    for name in ["", "1x", "a.b", "a b", "mm", "min", "s", "in", "not", "if", "max", "random", "and", "or", "PI", "E", "Gravity", "SpeedOfLight"] {
+    for name in [
+        "",
+        "1x",
+        "a.b",
+        "a b",
+        "mm",
+        "min",
+        "s",
+        "in",
+        "not",
+        "if",
+        "max",
+        "random",
+        "and",
+        "or",
+        "PI",
+        "E",
+        "Gravity",
+        "SpeedOfLight",
+    ] {
         assert!(!ok(name), "{name}");
     }
 }
@@ -198,11 +219,11 @@ fn trigonometric_argument_unit() {
     // A non-angle expected unit: the document angle unit, then the root takes the unit.
     close(ev("sin(30)", "mm").unwrap(), 0.05);
     assert_eq!(kind("sin(1 mm)", ""), ErrorKind::UnitsDontEval);
-    assert_eq!(compile_any("sin(30)").unit(), Some(cw_units::ComplexUnit::UNITLESS));
     assert_eq!(
-        policy::trig_argument_unit(None, &mm()),
-        u("deg")
+        compile_any("sin(30)").unit(),
+        Some(cw_units::ComplexUnit::UNITLESS)
     );
+    assert_eq!(policy::trig_argument_unit(None, &mm()), u("deg"));
 }
 
 #[test]
@@ -216,7 +237,10 @@ fn inverse_trigonometric_result_unit() {
     );
     assert_eq!(compile_any("asinh(1)").unit(), Some(u("rad")));
     // The raw internal value, no unit check.
-    close(compile_any("asin(0.5 mm)").evaluate(&NoVariables).unwrap(), 0.05f64.asin());
+    close(
+        compile_any("asin(0.5 mm)").evaluate(&NoVariables).unwrap(),
+        0.05f64.asin(),
+    );
     let fail = |s: &str| compile_any(s).evaluate(&NoVariables).unwrap_err().kind;
     assert_eq!(fail("asin(2)"), ErrorKind::OutsideDomain);
     assert_eq!(fail("acosh(0.5)"), ErrorKind::OutsideDomain);
@@ -291,7 +315,10 @@ fn max_min_arity_and_unit() {
     assert_eq!(err("max(4)", ""), (ErrorKind::FailedToParse, 5));
     assert_eq!(err("max()", ""), (ErrorKind::FailedToParse, 4));
     assert_eq!(err("max(2 in)", ""), (ErrorKind::FailedToParse, 8));
-    assert_eq!(err("max(1; 2 in; 3 mm)", ""), (ErrorKind::FailedToParse, 11));
+    assert_eq!(
+        err("max(1; 2 in; 3 mm)", ""),
+        (ErrorKind::FailedToParse, 11)
+    );
 }
 
 #[test]
@@ -595,9 +622,15 @@ fn non_finite_intermediate_values() {
 
 #[test]
 fn comparisons_do_not_check_dimensions() {
-    assert_eq!(compile_any("1 mm < 1 s").evaluate(&NoVariables).unwrap(), 1.0);
+    assert_eq!(
+        compile_any("1 mm < 1 s").evaluate(&NoVariables).unwrap(),
+        1.0
+    );
     assert_eq!(kind("1 mm < 1 s", ""), ErrorKind::UnitMismatch);
-    assert_eq!(compile_any("1 mm == 1 kg").evaluate(&NoVariables).unwrap(), 0.0);
+    assert_eq!(
+        compile_any("1 mm == 1 kg").evaluate(&NoVariables).unwrap(),
+        0.0
+    );
     assert_eq!(kind("'a' == 1", ""), ErrorKind::UnitsDontEval);
     close(ev("1 < 2", "mm").unwrap(), 0.1);
 }
@@ -608,6 +641,14 @@ fn sibling_rule() {
     close(ev("1 cm + 1", "mm").unwrap(), 1.1);
     assert_eq!(kind("1 cm + 1", ""), ErrorKind::UnitMismatch);
     close(compile_any("1 cm + 1").evaluate(&NoVariables).unwrap(), 1.1);
-    close(compile_any("1 in + 2").evaluate(&NoVariables).unwrap(), 2.74);
-    close(compile_any("1 cm + (2 * 3)").evaluate(&NoVariables).unwrap(), 1.6);
+    close(
+        compile_any("1 in + 2").evaluate(&NoVariables).unwrap(),
+        2.74,
+    );
+    close(
+        compile_any("1 cm + (2 * 3)")
+            .evaluate(&NoVariables)
+            .unwrap(),
+        1.6,
+    );
 }

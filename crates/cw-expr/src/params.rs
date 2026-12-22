@@ -623,7 +623,14 @@ impl ParameterTable {
         unit: &str,
         comment: &str,
     ) -> Result<ParamId, ParameterError> {
-        self.add_with_version(kind, name, expression, unit, comment, policy::CURRENT_VERSION)
+        self.add_with_version(
+            kind,
+            name,
+            expression,
+            unit,
+            comment,
+            policy::CURRENT_VERSION,
+        )
     }
 
     /// Adds a parameter whose text is read with an expression-language version (a parameter
@@ -841,7 +848,10 @@ impl ParameterTable {
     }
 
     /// [`ParameterTable::modify`] for edits of distinct parameters.
-    fn modify_distinct(&mut self, edits: &[(ParamId, ParameterEdit)]) -> Result<(), ParameterError> {
+    fn modify_distinct(
+        &mut self,
+        edits: &[(ParamId, ParameterEdit)],
+    ) -> Result<(), ParameterError> {
         let n = self.slots.len();
         // 1. New expression texts. `edit_of[id]` is the index of the parameter's edit in
         //    `texts`.
@@ -855,9 +865,7 @@ impl ParameterTable {
                 (ParameterEdit::Value(_), ParameterUnit::Text) => {
                     return Err(ParameterError::NotNumeric);
                 }
-                (ParameterEdit::TextValue(t), ParameterUnit::Text) => {
-                    literal_text_to_expression(t)
-                }
+                (ParameterEdit::TextValue(t), ParameterUnit::Text) => literal_text_to_expression(t),
                 (ParameterEdit::TextValue(_), ParameterUnit::Number(_)) => {
                     return Err(ParameterError::NotText);
                 }
@@ -1065,9 +1073,7 @@ impl ParameterTable {
                         .nodes()
                         .iter()
                         .enumerate()
-                        .filter(|(i, n)| {
-                            n.kind == NodeKind::Name && ast.text(*i as NodeId) == old
-                        })
+                        .filter(|(i, n)| n.kind == NodeKind::Name && ast.text(*i as NodeId) == old)
                         .map(|(_, n)| (n.start as usize, n.end as usize))
                         .collect(),
                     Err(_) => Vec::new(),
