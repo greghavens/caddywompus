@@ -93,6 +93,14 @@ pub trait Ctx<R: Real> {
     fn pose(&self, body: usize) -> Pose<R>;
     /// The radius of the circle carried by `body`.
     fn radius(&self, body: usize) -> R;
+    /// The linear tolerance.
+    fn lin(&self) -> f64 {
+        crate::tol::Tolerances::default().linear_tolerance()
+    }
+    /// The angular tolerance.
+    fn ang(&self) -> f64 {
+        crate::tol::Tolerances::default().angular_tolerance()
+    }
 }
 
 /// A pose closure `body -> (x, y, angle, radius)` is a plain-value context.
@@ -208,6 +216,24 @@ pub enum Constraint2D {
         line1: Local,
         line2: Local,
     },
+    /// An oriented-angle limit between two vectors (a piece of the signed point-point
+    /// distance): the oriented angle θ from `v1` (on body a) to `v2` (on body b), wrapped
+    /// into [0, 2π), must stay out of the band between the wrapped `upper_bound` and the
+    /// wrapped `lower_bound`. Inside the band the error is the distance to the nearer band
+    /// edge (both limits of a pair report it), outside it zero. The row exists only while
+    /// the error is not zero: `w1·w2 − cos(target)` with the limit's own wrapped bound as
+    /// the target, or `cos(π/20)` as the target when the two vectors are not parallel
+    /// within the linear tolerance and turn the other way than the target's half-turn.
+    /// Met while the error is below the angular tolerance.
+    AngleLimit {
+        geom: BodyPair,
+        v1: Local,
+        v2: Local,
+        /// The upper limit of the pair (else the lower one).
+        upper: bool,
+        lower_bound: f64,
+        upper_bound: f64,
+    },
     /// Symmetry: the midpoint of the two points lies on the line and the segment is
     /// perpendicular to it — two residual rows.
     MirroredPoints {
@@ -235,6 +261,7 @@ impl Constraint2D {
             | Self::Parallel { geom, .. }
             | Self::TangentCircles { geom, .. }
             | Self::PointOnLine { geom, .. }
+            | Self::AngleLimit { geom, .. }
             | Self::MirroredPoints { geom, .. } => *geom,
         }
     }
@@ -268,7 +295,13 @@ impl Constraint2D {
     /// carries angular rows.
     #[must_use]
     pub fn row_is_angular(&self, row: usize) -> bool {
-        matches!(self, Self::DirectionAngle { .. }) && row == 0
+        matches!(
+            self,
+            Self::DirectionAngle { .. }
+                | Self::Parallel { .. }
+                | Self::Perpendicular { .. }
+                | Self::AngleLimit { .. }
+        ) && row == 0
     }
 
     /// Number of equation rows the numeric solver drives to zero ([`Self::equations`]).
@@ -287,6 +320,17 @@ impl Constraint2D {
     #[must_use]
     pub fn eq_row_is_angular(&self, row: usize) -> bool {
         matches!(self, Self::DirectionAngle { .. }) && row == 0
+    }
+
+    /// The target value of a value-carrying constraint.
+    #[must_use]
+    pub fn value(&self) -> Option<f64> {
+        match self {
+            Self::PointPointDistance { value, .. }
+            | Self::PointLineDistance { value, .. }
+            | Self::DirectionAngle { value, .. } => Some(*value),
+            _ => None,
+        }
     }
 
     /// Whether the equations read circle radii (and so depend on variable radii).
@@ -320,7 +364,7 @@ impl Constraint2D {
                 let k = (value / pi).round();
                 if (value - k * pi).abs() < 1e-12 { 0 } else { 2 }
             }
-            Self::Perpendicular { .. } | Self::MirroredPoints { .. } => 2,
+            Self::Perpendicular { .. } | Self::MirroredPoints { .. } | Self::AngleLimit { .. } => 2,
             Self::CoincidentPoints { .. }
             | Self::PointPointDistance { .. }
             | Self::PointLineDistance { .. }
@@ -345,6 +389,7 @@ impl Constraint2D {
             Self::TangentCircles { .. } => "TangentCircles",
             Self::PointOnLine { .. } => "PointOnLine",
             Self::MirroredPoints { .. } => "MirroredPoints",
+            Self::AngleLimit { .. } => "AngleLimit",
         }
     }
 
@@ -383,6 +428,47 @@ impl Constraint2D {
             }
         }
         out
+    }
+
+    /// Maps every body index the constraint carries (the `geom` pair and the per-variant
+    /// body fields) through `f`.
+    pub fn map_bodies(&mut self, f: impl Fn(usize) -> usize) {
+        let g = match self {
+            Self::PointPointDistance { geom, .. }
+            | Self::PointLineDistance { geom, .. }
+            | Self::DirectionAngle { geom, .. }
+            | Self::EqualRadii { geom }
+            | Self::CoincidentPoints { geom, .. }
+            | Self::Perpendicular { geom, .. }
+            | Self::Parallel { geom, .. }
+            | Self::TangentCircles { geom, .. }
+            | Self::PointOnLine { geom, .. }
+            | Self::AngleLimit { geom, .. }
+            | Self::MirroredPoints { geom, .. } => geom,
+        };
+        g.body_a = g.body_a.map(&f);
+        g.body_b = g.body_b.map(&f);
+        match self {
+            Self::PointLineDistance {
+                point_body,
+                line1_body,
+                line2_body,
+                ..
+            } => {
+                *point_body = f(*point_body);
+                *line1_body = f(*line1_body);
+                *line2_body = f(*line2_body);
+            }
+            Self::MirroredPoints {
+                line1_body,
+                line2_body,
+                ..
+            } => {
+                *line1_body = f(*line1_body);
+                *line2_body = f(*line2_body);
+            }
+            _ => {}
+        }
     }
 
     /// Evaluate the residual rows ([`Self::rows`]) the met test reads, given an evaluation
@@ -541,14 +627,60 @@ impl Constraint2D {
             } => {
                 let d1 = dir(geom.body_a.unwrap(), *dir1);
                 let d2 = dir(geom.body_b.unwrap(), *dir2);
-                out[0] = d1.dot(d2);
+                out[0] = if equations {
+                    d1.dot(d2)
+                } else {
+                    // The vector angle with π/2: the unsigned angle's distance from it.
+                    let a = d1.cross(d2).atan2(d1.dot(d2)).abs();
+                    (a - std::f64::consts::FRAC_PI_2).abs()
+                };
             }
             Self::Parallel {
                 geom, dir1, dir2, ..
             } => {
                 let d1 = dir(geom.body_a.unwrap(), *dir1);
                 let d2 = dir(geom.body_b.unwrap(), *dir2);
-                out[0] = d1.cross(d2);
+                out[0] = if equations {
+                    d1.cross(d2)
+                } else {
+                    // Undirected angle 0: the unsigned angle's distance from 0 or π.
+                    let a = d1.cross(d2).atan2(d1.dot(d2)).abs();
+                    let to_pi = (R::c(pi) - a).abs();
+                    if a.v() <= to_pi.v() { a } else { to_pi }
+                };
+            }
+            Self::AngleLimit {
+                geom,
+                v1,
+                v2,
+                upper,
+                lower_bound,
+                upper_bound,
+            } => {
+                let w1 = dir(geom.body_a.unwrap(), *v1);
+                let w2 = dir(geom.body_b.unwrap(), *v2);
+                let wrap = |t: f64| t.rem_euclid(two_pi);
+                let cross = w1.cross(w2);
+                let theta = wrap(cross.v().atan2(w1.dot(w2).v()));
+                let (u, l) = (wrap(*upper_bound), wrap(*lower_bound));
+                let e = if u < theta && theta < l {
+                    (theta - u).min(l - theta)
+                } else {
+                    0.0
+                };
+                out[0] = if !equations {
+                    R::c(e)
+                } else if e == 0.0 {
+                    R::c(0.0)
+                } else {
+                    let mut target = if *upper { u } else { l };
+                    if cross.v().abs() > ctx.lin()
+                        && ((target < pi && cross.v() < 0.0) || (target > pi && cross.v() > 0.0))
+                    {
+                        target = pi / 20.0;
+                    }
+                    w1.dot(w2) - target.cos()
+                };
             }
             Self::TangentCircles { geom, internal } => {
                 let (a, b) = (geom.body_a.unwrap(), geom.body_b.unwrap());
