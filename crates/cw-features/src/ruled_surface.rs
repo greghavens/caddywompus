@@ -59,10 +59,10 @@ use crate::extent::{PlaneId, ValueInput};
 use crate::extrude::{FeatureOperations, ProfileId, ProfileShape, value_text};
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::parameter::{ModelParameter, ParamId};
-use crate::sketch_driven::SketchDrivenState;
 use crate::polyhedral::{
     POINT_TOL, PlanarFace, Segment, ShellSpec, build_topology, newell, same_point, signed_area,
 };
+use crate::sketch_driven::SketchDrivenState;
 use crate::sweep::ConstructionAxisId;
 
 // ---------------------------------------------------------------------------
@@ -226,9 +226,7 @@ pub(crate) fn ordered_edge_faces(topo: &Topology, edge: EdgeId) -> Vec<FaceId> {
         Some(topo.loop_(coedge.in_loop)?.face)
     };
     let mut faces: Vec<FaceId> = coedges.iter().filter_map(|&c| face_of(c)).collect();
-    if coedges.len() == 2
-        && faces.len() == 2
-        && topo.coedge(coedges[0]).is_some_and(|c| !c.forward)
+    if coedges.len() == 2 && faces.len() == 2 && topo.coedge(coedges[0]).is_some_and(|c| !c.forward)
     {
         faces.swap(0, 1);
     }
@@ -736,12 +734,9 @@ fn create_ruled_surface(
         return Ok(comp.add_feature_without_timeline(FeatureClass::RuledSurface, &[]));
     }
     let id = comp.add_feature_with_roles(FeatureClass::RuledSurface, &RULED_ROLES);
-    let params: Vec<ParamId> = comp
-        .feature(id)
-        .map(|f| f.parameters().to_vec())
-        .ok_or(FeatureError::InternalValidation(
-            "the fresh ruled-surface feature is not live",
-        ))?;
+    let params: Vec<ParamId> = comp.feature(id).map(|f| f.parameters().to_vec()).ok_or(
+        FeatureError::InternalValidation("the fresh ruled-surface feature is not live"),
+    )?;
     for (pid, value) in params.iter().zip([&distance, &angle]) {
         if let Some(param) = comp.param_mut(*pid) {
             param.set_expression(&value_text(value));
@@ -991,10 +986,13 @@ fn resolve_profile(
                     "a curved ruled-surface profile is not settled at this layer",
                 ));
             };
-            let normal = geometry
-                .normal
-                .try_normalized()
-                .ok_or(FeatureError::InternalValidation("the profile has no normal"))?;
+            let normal =
+                geometry
+                    .normal
+                    .try_normalized()
+                    .ok_or(FeatureError::InternalValidation(
+                        "the profile has no normal",
+                    ))?;
             // For a closed profile the region is the reference face: the
             // outward side is the one away from the region. An open sketch
             // profile has no region; its outward side is to the right of the
@@ -1009,9 +1007,12 @@ fn resolve_profile(
             for i in 0..count {
                 let start = points[i];
                 let end = points[(i + 1) % points.len()];
-                let along = (end - start).try_normalized().ok_or(
-                    FeatureError::InternalValidation("a ruled-surface profile edge has no length"),
-                )?;
+                let along =
+                    (end - start)
+                        .try_normalized()
+                        .ok_or(FeatureError::InternalValidation(
+                            "a ruled-surface profile edge has no length",
+                        ))?;
                 let outward = if flip {
                     normal.cross(along)
                 } else {
@@ -1052,10 +1053,7 @@ fn resolve_profile(
                 std::mem::swap(&mut first.start, &mut first.end);
             }
             let closed = edges.len() >= 2
-                && same_point(
-                    edges.last().map_or(edges[0].end, |e| e.end),
-                    edges[0].start,
-                );
+                && same_point(edges.last().map_or(edges[0].end, |e| e.end), edges[0].start);
             Ok((edges, closed))
         }
     }
@@ -1115,7 +1113,11 @@ fn brep_edge_frame(
     let solid_flip = crate::polyhedral::signed_volume(topo).is_ok_and(|v| v < -POINT_TOL);
     let outer_normal = newell(&loops[0]).try_normalized().ok_or_else(not_settled)?;
     let normal = if body_is_solid(topo) {
-        if solid_flip { -outer_normal } else { outer_normal }
+        if solid_flip {
+            -outer_normal
+        } else {
+            outer_normal
+        }
     } else {
         plane_normal
     };
@@ -1234,9 +1236,12 @@ fn corner(
     }
     let da = (a.end - a.start).normalized();
     let db = (b.end - b.start).normalized();
-    let plane = da.cross(db).try_normalized().ok_or(FeatureError::InternalValidation(
-        "a ruled-surface corner between collinear edges with differing rulings",
-    ))?;
+    let plane = da
+        .cross(db)
+        .try_normalized()
+        .ok_or(FeatureError::InternalValidation(
+            "a ruled-surface corner between collinear edges with differing rulings",
+        ))?;
     if ra.dot(plane).abs() > 1e-9 || rb.dot(plane).abs() > 1e-9 {
         return Err(FeatureError::InternalValidation(
             "a ruled-surface corner whose rulings leave the corner plane is not settled",
@@ -1271,8 +1276,12 @@ fn build_ruled_sheet(
         ));
     }
     // The offset points at the start and end of every strip.
-    let mut starts: Vec<Point3> = (0..n).map(|i| edges[i].start + rulings[i] * distance).collect();
-    let mut ends: Vec<Point3> = (0..n).map(|i| edges[i].end + rulings[i] * distance).collect();
+    let mut starts: Vec<Point3> = (0..n)
+        .map(|i| edges[i].start + rulings[i] * distance)
+        .collect();
+    let mut ends: Vec<Point3> = (0..n)
+        .map(|i| edges[i].end + rulings[i] * distance)
+        .collect();
     let mut sectors: Vec<(Point3, Point3, Point3, f64)> = Vec::new();
     let joints: Vec<(usize, usize)> = if closed {
         (0..n).map(|i| (i, (i + 1) % n)).collect()
@@ -1312,11 +1321,9 @@ fn build_ruled_sheet(
     for &(vertex, from, to, angle) in &sectors {
         // The sector runs vertex → strip j's start → (arc) → strip i's end,
         // opposite to both strips along their shared rulings.
-        let normal = newell(&[vertex, to, from])
-            .try_normalized()
-            .ok_or(FeatureError::InternalValidation(
-                "a ruled-surface corner sector has no area",
-            ))?;
+        let normal = newell(&[vertex, to, from]).try_normalized().ok_or(
+            FeatureError::InternalValidation("a ruled-surface corner sector has no area"),
+        )?;
         area += 0.5 * angle * distance * distance;
         faces.push(PlanarFace {
             normal,
@@ -1558,7 +1565,10 @@ mod tests {
         );
         assert!(input.direction().is_some());
         input.set_ruled_surface_type(1).unwrap();
-        assert!(input.direction().is_none(), "Normal type hides the direction");
+        assert!(
+            input.direction().is_none(),
+            "Normal type hides the direction"
+        );
         input.set_ruled_surface_type(2).unwrap();
         assert!(input.direction().is_some());
         assert!(matches!(
@@ -1600,7 +1610,10 @@ mod tests {
             .iter()
             .map(|v| v.point.x)
             .collect();
-        assert!(xs.iter().all(|x| (*x + 2.0).abs() < 1e-12 || (*x + 3.0).abs() < 1e-12));
+        assert!(
+            xs.iter()
+                .all(|x| (*x + 2.0).abs() < 1e-12 || (*x + 3.0).abs() < 1e-12)
+        );
         assert!(
             computed
                 .topology
@@ -1674,10 +1687,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(
-            RuledSurfaceFeatures::new(&comp)
-                .item(1)
-                .unwrap_err()
-                .code(),
+            RuledSurfaceFeatures::new(&comp).item(1).unwrap_err().code(),
             FeatureErrorCode::BadApiCallError
         );
     }
