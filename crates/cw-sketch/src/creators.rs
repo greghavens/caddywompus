@@ -908,9 +908,16 @@ impl Sketch {
     // ------------------------------------------------------------------
 
     /// §8.5 `SketchEllipse::add(Base centerPoint, Point3D majorAxisPoint, Point3D point)`: the
-    /// centre is point-like (the handle shares it), the axis point and the perimeter point are
-    /// raw Point3D. `majorAxisPoint` gives the major direction and radius `a`; the ellipse
-    /// passes through `point`, which sets the minor radius.
+    /// axis point and the perimeter point are raw Point3D. `majorAxisPoint` gives the major
+    /// direction and radius `a`; the ellipse passes through `point`, which sets the minor
+    /// radius.
+    ///
+    /// Created in order: a new centre point (a SketchPoint centre gives only its position and
+    /// is not shared), the ellipse, the major axis's end points (centre ∓ a along the major
+    /// direction) and its construction line, the minor axis's end points and line; then one
+    /// point-on-curve coincident constraint holds each axis end on the ellipse (major start,
+    /// major end, minor start, minor end). The axis lines are the ellipse's
+    /// [`SketchCurve::ellipse_axis_lines`](crate::entity::SketchCurve::ellipse_axis_lines).
     ///
     /// Every failure arm is the generic `InvalidArgument("")` (code 3): a non-finite input,
     /// `majorAxisPoint` or `point` at the centre, `point` on the major-axis line, and `point`
@@ -976,17 +983,49 @@ impl Sketch {
         let ellipse =
             Ellipse3D::create_proper(centre, Vector3::Z, stored_axis, stored_major, stored_minor)
                 .map_err(|_| SketchError::InvalidArgument(""))?;
-        let refs = vec![centre_id(self, center_point)];
+        // A new centre point (a SketchPoint centre gives only its position), the ellipse,
+        // then each axis — its two end points on the ellipse and the construction line —
+        // and one point-on-curve coincident per axis end.
+        let centre_point = self.add_raw_point(centre);
         let id = push(
             self,
             CurveKind::Ellipse,
             CurveGeometry::Ellipse(ellipse),
-            refs,
+            vec![centre_point],
         );
+        let mut ends = Vec::with_capacity(4);
+        let mut lines = Vec::with_capacity(2);
+        for (dir, radius) in [(axis, a), (across, b)] {
+            let from = centre - dir * radius;
+            let to = centre + dir * radius;
+            let p0 = self.add_raw_point(from);
+            let p1 = self.add_raw_point(to);
+            let line = push(
+                self,
+                CurveKind::Line,
+                CurveGeometry::Line(SketchLine::new(from, to)),
+                vec![p0, p1],
+            );
+            if let Some(index) = self.entity_index(line)
+                && let crate::entity::SketchEntity::Curve(c) = &mut self.entities[index]
+            {
+                c.is_construction = true;
+            }
+            ends.extend([p0, p1]);
+            lines.push(line);
+        }
         if let Some(index) = self.entity_index(id)
             && let crate::entity::SketchEntity::Curve(c) = &mut self.entities[index]
         {
             c.ellipse_axes_swapped = swapped;
+            c.helper_lines = lines;
+        }
+        for point in ends {
+            self.constraints
+                .push(crate::constraints::GeometricConstraint::Coincident {
+                    first: point,
+                    second: id,
+                });
         }
         Ok(id)
     }
@@ -1001,7 +1040,9 @@ impl Sketch {
     /// counter-clockwise.
     ///
     /// Non-perpendicular axes, a near-zero or full sweep and non-finite angles are code 3. A
-    /// negative sweep swaps the stored start/end pair (the arc invariant).
+    /// negative sweep swaps the stored start/end pair (the arc invariant). The arc gets new
+    /// centre, start and end points, created in that order; a SketchPoint centre gives only
+    /// its position.
     pub fn add_elliptical_arc_by_angle(
         &mut self,
         center_point: PointArg,
@@ -1044,14 +1085,16 @@ impl Sketch {
             return Err(SketchError::InvalidArgument("sweepAngle"));
         }
         let major_dir = major_axis.normalized();
-        let start = reduce_angle(start_angle);
+        // A negative sweep runs counter-clockwise from start + sweep back to the start.
+        let start = reduce_angle(start_angle + sweep_angle.min(0.0));
         let (swap, sweep_stored) = if sweep_angle < 0.0 {
             (true, -sweep_angle)
         } else {
             (false, sweep_angle)
         };
         // When the minor radius exceeds the major the canonical ellipse frame swaps the
-        // axes: the stored start/end angles shift by −π/2 (the derivation is registered).
+        // axes: the stored start/end angles shift by −π/2 (the stored major axis is the
+        // caller's minor one, a quarter turn on).
         let (major_dir_stored, a_stored, b_stored, shift) = if b > a {
             (
                 in_plane_perp(major_dir, Vector3::Z),
@@ -1074,8 +1117,14 @@ impl Sketch {
             end_stored,
         ) {
             Ok(arc) => {
-                let refs = vec![centre_id(self, center_point)];
+                // New centre, start and end points (a negative sweep's stored start is the
+                // point at start + sweep), then the arc.
                 let _ = swap;
+                let refs: Vec<EntityId> =
+                    crate::solve::features(&CurveGeometry::EllipticalArc(arc))
+                        .into_iter()
+                        .map(|p| self.add_raw_point(p))
+                        .collect();
                 let id = push(
                     self,
                     CurveKind::EllipticalArc,
@@ -1093,7 +1142,9 @@ impl Sketch {
     /// ends given as points (counter-clockwise from start to end).
     ///
     /// Points that are not (nearly) on the ellipse are code 3 — the reference does not project
-    /// them onto the curve.
+    /// them onto the curve. The arc gets a new centre point (a SketchPoint centre gives only
+    /// its position); a SketchPoint start or end is shared by the arc, otherwise a new point
+    /// is made there.
     pub fn add_elliptical_arc_by_end_points(
         &mut self,
         center_point: PointArg,
@@ -1128,13 +1179,13 @@ impl Sketch {
         if !major_axis.is_perpendicular_to_with(minor_axis, Tolerance::GLOBAL) {
             return Err(SketchError::InvalidArgument("minorAxis"));
         }
-        let (start, _) = self.resolve_owned(
+        let (start, start_shared) = self.resolve_owned(
             "startPoint",
             CONV_COND,
             start_point,
             ForeignStyle::NotOnSketch,
         )?;
-        let (end, _) =
+        let (end, end_shared) =
             self.resolve_owned("endPoint", CONV_COND, end_point, ForeignStyle::NotOnSketch)?;
         let major_dir = major_axis.normalized();
         let (major_dir_stored, a_stored, b_stored, shift) = if b > a {
@@ -1174,9 +1225,12 @@ impl Sketch {
             reduce_angle(start_angle + shift + sweep),
         ) {
             Ok(arc) => {
-                let start_id = self.add_raw_point(start);
-                let end_id = self.add_raw_point(end);
-                let refs = vec![centre_id(self, center_point), start_id, end_id];
+                // A new centre (a SketchPoint centre gives only its position); a SketchPoint
+                // start or end is shared by the arc.
+                let centre_point = self.add_raw_point(centre);
+                let start_id = self.point_for(start_shared, start);
+                let end_id = self.point_for(end_shared, end);
+                let refs = vec![centre_point, start_id, end_id];
                 let id = push(
                     self,
                     CurveKind::EllipticalArc,
@@ -2581,5 +2635,131 @@ mod tests {
                 .unwrap_err(),
             SketchError::InvalidArgument("hintPoint")
         );
+    }
+
+    fn handle_at(s: &mut Sketch, x: f64, y: f64) -> (EntityId, PointArg) {
+        let id = s.add_raw_point(p3(x, y));
+        (
+            id,
+            PointArg::Handle(SketchPointHandle::new(s.id(), id, p3(x, y))),
+        )
+    }
+
+    #[test]
+    fn an_ellipse_gets_its_centre_axis_lines_and_four_point_on_curve_constraints() {
+        let mut s = sketch();
+        let (c, centre) = handle_at(&mut s, 0.0, 0.0);
+        let before = s.entity_count();
+        let id = s
+            .add_ellipse(centre, p3(3.0, 0.0), p3(0.0, 2.0))
+            .expect("ellipse");
+        let made: Vec<(EntityId, Option<Point3>)> = s
+            .iter()
+            .skip(before)
+            .map(|e| match e {
+                SketchEntity::Point(p) => (p.id, Some(p.point)),
+                other => (other.id(), None),
+            })
+            .collect();
+        // Centre, ellipse, major ends and line, minor ends and line.
+        let points: Vec<Point3> = made.iter().filter_map(|(_, p)| *p).collect();
+        assert_eq!(
+            points,
+            vec![
+                p3(0.0, 0.0),
+                p3(-3.0, 0.0),
+                p3(3.0, 0.0),
+                p3(0.0, -2.0),
+                p3(0.0, 2.0)
+            ]
+        );
+        assert_eq!(made[1].0, id);
+        let ellipse = match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => c.clone(),
+            _ => panic!("ellipse"),
+        };
+        assert_ne!(ellipse.point_refs[0], c);
+        let (major, minor) = ellipse.ellipse_axis_lines().expect("axis lines");
+        assert_eq!(made[4].0, major);
+        assert_eq!(made[7].0, minor);
+        for (line, from, to) in [
+            (major, p3(-3.0, 0.0), p3(3.0, 0.0)),
+            (minor, p3(0.0, -2.0), p3(0.0, 2.0)),
+        ] {
+            let l = line_of(&s, line);
+            assert!(near(l.start(), from) && near(l.end(), to));
+            assert!(
+                matches!(s.entity_by_id(line), Some(SketchEntity::Curve(c)) if c.is_construction())
+            );
+        }
+        let ends = [made[2].0, made[3].0, made[5].0, made[6].0];
+        let expected: Vec<crate::constraints::GeometricConstraint> = ends
+            .iter()
+            .map(|p| crate::constraints::GeometricConstraint::Coincident {
+                first: *p,
+                second: id,
+            })
+            .collect();
+        assert_eq!(s.constraints(), expected.as_slice());
+        // Deleting an axis line leaves the ellipse without axis lines.
+        assert!(s.delete_entity(minor));
+        assert!(
+            matches!(s.entity_by_id(id), Some(SketchEntity::Curve(c)) if c.ellipse_axis_lines().is_none())
+        );
+    }
+
+    #[test]
+    fn elliptical_arcs_make_their_centre_start_and_end_points() {
+        let mut s = sketch();
+        let (c, centre) = handle_at(&mut s, 0.0, 0.0);
+        let before = s.points().count();
+        let id = s
+            .add_elliptical_arc_by_angle(
+                centre,
+                Vector3::new(3.0, 0.0, 0.0),
+                Vector3::new(0.0, 1.0, 0.0),
+                0.0,
+                std::f64::consts::FRAC_PI_2,
+            )
+            .expect("arc");
+        assert_eq!(s.points().count(), before + 3);
+        let refs = refs_of(&s, id);
+        assert_ne!(refs[0], c);
+        assert!(near(point_of(&s, refs[0]), p3(0.0, 0.0)));
+        assert!(near(point_of(&s, refs[1]), p3(3.0, 0.0)));
+        assert!(near(point_of(&s, refs[2]), p3(0.0, 1.0)));
+        assert!(s.constraints().is_empty());
+        // A negative sweep: the stored start is the point at start + sweep.
+        let id = s
+            .add_elliptical_arc_by_angle(
+                raw(0.0, 0.0),
+                Vector3::new(3.0, 0.0, 0.0),
+                Vector3::new(0.0, 1.0, 0.0),
+                0.0,
+                -std::f64::consts::FRAC_PI_2,
+            )
+            .expect("arc");
+        let refs = refs_of(&s, id);
+        assert!(near(point_of(&s, refs[1]), p3(0.0, -1.0)));
+        assert!(near(point_of(&s, refs[2]), p3(3.0, 0.0)));
+        // By end points: SketchPoint ends are shared, the centre is always new.
+        let mut s = sketch();
+        let (start, start_arg) = handle_at(&mut s, 3.0, 0.0);
+        let (end, end_arg) = handle_at(&mut s, 0.0, 1.0);
+        let (c, centre) = handle_at(&mut s, 0.0, 0.0);
+        let before = s.points().count();
+        let id = s
+            .add_elliptical_arc_by_end_points(
+                centre,
+                Vector3::new(3.0, 0.0, 0.0),
+                Vector3::new(0.0, 1.0, 0.0),
+                start_arg,
+                end_arg,
+            )
+            .expect("arc");
+        assert_eq!(s.points().count(), before + 1);
+        let refs = refs_of(&s, id);
+        assert_ne!(refs[0], c);
+        assert_eq!(&refs[1..], &[start, end]);
     }
 }

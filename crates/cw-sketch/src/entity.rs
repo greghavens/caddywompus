@@ -300,6 +300,10 @@ pub struct SketchCurve {
     /// A control-point spline whose control frame (its control vertices joined by lines) is
     /// shown; hidden by default.
     pub(crate) is_frame_displayed: bool,
+    /// The construction lines that belong to the curve: an ellipse's major and minor axis
+    /// lines, or a control-point spline's control frame lines from its start. Empty for every
+    /// other curve, and for one whose lines are gone.
+    pub(crate) helper_lines: Vec<EntityId>,
     pub(crate) is_visible: bool,
     pub(crate) is_projected: bool,
     /// The sketch points this curve uses as defining points (§2.3 point sharing: a
@@ -328,6 +332,7 @@ impl SketchCurve {
             is_centerline: false,
             ellipse_axes_swapped: false,
             is_frame_displayed: false,
+            helper_lines: Vec::new(),
             is_visible: true,
             is_projected: false,
             point_refs,
@@ -482,6 +487,27 @@ impl SketchCurve {
     #[must_use]
     pub fn is_control_frame_displayed(&self) -> bool {
         self.is_frame_displayed
+    }
+
+    /// `SketchEllipse.majorAxisLine` and `minorAxisLine`: the ellipse's construction axis
+    /// lines, `None` for another curve or once either line is gone.
+    #[must_use]
+    pub fn ellipse_axis_lines(&self) -> Option<(EntityId, EntityId)> {
+        match (self.kind, self.helper_lines.as_slice()) {
+            (CurveKind::Ellipse, [major, minor]) => Some((*major, *minor)),
+            _ => None,
+        }
+    }
+
+    /// `SketchControlPointSpline.controlFrameLines`: the frame lines from the start, empty
+    /// for another curve or a spline without a control frame.
+    #[must_use]
+    pub fn control_frame_lines(&self) -> &[EntityId] {
+        if self.kind == CurveKind::ControlPointSpline {
+            &self.helper_lines
+        } else {
+            &[]
+        }
     }
 
     #[must_use]
@@ -998,6 +1024,7 @@ mod tests {
             is_centerline: false,
             ellipse_axes_swapped: false,
             is_frame_displayed: false,
+            helper_lines: Vec::new(),
             is_visible: true,
             is_projected: false,
             point_refs: Vec::new(),
@@ -1082,6 +1109,7 @@ mod tests {
             is_centerline: false,
             ellipse_axes_swapped: false,
             is_frame_displayed: false,
+            helper_lines: Vec::new(),
             is_visible: true,
             is_projected: false,
             point_refs: Vec::new(),

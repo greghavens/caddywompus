@@ -392,6 +392,11 @@ impl Sketch {
         for entity in &mut self.entities {
             if let SketchEntity::Curve(c) = entity {
                 c.point_refs.retain(|r| *r != id);
+                // A curve whose helper line goes loses the whole set (an ellipse without one
+                // of its axes, a spline whose frame is broken).
+                if c.helper_lines.contains(&id) {
+                    c.helper_lines.clear();
+                }
             }
         }
         // Pattern and offset records hold live references: the deleted id leaves them, and a
