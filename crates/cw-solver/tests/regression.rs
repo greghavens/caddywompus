@@ -84,7 +84,7 @@ fn single_cons_success_ends_at_clean() {
     assert_eq!(s.phase(), SolvePhase::CLEAN);
     assert_eq!(
         s.solve_transitions(),
-        &[SolvePhase::ENTRY, SolvePhase::CLEAN]
+        &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
     );
     assert_eq!(s.error_code(), 0);
     assert!(s.all_constraints_met());
@@ -98,7 +98,7 @@ fn single_cons_failure_ends_at_clean() {
     assert!(!s.solve());
     assert_eq!(
         s.solve_transitions(),
-        &[SolvePhase::ENTRY, SolvePhase::CLEAN]
+        &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
     );
     assert_eq!(s.phase(), SolvePhase::CLEAN);
     assert_ne!(s.error_code(), 0);
@@ -174,7 +174,7 @@ fn transitions_reset_per_solve_call() {
     assert!(s.solve());
     assert_eq!(
         s.solve_transitions(),
-        &[SolvePhase::ENTRY, SolvePhase::CLEAN]
+        &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
     );
 }
 
