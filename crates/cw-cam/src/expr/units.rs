@@ -9,8 +9,10 @@
 //! horsepower to W 745.699872, Fahrenheit to Celsius 0.555556 with offset 32, cubic feet per
 //! minute to l/min 28.316846591999987, psi to bar 0.06894757293178307, foot-pound to Nm
 //! 1.3558179470028389). Square and cubic inches have no factor towards the metric base unit,
-//! so their literals evaluate to an invalid value. The remaining factors are derived from the
-//! unit definitions (UNCERTAIN.md item 2 lists them for differential confirmation).
+//! so their literals evaluate to an invalid value. The yard is 914.4 exactly (not three
+//! stored feet); the remaining factors follow from the unit definitions. Spellings are
+//! case-sensitive (`m` is the metre, `M` the minute; `min` is also a minute); there is no
+//! micrometre, no square or cubic millimetre, and no `sec`, `hr` or `lbs`.
 
 /// Quantity kind of a unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -247,7 +249,7 @@ fn to_base(unit: Unit) -> f64 {
         Mil => IN_TO_MM / 1000.0,
         In => IN_TO_MM,
         Ft => FT_TO_MM,
-        Yd => FT_TO_MM * 3.0,
+        Yd => 914.4,
         Rad => RAD_TO_DEG,
         Deg => 1.0,
         Ms => 0.001,
@@ -354,7 +356,7 @@ pub fn to_unit(spelling: &str) -> Option<Unit> {
         "hours" => Hour,
         "days" => Day,
         "thou" | "mils" => Mil,
-        "minutes" => Minute,
+        "min" | "minutes" => Minute,
         "seconds" => S,
         "radians" => Rad,
         "percent" => Percent,
@@ -405,6 +407,30 @@ mod tests {
     }
 
     #[test]
+    fn factors_to_base() {
+        let expect: [(Unit, f64); 14] = [
+            (Unit::Rph, 0.016_666_666_666_666_666),
+            (Unit::DegPerMin, 0.002_777_777_777_777_778),
+            (Unit::DegPerSec, 0.166_666_666_666_666_66),
+            (Unit::InPerSec, 1524.0),
+            (Unit::FtPerMin, 304.799_999_999_999_95),
+            (Unit::FtPerSec, 18_287.999_999_999_996),
+            (Unit::Mil, 0.0254),
+            (Unit::Yd, 914.4),
+            (Unit::Oz, 0.028_349_523_125),
+            (Unit::Minute, 60.0),
+            (Unit::Day, 86_400.0),
+            (Unit::Mg, 1e-6),
+            (Unit::Kw, 1000.0),
+            (Unit::CmPerSec, 600.0),
+        ];
+        for (u, f) in expect {
+            let base = u.quantity().base_unit();
+            assert_eq!(conversion_factor(u, base).to_bits(), f.to_bits(), "{u:?}");
+        }
+    }
+
+    #[test]
     fn special_pairs() {
         assert!(conversion_factor(Unit::In2, Unit::Cm2).is_nan());
         assert!(conversion_factor(Unit::In3, Unit::Cm3).is_nan());
@@ -427,6 +453,10 @@ mod tests {
         assert_eq!(to_unit("M"), Some(Unit::Minute));
         assert_eq!(to_unit("MM"), None);
         assert_eq!(to_unit("cfm"), Some(Unit::Ft3PerMin));
+        assert_eq!(to_unit("min"), Some(Unit::Minute));
+        for missing in ["um", "mm\u{b2}", "mm\u{b3}", "sec", "hr", "lbs", "Mm"] {
+            assert_eq!(to_unit(missing), None, "{missing}");
+        }
         assert_eq!(Unit::from_id(60), Some(Unit::Hv));
         assert_eq!(Unit::ALL.len(), 60);
         for (i, u) in Unit::ALL.iter().enumerate() {
