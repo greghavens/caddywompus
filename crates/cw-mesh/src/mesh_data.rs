@@ -258,7 +258,7 @@ impl TriangleMeshList {
 
     /// The mesh that best fits (§9.4 `bestMesh`).
     ///
-    /// **Parity quirk** (§9.4 [N]): the implementation does **not** compare
+    /// **Parity quirk** (§9.4): the implementation does **not** compare
     /// tolerances — it returns the **last** entry in list order. An empty list
     /// is an internal error (code 2) and the result is null.
     ///
