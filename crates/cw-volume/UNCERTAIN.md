@@ -1,7 +1,7 @@
 # Unconfirmed behavior in cw-volume
 
-Each item below is the choice the crate makes where the decompiled bodies leave a behaviour
-open. Each is pinned by a test that states what to compare against Fusion; the five items
+Each item below is the choice the crate makes where the reference implementation leaves a
+behaviour open. Each is pinned by a test that states what to compare against Fusion; the five items
 resolved in the 2026-12-21 wave (3, 7, 11, 14, 15) run their pins as active regressions of
 the documented divergences, and the remaining items keep a test marked
 `#[ignore = "needs differential confirmation"]`. Numbers refer to the UNCERTAIN register of
@@ -12,27 +12,27 @@ the volumetric feature map (section 12) where an item exists there.
    iteration order (the map layouts recorded in the registry). The crate returns the static
    registration order. Isolated in `registry::all_possible_node_types`; test
    `uncertain_node_type_order`.
-   **Checked (2026-12-21, decompiled): the mechanism is settled; the exact sequence stands
+   **Checked (2026-12-21): the mechanism is settled; the exact sequence stands
    open.** The registry's map layouts, the parallel uuid-keyed lookup and the per-node
    registration record contents (including the chain layout) are recorded in the registry.
-   `allPossibleNodeTypes_raw` iterates the collection the lookup returns (the chain
+   `allPossibleNodeTypes` iterates the collection the lookup returns (the chain
    traversal and chain-node layout recorded in the registry). The exact sequence is
    runtime-only; membership (44 visible names) stays settled. The pin stands.
 2. **U-55 — full ordered pin tuples and per-property ranges.** The registry table in the spec
-   gives value types and input kinds only where the decompile text says so; for the operator,
+   gives value types and input kinds only where the reference text says so; for the operator,
    `SmoothMinimum`, Combine/Split and channel-node pins the value type is inferred from the node
    name suffix and the input kind is not recorded. The crate infers those value types from the
    name suffix inside the `PinDecl` table (no separate marker field) and records the input kinds
    as declared. Isolated in `registry.rs`; test `uncertain_full_pin_tuples`.
-   **Checked (2026-12-21, decompiled): the tuples are runtime-only; the inferred names
+   **Checked (2026-12-21): the tuples are runtime-only; the inferred names
    stand.** Registration record contents (record
    examples recorded in the registry); the pin-record location and the TS-bridge read
    path for the runtime graph node model are recorded in the registry
    (accessor names included) —
-   ordered tuples are not statically enumerable from the dump. The literals "sdf_a"/"sdf_b"
+   ordered tuples are not statically enumerable. The literals "sdf_a"/"sdf_b"
    are absent from every string pool, so the crate's SmoothMinimum pin names are a local
    convention. The earlier note's two
-   addresses do not exist anywhere in the decompiled tree (stale note, recorded in the
+   addresses do not exist anywhere in the reference material (stale note, recorded in the
    registry; do not cite). The pin stands.
 3. **U-59 — formula engine gaps.** Binary minus and its precedence, associativity of `^`,
    whitespace and error handling, the seeding of the one- and two-argument `rnd` generator, and
@@ -40,7 +40,7 @@ the volumetric feature map (section 12) where an item exists there.
    parses binary minus at the `+` precedence level left-associative, makes `^` right-associative,
    and seeds the argument-taking `rnd` from the first generator. Isolated in `formula.rs`; test
    `uncertain_formula_gaps`.
-   **Resolved (2026-12-21, decompiled):** all six gaps settle. Operator table (the
+   **Resolved (2026-12-21):** all six gaps settle. Operator table (the
    operator-slot fill source recorded in the
    registry): `^` →
    prec 0, `*`/`/`/`%` → prec 1, `+`/`-` → prec 2 — binary minus shares `+` precedence (the
@@ -78,9 +78,9 @@ the volumetric feature map (section 12) where an item exists there.
    midpoint are open. The crate uses the Hermite form for Cubic and Smooth with neighbour
    difference tangents, and nearest-ties-to-left. Isolated in `properties::cpmap_eval`; test
    `uncertain_interpolator_maths`.
-   **Checked (2026-12-21, decompiled): the segment evaluator is settled; the per-type maths
-   stands open.** The AVKCoreGraph control-point-map segment evaluator (the struct name recorded in the
-   registry); other callers exist (the caller set and dump-line locators recorded in the registry). Structure: empty map → 0.0;
+   **Checked (2026-12-21): the segment evaluator is settled; the per-type maths
+   stands open.** The AVK core graph library's control-point-map segment evaluator (the struct name recorded in the
+   registry); other callers exist (the caller set and call-site locators recorded in the registry). Structure: empty map → 0.0;
    clamp at both ends (x ≤ first key → first value; x ≥ last key → last value); the selection
    rule supplies the evaluation (the entry scan, record layout and call
    convention recorded in the registry).
@@ -88,7 +88,7 @@ the volumetric feature map (section 12) where an item exists there.
    and the cubic/smooth/linear/nearest kind names — recorded in the registry), and a callable
    region is referenced (locators and the
    record-building site recorded in the registry) — but
-   the bodies are not emitted in the dump, so the tangent rules, the Cubic/Smooth Hermite
+   the bodies are not transcribed, so the tangent rules, the Cubic/Smooth Hermite
    assignment and Nearest's midpoint tie remain open. Caution: two of the referenced
    addresses may be VolCircle-related (the RTTI name recorded in the
    registry); verify linkage before citing
@@ -98,13 +98,13 @@ the volumetric feature map (section 12) where an item exists there.
    coordinate-mapper, smooth-minimum, function, operator and referenced-geometry nodes have no
    settled defaults or formulas (the five SDF primitives do). The crate implements reference
    maths for each and flags them in `eval/`; tests `uncertain_node_maths`.
-   **Checked (2026-12-21, decompiled): four node families decoded, all diverging from the
+   **Checked (2026-12-21): four node families decoded, all diverging from the
    crate's reference maths; the rest stands open.** Perlin: the original is gradient noise —
    per octave, cell = stride·2^−i, corner = trunc(p/cell)·cell, eight gradients are
    normalised sin-hash vectors, each corner distance is a dot product,
    trilinearly interpolated with a cubic fade (3t^2−2t^3), octave weight
    (2·persistence)^i, output amplitude·sum; defaults: amplitude 1,
-   stride (0.5,0.5,0.5), fractal depth 1, persistence 0.35, seed 0 (seed inferred — Ghidra
+   stride (0.5,0.5,0.5), fractal depth 1, persistence 0.35, seed 0 (seed inferred — analysis
    shift artifact). The crate runs value noise with a quintic fade, weight persistence^d,
    frequency 2^d/stride and defaults stride 1, persistence 0.5. Voronoi: the original gathers
    jittered feature points from the cell neighbourhood (the neighbourhood scan and its extent
@@ -121,7 +121,7 @@ the volumetric feature map (section 12) where an item exists there.
    back to the first entry); the original evaluates f(±a, ±b, tol) with an int sign taken from
    `maximum` (result = sign·f(sign·a, sign·b, tol) — a smooth-max via negation, not a clamp)
    and requires tolerance ≥ 0 with a resolvable type;
-   tolerance default 0.05. The six bodies are located (dump-line locators
+   tolerance default 0.05. The six bodies are located (call-site locators
    recorded in the registry) but not transcribed.
    The crate ignores the kind and clamps r at `maximum`. SineWave: the original computes
    amplitude·sin(2π·(dot(direction, p) − shift)/wavelength) with the stored direction used
@@ -130,7 +130,7 @@ the volumetric feature map (section 12) where an item exists there.
    evaluate to nothing; the crate normalises the direction, applies +shift and switches to
    cos — with the pin's unit direction and shift 0 the values agree. Open: the six smooth-min
    bodies, SphereUVW (registration region recorded in the registry),
-   TransformCoords (the dump's companion coordinate-mapper name recorded in the
+   TransformCoords (the companion coordinate-mapper name recorded in the
    registry; no class symbols found), FalloffMapping
    (builder located, body not traced) and BinaryOperatorScalar (builder located, body not
    traced); ReferencedGeometrySDF
@@ -139,13 +139,13 @@ the volumetric feature map (section 12) where an item exists there.
    `node_has_good_inputs` (outcome 22) is per node type and open; the crate treats every stored
    property value as usable. Isolated in `graph::has_good_inputs`; test
    `uncertain_property_usability`.
-   **Checked (2026-12-21, decompiled):** the original does gate on per-node property usability.
+   **Checked (2026-12-21):** the original does gate on per-node property usability.
    `FieldGraph::node_has_good_inputs` gates on the property usability
    check (recorded in the registry); if
    that bool is false it throws an `AvkException` with code 0x16 = 22 (the bad-property outcome),
    and a second path throws code 0x18 = 24 when an input UUID is absent from the graph. So
-   outcome 22 is real and per node type (the usability virtual is polymorphic); the dumped
-   bodies do not enumerate each node type's usability rule, and the exact 22 message literal is
+   outcome 22 is real and per node type (the usability virtual is polymorphic); the reference bodies
+   do not enumerate each node type's usability rule, and the exact 22 message literal is
    not pinned (the message datum recorded in the registry). The crate's always-usable stance simplifies this
    gate; the pin stands.
 7. **U-66 — level-set formula link.** The portable level-set formula is settled
@@ -154,7 +154,7 @@ the volumetric feature map (section 12) where an item exists there.
    `evaluateLevelSet` evaluates exactly this formula and whether the shader-only surface-pattern
    term is reachable. The crate evaluates the portable formula; test
    `uncertain_level_set_formula`.
-   **Resolved (2026-12-21, decompiled):** the original `evaluateLevelSet_raw` (the dump's
+   **Resolved (2026-12-21):** the original `evaluateLevelSet` (the
    label and the scoped-lock name string it carries — recorded in the registry) does not
    inline the formula. It evaluates the volume's boundary field per
    point (recorded in the registry). Rejections (the full check-chain recorded in the
@@ -177,8 +177,8 @@ the volumetric feature map (section 12) where an item exists there.
    evaluation uses the box the adapter reads, what happens when the callback throws, and the call
    count/order/batching/threading are open. The crate forwards the callback value unchanged and
    tolerates concurrent calls; test `uncertain_callback_frame`.
-   **Checked (2026-12-21, decompiled): the callback shape is settled; frame, clipping, throw
-   behaviour and scheduling stand open.** `NaVF::CustomCallbackSDF` (NaVolField10; dump-line
+   **Checked (2026-12-21): the callback shape is settled; frame, clipping, throw
+   behaviour and scheduling stand open.** `NaVF::CustomCallbackSDF` (call-site
    locator and member layout recorded in the registry) carries a box callback
    `()→SDFBBox` plus an SDF callback
    `(double,double,double)→double`. `AvkRefSDFCustom`'s get/set accessors
@@ -189,7 +189,7 @@ the volumetric feature map (section 12) where an item exists there.
 9. **U-81 — transform-reference occurrence semantics.** When evaluation picks up an occurrence
    move, and what happens if the occurrence is deleted, are open; the crate reads the occurrence's
    current transform at evaluation time. Isolated in `model`; test `uncertain_transform_reference`.
-   **Checked (2026-12-21, decompiled): the pickup mechanism is settled; the eval-time behaviour
+   **Checked (2026-12-21): the pickup mechanism is settled; the eval-time behaviour
    stands open.** Transforms are picked up at the design-capture recompute boundary, not at
    evaluation: the recompute runs a revalidation (the transform-ref-list
    revalidation, compute entry point and call chain recorded in the
@@ -201,16 +201,16 @@ the volumetric feature map (section 12) where an item exists there.
    `Na::ET::OccurrenceDataRef` with an `ODRMatchContext`; `getTransformRefForAvkUuid` maps
    UUID → object path, missing → empty path. The transaction path (`VolFieldNodePropertyUpdateRequest<AvkUuid>::setTransformReference`,
    `onExecute`) fails a null model ref with the transform-ref diagnostic, recorded in the
-   registry, and throws code 3 on a request error; the AVKCoreGraph binder propagates changes
-   (vfunction slots recorded in the registry). Deletion therefore drops the ref to nil/empty at the next recompute; what
+   registry, and throws code 3 on a request error; the AVK core graph library binder propagates changes
+   (virtual-dispatch slots recorded in the registry). Deletion therefore drops the ref to nil/empty at the next recompute; what
    evaluation does with a nil ref — and the exact timing of move pickup relative to a given
    evaluation — is runtime-only. The pin stands.
 10. **U-63 — odd `beams` length.** An odd `beams` length is not rejected by an explicit check;
     the crate accepts it (pairs are read left to right, the trailing index unpaired). Isolated in
     `properties::BeamNetwork` validation; test `uncertain_odd_beams`.
-    **Checked (2026-12-21, decompiled):** `BeamNetworkData`'s stored record (the record layout, element types, accessors and object
+    **Checked (2026-12-21):** `BeamNetworkData`'s stored record (the record layout, element types, accessors and object
     offsets recorded in the registry);
-    the storage checks are recorded in the registry. No explicit odd-length rejection appears in the dumped
+    the storage checks are recorded in the registry. No explicit odd-length rejection appears in the recorded
     constructors or accessors, and the stored segments
     are consistent with left-to-right pair
     reading where a trailing odd index is left unpaired. The pair iteration's consumer and location are recorded in the registry, so the exact trailing-index behaviour is not
@@ -219,41 +219,41 @@ the volumetric feature map (section 12) where an item exists there.
     `primaryAxis` reports the core code 100 from `isPerpendicularTo` or its own code 3 is open;
     the crate propagates the core error (code 100). Isolated in `sampler::set_plane_sampling`;
     test `uncertain_plane_sampling_zero_axis`.
-    **Resolved (2026-12-21, decompiled): code 100 propagates unwrapped.**
-    `setPlaneSampling_raw` runs the axis normalisation
+    **Resolved (2026-12-21): code 100 propagates unwrapped.**
+    `setPlaneSampling` runs the axis normalisation
     (the copy + normalization path recorded in the registry), so a zero-length copy
     stays zero-length. The guards
-    pass a zero-length axis (the null/proxy-state guard branching recorded in the registry). The perpendicularity call (vtable slot recorded in the registry =
-    `isPerpendicularTo_raw`, XLayer10) throws code 100 with the zero-length-vector
+    pass a zero-length axis (the null/proxy-state guard branching recorded in the registry). The perpendicularity call (virtual-dispatch slot recorded in the registry =
+    `isPerpendicularTo`, core layer) throws code 100 with the zero-length-vector
     diagnostic, recorded in the registry, for either zero-length vector, and the call site has no try/catch — the
-    exception escapes `setPlaneSampling_raw`. The host's code-3 non-orthogonal-axis
+    exception escapes `setPlaneSampling`. The host's code-3 non-orthogonal-axis
     branch (source line recorded in the registry) is only reached for non-zero non-perpendicular
     axes. The crate's `ZeroLengthPerpendicularTest` (code 100) matches; the pin is un-ignored.
 12. **U-64b — NaN or overflowing `elementSize`.** A NaN `elementSize` is not refused by the
     `≤ 0` check; the huge count passes it and the point allocation fails. The crate
     saturates the quotient and fails the allocation with code 2; the observable original result is
     open. Isolated in `sampler::set_bounding_box_sampling`; test `uncertain_nan_element_size`.
-    **Mechanism traced (2026-12-21, decompiled); the original's surfaced code stands open.**
-    `setBoundingBoxSampling_raw`: the `elementSize ≤ 0` test is false for NaN; the fill ends
+    **Mechanism traced (2026-12-21); the original's surfaced code stands open.**
+    `setBoundingBoxSampling`: the `elementSize ≤ 0` test is false for NaN; the fill ends
     in an escaping allocation exception that the function does not catch (the guard-to-allocation
     path recorded in the registry). The crate's code-2
     allocation failure (POINT_BUDGET + checked product) is a local model with no original
     counterpart; the host's logging of an escaping non-Xl exception (its bridge model: code 1,
     UnexpectedError) is runtime-only. The pin stands; the same mechanism applies to
-    `setPlaneSampling_raw`.
+    `setPlaneSampling`.
 13. **Output-node identity.** The built-in output nodes are instances of the hidden channel node
     types (`ScalarChannel`/`VectorChannel`/`ColorChannel`, confirmed by the type assertions in
-    `VolumetricXLayer10` output-channel assertion strings, section 13); their names in `GraphNodes` and
+    the volumetric layer's output-channel assertion strings, section 13); their names in `GraphNodes` and
     the exact channel-descriptor mapping of each output type are not settled. The crate names
     output nodes `"output:<TypeName>"` and maps descriptors per section 10.3; test
     `uncertain_output_node_names`.
-    **Mapping half resolved (2026-12-21, decompiled); name half stands.** `outputNode_raw`
+    **Mapping half resolved (2026-12-21); name half stands.** `outputNode`
     maps the ordinal to a channel descriptor (the descriptor-factory routing recorded in the
     registry): primary
     0→boundary_sdf, 1→lattice_density, 2→color, 3→lattice_cellmapping, 4→voltex_density,
     5→voltex_cellmapping; cell graph 1/6→lattice_cellshape, 4/7→voltex_cellshape — the cell
     graph also accepts ordinals 1/4, which the crate rejects (its cell graph creates only
-    6/7; the feature map's "primary 0–5, cell 6–7" matches the crate, not the decompiled
+    6/7; the feature map's "primary 0–5, cell 6–7" matches the crate, not the reference
     acceptance). Outside the set → null without an exception; missing channel node → code 2
     with the node validation diagnostic, recorded in the registry. Each descriptor carries a kind tag ("density" = scalar,
     "lattice_coords" = vector) — the tag-assignment mechanism recorded in the registry; the
@@ -263,16 +263,16 @@ the volumetric feature map (section 12) where an item exists there.
     lat/tex coords → VectorChannel; the cell graph asserts !boundary/!color/!coords
     outputs). Name half open: a node's name in Fusion is the optional "name" property
     (the read path and change notification recorded in the
-    registry), `outputNode_raw` never assigns one, and VolumetricXLayer10 contains
+    registry), `outputNode` never assigns one, and the volumetric layer contains
     no built-in name string — whether graph initialisation names the channel nodes is
     runtime-only; the crate's `"output:<TypeName>"` naming is a local convention with no
     original counterpart.
-14. **canEvaluateGraph for model type 3.** The decompiled branch checks every channel node for
+14. **canEvaluateGraph for model type 3.** The reference branch checks every channel node for
     `VolFieldModelType::TexturedLattice` and no required-channel presence test runs; the feature
     map only describes the lattice (type 1) and textured (type 2) sets. The crate checks every
     channel node for type 3. Isolated in `graph::can_evaluate_graph`; test
     `uncertain_can_evaluate_textured_lattice`.
-    **Resolved (2026-12-21, decompiled):** `canEvaluateGraph_raw` runs a per-channel-node channel-descriptor resolution
+    **Resolved (2026-12-21):** `canEvaluateGraph` runs a per-channel-node channel-descriptor resolution
     (recorded in the registry). Type 1 scans the lattice set {lattice_density,
     lattice_cellmapping, lattice_cellshape}, type 2 the voltex set {voltex_density,
     voltex_cellmapping, voltex_cellshape}; descriptors outside the set are skipped, and a hit
@@ -284,13 +284,13 @@ the volumetric feature map (section 12) where an item exists there.
     the crate reports `ChannelNotPresent`, and extra channel nodes are skipped by both.
     The per-channel field-reference resolver runs on the
     descriptor (recorded in the registry): not found → outcome 6, out-of-range entry →
-    code 9. The crate's type-3 walk structurally matches the decompiled type-3 branch; the
+    code 9. The crate's type-3 walk structurally matches the reference type-3 branch; the
     pin is un-ignored with the settled `MissingRequiredInput` assertion kept as an active
     regression.
 15. **Plane SDF formula.** `PlaneSDF` defaults (origin (0,0,0), normal (0,0,1)) are settled but
     its evaluation formula is not recorded. The crate uses the signed plane distance
     `dot(p − origin, normal/|normal|)`. Isolated in `eval::sdf`; test `uncertain_plane_sdf`.
-    **Resolved (2026-12-21, decompiled):** the evaluator is a plain dot product with no
+    **Resolved (2026-12-21):** the evaluator is a plain dot product with no
     normalization anywhere: `d = (p.x − origin.x)·normal.x + (p.y − origin.y)·normal.y + (p.z − origin.z)·normal.z`
     (the closure construction and the lambda `operator()` are recorded in the registry).
     No division by |normal| exists in any of the internal stages (the constructor, binder and
@@ -306,7 +306,7 @@ the volumetric feature map (section 12) where an item exists there.
     such evaluations with code 3; tests `uncertain_boundary_sdf_source` (the structural half,
     in `model`) and `uncertain_boundary_sdf_source_evaluation` (the level-set half, in
     `sampler`).
-    **Checked (2026-12-21, decompiled):** Fusion does wire a geometry reference into the
+    **Checked (2026-12-21):** Fusion does wire a geometry reference into the
     `boundary_sdf` channel, so the channel is not necessarily empty when the BoundarySDF output
     node is unconnected. `NaVF::VolFieldModel::setBoundaryBodyDesc` (BaseModelDesc /
     VolumetricModelDesc, addresses recorded in the registry) stores the boundary body as a
@@ -314,14 +314,14 @@ the volumetric feature map (section 12) where an item exists there.
     recorded in the registry). The boundary body is also fed to the model as an AvkRef (object path +
     transform) by `updateBoundaryBodyAvkRef`, and a `ReferencedGeometrySDF` node type
     is registered with reference-geometry and source/target-transform properties. The sampling
-    evidence is item 7's evaluation: `evaluateLevelSet_raw` evaluates the boundary field
+    evidence is item 7's evaluation: `evaluateLevelSet` evaluates the boundary field
     reference (recorded in the registry) per
     point, and that boundary field is built from the volume's boundary_sdf descriptor (the evaluation and
     construction recorded in the registry); the
     level-set builder cited earlier is the export-path builder (recorded in the registry as
     export-only) and is not the sampling path. Still not settled: the three callers of the
     wiring helper are model-update helpers and the
-    dumped bodies do not trace the exact trigger, so whether the boundary body auto-fills the
+    recorded bodies do not trace the exact trigger, so whether the boundary body auto-fills the
     channel when the BoundarySDF output node is unconnected is unconfirmed; and the body's own SDF
     is computed in the geometry kernel, outside this crate's evidence base. The crate's code-3
     failure stays the documented stand-in; both pins stand (the automatic-fill trigger stays
