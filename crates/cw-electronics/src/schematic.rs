@@ -105,6 +105,8 @@ pub struct GateSpec {
     pub add_level: GateAddLevels,
     /// The gate symbol's pins.
     pub pins: Vec<PinSpec>,
+    /// The frames drawn in the gate symbol, in symbol coordinates (§13.4).
+    pub frames: Vec<crate::frame::Frame>,
 }
 
 /// One technology of a device (§14.10) with the value it gives the part, if any.
@@ -372,19 +374,6 @@ impl Instance {
         false
     }
 
-    /// Frame column; frames are not modelled, so the instance lies outside every
-    /// frame (`?` in the API).
-    #[must_use]
-    pub fn column(&self) -> Option<String> {
-        None
-    }
-
-    /// Frame row (see [`column`](Self::column)).
-    #[must_use]
-    pub fn row(&self) -> Option<String> {
-        None
-    }
-
     /// Maps a symbol-local point through the instance transform: mirror (X negated)
     /// first, then the counter-clockwise rotation, then the translation.
     #[must_use]
@@ -532,6 +521,7 @@ pub struct Schematic {
     pub(crate) grid: Grid,
     pub(crate) classes: Classes,
     pub(crate) errors: Vec<Error>,
+    pub(crate) frames: Vec<crate::frame::SheetFrame>,
 }
 
 impl Schematic {
@@ -570,6 +560,7 @@ impl Schematic {
             grid: Grid::new(DocumentKind::Schematic),
             classes: Classes::new(),
             errors: Vec::new(),
+            frames: Vec::new(),
         };
         s.sheets
             .push(Sheet::new(None, String::new(), String::new()));
@@ -896,6 +887,7 @@ impl Schematic {
             self.remove_instance_objects(inst);
         }
         self.remove_parts_without_instances();
+        self.frames.retain(|f| f.sheet != id);
         let number = i32::try_from(number).unwrap_or(i32::MAX);
         self.errors.retain(|e| e.sheet != number);
         for e in &mut self.errors {
@@ -1596,6 +1588,7 @@ pub(crate) mod fixtures {
             let two_pin = |name: &str| GateSpec {
                 name: name.to_owned(),
                 add_level: GateAddLevels::NextGateAddLevel,
+                frames: Vec::new(),
                 pins: vec![
                     pin("1", -1_625_600, 0, 180, "1"),
                     pin("2", 1_625_600, 0, 0, "2"),
@@ -1646,6 +1639,7 @@ pub(crate) mod fixtures {
                         GateSpec {
                             name: "P".into(),
                             add_level: GateAddLevels::MustGateAddLevel,
+                            frames: Vec::new(),
                             pins: vec![pin("VCC", 0, 812_800, 90, "14")],
                         },
                     ],
@@ -1675,6 +1669,7 @@ pub(crate) mod fixtures {
                     gates: vec![GateSpec {
                         name: "G$1".into(),
                         add_level: GateAddLevels::NextGateAddLevel,
+                        frames: Vec::new(),
                         pins: vec![PinSpec {
                             direction: PinDirections::SupPinDirection,
                             ..pin("GND", 0, 0, 90, "")
@@ -1696,6 +1691,7 @@ pub(crate) mod fixtures {
                         GateSpec {
                             name: "PWR".into(),
                             add_level: GateAddLevels::RequestGateAddLevel,
+                            frames: Vec::new(),
                             pins: vec![pin("V+", 0, 812_800, 90, "8")],
                         },
                     ],
@@ -1713,6 +1709,7 @@ pub(crate) mod fixtures {
                     gates: vec![GateSpec {
                         name: "G$1".into(),
                         add_level: GateAddLevels::NextGateAddLevel,
+                        frames: Vec::new(),
                         pins: vec![PinSpec {
                             direction: PinDirections::NCPinDirection,
                             ..pin("NC", 0, 0, 0, "1")
