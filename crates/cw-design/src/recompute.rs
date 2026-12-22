@@ -441,7 +441,11 @@ fn compute_edited(
         let mut output = output;
         // An entry that lost an input fails: one error per lost reference, no bodies.
         for identifier in &lost {
-            if !output.statuses.iter().any(|st| st.identifier == *identifier) {
+            if !output
+                .statuses
+                .iter()
+                .any(|st| st.identifier == *identifier)
+            {
                 output.statuses.push(ComputeStatus::error(*identifier));
             }
         }
@@ -528,7 +532,10 @@ mod tests {
         let reorder = supported_dependencies(REORDER_SELECTOR);
         assert_eq!(reorder & DEP_PREVIOUS_BODY, 0);
         assert_eq!(supported_dependencies(5) & DEP_PREVIOUS_BODY, 0);
-        assert_eq!(supported_dependencies(SORT_SELECTOR) & DEP_AUTOMATED_MODELLING, 0);
+        assert_eq!(
+            supported_dependencies(SORT_SELECTOR) & DEP_AUTOMATED_MODELLING,
+            0
+        );
     }
 
     #[test]
