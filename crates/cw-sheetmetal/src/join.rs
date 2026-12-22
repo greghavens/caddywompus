@@ -43,6 +43,7 @@ use crate::flanges::{EffectiveRuleValues, effective_rule};
 use crate::geometry;
 use crate::overrides::{BendRadiusOverride, BendReliefOverride, OverrideHost};
 use crate::rules::{RuleBinding, SheetMetalRule};
+use crate::parameters::ParameterStore;
 use crate::timeline::{BodySet, ComputeStep, NameClass, Timeline, TimelineObject};
 use crate::value::api;
 
@@ -290,7 +291,11 @@ struct JoinStep {
 }
 
 impl ComputeStep for JoinStep {
-    fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError> {
+    fn compute(
+        &self,
+        bodies: &mut BodySet,
+        parameters: &ParameterStore,
+    ) -> Result<(), SheetMetalError> {
         let (one, two, radius_override, relief_override) =
             match self.record.get().and_then(Weak::upgrade) {
                 Some(record) => {
