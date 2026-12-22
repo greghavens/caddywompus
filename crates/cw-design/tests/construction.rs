@@ -188,7 +188,7 @@ fn a_direct_design_keeps_a_fixed_plane_that_its_definition_can_move() {
     assert_eq!(def.class, DefinitionClass::PlaneByPlane);
     assert_eq!(
         def.class.class_type(),
-        "adsk::fusion::ConstructionPlaneByPlaneDefinition"
+        "cw::fusion::ConstructionPlaneByPlaneDefinition"
     );
     assert_eq!(
         def.setting,
