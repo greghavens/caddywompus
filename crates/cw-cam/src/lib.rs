@@ -8,6 +8,7 @@
 //!
 //! - [`expr`]: the CAM expression language (grammar, units, functions, tables).
 //! - [`model`]: the design geometry CAM references (the seam with the design layer).
+//! - [`nesting`]: sheet nesting studies, results and their DXF export.
 //! - [`selection`]: curve selections, machine/avoid groups, arrange and scratch selections.
 //! - [`params`]: CAM parameters and their typed values in internal units.
 //! - [`strategy`]: the strategy catalogue and its classification.
@@ -38,6 +39,7 @@ pub mod expr;
 pub mod extended_enums;
 pub mod machine;
 pub mod model;
+pub mod nesting;
 pub mod nci;
 pub mod params;
 pub mod post;
