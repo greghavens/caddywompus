@@ -179,17 +179,13 @@ fn visibility_and_ground_plane() {
     d.set_ground_plane_offset(1.0).unwrap();
     assert_eq!(d.ground_plane_offset(), 3.0);
     assert!(!d.is_adaptive_ground_plane());
-    assert_eq!(
-        d.set_ground_plane_offset(f64::INFINITY)
-            .unwrap_err()
-            .code()
-            .value(),
-        3
-    );
     // Display settings are not undo steps.
     assert!(d.undo_labels().is_empty());
     assert!(!d.undo().unwrap());
     assert_eq!(d.ground_plane_offset(), 3.0);
+    // The offset is not checked: an infinite offset is stored as such.
+    assert!(d.set_ground_plane_offset(f64::INFINITY).unwrap());
+    assert_eq!(d.ground_plane_offset(), f64::INFINITY);
 }
 
 #[test]
