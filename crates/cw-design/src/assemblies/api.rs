@@ -372,9 +372,10 @@ impl Design {
                 match v {
                     None => Ok(0.0),
                     Some(ValueInput::Real(x)) => Ok(*x),
-                    Some(ValueInput::Expression(e)) => self
-                        .evaluate_expression(e, "rad")
-                        .map_err(|_| bad("the reorientation value does not evaluate")),
+                    Some(ValueInput::Expression(e)) => {
+                        crate::construction::record::evaluate(&self.state, e, SlotUnit::Angle)
+                            .map_err(|_| bad("the reorientation value does not evaluate"))
+                    }
                     Some(ValueInput::Boolean(_)) => Err(bad("a value must be a real or an expression")),
                 }
             };
@@ -929,7 +930,7 @@ impl Design {
             let i = self.assembly_index(k, &ALL)?;
             match self.state.entry(i) {
                 Some(_) => self.health_state(self.state.entry_key(i)),
-                None => Ok(HealthState::Healthy),
+                None => Ok(HealthState::HealthyFeatureHealthState),
             }
         })
     }

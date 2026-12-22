@@ -296,7 +296,7 @@ fn instance_paths(state: &State, component: u64) -> Vec<Vec<u64>> {
 
 /// The vector of a custom direction entity: a line's direction, a plane's normal or an
 /// axis of revolution.
-fn entity_direction(state: &State, r: &RefSpec) -> Option<[f64; 3]> {
+pub(crate) fn entity_direction(state: &State, r: &RefSpec) -> Option<[f64; 3]> {
     let g = state.resolve_ref(r, None)?;
     if let Some(l) = g.line() {
         return unit(l.direction);
