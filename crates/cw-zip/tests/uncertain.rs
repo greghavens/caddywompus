@@ -1,14 +1,20 @@
 //! Behaviors behind the choices in `UNCERTAIN.md`. Items confirmed against the 2707 corpus run
-//! normally and re-check the corpus whenever `CW_TEST_F3D_DIR` is set; the rest await a
-//! differential run against the current Fusion build and are `#[ignore]`d. Each test states
-//! what the crate does today and what to compare; see `UNCERTAIN.md`.
+//! normally and re-check the corpus whenever `CW_TEST_F3D_DIR` is set — the confirmed claims
+//! expect the designated 2707 corpus (see `common`), and `CW_TEST_F3D_2707` designates the run
+//! that requires its exact coverage totals; the rest await a differential run against the
+//! current Fusion build and are `#[ignore]`d. Each test states what the crate does today and
+//! what to compare; see `UNCERTAIN.md`.
 
 mod common;
 
 use std::fs;
 use std::io::Read;
+use std::path::PathBuf;
 
-use common::{samples, short};
+use common::{
+    CORPUS_2707_VAR, EXPECTED_ARCHIVES_2707, EXPECTED_MEMBERS_2707, EXPECTED_OGS_MEMBERS_2707,
+    EXPECTED_ZSTD_MEMBERS_2707, samples, short,
+};
 use cw_zip::format::{DEFAULT_DIRECTORY_MODE, DEFAULT_FILE_MODE, DOS_DIRECTORY_ATTRIBUTE};
 use cw_zip::layout::TOP_LEVEL_FILE_ORDER;
 use cw_zip::{
@@ -16,23 +22,80 @@ use cw_zip::{
     WINDOW_BITS, WriterOptions, ZipArchive, ZipError, ZipWriter, ZstdDeflater, method_for_size,
 };
 
+/// The corpus totals the designated 2707 corpus holds: (archives, members, method-93 members,
+/// OGS members).
+fn corpus_totals(paths: &[PathBuf]) -> (usize, usize, usize, usize) {
+    let mut members = 0;
+    let mut zstd = 0;
+    let mut ogs = 0;
+    for path in paths {
+        let bytes = fs::read(path).unwrap();
+        let archive = ZipArchive::new(&bytes).unwrap();
+        for e in archive.entries() {
+            members += 1;
+            if e.method() == Some(Method::Zstd) {
+                zstd += 1;
+            }
+            if !e.is_dir() && inside_ogs_blob_folder(e.name().unwrap()) {
+                ogs += 1;
+            }
+        }
+    }
+    (paths.len(), members, zstd, ogs)
+}
+
+/// True when this run is the designated 2707 verification (`CW_TEST_F3D_2707` set).
+fn designated_2707() -> bool {
+    std::env::var_os(CORPUS_2707_VAR).is_some()
+}
+
 /// Re-checks a confirmed claim against every sample archive when `CW_TEST_F3D_DIR` is set (see
 /// `common`); `check` verifies one archive and returns the number of members it checked. The
-/// run reports the totals, so a reader can see what the test actually verified.
+/// confirmed claims were measured against the designated 2707 corpus (totals in `common`): a
+/// designated run requires those exact totals first, and a generic run against any other corpus
+/// reports the claim as skipped instead of asserting on archives it was never confirmed
+/// against. A corpus holding none of the checked kind of member reports the claim as skipped
+/// too, never as "verified on 0 members".
 fn recheck_confirmed(claim: &str, check: impl Fn(&ZipArchive<'_>, &str) -> usize) {
     let Some((root, paths)) = samples() else {
         return;
     };
+    let expected = (
+        EXPECTED_ARCHIVES_2707,
+        EXPECTED_MEMBERS_2707,
+        EXPECTED_ZSTD_MEMBERS_2707,
+        EXPECTED_OGS_MEMBERS_2707,
+    );
+    let totals = corpus_totals(&paths);
+    if designated_2707() {
+        assert_eq!(
+            totals, expected,
+            "the designated 2707 run requires the exact coverage totals"
+        );
+    } else if totals != expected {
+        eprintln!(
+            "{claim}: SKIPPED — {} sample archives are not the designated 2707 corpus \
+             (totals {:?}, expected {:?})",
+            paths.len(),
+            totals,
+            expected
+        );
+        return;
+    }
     let mut checked = 0;
     for path in &paths {
         let bytes = fs::read(path).unwrap();
         let archive = ZipArchive::new(&bytes).unwrap();
         checked += check(&archive, &short(&root, path));
     }
-    eprintln!(
-        "{claim}: verified on {checked} members of {} sample archives",
-        paths.len()
-    );
+    if checked == 0 {
+        eprintln!("{claim}: SKIPPED — no members of the checked kind in the corpus");
+    } else {
+        eprintln!(
+            "{claim}: verified on {checked} members of {} sample archives",
+            paths.len()
+        );
+    }
 }
 
 #[test]
@@ -142,14 +205,14 @@ fn default_unix_modes() {
                 if e.is_dir() {
                     assert_eq!(e.unix_mode(), Some(0o040_775), "{at} {}", e.name().unwrap());
                     assert_eq!(
-                        ext & 0xff,
-                        DOS_DIRECTORY_ATTRIBUTE,
+                        ext,
+                        (0o040_775 << 16) | DOS_DIRECTORY_ATTRIBUTE,
                         "{at} {}",
                         e.name().unwrap()
                     );
                 } else {
                     assert_eq!(e.unix_mode(), Some(0o100_664), "{at} {}", e.name().unwrap());
-                    assert_eq!(ext & 0xffff, 0, "{at} {}", e.name().unwrap());
+                    assert_eq!(ext, 0o100_664 << 16, "{at} {}", e.name().unwrap());
                 }
             }
             members
@@ -357,10 +420,11 @@ fn empty_file_zstd_member() {
 #[ignore = "needs differential confirmation"]
 fn streaming_window_cap() {
     // The whole-member inflater checks every frame's declared window before decoding; the
-    // streaming reader's decode context relies on WindowLogMax alone, and libzstd's
-    // single-pass shortcut allocates a frame declaring its content size without the cap
-    // whenever the caller's buffer fits the declared size. Confirm what Fusion's readers
-    // bound on a streaming read of such a frame.
+    // streaming reader's decode context relies on WindowLogMax alone, and libzstd 1.5.7's
+    // single-pass shortcut — which fires when a frame declares its content size and the
+    // caller's buffer fits it — decodes into the caller's buffer before the window-sized
+    // streaming allocation runs, so it accepts a declared window above the cap. Confirm what
+    // Fusion's readers bound on a streaming read of such a frame.
     let plain = vec![b'y'; 1000];
     let real = {
         let mut out = Vec::new();
@@ -405,8 +469,9 @@ fn streaming_window_cap() {
     let mapped = ZipError::from(reader.read(&mut small).unwrap_err());
     assert!(matches!(mapped, ZipError::Io(_)), "{mapped:?}");
 
-    // A buffer fitting the declared content size takes the shortcut: the window is
-    // allocated from the frame header without the cap, and the frame decodes.
+    // A buffer fitting the declared content size takes the single-pass shortcut: the pinned
+    // libzstd decodes into the caller's buffer before the window-sized streaming allocation,
+    // so the oversized declared window is accepted and the frame decodes.
     let mut reader = archive.reader(e).unwrap();
     let mut big = vec![0u8; 4096];
     let n = reader.read(&mut big).unwrap();

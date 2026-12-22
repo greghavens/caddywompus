@@ -2,18 +2,18 @@
 //! compressor with explicit options, and a reusable inflater with a provable memory bound.
 //!
 //! Fusion's zstd members are byte-identical to the streaming API's (`ZSTD_compressStream2`)
-//! output at level 3 with the frame checksum on, no frame content size, no dictionary, the
-//! multi-threaded pipeline (8 workers, default job size) and the default window size: the
-//! level-3 preset declares a 2 MiB window whatever the member size, and every member of the
-//! sample archive shows exactly that. One-shot compression (`ZSTD_compress2`) cannot reproduce
-//! those frames — it caps the declared window to the source size, so small members get a smaller
-//! window than Fusion's — so [`ZstdDeflater`] drives the streaming API, re-initialising the
-//! context per member the way [`crate::Deflater`] resets per member.
+//! output that [`ZstdDeflater`] produces with its encoder settings: level 3, the frame
+//! checksum on, no frame content size, no dictionary, the multi-threaded pipeline (8 workers,
+//! default job size) and the default window size — the level-3 preset declares a 2 MiB window
+//! whatever the member size, and every member of the sample archive shows exactly that.
+//! One-shot compression (`ZSTD_compress2`) cannot reproduce those frames — it caps the declared
+//! window to the source size, so small members get a smaller window than the members show — so
+//! [`ZstdDeflater`] drives the streaming API, re-initialising the context per member the way
+//! [`crate::Deflater`] resets per member.
 //!
-//! The byte-exact match was measured against libzstd 1.5.7 (the version Fusion links), built
-//! from source by `zstd-sys` and pinned in `Cargo.lock`: libzstd 1.6.0 diverges on some members,
-//! and a different zstd binding or library version is not guaranteed to emit the same bytes.
-//! See `UNCERTAIN.md`.
+//! The byte-exact match was measured against libzstd 1.5.7, built from source by `zstd-sys`
+//! and pinned in `Cargo.lock`: libzstd 1.6.0 diverges on some members, and a different zstd
+//! binding or library version is not guaranteed to emit the same bytes. See `UNCERTAIN.md`.
 
 use std::io::{self, BufRead, Read, Write};
 
@@ -310,8 +310,8 @@ impl ZstdDeflater {
         self.cctx
             .set_parameter(CParameter::DictIdFlag(false))
             .map_err(corrupt)?;
-        // Fusion compresses through libzstd's multi-threaded pipeline (nbWorkers = 8, jobSize
-        // left at its default); five corpus members reproduce only with it. The worker count is
+        // The byte match needs libzstd's multi-threaded pipeline (nbWorkers = 8, jobSize left
+        // at its default): five corpus members reproduce only with it. The worker count is
         // fixed here, so the frame bytes stay machine-independent.
         self.cctx
             .set_parameter(CParameter::NbWorkers(8))

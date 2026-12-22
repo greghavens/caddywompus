@@ -1,5 +1,5 @@
-//! Zstandard (method 93) support: the method codes, the golden frame a Fusion save produced,
-//! round trips, and hostile frames at the byte level.
+//! Zstandard (method 93) support: the method codes, the synthetic golden frame, round trips,
+//! and hostile frames at the byte level.
 //!
 //! Every expectation below was measured against the pinned libzstd 1.5.7 (see `UNCERTAIN.md`);
 //! the corpus test recomputes the byte-exact match over all sample members.
@@ -11,37 +11,39 @@ use cw_zip::{
     ZipArchive, ZipError, ZipWriter, ZstdDeflater, ZstdInflater, ZstdOptions, zstd_inflate_bound,
 };
 
-/// A physmat member of a Fusion save: the frame bytes, then the content they decode to.
-/// Both were taken from one `.f3d` sample and are the anchor for the byte-exact match.
-const FUSION_PHYSMAT_FRAME: &str = concat!(
-    "28b52ffd0458fd0200a2c6141890a76d7fd59a3313554ada1a2a2db4b2bbf99a",
-    "ddad219202ff87123b4381500c2c570d62f33556c933c586b330f5154aa8ed94",
-    "fd7f0070da1de2bd5d2ec2ca29cbce32254891d3a398fa7fe0fff83f8a169c02",
-    "00712c13d6cc1414614cc48e"
-);
-const FUSION_PHYSMAT_OUTPUT: &str = concat!(
-    "424d415001000000010000002400000041463335423532312d314435302d3441",
-    "34302d423730442d383636323638433232303438020000000100000087000000",
-    "36374230414346432d324146332d343839382d393234372d3341323841333339",
-    "353634305f506f7374323031355f506f7374323031355f506f7374323031355f",
-    "506f7374323031355f506f7374323031355f506f7374323031355f506f737432",
-    "3031355f506f7374323031355f506f7374323031355f506f7374323031355f50",
-    "6f73743230313501000000"
-);
-
-fn hex(s: &str) -> Vec<u8> {
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-        .collect()
+/// A synthetic member payload: a binary-shaped header, two GUID-shaped tokens and repeated
+/// text tokens — 203 bytes, the shape a small design member has. Nothing here came from a
+/// sample; the byte-exact match against real members is the private corpus test's job
+/// (`corpus.rs`), and this fixture anchors the round trips and the byte-level frame checks.
+fn synthetic_payload() -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"BMAP");
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&0x24u32.to_le_bytes());
+    out.extend_from_slice(b"5A1C9D3E-7B24-4F68-A051-77E3B2C94D16");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&0x87u32.to_le_bytes());
+    out.extend_from_slice(b"0F4E8A61-3C92-4B7D-8526-1A9FE0D47B33");
+    out.extend_from_slice(b"5640_Post2015_Post2015_Post2015_Post2015_Post2015_");
+    while out.len() < 199 {
+        out.extend_from_slice(b"Post2015_");
+    }
+    out.truncate(199);
+    out.extend_from_slice(&1u32.to_le_bytes());
+    assert_eq!(out.len(), 203, "the fixture pins the recorded size at 203");
+    out
 }
 
+/// The golden frame: the synthetic payload compressed with the default options, so the
+/// fixture stays in step with the pinned encoder.
 fn golden_frame() -> Vec<u8> {
-    hex(FUSION_PHYSMAT_FRAME)
+    frame_of(&synthetic_payload())
 }
 
 fn golden_output() -> Vec<u8> {
-    hex(FUSION_PHYSMAT_OUTPUT)
+    synthetic_payload()
 }
 
 fn options() -> WriterOptions {
@@ -115,7 +117,8 @@ fn golden_frame_decodes_and_recompresses() {
         .unwrap();
     assert_eq!(out, expected);
 
-    // The deflater reproduces the frame byte for byte: the writer's output is Fusion's output.
+    // The deflater reproduces the frame byte for byte: recompressing the payload with the
+    // default options yields the same frame.
     let mut recompressed = Vec::new();
     ZstdDeflater::default()
         .compress_into(&expected, &mut recompressed)
@@ -268,10 +271,12 @@ fn inflate_bound_is_provable() {
 #[test]
 fn truncated_frames_are_rejected() {
     let frame = golden_frame();
-    for cut in [102, 54, 6] {
+    // Cuts relative to the frame: inside the checksum, mid-frame, and the header alone.
+    let size = golden_output().len();
+    for cut in [frame.len() - 2, frame.len() / 2, 6] {
         let mut out = vec![0xAA];
         let err = ZstdInflater::new()
-            .inflate_into(&frame[..cut], 203, &mut out)
+            .inflate_into(&frame[..cut], size, &mut out)
             .unwrap_err();
         assert!(
             matches!(err, ZipError::Corrupt("zstd stream ends early")),
@@ -313,10 +318,10 @@ fn forged_window_sizes() {
 #[test]
 fn declared_windows_above_the_cap_are_rejected() {
     // A frame rebuilt by hand with a declared window and an honest content-size field:
-    // libzstd's single-pass shortcut allocates the window from the frame header without
-    // consulting the context's cap, so such a frame decodes whenever the output buffer
-    // is at least the declared size. The whole-member path checks the header before the
-    // first decode step instead.
+    // libzstd's single-pass shortcut decodes into the caller's buffer before the
+    // window-sized streaming allocation runs, so such a frame decodes whenever the output
+    // buffer is at least the declared size. The whole-member path checks the header before
+    // the first decode step instead.
     let plain = vec![b'y'; 203];
     let real = frame_of(&plain);
     let splice = |window_log: u8| -> Vec<u8> {

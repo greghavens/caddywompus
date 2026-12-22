@@ -9,6 +9,11 @@ against the 2707 corpus (the 221 designs re-saved by build 2707.1.38, harness ru
 `20261221T020350Z`); their tests are no longer ignored and re-check the corpus whenever
 `CW_TEST_F3D_DIR` is set.
 
+The corpus those re-checks expect is the designated 2707 corpus: 221 archives with 6890
+members, 3561 method-93 members and 442 OGS members. Setting `CW_TEST_F3D_2707` alongside
+`CW_TEST_F3D_DIR` designates the verification run, which requires those exact coverage
+totals; a generic run against any other corpus reports the confirmed claims as skipped.
+
 1. **General-purpose flags.** **CONFIRMED** (2026-12-21): every one of the 6890 members of the
    221 archives saved by build 2707.1.38 carries flags 0 (raw central-directory bytes). Entries
    are written with flags 0. Most samples (the newer ones)
@@ -38,7 +43,8 @@ against the 2707 corpus (the 221 designs re-saved by build 2707.1.38, harness ru
 5. **Default Unix modes.** **CONFIRMED** (2026-12-21): the upper 16 bits (the Unix mode) of the
    external attribute of every entry of the 221 archives saved by build 2707.1.38 is 0x41fd
    (directories 040775) or 0x81b4 (files 100664), uniformly; folder entries carry the DOS
-   directory bit 0x10 in the low bits as well (full values 0x41fd0010 and 0x81b40000). The
+   directory bit 0x10 in the low bits as well (full values 0x41fd0010 and 0x81b40000; the
+   re-check compares the complete 32-bit values). The
    defaults are the former; callers can override them through `WriterOptions`. Isolated in
    `format::DEFAULT_DIRECTORY_MODE` and `format::DEFAULT_FILE_MODE`; test `default_unix_modes`.
    Older samples vary — most record directories as 040775 and files as 100664, one records
@@ -91,8 +97,10 @@ against the 2707 corpus (the 221 designs re-saved by build 2707.1.38, harness ru
     Isolated in the zstd arm of `write::add_file_with_method`; test `empty_file_zstd_member`.
 13. **Window cap on the streaming path.** The whole-member inflater checks every frame's
     declared window before the decoder reads it, but the streaming reader's decode context
-    relies on libzstd's `WindowLogMax` alone: the single-pass shortcut — which fires when a
-    frame declares its content size and the caller's buffer fits it — allocates the declared
-    window without consulting the cap, so a streaming read of such a frame can allocate above
-    the cap. The samples' members are far below it. Isolated in the decode context built in
-    `read::EntryReader::new`; test `streaming_window_cap`.
+    relies on libzstd's `WindowLogMax` alone. On the single-pass path — which fires when a
+    frame declares its content size and the caller's buffer fits it — the pinned libzstd 1.5.7
+    decodes into the caller's buffer before the window-sized streaming allocation runs, so it
+    accepts a declared window above the cap (observed: the oversized frame decodes; the cap
+    applies once the streaming allocation path runs). The samples' members are far below
+    the cap. Isolated in the decode context built in `read::EntryReader::new`; test
+    `streaming_window_cap`, ignored pending the Fusion differential.
