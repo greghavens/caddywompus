@@ -2693,7 +2693,6 @@ mod tests {
                 cw_math::Point3::new(3.0, 3.0, 3.0),
                 1.0,
             )
-            .unwrap()
             .unwrap();
         for (i, body) in [crate::test_support::block(10.0, 6.0, 2.0), boss]
             .into_iter()
@@ -3236,7 +3235,6 @@ mod tests {
                 cw_math::Point3::new(0.0, 5.0, 0.0),
                 1.0,
             )
-            .unwrap()
             .unwrap();
         let model = StaticModel::new("Pin").with_body(ModelBody::new("b", "c", cyl));
         let (mut d, s, v) = drawing_of(model, 1.0);
