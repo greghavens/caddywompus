@@ -14,7 +14,9 @@
 //!   (narrower) rule is the one modelled (capture item, `UNCERTAIN.md`).
 //! - §4.2 `MoveFeatureInput` holds one "move type", set by the **last**
 //!   `defineAs*` call; each method returns bool (true on success). The six
-//!   methods: FreeMove (the matrix must be orthogonal: no scale, no mirror),
+//!   methods: FreeMove (the matrix must be finite and orthogonal: no scale, no
+//!   mirror — finding 11: the orthogonality check reads only the linear part,
+//!   so every affine entry gets a finiteness check),
 //!   TranslateXYZ (cm; `isDesignSpace` picks design space vs the owning
 //!   component's space), TranslateAlongEntity (linear BRepEdge, ConstructionAxis
 //!   or SketchLine; the natural direction gives the sign, the length is
@@ -213,6 +215,15 @@ impl MoveTransform {
         &self.rows
     }
 
+    /// Whether every entry of the 3×4 affine rows is finite (finding 11): a NaN
+    /// or infinite **translation** column passes [`is_orthogonal`], which reads
+    /// only the linear part — so the finiteness of all twelve entries is a
+    /// separate rule.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.rows.iter().flatten().all(|v| v.is_finite())
+    }
+
     /// Whether the 3×3 linear part is orthogonal with unit columns and a
     /// positive determinant (§4.2: no scale, no mirror). The tolerance is
     /// 1e-9 — the API's tolerance is a capture item (`UNCERTAIN.md`).
@@ -241,6 +252,25 @@ impl MoveTransform {
             + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
         (det - 1.0).abs() <= TOL
     }
+}
+
+/// The full FreeMove transform rule (§4.2) as one gate (finding 11): every
+/// affine entry finite — a NaN or infinite translation passes
+/// [`MoveTransform::is_orthogonal`], which reads only the linear part — and
+/// the 3×3 linear part orthogonal (no scale, no mirror). Both violations fail
+/// with [`FeatureError::InvalidArgument`] (code 3).
+fn check_transform(transform: &MoveTransform) -> Result<(), FeatureError> {
+    if !transform.is_finite() {
+        return Err(FeatureError::InvalidArgument(
+            "the matrix entries must be finite (§4.2)",
+        ));
+    }
+    if !transform.is_orthogonal() {
+        return Err(FeatureError::InvalidArgument(
+            "the matrix must be orthogonal: no scale, no mirror (§4.2)",
+        ));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -383,18 +413,15 @@ impl MoveFeatureInput {
         }
     }
 
-    /// `transform` (set, §4.2, **RETIRED**, same as FreeMove): the
-    /// orthogonality rule applies (a non-orthogonal matrix is rejected with
+    /// `transform` (set, §4.2, **RETIRED**, same as FreeMove): the transform
+    /// rule applies (a non-finite or non-orthogonal matrix is rejected with
     /// code 3 and the definition is left unchanged).
     ///
     /// # Errors
-    /// [`FeatureError::InvalidArgument`] for a non-orthogonal matrix.
+    /// [`FeatureError::InvalidArgument`] for a non-finite or non-orthogonal
+    /// matrix.
     pub fn set_transform(&mut self, transform: MoveTransform) -> Result<(), FeatureError> {
-        if !transform.is_orthogonal() {
-            return Err(FeatureError::InvalidArgument(
-                "the matrix must be orthogonal: no scale, no mirror (§4.2)",
-            ));
-        }
+        check_transform(&transform)?;
         self.definition = Some(MoveFeatureDefinition::FreeMove { transform });
         Ok(())
     }
@@ -410,11 +437,12 @@ impl MoveFeatureInput {
         self.target_base_feature = target;
     }
 
-    /// `defineAsFreeMove(transform)` (§4.2): the matrix must be orthogonal —
-    /// no scale, no mirror. Returns true on success; a non-orthogonal matrix
-    /// returns false and leaves the definition unchanged.
+    /// `defineAsFreeMove(transform)` (§4.2): the matrix must be finite and
+    /// orthogonal — no scale, no mirror. Returns true on success; a
+    /// non-finite or non-orthogonal matrix returns false and leaves the
+    /// definition unchanged.
     pub fn define_as_free_move(&mut self, transform: MoveTransform) -> bool {
-        if !transform.is_orthogonal() {
+        if check_transform(&transform).is_err() {
             return false;
         }
         self.definition = Some(MoveFeatureDefinition::FreeMove { transform });
@@ -957,13 +985,13 @@ impl<'a> MoveFeature<'a> {
 
     /// `transform` (set [RB], §4.2, **RETIRED**, same as FreeMove): the
     /// roll-back gate first, then the FreeMove-only rule (code 3 for any other
-    /// move type), then the orthogonality rule. Stores the FreeMove
-    /// definition.
+    /// move type), then the transform rule (finite entries, orthogonal linear
+    /// part). Stores the FreeMove definition.
     ///
     /// # Errors
     /// Code 3 from the roll-back gate when not editable;
     /// [`FeatureError::InvalidArgument`] for a non-FreeMove feature or a
-    /// non-orthogonal matrix.
+    /// non-finite or non-orthogonal matrix.
     pub fn set_transform(
         comp: &mut Component,
         feature: FeatureId,
@@ -979,11 +1007,7 @@ impl<'a> MoveFeature<'a> {
                 "transform works only when the feature is a FreeMove (§4.2)",
             ));
         }
-        if !transform.is_orthogonal() {
-            return Err(FeatureError::InvalidArgument(
-                "the matrix must be orthogonal: no scale, no mirror (§4.2)",
-            ));
-        }
+        check_transform(&transform)?;
         if let Some(s) = comp.move_state_mut(feature) {
             s.set_definition(MoveFeatureDefinition::FreeMove { transform });
         }
@@ -991,24 +1015,22 @@ impl<'a> MoveFeature<'a> {
     }
 
     /// `redefineAsFreeMove(transform)` (§4.2): the roll-back gate first, then
-    /// the orthogonality rule; replaces the move type. Returns `Ok(true)` on
-    /// success (the API bool return; a failure is the Err). The role parameters
-    /// are **not** re-allocated (capture item, `UNCERTAIN.md`).
+    /// the transform rule (finite entries, orthogonal linear part); replaces
+    /// the move type. Returns `Ok(true)` on success (the API bool return; a
+    /// failure is the Err). The role parameters are **not** re-allocated
+    /// (capture item, `UNCERTAIN.md`).
     ///
     /// # Errors
     /// Code 3 from the roll-back gate when not editable;
-    /// [`FeatureError::InvalidArgument`] for a non-orthogonal matrix.
+    /// [`FeatureError::InvalidArgument`] for a non-finite or non-orthogonal
+    /// matrix.
     pub fn redefine_as_free_move(
         comp: &mut Component,
         feature: FeatureId,
         transform: MoveTransform,
     ) -> Result<bool, FeatureError> {
         comp.rollback_state(feature).check()?;
-        if !transform.is_orthogonal() {
-            return Err(FeatureError::InvalidArgument(
-                "the matrix must be orthogonal: no scale, no mirror (§4.2)",
-            ));
-        }
+        check_transform(&transform)?;
         if let Some(s) = comp.move_state_mut(feature) {
             s.set_definition(MoveFeatureDefinition::FreeMove { transform });
         }
@@ -1245,6 +1267,60 @@ mod tests {
         assert!(input.set_transform(scaled).is_err());
         assert!(input.set_transform(MoveTransform::identity()).is_ok());
         assert_eq!(input.transform(), Some(MoveTransform::identity()));
+    }
+
+    #[test]
+    fn nonfinite_transform_entries_are_rejected_everywhere() {
+        // Finding 11: an identity linear matrix with a NaN translation passes
+        // the orthogonality check (which reads only the linear part), so the
+        // finiteness of every affine entry is a separate rule — on both the
+        // creation side (the input setters) and the redefinition side (the
+        // feature setters).
+        let nan_translation = MoveTransform::from_rows([
+            [1.0, 0.0, 0.0, f64::NAN],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ]);
+        let inf_translation = MoveTransform::from_rows([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, f64::INFINITY],
+        ]);
+        // The hole the finding describes: orthogonality alone accepts both.
+        assert!(nan_translation.is_orthogonal());
+        assert!(inf_translation.is_orthogonal());
+        assert!(!nan_translation.is_finite());
+        assert!(!inf_translation.is_finite());
+
+        // Creation side: the retired transform setter and defineAsFreeMove
+        // reject the non-finite matrices; a valid one still settles.
+        let mut input = MoveFeatureInput::new();
+        let err = input.set_transform(nan_translation).unwrap_err();
+        assert!(matches!(err, FeatureError::InvalidArgument(_)));
+        assert!(input.transform().is_none());
+        assert!(!input.define_as_free_move(inf_translation));
+        assert!(input.definition().is_none());
+        assert!(input.set_transform(MoveTransform::identity()).is_ok());
+
+        // Redefinition side: the roll-back gate first, then the transform rule.
+        let mut comp = Component::new();
+        let mut input = MoveFeatures::create_input2(entities());
+        input.define_as_free_move(MoveTransform::identity());
+        let id = add_move(&mut comp, &input).unwrap();
+        comp.roll_to(id).unwrap();
+        // A valid transform settles first (the readback baseline).
+        MoveFeature::set_transform(&mut comp, id, MoveTransform::translation(1.0, 0.0, 0.0))
+            .unwrap();
+        let err = MoveFeature::set_transform(&mut comp, id, nan_translation).unwrap_err();
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+        let err = MoveFeature::redefine_as_free_move(&mut comp, id, inf_translation).unwrap_err();
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+        // The stored definition is unchanged by both failures.
+        let view = MoveFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(
+            view.transform(),
+            Some(MoveTransform::translation(1.0, 0.0, 0.0))
+        );
     }
 
     #[test]
