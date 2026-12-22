@@ -806,8 +806,7 @@ impl<'a> WebFeature<'a> {
     }
 
     /// `draftAngle` (get, §20): the §22.1 line-2130 zero-to-null rule — null
-    /// while unset or when the stored value is essentially zero (|v| < 1e-8,
-    /// `essentiallyZero`); otherwise the stored value. The code-2
+    /// while unset or when the stored value is essentially zero (|v| < 1e-8); otherwise the stored value. The code-2
     /// "no usable wrapper" path is unreachable in the model (CF-199). Null for
     /// a direct feature (§6.3).
     #[must_use]
@@ -1227,7 +1226,7 @@ mod tests {
         assert_eq!(view.fillet_radius(), None);
 
         // A nonzero draft/fillet reads back its value. Exactly 1e-8 is **not**
-        // zero (the essentiallyZero threshold).
+        // zero (the essentially-zero threshold).
         let mut comp2 = Component::new();
         let mut input_nonzero = input();
         input_nonzero
