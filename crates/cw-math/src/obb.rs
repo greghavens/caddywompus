@@ -21,13 +21,14 @@ pub fn is_valid_obb_size(value: f64) -> bool {
 
 /// Right-angle requirement between the length and width directions.
 ///
-/// Confirmed against Fusion (UNCERTAIN.md item 17): the reference constructor rejects
-/// non-perpendicular widths under the equal-vector tolerance rather than orthogonalising them;
-/// cw-math's threshold matches. Local formula: cw-math decides the check as a dot-product test
-/// (`|dot| <= 1e-12`). Storage difference: the reference's direction read-back is normalised
-/// (details in the review registry); cw-math additionally squares the accepted width up
-/// to the length direction (a local width adjustment), which can affect containment as well as
-/// direction read-back. This function is the single place that decides the rule.
+/// Confirmed against Fusion (UNCERTAIN.md item 17): the reference constructor rejects a
+/// width direction that is not perpendicular to the length direction under the equal-vector
+/// tolerance, and callers read back normalised direction values (details in the review
+/// registry); cw-math's threshold matches. Local formula: cw-math decides the check as a
+/// dot-product test (`|dot| <= 1e-12`). Storage difference: cw-math additionally squares
+/// the accepted width up to the length direction (a local width adjustment), which can
+/// affect containment as well as direction read-back. This function is the single place
+/// that decides the rule.
 #[inline]
 #[must_use]
 pub fn obb_directions_perpendicular(length_direction: Vector3, width_direction: Vector3) -> bool {

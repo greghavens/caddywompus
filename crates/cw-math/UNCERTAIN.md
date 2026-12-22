@@ -82,11 +82,11 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 8. **`matrix_cells_equal`** compares cell by cell with the equal-vector tolerance (`|Δ| <= 1e-12`).
    Where: `matrix_cells_equal`. Test: `matrix_is_equal_tolerance`.
-   CONFIRMED-DIVERGENT. In the reference, bottom-row changes cannot affect equality, and
-   changes within one column can combine to exceed the equal-vector tolerance squared — not a
-   per-cell rule.
+   CONFIRMED-DIVERGENT. The recorded reference outcomes are that a bottom-row-only change
+   leaves equality unchanged, and that same-column perturbations which each compare equal on
+   their own compare unequal together — not a per-cell rule.
    Single-cell perturbations agree under both rules; cw-math's per-cell rule diverges when the
-   bottom row differs or when several cells of one column aggregate past the norm (the test
+   bottom row differs or when several cells of one column are perturbed together (the test
    covers both). Model kept.
 
 9. **Singular threshold for `invert`**: singular when `|det| <= 1e-12` (or NaN, or an
@@ -125,9 +125,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     review registry). cw-math's
     `InvalidArgument("axis")` rejection is stricter; kept.
 
-13. **Anti-parallel rotate-to fallback axis** is the arbitrary perpendicular of `from`
-    computed from its raw (unnormalised) components. Where: `Matrix4::rotate_to_raw`. Test:
-    `rotate_to_fallback_uses_unnormalised_from`.
+13. **Anti-parallel rotate-to fallback axis**: cw-math uses the arbitrary perpendicular of
+    `from` computed from its raw (unnormalised) components. Where: `Matrix4::rotate_to_raw`.
+    Test: `rotate_to_fallback_uses_unnormalised_from`.
     MECHANISM CONFIRMED (one disposition — not also a divergence), exact axis not recoverable.
     For antiparallel vectors the reference rotation is a π rotation about an arbitrary
     perpendicular of `from` (details in the review registry). Any

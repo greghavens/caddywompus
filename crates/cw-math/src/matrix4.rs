@@ -39,11 +39,11 @@ pub fn is_singular_determinant(det: f64) -> bool {
 /// Cell-wise matrix comparison used by `is_equal_to` on both matrix types: every pair of cells
 /// differs by at most `tol.equal_vector` (inclusive).
 ///
-/// Confirmed-divergent (UNCERTAIN.md item 8): in the reference, bottom-row changes cannot
-/// affect equality, while changes within a column can combine to exceed the tolerance — not a
-/// per-cell rule; the rules agree on single-cell perturbations and diverge on aggregation. This
-/// function is the single place that
-/// decides cw-math's rule.
+/// Confirmed-divergent (UNCERTAIN.md item 8): the recorded reference outcomes are that a
+/// bottom-row-only change leaves equality unchanged, and that same-column perturbations
+/// which each compare equal on their own compare unequal together — not a per-cell rule;
+/// the rules agree on single-cell perturbations and diverge on aggregation. This function
+/// is the single place that decides cw-math's rule.
 #[inline]
 #[must_use]
 pub fn matrix_cells_equal(a: &[f64], b: &[f64], tol: Tolerance) -> bool {

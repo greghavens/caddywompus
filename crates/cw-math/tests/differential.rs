@@ -83,16 +83,17 @@ fn matrix_cell_out_of_range() {
 
 #[test]
 fn matrix_is_equal_tolerance() {
-    // Divergent: in the reference, bottom-row changes cannot affect equality, while changes
-    // within one column can combine past tolerance; cw-math's per-cell rule agrees on
-    // single-cell perturbations and diverges on aggregation. Item 8.
+    // Divergent: in the reference, a bottom-row-only change leaves equality unchanged, and
+    // two same-column perturbations that each compare equal on their own compare unequal
+    // together; cw-math's per-cell rule agrees on single-cell perturbations and diverges on
+    // aggregation. Item 8.
     let mut b = Matrix4::IDENTITY;
     b.m[0][1] = 0.9e-12;
     assert!(Matrix4::IDENTITY.is_equal_to(&b));
     b.m[0][1] = 1.1e-12;
     assert!(!Matrix4::IDENTITY.is_equal_to(&b));
     // Two individually-tolerated deltas in one column: the per-cell rule accepts both; in the
-    // reference the two combine past tolerance and reject.
+    // reference the two compare unequal together even though each compares equal on its own.
     let mut c = Matrix4::IDENTITY;
     c.m[0][1] = 0.9e-12;
     c.m[2][1] = -0.9e-12;

@@ -530,8 +530,11 @@ impl Vector3 {
     /// from a normal, the parameter origin of a circle built from a normal, and the fallback
     /// axis of an anti-parallel rotate-to).
     ///
-    /// Applied to the components as given (not normalised, and the result is not
-    /// normalised); details in the review registry.
+    /// cw-math computes this from the components as given (not normalised, and the result is
+    /// not normalised) — the raw-component choice is cw-math's (UNCERTAIN.md item 13). The
+    /// Fusion comparison covers only the returned antiparallel rotation: for antiparallel
+    /// vectors the reference rotation is a π rotation about an arbitrary perpendicular of
+    /// `from` (details in the review registry).
     #[inline]
     #[must_use]
     pub fn arbitrary_perpendicular(self) -> Vector3 {

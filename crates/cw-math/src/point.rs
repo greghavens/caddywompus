@@ -107,10 +107,12 @@ macro_rules! point_common {
             }
 
             /// Equality with an explicit tolerance in cm, under Fusion's equal-by-tolerance
-            /// boundary: two points are equal when the Euclidean distance `|p − q| <= tolerance`,
-            /// boundary inclusive; cw-math compares squared distances (`|p − q|² <= tolerance²`)
-            /// to avoid the square root. A negative tolerance behaves like its absolute value; a
-            /// tolerance of 0 requires exactly zero distance.
+            /// boundary: two points are equal when the Euclidean distance between them is at
+            /// most the tolerance, boundary inclusive. cw-math compares squared distances
+            /// (`|p − q|² <= tolerance²`) to avoid the square root, so the edge cases follow
+            /// from that comparison: a negative tolerance behaves like its absolute value, and
+            /// a tolerance of 0 compares against the squared tolerance `0` — a tiny nonzero
+            /// displacement whose square underflows to zero also passes.
             #[inline]
             #[must_use]
             pub fn is_equal_to_by_tolerance(self, other: $P, tolerance: f64) -> bool {
