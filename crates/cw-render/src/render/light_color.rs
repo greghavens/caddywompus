@@ -102,14 +102,14 @@ pub fn black_body_xyz(kelvin: f64) -> [f64; 3] {
     let first = &COLOUR_MATCHING[0];
     let half = radiance(first[3], inv_t) * 0.5;
     let (mut x, mut y, mut z) = (half * first[0], half * first[1], half * first[2]);
-    for rows in COLOUR_MATCHING[1..40].chunks_exact(3) {
-        let [a, b, c] = [&rows[0], &rows[1], &rows[2]];
+    for rows in COLOUR_MATCHING[1..40].as_chunks::<3>().0 {
+        let [a, b, c] = rows;
         let (ra, rb, rc) = (
             radiance(a[3], inv_t),
             radiance(b[3], inv_t),
             radiance(c[3], inv_t),
         );
-        z = rc * c[2] + rb * b[2] + ra * a[2] + z;
+        z += rc * c[2] + rb * b[2] + ra * a[2];
         x = ra * a[0] + x + rb * b[0] + rc * c[0];
         y = ra * a[1] + y + rb * b[1] + rc * c[1];
     }

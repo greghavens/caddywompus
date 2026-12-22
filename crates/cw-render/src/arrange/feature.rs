@@ -602,7 +602,11 @@ impl ArrangeFeature {
     pub fn health_state(&self) -> FeatureHealthState {
         if self.messages.iter().any(|m| m.severity == Severity::Error) {
             FeatureHealthState::ErrorFeatureHealthState
-        } else if self.messages.iter().any(|m| m.severity == Severity::Warning) {
+        } else if self
+            .messages
+            .iter()
+            .any(|m| m.severity == Severity::Warning)
+        {
             FeatureHealthState::WarningFeatureHealthState
         } else {
             FeatureHealthState::HealthyFeatureHealthState
@@ -674,10 +678,7 @@ impl ArrangeFeature {
                         false
                     }
                 }
-                (
-                    _,
-                    R::ObjectSpacing | R::FrameWidth | R::EnvelopeSpacing,
-                ) => {
+                (_, R::ObjectSpacing | R::FrameWidth | R::EnvelopeSpacing) => {
                     v >= 0.0 || {
                         failures.push(keys::INVALID_PARAMETER_NEGATIVE);
                         false
@@ -873,9 +874,7 @@ impl ArrangeFeature {
         let mut parts = Vec::new();
         let mut invalid = Vec::new();
         for (item, c) in components.iter().enumerate() {
-            let points = host
-                .part_extreme_points(&c.occurrence)
-                .expect("checked");
+            let points = host.part_extreme_points(&c.occurrence).expect("checked");
             let (min, max) = root_box_mm(&host.original_transform(&c.occurrence), &points);
             let part = BoxPart { item, min, max };
             if engine.accepts(&part) {
@@ -1164,9 +1163,9 @@ impl ArrangeFeature {
             let weight = priority_weight(c.priority());
             let priority = if c.is_filler() { -weight } else { weight };
             let n = match self.parameter_at(R::ComponentQuantity, index) {
-                Some(_) if ctx.create_copies => {
-                    self.value(R::ComponentQuantity, index, context, scope).trunc() as i64
-                }
+                Some(_) if ctx.create_copies => self
+                    .value(R::ComponentQuantity, index, context, scope)
+                    .trunc() as i64,
                 _ => c.copies(ctx, global_quantity),
             }
             .max(0);
@@ -1288,7 +1287,11 @@ impl ArrangeFeature {
                 name: name.clone(),
                 envelope_area: area,
                 quantity: 1,
-                actual_efficiency: if area > 0.0 { envelope_area / area } else { 0.0 },
+                actual_efficiency: if area > 0.0 {
+                    envelope_area / area
+                } else {
+                    0.0
+                },
                 components_arranged: arranged,
                 filler_components_arranged: fillers,
                 remnants: rectangular.then_some((0.0, 0, 0.0)),
@@ -1416,8 +1419,8 @@ impl ArrangeFeatures {
         boxes: &mut dyn BoxPackingEngine,
         sheets: &mut dyn SheetPackingEngine,
     ) -> ApiResult<usize> {
-        use cw_features::ValueInput;
         use ArrangeParamRole as R;
+        use cw_features::ValueInput;
         let envelope = input
             .current_envelope()
             .ok_or_else(|| ApiError::bad_call("the arrangement has no envelope"))?;
@@ -1441,12 +1444,28 @@ impl ArrangeFeatures {
                 values.push((R::GlobalQuantity, 0, definition.global_quantity()?.clone()));
                 push_component_values(&mut values, input);
                 values.extend([
-                    (R::OriginXOffset, 0, or_default(origin_x_offset.as_ref(), DEFAULT_CLEARANCE)),
-                    (R::OriginYOffset, 0, or_default(origin_y_offset.as_ref(), DEFAULT_CLEARANCE)),
+                    (
+                        R::OriginXOffset,
+                        0,
+                        or_default(origin_x_offset.as_ref(), DEFAULT_CLEARANCE),
+                    ),
+                    (
+                        R::OriginYOffset,
+                        0,
+                        or_default(origin_y_offset.as_ref(), DEFAULT_CLEARANCE),
+                    ),
                     (R::Length, 0, or_default(length.as_ref(), f64::NAN)),
                     (R::Width, 0, or_default(width.as_ref(), f64::NAN)),
-                    (R::EnvelopeSpacing, 0, or_default(envelope_spacing.as_ref(), DEFAULT_CLEARANCE)),
-                    (R::Quantity, 0, or_default(quantity.as_ref(), DEFAULT_SHEET_QUANTITY)),
+                    (
+                        R::EnvelopeSpacing,
+                        0,
+                        or_default(envelope_spacing.as_ref(), DEFAULT_CLEARANCE),
+                    ),
+                    (
+                        R::Quantity,
+                        0,
+                        or_default(quantity.as_ref(), DEFAULT_SHEET_QUANTITY),
+                    ),
                     (R::GrainDirection, 0, definition.grain_direction()?.clone()),
                 ]);
                 EnvelopeSpec::Plane {
@@ -1460,7 +1479,11 @@ impl ArrangeFeatures {
                     values.extend([
                         (R::OriginXOffset, index, ValueInput::Real(DEFAULT_CLEARANCE)),
                         (R::OriginYOffset, index, ValueInput::Real(DEFAULT_CLEARANCE)),
-                        (R::GrainDirection, index, definition.grain_direction()?.clone()),
+                        (
+                            R::GrainDirection,
+                            index,
+                            definition.grain_direction()?.clone(),
+                        ),
                     ]);
                 }
                 EnvelopeSpec::ProfileOrFace {
@@ -1477,14 +1500,34 @@ impl ArrangeFeatures {
                 ceiling_clearance,
             } => {
                 values.extend([
-                    (R::OriginXOffset, 0, or_default(origin_x_offset.as_ref(), DEFAULT_CLEARANCE)),
-                    (R::OriginYOffset, 0, or_default(origin_y_offset.as_ref(), DEFAULT_CLEARANCE)),
+                    (
+                        R::OriginXOffset,
+                        0,
+                        or_default(origin_x_offset.as_ref(), DEFAULT_CLEARANCE),
+                    ),
+                    (
+                        R::OriginYOffset,
+                        0,
+                        or_default(origin_y_offset.as_ref(), DEFAULT_CLEARANCE),
+                    ),
                     (R::Length, 0, or_default(length.as_ref(), f64::NAN)),
                     (R::Width, 0, or_default(width.as_ref(), f64::NAN)),
                     (R::Height, 0, or_default(height.as_ref(), f64::NAN)),
-                    (R::ObjectSpacing, 0, or_default(envelope.object_spacing(), DEFAULT_CLEARANCE)),
-                    (R::FrameWidth, 0, or_default(envelope.frame_width(), DEFAULT_CLEARANCE)),
-                    (R::CeilingClearance, 0, or_default(ceiling_clearance.as_ref(), DEFAULT_CLEARANCE)),
+                    (
+                        R::ObjectSpacing,
+                        0,
+                        or_default(envelope.object_spacing(), DEFAULT_CLEARANCE),
+                    ),
+                    (
+                        R::FrameWidth,
+                        0,
+                        or_default(envelope.frame_width(), DEFAULT_CLEARANCE),
+                    ),
+                    (
+                        R::CeilingClearance,
+                        0,
+                        or_default(ceiling_clearance.as_ref(), DEFAULT_CLEARANCE),
+                    ),
                     (
                         R::PlacementClearance,
                         0,
@@ -1498,8 +1541,16 @@ impl ArrangeFeatures {
         };
         if solver != ArrangeSolverType::Box3D {
             values.extend([
-                (R::ObjectSpacing, 0, or_default(envelope.object_spacing(), DEFAULT_CLEARANCE)),
-                (R::FrameWidth, 0, or_default(envelope.frame_width(), DEFAULT_CLEARANCE)),
+                (
+                    R::ObjectSpacing,
+                    0,
+                    or_default(envelope.object_spacing(), DEFAULT_CLEARANCE),
+                ),
+                (
+                    R::FrameWidth,
+                    0,
+                    or_default(envelope.frame_width(), DEFAULT_CLEARANCE),
+                ),
                 (
                     R::PlacementClearance,
                     0,

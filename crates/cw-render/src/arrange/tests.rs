@@ -473,7 +473,8 @@ fn components_add_and_setter_rules() {
     assert!((c.get().rotation() - FRAC_PI_4).abs() < 1e-15);
     // The chord (1, −1, 1) is not projected: the 3D angle from X, negative because the Z
     // of X × chord is negative.
-    c.set_rotation_using_edge(&host, Some(&TILTED_EDGE)).unwrap();
+    c.set_rotation_using_edge(&host, Some(&TILTED_EDGE))
+        .unwrap();
     let tilted = 2f64.sqrt().atan2(1.0);
     assert!((c.get().rotation() + tilted).abs() < 1e-15);
     // Flipped, the frame's Y and Z reverse, so the first chord turns the other way.
@@ -526,10 +527,7 @@ fn components_add_and_setter_rules() {
     c.set_is_direction_flipped(true);
     c.set_rotation_type(ArrangeRotationType::AllRotations);
     assert!(!c.get().is_direction_flipped());
-    assert_eq!(
-        c.get().rotation_type(),
-        ArrangeRotationType::NoRotation
-    );
+    assert_eq!(c.get().rotation_type(), ArrangeRotationType::NoRotation);
     three.delete_component(i).unwrap();
     assert_eq!(three.arrange_components().count(), 0);
     assert_eq!(code(three.delete_component(0)), 3);
@@ -755,7 +753,14 @@ fn two_d_parameters_and_value_domains() {
     rect.definition_mut()
         .set_global_quantity(Some(real(-1.0)))
         .unwrap();
-    check(&mut features, &mut host, &mut names, &rect, None, "global -1");
+    check(
+        &mut features,
+        &mut host,
+        &mut names,
+        &rect,
+        None,
+        "global -1",
+    );
     rect.definition_mut()
         .set_global_quantity(Some(real(2.0)))
         .unwrap();
@@ -778,7 +783,14 @@ fn two_d_parameters_and_value_domains() {
         .unwrap()
         .set_quantity(Some(real(2.0)))
         .unwrap();
-    check(&mut features, &mut host, &mut names, &rect, None, "sheets 2");
+    check(
+        &mut features,
+        &mut host,
+        &mut names,
+        &rect,
+        None,
+        "sheets 2",
+    );
     let e = rect.envelope_mut(h).unwrap();
     e.set_length(Some(real(0.0))).unwrap();
     check(
@@ -804,7 +816,14 @@ fn two_d_parameters_and_value_domains() {
     e.set_frame_width(Some(real(0.0))).unwrap();
     // The placement clearance is never checked.
     e.set_placement_clearance(Some(real(-0.5))).unwrap();
-    check(&mut features, &mut host, &mut names, &rect, None, "placement clearance");
+    check(
+        &mut features,
+        &mut host,
+        &mut names,
+        &rect,
+        None,
+        "placement clearance",
+    );
 }
 
 #[test]
@@ -1062,9 +1081,7 @@ fn two_d_flip_and_profile_envelopes() {
     // The true-shape solver does not require rectangles.
     let mut shape = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
     shape.add_component(&host, &occ(&a)).unwrap();
-    shape
-        .set_profile_or_face_envelope(&[RECT_PROFILE])
-        .unwrap();
+    shape.set_profile_or_face_envelope(&[RECT_PROFILE]).unwrap();
     let i = add(&mut features, &shape, &mut host, &mut names).unwrap();
     let f = features.item(i).unwrap();
     assert_eq!(f.result_envelopes().len(), 1);
@@ -1288,7 +1305,9 @@ fn profile_envelope_entries_are_checked_by_compute() {
     let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([1.0, 1.0, 1.0]));
     let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
     // A profile whose sketch holds other profiles is accepted by the setter.
-    input.set_profile_or_face_envelope(&[SHARED_PROFILE]).unwrap();
+    input
+        .set_profile_or_face_envelope(&[SHARED_PROFILE])
+        .unwrap();
     input
         .set_profile_or_face_envelope(&[RECT_PROFILE, FLAT_FACE])
         .unwrap();
@@ -1385,4 +1404,3 @@ fn three_d_placements_follow_the_voxel_scan_in_component_order() {
         ]
     );
 }
-

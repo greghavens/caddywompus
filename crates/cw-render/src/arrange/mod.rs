@@ -29,13 +29,16 @@ pub use input::{
     ArrangeComponent, ArrangeComponentMut, ArrangeComponents, ArrangeDefinitionInput,
     ArrangeEnvelopeInput, ArrangeFeatureInput, ComponentContext, EnvelopeHandle, EnvelopeInputKind,
 };
-pub use voxel::VoxelBoxPacker;
-pub use report::{Envelope2DStats, QtJson, Remnants, Stats2D, Stats3D, format_number, statistics_2d, statistics_3d};
-pub use solver::{
-    BoxPackingEngine, BoxPackingJob, BoxPart, EngineParameters, Rect2,
-    SheetPackingEngine, SheetPackingJob, SheetPart, SheetPlacement, ShelfSheetPacker,
-    engine_parameters, is_rectangular, keys, region_is_usable, sheet_estimate, usable_region,
+pub use report::{
+    Envelope2DStats, QtJson, Remnants, Stats2D, Stats3D, format_number, statistics_2d,
+    statistics_3d,
 };
+pub use solver::{
+    BoxPackingEngine, BoxPackingJob, BoxPart, EngineParameters, Rect2, SheetPackingEngine,
+    SheetPackingJob, SheetPart, SheetPlacement, ShelfSheetPacker, engine_parameters,
+    is_rectangular, keys, region_is_usable, sheet_estimate, usable_region,
+};
+pub use voxel::VoxelBoxPacker;
 
 use cw_expr::{VariableResolver, VariableValues, evaluate_expression};
 use cw_features::ValueInput;
@@ -144,7 +147,10 @@ impl ArrangeParamRole {
     #[must_use]
     pub const fn units(self) -> &'static str {
         match self {
-            Self::GlobalQuantity | Self::Quantity | Self::ComponentQuantity | Self::ComponentPriority => "",
+            Self::GlobalQuantity
+            | Self::Quantity
+            | Self::ComponentQuantity
+            | Self::ComponentPriority => "",
             Self::GrainDirection | Self::ComponentAngle => "deg",
             _ => "cm",
         }

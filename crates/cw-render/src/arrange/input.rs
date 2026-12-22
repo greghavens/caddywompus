@@ -850,9 +850,7 @@ impl ArrangeComponents {
                 Some(o) => o,
                 None if is_face => (Vector3::new(0.0, 0.0, 1.0), Vector3::new(1.0, 0.0, 0.0)),
                 None => {
-                    return Err(ApiError::bad_call(
-                        "the part has no planar face to lie on",
-                    ));
+                    return Err(ApiError::bad_call("the part has no planar face to lie on"));
                 }
             }
         } else {
@@ -997,8 +995,7 @@ impl ArrangeFeatureInput {
 
     fn push_envelope(&mut self, kind: EnvelopeInputKind) -> (usize, EnvelopeHandle) {
         let handle = EnvelopeHandle(self.envelopes.len() as u64 + 1);
-        self.envelopes
-            .push(ArrangeEnvelopeInput::new(handle, kind));
+        self.envelopes.push(ArrangeEnvelopeInput::new(handle, kind));
         (self.envelopes.len() - 1, handle)
     }
 

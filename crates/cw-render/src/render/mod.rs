@@ -192,7 +192,10 @@ mod tests {
             f64::from(scene::perspective_angle_for_focal_length(50.0))
         );
         assert!(s.set_camera_focal_length(0.0));
-        assert_eq!(s.perspective_angle(), f64::from(std::f64::consts::PI as f32));
+        assert_eq!(
+            s.perspective_angle(),
+            f64::from(std::f64::consts::PI as f32)
+        );
         assert!(s.set_camera_focal_length(-50.0));
         assert!(s.perspective_angle() < 0.0);
         assert_eq!(

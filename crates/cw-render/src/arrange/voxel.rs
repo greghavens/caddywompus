@@ -113,14 +113,7 @@ struct PartGrid {
 
 /// The cell-size tolerance of the touch test.
 fn touch_eps(v: f64) -> f64 {
-    let e = v / 10000.0;
-    if e <= 1e-5 {
-        1e-5
-    } else if e >= 0.1 {
-        0.1
-    } else {
-        e
-    }
+    (v / 10000.0).clamp(1e-5, 0.1)
 }
 
 type P3 = [f64; 3];
@@ -130,7 +123,11 @@ fn sub(a: P3, b: P3) -> P3 {
 }
 
 fn mid(a: P3, b: P3) -> P3 {
-    [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5]
+    [
+        (a[0] + b[0]) * 0.5,
+        (a[1] + b[1]) * 0.5,
+        (a[2] + b[2]) * 0.5,
+    ]
 }
 
 fn length2(a: P3, b: P3) -> f64 {
@@ -211,7 +208,12 @@ fn subdivide(tri: &[P3; 3], v: f64, lo: P3, hi: P3) -> Vec<[P3; 3]> {
             }
             (true, true, true) => {
                 let (m01, m12, m20) = (mid(v0, v1), mid(v1, v2), mid(v2, v0));
-                vec![[v0, m01, m20], [v1, m12, m01], [v2, m20, m12], [m01, m12, m20]]
+                vec![
+                    [v0, m01, m20],
+                    [v1, m12, m01],
+                    [v2, m20, m12],
+                    [m01, m12, m20],
+                ]
             }
         };
         stack.extend(pieces.into_iter().filter(|t| in_grid(t, lo, hi)));
@@ -491,7 +493,7 @@ fn trim(cells: &mut Cells, origin: P3, v: f64, m: P3, mx: P3) {
         return;
     };
     for axis in 0..3 {
-        if b[axis] - a[axis] + 1 <= 1 {
+        if b[axis] - a[axis] < 1 {
             continue;
         }
         let ca = (a[axis] as f64) * v + origin[axis];
@@ -673,7 +675,8 @@ fn first_fit(
                         u[1] as i64 + pos[1] - lowest[1] as i64,
                         u[2] as i64 + pos[2] - lowest[2] as i64,
                     ];
-                    !(region.contains(w) && region.get([w[0] as usize, w[1] as usize, w[2] as usize]))
+                    !(region.contains(w)
+                        && region.get([w[0] as usize, w[1] as usize, w[2] as usize]))
                 });
                 if clear {
                     return Some(pos);

@@ -243,7 +243,10 @@ pub fn statistics_2d(
                     entry("Components Arranged", e.components_arranged as f64),
                     entry("Envelope Area", e.envelope_area),
                     entry("Envelopes Quantity", e.quantity as f64),
-                    entry("Filler Components Arranged", e.filler_components_arranged as f64),
+                    entry(
+                        "Filler Components Arranged",
+                        e.filler_components_arranged as f64,
+                    ),
                 ];
                 remnant_entries(&mut s, e.remnants);
                 QtJson::object([
@@ -445,7 +448,12 @@ mod tests {
             }],
         );
         assert!(true_shape.contains("\"type\": \"2D true shape\""));
-        assert_eq!(true_shape.matches("\"Filler Components Arranged\": {").count(), 2);
+        assert_eq!(
+            true_shape
+                .matches("\"Filler Components Arranged\": {")
+                .count(),
+            2
+        );
         assert!(!true_shape.contains("Remnant"));
         assert!(doc.ends_with("}\n"));
     }

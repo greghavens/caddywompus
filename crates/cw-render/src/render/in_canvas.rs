@@ -234,8 +234,7 @@ impl InCanvasRendering {
         self.elapsed = elapsed;
         self.iterations = iterations as i32;
         let s = rapid_render_settings();
-        if s.active && s.advanced && f64::from(s.quality) <= f64::from(convergence as f32) / 100.0
-        {
+        if s.active && s.advanced && f64::from(s.quality) <= f64::from(convergence as f32) / 100.0 {
             update_settings(|s| s.active = false);
             let args = RenderEventArgs {
                 viewport: self.viewport,
@@ -250,7 +249,9 @@ impl InCanvasRendering {
 #[cfg(test)]
 pub(crate) fn settings_test_guard() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
-    let guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     update_settings(|s| *s = RAPID_RENDER_DEFAULTS);
     guard
 }

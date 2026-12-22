@@ -839,9 +839,9 @@ mod tests {
         assert!(lib.item_by_name("").is_err());
         assert!(lib.item_by_id("Nope").is_err());
         assert!(RenderEnvironment::load_custom(Path::new("/nonexistent/x.hdr")).is_none());
-        let dir = std::env::temp_dir().join(format!("cw-render-env-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cw-render-lib-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("sky.HDR");
+        let f = dir.join("sky.hdr");
         std::fs::write(&f, b"#?RADIANCE\n").unwrap();
         let e = RenderEnvironment::load_custom(&f).unwrap();
         assert!(e.is_custom);
