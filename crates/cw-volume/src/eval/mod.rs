@@ -1,86 +1,110 @@
-//! The node library evaluated: every node whose evaluation needs only the
-//! evaluator state, with the five SDF primitives exact and every other node's maths a
-//! documented **reference** of the crate's own (`UNCERTAIN.md` item 5, pinned by `uncertain_node_maths`).
+//! The node library evaluated: the maths of every node whose value needs only the node's
+//! inputs and properties. The graph evaluator ([`crate::evaluator`]) reads the properties,
+//! checks their usability and calls these functions.
 //!
-//! The sign convention for SDF outputs is negative inside, positive outside. The
-//! referenced-geometry nodes (`ReferencedGeometrySDF` and friends) need the geometry
-//! crates, which are outside this crate's dependency set (cw-math only); their reference
-//! evaluators here return the documented stand-in value and the graph wires them as
-//! unresolvable (see [`referenced`] and the model module).
+//! The sign convention for SDF outputs is negative inside, positive outside. Lengths are in
+//! centimetres; the `TransformCoords` rotation is in degrees.
 
 pub mod sdf;
 
 pub use sdf::{BoxSdf, CapStyle, CylinderSdf, PlaneSdf, SphereSdf, TorusSdf};
+
+use cw_math::Matrix4;
 
 use crate::error::VolumeError;
 use crate::formula::{self, FormulaEnv};
 use crate::properties::ControlPointMap;
 use crate::types::{Color, Point3D, Vector3D};
 
+/// `1/π`.
+const INV_PI: f64 = 0.318_309_886_183_790_7;
+
+/// Divides a vector by its length; a zero vector stays zero.
+fn normalize(v: Vector3D) -> Vector3D {
+    let len = v.length();
+    if len == 0.0 { v } else { v / len }
+}
+
 // ---------------------------------------------------------------- noise ----------------------------------------------------------------
 
-/// 64-bit finalizer (splitmix-style) used by the reference lattice hash.
-fn mix64(mut x: u64) -> u64 {
-    x ^= x >> 33;
-    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
-    x ^= x >> 33;
-    x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
-    x ^ (x >> 33)
+/// The fractional part of `|v · 43785.1123|`, truncated through a 32-bit integer.
+fn fract_scaled(v: f64) -> f64 {
+    let a = (v * 43_785.112_3).abs();
+    a - f64::from(a as i32)
 }
 
-/// The reference lattice value: a hash of the integer lattice point and the seed, mapped
-/// to `[0, 1)`. Fusion's node is gradient noise instead (`UNCERTAIN.md` item 5).
-fn lattice_value(ix: i64, iy: i64, iz: i64, seed: i64) -> f64 {
-    let h = mix64(
-        (ix as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            ^ (iy as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
-            ^ (iz as u64).wrapping_mul(0x1656_67B1_9E37_79F9)
-            ^ (seed as u64),
-    );
-    (h >> 11) as f64 / ((1u64 << 53) as f64)
+/// The noise hash: three values in `[0, 1)` for the point `(x, y, z)` and the octave seed
+/// `s`, built from sines and cosines of the shifted coordinates.
+#[must_use]
+pub fn noise_hash(x: f64, y: f64, z: f64, s: f64) -> [f64; 3] {
+    let c = 213.0 * s.cos();
+    let a = (x + s).sin();
+    let b = (y + s).sin();
+    let zz = (z + s).sin();
+    let r0 = fract_scaled(((((311.0 * (y + s).cos()) + 10_007.0 * a) + 1711.0 * zz) + c).sin());
+    let r1 = fract_scaled(((((311.0 * (z + s).cos()) + 10_007.0 * b) + 1711.0 * a) + c).sin());
+    let r2 = fract_scaled(((((311.0 * (x + s).cos()) + 10_007.0 * zz) + 1711.0 * b) + c).sin());
+    [r0, r1, r2]
 }
 
-/// The quintic fade used by the reference value noise.
-fn fade(t: f64) -> f64 {
-    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+/// The unit gradient at a lattice point: the hash minus 0.5, divided by its length unless
+/// that is 0.
+fn gradient(q: [f64; 3], s: f64) -> [f64; 3] {
+    let h = noise_hash(q[0], q[1], q[2], s);
+    let g = [h[0] - 0.5, h[1] - 0.5, h[2] - 0.5];
+    let len = ((g[1] * g[1] + g[0] * g[0]) + g[2] * g[2]).sqrt();
+    if len == 0.0 {
+        g
+    } else {
+        [g[0] / len, g[1] / len, g[2] / len]
+    }
 }
 
-/// Reference value noise: trilinear interpolation of hashed lattice values at frequency
-/// `freq` (cycles per unit), remapped to `[-1, 1)`.
-fn value_noise(p: Point3D, freq: f64, seed: i64) -> f64 {
-    let x = p.x * freq;
-    let y = p.y * freq;
-    let z = p.z * freq;
-    let ix = x.floor() as i64;
-    let iy = y.floor() as i64;
-    let iz = z.floor() as i64;
-    let ux = fade(x - ix as f64);
-    let uy = fade(y - iy as f64);
-    let uz = fade(z - iz as f64);
-    let c = |dx: i64, dy: i64, dz: i64| lattice_value(ix + dx, iy + dy, iz + dz, seed);
-    let x00 = c(0, 0, 0) + (c(1, 0, 0) - c(0, 0, 0)) * ux;
-    let x10 = c(0, 1, 0) + (c(1, 1, 0) - c(0, 1, 0)) * ux;
-    let x01 = c(0, 0, 1) + (c(1, 0, 1) - c(0, 0, 1)) * ux;
-    let x11 = c(0, 1, 1) + (c(1, 1, 1) - c(0, 1, 1)) * ux;
-    let y0 = x00 + (x10 - x00) * uy;
-    let y1 = x01 + (x11 - x01) * uy;
-    (y0 + (y1 - y0) * uz) * 2.0 - 1.0
+/// The cubic blend `a + (b − a)·(3 − 2t)·t²`.
+fn blend(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * (3.0 - 2.0 * t) * t * t
 }
 
-/// The properties of `PerlinNoise`: `AmplitudeScalar`, `Stride`, `Seed`, `FractalDepth`,
-/// `Persistence`. No defaults are settled (item 5); the crate's reference defaults are
-/// amplitude 1, stride 1, seed 0, depth 1, persistence 0.5.
+/// Blends eight corner values (indexed `ix·4 + iy·2 + iz`) along z, then y, then x.
+fn blend_corners(c: [f64; 8], f: [f64; 3]) -> f64 {
+    let z = |i: usize| blend(c[i], c[i + 1], f[2]);
+    let (c00, c01, c10, c11) = (z(0), z(2), z(4), z(6));
+    let y0 = blend(c00, c01, f[1]);
+    let y1 = blend(c10, c11, f[1]);
+    blend(y0, y1, f[0])
+}
+
+/// The octave seeds and weights: octave `i` uses the seed `Seed + i` (32-bit) and the weight
+/// `(2·Persistence)^i`; the octave values are summed and scaled by the amplitude. A depth
+/// of 0 or less gives 0.
+fn fractal_sum(
+    amplitude: f64,
+    seed: i64,
+    depth: i64,
+    persistence: f64,
+    mut octave: impl FnMut(i32, f64) -> f64,
+) -> f64 {
+    let mut sum = 0.0;
+    for i in 0..depth.max(0) {
+        let i = i as i32;
+        let s = f64::from((seed as i32).wrapping_add(i));
+        sum += octave(i, s) * (persistence + persistence).powi(i);
+    }
+    amplitude * sum
+}
+
+/// The properties of `PerlinNoise`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PerlinParams {
-    /// `AmplitudeScalar` (reference default 1).
+    /// `AmplitudeScalar` (default 1).
     pub amplitude: f64,
-    /// `Stride`: the base lattice size in length units (reference default 1).
-    pub stride: f64,
-    /// `Seed` (reference default 0).
+    /// `Stride`: the lattice size per axis at octave 0 (default (0.5, 0.5, 0.5)).
+    pub stride: Vector3D,
+    /// `Seed` (default 0).
     pub seed: i64,
-    /// `FractalDepth`: the octave count; values below 1 count as 1 (reference default 1).
+    /// `FractalDepth`: the octave count (default 1).
     pub fractal_depth: i64,
-    /// `Persistence`: the per-octave amplitude factor (reference default 0.5).
+    /// `Persistence` (default 0.35).
     pub persistence: f64,
 }
 
@@ -88,48 +112,75 @@ impl Default for PerlinParams {
     fn default() -> Self {
         Self {
             amplitude: 1.0,
-            stride: 1.0,
+            stride: Vector3D::new(0.5, 0.5, 0.5),
             seed: 0,
             fractal_depth: 1,
-            persistence: 0.5,
+            persistence: 0.35,
         }
     }
 }
 
-/// `PerlinNoise`: the fractal sum of reference value-noise octaves at frequencies
-/// `2^d / stride`, each octave seeded `Seed + d`, weighted `Persistence^d`, scaled by
-/// `AmplitudeScalar` (item 5 reference maths).
+/// `PerlinNoise`: gradient noise. Octave `i` uses the lattice size `c = Stride·2⁻ⁱ`; each of
+/// the eight lattice corners `q` around `p` contributes `(p − q)·g(q)` (world units, `g` the
+/// unit gradient of the hash), and the corner values are blended with `(3 − 2t)·t²`. The
+/// value is 0 at the lattice points.
 #[must_use]
 pub fn perlin_noise(p: Point3D, prm: &PerlinParams) -> f64 {
-    let stride = if prm.stride != 0.0 { prm.stride } else { 1.0 };
-    let mut sum = 0.0;
-    let mut amp = 1.0;
-    for d in 0..prm.fractal_depth.max(1) {
-        let freq = (1u32 << d.min(30)) as f64 / stride;
-        sum += amp * value_noise(p, freq, prm.seed.wrapping_add(d));
-        amp *= prm.persistence;
-    }
-    prm.amplitude * sum
+    let pa = [p.x, p.y, p.z];
+    let stride = [prm.stride.x, prm.stride.y, prm.stride.z];
+    fractal_sum(
+        prm.amplitude,
+        prm.seed,
+        prm.fractal_depth,
+        prm.persistence,
+        |i, s| {
+            let scale = 1.0 / 2f64.powi(i);
+            let mut c = [0.0; 3];
+            let mut b = [0.0; 3];
+            let mut f = [0.0; 3];
+            for k in 0..3 {
+                c[k] = stride[k] * scale;
+                b[k] = f64::from((pa[k] / c[k]).floor() as i32) * c[k];
+                f[k] = (pa[k] - b[k]) / c[k];
+            }
+            let mut corners = [0.0; 8];
+            for (idx, corner) in corners.iter_mut().enumerate() {
+                let o = [(idx >> 2) & 1, (idx >> 1) & 1, idx & 1];
+                let q = [
+                    b[0] + o[0] as f64 * c[0],
+                    b[1] + o[1] as f64 * c[1],
+                    b[2] + o[2] as f64 * c[2],
+                ];
+                let g = gradient(q, s);
+                *corner = ((pa[1] - q[1]) * g[1] + (pa[0] - q[0]) * g[0]) + (pa[2] - q[2]) * g[2];
+            }
+            blend_corners(corners, f)
+        },
+    )
 }
 
-/// The properties of the `*NoiseCell` variants: like [`PerlinParams`] but with the `Stride`
-/// replaced by `CountX`/`CountY`/`CountZ` (integer cell counts per axis).
+/// The properties of the `*NoiseCell` variants: unit-periodic noise with `CountX`/`CountY`/
+/// `CountZ` cells per unit at octave 0.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CellNoiseParams {
-    /// `AmplitudeScalar` (reference default 1).
+    /// `AmplitudeScalar` (default 1).
     pub amplitude: f64,
-    /// `Seed` (reference default 0).
+    /// `Seed` (default 0).
     pub seed: i64,
-    /// `FractalDepth` (reference default 1).
+    /// `FractalDepth` (default 1).
     pub fractal_depth: i64,
-    /// `Persistence` (reference default 0.5).
+    /// `Persistence` (default 0.35).
     pub persistence: f64,
-    /// `CountX` cells per unit on x.
+    /// `CountX` cells per unit on x (default 3).
     pub count_x: i64,
-    /// `CountY` cells per unit on y.
+    /// `CountY` cells per unit on y (default 3).
     pub count_y: i64,
-    /// `CountZ` cells per unit on z.
+    /// `CountZ` cells per unit on z (default 3).
     pub count_z: i64,
+    /// `FNumber` (Voronoi only): the rank of the feature distance (default 1).
+    pub f_number: i64,
+    /// `Manhattan` (Voronoi only): measure with the L1 norm (default false).
+    pub manhattan: bool,
 }
 
 impl Default for CellNoiseParams {
@@ -138,50 +189,102 @@ impl Default for CellNoiseParams {
             amplitude: 1.0,
             seed: 0,
             fractal_depth: 1,
-            persistence: 0.5,
-            count_x: 1,
-            count_y: 1,
-            count_z: 1,
+            persistence: 0.35,
+            count_x: 3,
+            count_y: 3,
+            count_z: 3,
+            f_number: 1,
+            manhattan: false,
         }
     }
 }
 
-/// `PerlinNoiseCell`: the input is scaled anisotropically by the three counts and the
-/// fractal value noise runs on the result at frequency `2^d` (item 5 reference maths).
-#[must_use]
-pub fn perlin_noise_cell(p: Point3D, prm: &CellNoiseParams) -> f64 {
-    let q = Point3D::new(
-        p.x * prm.count_x as f64,
-        p.y * prm.count_y as f64,
-        p.z * prm.count_z as f64,
-    );
-    let mut sum = 0.0;
-    let mut amp = 1.0;
-    for d in 0..prm.fractal_depth.max(1) {
-        let freq = (1u32 << d.min(30)) as f64;
-        sum += amp * value_noise(q, freq, prm.seed.wrapping_add(d));
-        amp *= prm.persistence;
-    }
-    prm.amplitude * sum
+/// One axis of a unit-periodic cell lattice at one octave: the fractional coordinate `f`,
+/// the cell size `h`, the cell count `n` and the clamped cell index `k`.
+#[derive(Clone, Copy)]
+struct CellAxis {
+    f: f64,
+    h: f64,
+    n: i32,
+    k: i32,
 }
 
-/// The properties of `VoronoiNoise`: `AmplitudeScalar`, `Stride`, `FNumber`, `Seed`,
-/// `FractalDepth`, `Persistence`, `Manhattan`.
+impl CellAxis {
+    fn new(p: f64, count: i64, octave: i32) -> Self {
+        let f = p - p.floor();
+        let count = count as f64;
+        let h = (1.0 / count) * (1.0 / 2f64.powi(octave));
+        let n = (2f64.powi(octave) * count) as i32;
+        let mut k = (f / h).floor() as i32;
+        if k == n {
+            k = n - 1;
+        }
+        Self { f, h, n, k }
+    }
+
+    /// The wrapped lattice position and its period offset for cell index `c`.
+    fn wrap(self, c: i32) -> (f64, f64) {
+        if c < 0 {
+            (1.0 - self.h, -1.0)
+        } else if c == self.n {
+            (0.0, 1.0)
+        } else {
+            (f64::from(c) * self.h, 0.0)
+        }
+    }
+}
+
+fn cell_axes(p: Point3D, prm: &CellNoiseParams, octave: i32) -> [CellAxis; 3] {
+    [
+        CellAxis::new(p.x, prm.count_x, octave),
+        CellAxis::new(p.y, prm.count_y, octave),
+        CellAxis::new(p.z, prm.count_z, octave),
+    ]
+}
+
+/// `PerlinNoiseCell`: gradient noise with period 1 on every axis. The lattice of octave `i`
+/// has `Count·2ⁱ` cells per unit; corner positions wrap at the period, so the field tiles.
+#[must_use]
+pub fn perlin_noise_cell(p: Point3D, prm: &CellNoiseParams) -> f64 {
+    fractal_sum(
+        prm.amplitude,
+        prm.seed,
+        prm.fractal_depth,
+        prm.persistence,
+        |i, s| {
+            let ax = cell_axes(p, prm, i);
+            let u = ax.map(|a| (a.f - f64::from(a.k) * a.h) / a.h);
+            let mut corners = [0.0; 8];
+            for (idx, corner) in corners.iter_mut().enumerate() {
+                let o = [(idx >> 2) & 1, (idx >> 1) & 1, idx & 1];
+                let w: [(f64, f64); 3] =
+                    std::array::from_fn(|k| ax[k].wrap(ax[k].k + o[k] as i32));
+                let g = gradient([w[0].0, w[1].0, w[2].0], s);
+                *corner = (g[0] * (ax[0].f - (w[0].0 + w[0].1))
+                    + g[1] * (ax[1].f - (w[1].0 + w[1].1)))
+                    + g[2] * (ax[2].f - (w[2].0 + w[2].1));
+            }
+            blend_corners(corners, u)
+        },
+    )
+}
+
+/// The properties of `VoronoiNoise`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoronoiParams {
-    /// `AmplitudeScalar` (reference default 1).
+    /// `AmplitudeScalar` (default 1).
     pub amplitude: f64,
-    /// `Stride`: the base cell size (reference default 1).
-    pub stride: f64,
-    /// `FNumber`: features per axis per cell; values below 1 count as 1 (reference default 1).
+    /// `Stride`: the cell size per axis at octave 0 (default (1, 1, 1)).
+    pub stride: Vector3D,
+    /// `FNumber`: which feature distance, by rank (1 = the nearest; default 1).
     pub f_number: i64,
-    /// `Seed` (reference default 0).
+    /// `Seed` (default 0).
     pub seed: i64,
-    /// `FractalDepth` (reference default 1).
+    /// `FractalDepth` (default 1).
     pub fractal_depth: i64,
-    /// `Persistence` (reference default 0.5).
+    /// `Persistence` (default 0.35).
     pub persistence: f64,
-    /// `Manhattan`: measure feature distance with the L1 norm instead of Euclidean.
+    /// `Manhattan`: measure with the L1 norm instead of the Euclidean one (default false).
     pub manhattan: bool,
 }
 
@@ -189,114 +292,184 @@ impl Default for VoronoiParams {
     fn default() -> Self {
         Self {
             amplitude: 1.0,
-            stride: 1.0,
+            stride: Vector3D::new(1.0, 1.0, 1.0),
             f_number: 1,
             seed: 0,
             fractal_depth: 1,
-            persistence: 0.5,
+            persistence: 0.35,
             manhattan: false,
         }
     }
 }
 
-/// The reference Voronoi distance at one octave: one hashed feature per cell of side
-/// `cell_size`, searched over the 3×3×3 neighbourhood; `manhattan` switches to L1.
-fn voronoi_distance(p: Point3D, cell_size: f64, seed: i64, manhattan: bool) -> f64 {
-    let x = p.x / cell_size;
-    let y = p.y / cell_size;
-    let z = p.z / cell_size;
-    let cx = x.floor() as i64;
-    let cy = y.floor() as i64;
-    let cz = z.floor() as i64;
-    let mut best = f64::INFINITY;
-    for dz in -1i64..=1 {
-        for dy in -1i64..=1 {
-            for dx in -1i64..=1 {
-                let (jx, jy, jz) = (cx + dx, cy + dy, cz + dz);
-                let off = Vector3D::new(
-                    lattice_value(jx, jy, jz, seed.wrapping_add(1)),
-                    lattice_value(jx, jy, jz, seed.wrapping_add(2)),
-                    lattice_value(jx, jy, jz, seed.wrapping_add(3)),
-                );
-                let feature = Point3D::new(
-                    (jx as f64 + off.x) * cell_size,
-                    (jy as f64 + off.y) * cell_size,
-                    (jz as f64 + off.z) * cell_size,
-                );
-                let d = p - feature;
-                let dist = if manhattan {
-                    d.x.abs() + d.y.abs() + d.z.abs()
-                } else {
-                    d.length()
-                };
-                best = best.min(dist);
-            }
-        }
-    }
-    best
+/// The distance of rank `f_number` (clamped to 1..=27) among 27 feature distances: the
+/// squared Euclidean distances (rooted after the pick) or the L1 distances.
+fn ranked_distance(mut d: Vec<f64>, f_number: i64, manhattan: bool) -> f64 {
+    d.sort_by(f64::total_cmp);
+    let v = d[(f_number.clamp(1, 27) - 1) as usize];
+    if manhattan { v } else { v.sqrt() }
 }
 
-/// `VoronoiNoise`: the fractal sum of reference Voronoi octaves. Per octave the feature
-/// cells have side `Stride / 2^d / FNumber`, the distance is mapped to `[-1, 1]` by
-/// `1 − 2·min(1, dist / cell_size)` and weighted `Persistence^d` (item 5 reference maths).
+/// `VoronoiNoise`: cellular noise. Octave `i` uses cells of size `c = Stride/2ⁱ`; each of the
+/// 27 cells around `p` holds one feature point at `origin + hash(origin)·c`, and the octave
+/// value is the `FNumber`-th smallest distance from `p` to them (Euclidean, or L1 when
+/// `Manhattan`). The value is never negative.
 #[must_use]
 pub fn voronoi_noise(p: Point3D, prm: &VoronoiParams) -> f64 {
-    let stride = if prm.stride != 0.0 { prm.stride } else { 1.0 };
-    let f_number = prm.f_number.max(1) as f64;
-    let mut sum = 0.0;
-    let mut amp = 1.0;
-    for d in 0..prm.fractal_depth.max(1) {
-        let cell_size = stride / ((1u32 << d.min(30)) as f64 * f_number);
-        let dist = voronoi_distance(p, cell_size, prm.seed.wrapping_add(d), prm.manhattan);
-        sum += amp * (1.0 - 2.0 * (dist / cell_size).min(1.0));
-        amp *= prm.persistence;
-    }
-    prm.amplitude * sum
+    let pa = [p.x, p.y, p.z];
+    let stride = [prm.stride.x, prm.stride.y, prm.stride.z];
+    fractal_sum(
+        prm.amplitude,
+        prm.seed,
+        prm.fractal_depth,
+        prm.persistence,
+        |i, s| {
+            let scale = 2f64.powi(i);
+            let c: [f64; 3] = std::array::from_fn(|k| stride[k] / scale);
+            let k: [i32; 3] = std::array::from_fn(|a| (pa[a] / c[a]).floor() as i32);
+            let mut dists = Vec::with_capacity(27);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        let off = [dx, dy, dz];
+                        let o: [f64; 3] = std::array::from_fn(|a| {
+                            f64::from(off[a]) * c[a] + f64::from(k[a]) * c[a]
+                        });
+                        let r = noise_hash(o[0], o[1], o[2], s);
+                        let d: [f64; 3] = std::array::from_fn(|a| pa[a] - (o[a] + r[a] * c[a]));
+                        dists.push(if prm.manhattan {
+                            (d[2].abs() + d[1].abs()) + d[0].abs()
+                        } else {
+                            (d[2] * d[2] + d[1] * d[1]) + d[0] * d[0]
+                        });
+                    }
+                }
+            }
+            ranked_distance(dists, prm.f_number, prm.manhattan)
+        },
+    )
 }
 
-/// `VoronoiNoiseCell`: like [`voronoi_noise`] but with the input scaled anisotropically
-/// by the three counts (item 5 reference maths).
+/// `VoronoiNoiseCell`: cellular noise with period 1 on every axis, `Count·2ⁱ` cells per unit
+/// at octave `i`; neighbour cells wrap at the period.
 #[must_use]
 pub fn voronoi_noise_cell(p: Point3D, prm: &CellNoiseParams) -> f64 {
-    let q = Point3D::new(
-        p.x * prm.count_x as f64,
-        p.y * prm.count_y as f64,
-        p.z * prm.count_z as f64,
-    );
-    let mut sum = 0.0;
-    let mut amp = 1.0;
-    let f_number = 1.0;
-    for d in 0..prm.fractal_depth.max(1) {
-        let cell_size = 1.0 / ((1u32 << d.min(30)) as f64 * f_number);
-        let dist = voronoi_distance(q, cell_size, prm.seed.wrapping_add(d), false);
-        sum += amp * (1.0 - 2.0 * (dist / cell_size).min(1.0));
-        amp *= prm.persistence;
-    }
-    prm.amplitude * sum
+    fractal_sum(
+        prm.amplitude,
+        prm.seed,
+        prm.fractal_depth,
+        prm.persistence,
+        |i, s| {
+            let ax = cell_axes(p, prm, i);
+            let mut dists = Vec::with_capacity(27);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        let wx = ax[0].wrap(ax[0].k + dx);
+                        let wy = ax[1].wrap(ax[1].k + dy);
+                        let wz = ax[2].wrap(ax[2].k + dz);
+                        let r = noise_hash(wx.0, wy.0, wz.0, s);
+                        let d = [
+                            ax[0].f - (r[0] * ax[0].h + (wx.0 + wx.1)),
+                            ax[1].f - ((r[1] * ax[1].h + wy.0) + wy.1),
+                            ax[2].f - ((r[2] * ax[2].h + wz.0) + wz.1),
+                        ];
+                        dists.push(if prm.manhattan {
+                            (d[0].abs() + d[1].abs()) + d[2].abs()
+                        } else {
+                            (d[0] * d[0] + d[1] * d[1]) + d[2] * d[2]
+                        });
+                    }
+                }
+            }
+            ranked_distance(dists, prm.f_number, prm.manhattan)
+        },
+    )
 }
 
 // ---------------------------------------------------------------- smooth minimum ----------------------------------------------------------------
 
-/// `SmoothMinimum` (properties `type`, `tolerance`, `maximum`): the reference polynomial
-/// smooth minimum with blending radius `tolerance`, clamped by `maximum` when it is
-/// positive. The `type` ordinal is not settled (item 5); every value runs the same
-/// reference form.
-#[must_use]
-pub fn smooth_minimum(a: f64, b: f64, _kind: i64, tolerance: f64, maximum: f64) -> f64 {
-    let k = if tolerance > 0.0 { tolerance } else { 1e-9 };
-    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
-    let mut r = b + (a - b) * h - k * h * (1.0 - h);
-    if maximum > 0.0 {
-        r = r.min(maximum);
-    }
-    r
+/// The smoothing kinds of `SmoothMinimum`'s `type` property, in table order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmoothKind {
+    /// `root`: `0.5·(a + b − sqrt((2k)² + (b − a)²))`.
+    Root,
+    /// `exponential`: `−k·log2(2^(−a/k) + 2^(−b/k))`.
+    Exponential,
+    /// `quadratic_polynomial`: the quadratic blend over a width of `4k`.
+    QuadraticPolynomial,
+    /// `circular`: the circular-arc blend of radius `k/(1 − √0.5)`.
+    Circular,
+    /// `circular_geometrical`: the geometric circular blend of the same radius.
+    CircularGeometrical,
+    /// `sigmoid`: the logistic blend.
+    Sigmoid,
 }
 
-/// `ShellSDF` (input `sdf`, optional `offset_factor`/`thickness_factor`, properties
-/// `offset`, `inner thickness`, `outer thickness`): the reference shell is the slab
-/// `-inner ≤ g ≤ outer` of the offset field `g = sdf + offset · offset_factor`, with the
-/// thicknesses scaled by `thickness_factor` (item 5 reference maths; an unconnected
-/// factor input counts as 1).
+impl SmoothKind {
+    /// The kind for a `type` name, matched exactly; `None` for any other name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "root" => Self::Root,
+            "exponential" => Self::Exponential,
+            "quadratic_polynomial" => Self::QuadraticPolynomial,
+            "circular" => Self::Circular,
+            "circular_geometrical" => Self::CircularGeometrical,
+            "sigmoid" => Self::Sigmoid,
+            _ => return None,
+        })
+    }
+
+    fn min(self, a: f64, b: f64, k: f64) -> f64 {
+        match self {
+            Self::Root => {
+                let d = b - a;
+                0.5 * (a + b - ((2.0 * k) * (2.0 * k) + d * d).sqrt())
+            }
+            Self::Exponential => -k * ((-a / k).exp2() + (-b / k).exp2()).log2(),
+            Self::QuadraticPolynomial => {
+                let w = 4.0 * k;
+                let h = (w - (a - b).abs()).max(0.0) / w;
+                a.min(b) - h * h * w * 0.25
+            }
+            Self::Circular => {
+                let r = k / (1.0 - 0.5f64.sqrt());
+                let h = (r - (a - b).abs()).max(0.0) / r;
+                a.min(b) - (r * 0.5) * (1.0 + h - (1.0 - (h - 2.0) * h).sqrt())
+            }
+            Self::CircularGeometrical => {
+                let r = k / (1.0 - 0.5f64.sqrt());
+                let m = if a <= b { a } else { b };
+                let ua = (r - a).max(0.0);
+                let ub = (r - b).max(0.0);
+                m.max(r) - (ua * ua + ub * ub).sqrt()
+            }
+            Self::Sigmoid => {
+                let e = ((b - a) / (std::f64::consts::LN_2 * k)).exp2();
+                if (1.0 - e).abs() < 1e-12 {
+                    a - k
+                } else {
+                    a + (b - a) / (1.0 - e)
+                }
+            }
+        }
+    }
+}
+
+/// `SmoothMinimum` (properties `type`, `tolerance`, `maximum`): the smooth minimum of the
+/// two inputs with blend width `tolerance`; with `maximum` set, the smooth maximum
+/// `−f(−a, −b)`.
+#[must_use]
+pub fn smooth_minimum(a: f64, b: f64, kind: SmoothKind, tolerance: f64, maximum: bool) -> f64 {
+    let s = if maximum { -1.0 } else { 1.0 };
+    s * kind.min(s * a, s * b, tolerance)
+}
+
+/// `ShellSDF` (input `sdf`, factor inputs `offset_factor` `fo` and `thickness_factor` `ft`,
+/// properties `offset`, `inner thickness`, `outer thickness`): the slab
+/// `|sdf − fo·offset − ft·(outer − inner)/2| − ft·(outer + inner)/2`, which is negative between
+/// `ft·inner` inside and `ft·outer` outside the offset surface.
 #[must_use]
 pub fn shell_sdf(
     sdf: f64,
@@ -306,86 +479,59 @@ pub fn shell_sdf(
     offset_factor: f64,
     thickness_factor: f64,
 ) -> f64 {
-    let g = sdf + offset * offset_factor;
-    let tf = if thickness_factor != 0.0 {
-        thickness_factor
-    } else {
-        1.0
-    };
-    (g - outer * tf).max(-inner * tf - g)
+    ((sdf - offset_factor * offset) - thickness_factor * (outer - inner) / 2.0).abs()
+        - thickness_factor * (outer + inner) / 2.0
 }
 
 // ---------------------------------------------------------------- coordinate mappers ----------------------------------------------------------------
 
-/// `SphereUVW` (properties `radius`, `center`, `inverse`): the reference equirectangular
-/// map. Forward: the direction `d = (p − center)` normalised, output `(0.5 +
-/// atan2(d.y, d.x)/(2π), acos(clamp(d.z, −1, 1))/π, 0)`; inverse reconstructs the point
-/// on the sphere of `radius` about `center` from `(u, v, w)` (item 5 reference maths).
+/// `SphereUVW` (properties `radius`, `center`, `inverse`). Forward, with `d = p − center` and
+/// `r = |d|`: `(atan2(d.y, d.x)/π, asin(d.z/r)/π, r − radius)`. Inverse, with
+/// `ρ = w − radius`: `(cos(πu)·ρ·cos(πv), sin(πu)·ρ·cos(πv), sin(πv)·ρ) + center`.
 #[must_use]
 pub fn sphere_uvw(p: Point3D, radius: f64, center: Point3D, inverse: bool) -> Point3D {
-    let r = if radius != 0.0 { radius } else { 1.0 };
+    use std::f64::consts::PI;
     if inverse {
-        let theta = (p.x - 0.5) * std::f64::consts::TAU;
-        let phi = p.y * std::f64::consts::PI;
-        let sin_phi = phi.sin();
+        let rho = p.z - radius;
+        let (u, v) = (PI * p.x, PI * p.y);
         Point3D::new(
-            center.x + r * sin_phi * theta.cos(),
-            center.y + r * sin_phi * theta.sin(),
-            center.z + r * phi.cos(),
-        )
-    } else {
-        let d = (p - center).normalized();
-        let u = 0.5 + d.y.atan2(d.x) / std::f64::consts::TAU;
-        let v = d.z.clamp(-1.0, 1.0).acos() / std::f64::consts::PI;
-        Point3D::new(u, v, 0.0)
-    }
-}
-
-/// `TorusUVW` (properties `center`, `ring radius`, `tube radius`): the reference toroidal
-/// map about the local Z axis. Forward: `θ = atan2(d.y, d.x)`, `q = sqrt(dx²+dy²) − ring`,
-/// `φ = atan2(dz, q)`, output `(0.5 + θ/(2π), 0.5 + φ/π, 0)`; inverse reconstructs the
-/// point (item 5 reference maths).
-#[must_use]
-pub fn torus_uvw(p: Point3D, center: Point3D, ring: f64, tube: f64, inverse: bool) -> Point3D {
-    if inverse {
-        let theta = (p.x - 0.5) * std::f64::consts::TAU;
-        let phi = (p.y - 0.5) * std::f64::consts::PI;
-        let radial = ring + tube * phi.cos();
-        Point3D::new(
-            center.x + radial * theta.cos(),
-            center.y + radial * theta.sin(),
-            center.z + tube * phi.sin(),
+            u.cos() * rho * v.cos() + center.x,
+            u.sin() * rho * v.cos() + center.y,
+            v.sin() * rho + center.z,
         )
     } else {
         let d = p - center;
-        let theta = d.y.atan2(d.x);
-        let q = (d.x * d.x + d.y * d.y).sqrt() - ring;
-        let phi = d.z.atan2(q);
+        let r = d.length();
         Point3D::new(
-            0.5 + theta / std::f64::consts::TAU,
-            0.5 + phi / std::f64::consts::PI,
-            0.0,
+            d.y.atan2(d.x) * INV_PI,
+            (d.z / r).asin() * INV_PI,
+            r - radius,
         )
     }
 }
 
-/// An orthonormal frame `(e1, e2)` around `axis`, for the cylinder mapper's angle.
-fn axis_frame(axis: Vector3D) -> (Vector3D, Vector3D) {
-    let a = axis.normalized();
-    let helper = if a.z.abs() < 0.9 {
-        Vector3D::new(0.0, 0.0, 1.0)
-    } else {
-        Vector3D::new(1.0, 0.0, 0.0)
-    };
-    let e1 = a.cross(helper).normalized();
-    let e2 = a.cross(e1);
-    (e1, e2)
+/// `TorusUVW` (properties `center`, `ring radius`, `tube radius`), about the local Z axis:
+/// with `q = sqrt(dx² + dy²) − ring`, `(atan2(dy, dx)/π, atan2(dz, q)/π, sqrt(q² + dz²) − tube)`.
+#[must_use]
+pub fn torus_uvw(p: Point3D, center: Point3D, ring: f64, tube: f64) -> Point3D {
+    let d = p - center;
+    let q = (d.x * d.x + d.y * d.y).sqrt() - ring;
+    Point3D::new(
+        d.y.atan2(d.x) / std::f64::consts::PI,
+        d.z.atan2(q) / std::f64::consts::PI,
+        (q * q + d.z * d.z).sqrt() - tube,
+    )
 }
 
-/// `CylinderUVW` (properties `start point`, `end point`, `start radius`, `end radius`):
-/// the reference cylindrical map. Forward: project onto the axis (parameter t, unclamped),
-/// output `(0.5 + atan2 angle/(2π), t, radial / blended radius)`; inverse reconstructs the
-/// point (item 5 reference maths). A degenerate axis gives t = 0 and a frame about +Z.
+/// `CylinderUVW` (properties `start point`, `end point`, `start radius`, `end radius`).
+///
+/// With `L = |end − start|`, the unit axis `u`, `d = p − start`, the axial length `t = d·u`
+/// and `s = t/L`: the output is `(t, angle, w)`. The angle is measured about the axis in the
+/// frame `e1 = normalize(h × u)`, `e2 = normalize(u × e1)` with the helper `h = (0, 0, 1)`
+/// unless `|u.z| > 0.9` (or `L = 0`), where `h = (0, 1, 0)`. `w` is the distance to the axis
+/// segment — to the start point when `s < 0` (or NaN), to the end point when `s > 1`,
+/// otherwise radial — minus the blended radius `(1 − s)·start radius + s·end radius`
+/// (`s` not clamped). A degenerate axis gives `(0, NaN, NaN)`.
 #[must_use]
 pub fn cylinder_uvw(
     p: Point3D,
@@ -393,36 +539,84 @@ pub fn cylinder_uvw(
     end: Point3D,
     start_radius: f64,
     end_radius: f64,
-    inverse: bool,
 ) -> Point3D {
-    let axis = end - start;
-    if inverse {
-        let (e1, e2) = axis_frame(axis);
-        let theta = (p.x - 0.5) * std::f64::consts::TAU;
-        let blend = start_radius + (end_radius - start_radius) * p.y;
-        let radial = blend * p.z;
-        start + e1 * (radial * theta.cos()) + e2 * (radial * theta.sin()) + axis * p.y
+    let a = end - start;
+    let len = a.length();
+    let u = if len == 0.0 { Vector3D::ZERO } else { a / len };
+    let h = if len == 0.0 || u.z.abs() > 0.9 {
+        Vector3D::new(0.0, 1.0, 0.0)
     } else {
-        let axis_sq = axis.length_squared();
-        let t = if axis_sq == 0.0 {
-            0.0
-        } else {
-            (p - start).dot(axis) / axis_sq
-        };
-        let (e1, e2) = axis_frame(axis);
-        let d = p - (start + axis * t);
-        let angle = d.dot(e2).atan2(d.dot(e1));
-        let blend = start_radius + (end_radius - start_radius) * t;
-        let radial = d.length() / if blend != 0.0 { blend } else { 1.0 };
-        Point3D::new(0.5 + angle / std::f64::consts::TAU, t, radial)
-    }
+        Vector3D::new(0.0, 0.0, 1.0)
+    };
+    let e1 = normalize(h.cross(u));
+    let e2 = normalize(u.cross(e1));
+    let d = p - start;
+    let t = d.dot(u);
+    let s = t / len;
+    // The twist is 0 for nodes built through the API, but a NaN `s` still propagates.
+    let angle = d.dot(e2).atan2(d.dot(e1)) + s * 0.0;
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    let dist = if !(s >= 0.0) {
+        (p - start).length()
+    } else if s > 1.0 {
+        (p - end).length()
+    } else {
+        (d - u * t).length()
+    };
+    let w = dist - ((1.0 - s) * start_radius + s * end_radius);
+    Point3D::new(t, angle, w)
 }
 
-/// `TransformCoords` (properties `translation`, `rotation`, `scaling`, `inverse`): the
-/// reference transform. Forward: scale per axis, then rotate by the Euler angles
-/// `(rotation.x, rotation.y, rotation.z)` applied X-then-Y-then-Z, then translate; the
-/// `inverse` flag applies the inverse map (item 5 reference maths; the Euler convention is
-/// open).
+/// The `TransformCoords` matrix `M = T·Rx·Ry·Rz·S` (column vectors: scale, then rotate about
+/// Z, Y and X, then translate), the rotation angles in degrees; with `inverse` set, `M⁻¹`.
+/// A matrix with a NaN entry makes the node unusable (code 22).
+#[must_use]
+pub fn transform_coords_matrix(
+    translation: Vector3D,
+    rotation: Vector3D,
+    scaling: Vector3D,
+    inverse: bool,
+) -> Matrix4 {
+    const DEG: f64 = 0.017_453_292_519_943_295;
+    let (sx, cx) = (rotation.x * DEG).sin_cos();
+    let (sy, cy) = (rotation.y * DEG).sin_cos();
+    let (sz, cz) = (rotation.z * DEG).sin_cos();
+    let rx = Matrix4::from_rows([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, cx, -sx, 0.0],
+        [0.0, sx, cx, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    let ry = Matrix4::from_rows([
+        [cy, 0.0, sy, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [-sy, 0.0, cy, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    let rz = Matrix4::from_rows([
+        [cz, -sz, 0.0, 0.0],
+        [sz, cz, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    let s = Matrix4::from_rows([
+        [scaling.x, 0.0, 0.0, 0.0],
+        [0.0, scaling.y, 0.0, 0.0],
+        [0.0, 0.0, scaling.z, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    let m = Matrix4::from_translation(translation) * (rx * (ry * rz)) * s;
+    if inverse { m.inverse() } else { m }
+}
+
+/// Whether any entry of the matrix is NaN.
+#[must_use]
+pub fn matrix_has_nan(m: &Matrix4) -> bool {
+    m.m.iter().flatten().any(|v| v.is_nan())
+}
+
+/// `TransformCoords` (properties `translation`, `rotation` in degrees, `scaling`, `inverse`,
+/// default true): the point mapped by [`transform_coords_matrix`].
 #[must_use]
 pub fn transform_coords(
     p: Point3D,
@@ -431,98 +625,60 @@ pub fn transform_coords(
     scaling: Vector3D,
     inverse: bool,
 ) -> Point3D {
-    // R = Rz · Ry · Rx (apply X first).
-    let (sx, cx) = (rotation.x.sin(), rotation.x.cos());
-    let (sy, cy) = (rotation.y.sin(), rotation.y.cos());
-    let (sz, cz) = (rotation.z.sin(), rotation.z.cos());
-    let rot = |v: Vector3D| {
-        // Rx
-        let x1 = Vector3D::new(v.x, v.y * cx - v.z * sx, v.y * sx + v.z * cx);
-        // Ry
-        let x2 = Vector3D::new(x1.x * cy + x1.z * sy, x1.y, -x1.x * sy + x1.z * cy);
-        // Rz
-        Vector3D::new(x2.x * cz - x2.y * sz, x2.x * sz + x2.y * cz, x2.z)
-    };
-    if inverse {
-        let d = p.as_vector();
-        let v = Vector3D::new(
-            (d.x - translation.x) / scaling.x,
-            (d.y - translation.y) / scaling.y,
-            (d.z - translation.z) / scaling.z,
-        );
-        // Rz⁻¹
-        let x1 = Vector3D::new(v.x * cz + v.y * sz, -v.x * sz + v.y * cz, v.z);
-        // Ry⁻¹
-        let x2 = Vector3D::new(x1.x * cy - x1.z * sy, x1.y, x1.x * sy + x1.z * cy);
-        // Rx⁻¹
-        let x3 = Vector3D::new(x2.x, x2.y * cx + x2.z * sx, -x2.y * sx + x2.z * cx);
-        Point3D::new(x3.x, x3.y, x3.z)
-    } else {
-        let v = rot(Vector3D::new(
-            p.x * scaling.x,
-            p.y * scaling.y,
-            p.z * scaling.z,
-        ));
-        Point3D::new(
-            v.x + translation.x,
-            v.y + translation.y,
-            v.z + translation.z,
-        )
-    }
+    transform_coords_matrix(translation, rotation, scaling, inverse).transform_point(p)
 }
 
 // ---------------------------------------------------------------- functions ----------------------------------------------------------------
 
-/// Maps a [`formula::FormulaError`] to the crate's outcome-22 error: an unparseable or
-/// failing expression makes the node's own property unusable.
+/// A formula that does not compile makes the node unusable (outcome 22).
 fn formula_error(_: formula::FormulaError) -> VolumeError {
     VolumeError::BadProperty
 }
 
-/// `FunctionScalarToScalar` (input `x`, property `function`): binds the variable `x` and
-/// evaluates the expression (item 5: the variable names are reference; a formula failure
-/// is outcome 22).
+/// `FunctionScalarToScalar` (input `x`, property `function`).
 pub fn function_scalar_to_scalar(x: f64, function: &str) -> Result<f64, VolumeError> {
     let mut env = FormulaEnv::new();
     env.bind("x", x);
-    formula::evaluate(function, &mut env).map_err(formula_error)
+    formula::evaluate(function, &env).map_err(formula_error)
 }
 
-/// `FunctionBinaryScalar` (inputs `x`, `y`): binds `x` and `y`.
+/// `FunctionBinaryScalar` (inputs `x`, `y`, property `function`).
 pub fn function_binary_scalar(x: f64, y: f64, function: &str) -> Result<f64, VolumeError> {
     let mut env = FormulaEnv::new();
     env.bind("x", x);
     env.bind("y", y);
-    formula::evaluate(function, &mut env).map_err(formula_error)
+    formula::evaluate(function, &env).map_err(formula_error)
 }
 
-/// `FunctionVectorToScalar` (input `xyz`): binds the components as `x`, `y`, `z`
-/// (item 5: the variable names are reference).
-pub fn function_vector_to_scalar(p: Point3D, function: &str) -> Result<f64, VolumeError> {
+/// The environment binding `x`, `y`, `z` to the components of a point.
+fn xyz_env(p: Point3D) -> FormulaEnv {
     let mut env = FormulaEnv::new();
     env.bind("x", p.x);
     env.bind("y", p.y);
     env.bind("z", p.z);
-    formula::evaluate(function, &mut env).map_err(formula_error)
+    env
 }
 
-/// `FunctionVectorToVector` (input `xyz`, properties `x function`, `y function`,
-/// `z function`): each expression binds `x`, `y`, `z`.
+/// `FunctionVectorToScalar` (input `xyz`, property `function`): binds `x`, `y`, `z`.
+pub fn function_vector_to_scalar(p: Point3D, function: &str) -> Result<f64, VolumeError> {
+    formula::evaluate(function, &xyz_env(p)).map_err(formula_error)
+}
+
+/// `FunctionVectorToVector` (input `xyz`, properties `x`, `y`, `z`): each formula binds
+/// `x`, `y`, `z`.
 pub fn function_vector_to_vector(
     p: Point3D,
     fx: &str,
     fy: &str,
     fz: &str,
 ) -> Result<Point3D, VolumeError> {
-    Ok(Point3D::new(
-        function_vector_to_scalar(p, fx)?,
-        function_vector_to_scalar(p, fy)?,
-        function_vector_to_scalar(p, fz)?,
-    ))
+    let env = xyz_env(p);
+    let f = |s: &str| formula::evaluate(s, &env).map_err(formula_error);
+    Ok(Point3D::new(f(fx)?, f(fy)?, f(fz)?))
 }
 
-/// `FunctionVectorToColor` (input `xyz`, properties `r/g/b/a function`): each channel
-/// expression binds `x`, `y`, `z`.
+/// `FunctionVectorToColor` (input `xyz`, properties `r`, `g`, `b`, `a`): each formula binds
+/// `x`, `y`, `z`.
 pub fn function_vector_to_color(
     p: Point3D,
     fr: &str,
@@ -530,20 +686,11 @@ pub fn function_vector_to_color(
     fb: &str,
     fa: &str,
 ) -> Result<Color, VolumeError> {
-    let mut env = FormulaEnv::new();
-    env.bind("x", p.x);
-    env.bind("y", p.y);
-    env.bind("z", p.z);
-    let r = formula::evaluate(fr, &mut env).map_err(formula_error)?;
-    let g = formula::evaluate(fg, &mut env).map_err(formula_error)?;
-    let b = formula::evaluate(fb, &mut env).map_err(formula_error)?;
-    let a = formula::evaluate(fa, &mut env).map_err(formula_error)?;
-    Ok(Color::new(r, g, b, a))
+    formula::evaluate_color(fr, fg, fb, fa, &xyz_env(p)).map_err(formula_error)
 }
 
-/// `FunctionBinaryVectorScalar` (inputs `xyz` vector and `t` scalar, properties
-/// `x/y/z function`): each expression binds `x`, `y`, `z` and `t` (item 5: `t` is the
-/// reference scalar-pin name).
+/// `FunctionBinaryVectorScalar` (inputs `xyz` and `t`, properties `x`, `y`, `z`): each
+/// formula binds `x`, `y`, `z` and `t`.
 pub fn function_binary_vector_scalar(
     p: Point3D,
     t: f64,
@@ -551,63 +698,95 @@ pub fn function_binary_vector_scalar(
     fy: &str,
     fz: &str,
 ) -> Result<Point3D, VolumeError> {
-    let mut env = FormulaEnv::new();
-    env.bind("x", p.x);
-    env.bind("y", p.y);
-    env.bind("z", p.z);
+    let mut env = xyz_env(p);
     env.bind("t", t);
-    let mut f = |s: &str| formula::evaluate(s, &mut env).map_err(formula_error);
+    let f = |s: &str| formula::evaluate(s, &env).map_err(formula_error);
     Ok(Point3D::new(f(fx)?, f(fy)?, f(fz)?))
 }
 
 // ---------------------------------------------------------------- operators ----------------------------------------------------------------
 
-/// The `op` property strings the reference operator evaluators accept, matched
-/// case-insensitively (item 5: the accepted set is reference; an unknown name yields NaN).
-#[must_use]
-pub fn binary_operator_scalar(a: f64, b: f64, op: &str, strength_a: f64, strength_b: f64) -> f64 {
-    let a = a * strength_a;
-    let b = b * strength_b;
-    match op.to_ascii_lowercase().as_str() {
-        "add" | "+" => a + b,
-        "subtract" | "sub" | "-" => a - b,
-        "multiply" | "mul" | "*" => a * b,
-        "divide" | "div" | "/" => a / b,
-        "minimum" | "min" => a.min(b),
-        "maximum" | "max" => a.max(b),
-        "power" | "pow" | "^" => a.powf(b),
-        _ => f64::NAN,
+/// The operations of the `BinaryOperator*` nodes' `op` property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryOp {
+    /// `add`: `a′ + b′`.
+    Add,
+    /// `subtract`: `a′ − b′`.
+    Subtract,
+    /// `multiply`: `a′·b′`.
+    Multiply,
+    /// `minimum`: `b′` when `a′ > b′`, otherwise `a′`.
+    Minimum,
+    /// `maximum`: `b′` when `b′ > a′`, otherwise `a′`.
+    Maximum,
+}
+
+impl BinaryOp {
+    /// The operation for an `op` name, matched exactly.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "add" => Self::Add,
+            "subtract" => Self::Subtract,
+            "multiply" => Self::Multiply,
+            "minimum" => Self::Minimum,
+            "maximum" => Self::Maximum,
+            _ => return None,
+        })
+    }
+
+    fn apply(self, a: f64, b: f64) -> f64 {
+        match self {
+            Self::Add => a + b,
+            Self::Subtract => a - b,
+            Self::Multiply => a * b,
+            Self::Minimum => {
+                if a > b {
+                    b
+                } else {
+                    a
+                }
+            }
+            Self::Maximum => {
+                if b > a {
+                    b
+                } else {
+                    a
+                }
+            }
+        }
     }
 }
 
-/// `BinaryOperatorVector` / `MultiplyVector`: component-wise (item 5 reference).
+/// `BinaryOperatorScalar`: `op(strengthA·a, strengthB·b)`.
 #[must_use]
-pub fn binary_operator_vector(a: Vector3D, b: Vector3D, op: &str) -> Vector3D {
-    let f = |x: f64, y: f64| match op.to_ascii_lowercase().as_str() {
-        "add" | "+" => x + y,
-        "subtract" | "sub" | "-" => x - y,
-        "multiply" | "mul" | "*" => x * y,
-        "divide" | "div" | "/" => x / y,
-        "minimum" | "min" => x.min(y),
-        "maximum" | "max" => x.max(y),
-        _ => f64::NAN,
-    };
+pub fn binary_operator_scalar(a: f64, b: f64, op: BinaryOp, strength_a: f64, strength_b: f64) -> f64 {
+    op.apply(strength_a * a, strength_b * b)
+}
+
+/// `BinaryOperatorVector`: the scalar operation per component.
+#[must_use]
+pub fn binary_operator_vector(
+    a: Vector3D,
+    b: Vector3D,
+    op: BinaryOp,
+    strength_a: f64,
+    strength_b: f64,
+) -> Vector3D {
+    let f = |x: f64, y: f64| binary_operator_scalar(x, y, op, strength_a, strength_b);
     Vector3D::new(f(a.x, b.x), f(a.y, b.y), f(a.z, b.z))
 }
 
-/// `BinaryOperatorColor` / `MultiplyColor`: component-wise over the four channels
-/// (item 5 reference).
+/// `BinaryOperatorColor`: the scalar operation per channel.
 #[must_use]
-pub fn binary_operator_color(a: Color, b: Color, op: &str) -> Color {
-    let f = |x: f64, y: f64| match op.to_ascii_lowercase().as_str() {
-        "add" | "+" => x + y,
-        "subtract" | "sub" | "-" => x - y,
-        "multiply" | "mul" | "*" => x * y,
-        "divide" | "div" | "/" => x / y,
-        "minimum" | "min" => x.min(y),
-        "maximum" | "max" => x.max(y),
-        _ => f64::NAN,
-    };
+pub fn binary_operator_color(
+    a: Color,
+    b: Color,
+    op: BinaryOp,
+    strength_a: f64,
+    strength_b: f64,
+) -> Color {
+    let f = |x: f64, y: f64| binary_operator_scalar(x, y, op, strength_a, strength_b);
     Color::new(f(a.r, b.r), f(a.g, b.g), f(a.b, b.b), f(a.a, b.a))
 }
 
@@ -617,24 +796,22 @@ pub fn multiply_scalar(a: f64, b: f64) -> f64 {
     a * b
 }
 
-/// `MultiplyVector`: the component-wise product of the two vectors (item 5 reference
-/// maths).
+/// `MultiplyVector`: the vector scaled by the scalar `b`.
 #[must_use]
-pub fn multiply_vector(a: Vector3D, b: Vector3D) -> Vector3D {
-    Vector3D::new(a.x * b.x, a.y * b.y, a.z * b.z)
+pub fn multiply_vector(a: Vector3D, b: f64) -> Vector3D {
+    Vector3D::new(a.x * b, a.y * b, a.z * b)
 }
 
-/// `MultiplyColor`: the component-wise product of the two RGBA colours (item 5
-/// reference maths).
+/// `MultiplyColor`: the four channels scaled by the scalar `b`.
 #[must_use]
-pub fn multiply_color(a: Color, b: Color) -> Color {
-    Color::new(a.r * b.r, a.g * b.g, a.b * b.b, a.a * b.a)
+pub fn multiply_color(a: Color, b: f64) -> Color {
+    Color::new(a.r * b, a.g * b, a.b * b, a.a * b)
 }
 
 // ---------------------------------------------------------------- constants / combine / split ----------------------------------------------------------------
 
 /// `ConstantScalar` / `ConstantVector` / `ConstantColor`: the value property passes
-/// through unchanged; the helpers exist so the graph can wire them without branching.
+/// through unchanged.
 #[must_use]
 pub fn constant_scalar(value: f64) -> f64 {
     value
@@ -678,11 +855,123 @@ pub fn control_point_map_scalar_to_color(map: &ControlPointMap<Color>, input: f6
     map.evaluate(input)
 }
 
+/// The shapes of `FalloffMapping`'s `shape` property, each a function of the normalised
+/// distance `x` that is 1 at `x ≤ 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FalloffShape {
+    /// `linear`: `1 − x`.
+    Linear,
+    /// `cosine`: `0.5·cos(πx) + 0.5` on `(0, 1)`.
+    Cosine,
+    /// `gaussian`: `exp(−5x²)` for `x > 0`.
+    Gaussian,
+    /// `bump`: `exp(1 − 1/(1 − x²))` on `(0, 1)`.
+    Bump,
+    /// `logistic`: `1/(1 + exp(50(x − 0.5)))`.
+    Logistic,
+    /// `polynomial 3`: `2x³ − 3x² + 1` on `(0, 1)`.
+    Polynomial3,
+    /// `step`: 1 below `x = 1`, otherwise 0.
+    Step,
+    /// `inverse`: `1/(1 + |50x|)` for `x ≥ 0`.
+    Inverse,
+    /// `inverse square`: `1/(1 + (20x)²)` for `x ≥ 0`.
+    InverseSquare,
+    /// `arc`: `sqrt(1 − x²)` on `(0, 1)`.
+    Arc,
+    /// `quadric`: `(1 − x²)²` on `(0, 1)`.
+    Quadric,
+    /// `identity`: `x`.
+    Identity,
+    /// `zero`: 0.
+    Zero,
+    /// `one`: 1.
+    One,
+}
+
+impl FalloffShape {
+    /// The shape for a `shape` name, matched exactly.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "linear" => Self::Linear,
+            "cosine" => Self::Cosine,
+            "gaussian" => Self::Gaussian,
+            "bump" => Self::Bump,
+            "logistic" => Self::Logistic,
+            "polynomial 3" => Self::Polynomial3,
+            "step" => Self::Step,
+            "inverse" => Self::Inverse,
+            "inverse square" => Self::InverseSquare,
+            "arc" => Self::Arc,
+            "quadric" => Self::Quadric,
+            "identity" => Self::Identity,
+            "zero" => Self::Zero,
+            "one" => Self::One,
+            _ => return None,
+        })
+    }
+
+    fn value(self, x: f64) -> f64 {
+        let unit = |f: fn(f64) -> f64| {
+            if x <= 0.0 {
+                1.0
+            } else if x >= 1.0 {
+                0.0
+            } else {
+                f(x)
+            }
+        };
+        match self {
+            Self::Linear => 1.0 - x,
+            Self::Cosine => unit(|x| 0.5 * (std::f64::consts::PI * x).cos() + 0.5),
+            Self::Gaussian => {
+                if x <= 0.0 {
+                    1.0
+                } else {
+                    (-5.0 * x * x).exp()
+                }
+            }
+            Self::Bump => unit(|x| (1.0 - 1.0 / (1.0 - x * x)).exp()),
+            Self::Logistic => 1.0 / (1.0 + (50.0 * (x - 0.5)).exp()),
+            Self::Polynomial3 => unit(|x| ((2.0 * x) * x - 3.0 * x) * x + 1.0),
+            Self::Step => {
+                if x < 1.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Self::Inverse => {
+                if x < 0.0 {
+                    1.0
+                } else {
+                    1.0 / (1.0 + (50.0 * x).abs())
+                }
+            }
+            Self::InverseSquare => {
+                if x < 0.0 {
+                    1.0
+                } else {
+                    1.0 / (1.0 + (20.0 * x) * (20.0 * x))
+                }
+            }
+            Self::Arc => unit(|x| (1.0 - x * x).sqrt()),
+            Self::Quadric => unit(|x| {
+                let u = 1.0 - x * x;
+                u * u
+            }),
+            Self::Identity => x,
+            Self::Zero => 0.0,
+            Self::One => 1.0,
+        }
+    }
+}
+
 /// `FalloffMapping` (properties `range`, `offset`, `peak density`, `base density`,
-/// `hollow`, `shape`): the reference falloff. `t = clamp((input − offset)/range, −1, 1)`;
-/// the shape function of `|t|` peaks at 1 when `t = 0`: `linear` → `1 − |t|`, `smooth` →
-/// the smoothstep of it, `sin` → the sine of it, any other name → `linear`. The density is
-/// `base + (peak − base) · f`, reversed when `hollow` (item 5 reference maths).
+/// `hollow`, `shape`): `x = (input − offset)/range` (0 when `range` is 0), made symmetric
+/// (`|x|`) when `hollow`; the shape value clamped to `[0, 1]` (NaN counts as 1) maps to
+/// `base + v·(peak − base)`.
 #[must_use]
 pub fn falloff_mapping(
     input: f64,
@@ -691,34 +980,23 @@ pub fn falloff_mapping(
     peak: f64,
     base: f64,
     hollow: bool,
-    shape: &str,
+    shape: FalloffShape,
 ) -> f64 {
-    let t = if range != 0.0 {
-        ((input - offset) / range).clamp(-1.0, 1.0)
-    } else {
-        0.0
-    };
-    let one_minus = 1.0 - t.abs();
-    let f = match shape {
-        "smooth" => {
-            let u = one_minus;
-            u * u * (3.0 - 2.0 * u)
-        }
-        "sin" => (one_minus * std::f64::consts::FRAC_PI_2).sin(),
-        _ => one_minus, // "linear" and any unrecognised name
-    };
-    let density = base + (peak - base) * f;
+    let inv = if range == 0.0 { 0.0 } else { 1.0 / range };
+    let mut x = (input - offset) * inv;
     if hollow {
-        peak + (base - peak) * f
-    } else {
-        density
+        x = x.abs();
     }
+    let v = shape.value(x).clamp(0.0, 1.0);
+    let v = if v.is_nan() { 1.0 } else { v };
+    v * (peak - base) + base
 }
 
 /// `SineWaveVectorScalar` (properties `direction`, `amplitude`, `wavelength`, `shift`,
-/// `cosine`): the reference wave. The position is projected on the normalised direction,
-/// the phase is `2π·(s + shift)/wavelength`, and the output is `amplitude · cos` or
-/// `amplitude · sin` (item 5 reference maths).
+/// `cosine`): `amplitude·sin(2π·(p·n − shift′)/wavelength)` with `n` the normalised direction
+/// and `shift′ = shift − wavelength/4` when `cosine` is set (which turns the sine into a
+/// cosine), otherwise `shift`. A zero wavelength or direction makes the node unusable
+/// (code 22).
 #[must_use]
 pub fn sine_wave_vector_scalar(
     p: Point3D,
@@ -728,50 +1006,37 @@ pub fn sine_wave_vector_scalar(
     shift: f64,
     cosine: bool,
 ) -> f64 {
-    let d = direction.normalized();
-    let s = p.x * d.x + p.y * d.y + p.z * d.z;
-    let phase =
-        std::f64::consts::TAU * (s + shift) / if wavelength != 0.0 { wavelength } else { 1.0 };
-    if cosine {
-        amplitude * phase.cos()
+    let n = normalize(direction);
+    let shift = if cosine {
+        shift - wavelength / 4.0
     } else {
-        amplitude * phase.sin()
-    }
+        shift
+    };
+    amplitude
+        * ((((p.y * n.y + p.x * n.x) + p.z * n.z) - shift) * std::f64::consts::TAU / wavelength)
+            .sin()
 }
 
 // ---------------------------------------------------------------- referenced geometry ----------------------------------------------------------------
 
-/// The referenced-geometry nodes need the geometry crates to resolve their references,
-/// which are outside this crate's dependency set (cw-math only). Their reference
-/// evaluators return the documented stand-in: NaN for scalar outputs, the zero vector for
-/// vector outputs, the zero colour for colour outputs, and the zero point for closest-point
-/// outputs. The graph module treats a referenced-geometry node as unresolvable for
-/// evaluation purposes (item 5; the pin test flags the comparison).
-pub mod referenced {
-    /// `ReferencedGeometrySDF` stand-in.
-    #[must_use]
-    pub fn geometry_sdf() -> f64 {
-        f64::NAN
-    }
+/// The point a referenced-geometry node queries: `(T_target⁻¹ · T_source) · p`, an unset
+/// source counting as the identity and an unset target skipping its inverse.
+#[must_use]
+pub fn referenced_point(p: Point3D, source: Option<&Matrix4>, target: Option<&Matrix4>) -> Point3D {
+    let q = source.map_or(p, |m| m.transform_point(p));
+    target.map_or(q, |m| m.inverse().transform_point(q))
+}
 
-    /// `ReferencedCurveLength` stand-in.
-    #[must_use]
-    pub fn curve_length() -> f64 {
-        f64::NAN
-    }
-
-    /// `ReferencedCurveUVW` / `ReferencedSurfaceUVW` / `ReferencedBoundedSurfaceUVW`
-    /// stand-in.
-    #[must_use]
-    pub fn uvw() -> crate::types::Point3D {
-        crate::types::Point3D::new(f64::NAN, f64::NAN, f64::NAN)
-    }
-
-    /// `ReferencedAxialDistance` stand-in: the zero closest point and a NaN signed
-    /// distance.
-    #[must_use]
-    pub fn axial_distance() -> (crate::types::Point3D, f64) {
-        (crate::types::Point3D::ORIGIN, f64::NAN)
+/// The `distance type` of `ReferencedGeometrySDF` applied to a signed distance: 0 the
+/// distance, 1 its magnitude, 2 its positive part (NaN stays NaN); any other type gives no
+/// value.
+#[must_use]
+pub fn apply_distance_type(d: f64, distance_type: i64) -> Option<f64> {
+    match distance_type {
+        0 => Some(d),
+        1 => Some(d.abs()),
+        2 => Some(if d.is_nan() { d } else { d.max(0.0) }),
+        _ => None,
     }
 }
 
@@ -779,134 +1044,307 @@ pub mod referenced {
 mod tests {
     use super::*;
 
-    #[test]
-    fn noise_is_deterministic_and_within_amplitude() {
-        let p = Point3D::new(1.5, -0.75, 2.25);
-        let prm = PerlinParams {
-            amplitude: 2.0,
-            stride: 0.5,
-            seed: 42,
-            fractal_depth: 3,
-            persistence: 0.5,
-        };
-        let v1 = perlin_noise(p, &prm);
-        let v2 = perlin_noise(p, &prm);
-        assert_eq!(v1, v2);
-        // The single-octave value noise is in [-1, 1); the fractal sum is bounded by
-        // amplitude · (1 + p + p² + …) = 2 · 1.75.
-        assert!(v1.abs() <= 2.0 * 1.75 + 1e-9, "{v1}");
-        // A different seed changes the value.
-        let other = PerlinParams { seed: 43, ..prm };
-        assert_ne!(perlin_noise(p, &other), v1);
+    fn close(a: f64, b: f64, tol: f64) -> bool {
+        (a - b).abs() <= tol
     }
 
     #[test]
-    fn voronoi_and_cell_variants_run() {
-        let p = Point3D::new(0.3, 0.6, 0.9);
-        let v = VoronoiParams {
-            amplitude: 1.0,
-            stride: 1.0,
-            f_number: 2,
+    fn noise_hash_reference_values() {
+        assert_eq!(noise_hash(0.0, 0.0, 0.0, 0.0), [0.5778846002358478; 3]);
+        let h = noise_hash(1.0, 2.0, 3.0, 0.0);
+        assert!(close(h[0], 0.9494795518112369, 1e-12), "{h:?}");
+        assert!(close(h[1], 0.3399223427986726, 1e-12), "{h:?}");
+        assert!(close(h[2], 0.44318489055785903, 1e-12), "{h:?}");
+        let h = noise_hash(0.5, 0.5, 0.5, 1.0);
+        assert!(h.iter().all(|v| close(*v, 0.3323718353785807, 1e-12)), "{h:?}");
+    }
+
+    #[test]
+    fn perlin_noise_values() {
+        let d = PerlinParams::default();
+        let cases = [
+            ((0.1, 0.2, 0.3), 0.0015891161266556597),
+            ((0.25, 0.25, 0.25), 0.06777225443605531),
+            ((1.3, -0.7, 2.2), 0.06304187977971774),
+            ((0.0, 0.0, 0.0), 0.0),
+            ((0.5, 0.5, 0.5), 0.0),
+        ];
+        for ((x, y, z), want) in cases {
+            let v = perlin_noise(Point3D::new(x, y, z), &d);
+            assert!(close(v, want, 1e-9), "({x},{y},{z}): {v}");
+        }
+        let deep = PerlinParams {
+            fractal_depth: 3,
+            ..d.clone()
+        };
+        let v = perlin_noise(Point3D::new(1.3, -0.7, 2.2), &deep);
+        assert!(close(v, 0.08303094575262857, 1e-9), "{v}");
+        let custom = PerlinParams {
+            amplitude: 2.0,
+            stride: Vector3D::new(1.0, 1.0, 1.0),
             seed: 7,
             fractal_depth: 2,
             persistence: 0.5,
-            manhattan: false,
         };
-        let out = voronoi_noise(p, &v);
-        assert!(out.abs() <= 1.5 + 1e-9);
-        let m = VoronoiParams {
+        let v = perlin_noise(Point3D::new(0.1, 0.2, 0.3), &custom);
+        assert!(close(v, -0.5395202937612191, 1e-9), "{v}");
+        // No octaves, no value.
+        let none = PerlinParams {
+            fractal_depth: 0,
+            ..d
+        };
+        assert_eq!(perlin_noise(Point3D::new(0.1, 0.2, 0.3), &none), 0.0);
+    }
+
+    #[test]
+    fn perlin_noise_cell_values() {
+        let d = CellNoiseParams::default();
+        let cases = [
+            ((0.1, 0.2, 0.3), -0.041330406366098),
+            ((0.5, 0.5, 0.5), 0.029634105158462244),
+            ((1.1, -0.2, 0.3), 0.12541585313642514),
+            ((0.9, 0.95, 0.99), -0.017925624805857132),
+        ];
+        for ((x, y, z), want) in cases {
+            let v = perlin_noise_cell(Point3D::new(x, y, z), &d);
+            assert!(close(v, want, 1e-9), "({x},{y},{z}): {v}");
+        }
+        let deep = CellNoiseParams {
+            fractal_depth: 2,
+            ..d.clone()
+        };
+        let v = perlin_noise_cell(Point3D::new(0.1, 0.2, 0.3), &deep);
+        assert!(close(v, -0.04761001844090837, 1e-9), "{v}");
+        let counts = CellNoiseParams {
+            count_x: 1,
+            count_y: 2,
+            count_z: 4,
+            seed: 5,
+            ..d
+        };
+        let v = perlin_noise_cell(Point3D::new(0.1, 0.2, 0.3), &counts);
+        assert!(close(v, 0.05543388685941181, 1e-9), "{v}");
+    }
+
+    #[test]
+    fn voronoi_noise_values() {
+        let d = VoronoiParams::default();
+        let f2 = VoronoiParams {
+            f_number: 2,
+            ..d.clone()
+        };
+        let l1 = VoronoiParams {
             manhattan: true,
-            ..v
+            ..d.clone()
         };
-        assert_ne!(voronoi_noise(p, &m), out);
-        let cell = CellNoiseParams::default();
-        let c = perlin_noise_cell(p, &cell);
-        let vc = voronoi_noise_cell(p, &cell);
-        assert!(c.is_finite() && vc.is_finite());
+        let cases = [
+            ((0.1, 0.2, 0.3), [0.3782647256172775, 0.669619528752126, 0.6076615899815806]),
+            ((0.5, 0.5, 0.5), [0.13490008473567927, 0.8017290940888477, 0.23365380070754327]),
+            ((1.3, -0.7, 2.2), [0.7339768419363747, 0.8460951578156758, 1.0957592391234354]),
+        ];
+        for ((x, y, z), want) in cases {
+            let p = Point3D::new(x, y, z);
+            for (prm, w) in [&d, &f2, &l1].into_iter().zip(want) {
+                let v = voronoi_noise(p, prm);
+                assert!(close(v, w, 1e-9), "({x},{y},{z}) {prm:?}: {v}");
+            }
+        }
+        let deep = VoronoiParams {
+            fractal_depth: 2,
+            ..d.clone()
+        };
+        let v = voronoi_noise(Point3D::new(1.3, -0.7, 2.2), &deep);
+        assert!(close(v, 0.9517859671398732, 1e-9), "{v}");
+        let f0 = VoronoiParams {
+            f_number: 0,
+            ..d.clone()
+        };
+        let v = voronoi_noise(Point3D::new(0.1, 0.2, 0.3), &f0);
+        assert!(close(v, 0.3782647256172775, 1e-9), "{v}");
+        let stretched = VoronoiParams {
+            stride: Vector3D::new(0.5, 1.0, 2.0),
+            seed: 3,
+            ..d
+        };
+        let v = voronoi_noise(Point3D::new(0.1, 0.2, 0.3), &stretched);
+        assert!(close(v, 0.4962328621544413, 1e-9), "{v}");
     }
 
     #[test]
-    fn smooth_minimum_is_below_the_plain_minimum() {
-        // With a positive tolerance the smoothed value is below min(a, b):
-        // h = 0.5 + 0.5·(1 − 0)/2 = 0.75, r = 1 − 0.75 − 2·0.75·0.25 = −0.125.
-        let r = smooth_minimum(0.0, 1.0, 0, 2.0, 0.0);
-        assert!((r - (-0.125)).abs() < 1e-9, "{r}");
-        // Far apart the minimum wins.
-        assert!((smooth_minimum(0.0, 100.0, 0, 0.1, 0.0) - 0.0).abs() < 1e-9);
-        // The maximum property clamps: r = 4.875 clamped to 1.0.
-        assert_eq!(smooth_minimum(5.0, 6.0, 0, 2.0, 1.0), 1.0);
+    fn voronoi_noise_cell_values() {
+        let d = CellNoiseParams::default();
+        let f2 = CellNoiseParams {
+            f_number: 2,
+            ..d.clone()
+        };
+        let l1 = CellNoiseParams {
+            manhattan: true,
+            ..d.clone()
+        };
+        let cases = [
+            ((0.1, 0.2, 0.3), [0.14199658553022587, 0.2039249191304951, 0.20737179992138408]),
+            ((0.5, 0.5, 0.5), [0.0022278334506307066, 0.35700684819891404, 0.003858720727293874]),
+            ((1.1, -0.2, 0.3), [0.22737360712891258, 0.2710361058759943, 0.33403690455803997]),
+        ];
+        for ((x, y, z), want) in cases {
+            let p = Point3D::new(x, y, z);
+            for (prm, w) in [&d, &f2, &l1].into_iter().zip(want) {
+                let v = voronoi_noise_cell(p, prm);
+                assert!(close(v, w, 1e-9), "({x},{y},{z}) {prm:?}: {v}");
+            }
+        }
+        let deep = CellNoiseParams {
+            fractal_depth: 2,
+            ..d
+        };
+        let v = voronoi_noise_cell(Point3D::new(0.1, 0.2, 0.3), &deep);
+        assert!(close(v, 0.18235840957659613, 1e-9), "{v}");
     }
 
     #[test]
-    fn shell_is_the_slab_of_the_offset_field() {
-        // g = 0 sits inside the slab [-inner, outer]: negative.
-        assert!(shell_sdf(0.0, 0.0, 1.0, 2.0, 1.0, 1.0) < 0.0);
-        // g = 5 is beyond the outer level set: positive.
-        assert!(shell_sdf(5.0, 0.0, 1.0, 2.0, 1.0, 1.0) > 0.0);
-        // g = -5 is below the inner level set: positive.
-        assert!(shell_sdf(-5.0, 0.0, 1.0, 2.0, 1.0, 1.0) > 0.0);
-        // The offset shifts the slab.
-        assert!(shell_sdf(-3.0, 3.0, 1.0, 2.0, 1.0, 1.0) < 0.0);
+    fn smooth_minimum_kinds() {
+        use SmoothKind::*;
+        let kinds = [Root, Exponential, QuadraticPolynomial, Circular, CircularGeometrical, Sigmoid];
+        let min_03_05 = [
+            0.25857864376269046,
+            0.2678071905112637,
+            0.275,
+            0.2783154664562525,
+            0.3,
+            0.26869647145006686,
+        ];
+        let max_03_05 = [
+            0.5414213562373096,
+            0.5321928094887363,
+            0.525,
+            0.5216845335437476,
+            0.7166009757432319,
+            0.5313035285499331,
+        ];
+        let equal = [-0.1, -0.1, -0.1, -0.1, -0.14142135623730956, -0.1];
+        let apart = [
+            -1.0307764064044151,
+            -1.0014061372984695,
+            -1.0,
+            -1.0,
+            -1.0,
+            -1.0006711504016823,
+        ];
+        for (i, k) in kinds.into_iter().enumerate() {
+            let v = smooth_minimum(0.3, 0.5, k, 0.1, false);
+            assert!(close(v, min_03_05[i], 1e-12), "{k:?} min {v}");
+            let v = smooth_minimum(0.3, 0.5, k, 0.1, true);
+            assert!(close(v, max_03_05[i], 1e-12), "{k:?} max {v}");
+            let v = smooth_minimum(0.0, 0.0, k, 0.1, false);
+            assert!(close(v, equal[i], 1e-12), "{k:?} equal {v}");
+            let v = smooth_minimum(1.0, -1.0, k, 0.25, false);
+            assert!(close(v, apart[i], 1e-12), "{k:?} apart {v}");
+        }
+        assert_eq!(smooth_minimum(0.3, 0.5, Root, 0.0, false), 0.30000000000000004);
+        assert!(smooth_minimum(0.3, 0.5, Exponential, 0.0, false).is_nan());
+        assert!(smooth_minimum(0.3, 0.3, Sigmoid, 0.0, false).is_nan());
+        assert_eq!(SmoothKind::from_name("root"), Some(Root));
+        assert_eq!(SmoothKind::from_name("Root"), None);
+        assert_eq!(SmoothKind::from_name(""), None);
     }
 
     #[test]
-    fn sphere_uvw_round_trips() {
-        let center = Point3D::new(1.0, 2.0, 3.0);
-        // A point on the sphere of radius 0.5 about the centre: direction (0.6, 0.8, 0).
-        let p = Point3D::new(1.3, 2.4, 3.0);
-        let uvw = sphere_uvw(p, 0.5, center, false);
-        let back = sphere_uvw(uvw, 0.5, center, true);
-        assert!((back.x - p.x).abs() < 1e-9);
-        assert!((back.y - p.y).abs() < 1e-9);
-        assert!((back.z - p.z).abs() < 1e-9);
+    fn shell_slab_values() {
+        assert!(close(shell_sdf(0.2, 0.1, 0.05, 0.02, 1.0, 1.0), 0.08, 1e-15));
+        assert!(close(shell_sdf(0.2, 0.1, 0.05, 0.02, 1.0, 0.0), 0.1, 1e-15));
+        assert!(close(shell_sdf(0.2, 0.1, 0.05, 0.02, 2.0, 1.0), -0.02, 1e-15));
+        // Default properties: offset 0, inner 0.1, outer 0.
+        assert!(close(shell_sdf(-0.05, 0.0, 0.1, 0.0, 1.0, 1.0), -0.05, 1e-15));
+        assert_eq!(shell_sdf(0.0, 0.0, 0.1, 0.0, 1.0, 1.0), 0.0);
+    }
+
+    fn close_p(p: Point3D, want: (f64, f64, f64), tol: f64) -> bool {
+        close(p.x, want.0, tol) && close(p.y, want.1, tol) && close(p.z, want.2, tol)
     }
 
     #[test]
-    fn torus_and_cylinder_uvw_run() {
-        let c = Point3D::ORIGIN;
-        let uvw = torus_uvw(Point3D::new(0.5, 0.0, 0.0), c, 0.4, 0.1, false);
-        assert!(uvw.x.is_finite() && uvw.y.is_finite());
-        let cu = cylinder_uvw(
-            Point3D::new(0.3, 0.0, 0.5),
-            Point3D::ORIGIN,
-            Point3D::new(0.0, 0.0, 1.0),
-            0.1,
-            0.1,
-            false,
+    fn sphere_and_torus_uvw() {
+        let o = Point3D::ORIGIN;
+        assert!(close_p(sphere_uvw(Point3D::new(0.0, 2.0, 0.0), 1.0, o, false), (0.5, 0.0, 1.0), 1e-15));
+        let v = sphere_uvw(Point3D::new(1.0, 1.0, 1.0), 1.0, o, false);
+        assert!(close_p(v, (0.25, 0.1959132760153037, 0.7320508075688772), 1e-15), "{v:?}");
+        let v = sphere_uvw(Point3D::new(0.5, 0.25, 2.0), 1.0, o, true);
+        assert!(close_p(v, (4.33e-17, 0.7071067811865476, 0.7071067811865475), 1e-15), "{v:?}");
+        let v = sphere_uvw(Point3D::new(0.5, 0.25, 3.0), 1.0, Point3D::new(1.0, 1.0, 1.0), true);
+        assert!(close_p(v, (1.0, 2.414213562373095, 2.414213562373095), 1e-15), "{v:?}");
+        assert!(sphere_uvw(o, 1.0, o, false).y.is_nan());
+        let v = torus_uvw(Point3D::new(0.0, 0.5, 0.1), o, 0.4, 0.1);
+        assert!(close_p(v, (0.5, 0.25000000000000006, 0.0414213562373095), 1e-15), "{v:?}");
+        assert!(close_p(torus_uvw(Point3D::new(0.4, 0.0, 0.0), o, 0.4, 0.1), (0.0, 0.0, -0.1), 1e-15));
+        assert!(close_p(torus_uvw(Point3D::new(-1.0, 0.0, 0.0), o, 0.4, 0.1), (1.0, 0.0, 0.5), 1e-15));
+    }
+
+    #[test]
+    fn cylinder_uvw_values() {
+        let s = Point3D::ORIGIN;
+        let e = Point3D::new(0.0, 0.0, 1.0);
+        let cases = [
+            ((0.3, 0.0, 0.5), (0.5, 0.0, 0.2)),
+            ((0.0, 0.2, 0.5), (0.5, 1.5707963267948966, 0.1)),
+            ((0.1, 0.1, 1.5), (1.5, 0.7853981633974483, 0.4196152422706632)),
+            ((0.2, 0.0, -0.5), (-0.5, 0.0, 0.43851648071345045)),
+        ];
+        for ((x, y, z), want) in cases {
+            let v = cylinder_uvw(Point3D::new(x, y, z), s, e, 0.1, 0.1);
+            assert!(close_p(v, want, 1e-12), "({x},{y},{z}): {v:?}");
+        }
+        let v = cylinder_uvw(Point3D::new(1.0, 0.5, 0.25), s, Point3D::new(2.0, 0.0, 0.0), 0.1, 0.1);
+        assert!(close_p(v, (1.0, 0.4636476090008061, 0.4590169943749475), 1e-12), "{v:?}");
+        let v = cylinder_uvw(
+            Point3D::new(0.5, 1.0, 1.0),
+            Point3D::new(1.0, 1.0, 1.0),
+            Point3D::new(1.0, 3.0, 1.0),
+            0.2,
+            0.4,
         );
-        assert!((cu.y - 0.5).abs() < 1e-9, "t must be the axis parameter");
-        // Degenerate axis: t = 0, no panic.
-        let deg = cylinder_uvw(
-            Point3D::new(0.3, 0.0, 0.0),
-            Point3D::ORIGIN,
-            Point3D::ORIGIN,
-            0.1,
-            0.1,
-            false,
-        );
-        assert_eq!(deg.y, 0.0);
+        assert!(close_p(v, (0.0, 0.0, 0.3), 1e-12), "{v:?}");
+        let deg = cylinder_uvw(Point3D::new(1.0, 0.0, 0.0), s, s, 0.1, 0.1);
+        assert_eq!(deg.x, 0.0);
+        assert!(deg.y.is_nan() && deg.z.is_nan());
     }
 
     #[test]
-    fn transform_coords_forward_and_inverse() {
+    fn transform_coords_degrees_and_order() {
+        let one = Vector3D::new(1.0, 1.0, 1.0);
+        let z90 = transform_coords(Point3D::new(1.0, 0.0, 0.0), Vector3D::ZERO, Vector3D::new(0.0, 0.0, 90.0), one, false);
+        assert!(close_p(z90, (0.0, 1.0, 0.0), 1e-15), "{z90:?}");
+        let x90 = transform_coords(Point3D::new(0.0, 1.0, 0.0), Vector3D::ZERO, Vector3D::new(90.0, 0.0, 0.0), one, false);
+        assert!(close_p(x90, (0.0, 0.0, 1.0), 1e-15), "{x90:?}");
+        // Z first, then X: +X → +Y → +Z.
+        let zx = transform_coords(Point3D::new(1.0, 0.0, 0.0), Vector3D::ZERO, Vector3D::new(90.0, 0.0, 90.0), one, false);
+        assert!(close_p(zx, (0.0, 0.0, 1.0), 1e-15), "{zx:?}");
+        let t = Vector3D::new(10.0, 20.0, 30.0);
+        let r = Vector3D::new(30.0, 45.0, 60.0);
+        let s = Vector3D::new(2.0, 3.0, 4.0);
         let p = Point3D::new(1.0, 2.0, 3.0);
-        let t = Vector3D::new(10.0, 0.0, 0.0);
-        let r = Vector3D::new(0.0, std::f64::consts::FRAC_PI_2, 0.0);
-        let s = Vector3D::new(2.0, 2.0, 2.0);
         let fwd = transform_coords(p, t, r, s, false);
-        let back = transform_coords(fwd, t, r, s, true);
-        assert!((back.x - p.x).abs() < 1e-9);
-        assert!((back.y - p.y).abs() < 1e-9);
-        assert!((back.z - p.z).abs() < 1e-9);
-        // 90° about Y maps +X to −Z... verify the reference rotation: Rx first, then Ry.
-        let qx = transform_coords(
-            Point3D::new(1.0, 0.0, 0.0),
-            Vector3D::ZERO,
-            r,
-            Vector3D::new(1.0, 1.0, 1.0),
-            false,
-        );
-        assert!((qx.z + 1.0).abs() < 1e-9, "{qx:?}");
+        assert!(close_p(fwd, (15.51815354125035, 18.371871607739923, 42.28410271177764), 1e-12), "{fwd:?}");
+        let inv = transform_coords(p, t, r, s, true);
+        assert!(close_p(inv, (-11.644138049937808, -5.946812370187745, -4.133513940946614), 1e-12), "{inv:?}");
+        let shifted = transform_coords(p, Vector3D::new(1.0, 0.0, 0.0), Vector3D::ZERO, one, true);
+        assert!(close_p(shifted, (0.0, 2.0, 3.0), 1e-15));
+    }
+
+    #[test]
+    fn transform_coords_nan_matrices() {
+        let z = Vector3D::ZERO;
+        let m = |t: Vector3D, r: Vector3D, s: Vector3D, inv: bool| matrix_has_nan(&transform_coords_matrix(t, r, s, inv));
+        let one = Vector3D::new(1.0, 1.0, 1.0);
+        assert!(!m(z, z, one, true));
+        assert!(m(z, z, Vector3D::new(0.0, 1.0, 1.0), true));
+        assert!(m(z, z, Vector3D::ZERO, true));
+        assert!(m(z, z, Vector3D::new(1e-200, 1e-200, 1e-200), true));
+        assert!(!m(z, z, Vector3D::new(1e-300, 1.0, 1.0), true));
+        assert!(!m(z, z, Vector3D::new(0.0, 1.0, 1.0), false));
+        assert!(m(Vector3D::new(f64::NAN, 0.0, 0.0), z, one, false));
+        assert!(!m(Vector3D::new(f64::INFINITY, 0.0, 0.0), z, one, false));
+        assert!(m(Vector3D::new(f64::INFINITY, 0.0, 0.0), z, one, true));
+        assert!(m(z, Vector3D::new(f64::INFINITY, 0.0, 0.0), one, false));
     }
 
     #[test]
@@ -922,209 +1360,113 @@ mod tests {
             function_binary_vector_scalar(p, 10.0, "x + t", "y", "z").unwrap(),
             Point3D::new(11.0, 2.0, 3.0)
         );
-        // An unparseable expression is outcome 22.
-        let err = function_scalar_to_scalar(0.0, "x +").unwrap_err();
+        // A formula that does not compile is outcome 22.
+        let err = function_scalar_to_scalar(0.0, "").unwrap_err();
         assert_eq!(err, VolumeError::BadProperty);
-        assert_eq!(err.code() as i32, 3);
     }
 
     #[test]
-    fn operators_dispatch_on_the_op_name() {
-        assert_eq!(binary_operator_scalar(2.0, 3.0, "add", 1.0, 1.0), 5.0);
-        assert_eq!(binary_operator_scalar(2.0, 3.0, "Multiply", 1.0, 1.0), 6.0);
-        assert_eq!(binary_operator_scalar(2.0, 3.0, "max", 1.0, 1.0), 3.0);
-        assert_eq!(binary_operator_scalar(2.0, 3.0, "pow", 1.0, 1.0), 8.0);
-        // Strengths scale the operands: 2 · 2 + 3 = 7.
-        assert_eq!(binary_operator_scalar(2.0, 3.0, "add", 2.0, 1.0), 7.0);
-        // Unknown op: NaN.
-        assert!(binary_operator_scalar(1.0, 1.0, "nope", 1.0, 1.0).is_nan());
+    fn operators_apply_the_strengths() {
+        let ops = [
+            (BinaryOp::Add, 7.0),
+            (BinaryOp::Subtract, -5.0),
+            (BinaryOp::Multiply, 6.0),
+            (BinaryOp::Minimum, 1.0),
+            (BinaryOp::Maximum, 6.0),
+        ];
+        for (op, want) in ops {
+            assert_eq!(binary_operator_scalar(2.0, 3.0, op, 0.5, 2.0), want, "{op:?}");
+        }
         assert_eq!(
-            binary_operator_vector(
-                Vector3D::new(1.0, 2.0, 3.0),
-                Vector3D::new(4.0, 5.0, 6.0),
-                "add"
-            ),
-            Vector3D::new(5.0, 7.0, 9.0)
+            binary_operator_vector(Vector3D::new(2.0, 1.0, 0.0), Vector3D::new(3.0, 1.0, 0.0), BinaryOp::Add, 0.5, 2.0),
+            Vector3D::new(7.0, 2.5, 0.0)
         );
         assert_eq!(
-            binary_operator_color(
-                Color::new(1.0, 0.0, 0.0, 1.0),
-                Color::new(0.0, 1.0, 0.0, 1.0),
-                "add"
-            ),
-            Color::new(1.0, 1.0, 0.0, 2.0)
+            binary_operator_color(Color::new(2.0, 2.0, 2.0, 2.0), Color::new(3.0, 3.0, 3.0, 3.0), BinaryOp::Maximum, 0.5, 2.0),
+            Color::new(6.0, 6.0, 6.0, 6.0)
         );
-        assert_eq!(multiply_scalar(2.5, 4.0), 10.0);
-    }
-
-    #[test]
-    fn multiply_vector_and_color_are_componentwise() {
-        // MultiplyVector: component-wise product, no scaling.
-        assert_eq!(
-            multiply_vector(Vector3D::new(1.0, 2.0, 3.0), Vector3D::new(4.0, 0.5, -2.0)),
-            Vector3D::new(4.0, 1.0, -6.0)
-        );
-        // MultiplyColor: component-wise product over all four channels.
-        assert_eq!(
-            multiply_color(
-                Color::new(0.5, 1.0, 0.25, 1.0),
-                Color::new(2.0, 0.5, 4.0, 0.5)
-            ),
-            Color::new(1.0, 0.5, 1.0, 0.5)
-        );
-        // Zero annihilates component-wise.
-        assert_eq!(
-            multiply_vector(Vector3D::new(1.0, 2.0, 3.0), Vector3D::ZERO),
-            Vector3D::ZERO
-        );
+        // A tie or a NaN gives a′.
+        assert_eq!(binary_operator_scalar(1.0, 1.0, BinaryOp::Minimum, 1.0, 1.0), 1.0);
+        assert!(binary_operator_scalar(f64::NAN, 1.0, BinaryOp::Minimum, 1.0, 1.0).is_nan());
+        assert_eq!(BinaryOp::from_name("min"), None);
+        assert_eq!(BinaryOp::from_name("Add"), None);
+        assert_eq!(multiply_vector(Vector3D::new(1.0, 2.0, 3.0), 2.0), Vector3D::new(2.0, 4.0, 6.0));
+        assert_eq!(multiply_color(Color::new(0.5, 1.0, 0.25, 1.0), 2.0), Color::new(1.0, 2.0, 0.5, 2.0));
     }
 
     #[test]
     fn combine_split_and_constants_round_trip() {
-        assert_eq!(
-            split_vector_to_scalars(combine_scalars_to_vector(1.0, 2.0, 3.0)),
-            (1.0, 2.0, 3.0)
-        );
+        assert_eq!(split_vector_to_scalars(combine_scalars_to_vector(1.0, 2.0, 3.0)), (1.0, 2.0, 3.0));
         let c = combine_scalars_to_color(0.25, 0.5, 0.75, 1.0);
         assert_eq!(split_color_to_scalars(c), (0.25, 0.5, 0.75, 1.0));
         assert_eq!(constant_scalar(7.0), 7.0);
     }
 
     #[test]
-    fn falloff_peaks_at_the_offset_and_hollow_reverses() {
-        // At the offset the shape function peaks: density = peak.
-        assert_eq!(
-            falloff_mapping(0.5, 1.0, 0.5, 1.0, 0.0, false, "linear"),
-            1.0
-        );
-        // At the range edge: base.
-        assert_eq!(
-            falloff_mapping(1.5, 1.0, 0.5, 1.0, 0.0, false, "linear"),
-            0.0
-        );
-        // Hollow reverses peak and base: the centre gives base, the edge peak.
-        assert_eq!(
-            falloff_mapping(0.5, 1.0, 0.5, 1.0, 0.0, true, "linear"),
-            0.0
-        );
-        assert_eq!(
-            falloff_mapping(1.5, 1.0, 0.5, 1.0, 0.0, true, "linear"),
-            1.0
-        );
-        // Smooth shape: at t = 0.5 of the range, 1 − |t| = 0.5 → smoothstep = 0.5.
-        let s = falloff_mapping(1.0, 1.0, 0.5, 1.0, 0.0, false, "smooth");
-        assert!((s - 0.5).abs() < 1e-9, "{s}");
+    fn falloff_shapes() {
+        use FalloffShape::*;
+        let inputs = [-0.05, 0.0, 0.025, 0.05, 0.1];
+        let table: [(FalloffShape, [f64; 5], f64); 12] = [
+            (Quadric, [1.0, 1.0, 0.87890625, 0.5625, 0.0], 0.5625),
+            (Linear, [1.0, 1.0, 0.75, 0.5, 0.0], 0.5),
+            (Cosine, [1.0, 1.0, 0.853553390593274, 0.5, 0.0], 0.5),
+            (Gaussian, [1.0, 1.0, 0.731615628946642, 0.28650479686019, 0.006737946999085], 0.28650479686019),
+            (Bump, [1.0, 1.0, 0.935506985031618, 0.716531310573789, 0.0], 0.716531310573789),
+            (Logistic, [1.0, 0.999999999986112, 0.999996273360716, 0.5, 1.3888e-11], 0.5),
+            (Polynomial3, [1.0, 1.0, 0.84375, 0.5, 0.0], 0.5),
+            (Step, [1.0, 1.0, 1.0, 1.0, 0.0], 1.0),
+            (Inverse, [1.0, 1.0, 0.074074074074074, 0.038461538461538, 0.019607843137255], 0.038461538461538),
+            (InverseSquare, [1.0, 1.0, 0.038461538461538, 0.00990099009901, 0.002493765586035], 0.00990099009901),
+            (Arc, [1.0, 1.0, 0.968245836551854, 0.866025403784439, 0.0], 0.866025403784439),
+            (Identity, [0.0, 0.0, 0.25, 0.5, 1.0], 0.5),
+        ];
+        for (shape, outs, hollow) in table {
+            for (input, want) in inputs.into_iter().zip(outs) {
+                let v = falloff_mapping(input, 0.1, 0.0, 1.0, 0.0, false, shape);
+                assert!(close(v, want, 1e-12), "{shape:?} {input}: {v}");
+            }
+            let v = falloff_mapping(-0.05, 0.1, 0.0, 1.0, 0.0, true, shape);
+            assert!(close(v, hollow, 1e-12), "{shape:?} hollow: {v}");
+        }
+        assert_eq!(falloff_mapping(0.3, 0.1, 0.0, 0.8, 0.2, false, Zero), 0.2);
+        assert_eq!(falloff_mapping(0.3, 0.1, 0.0, 0.8, 0.2, false, One), 0.8);
+        let v = falloff_mapping(0.7, 0.5, 0.5, 0.8, 0.2, false, Quadric);
+        assert!(close(v, 0.62336, 1e-12), "{v}");
+        assert_eq!(falloff_mapping(0.3, 0.5, 0.5, 0.8, 0.2, false, Quadric), 0.8);
+        let v = falloff_mapping(0.3, 0.5, 0.5, 0.8, 0.2, true, Quadric);
+        assert!(close(v, 0.62336, 1e-12), "{v}");
+        assert_eq!(falloff_mapping(0.3, 0.0, 0.5, 1.0, 0.0, false, Linear), 1.0);
+        assert_eq!(FalloffShape::from_name("Quadric"), None);
+        assert_eq!(FalloffShape::from_name("inverse square"), Some(InverseSquare));
     }
 
     #[test]
-    fn sine_wave_projects_on_the_direction() {
-        let d = Vector3D::new(1.0, 0.0, 0.0);
-        // Projection of (2.5, 0, 0) on +X with wavelength 1 and shift 0: phase = 5π,
-        // sin(5π) = 0.
-        let v = sine_wave_vector_scalar(Point3D::new(2.5, 0.0, 0.0), d, 1.0, 1.0, 0.0, false);
-        assert!(v.abs() < 1e-9, "{v}");
-        // A quarter wavelength past a zero crossing: amplitude.
-        let q = sine_wave_vector_scalar(Point3D::new(0.25, 0.0, 0.0), d, 2.0, 1.0, 0.0, false);
-        assert!((q - 2.0).abs() < 1e-9, "{q}");
-        // Cosine flag flips the phase by a quarter wave.
-        let c = sine_wave_vector_scalar(Point3D::new(2.5, 0.0, 0.0), d, 1.0, 1.0, 0.0, true);
-        assert!((c + 1.0).abs() < 1e-9, "{c}");
+    fn sine_wave_values() {
+        let x = Vector3D::new(1.0, 0.0, 0.0);
+        let p = Point3D::new(0.3, 0.0, 0.0);
+        assert!(close(sine_wave_vector_scalar(p, x, 1.0, 1.0, 0.0, false), 0.9510565162951536, 1e-15));
+        assert!(close(sine_wave_vector_scalar(p, x, 1.0, 1.0, 0.0, true), -0.30901699437494773, 1e-15));
+        let q = Point3D::new(0.1, 0.2, 0.3);
+        let y2 = Vector3D::new(0.0, 2.0, 0.0);
+        assert!(close(sine_wave_vector_scalar(q, y2, 2.5, 0.8, 0.05, false), 2.309698831278217, 1e-12));
+        assert!(close(sine_wave_vector_scalar(q, y2, 2.5, 0.8, 0.05, true), 0.9567085809127247, 1e-12));
+        let d = Vector3D::new(1.0, 1.0, 1.0);
+        assert!(close(sine_wave_vector_scalar(q, d, 1.0, 2.0, 0.1, false), 0.6990873665253899, 1e-12));
+        assert!(close(sine_wave_vector_scalar(q, d, 1.0, 2.0, 0.1, true), 0.715036260594241, 1e-12));
     }
 
     #[test]
-    fn referenced_geometry_stands_are_nan() {
-        assert!(referenced::geometry_sdf().is_nan());
-        assert!(referenced::curve_length().is_nan());
-        assert!(referenced::uvw().x.is_nan());
-        let (pt, dist) = referenced::axial_distance();
-        assert_eq!(pt, Point3D::ORIGIN);
-        assert!(dist.is_nan());
-    }
-
-    /// `UNCERTAIN.md` item 5: the noise, falloff, sine-wave, coordinate-mapper, smooth-minimum,
-    /// function, operator and referenced-geometry nodes run the crate's own maths. The known
-    /// differences from Fusion for Perlin, Voronoi, SmoothMinimum and SineWave are listed in
-    /// `UNCERTAIN.md`; the pin's SineWave values use a unit direction and shift 0, so they hold
-    /// under both conventions. Compare each value below against Fusion for the same inputs
-    /// and properties.
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn uncertain_node_maths() {
-        // `UNCERTAIN.md` item 5: the noise, falloff, sine-wave, coordinate-mapper,
-        // smooth-minimum, function, operator and referenced-geometry nodes have no
-        // settled defaults or formulas. The crate implements the reference maths pinned
-        // by the tests above; compare each value below against Fusion for the same
-        // inputs and properties.
-        let p = Point3D::new(1.5, -0.75, 2.25);
-        // PerlinNoise: amplitude 2, stride 0.5, seed 42, depth 3, persistence 0.5.
-        let per = perlin_noise(
-            p,
-            &PerlinParams {
-                amplitude: 2.0,
-                stride: 0.5,
-                seed: 42,
-                fractal_depth: 3,
-                persistence: 0.5,
-            },
-        );
-        assert!(per.is_finite());
-        // VoronoiNoise: amplitude 1, stride 1, FNumber 2, seed 7, depth 2, persistence
-        // 0.5, Manhattan false.
-        let vor = voronoi_noise(
-            p,
-            &VoronoiParams {
-                amplitude: 1.0,
-                stride: 1.0,
-                f_number: 2,
-                seed: 7,
-                fractal_depth: 2,
-                persistence: 0.5,
-                manhattan: false,
-            },
-        );
-        assert!(vor.is_finite());
-        // SmoothMinimum: a = 0, b = 1, type 0, tolerance 2 (interior blend h = 0.75),
-        // maximum 0: r = 1 − 0.75 − 2·0.75·0.25 = −0.125.
-        let sm = smooth_minimum(0.0, 1.0, 0, 2.0, 0.0);
-        assert!(sm < 0.0);
-        // With tolerance 0.5 over a 1-unit gap the blend saturates onto a: h = 1, r = a.
-        assert_eq!(smooth_minimum(0.0, 1.0, 0, 0.5, 0.0), 0.0);
-        // SphereUVW: radius 0.5, center (0, 0, 0), inverse false, point (0.5, 0, 0).
-        let su = sphere_uvw(Point3D::new(0.5, 0.0, 0.0), 0.5, Point3D::ORIGIN, false);
-        assert!(su.x.is_finite());
-        // TransformCoords: translation (1, 0, 0), rotation (0, π/2, 0), scaling (2, 2, 2),
-        // inverse false, point (1, 0, 0).
-        let tc = transform_coords(
-            Point3D::new(1.0, 0.0, 0.0),
-            Vector3D::new(1.0, 0.0, 0.0),
-            Vector3D::new(0.0, std::f64::consts::FRAC_PI_2, 0.0),
-            Vector3D::new(2.0, 2.0, 2.0),
-            false,
-        );
-        assert!(tc.x.is_finite() && tc.y.is_finite() && tc.z.is_finite());
-        // FalloffMapping: range 1, offset 0.5, peak 1, base 0, hollow false, shape
-        // "linear", input 1.0: t = 0.5, f = 0.5, density = 0.5.
-        assert_eq!(
-            falloff_mapping(1.0, 1.0, 0.5, 1.0, 0.0, false, "linear"),
-            0.5
-        );
-        // SineWaveVectorScalar: direction (1, 0, 0), amplitude 1, wavelength 1, shift 0,
-        // cosine false, point (0.25, 0, 0).
-        let sw = sine_wave_vector_scalar(
-            Point3D::new(0.25, 0.0, 0.0),
-            Vector3D::new(1.0, 0.0, 0.0),
-            1.0,
-            1.0,
-            0.0,
-            false,
-        );
-        assert!((sw - 1.0).abs() < 1e-9);
-        // FunctionScalarToScalar: "x * 2" at x = 3.
-        assert_eq!(function_scalar_to_scalar(3.0, "x * 2").unwrap(), 6.0);
-        // BinaryOperatorScalar: op "add", strengthA 1, strengthB 1, a = 2, b = 3.
-        assert_eq!(binary_operator_scalar(2.0, 3.0, "add", 1.0, 1.0), 5.0);
-        // ReferencedGeometrySDF: the crate returns NaN (no geometry dependency); compare
-        // against Fusion's resolved distance.
-        assert!(referenced::geometry_sdf().is_nan());
+    fn referenced_point_and_distance_types() {
+        let src = Matrix4::from_translation(Vector3D::new(1.0, 0.0, 0.0));
+        let tgt = Matrix4::from_translation(Vector3D::new(0.0, 2.0, 0.0));
+        let o = Point3D::ORIGIN;
+        assert_eq!(referenced_point(o, None, None), o);
+        assert_eq!(referenced_point(o, Some(&src), None), Point3D::new(1.0, 0.0, 0.0));
+        assert_eq!(referenced_point(o, Some(&src), Some(&tgt)), Point3D::new(1.0, -2.0, 0.0));
+        assert_eq!(apply_distance_type(-1.0, 0), Some(-1.0));
+        assert_eq!(apply_distance_type(-1.0, 1), Some(1.0));
+        assert_eq!(apply_distance_type(-1.0, 2), Some(0.0));
+        assert!(apply_distance_type(f64::NAN, 2).unwrap().is_nan());
+        assert_eq!(apply_distance_type(1.0, 3), None);
     }
 }
