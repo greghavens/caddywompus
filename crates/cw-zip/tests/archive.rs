@@ -221,22 +221,37 @@ fn malformed_archives_are_rejected() {
     let bytes = sample_archive();
     // Cut off the end record.
     assert!(ZipArchive::new(&bytes[..bytes.len() - 1]).is_err());
-    // Central directory offset pointing past the end record.
+    // Central directory offset pointing past the end record. 0xFFFFFFFF makes the reader look
+    // for a ZIP64 locator; without one the 32-bit value stands and does not fit.
     let mut bad = bytes.clone();
     let n = bad.len();
     bad[n - 6..n - 2].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(matches!(
         ZipArchive::new(&bad),
-        Err(ZipError::Unsupported(_))
+        Err(ZipError::Truncated(_))
     ));
+    // An offset lower than the directory's position: the difference is taken for bytes
+    // prepended to the archive, so the directory is still found, but every local header is
+    // looked for that far from where it is.
     let mut bad = bytes.clone();
     bad[n - 6..n - 2].copy_from_slice(&1u32.to_le_bytes());
-    assert!(ZipArchive::new(&bad).is_err());
-    // Wrong entry count.
+    let archive = ZipArchive::new(&bad).unwrap();
+    assert_eq!(archive.len(), 5);
+    assert!(archive.entries().iter().all(|e| archive.raw_data(e).is_err()));
+    // A smaller entry count than the directory holds: only that many records are read, and the
+    // rest of the directory is ignored.
     let mut bad = bytes.clone();
     bad[n - 12..n - 10].copy_from_slice(&4u16.to_le_bytes());
     bad[n - 14..n - 12].copy_from_slice(&4u16.to_le_bytes());
-    assert!(matches!(ZipArchive::new(&bad), Err(ZipError::Corrupt(_))));
+    assert_eq!(ZipArchive::new(&bad).unwrap().len(), 4);
+    assert_eq!(SeekArchive::new(Cursor::new(&bad)).unwrap().len(), 4);
+    // A larger one runs the records into the end record and past the end of the data.
+    let mut bad = bytes.clone();
+    bad[n - 12..n - 10].copy_from_slice(&6u16.to_le_bytes());
+    assert!(matches!(
+        ZipArchive::new(&bad),
+        Err(ZipError::BadSignature { .. } | ZipError::Truncated(_))
+    ));
     assert!(SeekArchive::new(Cursor::new(&bad)).is_err());
 }
 
@@ -244,6 +259,7 @@ fn malformed_archives_are_rejected() {
 fn archive_comment_and_foreign_entries_are_read() {
     // A comment after the end record, an unknown method, an encrypted entry and a data
     // descriptor flag: the archive opens, and each entry fails or succeeds on its own.
+    // The data descriptor is never read.
     let mut w = ZipWriter::new(Vec::new(), options());
     w.add_file("plain", b"hello world").unwrap();
     w.add_file("odd", b"hello world").unwrap();
@@ -279,9 +295,10 @@ fn archive_comment_and_foreign_entries_are_read() {
             })
             .collect()
     };
-    bytes[cd[1] + 10] = 12; // method 12 (bzip2) in the central directory
-    bytes[offsets[1] + 8] = 12;
-    bytes[cd[2] + 8] |= 1; // encrypted
+    bytes[cd[1] + 10] = 14; // method 14 (LZMA) in the central directory
+    bytes[offsets[1] + 8] = 14;
+    bytes[cd[2] + 8] |= 1; // encrypted, in both headers
+    bytes[offsets[2] + 6] |= 1;
     bytes[cd[3] + 8] |= 8; // data descriptor announced in both headers, but not written
     bytes[offsets[3] + 6] |= 8;
 
@@ -292,20 +309,15 @@ fn archive_comment_and_foreign_entries_are_read() {
     };
     assert_eq!(&*archive.read(plain).unwrap(), b"hello world");
     assert_eq!(odd.method(), None);
-    assert_eq!(odd.method_code(), 12);
-    assert!(matches!(archive.read(odd), Err(ZipError::Unsupported(_))));
+    assert_eq!(odd.method_code(), 14);
+    assert!(matches!(
+        archive.read(odd),
+        Err(ZipError::UnsupportedMethod(14))
+    ));
     assert!(secret.is_encrypted());
-    assert!(matches!(
-        archive.read(secret),
-        Err(ZipError::Unsupported(_))
-    ));
+    assert!(matches!(archive.read(secret), Err(ZipError::Encrypted)));
     assert!(described.has_data_descriptor());
-    // The reader looks for the missing descriptor after the data and finds the central
-    // directory instead.
-    assert!(matches!(
-        archive.read(described),
-        Err(ZipError::Inconsistent(_))
-    ));
+    assert_eq!(&*archive.read(described).unwrap(), b"hello world");
     assert_eq!(
         SeekArchive::new(Cursor::new(&bytes)).unwrap().len(),
         archive.len()
