@@ -201,7 +201,6 @@ mod tests {
                     Point3::new(0.0, 0.0, 4.0),
                     1.5,
                 )
-                .unwrap()
                 .unwrap(),
             ),
             (
@@ -212,7 +211,6 @@ mod tests {
                     Point3::new(1.0, 0.0, 3.0),
                     0.5,
                 )
-                .unwrap()
                 .unwrap(),
             ),
             (
