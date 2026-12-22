@@ -380,26 +380,23 @@ impl Instance {
     }
 }
 
-/// Applies mirror (X negated) then a counter-clockwise rotation by a multiple of 90°.
+/// Applies a counter-clockwise rotation by a multiple of 90° about the origin, then
+/// the mirror (the rotated X negated).
 pub(crate) fn rotate_mirror(x: i32, y: i32, angle: f64, mirror: bool) -> (i32, i32) {
-    let x = if mirror { -x } else { x };
-    match angle as i32 {
+    let (rx, ry) = match angle as i32 {
         90 => (-y, x),
         180 => (-x, -y),
         270 => (y, -x),
         _ => (x, y),
-    }
+    };
+    (if mirror { -rx } else { rx }, ry)
 }
 
 /// Rotates a direction (degrees, multiple of 90) the same way [`rotate_mirror`] maps
-/// points.
+/// points: rotation first, then the mirror.
 pub(crate) fn rotate_direction(dir: i32, angle: f64, mirror: bool) -> i32 {
-    let d = if mirror {
-        (180 - dir).rem_euclid(360)
-    } else {
-        dir
-    };
-    (d + angle as i32).rem_euclid(360)
+    let d = (dir + angle as i32).rem_euclid(360);
+    if mirror { (180 - d).rem_euclid(360) } else { d }
 }
 
 /// A pin of a placed instance (§8.5).
