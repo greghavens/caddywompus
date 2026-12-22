@@ -17,6 +17,7 @@ pub mod error;
 pub mod helpers;
 pub mod offsets;
 pub mod patterns;
+pub mod profiles;
 pub mod sketch;
 #[cfg(test)]
 pub mod support;
@@ -38,6 +39,10 @@ pub use offsets::{OffsetConstraint, OffsetConstraintInput};
 pub use patterns::{
     PatternDistanceType, RectangularPatternConstraint, RectangularPatternConstraintInput,
     ValueInput,
+};
+pub use profiles::{
+    AreaProperties, CalculationAccuracy, Plane3, Profile, ProfileCurve, ProfileCurves, ProfileId,
+    ProfileLoop, ProfileLoopId, ProfileLoops, Profiles,
 };
 pub use sketch::{MirrorInput, MirrorLineArg, PointArg, Sketch, SketchPointHandle};
 pub use text::{

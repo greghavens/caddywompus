@@ -511,6 +511,15 @@ impl Sketch {
         self.dimensions.iter().find(|d| d.id == id)
     }
 
+    /// The computed regions of the sketch (§14): closed loops of non-construction
+    /// geometry, nested into profiles with void loops. The collection is a snapshot
+    /// (recomputed on each call); enumeration order is the engine's (§22.4/§22.5,
+    /// item 67).
+    #[must_use]
+    pub fn profiles(&self) -> crate::profiles::Profiles<'_> {
+        crate::profiles::Profiles::from_sketch(self)
+    }
+
     /// The geometric-constraint collection (§2.5).
     #[must_use]
     pub fn geometric_constraints(&self) -> GeometricConstraints<'_> {
