@@ -106,12 +106,24 @@ that state what to compare against Fusion.
     in `sketch.rs` (the public API has no spline creator). The related active test
     `trim_new_kinds_deletes_original_and_returns_empty` covers the ellipse, elliptical-arc and
     conic targets; the arc-target divergence is registered separately (item 8).
-14. **Polygon duplicate-constraint error text.** The §22.1 fixture "two calls with the same
-    inscribed constraint leave one polygon and the request status reports
-    `SketchConstraintHasSameConstraint`" is verified: the duplicate is detected (the second
-    constraint is not added) and the request carries that status. The API-level code and
-    condition string are not verified — a constraint-add failure is an internal validation
-    path in the layer pattern. The crate raises code 2 on duplicate polygon constraints.
+14. **Polygon duplicate-constraint error. RESOLVED (verified).** The §22.1 fixture "two calls
+    with the same inscribed constraint leave one polygon and the request status reports
+    `SketchConstraintHasSameConstraint`" is verified end to end: `PolygonRequest::onExecute`
+    (@1801f7210) gates its constraint on `MSketch::hasSameConstraint(sketch, points, 0x2000)`
+    (@18013eb60); the base `sameAsConstraint` (@1801276d0) matches a same-type constraint whose
+    reference list contains every input reference — the `0x2000` constraint carries one more
+    reference than the input (the centre); the duplicate status carries the text "Constraint
+    has already been applied to the selected sketch object." under the key
+    "SketchConstraintHasSameConstraint"; X14's `addPolygon_raw` logs code 3 as the prefix
+    "Failed to add polygon constraint: " plus the status text (X14:68888–68906), and the failed
+    request leaves nothing behind (the fixture's "leave one polygon"). The previous "code 2"
+    reading is refuted — the crate now raises the same code-3 error
+    (`InvalidGeometry("polygon_duplicate_constraint")`) and aborts before pushing entities. The
+    reference decides by reference identity (`PassiveRefBase::operator==` @1802ca510 compares
+    cloning stream + asset); the crate's fresh entities per call can never match by reference,
+    so the crate detects the duplicate by exact geometric identity of the line chain (the
+    centre excluded, mirroring the reference's input vector). Active regression
+    `polygon_duplicate_constraint_error` in `tests/uncertain.rs`.
 
 15. **Fitted-spline degree validation and the <degree+1-point failure code.** §8.8 says the
     fitted-spline body does not validate degree (any degree passes); the kernel fit with fewer

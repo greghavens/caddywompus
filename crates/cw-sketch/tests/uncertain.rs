@@ -1,6 +1,6 @@
 //! Choices the crate makes where the XLayer bodies leave a behaviour open (see
 //! `UNCERTAIN.md`). Each test pins the current choice and is ignored until a differential run
-//! against Fusion confirms it; the choices with direct evidence (items 3, 4, 11, 12) are
+//! against Fusion confirms it; the choices with direct evidence (items 3, 4, 11, 12, 14) are
 //! active regressions here.
 //!
 //! Four choices are pinned by ignored unit tests inside the crate instead, because the public
@@ -9,6 +9,7 @@
 //! (item 5, `sketch.rs`) and the spline-trim divergence (item 13, `sketch.rs`).
 
 use cw_math::{Matrix4, Point3, Vector3};
+use cw_sketch::creators::PolygonInput;
 use cw_sketch::{
     CurveGeometry, GeometricConstraint, MirrorInput, MirrorLineArg, PointArg, Sketch, SketchEntity,
     SketchError, SketchErrorCode, SketchPointHandle,
@@ -572,4 +573,52 @@ fn get_ac_ge_point3d_condition_literals() {
         SketchError::InternalValidation("pStartPoint->sketch() == mSketch").message(),
         "InternalValidationError : pStartPoint->sketch() == mSketch"
     );
+}
+
+/// The polygon duplicate error is verified (item 14): the request gates its constraint on
+/// `MSketch::hasSameConstraint(sketch, points, 0x2000)` (@18013eb60, called from
+/// `PolygonRequest::onExecute` @1801f7210); the duplicate status carries the text
+/// "Constraint has already been applied to the selected sketch object." under the key
+/// "SketchConstraintHasSameConstraint", and X14's `addPolygon_raw` logs code 3 with the prefix
+/// "Failed to add polygon constraint: " (X14:68888–68906). The failed request leaves nothing
+/// behind (the fixture's "leave one polygon"), so the crate aborts before pushing entities.
+#[test]
+fn polygon_duplicate_constraint_error() {
+    let mut s = sketch();
+    let scribed = || {
+        PolygonInput::scribed(
+            PointArg::Raw(Point3::new(2.0, 2.0, 0.0)),
+            4,
+            0.0,
+            1.0,
+            false,
+        )
+    };
+    let first = s.add_polygon(scribed()).unwrap();
+    assert_eq!(first.len(), 4);
+    let entities_after_first = s.entity_count();
+    let constraints_after_first = s.constraints().len();
+
+    // The identical second call fails with the verified code-3 message.
+    let err = s.add_polygon(scribed()).unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(
+        err.message(),
+        "Failed to add polygon constraint: Constraint has already been applied to the selected sketch object."
+    );
+    // Atomic: the duplicate call left the sketch untouched.
+    assert_eq!(s.entity_count(), entities_after_first);
+    assert_eq!(s.constraints().len(), constraints_after_first);
+
+    // A different polygon (rotated start angle) is not a duplicate: its constraint is added.
+    let _rotated = s
+        .add_polygon(PolygonInput::scribed(
+            PointArg::Raw(Point3::new(2.0, 2.0, 0.0)),
+            4,
+            std::f64::consts::FRAC_PI_4,
+            1.0,
+            false,
+        ))
+        .unwrap();
+    assert_eq!(s.constraints().len(), constraints_after_first + 1);
 }

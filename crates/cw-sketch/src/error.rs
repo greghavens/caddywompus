@@ -224,6 +224,14 @@ impl SketchError {
                 "second_curve_not_open" => "secondCurve must be an open curve",
                 "fit_points_length" => "fitPoitns lenth less than 1",
                 "control_points_length" => "controlPoints length less than 1",
+                // The polygon duplicate-constraint failure (item 14): X14's addPolygon_raw
+                // logs code 3 as the prefix "Failed to add polygon constraint: " plus the
+                // request status text (X14:68888–68906); the duplicate status carries
+                // "Constraint has already been applied to the selected sketch object."
+                // under the key "SketchConstraintHasSameConstraint".
+                "polygon_duplicate_constraint" => {
+                    "Failed to add polygon constraint: Constraint has already been applied to the selected sketch object."
+                }
                 "center_point_not_on_plane" => "centerPoint is not on the sketch plane",
                 "point_one_not_on_plane" => "pointOne is not on the sketch plane",
                 "point_two_not_on_plane" => "pointTwo is not on the sketch plane",

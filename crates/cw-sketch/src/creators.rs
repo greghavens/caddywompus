@@ -506,7 +506,7 @@ impl Sketch {
                 }
                 let vertices =
                     self.scribed_polygon_vertices(center, edge_count, angle, radius, is_inscribed);
-                Ok(self.push_polygon(&vertices))
+                self.push_polygon(&vertices)
             }
             PolygonInput::Edge {
                 point_one,
@@ -538,7 +538,7 @@ impl Sketch {
                     return Err(SketchError::InvalidParameter("centerPoint"));
                 }
                 let vertices = self.edge_polygon_vertices(p1, p2, is_right, edge_count);
-                Ok(self.push_polygon(&vertices))
+                self.push_polygon(&vertices)
             }
             PolygonInput::Other(_) => Err(SketchError::InvalidParameter("centerPoint")),
         }
@@ -611,9 +611,22 @@ impl Sketch {
     }
 
     /// Pushes the polygon's `n` shared-corner lines and its Polygon constraint (the centre is
-    /// the vertex average, U-40). Returns the line ids. A duplicate constraint → code 2
-    /// (item 14).
-    fn push_polygon(&mut self, vertices: &[Point3]) -> Vec<EntityId> {
+    /// the vertex average, U-40). Returns the line ids; an identical Polygon constraint is
+    /// already present → the verified code-3 duplicate error (item 14).
+    fn push_polygon(&mut self, vertices: &[Point3]) -> Result<Vec<EntityId>, SketchError> {
+        // Item 14: the reference's PolygonRequest::onExecute (@1801f7210) gates the constraint
+        // on MSketch::hasSameConstraint(sketch, points, 0x2000) (@18013eb60); the duplicate
+        // rejects the request with the status "Constraint has already been applied to the
+        // selected sketch object." (key "SketchConstraintHasSameConstraint"), and X14 logs
+        // code 3 (X14:68888–68906). The reference compares by reference identity (the
+        // base sameAsConstraint @1801276d0 requires the constraint's reference list to
+        // contain every input reference, with one extra — the centre); the crate's fresh
+        // entities per call can never match by reference, so the equivalent check is the
+        // geometric identity of the line chain. The centre is not compared: the reference's
+        // input vector carries the polygon's points only.
+        if self.has_polygon_constraint(vertices) {
+            return Err(SketchError::InvalidGeometry("polygon_duplicate_constraint"));
+        }
         let mut points = Vec::with_capacity(vertices.len());
         for v in vertices {
             let id = self.add_raw_point(*v);
@@ -643,7 +656,35 @@ impl Sketch {
             center: centre,
         };
         self.constraints.push(constraint);
-        lines
+        Ok(lines)
+    }
+
+    /// The duplicate check behind item 14: true when an existing Polygon constraint already
+    /// covers `vertices` — the same line chain with exactly equal endpoints. The reference
+    /// decides by reference identity; the crate's per-call entity ids are always fresh, so
+    /// exact geometric identity is the faithful equivalent.
+    fn has_polygon_constraint(&self, vertices: &[Point3]) -> bool {
+        let n = vertices.len();
+        self.constraints.iter().any(|constraint| {
+            let crate::constraints::GeometricConstraint::Polygon {
+                vertices: lines, ..
+            } = constraint
+            else {
+                return false;
+            };
+            lines.len() == n
+                && lines.iter().enumerate().all(|(i, line_id)| {
+                    let Some(crate::entity::SketchEntity::Curve(line)) =
+                        self.entities.get(*line_id)
+                    else {
+                        return false;
+                    };
+                    let CurveGeometry::Line(l) = &line.curve else {
+                        return false;
+                    };
+                    l.start() == vertices[i] && l.end() == vertices[(i + 1) % n]
+                })
+        })
     }
 
     /// §8.3 fillet: trims/extends both inputs to tangency, stores the tangent arc, adds two
