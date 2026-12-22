@@ -432,7 +432,7 @@ mod tests {
             0,
             CurveKind::Circle,
             CurveGeometry::Circle(
-                Circle3D::create_by_center(Point3::ORIGIN, normal, 1.0).expect("valid circle"),
+                Circle3D::create_proper(Point3::ORIGIN, normal, 1.0).expect("valid circle"),
             ),
             Vec::new(),
         );
@@ -593,7 +593,7 @@ mod tests {
             0,
             CurveKind::Circle,
             CurveGeometry::Circle(
-                Circle3D::create_by_center(Point3::ORIGIN, normal, 1.0).expect("valid circle"),
+                Circle3D::create_proper(Point3::ORIGIN, normal, 1.0).expect("valid circle"),
             ),
             Vec::new(),
         );
