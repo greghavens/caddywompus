@@ -23,6 +23,12 @@ pub struct TrueTypeFont {
     pub italic_angle: f64,
     /// The PostScript name (`name` id 6), spaces removed; `Font` when absent.
     pub postscript_name: String,
+    /// The family name (`name` id 16, else 1); empty when absent.
+    pub family: String,
+    /// Bold (`OS/2` selection bit 5, else `head` style bit 0).
+    pub bold: bool,
+    /// Italic (`OS/2` selection bit 0, else `head` style bit 1).
+    pub italic: bool,
     advances: Vec<u16>,
     /// Unicode code point to glyph id pairs, sorted.
     cmap: Vec<(u32, u16)>,
@@ -105,8 +111,29 @@ impl TrueTypeFont {
             .map_or(0.0, |v| f64::from(v as i32) / 65536.0);
         let postscript_name = table(b"name")
             .ok()
-            .and_then(|t| postscript_name(t).ok().flatten())
+            .and_then(|t| name_string(t, 6).ok().flatten())
+            .map(|s| {
+                s.chars()
+                    .filter(|c| c.is_ascii_graphic() && !"[](){}<>/%".contains(*c))
+                    .collect::<String>()
+            })
+            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Font".into());
+        let family = table(b"name")
+            .ok()
+            .and_then(|t| {
+                name_string(t, 16)
+                    .ok()
+                    .flatten()
+                    .or_else(|| name_string(t, 1).ok().flatten())
+            })
+            .unwrap_or_default();
+        let mac_style = u16_at(head, 44).unwrap_or(0);
+        let selection = table(b"OS/2").ok().and_then(|t| u16_at(t, 62).ok());
+        let (bold, italic) = match selection {
+            Some(f) => (f & 0x20 != 0, f & 0x01 != 0),
+            None => (mac_style & 1 != 0, mac_style & 2 != 0),
+        };
         let cmap = parse_cmap(table(b"cmap")?)?;
         Ok(Self {
             data,
@@ -117,6 +144,9 @@ impl TrueTypeFont {
             cap_height,
             italic_angle,
             postscript_name,
+            family,
+            bold,
+            italic,
             advances,
             cmap,
         })
@@ -150,13 +180,15 @@ impl TrueTypeFont {
     }
 }
 
-fn postscript_name(t: &[u8]) -> Result<Option<String>> {
+/// A `name` table string (Unicode or Windows records decoded as UTF-16, others as
+/// single bytes); the first non-empty record of the id.
+fn name_string(t: &[u8], id: u16) -> Result<Option<String>> {
     let count = usize::from(u16_at(t, 2)?);
     let strings = usize::from(u16_at(t, 4)?);
     for i in 0..count {
         let r = 6 + 12 * i;
         let (platform, name_id) = (u16_at(t, r)?, u16_at(t, r + 6)?);
-        if name_id != 6 {
+        if name_id != id {
             continue;
         }
         let len = usize::from(u16_at(t, r + 8)?);
@@ -175,10 +207,7 @@ fn postscript_name(t: &[u8]) -> Result<Option<String>> {
         } else {
             raw.iter().map(|&b| char::from(b)).collect()
         };
-        let s: String = s
-            .chars()
-            .filter(|c| c.is_ascii_graphic() && !"[](){}<>/%".contains(*c))
-            .collect();
+        let s = s.trim().to_owned();
         if !s.is_empty() {
             return Ok(Some(s));
         }
@@ -275,6 +304,8 @@ pub(crate) fn test_font() -> Vec<u8> {
     for (i, v) in [-50i16, -200, 1000, 900].iter().enumerate() {
         head[36 + 2 * i..38 + 2 * i].copy_from_slice(&v.to_be_bytes());
     }
+    // Style bits: bold.
+    head[45] = 1;
     let mut hhea = vec![0u8; 36];
     hhea[4..6].copy_from_slice(&800i16.to_be_bytes());
     hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes());
@@ -320,11 +351,17 @@ pub(crate) fn test_font() -> Vec<u8> {
         .encode_utf16()
         .flat_map(u16::to_be_bytes)
         .collect();
-    for x in [0u16, 1, 18, 3, 1, 0x409, 6] {
+    // Two records sharing one string: the PostScript name (6) and the family (1).
+    for x in [0u16, 2, 30] {
         be16(&mut name, x);
     }
-    be16(&mut name, u16::try_from(ps.len()).unwrap_or(0));
-    be16(&mut name, 0);
+    for id in [6u16, 1] {
+        for x in [3u16, 1, 0x409, id] {
+            be16(&mut name, x);
+        }
+        be16(&mut name, u16::try_from(ps.len()).unwrap_or(0));
+        be16(&mut name, 0);
+    }
     name.extend_from_slice(&ps);
     let tables: [(&[u8; 4], Vec<u8>); 5] = [
         (b"cmap", cmap),
@@ -367,6 +404,9 @@ mod tests {
         assert_eq!(f.bbox, [-50, -200, 1000, 900]);
         assert_eq!((f.ascent, f.descent, f.cap_height), (800, -200, 800));
         assert_eq!(f.postscript_name, "TestSans");
+        assert_eq!(f.family, "Test Sans");
+        // Without an OS/2 table the style comes from the head style bits.
+        assert!(f.bold && !f.italic);
         assert_eq!(f.glyph('A'), 1);
         assert_eq!(f.glyph('B'), 2);
         assert_eq!(f.glyph(' '), 3);
