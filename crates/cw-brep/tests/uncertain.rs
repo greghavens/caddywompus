@@ -402,29 +402,62 @@ fn plane_intersection_disk_sizing() {
     assert!(section.faces().is_empty());
 }
 
-/// `createFaceFromPlanarWires` (UNCERTAIN item 25): the crate's current choice
-/// for the unrecorded inputs — empty input gives the empty body, a wire that
-/// is not a single closed loop, wires that are not coplanar, and a wire that
-/// crosses itself all raise 3 (`wireBodies`). Compare against Fusion for the
-/// same inputs.
+/// `createFaceFromPlanarWires` input rules: an empty list fails validation on
+/// `wireBodies`; an open chain, non-coplanar wires, a self-crossing wire and two
+/// touching wires are the kernel's code-3 refusals (no parameter named). Two nested
+/// squares make one double-sided face with the hole loop first.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn face_from_planar_wires_open_conventions() {
+fn face_from_planar_wires_input_rules() {
     use cw_brep::error::GenericErrorCode;
     use cw_geom::{Circle3D, Curve3D, Line3D};
     let mgr = TemporaryBRepManager::get();
     let line = |from: Point3, to: Point3| -> Curve3D {
         Curve3D::Line(Line3D::create(from, to).expect("a valid segment"))
     };
+    let refused = |bodies: &[cw_brep::BRepBody]| {
+        let err = mgr
+            .create_face_from_planar_wires(bodies)
+            .expect_err("the kernel refuses");
+        assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
+        assert!(!err.message().starts_with("a validation failure"));
+    };
+    let circle = |center: Point3, normal: Vector3, r: f64| {
+        mgr.create_wire_from_curves(
+            &[Curve3D::Circle(
+                Circle3D::create_by_center(center, normal, r).expect("a valid circle"),
+            )],
+            false,
+        )
+        .expect("the circle wire builds")
+        .0
+    };
+    let square = |h: f64| {
+        let c = [
+            Point3::new(-h, -h, 0.0),
+            Point3::new(h, -h, 0.0),
+            Point3::new(h, h, 0.0),
+            Point3::new(-h, h, 0.0),
+        ];
+        mgr.create_wire_from_curves(
+            &[
+                line(c[0], c[1]),
+                line(c[1], c[2]),
+                line(c[2], c[3]),
+                line(c[3], c[0]),
+            ],
+            false,
+        )
+        .expect("the square wire builds")
+        .0
+    };
 
-    // Empty input: the empty body (unrecorded).
-    let empty = mgr
+    let err = mgr
         .create_face_from_planar_wires(&[])
-        .expect("the empty input gives the empty body");
-    assert!(empty.faces().is_empty() && empty.edges().is_empty());
+        .expect_err("the empty list fails");
+    assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "a validation failure for `wireBodies`");
 
-    // An open chain (two segments sharing an endpoint, degree-one ends):
-    // rejected as a non-closed wire.
+    // An open chain.
     let chain = mgr
         .create_wire_from_curves(
             &[
@@ -433,41 +466,20 @@ fn face_from_planar_wires_open_conventions() {
             ],
             false,
         )
-        .expect("the open chain builds as a wire");
-    let err = mgr
-        .create_face_from_planar_wires(&[chain.0])
-        .expect_err("the open chain is not a closed wire");
-    assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "a validation failure for `wireBodies`");
-
-    // Non-coplanar wires: a circle in the XY plane and a circle in the XZ
-    // plane. Rejected by the coplanarity check.
-    let flat = mgr
-        .create_wire_from_curves(
-            &[Curve3D::Circle(
-                Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0)
-                    .expect("a valid circle"),
-            )],
-            false,
-        )
-        .expect("the flat circle wire builds");
-    let tilted = mgr
-        .create_wire_from_curves(
-            &[Curve3D::Circle(
-                Circle3D::create_by_center(Point3::new(5.0, 0.0, 0.0), Vector3::Y, 1.0)
-                    .expect("a valid circle"),
-            )],
-            false,
-        )
-        .expect("the tilted circle wire builds");
-    let err = mgr
-        .create_face_from_planar_wires(&[flat.0, tilted.0])
-        .expect_err("the wires are not coplanar");
-    assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "a validation failure for `wireBodies`");
-
-    // A closed wire that crosses itself (the bowtie (0,0)-(2,0)-(0,2)-(2,2)-
-    // (0,0), crossing at (1,1)): rejected.
+        .expect("the open chain builds as a wire")
+        .0;
+    refused(&[chain]);
+    // A circle in the XY plane and one in the XZ plane.
+    refused(&[
+        circle(Point3::ORIGIN, Vector3::Z, 1.0),
+        circle(Point3::new(5.0, 0.0, 0.0), Vector3::Y, 1.0),
+    ]);
+    // Parallel planes 1e-5 apart are not coplanar either.
+    refused(&[
+        circle(Point3::ORIGIN, Vector3::Z, 3.0),
+        circle(Point3::new(0.0, 0.0, 1e-5), Vector3::Z, 1.0),
+    ]);
+    // The bowtie (0,0)-(2,0)-(0,2)-(2,2)-(0,0), crossing at (1,1).
     let bowtie = mgr
         .create_wire_from_curves(
             &[
@@ -478,12 +490,35 @@ fn face_from_planar_wires_open_conventions() {
             ],
             true,
         )
-        .expect("the self-crossing loop builds with self-intersections allowed");
-    let err = mgr
-        .create_face_from_planar_wires(&[bowtie.0])
-        .expect_err("the self-crossing wire is rejected");
-    assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "a validation failure for `wireBodies`");
+        .expect("the self-crossing loop builds with self-intersections allowed")
+        .0;
+    refused(&[bowtie]);
+    // Two unit circles with centres 2 apart touch at one point.
+    refused(&[
+        circle(Point3::ORIGIN, Vector3::Z, 1.0),
+        circle(Point3::new(2.0, 0.0, 0.0), Vector3::Z, 1.0),
+    ]);
+
+    // Nested squares: one face, the hole loop first, double-sided, on the first
+    // wire's plane.
+    let sheet = mgr
+        .create_face_from_planar_wires(&[square(2.0), square(1.0)])
+        .expect("the nested squares make the sheet");
+    assert_eq!(sheet.faces().len(), 1);
+    let face_id = sheet.faces()[0];
+    assert!(sheet.is_double_sided(face_id));
+    let face = sheet.face(face_id).expect("the face resolves");
+    assert_eq!(face.loops.len(), 2);
+    let topo = sheet.topology();
+    let first_loop = topo.loop_(face.loops[0]).expect("the hole loop");
+    let first_edge = topo
+        .edge(topo.coedge(first_loop.coedges[0]).expect("co-edge").edge)
+        .expect("edge");
+    let p = topo.vertex(first_edge.start).expect("vertex").point;
+    assert!(p.x.abs() <= 1.0 + 1e-12 && p.y.abs() <= 1.0 + 1e-12);
+    let bb = sheet.bounding_box();
+    assert_eq!(bb.min, Point3::new(-2.0, -2.0, 0.0));
+    assert_eq!(bb.max, Point3::new(2.0, 2.0, 0.0));
 }
 
 /// Silhouette kernel tolerance and order (§8 `createSilhouetteCurves`, item 11):
