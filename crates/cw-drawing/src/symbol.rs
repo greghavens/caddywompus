@@ -920,7 +920,12 @@ impl Drawing {
                         let offset = EDGE_BRACKET_RATIO * th;
                         let mut x = at.x + w + 2.0 * offset;
                         let (lo, hi) = (at.y - 0.5 * th, at.y + 2.5 * th);
-                        out.push(bracket(Point2::new(x, lo), Point2::new(x, hi), true, &stroke));
+                        out.push(bracket(
+                            Point2::new(x, lo),
+                            Point2::new(x, hi),
+                            true,
+                            &stroke,
+                        ));
                         x += offset;
                         if listed.is_empty() {
                             // One plain basic frame without values.
@@ -929,17 +934,38 @@ impl Drawing {
                                 lower: "",
                                 all_around: false,
                             };
-                            x += plain.draw(&mut out, Point2::new(x, at.y), p, &stroke, color, th, &width);
+                            x += plain.draw(
+                                &mut out,
+                                Point2::new(x, at.y),
+                                p,
+                                &stroke,
+                                color,
+                                th,
+                                &width,
+                            );
                         } else {
                             for (i, e) in listed.iter().enumerate() {
                                 if i > 0 {
                                     x += EDGE_LIST_SPACING * th;
                                 }
-                                x += e.draw(&mut out, Point2::new(x, at.y), p, &stroke, color, th, &width);
+                                x += e.draw(
+                                    &mut out,
+                                    Point2::new(x, at.y),
+                                    p,
+                                    &stroke,
+                                    color,
+                                    th,
+                                    &width,
+                                );
                             }
                         }
                         x += offset;
-                        out.push(bracket(Point2::new(x, lo), Point2::new(x, hi), false, &stroke));
+                        out.push(bracket(
+                            Point2::new(x, lo),
+                            Point2::new(x, hi),
+                            false,
+                            &stroke,
+                        ));
                     }
                 }
                 SymbolKind::FeatureControlFrame {
@@ -1182,7 +1208,14 @@ impl EdgeBody<'_> {
             ));
         }
         if !self.lower.is_empty() {
-            out.push(p.text(pos, th, 0.0, self.lower.to_string(), color, TextAnchor::Left));
+            out.push(p.text(
+                pos,
+                th,
+                0.0,
+                self.lower.to_string(),
+                color,
+                TextAnchor::Left,
+            ));
         }
         let texts = width(self.upper).max(width(self.lower));
         (2.0 * th).max(0.5 * th + texts)
