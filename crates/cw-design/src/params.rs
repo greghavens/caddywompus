@@ -247,7 +247,9 @@ impl ParamStore {
         Ok(())
     }
 
-    /// Applies a batch of edits all-or-nothing (an empty batch only recomputes).
+    /// Applies a batch of edits all-or-nothing (an empty batch only recomputes). An edited
+    /// parameter that does not evaluate (a non-finite result included) fails the batch; a
+    /// dependent that no longer evaluates keeps its last value.
     pub fn modify(&mut self, edits: &[(u64, ParamEdit)]) -> Result<(), ParameterError> {
         let mut batch = Vec::with_capacity(edits.len());
         for (index, edit) in edits {
@@ -261,7 +263,7 @@ impl ParamStore {
                 },
             ));
         }
-        self.table.modify(&batch)
+        self.table.modify_keeping_failed_dependents(&batch)
     }
 
     /// Re-evaluates every parameter in evaluation order (the parameter step of a
