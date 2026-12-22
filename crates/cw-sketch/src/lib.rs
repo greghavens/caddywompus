@@ -16,6 +16,7 @@ pub mod dimensions;
 pub mod entity;
 pub mod error;
 pub mod helpers;
+pub mod lists;
 pub mod offsets;
 pub mod patterns;
 pub mod profiles;
@@ -43,6 +44,10 @@ pub use entity::{
     SketchPoint, SketchText, TextKind, TextPlane,
 };
 pub use error::{SketchError, SketchErrorCode};
+pub use lists::{
+    GeometricConstraintList, ObjectList, SketchDimensionList, SketchEntityList, SketchLineList,
+    SketchPointList,
+};
 pub use offsets::{OffsetConstraint, OffsetConstraintInput};
 pub use patterns::{
     PatternDistanceType, RectangularPatternConstraint, RectangularPatternConstraintInput,
