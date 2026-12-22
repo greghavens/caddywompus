@@ -59,11 +59,19 @@ fn bad(what: &str) -> AppError {
 }
 
 fn in_set(v: i32, set: &[i32], what: &str) -> AppResult<()> {
-    if set.contains(&v) { Ok(()) } else { Err(bad(what)) }
+    if set.contains(&v) {
+        Ok(())
+    } else {
+        Err(bad(what))
+    }
 }
 
 fn in_range(v: i32, lo: i32, hi: i32, what: &str) -> AppResult<()> {
-    if (lo..=hi).contains(&v) { Ok(()) } else { Err(bad(what)) }
+    if (lo..=hi).contains(&v) {
+        Ok(())
+    } else {
+        Err(bad(what))
+    }
 }
 
 /// The `UserLanguages` value of the desktop's language (`LC_ALL`, `LC_MESSAGES`, `LANG`),
@@ -241,32 +249,87 @@ macro_rules! enum_member {
 }
 
 impl GeneralPreferences {
-    enum_member!(user_language, set_user_language, user_language,
-        |v| in_range(v, 0, 14, "userLanguage"), "userLanguage");
-    enum_member!(default_modeling_orientation, set_default_modeling_orientation,
-        default_modeling_orientation, |v| in_range(v, 0, 1, "defaultModelingOrientation"),
-        "defaultModelingOrientation");
-    enum_member!(default_orbit, set_default_orbit, default_orbit,
-        |v| in_range(v, 0, 1, "defaultOrbit"), "defaultOrbit");
-    enum_member!(pan_zoom_orbit_shortcuts, set_pan_zoom_orbit_shortcuts, pan_zoom_orbit_shortcuts,
-        |v| in_range(v, 0, 5, "panZoomOrbitShortcuts"), "panZoomOrbitShortcuts");
-    enum_member!(user_interface_theme, set_user_interface_theme, user_interface_theme,
-        |v| in_range(v, 0, 4, "userInterfaceTheme"), "userInterfaceTheme");
-    enum_member!(startup_experience, set_startup_experience, startup_experience,
-        |v| in_range(v, 0, 1, "startupExperience"), "startupExperience");
-    enum_member!(areas_of_interest, set_areas_of_interest, areas_of_interest,
-        |v| if v != 0 && v & !(2 | 4 | 16) == 0 { Ok(()) } else { Err(bad("areasOfInterest")) },
-        "areasOfInterest");
-    enum_member!(default_design_type, set_default_design_type, default_design_type,
-        |v| in_range(v, 0, 4, "defaultDesignType"), "defaultDesignType");
-    enum_member!(selection_bar_hide_behavior, set_selection_bar_hide_behavior,
-        selection_bar_hide_behavior, |v| in_range(v, 0, 1, "selectionBarHideBehavior"),
-        "selectionBarHideBehavior");
-    enum_member!(view_cube_size, set_view_cube_size, view_cube_size,
-        |v| in_range(v, 0, 4, "viewCubeSize"), "viewCubeSize");
-    enum_member!(automate_versioning_time_interval, set_automate_versioning_time_interval,
-        versioning_interval, |v| in_range(v, 15, 120, "automateVersioningTimeInterval"),
-        "automateVersioningTimeInterval");
+    enum_member!(
+        user_language,
+        set_user_language,
+        user_language,
+        |v| in_range(v, 0, 14, "userLanguage"),
+        "userLanguage"
+    );
+    enum_member!(
+        default_modeling_orientation,
+        set_default_modeling_orientation,
+        default_modeling_orientation,
+        |v| in_range(v, 0, 1, "defaultModelingOrientation"),
+        "defaultModelingOrientation"
+    );
+    enum_member!(
+        default_orbit,
+        set_default_orbit,
+        default_orbit,
+        |v| in_range(v, 0, 1, "defaultOrbit"),
+        "defaultOrbit"
+    );
+    enum_member!(
+        pan_zoom_orbit_shortcuts,
+        set_pan_zoom_orbit_shortcuts,
+        pan_zoom_orbit_shortcuts,
+        |v| in_range(v, 0, 5, "panZoomOrbitShortcuts"),
+        "panZoomOrbitShortcuts"
+    );
+    enum_member!(
+        user_interface_theme,
+        set_user_interface_theme,
+        user_interface_theme,
+        |v| in_range(v, 0, 4, "userInterfaceTheme"),
+        "userInterfaceTheme"
+    );
+    enum_member!(
+        startup_experience,
+        set_startup_experience,
+        startup_experience,
+        |v| in_range(v, 0, 1, "startupExperience"),
+        "startupExperience"
+    );
+    enum_member!(
+        areas_of_interest,
+        set_areas_of_interest,
+        areas_of_interest,
+        |v| if v != 0 && v & !(2 | 4 | 16) == 0 {
+            Ok(())
+        } else {
+            Err(bad("areasOfInterest"))
+        },
+        "areasOfInterest"
+    );
+    enum_member!(
+        default_design_type,
+        set_default_design_type,
+        default_design_type,
+        |v| in_range(v, 0, 4, "defaultDesignType"),
+        "defaultDesignType"
+    );
+    enum_member!(
+        selection_bar_hide_behavior,
+        set_selection_bar_hide_behavior,
+        selection_bar_hide_behavior,
+        |v| in_range(v, 0, 1, "selectionBarHideBehavior"),
+        "selectionBarHideBehavior"
+    );
+    enum_member!(
+        view_cube_size,
+        set_view_cube_size,
+        view_cube_size,
+        |v| in_range(v, 0, 4, "viewCubeSize"),
+        "viewCubeSize"
+    );
+    enum_member!(
+        automate_versioning_time_interval,
+        set_automate_versioning_time_interval,
+        versioning_interval,
+        |v| in_range(v, 15, 120, "automateVersioningTimeInterval"),
+        "automateVersioningTimeInterval"
+    );
 
     /// `activeUserInterfaceTheme`: the stored theme, with "follow the desktop" (4) resolved
     /// each time it is read to dark blue (2) on a dark desktop and light gray (1) otherwise.
@@ -339,7 +402,10 @@ impl GeneralPreferences {
 
     /// `automaticRecoveryBackupInterval`: the stored minutes, truncated.
     #[must_use]
-    #[expect(clippy::cast_possible_truncation, reason = "the stored value is 5..=120")]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the stored value is 5..=120"
+    )]
     pub const fn automatic_recovery_backup_interval(&self) -> i32 {
         self.recovery_interval as i32
     }
@@ -536,9 +602,11 @@ impl GraphicsPreferences {
     /// Code 3 when the setting in effect has no API value.
     pub fn degraded_selection_display_style(&self) -> AppResult<i32> {
         api(|| {
-            self.settings().degraded_selection_display_style.ok_or_else(|| {
-                AppError::bad_call("the degraded selection display style has no API value")
-            })
+            self.settings()
+                .degraded_selection_display_style
+                .ok_or_else(|| {
+                    AppError::bad_call("the degraded selection display style has no API value")
+                })
         })
     }
 
@@ -553,7 +621,9 @@ impl GraphicsPreferences {
     ) -> AppResult<bool> {
         api(|| {
             if self.preset != GraphicsPreset::Custom {
-                return Err(AppError::bad_call("graphics settings change only under the Custom preset"));
+                return Err(AppError::bad_call(
+                    "graphics settings change only under the Custom preset",
+                ));
             }
             let mut next = self.custom;
             change(&mut next);
@@ -570,7 +640,10 @@ impl GraphicsPreferences {
     /// # Errors
     /// Code 3 outside Custom or outside 0..=100.
     pub fn set_hidden_edge_dimming(&mut self, percent: i32) -> AppResult<bool> {
-        self.update(|s| s.hidden_edge_dimming = percent, |s| (0..=100).contains(&s.hidden_edge_dimming))
+        self.update(
+            |s| s.hidden_edge_dimming = percent,
+            |s| (0..=100).contains(&s.hidden_edge_dimming),
+        )
     }
 
     /// `selectionDisplayStyle` setter.
@@ -578,7 +651,10 @@ impl GraphicsPreferences {
     /// # Errors
     /// Code 3 outside Custom or for a value other than 0 and 1.
     pub fn set_selection_display_style(&mut self, value: i32) -> AppResult<bool> {
-        self.update(|s| s.selection_display_style = Some(value), |_| (0..=1).contains(&value))
+        self.update(
+            |s| s.selection_display_style = Some(value),
+            |_| (0..=1).contains(&value),
+        )
     }
 
     /// `degradedSelectionDisplayStyle` setter.
@@ -597,7 +673,10 @@ impl GraphicsPreferences {
     /// # Errors
     /// Code 3 outside Custom or for a value other than 0 and 1.
     pub fn set_transparency_effects(&mut self, value: i32) -> AppResult<bool> {
-        self.update(|s| s.transparency_effects = value, |_| (0..=1).contains(&value))
+        self.update(
+            |s| s.transparency_effects = value,
+            |_| (0..=1).contains(&value),
+        )
     }
 
     /// `isDynamic` setter.
@@ -681,23 +760,55 @@ impl Default for UnitAndValuePreferences {
 }
 
 impl UnitAndValuePreferences {
-    enum_member!(general_precision, set_general_precision, general_precision,
-        |v| in_range(v, 0, 9, "generalPrecision"), "generalPrecision");
-    enum_member!(angular_precision, set_angular_precision, angular_precision,
-        |v| in_range(v, 0, 9, "angularPrecision"), "angularPrecision");
-    enum_member!(scientific_notation_precision, set_scientific_notation_precision,
-        scientific_notation_precision, |v| in_range(v, 0, 9, "scientificNotationPrecision"),
-        "scientificNotationPrecision");
-    enum_member!(minimum_precision_when_hiding_zeros, set_minimum_precision_when_hiding_zeros,
+    enum_member!(
+        general_precision,
+        set_general_precision,
+        general_precision,
+        |v| in_range(v, 0, 9, "generalPrecision"),
+        "generalPrecision"
+    );
+    enum_member!(
+        angular_precision,
+        set_angular_precision,
+        angular_precision,
+        |v| in_range(v, 0, 9, "angularPrecision"),
+        "angularPrecision"
+    );
+    enum_member!(
+        scientific_notation_precision,
+        set_scientific_notation_precision,
+        scientific_notation_precision,
+        |v| in_range(v, 0, 9, "scientificNotationPrecision"),
+        "scientificNotationPrecision"
+    );
+    enum_member!(
         minimum_precision_when_hiding_zeros,
-        |v| in_range(v, 0, 9, "minimumPrecisionWhenHidingZeros"), "minimumPrecisionWhenHidingZeros");
-    enum_member!(foot_and_inch_display_format, set_foot_and_inch_display_format,
-        foot_and_inch_display_format, |v| in_range(v, 0, 2, "footAndInchDisplayFormat"),
-        "footAndInchDisplayFormat");
-    enum_member!(degree_display_format, set_degree_display_format, degree_display_format,
-        |v| in_range(v, 0, 1, "degreeDisplayFormat"), "degreeDisplayFormat");
-    enum_member!(material_display_unit, set_material_display_unit, material_display_unit,
-        |v| in_range(v, 0, 7, "materialDisplayUnit"), "materialDisplayUnit");
+        set_minimum_precision_when_hiding_zeros,
+        minimum_precision_when_hiding_zeros,
+        |v| in_range(v, 0, 9, "minimumPrecisionWhenHidingZeros"),
+        "minimumPrecisionWhenHidingZeros"
+    );
+    enum_member!(
+        foot_and_inch_display_format,
+        set_foot_and_inch_display_format,
+        foot_and_inch_display_format,
+        |v| in_range(v, 0, 2, "footAndInchDisplayFormat"),
+        "footAndInchDisplayFormat"
+    );
+    enum_member!(
+        degree_display_format,
+        set_degree_display_format,
+        degree_display_format,
+        |v| in_range(v, 0, 1, "degreeDisplayFormat"),
+        "degreeDisplayFormat"
+    );
+    enum_member!(
+        material_display_unit,
+        set_material_display_unit,
+        material_display_unit,
+        |v| in_range(v, 0, 7, "materialDisplayUnit"),
+        "materialDisplayUnit"
+    );
 }
 
 /// `APIPreferences`.
@@ -724,12 +835,31 @@ impl Default for ApiPreferences {
 }
 
 impl ApiPreferences {
-    enum_member!(default_script_language, set_default_script_language, default_script_language,
-        |v| in_set(v, &[0, 1, 2, 3], "defaultScriptLanguage"), "defaultScriptLanguage");
-    enum_member!(default_add_in_language, set_default_add_in_language, default_add_in_language,
-        |v| in_set(v, &[0, 1, 2, 3], "defaultAddInLanguage"), "defaultAddInLanguage");
-    enum_member!(debugging_port, set_debugging_port, debugging_port,
-        |v| if v >= 0 { Ok(()) } else { Err(bad("debuggingPort")) }, "debuggingPort");
+    enum_member!(
+        default_script_language,
+        set_default_script_language,
+        default_script_language,
+        |v| in_set(v, &[0, 1, 2, 3], "defaultScriptLanguage"),
+        "defaultScriptLanguage"
+    );
+    enum_member!(
+        default_add_in_language,
+        set_default_add_in_language,
+        default_add_in_language,
+        |v| in_set(v, &[0, 1, 2, 3], "defaultAddInLanguage"),
+        "defaultAddInLanguage"
+    );
+    enum_member!(
+        debugging_port,
+        set_debugging_port,
+        debugging_port,
+        |v| if v >= 0 {
+            Ok(())
+        } else {
+            Err(bad("debuggingPort"))
+        },
+        "debuggingPort"
+    );
 
     /// `defaultPathForScriptsAndAddIns`: scripts live in its `Scripts` folder and add-ins in
     /// its `AddIns` folder.
@@ -805,11 +935,20 @@ impl Default for CompatibilityPreferences {
 }
 
 impl CompatibilityPreferences {
-    enum_member!(qt_rendering_interface, set_qt_rendering_interface, qt_rendering_interface,
-        |v| in_set(v, &[1, 2, 4], "qtRenderingInterface"), "qtRenderingInterface");
-    enum_member!(chromium_graphics_backend, set_chromium_graphics_backend,
-        chromium_graphics_backend, |v| in_set(v, &[0, 1, 2, 5, 6, 7, 8], "chromiumGraphicsBackend"),
-        "chromiumGraphicsBackend");
+    enum_member!(
+        qt_rendering_interface,
+        set_qt_rendering_interface,
+        qt_rendering_interface,
+        |v| in_set(v, &[1, 2, 4], "qtRenderingInterface"),
+        "qtRenderingInterface"
+    );
+    enum_member!(
+        chromium_graphics_backend,
+        set_chromium_graphics_backend,
+        chromium_graphics_backend,
+        |v| in_set(v, &[0, 1, 2, 5, 6, 7, 8], "chromiumGraphicsBackend"),
+        "chromiumGraphicsBackend"
+    );
 
     /// `isLogHTTPRequestAndResponseBodies`: the stored option counts only together with the
     /// extra HTTP logging switch, which this application does not have, so it reads false.
@@ -826,7 +965,11 @@ impl CompatibilityPreferences {
 
     /// `recoverSaveScanFrequency`, seconds: the stored 32-bit value sign-extended.
     #[must_use]
-    #[expect(clippy::cast_possible_wrap, clippy::cast_sign_loss, reason = "reads back sign-extended")]
+    #[expect(
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        reason = "reads back sign-extended"
+    )]
     pub const fn recover_save_scan_frequency(&self) -> u64 {
         self.recover_save_scan_frequency as i32 as i64 as u64
     }
@@ -861,8 +1004,13 @@ pub struct NetworkPreferences {
 }
 
 impl NetworkPreferences {
-    enum_member!(network_proxy_setting, set_network_proxy_setting, proxy_setting,
-        |v| in_range(v, 0, 3, "networkProxySetting"), "networkProxySetting");
+    enum_member!(
+        network_proxy_setting,
+        set_network_proxy_setting,
+        proxy_setting,
+        |v| in_range(v, 0, 3, "networkProxySetting"),
+        "networkProxySetting"
+    );
 
     /// `proxyHost`: empty.
     #[must_use]
@@ -918,7 +1066,9 @@ impl ProductUsageData {
     pub fn set_learning_panel_context_enabled(self, on: bool) -> AppResult<bool> {
         api(|| {
             if on {
-                Err(AppError::bad_call("the learning panel context cannot be enabled"))
+                Err(AppError::bad_call(
+                    "the learning panel context cannot be enabled",
+                ))
             } else {
                 Ok(true)
             }
@@ -1111,17 +1261,23 @@ impl Preferences {
         }
         let gp = &mut p.general;
         set_i!(g, "userLanguage", |v| gp.set_user_language(v));
-        set_i!(g, "defaultModelingOrientation", |v| gp.set_default_modeling_orientation(v));
+        set_i!(g, "defaultModelingOrientation", |v| gp
+            .set_default_modeling_orientation(v));
         set_i!(g, "defaultOrbit", |v| gp.set_default_orbit(v));
-        set_i!(g, "panZoomOrbitShortcuts", |v| gp.set_pan_zoom_orbit_shortcuts(v));
+        set_i!(g, "panZoomOrbitShortcuts", |v| gp
+            .set_pan_zoom_orbit_shortcuts(v));
         set_i!(g, "userInterfaceTheme", |v| gp.set_user_interface_theme(v));
         set_i!(g, "startupExperience", |v| gp.set_startup_experience(v));
         set_i!(g, "areasOfInterest", |v| gp.set_areas_of_interest(v));
         set_i!(g, "defaultDesignType", |v| gp.set_default_design_type(v));
-        set_i!(g, "selectionBarHideBehavior", |v| gp.set_selection_bar_hide_behavior(v));
+        set_i!(g, "selectionBarHideBehavior", |v| gp
+            .set_selection_bar_hide_behavior(v));
         set_i!(g, "viewCubeSize", |v| gp.set_view_cube_size(v));
-        set_i!(g, "automateVersioningTimeInterval", |v| gp.set_automate_versioning_time_interval(v));
-        if let Some(v) = g.get("automaticRecoveryBackupInterval").and_then(Value::as_f64)
+        set_i!(g, "automateVersioningTimeInterval", |v| gp
+            .set_automate_versioning_time_interval(v));
+        if let Some(v) = g
+            .get("automaticRecoveryBackupInterval")
+            .and_then(Value::as_f64)
             && (5.0..=120.0).contains(&v)
         {
             gp.recovery_interval = v;
@@ -1129,27 +1285,72 @@ impl Preferences {
         if let Some(v) = g.get("offlineCachePeriod").and_then(Value::as_f64) {
             let _ = gp.set_offline_cache_period(v);
         }
-        set_b!(g, "isCreateNewShortcutsWhenUpdatingFusionEnabled", gp.create_new_shortcuts_when_updating);
-        set_b!(g, "areAutodesk360NotificationsShown", gp.are_notifications_shown);
-        set_b!(g, "isWindowsTouchpadUsedForGestures", gp.is_touchpad_used_for_gestures);
-        set_b!(g, "isAutomaticSaveOnCloseEnabled", gp.is_automatic_save_on_close_enabled);
-        set_b!(g, "isAutomaticVersioningEnabled", gp.is_automatic_versioning_enabled);
-        set_b!(g, "isShowRecoverDocumentsOnStartup", gp.is_show_recover_documents_on_startup);
+        set_b!(
+            g,
+            "isCreateNewShortcutsWhenUpdatingFusionEnabled",
+            gp.create_new_shortcuts_when_updating
+        );
+        set_b!(
+            g,
+            "areAutodesk360NotificationsShown",
+            gp.are_notifications_shown
+        );
+        set_b!(
+            g,
+            "isWindowsTouchpadUsedForGestures",
+            gp.is_touchpad_used_for_gestures
+        );
+        set_b!(
+            g,
+            "isAutomaticSaveOnCloseEnabled",
+            gp.is_automatic_save_on_close_enabled
+        );
+        set_b!(
+            g,
+            "isAutomaticVersioningEnabled",
+            gp.is_automatic_versioning_enabled
+        );
+        set_b!(
+            g,
+            "isShowRecoverDocumentsOnStartup",
+            gp.is_show_recover_documents_on_startup
+        );
         set_b!(g, "isHangDetectionEnabled", gp.is_hang_detection_enabled);
         set_b!(g, "areTooltipsShown", gp.are_tooltips_shown);
         set_b!(g, "isCommandPromptShown", gp.is_command_prompt_shown);
         set_b!(g, "areTipsAndTricksShown", gp.are_tips_and_tricks_shown);
-        set_b!(g, "areInCommandErrorsAndWarningsShown", gp.are_in_command_errors_and_warnings_shown);
-        set_b!(g, "isGestureBasedViewNavigationUsed", gp.is_gesture_based_view_navigation_used);
+        set_b!(
+            g,
+            "areInCommandErrorsAndWarningsShown",
+            gp.are_in_command_errors_and_warnings_shown
+        );
+        set_b!(
+            g,
+            "isGestureBasedViewNavigationUsed",
+            gp.is_gesture_based_view_navigation_used
+        );
         set_b!(g, "isZoomDirectionReversed", gp.is_zoom_direction_reversed);
         set_b!(g, "isCameraPivotEnabled", gp.is_camera_pivot_enabled);
         set_b!(g, "isDefaultMeasureShown", gp.is_default_measure_shown);
-        set_b!(g, "isNewDocumentTabCreatesDefaultDesign", gp.is_new_document_tab_creates_default_design);
-        set_b!(g, "isSpacebarRepeatsLastCommandEnabled", gp.is_spacebar_repeats_last_command_enabled);
+        set_b!(
+            g,
+            "isNewDocumentTabCreatesDefaultDesign",
+            gp.is_new_document_tab_creates_default_design
+        );
+        set_b!(
+            g,
+            "isSpacebarRepeatsLastCommandEnabled",
+            gp.is_spacebar_repeats_last_command_enabled
+        );
 
         let gr = section("graphics");
         let c = &mut p.graphics.custom;
-        let style = |key: &str| gr.get(key).and_then(Value::as_i64).and_then(|v| i32::try_from(v).ok()).filter(|v| (0..=1).contains(v));
+        let style = |key: &str| {
+            gr.get(key)
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+                .filter(|v| (0..=1).contains(v))
+        };
         if gr.contains_key("selectionDisplayStyle") {
             c.selection_display_style = style("selectionDisplayStyle");
         }
@@ -1167,8 +1368,16 @@ impl Preferences {
             c.hidden_edge_dimming = v;
         }
         set_b!(gr, "isWoodBumpEnabled", c.is_wood_bump_enabled);
-        set_b!(gr, "isAnimateViewTransitions", c.is_animate_view_transitions);
-        set_b!(gr, "isHighResolutionCanvasGraphicsEnabled", c.is_high_resolution_canvas_graphics_enabled);
+        set_b!(
+            gr,
+            "isAnimateViewTransitions",
+            c.is_animate_view_transitions
+        );
+        set_b!(
+            gr,
+            "isHighResolutionCanvasGraphicsEnabled",
+            c.is_high_resolution_canvas_graphics_enabled
+        );
         if let Some(v) = get_i32(gr, "isSurfaceNormalDisplayDisabled") {
             c.is_surface_normal_display_disabled = v;
         }
@@ -1194,15 +1403,32 @@ impl Preferences {
         let up = &mut p.units;
         set_i!(u, "generalPrecision", |v| up.set_general_precision(v));
         set_i!(u, "angularPrecision", |v| up.set_angular_precision(v));
-        set_i!(u, "scientificNotationPrecision", |v| up.set_scientific_notation_precision(v));
-        set_i!(u, "minimumPrecisionWhenHidingZeros", |v| up.set_minimum_precision_when_hiding_zeros(v));
-        set_i!(u, "footAndInchDisplayFormat", |v| up.set_foot_and_inch_display_format(v));
-        set_i!(u, "degreeDisplayFormat", |v| up.set_degree_display_format(v));
-        set_i!(u, "materialDisplayUnit", |v| up.set_material_display_unit(v));
+        set_i!(u, "scientificNotationPrecision", |v| up
+            .set_scientific_notation_precision(v));
+        set_i!(u, "minimumPrecisionWhenHidingZeros", |v| up
+            .set_minimum_precision_when_hiding_zeros(v));
+        set_i!(u, "footAndInchDisplayFormat", |v| up
+            .set_foot_and_inch_display_format(v));
+        set_i!(u, "degreeDisplayFormat", |v| up
+            .set_degree_display_format(v));
+        set_i!(u, "materialDisplayUnit", |v| up
+            .set_material_display_unit(v));
         set_b!(u, "isPeriodDecimalPoint", up.is_period_decimal_point);
-        set_b!(u, "areAbbreviationsForUnitDisplayed", up.are_abbreviations_for_unit_displayed);
-        set_b!(u, "areSymbolsForUnitDisplayed", up.are_symbols_for_unit_displayed);
-        set_b!(u, "isScientificNotationUsed", up.is_scientific_notation_used);
+        set_b!(
+            u,
+            "areAbbreviationsForUnitDisplayed",
+            up.are_abbreviations_for_unit_displayed
+        );
+        set_b!(
+            u,
+            "areSymbolsForUnitDisplayed",
+            up.are_symbols_for_unit_displayed
+        );
+        set_b!(
+            u,
+            "isScientificNotationUsed",
+            up.is_scientific_notation_used
+        );
         if let Some(v) = get_i32(u, "useScientficNotationAbove") {
             up.use_scientific_notation_above = v;
         }
@@ -1213,10 +1439,15 @@ impl Preferences {
 
         let a = section("api");
         let ap = &mut p.api;
-        set_i!(a, "defaultScriptLanguage", |v| ap.set_default_script_language(v));
-        set_i!(a, "defaultAddInLanguage", |v| ap.set_default_add_in_language(v));
+        set_i!(a, "defaultScriptLanguage", |v| ap
+            .set_default_script_language(v));
+        set_i!(a, "defaultAddInLanguage", |v| ap
+            .set_default_add_in_language(v));
         set_i!(a, "debuggingPort", |v| ap.set_debugging_port(v));
-        if let Some(path) = a.get("defaultPathForScriptsAndAddIns").and_then(Value::as_str) {
+        if let Some(path) = a
+            .get("defaultPathForScriptsAndAddIns")
+            .and_then(Value::as_str)
+        {
             ap.default_path = Some(PathBuf::from(path));
         }
         set_b!(a, "isDeveloperToolsEnabled", ap.is_developer_tools_enabled);
@@ -1230,19 +1461,54 @@ impl Preferences {
             cp.recover_save_scan_frequency = v;
         }
         set_b!(c, "isHighDPIScaling", cp.is_high_dpi_scaling);
-        set_b!(c, "isEventPerformanceLogged", cp.is_event_performance_logged);
-        set_b!(c, "isCacheGraphicsOnDocumentSave", cp.is_cache_graphics_on_document_save);
-        set_b!(c, "isUseLatestSpaceMouseDriver", cp.is_use_latest_space_mouse_driver);
-        set_i!(c, "qtRenderingInterface", |v| cp.set_qt_rendering_interface(v));
-        set_i!(c, "chromiumGraphicsBackend", |v| cp.set_chromium_graphics_backend(v));
-        set_b!(c, "isAcceleratedDataTransfer", cp.is_accelerated_data_transfer);
-        set_b!(c, "isCompatibleLegacyDataTransfer", cp.is_compatible_legacy_data_transfer);
-        set_b!(c, "isOverrideChromiumGPUWorkarounds", cp.is_override_gpu_workarounds);
+        set_b!(
+            c,
+            "isEventPerformanceLogged",
+            cp.is_event_performance_logged
+        );
+        set_b!(
+            c,
+            "isCacheGraphicsOnDocumentSave",
+            cp.is_cache_graphics_on_document_save
+        );
+        set_b!(
+            c,
+            "isUseLatestSpaceMouseDriver",
+            cp.is_use_latest_space_mouse_driver
+        );
+        set_i!(c, "qtRenderingInterface", |v| cp
+            .set_qt_rendering_interface(v));
+        set_i!(c, "chromiumGraphicsBackend", |v| cp
+            .set_chromium_graphics_backend(v));
+        set_b!(
+            c,
+            "isAcceleratedDataTransfer",
+            cp.is_accelerated_data_transfer
+        );
+        set_b!(
+            c,
+            "isCompatibleLegacyDataTransfer",
+            cp.is_compatible_legacy_data_transfer
+        );
+        set_b!(
+            c,
+            "isOverrideChromiumGPUWorkarounds",
+            cp.is_override_gpu_workarounds
+        );
         set_b!(c, "isLogHTTPRequestAndResponseBodies", cp.log_http_bodies);
-        set_b!(c, "isWindowParentingForPalettesEnforced", cp.is_window_parenting_for_palettes_enforced);
+        set_b!(
+            c,
+            "isWindowParentingForPalettesEnforced",
+            cp.is_window_parenting_for_palettes_enforced
+        );
         let np = &mut p.network;
-        set_i!(section("network"), "networkProxySetting", |v| np.set_network_proxy_setting(v));
-        set_b!(section("grid"), "isLayoutGridLockEnabled", p.is_layout_grid_lock_enabled);
+        set_i!(section("network"), "networkProxySetting", |v| np
+            .set_network_proxy_setting(v));
+        set_b!(
+            section("grid"),
+            "isLayoutGridLockEnabled",
+            p.is_layout_grid_lock_enabled
+        );
         p
     }
 
@@ -1355,11 +1621,17 @@ mod tests {
         assert_eq!(a.default_add_in_language(), 0);
         assert_eq!(a.debugging_port(), 9000);
         if let Some(d) = data_dir() {
-            assert_eq!(a.default_path_for_scripts_and_add_ins().unwrap(), d.join("API"));
+            assert_eq!(
+                a.default_path_for_scripts_and_add_ins().unwrap(),
+                d.join("API")
+            );
         }
         a.default_path = None;
         assert!(a.default_path_for_scripts_and_add_ins().is_err());
-        assert!(a.set_default_path_for_scripts_and_add_ins(Path::new("no/such/dir")).is_err());
+        assert!(
+            a.set_default_path_for_scripts_and_add_ins(Path::new("no/such/dir"))
+                .is_err()
+        );
         let dir = std::env::temp_dir();
         assert!(a.set_default_path_for_scripts_and_add_ins(&dir).unwrap());
         assert_eq!(a.default_path_for_scripts_and_add_ins().unwrap(), dir);
@@ -1389,7 +1661,10 @@ mod tests {
         assert!(!c.is_log_http_request_and_response_bodies());
         assert!(c.is_accelerated_data_transfer && c.is_compatible_legacy_data_transfer);
         let mut n = NetworkPreferences::default();
-        assert_eq!((n.network_proxy_setting(), n.proxy_host(), n.proxy_port()), (0, "", -1));
+        assert_eq!(
+            (n.network_proxy_setting(), n.proxy_host(), n.proxy_port()),
+            (0, "", -1)
+        );
         assert!(n.set_proxy_host("proxy").is_err());
         assert!(n.set_proxy_port(8080).is_err());
         assert!(n.set_network_proxy_setting(4).is_err());
@@ -1425,10 +1700,27 @@ mod tests {
         assert!(g2.set_user_interface_theme(3).unwrap());
         assert_eq!(g2.active_user_interface_theme(false), 3);
         let u = &p.units;
-        assert_eq!((u.general_precision(), u.angular_precision(), u.scientific_notation_precision()), (3, 1, 3));
+        assert_eq!(
+            (
+                u.general_precision(),
+                u.angular_precision(),
+                u.scientific_notation_precision()
+            ),
+            (3, 1, 3)
+        );
         assert_eq!(u.minimum_precision_when_hiding_zeros(), 2);
-        assert!(u.is_scientific_notation_used && u.are_trailing_zeros_hidden && !u.are_symbols_for_unit_displayed);
-        assert_eq!((u.use_scientific_notation_above, u.use_scientific_notation_below), (5, 4));
+        assert!(
+            u.is_scientific_notation_used
+                && u.are_trailing_zeros_hidden
+                && !u.are_symbols_for_unit_displayed
+        );
+        assert_eq!(
+            (
+                u.use_scientific_notation_above,
+                u.use_scientific_notation_below
+            ),
+            (5, 4)
+        );
         assert!(p.is_layout_grid_lock_enabled);
         assert_eq!(language_of("de_DE.UTF-8"), 5);
         assert_eq!(language_of("pt_BR"), 11);
@@ -1455,8 +1747,12 @@ mod tests {
         back.design = p.design;
         assert_eq!(back, p);
         // Bad members keep their defaults.
-        let odd = Preferences::from_json(&json!({"general": {"automateVersioningTimeInterval": 500}}));
+        let odd =
+            Preferences::from_json(&json!({"general": {"automateVersioningTimeInterval": 500}}));
         assert_eq!(odd.general.automate_versioning_time_interval(), 60);
-        assert_eq!(Preferences::load(Path::new("no-such-options.json")), Preferences::default());
+        assert_eq!(
+            Preferences::load(Path::new("no-such-options.json")),
+            Preferences::default()
+        );
     }
 }
