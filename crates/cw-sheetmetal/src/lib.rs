@@ -26,14 +26,12 @@
 //! - [`timeline`]: the timeline the features sit in and the roll-back edit gate (§1.4);
 //! - [`tolerance`]: the sheet-metal tolerance guard — the tolerance window (point and
 //!   vector tolerance set to the kernel `resabs`, restored on exit);
-//! - [`error`]: the compute failure identifiers (`SM_*`, `FOLD_*`, `CORNER_*`, …) and the
+//! - [`error`]: the compute failure identifiers (`fold_angle_out_of_range`, …) and the
 //!   mapping onto the feature-layer error model.
 //!
 //! Units: lengths in centimetres, angles in radians everywhere; counts, fractions (corner
 //! `overlap`) and K factors are unitless (§1.5).
 //!
-//! Open questions are registered in `UNCERTAIN.md` with ignored pins
-//! (`#[ignore = "needs differential confirmation"]`).
 
 // Core entity types the sheet-metal API surface hands out and takes: the feature
 // identity/class model from `cw-features` and the body type from `cw-brep`.
