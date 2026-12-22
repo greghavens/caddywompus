@@ -5,7 +5,8 @@
 //! The solver is a Newton iteration over the DOF variables with a numerically differentiated
 //! Jacobian (central differences). VCS-internal convergence details are U-SOL-2; the replay
 //! functions pin the observable call shape (`minMovementSolve` returns true unconditionally);
-//! the assembly-side wrapper passes disturbance tolerance 0.0002 and restore on — see `UNCERTAIN.md`).
+//! the crate's assembly-side wrapper passes disturbance tolerance 0.0002 and restore on as
+//! its defaults — see `UNCERTAIN.md`).
 
 use std::collections::HashMap;
 
@@ -78,8 +79,8 @@ pub enum ConStatus {
 /// identities it acted on. P-F8: the old string records dropped operands and targets (two
 /// different constraint creations produced identical records), omitted arguments entirely
 /// (drag, one-body solve) and whole calls (activation changes). The record shape is the
-/// crate convention for what VCS replay reads; the wire format and binary serialization
-/// stay open (U-SOL-3).
+/// crate's journaling convention (the replay's record-read mechanism: registry §11); the
+/// wire format and binary serialization stay open (U-SOL-3).
 #[derive(Clone, Debug, PartialEq)]
 pub struct JournalRecord {
     /// The call name (crate method name for mutations, VCS export name for solve entries).
@@ -369,7 +370,7 @@ impl VcssSystem {
         // different creations no longer produce identical records.
         let mut args = constraint_journal_args(&c);
         args.insert(0, JournalArg::Handle(id));
-        // F8: mutations are journaled — the VCS replay reads mutation records.
+        // F8: mutations are journaled (the replay's record-read mechanism: registry §11).
         self.journal(
             "add_constraint",
             args,
@@ -1302,7 +1303,7 @@ impl VcssSystem {
             moved.push(i);
         }
         // F8: structured record — call name plus the arguments and the affected bodies
-        // (the verified replay reads handles and arguments from journal records).
+        // (the record-read mechanism and field offset: registry §11).
         let ids = if moved.is_empty() {
             "none".to_string()
         } else {

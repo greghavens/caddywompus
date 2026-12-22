@@ -227,11 +227,11 @@ fn pin_light_status_analysis_is_projected_motion() {
 /// U-SOL-3: the constraint status enum carries the four observable states; a
 /// fresh constraint is Unsolved, and a successful solve marks every satisfied
 /// constraint Met. Checked 2026-12-21 (revised on review): the native status
-/// formatter maps the same status enum that the
-/// constraint-handle status getter returns and that
-/// the transcript-manager status logger accepts — one shared enum, not two
-/// candidates (the dispatch mechanism and case structure:
-/// registry §11) — so the
+/// formatter maps the same status enum the
+/// constraint-handle status getter and the
+/// transcript-manager status logger share — one shared enum, not two
+/// candidates (the dispatch mechanism, case structure and the
+/// getter/logger type routing: registry §11) — so the
 /// crate's four states are a projection of the native enum; the full enum
 /// stays unverified against crate behaviour.
 #[test]
@@ -306,9 +306,9 @@ fn pin_dof_mode_removals_accumulate() {
 }
 
 /// U-SOL-3 (resolved): the transcript journals structured calls — the verified
-/// call name plus the arguments/mutations the replay reads (handles, counts).
-/// The record shape is confirmed by the VCS replay bodies, which read the
-/// transcript's named arguments (DOF replays; min-movement replays). The wire
+/// call name plus the arguments/mutations (handles, counts). The record shape
+/// is confirmed on the VCS replays (DOF replays; min-movement replays — the
+/// record sourcing: registry §11). The wire
 /// format of
 /// the typed records stays unverified (P-F8); the pin checks the record shape.
 #[test]
@@ -366,9 +366,7 @@ fn pin_min_movement_replay_shape() {
 }
 
 /// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
-/// the observed offset phase — all native entry assignments and write
-/// routing (write-site count, source lines, predicates and
-/// placement details: registry §11).
+/// the observed offset phase (native details: registry §11).
 /// This crate models no offsets, so no current crate path produces it: every modelled solve
 /// path ends at CLEAN,
 /// success or failure, and records its local transition sequence separately;

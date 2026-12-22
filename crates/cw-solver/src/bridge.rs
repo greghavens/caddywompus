@@ -3,8 +3,9 @@
 //! - the sketch-side [`SketchConstraintSolver`]: the solve protocol with the status triple,
 //!   the phase transitions and the abort behaviour observed in the bridge replay;
 //! - the assembly-side [`VCSInterface`]: one system per assembly solve, null-system guards
-//!   and the min-movement solve call shape (option 0, redundancy check on, disturbance
-//!   tolerance 0.0002, restore on).
+//!   and the min-movement solve call the crate's wrapper forwards (option 0, redundancy
+//!   check on, disturbance tolerance 0.0002, restore on — the crate's wrapper defaults;
+//!   native routing: registry §11).
 //!
 //! Convergence details behind the solve status triple are internal to the solver library;
 //! the observable phase transitions and return values are modelled here and the unknowns
@@ -17,7 +18,7 @@ use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, Vc
 ///
 /// Observable phase values (one status bit per triple position; native
 /// bit values: private registry §11): `(1,0,0)` solve entry / abort reset,
-/// `(1,1,0)` the entered transition, `(1,0,1)` offset paths, `(0,0,0)` CLEAN —
+/// `(1,1,0)` the entered transition, `(1,0,1)` the observed offset phase, `(0,0,0)` CLEAN —
 /// every exit ends at CLEAN, success or failure. The recorded transition
 /// orderings per entry, the write timing of the entered transition relative
 /// to the native solve, the offset-branch and gate assignments and the

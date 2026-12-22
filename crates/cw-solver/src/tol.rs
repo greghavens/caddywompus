@@ -58,7 +58,7 @@ impl VcsMathTol {
     /// Verified boundary (`VCSMathTol::isMultipleOf`): the predicate is true exactly when the
     /// distance to the nearest multiple of `step` is strictly inside `tol` — exactly `tol`
     /// away is not a multiple. The native computation structure and the kernel's tolerance
-    /// selection: private registry §11. This entry uses the linear tolerance.
+    /// selection: private registry §11. This Rust method uses the linear tolerance.
     #[must_use]
     pub fn is_multiple_of(&self, value: f64, step: f64) -> bool {
         if step == 0.0 {

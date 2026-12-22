@@ -82,25 +82,22 @@ rank-wise reading stays open (Unknown above).
 
 ## U-SOL-3 — Status, preference and encoding enums
 
-**Resolved (2026-12-21) — transcript record shape:** the VCS replay bodies read
-the transcript's structured records (record-read mechanism: registry §11) — call
-name plus the complete argument list.
-Confirmed on the DOF replays (`removeRotationFreedom`, `removeTranslationFreedom`, `restoreDOF`,
-`setDOFMode`; the records read named arguments — body handle,
-grounded body, constraint handles; native replay
-function names, the read mechanism and the field offset: registry §11) and on the min-movement replays. The record shape (name + arguments) is the crate's
+**Resolved (2026-12-21) — transcript record shape:** the transcript's structured
+records carry the call name plus the complete argument list — the DOF records
+carry named arguments (body handle, grounded body, constraint handles) — confirmed
+on the DOF replays (`removeRotationFreedom`, `removeTranslationFreedom`, `restoreDOF`,
+`setDOFMode`) and on the min-movement replays (native replay
+function names, the read mechanism and the field offset: registry §11). The record shape (name + arguments) is the crate's
 journaling convention; the wire format / binary serialization of the typed
 records remains unverified (P-F8).
 **Checked 2026-12-21 — status enum (revised on review):** the status
 formatter maps the status enum to strings, with a fixed
 fallback string for unrecognized values (the dispatch mechanism and case
-structure: registry §11). The
-same type is the return type of the
-constraint-handle status getter AND the argument
-type of the transcript-manager status logger (vtable index: registry §11),
+structure: registry §11). The same type serves the constraint-handle status
+getter AND the transcript-manager status logger (the type-level routing —
+return type, argument type and vtable index: registry §11),
 so the earlier "per-constraint vs system-level" framing was a false
-choice: one shared status enum feeds both the per-constraint getter and the
-transcript logger. The crate's four states are a projection of the native
+choice: one shared status enum covers both roles. The crate's four states are a projection of the native
 enum; the full enum stays unverified against crate behaviour, and the
 pin below remains ignored.
 **Checked 2026-12-21 — DOF-mode encoding (stands):** the four DOF entry points
@@ -134,8 +131,8 @@ classes.
 review):** both replays are verified —
 the min-movement replay reads the constraint handles,
 excluded bodies, the additional-option slot, the redundancy-check flag, the
-disturbance tolerance and the restore flag (restore-on is the convenience wrapper's
-default); the call destination is
+disturbance tolerance and the restore flag (restore-on is the crate convenience
+wrapper's default); the call destination is
 internal (argument shape and ABI position: registry §11). The equal-cons replay reads the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
 flag, the disturbance tolerance and the restore field (native replay names and slot offsets:
@@ -165,12 +162,12 @@ moved less than the tolerance only while the result still satisfies the active
 constraint set (otherwise the Newton pose is kept); with restore on, a failed
 solve rolls every body back to its pre-solve pose; changes are reported from
 the committed pose.
-The replay always returns true (status-check mechanics: registry §11). The equal-constraint
-convenience wrapper (`minMovementSolveForEqualCons`) delegates to the same
-replay shape with restore on — the crate models that delegation, and the
-forced restore (and the 0.0002 tolerance its assembly-side wrapper passes) are
-the wrapper's defaults, NOT verified properties of the equal variant (native
-delegation routing: registry §11): the replay itself takes the restore flag and
+The replay always returns true (status-check mechanics: registry §11). The crate models the
+equal-constraint convenience wrapper (`minMovementSolveForEqualCons`) as delegating to the same
+replay shape with restore on — that delegation is the crate's model (native
+delegation routing: registry §11), and the forced restore (and the 0.0002
+tolerance the crate's assembly-side wrapper passes) are the wrapper's defaults,
+NOT verified properties of the equal variant: the replay itself takes the restore flag and
 tolerance as inputs (the crate models the restore value as taken from the
 transcript's restore record — native init/overwrite order: registry §11), and
 what the equal-cons slot does with the recorded flag is unverified.
@@ -183,8 +180,8 @@ observed offset phase (all native entry assignments and write routing —
 write-site count, source lines, predicates and placement details: registry
 §11). The crate has no offsets and no
 offset solver, so no current crate path produces `(1,0,1)`; the active
-regression keeps the crate-level claim honest, and a future offset
-implementation must follow the entry assignments recorded in registry §11.
+regression keeps the crate-level claim honest, and the entry assignments a
+future offset implementation would follow: registry §11.
 **Modelled:** the triple is defined for parity with the observed shape, but no
 solve path in this crate produces it; every modelled path ends at `(0,0,0)`,
 success or failure, and records its local transition sequence separately.
