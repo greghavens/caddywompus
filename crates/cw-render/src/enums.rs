@@ -391,7 +391,7 @@ api_enum! {
         Gb = 4 => "GBPMISurfaceTextureStandardType",
         Eskd = 5 => "ESKDPMISurfaceTextureStandardType",
         AnsiY1436_1993 = 6 => "ANSI_Y1436_1993PMISurfaceTextureStandardType",
-        AsmeY1436M_1996 = 7 => "ASME_Y1436M_1996PMISurfaceTextureStandardType",
+        AsmeY1436m1996 = 7 => "ASME_Y1436M_1996PMISurfaceTextureStandardType",
         Iso1302_1992 = 8 => "ISO_1302_1992PMISurfaceTextureStandardType",
         DinEnIso1302_1992 = 9 => "DIN_EN_ISO_1302_1992PMISurfaceTextureStandardType",
         Iso1302_2002 = 10 => "ISO_1302_2002PMISurfaceTextureStandardType",
@@ -714,7 +714,7 @@ mod tests {
         assert_eq!(LineStylePattern::Zigzag.api_name(), "zigzagLineStylePattern");
         assert_eq!(ViewCorner::LowerRight.api_name(), "lowerRightViewCorner");
         assert_eq!(
-            PmiSurfaceTextureStandardType::AsmeY1436M_1996.api_name(),
+            PmiSurfaceTextureStandardType::AsmeY1436m1996.api_name(),
             "ASME_Y1436M_1996PMISurfaceTextureStandardType"
         );
         assert_eq!(RenderAspectRatio::API_TYPE_NAME, "RenderAspectRatios");
