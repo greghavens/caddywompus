@@ -171,7 +171,6 @@ impl MessageCatalog for DefaultCatalog {
             "GenericModelingError" => "The modeling operation could not be completed.",
             "EXTRUDE_ZERO_DISTANCE_ERROR" => "The extrusion distance must not be zero.",
             "DERIVED_REFERENCE_NOT_FOUND" => "A referenced item of the derived design is missing.",
-            "PARAMETER_VALUE_NOT_FINITE" => "A parameter of this feature has no finite value.",
             "FEATURE_FAILED_TO_CREATE" => "The feature could not be created.",
             _ => return format!("Compute problem: {key}."),
         };
