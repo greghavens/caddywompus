@@ -1,4 +1,4 @@
-//! The topology arena: the eight entity collections plus the derived
+//! The topology arena: the nine entity collections plus the derived
 //! edge-to-co-edge back-reference, with validating constructors and the
 //! adjacency queries.
 //!
@@ -12,11 +12,13 @@
 use std::collections::HashSet;
 
 use cw_geom::Curve3D;
-use cw_math::Point3;
+use cw_math::{Interval, Point3};
 
-use crate::entities::{Body, CoEdge, Edge, Face, Loop, Lump, Shell, TopologyParts, Vertex};
+use crate::entities::{
+    Body, CoEdge, CoEdgeOwner, Edge, Face, Loop, Lump, Shell, TopologyParts, Vertex, Wire, WireOwner,
+};
 use crate::error::{EntityKind, TopologyError};
-use crate::ids::{BodyId, CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, VertexId};
+use crate::ids::{BodyId, CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, VertexId, WireId};
 
 /// The topology: every entity of every body, in one set of parallel
 /// collections, plus the derived back-references.
@@ -88,6 +90,7 @@ impl Topology {
             (EntityKind::Shell, self.parts.shells.len()),
             (EntityKind::Lump, self.parts.lumps.len()),
             (EntityKind::Body, self.parts.bodies.len()),
+            (EntityKind::Wire, self.parts.wires.len()),
         ] {
             if !arena_fits(len) {
                 panic!(
@@ -123,18 +126,47 @@ impl Topology {
         id
     }
 
-    /// Adds an edge with the given curve and end vertices. Fails when a vertex
-    /// is missing (`MissingReference`).
+    /// Adds an edge over the whole of `curve`, running along the curve's
+    /// parameter direction. Fails when a vertex is missing
+    /// (`MissingReference`).
     pub fn add_edge(
         &mut self,
         curve: Curve3D,
         start: VertexId,
         end: VertexId,
     ) -> Result<EdgeId, TopologyError> {
-        for (kind, id) in [(EntityKind::Vertex, start), (EntityKind::Vertex, end)] {
+        self.push_edge(Edge::new(curve, start, end))
+    }
+
+    /// Adds an edge over the curve parameters `range` (low to high), running
+    /// against the curve's parameter direction when `reversed`. Fails when a
+    /// vertex is missing (`MissingReference`).
+    pub fn add_edge_on_range(
+        &mut self,
+        curve: Curve3D,
+        start: VertexId,
+        end: VertexId,
+        range: Interval,
+        reversed: bool,
+    ) -> Result<EdgeId, TopologyError> {
+        let mut edge = Edge::new(curve, start, end);
+        edge.range = Some(range);
+        edge.reversed = reversed;
+        self.push_edge(edge)
+    }
+
+    /// Adds a degenerate edge: no curve, `vertex` at both ends (the apex of
+    /// a cone). Fails when the vertex is missing (`MissingReference`).
+    pub fn add_degenerate_edge(&mut self, vertex: VertexId) -> Result<EdgeId, TopologyError> {
+        self.push_edge(Edge::degenerate(vertex))
+    }
+
+    /// Validates an edge's end vertices and appends it.
+    fn push_edge(&mut self, edge: Edge) -> Result<EdgeId, TopologyError> {
+        for id in [edge.start, edge.end] {
             if self.parts.vertices.get(id.index() as usize).is_none() {
                 return Err(TopologyError::MissingReference {
-                    kind,
+                    kind: EntityKind::Vertex,
                     index: id.index(),
                 });
             }
@@ -147,7 +179,7 @@ impl Topology {
             });
         };
         let id = EdgeId::new(new_slot);
-        self.parts.edges.push(Edge { curve, start, end });
+        self.parts.edges.push(edge);
         self.edge_coedges.push(Vec::new());
         Ok(id)
     }
@@ -157,7 +189,10 @@ impl Topology {
     /// instead of wrapping it onto an existing entity.
     pub fn add_body(&mut self) -> BodyId {
         let id = BodyId::new(arena_slot(self.parts.bodies.len()));
-        self.parts.bodies.push(Body { lumps: Vec::new() });
+        self.parts.bodies.push(Body {
+            lumps: Vec::new(),
+            wires: Vec::new(),
+        });
         id
     }
 
@@ -206,6 +241,7 @@ impl Topology {
         slot.shells.push(id);
         self.parts.shells.push(Shell {
             faces: Vec::new(),
+            wires: Vec::new(),
             lump,
             closed,
             void: false,
@@ -215,7 +251,11 @@ impl Topology {
 
     /// Adds a face to a shell with the given surface. Fails when the shell is
     /// missing, or when the face arena is past the `u32` entity-id capacity.
-    /// The face starts without loops; [`Topology::add_loop`] adds them.
+    /// The face starts without loops ([`Topology::add_loop`] adds them),
+    /// with the surface's own normal ([`Topology::set_face_reversed`] flips
+    /// it), and single-sided in a closed shell, double-sided in an open one
+    /// (the sheet convention; [`Topology::set_face_double_sided`] overrides
+    /// it).
     pub fn add_face(
         &mut self,
         surface: cw_geom::Surface,
@@ -236,12 +276,43 @@ impl Topology {
         )?;
         let id = FaceId::new(new_slot);
         slot.faces.push(id);
+        let double_sided = !slot.closed;
         self.parts.faces.push(Face {
             surface,
             shell,
             loops: Vec::new(),
+            reversed: false,
+            double_sided,
         });
         Ok(id)
+    }
+
+    /// Sets whether a face's normal runs against its surface's normal.
+    /// Fails when the face is missing.
+    pub fn set_face_reversed(&mut self, face: FaceId, reversed: bool) -> Result<(), TopologyError> {
+        self.face_mut(face)?.reversed = reversed;
+        Ok(())
+    }
+
+    /// Sets whether a face is double-sided. Fails when the face is missing.
+    pub fn set_face_double_sided(
+        &mut self,
+        face: FaceId,
+        double_sided: bool,
+    ) -> Result<(), TopologyError> {
+        self.face_mut(face)?.double_sided = double_sided;
+        Ok(())
+    }
+
+    /// The face, mutably, or `MissingReference`.
+    fn face_mut(&mut self, face: FaceId) -> Result<&mut Face, TopologyError> {
+        self.parts
+            .faces
+            .get_mut(face.index() as usize)
+            .ok_or(TopologyError::MissingReference {
+                kind: EntityKind::Face,
+                index: face.index(),
+            })
     }
 
     /// Adds an empty loop to a face. Fails when the face is missing, or when
@@ -269,6 +340,47 @@ impl Topology {
         Ok(id)
     }
 
+    /// Adds an empty wire owned by a shell or by a body. Fails when the
+    /// owner is missing, or when the wire arena is past the `u32` entity-id
+    /// capacity.
+    pub fn add_wire(&mut self, owner: WireOwner) -> Result<WireId, TopologyError> {
+        let len = self.parts.wires.len();
+        let Some(new_slot) = try_arena_slot(len) else {
+            return Err(TopologyError::ArenaCapacityExceeded {
+                kind: EntityKind::Wire,
+                slot: len,
+            });
+        };
+        let id = WireId::new(new_slot);
+        match owner {
+            WireOwner::Shell(shell) => self
+                .parts
+                .shells
+                .get_mut(shell.index() as usize)
+                .ok_or(TopologyError::MissingReference {
+                    kind: EntityKind::Shell,
+                    index: shell.index(),
+                })?
+                .wires
+                .push(id),
+            WireOwner::Body(body) => self
+                .parts
+                .bodies
+                .get_mut(body.index() as usize)
+                .ok_or(TopologyError::MissingReference {
+                    kind: EntityKind::Body,
+                    index: body.index(),
+                })?
+                .wires
+                .push(id),
+        }
+        self.parts.wires.push(Wire {
+            coedges: Vec::new(),
+            owner,
+        });
+        Ok(id)
+    }
+
     /// Adds a co-edge using an edge in a loop, and appends it to the loop's
     /// co-edge list and the edge's back-reference list. Fails when the edge
     /// or the loop is missing, or when the co-edge arena is past the `u32`
@@ -277,6 +389,48 @@ impl Topology {
         &mut self,
         edge: EdgeId,
         in_loop: LoopId,
+        forward: bool,
+    ) -> Result<CoEdgeId, TopologyError> {
+        self.push_coedge(edge, CoEdgeOwner::Loop(in_loop), forward)
+    }
+
+    /// Adds a co-edge using an edge in a wire, appended to the wire's chain
+    /// and the edge's back-reference list. Fails when the edge or the wire
+    /// is missing, or when the co-edge arena is past the `u32` entity-id
+    /// capacity.
+    pub fn add_wire_coedge(
+        &mut self,
+        edge: EdgeId,
+        wire: WireId,
+        forward: bool,
+    ) -> Result<CoEdgeId, TopologyError> {
+        self.push_coedge(edge, CoEdgeOwner::Wire(wire), forward)
+    }
+
+    /// Sets (or clears) a co-edge's curve in its face's parameter space.
+    /// Fails when the co-edge is missing.
+    pub fn set_coedge_pcurve(
+        &mut self,
+        coedge: CoEdgeId,
+        pcurve: Option<cw_geom::Curve2D>,
+    ) -> Result<(), TopologyError> {
+        self.parts
+            .coedges
+            .get_mut(coedge.index() as usize)
+            .ok_or(TopologyError::MissingReference {
+                kind: EntityKind::CoEdge,
+                index: coedge.index(),
+            })?
+            .pcurve = pcurve;
+        Ok(())
+    }
+
+    /// Validates a co-edge's edge and owner, then appends it to the owner's
+    /// list and to the edge's back-reference list.
+    fn push_coedge(
+        &mut self,
+        edge: EdgeId,
+        owner: CoEdgeOwner,
         forward: bool,
     ) -> Result<CoEdgeId, TopologyError> {
         if self.parts.edges.get(edge.index() as usize).is_none() {
@@ -292,18 +446,34 @@ impl Topology {
                 slot: len,
             });
         };
-        let loop_slot = self.parts.loops.get_mut(in_loop.index() as usize).ok_or(
-            TopologyError::MissingReference {
-                kind: EntityKind::Loop,
-                index: in_loop.index(),
-            },
-        )?;
         let id = CoEdgeId::new(new_slot);
-        loop_slot.coedges.push(id);
+        match owner {
+            CoEdgeOwner::Loop(in_loop) => self
+                .parts
+                .loops
+                .get_mut(in_loop.index() as usize)
+                .ok_or(TopologyError::MissingReference {
+                    kind: EntityKind::Loop,
+                    index: in_loop.index(),
+                })?
+                .coedges
+                .push(id),
+            CoEdgeOwner::Wire(wire) => self
+                .parts
+                .wires
+                .get_mut(wire.index() as usize)
+                .ok_or(TopologyError::MissingReference {
+                    kind: EntityKind::Wire,
+                    index: wire.index(),
+                })?
+                .coedges
+                .push(id),
+        }
         self.parts.coedges.push(CoEdge {
             edge,
-            in_loop,
+            owner,
             forward,
+            pcurve: None,
         });
         // The edge exists (validated above), so the cache must have a slot
         // for it. A bulk edit through `parts_mut` can have grown the edge
@@ -367,6 +537,12 @@ impl Topology {
         self.parts.bodies.get(id.index() as usize)
     }
 
+    /// The wire, or `None` when the id dangles.
+    #[must_use]
+    pub fn wire(&self, id: WireId) -> Option<&Wire> {
+        self.parts.wires.get(id.index() as usize)
+    }
+
     /// The co-edges using an edge, in co-edge order.
     #[must_use]
     pub fn edge_coedges(&self, edge: EdgeId) -> &[CoEdgeId] {
@@ -384,7 +560,7 @@ impl Topology {
             .map_or(&[], |l| l.coedges.as_slice())
     }
 
-    /// The loops of a face, in insertion order (first is the outer loop).
+    /// The loops of a face, in insertion order (the order carries no role).
     #[must_use]
     pub fn face_loops(&self, id: FaceId) -> &[LoopId] {
         self.parts
@@ -412,7 +588,7 @@ impl Topology {
                 .parts
                 .coedges
                 .get(coedge.index() as usize)
-                .map(|c| c.in_loop)
+                .and_then(|c| c.in_loop())
                 .and_then(|l| self.parts.loops.get(l.index() as usize))
                 .map(|l| l.face)
             {
