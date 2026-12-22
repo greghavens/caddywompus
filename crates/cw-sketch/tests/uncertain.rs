@@ -1,7 +1,7 @@
-//! Choices the crate makes where the XLayer bodies leave a behaviour open (see
-//! `UNCERTAIN.md`). Each test pins the current choice and is ignored until a differential run
-//! against Fusion confirms it; the choices with direct evidence (items 3, 4, 6, 11, 12, 14,
-//! 15, 16, 17, 18) are active regressions here.
+//! Choices the crate makes where Fusion's behaviour is still open (see `UNCERTAIN.md`). Each
+//! test pins the current choice and is ignored until a differential run against Fusion
+//! confirms it; the choices with direct evidence (items 3, 4, 6, 11, 12, 14, 15, 16, 17, 18)
+//! are active regressions here.
 //!
 //! Three choices are pinned by ignored unit tests inside the crate instead, because the public
 //! API cannot construct them: the spline-mirror auxiliary-point rule (item 5, `sketch.rs`),
@@ -30,13 +30,12 @@ fn curve_of(s: &Sketch, id: cw_sketch::EntityId) -> &cw_sketch::SketchCurve {
     }
 }
 
-/// Compare: Fusion's `is2D` reports at z values across the kernel's tolerance band. The point
-/// epsilon is verified — the kernel's `Point3D::is3D` is `1e-6 < |z|` (active unit tests in
-/// `entity.rs` cover it); the curve epsilon is a coplanarity test against the runtime
-/// `getResabs()` value, whose exact magnitude is not visible in the bodies. The crate uses
-/// `IS_2D_CURVE_TOLERANCE = 1.01e-6` (inclusive), anchored on the recorded fixture: a line is
-/// 2D through z = 1.01e-6 and false at z = 1e-5. Compare Fusion's is2D report at each probe;
-/// if any probe differs, update the constant.
+/// Compare: Fusion's `is2D` reports at z values across its tolerance band. The point epsilon
+/// is checked — a point is 3D when `1e-6 < |z|` (active unit tests in `entity.rs` cover it);
+/// the curve epsilon is a coplanarity test whose exact magnitude is not settled. The crate
+/// uses `IS_2D_CURVE_TOLERANCE = 1.01e-6` (inclusive), anchored on the recorded fixture: a
+/// line is 2D through z = 1.01e-6 and false at z = 1e-5. Compare Fusion's is2D report at each
+/// probe; if any probe differs, update the constant.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn is2d_epsilon() {
@@ -59,7 +58,7 @@ fn is2d_epsilon() {
         })
         .collect();
     assert_eq!(lines, vec![true, true, true, false, false]);
-    // The end points' is2D follows the point tolerance (1e-6, kernel-verified): only the
+    // The end points' is2D follows the point tolerance (1e-6, checked): only the
     // z = 1e-6 end is 2D.
     let ends: Vec<(f64, bool)> = s
         .iter()
@@ -74,11 +73,10 @@ fn is2d_epsilon() {
     );
 }
 
-/// The midpoint constraint target is verified (U-39 resolved): the branch condition
-/// (X14:105403) keys on the midPoint input's SketchPoint backing. Raw input → the reference's
-/// midpoint request makes a point at the line's middle and constrains it to the new line; a
-/// SketchPoint input → the body constrains the caller's point (:105483–105497). Both branches
-/// create a MidPoint constraint (internal code `0x1000`); the crate matches.
+/// The midpoint constraint target is checked (U-39 resolved): the outcome depends on whether
+/// the midPoint input is a SketchPoint. Raw input → Fusion makes a point at the line's middle
+/// and constrains it to the new line; a SketchPoint input → Fusion constrains the caller's
+/// point. Both branches create a MidPoint constraint; the crate matches.
 #[test]
 fn midpoint_constraint_target() {
     // Raw midpoint: the constrained point is fresh and is not one of the line's endpoints.
@@ -130,11 +128,11 @@ fn midpoint_constraint_target() {
     assert_eq!(constrained, caller);
 }
 
-/// The off-circle projection is verified: the body builds the circle from (centre, normal,
+/// The off-circle projection is checked: Fusion builds the circle from (centre, normal,
 /// |start − centre|), takes its closest point to the given end — the radial projection along
 /// the centre→end ray — and shares the caller's SketchPoint only when the computed point
-/// equals the given one within the tolerance (X14:42140–42150); otherwise a fresh point is
-/// created at the projected position. The crate matches.
+/// equals the given one within the tolerance; otherwise a fresh point is created at the
+/// projected position. The crate matches.
 #[test]
 fn arc_end_off_circle_projection() {
     let mut s = sketch();
@@ -253,7 +251,7 @@ fn split_result_order_and_constraint() {
 /// Compare: the order of the pieces `trim` returns for a middle cut (U-32). The crate removes
 /// the segment nearest the pick, returns the kept pieces in boundary order (the piece at the
 /// lower parameter first), and ties the two pieces with a Collinear constraint (the kind is
-/// settled; verified from the reference's trim body — active regression
+/// settled; checked against the reference behaviour — active regression
 /// `split_and_trim_constraint_kinds`). Compare Fusion's result order; if it differs, update
 /// the crate and this pin.
 #[test]
@@ -404,10 +402,10 @@ fn mirror_symmetry_attaches_to_curves() {
     ));
 }
 
-/// Compare: Fusion's per-check mirror failure messages (§6.6). Every check fails with code 3
-/// and an empty result; the per-check strings are verified verbatim at X14:28575–:28853. The
-/// body validates the entries in input order (X14:28618–28658) before resolving the axis
-/// (:28690), so a simultaneous entry-and-axis fault reports the entry error.
+/// Fusion's per-check mirror failures (§6.6). Every check fails with code 3 and an empty
+/// result (checked 2026-12-21). Fusion validates the entries in input order before resolving
+/// the axis, so a simultaneous entry-and-axis fault reports the entry error. The messages are
+/// the crate's own wording.
 #[test]
 fn mirror_check_codes_and_messages() {
     let mut s = sketch();
@@ -422,21 +420,18 @@ fn mirror_check_codes_and_messages() {
     // 1. empty array — checked before the null mirrorLine.
     let err = s.mirror(&[], None).unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(
-        err.message(),
-        "sketchEntities must contain at least one entity"
-    );
+    assert_eq!(err.message(), "sketchEntities is empty");
 
-    // 2. null mirrorLine — the check-specific message, not the layer-wide null-argument
+    // 2. null mirrorLine — the check-specific message, not the generic null-argument
     // pattern.
     let err = s.mirror(&[MirrorInput::Null], None).unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "Bad mirrorLine parameter");
+    assert_eq!(err.message(), "mirrorLine was not supplied");
 
     // 3. null entry.
     let err = s.mirror(&[MirrorInput::Null], Some(axis)).unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "Null entity in sketchEntities");
+    assert_eq!(err.message(), "sketchEntities holds a null entry");
 
     // 5. foreign entry.
     let err = s
@@ -445,7 +440,7 @@ fn mirror_check_codes_and_messages() {
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
     assert_eq!(
         err.message(),
-        "All entities in sketchEntities must belong to this sketch"
+        "an entry of sketchEntities belongs to a different sketch"
     );
 
     // 6. foreign mirrorLine.
@@ -458,7 +453,7 @@ fn mirror_check_codes_and_messages() {
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
     assert_eq!(
         err.message(),
-        "mirrorLine SketchLine must belong to this sketch"
+        "the mirrorLine sketch line belongs to a different sketch"
     );
 
     // 7. unsupported mirrorLine type.
@@ -471,7 +466,7 @@ fn mirror_check_codes_and_messages() {
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
     assert_eq!(
         err.message(),
-        "mirrorLine must be a SketchLine, linear BRepEdge, planar BRepFace, ConstructionAxis, or ConstructionPlane"
+        "mirrorLine must be a sketch line, a straight B-Rep edge, a planar B-Rep face, a construction axis or a construction plane"
     );
 
     // 8. unreducible mirrorLine.
@@ -484,7 +479,7 @@ fn mirror_check_codes_and_messages() {
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
     assert_eq!(
         err.message(),
-        "mirrorLine could not be projected to this sketch"
+        "mirrorLine does not project to a line in this sketch"
     );
 
     // 8b. precedence: the entries are validated before the axis, so a null entry with an
@@ -493,7 +488,7 @@ fn mirror_check_codes_and_messages() {
         .mirror(&[MirrorInput::Null], Some(MirrorLineArg::Unreducible))
         .unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "Null entity in sketchEntities");
+    assert_eq!(err.message(), "sketchEntities holds a null entry");
 
     // 9. mirrorLine also among the entities.
     let err = s
@@ -503,21 +498,17 @@ fn mirror_check_codes_and_messages() {
         )
         .unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(
-        err.message(),
-        "mirrorLine cannot also appear in sketchEntities"
-    );
+    assert_eq!(err.message(), "mirrorLine is also listed in sketchEntities");
 
     // Every failure leaves the sketch untouched.
     assert_eq!(s.entity_count(), 7); // origin + line + axis, each with its points
 }
 
-/// The `getAcGePoint3D` conversion literals are verified verbatim per creator (X14:105164/
-/// :105196, :105718/:105742, :41961/:41989/:42017, :42507/:42535, :46588). Drive the real
-/// creator path: a handle naming a deleted point does not resolve, and the creator logs its
-/// conversion condition (code 2) with its own literal form.
+/// The point-resolution checks are code-2 internal failures, one key per creator argument
+/// (checked 2026-12-21). Drive the real creator path: a handle naming a deleted point does not
+/// resolve, and the creator fails code 2 naming the argument that did not resolve.
 #[test]
-fn get_ac_ge_point3d_condition_literals() {
+fn point_check_keys() {
     let mut s = sketch();
     let line = s
         .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(1.0, 0.0)))
@@ -531,11 +522,10 @@ fn get_ac_ge_point3d_condition_literals() {
     assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
     assert_eq!(
         err.message(),
-        "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(startPoint, acStartPoint, &pStartPoint)"
+        "internal check failed: startPoint does not name a point of this sketch"
     );
 
-    // The arc creator logs the same condition without the `Xl::Fusion::` prefix and with
-    // per-creator variable names.
+    // The arc creator names its own argument.
     let mut s = sketch();
     let seed = s
         .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(0.5, 0.0)))
@@ -553,36 +543,29 @@ fn get_ac_ge_point3d_condition_literals() {
         .unwrap_err();
     assert_eq!(
         err.message(),
-        "InternalValidationError : SketchCurves::getAcGePoint3D(centerPoint, geCenterPt, &centerPt)"
+        "internal check failed: centerPoint does not name a point of this sketch"
     );
 
-    // The remaining creators' arms keep their verified literals.
+    // The remaining keys.
     assert_eq!(
-        SketchError::InternalValidation("getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)")
-            .message(),
-        "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)"
+        SketchError::InternalValidation("mid_point_unresolved").message(),
+        "internal check failed: midPoint does not name a point of this sketch"
     );
     assert_eq!(
-        SketchError::InternalValidation(
-            "SketchCurves::getAcGePoint3D(centerPoint, acgeCenter, &center)"
-        )
-        .message(),
-        "InternalValidationError : SketchCurves::getAcGePoint3D(centerPoint, acgeCenter, &center)"
+        SketchError::InternalValidation("center_point_unresolved").message(),
+        "internal check failed: centerPoint does not name a point of this sketch"
     );
-    // The verified two-point-line ownership conditions keep their verbatim strings.
+    // The two-point line's ownership check.
     assert_eq!(
-        SketchError::InternalValidation("pStartPoint->sketch() == mSketch").message(),
-        "InternalValidationError : pStartPoint->sketch() == mSketch"
+        SketchError::InternalValidation("start_point_foreign").message(),
+        "internal check failed: startPoint belongs to a different sketch"
     );
 }
 
-/// The polygon duplicate error is verified (item 14): the request gates its constraint on
-/// `MSketch::hasSameConstraint(sketch, points, 0x2000)` (called from
-/// `PolygonRequest::onExecute`); the duplicate status carries the text
-/// "Constraint has already been applied to the selected sketch object." under the key
-/// "SketchConstraintHasSameConstraint", and X14's `addPolygon_raw` logs code 3 with the prefix
-/// "Failed to add polygon constraint: " (X14:68888–68906). The failed request leaves nothing
-/// behind (the fixture's "leave one polygon"), so the crate aborts before pushing entities.
+/// The polygon duplicate error is checked (item 14): Fusion refuses to add a polygon
+/// constraint identical to one already present, and the add fails code 3 with a message
+/// naming the duplicate constraint (the crate's own wording). The failed add leaves nothing
+/// behind (the fixture leaves one polygon), so the crate aborts before pushing entities.
 #[test]
 fn polygon_duplicate_constraint_error() {
     let mut s = sketch();
@@ -600,12 +583,12 @@ fn polygon_duplicate_constraint_error() {
     let entities_after_first = s.entity_count();
     let constraints_after_first = s.constraints().len();
 
-    // The identical second call fails with the verified code-3 message.
+    // The identical second call fails with code 3.
     let err = s.add_polygon(scribed()).unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
     assert_eq!(
         err.message(),
-        "Failed to add polygon constraint: Constraint has already been applied to the selected sketch object."
+        "the polygon could not be constrained: an identical polygon constraint already exists"
     );
     // Atomic: the duplicate call left the sketch untouched.
     assert_eq!(s.entity_count(), entities_after_first);
@@ -624,12 +607,11 @@ fn polygon_duplicate_constraint_error() {
     assert_eq!(s.constraints().len(), constraints_after_first + 1);
 }
 
-/// The conic rho failure is verified verbatim (item 16): X14's conic creator rejects
-/// `rho <= 0.0 || 1.0 <= rho` with code 3 "invalid argument rhoValue"
-/// (X14:52251–52257, XLayerSketchConicCurves.cpp:0x5d) — the strict open interval (0, 1).
-/// The crate's `InvalidArgument("rhoValue")` produces the same code-3 message. The crate
-/// additionally rejects non-finite rho: the reference's two comparisons are both false for
-/// NaN, so the reference lets NaN through (crate hardening, registered in item 16).
+/// The conic rho failure is checked (item 16): Fusion rejects `rho <= 0.0 || 1.0 <= rho` with
+/// code 3 — the strict open interval (0, 1). The crate's `InvalidArgument("rhoValue")` fails
+/// with the same code. The crate additionally rejects non-finite rho: the reference's two
+/// comparisons are both false for NaN, so the reference lets NaN through (crate hardening,
+/// registered in item 16).
 #[test]
 fn conic_rho_boundaries() {
     let mut s = sketch();
@@ -639,7 +621,7 @@ fn conic_rho_boundaries() {
     for rho in [0.0, 1.0, -0.5, 1.5, f64::NAN] {
         let err = s.add_conic(start, end, apex, rho).unwrap_err();
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "invalid argument rhoValue");
+        assert_eq!(err.message(), "rhoValue must lie strictly between 0 and 1");
     }
     // The strict open interval accepts 0.5; the stored conic carries the rho.
     let id = s.add_conic(start, end, apex, 0.5).unwrap();
@@ -649,11 +631,10 @@ fn conic_rho_boundaries() {
     }
 }
 
-/// The fitted-spline creator is verified (item 15): the reference's API takes no degree
-/// (`add(adsk::core::ObjectCollection* fitPoints)`, X14:93266) and checks the collection
-/// count before examining the entries — fewer than two items raise "fitPoitns lenth less
-/// than 1" (X14:93278–93283) without inspecting them, and a null/invalid entry in a
-/// collection of two or more raises "Invalid parameter in fitPoints" (X14:93423). The crate
+/// The fitted-spline creator is checked (item 15): the reference's API takes no degree (it
+/// takes only the fitPoints collection) and checks the collection count before examining the
+/// entries — fewer than two items fail code 3 without inspecting them, and a null/invalid
+/// entry in a collection of two or more fails code 3 with a per-entry error. The crate
 /// matches, including the count-first ordering.
 #[test]
 fn fitted_spline_length_and_entry_errors() {
@@ -661,16 +642,16 @@ fn fitted_spline_length_and_entry_errors() {
     // Fewer than two items: the length error wins regardless of entry validity.
     let err = s.add_fitted_spline(&[]).unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "fitPoitns lenth less than 1");
+    assert_eq!(err.message(), "at least two fit points are required");
     let one = [SplinePointArg::Raw(Point3::new(0.0, 0.0, 0.0))];
     assert_eq!(
         s.add_fitted_spline(&one).unwrap_err().message(),
-        "fitPoitns lenth less than 1"
+        "at least two fit points are required"
     );
     let one_bad = [SplinePointArg::Other];
     assert_eq!(
         s.add_fitted_spline(&one_bad).unwrap_err().message(),
-        "fitPoitns lenth less than 1"
+        "at least two fit points are required"
     );
     // Two or more items with an invalid entry: the per-entry error.
     let bad = [
@@ -679,7 +660,7 @@ fn fitted_spline_length_and_entry_errors() {
     ];
     let err = s.add_fitted_spline(&bad).unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "Invalid parameter in fitPoints");
+    assert_eq!(err.message(), "fitPoints holds a missing or unusable entry");
     // Two valid points: the cubic fitted spline is created (degree fixed at 3).
     let two = [
         SplinePointArg::Raw(Point3::new(0.0, 0.0, 0.0)),
@@ -751,10 +732,10 @@ fn fillet_line_line_trim_and_tangents() {
 
 /// Blend-curve validation and the unimplemented-solver stub. The reference facts are settled
 /// (item 18): the blend is a constrained spline (`SketchFittedSpline` at the API level), not
-/// a tangent arc; the request adds one continuity constraint per end (tangent under G1,
+/// a tangent arc; Fusion adds one continuity constraint per end (tangent under G1,
 /// curvature under G2) and no trims; every failure is code 3 — a null curve or point, the
 /// same curve twice, a foreign curve, a closed curve, an uncomputable blend. The validation
-/// arms below pin the verified reference behaviour; the last assertion pins the crate's
+/// arms below pin the checked reference behaviour; the last assertion pins the crate's
 /// current stub (a valid pair fails with the solver-failure string, adding nothing) and
 /// flips when the solver lands.
 #[test]
@@ -766,21 +747,24 @@ fn blend_curve_validation_and_stub() {
     let l2 = s
         .add_line_by_two_points(Some(raw(0.0, 1.0)), Some(raw(2.0, 1.0)))
         .unwrap();
-    // The same curve twice: the verified "must be different curves" error, code 3.
+    // The same curve twice: code 3.
     let err = s
         .add_blend_curve(Some(l1), raw(2.0, 0.0), Some(l1), raw(2.0, 0.0), false)
         .unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
     assert_eq!(
         err.message(),
-        "firstCurve and secondCurve must be different curves"
+        "firstCurve and secondCurve are the same curve"
     );
     // A missing curve: the §8 null-argument pattern, code 3.
     let err = s
         .add_blend_curve(None, raw(2.0, 0.0), Some(l2), raw(2.0, 1.0), false)
         .unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "Invalid parameter firstCurve");
+    assert_eq!(
+        err.message(),
+        "required argument firstCurve was not supplied"
+    );
     // A closed curve (the circle's kind is among the closed kinds): code 3. The circle's
     // geometry also pins the circumcentre solve: centre (2,0), radius 2√2, equidistant from
     // all three input points.
@@ -802,7 +786,7 @@ fn blend_curve_validation_and_stub() {
         .add_blend_curve(Some(l1), raw(2.0, 0.0), Some(circle), raw(0.0, -2.0), false)
         .unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "Failed to create blend curve geometry");
+    assert_eq!(err.message(), "the blend curve could not be computed");
     // Two distinct open curves: the stub rejects the otherwise-valid pair — the reference
     // would build a spline with two tangent constraints. The stub adds nothing.
     let entities_before = s.iter().count();
@@ -810,15 +794,15 @@ fn blend_curve_validation_and_stub() {
         .add_blend_curve(Some(l1), raw(2.0, 0.0), Some(l2), raw(2.0, 1.0), false)
         .unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "Failed to create blend curve geometry");
+    assert_eq!(err.message(), "the blend curve could not be computed");
     assert_eq!(s.iter().count(), entities_before);
     assert!(s.constraints().is_empty());
 }
 
-/// Item 6, resolved (verified): the split/trim constraint kinds. Splitting an arc adds a
-/// Concentric constraint between the original and the new piece (raw code `4`); splitting a
+/// Item 6, resolved (checked): the split/trim constraint kinds. Splitting an arc adds a
+/// Concentric constraint between the original and the new piece; splitting a
 /// line adds none. A middle line cut adds a Collinear constraint between the two pieces
-/// (raw code `2`) — the reference accepts the removed gap between them — and no per-piece
+/// — the reference accepts the removed gap between them — and no per-piece
 /// coincident stand-ins remain.
 #[test]
 fn split_and_trim_constraint_kinds() {
