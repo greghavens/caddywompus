@@ -41,7 +41,7 @@ fn collection_indices_are_positional_over_members() {
     let err = s.lines().item(1).unwrap_err();
     assert_eq!(err, SketchError::BadIndex);
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "Bad index parameter");
+    assert_eq!(err.message(), "the index is out of range");
 
     // A circle does not shift the line's collection index, and the curve collection sees
     // both kinds in creation order.
@@ -107,7 +107,7 @@ fn assert_bad_index<T: std::fmt::Debug>(result: Result<T, SketchError>) {
     let err = result.unwrap_err();
     assert_eq!(err, SketchError::BadIndex);
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "Bad index parameter");
+    assert_eq!(err.message(), "the index is out of range");
 }
 
 #[test]
