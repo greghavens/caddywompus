@@ -2003,7 +2003,12 @@ fn mirror_entity(
                 ),
             };
             (
-                SketchEntity::Curve(SketchCurve::fresh(0, c.kind, geometry, Vec::new())),
+                SketchEntity::Curve({
+                    let mut m = SketchCurve::fresh(0, c.kind, geometry, Vec::new());
+                    // The geometry is the source's, so its ellipse labelling carries over.
+                    m.ellipse_axes_swapped = c.ellipse_axes_swapped;
+                    m
+                }),
                 aux,
             )
         }
