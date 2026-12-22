@@ -854,16 +854,10 @@ impl CompatibilityPreferences {
     }
 }
 
-/// `NetworkPreferences`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `NetworkPreferences` (the proxy setting starts at automatic, 0).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct NetworkPreferences {
     proxy_setting: i32,
-}
-
-impl Default for NetworkPreferences {
-    fn default() -> Self {
-        Self { proxy_setting: 0 }
-    }
 }
 
 impl NetworkPreferences {
