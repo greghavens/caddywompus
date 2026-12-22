@@ -14,7 +14,6 @@ use crate::error::{FeatureError, record_feature_error};
 use crate::extent::{ExtentKindData, GeometryIdentity};
 use crate::extrude::{
     ExtrudeFeatureInput, ExtrudeState, FeatureOperations, ProfileShape, ThinExtrudeState,
-    value_text,
 };
 use crate::feature::{ExtentRole, FeatureClass, FeatureId};
 use crate::parameter::ParamId;
@@ -195,12 +194,13 @@ fn create_extrude(
         comp.bind_extent(eid, id, role)?;
     }
 
-    // The settled expressions overwrite the "0" placeholders (§24.6): U-EX2 keeps the
-    // negative sign (−2 cm → "-2"); a zero taper is "0".
+    // The input values become the parameter expressions: an expression is kept as typed,
+    // a real is written in the document units (−2 cm reads `-2.00 cm`); a zero taper is
+    // `0.0 deg`.
     let mut next = 0usize;
     if thin {
         if let Some(thickness) = &input.thin.thickness_one {
-            write_expr(comp, param_ids[next], &value_text(thickness));
+            comp.write_value(param_ids[next], thickness);
         }
         next += 1;
     }
@@ -208,18 +208,18 @@ fn create_extrude(
     if let Some(eid) = extent_one {
         let distance = comp.extent(eid).and_then(|def| match def.kind() {
             ExtentKindData::Distance { distance, .. }
-            | ExtentKindData::Symmetric { distance, .. } => distance.as_ref(),
+            | ExtentKindData::Symmetric { distance, .. } => distance.clone(),
             _ => None,
         });
         if let Some(distance) = distance {
-            write_expr(comp, param_ids[next], &value_text(distance));
+            comp.write_value(param_ids[next], &distance);
         }
     }
     next += 1;
     // TaperAngle: the side-one taper — the per-side setter's taper, else the retired
     // taperAngle property. UNCERTAIN.md: the mapping beyond the fixtures.
     let taper = input.taper_one.as_ref().unwrap_or(&input.taper_angle);
-    write_expr(comp, param_ids[next], &value_text(taper));
+    comp.write_value(param_ids[next], taper);
 
     // The extrude state is stored on parametric designs only: a direct feature has no
     // timeline object, so its setters return false without raising an error (§5.4
@@ -255,11 +255,4 @@ fn create_extrude(
     }
 
     Ok(id)
-}
-
-/// Overwrites one parameter's expression with the settled text.
-fn write_expr(comp: &mut Component, pid: ParamId, text: &str) {
-    if let Some(param) = comp.param_mut(pid) {
-        param.set_expression(text);
-    }
 }
