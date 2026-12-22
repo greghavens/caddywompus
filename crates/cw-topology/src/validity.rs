@@ -64,9 +64,6 @@ pub const RESOLUTION: f64 = 1e-6;
 /// Samples per co-edge for the on-surface check (both ends included).
 const ON_FACE_SAMPLES: usize = 21;
 
-/// Below this projected area (cm²) a loop is too degenerate to wind-check.
-const AREA_EPS: f64 = 1e-12;
-
 /// Runs every structural check and collects all problems, in entity order.
 #[must_use]
 pub fn check(topo: &Topology) -> Vec<TopologyError> {
@@ -813,7 +810,7 @@ fn point_on_curve_interior(curve: &Curve3D, range: cw_math::Interval, p: cw_math
     })
 }
 
-/// Loops: non-empty, and chained vertex-to-vertex under the point tolerance.
+/// Loops: non-empty, chained vertex-to-vertex, and lying on their face.
 fn check_loops(topo: &Topology) -> Vec<TopologyError> {
     let mut problems = Vec::new();
     for (loop_index, loop_) in topo.parts().loops.iter().enumerate() {
@@ -858,22 +855,97 @@ fn check_loops(topo: &Topology) -> Vec<TopologyError> {
                 break;
             }
         }
+        if let Some(face) = topo.face(loop_.face) {
+            check_loop_on_face(topo, loop_.face.index(), face, &loop_.coedges, &mut problems);
+        }
     }
     problems
 }
 
-/// Faces: loops exist, no edge repeated across different loops, planar
-/// inner/outer containment and simplicity.
+/// Every co-edge of a loop must lie on the face: its start and end vertex
+/// within [`RESOLUTION`] of the face surface, each vertex reported once per
+/// face, and — for an edge with a curve — the curve sampled at 21 evenly
+/// spaced parameters across the edge's range (ends included), the farthest
+/// sample no more than the resolution away.
+fn check_loop_on_face(
+    topo: &Topology,
+    face_index: u32,
+    face: &crate::entities::Face,
+    coedges: &[CoEdgeId],
+    problems: &mut Vec<TopologyError>,
+) {
+    let mut reported: HashSet<VertexId> = HashSet::new();
+    for &id in coedges {
+        let Some(c) = topo.coedge(id) else {
+            continue;
+        };
+        let Some(edge) = topo.edge(c.edge) else {
+            continue;
+        };
+        for v in [edge.start, edge.end] {
+            let Some(vertex) = topo.vertex(v) else {
+                continue;
+            };
+            let off = !point_is_finite(vertex.point)
+                || face.surface.distance_to(vertex.point).is_nan()
+                || face.surface.distance_to(vertex.point) > RESOLUTION;
+            if off
+                && !problems.contains(&TopologyError::VertexNotOnFace {
+                    vertex: v.index(),
+                    face: face_index,
+                })
+                && reported.insert(v)
+            {
+                problems.push(TopologyError::VertexNotOnFace {
+                    vertex: v.index(),
+                    face: face_index,
+                });
+            }
+        }
+        let (Some(curve), Some(range)) = (edge.curve.as_ref(), edge.parameter_range()) else {
+            continue;
+        };
+        if !range.is_bounded() {
+            continue;
+        }
+        let mut worst = 0.0_f64;
+        for k in 0..ON_FACE_SAMPLES {
+            let t = range.start + range.length() * k as f64 / (ON_FACE_SAMPLES - 1) as f64;
+            let Ok(p) = curve.point_at(t) else {
+                worst = f64::INFINITY;
+                break;
+            };
+            let d = face.surface.distance_to(p);
+            worst = if d.is_nan() { f64::INFINITY } else { worst.max(d) };
+        }
+        if worst > RESOLUTION {
+            problems.push(TopologyError::CoEdgeOffFace {
+                coedge: id.index(),
+                face: face_index,
+                distance: worst,
+            });
+        }
+    }
+}
+
+/// Faces: loops exist (a sphere or torus face may have none), no edge
+/// repeated across different loops, the loop roles and containment, no
+/// vertex shared between loops, a cone face's apex, and planar simplicity.
 fn check_faces(topo: &Topology) -> Vec<TopologyError> {
     let mut problems = Vec::new();
     for (face_index, face) in topo.parts().faces.iter().enumerate() {
         if face.loops.is_empty() {
-            problems.push(TopologyError::FaceWithoutLoops {
-                index: face_index as u32,
-            });
+            if !matches!(face.surface, Surface::Sphere(_) | Surface::Torus(_)) {
+                problems.push(TopologyError::FaceWithoutLoops {
+                    index: face_index as u32,
+                });
+            }
             continue;
         }
         check_repeated_edges(topo, face_index as u32, &face.loops, &mut problems);
+        check_face_loops(topo, face_index as u32, face, &mut problems);
+        check_shared_vertices(topo, face_index as u32, face, &mut problems);
+        check_cone_apex(topo, face_index as u32, face, &mut problems);
         if let Surface::Plane(plane) = &face.surface {
             // A face with repeated edges across loops (code 41) is
             // structurally invalid; its loop geometry is not meaningful
@@ -884,12 +956,6 @@ fn check_faces(topo: &Topology) -> Vec<TopologyError> {
                     TopologyError::RepeatedEdgeOnFace { face, .. } if *face == face_index as u32
                 )
             });
-            // A seam loop (one edge used twice in the loop, the periodic-surface
-            // seam model) is never a simple planar polygon: its projected
-            // boundary revisits the seam, so the simplicity rules do not apply
-            // to it. The seam is still reported by the edge checks (a plane is
-            // not periodic in U), and the projection self-intersection is
-            // reported too — both are true of the stored topology.
             if !has_repeats {
                 check_planar_loops(topo, plane, &face.loops, &mut problems);
             }
@@ -902,15 +968,14 @@ fn check_faces(topo: &Topology) -> Vec<TopologyError> {
 /// outcome code 41 (a seam, same loop, is handled by the edge checks). One
 /// hashed pass per face: each edge is registered against the first loop that
 /// uses it, and a later loop using it again reports the repetition — no
-/// pairwise loop comparison (the review's amplification concern).
+/// pairwise loop comparison.
 fn check_repeated_edges(
     topo: &Topology,
     face_index: u32,
     loops: &[LoopId],
     problems: &mut Vec<TopologyError>,
 ) {
-    use std::collections::HashMap;
-    let mut first_loop_of: HashMap<crate::ids::EdgeId, usize> = HashMap::new();
+    let mut first_loop_of: HashMap<EdgeId, usize> = HashMap::new();
     for (loop_position, &loop_id) in loops.iter().enumerate() {
         for &coedge in topo.loop_coedges(loop_id) {
             let Some(c) = topo.coedge(coedge) else {
@@ -932,64 +997,268 @@ fn check_repeated_edges(
     }
 }
 
-/// Planar containment and simplicity of a face's loops, plus boundary
-/// self-intersection and hole-hole intersection. Every loop (outer and
-/// inner) is checked against itself; every pair of inner loops against each
-/// other — neither depends on the outer projection. Only the containment
-/// check needs a non-degenerate outer polygon to test against. The winding
-/// direction of an inner loop is not checked: containment alone is the rule.
+/// The loop roles and containment rules of a face, in order: at most one
+/// outer loop; with one, every hole and unclassifiable loop inside it; holes
+/// each outside the others; at most two separating loops, and with two,
+/// each containing the other and every hole inside both; a face of holes
+/// only on a sphere or a torus. Each failed rule is reported once. After a
+/// hole-outside-outer or separating-containment failure (on any surface but
+/// a torus) the loops causing it are named: every loop is tested against
+/// every other at a sample point, and a loop outside another's material is
+/// reported once, against the first such loop.
+fn check_face_loops(
+    topo: &Topology,
+    face_index: u32,
+    face: &crate::entities::Face,
+    problems: &mut Vec<TopologyError>,
+) {
+    let built: Vec<(LoopId, Option<UvLoop>)> = face
+        .loops
+        .iter()
+        .map(|&id| (id, UvLoop::build(topo, id)))
+        .collect();
+    let of_kind = |pred: &dyn Fn(LoopType) -> bool| -> Vec<&UvLoop> {
+        built
+            .iter()
+            .filter_map(|(_, uv)| uv.as_ref())
+            .filter(|uv| pred(uv.kind))
+            .collect()
+    };
+    let outers = of_kind(&|k| k == LoopType::Outer);
+    let separations = of_kind(&LoopType::is_separation);
+    let holes = of_kind(&|k| k == LoopType::Hole);
+    let unknowns = of_kind(&|k| k == LoopType::Unknown);
+    let mut failed: Vec<FaceLoopProblem> = Vec::new();
+    let mut fail = |problem: FaceLoopProblem| {
+        if !failed.contains(&problem) {
+            failed.push(problem);
+        }
+    };
+    if outers.len() > 1 {
+        fail(FaceLoopProblem::TooManyOuterLoops);
+    } else if let Some(outer) = outers.first()
+        && holes
+            .iter()
+            .chain(unknowns.iter())
+            .any(|inner| !outer.contains_loop(inner))
+    {
+        fail(FaceLoopProblem::HoleOutsideOuter);
+    }
+    for (i, a) in holes.iter().enumerate() {
+        for (j, b) in holes.iter().enumerate() {
+            if i != j && !a.contains_loop(b) {
+                fail(FaceLoopProblem::HolesNotDisjoint);
+            }
+        }
+    }
+    if separations.len() > 2 {
+        fail(FaceLoopProblem::TooManySeparationLoops);
+    } else if separations.len() == 2 {
+        let (a, b) = (separations[0], separations[1]);
+        if !a.contains_loop(b)
+            || !b.contains_loop(a)
+            || holes
+                .iter()
+                .any(|h| !a.contains_loop(h) || !b.contains_loop(h))
+        {
+            fail(FaceLoopProblem::SeparationContainment);
+        }
+    }
+    let all_holes = built
+        .iter()
+        .all(|(_, uv)| uv.as_ref().is_some_and(|uv| uv.kind == LoopType::Hole));
+    if all_holes && !matches!(face.surface, Surface::Sphere(_) | Surface::Torus(_)) {
+        fail(FaceLoopProblem::AllHoles);
+    }
+    let name_loops = (failed.contains(&FaceLoopProblem::HoleOutsideOuter)
+        || failed.contains(&FaceLoopProblem::SeparationContainment))
+        && !matches!(face.surface, Surface::Torus(_));
+    for problem in failed {
+        problems.push(TopologyError::FaceLoopError {
+            face: face_index,
+            problem,
+        });
+    }
+    if !name_loops {
+        return;
+    }
+    for (b_id, _) in &built {
+        for (a_id, a_uv) in &built {
+            let Some(a_uv) = a_uv else {
+                continue;
+            };
+            if a_id == b_id {
+                continue;
+            }
+            let Some(point) = loop_sample_point(topo, *b_id, *a_id) else {
+                continue;
+            };
+            let Ok(uv) = cw_math::eval::SurfaceEvaluator::parameter_at_point(&face.surface, point)
+            else {
+                continue;
+            };
+            if a_uv.side_of(uv) == Some(false) {
+                problems.push(TopologyError::InnerLoopOutsideOuter {
+                    inner: b_id.index(),
+                    outer: a_id.index(),
+                });
+                break;
+            }
+        }
+    }
+}
+
+/// A point of loop `b` to test against loop `a`: the start vertex of `b`'s
+/// first co-edge whose start vertex is not a vertex of `a`, else the point
+/// halfway along `b`'s first co-edge.
+fn loop_sample_point(topo: &Topology, b: LoopId, a: LoopId) -> Option<cw_math::Point3> {
+    let a_vertices = loop_vertices(topo, a);
+    let coedges = topo.loop_coedges(b);
+    for &id in coedges {
+        let c = topo.coedge(id)?;
+        let edge = topo.edge(c.edge)?;
+        let start = if c.forward { edge.start } else { edge.end };
+        if !a_vertices.contains(&start) {
+            return topo.vertex(start).map(|v| v.point);
+        }
+    }
+    let c = topo.coedge(*coedges.first()?)?;
+    let edge = topo.edge(c.edge)?;
+    match (edge.curve.as_ref(), edge.parameter_range()) {
+        (Some(curve), Some(range)) => curve.point_at(range.mid()).ok(),
+        _ => topo.vertex(edge.start).map(|v| v.point),
+    }
+}
+
+/// The vertices at the ends of a loop's co-edges.
+fn loop_vertices(topo: &Topology, id: LoopId) -> Vec<VertexId> {
+    let mut vertices = Vec::new();
+    for &cid in topo.loop_coedges(id) {
+        if let Some(edge) = topo.coedge(cid).and_then(|c| topo.edge(c.edge)) {
+            for v in [edge.start, edge.end] {
+                if !vertices.contains(&v) {
+                    vertices.push(v);
+                }
+            }
+        }
+    }
+    vertices
+}
+
+/// Two loops of one face may not share a vertex, except at a singular point
+/// of a torus.
+fn check_shared_vertices(
+    topo: &Topology,
+    face_index: u32,
+    face: &crate::entities::Face,
+    problems: &mut Vec<TopologyError>,
+) {
+    let mut owner: HashMap<VertexId, LoopId> = HashMap::new();
+    for &loop_id in &face.loops {
+        for v in loop_vertices(topo, loop_id) {
+            match owner.get(&v) {
+                None => {
+                    owner.insert(v, loop_id);
+                }
+                Some(&other) if other != loop_id => {
+                    let torus_singular = matches!(face.surface, Surface::Torus(_))
+                        && topo
+                            .vertex(v)
+                            .is_some_and(|x| singular_parameter(&face.surface, x.point).is_some());
+                    if !torus_singular {
+                        problems.push(TopologyError::FaceLoopError {
+                            face: face_index,
+                            problem: FaceLoopProblem::SharedVertex,
+                        });
+                        return;
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+/// A cone face bounded by a single separating loop must not enclose the
+/// cone's apex unless a loop of degenerate edges or a loop vertex sits at
+/// the apex (within [`RESOLUTION`]).
+fn check_cone_apex(
+    topo: &Topology,
+    face_index: u32,
+    face: &crate::entities::Face,
+    problems: &mut Vec<TopologyError>,
+) {
+    if !matches!(face.surface, Surface::Cone(_) | Surface::EllipticalCone(_)) {
+        return;
+    }
+    let singular = cw_math::eval::SurfaceEvaluator::singularities_v(&face.surface);
+    let Some(&apex_v) = singular.as_slice().first() else {
+        return;
+    };
+    let Ok(apex) =
+        cw_math::eval::SurfaceEvaluator::point_at(&face.surface, cw_math::Point2::new(0.0, apex_v))
+    else {
+        return;
+    };
+    let mut separations = Vec::new();
+    for &loop_id in &face.loops {
+        let degenerate_only = !topo.loop_coedges(loop_id).is_empty()
+            && topo.loop_coedges(loop_id).iter().all(|&c| {
+                topo.coedge(c)
+                    .and_then(|c| topo.edge(c.edge))
+                    .is_some_and(crate::entities::Edge::is_degenerate)
+            });
+        let at_apex = loop_vertices(topo, loop_id).iter().any(|&v| {
+            topo.vertex(v)
+                .is_some_and(|x| x.point.distance_to(apex) <= RESOLUTION)
+        });
+        if degenerate_only || at_apex {
+            return;
+        }
+        if let Some(uv) = UvLoop::build(topo, loop_id)
+            && uv.kind.is_separation()
+        {
+            separations.push(uv);
+        }
+    }
+    if let [only] = separations.as_slice() {
+        let probe = cw_math::Point2::new(only.first_point().x, apex_v);
+        if only.side_of(probe) == Some(true) {
+            problems.push(TopologyError::ConeApexMissing { face: face_index });
+        }
+    }
+}
+
+/// Planar simplicity of a face's loops: every loop is checked against
+/// itself (no two non-adjacent boundary segments crossing or touching), and
+/// every pair of holes against each other (no crossing, touching or
+/// nesting).
 fn check_planar_loops(
     topo: &Topology,
     plane: &cw_geom::Plane,
     loops: &[LoopId],
     problems: &mut Vec<TopologyError>,
 ) {
-    let Some(&outer) = loops.first() else {
-        return;
-    };
-    let outer_points = loop_points(topo, outer, plane);
-    if planar::polygon_self_intersects(&outer_points) {
-        problems.push(TopologyError::SelfIntersectingLoop {
-            index: outer.index(),
-        });
-    }
-    // A degenerate outer projection cannot answer containment, but it does
-    // not excuse the inner loops' own checks: their simplicity and the
-    // hole-hole disjointness are checked regardless.
-    let outer_usable = planar::signed_area(&outer_points).abs() >= AREA_EPS;
-    let mut inner_polys: Vec<(LoopId, Vec<planar::Pt>)> = Vec::new();
-    for &inner in &loops[1..] {
-        let inner_points = loop_points(topo, inner, plane);
-        if planar::polygon_self_intersects(&inner_points) {
-            problems.push(TopologyError::SelfIntersectingLoop {
-                index: inner.index(),
-            });
+    let mut hole_polys: Vec<(LoopId, Vec<planar::Pt>)> = Vec::new();
+    for &id in loops {
+        let points = loop_points(topo, id, plane);
+        if planar::polygon_self_intersects(&points) {
+            problems.push(TopologyError::SelfIntersectingLoop { index: id.index() });
         }
-        if outer_usable && !loop_inside_outer(&outer_points, &inner_points) {
-            problems.push(TopologyError::InnerLoopOutsideOuter {
-                inner: inner.index(),
-                outer: outer.index(),
-            });
+        if crate::loops::loop_type(topo, id) == LoopType::Hole {
+            hole_polys.push((id, points));
         }
-        inner_polys.push((inner, inner_points));
     }
-    // Holes must be disjoint: none may cross, touch or nest in another.
-    for i in 0..inner_polys.len() {
-        for j in i + 1..inner_polys.len() {
-            if planar::polygons_intersect(&inner_polys[i].1, &inner_polys[j].1) {
+    for i in 0..hole_polys.len() {
+        for j in i + 1..hole_polys.len() {
+            if planar::polygons_intersect(&hole_polys[i].1, &hole_polys[j].1) {
                 problems.push(TopologyError::HolesIntersecting {
-                    first: inner_polys[i].0.index(),
-                    second: inner_polys[j].0.index(),
+                    first: hole_polys[i].0.index(),
+                    second: hole_polys[j].0.index(),
                 });
             }
         }
     }
-}
-
-/// True when every inner-loop vertex is strictly inside the outer polygon and
-/// no inner-loop segment crosses or touches an outer-loop segment.
-fn loop_inside_outer(outer: &[planar::Pt], inner: &[planar::Pt]) -> bool {
-    planar::polygon_inside(outer, inner)
 }
 
 /// The loop's boundary points projected onto the plane, in loop order: every
@@ -999,8 +1268,7 @@ fn loop_inside_outer(outer: &[planar::Pt], inner: &[planar::Pt]) -> bool {
 /// at the same vertex; a curved edge therefore contributes only the interior
 /// samples between its junctions. Straight, unbounded, degenerate or
 /// unevaluable edges contribute their single junction vertex. The
-/// tessellation is an error-bounded adaptive approximation of the curve;
-/// exact trimmed-curve evaluation is deferred.
+/// tessellation is an error-bounded adaptive approximation of the curve.
 fn loop_points(topo: &Topology, id: LoopId, plane: &cw_geom::Plane) -> Vec<planar::Pt> {
     let mut points = Vec::new();
     if let Some(loop_) = topo.loop_(id) {
