@@ -1,9 +1,9 @@
 //! [`CurveEvaluator`] implementation for NURBS curves: evaluation, batch evaluation with span
-//! caching, closest-point projection and span-wise arc length.
+//! caching and closest-point projection.
 
 use cw_compute::{Compute, Target};
-use cw_math::eval::{CurveDerivatives, CurveEvaluator, EvalError, check_batch, check_parameter};
-use cw_math::{EuclideanVector, Interval};
+use cw_math::eval::{CurveDerivatives, CurveEvaluator, EvalError, check_batch};
+use cw_math::Interval;
 
 use crate::basis::find_span_hinted;
 use crate::candidates::Candidates;
@@ -65,17 +65,14 @@ impl<P: ControlPoint> NurbsCurve<P> {
         pick: impl Fn([[f64; 3]; 4]) -> T,
     ) -> Result<(), EvalError> {
         check_batch(params.len(), out.len())?;
-        let range = self.parameter_range();
-        let period = self.period();
+        // Every parameter is validated before anything is written, so a rejected element
+        // leaves `out` untouched; large batches then route through cw-compute, falling back
+        // to the serial loop when the compute path fails.
+        for &t in params {
+            self.validate_parameter(t)?;
+        }
         let n = self.control_point_count();
-        // Large, fully valid batches route through cw-compute; validating every parameter
-        // first lets the routed path compute the whole batch before writing anything. Any
-        // failure — an invalid parameter or a compute error — falls through to the serial
-        // loop below, which reproduces the historical partial-write behaviour exactly.
         if params.len() >= COMPUTE_BATCH_MIN
-            && params
-                .iter()
-                .all(|&t| check_parameter(range, period, t).is_ok())
             && let Ok(ders) = self.compute_derivatives(params, order)
         {
             crate::routing::note_routed_batch();
@@ -86,14 +83,12 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
         let mut hint = self.degree();
         for (o, &t) in out.iter_mut().zip(params) {
-            check_parameter(range, period, t)?;
-            let t = self.map_parameter(t);
+            let t = self.evaluation_parameter(t);
             hint = find_span_hinted(self.degree(), self.knots(), n, t, hint);
             *o = pick(self.eval_span_unchecked(hint, t, order));
         }
         Ok(())
     }
-
     /// Batch knot spans and basis derivatives through cw-compute (GPU backend when selected
     /// and available, CPU reference otherwise), then the homogeneous assembly and the quotient
     /// rule per element. The backend is selected once for the whole batch: every kernel call
@@ -122,7 +117,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         let row = (order + 1) * (degree + 1);
         let mut ts = vec![0.0; count];
         for (t, &p) in ts.iter_mut().zip(params) {
-            *t = self.map_parameter(p);
+            *t = self.evaluation_parameter(p);
         }
         let selected = cw_compute::select(Target::Auto)?;
         let mut spans = vec![0.0; count];
@@ -399,10 +394,11 @@ impl<P: ControlPoint> CurveEvaluator for NurbsCurve<P> {
         NurbsCurve::parameter_range(self)
     }
 
+    /// Evaluates at `t` as given: outside the range of an open curve the end piece's
+    /// polynomial is extrapolated, and a periodic curve repeats with its period.
     #[inline]
     fn evaluate(&self, t: f64, order: usize) -> Result<CurveDerivatives<P, P::Vector>, EvalError> {
-        check_parameter(self.parameter_range(), self.period(), t)?;
-        let t = self.map_parameter(t);
+        let t = self.evaluation_parameter(t);
         Ok(Self::to_derivatives(self.eval_mapped(t, order)))
     }
 
@@ -423,41 +419,6 @@ impl<P: ControlPoint> CurveEvaluator for NurbsCurve<P> {
         NurbsCurve::is_closed(self)
     }
 
-    /// Arc length, integrated piece by piece between distinct knots (the speed is smooth
-    /// inside a piece); rational pieces whose weights vary strongly are bisected first, and
-    /// whole periods of a periodic curve are counted once.
-    fn length_between(&self, from: f64, to: f64) -> Result<f64, EvalError> {
-        self.arc_length(from, to)
-    }
-
-    /// Parameter at an arc length from `from` (negative lengths go toward smaller
-    /// parameters), found by accumulating whole pieces and solving inside the piece that holds
-    /// the target, so short pieces that carry most of the length are not skipped.
-    ///
-    /// # Errors
-    /// [`EvalError::ParameterOutOfRange`] when the length runs past an end of a non-periodic
-    /// curve, [`EvalError::NonFinite`] for non-finite input, or evaluation failures.
-    fn parameter_at_length(&self, from: f64, length: f64) -> Result<f64, EvalError> {
-        self.parameter_at_arc_length(from, length)
-    }
-
-    /// Polyline approximation with chord deviation at most `tolerance`, certified per Bézier
-    /// piece (every control point of each stroked part lies within `tolerance` of its chord,
-    /// which bounds the curve by the convex hull property). Includes both end points.
-    ///
-    /// # Errors
-    /// [`EvalError::InvalidTolerance`] for a tolerance that is not strictly positive, or
-    /// out-of-range or non-finite parameters.
-    fn strokes(
-        &self,
-        from: f64,
-        to: f64,
-        tolerance: f64,
-        out: &mut Vec<P>,
-    ) -> Result<(), EvalError> {
-        self.stroke(from, to, tolerance, out)
-    }
-
     fn points_at(&self, params: &[f64], out: &mut [P]) -> Result<(), EvalError> {
         self.batch_row(params, out, 0, |c| P::from_xyz(c[0]))
     }
@@ -472,58 +433,5 @@ impl<P: ControlPoint> CurveEvaluator for NurbsCurve<P> {
 
     fn third_derivatives(&self, params: &[f64], out: &mut [P::Vector]) -> Result<(), EvalError> {
         self.batch_row(params, out, 3, |c| P::vector_from_xyz(c[3]))
-    }
-
-    fn tangents(&self, params: &[f64], out: &mut [P::Vector]) -> Result<(), EvalError> {
-        check_batch(params.len(), out.len())?;
-        let range = self.parameter_range();
-        let period = self.period();
-        let n = self.control_point_count();
-        // Same routing as `batch_row`: large, fully valid batches go through cw-compute. The
-        // routed writes are bit-identical to the serial ones, so a degenerate tangent returns
-        // the historical partial state directly instead of re-running the serial loop.
-        if params.len() >= COMPUTE_BATCH_MIN
-            && params
-                .iter()
-                .all(|&t| check_parameter(range, period, t).is_ok())
-            && let Ok(ders) = self.compute_derivatives(params, 1)
-        {
-            crate::routing::note_routed_batch();
-            let mut hint = self.degree();
-            for (i, (o, c)) in out.iter_mut().zip(ders).enumerate() {
-                let d1 = P::vector_from_xyz(c[1]);
-                let len = d1.length();
-                if len == 0.0 || !len.is_finite() {
-                    // Rounding near a stationary point can flip the degeneracy
-                    // classification, so the scalar kernel decides: recompute this element
-                    // serially and use its classification and value (the hint carries over
-                    // from the previous element's verification).
-                    let t = self.map_parameter(params[i]);
-                    hint = find_span_hinted(self.degree(), self.knots(), n, t, hint);
-                    let d1 = P::vector_from_xyz(self.eval_span_unchecked(hint, t, 1)[1]);
-                    let len = d1.length();
-                    if len == 0.0 || !len.is_finite() {
-                        return Err(EvalError::Degenerate);
-                    }
-                    *o = d1 * (1.0 / len);
-                    continue;
-                }
-                *o = d1 * (1.0 / len);
-            }
-            return Ok(());
-        }
-        let mut hint = self.degree();
-        for (o, &t) in out.iter_mut().zip(params) {
-            check_parameter(range, period, t)?;
-            let t = self.map_parameter(t);
-            hint = find_span_hinted(self.degree(), self.knots(), n, t, hint);
-            let d1 = P::vector_from_xyz(self.eval_span_unchecked(hint, t, 1)[1]);
-            let len = d1.length();
-            if len == 0.0 || !len.is_finite() {
-                return Err(EvalError::Degenerate);
-            }
-            *o = d1 * (1.0 / len);
-        }
-        Ok(())
     }
 }
