@@ -63,12 +63,16 @@ impl ParamId {
 /// The name is the auto-generated `d1`, `d2`, ... label (§24.6); the role is the internal
 /// identifier the modeling layer attaches when it creates the parameter (the custom-feature
 /// header names two extrude roles and a fillet radius role as examples).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ModelParameter {
     name: String,
     role: &'static str,
     expression: String,
     comment: Option<String>,
+    /// The exact value (internal units) of a parameter written from a real input:
+    /// the expression shows it at the display precision, the value keeps every digit.
+    /// Any expression edit drops it.
+    exact: Option<f64>,
 }
 
 impl ModelParameter {
@@ -78,6 +82,7 @@ impl ModelParameter {
             role,
             expression,
             comment: None,
+            exact: None,
         }
     }
 
@@ -117,6 +122,20 @@ impl ModelParameter {
     /// top of it.
     pub fn set_expression(&mut self, expression: &str) {
         self.expression = expression.to_owned();
+        self.exact = None;
+    }
+
+    /// Writes a real value: the display text as the expression, the exact value
+    /// (internal units) as the value.
+    pub(crate) fn set_real(&mut self, text: &str, value: f64) {
+        self.expression = text.to_owned();
+        self.exact = Some(value);
+    }
+
+    /// The exact value of a parameter written from a real input.
+    #[must_use]
+    pub(crate) const fn exact(&self) -> Option<f64> {
+        self.exact
     }
 
     /// The expected unit string of this parameter's role: `cm` for lengths, `rad` for
@@ -139,6 +158,9 @@ impl ModelParameter {
     /// [`FeatureError::Expression`] (code 6) when the expression fails to parse, type-check
     /// or evaluate.
     pub fn value(&self, context: &UnitContext) -> Result<f64, FeatureError> {
+        if let Some(v) = self.exact {
+            return Ok(v);
+        }
         let units = self.units();
         evaluate_expression(&self.expression, units, context, &NoVariables)
             .map_err(|e| FeatureError::Expression(e.to_string()))
@@ -412,6 +434,10 @@ impl ParameterRegistry {
         let p = self.get(id).ok_or(FeatureError::Expression(
             "reference to a deleted or unknown parameter".to_owned(),
         ))?;
+        if let Some(v) = p.exact() {
+            memo.insert(id.index(), v);
+            return Ok(v);
+        }
         if visiting.contains(&id.index()) {
             return Err(FeatureError::Expression(format!(
                 "circular parameter reference through {}",

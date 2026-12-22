@@ -3651,8 +3651,9 @@ impl Component {
         role: &'static str,
         value: &crate::ValueInput,
     ) -> ParamId {
-        let text = self.value_expression(role, value);
-        self.params.allocate(role, &text)
+        let id = self.params.allocate(role, "");
+        self.write_value(id, value);
+        id
     }
 
     /// Writes an input value into a live parameter as its expression text
@@ -3668,7 +3669,10 @@ impl Component {
         };
         let text = self.value_expression(role, value);
         if let Some(param) = self.params.get_mut(id) {
-            param.set_expression(&text);
+            match value {
+                crate::ValueInput::Real(v) => param.set_real(&text, *v),
+                crate::ValueInput::Expression(_) => param.set_expression(&text),
+            }
         }
     }
 

@@ -1527,7 +1527,7 @@ mod tests {
         let id = add_rib(&mut comp, &i).unwrap();
         let depth = RibFeature::new(&comp, id).depth().unwrap();
         assert_eq!(depth.role(), "Depth");
-        assert_eq!(depth.expression(), "2");
+        assert_eq!(depth.expression(), "2.00 cm");
     }
 
     #[test]
