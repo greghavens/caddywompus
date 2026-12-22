@@ -17,13 +17,13 @@ pub const SAMPLE_DIR_VAR: &str = "CW_TEST_F3D_DIR";
 
 /// Environment variable designating the 2707 verification run. Set (to any value) together
 /// with `CW_TEST_F3D_DIR`, it requires the corpus to be the designated 2707 corpus: the
-/// confirmed assertions then demand the exact coverage totals below.
+/// corpus-measured assertions then demand the exact coverage totals below.
 pub const CORPUS_2707_VAR: &str = "CW_TEST_F3D_2707";
 
 /// The expected coverage totals of the designated 2707 corpus — the 221 designs re-saved by
-/// build 2707.1.38 (harness run `20261221T020350Z`): 6890 members, of which 3561 are
-/// method-93 (zstd) and 442 are OGS members. The confirmed assertions in `uncertain.rs` were
-/// measured against this corpus; a generic run against any other corpus skips them.
+/// build 2707.1.38: 6890 members, of which 3561 are
+/// method-93 (zstd) and 442 are OGS members. The corpus-measured assertions in `fusion_rules.rs`
+/// were measured against this corpus; a generic run against any other corpus skips them.
 pub const EXPECTED_ARCHIVES_2707: usize = 221;
 pub const EXPECTED_MEMBERS_2707: usize = 6_890;
 pub const EXPECTED_ZSTD_MEMBERS_2707: usize = 3_561;
