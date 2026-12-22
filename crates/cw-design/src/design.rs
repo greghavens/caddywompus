@@ -82,7 +82,10 @@ pub struct Design {
 
 impl Design {
     /// Applies the product preferences that govern new design objects.
-    pub fn set_product_preferences(&mut self, preferences: &crate::preferences::ProductPreferences) {
+    pub fn set_product_preferences(
+        &mut self,
+        preferences: &crate::preferences::ProductPreferences,
+    ) {
         self.first_ground_to_parent = preferences.is_first_component_ground_to_parent;
     }
 
@@ -822,7 +825,10 @@ impl Design {
                     id: Some(crate::document::random_guid()),
                     kind: NewComponentKind::Local,
                     color: Some(crate::components::next_cycle_color()),
-                    ground_to_parent: self.new_ground_to_parent(self.state.active_component(), &NewComponentKind::Local),
+                    ground_to_parent: self.new_ground_to_parent(
+                        self.state.active_component(),
+                        &NewComponentKind::Local,
+                    ),
                 }],
             )?;
             Ok(self.state.occurrence_key(before))
