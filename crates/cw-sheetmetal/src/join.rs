@@ -651,12 +651,8 @@ mod tests {
         assert!(!input.bend_radius_override().is_overridden());
         assert!(input.bend_relief_override().is_temporary());
         assert!(!input.bend_relief_override().is_overridden());
-        // The never-activated shape is the placeholder (the first enum value —
-        // overrides.rs, pinned in UNCERTAIN.md).
-        assert_eq!(
-            input.bend_relief_override().shape(),
-            BendReliefShapes::Straight
-        );
+        // A bend relief override starts as Tear.
+        assert_eq!(input.bend_relief_override().shape(), BendReliefShapes::Tear);
     }
 
     #[test]
@@ -718,28 +714,34 @@ mod tests {
             input
                 .bend_radius_override_mut()
                 .set_override(Some(real(0.5)))
+                .unwrap()
         );
-        assert!(input.bend_relief_override_mut().set_override(
-            BendReliefShapes::Straight,
-            Some(real(0.2)),
-            Some(real(0.1)),
-            Some(real(0.05))
-        ));
+        assert!(
+            input
+                .bend_relief_override_mut()
+                .set_override(
+                    BendReliefShapes::Straight,
+                    Some(real(0.2)),
+                    Some(real(0.1)),
+                    Some(real(0.05))
+                )
+                .unwrap()
+        );
         let feature = features.add(input).unwrap();
         assert!(!feature.bend_radius_override().is_temporary());
         assert!(feature.bend_radius_override().is_overridden());
         assert_eq!(
             feature.bend_radius_override().bend_radius(),
-            Some(&real(0.5))
+            Some(real(0.5))
         );
         assert!(feature.bend_relief_override().is_overridden());
         assert_eq!(
             feature.bend_relief_override().shape(),
             BendReliefShapes::Straight
         );
-        assert_eq!(feature.bend_relief_override().width(), Some(&real(0.2)));
-        assert_eq!(feature.bend_relief_override().depth(), Some(&real(0.1)));
-        assert_eq!(feature.bend_relief_override().remnant(), Some(&real(0.05)));
+        assert_eq!(feature.bend_relief_override().width(), Some(real(0.2)));
+        assert_eq!(feature.bend_relief_override().depth(), Some(real(0.1)));
+        assert_eq!(feature.bend_relief_override().remnant(), Some(real(0.05)));
         // A fresh input without overrides: the feature's overrides stay inactive.
         let timeline = Timeline::new();
         let mut features = JoinByBendFeatures::with_timeline(&timeline);
@@ -856,7 +858,8 @@ mod tests {
             .unwrap();
         input
             .bend_radius_override_mut()
-            .set_override(Some(real(0.0005)));
+            .set_override(Some(real(0.0005)))
+            .unwrap();
         let err = features.add(input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), failure::JOIN_RADIUS_TOO_SMALL);
@@ -866,7 +869,8 @@ mod tests {
             .unwrap();
         input
             .bend_radius_override_mut()
-            .set_override(Some(ValueInput::Expression("0.05 mm".to_owned())));
+            .set_override(Some(ValueInput::Expression("0.05 mm".to_owned())))
+            .unwrap();
         assert!(features.add(input).is_ok());
         // The fail-safe rule's own radius passes.
         let (one, two) = crate::testing::join_pair(&timeline, 20.0);
