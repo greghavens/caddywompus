@@ -18,6 +18,7 @@ pub mod inputs;
 pub mod preferences;
 pub mod recent;
 pub mod selection;
+pub mod shell;
 pub mod shortcuts;
 pub mod timeline;
 pub mod toolbars;
