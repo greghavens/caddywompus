@@ -1133,7 +1133,10 @@ impl EffectiveRuleValues {
     /// Applies an active bend-relief override (§5.3): the shape, and the width, depth and
     /// remnant the shape uses. A used value that does not evaluate fails as the matching
     /// invalid-relief failure.
-    fn apply_bend_relief(&mut self, override_: &BendReliefOverride) -> Result<(), &'static str> {
+    pub(crate) fn apply_bend_relief(
+        &mut self,
+        override_: &BendReliefOverride,
+    ) -> Result<(), &'static str> {
         if !override_.is_overridden() {
             return Ok(());
         }
@@ -1157,7 +1160,10 @@ impl EffectiveRuleValues {
 
     /// Applies an active two-bend corner override (§5.4): the shape and, when the shape
     /// uses it, the size.
-    fn apply_two_bend(&mut self, override_: &TwoBendCornerOverride) -> Result<(), &'static str> {
+    pub(crate) fn apply_two_bend(
+        &mut self,
+        override_: &TwoBendCornerOverride,
+    ) -> Result<(), &'static str> {
         if !override_.is_overridden() {
             return Ok(());
         }
@@ -1171,7 +1177,7 @@ impl EffectiveRuleValues {
 
     /// Applies an active three-bend corner override (§5.5): the shape and, when the shape
     /// uses it, the radius.
-    fn apply_three_bend(
+    pub(crate) fn apply_three_bend(
         &mut self,
         override_: &ThreeBendCornerOverride,
     ) -> Result<(), &'static str> {
