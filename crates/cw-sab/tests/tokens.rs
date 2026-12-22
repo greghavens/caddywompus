@@ -855,3 +855,82 @@ fn errors_display_their_offset() {
     let io: std::io::Error = e.into();
     assert_eq!(io.kind(), std::io::ErrorKind::InvalidData);
 }
+
+#[test]
+fn the_root_types_are_sorted_for_lookup() {
+    use cw_sab::restore::{ROOT_TYPES, is_root_type};
+    assert!(
+        ROOT_TYPES
+            .windows(2)
+            .all(|w| w[0].as_bytes() < w[1].as_bytes())
+    );
+    for t in ROOT_TYPES {
+        assert!(is_root_type(t.as_bytes()));
+    }
+    for t in [
+        "history_stream",
+        "delta_state",
+        "Section",
+        "data",
+        "at_mesh_convert",
+        "Body",
+    ] {
+        assert!(!is_root_type(t.as_bytes()), "{t}");
+    }
+}
+
+#[test]
+fn text_block_lengths_carried_on_past() {
+    let f = Format::LE4;
+    // Stopping on problems, a negative or oversized length is inconsistent data; carrying
+    // on, a negative one is an over-long identifier and an oversized one is read as it is.
+    let negative = [0x12, 0xfe, 0xff, 0xff, 0xff];
+    let large = [0x12, 0x01, 0xca, 0x9a, 0x3b];
+    let stop = |b: &[u8]| Tokenizer::new(b, f).next_token().unwrap_err().kind;
+    let carry = |b: &[u8]| {
+        Tokenizer::new(b, f)
+            .with_problems(Problems::Continue)
+            .next_token()
+            .unwrap_err()
+            .kind
+    };
+    assert_eq!(stop(&negative).restore_code(), Some(75015));
+    assert_eq!(stop(&large).restore_code(), Some(75015));
+    assert_eq!(carry(&negative), ErrorKind::IdentifierTooLong);
+    assert_eq!(carry(&large), ErrorKind::UnexpectedEof);
+    // The same for string tokens read whole.
+    let negative = [0x09, 0xfe, 0xff, 0xff, 0xff];
+    let large = [0x09, 0x00, 0xca, 0x9a, 0x3b];
+    assert_eq!(stop(&negative).restore_code(), Some(75015));
+    assert_eq!(carry(&negative), ErrorKind::IdentifierTooLong);
+    assert_eq!(stop(&large).restore_code(), Some(75015));
+    assert_eq!(carry(&large), ErrorKind::UnexpectedEof);
+}
+
+#[test]
+fn header_text_carries_into_the_first_name() {
+    // The product id and the rest of the block come from one text block; text left after
+    // the block's last double cannot be the first record's name.
+    let mut bytes = b"ASM BinaryFile4".to_vec();
+    for v in [22700i32, 0, 1, 4] {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    let text = |extra: &str| {
+        let block = format!("2 id 3 ver 4 date 10 1e-6 1e-10{extra}");
+        let mut b = vec![tag::TEXT];
+        b.extend_from_slice(&(block.len() as i32).to_le_bytes());
+        b.extend_from_slice(block.as_bytes());
+        b
+    };
+    let mut ok = bytes.clone();
+    ok.extend(text("  "));
+    let (h, end) = Header::parse(&ok).unwrap();
+    assert_eq!(h.product_id.bytes, b"id");
+    assert_eq!((h.units, h.resnor), (10.0, 1e-10));
+    assert_eq!(end, ok.len());
+    let mut bad = bytes;
+    bad.extend(text(" body"));
+    let e = Header::parse(&bad).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::MissingTypeName);
+    assert_eq!(e.kind.restore_code(), Some(75005));
+}
