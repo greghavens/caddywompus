@@ -148,6 +148,10 @@ pub struct CamObject {
     pub pattern_instances: u32,
     /// Operations of an NC program (operations or containers).
     pub nc_operations: Vec<ObjectId>,
+    /// Stock material id chosen through the Sandvik integration (setups).
+    pub sandvik_material_id: Option<String>,
+    /// Stock material display text chosen through the Sandvik integration (setups).
+    pub sandvik_material_text: Option<String>,
 }
 
 /// Input of a new setup (`SetupInput`).
@@ -486,6 +490,8 @@ impl CamDocument {
                 machine: None,
                 pattern_instances: 1,
                 nc_operations: Vec::new(),
+                sandvik_material_id: None,
+                sandvik_material_text: None,
             },
         );
         id
@@ -501,7 +507,7 @@ impl CamDocument {
             .ok_or_else(|| bad(format!("there is no CAM object with id {id}")))
     }
 
-    fn object_mut(&mut self, id: ObjectId) -> CamResult<&mut CamObject> {
+    pub(crate) fn object_mut(&mut self, id: ObjectId) -> CamResult<&mut CamObject> {
         self.objects
             .get_mut(&id)
             .ok_or_else(|| bad(format!("there is no CAM object with id {id}")))
