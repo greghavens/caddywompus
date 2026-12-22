@@ -817,12 +817,30 @@ const PATH_PATTERN_ROLES: &[&str] = &["countU", "Distance"];
 /// validated, the endpoint rule runs, the quantity/distance resolve, the
 /// feature is created with the role parameters, and the state is stored on
 /// parametric designs only.
+/// §3.5: a body or occurrence an active Remove has removed is absent in the
+/// current timeline state, so it cannot be patterned (code 3).
+fn check_removed_entities(
+    comp: &Component,
+    entities: &[PathPatternEntity],
+) -> Result<(), FeatureError> {
+    comp.check_body_inputs(entities.iter().filter_map(|entity| match entity {
+        PathPatternEntity::BRepBody(body) => Some(body),
+        _ => None,
+    }))?;
+    comp.check_occurrence_inputs(entities.iter().filter_map(|entity| match entity {
+        PathPatternEntity::Occurrence(occurrence) => Some(occurrence),
+        _ => None,
+    }))
+}
+
 fn create_path_pattern(
     comp: &mut Component,
     input: &PathPatternFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
     // The §4.1 same-kind rule (an empty collection or a mixed-kind list fails).
     validate_path_pattern_entity_kinds(&input.input_entities)?;
+    // §3.5: a removed body or occurrence is absent (code 3).
+    check_removed_entities(comp, &input.input_entities)?;
 
     // The §4.4 endpoint rule (creation helper): a pattern that
     // would run off the path end fails with code 3; every other combination in
@@ -1061,6 +1079,7 @@ impl<'a> PathPatternFeature<'a> {
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
         validate_path_pattern_entity_kinds(&entities)?;
+        check_removed_entities(comp, &entities)?;
         if let Some(s) = comp.path_pattern_state_mut(feature) {
             s.set_input_entities(entities);
         }
@@ -1781,5 +1800,54 @@ mod tests {
         // implementation returns null for every parametric pattern).
         let feature = PathPatternFeatures::new(&comp).item(0).unwrap();
         assert!(feature.result_features().is_none());
+    }
+
+    #[test]
+    fn a_removed_body_or_occurrence_is_refused() {
+        // §3.5: a body or occurrence an active Remove has removed is absent
+        // from the end of the Remove onward: add and the gated setter refuse
+        // it (code 3); rolled back before the Removes it is an input again.
+        let mut comp = Component::new();
+        let gone = BodyId::new(9);
+        let occurrence = comp.allocate_occurrence();
+        let first = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(gone)),
+        )
+        .unwrap();
+        crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Occurrence(occurrence)),
+        )
+        .unwrap();
+        let lists = [
+            vec![
+                PathPatternEntity::BRepBody(BodyId::new(1)),
+                PathPatternEntity::BRepBody(gone),
+            ],
+            vec![PathPatternEntity::Occurrence(occurrence)],
+        ];
+        let with = |list: &Vec<PathPatternEntity>| {
+            let mut input = full_input();
+            input.input_entities = list.clone();
+            input
+        };
+        for list in &lists {
+            let err = add_path_pattern(&mut comp, &with(list)).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        }
+
+        let id = add_path_pattern(&mut comp, &full_input()).unwrap();
+        comp.roll_to(id).unwrap();
+        for list in &lists {
+            let err =
+                PathPatternFeature::set_input_entities(&mut comp, id, list.clone()).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        }
+
+        comp.roll_to(first).unwrap();
+        for list in &lists {
+            assert!(add_path_pattern(&mut comp, &with(list)).is_ok());
+        }
     }
 }
