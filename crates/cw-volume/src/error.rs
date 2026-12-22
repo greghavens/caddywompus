@@ -1,22 +1,18 @@
-//! Error type of the volumetric layer.
+//! Error type of the volumetric model.
 //!
-//! The API layer wraps every validation failure as an API exception carrying (file, line, message, code);
-//! implementation methods raise it inside the client-call scope and the caller sees the method's
-//! neutral value (null, `false`, empty array) plus the code and message in `getLastError`. The
-//! volume area uses code **3** (`BadApiCallError`) for caller mistakes — null or out-of-range
+//! A failing API call returns its neutral value (null, `false`, empty array) and reports the
+//! code and message through `getLastError`. The volume area uses code **3** (`BadApiCallError`) for caller mistakes — null or out-of-range
 //! arguments, wrong state (edit preconditions), duplicate names, unknown node types — and code
 //! **2** (`InternalValidationError`) for internal post-condition failures (control-point
-//! validation, missing model, evaluator-creation failures). One core helper can surface code
-//! **100**: `Vector3D.isPerpendicularTo` raises it for a zero-length vector, which
-//! `VolumetricSampler::set_plane_sampling` reaches through its perpendicularity test.
+//! validation, missing model, evaluator-creation failures). `VolumetricSampler::set_plane_sampling`
+//! can also report code **100**, the zero-length-vector failure of
+//! `Vector3D.isPerpendicularTo`.
 //!
-//! Message texts are implementation strings; this crate reproduces the (code, message) pairs
-//! with descriptive messages — the exact original texts are captured by the differential
-//! harness per feature map item 01.
+//! The message texts are the crate's own descriptive messages; the codes match Fusion's.
 
 use std::fmt;
 
-/// Fusion's generic error codes, as the volumetric layer reports them through `getLastError`.
+/// Fusion's generic error codes, as reported through `getLastError`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum VolumeErrorCode {
@@ -24,12 +20,11 @@ pub enum VolumeErrorCode {
     Ok = 0,
     /// Unexpected failure — the code logged for any failure other than a validation exception.
     UnexpectedError = 1,
-    /// An internal post-condition failed; the message is a local diagnostic phrase (the
-    /// native message prefix is recorded in the registry).
+    /// An internal post-condition failed; the message is the crate's own diagnostic phrase.
     InternalValidationError = 2,
     /// An argument was rejected or the object is in the wrong state.
     BadApiCallError = 3,
-    /// A failure specific to the class (the core perpendicularity test for zero-length vectors).
+    /// A failure specific to the class (the perpendicularity test on a zero-length vector).
     ClassSpecificError = 100,
 }
 
@@ -37,8 +32,7 @@ pub enum VolumeErrorCode {
 ///
 /// Factories and getters return `Err` where Fusion returns null, setters `Err` where Fusion
 /// returns `false`. Each variant carries the Fusion error code of the branch; the message is the
-/// descriptive text this crate logs (the original implementation strings are parity inputs taken
-/// from the harness, not from the spec).
+/// crate's own descriptive text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VolumeError {
     /// A null or empty argument: code 3. The payload is the argument's API name.
@@ -47,11 +41,11 @@ pub enum VolumeError {
     NullPointEntry(&'static str),
     /// The graph edit preconditions failed: the model does not belong to a
     /// `VolumetricCustomFeature`, or the timeline marker does not sit immediately after it.
-    /// Code 3 (section 10 edit preconditions).
+    /// Code 3.
     EditPrecondition,
     /// A node with the same name already exists in the graph: code 3. The payload is the name.
     DuplicateNodeName(String),
-    /// The node type is not a name in the AVK node registry: code 3. The payload is the type.
+    /// The node type is not a name in the node registry: code 3. The payload is the type.
     UnknownNodeType(String),
     /// A node cannot be deleted because it is a built-in output node: `false` (no code).
     OutputNodeNotDeletable,
@@ -61,21 +55,18 @@ pub enum VolumeError {
     DifferentGraphs,
     /// The argument pin is null or not a pin of this implementation: code 3.
     NotAVolumePin,
-    /// The connection was refused by AVK because the source or destination node is not
-    /// present in the graph (outcome 6 of `add_connector`; unreachable through the API,
-    /// recorded in the registry): code 3 carrying the request's status text.
+    /// The connection was refused because the source or destination node is not present in
+    /// the graph (outcome 6): code 3 carrying the request's status text.
     NodeNotPresent,
-    /// The connection was refused because the connector is already present (outcome 8 of
-    /// `add_connector`; never reached through the API, recorded in the registry): code 3
-    /// carrying the request's status text.
+    /// The connection was refused because the connector is already present (outcome 8):
+    /// code 3 carrying the request's status text.
     DuplicateConnector,
     /// The connection was refused because the destination input already has a connector
-    /// (outcome 11 of `add_connector`; never reached through the API, recorded in the
-    /// registry): code 3 carrying the request's status text.
+    /// (outcome 11): code 3 carrying the request's status text.
     TargetAlreadyConnected,
     /// No connector currently joins the two pins (`disconnect` returns `false`): code 3.
     NoConnector,
-    /// The connection was refused by AVK because the pins have different value types
+    /// The connection was refused because the pins have different value types
     /// (outcome 10): code 3 carrying the request's status text.
     PinTypeMismatch,
     /// The connection was refused because it joins a node to itself or closes a cycle
@@ -107,12 +98,12 @@ pub enum VolumeError {
     /// A geometry entity kind is not accepted by the geometry property: code 3.
     InvalidGeometryKind,
     /// None of the stored geometry paths resolves to a live API object while at least one
-    /// path is stored: code 3 (section 10.8, the `value` getter).
+    /// path is stored: code 3 (the `value` getter).
     NoResolvableGeometry,
     /// A `BeamNetwork` failed validation when assigned to a geometry property: code 3.
     InvalidBeamNetwork,
-    /// The core perpendicularity test was asked for a zero-length vector: code 100
-    /// (`Vector3D.isPerpendicularTo`, section 2).
+    /// The perpendicularity test was asked for a zero-length vector: code 100
+    /// (`Vector3D.isPerpendicularTo`).
     ZeroLengthPerpendicularTest,
 }
 
@@ -154,8 +145,7 @@ impl VolumeError {
         }
     }
 
-    /// The descriptive message this crate logs for the branch (parity texts come from the
-    /// harness, feature map item 01).
+    /// The descriptive message this crate logs for the branch.
     #[must_use]
     pub fn message(&self) -> String {
         match self {
