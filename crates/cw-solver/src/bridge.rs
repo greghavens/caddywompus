@@ -587,25 +587,36 @@ mod tests {
     use crate::constraints::{BodyPair, Constraint2D, Local};
     use crate::rigid::RigidBody;
 
+    fn dist(value: f64) -> Constraint2D {
+        Constraint2D::PointPointDistance {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        }
+    }
+
     fn solver_with_distance(value: f64) -> SketchSolveBridge {
         let mut s = SketchSolveBridge::new();
         {
             let sys = s.system_mut();
             sys.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
             sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-            sys.add_constraint(Constraint2D::PointPointDistance {
-                geom: BodyPair {
-                    body_a: Some(0),
-                    body_b: Some(1),
-                },
-                local1: Local::pt(0.0, 0.0),
-                local2: Local::pt(0.0, 0.0),
-                value,
-                signed: false,
-                dir: Local::pt(1.0, 0.0),
-            })
-            .unwrap();
+            sys.add_constraint(dist(value)).unwrap();
         }
+        s
+    }
+
+    /// Two grounded bodies 5 apart held at a distance of 10: no solve can meet it.
+    fn unsolvable() -> SketchSolveBridge {
+        let mut s = solver_with_distance(10.0);
+        s.system_mut().set_grounded(0, true).unwrap();
+        s.system_mut().set_grounded(1, true).unwrap();
         s
     }
 
@@ -616,27 +627,27 @@ mod tests {
         assert!(s.solve());
         assert_eq!(s.phase(), SolvePhase::CLEAN);
         assert_eq!(s.error_code(), 0);
+        assert_eq!(s.error(), None);
+        assert_eq!(s.error_key(), "");
     }
 
     #[test]
     fn failed_solve_ends_at_clean_with_error_recorded() {
-        // A negative distance cannot be met. The crate's recorded failure sequence:
-        // the phase re-set (1,0,0) and the derived constraint statuses reset, with
-        // the bodies kept in place; every exit ends at (0,0,0) — the final observable
-        // phase is CLEAN
-        // after a failed solve too.
-        let mut s = solver_with_distance(-5.0);
+        let mut s = unsolvable();
         assert!(!s.solve());
         assert_eq!(s.phase(), SolvePhase::CLEAN);
         assert_eq!(
             s.solve_transitions(),
-            &[SolvePhase::ENTRY, SolvePhase::ENTRY, SolvePhase::CLEAN]
+            &[SolvePhase::ENTRY, SolvePhase::CLEAN]
         );
-        assert_ne!(s.error_code(), 0);
+        assert_eq!(s.error_code(), ConstraintStatus::Inconsistent.as_i32());
+        assert_eq!(s.error(), Some(FailureClass::SolvingFailed));
+        assert_eq!(s.error_key(), "SolvingFailed");
         assert!(!s.error_message().is_empty());
-        // The crate's recorded failure path resets the derived constraint
-        // statuses.
         assert!(!s.all_constraints_met());
+        // The unmet constraint is marked Inconsistent and stays so.
+        let h = s.system().handles().next().unwrap().clone();
+        assert_eq!(h.status, ConstraintStatus::Inconsistent);
     }
 
     #[test]
@@ -650,10 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn constraint_overload_has_its_own_entered_transition() {
-        // The subset path has its own recorded phase sequence — entry,
-        // entered, then the (0,0,0) terminus — with no abort-boundary re-set, and
-        // every exit of this entry ends at the (0,0,0) phase.
+    fn constraint_set_solve_has_its_own_entered_transition() {
         let mut s = solver_with_distance(10.0);
         assert!(s.solve_subset(&[]));
         assert_eq!(
@@ -662,26 +670,69 @@ mod tests {
         );
         assert_eq!(s.phase(), SolvePhase::CLEAN);
 
-        let mut bad = solver_with_distance(-5.0);
+        let mut bad = unsolvable();
         assert!(!bad.solve_subset(&[]));
-        // No abort-boundary re-set on this path: the recorded sequence stays
-        // entry → entered → (0,0,0).
         assert_eq!(
             bad.solve_transitions(),
             &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
         );
-        assert_ne!(bad.error_code(), 0);
+        assert_eq!(bad.error_code(), ConstraintStatus::Inconsistent.as_i32());
 
-        // The crate's handle-validation convention fails closed on an unknown
-        // handle, before the solve, with the recorded error naming it.
+        // An unknown handle fails before the solve with error code 0.
         let mut set = solver_with_distance(10.0);
         assert!(!set.solve_subset(&[99]));
         assert_eq!(
             set.solve_transitions(),
             &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
         );
-        assert_eq!(set.error_code(), SolveErrorCode::InvalidHandle.as_i32());
-        assert!(set.error_message().contains("99"));
+        assert_eq!(set.error_code(), 0);
+        assert_eq!(set.error(), Some(FailureClass::SolvingFailed));
+        assert_eq!(
+            (set.system().body(1).unwrap().x, set.system().body(1).unwrap().y),
+            (3.0, 4.0)
+        );
+    }
+
+    #[test]
+    fn failure_classes_follow_the_error_code() {
+        assert_eq!(FailureClass::of_code(14), FailureClass::OverConstrained);
+        assert_eq!(FailureClass::of_code(11), FailureClass::SolvingFailed);
+        assert_eq!(FailureClass::of_code(0), FailureClass::SolvingFailed);
+        assert_eq!(FailureClass::OverConstrained.key(), "OverConstrained");
+        assert_eq!(FailureClass::SolvingFailed.key(), "SolvingFailed");
+    }
+
+    #[test]
+    fn adding_a_redundant_constraint_reports_over_constrained() {
+        let mut s = SketchSolveBridge::new();
+        {
+            let sys = s.system_mut();
+            let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
+            anchored.set_grounded(true);
+            sys.add_body(anchored);
+            sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+        }
+        let coincide = Constraint2D::CoincidentPoints {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        };
+        let (first, solved) = s.add_constraint(coincide.clone()).unwrap();
+        assert!(solved);
+        assert_eq!(s.error_code(), 0);
+        assert_eq!(first.status, ConstraintStatus::Solved);
+        let (second, solved) = s.add_constraint(coincide).unwrap();
+        assert!(!solved);
+        assert_eq!(s.error_code(), OVER_CONSTRAINED);
+        assert_eq!(s.error(), Some(FailureClass::OverConstrained));
+        assert_eq!(second.status, ConstraintStatus::Redundant);
+        assert_eq!(
+            s.system().handle(first.id).unwrap().status,
+            ConstraintStatus::Solved
+        );
     }
 
     #[test]
@@ -693,30 +744,20 @@ mod tests {
             anchored.set_grounded(true);
             sys.add_body(anchored);
             sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-            sys.add_constraint(Constraint2D::PointPointDistance {
-                geom: BodyPair {
-                    body_a: Some(0),
-                    body_b: Some(1),
-                },
-                local1: Local::pt(0.0, 0.0),
-                local2: Local::pt(0.0, 0.0),
-                value: 5.0,
-                signed: false,
-                dir: Local::pt(1.0, 0.0),
-            })
-            .unwrap();
+            sys.add_constraint(dist(5.0)).unwrap();
         }
-        // One free body (3 DOF); the distance removes only one of them.
+        // The distance takes one freedom of the three.
         assert!(!s.verify_fully_constrained());
-        // Mate (2 rows) + angle (1 row) remove the remaining DOF.
-        s.system_mut()
+        assert!(!s.verify_fully_constrained_quick());
+        let pin = s
+            .system_mut()
             .add_constraint(Constraint2D::CoincidentPoints {
                 geom: BodyPair {
                     body_a: Some(0),
                     body_b: Some(1),
                 },
                 local1: Local::pt(0.0, 0.0),
-                local2: Local::pt(0.0, 0.0),
+                local2: Local::pt(3.0, 4.0),
             })
             .unwrap();
         s.system_mut()
@@ -731,14 +772,10 @@ mod tests {
             })
             .unwrap();
         assert!(s.verify_fully_constrained());
-        // The quick check agrees on this configuration: both checks are
-        // rank-based over the same Jacobian and the same numerical-rank policy
-        // ("every body retains no motion" <=> "full column rank"), so they agree by
-        // construction.
-        assert_eq!(
-            s.verify_fully_constrained_quick(),
-            s.verify_fully_constrained()
-        );
+        assert!(s.verify_fully_constrained_quick());
+        // Leaving the pin out frees the body again.
+        assert!(!s.verify_fully_constrained_quick_excluding(&[pin.id]));
+        assert!(s.system().handle(pin.id).unwrap().active);
     }
 
     #[test]
@@ -750,32 +787,39 @@ mod tests {
         assert!(i.system().is_none());
         assert!(i.solve().is_none());
         assert!(i.solve_body(0).is_none());
-        assert!(!i.least_motion_solve());
+        assert_eq!(i.least_motion_solve(), 0);
+        assert_eq!(i.solve_assembly(true, false), (0, AssemblyState::Null));
         assert!(i.drag(0, (0.0, 0.0, 0.0)).is_none());
         assert!(i.rigid_clusters().is_none());
         assert!(i.remove_constraint(0).is_none());
+        assert!(i.body_freedom_report(true).is_none());
     }
 
     #[test]
-    fn assembly_bridge_least_motion_uses_the_given_arguments() {
+    fn assembly_bridge_least_motion_uses_the_assembly_defaults() {
         let mut i = AssemblySolveBridge::new();
         i.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
         i.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-        i.system_mut()
-            .unwrap()
-            .add_constraint(Constraint2D::PointPointDistance {
-                geom: BodyPair {
-                    body_a: Some(0),
-                    body_b: Some(1),
-                },
-                local1: Local::pt(0.0, 0.0),
-                local2: Local::pt(0.0, 0.0),
-                value: -5.0,
-                signed: false,
-                dir: Local::pt(1.0, 0.0),
-            })
+        i.system_mut().unwrap().add_constraint(dist(10.0)).unwrap();
+        i.system_mut().unwrap().set_journaling(true);
+        assert_eq!(i.least_motion_solve(), ConstraintStatus::Solved.as_i32());
+        let sys = i.system().unwrap();
+        let begin = sys
+            .transcript()
+            .iter()
+            .find(|r| r.call == "least_motion_solve" && r.kind == crate::RecordKind::Begin)
             .unwrap();
-        // Even an unsatisfiable system returns true.
-        assert!(i.least_motion_solve());
+        assert_eq!(
+            begin.args,
+            vec![
+                crate::JournalArg::Null,
+                crate::JournalArg::Integer(0),
+                crate::JournalArg::Flag(true),
+                crate::JournalArg::Null,
+                crate::JournalArg::Number(DISTURBANCE_TOLERANCE),
+                crate::JournalArg::Flag(true),
+            ]
+        );
+        assert_eq!(DISTURBANCE_TOLERANCE, 0.0002);
     }
 }
