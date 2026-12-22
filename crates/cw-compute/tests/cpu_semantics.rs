@@ -499,6 +499,67 @@ fn min_distance_non_finite_matches_serial_convention() {
     assert!(m2.distance.is_nan(), "got {}", m2.distance);
 }
 
+/// Pairs from the origin `a` to the points `b`, for the non-finite `min_distance` cases.
+fn from_origin(b: &[[f64; 3]]) -> (Vec<f64>, Vec<f64>) {
+    (
+        vec![0.0; 3 * b.len()],
+        b.iter().flatten().copied().collect(),
+    )
+}
+
+/// Non-finite `min_distance` input is never rejected: the winner is seeded with pair 0 and
+/// replaced only by a strictly smaller squared distance. A NaN candidate never wins, a NaN at
+/// pair 0 is never displaced, and an infinite pair 0 keeps the win over NaN candidates.
+#[test]
+fn min_distance_non_finite_candidates() {
+    let nan = f64::NAN;
+    let inf = f64::INFINITY;
+    // A NaN between finite pairs is skipped: pair 3 (distance 1) wins.
+    let (a, b) = from_origin(&[
+        [3.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [nan, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+    ]);
+    let m = cpu::min_distance(&a, &b).unwrap();
+    assert_eq!((m.index, m.distance), (3, 1.0));
+    // A NaN at pair 0 is never displaced, even by a finite pair.
+    let (a, b) = from_origin(&[[nan, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+    let m = cpu::min_distance(&a, &b).unwrap();
+    assert_eq!(m.index, 0);
+    assert!(m.distance.is_nan(), "got {}", m.distance);
+    // An infinite pair 0 keeps the win over a NaN pair.
+    let (a, b) = from_origin(&[[inf, 0.0, 0.0], [nan, 0.0, 0.0]]);
+    let m = cpu::min_distance(&a, &b).unwrap();
+    assert_eq!((m.index, m.distance), (0, inf));
+    // inf - inf at pair 0 is NaN, so pair 0 wins with distance NaN.
+    let a = vec![inf, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let b = vec![inf, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let m = cpu::min_distance(&a, &b).unwrap();
+    assert_eq!(m.index, 0);
+    assert!(m.distance.is_nan(), "got {}", m.distance);
+}
+
+/// The rayon path keeps the same rule: NaN pairs scattered through a large batch never hide
+/// the finite minimum, and a NaN pair 0 still wins.
+#[test]
+fn min_distance_non_finite_candidates_parallel() {
+    const N: usize = 5000; // above SERIAL_MAX, so the rayon path runs
+    let mut pts: Vec<[f64; 3]> = (0..N).map(|i| [10.0 + i as f64, 0.0, 0.0]).collect();
+    for i in (1..N).step_by(3) {
+        pts[i][0] = f64::NAN;
+    }
+    pts[4000] = [0.5, 0.0, 0.0];
+    let (a, b) = from_origin(&pts);
+    let m = cpu::min_distance(&a, &b).unwrap();
+    assert_eq!((m.index, m.distance), (4000, 0.5));
+    pts[0][0] = f64::NAN;
+    let (a, b) = from_origin(&pts);
+    let m = cpu::min_distance(&a, &b).unwrap();
+    assert_eq!(m.index, 0);
+    assert!(m.distance.is_nan(), "got {}", m.distance);
+}
+
 /// The rayon path (`n >= SERIAL_MAX`) agrees with the serial path on a large batch.
 #[test]
 fn large_batches_agree_with_small_batches() {
