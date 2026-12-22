@@ -151,6 +151,8 @@ pub(crate) struct AnalysisStore {
     pub records: BTreeMap<u64, AnalysisRecord>,
     /// The global light bulb of the Analysis folder.
     pub light_bulb: bool,
+    /// The last default-name number of each kind; numbers never go back.
+    pub counters: BTreeMap<AnalysisKind, u64>,
 }
 
 impl Default for AnalysisStore {
@@ -158,6 +160,7 @@ impl Default for AnalysisStore {
         Self {
             records: BTreeMap::new(),
             light_bulb: true,
+            counters: BTreeMap::new(),
         }
     }
 }
@@ -184,6 +187,8 @@ pub enum AnalysisOp {
     SetEntities(u64, Vec<StoredEntity>),
     /// Replaces the direction entity.
     SetDirection(u64, Box<StoredEntity>),
+    /// Replaces a section's cut plane with the initial position it gives.
+    SetCutPlane(u64, Box<StoredEntity>, Transform),
     /// Renames an analysis.
     Rename(u64, String),
     /// Switches an analysis's light bulb.
@@ -199,11 +204,11 @@ pub enum AnalysisOp {
 pub const fn base_name(kind: AnalysisKind) -> &'static str {
     match kind {
         AnalysisKind::Accessibility => "Accessibility",
-        AnalysisKind::CurvatureComb => "Curvature Comb",
-        AnalysisKind::CurvatureMap => "Curvature Map",
+        AnalysisKind::CurvatureComb => "Curvature",
+        AnalysisKind::CurvatureMap => "CurvatureMap",
         AnalysisKind::Draft => "Draft",
-        AnalysisKind::IsoCurve => "Isocurve",
-        AnalysisKind::MinimumRadius => "Minimum Radius",
+        AnalysisKind::IsoCurve => "IsoCurve",
+        AnalysisKind::MinimumRadius => "MinimumRadius",
         AnalysisKind::Section => "Section",
         AnalysisKind::Zebra => "Zebra",
         AnalysisKind::EnvironmentMap => "Environment Map",
@@ -395,7 +400,23 @@ impl State {
             AnalysisOp::Add(add) => {
                 let kind = add.settings.kind();
                 let index = self.alloc();
-                let name = self.unique_analysis_name(base_name(kind), None, true);
+                // Each kind numbers its default names from its own counter; an
+                // environment map also passes the highest number in use.
+                let mut n = self.analyses.counters.get(&kind).copied().unwrap_or(0);
+                if kind == AnalysisKind::EnvironmentMap {
+                    let highest = self
+                        .analyses
+                        .records
+                        .values()
+                        .filter(|r| r.settings.kind() == kind)
+                        .filter_map(|r| r.name.strip_prefix(base_name(kind))?.parse::<u64>().ok())
+                        .max()
+                        .unwrap_or(0);
+                    n = n.max(highest);
+                }
+                n += 1;
+                self.analyses.counters.insert(kind, n);
+                let name = self.unique_analysis_name(&format!("{}{n}", base_name(kind)), None);
                 self.analyses.records.insert(
                     index,
                     AnalysisRecord {
@@ -422,8 +443,19 @@ impl State {
                 self.analyses.records.get_mut(i).ok_or_else(missing)?.direction =
                     Some((**d).clone());
             }
+            AnalysisOp::SetCutPlane(i, d, initial) => {
+                let r = self.analyses.records.get_mut(i).ok_or_else(missing)?;
+                r.direction = Some((**d).clone());
+                if let Settings::Section {
+                    initial: x, placed, ..
+                } = &mut r.settings
+                {
+                    *x = *initial;
+                    *placed = true;
+                }
+            }
             AnalysisOp::Rename(i, n) => {
-                let name = self.unique_analysis_name(n, Some(*i), false);
+                let name = self.unique_analysis_name(n, Some(*i));
                 self.analyses.records.get_mut(i).ok_or_else(missing)?.name = name;
             }
             AnalysisOp::SetBulb(i, on) => {
@@ -437,22 +469,22 @@ impl State {
         Ok(())
     }
 
-    /// A name no other analysis has: `wanted` itself when free (a default name always
-    /// takes a number), else `wanted` followed by the first free number from 1.
-    fn unique_analysis_name(&self, wanted: &str, except: Option<u64>, numbered: bool) -> String {
+    /// A name no other analysis shows: `wanted` itself when free, else `wanted`, a space
+    /// and the first free number from 1 in brackets.
+    fn unique_analysis_name(&self, wanted: &str, except: Option<u64>) -> String {
         let taken = |n: &str| {
             self.analyses
                 .records
                 .iter()
                 .any(|(i, r)| Some(*i) != except && r.name == n)
         };
-        if !numbered && !taken(wanted) {
+        if !taken(wanted) {
             return wanted.to_owned();
         }
-        (1u64..)
-            .map(|k| format!("{wanted}{k}"))
+        (1u64..=8192)
+            .map(|k| format!("{wanted} ({k})"))
             .find(|n| !taken(n))
-            .unwrap_or_default()
+            .unwrap_or_else(|| wanted.to_owned())
     }
 }
 
@@ -669,11 +701,74 @@ impl Design {
                 .as_ref()
                 .map(|d| self.ref_spec(d).map(StoredEntity::Ref))
                 .transpose()?;
+            let mut settings = input.settings.clone();
+            if let Settings::Section {
+                distance,
+                transform,
+                initial,
+                flipped,
+                ..
+            } = &mut settings
+            {
+                // The analysis keeps the cut plane's frame of now; unless a transform was
+                // set, it moves by the distance along that frame's Y (the normal).
+                let frame = input
+                    .direction
+                    .as_ref()
+                    .and_then(|d| self.section_frame(d))
+                    .ok_or_else(|| bad("the cut plane is not valid"))?;
+                *initial = frame;
+                if *transform == crate::types::IDENTITY {
+                    let y = [frame[1], frame[5], frame[9]];
+                    *transform = crate::types::translation(y[0] * *distance, y[1] * *distance, y[2] * *distance);
+                }
+                if *flipped {
+                    let current = crate::matrix::multiply(transform, initial);
+                    let axis = [current[2], current[6], current[10]];
+                    let origin = [current[3], current[7], current[11]];
+                    let turn = crate::assemblies::motion::rotation_about(axis, origin, std::f64::consts::PI);
+                    *transform = crate::matrix::multiply(&turn, transform);
+                }
+            }
             self.add_analysis_record(AddAnalysis {
                 entities,
                 direction,
-                settings: input.settings.clone(),
+                settings,
             })
+        })
+    }
+
+    /// The initial-position frame of a cut plane: its origin, X its first in-plane
+    /// axis, Y its normal and Z = X × Y.
+    fn section_frame(&self, e: &ConstructionEntity) -> Option<Transform> {
+        let spec = self.ref_spec(e).ok()?;
+        let plane = self.state().resolve_ref(&spec, None)?.plane()?;
+        let x = crate::properties::solid::unit(plane.u_direction)?;
+        let y = crate::properties::solid::unit(plane.normal())?;
+        let z = crate::properties::solid::cross(x, y);
+        let o = plane.origin;
+        Some([
+            x[0], y[0], z[0], o[0], //
+            x[1], y[1], z[1], o[1], //
+            x[2], y[2], z[2], o[2], //
+            0.0, 0.0, 0.0, 1.0,
+        ])
+    }
+
+    /// `SectionAnalysisInput.initialPosition`: recomputed from the cut plane each time.
+    ///
+    /// # Errors
+    /// Code 3 when the input is not a section or its cut plane is not valid.
+    pub fn section_input_initial_position(&self, input: &AnalysisInput) -> DesignResult<Transform> {
+        api(|| {
+            if input.settings.kind() != AnalysisKind::Section {
+                return Err(bad("the input is not a section"));
+            }
+            input
+                .direction
+                .as_ref()
+                .and_then(|d| self.section_frame(d))
+                .ok_or_else(|| bad("the cut plane is not valid"))
         })
     }
 
@@ -762,14 +857,15 @@ impl Design {
         api(|| Ok(self.analysis_record(k)?.name.clone()))
     }
 
-    /// `Analysis.name` setter: a name another analysis has gets a number appended.
+    /// `Analysis.name` setter: a name another analysis has gets the first free
+    /// " (n)" suffix.
     ///
     /// # Errors
     /// Code 3 for an empty name; code 4 for a deleted analysis.
     pub fn set_analysis_name(&mut self, k: AnalysisKey, name: &str) -> DesignResult<bool> {
         api(|| {
             let current = self.analysis_record(k)?.name.clone();
-            if name.trim().is_empty() {
+            if name.is_empty() {
                 return Err(bad("the name is not valid"));
             }
             if current == name {
@@ -958,11 +1054,15 @@ impl Design {
             let kind = self.analysis_record(k)?.settings.kind();
             let e = check_direction(kind, entity)?;
             let stored = StoredEntity::Ref(self.ref_spec(e)?);
-            self.commit(
-                "Edit Analysis",
-                true,
-                vec![Op::Analysis(AnalysisOp::SetDirection(k.index, Box::new(stored)))],
-            )?;
+            let op = if kind == AnalysisKind::Section {
+                let frame = self
+                    .section_frame(e)
+                    .ok_or_else(|| bad("the cut plane is not valid"))?;
+                AnalysisOp::SetCutPlane(k.index, Box::new(stored), frame)
+            } else {
+                AnalysisOp::SetDirection(k.index, Box::new(stored))
+            };
+            self.commit("Edit Analysis", true, vec![Op::Analysis(op)])?;
             Ok(true)
         })
     }
@@ -988,21 +1088,33 @@ impl Design {
         })
     }
 
-    /// `SectionAnalysis.initialPosition`: the cut plane's placement moved `distance`
-    /// along its normal.
+    /// `SectionAnalysis.initialPosition`: the cut plane's frame kept from creation (or
+    /// from the last cut-plane change); not recomputed when the plane moves.
     ///
     /// # Errors
-    /// Code 3 when the analysis is not a section; code 2 when its cut plane does not
-    /// exist at the marker; code 4 for a deleted analysis.
+    /// Code 3 when the analysis is not a section; code 4 for a deleted analysis.
     pub fn section_initial_position(&self, k: AnalysisKey) -> DesignResult<Transform> {
-        let plane = self
-            .section_cut_plane(k)?
-            .ok_or_else(|| DesignError::internal("the cut plane is not available"))?;
         api(|| {
-            let Settings::Section { distance, .. } = self.analysis_record(k)?.settings else {
+            let Settings::Section { initial, .. } = self.analysis_record(k)?.settings else {
                 return Err(bad("the analysis is not a section"));
             };
-            Ok(plane.offset(distance).as_transform())
+            Ok(initial)
+        })
+    }
+
+    /// The placement a section shows: its transform times its initial position.
+    ///
+    /// # Errors
+    /// As [`Design::section_initial_position`].
+    pub fn section_placement(&self, k: AnalysisKey) -> DesignResult<Transform> {
+        api(|| {
+            let Settings::Section {
+                initial, transform, ..
+            } = self.analysis_record(k)?.settings
+            else {
+                return Err(bad("the analysis is not a section"));
+            };
+            Ok(crate::matrix::multiply(&transform, &initial))
         })
     }
 }
