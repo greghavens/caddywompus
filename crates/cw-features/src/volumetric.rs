@@ -1543,8 +1543,8 @@ mod tests {
     }
 
     #[test]
-    fn class_count_is_43() {
-        assert_eq!(FeatureClass::COUNT, 43);
+    fn class_count_is_47() {
+        assert_eq!(FeatureClass::COUNT, 47);
     }
 
     #[test]

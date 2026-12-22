@@ -39,6 +39,7 @@ use crate::copy_paste::{CopyPasteState, CutPasteState};
 use crate::custom_feature::CustomFeatureState;
 use crate::delete_face::DeleteFaceState;
 use crate::derive::DeriveState;
+use crate::direct_edit::{OffsetFacesState, RemoveState, ReplaceFaceState, ReverseNormalState};
 use crate::draft::DraftState;
 use crate::emboss::EmbossState;
 use crate::error::{FeatureError, call_member};
@@ -355,6 +356,20 @@ pub struct Component {
     /// arena, `None` for features that are not to-mesh features, for direct
     /// features (§6.3 state pattern) and for deleted ones.
     volumetric_model_to_mesh_states: Vec<Option<VolumetricModelToMeshState>>,
+    /// The per-feature OffsetFaces states (M-Z §3.2): parallel to the feature
+    /// arena, `None` for features that are not offset-faces, for direct
+    /// features (§6.3 state pattern) and for deleted ones.
+    offset_faces_states: Vec<Option<OffsetFacesState>>,
+    /// The per-feature ReplaceFace states (M-Z §3.3): same shape as
+    /// `offset_faces_states`.
+    replace_face_states: Vec<Option<ReplaceFaceState>>,
+    /// The per-feature ReverseNormal states (M-Z §3.4): same shape as
+    /// `offset_faces_states`.
+    reverse_normal_states: Vec<Option<ReverseNormalState>>,
+    /// The per-feature Remove states (M-Z §3.5): same shape as
+    /// `offset_faces_states` (Remove never reaches a direct design, so the
+    /// direct-feature `None` slots are the deleted and pre-wiring ones).
+    remove_states: Vec<Option<RemoveState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -424,6 +439,10 @@ impl Component {
             volumetric_model_states: Vec::new(),
             volumetric_custom_states: Vec::new(),
             volumetric_model_to_mesh_states: Vec::new(),
+            offset_faces_states: Vec::new(),
+            replace_face_states: Vec::new(),
+            reverse_normal_states: Vec::new(),
+            remove_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
         }
@@ -2263,6 +2282,162 @@ impl Component {
         self.volumetric_model_to_mesh_states[idx] = Some(state);
     }
 
+    /// The stored OffsetFaces state of a live offset-faces feature, when the
+    /// state table carries one (parametric features only, §6.3). Foreign
+    /// handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn offset_faces_state(&self, id: FeatureId) -> Option<&OffsetFacesState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.offset_faces_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored OffsetFaces state of a live offset-faces
+    /// feature. Foreign handles resolve to nothing here (finding 2).
+    pub fn offset_faces_state_mut(&mut self, id: FeatureId) -> Option<&mut OffsetFacesState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.offset_faces_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the OffsetFaces state of an offset-faces feature (the `add`
+    /// path allocates the state; the table is parallel to the feature arena,
+    /// `None` for non-offset-faces). A foreign handle stores nothing here
+    /// (finding 2).
+    pub fn set_offset_faces_state(&mut self, id: FeatureId, state: OffsetFacesState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.offset_faces_states.len() <= idx {
+            self.offset_faces_states.resize(idx + 1, None);
+        }
+        self.offset_faces_states[idx] = Some(state);
+    }
+
+    /// The stored ReplaceFace state of a live replace-face feature, when the
+    /// state table carries one (parametric features only, §6.3). Foreign
+    /// handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn replace_face_state(&self, id: FeatureId) -> Option<&ReplaceFaceState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.replace_face_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored ReplaceFace state of a live replace-face
+    /// feature. Foreign handles resolve to nothing here (finding 2).
+    pub fn replace_face_state_mut(&mut self, id: FeatureId) -> Option<&mut ReplaceFaceState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.replace_face_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the ReplaceFace state of a replace-face feature (the `add` path
+    /// allocates the state; the table is parallel to the feature arena, `None`
+    /// for non-replace-faces). A foreign handle stores nothing here
+    /// (finding 2).
+    pub fn set_replace_face_state(&mut self, id: FeatureId, state: ReplaceFaceState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.replace_face_states.len() <= idx {
+            self.replace_face_states.resize(idx + 1, None);
+        }
+        self.replace_face_states[idx] = Some(state);
+    }
+
+    /// The stored ReverseNormal state of a live reverse-normal feature, when
+    /// the state table carries one (parametric features only, §6.3). Foreign
+    /// handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn reverse_normal_state(&self, id: FeatureId) -> Option<&ReverseNormalState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.reverse_normal_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored ReverseNormal state of a live
+    /// reverse-normal feature. Foreign handles resolve to nothing here
+    /// (finding 2).
+    pub fn reverse_normal_state_mut(&mut self, id: FeatureId) -> Option<&mut ReverseNormalState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.reverse_normal_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the ReverseNormal state of a reverse-normal feature (the `add`
+    /// path allocates the state; the table is parallel to the feature arena,
+    /// `None` for non-reverse-normals). A foreign handle stores nothing here
+    /// (finding 2).
+    pub fn set_reverse_normal_state(&mut self, id: FeatureId, state: ReverseNormalState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.reverse_normal_states.len() <= idx {
+            self.reverse_normal_states.resize(idx + 1, None);
+        }
+        self.reverse_normal_states[idx] = Some(state);
+    }
+
+    /// The stored Remove state of a live remove feature (Remove never reaches
+    /// a direct design, §3.5). Foreign handles resolve to nothing here
+    /// (finding 2).
+    #[must_use]
+    pub fn remove_state(&self, id: FeatureId) -> Option<&RemoveState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.remove_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored Remove state of a live remove feature.
+    /// Foreign handles resolve to nothing here (finding 2).
+    pub fn remove_state_mut(&mut self, id: FeatureId) -> Option<&mut RemoveState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.remove_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the Remove state of a remove feature (the `add` path allocates
+    /// the state; the table is parallel to the feature arena, `None` for
+    /// non-removes). A foreign handle stores nothing here (finding 2).
+    pub fn set_remove_state(&mut self, id: FeatureId, state: RemoveState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.remove_states.len() <= idx {
+            self.remove_states.resize(idx + 1, None);
+        }
+        self.remove_states[idx] = Some(state);
+    }
+
     /// The settled compute result of a live extrude feature, when the compute layer has
     /// run for it. Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -2635,6 +2810,22 @@ impl Component {
             .volumetric_model_to_mesh_states
             .get_mut(id.index() as usize)
         {
+            *slot = None;
+        }
+        // The OffsetFaces table loses the feature with it too (M-Z §3.2).
+        if let Some(slot) = self.offset_faces_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The ReplaceFace table loses the feature with it too (M-Z §3.3).
+        if let Some(slot) = self.replace_face_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The ReverseNormal table loses the feature with it too (M-Z §3.4).
+        if let Some(slot) = self.reverse_normal_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The Remove table loses the feature with it too (M-Z §3.5).
+        if let Some(slot) = self.remove_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

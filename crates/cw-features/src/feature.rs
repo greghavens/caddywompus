@@ -85,6 +85,10 @@ pub enum FeatureClass {
     VolumetricModel,
     VolumetricCustom,
     VolumetricModelToMesh,
+    OffsetFaces,
+    ReplaceFace,
+    ReverseNormal,
+    Remove,
 }
 
 impl FeatureClass {
@@ -138,11 +142,15 @@ impl FeatureClass {
             Self::VolumetricModel => 40,
             Self::VolumetricCustom => 41,
             Self::VolumetricModelToMesh => 42,
+            Self::OffsetFaces => 43,
+            Self::ReplaceFace => 44,
+            Self::ReverseNormal => 45,
+            Self::Remove => 46,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 43;
+    pub const COUNT: usize = 47;
 
     /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -192,6 +200,10 @@ impl FeatureClass {
             Self::VolumetricModel => "adsk::fusion::VolumetricModelFeature",
             Self::VolumetricCustom => "adsk::fusion::VolumetricCustomFeature",
             Self::VolumetricModelToMesh => "adsk::fusion::VolumetricModelToMeshFeature",
+            Self::OffsetFaces => "adsk::fusion::OffsetFacesFeature",
+            Self::ReplaceFace => "adsk::fusion::ReplaceFaceFeature",
+            Self::ReverseNormal => "adsk::fusion::ReverseNormalFeature",
+            Self::Remove => "adsk::fusion::RemoveFeature",
         }
     }
 
@@ -308,6 +320,13 @@ impl FeatureClass {
             Self::VolumetricModel => "FeatureVolumetricModel",
             Self::VolumetricCustom => "FeatureVolumetricCustom",
             Self::VolumetricModelToMesh => "FeatureVolumetricModelToMesh",
+            // The four direct-edit keys are not in the §23.3 table either
+            // (capture item, `UNCERTAIN.md`); the keys below follow the
+            // Revolve precedent (provisional).
+            Self::OffsetFaces => "FeatureOffsetFaces",
+            Self::ReplaceFace => "FeatureReplaceFace",
+            Self::ReverseNormal => "FeatureReverseNormal",
+            Self::Remove => "FeatureRemove",
         }
     }
 
@@ -389,6 +408,12 @@ impl FeatureClass {
             Self::VolumetricModel => "Volumetric Model",
             Self::VolumetricCustom => "Volumetric Custom",
             Self::VolumetricModelToMesh => "Volumetric Model To Mesh",
+            // Provisional display strings for the four direct-edit classes
+            // (same reason as the keys above; `UNCERTAIN.md`).
+            Self::OffsetFaces => "Offset Faces",
+            Self::ReplaceFace => "Replace Face",
+            Self::ReverseNormal => "Reverse Normal",
+            Self::Remove => "Remove",
         }
     }
 

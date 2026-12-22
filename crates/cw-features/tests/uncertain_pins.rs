@@ -5821,3 +5821,219 @@ fn volumetric_null_rejection_codes() {
         FeatureErrorCode::InternalValidationError
     );
 }
+
+/// CF-209: the four direct-edit default-name keys are provisional (Revolve
+/// precedent); §23.3 has no rows for them.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn direct_edit_default_name_keys_provisional() {
+    assert_eq!(FeatureClass::OffsetFaces.index(), 43);
+    assert_eq!(FeatureClass::ReplaceFace.index(), 44);
+    assert_eq!(FeatureClass::ReverseNormal.index(), 45);
+    assert_eq!(FeatureClass::Remove.index(), 46);
+    assert_eq!(FeatureClass::COUNT, 47);
+    assert_eq!(
+        FeatureClass::OffsetFaces.default_name_key(),
+        "FeatureOffsetFaces"
+    );
+    assert_eq!(
+        FeatureClass::ReplaceFace.default_name_key(),
+        "FeatureReplaceFace"
+    );
+    assert_eq!(
+        FeatureClass::ReverseNormal.default_name_key(),
+        "FeatureReverseNormal"
+    );
+    assert_eq!(FeatureClass::Remove.default_name_key(), "FeatureRemove");
+    assert_eq!(FeatureClass::OffsetFaces.default_name(), "Offset Faces");
+    assert_eq!(FeatureClass::ReplaceFace.default_name(), "Replace Face");
+    assert_eq!(FeatureClass::ReverseNormal.default_name(), "Reverse Normal");
+    assert_eq!(FeatureClass::Remove.default_name(), "Remove");
+}
+
+/// CF-210: in a direct design OffsetFaces `add` returns **null** even when the
+/// offset succeeds (§1.2 line 101). The model hands back a view; the API
+/// discards it (null). The direct feature has no state; the distance role
+/// parameter exists on both design kinds.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn offset_faces_add_null_direct() {
+    let mut comp = Component::new_direct();
+    let input = cw_features::direct_edit::OffsetFacesFeatures::create_input(
+        vec![cw_topology::FaceId::new(1)],
+        ValueInput::Real(1.0),
+    );
+    let id = cw_features::direct_edit::add_offset_faces(&mut comp, &input).unwrap();
+    // The model hands back a view; the API discards it (null).
+    assert!(comp.feature(id).is_some());
+    let view = cw_features::direct_edit::OffsetFacesFeatures::new(&comp)
+        .item(0)
+        .unwrap();
+    // §6.3: a direct feature has no state.
+    assert!(view.input_faces().is_none());
+    // The distance role parameter exists on both design kinds.
+    assert!(view.distance().is_some());
+}
+
+/// CF-211: the body-ownership probe behind the MergeFaces base-feature-edit
+/// branch is not modelled — any editing base feature admits the merge.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn merge_faces_base_feature_body_ownership_unmodelled() {
+    let mut comp = Component::new();
+    let base = cw_features::add_base_feature(&mut comp).unwrap();
+    let input = cw_features::direct_edit::MergeFacesFeatures::create_input(
+        vec![cw_topology::FaceId::new(1)],
+        false,
+    );
+    // Outside edit: code 2.
+    assert_eq!(
+        cw_features::direct_edit::add_merge_faces(&mut comp, Some(&input))
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::InternalValidationError
+    );
+    // In edit: the merge runs — regardless of which body the faces belong to
+    // (the ownership probe is not modelled).
+    assert!(cw_features::base_feature::BaseFeature::start_edit(
+        &mut comp, base
+    ));
+    assert!(cw_features::direct_edit::add_merge_faces(&mut comp, Some(&input)).unwrap());
+}
+
+/// CF-212: the ReverseNormal solid-body rejection is not modelled at this
+/// layer — bodies carry no geometry here, so every listed body is admitted.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn reverse_normal_solid_body_rejection_unmodelled() {
+    let mut comp = Component::new();
+    // The item-type half is settled (the collection carries body ids only);
+    // the body-kind half is not: a solid body would fail with code 3
+    // ("only surface bodies are allowed") in the original.
+    let id = cw_features::direct_edit::add_reverse_normal(
+        &mut comp,
+        Some(vec![
+            cw_topology::BodyId::new(1),
+            cw_topology::BodyId::new(2),
+        ]),
+    )
+    .unwrap();
+    let view = cw_features::direct_edit::ReverseNormalFeatures::new(&comp)
+        .item(0)
+        .unwrap();
+    assert_eq!(view.id(), id);
+    assert_eq!(view.surfaces().map(<[cw_topology::BodyId]>::len), Some(2));
+}
+
+/// CF-213: the Remove type filter for non-body, non-occurrence items runs
+/// below the API layer (helper FUN_1804e9060); the model enforces the two
+/// allowed kinds with the item type and leaves the filter an oracle test.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn remove_type_filter_oracle() {
+    let mut comp = Component::new();
+    // Both allowed kinds add.
+    let id = cw_features::direct_edit::add_remove(
+        &mut comp,
+        Some(cw_features::direct_edit::RemoveItem::Body(
+            cw_topology::BodyId::new(1),
+        )),
+    )
+    .unwrap();
+    assert!(comp.feature(id).is_some());
+    let occ = comp.allocate_occurrence();
+    let id2 = cw_features::direct_edit::add_remove(
+        &mut comp,
+        Some(cw_features::direct_edit::RemoveItem::Occurrence(occ)),
+    )
+    .unwrap();
+    assert!(comp.feature(id2).is_some());
+    // The settled failures: a null item (code 3) and a direct-modeling design
+    // (always code 3).
+    assert!(matches!(
+        cw_features::direct_edit::add_remove(&mut comp, None),
+        Err(FeatureError::NullArgument("itemToRemove"))
+    ));
+    let mut direct = Component::new_direct();
+    assert_eq!(
+        cw_features::direct_edit::add_remove(
+            &mut direct,
+            Some(cw_features::direct_edit::RemoveItem::Body(
+                cw_topology::BodyId::new(1)
+            ))
+        )
+        .unwrap_err()
+        .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+}
+
+/// CF-214: the undocumented direct-edit null rejections are modelled readings
+/// — code 3 for the null lists and values, in argument order for the raw
+/// factories; the MergeFaces environment failure is code 2.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn direct_edit_null_rejection_codes() {
+    // The settled ones first (§3.1/§3.4/§3.5 RESOLVED): null face array,
+    // null collection, null item — code 3 each.
+    assert!(matches!(
+        cw_features::direct_edit::MergeFacesFeatures::create_input_raw(None, false),
+        Err(FeatureError::NullArgument("inputFaces"))
+    ));
+    assert!(matches!(
+        cw_features::direct_edit::add_merge_faces(&mut Component::new(), None),
+        Err(FeatureError::NullArgument("input"))
+    ));
+    assert!(matches!(
+        cw_features::direct_edit::add_reverse_normal(&mut Component::new(), None),
+        Err(FeatureError::NullArgument("surfaces"))
+    ));
+    // The modelled readings: the OffsetFaces and ReplaceFace raw factories
+    // reject nulls with code 3 in argument order.
+    assert!(matches!(
+        cw_features::direct_edit::OffsetFacesFeatures::create_input_raw(
+            None,
+            Some(ValueInput::Real(1.0))
+        ),
+        Err(FeatureError::NullArgument("faces"))
+    ));
+    assert!(matches!(
+        cw_features::direct_edit::OffsetFacesFeatures::create_input_raw(
+            Some(vec![cw_topology::FaceId::new(1)]),
+            None
+        ),
+        Err(FeatureError::NullArgument("distance"))
+    ));
+    assert!(matches!(
+        cw_features::direct_edit::ReplaceFaceFeatures::create_input_raw(
+            None,
+            true,
+            Some(cw_features::direct_edit::ReplaceFaceTarget::Face(
+                cw_topology::FaceId::new(1)
+            ))
+        ),
+        Err(FeatureError::NullArgument("sourceFaces"))
+    ));
+    assert!(matches!(
+        cw_features::direct_edit::ReplaceFaceFeatures::create_input_raw(
+            Some(vec![cw_topology::FaceId::new(1)]),
+            true,
+            None
+        ),
+        Err(FeatureError::NullArgument("targetFaces"))
+    ));
+    // The MergeFaces environment failure: code 2 outside the direct-modeling
+    // environment (§3.1 180474bc0).
+    assert_eq!(
+        cw_features::direct_edit::add_merge_faces(
+            &mut Component::new(),
+            Some(&cw_features::direct_edit::MergeFacesFeatures::create_input(
+                vec![cw_topology::FaceId::new(1)],
+                false
+            ))
+        )
+        .unwrap_err()
+        .code(),
+        FeatureErrorCode::InternalValidationError
+    );
+}

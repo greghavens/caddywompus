@@ -999,7 +999,7 @@ mod tests {
         // timeline name comes from the class default (§23.3 house pattern;
         // the naming source is unsettled — CF-169).
         assert_eq!(FeatureClass::Derive.index(), 22);
-        assert_eq!(FeatureClass::COUNT, 43);
+        assert_eq!(FeatureClass::COUNT, 47);
         assert_eq!(
             FeatureClass::Derive.class_type(),
             "adsk::fusion::DeriveFeature"

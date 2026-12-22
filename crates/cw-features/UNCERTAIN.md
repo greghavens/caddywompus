@@ -2063,3 +2063,65 @@ path cannot be evaluated at this layer, so only reals are checked.
 **Needs:** differential confirmation of the null-rejection and
 re-check codes.
 **Pin:** `volumetric_null_rejection_codes`.
+
+### CF-209 — Direct-edit default-name keys are provisional
+§23.3 has no rows for OffsetFacesFeature, ReplaceFaceFeature,
+ReverseNormalFeature or RemoveFeature (and MergeFaces has no feature
+object at all, §3.1). The model follows the Revolve precedent:
+`FeatureOffsetFaces`, `FeatureReplaceFace`, `FeatureReverseNormal`,
+`FeatureRemove`, with display strings "Offset Faces", "Replace Face",
+"Reverse Normal", "Remove".
+**Needs:** differential confirmation of the four name keys and display
+strings.
+**Pin:** `direct_edit_default_name_keys_provisional`.
+
+### CF-210 — OffsetFaces add returns null on direct designs
+§1.2 line 101: in direct designs Move, Scale and OffsetFaces return
+**null** even when they succeed. The model returns the feature view (the
+`move_add_null_direct` precedent); the API layer discards it there. The
+direct feature has no state (§6.3), so its readbacks are null; the
+distance role parameter exists on both design kinds (the shared add body
+allocates it).
+**Needs:** differential confirmation of the direct-design return
+contract for the three families.
+**Pin:** `offset_faces_add_null_direct`.
+
+### CF-211 — MergeFaces body-ownership probe is not modelled
+§3.1: the creation helper admits the merge in the direct-modeling
+environment — a direct design, or on a body owned by a base feature
+(in `startEdit`/`finishEdit`); §22.1 line 2026 confirms the edit-mode
+eligibility. The body-ownership probe behind the edit-mode branch is not
+modelled: any editing base feature admits the merge.
+**Needs:** differential confirmation of the ownership probe.
+**Pin:** `merge_faces_base_feature_body_ownership_unmodelled`.
+
+### CF-212 — ReverseNormal solid-body rejection is not modelled
+§3.4 RESOLVED (`1804f3c90`): any collection item that is not a BRepBody
+or is a solid body fails `add` with code 3 ("only surface bodies are
+allowed") before creation, and nothing is silently skipped. The item-type
+half is enforced by the collection's element type; the body-kind half is
+not modelled at this layer — bodies carry no geometry here.
+**Needs:** differential confirmation of the solid-body rejection.
+**Pin:** `reverse_normal_solid_body_rejection_unmodelled`.
+
+### CF-213 — Remove type filter runs below the API layer
+§3.5 RESOLVED (`1804e8c90`): `itemToRemove` is exactly one solid or
+surface body or one component occurrence; a null item fails with code 3,
+and a direct-modeling design always fails with code 3. The type filter
+for non-body, non-occurrence items runs below the API layer (helper
+`FUN_1804e9060`), so the model enforces the two allowed kinds with the
+item type and leaves the filter an oracle test.
+**Needs:** differential confirmation of the sub-API type filter.
+**Pin:** `remove_type_filter_oracle`.
+
+### CF-214 — Direct-edit null-rejection codes are modelled readings
+§24.6/§24.7 have no rows for the five §3 families. The documented
+rejections (§3.1 null face array, §3.4 null collection, §3.5 null item —
+code 3 each) are settled; the undocumented ones are modelled readings:
+null `inputFaces`/`faces`/`distance`/`sourceFaces`/`targetFaces` lists
+and values reject with code 3 (the §24.7 general rule), in argument order
+for the raw factories. The MergeFaces environment failure is code 2 with
+the generic internal-validation description (§3.1 `180474bc0`); the
+Remove direct-design failure is code 3 (`RequestFailed`).
+**Needs:** differential confirmation of the null-rejection codes.
+**Pin:** `direct_edit_null_rejection_codes`.

@@ -619,7 +619,7 @@ mod tests {
         // utilities.
         assert_eq!(FeatureClass::CopyPasteBodies.index(), 13);
         assert_eq!(FeatureClass::CutPasteBodies.index(), 14);
-        assert_eq!(FeatureClass::COUNT, 43);
+        assert_eq!(FeatureClass::COUNT, 47);
         assert_eq!(
             FeatureClass::CopyPasteBodies.class_type(),
             "adsk::fusion::CopyPasteBody"

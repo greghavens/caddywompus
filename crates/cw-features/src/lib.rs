@@ -53,6 +53,7 @@ pub mod copy_paste;
 pub mod custom_feature;
 pub mod delete_face;
 pub mod derive;
+pub mod direct_edit;
 pub mod draft;
 pub mod emboss;
 pub mod error;
@@ -127,6 +128,13 @@ pub use custom_feature::{
 pub use delete_face::{DeleteFaceFeature, DeleteFaceFeatures, DeleteFaceState, add_delete_face};
 pub use derive::{
     DeriveEntity, DeriveFeature, DeriveFeatureInput, DeriveFeatures, DeriveState, add_derive,
+};
+pub use direct_edit::{
+    MergeFacesFeatureInput, MergeFacesFeatures, OffsetFacesFeature, OffsetFacesFeatureInput,
+    OffsetFacesFeatures, OffsetFacesState, RemoveFeature, RemoveFeatures, RemoveItem, RemoveState,
+    ReplaceFaceFeature, ReplaceFaceFeatureInput, ReplaceFaceFeatures, ReplaceFaceState,
+    ReplaceFaceTarget, ReverseNormalFeature, ReverseNormalFeatures, ReverseNormalState,
+    add_merge_faces, add_offset_faces, add_remove, add_replace_face, add_reverse_normal,
 };
 pub use draft::{
     DraftFeature, DraftFeatureInput, DraftFeatureTypes, DraftFeatures, DraftPartingCurve,
