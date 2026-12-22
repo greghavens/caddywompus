@@ -22,10 +22,10 @@
 //   flag — false for SplitBody, true for SplitFace. With the flag false an
 //   ObjectCollection tool fails with code 3; with it true each item is
 //   classified in turn. Each single entity goes through the per-entity
-//   classifier, which tests, in order: ConstructionPlane, BRepBody (solid or open), SketchCurve of any
-//   kind, BRepFace; any other object — including Profile and
-//   ConstructionAxis — fails with code 3 ("the splitting tool cannot be
-//   used"). So the entry points share one acceptance rule: the header's
+//   classifier, which tests, in order: ConstructionPlane, BRepBody (solid
+//   or open), SketchCurve of any kind, BRepFace; any other object —
+//   including Profile and ConstructionAxis — fails with code 3 ("the
+//   splitting tool cannot be used"). So the entry points share one acceptance rule: the header's
 //   "Profile" in createInput is accepted by the input layer and rejected at
 //   `add`, and the "sketch curve" of setSplittingTool is right.
 // - §10.3 (SplitFace): `createInput(facesToSplit, splittingTool,
