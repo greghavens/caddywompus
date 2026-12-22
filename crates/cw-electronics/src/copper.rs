@@ -54,6 +54,7 @@ use crate::enums::{
 };
 use crate::error::EcadError;
 use crate::ids::{ElementId, PolyPourId, SignalId, ViaId, WireId};
+use crate::drcpoly::{RULE_TYPES, centre, circle, round_half_away, rule, signature};
 use crate::layers::Error;
 use crate::library::Package;
 use crate::stackup::{DIMENSION_LAYER, parse_length_mm};
@@ -840,41 +841,6 @@ impl Shape {
         }
         best - self.radius() - other.radius()
     }
-
-    /// The nearest pair of points between two outlines' centre lines, halved: the
-    /// place a clearance finding is reported.
-    fn between(&self, other: &Shape) -> P {
-        let mut best = (f64::INFINITY, (0.0, 0.0));
-        for (a, b) in self.edges() {
-            for (c, d) in other.edges() {
-                for (p, s, e) in [(a, c, d), (b, c, d)] {
-                    let q = nearest_on(p, s, e);
-                    let dd = dist(p, q);
-                    if dd < best.0 {
-                        best = (dd, ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0));
-                    }
-                }
-                for (p, s, e) in [(c, a, b), (d, a, b)] {
-                    let q = nearest_on(p, s, e);
-                    let dd = dist(p, q);
-                    if dd < best.0 {
-                        best = (dd, ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0));
-                    }
-                }
-            }
-        }
-        best.1
-    }
-}
-
-fn nearest_on(p: P, a: P, b: P) -> P {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let len2 = dx * dx + dy * dy;
-    if len2 == 0.0 {
-        return a;
-    }
-    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0);
-    (a.0 + t * dx, a.1 + t * dy)
 }
 
 /// A rectangle of `w` × `h` centred on `c`, turned by `angle` degrees.
@@ -2180,15 +2146,15 @@ impl Board {
             let need =
                 min_width.max(class_of(Some(w.signal)).map_or(0, crate::layers::Class::width));
             if w.width < need {
-                let m = (
-                    (pt(w.start).0 + pt(w.end).0) / 2.0,
-                    (pt(w.start).1 + pt(w.end).1) / 2.0,
-                );
+                let shape = Shape::Capsule {
+                    a: pt(w.start),
+                    b: pt(w.end),
+                    r: f64::from(w.width) / 2.0,
+                };
                 out.push(Finding::new(
-                    "Copper Width",
-                    3,
+                    rule::COPPER_WIDTH,
                     w.layer,
-                    m,
+                    vec![shape_polygon(&shape)],
                     format!("{} < {}", w.width, need),
                 ));
             }
@@ -2200,10 +2166,9 @@ impl Board {
                 let need = min_drill.max(class_of(p.signal).map_or(0, crate::layers::Class::drill));
                 if d < need {
                     out.push(Finding::new(
-                        "Drill Size",
-                        1,
+                        rule::DRILL_SIZE,
                         p.layers.first().copied().unwrap_or(1),
-                        c,
+                        vec![drill_polygon(c, d)],
                         format!("{d} < {need}"),
                     ));
                 }
@@ -2225,9 +2190,9 @@ impl Board {
                     continue;
                 };
                 let gap = a.shape.gap(&b.shape);
-                let at = a.shape.between(&b.shape);
+                let marks = vec![shape_polygon(&a.shape), shape_polygon(&b.shape)];
                 if gap <= 0.0 {
-                    out.push(Finding::new("Overlap", 17, layer, at, String::new()));
+                    out.push(Finding::new(rule::OVERLAP, layer, marks, String::new()));
                     continue;
                 }
                 let kinds = clearance_rule(&a.kind, &b.kind);
@@ -2237,10 +2202,9 @@ impl Board {
                 }
                 if gap < f64::from(need) {
                     out.push(Finding::new(
-                        "Copper Clearance",
-                        5,
+                        rule::COPPER_CLEARANCE,
                         layer,
-                        at,
+                        marks,
                         format!("{gap:.0} < {need}"),
                     ));
                 }
@@ -2264,10 +2228,9 @@ impl Board {
                     if p.shape.gap(o) < f64::from(dim) {
                         let layer = p.layers.first().copied().unwrap_or(1);
                         out.push(Finding::new(
-                            "Board Outline Clearance",
-                            4,
+                            rule::BOARD_OUTLINE_CLEARANCE,
                             layer,
-                            p.shape.between(o),
+                            vec![shape_polygon(&p.shape)],
                             String::new(),
                         ));
                         break;
@@ -2282,19 +2245,21 @@ impl Board {
             for (b, db) in &drills[i + 1..] {
                 let gap = dist(*a, *b) - f64::from(*da) / 2.0 - f64::from(*db) / 2.0;
                 if gap < md {
-                    let m = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-                    out.push(Finding::new("Drill Clearance", 2, 0, m, String::new()));
+                    out.push(Finding::new(
+                        rule::DRILL_CLEARANCE,
+                        0,
+                        vec![drill_polygon(*a, *da), drill_polygon(*b, *db)],
+                        String::new(),
+                    ));
                 }
             }
         }
         // Air Wire.
         for aw in self.air_wires() {
-            let (a, b) = (pt(aw.start), pt(aw.end));
             let mut f = Finding::new(
-                "Air Wire",
-                19,
+                rule::AIR_WIRE,
                 aw.start_layers.first().copied().unwrap_or(1),
-                ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
+                vec![vec![(aw.start.x(), aw.start.y()), (aw.end.x(), aw.end.y())]],
                 String::new(),
             );
             f.airwire = true;
@@ -2347,59 +2312,71 @@ fn clearance_rule(a: &PieceKind, b: &PieceKind) -> &'static str {
 }
 
 struct Finding {
-    code: &'static str,
     type_number: i32,
     layer: usize,
-    at: P,
+    polygons: Vec<Vec<(i32, i32)>>,
     description: String,
     airwire: bool,
 }
 
 impl Finding {
-    fn new(code: &'static str, type_number: i32, layer: usize, at: P, description: String) -> Self {
-        Self {
-            code,
-            type_number,
-            layer,
-            at,
-            description,
-            airwire: false,
-        }
+    fn new(type_number: i32, layer: usize, polygons: Vec<Vec<(i32, i32)>>, detail: String) -> Self {
+        #[allow(clippy::cast_sign_loss)]
+        let name = RULE_TYPES[type_number as usize];
+        let description = if detail.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name}: {detail}")
+        };
+        Self { type_number, layer, polygons, description, airwire: false }
     }
 
     fn into_error(self, id: usize) -> Error {
-        let at = round_point(self.at);
-        // FNV-1a over the type, layer and position: stable across runs.
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in self
-            .type_number
-            .to_le_bytes()
-            .iter()
-            .chain(self.layer.to_le_bytes().iter())
-            .chain(at.x().to_le_bytes().iter())
-            .chain(at.y().to_le_bytes().iter())
-        {
-            h ^= u64::from(*b);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        let layer = i32::try_from(self.layer).unwrap_or(0);
+        let (x, y) = centre(&self.polygons);
+        let layer = u16::try_from(self.layer).unwrap_or(0);
         Error {
             id,
-            code: self.code.to_owned(),
+            code: self.type_number,
             description: self.description,
-            layer,
-            signature: format!("{},{},{h:016x}", self.type_number, layer),
+            layer: i32::from(layer),
+            signature: signature(self.type_number, layer, &self.polygons, 0),
             state: ErrorStates::ActiveErrorState,
             error_type: if self.airwire {
                 ErrorTypes::AirwireErrorType
             } else {
                 ErrorTypes::FailureErrorType
             },
-            x: at.x(),
-            y: at.y(),
+            x,
+            y,
             ..Error::default()
         }
     }
+}
+
+/// The marker polygon of a piece of copper: round copper through [`circle`] at the
+/// default tolerance, a wire as the band between its ends, a polygon as it is.
+fn shape_polygon(shape: &Shape) -> Vec<(i32, i32)> {
+    let r = |p: P| (round_half_away(p.0), round_half_away(p.1));
+    match shape {
+        Shape::Capsule { a, b, r: rad } if a == b => {
+            circle(round_half_away(a.0), round_half_away(a.1), round_half_away(rad * 2.0), -1, 0.0, 0)
+        }
+        Shape::Capsule { a, b, r: rad } => {
+            let len = dist(*a, *b);
+            let (nx, ny) = (-(b.1 - a.1) / len * rad, (b.0 - a.0) / len * rad);
+            vec![
+                r((a.0 + nx, a.1 + ny)),
+                r((b.0 + nx, b.1 + ny)),
+                r((b.0 - nx, b.1 - ny)),
+                r((a.0 - nx, a.1 - ny)),
+            ]
+        }
+        Shape::Polygon(v) => v.iter().map(|p| r(*p)).collect(),
+    }
+}
+
+fn drill_polygon(c: P, d: i32) -> Vec<(i32, i32)> {
+    circle(round_half_away(c.0), round_half_away(c.1), d, -1, 0.0, 0)
 }
 
 // -------------------------------------------------------------- airwires --
@@ -2725,24 +2702,24 @@ mod tests {
         // An airwire, nothing else.
         let errs = b.run_drc().to_vec();
         assert_eq!(
-            errs.iter().map(|e| e.code.as_str()).collect::<Vec<_>>(),
-            ["Air Wire"]
+            errs.iter().map(|e| e.code).collect::<Vec<_>>(),
+            [rule::AIR_WIRE]
         );
         assert_eq!(errs[0].error_type, ErrorTypes::AirwireErrorType);
         assert!(b.checked());
         // A 4 mil wire is narrower than 6 mil.
         b.route_path(s, &[p(mil2u(50.0), 0), p(mil2u(450.0), 0)], 1, mil2u(4.0))
             .unwrap();
-        let codes: Vec<String> = b.run_drc().iter().map(|e| e.code.clone()).collect();
-        assert_eq!(codes, ["Copper Width"]);
+        let codes: Vec<i32> = b.run_drc().iter().map(|e| e.code).collect();
+        assert_eq!(codes, [rule::COPPER_WIDTH]);
         // A wire of another signal 3 mil from N1's wire edge: clearance; touching it:
         // overlap.
         let o = b.add_signal("N2", None).unwrap();
         let y = mil2u(2.0) + mil2u(3.0) + mil2u(3.0);
         b.route_path(o, &[p(mil2u(100.0), y), p(mil2u(200.0), y)], 1, mil2u(6.0))
             .unwrap();
-        let codes: Vec<String> = b.run_drc().iter().map(|e| e.code.clone()).collect();
-        assert!(codes.contains(&"Copper Clearance".to_owned()), "{codes:?}");
+        let codes: Vec<i32> = b.run_drc().iter().map(|e| e.code).collect();
+        assert!(codes.contains(&rule::COPPER_CLEARANCE), "{codes:?}");
         b.route_path(
             o,
             &[p(mil2u(300.0), mil2u(4.0)), p(mil2u(300.0), mil2u(100.0))],
@@ -2751,7 +2728,7 @@ mod tests {
         )
         .unwrap();
         let errs = b.run_drc().to_vec();
-        assert!(errs.iter().any(|e| e.code == "Overlap"));
+        assert!(errs.iter().any(|e| e.code == rule::OVERLAP));
         // Ids run 0.. in order, signatures are stable across runs.
         assert!(errs.iter().enumerate().all(|(i, e)| e.id == i));
         let again = b.run_drc().to_vec();
@@ -2762,7 +2739,7 @@ mod tests {
         // A 10 mil via drill is below 0.35 mm.
         b.add_via_by_center_drill(s, p(mil2u(450.0), mil2u(300.0)), mil2u(10.0), 0)
             .unwrap();
-        assert!(b.run_drc().iter().any(|e| e.code == "Drill Size"));
+        assert!(b.run_drc().iter().any(|e| e.code == rule::DRILL_SIZE));
     }
 
     #[test]
@@ -2782,19 +2759,19 @@ mod tests {
         assert!(
             !b.run_drc()
                 .iter()
-                .any(|e| e.code == "Board Outline Clearance")
+                .any(|e| e.code == rule::BOARD_OUTLINE_CLEARANCE)
         );
         b.design_rules_mut().set("mdCopperDimension", "60mil");
         assert!(
             b.run_drc()
                 .iter()
-                .any(|e| e.code == "Board Outline Clearance")
+                .any(|e| e.code == rule::BOARD_OUTLINE_CLEARANCE)
         );
         b.design_rules_mut().set("mdCopperDimension", "0mil");
         assert!(
             !b.run_drc()
                 .iter()
-                .any(|e| e.code == "Board Outline Clearance")
+                .any(|e| e.code == rule::BOARD_OUTLINE_CLEARANCE)
         );
     }
 }
