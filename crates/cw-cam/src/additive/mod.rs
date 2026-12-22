@@ -3,6 +3,7 @@
 //! overhang supports), and Additive FEA (process simulation) decks.
 
 pub mod fea;
+pub mod fea_input;
 pub mod script;
 pub mod support;
 

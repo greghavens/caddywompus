@@ -1471,6 +1471,7 @@ dependencies = [
  "regex-lite",
  "serde_json",
  "unicode-properties",
+ "uuid",
  "xml-rs",
 ]
 

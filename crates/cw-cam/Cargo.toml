@@ -18,6 +18,8 @@ xml-rs = "0.8.29"
 unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
 # The `pattern` keyword of the inspection and PMI schemas.
 regex-lite = "0.1.9"
+# The fresh GUID naming an Additive FEA solver working directory.
+uuid = { version = "1.29.3", features = ["v4"] }
 
 [lints]
 workspace = true
