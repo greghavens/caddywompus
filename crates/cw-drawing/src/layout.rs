@@ -124,103 +124,209 @@ fn visible_extent(view: &View) -> Option<Rect> {
     crate::geometry2d::extent_of(&pts)
 }
 
-/// The occupancy cells of a view's visible curves on a grid anchored at the lower-left
-/// corner of their extent.
-struct EdgeGrid {
+/// The occupancy cells of a view's visible curves, on square cells from the lower-left corner
+/// of the curves' extent (the band between the curves and the view border is left out).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EdgeGrid {
     nx: usize,
     ny: usize,
     cells: Vec<bool>,
 }
 
 impl EdgeGrid {
-    fn of(view: &View, cell: f64, (nx, ny): (usize, usize), mirror: (bool, bool)) -> Self {
+    /// The grid of a view's visible curves with square cells of side `cell` (paper mm): the
+    /// extent's width and height in whole cells (at least one). `None` when the view draws
+    /// nothing.
+    #[must_use]
+    pub fn of(view: &View, cell: f64) -> Option<Self> {
+        let (lo, hi) = visible_extent(view)?;
+        if cell <= 0.0 {
+            return None;
+        }
+        let nx = (((hi.x - lo.x) / cell) as usize).max(1);
+        let ny = (((hi.y - lo.y) / cell) as usize).max(1);
         let mut cells = vec![false; nx * ny];
-        if let Some((lo, hi)) = visible_extent(view) {
-            for c in view.curves().iter().filter(|c| c.is_visible()) {
-                let g = c.geometry();
-                let n = ((g.length() / cell) * 2.0).ceil().max(2.0) as usize;
-                for i in 0..=n {
-                    let Some(p) = g.point_at(i as f64 / n as f64) else {
-                        continue;
-                    };
-                    let x = if mirror.0 { lo.x + hi.x - p.x } else { p.x };
-                    let y = if mirror.1 { lo.y + hi.y - p.y } else { p.y };
-                    let ix = (((x - lo.x) / cell).floor().max(0.0) as usize).min(nx - 1);
-                    let iy = (((y - lo.y) / cell).floor().max(0.0) as usize).min(ny - 1);
-                    cells[iy * nx + ix] = true;
-                }
+        for c in view.curves().iter().filter(|c| c.is_visible()) {
+            let g = c.geometry();
+            let n = ((g.length() / cell) * 2.0).ceil().max(2.0) as usize;
+            for i in 0..=n {
+                let Some(p) = g.point_at(i as f64 / n as f64) else {
+                    continue;
+                };
+                let ix = (((p.x - lo.x) / cell).floor().max(0.0) as usize).min(nx - 1);
+                let iy = (((p.y - lo.y) / cell).floor().max(0.0) as usize).min(ny - 1);
+                cells[iy * nx + ix] = true;
+            }
+        }
+        Some(Self { nx, ny, cells })
+    }
+
+    /// Width and height in cells.
+    #[must_use]
+    pub fn size(&self) -> (usize, usize) {
+        (self.nx, self.ny)
+    }
+
+    /// The number of occupied cells.
+    #[must_use]
+    pub fn occupied(&self) -> usize {
+        self.cells.iter().filter(|c| **c).count()
+    }
+
+    /// The cell at `(i, j)`; empty outside the grid.
+    fn get(&self, i: isize, j: isize) -> bool {
+        i >= 0
+            && j >= 0
+            && (i as usize) < self.nx
+            && (j as usize) < self.ny
+            && self.cells[j as usize * self.nx + i as usize]
+    }
+
+    /// An occupied cell at `(i, j)` or among its eight neighbours.
+    fn near(&self, i: isize, j: isize) -> bool {
+        (-1..=1).any(|a| (-1..=1).any(|b| self.get(i + a, j + b)))
+    }
+
+    fn remap(&self, nx: usize, ny: usize, from: impl Fn(usize, usize) -> (usize, usize)) -> Self {
+        let mut cells = vec![false; nx * ny];
+        for j in 0..ny {
+            for i in 0..nx {
+                let (a, b) = from(i, j);
+                cells[j * nx + i] = self.cells[b * self.nx + a];
             }
         }
         Self { nx, ny, cells }
     }
 
-    fn at(&self, i: usize, j: usize) -> bool {
-        self.cells[j * self.nx + i]
+    /// The grid as is, mirrored left-right, mirrored top-bottom, and turned half a turn.
+    #[must_use]
+    pub fn orientations(&self) -> [Self; 4] {
+        let (nx, ny) = (self.nx, self.ny);
+        [
+            self.clone(),
+            self.remap(nx, ny, |i, j| (nx - 1 - i, j)),
+            self.remap(nx, ny, |i, j| (i, ny - 1 - j)),
+            self.remap(nx, ny, |i, j| (nx - 1 - i, ny - 1 - j)),
+        ]
     }
 
-    /// An occupied cell within one cell of `(i, j)` (the slack absorbs rasterising the same
-    /// edge on either side of a cell boundary).
-    fn near(&self, i: usize, j: usize) -> bool {
-        let (i0, i1) = (i.saturating_sub(1), (i + 1).min(self.nx - 1));
-        let (j0, j1) = (j.saturating_sub(1), (j + 1).min(self.ny - 1));
-        (i0..=i1).any(|a| (j0..=j1).any(|b| self.at(a, b)))
+    /// The grid turned a quarter turn (width and height swap).
+    #[must_use]
+    pub fn turned(&self) -> Self {
+        let ny = self.ny;
+        self.remap(self.ny, self.nx, |i, j| (j, ny - 1 - i))
     }
-}
 
-/// The share (percent of the cells occupied in either grid) of `a`'s occupied cells with no
-/// occupied cell of `b` near them, and the same for `b` against `a`.
-fn one_sided(a: &EdgeGrid, b: &EdgeGrid) -> (f64, f64) {
-    let (mut only_a, mut only_b, mut all) = (0usize, 0usize, 0usize);
-    for j in 0..a.ny {
-        for i in 0..a.nx {
-            let (x, y) = (a.at(i, j), b.at(i, j));
-            if x || y {
-                all += 1;
+    /// Where `other`'s cell `(0, 0)` lies on this grid when the two grids' centres coincide.
+    fn centred_offset(&self, other: &Self) -> (isize, isize) {
+        (
+            (self.nx as isize - other.nx as isize) / 2,
+            (self.ny as isize - other.ny as isize) / 2,
+        )
+    }
+
+    /// Whether the two grids are close enough in size to be tested for containment.
+    fn comparable(&self, other: &Self) -> bool {
+        self.nx.abs_diff(other.nx) <= CONTAINMENT_SIZE_SLACK
+            && self.ny.abs_diff(other.ny) <= CONTAINMENT_SIZE_SLACK
+    }
+
+    /// Whether `inner` lies inside this grid (their union is this grid), centres aligned, in
+    /// one of `inner`'s [`orientations`](Self::orientations). An occupied cell of `inner`
+    /// still matches when a neighbour of its place here is occupied. False when the sizes
+    /// are not [comparable](Self::comparable).
+    #[must_use]
+    pub fn contains(&self, inner: &Self) -> bool {
+        if !self.comparable(inner) {
+            return false;
+        }
+        inner.orientations().iter().any(|o| {
+            let (ox, oy) = self.centred_offset(o);
+            (0..o.ny).all(|j| {
+                (0..o.nx).all(|i| {
+                    !o.cells[j * o.nx + i] || self.near(i as isize + ox, j as isize + oy)
+                })
+            })
+        })
+    }
+
+    /// The percentage test of two grids, centres aligned, over `b`'s four orientations: the
+    /// occupied cells only in `a` and only in `b` (a cell matches when a neighbour of its
+    /// place in the other grid is occupied), and the smaller of the two as a share (percent)
+    /// of the union's occupied cells. The orientation with the lowest share is returned as
+    /// `(share, only_a, only_b)`.
+    #[must_use]
+    pub fn difference(a: &Self, b: &Self) -> (f64, usize, usize) {
+        let mut best: Option<(f64, usize, usize)> = None;
+        for o in b.orientations() {
+            let (ox, oy) = a.centred_offset(&o);
+            let (x0, y0) = (ox.min(0), oy.min(0));
+            let x1 = (a.nx as isize).max(ox + o.nx as isize);
+            let y1 = (a.ny as isize).max(oy + o.ny as isize);
+            let (mut only_a, mut only_b, mut all) = (0usize, 0usize, 0usize);
+            for j in y0..y1 {
+                for i in x0..x1 {
+                    let (x, y) = (a.get(i, j), o.get(i - ox, j - oy));
+                    if x || y {
+                        all += 1;
+                    }
+                    if x && !o.near(i - ox, j - oy) {
+                        only_a += 1;
+                    }
+                    if y && !a.near(i, j) {
+                        only_b += 1;
+                    }
+                }
             }
-            if x && !b.near(i, j) {
-                only_a += 1;
-            }
-            if y && !a.near(i, j) {
-                only_b += 1;
+            let share = if all == 0 {
+                0.0
+            } else {
+                100.0 * only_a.min(only_b) as f64 / all as f64
+            };
+            if best.is_none_or(|b| share < b.0) {
+                best = Some((share, only_a, only_b));
             }
         }
+        best.unwrap_or((0.0, 0, 0))
     }
-    if all == 0 {
-        return (0.0, 0.0);
-    }
-    let pct = |n: usize| 100.0 * n as f64 / all as f64;
-    (pct(only_a), pct(only_b))
 }
 
-/// What each of two views adds to the other, in percent: both views' visible edges are laid
-/// on a common grid ([`DEDUP_CELLS`] cells along the longer side of the two), each anchored
-/// at its own lower-left corner; the occupied cells of one view that are empty in the other
-/// are counted in each direction as a share of the union's occupied cells. The second view
-/// is also compared mirrored left-right, top-bottom and both ways, and the comparison whose
-/// smaller one-sided difference is least is returned. `None` when a view draws nothing.
+/// A member of a compared pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairMember {
+    /// The first view of the pair.
+    First,
+    /// The second view of the pair.
+    Second,
+}
+
+/// The containment test of a pair: the second view goes when it lies inside the first, the
+/// first when it lies inside the second (identical grids lose the second).
 #[must_use]
-pub fn view_difference(a: &View, b: &View) -> Option<(f64, f64)> {
-    let (alo, ahi) = visible_extent(a)?;
-    let (blo, bhi) = visible_extent(b)?;
-    let w = (ahi.x - alo.x).max(bhi.x - blo.x);
-    let h = (ahi.y - alo.y).max(bhi.y - blo.y);
-    let longest = w.max(h);
-    if longest <= 0.0 {
+pub fn contained_member(first: &EdgeGrid, second: &EdgeGrid) -> Option<PairMember> {
+    if first.contains(second) {
+        Some(PairMember::Second)
+    } else if second.contains(first) {
+        Some(PairMember::First)
+    } else {
+        None
+    }
+}
+
+/// The percentage test of a pair: when the smaller one-sided difference is below
+/// [`REPEAT_THRESHOLD_PERCENT`], the view with fewer cells of its own goes (the second on a
+/// tie).
+#[must_use]
+pub fn repeated_member(first: &EdgeGrid, second: &EdgeGrid) -> Option<PairMember> {
+    let (share, only_first, only_second) = EdgeGrid::difference(first, second);
+    if share >= REPEAT_THRESHOLD_PERCENT {
         return None;
     }
-    let cell = longest / DEDUP_CELLS;
-    let dims = (
-        ((w / cell).ceil() as usize + 1).max(1),
-        ((h / cell).ceil() as usize + 1).max(1),
-    );
-    let ga = EdgeGrid::of(a, cell, dims, (false, false));
-    [(false, false), (true, false), (false, true), (true, true)]
-        .into_iter()
-        .map(|m| one_sided(&ga, &EdgeGrid::of(b, cell, dims, m)))
-        .fold(None, |best: Option<(f64, f64)>, d| match best {
-            Some(b) if b.0.min(b.1) <= d.0.min(d.1) => Some(b),
-            _ => Some(d),
-        })
+    Some(if only_first < only_second {
+        PairMember::First
+    } else {
+        PairMember::Second
+    })
 }
 
 /// The candidate projections of a base view, by sheet zone.
