@@ -226,10 +226,7 @@ fn malformed_archives_are_rejected() {
     let mut bad = bytes.clone();
     let n = bad.len();
     bad[n - 6..n - 2].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(matches!(
-        ZipArchive::new(&bad),
-        Err(ZipError::Truncated(_))
-    ));
+    assert!(matches!(ZipArchive::new(&bad), Err(ZipError::Truncated(_))));
     // An offset lower than the directory's position: the difference is taken for bytes
     // prepended to the archive, so the directory is still found, but every local header is
     // looked for that far from where it is.
@@ -237,7 +234,12 @@ fn malformed_archives_are_rejected() {
     bad[n - 6..n - 2].copy_from_slice(&1u32.to_le_bytes());
     let archive = ZipArchive::new(&bad).unwrap();
     assert_eq!(archive.len(), 5);
-    assert!(archive.entries().iter().all(|e| archive.raw_data(e).is_err()));
+    assert!(
+        archive
+            .entries()
+            .iter()
+            .all(|e| archive.raw_data(e).is_err())
+    );
     // A smaller entry count than the directory holds: only that many records are read, and the
     // rest of the directory is ignored.
     let mut bad = bytes.clone();
