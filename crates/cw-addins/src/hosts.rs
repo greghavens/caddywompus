@@ -12,6 +12,8 @@
 //!   still reports success and the program is unloaded.
 //! * **TypeScript** refuses to run a program whose transpile reported an error; otherwise
 //!   it evaluates the main module, then `stop()` is called for add-ins when they stop.
+//!   The host's stop always reports success: a missing `stop` is skipped, a throwing one
+//!   is reported as a warning, and the program is unloaded either way.
 //! * **C++** needs an exported `run`; a missing export unloads the module and fails. A
 //!   `run` that returns false is followed at once by a full stop (the `stop` export if
 //!   present, the unload, the stop notification), and the host still reports success.
@@ -322,7 +324,6 @@ impl InterpretedHost {
 
     fn end(&mut self, context: &RunStopContext) -> bool {
         let argument = self.argument(context, ContextCall::Stop);
-        let mut result = true;
         if let Some(loaded) = self.loaded.as_mut()
             && loaded.module.has_stop()
         {
@@ -331,15 +332,13 @@ impl InterpretedHost {
                 loaded.module.stop(&argument, &loaded.runtime)
             });
             if let Err(failure) = outcome {
-                // A raising Python `stop` is only reported: the host's stop still succeeds.
-                if self.environment.program.host_type != HostType::Python {
-                    result = false;
-                }
+                // A raising `stop` (Python or TypeScript) is only reported: the host's stop
+                // still succeeds and the program is unloaded.
                 self.report_failure(&failure);
             }
         }
         self.unload();
-        result
+        true
     }
 }
 
