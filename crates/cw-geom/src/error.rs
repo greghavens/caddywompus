@@ -88,15 +88,15 @@ impl fmt::Display for GeomError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             GeomError::InvalidArgument(message) => f.write_str(message),
-            GeomError::ZeroLengthVector => f.write_str("a vector argument has zero length"),
+            GeomError::ZeroLengthVector => f.write_str("zero-length vector given as an argument"),
             GeomError::VectorsNotPerpendicular => {
-                f.write_str("the direction vectors are not perpendicular")
+                f.write_str("the two directions must be perpendicular")
             }
             GeomError::CollinearPoints => f.write_str("the points are coincident or collinear"),
             GeomError::InternalValidation(condition) => {
                 write!(f, "internal validation failed: {condition}")
             }
-            GeomError::NullCollectionItem => f.write_str("the input is null"),
+            GeomError::NullCollectionItem => f.write_str("an input is missing (null)"),
             GeomError::Nurbs(e) => e.fmt(f),
             GeomError::Math(e) => e.fmt(f),
         }
