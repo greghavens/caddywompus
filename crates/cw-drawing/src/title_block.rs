@@ -1,10 +1,12 @@
 //! Title blocks (drawing spec §9): definitions held by the drawing, their attribute
 //! placements, and assignment to sheets.
 //!
-//! Every drawing starts with the two default definitions `ISO_TITLEBLOCK` and
-//! `ANSI_TITLEBLOCK`. Their names are reserved, they are never imported from another file and
-//! their attributes cannot be changed. A definition is a ruled box drawn in the bottom-right
-//! corner inside the sheet border, with one cell per attribute tag.
+//! Every drawing holds the two default definitions `ISO_TITLEBLOCK` and `ANSI_TITLEBLOCK`.
+//! The title-block collection lists only definitions that have been placed on a sheet (and
+//! added ones), so a fresh drawing lists just its own standard's default. The default names
+//! are reserved, the defaults are never imported from another file and their attributes
+//! cannot be changed. A definition is a ruled box whose bottom-right corner sits on the
+//! frame's inner bottom-right corner, with one cell per attribute tag.
 
 use cw_math::Point2;
 
@@ -77,7 +79,40 @@ pub struct TitleBlockDefinition {
     pub(crate) cells: Vec<TitleBlockCell>,
     pub(crate) size: (f64, f64),
     pub(crate) attributes: Vec<TitleBlockAttribute>,
+    /// Shown by the title-block collection (set once the definition is placed on a sheet).
+    #[serde(default = "listed_default")]
+    pub(crate) listed: bool,
 }
+
+fn listed_default() -> bool {
+    true
+}
+
+/// The attribute tags a non-default title block accepts.
+pub const DYNAMIC_TAGS: [&str; 22] = [
+    "SCALE",
+    "PROJECT",
+    "PROJECT_FOLDER",
+    "SIZE",
+    "SHEET",
+    "TITLE_1",
+    "DRAWN_BY",
+    "DRAWN_DATE",
+    "MODIFIED_DATE",
+    "MNG_LIFECYCLE",
+    "MNG_DWG_NO",
+    "MNG_REVISION",
+    "MNG_STATE",
+    "MNG_MOD_ITEM_NO",
+    "MNG_MOD_LIFECYCLE",
+    "MNG_MOD_REVISION",
+    "MNG_MOD_STATE",
+    "MODEL_PART_NO",
+    "MODEL_PART_NAME",
+    "MODEL_MASS",
+    "MODEL_MATERIAL",
+    "MODEL_DESCRIPTION",
+];
 
 fn grid(rows: &[(f64, &[(&str, f64)])], width: f64) -> (Vec<TitleBlockCell>, (f64, f64)) {
     let mut cells = Vec::new();
@@ -99,13 +134,13 @@ fn grid(rows: &[(f64, &[(&str, f64)])], width: f64) -> (Vec<TitleBlockCell>, (f6
 }
 
 impl TitleBlockDefinition {
-    /// The ISO default: 180 x 56 mm, fifteen fields.
+    /// The ISO default: 180 x 47 mm, fifteen fields.
     #[must_use]
     pub fn iso_default() -> Self {
         let (cells, size) = grid(
             &[
                 (
-                    14.0,
+                    11.75,
                     &[
                         ("TITLE_1", 110.0),
                         ("DRAWING_NUMBER", 40.0),
@@ -113,11 +148,11 @@ impl TitleBlockDefinition {
                     ],
                 ),
                 (
-                    14.0,
+                    11.75,
                     &[("TITLE_2", 110.0), ("REV", 20.0), ("DATE_OF_ISSUE", 50.0)],
                 ),
                 (
-                    14.0,
+                    11.75,
                     &[
                         ("TITLE_3", 70.0),
                         ("DOCUMENT_TYPE", 40.0),
@@ -125,7 +160,7 @@ impl TitleBlockDefinition {
                     ],
                 ),
                 (
-                    14.0,
+                    11.75,
                     &[
                         ("DEPT", 30.0),
                         ("TECHNICAL_REFERENCE", 40.0),
@@ -147,7 +182,7 @@ impl TitleBlockDefinition {
         )
     }
 
-    /// The ANSI default: 7.5 x 2.5 in, seventeen fields. In an ISO drawing the project field
+    /// The ANSI default: 7.74 x 2.5 in, seventeen fields. In an ISO drawing the project field
     /// is `PROJECT`, otherwise `PROJECT_FOLDER`.
     #[must_use]
     pub fn ansi_default(host: DrawingStandardTypes) -> Self {
@@ -164,18 +199,22 @@ impl TitleBlockDefinition {
                     &[
                         ("SIZE", 1.0 * i),
                         ("CODE", 1.5 * i),
-                        ("DWG_NO", 3.5 * i),
+                        ("DWG_NO", 3.74 * i),
                         ("REV", 1.5 * i),
                     ],
                 ),
                 (
                     0.5 * i,
-                    &[("SCALE", 2.5 * i), ("WEIGHT", 2.5 * i), ("SHEET", 2.5 * i)],
+                    &[
+                        ("SCALE", 2.58 * i),
+                        ("WEIGHT", 2.58 * i),
+                        ("SHEET", 2.58 * i),
+                    ],
                 ),
                 (
                     0.5 * i,
                     &[
-                        ("TITLE_3", 3.75 * i),
+                        ("TITLE_3", 3.99 * i),
                         ("APPROVED_BY", 2.25 * i),
                         ("APPROVED_DATE", 1.5 * i),
                     ],
@@ -183,7 +222,7 @@ impl TitleBlockDefinition {
                 (
                     0.5 * i,
                     &[
-                        ("TITLE_2", 3.75 * i),
+                        ("TITLE_2", 3.99 * i),
                         ("CHECKED_BY", 2.25 * i),
                         ("CHECKED_DATE", 1.5 * i),
                     ],
@@ -191,14 +230,14 @@ impl TitleBlockDefinition {
                 (
                     0.5 * i,
                     &[
-                        ("TITLE_1", 2.5 * i),
+                        ("TITLE_1", 2.74 * i),
                         (project, 1.25 * i),
                         ("DRAWN_BY", 2.25 * i),
                         ("DRAWN_DATE", 1.5 * i),
                     ],
                 ),
             ],
-            7.5 * i,
+            7.74 * i,
         );
         Self::from_cells(
             ANSI_TITLE_BLOCK,
@@ -232,13 +271,19 @@ impl TitleBlockDefinition {
             cells,
             size,
             attributes,
+            listed: true,
         }
     }
 
-    /// Both default definitions, as every new drawing has them.
+    /// Both default definitions, as every new drawing holds them; only the host standard's
+    /// own default is listed.
     #[must_use]
     pub fn defaults_for(host: DrawingStandardTypes) -> Vec<Self> {
-        vec![Self::ansi_default(host), Self::iso_default()]
+        let mut ansi = Self::ansi_default(host);
+        let mut iso = Self::iso_default();
+        ansi.listed = host == DrawingStandardTypes::Asme;
+        iso.listed = host == DrawingStandardTypes::Iso;
+        vec![ansi, iso]
     }
 
     /// Both default definitions of an ISO drawing.
@@ -277,10 +322,15 @@ impl TitleBlockDefinition {
         &self.attributes
     }
 
-    /// The tags the definition supports.
+    /// The tags the definition accepts in [`Drawing::set_title_block_attributes`]: none for
+    /// the reserved defaults, [`DYNAMIC_TAGS`] for every other definition.
     #[must_use]
     pub fn supported_tags(&self) -> Vec<&str> {
-        self.cells.iter().map(|c| c.tag.as_str()).collect()
+        if self.reserved {
+            Vec::new()
+        } else {
+            DYNAMIC_TAGS.to_vec()
+        }
     }
 
     fn is_default_name(name: &str) -> bool {
@@ -333,20 +383,49 @@ pub struct TitleBlockInput {
     pub reference_drawing_data_file: Option<DataFile>,
 }
 
+/// Name normalisation before the checks: leading and trailing spaces (spaces only) and every
+/// line break are removed.
 fn normalize_name(name: &str) -> String {
-    name.trim().to_string()
+    name.chars()
+        .filter(|c| *c != '\n' && *c != '\r')
+        .collect::<String>()
+        .trim_matches(' ')
+        .to_string()
+}
+
+/// The next generated copy name: trailing digits counted up by one (leading zeros are not
+/// kept), otherwise ` 1` appended.
+fn bump_name(name: &str) -> String {
+    let digits = name.len() - name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    if digits == 0 {
+        return format!("{name} 1");
+    }
+    let (stem, number) = name.split_at(name.len() - digits);
+    let next = number.parse::<u128>().map_or(1, |n| n + 1);
+    format!("{stem}{next}")
+}
+
+/// Letter case ignored for ASCII letters only.
+fn ascii_names_equal(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
 }
 
 impl Drawing {
-    /// Number of title-block definitions.
-    #[must_use]
-    pub fn title_block_count(&self) -> usize {
-        self.title_blocks.len()
+    fn listed_title_blocks(&self) -> impl Iterator<Item = &TitleBlockDefinition> {
+        self.title_blocks.iter().filter(|t| t.listed)
     }
 
-    /// The definition at a position.
+    /// Number of listed title-block definitions.
+    #[must_use]
+    pub fn title_block_count(&self) -> usize {
+        self.listed_title_blocks().count()
+    }
+
+    /// The listed definition at a position.
     pub fn title_block_item(&self, index: usize) -> DrawingResult<&TitleBlockDefinition> {
-        self.title_blocks.get(index).ok_or_else(rejected_index)
+        self.listed_title_blocks()
+            .nth(index)
+            .ok_or_else(rejected_index)
     }
 
     /// The definition with a name, compared without letter case.
@@ -356,7 +435,7 @@ impl Drawing {
                 "the title block name must not be empty",
             ));
         }
-        Ok(self.find_title_block(name))
+        Ok(self.find_title_block(name).filter(|t| t.listed))
     }
 
     fn find_title_block(&self, name: &str) -> Option<&TitleBlockDefinition> {
@@ -422,16 +501,30 @@ impl Drawing {
         }
     }
 
-    fn check_new_name(&self, name: &str) -> DrawingResult<()> {
+    /// Checks of a new name after normalisation, in order: illegal characters, the origin's
+    /// own name, a reserved name, an existing name (ASCII letter case ignored).
+    fn check_new_name(&self, name: &str, origin: Option<&str>) -> DrawingResult<()> {
+        if name.is_empty() {
+            return Err(DrawingError::bad_call("the title block name is empty"));
+        }
         if name.chars().any(|c| ILLEGAL_NAME_CHARACTERS.contains(&c)) {
             return Err(DrawingError::bad_call(
                 "the title block name contains a character that is not allowed",
             ));
         }
+        if origin.is_some_and(|o| names_equal_ignoring_case(name, o)) {
+            return Err(DrawingError::bad_call(
+                "the new title block name repeats the original name",
+            ));
+        }
         if TitleBlockDefinition::is_default_name(name) {
             return Err(DrawingError::bad_call("the title block name is reserved"));
         }
-        if self.find_title_block(name).is_some() {
+        if self
+            .title_blocks
+            .iter()
+            .any(|t| ascii_names_equal(&t.name, name))
+        {
             return Err(DrawingError::bad_call(
                 "a title block with this name already exists",
             ));
@@ -442,28 +535,19 @@ impl Drawing {
     fn copy_title_block(&mut self, input: &TitleBlockInput) -> DrawingResult<String> {
         let origin = input.origin_title_block.as_str();
         let name = if input.name.is_empty() {
-            let base = normalize_name(origin);
-            let mut n = 1;
-            loop {
-                let candidate = format!("{base}_{n}");
-                if self.find_title_block(&candidate).is_none() {
-                    break candidate;
-                }
-                n += 1;
+            let mut candidate = bump_name(&normalize_name(origin));
+            while self
+                .title_blocks
+                .iter()
+                .any(|t| ascii_names_equal(&t.name, &candidate))
+            {
+                candidate = bump_name(&candidate);
             }
+            candidate
         } else {
-            let n = normalize_name(&input.name);
-            if n.is_empty() {
-                return Err(DrawingError::bad_call("the title block name is empty"));
-            }
-            if names_equal_ignoring_case(&n, origin) {
-                return Err(DrawingError::bad_call(
-                    "the new title block name repeats the original name",
-                ));
-            }
-            n
+            normalize_name(&input.name)
         };
-        self.check_new_name(&name)?;
+        self.check_new_name(&name, Some(origin))?;
         let source = self
             .find_title_block(origin)
             .ok_or_else(|| DrawingError::bad_call("the original title block does not exist"))?
@@ -471,6 +555,7 @@ impl Drawing {
         self.title_blocks.push(TitleBlockDefinition {
             name: name.clone(),
             reserved: false,
+            listed: true,
             ..source
         });
         Ok(name)
@@ -525,28 +610,28 @@ impl Drawing {
             names.push(name);
         }
         for n in &names {
-            self.check_new_name(n)?;
+            self.check_new_name(n, None)?;
         }
         for (c, n) in candidates.into_iter().zip(&names) {
             self.title_blocks.push(TitleBlockDefinition {
                 name: n.clone(),
                 reserved: false,
+                listed: true,
                 ..c.clone()
             });
         }
         Ok(names[0].clone())
     }
 
-    /// Lower-left corner of a definition placed on a sheet (paper mm): bottom-right inside
-    /// the border.
+    /// Lower-left corner of a definition placed on a sheet (paper mm): the block's
+    /// bottom-right corner sits on the frame's inner bottom-right corner.
     pub(crate) fn title_block_origin(
         &self,
         sheet: SheetId,
         def: &TitleBlockDefinition,
     ) -> DrawingResult<Point2> {
-        let s = self.sheet(sheet)?;
-        let m = crate::render::border_margin_mm(self.standard());
-        Ok(Point2::new(s.paper_mm.0 - m - def.size.0, m))
+        let f = self.sheet_frame(sheet)?;
+        Ok(Point2::new(f.frame_hi.x - def.size.0, f.frame_lo.y))
     }
 
     /// The attributes of a definition as parameters, positioned on the active sheet.
@@ -580,8 +665,10 @@ impl Drawing {
     }
 
     /// Adds (fresh parameters) and moves (parameters from
-    /// [`title_block_attributes`](Self::title_block_attributes)) attributes in one step.
-    /// Unknown tags and the reserved default blocks refuse the whole batch (`Ok(false)`).
+    /// [`title_block_attributes`](Self::title_block_attributes)) attributes. The reserved
+    /// default blocks refuse (`Ok(false)`). Entries are applied in order; an entry with a tag
+    /// the block does not accept (or a moved attribute that no longer exists) stops the batch
+    /// with `Ok(false)`, keeping the entries before it.
     pub fn set_title_block_attributes(
         &mut self,
         name: &str,
@@ -605,14 +692,6 @@ impl Drawing {
         if def.reserved {
             return Ok(false);
         }
-        let tags = def.supported_tags();
-        for a in attributes {
-            match a.existing {
-                Some(id) if !def.attributes.iter().any(|x| x.id == id) => return Ok(false),
-                None if !tags.contains(&a.name.as_str()) => return Ok(false),
-                _ => {}
-            }
-        }
         let origin = self.title_block_origin(self.active, def)?;
         let mut next = def.attributes.iter().map(|a| a.id).max().unwrap_or(0) + 1;
         let updates: Vec<(Option<u64>, String, Point2)> = attributes
@@ -630,11 +709,15 @@ impl Drawing {
         for (existing, tag, offset) in updates {
             match existing {
                 Some(id) => {
-                    if let Some(a) = def.attributes.iter_mut().find(|a| a.id == id) {
-                        a.offset = offset;
-                    }
+                    let Some(a) = def.attributes.iter_mut().find(|a| a.id == id) else {
+                        return Ok(false);
+                    };
+                    a.offset = offset;
                 }
                 None => {
+                    if !DYNAMIC_TAGS.contains(&tag.as_str()) {
+                        return Ok(false);
+                    }
                     def.attributes.push(TitleBlockAttribute {
                         id: next,
                         tag,
@@ -668,6 +751,8 @@ impl Drawing {
             })?
             .name
             .clone();
+        self.sheet(sheet)?;
+        self.mark_listed(&def);
         self.sheet_mut(sheet)?.title_block = def;
         Ok(())
     }
@@ -684,26 +769,43 @@ impl Drawing {
             })?
             .name
             .clone();
+        self.mark_listed(&def);
         for s in &mut self.sheets {
             s.title_block = def.clone();
         }
         Ok(true)
     }
 
+    fn mark_listed(&mut self, name: &str) {
+        for t in &mut self.title_blocks {
+            if t.name == name {
+                t.listed = true;
+            }
+        }
+    }
+
     /// The text shown for an attribute tag on a sheet: a design property of that name, else a
-    /// value the drawing knows (sheet number, scale, size, titles from the design name).
+    /// value the drawing fills in itself (sheet number, scale, size, title, dates, author,
+    /// model data).
     #[must_use]
     pub fn title_block_value(&self, sheet: SheetId, tag: &str) -> String {
-        if let Some(r) = &self.reference
-            && let Some(v) = r.model.property(tag)
-        {
+        let property = |name: &str| self.reference.as_ref().and_then(|r| r.model.property(name));
+        if let Some(v) = property(tag) {
             return v;
         }
         match tag {
             "SHEET" => {
                 let i = self.sheet_index(sheet).map_or(0, |i| i + 1);
-                format!("{i} / {}", self.sheets.len())
+                format!("{i}/{}", self.sheets.len())
             }
+            "DRAWN_BY" | "CREATED_BY" => self.author.clone(),
+            "DRAWN_DATE" | "CREATED_DATE" => format_date(self.created),
+            "MODIFIED_DATE" => format_date(self.modified),
+            "MODEL_PART_NO" => property("PartNumber").unwrap_or_default(),
+            "MODEL_PART_NAME" => property("PartName").unwrap_or_default(),
+            "MODEL_MATERIAL" => property("Material").unwrap_or_default(),
+            "MODEL_DESCRIPTION" => property("Description").unwrap_or_default(),
+            "MODEL_MASS" => property("Mass").unwrap_or_default(),
             "SCALE" => self
                 .sheet(sheet)
                 .ok()
@@ -724,14 +826,38 @@ impl Drawing {
     }
 }
 
-/// A scale as a ratio: `1:2`, `5:1`, `1:1`.
+/// A date (seconds since 1970-01-01 UTC) as `YYYY-MM-DD`; empty for no date.
+#[must_use]
+pub fn format_date(seconds: Option<i64>) -> String {
+    let Some(secs) = seconds else {
+        return String::new();
+    };
+    // Days to civil date (proleptic Gregorian calendar).
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// A scale as a ratio: `1:2`, `5:1`, `1:1`. The number is rounded to six decimals and
+/// shown whole when within 0.000001 of a whole number.
 #[must_use]
 pub fn format_scale(scale: f64) -> String {
     if scale <= 0.0 {
         return String::new();
     }
     let trim = |v: f64| {
-        let t = format!("{v:.3}");
+        let r = (v * 1e6).round() / 1e6;
+        if (r - r.round()).abs() <= 1e-6 {
+            return format!("{}", r.round());
+        }
+        let t = format!("{r:.6}");
         t.trim_end_matches('0').trim_end_matches('.').to_string()
     };
     if scale >= 1.0 {
@@ -749,16 +875,32 @@ mod tests {
     #[test]
     fn defaults_and_lookup() {
         let d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
-        assert_eq!(d.title_block_count(), 2);
+        // A fresh drawing lists only its own standard's default.
+        assert_eq!(d.title_block_count(), 1);
+        assert_eq!(d.title_block_item(0).unwrap().name(), ISO_TITLE_BLOCK);
         assert!(d.title_block_by_name("iso_titleblock").unwrap().is_some());
+        assert!(d.title_block_by_name("ansi_titleblock").unwrap().is_none());
         assert!(d.title_block_by_name("").is_err());
-        assert!(d.title_block_item(2).is_err());
+        assert!(d.title_block_item(1).is_err());
+        let asme = Drawing::new(DrawingStandardTypes::Asme, DrawingUnitTypes::Inch);
+        assert_eq!(asme.title_block_count(), 1);
+        assert_eq!(asme.title_block_item(0).unwrap().name(), ANSI_TITLE_BLOCK);
+        assert_eq!(TitleBlockDefinition::iso_default().size_mm(), (180.0, 47.0));
+        let (w, h) = TitleBlockDefinition::ansi_default(DrawingStandardTypes::Asme).size_mm();
+        assert!((w - 7.74 * 25.4).abs() < 1e-9 && (h - 2.5 * 25.4).abs() < 1e-9);
+        // The block's bottom-right corner sits on the frame's inner bottom-right corner.
+        let def = d.title_block_item(0).unwrap();
+        let o = d.title_block_origin(d.active_sheet(), def).unwrap();
+        assert_eq!(o, Point2::new(410.0 - 180.0, 10.0));
         assert_eq!(TitleBlockDefinition::iso_default().attributes().len(), 15);
         let ansi = TitleBlockDefinition::ansi_default(DrawingStandardTypes::Asme);
         assert_eq!(ansi.attributes().len(), 17);
-        assert!(ansi.supported_tags().contains(&"PROJECT_FOLDER"));
+        let tag_of = |d: &TitleBlockDefinition, t: &str| d.cells().iter().any(|c| c.tag == t);
+        assert!(tag_of(&ansi, "PROJECT_FOLDER"));
         let in_iso = TitleBlockDefinition::ansi_default(DrawingStandardTypes::Iso);
-        assert!(in_iso.supported_tags().contains(&"PROJECT"));
+        assert!(tag_of(&in_iso, "PROJECT"));
+        // Reserved defaults accept no tags; other blocks accept the 22 dynamic tags.
+        assert!(ansi.supported_tags().is_empty());
     }
 
     #[test]
@@ -768,7 +910,13 @@ mod tests {
         assert!(d.add_title_block(&input).is_err());
         input.origin_title_block = ISO_TITLE_BLOCK.into();
         let generated = d.add_title_block(&input).unwrap();
-        assert_eq!(generated, "ISO_TITLEBLOCK_1");
+        assert_eq!(generated, "ISO_TITLEBLOCK 1");
+        assert_eq!(d.add_title_block(&input).unwrap(), "ISO_TITLEBLOCK 2");
+        input.origin_title_block = "ISO_TITLEBLOCK 2".into();
+        // Trailing digits count up; existing names are skipped.
+        assert_eq!(d.add_title_block(&input).unwrap(), "ISO_TITLEBLOCK 3");
+        input.origin_title_block = ISO_TITLE_BLOCK.into();
+        assert_eq!(bump_name("TB007"), "TB8");
         input.name = "iso_titleblock".into();
         assert!(
             d.add_title_block(&input)
@@ -790,15 +938,28 @@ mod tests {
                 .message()
                 .contains("reserved")
         );
-        input.name = "iso_titleblock_1".into();
+        input.name = "iso_titleblock 1".into();
         assert!(
             d.add_title_block(&input)
                 .unwrap_err()
                 .message()
                 .contains("already")
         );
-        input.name = "  Company  ".into();
+        input.name = "  Com\npany  ".into();
         assert_eq!(d.add_title_block(&input).unwrap(), "Company");
+        input.name = "\tTabbed".into();
+        assert_eq!(d.add_title_block(&input).unwrap(), "\tTabbed");
+        input.name = " \n ".into();
+        assert!(
+            d.add_title_block(&input)
+                .unwrap_err()
+                .message()
+                .contains("empty")
+        );
+        // A copy of the unlisted other default is allowed and listed.
+        input.origin_title_block = ANSI_TITLE_BLOCK.into();
+        input.name = "Imperial".into();
+        assert_eq!(d.add_title_block(&input).unwrap(), "Imperial");
         input.origin_title_block = "Nothing".into();
         input.name = "Other".into();
         assert!(
@@ -835,9 +996,16 @@ mod tests {
         let after = d.title_block_attributes("Company").unwrap();
         assert_eq!(after.len(), 16);
         assert!((after[0].position.x - 10.0).abs() < 1e-9);
+        // A bad tag stops the batch: entries before it stay applied.
         let mut unknown = d.create_title_block_attribute_parameter();
         unknown.set_attribute_name("NOPE").unwrap();
-        assert!(!d.set_title_block_attributes("Company", &[unknown]).unwrap());
+        let mut scale = d.create_title_block_attribute_parameter();
+        scale.set_attribute_name("SCALE").unwrap();
+        assert!(
+            !d.set_title_block_attributes("Company", &[scale.clone(), unknown, scale])
+                .unwrap()
+        );
+        assert_eq!(d.title_block_attributes("Company").unwrap().len(), 17);
         assert!(d.set_title_block_attributes("Company", &[]).is_err());
         let blank = d.create_title_block_attribute_parameter();
         assert!(d.set_title_block_attributes("Company", &[blank]).is_err());
@@ -853,8 +1021,16 @@ mod tests {
             d.sheet_title_block(a).unwrap().unwrap().name(),
             ANSI_TITLE_BLOCK
         );
+        // Placing the other default lists it.
+        assert_eq!(d.title_block_count(), 2);
         assert!(d.apply_title_block_to_all_sheets(ISO_TITLE_BLOCK).unwrap());
-        assert_eq!(d.title_block_value(a, "SHEET"), "1 / 1");
+        assert_eq!(d.title_block_value(a, "SHEET"), "1/1");
+        d.add_sheet(&crate::drawing::SheetInput::default()).unwrap();
+        assert_eq!(d.title_block_value(a, "SHEET"), "1/2");
+        assert_eq!(format_scale(1.0 / 3.0), "1:3");
+        assert_eq!(format_scale(0.4), "1:2.5");
+        assert_eq!(format_date(Some(0)), "1970-01-01");
+        assert_eq!(format_date(Some(1_798_329_600)), "2026-12-27");
         assert_eq!(d.title_block_value(a, "SIZE"), "A3");
         assert_eq!(format_scale(0.5), "1:2");
         assert_eq!(format_scale(2.0), "2:1");
