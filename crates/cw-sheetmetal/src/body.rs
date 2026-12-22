@@ -1587,45 +1587,64 @@ impl Generator<'_> {
 /// Grows `bbox` by the extreme points of an arc or circle (a line adds nothing beyond its
 /// end points, which the caller adds).
 fn expand_by_curve(bbox: &mut BoundingBox3, curve: &Curve3D) {
-    let (center, normal, reference, radius, sweep) = match curve {
-        Curve3D::Arc(a) => (a.center(), a.normal(), a.reference_vector(), a.radius(), {
-            use cw_math::eval::CurveEvaluator;
-            let r = a.parameter_range();
-            r.end - r.start
-        }),
-        Curve3D::Circle(c) => (
-            c.center(),
-            c.normal(),
-            c.reference_vector(),
-            c.radius(),
-            TAU,
-        ),
+    use cw_math::eval::CurveEvaluator;
+    // center + a·cos p + b·sin p for p from `start` over `sweep`.
+    let (center, a, b, start, sweep) = match curve {
+        Curve3D::Arc(arc) => {
+            let x = arc.reference_vector();
+            let y = arc.normal().cross(x);
+            let r = arc.parameter_range();
+            (
+                arc.center(),
+                x * arc.radius(),
+                y * arc.radius(),
+                r.start,
+                r.end - r.start,
+            )
+        }
+        Curve3D::Circle(c) => {
+            let x = c.reference_vector();
+            let y = c.normal().cross(x);
+            (c.center(), x * c.radius(), y * c.radius(), 0.0, TAU)
+        }
+        Curve3D::EllipticalArc(e) => {
+            let x = e.major_axis();
+            let y = e.normal().cross(x).normalized();
+            (
+                e.center(),
+                x * e.major_radius(),
+                y * e.minor_radius(),
+                e.start_angle(),
+                e.end_angle() - e.start_angle(),
+            )
+        }
+        Curve3D::Ellipse(e) => {
+            let x = e.major_axis();
+            let y = e.normal().cross(x).normalized();
+            (
+                e.center(),
+                x * e.major_radius(),
+                y * e.minor_radius(),
+                0.0,
+                TAU,
+            )
+        }
         _ => return,
     };
-    let start_angle = match curve {
-        Curve3D::Arc(a) => {
-            use cw_math::eval::CurveEvaluator;
-            a.parameter_range().start
-        }
-        _ => 0.0,
-    };
-    let x = [reference.x, reference.y, reference.z];
-    let n = [normal.x, normal.y, normal.z];
-    let y = cross3(n, x);
+    let (a, b) = ([a.x, a.y, a.z], [b.x, b.y, b.z]);
     let c = [center.x, center.y, center.z];
     for axis in 0..3 {
-        // x·cosθ + y·sinθ along this axis is extreme where tanθ = y/x.
-        let base = y[axis].atan2(x[axis]);
+        // a·cos p + b·sin p along this axis is extreme where tan p = b/a.
+        let base = b[axis].atan2(a[axis]);
         for cand in [base, base + PI] {
-            let rel = (cand - start_angle).rem_euclid(TAU);
+            let rel = (cand - start).rem_euclid(TAU);
             if rel <= sweep + 1e-12 {
-                let ang = start_angle + rel;
-                let q = [
-                    c[0] + radius * (x[0] * ang.cos() + y[0] * ang.sin()),
-                    c[1] + radius * (x[1] * ang.cos() + y[1] * ang.sin()),
-                    c[2] + radius * (x[2] * ang.cos() + y[2] * ang.sin()),
-                ];
-                bbox.expand(p3(q));
+                let (s, co) = (start + rel).sin_cos();
+                bbox.expand(p3([
+                    c[0] + a[0] * co + b[0] * s,
+                    c[1] + a[1] * co + b[1] * s,
+                    c[2] + a[2] * co + b[2] * s,
+                ]));
             }
         }
     }
