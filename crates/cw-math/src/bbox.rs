@@ -1,20 +1,22 @@
 //! Axis-aligned bounding boxes.
 //!
-//! Rules (matching Fusion where confirmed; the disjointness algorithm below is cw-math's own
-//! local rule — no reference intersects outcome is recorded — and the exact zero-tolerance
-//! containment predicate is cw-math's rule):
+//! Rules:
 //!
-//! - [`contains`](BoundingBox3::contains) is cw-math's exact rule: it tests `min <= p <= max`
-//!   on every axis with no tolerance; boundary points are inside. The recorded reference 3D
-//!   containment is boundary-inclusive and admits points slightly beyond the exact bounds
-//!   (UNCERTAIN.md item 16); cw-math's exact rule corresponds to tolerance 0, and cw-math's
-//!   2D containment is a local rule of the same shape.
-//! - [`intersects`](BoundingBox3::intersects) is cw-math's local rule: the negation of
-//!   "disjoint", where two boxes are disjoint when, on some axis, one box's minimum is
-//!   strictly greater than the other's maximum. Boxes that only touch intersect.
+//! - **Corners**: constructing from two corners orders them per axis with exact comparisons
+//!   (see [`order_axis`]); a NaN on an axis collapses that axis onto the first corner's value.
+//!   The maximum is stored the way Fusion reads it back: as `min + (max − min)`, which can
+//!   differ from the given maximum by an ulp (see [`stored_max`]).
+//! - **Corner setters**: [`set_max_point`](BoundingBox3::set_max_point) keeps the minimum on an
+//!   axis only when it is at most the new maximum; otherwise that axis collapses onto the new
+//!   value. [`set_min_point`](BoundingBox3::set_min_point) works the same way the other way
+//!   round. Neither swaps corners.
+//! - **3D containment** admits points up to (but not including) `1e-10` outside the box on
+//!   each axis (see [`CONTAINS_TOLERANCE_3D`]); **2D containment** is exact and inclusive.
+//! - [`intersects`](BoundingBox3::intersects) is exact: two boxes are disjoint when, on some
+//!   axis, one box's minimum is strictly greater than the other's maximum. Boxes that only
+//!   touch intersect, and a NaN coordinate never makes boxes disjoint.
 //! - [`expand`](BoundingBox3::expand) and [`combine`](BoundingBox3::combine) grow the box to
-//!   include a point or another box.
-//! - Constructing from two corners orders them per axis (see [`order_corners_3d`]).
+//!   include a point or another box, and store the maximum as the constructor does.
 //!
 //! [`BoundingBox3::EMPTY`] (min `+∞`, max `−∞`) is an accumulator start value: it contains
 //! nothing, intersects nothing, and expanding or combining it yields the other operand.
@@ -22,30 +24,84 @@
 use crate::point::{Point2, Point3};
 use crate::vector::{Vector2, Vector3};
 
-/// Orders two 2D corners per axis into `(min, max)`.
-///
-/// cw-math's contract for 2D boxes (UNCERTAIN.md item 15): the constructor orders the
-/// corners per axis so `min <= max`; this function is the single place that decides it.
-/// The recorded reference confirmation covers the 3D constructor; this 2D rule is the
-/// same per-axis ordering, kept locally.
+/// Slack of [`BoundingBox3::contains`]: a point counts as inside while it is less than this
+/// far outside the box on every axis.
+pub const CONTAINS_TOLERANCE_3D: f64 = 1e-10;
+
+/// Orders one axis of two corners `a` (given minimum) and `b` (given maximum) into
+/// `(low, high)`: `low = if b < a { b } else { a }` and `high = if a < b { b } else { a }`.
+/// When either value is NaN both are `a`.
+#[inline]
+#[must_use]
+pub fn order_axis(a: f64, b: f64) -> (f64, f64) {
+    (if b < a { b } else { a }, if a < b { b } else { a })
+}
+
+/// The maximum a box stores for the axis `[low, high]`: `low + (high − low)`, or `low` when
+/// that sum is NaN (for example `low = −∞`, `high = +∞`).
+#[inline]
+#[must_use]
+pub fn stored_max(low: f64, high: f64) -> f64 {
+    let max = low + (high - low);
+    if max.is_nan() { low } else { max }
+}
+
+/// One axis of a box after a corner was replaced: the stored maximum when the axis is not
+/// empty, the values unchanged otherwise (so the empty accumulator stays empty).
+#[inline]
+fn restore(low: f64, high: f64) -> f64 {
+    if low <= high {
+        stored_max(low, high)
+    } else {
+        high
+    }
+}
+
+/// Orders two 2D corners per axis into `(min, max)` with [`order_axis`] and [`stored_max`].
 #[inline]
 #[must_use]
 pub fn order_corners_2d(a: Point2, b: Point2) -> (Point2, Point2) {
+    let (x0, x1) = order_axis(a.x, b.x);
+    let (y0, y1) = order_axis(a.y, b.y);
     (
-        Point2::new(a.x.min(b.x), a.y.min(b.y)),
-        Point2::new(a.x.max(b.x), a.y.max(b.y)),
+        Point2::new(x0, y0),
+        Point2::new(stored_max(x0, x1), stored_max(y0, y1)),
     )
 }
 
-/// Orders two 3D corners per axis into `(min, max)`; confirmed against Fusion (UNCERTAIN.md
-/// item 15); [`order_corners_2d`] applies the same per-axis rule as cw-math's local contract.
+/// Orders two 3D corners per axis into `(min, max)` with [`order_axis`] and [`stored_max`].
 #[inline]
 #[must_use]
 pub fn order_corners_3d(a: Point3, b: Point3) -> (Point3, Point3) {
+    let (x0, x1) = order_axis(a.x, b.x);
+    let (y0, y1) = order_axis(a.y, b.y);
+    let (z0, z1) = order_axis(a.z, b.z);
     (
-        Point3::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)),
-        Point3::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)),
+        Point3::new(x0, y0, z0),
+        Point3::new(stored_max(x0, x1), stored_max(y0, y1), stored_max(z0, z1)),
     )
+}
+
+/// Minimum after setting the maximum to `value` on one axis: kept when at most `value`,
+/// otherwise collapsed onto `value` (a NaN `value` gives NaN).
+#[inline]
+fn min_for_new_max(current_min: f64, value: f64) -> f64 {
+    if current_min <= value {
+        current_min
+    } else {
+        value
+    }
+}
+
+/// Maximum after setting the minimum to `value` on one axis: kept when at least `value`,
+/// otherwise collapsed onto `value`.
+#[inline]
+fn max_for_new_min(current_max: f64, value: f64) -> f64 {
+    if current_max <= value {
+        value
+    } else {
+        current_max
+    }
 }
 
 /// A 2D axis-aligned bounding box. Also used for surface parameter ranges (X = U, Y = V).
@@ -96,16 +152,26 @@ impl BoundingBox2 {
         Some(b)
     }
 
-    /// Replaces the minimum corner (the corners are re-ordered per axis).
+    /// Replaces the minimum corner. On an axis where `value` exceeds the current maximum, the
+    /// axis collapses onto `value`.
     #[inline]
     pub fn set_min_point(&mut self, value: Point2) {
-        *self = Self::new(value, self.max);
+        let max = Point2::new(
+            max_for_new_min(self.max.x, value.x),
+            max_for_new_min(self.max.y, value.y),
+        );
+        *self = Self::new(value, max);
     }
 
-    /// Replaces the maximum corner (the corners are re-ordered per axis).
+    /// Replaces the maximum corner. On an axis where `value` is below the current minimum, the
+    /// axis collapses onto `value`.
     #[inline]
     pub fn set_max_point(&mut self, value: Point2) {
-        *self = Self::new(self.min, value);
+        let min = Point2::new(
+            min_for_new_max(self.min.x, value.x),
+            min_for_new_max(self.min.y, value.y),
+        );
+        *self = Self::new(min, value);
     }
 
     /// True when the box contains no point (`min > max` on some axis).
@@ -115,7 +181,7 @@ impl BoundingBox2 {
         !(self.min.x <= self.max.x && self.min.y <= self.max.y)
     }
 
-    /// Inclusive, exact containment test.
+    /// Inclusive, exact containment test (`min <= p <= max` on both axes).
     #[inline]
     #[must_use]
     pub fn contains(&self, p: Point2) -> bool {
@@ -127,8 +193,8 @@ impl BoundingBox2 {
     pub fn expand(&mut self, p: Point2) {
         self.min.x = self.min.x.min(p.x);
         self.min.y = self.min.y.min(p.y);
-        self.max.x = self.max.x.max(p.x);
-        self.max.y = self.max.y.max(p.y);
+        self.max.x = restore(self.min.x, self.max.x.max(p.x));
+        self.max.y = restore(self.min.y, self.max.y.max(p.y));
     }
 
     /// True unless the boxes are disjoint; touching boxes intersect.
@@ -149,8 +215,8 @@ impl BoundingBox2 {
     pub fn combine(&mut self, o: &BoundingBox2) {
         self.min.x = self.min.x.min(o.min.x);
         self.min.y = self.min.y.min(o.min.y);
-        self.max.x = self.max.x.max(o.max.x);
-        self.max.y = self.max.y.max(o.max.y);
+        self.max.x = restore(self.min.x, self.max.x.max(o.max.x));
+        self.max.y = restore(self.min.y, self.max.y.max(o.max.y));
     }
 
     /// Centre point.
@@ -196,16 +262,28 @@ impl BoundingBox3 {
         Some(b)
     }
 
-    /// Replaces the minimum corner (the corners are re-ordered per axis).
+    /// Replaces the minimum corner. On an axis where `value` exceeds the current maximum, the
+    /// axis collapses onto `value`.
     #[inline]
     pub fn set_min_point(&mut self, value: Point3) {
-        *self = Self::new(value, self.max);
+        let max = Point3::new(
+            max_for_new_min(self.max.x, value.x),
+            max_for_new_min(self.max.y, value.y),
+            max_for_new_min(self.max.z, value.z),
+        );
+        *self = Self::new(value, max);
     }
 
-    /// Replaces the maximum corner (the corners are re-ordered per axis).
+    /// Replaces the maximum corner. On an axis where `value` is below the current minimum, the
+    /// axis collapses onto `value`.
     #[inline]
     pub fn set_max_point(&mut self, value: Point3) {
-        *self = Self::new(self.min, value);
+        let min = Point3::new(
+            min_for_new_max(self.min.x, value.x),
+            min_for_new_max(self.min.y, value.y),
+            min_for_new_max(self.min.z, value.z),
+        );
+        *self = Self::new(min, value);
     }
 
     /// True when the box contains no point (`min > max` on some axis).
@@ -215,19 +293,20 @@ impl BoundingBox3 {
         !(self.min.x <= self.max.x && self.min.y <= self.max.y && self.min.z <= self.max.z)
     }
 
-    /// Inclusive, exact containment test.
-    ///
-    /// Confirmed-divergent (UNCERTAIN.md item 16): the recorded reference 3D test is
-    /// boundary-inclusive and admits points slightly beyond the exact bounds; cw-math's exact rule corresponds to tolerance 0.
+    /// Containment with a strict `1e-10` slack ([`CONTAINS_TOLERANCE_3D`]): false unless
+    /// `min.x <= max.x`; then true when, on every axis, `p − min > −1e-10` and
+    /// `p − max < 1e-10`. A NaN coordinate gives false.
     #[inline]
     #[must_use]
     pub fn contains(&self, p: Point3) -> bool {
-        self.min.x <= p.x
-            && p.x <= self.max.x
-            && self.min.y <= p.y
-            && p.y <= self.max.y
-            && self.min.z <= p.z
-            && p.z <= self.max.z
+        let t = CONTAINS_TOLERANCE_3D;
+        self.min.x <= self.max.x
+            && (p.x - self.min.x) > -t
+            && (p.y - self.min.y) > -t
+            && (p.z - self.min.z) > -t
+            && (p.x - self.max.x) < t
+            && (p.y - self.max.y) < t
+            && (p.z - self.max.z) < t
     }
 
     /// Grows the box to include `p`.
@@ -236,9 +315,9 @@ impl BoundingBox3 {
         self.min.x = self.min.x.min(p.x);
         self.min.y = self.min.y.min(p.y);
         self.min.z = self.min.z.min(p.z);
-        self.max.x = self.max.x.max(p.x);
-        self.max.y = self.max.y.max(p.y);
-        self.max.z = self.max.z.max(p.z);
+        self.max.x = restore(self.min.x, self.max.x.max(p.x));
+        self.max.y = restore(self.min.y, self.max.y.max(p.y));
+        self.max.z = restore(self.min.z, self.max.z.max(p.z));
     }
 
     /// True unless the boxes are disjoint; touching boxes intersect.
@@ -262,9 +341,9 @@ impl BoundingBox3 {
         self.min.x = self.min.x.min(o.min.x);
         self.min.y = self.min.y.min(o.min.y);
         self.min.z = self.min.z.min(o.min.z);
-        self.max.x = self.max.x.max(o.max.x);
-        self.max.y = self.max.y.max(o.max.y);
-        self.max.z = self.max.z.max(o.max.z);
+        self.max.x = restore(self.min.x, self.max.x.max(o.max.x));
+        self.max.y = restore(self.min.y, self.max.y.max(o.max.y));
+        self.max.z = restore(self.min.z, self.max.z.max(o.max.z));
     }
 
     /// Centre point.
@@ -291,21 +370,70 @@ mod tests {
         let b = BoundingBox3::new(Point3::new(1.0, 0.0, 5.0), Point3::new(0.0, 1.0, 2.0));
         assert_eq!(b.min, Point3::new(0.0, 0.0, 2.0));
         assert_eq!(b.max, Point3::new(1.0, 1.0, 5.0));
-        let mut c = b;
-        c.set_min_point(Point3::new(2.0, 0.0, 0.0));
-        assert_eq!(c.min, Point3::new(1.0, 0.0, 0.0));
-        assert_eq!(c.max, Point3::new(2.0, 1.0, 5.0));
+        // The maximum reads back as min + (max − min).
+        let r = BoundingBox3::new(
+            Point3::new(-4.122175063618756, 0.0, 0.0),
+            Point3::new(5.375837745546892, 1.0, 1.0),
+        );
+        assert_eq!(r.max.x, 5.3758377455468915);
+        let s = BoundingBox2::new(Point2::new(-0.3, 0.0), Point2::new(0.1, 1.0));
+        assert_eq!(s.max.x, 0.10000000000000003);
+        // NaN collapses the axis onto the first corner's value.
+        let n = BoundingBox3::new(Point3::ORIGIN, Point3::new(f64::NAN, 1.0, 1.0));
+        assert_eq!((n.min.x, n.max.x), (0.0, 0.0));
+        let m = BoundingBox3::new(Point3::new(f64::NAN, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0));
+        assert!(m.min.x.is_nan() && m.max.x.is_nan());
+        // An infinite extent reads back the minimum.
+        let i = BoundingBox2::new(
+            Point2::new(f64::NEG_INFINITY, 0.0),
+            Point2::new(f64::INFINITY, 1.0),
+        );
+        assert_eq!(i.max.x, f64::NEG_INFINITY);
     }
 
     #[test]
-    fn contains_is_inclusive_and_exact() {
+    fn corner_setters_collapse() {
+        let mut c = BoundingBox2::new(Point2::ORIGIN, Point2::new(1.0, 1.0));
+        c.set_min_point(Point2::new(2.0, 0.0));
+        assert_eq!(
+            (c.min, c.max),
+            (Point2::new(2.0, 0.0), Point2::new(2.0, 1.0))
+        );
+        let mut d = BoundingBox2::new(Point2::ORIGIN, Point2::new(1.0, 1.0));
+        d.set_max_point(Point2::new(-1.0, 0.5));
+        assert_eq!(
+            (d.min, d.max),
+            (Point2::new(-1.0, 0.0), Point2::new(-1.0, 0.5))
+        );
+        let mut e = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
+        e.set_max_point(Point3::new(2.0, f64::NAN, 3.0));
+        assert_eq!((e.min.x, e.max.x, e.max.z), (0.0, 2.0, 3.0));
+        assert!(e.min.y.is_nan() && e.max.y.is_nan());
+        let mut f = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
+        f.set_min_point(Point3::new(0.5, f64::NAN, 0.0));
+        assert_eq!((f.min.x, f.max.x), (0.5, 1.0));
+        assert!(f.min.y.is_nan() && f.max.y.is_nan());
+    }
+
+    #[test]
+    fn contains_rules() {
         let b = BoundingBox2::new(Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
         assert!(b.contains(Point2::new(1.0, 0.0)));
         assert!(b.contains(Point2::new(0.5, 0.5)));
-        assert!(!b.contains(Point2::new(1.0 + 1e-15, 0.5)));
+        assert!(!b.contains(Point2::new(1.0 + 1e-12, 0.5)));
         let c = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
         assert!(c.contains(Point3::new(0.0, 1.0, 1.0)));
-        assert!(!c.contains(Point3::new(0.0, 1.0, -1e-300)));
+        assert!(c.contains(Point3::new(1.0 + 1e-12, 0.0, 0.0)));
+        assert!(c.contains(Point3::new(-0.5e-10, 0.0, 0.0)));
+        assert!(!c.contains(Point3::new(1.0 + 2e-10, 0.0, 0.0)));
+        // (1 + 1e-10) − 1 rounds to just above 1e-10.
+        assert!(!c.contains(Point3::new(1.0 + 1e-10, 0.0, 0.0)));
+        assert!(!c.contains(Point3::new(f64::NAN, 0.0, 0.0)));
+        let inverted = BoundingBox3 {
+            min: Point3::new(2.0, 0.0, 0.0),
+            max: Point3::new(1.0, 1.0, 1.0),
+        };
+        assert!(!inverted.contains(Point3::new(1.5, 0.5, 0.5)));
     }
 
     #[test]
@@ -313,7 +441,7 @@ mod tests {
         let a = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
         let b = BoundingBox3::new(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 1.0, 1.0));
         let c = BoundingBox3::new(
-            Point3::new(1.0 + 1e-15, 0.0, 0.0),
+            Point3::new(1.0 + 1e-12, 0.0, 0.0),
             Point3::new(2.0, 1.0, 1.0),
         );
         assert!(a.intersects(&b) && b.intersects(&a));
@@ -321,6 +449,16 @@ mod tests {
         let d = BoundingBox2::new(Point2::new(1.0, 1.0), Point2::new(2.0, 2.0));
         let e = BoundingBox2::new(Point2::ORIGIN, Point2::new(1.0, 1.0));
         assert!(d.intersects(&e));
+        let nan = BoundingBox3 {
+            min: Point3::new(f64::NAN, 5.0, 5.0),
+            max: Point3::new(f64::NAN, 6.0, 6.0),
+        };
+        assert!(!a.intersects(&nan));
+        let nan_all = BoundingBox3 {
+            min: Point3::new(f64::NAN, f64::NAN, f64::NAN),
+            max: Point3::new(f64::NAN, f64::NAN, f64::NAN),
+        };
+        assert!(a.intersects(&nan_all));
     }
 
     #[test]
@@ -365,5 +503,9 @@ mod tests {
             f,
             BoundingBox2::new(Point2::new(-2.0, -1.0), Point2::new(1.0, 3.0))
         );
+        // Expanding stores the maximum as min + (max − min).
+        let g =
+            BoundingBox2::from_points(&[Point2::new(-0.3, 0.0), Point2::new(0.1, 1.0)]).unwrap();
+        assert_eq!(g.max.x, 0.10000000000000003);
     }
 }
