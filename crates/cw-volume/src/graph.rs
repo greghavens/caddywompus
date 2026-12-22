@@ -479,8 +479,8 @@ impl Graph {
 
     /// `GraphNode.deleteMe()`: removes the node **and all its connections**; every
     /// property object of the node becomes invalid. Output nodes cannot be deleted
-    /// (`false`, no error code). Subject to the edit preconditions; runs the undoable
-    /// `VolFieldGraphDeleteNodeRequest`.
+    /// (`false`, no error code). Subject to the edit preconditions; runs an undoable delete
+    /// request.
     pub fn delete_node(&mut self, id: NodeId, ctx: &EditContext) -> Result<(), VolumeError> {
         ctx.check()?;
         let Some(node) = self.node_by_id(id) else {
