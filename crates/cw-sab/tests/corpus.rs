@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use common::{Member, for_each_member};
 use cw_sab::header::{FUSION_RESABS, FUSION_RESNOR, FUSION_UNITS, Header, history_units};
-use cw_sab::{Format, Item, SabFile, Section, Token, Tokenizer, Writer};
+use cw_sab::{Format, Item, Restore, SabFile, Section, Token, Tokenizer, Writer};
 
 /// Rewrites `file` item by item, decoding and re-encoding every token of every record.
 fn rewrite_by_records(file: &SabFile<'_>) -> Vec<u8> {
@@ -19,6 +19,7 @@ fn rewrite_by_records(file: &SabFile<'_>) -> Vec<u8> {
                 let fields = r.fields().map(Result::unwrap);
                 w.record(r.type_name().parts(), fields).unwrap();
             }
+            Item::Discarded(r) => w.raw(r.bytes()),
             Item::Marker(m, _) => w.marker(m, word).unwrap(),
             Item::Skipped(name, _) => w.raw(name.bytes()),
             Item::End(_) => w.end_marker(word).unwrap(),
@@ -79,9 +80,18 @@ struct Totals {
     names: BTreeMap<String, usize>,
 }
 
+/// The restore Fusion reads a member with: with history for a body with history.
+fn restore(m: &Member) -> Restore {
+    if m.history {
+        Restore::FUSION_HISTORY
+    } else {
+        Restore::FUSION_BODY
+    }
+}
+
 fn check_member(m: &Member, totals: &mut Totals) {
     let data = &m.data[..];
-    let file = SabFile::parse(data).unwrap_or_else(|e| panic!("{}: {e}", m.name));
+    let file = SabFile::parse(data, restore(m)).unwrap_or_else(|e| panic!("{}: {e}", m.name));
     let h = file.header();
     // The sample corpus is kernel 229.10 throughout; revision-1 facts hold only there.
     let sample_kernel = h
@@ -219,7 +229,7 @@ fn check_member(m: &Member, totals: &mut Totals) {
                 assert!(pointers[..4].iter().all(|&p| p < deltas), "{}", m.name);
                 assert!(pointers[4] < streams, "{}", m.name);
             }
-            Section::Entities => {}
+            Section::Entities | Section::Unread => {}
         }
     }
     // The pointer space reaches exactly the last entity record.
