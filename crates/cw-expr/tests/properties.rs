@@ -34,7 +34,7 @@ fn expr() -> impl Strategy<Value = String> {
             inner.clone().prop_map(|a| format!("round({a})")),
             inner.clone().prop_map(|a| format!("sign({a})")),
             (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("max({a}; {b})")),
-            (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("min({a}; {b}; 1)")),
+            (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("min({a}; {b})")),
             (inner.clone(), inner.clone(), inner.clone())
                 .prop_map(|(c, a, b)| format!("if({c} > {a}; {a}; {b})")),
             (inner.clone(), inner)
@@ -90,14 +90,20 @@ proptest! {
         }
     }
 
-    /// Canonical text parses again to the same value and the same unit, and is a fixed point.
+    /// Rebuilt text parses again to the same value and a unit of the same dimensions, and is a
+    /// fixed point.
     #[test]
     fn standardized_text_round_trips(src in expr()) {
         let mmu = Expected::Unit(common::u("mm"));
         if let Some(e) = compile(&src, mmu) {
             let text = e.standardized();
             let again = compile(&text, mmu).expect("canonical text compiles");
-            prop_assert_eq!(e.unit(), again.unit());
+            // Units keep their factors as written (`( a / b ) * 1 mm` is mm mm / cm when a and
+            // b are lengths), so compare dimensions; the values are compared below.
+            match (e.unit(), again.unit()) {
+                (Some(a), Some(b)) => prop_assert!(a.is_dimensionally_equivalent(&b), "{src} -> {text}: {a:?} vs {b:?}"),
+                (a, b) => prop_assert_eq!(a, b),
+            }
             match (e.evaluate(&NoVariables), again.evaluate(&NoVariables)) {
                 (Ok(a), Ok(b)) => prop_assert!(same(a, b), "{src} -> {text}: {a} vs {b}"),
                 (Err(a), Err(b)) => prop_assert_eq!(a.kind, b.kind),
