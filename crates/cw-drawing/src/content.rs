@@ -22,6 +22,9 @@ pub struct SheetContent {
     /// Tables.
     #[serde(default)]
     pub(crate) tables: Vec<crate::table::Table>,
+    /// Drawing symbols.
+    #[serde(default)]
+    pub(crate) symbols: Vec<crate::symbol::DrawingSymbol>,
 }
 
 impl SheetContent {
@@ -47,6 +50,12 @@ impl SheetContent {
     #[must_use]
     pub fn tables(&self) -> &[crate::table::Table] {
         &self.tables
+    }
+
+    /// The drawing symbols.
+    #[must_use]
+    pub fn symbols(&self) -> &[crate::symbol::DrawingSymbol] {
+        &self.symbols
     }
 
     /// The center marks.
@@ -86,6 +95,10 @@ impl crate::drawing::Drawing {
         for t in &mut sheet.content.tables {
             t.id = EntityId(self.next());
             t.remap_view(&map_view);
+        }
+        for x in &mut sheet.content.symbols {
+            x.id = EntityId(self.next());
+            x.remap_view(&map_view);
         }
         for m in &mut sheet.content.center_marks {
             m.id = EntityId(self.next());
