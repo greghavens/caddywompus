@@ -18,14 +18,14 @@
 //! - a reference to a missing object (build item or component) fails the
 //!   whole import (code 2 here).
 //!
-//! Unit table (settled [N]): unit 0 (micrometre) ×0.1 mm, 1
+//! Unit table (settled): unit 0 (micrometre) ×0.1 mm, 1
 //! (millimetre) ×1 mm, 2 (centimetre) ×10 mm, 3 (inch) ×25.4 mm, 4 (foot)
 //! ×304.8 mm, 5 (metre) ×1000 mm, each then multiplied by 0.1 to give cm.
 //! The 0.1, 25.4 and 304.8 constants (and the final 0.1 factor) are not
 //! exact binary values (1, 10 and 1000 are exact), so even millimetre files
 //! are scaled by 0.10000000149011612 rather than exactly 0.1.
 //! **The micrometre entry is 0.1 mm, not 0.001 mm**, so micrometre files
-//! come in 100 times too large [N; confirm with a fixture].
+//! come in 100 times too large (to confirm with a fixture).
 //!
 //! Composition (settled 2026-12-21): a component child
 //! composes as `accumulated * child-local`, and the unit scale is composed
@@ -47,7 +47,7 @@ use crate::mesh_data::{PolygonFace, PolygonMesh};
 /// (bit-identical to Fusion's table).
 ///
 /// **Quirk**: the micrometre entry is 0.1 mm, not the correct 0.001 mm — that
-/// is Fusion's value — so micrometre files come in 100 times too large [N].
+/// is Fusion's value — so micrometre files come in 100 times too large.
 const UNIT_MM: [f32; 6] = [0.1, 1.0, 10.0, 25.4, 304.8, 1000.0];
 
 /// The final ×0.1 factor (mm → cm), single-precision widened to double:
@@ -593,7 +593,7 @@ mod tests {
     }
 
     /// §7.1 step 8: the micrometre entry is 0.1 mm, not 0.001 mm — micrometre
-    /// files come in 100 times too large [N; confirm with a fixture].
+    /// files come in 100 times too large (to confirm with a fixture).
     #[test]
     fn micron_quirk_100x_too_large() {
         let model = r#"<?xml version="1.0" encoding="UTF-8"?>
