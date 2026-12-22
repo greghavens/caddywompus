@@ -484,19 +484,26 @@ fn compute_edited(
             .cloned()
             .unwrap_or_default();
         computer.pre_compute(key);
-        let output = computer.compute(&ComputeInput {
-            entry: key,
-            kind: entry.kind(),
-            name: &name,
-            parameters: &parameters,
-            component: &state.component,
-            feature,
-            held_bodies: state.held_bodies.get(&index).copied().unwrap_or(0),
-            lost_references: &lost,
-        });
+        let construction = matches!(entry.data, EntryData::Construction { .. });
+        let output = if construction {
+            // Construction geometry is the design layer's own: its definition is
+            // evaluated here, and a lost input leaves a warning, not an error.
+            state.compute_construction(index, &lost)
+        } else {
+            computer.compute(&ComputeInput {
+                entry: key,
+                kind: entry.kind(),
+                name: &name,
+                parameters: &parameters,
+                component: &state.component,
+                feature,
+                held_bodies: state.held_bodies.get(&index).copied().unwrap_or(0),
+                lost_references: &lost,
+            })
+        };
         let mut output = output;
         // An entry that lost an input fails: one error per lost reference, no bodies.
-        for identifier in &lost {
+        for identifier in lost.iter().filter(|_| !construction) {
             if !output
                 .statuses
                 .iter()
