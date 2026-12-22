@@ -45,7 +45,7 @@ fn comma_is_rejected() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native % is always the modulo token (the tokenizer dispatch order and the token string table's missing percent entry are recorded in the private registry)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native % is always the modulo token (the tokenizer dispatch order and the token table's missing percent entry are recorded in the private registry)"]
 fn percent_sign_versus_modulo() {
     // "50%" with units "%" is 50 percent; "7 % 3" is 1; "50% + 1" is 51 percent.
     // Native: `%` is unconditionally the modulo operator — `50%` tokenizes as the number,
@@ -113,7 +113,7 @@ fn parameter_name_rules() {
     // Fusion's function table holds `not` but no and/or/xor, and the booleans sit outside the
     // constant range the validator checks (both facts are recorded at registry r2 item 8),
     // so Fusion admits these as names; cw refuses them
-    // (item 8 divergence — cw side pinned here, native side confirmed by decompiling).
+    // (item 8 divergence — cw side pinned here, native side confirmed against the reference implementation).
     assert!(!cw_expr::is_valid_parameter_name("not"));
     assert!(!cw_expr::is_valid_parameter_name("and"));
     assert!(!cw_expr::is_valid_parameter_name("or"));
@@ -332,7 +332,7 @@ fn error_kinds_of_syntax_errors() {
 }
 
 #[test]
-#[ignore = "settled with divergence — re-checked 2026-12-21: native gates unit adoption on a per-class vtable predicate that only numeric-constant nodes pass (the constant node's gate always returns true, the variable node's gate always returns false; the predicate's construction, the adoption's unit assignment, the cache invalidation and the short-circuit re-evaluation are recorded at registry r2 item 21), so a unitless variable cannot adopt the sibling's unit; the adoption call's failure is ignored, the variable re-evaluates unitless, the dimensional-equivalence check fails and n + 1 mm has no value in native (no rescue follows — rescue requires a successful unit evaluation), while cw's unify adopts mm onto n and returns 4 mm = 0.4 cm internal; pin stands"]
+#[ignore = "settled with divergence — re-checked 2026-12-21: native gates unit adoption on a per-class predicate that only numeric-constant nodes pass (the constant node's gate always returns true, the variable node's gate always returns false; the predicate's construction, the adoption's unit assignment, the cache invalidation and the short-circuit re-evaluation are recorded at registry r2 item 21), so a unitless variable cannot adopt the sibling's unit; the adoption call's failure is ignored, the variable re-evaluates unitless, the dimensional-equivalence check fails and n + 1 mm has no value in native (no rescue follows — rescue requires a successful unit evaluation), while cw's unify adopts mm onto n and returns 4 mm = 0.4 cm internal; pin stands"]
 fn unitless_parameter_next_to_length() {
     // With unitless n = 3: "n + 1 mm" is 4 mm (n is read in mm) in cw; native errors.
     let mut t = ParameterTable::new(mm());
@@ -342,7 +342,7 @@ fn unitless_parameter_next_to_length() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native unit hook bakes the unit from the exponent's value at unit-evaluation time and carries no exponent guard (the unit hook's stages — the dimensionless-exponent requirement, integer powers and reciprocal-integer roots — are recorded at registry r2 item 25); rejection of a change that breaks a dependent is parameter-table policy the decompiled expression tree does not contain; the set_expression rejection of a broken dependent stays a differential-confirmation target"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native unit hook bakes the unit from the exponent's value at unit-evaluation time and carries no exponent guard (the unit hook's stages — the dimensionless-exponent requirement, integer powers and reciprocal-integer roots — are recorded at registry r2 item 25); rejection of a change that breaks a dependent is parameter-table policy the reference expression tree does not contain; the set_expression rejection of a broken dependent stays a differential-confirmation target"]
 fn variable_exponent_of_a_length() {
     // With n = 2: "(3 mm)^n" has unit mm^2; changing n to 3 breaks a mm^2 parameter.
     let mut t = ParameterTable::new(mm());
