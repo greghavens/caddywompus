@@ -2,8 +2,8 @@
 //!
 //! Each test asserts the behavior cw-mesh currently implements. Open questions
 //! stay `#[ignore = "needs differential confirmation"]` and double as an
-//! executable statement of what must be compared against Fusion (under Wine)
-//! when the register rows are resolved; questions settled from recorded
+//! executable statement of what must be compared against Fusion when the
+//! questions are resolved; questions settled from recorded
 //! evidence become active regression tests (2026-12-21 wave: items 2, 3 and 4;
 //! 2026-12-22: items 5, 6, 8, 9, 10, 11, 12 and 13). Run the remaining pins with
 //! `cargo test -p cw-mesh -- --ignored`.
@@ -42,13 +42,13 @@ fn scratch_dir(tag: &str) -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 1: import failure error texts are the crate's own (register 01).
+// UNCERTAIN 1: import failure error texts are the crate's own.
 // Settled 2026-12-22 from the recorded import failures: the failure codes
 // split in two — code 3 for an unsupported
 // extension or bad filename parameter, code 2 for content/validation/execute
 // failures. The crate's own texts are what is observed. The
-// exact user-facing text Fusion reports stays a Wine getLastError differential
-// target, so the pin stands ignored.
+// exact user-facing text Fusion reports stays a differential target, so the
+// pin stands ignored.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -69,17 +69,17 @@ fn import_failure_error_texts_are_crate_own() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 2: format detection is extension-only (register 22) — active
-// regression since 2026-12-21: confirmed from Fusion's import path
-// (dispatch on the extension alone; no content sniffing for
-// OBJ or 3MF; the STL text/binary test is the only content check).
+// UNCERTAIN 2: format detection is extension-only — active
+// regression since 2026-12-21: the extension alone selects the reader; no
+// content sniffing for OBJ or 3MF; the STL text/binary test is the only
+// content check.
 // ---------------------------------------------------------------------------
 
 #[test]
 fn format_is_decided_by_extension_only() {
     let dir = scratch_dir("format_by_extension");
     // A real ASCII STL renamed to .obj, driven through MeshBodies::add so the
-    // filename dispatch itself is under test: the extension selects the OBJ
+    // reader choice itself is under test: the extension selects the OBJ
     // reader, and STL content has no `v`/`f` statements, so the OBJ reader
     // finds no geometry (code 2).
     let misnamed = dir.join("misnamed.obj");
@@ -103,7 +103,7 @@ fn format_is_decided_by_extension_only() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 3/4: 3MF build items, components, and the micron quirk
-// (register 83). Both settled 2026-12-21 and active regressions: item 3
+//. Both settled 2026-12-21 and active regressions: item 3
 // (build-item order, per-item results, transform composition) and item 4
 // (the micron quirk, 100x-too-large import).
 // ---------------------------------------------------------------------------
@@ -246,8 +246,8 @@ fn tmf_build_items_and_components_pinned() {
 fn tmf_micron_unit_is_100x_too_large() {
     // Fusion's unit table maps micron to x0.1 mm, so 1000 um becomes
     // 10 cm instead of 0.1 cm: the quirk is reproduced here. Active
-    // regression since 2026-12-21: the table is confirmed — every non-exact entry is an
-    // f32-widened constant and the crate's table is bit-identical.
+    // regression since 2026-12-21: the crate's scale values match Fusion's
+    // exactly, at 32-bit float precision.
     let dir = scratch_dir("tmf_micron");
     let file = dir.join("micron.3mf");
     std::fs::write(&file, make_3mf(UNIT_MODEL)).unwrap();
@@ -263,7 +263,7 @@ fn tmf_micron_unit_is_100x_too_large() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 5: OBJ groups in file order (register 83) — active regression
+// UNCERTAIN 5: OBJ groups in file order — active regression
 // since 2026-12-22: confirmed from Fusion's OBJ import
 // (one body per o/g group in file order; malformed input
 // is lenient — bad faces skipped, no geometry is code 2). The unnamed-group
@@ -324,11 +324,11 @@ fn obj_out_of_range_normal_index_skips_face() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 6: addByTriangleMeshData malformed inputs accepted (register 77)
-// — active regression since 2026-12-22: confirmed from Fusion's behaviour
-// (the converter does no multiple-of-3 or finiteness check; the triangle
-// count is floor(indexCount/3), so a trailing partial triple is never read;
-// coordinates pass through verbatim, non-finite included).
+// UNCERTAIN 6: addByTriangleMeshData malformed inputs accepted
+// — active regression since 2026-12-22: Fusion makes no multiple-of-3 or
+// finiteness check; the triangle count is floor(indexCount/3), so a
+// trailing partial triple is never read; coordinates are kept as given,
+// non-finite included.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -367,12 +367,12 @@ fn add_by_triangle_mesh_data_accepts_malformed_inputs() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 7: calculator default tolerance unset; calculate is a gap
-// (register 44). Settled 2026-12-22: Fusion's default is indeterminate, and the crate's `None`
+// UNCERTAIN 7: calculator default tolerance unset; calculate is a gap.
+// Settled 2026-12-22: Fusion's default is indeterminate, and the crate's `None`
 // ("never set") is the faithful encoding; `calculate` fails with code 2 on
-// the no-face path, matching Fusion's contract. The faceting kernel is
-// not reproduced in this lane, so the pin stands ignored as a
-// Wine-differential parity target.
+// the no-face path, matching Fusion's contract. The faceter is not
+// reproduced in this lane, so the pin stands ignored as a differential
+// parity target.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -390,11 +390,10 @@ fn calculator_default_tolerance_is_unset() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 8: PolygonMesh normals per node (register 46) — settled
+// UNCERTAIN 8: PolygonMesh normals per node — settled
 // 2026-12-22: the
-// normal array length always equals `nodeCount`; storage holds exactly one
-// normal per vertex (the normal-data getter emits one normal per live
-// vertex id, ascending), and creases are not in mesh storage — a
+// normal array length always equals `nodeCount`; there is exactly one
+// normal per vertex, in vertex order, and no crease data — a
 // sharp edge needing two normals forces node duplication, never a longer
 // normal array. Normals transform with the mesh.
 // ---------------------------------------------------------------------------
@@ -425,7 +424,7 @@ fn polygon_mesh_normals_are_per_node() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 9: ungrouped temp ids stored as given (register 47) — settled
+// UNCERTAIN 9: ungrouped temp ids stored as given — settled
 // 2026-12-22. Face-group ids are 1-based with 0 for "no group", so
 // ungrouped triangles read 0; the per-triangle
 // getter passes values through verbatim, and the setter stores whatever it
@@ -448,14 +447,12 @@ fn ungrouped_temp_ids_stored_as_given() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 10: wall thickness direction and no-hit value (register 48) —
-// settled 2026-12-22. The thickness kernel is local to Fusion's mesh
-// bodies: rays fan around the flipped (inward) vertex normal in a fixed
-// cone, origins inset along the normal as a self-hit guard, values are
-// unsigned min ray-hit distances propagated to hit faces' vertices; no-hit
-// vertices keep FLT_MAX ("infinitely thick"), never 0. The API array is the
-// per-vertex value vector copied verbatim; the call's fixed float argument
-// feeds coloring/defect thresholds only. The crate stores as given.
+// UNCERTAIN 10: wall thickness direction and no-hit value —
+// settled 2026-12-22. Thickness is measured from each vertex inward, against
+// its normal; values are unsigned minimum hit distances; a vertex nothing is
+// hit from keeps FLT_MAX ("infinitely thick"), never 0. The array returned is
+// one value per vertex, and the call's float argument does not change the
+// values. The crate stores as given.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -471,11 +468,11 @@ fn wall_thickness_round_trips() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 11: convex hull (register 49) — resolved 2026-12-22. The kernel
-// is a port of the public GeometricTools `ConvexHull3<float>`. This port widens each vertex
+// UNCERTAIN 11: convex hull — resolved 2026-12-22. The hull is computed
+// by a port of the public GeometricTools `ConvexHull3<float>`. This port widens each vertex
 // f32→f64, applies the caller's transform, narrows back to f32, and fails
 // with code 2 when there are no vertices. Degenerate hulls (dimension below
-// 3) are discarded with code 2. Vertices emit in ascending sparse-id order
+// 3) fail with code 2. Vertices come out in ascending vertex-id order
 // widened to `double`; triangles remap through a compact old-id→new-index
 // table.
 // ---------------------------------------------------------------------------
@@ -494,13 +491,13 @@ fn convex_hull_contract() {
     mesh.add_node([0.0, 1.0, 0.0]);
     mesh.add_node([0.0, 0.0, 1.0]);
     let (positions, triangles) = mesh.convex_hull(None).expect("tetrahedron hull");
-    // Ascending sparse-id order: the four input vertices, widened to double.
+    // Ascending vertex-id order: the four input vertices, widened to double.
     assert_eq!(
         positions,
         vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
     );
     // The remap is the identity here (all four vertices are hull vertices,
-    // ascending), so the kernel's triangle order passes through unchanged.
+    // ascending), so the hull's triangle order passes through unchanged.
     assert_eq!(triangles, vec![1, 3, 0, 1, 0, 2, 0, 3, 2, 1, 2, 3]);
     // Outward winding: every face normal points away from the centroid.
     let centroid = [0.25, 0.25, 0.25];
@@ -550,11 +547,10 @@ fn convex_hull_contract() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 12: TextureImage is a placeholder (register 50) — settled
-// 2026-12-22. TextureImage is a declared but
-// unreachable interface stub whose sole data member is the
-// getter-only `transform` (a Matrix2D-class object); no factory, collection
-// or getter on any class produces an instance. The workspace has no Matrix2D
+// UNCERTAIN 12: TextureImage is a placeholder — settled
+// 2026-12-22. TextureImage's only member is the getter-only `transform`
+// (a Matrix2D object); no factory, collection or getter on any class
+// returns an instance. The workspace has no Matrix2D
 // type, so the empty placeholder is faithful.
 // ---------------------------------------------------------------------------
 
@@ -567,7 +563,7 @@ fn texture_image_is_a_placeholder() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 13: OBJ texture coordinates are dropped (register 80).
+// UNCERTAIN 13: OBJ texture coordinates are dropped.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -592,7 +588,7 @@ fn obj_texture_coordinates_are_dropped() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 14: ValueInputs accept out-of-range values at add (register 31).
+// UNCERTAIN 14: ValueInputs accept out-of-range values at add.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -614,7 +610,7 @@ fn value_inputs_accept_out_of_range_values() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 15: Convert's unset numberOfFaces (register 33).
+// UNCERTAIN 15: Convert's unset numberOfFaces.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -635,7 +631,7 @@ fn convert_number_of_faces_stays_unset() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 16: Convert add in BaseFeature mode returns the parametric
-// feature (register 34).
+// feature.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -653,7 +649,7 @@ fn convert_base_feature_mode_returns_parametric() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 17: boundaryTolerance stored raw (register 35).
+// UNCERTAIN 17: boundaryTolerance stored raw.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -669,7 +665,7 @@ fn boundary_tolerance_stored_raw() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 18: Plane Cut isFlip round-trips (register 36).
+// UNCERTAIN 18: Plane Cut isFlip round-trips.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -693,7 +689,7 @@ fn plane_cut_is_flip_round_trips() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 19: Reduce's unset proportion/facecount (register 37).
+// UNCERTAIN 19: Reduce's unset proportion/facecount.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -712,7 +708,7 @@ fn reduce_unset_parameters_fail_and_stay_unset() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 20: Remove direct mode yields no features (register 38).
+// UNCERTAIN 20: Remove direct mode yields no features.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -733,7 +729,7 @@ fn remove_direct_mode_is_empty_array() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 21: Shell thickness stored as given (register 39).
+// UNCERTAIN 21: Shell thickness stored as given.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -747,8 +743,7 @@ fn shell_thickness_stored_as_given() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 22/23: Tessellate Custom inputs unset, no preset numerics
-// (registers 40, 41).
+// UNCERTAIN 22/23: Tessellate Custom inputs unset, no preset numerics.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -776,14 +771,14 @@ fn tessellate_presets_have_no_numeric_values() {
         .create_input(vec![cw_brep::BRepBody::new_empty()])
         .unwrap();
     // The input default refinement is Medium; the crate stores only the
-    // refinement type: preset deviation values are unknown (register 41).
+    // refinement type: preset deviation values are unknown.
     let feature = tessellate.add(Some(input)).unwrap().unwrap();
     assert_eq!(feature.refinement_type(), TessellateRefinementTypes::Medium);
     assert!(feature.surface_deviation().is_none());
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 24: all six Repair rebuild values accepted (register 03).
+// UNCERTAIN 24: all six Repair rebuild values accepted.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -811,7 +806,7 @@ fn repair_rebuild_types_all_accepted() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 25 (proposed register row 89): timeline entry names generated.
+// UNCERTAIN 25: timeline entry names generated.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -861,7 +856,7 @@ fn timeline_names_are_generated() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 26 (proposed register row 90): ModelParameter identifiers
+// UNCERTAIN 26: ModelParameter identifiers
 // assumed outside Reduce.
 // ---------------------------------------------------------------------------
 
@@ -881,7 +876,7 @@ fn model_parameter_names_assumed_outside_reduce() {
     assert_eq!(feature.proportion().unwrap().name(), "proportion");
     assert_eq!(feature.facecount().unwrap().name(), "facecount");
 
-    // Everything else is inferred [I] from property identifiers.
+    // Everything else is inferred from property identifiers.
     let mut convert = MeshConvertFeatures::new(DesignMode::Parametric);
     let mut cin = convert.create_input(vec![triangle_body()]).unwrap();
     cin.set_number_of_faces(Some(ValueInput::new(1000.0)))
