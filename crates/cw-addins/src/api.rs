@@ -651,7 +651,7 @@ mod tests {
 
     #[test]
     fn hidden_programs_stay_listed_and_unlinked_ones_vanish() {
-        let mut fixture = Fixture::new();
+        let fixture = Fixture::new();
         let elsewhere = fixture.dir.path().join("elsewhere");
         let entry = fixture.write_program(
             &elsewhere,
