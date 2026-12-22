@@ -1537,6 +1537,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-mesh"
+version = "0.1.0"
+dependencies = [
+ "cw-brep",
+ "cw-geom",
+ "cw-math",
+ "cw-topology",
+ "cw-units",
+ "cw-zip",
+ "xml-rs",
+]
+
+[[package]]
 name = "cw-nurbs"
 version = "0.1.0"
 dependencies = [
@@ -1553,6 +1566,19 @@ dependencies = [
  "criterion",
  "cw-zip",
  "proptest",
+]
+
+[[package]]
+name = "cw-sheetmetal"
+version = "0.1.0"
+dependencies = [
+ "cw-brep",
+ "cw-expr",
+ "cw-features",
+ "cw-geom",
+ "cw-math",
+ "cw-topology",
+ "cw-units",
 ]
 
 [[package]]
@@ -1577,6 +1603,17 @@ dependencies = [
  "cw-geom",
  "cw-math",
  "proptest",
+]
+
+[[package]]
+name = "cw-tspline"
+version = "0.1.0"
+dependencies = [
+ "cw-brep",
+ "cw-geom",
+ "cw-math",
+ "cw-nurbs",
+ "cw-topology",
 ]
 
 [[package]]
