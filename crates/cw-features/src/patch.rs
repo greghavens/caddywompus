@@ -749,8 +749,10 @@ fn create_patch(
     comp: &mut Component,
     input: &PatchFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // No argument checks: the input guarantees the operation (the setter
-    // filters to {3, 4} and the constructor default is 3).
+    // The operation needs no check: the input guarantees it (the setter
+    // filters to {3, 4} and the constructor default is 3). §3.5: a creation
+    // occurrence an active Remove has removed is absent (code 3).
+    comp.check_occurrence_inputs(&input.creation_occurrence)?;
     let id = if comp.is_parametric_component() {
         comp.add_feature_with_roles(FeatureClass::Patch, &[])
     } else {
@@ -1581,5 +1583,27 @@ mod tests {
         assert!(collection.item_by_name("Patch2").is_some());
         assert!(collection.item_by_name("Nope").is_none());
         assert!(collection.item(2).is_err());
+    }
+
+    #[test]
+    fn a_creation_occurrence_a_remove_has_removed_is_refused() {
+        // §3.5: a creation occurrence an active Remove has removed is absent
+        // from the end of the Remove onward, so add refuses it (code 3);
+        // rolled back before the Remove it is a context again.
+        let mut comp = Component::new();
+        let occurrence = comp.allocate_occurrence();
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Occurrence(occurrence)),
+        )
+        .unwrap();
+        let mut input =
+            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+                .unwrap();
+        input.set_creation_occurrence(Some(occurrence));
+        let err = add_patch(&mut comp, &input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        comp.roll_to(remove).unwrap();
+        assert!(add_patch(&mut comp, &input).is_ok());
     }
 }
