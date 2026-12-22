@@ -463,7 +463,10 @@ mod tests {
         assert_eq!((r.has_increment(), r.increment()), (true, 0.25));
         // A negative integer increment is kept; integers are stored as doubles.
         let r = RuleLimit::create_by_integer_range(true, 2, false, 9, -1).unwrap();
-        assert_eq!((r.min_value(), r.has_increment(), r.increment()), (2.0, true, -1.0));
+        assert_eq!(
+            (r.min_value(), r.has_increment(), r.increment()),
+            (2.0, true, -1.0)
+        );
         let r = RuleLimit::create_by_integer_range(true, 2, true, 9, 0).unwrap();
         assert!(!r.has_increment());
     }
@@ -481,7 +484,8 @@ mod tests {
         ])
         .unwrap_err();
         assert_eq!(e.code().value(), 3);
-        let l = RuleLimit::factory(&[("expression", LimitArgument::String("3 mm".into()))]).unwrap();
+        let l =
+            RuleLimit::factory(&[("expression", LimitArgument::String("3 mm".into()))]).unwrap();
         assert_eq!(l.value_type(), RuleLimitValueType::Expression);
         assert_eq!(l.string_value(), "3 mm");
     }
