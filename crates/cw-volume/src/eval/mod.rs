@@ -29,7 +29,7 @@ fn mix64(mut x: u64) -> u64 {
 }
 
 /// The reference lattice value: a hash of the integer lattice point and the seed, mapped
-/// to `[0, 1)`. Not Fusion's gradient construction (item 5).
+/// to `[0, 1)`. Fusion's node is gradient noise instead (`UNCERTAIN.md` item 5).
 fn lattice_value(ix: i64, iy: i64, iz: i64, seed: i64) -> f64 {
     let h = mix64(
         (ix as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
