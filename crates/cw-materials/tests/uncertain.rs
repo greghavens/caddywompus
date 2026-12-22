@@ -8,7 +8,7 @@
 
 mod common;
 
-use cw_materials::{migrator, spd, xmlcars};
+use cw_materials::{document, migrator, spd, xmlcars};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -448,4 +448,63 @@ fn export_gate_reads_filter_and_requires_both_mats() {
         .push(folder.join(migrator::files::TEXTURE_PREFERRED));
     assert_eq!(migrator::dispatch(&argv, &probe_paths(), &mut env), 1);
     assert!(env.actions.is_empty());
+}
+
+/// U-AL-4 (content location, OPEN): the resolution mechanism is settled (UNCERTAIN.md
+/// U-AL-4), but where the texture content lives on disk is environment-dependent. The
+/// binary table is an index: the `off`/`csize` fields are offsets into the separately
+/// installed content package — the entry sizes sum to far more than both shipped containers
+/// — and the golden runtime prefix's material library root
+/// (`%ALLUSERSPROFILE%\Common\Material Library\5.0.0\`) holds the `.adsklib` packages and
+/// `ReducedLibraryContent.xml` but no `assetlibrary_base.fbm` and no image files. A
+/// differential run that finds the content relative to the container, or at a fixed
+/// install location, refutes this pin.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn binary_content_location_environment_dependent() {
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut found = false;
+    for path in &paths {
+        let base = path.file_name().unwrap().to_string_lossy().into_owned();
+        let where_ = short(&root, path);
+        let bytes = fs::read(path).unwrap();
+        let file = spd::read(&bytes).unwrap();
+        let table_seg = file
+            .segments
+            .iter()
+            .find(|s| s.name == "__spd_binaries__.xml")
+            .unwrap_or_else(|| panic!("{where_}: no binaries segment"));
+        let table = document::parse(&table_seg.payload).expect("binaries segment parses");
+        let mut size_sum = 0u64;
+        let mut max_off = 0u64;
+        for el in &table.spd {
+            if el.name != "binary" {
+                continue;
+            }
+            if let Some(ch) = el.child("csize") {
+                size_sum += ch.text.parse::<u64>().expect("csize is an integer");
+            }
+            if let Some(ch) = el.child("off") {
+                max_off = max_off.max(ch.text.parse::<u64>().expect("off is an integer"));
+            }
+        }
+        assert!(
+            size_sum > 64 * bytes.len() as u64,
+            "{where_}: {base}: entry sizes {size_sum} could fit the container {} bytes",
+            bytes.len()
+        );
+        assert!(
+            max_off > 64 * bytes.len() as u64,
+            "{where_}: {base}: largest offset {max_off} inside the container"
+        );
+        found = true;
+    }
+    assert!(
+        found,
+        "{} is set but no samples were found: {:?}",
+        common::SAMPLE_DIR_VAR,
+        paths
+    );
 }

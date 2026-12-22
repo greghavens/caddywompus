@@ -5,7 +5,8 @@
 
 mod common;
 
-use cw_materials::spd;
+use cw_materials::{document, spd};
+use std::collections::HashSet;
 use std::fs;
 
 use common::{SAMPLE_DIR_VAR, samples, short};
@@ -191,5 +192,130 @@ fn atom_table_counts_match_documented_values() {
                 short(&root, path)
             );
         }
+    }
+}
+
+#[test]
+fn binary_property_values_name_binary_table_entries() {
+    // U-AL-4: the `__spd_binaries__.xml` segment is an index, not a payload carrier. Every
+    // binary property value (after stripping the leading `#`) must name a `<binary>` entry;
+    // every entry is internally consistent — unique name, exactly the `off`/`csize`/`dsize`/
+    // `hash` children, `size`/`hash` attributes equal to the `csize`/`hash` children; and
+    // the entry sizes sum to far more than the container, proving the image bytes are NOT
+    // stored in the `.spdc` (UNCERTAIN.md U-AL-4).
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    // §4 fixture table: (file, binary entries, binary property values).
+    let expected: &[(&str, usize, usize)] = &[
+        ("library.spdc", 5_774, 3_309),
+        ("prism_library.spdc", 321, 338),
+    ];
+    let mut tested = 0;
+    for path in &paths {
+        let base = path.file_name().unwrap().to_string_lossy().into_owned();
+        let where_ = short(&root, path);
+        let bytes = fs::read(path).unwrap();
+        let file = spd::read(&bytes).unwrap();
+        let segment = |name: &str| {
+            file.segments
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("{where_}: no segment named {name}"))
+        };
+        let table = document::parse(&segment("__spd_binaries__.xml").payload)
+            .unwrap_or_else(|e| panic!("{where_}: binaries segment: {e}"));
+        let library = document::parse(&segment("__spd_index__.xml").payload)
+            .unwrap_or_else(|e| panic!("{where_}: library segment: {e}"));
+
+        // The table: only `<binary>` entries, unique names, attribute/child consistency.
+        let mut names: HashSet<String> = HashSet::new();
+        let mut entries = 0usize;
+        let mut size_sum = 0u64;
+        for el in &table.spd {
+            assert_eq!(el.name, "binary", "{where_}: unexpected table element");
+            entries += 1;
+            let name = el
+                .attr("name")
+                .unwrap_or_else(|| panic!("{where_}: binary entry without a name"));
+            assert!(
+                names.insert(name.to_string()),
+                "{where_}: duplicate binary entry {name}"
+            );
+            let child = |tag: &str| {
+                el.child(tag)
+                    .unwrap_or_else(|| panic!("{where_}: {name} without a {tag} child"))
+                    .text
+                    .clone()
+            };
+            assert_eq!(
+                el.attr("size"),
+                Some(child("csize").as_str()),
+                "{where_}: {name}: size attribute vs csize child"
+            );
+            assert_eq!(
+                el.attr("hash"),
+                Some(child("hash").as_str()),
+                "{where_}: {name}: hash attribute vs hash child"
+            );
+            size_sum += child("csize").parse::<u64>().expect("csize is an integer");
+            let mut tags: Vec<&str> = el.children.iter().map(|c| c.name.as_str()).collect();
+            tags.sort_unstable();
+            assert_eq!(
+                tags,
+                ["csize", "dsize", "hash", "off"],
+                "{where_}: {name}: child elements"
+            );
+        }
+        // The payload cannot fit: the entry sizes sum to far more than the container.
+        assert!(
+            size_sum > 64 * bytes.len() as u64,
+            "{where_}: entry sizes {size_sum} could fit the container {} bytes",
+            bytes.len()
+        );
+
+        // The library document: every binary-typed value names a table entry.
+        let mut values = 0usize;
+        let mut missing: Vec<String> = Vec::new();
+        fn walk(
+            el: &document::Element,
+            names: &HashSet<String>,
+            values: &mut usize,
+            missing: &mut Vec<String>,
+        ) {
+            if el.attr("type") == Some("binary") {
+                *values += 1;
+                assert!(
+                    el.text.starts_with('#'),
+                    "binary property value without the '#' prefix: {:?}",
+                    el.text
+                );
+                let stripped = el.text.strip_prefix('#').unwrap_or(&el.text);
+                if !names.contains(stripped) {
+                    missing.push(el.text.clone());
+                }
+            }
+            for ch in &el.children {
+                walk(ch, names, values, missing);
+            }
+        }
+        for el in &library.spd {
+            walk(el, &names, &mut values, &mut missing);
+        }
+        assert!(
+            missing.is_empty(),
+            "{where_}: values not in the table: {missing:?}"
+        );
+
+        for &(file_name, entry_count, value_count) in expected {
+            if file_name == base {
+                assert_eq!(entries, entry_count, "{where_}: binary table entries");
+                assert_eq!(values, value_count, "{where_}: binary property values");
+            }
+        }
+        tested += 1;
+    }
+    if tested == 0 {
+        eprintln!("{SAMPLE_DIR_VAR}: no samples found, membership test skipped");
     }
 }

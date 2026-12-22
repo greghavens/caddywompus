@@ -82,11 +82,45 @@ the `<len>:<bytes>` framing (native concatenates bare), the Rust `f64` Display s
 spends a `#` for each). The settled type order and the value-specified rule match the
 native code exactly.
 
-## U-AL-4 — binary assets live outside library.spdc (§4)
+## U-AL-4 — binary assets live outside library.spdc (§4) — mechanism RESOLVED; content location OPEN
 
-Texture and binary payloads referenced by the appearance library are not stored in
-`library.spdc`; they ship with the separately installed material library folders. The
-`__spd_binaries__.xml` segment lists them but does not carry the image data.
+Resolved 2026-12-22 (mechanism). The `<binary>` entries of the `__spd_binaries__.xml`
+segment are an index, not a payload carrier: every entry carries `name`/`hash`/`size`
+attributes plus exactly `off`/`csize`/`dsize`/`hash` children, the `size`/`hash` attribute
+values equal the `csize`/`hash` children in every entry, and the names are unique. The
+`off` fields are offsets into the separately installed content package, not into the
+`.spdc`: the entry sizes sum to 2,788,278,551 bytes in library.spdc (5,774 entries, max
+`off` 2,757,201,920, 5,222 entries with `dsize` 0) and 511,586,283 bytes in
+prism_library.spdc (321 entries, max `off` 511,532,272) — 5,422× and 6,912× the container
+sizes — so no image bytes are present in either file. Every binary property value (`#`
+followed by the path) names a table entry in both samples (3,309 / 338 values, zero
+missing); the invariant is asserted by the active fixture test
+`binary_property_values_name_binary_table_entries`.
+
+Runtime resolution is settled from AdMaterialUI and NsTypes10: URI-typed property values
+are resolved through the platform asset library manager
+(`autodesk::platform::assets::GetIAssetLibraryManager()`), which is injected externally
+through the public `MaterialUIManager::Initialize(IAssetLibraryManager*, AVirtualDevice*)`
+(line 54395) — the UI layer never builds one. The URI-property resolvers (FUN_1801f2260
+and two siblings, lines 93560–93881) call the manager first (vtable +0x80, then +0x28);
+only values passing `QDir::isRelativePath` fall back to the base-prepend resolver
+FUN_1801e8fe0 (line 87697), which walks up to the `2011` content folder and prepends
+`<base>/assetlibrary_base.fbm` for relative values; the base comes from the
+`MaterialUIManager` singleton (DAT_1806e7410). The content root is built in NsTypes10
+(`Ns::Types::GetTextureLibraryPath`, export 0x111a70): `%ALLUSERSPROFILE%` + `Common` +
+`Material Library` + the current material library GUID + an optional `_REDUCEDLIB` suffix,
+joined with `assetlibrary_base.fbm`; a cached-path member (FUN_18008da40/FUN_18008da90,
+lines 41697–41712) defaults to the literal `assetlibrary_base.adsklib`. The
+physical-material schema folder is derived by replacing `assetlibrary_base.adsklib` with
+`PhysicalMaterial.fbm/schema_files` and registered with the manager (vtable +0xe8) under
+the fixed GUID `D121259-C03E-4A1D-92D8-59A22B4807AD` (FUN_1801cf030, line 67428).
+
+Open: the exact on-disk location of the texture content. The golden runtime prefix has a
+material library content root (`%ALLUSERSPROFILE%\Common\Material Library\5.0.0\`, with
+`Favorites.adsklib`, `Additive.adsklib`, `Nonlinear Material Library.adsklib` and
+`ReducedLibraryContent.xml`), but no `assetlibrary_base.fbm` and no image files anywhere
+in the prefix — the content package is installed or downloaded separately, so the location
+is environment-dependent. Ignored pin: `binary_content_location_environment_dependent`.
 
 ## U-AL-5 — ProteinLibrary schema (§5)
 
