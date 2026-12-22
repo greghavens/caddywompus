@@ -830,11 +830,11 @@ mod tests {
         let (a, b) = view_difference(d.view(front).unwrap(), d.view(disc).unwrap()).unwrap();
         assert!(b < DEDUP_THRESHOLD_PERCENT && b < a, "{a} {b}");
         assert_eq!(d.repeated_view(disc, front).unwrap(), Some(disc));
-        // A disc and a diamond of the same width share only the four touching points: both
+        // A disc and two bars as far apart as it is wide share only the touching points: both
         // stay.
-        let (a, b) = view_difference(d.view(disc).unwrap(), d.view(diamond).unwrap()).unwrap();
+        let (a, b) = view_difference(d.view(disc).unwrap(), d.view(bars).unwrap()).unwrap();
         assert!(a >= DEDUP_THRESHOLD_PERCENT && b >= DEDUP_THRESHOLD_PERCENT, "{a} {b}");
-        assert_eq!(d.repeated_view(disc, diamond).unwrap(), None);
+        assert_eq!(d.repeated_view(disc, bars).unwrap(), None);
     }
 
     #[test]
