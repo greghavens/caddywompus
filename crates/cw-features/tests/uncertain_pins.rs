@@ -6816,3 +6816,45 @@ fn zero_thickness_emboss_and_coincident_bodies_unverified() {
     // of a zero-thickness emboss and of bodies coincident with the target
     // geometry, which no crate-layer fixture can observe.
 }
+
+/// CF-232: Sol r3 finding 4 — the owner registries are arena-qualified (the
+/// key carries the owning component), so a second component registering the
+/// same raw handle no longer overwrites the first. The handle itself still
+/// carries no arena identity: `BodyId` is a plain index within a topology
+/// (the topology type has no identity field), so two topologies that each
+/// allocate body 0 produce indistinguishable raw handles. A colliding foreign
+/// handle that matches a registration in the checking component resolves as
+/// local — the modelled reading below accepts it where an arena-qualified
+/// handle would refuse it.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn colliding_foreign_body_resolves_as_local() {
+    use cw_features::Component;
+    use cw_features::volumetric::{
+        VolumetricBoundaryBody, VolumetricModelFeatures, add_volumetric_model, record_boundary_body,
+    };
+    use cw_topology::BodyId;
+
+    // Two topologies each allocate body 0; both register their own copy.
+    let mut comp_a = Component::new();
+    let mut comp_b = Component::new();
+    let mut comp_c = Component::new();
+    let body0 = VolumetricBoundaryBody::BRepBody(BodyId::new(0));
+    record_boundary_body(body0, comp_a.id());
+    record_boundary_body(body0, comp_b.id());
+
+    // Each component's own body 0 resolves (the arena-qualified entry
+    // survives the colliding registration). The comp_b add is itself the
+    // residual: a handle from comp_a's topology is indistinguishable from
+    // comp_b's own body 0 at resolution time — the same raw value resolves
+    // as local on comp_b. An arena-qualified handle would refuse the foreign
+    // origin here; the qualification needs arena identity on the handle
+    // itself (a cw-topology change, out of this lane's scope).
+    add_volumetric_model(&mut comp_a, &VolumetricModelFeatures::create_input(body0)).unwrap();
+    add_volumetric_model(&mut comp_b, &VolumetricModelFeatures::create_input(body0)).unwrap();
+
+    // A component that never registered the handle stays foreign (code 3).
+    let err = add_volumetric_model(&mut comp_c, &VolumetricModelFeatures::create_input(body0))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}

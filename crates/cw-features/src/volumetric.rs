@@ -47,9 +47,14 @@
 //!   to-mesh feature) resolve through the process-wide owner registry
 //!   (`record_boundary_body` / `record_volumetric_model`): the crate id types
 //!   carry no component qualification, so the owning component is registered
-//!   alongside the handle. An unregistered or foreign handle fails with the
-//!   settled code. The internal component/asset checks (code 2) stay unmodelled
-//!   — the registry stands in for them (CF-203).
+//!   alongside the handle. The registry key carries the owning arena (finding
+//!   4): a `BodyId` is an index within a topology, and two topologies can each
+//!   allocate the same index, so an unqualified key would let the second
+//!   registration overwrite the first. An unregistered or foreign handle fails
+//!   with the settled code. The handle itself carries no arena identity: a
+//!   colliding foreign handle can still resolve as local (CF-232). The internal
+//!   component/asset checks (code 2) stay unmodelled — the registry stands in
+//!   for them (CF-203).
 //! - `VolumetricModel` is typed `core::Base` in the fusion headers; the model
 //!   carries it as a raw `u64` handle (the derive `MeshBody(u64)` precedent,
 //!   CF-165) and `meshBody` stays unset until the compute wiring (CF-205).
@@ -76,54 +81,66 @@ use crate::parameter::ModelParameter;
 /// The process-wide registry of boundary bodies and the components they lie in
 /// (finding 4): §19's same-component checks need a component qualification the
 /// crate id types do not carry, so the owning component is registered here (the
-/// derive `SOURCE_VERSIONS` precedent). An unregistered handle is unresolvable —
-/// the model add path rejects it with the settled code 3.
-static BODY_OWNERS: OnceLock<Mutex<HashMap<VolumetricBoundaryBody, ComponentId>>> = OnceLock::new();
+/// derive `SOURCE_VERSIONS` precedent). The key carries the owning arena:
+/// `BodyId` is an index within a topology, and two topologies can each allocate
+/// the same index, so an unqualified key would let the second registration
+/// overwrite the first (finding 4). An unregistered handle is unresolvable —
+/// the model add path rejects it with the settled code 3. The handle itself
+/// carries no arena identity: a colliding foreign handle that matches a
+/// registration in the checking component still resolves as local (CF-232).
+static BODY_OWNERS: OnceLock<Mutex<HashMap<(VolumetricBoundaryBody, ComponentId), ()>>> =
+    OnceLock::new();
 
-fn body_owners() -> &'static Mutex<HashMap<VolumetricBoundaryBody, ComponentId>> {
+fn body_owners() -> &'static Mutex<HashMap<(VolumetricBoundaryBody, ComponentId), ()>> {
     BODY_OWNERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn body_owners_lock() -> MutexGuard<'static, HashMap<VolumetricBoundaryBody, ComponentId>> {
+fn body_owners_lock() -> MutexGuard<'static, HashMap<(VolumetricBoundaryBody, ComponentId), ()>> {
     body_owners()
         .lock()
         .expect("the boundary-body registry is not poisoned")
 }
 
 /// Records that `body` lies in `owner`'s component (the topology layer's
-/// registration event; the API layer only resolves).
+/// registration event; the API layer only resolves). The arena-qualified key
+/// keeps two components' registrations of the same raw handle distinct.
 pub fn record_boundary_body(body: VolumetricBoundaryBody, owner: ComponentId) {
-    body_owners_lock().insert(body, owner);
+    body_owners_lock().insert((body, owner), ());
 }
 
-/// The component a boundary body lies in, when the registry knows it.
-fn body_owner(body: VolumetricBoundaryBody) -> Option<ComponentId> {
-    body_owners_lock().get(&body).copied()
+/// Whether `body` is registered as lying in `owner`'s component (the
+/// arena-qualified same-component resolution).
+fn body_registered(body: VolumetricBoundaryBody, owner: ComponentId) -> bool {
+    body_owners_lock().contains_key(&(body, owner))
 }
 
 /// The process-wide registry of volumetric models and the components they lie
-/// in (finding 4; the same shape as [`BODY_OWNERS`]). The to-mesh feature's
-/// same-component condition is "only an internal sanity check (code 2, §19)".
-static MODEL_OWNERS: OnceLock<Mutex<HashMap<u64, ComponentId>>> = OnceLock::new();
+/// in (finding 4; the same arena-qualified shape as [`BODY_OWNERS`]). The
+/// to-mesh feature's same-component condition is "only an internal sanity
+/// check (code 2, §19)".
+static MODEL_OWNERS: OnceLock<Mutex<HashMap<(u64, ComponentId), ()>>> = OnceLock::new();
 
-fn model_owners() -> &'static Mutex<HashMap<u64, ComponentId>> {
+fn model_owners() -> &'static Mutex<HashMap<(u64, ComponentId), ()>> {
     MODEL_OWNERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn model_owners_lock() -> MutexGuard<'static, HashMap<u64, ComponentId>> {
+fn model_owners_lock() -> MutexGuard<'static, HashMap<(u64, ComponentId), ()>> {
     model_owners()
         .lock()
         .expect("the volumetric-model registry is not poisoned")
 }
 
-/// Records that the volumetric model `model` lies in `owner`'s component.
+/// Records that the volumetric model `model` lies in `owner`'s component. The
+/// arena-qualified key keeps two components' registrations of the same raw
+/// handle distinct (finding 4).
 pub fn record_volumetric_model(model: u64, owner: ComponentId) {
-    model_owners_lock().insert(model, owner);
+    model_owners_lock().insert((model, owner), ());
 }
 
-/// The component a volumetric model lies in, when the registry knows it.
-fn model_owner(model: u64) -> Option<ComponentId> {
-    model_owners_lock().get(&model).copied()
+/// Whether `model` is registered as lying in `owner`'s component (the
+/// arena-qualified same-component resolution).
+fn model_registered(model: u64, owner: ComponentId) -> bool {
+    model_owners_lock().contains_key(&(model, owner))
 }
 
 // ---------------------------------------------------------------------------
@@ -1068,19 +1085,12 @@ fn create_volumetric_model(
     };
     // The same-component condition (§19.1): the boundary body must lie in the
     // collection's component. An unregistered or foreign handle fails with the
-    // settled code 3 (finding 4).
-    match body_owner(*boundary_body) {
-        None => {
-            return Err(FeatureError::RequestFailed(
-                "the boundary body lies outside the collection's component",
-            ));
-        }
-        Some(owner) if owner != comp.id() => {
-            return Err(FeatureError::RequestFailed(
-                "the boundary body lies outside the collection's component",
-            ));
-        }
-        Some(_) => {}
+    // settled code 3 (finding 4: the registry key carries the owning arena, so
+    // a colliding registration in another component cannot overwrite it).
+    if !body_registered(*boundary_body, comp.id()) {
+        return Err(FeatureError::RequestFailed(
+            "the boundary body lies outside the collection's component",
+        ));
     }
     // The body already has a volumetric model (3): the settled check reads the
     // existing model features' states.
@@ -1249,7 +1259,7 @@ fn create_volumetric_model_to_mesh(
     // An unset model stays accepted here: the spec does not settle a rejection
     // for the never-set form.
     if let Some(model) = input.volumetric_model()
-        && model_owner(model).is_none_or(|owner| owner != comp.id())
+        && !model_registered(model, comp.id())
     {
         return Err(FeatureError::InternalValidation(
             "the volumetric model lies outside the collection's component",
@@ -1567,7 +1577,7 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
         };
         comp.rollback_state(feature).check()?;
         Self::require_to_mesh_feature(comp, feature)?;
-        if model_owner(model).is_none_or(|owner| owner != comp.id()) {
+        if !model_registered(model, comp.id()) {
             return Err(FeatureError::InternalValidation(
                 "the volumetric model lies outside the collection's component",
             ));
@@ -1909,6 +1919,33 @@ mod tests {
     }
 
     #[test]
+    fn two_components_registering_the_same_raw_handle_do_not_overwrite_ownership() {
+        // Finding 4: `BodyId` is an index within a topology, and two topologies
+        // can each allocate body 0. The registry key carries the owning arena,
+        // so the second registration does not overwrite the first: both
+        // components' own body 0 resolves, and a component that never
+        // registered the handle stays foreign.
+        let mut comp_a = Component::new();
+        let mut comp_b = Component::new();
+        let mut comp_c = Component::new();
+        let body0 = VolumetricBoundaryBody::BRepBody(BodyId::new(0));
+        record_boundary_body(body0, comp_a.id());
+        record_boundary_body(body0, comp_b.id());
+
+        // Each component's own body 0 resolves (under the old unqualified key,
+        // comp_b's registration overwrote comp_a's and comp_a's valid body
+        // failed the same-component check).
+        add_volumetric_model(&mut comp_a, &VolumetricModelFeatures::create_input(body0)).unwrap();
+        add_volumetric_model(&mut comp_b, &VolumetricModelFeatures::create_input(body0)).unwrap();
+
+        // The third component never registered the handle: code 3.
+        let err = add_volumetric_model(&mut comp_c, &VolumetricModelFeatures::create_input(body0))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(matches!(err, FeatureError::RequestFailed(_)));
+    }
+
+    #[test]
     fn a_body_gets_at_most_one_volumetric_model() {
         let mut comp = Component::new();
         let first = fresh_body(&comp);
@@ -2099,6 +2136,39 @@ mod tests {
             &VolumetricModelToMeshFeatures::create_input(foreign),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn two_components_registering_the_same_raw_model_do_not_overwrite_ownership() {
+        // Finding 4 (the model side): two components registering the same raw
+        // model handle keep distinct arena-qualified entries, so neither
+        // overwrites the other and both resolve; a component that never
+        // registered the handle stays foreign (code 2, §19).
+        let mut comp_a = Component::new();
+        let mut comp_b = Component::new();
+        let mut comp_c = Component::new();
+        let model = 777u64;
+        record_volumetric_model(model, comp_a.id());
+        record_volumetric_model(model, comp_b.id());
+
+        add_volumetric_model_to_mesh(
+            &mut comp_a,
+            &VolumetricModelToMeshFeatures::create_input(model),
+        )
+        .unwrap();
+        add_volumetric_model_to_mesh(
+            &mut comp_b,
+            &VolumetricModelToMeshFeatures::create_input(model),
+        )
+        .unwrap();
+
+        let err = add_volumetric_model_to_mesh(
+            &mut comp_c,
+            &VolumetricModelToMeshFeatures::create_input(model),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+        assert!(matches!(err, FeatureError::InternalValidation(_)));
     }
 
     #[test]

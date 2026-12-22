@@ -2394,3 +2394,16 @@ exists.
 coincident-body geometry (the differential confirmation CF-215 awaits
 for emboss in general).
 **Pin:** `zero_thickness_emboss_and_coincident_bodies_unverified`.
+
+### CF-232 — A colliding foreign body handle resolves as local
+Sol r3 finding 4: `BodyId` is an index within a topology, and two topologies
+can each allocate body 0. The owner registries are now arena-qualified (the
+key carries the owning component), so a colliding registration no longer
+overwrites the other component's ownership. The handle itself still carries
+no arena identity (the topology type has no identity field), so a foreign
+handle whose raw index matches a registration in the checking component
+resolves as local — indistinguishable from the local arena's own body.
+**Needs:** arena identity on the handle itself (a cw-topology change, out of
+this lane's scope), and oracle confirmation of the refusal the original
+produces for a foreign-origin handle at the same-component check.
+**Pin:** `colliding_foreign_body_resolves_as_local`.
