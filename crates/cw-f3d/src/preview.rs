@@ -726,9 +726,9 @@ pub fn write_png(header: ImageHeader, zlib_data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The filter applied to every row by [`encode_rgba8`]: the one with the smallest sum of
-/// absolute (signed-byte) values, as common encoders choose for truecolour images. Pixels are
-/// not a byte-parity target, so this only affects size.
+/// The filter applied to a row by [`encode_rgba8`], given the row under each filter (None, Sub,
+/// Up, Average, Paeth): the one with the smallest sum of absolute signed-byte values, the
+/// earlier filter on a tie, as the application's preview encoder chooses.
 #[must_use]
 pub fn choose_filter(rows: [&[u8]; 5]) -> u8 {
     let cost = |r: &[u8]| -> u64 { r.iter().map(|&b| u64::from((b as i8).unsigned_abs())).sum() };

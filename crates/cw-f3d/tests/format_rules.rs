@@ -263,15 +263,19 @@ fn new_manifest() -> Manifest {
     )
 }
 
-/// Compare: decode a preview saved by the current build and inspect the filter type of each
-/// row (pixels are not a byte-parity target, so this only affects size).
+/// Each row takes the filter with the smallest sum of absolute signed-byte values; ties go to
+/// the earlier filter, and bytes of 128 and above count by their signed magnitude.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: PNG encoder choice; IDAT chunk layout confirmed, per-row filter selection not"]
 fn preview_row_filter() {
     let zero = [0u8; 4];
     let small = [1u8; 4];
     assert_eq!(choose_filter([&small, &zero, &small, &small, &small]), 1);
     assert_eq!(choose_filter([&zero, &zero, &zero, &zero, &zero]), 0);
+    assert_eq!(choose_filter([&small, &small, &zero, &zero, &small]), 2);
+    // 0xFF is -1: cost 4, cheaper than four 2s.
+    let minus_one = [0xFFu8; 4];
+    let two = [2u8; 4];
+    assert_eq!(choose_filter([&two, &two, &two, &two, &minus_one]), 4);
 }
 
 /// Compare: a 2707 stream whose header UUID count is nonzero. Every known stream has a zero
