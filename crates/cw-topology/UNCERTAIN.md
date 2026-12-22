@@ -40,7 +40,7 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
 4. **`partner` on a non-manifold edge returns the first other co-edge** in edge
    back-reference order; spec section 6.8 leaves which co-edge Fusion returns for an edge
    with more than two co-edges unconfirmed. Where: `traversal::coedge_partner`. Test:
-   `partner_on_nonmanifold_edge_returns_first_other`.
+   `partner_on_edge_used_more_than_twice_returns_first_other`.
    **Checked 2026-12-21 — pin stands.** Which co-edge Fusion reports as the partner on an edge with more than two co-edges is not established, and nothing indicates it follows back-reference order. This crate's first-other-in-back-reference-order rule is its own choice and may diverge.
 
 ## Degenerate edges
