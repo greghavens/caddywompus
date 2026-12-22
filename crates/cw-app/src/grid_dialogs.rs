@@ -10,8 +10,8 @@
 use eframe::egui;
 
 use crate::preferences::GridPreferences;
-use cw_units::DistanceUnits;
 use crate::shell::Shell;
+use cw_units::DistanceUnits;
 
 /// The values a grid dialog edits, lengths in the active design's unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,7 +53,10 @@ impl GridValues {
     /// Whether OK may be pressed.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.spacing >= 0.0 && self.subdivisions >= 1 && self.linear > 0.0 && self.rotation_deg > 0.0
+        self.spacing >= 0.0
+            && self.subdivisions >= 1
+            && self.linear > 0.0
+            && self.rotation_deg > 0.0
     }
 
     /// Writes the values into the settings.
@@ -74,7 +77,9 @@ pub fn active_unit(shell: &Shell) -> DistanceUnits {
         .app
         .documents
         .active()
-        .map_or(DistanceUnits::Millimeter, |d| d.design().distance_display_units())
+        .map_or(DistanceUnits::Millimeter, |d| {
+            d.design().distance_display_units()
+        })
 }
 
 /// A grid dialog while open.
