@@ -9,8 +9,8 @@ needed and remove the `#[ignore]`.
 
 ## Validation
 
-1. **Coincident line end points are rejected** (`invalid argument for endPoint` from the factories,
-   `invalid argument for value` from the setters). Where: `LINE_REJECTS_COINCIDENT_POINTS`,
+1. **Coincident line end points are rejected** (`argument endPoint is invalid` from the factories,
+   `argument value is invalid` from the setters). Where: `LINE_REJECTS_COINCIDENT_POINTS`,
    `line_points_are_valid`. Test: `line_with_coincident_points_is_rejected`.
 2. **A radius of zero is rejected** for circles, arcs and spheres (only strictly positive,
    finite radii are accepted). Where: `curve_radius_is_valid`. Test: `zero_radius_is_rejected`.
@@ -43,14 +43,14 @@ needed and remove the `#[ignore]`.
    normals, a segment's end point, an infinite line's direction, an arc's start angle, a
    cylinder's radius and a torus's minor radius — checking that each call errors, and names
    the exact diagnostic message for two only: the circle centre (`invalid argument for
-   center`) and the sphere origin (`invalid argument for origin`); the other eight calls
+   center`) and the sphere origin (`argument origin is invalid`); the other eight calls
    check rejection without the error variant. The arc rejects its start angle with the overload message
    (`ARC2D_OVERLOAD_MESSAGE`), not an argument-named one. The cone half-angle is the
    exception: the cone constructor and `set_half_angle` accept any half-angle including NaN
    (item 6), leaving the cone unevaluable. Test: `non_finite_inputs_are_rejected`.
 9. **A failed setter, `set` or `transformBy` leaves the object unchanged.** Test:
    `failed_setter_leaves_object_unchanged`.
-10. **Setter failures report `invalid argument for value`** (the setter's parameter name).
+10. **Setter failures report `argument value is invalid`** (the setter's parameter name).
     Test: `setter_messages`.
 
 ## Parameterisation of curves
@@ -127,7 +127,7 @@ needed and remove the `#[ignore]`.
 
 22. **`transformBy` on circular and elliptical geometry accepts only similarity transforms**
     (rotation, translation, uniform scale, mirror); a non-uniform scale or shear fails with
-    `invalid argument for matrix`, as does a matrix whose result is not finite. The frame is
+    `argument matrix is invalid`, as does a matrix whose result is not finite. The frame is
     carried along, so the point at a parameter maps to the new point at the same parameter:
     for 2D arcs the start angle is recomputed and a mirror flips `isClockwise`, and full 2D
     circles and ellipses carry their parameter origin and sense too (a mirrored 2D circle or
