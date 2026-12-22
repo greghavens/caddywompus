@@ -9,6 +9,17 @@ jobs:
         with:
           toolchain: "1.100"
           components: rustfmt, clippy
+      - name: Libraries for the embedded CPython's optional modules
+        run: >-
+          sudo apt-get update && sudo apt-get install -y libssl-dev libffi-dev libbz2-dev
+          liblzma-dev zlib1g-dev libsqlite3-dev libmpdec-dev uuid-dev libreadline-dev
+          libncurses-dev libgdbm-dev tk-dev
+      - name: Cache the embedded CPython
+        uses: actions/cache@v4
+        with:
+          path: target/cpython-3.14.7
+          key: cpython-${{ runner.os }}-${{ hashFiles('scripts/build-cpython.sh') }}
+      - run: scripts/build-cpython.sh
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The sample-design corpus is not public, so CI runs every test except the nine that
