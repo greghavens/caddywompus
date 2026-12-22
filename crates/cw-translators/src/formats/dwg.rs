@@ -594,9 +594,9 @@ impl BitWriter {
         self.bl(i32::try_from(v).unwrap_or(i32::MAX));
     }
 
-    /// A bit-long-long of value zero: a length of no bytes.
+    /// A bit-long-long of value zero: a three-bit length of no bytes.
     fn bll_zero(&mut self) {
-        self.bit(false);
+        self.bits(0, 3);
     }
 
     fn bd(&mut self, v: f64) {
