@@ -1630,7 +1630,7 @@ mod tests {
         let id = add_split_face(&mut comp, &mut input).unwrap();
         let feature = SplitFaceFeatures::new(&comp).item(0).unwrap();
         assert_eq!(feature.id(), id);
-        assert_eq!(feature.feature().unwrap().name(), "Split Face1");
+        assert_eq!(feature.feature().unwrap().name(), "SplitFace1");
         comp.roll_to(id).unwrap();
         let feature = SplitFaceFeatures::new(&comp).item(0).unwrap();
         assert_eq!(feature.faces_to_split().unwrap(), &[face(1), face(2)]);
@@ -1968,15 +1968,15 @@ mod tests {
                 .name(),
             "Split Body2"
         );
-        assert!(bodies.item_by_name("Split Face1").is_none());
+        assert!(bodies.item_by_name("SplitFace1").is_none());
         assert_eq!(
             SplitFaceFeatures::new(&comp)
-                .item_by_name("Split Face1")
+                .item_by_name("SplitFace1")
                 .unwrap()
                 .feature()
                 .unwrap()
                 .name(),
-            "Split Face1"
+            "SplitFace1"
         );
     }
 
