@@ -617,7 +617,7 @@ impl<'a> VolumetricSampler<'a> {
                 let s = cell_shape(mapping, shape, p)?;
                 let d = self.scalar_at(Primary, density, p)?;
                 let l = (1.0 - clamp(s)) - clamp(d);
-                if !(l <= v) {
+                if l > v || l.is_nan() || v.is_nan() {
                     v = l;
                 }
             }
