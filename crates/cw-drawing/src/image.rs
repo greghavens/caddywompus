@@ -1,0 +1,288 @@
+//! Raster images on sheets (drawing spec §19).
+//!
+//! Images are inserted and drawn; the API offers no way to list them. An image is copied into
+//! the drawing when it is inserted, so the drawing does not depend on the source file
+//! afterwards. PNG and JPEG files are supported.
+//!
+//! Size: with `r` the pixel aspect ratio (width over height) and `S` the scale, the image
+//! fits a box `S` wide and `S / B` high (drawing length units), with `B` = 1.568 on ISO
+//! drawings and 1.498 on ASME drawings: an image no wider than `B` gets height `S / B`,
+//! a wider one gets width `S`. The position is the lower-left corner, and the image turns
+//! about it by the rotation angle.
+
+use std::sync::Arc;
+
+use cw_math::{Point2, Vector2};
+use serde::{Deserialize, Serialize};
+
+use crate::drawing::{Drawing, SheetId};
+use crate::enums::DrawingStandardTypes;
+use crate::error::{DrawingError, DrawingResult};
+use crate::render::{Primitive, SheetPicture, layers};
+
+/// Aspect bound of the default image box on ISO drawings.
+pub const ISO_IMAGE_ASPECT_BOUND: f64 = 1.568;
+/// Aspect bound of the default image box on ASME drawings.
+pub const ASME_IMAGE_ASPECT_BOUND: f64 = 1.498;
+
+/// Input of an image insertion.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageInsertInput {
+    path: String,
+    position: Point2,
+    /// Scale (checked at insertion: must be positive).
+    pub scale: f64,
+    /// Rotation about the position (radians).
+    pub rotation_angle: f64,
+}
+
+impl Default for ImageInsertInput {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            position: Point2::ORIGIN,
+            scale: 1.0,
+            rotation_angle: 0.0,
+        }
+    }
+}
+
+impl ImageInsertInput {
+    /// The image file path.
+    #[must_use]
+    pub fn image_file_path(&self) -> &str {
+        &self.path
+    }
+
+    /// Sets the image file path; `None` is stored as empty.
+    pub fn set_image_file_path(&mut self, path: Option<&str>) {
+        self.path = path.unwrap_or_default().to_string();
+    }
+
+    /// The position (document unit).
+    #[must_use]
+    pub fn position(&self) -> Point2 {
+        self.position
+    }
+
+    /// Sets the position; `None` is refused.
+    pub fn set_position(&mut self, p: Option<Point2>) -> DrawingResult<()> {
+        self.position = p.ok_or_else(|| DrawingError::bad_call("the image position is missing"))?;
+        Ok(())
+    }
+}
+
+/// An image placed on a sheet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SheetImage {
+    /// The encoded file content.
+    #[serde(with = "crate::serde_util::arc_bytes")]
+    pub(crate) data: Arc<Vec<u8>>,
+    /// Lower-left corner (paper mm).
+    #[serde(with = "crate::serde_util::p2")]
+    pub(crate) origin: Point2,
+    /// Image x-axis on the sheet (full width, mm).
+    #[serde(with = "crate::serde_util::v2")]
+    pub(crate) u: Vector2,
+    /// Image y-axis on the sheet (full height, mm).
+    #[serde(with = "crate::serde_util::v2")]
+    pub(crate) v: Vector2,
+}
+
+/// The pixel size of an encoded PNG or JPEG image.
+pub fn image_pixel_size(data: &[u8]) -> Option<(u32, u32)> {
+    let mut doc = crate::pdf::PdfDocument::new();
+    let id = doc.add_image(data).ok()?;
+    doc.image_size(id)
+}
+
+/// The default sheet size (drawing length units) of an image of pixel size `w` x `h` at a
+/// scale.
+#[must_use]
+pub fn default_image_size(
+    standard: DrawingStandardTypes,
+    w: f64,
+    h: f64,
+    scale: f64,
+) -> (f64, f64) {
+    let b = match standard {
+        DrawingStandardTypes::Iso => ISO_IMAGE_ASPECT_BOUND,
+        DrawingStandardTypes::Asme => ASME_IMAGE_ASPECT_BOUND,
+    };
+    let r = w / h;
+    let (nw, nh) = if r <= b {
+        let height = scale / b;
+        (height * r, height)
+    } else {
+        (scale, scale / r)
+    };
+    if nw < w || nh < h || w == 1.0 || h == 1.0 {
+        (nw, nh)
+    } else {
+        (w, h)
+    }
+}
+
+impl Drawing {
+    /// A fresh image input.
+    #[must_use]
+    pub fn create_image_insert_input(&self) -> ImageInsertInput {
+        ImageInsertInput::default()
+    }
+
+    /// Inserts an image (§19). The path must name a readable PNG or JPEG file and the scale
+    /// must be positive.
+    pub fn insert_image(
+        &mut self,
+        sheet: SheetId,
+        input: Option<&ImageInsertInput>,
+    ) -> DrawingResult<bool> {
+        let input = input.ok_or_else(|| DrawingError::bad_call("the image input is missing"))?;
+        if input.path.is_empty() {
+            return Err(DrawingError::bad_call("the image file path is empty"));
+        }
+        if input.scale.is_nan() || input.scale <= 0.0 {
+            return Err(DrawingError::bad_call("the image scale must be positive"));
+        }
+        if self.sheet(sheet)?.name.is_empty() {
+            return Err(DrawingError::bad_call("the image's sheet has no name"));
+        }
+        let origin = self.to_paper(input.position);
+        let failed = || DrawingError::bad_call("the image could not be inserted");
+        let data = std::fs::read(&input.path).map_err(|_| failed())?;
+        let (pw, ph) = image_pixel_size(&data).ok_or_else(failed)?;
+        let (w, h) = default_image_size(self.standard(), f64::from(pw), f64::from(ph), input.scale);
+        let unit = crate::units::drawing_length_unit_mm(self.standard());
+        let dir = Vector2::new(input.rotation_angle.cos(), input.rotation_angle.sin());
+        let image = SheetImage {
+            data: Arc::new(data),
+            origin,
+            u: dir * (w * unit),
+            v: dir.perp() * (h * unit),
+        };
+        self.sheet_mut(sheet)?.content.images.push(image);
+        Ok(true)
+    }
+
+    pub(crate) fn render_images(
+        &self,
+        sheet: SheetId,
+        pic: &mut SheetPicture,
+    ) -> DrawingResult<()> {
+        let out: Vec<Primitive> = self
+            .sheet(sheet)?
+            .content
+            .images
+            .iter()
+            .map(|i| Primitive::Image {
+                data: i.data.clone(),
+                origin: i.origin,
+                u: i.u,
+                v: i.v,
+            })
+            .collect();
+        if !out.is_empty() {
+            pic.layer(layers::IMAGES).extend(out);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::enums::DrawingUnitTypes;
+
+    /// A 2 x 1 pixel RGB PNG.
+    pub(crate) fn tiny_png() -> Vec<u8> {
+        let raw = [0u8, 255, 0, 0, 0, 0, 255];
+        let mut z = Vec::new();
+        z.extend_from_slice(&[0x78, 0x01]);
+        // One stored deflate block.
+        z.push(1);
+        let len = raw.len() as u16;
+        z.extend_from_slice(&len.to_le_bytes());
+        z.extend_from_slice(&(!len).to_le_bytes());
+        z.extend_from_slice(&raw);
+        let (mut a, mut b) = (1u32, 0u32);
+        for x in raw {
+            a = (a + u32::from(x)) % 65521;
+            b = (b + a) % 65521;
+        }
+        z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let chunk = |png: &mut Vec<u8>, kind: &[u8], body: &[u8]| {
+            png.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            let mut c = kind.to_vec();
+            c.extend_from_slice(body);
+            png.extend_from_slice(&c);
+            png.extend_from_slice(&crc32(&c).to_be_bytes());
+        };
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&2u32.to_be_bytes());
+        ihdr.extend_from_slice(&1u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        chunk(&mut png, b"IHDR", &ihdr);
+        chunk(&mut png, b"IDAT", &z);
+        chunk(&mut png, b"IEND", &[]);
+        png
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for b in data {
+            c ^= u32::from(*b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+
+    #[test]
+    fn default_size_follows_the_aspect_bound() {
+        let (w, h) = default_image_size(DrawingStandardTypes::Iso, 200.0, 100.0, 50.0);
+        assert!((w - 50.0).abs() < 1e-12 && (h - 25.0).abs() < 1e-12);
+        let (w, h) = default_image_size(DrawingStandardTypes::Iso, 100.0, 100.0, 50.0);
+        assert!((h - 50.0 / 1.568).abs() < 1e-12 && (w - h).abs() < 1e-12);
+        // Small images keep their pixel size unless a side is exactly one.
+        assert_eq!(
+            default_image_size(DrawingStandardTypes::Asme, 2.0, 2.0, 50.0),
+            (2.0, 2.0)
+        );
+    }
+
+    #[test]
+    fn insertion_checks_and_places() {
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let s = d.active_sheet();
+        assert!(d.insert_image(s, None).is_err());
+        let mut input = d.create_image_insert_input();
+        assert!(d.insert_image(s, Some(&input)).is_err());
+        let dir = std::env::temp_dir().join(format!("cw-drawing-image-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tiny.png");
+        std::fs::write(&path, tiny_png()).unwrap();
+        input.set_image_file_path(Some(path.to_str().unwrap()));
+        input.scale = 0.0;
+        assert!(d.insert_image(s, Some(&input)).is_err());
+        input.scale = 40.0;
+        input.set_position(Some(Point2::new(10.0, 20.0))).unwrap();
+        assert!(input.set_position(None).is_err());
+        assert!(d.insert_image(s, Some(&input)).unwrap());
+        let img = &d.sheet(s).unwrap().content.images[0];
+        assert_eq!(img.origin, Point2::new(10.0, 20.0));
+        // 2 x 1 pixels: the box is 40 x 20 mm, which grows the image, so the pixel size stays
+        // unless a side is one pixel: the height is, so the box size is taken.
+        assert!((img.u.x - 40.0).abs() < 1e-9 && (img.v.y - 20.0).abs() < 1e-9);
+        input.set_image_file_path(Some(dir.join("missing.png").to_str().unwrap()));
+        assert!(d.insert_image(s, Some(&input)).is_err());
+        let pic = d.render_sheet(s).unwrap();
+        assert!(pic.layers.iter().any(|l| l.name == layers::IMAGES));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
