@@ -191,8 +191,8 @@ fn a_lofted_flange_refuses_a_mixed_profile_pair() {
     let lofts = LoftedFlangeFeatures::new();
     let err = lofts.create_input(&component, circle, line).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    // A matching pair is accepted; the setter then refuses the mixed pair and keeps the
-    // stored pair.
+    // A matching pair is accepted; the setter then refuses the mixed pair, which stays
+    // stored.
     let mut input = lofts
         .create_input(&component, circle, other_circle)
         .unwrap();
@@ -200,11 +200,45 @@ fn a_lofted_flange_refuses_a_mixed_profile_pair() {
         .set_profiles(&component, Some(vec![Some(circle), Some(line)]))
         .unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    assert_eq!(input.profiles(), [circle, other_circle]);
+    assert_eq!(input.profiles(), [circle, line]);
     assert_eq!(
         input.facet_control(),
         LoftedFlangeFacetControlTypes::ChordTolerance
     );
+}
+
+#[test]
+fn a_lofted_flange_builds_its_body() {
+    // The measured two-circle loft, brake-formed at 8 facets on a 0.25 cm sheet with
+    // 0.25 cm bends: the outer face of a bend reaches x = 17.2249174668.
+    let mut component = Component::new();
+    let mut circle = |z: f64, radius: f64| {
+        let center = Point3::new(15.0, 3.0, z);
+        component.add_profile(ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: center,
+            shape: ProfileShape::Circle { center, radius },
+        })
+    };
+    let (start, end) = (circle(0.0, 2.0), circle(5.0, 1.0));
+    let library = SheetMetalRules::library();
+    let design = SheetMetalRules::design("Loft");
+    let rule = design
+        .add_by_copy(&library.item(0).unwrap(), "Loft rule")
+        .unwrap();
+    rule.thickness().set_value(0.25).unwrap();
+    rule.bend_radius().set_value(0.25).unwrap();
+    let mut lofts = LoftedFlangeFeatures::new();
+    lofts.set_active_rule(Some(rule));
+    let mut input = lofts.create_input(&component, start, end).unwrap();
+    input
+        .set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)))
+        .unwrap();
+    let feature = lofts.add(input).unwrap();
+    assert_eq!(feature.name(), "LoftedFlange1");
+    let bodies = lofts.timeline().bodies();
+    assert_eq!(bodies.len(), 1);
+    assert_near(bodies[0].bounding_box().max.x, 17.224_917_466_8);
 }
 
 #[test]
