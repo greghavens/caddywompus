@@ -551,10 +551,10 @@ fn create_rib(comp: &mut Component, input: &RibFeatureInput) -> Result<FeatureId
     if !essentially_zero(draft) && input.draft_pull_direction.is_none() {
         return Err(FeatureError::InvalidArgument("draftPullDirection"));
     }
-    let fillet = match &input.fillet_radius {
-        Some(v) => input_value(comp, v, "cm")?,
-        None => 0.0,
-    };
+    // The fillet radius must evaluate.
+    if let Some(v) = &input.fillet_radius {
+        input_value(comp, v, "cm")?;
+    }
     // The request builds the rib: a failed build fails add with code 3.
     let request = RibRequest {
         curves: &input.curves,
@@ -568,7 +568,6 @@ fn create_rib(comp: &mut Component, input: &RibFeatureInput) -> Result<FeatureId
             .draft_pull_direction
             .and_then(|p| p.vector(comp, input.is_draft_direction_flipped)),
         from_top: input.is_thickness_from_top,
-        fillet,
     };
     build_rib(comp, &request).map_err(|err| match err {
         FeatureError::Expression(_) | FeatureError::InvalidArgument(_) => err,
@@ -952,7 +951,6 @@ struct RibRequest<'a> {
     /// The pull vector (the entity normal, negated when flipped).
     pull: Option<Vector3>,
     from_top: bool,
-    fillet: f64,
 }
 
 /// The built rib: the joined body, its volume and the draft warning.
@@ -1216,7 +1214,6 @@ pub fn compute_rib(comp: &mut Component, feature: FeatureId) -> Result<RibComput
                 draft: draft_angle,
                 pull,
                 from_top: state.is_thickness_from_top,
-                fillet,
             },
         )
     };
