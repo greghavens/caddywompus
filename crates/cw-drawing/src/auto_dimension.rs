@@ -3183,7 +3183,7 @@ mod tests {
                 handle: c.handle(),
             })
             .unwrap();
-        let e = d.curve_end_point(edge).unwrap();
+        let e = d.curve_mid_point(edge).unwrap();
         let id = d
             .add_linear_dimension(s, Some(&a), Some(&e), Some(&place), true)
             .unwrap();
