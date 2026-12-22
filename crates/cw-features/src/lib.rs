@@ -210,7 +210,7 @@ pub use paths::{
     ChainedCurveOptions, ChainedCurveSource, add_curves, add_curves_raw, create_path,
     create_path_raw,
 };
-pub use pattern_elements::{PatternElement, PatternElements};
+pub use pattern_elements::{PatternElement, PatternElements, PatternElementsIter};
 pub use pipe::{
     PipeFeature, PipeFeatureInput, PipeFeatures, PipeSectionTypes, PipeState, add_pipe,
 };

@@ -20,6 +20,11 @@
 // layer cannot settle from opaque entity handles: they are capture items
 // (`UNCERTAIN.md`), and the identity transform of the first element is modelled as
 // a settled flag rather than a matrix value.
+//
+// The element views are lazy (finding 5): a pattern quantity cast from a real
+// saturates at `i64::MAX`, so the pattern features enumerate through a span view
+// that allocates nothing until an element is read — a huge count stays readable
+// without exhausting memory.
 
 use crate::feature::FeatureId;
 
@@ -98,39 +103,172 @@ impl PatternElement {
 
 /// The element list of a mirror or pattern feature (`PatternElements`, M-Z §4.6):
 /// `item(index)`, `count`, iteration.
+///
+/// Two representations (finding 5): an explicitly materialized list (the `new`
+/// constructor — the mirror's fixed two-element enumeration) or a lazy span over
+/// the `0..count` element ids. The span view allocates nothing until an element
+/// is read, so a saturated (huge) count stays readable.
 #[derive(Clone, Debug)]
 pub struct PatternElements {
-    elements: Vec<PatternElement>,
+    repr: ElementsRepr,
+}
+
+#[derive(Clone, Debug)]
+enum ElementsRepr {
+    /// An explicitly materialized element list, in list order.
+    List(Vec<PatternElement>),
+    /// The lazy span: element ids `0..count`, each carrying the parent feature
+    /// and the suppression flag from the id list.
+    Span {
+        parent: FeatureId,
+        count: u64,
+        suppressed: Vec<u64>,
+    },
 }
 
 impl PatternElements {
     /// A list over `elements`, in list order.
     #[must_use]
     pub const fn new(elements: Vec<PatternElement>) -> Self {
-        Self { elements }
+        Self {
+            repr: ElementsRepr::List(elements),
+        }
+    }
+
+    /// The lazy span view (finding 5): `count` elements with ids `0..count`,
+    /// the first (id 0) carrying the identity-transform flag, each element's
+    /// suppression flag from `suppressed_element_ids`.
+    #[must_use]
+    pub fn span(parent: FeatureId, count: u64, suppressed_element_ids: Vec<u64>) -> Self {
+        Self {
+            repr: ElementsRepr::Span {
+                parent,
+                count,
+                suppressed: suppressed_element_ids,
+            },
+        }
     }
 
     /// `item(index)`: the element at this index, or `None` when out of range.
     #[must_use]
-    pub fn item(&self, index: usize) -> Option<&PatternElement> {
-        self.elements.get(index)
+    pub fn item(&self, index: usize) -> Option<PatternElement> {
+        match &self.repr {
+            ElementsRepr::List(elements) => elements.get(index).cloned(),
+            ElementsRepr::Span {
+                parent,
+                count,
+                suppressed,
+            } => {
+                if index >= span_count(*count) {
+                    None
+                } else {
+                    Some(span_element(*parent, index as u64, suppressed))
+                }
+            }
+        }
     }
 
     /// `count`.
     #[must_use]
-    pub const fn count(&self) -> usize {
-        self.elements.len()
+    pub fn count(&self) -> usize {
+        match &self.repr {
+            ElementsRepr::List(elements) => elements.len(),
+            ElementsRepr::Span { count, .. } => span_count(*count),
+        }
     }
 
     /// The elements, in list order.
-    pub fn iter(&self) -> std::slice::Iter<'_, PatternElement> {
-        self.elements.iter()
+    pub fn iter(&self) -> PatternElementsIter<'_> {
+        match &self.repr {
+            ElementsRepr::List(elements) => PatternElementsIter {
+                kind: IterKind::List(elements.iter()),
+            },
+            ElementsRepr::Span {
+                parent,
+                count,
+                suppressed,
+            } => PatternElementsIter {
+                kind: IterKind::Span {
+                    parent: *parent,
+                    suppressed,
+                    next: 0,
+                    end: *count,
+                },
+            },
+        }
     }
 
     /// The element with this pattern id, when one exists.
     #[must_use]
-    pub fn by_id(&self, id: u64) -> Option<&PatternElement> {
-        self.elements.iter().find(|e| e.id == id)
+    pub fn by_id(&self, id: u64) -> Option<PatternElement> {
+        match &self.repr {
+            ElementsRepr::List(elements) => elements.iter().find(|e| e.id == id).cloned(),
+            ElementsRepr::Span {
+                parent,
+                count,
+                suppressed,
+            } => {
+                if id < *count {
+                    Some(span_element(*parent, id, suppressed))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// The span count as a `usize` (the count space never exceeds the index space
+/// on the supported targets; a 32-bit target clamps at its maximum).
+fn span_count(count: u64) -> usize {
+    usize::try_from(count).unwrap_or(usize::MAX)
+}
+
+/// One element of the lazy span view.
+fn span_element(parent: FeatureId, id: u64, suppressed: &[u64]) -> PatternElement {
+    let mut element = PatternElement::new(id, parent, String::new());
+    element.is_suppressed = suppressed.contains(&id);
+    element
+}
+
+/// The iterator over a [`PatternElements`] view: yields the elements by value.
+#[derive(Clone, Debug)]
+pub struct PatternElementsIter<'a> {
+    kind: IterKind<'a>,
+}
+
+#[derive(Clone, Debug)]
+enum IterKind<'a> {
+    List(std::slice::Iter<'a, PatternElement>),
+    Span {
+        parent: FeatureId,
+        suppressed: &'a [u64],
+        next: u64,
+        end: u64,
+    },
+}
+
+impl Iterator for PatternElementsIter<'_> {
+    type Item = PatternElement;
+
+    fn next(&mut self) -> Option<PatternElement> {
+        match &mut self.kind {
+            IterKind::List(iter) => iter.next().cloned(),
+            IterKind::Span {
+                parent,
+                suppressed,
+                next,
+                end,
+            } => {
+                if *next >= *end {
+                    None
+                } else {
+                    let id = *next;
+                    *next += 1;
+                    Some(span_element(*parent, id, suppressed))
+                }
+            }
+        }
     }
 }
 
@@ -166,5 +304,23 @@ mod tests {
         assert!(!element.is_suppressed());
         element.set_is_suppressed(true);
         assert!(element.is_suppressed());
+    }
+
+    #[test]
+    fn the_span_view_is_lazy_and_carries_the_suppression_flags() {
+        // Finding 5: the span view allocates nothing until an element is read,
+        // so a saturated (huge) count stays readable.
+        let elements = PatternElements::span(FeatureId(ComponentId::NULL, 0), u64::MAX, vec![3]);
+        assert_eq!(elements.count(), usize::MAX);
+        assert!(elements.item(0).unwrap().is_identity_transform());
+        assert!(!elements.item(1).unwrap().is_suppressed());
+        assert!(elements.item(3).unwrap().is_suppressed());
+        assert!(elements.by_id(u64::MAX - 1).unwrap().id() == u64::MAX - 1);
+        assert!(!elements.by_id(u64::MAX - 1).unwrap().is_suppressed());
+        assert!(elements.item(usize::MAX).is_none());
+        // The iteration covers the span without materializing the whole count.
+        let visited = elements.iter().take(5).map(|e| e.id()).collect::<Vec<_>>();
+        assert_eq!(visited, vec![0, 1, 2, 3, 4]);
+        assert!(!elements.by_id(4).unwrap().is_suppressed());
     }
 }

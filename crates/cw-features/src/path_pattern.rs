@@ -71,7 +71,7 @@ use crate::extent::{PlaneId, ValueInput};
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::loft::{ConstructionPointId, Path};
 use crate::parameter::ModelParameter;
-use crate::pattern_elements::{PatternElement, PatternElements};
+use crate::pattern_elements::PatternElements;
 use crate::sweep::ConstructionAxisId;
 
 /// The default `startPoint` the input constructor stores: 0.0 — the path start
@@ -840,6 +840,9 @@ fn create_path_pattern(
     // `UNCERTAIN.md`). A set value is evaluated as a real; an expression fails
     // at this layer with code 6 (the circular-pattern precedent).
     let quantity = match &input.quantity {
+        // The conversion check (finding 5): an out-of-range real saturates (the
+        // modelled integer-cast reading; the evaluation path is the CF-103 open
+        // item). The element view is lazy, so the saturated count stays readable.
         Some(ValueInput::Real(v)) => *v as i64,
         Some(ValueInput::Expression(_)) => {
             return Err(FeatureError::Expression(
@@ -1006,18 +1009,17 @@ impl<'a> PathPatternFeature<'a> {
 
     /// `patternElements -> PatternElements` (§4.4, §4.6): the settled element
     /// list — zero-based ids, the first element identity, the suppression flag
-    /// from `suppressedElementsIds`. The count includes the seed (§22.1).
+    /// from `suppressedElementsIds`. The count includes the seed (§22.1). The
+    /// view is lazy (finding 5): a saturated huge quantity enumerates without
+    /// allocating.
     #[must_use]
     pub fn pattern_elements(&self) -> Option<PatternElements> {
         let state = self.state()?;
-        let mut elements = Vec::new();
-        let count = state.quantity.max(0) as usize;
-        for id in 0..count as u64 {
-            let mut element = PatternElement::new(id, self.feature, String::new());
-            element.set_is_suppressed(state.suppressed_element_ids.contains(&id));
-            elements.push(element);
-        }
-        Some(PatternElements::new(elements))
+        Some(PatternElements::span(
+            self.feature,
+            state.quantity.max(0) as u64,
+            state.suppressed_element_ids.clone(),
+        ))
     }
 
     /// `resultFeatures -> ObjectCollection` (§4.4): **null when parametric** —
@@ -1471,6 +1473,22 @@ mod tests {
         let elements = feature.pattern_elements().unwrap();
         assert_eq!(elements.count(), 3);
         assert!(!elements.item(0).unwrap().is_suppressed());
+    }
+
+    #[test]
+    fn a_saturated_quantity_stays_readable() {
+        // Finding 5: the creation cast saturates at i64::MAX; the lazy element
+        // view keeps the saturated count readable without allocating.
+        let mut comp = Component::new();
+        let mut input = full_input();
+        input.set_quantity(ValueInput::Real(1e300)).unwrap();
+        let id = add_path_pattern(&mut comp, &input).unwrap();
+        assert_eq!(comp.path_pattern_state(id).unwrap().quantity, i64::MAX);
+        let feature = PathPatternFeatures::new(&comp).item(0).unwrap();
+        let elements = feature.pattern_elements().unwrap();
+        assert_eq!(elements.count(), i64::MAX as usize);
+        assert_eq!(elements.item(4).unwrap().id(), 4);
+        assert!(elements.item(elements.count()).is_none());
     }
 
     #[test]

@@ -104,7 +104,7 @@ use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::loft::{ConstructionPointId, SketchCurveId};
 use crate::parameter::ModelParameter;
 use crate::path_pattern::PatternDistanceType;
-use crate::pattern_elements::{PatternElement, PatternElements};
+use crate::pattern_elements::PatternElements;
 use crate::sweep::ConstructionAxisId;
 
 // ---------------------------------------------------------------------------
@@ -848,6 +848,9 @@ fn create_rectangular_pattern(
     // value is evaluated as a real; an expression fails at this layer with code
     // 6 (the circular-pattern precedent).
     let quantity_one = match &input.quantity_one {
+        // The conversion check (finding 5): an out-of-range real saturates (the
+        // modelled integer-cast reading). The read side stays safe: the product
+        // check clamps and the element view is lazy.
         Some(ValueInput::Real(v)) => *v as i64,
         Some(ValueInput::Expression(_)) => {
             return Err(FeatureError::Expression(
@@ -878,6 +881,8 @@ fn create_rectangular_pattern(
     // Direction two (§4.5): never set → the request receives the helper's
     // initial count 3 and distance 0 (the three coincident rows of §22.1).
     let quantity_two = match &input.quantity_two {
+        // The conversion check (finding 5): an out-of-range real saturates (the
+        // modelled integer-cast reading; see `quantityOne` above).
         Some(ValueInput::Real(v)) => *v as i64,
         Some(ValueInput::Expression(_)) => {
             return Err(FeatureError::Expression(
@@ -1223,18 +1228,22 @@ impl<'a> RectangularPatternFeature<'a> {
     /// `suppressedElementsIds`. The count is the grid `quantityOne ×
     /// quantityTwo` (§22.1: nine coincident bodies for the unset-direction-two
     /// case — a 3 × 3 grid; the count rule is a capture item, `UNCERTAIN.md`).
+    /// The product is checked (finding 5): an overflowing product clamps to the
+    /// representable maximum, and the lazy span view allocates nothing per
+    /// read, so a huge grid stays readable.
     #[must_use]
     pub fn pattern_elements(&self) -> Option<PatternElements> {
         let state = self.state()?;
+        // The product check (finding 5): the count saturates — the lazy span
+        // view allocates nothing per read, so the saturated count stays
+        // readable.
         let count =
-            (state.quantity_one.max(0) as usize).saturating_mul(state.quantity_two.max(0) as usize);
-        let mut elements = Vec::new();
-        for id in 0..count as u64 {
-            let mut element = PatternElement::new(id, self.feature, String::new());
-            element.set_is_suppressed(state.suppressed_element_ids.contains(&id));
-            elements.push(element);
-        }
-        Some(PatternElements::new(elements))
+            (state.quantity_one.max(0) as u64).saturating_mul(state.quantity_two.max(0) as u64);
+        Some(PatternElements::span(
+            self.feature,
+            count,
+            state.suppressed_element_ids.clone(),
+        ))
     }
 
     /// `resultFeatures -> ObjectCollection` (§4.5): **null when parametric** —
@@ -1892,6 +1901,24 @@ mod tests {
         assert!(elements.item(1).unwrap().is_suppressed());
         assert!(elements.item(4).unwrap().is_suppressed());
         assert!(!elements.item(0).unwrap().is_suppressed());
+    }
+
+    #[test]
+    fn a_huge_grid_stays_readable() {
+        // Finding 5: the quantity product is checked — an overflowing product
+        // clamps to the representable maximum, and the lazy span view allocates
+        // nothing per read, so the saturated count stays readable.
+        let mut comp = Component::new();
+        let mut input = full_input();
+        input.set_quantity_one(ValueInput::Real(1e18));
+        input.set_direction_two(None, ValueInput::Real(1e18), ValueInput::Real(1.0));
+        add_rectangular_pattern(&mut comp, &input).unwrap();
+        let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
+        let elements = feature.pattern_elements().unwrap();
+        // 1e18 × 1e18 overflows u64: the count clamps to the maximum.
+        assert_eq!(elements.count(), usize::MAX);
+        assert_eq!(elements.item(7).unwrap().id(), 7);
+        assert!(elements.item(usize::MAX).is_none());
     }
 
     #[test]

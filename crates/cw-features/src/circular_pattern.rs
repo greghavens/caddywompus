@@ -74,7 +74,7 @@ use crate::extent::{PlaneId, ValueInput};
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::loft::{ConstructionPointId, SketchCurveId};
 use crate::parameter::ModelParameter;
-use crate::pattern_elements::{PatternElement, PatternElements};
+use crate::pattern_elements::PatternElements;
 use crate::sweep::ConstructionAxisId;
 
 /// The default total angle the request builder uses while `totalAngle` is unset:
@@ -721,18 +721,16 @@ impl<'a> CircularPatternFeature<'a> {
 
     /// `patternElements -> PatternElements` (§9.3, M-Z §4.6): the settled element
     /// list — zero-based ids, the first element identity, the suppression flag from
-    /// `suppressedElementsIds`.
+    /// `suppressedElementsIds`. The view is lazy (finding 5): a saturated huge
+    /// quantity enumerates without allocating.
     #[must_use]
     pub fn pattern_elements(&self) -> Option<PatternElements> {
         let state = self.state()?;
-        let mut elements = Vec::new();
-        let count = state.quantity.max(0) as usize;
-        for id in 0..count as u64 {
-            let mut element = PatternElement::new(id, self.feature, String::new());
-            element.set_is_suppressed(state.suppressed_element_ids.contains(&id));
-            elements.push(element);
-        }
-        Some(PatternElements::new(elements))
+        Some(PatternElements::span(
+            self.feature,
+            state.quantity.max(0) as u64,
+            state.suppressed_element_ids.clone(),
+        ))
     }
 
     /// `resultFeatures -> ObjectCollection` (§9.3, M-Z §22 item 4): **null when
@@ -915,7 +913,15 @@ fn create_circular_pattern(
     // The request builder's settled values: a still-unset member falls back to the
     // builder defaults — count 3, angle 2π (the double at 0x180a_04730).
     let quantity = match &input.quantity {
-        Some(ValueInput::Real(v)) => *v as i64,
+        Some(ValueInput::Real(v)) => {
+            // The conversion check (finding 5): the settled integer conversion —
+            // an out-of-range real saturates (the modelled reading of the native
+            // integer cast; the exact rounding is the CF-82 open item). The
+            // saturated extremes stay safe: the compute count check rejects the
+            // negative form, and the element reads are lazy (`pattern_elements`)
+            // or fallible (`compute_circular_pattern`).
+            *v as i64
+        }
         Some(ValueInput::Expression(_)) => {
             // A set value is evaluated as an integer parameter (parametric) or
             // straight to an integer (direct, `UnitsManagerUtils::evaluateValueToInt`);
@@ -1042,20 +1048,27 @@ pub fn compute_circular_pattern(
     }
 
     // The shared pattern compute: the angle formula (§9.2) — element i rotates by
-    // i × A/N for exactly +2π or −2π, otherwise i × A/(N−1), for N ≥ 2.
+    // i × A/N for exactly +2π or −2π, otherwise i × A/(N−1), for N ≥ 2. The
+    // allocation is fallible (finding 5): a saturated huge count must not
+    // terminate the process — the reservation fails and the compute ends with
+    // the code-1 exception mapping (a native bad_alloc is "any other C++
+    // exception") instead of allocating.
     let element_angles = if count >= 2 {
         let full_turn = angle == 2.0 * std::f64::consts::PI || angle == -2.0 * std::f64::consts::PI;
         let n = count as f64;
-        (0..count)
-            .map(|i| {
-                let i = i as f64;
-                if full_turn {
-                    i * angle / n
-                } else {
-                    i * angle / (n - 1.0)
-                }
-            })
-            .collect()
+        let mut angles: Vec<f64> = Vec::new();
+        angles.try_reserve_exact(count as usize).map_err(|_| {
+            FeatureError::Unexpected("the circular-pattern element allocation failed")
+        })?;
+        for i in 0..count {
+            let i = i as f64;
+            angles.push(if full_turn {
+                i * angle / n
+            } else {
+                i * angle / (n - 1.0)
+            });
+        }
+        angles
     } else {
         // Count 0 and 1 are not rejected (§9.2): what the kernel then produces is
         // UNCERTAIN — the model produces no element angles.
@@ -1430,6 +1443,32 @@ mod tests {
         assert!(!elements.item(1).unwrap().is_suppressed());
         assert!(elements.by_id(2).unwrap().is_suppressed());
         assert_eq!(elements.by_id(2).unwrap().parent_feature(), id);
+    }
+
+    #[test]
+    fn a_saturated_quantity_stays_readable_and_the_compute_is_fallible() {
+        // Finding 5: the creation cast saturates at i64::MAX. The element view
+        // is lazy, so the saturated count enumerates without allocating, and
+        // the compute allocation is fallible — the reservation fails and the
+        // compute ends with the code-1 exception mapping (a native bad_alloc is
+        // "any other C++ exception") instead of allocating.
+        let mut comp = Component::new();
+        let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
+        input.set_quantity(ValueInput::Real(1e300)).unwrap();
+        let id = add_circular_pattern(&mut comp, &input).unwrap();
+        assert_eq!(
+            comp.circular_pattern_state(id).unwrap().quantity(),
+            i64::MAX
+        );
+        let feature = CircularPatternFeatures::new(&comp).item(0).unwrap();
+        let elements = feature.pattern_elements().unwrap();
+        assert_eq!(elements.count(), i64::MAX as usize);
+        assert!(!elements.item(5).unwrap().is_identity_transform());
+        assert!(elements.item(elements.count()).is_none());
+        // The compute reservation fails on the saturated count.
+        let err = compute_circular_pattern(&comp, id, 300).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::UnexpectedError);
+        assert!(matches!(err, FeatureError::Unexpected(_)));
     }
 
     #[test]
