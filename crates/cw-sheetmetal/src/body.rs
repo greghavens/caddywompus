@@ -87,7 +87,7 @@ impl P2 {
     fn angle(self) -> f64 {
         self.y.atan2(self.x)
     }
-    fn polar(angle: f64) -> Self {
+    pub(crate) fn polar(angle: f64) -> Self {
         Self::new(angle.cos(), angle.sin())
     }
 }
@@ -418,7 +418,7 @@ impl Zone {
         [q.x, q.y, wl]
     }
     /// The rigid map from the end side's flat frame into the start side's frame.
-    fn crossing(&self, thickness: f64) -> Frame {
+    pub(crate) fn crossing(&self, thickness: f64) -> Frame {
         if !self.is_bent() {
             return Frame::IDENTITY;
         }
