@@ -58,25 +58,25 @@
 //! check's identifier to the compute status in this order
 //! ([`CornerData::validate_all`] returns them all); `add` and the feature edits raise
 //! the first. A value that is not finite fails its own check:
-//! 1. an empty edge reference → CORNER_INVALID_EDGE_SELECTION;
+//! 1. an empty edge reference → CORNER_EDGE_MISSING;
 //! 2. Overlap alignment with the overlap fraction `< 0.0 || > 1.0` →
-//!    CORNER_INVALID_OVERLAP;
-//! 3. gap `< 1e-5` cm → CORNER_INVALID_MITER_GAP (both alignments; the
+//!    CORNER_OVERLAP_OUT_OF_RANGE;
+//! 3. gap `< 1e-5` cm → CORNER_GAP_TOO_SMALL (both alignments; the
 //!    check is unconditional on the resolved gap — the rule-default
 //!    flag is consumed at resolve time, when the rule's gap is filled in, so a
 //!    built record always carries a value);
-//! 4. closure type not TwoBend/ThreeBend → CORNER_INVALID_BEND_TYPE (steps
+//! 4. closure type not TwoBend/ThreeBend → CORNER_KIND_UNRESOLVED (steps
 //!    4–6 run only once the compute context is set, which it always is when
 //!    validation runs in the pipeline, so the model runs them unconditionally);
 //! 5. TwoBend: Square shape with a placement that is neither Intersection nor
-//!    Vertex (i.e. Tangent) → CORNER_INVALID_TWO_BEND_RELIEF_PLACEMENT; Round
-//!    or Square with size `< 1e-5` → CORNER_INVALID_TWO_BEND_RELIEF_SIZE;
+//!    Vertex (i.e. Tangent) → CORNER_SQUARE_RELIEF_TANGENT; Round
+//!    or Square with size `< 1e-5` → CORNER_TWO_BEND_RELIEF_TOO_SMALL;
 //! 6. ThreeBend: RoundWithRadius with radius `< 1e-5` →
-//!    CORNER_INVALID_THREE_BEND_RELIEF_RADIUS.
+//!    CORNER_THREE_BEND_RELIEF_TOO_SMALL.
 //!
 //! The identifiers are compute status IDs (reported the same way as the flange
 //! compute failures), so they surface with code 3 — the pattern the §6.11
-//! measurement established for `SM_COMPUTE_FLANGE_PROFILE` and the committed
+//! measurement established for `FLANGE_PROFILE_REJECTED` and the committed
 //! flanges model uses (`SheetMetalError::BadApi(identifier)`).
 //!
 //! The override getters (§10.2/§10.3)
@@ -368,21 +368,21 @@ impl CornerData {
         let mut failures = Vec::new();
         // Step 1: an empty edge reference.
         if self.dominant_edge.is_none() || self.submissive_edge.is_none() {
-            failures.push(failure::CORNER_INVALID_EDGE_SELECTION);
+            failures.push(failure::CORNER_EDGE_MISSING);
         }
         // Step 2: the overlap fraction, checked only for Overlap alignment: outside
         // [0, 1] or not finite.
         if self.alignment == CornerClosureAlignmentTypes::Overlap
             && !(0.0..=1.0).contains(&self.overlap)
         {
-            failures.push(failure::CORNER_INVALID_OVERLAP);
+            failures.push(failure::CORNER_OVERLAP_OUT_OF_RANGE);
         }
         // Step 3: the gap floor — both alignments, on the resolved gap (the rule's gap
         // when the rule-default flag is set).
         if let Some(gap) = self.miter_gap
             && !(gap >= MIN_GAP && gap.is_finite())
         {
-            failures.push(failure::CORNER_INVALID_MITER_GAP);
+            failures.push(failure::CORNER_GAP_TOO_SMALL);
         }
         // Steps 4–6: the closure kind and the per-kind relief checks.
         match self.closure_type {
@@ -393,7 +393,7 @@ impl CornerData {
                     && self.two_bend_placement != TWO_BEND_PLACEMENT_INTERSECTION
                     && self.two_bend_placement != TWO_BEND_PLACEMENT_VERTEX
                 {
-                    failures.push(failure::CORNER_INVALID_TWO_BEND_RELIEF_PLACEMENT);
+                    failures.push(failure::CORNER_SQUARE_RELIEF_TANGENT);
                 }
                 // Step 5: Round or Square with the size below the floor or not finite.
                 if matches!(
@@ -401,7 +401,7 @@ impl CornerData {
                     TwoBendReliefShapes::Round | TwoBendReliefShapes::Square
                 ) && !(self.two_bend_size >= MIN_RELIEF_SIZE && self.two_bend_size.is_finite())
                 {
-                    failures.push(failure::CORNER_INVALID_TWO_BEND_RELIEF_SIZE);
+                    failures.push(failure::CORNER_TWO_BEND_RELIEF_TOO_SMALL);
                 }
             }
             CornerClosureTypes::ThreeBend => {
@@ -410,13 +410,13 @@ impl CornerData {
                     && !(self.three_bend_radius >= MIN_RELIEF_RADIUS
                         && self.three_bend_radius.is_finite())
                 {
-                    failures.push(failure::CORNER_INVALID_THREE_BEND_RELIEF_RADIUS);
+                    failures.push(failure::CORNER_THREE_BEND_RELIEF_TOO_SMALL);
                 }
             }
             // Step 4: the kind is not two-bend and not three-bend (§10.3: a
             // classification result of 0 writes Undefined and raises the
             // bend-type failure).
-            CornerClosureTypes::Undefined => failures.push(failure::CORNER_INVALID_BEND_TYPE),
+            CornerClosureTypes::Undefined => failures.push(failure::CORNER_KIND_UNRESOLVED),
         }
         failures
     }
@@ -612,7 +612,7 @@ impl CornerClosureFeatureInput {
     /// alignment becomes Overlap and the value and flip are stored (the
     /// setter writes them unconditionally — no state check at this
     /// layer). The fraction is **not** range-checked here: out of range fails
-    /// at compute (CORNER_INVALID_OVERLAP, §10.4 step 2).
+    /// at compute (CORNER_OVERLAP_OUT_OF_RANGE, §10.4 step 2).
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with `INVALID_OVERLAP_ARG_MSG` (code 3)
@@ -834,8 +834,8 @@ struct CornerShared {
 /// Changing an edge reworks the closure kind from the edge geometry (U-71,
 /// the corner classification maps the two/three-bend results to
 /// the kinds and 0 otherwise; a kind mismatch with the stored record raises
-/// CORNER_BEND_TYPE_CHANGED before the write, and a 0 result writes Undefined
-/// and raises CORNER_INVALID_BEND_TYPE). The classification is geometric and
+/// CORNER_KIND_CHANGED before the write, and a 0 result writes Undefined
+/// and raises CORNER_KIND_UNRESOLVED). The classification is geometric and
 /// unmodeled (UNCERTAIN SM-37) — the standalone setters leave the stored kind
 /// untouched.
 #[derive(Clone, Debug)]
@@ -1469,7 +1469,7 @@ mod tests {
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "CORNER_INVALID_BEND_TYPE");
+        assert_eq!(err.message(), "CORNER_KIND_UNRESOLVED");
         // Step 2: Overlap with an out-of-range fraction.
         let mut input = two_bend_input();
         assert!(
@@ -1479,7 +1479,7 @@ mod tests {
         );
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), "CORNER_INVALID_OVERLAP");
+        assert_eq!(err.message(), "CORNER_OVERLAP_OUT_OF_RANGE");
         // In range (both ends included): passes.
         let mut input = two_bend_input();
         assert!(
@@ -1494,7 +1494,7 @@ mod tests {
         assert!(input.set_gap(Some(real(1e-6))).unwrap());
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), "CORNER_INVALID_MITER_GAP");
+        assert_eq!(err.message(), "CORNER_GAP_TOO_SMALL");
         let input = two_bend_input();
         let mut features = CornerClosureFeatures::new();
         assert!(features.add(input).is_ok());
@@ -1508,7 +1508,7 @@ mod tests {
         assert!(input.set_gap(Some(real(0.0))).unwrap());
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), "CORNER_INVALID_MITER_GAP");
+        assert_eq!(err.message(), "CORNER_GAP_TOO_SMALL");
         // Step 5: TwoBend Square with Tangent placement.
         let mut input = two_bend_input();
         assert!(input.two_bend_override.set_override(
@@ -1518,7 +1518,7 @@ mod tests {
         ));
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), "CORNER_INVALID_TWO_BEND_RELIEF_PLACEMENT");
+        assert_eq!(err.message(), "CORNER_SQUARE_RELIEF_TANGENT");
         // Step 5: Round with the size below the floor.
         let mut input = two_bend_input();
         assert!(input.two_bend_override.set_override(
@@ -1528,7 +1528,7 @@ mod tests {
         ));
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), "CORNER_INVALID_TWO_BEND_RELIEF_SIZE");
+        assert_eq!(err.message(), "CORNER_TWO_BEND_RELIEF_TOO_SMALL");
         // Step 6: ThreeBend RoundWithRadius with the radius below the floor.
         let mut input = three_bend_input();
         assert!(
@@ -1538,7 +1538,7 @@ mod tests {
         );
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), "CORNER_INVALID_THREE_BEND_RELIEF_RADIUS");
+        assert_eq!(err.message(), "CORNER_THREE_BEND_RELIEF_TOO_SMALL");
     }
 
     #[test]
@@ -1700,14 +1700,14 @@ mod tests {
         assert_eq!(
             data.validate_all(),
             vec![
-                failure::CORNER_INVALID_MITER_GAP,
-                failure::CORNER_INVALID_TWO_BEND_RELIEF_PLACEMENT,
-                failure::CORNER_INVALID_TWO_BEND_RELIEF_SIZE,
+                failure::CORNER_GAP_TOO_SMALL,
+                failure::CORNER_SQUARE_RELIEF_TANGENT,
+                failure::CORNER_TWO_BEND_RELIEF_TOO_SMALL,
             ]
         );
         assert_eq!(
             data.validate().unwrap_err().message(),
-            failure::CORNER_INVALID_MITER_GAP
+            failure::CORNER_GAP_TOO_SMALL
         );
         // Every check at once on an empty record of Undefined kind with a bad overlap.
         let mut data = CornerData::new();
@@ -1716,9 +1716,9 @@ mod tests {
         assert_eq!(
             data.validate_all(),
             vec![
-                failure::CORNER_INVALID_EDGE_SELECTION,
-                failure::CORNER_INVALID_OVERLAP,
-                failure::CORNER_INVALID_BEND_TYPE,
+                failure::CORNER_EDGE_MISSING,
+                failure::CORNER_OVERLAP_OUT_OF_RANGE,
+                failure::CORNER_KIND_UNRESOLVED,
             ]
         );
     }
@@ -1735,7 +1735,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             features.add(input).unwrap_err().message(),
-            failure::CORNER_INVALID_OVERLAP
+            failure::CORNER_OVERLAP_OUT_OF_RANGE
         );
         for (gap, ok) in [("0.5 mm", true), ("1e-7 cm", false), ("3 deg", false)] {
             let mut input = two_bend_input();
@@ -1749,7 +1749,7 @@ mod tests {
                 }
                 Err(err) => {
                     assert!(!ok, "{gap}");
-                    assert_eq!(err.message(), failure::CORNER_INVALID_MITER_GAP);
+                    assert_eq!(err.message(), failure::CORNER_GAP_TOO_SMALL);
                 }
             }
         }
@@ -1797,7 +1797,7 @@ mod tests {
         assert_eq!(feature.gap(), None);
         feature.timeline_object().roll_to(true);
         let err = feature.set_gap(Some(real(0.0))).unwrap_err();
-        assert_eq!(err.message(), failure::CORNER_INVALID_MITER_GAP);
+        assert_eq!(err.message(), failure::CORNER_GAP_TOO_SMALL);
         assert_eq!(feature.gap(), None);
         assert!(feature.set_gap(Some(real(0.1))).unwrap());
         // The edit is seen through the collection's handle.
@@ -1812,10 +1812,7 @@ mod tests {
                 )
             })
             .unwrap_err();
-        assert_eq!(
-            err.message(),
-            failure::CORNER_INVALID_TWO_BEND_RELIEF_PLACEMENT
-        );
+        assert_eq!(err.message(), failure::CORNER_SQUARE_RELIEF_TANGENT);
         assert!(!feature.two_bend_corner_override().unwrap().is_overridden());
     }
 
