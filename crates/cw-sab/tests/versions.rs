@@ -447,3 +447,33 @@ fn magics_without_a_digit_detect_their_integer_format() {
         ErrorKind::BadHeader("data ends inside the header")
     );
 }
+
+#[test]
+fn resolutions_other_than_the_kernels_warn() {
+    let h = Header::fusion("ASM 227.3.1.65535 NT", "", 1, false).unwrap();
+    assert!(!h.tolerance_mismatch());
+    // Exactly the limit away does not warn; more does, for either resolution.
+    let limit = cw_sab::header::TOLERANCE_MISMATCH_LIMIT;
+    for (resabs, resnor, warns) in [
+        (h.resabs + 1e-12, h.resnor, false),
+        (h.resabs + 2e-11, h.resnor, true),
+        (h.resabs, h.resnor - 2e-11, true),
+        (h.resabs, h.resnor + limit / 2.0, false),
+    ] {
+        let other = Header {
+            resabs,
+            resnor,
+            ..h
+        };
+        assert_eq!(other.tolerance_mismatch(), warns, "{resabs:e} {resnor:e}");
+    }
+    assert_eq!(cw_sab::header::TOLERANCE_MISMATCH_CODE, 65014);
+    // Without the block there is nothing to compare.
+    let old = Header {
+        version: 199,
+        flags: 0,
+        ..h
+    };
+    assert!(!old.has_block());
+    assert!(!Header { resabs: 1.0, ..old }.tolerance_mismatch());
+}
