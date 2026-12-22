@@ -30,7 +30,7 @@ reaches the epilogue unchanged and is reported via the status object
 with the VCS solving-failed error code (native symbols
 and source lines: registry §11). What a non-empty
 constraint set does to the solved subset at the VCS level is still
-unverified (the reference's set walk: registry §11).
+unverified (the reference's set handling: registry §11).
 **Modelled (verified transition shapes):** the single-constraint path enters
 `(1,0,0)`; a failure passes the abort boundary — status re-set `(1,0,0)`,
 transaction aborted, sketch graph cleared (modelled as: all derived
@@ -134,7 +134,8 @@ classes.
 review):** both replays are verified —
 the min-movement replay reads the constraint handles,
 excluded bodies, the additional-option slot, the redundancy-check flag, the
-disturbance tolerance and the restore flag (default on); the call destination is
+disturbance tolerance and the restore flag (restore-on is the convenience wrapper's
+default); the call destination is
 internal (argument shape and ABI position: registry §11). The equal-cons replay reads the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
 flag, the disturbance tolerance and the restore field (native replay names and slot offsets:
@@ -163,7 +164,7 @@ moved less than the tolerance only while the result still satisfies the active
 constraint set (otherwise the Newton pose is kept); with restore on, a failed
 solve rolls every body back to its pre-solve pose; changes are reported from
 the committed pose.
-The slot always returns true (status-check mechanics: registry §11). The equal-constraint
+The replay always returns true (status-check mechanics: registry §11). The equal-constraint
 convenience wrapper (`minMovementSolveForEqualCons`) delegates to the same
 replay shape with restore on — that forced restore (and the 0.0002 tolerance
 the assembly-side wrapper passes) is the wrapper's default, NOT a verified

@@ -125,7 +125,7 @@ fn pin_abort_resets_phase_and_keeps_system() {
 /// VCS solving-failed error code (native symbols and source lines: registry
 /// §11). Modelled: a valid
 /// set produces the same outcome as the empty set — the VCS-level subset effect
-/// is unverified (the reference's set walk: registry §11) — and an unknown handle fails the entry closed before
+/// is unverified (the reference's set handling: registry §11) — and an unknown handle fails the entry closed before
 /// the solve (the crate's handle-validation convention).
 #[test]
 #[ignore = "U-SOL-1: multi-cons set effect unverified"]
@@ -342,8 +342,8 @@ fn pin_error_code_mapping() {
 }
 
 /// U-SOL-4: the min-movement replay returns true unconditionally (status-check
-/// mechanics: registry §11), restores the pre-solve poses on failure, and the equal-constraint variant
-/// delegates with restore on. Checked 2026-12-21 (refined on review): the
+/// mechanics: registry §11), restores the pre-solve poses on failure, and the equal-constraint
+/// convenience wrapper delegates with restore on as its default. Checked 2026-12-21 (refined on review): the
 /// replay shapes are verified — the first replay reads its six inputs
 /// (the slot call's argument shape — registry §11); the equal-cons replay uses the transcript's recorded
 /// restore value (it does not

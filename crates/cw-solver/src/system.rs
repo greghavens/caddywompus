@@ -4,8 +4,8 @@
 //!
 //! The solver is a Newton iteration over the DOF variables with a numerically differentiated
 //! Jacobian (central differences). VCS-internal convergence details are U-SOL-2; the replay
-//! functions pin the observable call shape (`minMovementSolve` returns true unconditionally,
-//! disturbance tolerance 0.0002, restore on — see `UNCERTAIN.md`).
+//! functions pin the observable call shape (`minMovementSolve` returns true unconditionally);
+//! the assembly-side wrapper passes disturbance tolerance 0.0002 and restore on — see `UNCERTAIN.md`).
 
 use std::collections::HashMap;
 
@@ -693,9 +693,9 @@ impl VcssSystem {
         )
     }
 
-    /// `minMovementSolveForEqualCons`: the equal-constraint variant — same replay shape, the
-    /// difference is which constraint set the redundancy check covers (UNCERTAIN U-SOL-4:
-    /// internal). The verified assembly-side wrapper passes restore on; the pinned
+    /// `minMovementSolveForEqualCons`: the equal-constraint variant — same replay shape;
+    /// which constraint set the redundancy check covers for this variant is unresolved
+    /// (UNCERTAIN U-SOL-4). The verified assembly-side wrapper passes restore on; the pinned
     /// signature keeps that default.
     pub fn min_movement_solve_for_equal_cons(&mut self, disturbance_tolerance: f64) -> bool {
         self.min_movement_solve_for_equal_cons_with(
