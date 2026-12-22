@@ -464,6 +464,9 @@ mod tests {
             .modify(&[(1, ParamEdit::Expression("a + 1".into()))])
             .unwrap_err();
         // A cyclic reference is code 3 like every other parameter failure.
-        assert_eq!(request_error(&e).code(), crate::error::ErrorCode::BadApiCall);
+        assert_eq!(
+            request_error(&e).code(),
+            crate::error::ErrorCode::BadApiCall
+        );
     }
 }
