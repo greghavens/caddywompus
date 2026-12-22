@@ -8,7 +8,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use crate::curve::NurbsCurve;
 use crate::error::{NurbsError, invalid};
 use crate::point::ControlPoint;
-use crate::policy::{CONIC_KNOTS_NORMALISED, polyline_knot};
+use crate::policy::CONIC_KNOTS_NORMALISED;
 
 /// A degree-1 curve from `start` to `end` over `[0, 1]` (knots `[0, 0, 1, 1]`), which matches
 /// the line-segment parameterisation.
@@ -31,8 +31,10 @@ pub fn line_segment<P: ControlPoint>(start: P, end: P) -> Result<NurbsCurve<P>, 
     ))
 }
 
-/// A degree-1 curve through `points`, parameterised by vertex index (see
-/// [`polyline_knot`]).
+/// A degree-1 curve through `points`, parameterised by accumulated chord length: the knots
+/// are `[0, 0, c₁, c₁ + c₂, …, T, T]` with `cᵢ = ‖Pᵢ − Pᵢ₋₁‖` and total chord `T`, both
+/// ends doubled. Fusion's polyline conversion keeps the polyline's chord-length
+/// parameterisation; for unit chords this coincides with the vertex index.
 ///
 /// # Errors
 /// `invalid argument points` for fewer than 2 points or a non-finite coordinate.
@@ -41,12 +43,19 @@ pub fn polyline<P: ControlPoint>(points: &[P]) -> Result<NurbsCurve<P>, NurbsErr
         return invalid("points");
     }
     let n = points.len();
+    // Fusion builds the polyline's own knot vector as the cumulative chord length and the
+    // degree-1 conversion reproduces it with both ends doubled: [0, 0, cumulative, T].
     let mut knots = Vec::with_capacity(n + 2);
-    knots.push(polyline_knot(0));
-    for i in 0..n {
-        knots.push(polyline_knot(i));
+    knots.push(0.0);
+    knots.push(0.0);
+    let mut total = 0.0;
+    for i in 1..n - 1 {
+        total += points[i].distance_to(points[i - 1]);
+        knots.push(total);
     }
-    knots.push(polyline_knot(n - 1));
+    total += points[n - 1].distance_to(points[n - 2]);
+    knots.push(total);
+    knots.push(total);
     Ok(NurbsCurve::from_parts(
         1,
         points.to_vec(),

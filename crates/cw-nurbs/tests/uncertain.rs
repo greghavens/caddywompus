@@ -334,11 +334,15 @@ fn conic_conversion_layout() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn polyline_conversion_uses_vertex_index() {
-    // Fusion: Polyline2D with 3 points .asNurbsCurve knots (here [0, 0, 1, 2, 2]).
+fn polyline_conversion_uses_chord_length_knots() {
+    // Fusion: Polyline2D::asNurbsCurve returns a geometrically identical curve whose knots
+    // are the accumulated chord lengths with both ends doubled. Unit chords (1 and 1 here)
+    // coincide with the vertex index: [0, 0, 1, 2, 2].
     let c = convert::polyline(&[p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0, 1.0)]).unwrap();
     assert_eq!(c.knots(), &[0.0, 0.0, 1.0, 2.0, 2.0]);
+    // Non-unit chords (3 then 4): accumulated 3, total 7 — vertex index would say [0, 0, 1, 2, 2].
+    let c = convert::polyline(&[p2(0.0, 0.0), p2(3.0, 0.0), p2(3.0, 4.0)]).unwrap();
+    assert_eq!(c.knots(), &[0.0, 0.0, 3.0, 7.0, 7.0]);
 }
 
 #[test]

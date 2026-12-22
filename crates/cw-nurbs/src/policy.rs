@@ -233,11 +233,3 @@ pub const RATIONAL_MEANS_HAS_WEIGHTS: bool = true;
 /// not confirmed. This crate builds the standard rational quadratic form: one segment per
 /// started quarter turn, interior knots of multiplicity 2, middle weights `cos(Δθ / 2)`.
 pub const CONIC_KNOTS_NORMALISED: bool = true;
-
-/// Knot values of a polyline converted to a degree-1 curve: the vertex index (`0, 1, ...,
-/// n − 1`), matching the expected polyline parameterisation, with both ends doubled.
-#[inline]
-#[must_use]
-pub fn polyline_knot(index: usize) -> f64 {
-    index as f64
-}

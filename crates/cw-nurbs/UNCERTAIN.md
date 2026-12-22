@@ -93,8 +93,24 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     quarter turn, interior knots of multiplicity 2 over `[0, 1]`, and middle weights
     `cos(Δθ / 2)`. Where: `CONIC_KNOTS_NORMALISED`, `convert::elliptical_arc`. Test:
     `conic_conversion_layout`.
-17. **Polylines** convert to degree-1 curves parameterised by vertex index. Where:
-    `polyline_knot`. Test: `polyline_conversion_uses_vertex_index`.
+17. **Polylines** convert to degree-1 curves parameterised by accumulated chord length: the
+    knots are `[0, 0, c₁, c₁ + c₂, …, T, T]` with `cᵢ = ‖Pᵢ − Pᵢ₋₁‖` and total chord `T` —
+    `N + 2` knots for `N` points, both ends doubled. Fusion's `asNurbsCurve` returns a curve
+    geometrically identical to the polyline; an ordinary (non-periodic-marked) polyline's
+    degree-1 conversion always produces this clamped form. Where: `convert::polyline`. Test:
+    `polyline_conversion_uses_chord_length_knots`.
+    **Checked (2026-12-21, decompiled):** Fusion's public polyline→NURBS constructor (degree,
+    polyline, periodicity flag) builds the knot vector inline from the polyline's own knot
+    vector — the cumulative chord length the polyline computes for itself: the first and last
+    `degree + 1` knots duplicate `0` and the total chord `T`, and the interior knots are
+    sliding averages of `degree` consecutive accumulated-chord knots (Greville abscissae), so
+    at degree 1 this reduces to pure chord-length parameterisation, not the vertex index. The
+    2D and 3D public constructors share one implementation — the 2D polyline stores its
+    points internally as 3D points with `z = 0` — and the API wrapper passes the polyline's
+    own degree and periodicity flag. A periodic (closed) polyline takes a different branch
+    producing `N` knots plus an internal periodicity flag; this crate does not model that
+    branch (`polyline` always yields the clamped degree-1 curve). The previous vertex-index
+    rule agreed with the true output only for unit-length chords; code and pin updated.
 
 ## Projection
 
