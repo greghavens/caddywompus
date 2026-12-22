@@ -16,6 +16,7 @@ pub mod error;
 pub mod events;
 pub mod health;
 pub mod journal;
+pub mod matrix;
 pub(crate) mod params;
 pub mod preferences;
 pub mod recompute;
