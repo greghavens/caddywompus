@@ -15,7 +15,7 @@
 //! ```
 //! use cw_sab::{Header, SabFile, Token, Writer};
 //!
-//! let header = Header::fusion("ASM 227.3.1.65535 NT", "", 1, false);
+//! let header = Header::fusion("ASM 227.3.1.65535 NT", "", 1, false).unwrap();
 //! let mut w = Writer::for_header(&header).unwrap();
 //! w.record(
 //!     [&b"asmheader"[..]],
@@ -23,7 +23,7 @@
 //! )
 //! .unwrap();
 //! w.record([&b"body"[..]], [Token::Pointer(-1), Token::Int(-1)]).unwrap();
-//! w.end_marker(header.magic).unwrap();
+//! w.end_marker(header.marker_word()).unwrap();
 //! let bytes = w.into_inner();
 //!
 //! let file = SabFile::parse(&bytes).unwrap();
