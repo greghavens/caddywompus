@@ -7,6 +7,12 @@
 //! direct design, or inside a base or form feature, it is made once from its inputs and
 //! keeps the resulting geometry with no timeline entry.
 
+pub mod entity;
 pub mod geometry;
 
+pub use entity::{
+    ConstructionEntity, ConstructionKey, ConstructionKind, EdgeRef, FaceRef, OriginItem,
+    PathDistanceType, PathMember, ProfileRef, SketchCurveRef, SketchPointRef, SketchRef,
+    SnapPointType, UcsKey, VertexRef,
+};
 pub use geometry::{AxisLine, CurveGeometry, PlaneFrame, SurfaceGeometry, SurfaceKind};
