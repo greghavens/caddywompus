@@ -260,6 +260,7 @@ impl Default for AutoDimensionPreferences {
             is_auto_scale_views_enabled: true,
             view_fit_type: ViewFitTypes::ScaleDown,
             is_auto_nest_views_enabled: true,
+            is_auto_break_enabled: false,
         }
     }
 }
