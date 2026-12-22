@@ -238,7 +238,7 @@ and each has a test in `tests/uncertain.rs` marked
     RESOLVED WITH DIVERGENCE (corrects the earlier RESOLVED annotation, which had the gate
     backwards): the additive unit path unit-evaluates both operands and requires both to be
     numbers; when exactly one side is unitless, the unitless side adopts the dimensioned
-    sibling's unit — but the adoption entry point is predicate-gated (the predicate's
+    sibling's unit — but the adoption entry point is gated (the predicate's
     construction, the gates'
     polarity and the adoption path are recorded in the private registry). The result carries
     the unified unit — so
