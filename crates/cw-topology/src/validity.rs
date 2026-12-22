@@ -1,7 +1,6 @@
 //! The structural validity checks.
 //!
-//! [`check`] runs every check and collects all problems. The rules and their
-//! spec grounding:
+//! [`check`] runs every check and collects all problems. The rules:
 //!
 //! - **References**: every co-edge, loop and face reference must resolve
 //!   (a dangling one is `broken-coedge-structure`).
