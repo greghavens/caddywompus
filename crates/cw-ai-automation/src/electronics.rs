@@ -1,0 +1,1559 @@
+//! §8 Electronics MCP tool and resources.
+//!
+//! The tool `MCP.ElectronicsRead` reads the rows of one entity class of the open
+//! electronics document. The classes and their properties are the catalog of
+//! [`crate::electronics_catalog`]; the rows come from an [`ElectronicsBackend`], whose
+//! real implementation [`DocumentBackend`] reads a `cw-electronics` schematic, board or
+//! linked design.
+//!
+//! Input:
+//!
+//! ```text
+//! { "entity_type": "electronics.<Class>",
+//!   "object": { "fields": [...], "filters": [{"property", "op", "value"}, ...],
+//!               "pagination": {"limit", "offset"} } }
+//! ```
+//!
+//! Result, in this key order: `items` (one object per row, keyed by property name),
+//! `pagination` (`hasMore`, and `nextOffset` only when `hasMore`), `coordinate_unit`.
+//!
+//! Coordinates are held in internal units of 1/320000 mm and reported, and filtered,
+//! in the document's grid unit (the Grid row's `grid_unit_dist`).
+
+use std::collections::HashMap;
+
+use cw_electronics::board::Board;
+use cw_electronics::document::EcadDesign;
+use cw_electronics::layers::{Classes, Error as EcadFinding, Grid, Layers};
+use cw_electronics::net::SegmentOwner;
+use cw_electronics::schematic::Schematic;
+use serde_json::{Map, Value, json};
+
+use crate::electronics_catalog::{self as catalog, EntityClass, Kind, Prop};
+use crate::registry;
+
+/// The tool text command (§8.1).
+pub const TOOL_ELECTRONICS_READ: &str = "MCP.ElectronicsRead";
+/// The shared discovery resource command (§8.1).
+pub const RESOURCE_ENTITY_TYPES: &str = "MCP.ElectronicsEntityTypes";
+/// The per-class schema resource command prefix; the class name follows (§8.1).
+pub const RESOURCE_SCHEMA: &str = "MCP.ElectronicsSchema";
+/// The discovery resource URI (§8.1).
+pub const ENTITY_TYPES_URI: &str = "resource://mcp.electronics_entity_types";
+/// The MIME type both resource kinds carry (§8.1).
+pub const RESOURCE_MIME: &str = "application/json";
+/// The required `entity_type` prefix (§8.2).
+pub const ENTITY_PREFIX: &str = "electronics.";
+/// The default pagination limit (§8.2).
+pub const DEFAULT_LIMIT: i64 = 100;
+/// The limit above which the tool errors (§8.2).
+pub const LIMIT_MAX: i64 = 1000;
+/// The `unit` value of a property in the document grid unit (§8.2).
+pub const GRID_UNIT_MARKER: &str = "document_grid_unit";
+
+/// The document's grid unit (§8.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridUnit {
+    /// Microns (code 0).
+    Mic,
+    /// Millimetres (code 1).
+    Mm,
+    /// Mils (code 2).
+    Mil,
+    /// Inches (code 3).
+    Inch,
+}
+
+impl GridUnit {
+    /// The unit of a `grid_unit_dist` code; any other code is millimetres.
+    #[must_use]
+    pub const fn from_code(code: Option<i32>) -> Self {
+        match code {
+            Some(0) => Self::Mic,
+            Some(2) => Self::Mil,
+            Some(3) => Self::Inch,
+            _ => Self::Mm,
+        }
+    }
+
+    /// The wire string (§8.4).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mic => "mic",
+            Self::Mm => "mm",
+            Self::Mil => "mil",
+            Self::Inch => "inch",
+        }
+    }
+
+    /// Internal units to this unit.
+    #[must_use]
+    pub const fn from_internal(self) -> f64 {
+        match self {
+            Self::Mic => 0.003125,
+            Self::Mm => 3.125e-6,
+            Self::Mil => 1.0 / 8128.0,
+            Self::Inch => 1.0 / 8_128_000.0,
+        }
+    }
+
+    /// This unit to internal units.
+    #[must_use]
+    pub const fn to_internal(self) -> f64 {
+        match self {
+            Self::Mic => 320.0,
+            Self::Mm => 320_000.0,
+            Self::Mil => 8128.0,
+            Self::Inch => 8_128_000.0,
+        }
+    }
+}
+
+/// A filter operator (§8.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterOp {
+    /// `eq`.
+    Eq,
+    /// `lt`.
+    Lt,
+    /// `gt`.
+    Gt,
+}
+
+impl FilterOp {
+    /// Parses the operator wire string.
+    #[must_use]
+    pub fn from_wire(wire: &str) -> Option<Self> {
+        match wire {
+            "eq" => Some(Self::Eq),
+            "lt" => Some(Self::Lt),
+            "gt" => Some(Self::Gt),
+            _ => None,
+        }
+    }
+}
+
+/// One cell of a row, in internal units.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cell {
+    /// An integer.
+    Int(i64),
+    /// A number.
+    Num(f64),
+    /// A string.
+    Str(String),
+    /// A boolean.
+    Bool(bool),
+}
+
+impl Cell {
+    /// The value a property holds when the document does not set it.
+    #[must_use]
+    pub fn default_for(kind: Kind) -> Self {
+        match kind {
+            Kind::Int => Self::Int(0),
+            Kind::Num => Self::Num(0.0),
+            Kind::Str => Self::Str(String::new()),
+            Kind::Bool => Self::Bool(false),
+        }
+    }
+
+    fn as_f64(&self) -> f64 {
+        match self {
+            Self::Int(v) => *v as f64,
+            Self::Num(v) => *v,
+            Self::Bool(v) => f64::from(u8::from(*v)),
+            Self::Str(_) => 0.0,
+        }
+    }
+}
+
+/// One row: the cells the document sets, by property name. Properties left out take
+/// [`Cell::default_for`] their kind.
+pub type Row = HashMap<&'static str, Cell>;
+
+/// One validated filter, its value in internal units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Filter {
+    /// The property.
+    pub prop: &'static Prop,
+    /// The operator.
+    pub op: FilterOp,
+    /// The value to compare against.
+    pub value: Cell,
+}
+
+/// The back-end failures (§8.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackendFailure {
+    /// The query object could not be created.
+    QueryObject,
+    /// The property query could not be created.
+    PropertyQuery,
+    /// The query failed when run.
+    QueryRun,
+}
+
+/// The tool errors (§8.3), in our own words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ElectronicsError {
+    /// Wrong number of text-command parameters.
+    WrongParameterCount(usize),
+    /// The parameter is not valid JSON.
+    NotValidJson,
+    /// `entity_type` is missing.
+    MissingEntityType,
+    /// No electronics document is open.
+    NoActiveDocument,
+    /// `entity_type` lacks the `electronics.` prefix.
+    MissingPrefix,
+    /// Unknown class; carries the valid entity types.
+    UnknownEntityType(Vec<String>),
+    /// Unknown property in `fields`; carries the name and the class.
+    UnknownField(String, String),
+    /// A filter lacks `property`, `op` or `value`.
+    MalformedFilter,
+    /// Unknown property in a filter; carries the name and the filterable properties.
+    UnknownFilterProperty(String, Vec<String>),
+    /// The property is not filterable.
+    NotFilterable(String),
+    /// The operator is not `eq`, `lt` or `gt`.
+    UnknownOperator(String),
+    /// `lt`/`gt` on a property that is not an integer or a number.
+    RangeOnNonNumeric(String),
+    /// `lt`/`gt` on a property without range filtering.
+    RangeUnsupported(String),
+    /// A boolean value that is not true, false, 0 or 1.
+    BadBoolean(String),
+    /// Limit above 1000.
+    LimitTooLarge(i64),
+    /// Negative offset.
+    NegativeOffset(i64),
+    /// A back-end failure.
+    Backend(BackendFailure),
+}
+
+impl ElectronicsError {
+    /// The error text the tool returns.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::WrongParameterCount(count) => {
+                format!("ElectronicsRead takes exactly one JSON parameter, got {count}")
+            }
+            Self::NotValidJson => "parameter not valid JSON".to_owned(),
+            Self::MissingEntityType => "missing entity_type".to_owned(),
+            Self::NoActiveDocument => "no electronics document is open".to_owned(),
+            Self::MissingPrefix => format!("entity_type must start with {ENTITY_PREFIX}"),
+            Self::UnknownEntityType(types) => {
+                format!("unknown entity type; valid types: {}", types.join(", "))
+            }
+            Self::UnknownField(name, class) => {
+                format!("unknown property {name}; see resource://mcp.electronics_schema_{class}")
+            }
+            Self::MalformedFilter => "each filter needs property, op and value".to_owned(),
+            Self::UnknownFilterProperty(name, filterable) => format!(
+                "unknown property {name}; filterable properties: {}",
+                filterable.join(", ")
+            ),
+            Self::NotFilterable(name) => format!("property {name} is not filterable"),
+            Self::UnknownOperator(op) => format!("unknown operator {op}; use eq, lt or gt"),
+            Self::RangeOnNonNumeric(name) => {
+                format!("lt and gt need an integer or number property; {name} is not")
+            }
+            Self::RangeUnsupported(name) => {
+                format!("property {name} does not support lt or gt")
+            }
+            Self::BadBoolean(name) => {
+                format!("property {name} takes true, false, 0 or 1")
+            }
+            Self::LimitTooLarge(limit) => format!("limit {limit} is above {LIMIT_MAX}"),
+            Self::NegativeOffset(offset) => format!("offset {offset} is negative"),
+            Self::Backend(BackendFailure::QueryObject) => {
+                "the query object could not be created".to_owned()
+            }
+            Self::Backend(BackendFailure::PropertyQuery) => {
+                "the property query could not be created".to_owned()
+            }
+            Self::Backend(BackendFailure::QueryRun) => "the query failed when run".to_owned(),
+        }
+    }
+}
+
+/// The open electronics document as the tool reads it.
+pub trait ElectronicsBackend {
+    /// The Grid's `grid_unit_dist` code, when the document has a grid.
+    fn grid_unit_dist(&self) -> Option<i32>;
+
+    /// Every row of a class, in the document's order. A class the document does not
+    /// hold gives no rows.
+    ///
+    /// # Errors
+    /// A back-end failure.
+    fn rows(&self, class: &EntityClass) -> Result<Vec<Row>, BackendFailure>;
+}
+
+/// Every `electronics.<Class>` value, in catalog order.
+#[must_use]
+pub fn entity_types() -> Vec<String> {
+    catalog::CLASSES
+        .iter()
+        .map(|class| format!("{ENTITY_PREFIX}{}", class.name))
+        .collect()
+}
+
+type Object<'a> = Option<&'a Map<String, Value>>;
+
+/// Checks the requested fields (§8.3 step 7): only a present, non-empty array is
+/// checked; the first unknown name, in array order, is the error. An empty result
+/// means every property.
+fn parse_fields(
+    object: Object<'_>,
+    class: &'static EntityClass,
+) -> Result<Vec<&'static Prop>, ElectronicsError> {
+    let Some(entries) = object
+        .and_then(|o| o.get("fields"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut fields = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry
+            .as_str()
+            .map_or_else(|| entry.to_string(), str::to_owned);
+        let prop = class
+            .prop(&name)
+            .ok_or_else(|| ElectronicsError::UnknownField(name, class.name.to_owned()))?;
+        fields.push(prop);
+    }
+    Ok(fields)
+}
+
+/// Reads a filter value into internal units (§8.4): a document-unit integer is read
+/// as a double, scaled and truncated toward zero; a document-unit number is scaled; an
+/// integer that cannot be read as one is 0.
+fn filter_value(
+    prop: &'static Prop,
+    value: &Value,
+    unit: GridUnit,
+) -> Result<Cell, ElectronicsError> {
+    let scale = if prop.flag.grid_unit() {
+        unit.to_internal()
+    } else {
+        1.0
+    };
+    Ok(match prop.kind {
+        Kind::Bool => match value {
+            Value::Bool(flag) => Cell::Bool(*flag),
+            Value::Number(n) if n.as_i64() == Some(0) => Cell::Bool(false),
+            Value::Number(n) if n.as_i64() == Some(1) => Cell::Bool(true),
+            _ => return Err(ElectronicsError::BadBoolean(prop.name.to_owned())),
+        },
+        Kind::Int if prop.flag.grid_unit() => {
+            Cell::Int((value.as_f64().unwrap_or(0.0) * scale).trunc() as i64)
+        }
+        Kind::Int => Cell::Int(value.as_i64().unwrap_or(0)),
+        Kind::Num => Cell::Num(value.as_f64().unwrap_or(0.0) * scale),
+        Kind::Str => Cell::Str(
+            value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned),
+        ),
+    })
+}
+
+/// Checks the filters (§8.3 step 9) in array order; the first failing filter is the
+/// error. Within one filter: the three keys, the property, its filterability, the
+/// operator, the numeric type for `lt`/`gt`, range support, then the boolean value.
+fn parse_filters(
+    object: Object<'_>,
+    class: &'static EntityClass,
+    unit: GridUnit,
+) -> Result<Vec<Filter>, ElectronicsError> {
+    let Some(entries) = object
+        .and_then(|o| o.get("filters"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut filters = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let get = |key: &str| entry.as_object().and_then(|o| o.get(key));
+        let (Some(property), Some(op), Some(value)) = (get("property"), get("op"), get("value"))
+        else {
+            return Err(ElectronicsError::MalformedFilter);
+        };
+        let name = property
+            .as_str()
+            .map_or_else(|| property.to_string(), str::to_owned);
+        let prop = class.prop(&name).ok_or_else(|| {
+            ElectronicsError::UnknownFilterProperty(
+                name.clone(),
+                class
+                    .props
+                    .iter()
+                    .filter(|p| p.flag.filterable())
+                    .map(|p| p.name.to_owned())
+                    .collect(),
+            )
+        })?;
+        if !prop.flag.filterable() {
+            return Err(ElectronicsError::NotFilterable(name));
+        }
+        let op_text = op.as_str().map_or_else(|| op.to_string(), str::to_owned);
+        let op = FilterOp::from_wire(&op_text).ok_or(ElectronicsError::UnknownOperator(op_text))?;
+        if op != FilterOp::Eq {
+            if !matches!(prop.kind, Kind::Int | Kind::Num) {
+                return Err(ElectronicsError::RangeOnNonNumeric(name));
+            }
+            if !prop.flag.range() {
+                return Err(ElectronicsError::RangeUnsupported(name));
+            }
+        }
+        filters.push(Filter {
+            prop,
+            op,
+            value: filter_value(prop, value, unit)?,
+        });
+    }
+    Ok(filters)
+}
+
+/// Reads the pagination (§8.3 step 10): both values first (defaults 100 and 0); a
+/// limit below 1 becomes 1, a limit above 1000 is an error, then a negative offset is
+/// an error.
+fn parse_pagination(object: Object<'_>) -> Result<(i64, i64), ElectronicsError> {
+    let page = object
+        .and_then(|o| o.get("pagination"))
+        .and_then(Value::as_object);
+    let read = |key: &str, default: i64| {
+        page.and_then(|p| p.get(key))
+            .and_then(Value::as_i64)
+            .unwrap_or(default)
+    };
+    let limit = read("limit", DEFAULT_LIMIT).max(1);
+    let offset = read("offset", 0);
+    if limit > LIMIT_MAX {
+        return Err(ElectronicsError::LimitTooLarge(limit));
+    }
+    if offset < 0 {
+        return Err(ElectronicsError::NegativeOffset(offset));
+    }
+    Ok((limit, offset))
+}
+
+fn cell_of<'a>(row: &'a Row, prop: &Prop) -> std::borrow::Cow<'a, Cell> {
+    row.get(prop.name).map_or_else(
+        || std::borrow::Cow::Owned(Cell::default_for(prop.kind)),
+        std::borrow::Cow::Borrowed,
+    )
+}
+
+fn matches(row: &Row, filter: &Filter) -> bool {
+    let cell = cell_of(row, filter.prop);
+    match filter.op {
+        FilterOp::Eq => match (cell.as_ref(), &filter.value) {
+            (Cell::Str(a), Cell::Str(b)) => a == b,
+            (Cell::Bool(a), Cell::Bool(b)) => a == b,
+            (a, b) => a.as_f64() == b.as_f64(),
+        },
+        FilterOp::Lt => cell.as_f64() < filter.value.as_f64(),
+        FilterOp::Gt => cell.as_f64() > filter.value.as_f64(),
+    }
+}
+
+fn output(cell: &Cell, prop: &Prop, unit: GridUnit) -> Value {
+    let scale = unit.from_internal();
+    match cell {
+        Cell::Int(v) if prop.flag.grid_unit() => json!(*v as f64 * scale),
+        Cell::Int(v) => json!(v),
+        Cell::Num(v) if prop.flag.grid_unit() => json!(v * scale),
+        Cell::Num(v) => json!(v),
+        Cell::Str(v) => json!(v),
+        Cell::Bool(v) => json!(v),
+    }
+}
+
+/// One tool call: the error, if any, as `{"error": text}`.
+pub fn run_tool(input: &Value, backend: Option<&dyn ElectronicsBackend>) -> Value {
+    query_tool(input, backend).unwrap_or_else(|error| json!({"error": error.message()}))
+}
+
+/// One tool call (§8.2–§8.4), checks in the order of §8.3. `backend` is the open
+/// electronics document, `None` when there is none.
+///
+/// # Errors
+/// The first failed check.
+pub fn query_tool(
+    input: &Value,
+    backend: Option<&dyn ElectronicsBackend>,
+) -> Result<Value, ElectronicsError> {
+    let object = input.as_object();
+    let entity_type = object
+        .and_then(|o| o.get("entity_type"))
+        .and_then(Value::as_str)
+        .ok_or(ElectronicsError::MissingEntityType)?;
+    let backend = backend.ok_or(ElectronicsError::NoActiveDocument)?;
+    let name = entity_type
+        .strip_prefix(ENTITY_PREFIX)
+        .ok_or(ElectronicsError::MissingPrefix)?;
+    let class =
+        catalog::class(name).ok_or_else(|| ElectronicsError::UnknownEntityType(entity_types()))?;
+    let object = object
+        .and_then(|o| o.get("object"))
+        .and_then(Value::as_object);
+    let unit = GridUnit::from_code(backend.grid_unit_dist());
+    let fields = parse_fields(object, class)?;
+    let filters = parse_filters(object, class, unit)?;
+    let (limit, offset) = parse_pagination(object)?;
+    let rows = backend.rows(class).map_err(ElectronicsError::Backend)?;
+    let columns: Vec<&Prop> = if fields.is_empty() {
+        class.props.iter().collect()
+    } else {
+        fields
+    };
+    let items: Vec<Value> = rows
+        .iter()
+        .filter(|row| filters.iter().all(|f| matches(row, f)))
+        .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+        .take(usize::try_from(limit).unwrap_or(usize::MAX))
+        .map(|row| {
+            let mut item = Map::new();
+            for prop in &columns {
+                item.insert(
+                    prop.name.to_owned(),
+                    output(&cell_of(row, prop), prop, unit),
+                );
+            }
+            Value::Object(item)
+        })
+        .collect();
+    let returned = items.len() as i64;
+    let has_more = returned == limit;
+    let mut pagination = Map::new();
+    pagination.insert("hasMore".to_owned(), json!(has_more));
+    if has_more {
+        pagination.insert("nextOffset".to_owned(), json!(offset + returned));
+    }
+    let mut result = Map::new();
+    result.insert("items".to_owned(), Value::Array(items));
+    result.insert("pagination".to_owned(), Value::Object(pagination));
+    result.insert("coordinate_unit".to_owned(), json!(unit.as_str()));
+    Ok(Value::Object(result))
+}
+
+/// The discovery resource payload (§8.1): one `{name, description}` per class.
+#[must_use]
+pub fn entity_types_resource() -> Value {
+    let types: Vec<Value> = catalog::CLASSES
+        .iter()
+        .map(|class| {
+            json!({
+                "name": format!("{ENTITY_PREFIX}{}", class.name),
+                "description": class.description,
+            })
+        })
+        .collect();
+    json!({ "entity_types": types })
+}
+
+/// The schema resource payload of one class (§8.1).
+#[must_use]
+pub fn schema_resource(class: &EntityClass) -> Value {
+    let properties: Vec<Value> = class
+        .props
+        .iter()
+        .map(|prop| {
+            json!({
+                "name": prop.name,
+                "type": prop.kind.as_str(),
+                "unit": if prop.flag.grid_unit() { GRID_UNIT_MARKER } else { "" },
+                "description": prop.description,
+                "filterable": prop.flag.filterable(),
+                "operators": prop.flag.operators(),
+            })
+        })
+        .collect();
+    json!({
+        "entity_type": format!("{ENTITY_PREFIX}{}", class.name),
+        "properties": properties,
+        "read": {
+            "fields": "A list of property names to return; leave it out for every property.",
+            "filters": "A list of {property, op, value} objects; each property's operators list the ops it takes.",
+            "pagination": format!("limit (at most {LIMIT_MAX}) and offset."),
+            "coordinate_unit": "Properties in the document grid unit are reported and filtered in the document's active grid unit (mm, mil, inch or mic); the response names it.",
+        },
+    })
+}
+
+fn schema_command(class: &EntityClass) -> String {
+    format!("{RESOURCE_SCHEMA}{}", class.name)
+}
+
+/// The resource list (§8.1): the discovery resource, then one schema resource per
+/// class, named by [`registry::mcp_resource_names`].
+#[must_use]
+pub fn resource_list(_backend: &dyn ElectronicsBackend) -> Vec<Value> {
+    let entry = |command: &str, description: String| {
+        let (uri, name) = registry::mcp_resource_names(command);
+        json!({
+            "uri": uri,
+            "name": name,
+            "description": description,
+            "mimeType": RESOURCE_MIME,
+        })
+    };
+    let mut resources = vec![entry(
+        RESOURCE_ENTITY_TYPES,
+        "Every electronics entity type the read tool accepts.".to_owned(),
+    )];
+    for class in catalog::CLASSES {
+        resources.push(entry(
+            &schema_command(class),
+            format!("{ENTITY_PREFIX}{}: its queryable properties.", class.name),
+        ));
+    }
+    resources
+}
+
+/// The payload of one resource URI as JSON text (§8.1).
+#[must_use]
+pub fn read_resource(uri: &str, _backend: &dyn ElectronicsBackend) -> Option<String> {
+    if uri == ENTITY_TYPES_URI {
+        return Some(entity_types_resource().to_string());
+    }
+    catalog::CLASSES
+        .iter()
+        .find(|class| registry::mcp_resource_names(&schema_command(class)).0 == uri)
+        .map(|class| schema_resource(class).to_string())
+}
+
+// ------------------------------------------------------------- the document --
+
+/// The open electronics document.
+#[derive(Clone, Debug)]
+pub enum ElectronicsDocument {
+    /// A schematic.
+    Schematic(Box<Schematic>),
+    /// A board.
+    Board(Box<Board>),
+    /// A schematic and its board, kept in step.
+    Design(Box<EcadDesign>),
+}
+
+/// The back end over a `cw-electronics` document.
+#[derive(Clone, Debug)]
+pub struct DocumentBackend {
+    document: ElectronicsDocument,
+}
+
+impl DocumentBackend {
+    /// A back end over this document.
+    #[must_use]
+    pub const fn new(document: ElectronicsDocument) -> Self {
+        Self { document }
+    }
+
+    fn schematic(&self) -> Option<&Schematic> {
+        match &self.document {
+            ElectronicsDocument::Schematic(s) => Some(s),
+            ElectronicsDocument::Design(d) => Some(d.schematic()),
+            ElectronicsDocument::Board(_) => None,
+        }
+    }
+
+    fn board(&self) -> Option<&Board> {
+        match &self.document {
+            ElectronicsDocument::Board(b) => Some(b),
+            ElectronicsDocument::Design(d) => Some(d.board()),
+            ElectronicsDocument::Schematic(_) => None,
+        }
+    }
+
+    /// The layers, grid, classes and findings of the document the tool reads first:
+    /// the board of a board document, otherwise the schematic.
+    fn drawing(&self) -> (&Layers, &Grid, &Classes, &[EcadFinding]) {
+        match &self.document {
+            ElectronicsDocument::Board(b) => (b.layers(), b.grid(), b.classes(), b.errors()),
+            ElectronicsDocument::Schematic(s) => (s.layers(), s.grid(), s.classes(), s.errors()),
+            ElectronicsDocument::Design(d) => {
+                let s = d.schematic();
+                (s.layers(), s.grid(), s.classes(), s.errors())
+            }
+        }
+    }
+}
+
+fn id(value: u64) -> Cell {
+    Cell::Int(i64::try_from(value).unwrap_or(i64::MAX))
+}
+
+fn int(value: impl Into<i64>) -> Cell {
+    Cell::Int(value.into())
+}
+
+fn text(value: impl Into<String>) -> Cell {
+    Cell::Str(value.into())
+}
+
+fn row<const N: usize>(cells: [(&'static str, Cell); N]) -> Row {
+    cells.into_iter().collect()
+}
+
+fn usize_cell(value: usize) -> Cell {
+    Cell::Int(i64::try_from(value).unwrap_or(i64::MAX))
+}
+
+/// The first line of a description.
+fn headline(description: &str) -> String {
+    description.lines().next().unwrap_or_default().to_owned()
+}
+
+impl ElectronicsBackend for DocumentBackend {
+    fn grid_unit_dist(&self) -> Option<i32> {
+        Some(self.drawing().1.unitdist().value())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn rows(&self, class: &EntityClass) -> Result<Vec<Row>, BackendFailure> {
+        let (layers, grid, classes, findings) = self.drawing();
+        let sch = self.schematic();
+        let board = self.board();
+        let rows: Vec<Row> = match class.name {
+            "Grid" => vec![row([
+                ("grid_on", Cell::Bool(grid.on())),
+                (
+                    "grid_distance",
+                    Cell::Num(
+                        grid.distance()
+                            * GridUnit::from_code(Some(grid.unitdist().value())).to_internal(),
+                    ),
+                ),
+                ("grid_unit", int(grid.unit().value())),
+                ("grid_unit_dist", int(grid.unitdist().value())),
+                ("grid_dots", Cell::Bool(grid.dots())),
+                ("grid_multiple", int(grid.multiple())),
+            ])],
+            "Layer" => {
+                let used = layer_use(sch, board);
+                layers
+                    .iter()
+                    .map(|layer| {
+                        row([
+                            ("name", text(layer.name())),
+                            ("number", usize_cell(layer.number())),
+                            ("color", text(layer.color())),
+                            ("fill", int(layer.fill().value())),
+                            ("visible", Cell::Bool(layer.visible())),
+                            ("used", Cell::Bool(used.contains(&layer.number()))),
+                            ("code", text(layer.code())),
+                            ("locked", Cell::Bool(layer.locked())),
+                        ])
+                    })
+                    .collect()
+            }
+            "NetClass" => (0..classes.count())
+                .filter_map(|i| classes.item(i))
+                .map(|c| {
+                    row([
+                        ("name", text(c.name())),
+                        ("number", usize_cell(c.number())),
+                        ("width", int(c.width())),
+                        ("drill", int(c.drill())),
+                        ("clearance", int(c.clearance())),
+                    ])
+                })
+                .collect(),
+            "Error" => findings
+                .iter()
+                .map(|e| {
+                    let mut r = row([
+                        ("object_id", usize_cell(e.id)),
+                        ("description", text(e.description.clone())),
+                        ("sheet", int(e.sheet)),
+                        ("x", int(e.x)),
+                        ("y", int(e.y)),
+                        ("layer", int(e.layer)),
+                        ("code", int(e.code.parse::<i64>().unwrap_or(0))),
+                        ("module_name", text(e.module_name.clone())),
+                        ("signature", text(e.signature.clone())),
+                        ("state", int(e.state.value())),
+                        ("type", int(e.error_type.value())),
+                    ]);
+                    for (key, value) in ["s1", "s2", "s3", "s4", "s5", "s6"].iter().zip(&e.params) {
+                        r.insert(key, text(value.clone()));
+                    }
+                    r
+                })
+                .collect(),
+            "Schematic" => sch
+                .map(|s| {
+                    vec![row([
+                        ("name", text(s.name())),
+                        ("description", text(s.description())),
+                        ("headline", text(s.headline())),
+                        ("checked", Cell::Bool(s.checked())),
+                        ("xrefLabel", text(s.xref_label())),
+                        ("xrefPart", text(s.xref_part())),
+                        ("alwaysVectorFont", int(s.always_vector_font())),
+                        ("verticalText", int(s.vertical_text().value())),
+                    ])]
+                })
+                .unwrap_or_default(),
+            "Board" => board
+                .map(|b| {
+                    vec![row([
+                        ("name", text(b.name())),
+                        ("description", text(b.description())),
+                        ("headline", text(b.headline())),
+                        ("checked", Cell::Bool(b.checked())),
+                    ])]
+                })
+                .unwrap_or_default(),
+            "Element" => board
+                .map(|b| {
+                    b.elements()
+                        .iter()
+                        .map(|e| {
+                            row([
+                                ("object_id", id(e.id().value())),
+                                ("name", text(e.name())),
+                                ("value", text(e.value())),
+                                ("x", int(e.x())),
+                                ("y", int(e.y())),
+                                ("angle", Cell::Num(e.angle())),
+                                ("mirror", Cell::Bool(e.mirror())),
+                                ("spin", Cell::Bool(e.spin())),
+                                ("smashed", Cell::Bool(e.smashed())),
+                                ("populate", Cell::Bool(e.populate())),
+                                ("locked", Cell::Bool(e.locked())),
+                                ("editable", Cell::Bool(b.element_editable(e.id()))),
+                            ])
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            "Wire" => {
+                let mut rows = Vec::new();
+                if let Some(s) = sch {
+                    rows.extend(schematic_wires(s));
+                }
+                if let Some(b) = board {
+                    for w in b.wires() {
+                        let (start, end) = (w.start(), w.end());
+                        rows.push(row([
+                            ("object_id", id(w.id().value())),
+                            ("x1", int(start.x())),
+                            ("y1", int(start.y())),
+                            ("x2", int(end.x())),
+                            ("y2", int(end.y())),
+                            ("curve", Cell::Num(w.curve())),
+                            ("layer", usize_cell(w.layer())),
+                            ("width", int(w.width())),
+                            (
+                                "length",
+                                int(distance(start.x(), start.y(), end.x(), end.y())),
+                            ),
+                            ("editable", Cell::Bool(!layers.is_locked(w.layer()))),
+                            ("start_point_x", int(start.x())),
+                            ("start_point_y", int(start.y())),
+                            ("end_point_x", int(end.x())),
+                            ("end_point_y", int(end.y())),
+                        ]));
+                    }
+                }
+                rows
+            }
+            "VariantDef" => {
+                if let Some(s) = sch {
+                    let mut defs: Vec<_> = s.variant_defs(None);
+                    for m in s.modules() {
+                        defs.extend(s.variant_defs(Some(m.id())));
+                    }
+                    defs.iter()
+                        .map(|d| {
+                            row([
+                                ("object_id", id(d.id().value())),
+                                ("name", text(d.name())),
+                                ("module_object_id", id(d.owner().map_or(0, |m| m.value()))),
+                                (
+                                    "active",
+                                    Cell::Bool(d.owner().is_none() && s.variant_def_active(d.id())),
+                                ),
+                            ])
+                        })
+                        .collect()
+                } else {
+                    board
+                        .map(|b| {
+                            b.variant_defs()
+                                .iter()
+                                .map(|d| {
+                                    row([
+                                        ("object_id", id(d.id.value())),
+                                        ("name", text(d.name.clone())),
+                                        ("active", Cell::Bool(d.active)),
+                                    ])
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                }
+            }
+            _ => sch
+                .map(|s| schematic_rows(s, class.name))
+                .unwrap_or_default(),
+        };
+        Ok(rows)
+    }
+}
+
+fn distance(x1: i32, y1: i32, x2: i32, y2: i32) -> i64 {
+    let dx = f64::from(x2) - f64::from(x1);
+    let dy = f64::from(y2) - f64::from(y1);
+    dx.hypot(dy).round() as i64
+}
+
+/// The layer numbers that hold objects.
+fn layer_use(sch: Option<&Schematic>, board: Option<&Board>) -> Vec<usize> {
+    let mut used = Vec::new();
+    if let Some(b) = board {
+        used.extend(b.wires().iter().map(|w| w.layer()));
+        used.extend(b.elements().iter().map(|e| e.copper_layer()));
+    }
+    if let Some(s) = sch {
+        used.extend(s.labels().iter().map(|l| l.layer()));
+        if !s.nets().is_empty() {
+            used.push(NETS_LAYER);
+        }
+        if !s.busses().is_empty() {
+            used.push(BUSSES_LAYER);
+        }
+    }
+    used
+}
+
+/// The schematic layer net wires are drawn on.
+const NETS_LAYER: usize = 91;
+/// The schematic layer bus wires are drawn on.
+const BUSSES_LAYER: usize = 92;
+
+/// Every segment of the schematic: the nets' segments, then the busses'.
+fn segments(s: &Schematic) -> Vec<&cw_electronics::net::Segment> {
+    let mut segments = Vec::new();
+    for net in s.nets() {
+        segments.extend(s.net_segments(net.id()));
+    }
+    for bus in s.busses() {
+        segments.extend(s.bus_segments(bus.id()));
+    }
+    segments
+}
+
+fn segment_ids(segment: &cw_electronics::net::Segment) -> (u64, u64) {
+    match segment.owner() {
+        SegmentOwner::Net(n) => (n.value(), 0),
+        SegmentOwner::Bus(b) => (0, b.value()),
+    }
+}
+
+fn schematic_wires(s: &Schematic) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for segment in segments(s) {
+        let layer = match segment.owner() {
+            SegmentOwner::Net(_) => NETS_LAYER,
+            SegmentOwner::Bus(_) => BUSSES_LAYER,
+        };
+        for wire in segment.wires().iter().filter_map(|w| s.wire(*w)) {
+            let (start, end) = (wire.start(), wire.end());
+            rows.push(row([
+                ("object_id", id(wire.id().value())),
+                ("sheet_object_id", id(segment.sheet().value())),
+                ("x1", int(start.x())),
+                ("y1", int(start.y())),
+                ("x2", int(end.x())),
+                ("y2", int(end.y())),
+                ("layer", usize_cell(layer)),
+                ("parent_object_id", id(segment.id().value())),
+                ("length", int(wire.length().round() as i64)),
+                ("segment_object_id", id(segment.id().value())),
+                (
+                    "editable",
+                    Cell::Bool(!wire.locked() && !s.layers().is_locked(layer)),
+                ),
+                ("start_point_x", int(start.x())),
+                ("start_point_y", int(start.y())),
+                ("end_point_x", int(end.x())),
+                ("end_point_y", int(end.y())),
+            ]));
+        }
+    }
+    rows
+}
+
+fn sheet_cell(s: &Schematic, sheet: cw_electronics::ids::SheetId) -> Cell {
+    usize_cell(s.sheet_number(sheet).unwrap_or(0))
+}
+
+#[allow(clippy::too_many_lines)]
+fn schematic_rows(s: &Schematic, class: &str) -> Vec<Row> {
+    let part_module = |part: cw_electronics::ids::PartId| {
+        s.modules()
+            .iter()
+            .find(|m| s.module_parts(m.id()).iter().any(|p| p.id() == part))
+            .map_or(0, |m| m.id().value())
+    };
+    match class {
+        "Sheet" => s
+            .sheets()
+            .iter()
+            .map(|sheet| {
+                row([
+                    ("object_id", id(sheet.id().value())),
+                    ("name", text(sheet.name())),
+                    ("description", text(sheet.description())),
+                    ("number", sheet_cell(s, sheet.id())),
+                    ("headline", text(sheet.headline())),
+                    (
+                        "module_object_id",
+                        id(sheet.owner().map_or(0, |m| m.value())),
+                    ),
+                ])
+            })
+            .collect(),
+        "Part" => s
+            .all_parts()
+            .iter()
+            .map(|part| {
+                row([
+                    ("object_id", id(part.id().value())),
+                    ("name", text(part.name())),
+                    ("value", text(part.value())),
+                    ("module_object_id", id(part_module(part.id()))),
+                ])
+            })
+            .collect(),
+        "Instance" => s
+            .instances()
+            .iter()
+            .map(|inst| {
+                let part = s.part(inst.part());
+                row([
+                    ("object_id", id(inst.id().value())),
+                    ("part_object_id", id(inst.part().value())),
+                    ("sheet_object_id", id(inst.sheet().value())),
+                    ("name", text(s.instance_name(inst.id()).unwrap_or_default())),
+                    (
+                        "value",
+                        text(part.map(|p| p.value().to_owned()).unwrap_or_default()),
+                    ),
+                    ("sheet", sheet_cell(s, inst.sheet())),
+                    ("x", int(inst.x())),
+                    ("y", int(inst.y())),
+                    ("angle", Cell::Num(inst.angle())),
+                    ("mirror", Cell::Bool(inst.mirror())),
+                    ("smashed", Cell::Bool(inst.smashed())),
+                    (
+                        "column",
+                        text(inst.column().unwrap_or_else(|| "?".to_owned())),
+                    ),
+                    ("row", text(inst.row().unwrap_or_else(|| "?".to_owned()))),
+                ])
+            })
+            .collect(),
+        "InstancePin" => s
+            .instances()
+            .iter()
+            .flat_map(|inst| s.instance_pins(inst.id()))
+            .map(|pin| {
+                let net = s.pin_net(pin.id());
+                let position = s.pin_position(pin.id());
+                row([
+                    ("name", text(pin.name())),
+                    ("x", Cell::Num(position.map_or(0.0, |p| f64::from(p.x())))),
+                    ("y", Cell::Num(position.map_or(0.0, |p| f64::from(p.y())))),
+                    (
+                        "net",
+                        text(
+                            net.and_then(|n| s.net(n))
+                                .map(|n| n.name().to_owned())
+                                .unwrap_or_default(),
+                        ),
+                    ),
+                    ("pin_object_id", id(pin.id().value())),
+                    ("net_object_id", id(net.map_or(0, |n| n.value()))),
+                    ("instance_object_id", id(pin.instance().value())),
+                    ("pad_numbers", text(pin.pad_numbers().join(" "))),
+                    (
+                        "unconnect_marked",
+                        Cell::Bool(s.pin_is_unconnect_marked(pin.id())),
+                    ),
+                ])
+            })
+            .collect(),
+        "Net" => s
+            .nets()
+            .iter()
+            .map(|net| {
+                let sheet = s
+                    .net_segments(net.id())
+                    .first()
+                    .map_or(0, |seg| seg.sheet().value());
+                row([
+                    ("object_id", id(net.id().value())),
+                    ("sheet_object_id", id(sheet)),
+                    ("name", text(net.name())),
+                    ("column", text(s.net_column_range(net.id()))),
+                    ("row", text(s.net_column_range(net.id()))),
+                    ("net_class_number", usize_cell(net.net_class())),
+                ])
+            })
+            .collect(),
+        "Segment" => segments(s)
+            .into_iter()
+            .map(|seg| {
+                let (net, bus) = segment_ids(seg);
+                row([
+                    ("object_id", id(seg.id().value())),
+                    ("net_object_id", id(net)),
+                    ("bus_object_id", id(bus)),
+                    (
+                        "total_length",
+                        int(s.segment_total_length(seg.id()).unwrap_or(0.0).round() as i64),
+                    ),
+                ])
+            })
+            .collect(),
+        "PinRef" => segments(s)
+            .into_iter()
+            .flat_map(|seg| seg.pins().iter().map(move |pin| (seg, *pin)))
+            .filter_map(|(seg, pin)| {
+                let p = s.pin(pin)?;
+                let inst = s.instance(p.instance())?;
+                let (net, _) = segment_ids(seg);
+                Some(row([
+                    ("object_id", id(pin.value())),
+                    ("part_object_id", id(inst.part().value())),
+                    ("parent_object_id", id(seg.id().value())),
+                    ("pin_object_id", id(pin.value())),
+                    ("net_object_id", id(net)),
+                    ("segment_object_id", id(seg.id().value())),
+                    ("instance_object_id", id(inst.id().value())),
+                ]))
+            })
+            .collect(),
+        "Junction" => s
+            .junctions()
+            .iter()
+            .map(|j| {
+                let seg = s.segment(j.segment());
+                row([
+                    ("object_id", id(j.id().value())),
+                    ("sheet_object_id", id(seg.map_or(0, |g| g.sheet().value()))),
+                    ("x", Cell::Num(f64::from(j.position().x()))),
+                    ("y", Cell::Num(f64::from(j.position().y()))),
+                    ("diameter", int(j.diameter())),
+                    (
+                        "net_object_id",
+                        id(s.junction_net(j.id()).map_or(0, |n| n.value())),
+                    ),
+                    ("segment_object_id", id(j.segment().value())),
+                ])
+            })
+            .collect(),
+        "Label" => s
+            .labels()
+            .iter()
+            .map(|l| {
+                let (net, bus) = s.segment(l.segment()).map_or((0, 0), segment_ids);
+                row([
+                    ("object_id", id(l.id().value())),
+                    ("x", Cell::Num(f64::from(l.position().x()))),
+                    ("y", Cell::Num(f64::from(l.position().y()))),
+                    ("angle", Cell::Num(l.angle())),
+                    ("mirror", Cell::Bool(l.mirror())),
+                    ("layer", usize_cell(l.layer())),
+                    ("net_object_id", id(net)),
+                    ("segment_object_id", id(l.segment().value())),
+                    ("bus_object_id", id(bus)),
+                    ("xref", Cell::Bool(l.xref())),
+                ])
+            })
+            .collect(),
+        "UnconnectMark" => s
+            .unconnect_marks()
+            .iter()
+            .map(|m| {
+                let position = s.unconnect_mark_position(m.id());
+                let inst = s.pin(m.pin()).map(|p| p.instance());
+                row([
+                    ("object_id", id(m.id().value())),
+                    (
+                        "sheet_object_id",
+                        id(s.pin_sheet(m.pin()).map_or(0, |sh| sh.value())),
+                    ),
+                    ("x", Cell::Num(position.map_or(0.0, |p| f64::from(p.x())))),
+                    ("y", Cell::Num(position.map_or(0.0, |p| f64::from(p.y())))),
+                    ("pin_object_id", id(m.pin().value())),
+                    ("instance_object_id", id(inst.map_or(0, |i| i.value()))),
+                ])
+            })
+            .collect(),
+        "Bus" => s
+            .busses()
+            .iter()
+            .map(|b| {
+                let sheet = s
+                    .bus_segments(b.id())
+                    .first()
+                    .map_or(0, |g| g.sheet().value());
+                row([
+                    ("object_id", id(b.id().value())),
+                    ("sheet_object_id", id(sheet)),
+                    ("name", text(b.name())),
+                    (
+                        "definition_object_id",
+                        id(b.definition().map_or(0, |d| d.value())),
+                    ),
+                ])
+            })
+            .collect(),
+        "BusDefinition" => {
+            let mut defs = s.bus_definitions(None);
+            for m in s.modules() {
+                defs.extend(s.bus_definitions(Some(m.id())));
+            }
+            defs.iter()
+                .map(|d| {
+                    row([
+                        ("object_id", id(d.id().value())),
+                        ("module_object_id", id(d.owner().map_or(0, |m| m.value()))),
+                        ("alias", text(d.alias())),
+                        ("spec", text(d.spec())),
+                    ])
+                })
+                .collect()
+        }
+        "Module" => s
+            .modules()
+            .iter()
+            .map(|m| {
+                row([
+                    ("object_id", id(m.id().value())),
+                    ("name", text(m.name())),
+                    ("description", text(m.description())),
+                    ("dx", Cell::Num(f64::from(m.dx()))),
+                    ("dy", Cell::Num(f64::from(m.dy()))),
+                    ("headline", text(headline(m.description()))),
+                    ("prefix", text(m.prefix())),
+                ])
+            })
+            .collect(),
+        "ModuleInstance" => s
+            .module_instances()
+            .iter()
+            .map(|mi| {
+                let (x1, y1, x2, y2) = s.module_instance_area(mi.id()).unwrap_or_default();
+                let variant = mi
+                    .module_variant()
+                    .and_then(|v| s.variant_def(v))
+                    .map(|v| v.name().to_owned())
+                    .unwrap_or_default();
+                row([
+                    ("object_id", id(mi.id().value())),
+                    ("sheet_object_id", id(mi.sheet().value())),
+                    ("name", text(mi.name())),
+                    ("sheet", sheet_cell(s, mi.sheet())),
+                    ("x", int(mi.x())),
+                    ("y", int(mi.y())),
+                    ("angle", Cell::Num(mi.angle())),
+                    ("mirror", Cell::Bool(mi.mirror())),
+                    ("x1", int(x1)),
+                    ("y1", int(y1)),
+                    ("x2", int(x2)),
+                    ("y2", int(y2)),
+                    ("module_object_id", id(mi.module().value())),
+                    ("module_variant", text(variant)),
+                    ("offset", int(mi.offset())),
+                ])
+            })
+            .collect(),
+        "Port" => s
+            .modules()
+            .iter()
+            .flat_map(|m| s.module_ports(m.id()))
+            .map(|port| {
+                row([
+                    ("object_id", id(port.id().value())),
+                    ("name", text(port.name())),
+                    ("direction", int(port.direction().value())),
+                    ("module_object_id", id(port.module().value())),
+                    ("border", int(port.side().value())),
+                    ("side", int(port.side().value())),
+                    ("port_side_coord", int(port.coord())),
+                    ("is_bus", Cell::Bool(port.is_bus())),
+                ])
+            })
+            .collect(),
+        "PortInst" => s
+            .module_instances()
+            .iter()
+            .flat_map(|mi| s.module_instance_ports(mi.id()))
+            .map(|pi| {
+                let position = s.port_instance_position(pi.id());
+                row([
+                    ("object_id", id(pi.id().value())),
+                    ("x", int(position.map_or(0, |p| p.x()))),
+                    ("y", int(position.map_or(0, |p| p.y()))),
+                    (
+                        "bus_object_id",
+                        id(pi.connected_bus().map_or(0, |b| b.value())),
+                    ),
+                    ("module_inst_object_id", id(pi.module_instance().value())),
+                    ("port_object_id", id(pi.port().value())),
+                    (
+                        "side",
+                        int(s.port_instance_side(pi.id()).map_or(0, |side| side.value())),
+                    ),
+                    (
+                        "port_side_coord",
+                        int(s.port_instance_coord(pi.id()).unwrap_or(0)),
+                    ),
+                ])
+            })
+            .collect(),
+        "PortNetMappingEntry" => s
+            .module_instances()
+            .iter()
+            .flat_map(|mi| s.module_instance_ports(mi.id()))
+            .flat_map(|pi| s.port_instance_net_mapping(pi.id()))
+            .map(|entry| {
+                row([
+                    ("internal_bus_spec", text(entry.internal_bus_spec)),
+                    ("external_bus_spec", text(entry.external_bus_spec)),
+                ])
+            })
+            .collect(),
+        "Variant" => s
+            .all_parts()
+            .iter()
+            .flat_map(|part| part.variants().iter().map(move |v| (part, v)))
+            .map(|(part, v)| {
+                row([
+                    ("object_id", id(v.id().value())),
+                    ("part_object_id", id(part.id().value())),
+                    (
+                        "name",
+                        text(
+                            s.variant_def(v.variant_def())
+                                .map(|d| d.name().to_owned())
+                                .unwrap_or_default(),
+                        ),
+                    ),
+                    ("value", text(v.value())),
+                    ("populate", Cell::Bool(v.populate())),
+                    ("technology", text(v.technology())),
+                    ("variant_def_object_id", id(v.variant_def().value())),
+                ])
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The back end the seam consumers' tests use: an empty schematic.
+#[cfg(test)]
+pub fn electronics_test_backend() -> Box<dyn ElectronicsBackend> {
+    Box::new(DocumentBackend::new(ElectronicsDocument::Schematic(
+        Box::new(Schematic::new("test")),
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn schematic_backend() -> DocumentBackend {
+        DocumentBackend::new(ElectronicsDocument::Schematic(Box::new(Schematic::new(
+            "s",
+        ))))
+    }
+
+    fn call(backend: &DocumentBackend, input: Value) -> Result<Value, ElectronicsError> {
+        query_tool(&input, Some(backend))
+    }
+
+    #[test]
+    fn checks_run_in_order() {
+        let b = schematic_backend();
+        assert_eq!(
+            query_tool(&json!({}), None).unwrap_err(),
+            ElectronicsError::MissingEntityType
+        );
+        assert_eq!(
+            query_tool(&json!({"entity_type": "Wire"}), None).unwrap_err(),
+            ElectronicsError::NoActiveDocument
+        );
+        assert_eq!(
+            call(&b, json!({"entity_type": "Wire"})).unwrap_err(),
+            ElectronicsError::MissingPrefix
+        );
+        assert!(matches!(
+            call(&b, json!({"entity_type": "electronics.wire"})).unwrap_err(),
+            ElectronicsError::UnknownEntityType(types) if types.len() == 60
+        ));
+        // Fields before filters, filters before pagination.
+        let bad_all = json!({"entity_type": "electronics.Net", "object": {
+            "fields": ["nope"],
+            "filters": [{"property": "nope", "op": "eq", "value": 1}],
+            "pagination": {"limit": 5000}}});
+        assert!(matches!(
+            call(&b, bad_all).unwrap_err(),
+            ElectronicsError::UnknownField(..)
+        ));
+        let filters_then_page = json!({"entity_type": "electronics.Net", "object": {
+            "filters": [{"property": "name", "op": "lt", "value": "a"}],
+            "pagination": {"limit": 5000, "offset": -1}}});
+        assert_eq!(
+            call(&b, filters_then_page).unwrap_err(),
+            ElectronicsError::RangeOnNonNumeric("name".to_owned())
+        );
+        // The limit error wins over the offset error; a limit below 1 is clamped.
+        let page = json!({"entity_type": "electronics.Net", "object": {
+            "pagination": {"limit": 5000, "offset": -1}}});
+        assert_eq!(
+            call(&b, page).unwrap_err(),
+            ElectronicsError::LimitTooLarge(5000)
+        );
+        let page = json!({"entity_type": "electronics.Net", "object": {
+            "pagination": {"limit": 0, "offset": -1}}});
+        assert_eq!(
+            call(&b, page).unwrap_err(),
+            ElectronicsError::NegativeOffset(-1)
+        );
+    }
+
+    #[test]
+    fn filter_checks_run_in_order() {
+        let b = schematic_backend();
+        let one = |filter: Value| {
+            call(
+                &b,
+                json!({"entity_type": "electronics.Wire", "object": {"filters": [filter]}}),
+            )
+            .unwrap_err()
+        };
+        assert_eq!(
+            one(json!({"property": "x1", "op": "eq"})),
+            ElectronicsError::MalformedFilter
+        );
+        assert!(matches!(
+            one(json!({"property": "zz", "op": "bad", "value": 1})),
+            ElectronicsError::UnknownFilterProperty(name, list) if name == "zz" && list.contains(&"x1".to_owned())
+        ));
+        let pins = |filter: Value| {
+            call(
+                &b,
+                json!({"entity_type": "electronics.InstancePin", "object": {"filters": [filter]}}),
+            )
+            .unwrap_err()
+        };
+        assert_eq!(
+            pins(json!({"property": "pad_numbers", "op": "bad", "value": 1})),
+            ElectronicsError::NotFilterable("pad_numbers".to_owned())
+        );
+        assert_eq!(
+            one(json!({"property": "x1", "op": "ne", "value": 1})),
+            ElectronicsError::UnknownOperator("ne".to_owned())
+        );
+        assert_eq!(
+            one(json!({"property": "sheet_object_id", "op": "lt", "value": 1})),
+            ElectronicsError::RangeUnsupported("sheet_object_id".to_owned())
+        );
+        assert_eq!(
+            one(json!({"property": "editable", "op": "eq", "value": 2})),
+            ElectronicsError::BadBoolean("editable".to_owned())
+        );
+    }
+
+    #[test]
+    fn rows_page_and_convert_to_the_grid_unit() {
+        let mut s = Schematic::new("s");
+        s.grid_mut()
+            .set_unitdist(cw_electronics::enums::GridUnits::MMGridUnit);
+        let b = DocumentBackend::new(ElectronicsDocument::Schematic(Box::new(s)));
+        let value = call(&b, json!({"entity_type": "electronics.Grid"})).unwrap();
+        let keys: Vec<&String> = value.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["items", "pagination", "coordinate_unit"]);
+        assert_eq!(value["coordinate_unit"], "mm");
+        assert_eq!(value["items"][0]["grid_unit_dist"], 1);
+        assert_eq!(value["pagination"], json!({"hasMore": false}));
+        // Requested fields set the key order.
+        let value = call(
+            &b,
+            json!({"entity_type": "electronics.Grid",
+                   "object": {"fields": ["grid_multiple", "grid_on"], "pagination": {"limit": 1}}}),
+        )
+        .unwrap();
+        let item = value["items"][0].as_object().unwrap();
+        assert_eq!(
+            item.keys().collect::<Vec<_>>(),
+            ["grid_multiple", "grid_on"]
+        );
+        // A full page reports more, with the next offset.
+        assert_eq!(
+            value["pagination"],
+            json!({"hasMore": true, "nextOffset": 1})
+        );
+    }
+
+    #[test]
+    fn unit_factors() {
+        assert_eq!(GridUnit::from_code(Some(3)), GridUnit::Inch);
+        assert_eq!(GridUnit::from_code(Some(7)), GridUnit::Mm);
+        assert_eq!(GridUnit::from_code(None), GridUnit::Mm);
+        let x = catalog::class("Wire").unwrap().prop("x1").unwrap();
+        assert_eq!(output(&Cell::Int(320_000), x, GridUnit::Mm), json!(1.0));
+        assert_eq!(
+            filter_value(x, &json!(1.5), GridUnit::Mil).unwrap(),
+            Cell::Int(12_192)
+        );
+    }
+
+    #[test]
+    fn resources_follow_the_catalog() {
+        let b = schematic_backend();
+        let list = resource_list(&b);
+        assert_eq!(list.len(), 61);
+        assert_eq!(list[0]["uri"], ENTITY_TYPES_URI);
+        assert_eq!(list[0]["name"], "electronics_entity_types");
+        let air = list
+            .iter()
+            .find(|r| r["name"] == "electronics_schema_air_wire")
+            .unwrap();
+        assert_eq!(air["uri"], "resource://mcp.electronics_schema_air_wire");
+        let p3d = list
+            .iter()
+            .find(|r| r["name"] == "electronics_schema_package3d");
+        assert!(p3d.is_some());
+        let types: Value =
+            serde_json::from_str(&read_resource(ENTITY_TYPES_URI, &b).unwrap()).unwrap();
+        assert_eq!(types.as_object().unwrap().len(), 1);
+        assert_eq!(types["entity_types"][0]["name"], "electronics.Bus");
+        let schema: Value = serde_json::from_str(
+            &read_resource("resource://mcp.electronics_schema_wire", &b).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(schema["entity_type"], "electronics.Wire");
+        assert_eq!(schema["properties"][2]["name"], "x1");
+        assert_eq!(schema["properties"][2]["unit"], GRID_UNIT_MARKER);
+        assert_eq!(
+            schema["properties"][2]["operators"],
+            json!(["eq", "lt", "gt"])
+        );
+        assert_eq!(schema["properties"][1]["operators"], json!(["eq"]));
+        assert!(schema["read"]["coordinate_unit"].is_string());
+    }
+}
