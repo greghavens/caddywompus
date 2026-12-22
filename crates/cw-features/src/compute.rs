@@ -1263,7 +1263,7 @@ fn blend_edge(topo: &Topology, edge: cw_topology::EdgeId, ccw_outward: bool) -> 
         for i in 0..outer.len() {
             let a = outer[i].as_vector();
             let b = outer[(i + 1) % outer.len()].as_vector();
-            newell = newell + a.cross(b);
+            newell += a.cross(b);
         }
         let mut normal = newell.try_normalized()?;
         if !ccw_outward {
