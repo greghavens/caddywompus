@@ -9,15 +9,20 @@
 //! not modeled here — parameter naming is registered in `UNCERTAIN.md`.
 //!
 //! Base and contour flanges create a new sheet-metal body and take their values from the
-//! component's active rule; with no active rule both creations succeed (§22.1). This
-//! crate has no component context, so the rule activation itself is not modeled.
+//! component's active rule; with no active rule both creations succeed (§22.1). The
+//! collection validates against the rule given to [`FlangeFeatures::set_active_rule`], or
+//! the fail-safe rule (§4.4) when none is set. The base and contour factories and
+//! profiles setters resolve each profile in the component and check its kind (closed for
+//! base, open for contour). Value inputs are evaluated in their unit context at `add`
+//! (lengths in cm, angle strings in degrees). The flange bodies themselves are not built
+//! here: the component model has no body collection for sheet-metal features yet.
 //!
 //! Units: lengths in cm, angles in radians (§1.5). The edge-flange `angle` reads a real
 //! in radians and a string in degrees (§6.5).
 
-use cw_features::extrude::ProfileId;
-use cw_features::{ExtentEntity, ValueInput};
-use cw_math::tolerance::kernel::resabs;
+use cw_features::extrude::{ProfileId, ProfileShape};
+use cw_features::{Component, ExtentEntity, ValueInput};
+use cw_math::tolerance::application_point_tolerance;
 use cw_topology::EdgeId;
 
 use crate::enums::{
@@ -29,6 +34,8 @@ use crate::error::{SheetMetalError, failure};
 use crate::overrides::{
     BendRadiusOverride, BendReliefOverride, ThreeBendCornerOverride, TwoBendCornerOverride,
 };
+use crate::rules::SheetMetalRule;
+use crate::value::{self, api};
 
 /// Identity of a created flange feature, allocated by [`FlangeFeatures::add`].
 ///
@@ -52,6 +59,62 @@ impl FlangeId {
 }
 
 // ---------------------------------------------------------------------------
+// Profile resolution and value evaluation shared by the three inputs
+// ---------------------------------------------------------------------------
+
+/// The empty-profiles message of the base and contour factories (code 3).
+const PROFILES_EMPTY_MSG: &str = "profiles must contain at least one profile";
+/// A profile that does not resolve to geometry in the given component (code 3).
+const PROFILE_UNRESOLVED_MSG: &str = "profile does not resolve to geometry in this component";
+/// A base flange profile that is open (§6.3: base flange profiles are closed; code 3).
+const BASE_PROFILE_OPEN_MSG: &str = "base flange profiles must be closed";
+/// A contour flange profile that is closed (§6.4: contour flange profiles are open; code 3).
+const CONTOUR_PROFILE_CLOSED_MSG: &str = "contour flange profiles must be open";
+/// A length member whose value does not evaluate to a finite length (code 3).
+const DISTANCE_NOT_LENGTH_MSG: &str = "distance does not evaluate to a length";
+/// The edge-flange angle when it does not evaluate to a finite angle (code 3).
+const ANGLE_NOT_ANGLE_MSG: &str = "angle does not evaluate to an angle";
+/// An edge-definition width, distance or offset that does not evaluate to a finite length
+/// (code 3).
+const EDGE_VALUE_NOT_LENGTH_MSG: &str = "edge definition value does not evaluate to a length";
+
+/// Resolves every profile in `component` and checks it is closed (`closed` true, the
+/// base flange) or open (`closed` false, the contour flange). An empty list, a profile
+/// that does not resolve there, or one of the wrong kind fails with code 3.
+fn check_profiles(
+    component: &Component,
+    profiles: &[ProfileId],
+    closed: bool,
+) -> Result<(), SheetMetalError> {
+    if profiles.is_empty() {
+        return Err(SheetMetalError::BadApi(PROFILES_EMPTY_MSG));
+    }
+    for &id in profiles {
+        let is_closed = match component.profile(id).map(|geometry| &geometry.shape) {
+            Some(ProfileShape::Circle { .. }) => true,
+            Some(ProfileShape::Polygon { closed, .. }) => *closed,
+            Some(ProfileShape::Unresolved) | None => {
+                return Err(SheetMetalError::BadApi(PROFILE_UNRESOLVED_MSG));
+            }
+        };
+        if is_closed != closed {
+            return Err(SheetMetalError::BadApi(if closed {
+                BASE_PROFILE_OPEN_MSG
+            } else {
+                CONTOUR_PROFILE_CLOSED_MSG
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// The value of a length member, or `message` (code 3) when it does not evaluate to a
+/// finite length.
+fn length_of(value: &ValueInput, message: &'static str) -> Result<f64, SheetMetalError> {
+    value::evaluate(value, value::LENGTH).ok_or(SheetMetalError::BadApi(message))
+}
+
+// ---------------------------------------------------------------------------
 // §6.3 BaseFlangeInput
 // ---------------------------------------------------------------------------
 
@@ -67,15 +130,14 @@ pub struct BaseFlangeInput {
 
 impl BaseFlangeInput {
     /// `createBaseFlangeInput(profiles)` (§6.1). The profiles are closed and must lie in
-    /// parallel planes; an empty list fails with code 3. A null
-    /// profile element ("profile must not be null") cannot be represented by `ProfileId`
-    /// (UNCERTAIN SM-24).
-    pub fn new(profiles: Vec<ProfileId>) -> Result<Self, SheetMetalError> {
-        if profiles.is_empty() {
-            return Err(SheetMetalError::BadApi(
-                "profiles must contain at least one profile",
-            ));
-        }
+    /// parallel planes; an empty list, a profile that does not resolve in `component` and
+    /// an open profile fail with code 3. A null profile element cannot be represented by
+    /// `ProfileId` (UNCERTAIN SM-24). The parallel-plane test is geometric and unmodeled.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] for an empty list, an unresolvable or an open profile.
+    pub fn new(component: &Component, profiles: Vec<ProfileId>) -> Result<Self, SheetMetalError> {
+        check_profiles(component, &profiles, true)?;
         Ok(Self {
             profiles,
             orientation: FlangeOrientations::SideOne,
@@ -89,11 +151,22 @@ impl BaseFlangeInput {
         &self.profiles
     }
 
-    /// `setProfiles` (§6.3): replaces the list. The factory emptiness check is not stated
-    /// to repeat here (UNCERTAIN SM-24).
-    pub fn set_profiles(&mut self, profiles: Vec<ProfileId>) -> bool {
-        self.profiles = profiles;
-        true
+    /// `setProfiles` (§6.3): replaces the list after resolving every profile in
+    /// `component` — an empty list, an unresolvable or an open profile fails with code 3
+    /// and leaves the stored list unchanged.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] for an empty list, an unresolvable or an open profile.
+    pub fn set_profiles(
+        &mut self,
+        component: &Component,
+        profiles: Vec<ProfileId>,
+    ) -> Result<bool, SheetMetalError> {
+        api(|| {
+            check_profiles(component, &profiles, true)?;
+            self.profiles = profiles;
+            Ok(true)
+        })
     }
 
     /// `orientation` (§6.3): the side of the profile plane the thickness goes on;
@@ -120,7 +193,7 @@ impl BaseFlangeInput {
     /// `setOperation` (§6.3, §1.10): Join, Cut and Intersect are rejected on this input
     /// with the base-flange message (code 3).
     pub fn set_operation(&mut self, operation: FeatureOperations) -> Result<bool, SheetMetalError> {
-        match operation {
+        api(|| match operation {
             FeatureOperations::NewBody | FeatureOperations::NewComponent => {
                 self.operation = operation;
                 Ok(true)
@@ -131,7 +204,7 @@ impl BaseFlangeInput {
                      supported for base flange",
                 ))
             }
-        }
+        })
     }
 }
 
@@ -160,10 +233,18 @@ impl ContourFlangeInput {
     /// real is in cm) and becomes the flange length for a one-sided extent; the factory
     /// sets direction OneSide with it. The null-distance factory failure
     /// and the one-sided direction's internal-validation failure cannot fire:
-    /// [`ValueInput`] has no null variant (UNCERTAIN SM-24).
-    #[must_use]
-    pub fn new(profiles: Vec<ProfileId>, distance: ValueInput) -> Self {
-        Self {
+    /// [`ValueInput`] has no null variant (UNCERTAIN SM-24). The profiles are resolved in
+    /// `component`: an empty list, an unresolvable or a closed profile fails with code 3.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] for an empty list, an unresolvable or a closed profile.
+    pub fn new(
+        component: &Component,
+        profiles: Vec<ProfileId>,
+        distance: ValueInput,
+    ) -> Result<Self, SheetMetalError> {
+        check_profiles(component, &profiles, false)?;
+        Ok(Self {
             profiles,
             direction: FlangeDirections::OneSide,
             distance,
@@ -171,7 +252,7 @@ impl ContourFlangeInput {
             orientation: FlangeOrientations::SideOne,
             operation: FeatureOperations::NewBody,
             bend_radius_override: BendRadiusOverride::input(),
-        }
+        })
     }
 
     /// `profiles` (§6.4).
@@ -180,10 +261,22 @@ impl ContourFlangeInput {
         &self.profiles
     }
 
-    /// `setProfiles` (§6.4): replaces the list.
-    pub fn set_profiles(&mut self, profiles: Vec<ProfileId>) -> bool {
-        self.profiles = profiles;
-        true
+    /// `setProfiles` (§6.4): replaces the list after resolving every profile in
+    /// `component` — an empty list, an unresolvable or a closed profile fails with code 3
+    /// and leaves the stored list unchanged.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] for an empty list, an unresolvable or a closed profile.
+    pub fn set_profiles(
+        &mut self,
+        component: &Component,
+        profiles: Vec<ProfileId>,
+    ) -> Result<bool, SheetMetalError> {
+        api(|| {
+            check_profiles(component, &profiles, false)?;
+            self.profiles = profiles;
+            Ok(true)
+        })
     }
 
     /// `setOneSideDirection(distance)` (§6.4): one-sided extrusion; a negative distance
@@ -250,16 +343,18 @@ impl ContourFlangeInput {
     /// rejected (code 3) — the modeled message is the definition-side null message
     /// (UNCERTAIN SM-22).
     pub fn set_distance_two(&mut self, value: Option<ValueInput>) -> Result<bool, SheetMetalError> {
-        if self.direction != FlangeDirections::TwoSides {
-            return Err(SheetMetalError::BadApi(
-                " call setTwoSidesDirection() first",
-            ));
-        }
-        let Some(value) = value else {
-            return Err(SheetMetalError::BadApi("distanceTwo must not be null"));
-        };
-        self.distance_two = Some(value);
-        Ok(true)
+        api(|| {
+            if self.direction != FlangeDirections::TwoSides {
+                return Err(SheetMetalError::BadApi(
+                    " call setTwoSidesDirection() first",
+                ));
+            }
+            let Some(value) = value else {
+                return Err(SheetMetalError::BadApi("distanceTwo must not be null"));
+            };
+            self.distance_two = Some(value);
+            Ok(true)
+        })
     }
 
     /// `orientation` (§6.4): default SideOne.
@@ -283,7 +378,7 @@ impl ContourFlangeInput {
     /// `setOperation` (§6.4, §1.10): Join, Cut and Intersect are rejected on this input
     /// with the contour message (code 3).
     pub fn set_operation(&mut self, operation: FeatureOperations) -> Result<bool, SheetMetalError> {
-        match operation {
+        api(|| match operation {
             FeatureOperations::NewBody | FeatureOperations::NewComponent => {
                 self.operation = operation;
                 Ok(true)
@@ -294,7 +389,7 @@ impl ContourFlangeInput {
                      supported for contour flange",
                 ))
             }
-        }
+        })
     }
 
     /// `bendRadiusOverride` (§6.4): never null; default off. The contour input supports
@@ -398,11 +493,13 @@ impl FlangeEdgeDefinition {
 
     /// The symmetric `widthValue` setter (§1.6): input context only.
     pub fn set_width_value(&mut self, value: ValueInput) -> Result<bool, SheetMetalError> {
-        if !self.temporary {
-            return Err(SheetMetalError::BadApi(WIDTH_VALUE_MSG));
-        }
-        self.width_value = Some(value);
-        Ok(true)
+        api(|| {
+            if !self.temporary {
+                return Err(SheetMetalError::BadApi(WIDTH_VALUE_MSG));
+            }
+            self.width_value = Some(value);
+            Ok(true)
+        })
     }
 
     /// `distanceOne` / `offsetOne` (§6.9): the first two-sided distance or the first
@@ -425,30 +522,34 @@ impl FlangeEdgeDefinition {
 
     /// The first-value setter (§1.6): input context only.
     pub fn set_first_value(&mut self, value: ValueInput) -> Result<bool, SheetMetalError> {
-        if !self.temporary {
-            let msg = if self.width == FlangeWidthTypes::TwoSided {
-                DISTANCE_ONE_VALUE_MSG
-            } else {
-                OFFSET_ONE_VALUE_MSG
-            };
-            return Err(SheetMetalError::BadApi(msg));
-        }
-        self.first = Some(value);
-        Ok(true)
+        api(|| {
+            if !self.temporary {
+                let msg = if self.width == FlangeWidthTypes::TwoSided {
+                    DISTANCE_ONE_VALUE_MSG
+                } else {
+                    OFFSET_ONE_VALUE_MSG
+                };
+                return Err(SheetMetalError::BadApi(msg));
+            }
+            self.first = Some(value);
+            Ok(true)
+        })
     }
 
     /// The second-value setter (§1.6): input context only.
     pub fn set_second_value(&mut self, value: ValueInput) -> Result<bool, SheetMetalError> {
-        if !self.temporary {
-            let msg = if self.width == FlangeWidthTypes::TwoSided {
-                DISTANCE_TWO_VALUE_MSG
-            } else {
-                OFFSET_TWO_VALUE_MSG
-            };
-            return Err(SheetMetalError::BadApi(msg));
-        }
-        self.second = Some(value);
-        Ok(true)
+        api(|| {
+            if !self.temporary {
+                let msg = if self.width == FlangeWidthTypes::TwoSided {
+                    DISTANCE_TWO_VALUE_MSG
+                } else {
+                    OFFSET_TWO_VALUE_MSG
+                };
+                return Err(SheetMetalError::BadApi(msg));
+            }
+            self.second = Some(value);
+            Ok(true)
+        })
     }
 
     /// The stored value regardless of context (the feature-side ModelParameter read;
@@ -459,6 +560,14 @@ impl FlangeEdgeDefinition {
             FlangeWidthTypes::Symmetric => self.width_value.as_ref(),
             FlangeWidthTypes::TwoSided | FlangeWidthTypes::TwoOffsets => self.first.as_ref(),
             FlangeWidthTypes::FullEdge => None,
+        }
+    }
+
+    /// The created feature's copy of this definition (§1.6): `isTemporary` false.
+    fn materialized(&self) -> Self {
+        Self {
+            temporary: false,
+            ..self.clone()
         }
     }
 
@@ -623,24 +732,26 @@ impl EdgeFlangeInput {
         to_entity: ExtentEntity,
         offset: ValueInput,
     ) -> Result<bool, SheetMetalError> {
-        // The flange to-object list: a planar BRepFace, a ConstructionPlane parallel to
-        // the edge, a BRepVertex or a ConstructionPoint. A ConstructionPoint has no
-        // dedicated `ExtentEntity` variant (UNCERTAIN SM-20); planarity/parallelism are
-        // not checkable here (UNCERTAIN SM-20).
-        if !matches!(
-            to_entity,
-            ExtentEntity::ConstructionPlane | ExtentEntity::BRepFace | ExtentEntity::BRepVertex
-        ) {
-            return Err(SheetMetalError::BadApi(
-                "setToObjectExtent: toEntity must be a planar BRepFace, a ConstructionPlane, \
+        api(|| {
+            // The flange to-object list: a planar BRepFace, a ConstructionPlane parallel to
+            // the edge, a BRepVertex or a ConstructionPoint. A ConstructionPoint has no
+            // dedicated `ExtentEntity` variant (UNCERTAIN SM-20); planarity/parallelism are
+            // not checkable here (UNCERTAIN SM-20).
+            if !matches!(
+                to_entity,
+                ExtentEntity::ConstructionPlane | ExtentEntity::BRepFace | ExtentEntity::BRepVertex
+            ) {
+                return Err(SheetMetalError::BadApi(
+                    "setToObjectExtent: toEntity must be a planar BRepFace, a ConstructionPlane, \
                  a BRepVertex or a ConstructionPoint",
-            ));
-        }
-        self.extent = FlangeExtentTypes::ToObject;
-        self.distance = None;
-        self.to_entity = Some(to_entity);
-        self.to_entity_offset = Some(offset);
-        Ok(true)
+                ));
+            }
+            self.extent = FlangeExtentTypes::ToObject;
+            self.distance = None;
+            self.to_entity = Some(to_entity);
+            self.to_entity_offset = Some(offset);
+            Ok(true)
+        })
     }
 
     /// `angle` (§6.5): an angle; a real is in radians, a string is in degrees. Default
@@ -809,6 +920,31 @@ impl FlangeFeatureInput {
             Self::Edge(_) => FlangeFeatureDefinitionTypes::Edge,
         }
     }
+
+    /// The snapshot a created feature keeps (§1.6): the edge definitions and the
+    /// overrides become feature-side copies (`isTemporary` false), so their `xxxValue`
+    /// getters read null and their `xxxValue` setters are refused.
+    fn materialized(self) -> Self {
+        match self {
+            Self::Base(base) => Self::Base(base),
+            Self::Contour(mut contour) => {
+                contour.bend_radius_override = contour.bend_radius_override.materialized();
+                Self::Contour(contour)
+            }
+            Self::Edge(mut edge) => {
+                edge.edge_definitions = edge
+                    .edge_definitions
+                    .iter()
+                    .map(FlangeEdgeDefinition::materialized)
+                    .collect();
+                edge.bend_radius_override = edge.bend_radius_override.materialized();
+                edge.bend_relief_override = edge.bend_relief_override.materialized();
+                edge.two_bend_corner_override = edge.two_bend_corner_override.materialized();
+                edge.three_bend_corner_override = edge.three_bend_corner_override.materialized();
+                Self::Edge(edge)
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -958,6 +1094,121 @@ pub struct EffectiveRuleValues {
     pub three_bend_radius: f64,
 }
 
+impl EffectiveRuleValues {
+    /// The rule's own values (§4.2), in cm — the effective values before any override.
+    ///
+    /// # Errors
+    /// The rule's evaluation failure when a stored value does not evaluate.
+    pub fn from_rule(rule: &SheetMetalRule) -> Result<Self, SheetMetalError> {
+        Ok(Self {
+            bend_radius: rule.bend_radius().value()?,
+            relief_shape: rule.relief_shape(),
+            relief_width: rule.relief_width().value()?,
+            relief_depth: rule.relief_depth().value()?,
+            relief_remnant: rule.relief_remnant().value()?,
+            two_bend_shape: rule.two_bend_relief_shape(),
+            two_bend_size: rule.two_bend_relief_size().value()?,
+            three_bend_shape: rule.three_bend_relief_shape(),
+            three_bend_radius: rule.three_bend_relief_radius().value()?,
+        })
+    }
+
+    /// Applies an active bend-radius override (§5.2): its value replaces the rule's. A
+    /// value that does not evaluate to a finite length fails as an invalid bend radius.
+    pub(crate) fn apply_bend_radius(
+        &mut self,
+        override_: &BendRadiusOverride,
+    ) -> Result<(), &'static str> {
+        if override_.is_overridden() {
+            let value = override_
+                .bend_radius_value()
+                .or_else(|| override_.bend_radius());
+            self.bend_radius = value
+                .and_then(|value| value::evaluate(value, value::LENGTH))
+                .ok_or(failure::INVALID_BEND_RADIUS)?;
+        }
+        Ok(())
+    }
+
+    /// Applies an active bend-relief override (§5.3): the shape, and the width, depth and
+    /// remnant the shape uses. A used value that does not evaluate fails as the matching
+    /// invalid-relief failure.
+    fn apply_bend_relief(&mut self, override_: &BendReliefOverride) -> Result<(), &'static str> {
+        if !override_.is_overridden() {
+            return Ok(());
+        }
+        self.relief_shape = override_.shape();
+        let read = |value: Option<&ValueInput>, failure: &'static str| {
+            value
+                .and_then(|value| value::evaluate(value, value::LENGTH))
+                .ok_or(failure)
+        };
+        if let Some(width) = override_.width_value().or_else(|| override_.width()) {
+            self.relief_width = read(Some(width), failure::INVALID_BENDRELIEF_WIDTH)?;
+        }
+        if let Some(depth) = override_.depth_value().or_else(|| override_.depth()) {
+            self.relief_depth = read(Some(depth), failure::INVALID_BENDRELIEF_DEPTH)?;
+        }
+        if let Some(remnant) = override_.remnant_value().or_else(|| override_.remnant()) {
+            self.relief_remnant = read(Some(remnant), failure::INVALID_BENDRELIEF_REMNANT)?;
+        }
+        Ok(())
+    }
+
+    /// Applies an active two-bend corner override (§5.4): the shape and, when the shape
+    /// uses it, the size.
+    fn apply_two_bend(&mut self, override_: &TwoBendCornerOverride) -> Result<(), &'static str> {
+        if !override_.is_overridden() {
+            return Ok(());
+        }
+        self.two_bend_shape = override_.shape();
+        if let Some(size) = override_.size_value().or_else(|| override_.size()) {
+            self.two_bend_size =
+                value::evaluate(size, value::LENGTH).ok_or(failure::INVALID_CORNERRELIEF_SIZE)?;
+        }
+        Ok(())
+    }
+
+    /// Applies an active three-bend corner override (§5.5): the shape and, when the shape
+    /// uses it, the radius.
+    fn apply_three_bend(
+        &mut self,
+        override_: &ThreeBendCornerOverride,
+    ) -> Result<(), &'static str> {
+        if !override_.is_overridden() {
+            return Ok(());
+        }
+        self.three_bend_shape = override_.shape();
+        if let Some(radius) = override_.radius_value().or_else(|| override_.radius()) {
+            self.three_bend_radius = value::evaluate(radius, value::LENGTH)
+                .ok_or(failure::INVALID_3BENDCORNERRELIEF_RADIUS)?;
+        }
+        Ok(())
+    }
+}
+
+/// The rule a collection validates against at `add` (§4.4): the active rule when one is
+/// set, otherwise the fail-safe rule.
+pub(crate) fn effective_rule(active: Option<&SheetMetalRule>) -> SheetMetalRule {
+    active.cloned().unwrap_or_else(SheetMetalRule::fail_safe)
+}
+
+/// The effective rule/override values of an edge-flange input (§6.10): the rule values
+/// with every active override applied.
+fn edge_effective_values(
+    rule: &SheetMetalRule,
+    input: &EdgeFlangeInput,
+) -> Result<EffectiveRuleValues, SheetMetalError> {
+    let mut values = EffectiveRuleValues::from_rule(rule)?;
+    values
+        .apply_bend_radius(input.bend_radius_override())
+        .and_then(|()| values.apply_bend_relief(input.bend_relief_override()))
+        .and_then(|()| values.apply_two_bend(input.two_bend_corner_override()))
+        .and_then(|()| values.apply_three_bend(input.three_bend_corner_override()))
+        .map_err(SheetMetalError::BadApi)?;
+    Ok(values)
+}
+
 impl Default for EffectiveRuleValues {
     fn default() -> Self {
         Self {
@@ -1049,14 +1300,14 @@ fn kind_name(kind: FlangeFeatureDefinitionTypes, count: u32) -> String {
 }
 
 /// The add-time angle test for an edge flange input (§6.11, §22.1 measured: angle π fails
-/// add with code 3 `SM_COMPUTE_FLANGE_PROFILE`). An unevaluable `angle` expression passes
-/// (the evaluate path has no scope here; UNCERTAIN SM-6).
+/// add with code 3 `SM_COMPUTE_FLANGE_PROFILE`). The angle is evaluated first — a real in
+/// radians, a string with bare numbers in degrees — so `"180 deg"` meets the same test as
+/// π; an angle that does not evaluate fails with code 3.
 fn edge_angle_check(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
-    let ValueInput::Real(angle) = input.angle() else {
-        return Ok(());
-    };
+    let angle = value::evaluate(input.angle(), value::ANGLE)
+        .ok_or(SheetMetalError::BadApi(ANGLE_NOT_ANGLE_MSG))?;
     match flange_angle_outcome(
-        *angle,
+        angle,
         input.height_datum_type() as i32,
         input.bend_position_type() as i32,
         0.0,
@@ -1068,10 +1319,21 @@ fn edge_angle_check(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
     }
 }
 
+/// A positive finite width: `message` when the evaluated value is not above zero, the
+/// not-a-length message when it does not evaluate (a NaN or infinite real included).
+fn positive_width(value: &ValueInput, message: &'static str) -> Result<(), SheetMetalError> {
+    let width = length_of(value, EDGE_VALUE_NOT_LENGTH_MSG)?;
+    if width <= 0.0 {
+        return Err(SheetMetalError::BadApi(message));
+    }
+    Ok(())
+}
+
 /// The edge-input add-time validation (§6.1 factory note, §6.9 U-31, §22.1 measurements).
 /// The order below is the modeled one: the empty-edge and duplicate checks first, then the
-/// extent gates, then the width checks; the measured duplicate failure is at add (both
-/// orientations).
+/// extent gates (with the distance or offset evaluated as a length), then the width checks
+/// (each value evaluated as a finite length); the measured duplicate failure is at add
+/// (both orientations).
 fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
     // The factory accepts an empty edge array; add needs at least one.
     if input.edge_definitions().is_empty() {
@@ -1090,11 +1352,12 @@ fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
     // The extent gates (the messages keep their leading space).
     match input.extent_type() {
         FlangeExtentTypes::Distance => {
-            if input.distance().is_none() {
+            let Some(distance) = input.distance() else {
                 return Err(SheetMetalError::BadApi(
                     " call setDistanceExtent() before add()",
                 ));
-            }
+            };
+            length_of(distance, DISTANCE_NOT_LENGTH_MSG)?;
         }
         FlangeExtentTypes::ToObject => {
             if input.to_entity().is_none() {
@@ -1107,10 +1370,13 @@ fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
                     "a to-object extent supports only a single edge definition",
                 ));
             }
+            if let Some(offset) = input.to_entity_offset() {
+                length_of(offset, DISTANCE_NOT_LENGTH_MSG)?;
+            }
         }
     }
-    // The width checks (§6.9): set/positive are representable; the geometry-dependent
-    // literals ("... exceeds edge length", "failed to resolve the end vertices ...") are
+    // The width checks (§6.9): set/positive/finite are representable; the
+    // geometry-dependent checks (width vs. edge length, end-vertex resolution) are
     // UNCERTAIN SM-23.
     for def in input.edge_definitions() {
         match def.width_type() {
@@ -1121,9 +1387,7 @@ fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
                         "width must be set for symmetric edge",
                     ));
                 };
-                if matches!(width, ValueInput::Real(value) if *value <= 0.0) {
-                    return Err(SheetMetalError::BadApi("symmetric width must be positive"));
-                }
+                positive_width(width, "symmetric width must be positive")?;
             }
             FlangeWidthTypes::TwoSided => {
                 let (Some(one), Some(two)) = (def.first_value(), def.second_value()) else {
@@ -1132,17 +1396,76 @@ fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
                     ));
                 };
                 for value in [one, two] {
-                    if matches!(value, ValueInput::Real(number) if *number <= 0.0) {
-                        return Err(SheetMetalError::BadApi("two-sided widths must be positive"));
-                    }
+                    positive_width(value, "two-sided widths must be positive")?;
                 }
             }
             FlangeWidthTypes::TwoOffsets => {
-                if def.first_value().is_none() || def.second_value().is_none() {
+                let (Some(one), Some(two)) = (def.first_value(), def.second_value()) else {
                     return Err(SheetMetalError::BadApi(
                         "offsets must be set for two-offsets edge",
                     ));
+                };
+                for value in [one, two] {
+                    length_of(value, EDGE_VALUE_NOT_LENGTH_MSG)?;
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The contour-input add-time validation: at least one profile (a list emptied after the
+/// factory fails here), the distances evaluated as lengths, and an active bend-radius
+/// override with a positive radius.
+fn validate_contour_input(contour: &ContourFlangeInput) -> Result<(), SheetMetalError> {
+    if contour.profiles().is_empty() {
+        return Err(SheetMetalError::BadApi(PROFILES_EMPTY_MSG));
+    }
+    length_of(contour.distance(), DISTANCE_NOT_LENGTH_MSG)?;
+    if let Some(distance_two) = contour.distance_two() {
+        length_of(distance_two, DISTANCE_NOT_LENGTH_MSG)?;
+    }
+    // "distance must be set": the factory always sets a one-sided distance, so that
+    // message cannot fire on the modeled surface (UNCERTAIN SM-24).
+    let override_ = contour.bend_radius_override();
+    if override_.is_overridden() {
+        let Some(radius) = override_.bend_radius_value() else {
+            return Err(SheetMetalError::BadApi(
+                "The bend radius override requires a bend radius value",
+            ));
+        };
+        let radius = length_of(radius, DISTANCE_NOT_LENGTH_MSG)?;
+        if radius <= 0.0 {
+            return Err(SheetMetalError::BadApi(
+                "bendRadiusOverride must be greater than zero",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The full add-time validation of a flange input (§6.1, §6.9–§6.11), shared by `add`
+/// and `changeFlangeType`: the per-kind input checks, then for an edge flange the angle
+/// test and the §6.10 rule/override validation over the effective values (`rule` with the
+/// active overrides applied), whose first failure fails with its failure identifier
+/// (code 3).
+fn validate_input(
+    input: &FlangeFeatureInput,
+    rule: &SheetMetalRule,
+) -> Result<(), SheetMetalError> {
+    match input {
+        FlangeFeatureInput::Base(base) => {
+            if base.profiles().is_empty() {
+                return Err(SheetMetalError::BadApi("base flange has no profiles"));
+            }
+        }
+        FlangeFeatureInput::Contour(contour) => validate_contour_input(contour)?,
+        FlangeFeatureInput::Edge(edge) => {
+            validate_edge_input(edge)?;
+            edge_angle_check(edge)?;
+            let values = edge_effective_values(rule, edge)?;
+            if let Some(failure) = validate_rule_overrides(&values) {
+                return Err(SheetMetalError::BadApi(failure));
             }
         }
     }
@@ -1152,12 +1475,16 @@ fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
 /// §6.1 FlangeFeatures: the flange collection with the three factories and `add`.
 ///
 /// The collection lists features in creation order (§22.1 measured); `itemByName` is an
-/// exact match (measured: a lower-case lookup returns null).
+/// exact match (measured: a lower-case lookup returns null). `add` and `changeFlangeType`
+/// validate against the active rule set with [`FlangeFeatures::set_active_rule`], or the
+/// fail-safe rule when none is set (§4.4).
 #[derive(Clone, Debug, Default)]
 pub struct FlangeFeatures {
     features: Vec<FlangeFeature>,
     /// The naming counter per definition kind (index = kind as usize; UNCERTAIN SM-21).
     kind_counts: [u32; 4],
+    /// The component's active rule; `None` validates against the fail-safe rule.
+    active_rule: Option<SheetMetalRule>,
 }
 
 impl FlangeFeatures {
@@ -1165,6 +1492,12 @@ impl FlangeFeatures {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the rule `add` and `changeFlangeType` validate against (the component's
+    /// active rule); `None` falls back to the fail-safe rule (§4.4).
+    pub fn set_active_rule(&mut self, rule: Option<SheetMetalRule>) {
+        self.active_rule = rule;
     }
 
     /// `count` (§6.1).
@@ -1185,23 +1518,32 @@ impl FlangeFeatures {
         self.features.iter().find(|feature| feature.name == name)
     }
 
-    /// `createBaseFlangeInput(profiles)` (§6.1): closed profiles in parallel planes.
+    /// `createBaseFlangeInput(profiles)` (§6.1): closed profiles in parallel planes,
+    /// resolved in `component`.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] for an empty list, an unresolvable or an open profile.
     pub fn create_base_flange_input(
         &self,
+        component: &Component,
         profiles: Vec<ProfileId>,
     ) -> Result<BaseFlangeInput, SheetMetalError> {
-        BaseFlangeInput::new(profiles)
+        api(|| BaseFlangeInput::new(component, profiles))
     }
 
     /// `createContourFlangeInput(profiles, distance)` (§6.1): open profiles in parallel
-    /// planes; `distance` becomes the flange length for a one-sided extent.
-    #[must_use]
+    /// planes, resolved in `component`; `distance` becomes the flange length for a
+    /// one-sided extent.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] for an empty list, an unresolvable or a closed profile.
     pub fn create_contour_flange_input(
         &self,
+        component: &Component,
         profiles: Vec<ProfileId>,
         distance: ValueInput,
-    ) -> ContourFlangeInput {
-        ContourFlangeInput::new(profiles, distance)
+    ) -> Result<ContourFlangeInput, SheetMetalError> {
+        api(|| ContourFlangeInput::new(component, profiles, distance))
     }
 
     /// `createEdgeFlangeInput(edges, distance)` (§6.1): straight outside edges of one
@@ -1218,58 +1560,36 @@ impl FlangeFeatures {
     }
 
     /// `add(input)` (§6.1): validates the input and records the feature; null on failure
-    /// is this crate's `Err`, with the logged message. The angle test of
-    /// §6.11 runs at add for edge flanges (§22.1 measured the π failure at add).
+    /// is this crate's `Err`, with the logged message. The angle test of §6.11 and the
+    /// §6.10 rule/override validation run at add for edge flanges (§22.1 measured the π
+    /// failure at add). The created feature keeps feature-side copies of the edge
+    /// definitions and overrides (`isTemporary` false, §1.6).
     pub fn add(&mut self, input: FlangeFeatureInput) -> Result<FlangeFeature, SheetMetalError> {
-        match &input {
-            FlangeFeatureInput::Base(base) => {
-                if base.profiles().is_empty() {
-                    return Err(SheetMetalError::BadApi("base flange has no profiles"));
-                }
-            }
-            FlangeFeatureInput::Contour(contour) => {
-                // "distance must be set": the factory always sets a one-sided distance,
-                // so the literal cannot fire on the modeled surface (UNCERTAIN SM-24).
-                let override_ = contour.bend_radius_override();
-                if override_.is_overridden() {
-                    match override_.bend_radius_value() {
-                        None => {
-                            return Err(SheetMetalError::BadApi(
-                                "The bend radius override requires a bend radius value",
-                            ));
-                        }
-                        Some(ValueInput::Real(radius)) if *radius <= 0.0 => {
-                            return Err(SheetMetalError::BadApi(
-                                "bendRadiusOverride must be greater than zero",
-                            ));
-                        }
-                        Some(_) => {}
-                    }
-                }
-            }
-            FlangeFeatureInput::Edge(edge) => {
-                validate_edge_input(edge)?;
-                edge_angle_check(edge)?;
-            }
-        }
-        let kind = input.definition_type();
-        let index = kind as usize;
-        self.kind_counts[index] += 1;
-        let count = self.kind_counts[index];
-        let feature = FlangeFeature {
-            id: FlangeId::new(self.features.len() as u32),
-            name: kind_name(kind, count),
-            kind,
-            input,
-        };
-        self.features.push(feature.clone());
-        Ok(feature)
+        api(|| {
+            validate_input(&input, &effective_rule(self.active_rule.as_ref()))?;
+            let kind = input.definition_type();
+            let index = kind as usize;
+            self.kind_counts[index] += 1;
+            let count = self.kind_counts[index];
+            let feature = FlangeFeature {
+                id: FlangeId::new(self.features.len() as u32),
+                name: kind_name(kind, count),
+                kind,
+                input: input.materialized(),
+            };
+            self.features.push(feature.clone());
+            Ok(feature)
+        })
     }
 
     /// §6.6 `changeFlangeType(input)`: replaces this flange's type and all its settings
     /// with the given input, then recomputes. Build the input with the
     /// `create*Input` factories. The feature keeps its identity and its timeline position
     /// (expected, not stated).
+    ///
+    /// The replacement is validated exactly as `add` validates a new input **before**
+    /// anything is written: an invalid replacement (an edge input with no edges, an angle
+    /// of π, an invalid override, …) fails with code 3 and leaves the feature unchanged.
     ///
     /// Measured (§22.1): edge→base returns true, the type reads 2, the name becomes
     /// `BaseFlange2` and the old distance/angle parameters are gone. The parameter fate,
@@ -1282,20 +1602,24 @@ impl FlangeFeatures {
         id: FlangeId,
         input: FlangeFeatureInput,
     ) -> Result<bool, SheetMetalError> {
-        let feature = self
-            .features
-            .iter_mut()
-            .find(|feature| feature.id == id)
-            .ok_or(SheetMetalError::Deleted)?;
-        feature.kind = input.definition_type();
-        feature.input = input;
-        // Re-name through the target kind's counter (measured `BaseFlange2`; the exact
-        // semantics are UNCERTAIN SM-21).
-        let index = feature.kind as usize;
-        self.kind_counts[index] += 1;
-        let count = self.kind_counts[index];
-        feature.name = kind_name(feature.kind, count);
-        Ok(true)
+        api(|| {
+            let position = self
+                .features
+                .iter()
+                .position(|feature| feature.id == id)
+                .ok_or(SheetMetalError::Deleted)?;
+            validate_input(&input, &effective_rule(self.active_rule.as_ref()))?;
+            let feature = &mut self.features[position];
+            feature.kind = input.definition_type();
+            feature.input = input.materialized();
+            // Re-name through the target kind's counter (measured `BaseFlange2`; the exact
+            // semantics are UNCERTAIN SM-21).
+            let index = feature.kind as usize;
+            self.kind_counts[index] += 1;
+            let count = self.kind_counts[index];
+            feature.name = kind_name(feature.kind, count);
+            Ok(true)
+        })
     }
 }
 
@@ -1310,22 +1634,40 @@ mod tests {
     use cw_features::{Component, FeatureErrorCode};
     use cw_math::{Point3, Vector3};
 
-    /// Real profile ids through `Component::add_profile` (ProfileId has no public
-    /// constructor outside `cw-features`).
-    fn profile_ids(count: usize) -> Vec<ProfileId> {
+    /// A component with `count` profiles, closed circles or open polylines (ProfileId has
+    /// no public constructor outside `cw-features`).
+    fn component_with(count: usize, closed: bool) -> (Component, Vec<ProfileId>) {
         let mut component = Component::new();
-        (0..count)
+        let ids = (0..count)
             .map(|_| {
                 component.add_profile(ProfileGeometry {
                     normal: Vector3::new(0.0, 0.0, 1.0),
                     origin: Point3::ORIGIN,
-                    shape: ProfileShape::Circle {
-                        center: Point3::ORIGIN,
-                        radius: 1.0,
+                    shape: if closed {
+                        ProfileShape::Circle {
+                            center: Point3::ORIGIN,
+                            radius: 1.0,
+                        }
+                    } else {
+                        ProfileShape::Polygon {
+                            points: vec![Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)],
+                            closed: false,
+                        }
                     },
                 })
             })
-            .collect()
+            .collect();
+        (component, ids)
+    }
+
+    fn base_input() -> BaseFlangeInput {
+        let (component, profiles) = component_with(1, true);
+        BaseFlangeInput::new(&component, profiles).unwrap()
+    }
+
+    fn contour_input() -> ContourFlangeInput {
+        let (component, profiles) = component_with(1, false);
+        ContourFlangeInput::new(&component, profiles, ValueInput::Real(1.0)).unwrap()
     }
 
     fn edge_input() -> EdgeFlangeInput {
@@ -1374,7 +1716,7 @@ mod tests {
     fn contour_direction_methods_switch_mode() {
         // §6.4: the three set methods change direction; distanceTwo reads only in
         // TwoSides mode (U-27).
-        let mut input = ContourFlangeInput::new(vec![], ValueInput::Real(1.0));
+        let mut input = contour_input();
         assert_eq!(input.direction(), FlangeDirections::OneSide);
         // The distanceTwo setter throws in a non-TwoSides mode; nothing changes.
         let err = input
@@ -1399,7 +1741,7 @@ mod tests {
         // §6.4/§5.6: the contour input supports only the bend-radius override; the add
         // failures carry their add-time messages.
         let mut features = FlangeFeatures::new();
-        let mut input = features.create_contour_flange_input(vec![], ValueInput::Real(1.0));
+        let mut input = contour_input();
         input
             .bend_radius_override_mut()
             .set_override(Some(ValueInput::Real(0.5)));
@@ -1410,7 +1752,7 @@ mod tests {
         );
 
         // Overridden without a value.
-        let mut input = features.create_contour_flange_input(vec![], ValueInput::Real(1.0));
+        let mut input = contour_input();
         input
             .bend_radius_override_mut()
             .set_override(Some(ValueInput::Real(0.0)));
@@ -1428,7 +1770,7 @@ mod tests {
     #[test]
     fn operation_setters_reject_join_cut_intersect() {
         // §6.3/§6.4, §1.10: the operation messages.
-        let mut base = BaseFlangeInput::new(profile_ids(1)).unwrap();
+        let mut base = base_input();
         let err = base.set_operation(FeatureOperations::Cut).unwrap_err();
         assert_eq!(
             err.message(),
@@ -1438,7 +1780,7 @@ mod tests {
         assert!(base.set_operation(FeatureOperations::NewComponent).unwrap());
         assert_eq!(base.operation(), FeatureOperations::NewComponent);
 
-        let mut contour = ContourFlangeInput::new(vec![], ValueInput::Real(1.0));
+        let mut contour = contour_input();
         let err = contour.set_operation(FeatureOperations::Join).unwrap_err();
         assert_eq!(
             err.message(),
@@ -1690,9 +2032,7 @@ mod tests {
         // itemByName lookup returns null.
         let mut features = FlangeFeatures::new();
         let base = features
-            .add(FlangeFeatureInput::Base(
-                BaseFlangeInput::new(profile_ids(1)).unwrap(),
-            ))
+            .add(FlangeFeatureInput::Base(base_input()))
             .unwrap();
         assert_eq!(base.name(), "BaseFlange");
         let edge = features
@@ -1709,20 +2049,203 @@ mod tests {
 
     #[test]
     fn edge_definition_dual_accessors() {
-        // §6.9/§1.6: the input context reads the xxxValue side; the modeled feature-side
-        // setter literals are UNCERTAIN SM-23.
+        // §6.9/§1.6: the input context reads the xxxValue side; the created feature keeps
+        // feature-side definitions whose xxxValue getters read null and whose xxxValue
+        // setters are refused (the modeled setter messages are UNCERTAIN SM-23).
         let mut input = EdgeFlangeInput::new(vec![], Some(ValueInput::Real(2.0)));
         let _ = input.add_symmetric_edge(EdgeId::new(0), ValueInput::Real(1.5));
         let def = &input.edge_definitions()[0];
+        assert!(def.is_temporary());
         assert_eq!(def.width_value(), Some(&ValueInput::Real(1.5)));
         assert_eq!(def.value(), Some(&ValueInput::Real(1.5)));
 
-        let mut def = def.clone();
-        // Simulate the feature context: temporary = false.
-        def.temporary = false;
+        let mut features = FlangeFeatures::new();
+        let feature = features.add(FlangeFeatureInput::Edge(input)).unwrap();
+        let FlangeFeatureInput::Edge(created) = feature.input() else {
+            panic!("an edge flange keeps an edge input");
+        };
+        let mut def = created.edge_definitions()[0].clone();
+        assert!(!def.is_temporary());
         assert!(def.width_value().is_none());
+        assert_eq!(def.value(), Some(&ValueInput::Real(1.5)));
         let err = def.set_width_value(ValueInput::Real(2.0)).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), WIDTH_VALUE_MSG);
+        // The created feature's overrides are feature-side too.
+        assert!(!created.bend_radius_override().is_temporary());
+        assert!(!created.bend_relief_override().is_temporary());
+        assert!(!created.two_bend_corner_override().is_temporary());
+        assert!(!created.three_bend_corner_override().is_temporary());
+    }
+
+    #[test]
+    fn profiles_are_resolved_and_kind_checked() {
+        // §6.3/§6.4: base profiles are closed, contour profiles open; both resolve in the
+        // component. The wrong kind, a foreign profile and an empty list fail with code 3.
+        let (closed_component, closed) = component_with(1, true);
+        let (open_component, open) = component_with(1, false);
+        let features = FlangeFeatures::new();
+        let err = features
+            .create_base_flange_input(&open_component, open.clone())
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), BASE_PROFILE_OPEN_MSG);
+        let err = features
+            .create_contour_flange_input(&closed_component, closed.clone(), ValueInput::Real(1.0))
+            .unwrap_err();
+        assert_eq!(err.message(), CONTOUR_PROFILE_CLOSED_MSG);
+        let err = features
+            .create_base_flange_input(&open_component, closed.clone())
+            .unwrap_err();
+        assert_eq!(err.message(), PROFILE_UNRESOLVED_MSG);
+        let err = features
+            .create_contour_flange_input(&open_component, vec![], ValueInput::Real(1.0))
+            .unwrap_err();
+        assert_eq!(err.message(), PROFILES_EMPTY_MSG);
+        // The setters run the same checks and keep the stored list on failure.
+        let mut contour = features
+            .create_contour_flange_input(&open_component, open.clone(), ValueInput::Real(1.0))
+            .unwrap();
+        assert!(contour.set_profiles(&open_component, vec![]).is_err());
+        assert!(
+            contour
+                .set_profiles(&closed_component, closed.clone())
+                .is_err()
+        );
+        assert_eq!(contour.profiles(), &open[..]);
+        let mut base = features
+            .create_base_flange_input(&closed_component, closed.clone())
+            .unwrap();
+        assert!(base.set_profiles(&open_component, open).is_err());
+        assert_eq!(base.profiles(), &closed[..]);
+    }
+
+    #[test]
+    fn values_are_evaluated_in_their_unit_context_at_add() {
+        // §1.5/§6.5: a distance is a length and an angle string reads degrees; a value of
+        // the wrong dimension or an unknown identifier fails add with code 3.
+        let mut features = FlangeFeatures::new();
+        for distance in ["25 deg", "height"] {
+            let input = EdgeFlangeInput::new(
+                vec![EdgeId::new(0)],
+                Some(ValueInput::Expression(distance.to_owned())),
+            );
+            let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+            assert_eq!(err.message(), DISTANCE_NOT_LENGTH_MSG);
+            let mut contour = contour_input();
+            contour.set_one_side_direction(ValueInput::Expression(distance.to_owned()));
+            let err = features
+                .add(FlangeFeatureInput::Contour(contour))
+                .unwrap_err();
+            assert_eq!(err.message(), DISTANCE_NOT_LENGTH_MSG);
+        }
+        // "180 deg" is a full fold-back, rejected like π.
+        let mut input = edge_input();
+        input.set_angle(ValueInput::Expression("180 deg".to_owned()));
+        let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
+        assert_eq!(err.message(), failure::SM_COMPUTE_FLANGE_PROFILE);
+        let mut input = edge_input();
+        input.set_angle(ValueInput::Expression("2 cm".to_owned()));
+        let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
+        assert_eq!(err.message(), ANGLE_NOT_ANGLE_MSG);
+        // Bare angle numbers read in degrees; a length string reads cm.
+        let mut input = edge_input();
+        input.set_angle(ValueInput::Expression("90".to_owned()));
+        input.set_distance_extent(ValueInput::Expression("20 mm".to_owned()));
+        assert!(features.add(FlangeFeatureInput::Edge(input)).is_ok());
+        assert_eq!(features.count(), 1);
+    }
+
+    #[test]
+    fn non_finite_widths_are_rejected() {
+        // A NaN or infinite symmetric or two-sided width fails add (code 3).
+        let mut features = FlangeFeatures::new();
+        for bad in [f64::NAN, f64::INFINITY] {
+            let mut input = EdgeFlangeInput::new(vec![], Some(ValueInput::Real(2.0)));
+            let _ = input.add_symmetric_edge(EdgeId::new(0), ValueInput::Real(bad));
+            let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+            assert_eq!(err.message(), EDGE_VALUE_NOT_LENGTH_MSG);
+            let mut input = EdgeFlangeInput::new(vec![], Some(ValueInput::Real(2.0)));
+            let _ = input.add_two_sided_edge(
+                EdgeId::new(0),
+                ValueInput::Real(1.0),
+                ValueInput::Real(bad),
+            );
+            let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
+            assert_eq!(err.message(), EDGE_VALUE_NOT_LENGTH_MSG);
+        }
+        assert_eq!(features.count(), 0);
+    }
+
+    #[test]
+    fn add_runs_the_rule_override_validation() {
+        // §6.10 at add: an active bend-radius override of 0.0005 cm is below the 0.001 cm
+        // floor; the failure identifier is the add message (code 3). The fail-safe rule
+        // passes on its own.
+        let mut features = FlangeFeatures::new();
+        assert!(features.add(FlangeFeatureInput::Edge(edge_input())).is_ok());
+        let mut input = edge_input();
+        input
+            .bend_radius_override_mut()
+            .set_override(Some(ValueInput::Real(0.0005)));
+        let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), failure::INVALID_BEND_RADIUS);
+        // A Round relief override whose depth is below half the width.
+        let mut input = edge_input();
+        input.bend_relief_override_mut().set_override(
+            BendReliefShapes::Round,
+            Some(ValueInput::Real(0.2)),
+            Some(ValueInput::Real(0.05)),
+            Some(ValueInput::Real(0.0)),
+        );
+        let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
+        assert_eq!(err.message(), failure::INVALID_ROUND_BENDRELIEF_DEPTH);
+        assert_eq!(features.count(), 1);
+        // The active rule set on the collection is the one validated against.
+        let rule = SheetMetalRule::fail_safe();
+        features.set_active_rule(Some(rule));
+        assert!(features.add(FlangeFeatureInput::Edge(edge_input())).is_ok());
+    }
+
+    #[test]
+    fn change_flange_type_validates_before_writing() {
+        // §6.6: an invalid replacement fails with code 3 and leaves the feature unchanged.
+        let mut features = FlangeFeatures::new();
+        let feature = features
+            .add(FlangeFeatureInput::Edge(edge_input()))
+            .unwrap();
+        let empty = EdgeFlangeInput::new(vec![], Some(ValueInput::Real(2.0)));
+        let err = features
+            .change_flange_type(feature.id(), FlangeFeatureInput::Edge(empty))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "at least one edge must be defined");
+        let mut fold_back = edge_input();
+        fold_back.set_angle(ValueInput::Real(std::f64::consts::PI));
+        assert!(
+            features
+                .change_flange_type(feature.id(), FlangeFeatureInput::Edge(fold_back))
+                .is_err()
+        );
+        let stored = features.item(0).unwrap();
+        assert_eq!(stored.name(), "EdgeFlange");
+        assert_eq!(stored.definition_type(), FlangeFeatureDefinitionTypes::Edge);
+        let FlangeFeatureInput::Edge(stored_input) = stored.input() else {
+            panic!("unchanged edge input");
+        };
+        assert_eq!(stored_input.edge_definitions().len(), 1);
+        // A valid replacement still applies.
+        assert!(
+            features
+                .change_flange_type(feature.id(), FlangeFeatureInput::Base(base_input()))
+                .unwrap()
+        );
+        assert_eq!(
+            features.item(0).unwrap().definition_type(),
+            FlangeFeatureDefinitionTypes::Base
+        );
     }
 }
