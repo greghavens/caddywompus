@@ -197,7 +197,11 @@ impl TriangleMesh {
     /// skipped here for safety.
     #[must_use]
     pub fn compacted(&self) -> TriangleMesh {
-        let valid = |index: i32| usize::try_from(index).ok().filter(|&i| i < self.nodes.len());
+        let valid = |index: i32| {
+            usize::try_from(index)
+                .ok()
+                .filter(|&i| i < self.nodes.len())
+        };
         // Mark the referenced nodes, then number them in node order so the
         // kept nodes stay in their original relative order.
         let mut map = vec![i32::MIN; self.nodes.len()];
@@ -213,8 +217,12 @@ impl TriangleMesh {
             }
             *slot = out.nodes.len() as i32;
             out.nodes.push(self.nodes[i]);
-            out.texture_coordinates
-                .push(self.texture_coordinates.get(i).copied().unwrap_or([0.0, 0.0]));
+            out.texture_coordinates.push(
+                self.texture_coordinates
+                    .get(i)
+                    .copied()
+                    .unwrap_or([0.0, 0.0]),
+            );
             out.normals
                 .push(self.normals.get(i).copied().unwrap_or([0.0, 0.0, 0.0]));
         }
@@ -410,8 +418,7 @@ impl PolygonMesh {
         };
         for face in &self.faces {
             let indices = face.indices();
-            let Some(corners) = indices.iter().map(|&i| node(i)).collect::<Option<Vec<_>>>()
-            else {
+            let Some(corners) = indices.iter().map(|&i| node(i)).collect::<Option<Vec<_>>>() else {
                 continue;
             };
             let mut area = [0.0_f64; 3];
