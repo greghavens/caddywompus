@@ -1,11 +1,24 @@
 {
 	"version":	"0.2.0",
 	"configurations":	[{
-			"name":	"Attach to the TypeScript runtime",
+			"name":	"Start the program under the debugger",
 			"type":	"node",
 			"request":	"attach",
-			"address":	"127.0.0.1",
-			"port":	9229,
-			"sourceMaps":	true
+			"websocketAddress":	"ws://127.0.0.1:<ts-debug-port>/id-${workspaceFolder}/${workspaceFolderBasename}.ts?run",
+			"trace":	true,
+			"continueOnAttach":	false,
+			"sourceMaps":	true,
+			"localRoot":	null,
+			"remoteRoot":	null
+		}, {
+			"name":	"Attach to the running program",
+			"type":	"node",
+			"request":	"attach",
+			"websocketAddress":	"ws://127.0.0.1:<ts-debug-port>/id-${workspaceFolder}/${workspaceFolderBasename}.ts",
+			"trace":	true,
+			"continueOnAttach":	true,
+			"sourceMaps":	true,
+			"localRoot":	null,
+			"remoteRoot":	null
 		}]
 }
