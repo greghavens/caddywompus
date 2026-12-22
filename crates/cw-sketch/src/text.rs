@@ -488,7 +488,7 @@ fn legacy_matrix(input: &SketchTextInput) -> Matrix4 {
     let pos = input.position.unwrap_or(Point3::new(0.0, 0.0, 0.0));
     let mut m = Matrix4::from_translation(Vector3::new(pos.x, pos.y, 0.0));
     if input.angle != 0.0 {
-        m = m * Matrix4::rotation_about_unit_axis(input.angle, Vector3::Z);
+        m *= Matrix4::rotation_about_unit_axis(input.angle, Vector3::Z);
     }
     if input.is_horizontal_flip || input.is_vertical_flip {
         let sx = if input.is_horizontal_flip { -1.0 } else { 1.0 };
@@ -497,7 +497,7 @@ fn legacy_matrix(input: &SketchTextInput) -> Matrix4 {
         // row 0, col 0 = x scale; row 1, col 1 = y scale.
         let _ = flips.set_cell(0, 0, sx);
         let _ = flips.set_cell(1, 1, sy);
-        m = m * flips;
+        m *= flips;
     }
     m
 }
