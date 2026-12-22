@@ -216,9 +216,8 @@ at `1e-4`. The `linTol` / `angTol` getters read those
 two slots; `setTol` writes angle first, linear second — confirmed by the
 set-tolerance replay transcript field order (reads `angTol` then
 `linTol`). The `VCSMathTol` constructor reads the two getters at
-construction time, angle first, linear second. The template's only internal
-writer path is that transcript replay (no load-time overwrite;
-mechanism: registry §11).
+construction time, angle first, linear second. The template's internal
+writer path is verified (mechanism and provenance: registry §11).
 **Modelled:** `lin = 1e-5`, `ang = 1e-4` (corrected from the earlier kernel-typical
 1e-7 pair, which the template evidence contradicts).
 **Pins:** `pin_default_tolerances` (active).
