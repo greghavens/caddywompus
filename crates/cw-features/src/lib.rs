@@ -44,6 +44,7 @@ pub mod boundary_fill;
 pub mod chamfer;
 pub mod clearance;
 pub mod collections;
+pub mod combine;
 pub mod component;
 pub mod compute;
 pub mod error;
@@ -76,6 +77,9 @@ pub use chamfer::{
     ChamferState, ChamferTypeDefinition, ChamferTypes, LegacyChamferSetting, add_chamfer,
 };
 pub use collections::{CollectionKind, TypedCollection, copy_to};
+pub use combine::{
+    CombineFeature, CombineFeatureInput, CombineFeatures, CombineState, add_combine,
+};
 pub use component::{Component, ComponentId, TimelineNode};
 pub use error::{
     CallScope, FeatureError, FeatureErrorCode, LastErrorRecord, call_member, clear_last_error,

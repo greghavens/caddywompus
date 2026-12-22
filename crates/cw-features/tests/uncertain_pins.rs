@@ -2070,3 +2070,47 @@ fn split_direction_geometry_check_unmodelled() {
         Some(&SplitFaceDirection::BRepEdge(EdgeId::new(0)))
     );
 }
+
+/// CF-74: §10's prose says "one or more tool bodies" but the settled list
+/// fixes only the null checks; the ground truth is silent on an empty
+/// (non-null) collection, and the model accepts it.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn combine_empty_tool_collection_accepted() {
+    use cw_features::combine::CombineFeatures;
+    use cw_features::{Component, add_combine};
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let mut input = CombineFeatures::create_input(BodyId::new(0), Vec::new());
+    // createInput accepts the empty collection (the null checks are the only
+    // settled failures).
+    let id = add_combine(&mut comp, &mut input).unwrap().unwrap();
+    assert_eq!(CombineFeatures::new(&comp).count(), 1);
+    comp.roll_to(id).unwrap();
+    let feature = CombineFeatures::new(&comp).item(0).unwrap().unwrap();
+    assert_eq!(feature.id(), id);
+    assert!(feature.tool_bodies().unwrap().is_empty());
+}
+
+/// CF-75: §10 marks `isNewComponent` "Not supported inside a base feature",
+/// but the base-feature edit state (§1.4) has no model at this layer (the
+/// CF-20 precedent) and §10 records no check at add: the flag is copied into
+/// the request unchecked.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn combine_is_new_component_base_feature_unmodelled() {
+    use cw_features::combine::CombineFeatures;
+    use cw_features::{Component, add_combine};
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let mut input = CombineFeatures::create_input(BodyId::new(0), vec![BodyId::new(1)]);
+    input.set_is_new_component(true);
+    // The model accepts the flag; the base-feature-edit constraint has no
+    // surface to run on at this layer.
+    let id = add_combine(&mut comp, &mut input).unwrap().unwrap();
+    let feature = CombineFeatures::new(&comp).item(0).unwrap().unwrap();
+    assert_eq!(feature.is_new_component(), Some(true));
+    assert_eq!(feature.id(), id);
+}

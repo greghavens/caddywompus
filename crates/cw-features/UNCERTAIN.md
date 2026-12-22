@@ -754,3 +754,26 @@ differential question for the compute layer.
 **Needs:** differential confirmation of the direction straightness/flatness
 check, and where it runs (add vs compute).
 **Pin:** `split_direction_geometry_check_unmodelled`.
+
+### CF-74 — empty tool collection at Combine add
+§10's prose says `createInput(targetBody, toolBodies)` takes "one or more tool
+bodies", but the settled behaviour list fixes only the null checks (null
+target code 3, then null collection code 3) and the ground truth is silent on
+what an empty (non-null) collection produces at `createInput` or at `add` —
+the request copies the tool bodies verbatim (`FUN_18039c340`). The model
+accepts the empty collection.
+**Needs:** differential confirmation of an empty tool collection at Combine
+`createInput`/`add`.
+**Pin:** `combine_empty_tool_collection_accepted`.
+
+### CF-75 — isNewComponent inside a base-feature edit unmodelled
+§10's input table marks `isNewComponent` "Not supported inside a base
+feature". That constraint lives in the base-feature edit state (§1.4's
+`startEdit`/`finishEdit` window), which this layer has no model for (the
+CF-20 precedent); the combine `add` copies the flag into the request
+unchecked (§10 records no check at add, unlike the pipe/split l.138 target
+check), so the constraint has no surface to run on at the model layer.
+**Needs:** differential confirmation of Combine `add` with
+`isNewComponent = true` inside an active base-feature edit (error code and
+where it runs), outside it, and on a plain parametric design.
+**Pin:** `combine_is_new_component_base_feature_unmodelled`.

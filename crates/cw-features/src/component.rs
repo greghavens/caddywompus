@@ -31,6 +31,7 @@ use cw_units::UnitContext;
 use crate::assembly::{OccurrenceId, ProxyHandle, ProxyResult};
 use crate::boundary_fill::BoundaryFillState;
 use crate::chamfer::ChamferState;
+use crate::combine::CombineState;
 use crate::compute::Computed;
 use crate::error::{FeatureError, call_member};
 use crate::extent::{ExtentDefinition, ExtentId};
@@ -181,6 +182,11 @@ pub struct Component {
     /// The stored SplitFace state (M-Z §10.3), indexed by [`FeatureId`]; `None`
     /// for features that are not SplitFace features or that have been deleted.
     split_face_states: Vec<Option<SplitFaceState>>,
+    /// The stored combine state (A-L §10), indexed by [`FeatureId`]; `None` for
+    /// features that are not combines or that have been deleted. A combine
+    /// feature never exists on a direct design (A-L §10), so every direct
+    /// design holds `None` everywhere.
+    combine_states: Vec<Option<CombineState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -219,6 +225,7 @@ impl Component {
             sweep_states: Vec::new(),
             split_body_states: Vec::new(),
             split_face_states: Vec::new(),
+            combine_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -895,6 +902,43 @@ impl Component {
         self.split_face_states[idx] = Some(state);
     }
 
+    /// The stored combine state of a live combine feature (A-L §10), when it
+    /// has one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn combine_state(&self, id: FeatureId) -> Option<&CombineState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.combine_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored combine state of a live combine feature.
+    /// Foreign handles resolve to nothing here (finding 2).
+    pub fn combine_state_mut(&mut self, id: FeatureId) -> Option<&mut CombineState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.combine_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the combine state of a combine feature (the combine `add` path
+    /// allocates the state; the table is parallel to the feature arena, `None`
+    /// for non-combines). A foreign handle stores nothing here (finding 2).
+    pub fn set_combine_state(&mut self, id: FeatureId, state: CombineState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.combine_states.len() <= idx {
+            self.combine_states.resize(idx + 1, None);
+        }
+        self.combine_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1172,6 +1216,10 @@ impl Component {
             *slot = None;
         }
         if let Some(slot) = self.split_face_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The combine table loses the feature with it too (A-L §10).
+        if let Some(slot) = self.combine_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {
