@@ -26,7 +26,7 @@ fn unconfirmed_unit_spellings() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn magnitude_prefix_support_set() {
-    // Decoded mechanism: the true/false prefix-support split is confirmed (recorded in the
+    // The true/false prefix-support split is confirmed (recorded in the
     // registry). The expectation is SI-style units only (not inch/foot/degree), which is the
     // set below. For every simple unit, evaluate "1 k<symbol>" and "1 m<symbol>": the set that
     // parses must equal the units marked as accepting prefixes here.
@@ -47,8 +47,7 @@ fn magnitude_prefix_support_set() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn case_plural_and_juxtaposition_rules() {
-    // Decoded contract: there is NO binding rule between a prefix form
-    // (long/short) and a unit form (name/symbol) (recorded in the registry). The reference
+    // The reference
     // parses "INCH" and "FT" (units without magnitudes) but not "MM" (recorded in
     // the registry); it parses "kilom" (long prefix + symbol), where this port rejects it:
     // the assertion below records that known divergence. MM, inches and "N m" failures are confirmed.
@@ -76,9 +75,9 @@ fn canonical_spacing_matches_format_units() {
 
 #[test]
 fn temperature_offset_in_compound_units() {
-    // Confirmed: the offset path applies only under the rule recorded in the
-    // registry; C/s converts by difference while a lone
-    // unprefixed C keeps its offset.
+    // Confirmed: the offset applies only to a lone unprefixed unit, so C/s converts by
+    // difference while a lone unprefixed C keeps its offset. Recorded results:
+    // 1.0 C/s converts to 1.0 K/s; 1.0 C converts to 274.15 K (recorded in the registry).
     assert_eq!(convert(1.0, "C/s", "K/s", None).unwrap(), 1.0);
     assert_eq!(convert(1.0, "C", "K", None).unwrap(), 274.15);
 }
@@ -107,9 +106,9 @@ fn independent_dimensions() {
 #[test]
 fn prefixed_factor_rounding() {
     // Confirmed: in this crate a unit's base factor is the product of its conversion value
-    // raised to its power times the prefix factor (recorded in the
-    // registry). 1 mm is bit-identical to 0.1
-    // internal units, and in^3 is 2.54 multiplied three times.
+    // raised to its power times the prefix factor. Recorded results: 1 mm is bit-identical to
+    // 0.1 internal units, and in^3 is 2.54 multiplied three times (recorded in the
+    // registry).
     assert_eq!(convert(1.0, "mm", "internalUnits", None).unwrap(), 0.1);
     assert_eq!(
         convert(1.0, "in^3", "internalUnits", None).unwrap(),

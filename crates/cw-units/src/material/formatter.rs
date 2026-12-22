@@ -401,8 +401,8 @@ impl UnitsFormatter {
     ///
     /// The symbol is the unit's default symbol if set, else symbol kind 1. A symbol without
     /// catalog text displays as the unit's global name. Pattern symbols (feet-inch,
-    /// degree-minute-second, bearings) render the value in their layout. On the parse side the
-    /// bare-number path is confirmed: it follows a fallback priority (recorded in the registry),
+    /// degree-minute-second, bearings) render the value in their layout. On the parse side
+    /// a bare number parses to a value (recorded parse statuses and values),
     /// and a failing parse-symbol check makes the parser fail; the
     /// display-side fallback to the global name is not decoded (UNCERTAIN.md item 17).
     ///
@@ -525,10 +525,11 @@ impl UnitsFormatter {
 
     /// Parses `text` as a quantity and returns it in `unit_id`.
     ///
-    /// In this crate, the text is split into parse symbols (recorded in
-    /// the registry), evaluated against the target unit's dimension tag, and converted into
+    /// In this crate, the text is split into parse symbols, evaluated against the target
+    /// unit's dimension tag, and converted into
     /// the unit. A bare number is accepted as an SI value when the target tag is all zero;
-    /// otherwise it takes the target group's default unit (recorded in the registry).
+    /// otherwise it takes the target group's default unit. The parse statuses and values are
+    /// recorded in the registry.
     ///
     /// # Errors
     /// [`ErrorCode::ParseFailure`] for any failure (including an unknown target unit).

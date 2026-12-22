@@ -31,8 +31,7 @@ pub fn round_to_int(value: f64) -> i32 {
 ///
 /// `step == 0` returns `value` unchanged. Otherwise `q = value / step` and the result is
 /// `round(q) * step` with type 0 (nearest, ties up: `ceil(q)` when `ceil(q) - q <= q - floor(q)`),
-/// type 1 (`ceil`) or type 2 (`floor`). Any other type returns `q` itself, not multiplied back
-/// (this matches the reference behavior).
+/// type 1 (`ceil`) or type 2 (`floor`). Any other type returns `q` itself, not multiplied back.
 #[inline]
 #[must_use]
 pub fn round_to_step(value: f64, step: f64, rounding: i32) -> f64 {

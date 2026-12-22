@@ -660,8 +660,8 @@ fn pattern_formatting() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn kind_one_symbol_display_matches_fusion() {
-    // Decoded parse side: the bare-number path follows a fallback priority (recorded in the
-    // registry), and a failing parse-symbol check makes the parser fail.
+    // Decoded parse side: a bare number parses to a value (recorded parse statuses and
+    // values), and a failing parse-symbol check makes the parser fail.
     // The display fallback to the global name for units whose catalog starts at kind 2 is not
     // decoded. Format a metre value with no default symbol set; this port shows the global name
     // for the kind-1 symbol. Compare with the reference formatter's output in a harness.
@@ -697,8 +697,8 @@ fn number_post_processing_matches_fusion() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn parse_edge_cases_match_fusion() {
-    // Confirmed: empty text fails with the parse error; the bare-number path follows a fallback
-    // priority (recorded in the registry); ambiguous symbols
+    // Confirmed: empty text fails with the parse error; a bare number parses to a value
+    // (recorded parse statuses and values); ambiguous symbols
     // resolve dimension-driven. Unconfirmed: the first-in-table-order fallback, sign-at-start-only,
     // segment summing and whitespace trim.
     // Parse with empty text, a bare negative number and ambiguous symbols (″ for inch, arc

@@ -198,10 +198,9 @@ pub fn lookup_spelling(s: &str) -> Option<(SimpleUnit, Spelling)> {
 
 /// Whether a prefix written in the given form may combine with a unit written in the given
 /// spelling: short prefixes go with symbols, long prefixes with spelled-out names. A unit whose
-/// name and symbol are the same string takes either form. The decoded reference has NO binding
-/// rule between prefix form and unit form (recorded in
-/// the registry); `kilom` and `kmeter` parse
-/// there. This port enforces the
+/// name and symbol are the same string takes either form. In the decoded reference
+/// `kilom` and `kmeter` parse
+/// (recorded in the registry). This port enforces the
 /// binding — a settled divergence (UNCERTAIN.md item 3).
 #[inline]
 #[must_use]
