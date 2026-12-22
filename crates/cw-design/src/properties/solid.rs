@@ -85,7 +85,7 @@ impl HalfSpace {
 
 /// A closed convex polyhedron given by its planar faces, each a convex polygon whose
 /// vertices run counter-clockwise seen from outside.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConvexPiece {
     /// The faces.
     pub faces: Vec<Vec<[f64; 3]>>,
@@ -367,7 +367,7 @@ fn opposite_overlap(a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
 }
 
 /// A body's solid: non-overlapping convex pieces.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BodySolid {
     /// The pieces.
     pub pieces: Vec<ConvexPiece>,
