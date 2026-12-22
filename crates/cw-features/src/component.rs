@@ -3000,7 +3000,37 @@ impl Component {
         if let Some(f) = self.feature_mut(id) {
             f.suppressed = suppressed;
         }
+        // A suppression change is a timeline evaluation.
+        self.evaluate_timeline();
         Ok(())
+    }
+
+    // ---------------------------------------------------------------------
+    // Timeline evaluation (§1.2, §22.9)
+    // ---------------------------------------------------------------------
+
+    /// The timeline evaluation: recomputes, in timeline order, the features
+    /// whose recompute is pending and that the timeline computes (not
+    /// suppressed, before the marker). The custom compute event (§22.9) is
+    /// the evaluation's add-in callback, so it runs on the UI thread only
+    /// ([`crate::custom_feature::claim_ui_thread`]). Returns the dispatched
+    /// custom feature ids.
+    ///
+    /// # Errors
+    /// The `API_ERROR_PARALLEL` request failure when the calling thread is
+    /// not the UI thread; no callback runs and every flag stays set.
+    pub fn recompute(&mut self) -> Result<Vec<FeatureId>, FeatureError> {
+        crate::custom_feature::compute_custom_timeline(self)
+    }
+
+    /// The evaluation every marker move and suppression change runs: on the
+    /// UI thread the pending custom features the timeline now computes are
+    /// dispatched; on a worker thread no add-in callback runs (§22.9) and
+    /// the flags stay set for the UI thread's next evaluation.
+    fn evaluate_timeline(&mut self) {
+        if crate::custom_feature::is_ui_thread() {
+            crate::custom_feature::run_custom_timeline(self);
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -3012,6 +3042,7 @@ impl Component {
     pub fn set_timeline_marker(&mut self, slot: Option<usize>) {
         self.marker = slot;
         self.refresh_rolled_back();
+        self.evaluate_timeline();
     }
 
     /// Re-derives every feature's `rolled_back` flag from the current marker (finding
@@ -3039,6 +3070,7 @@ impl Component {
             Some(slot) => {
                 self.marker = Some(slot);
                 self.refresh_rolled_back();
+                self.evaluate_timeline();
                 Ok(())
             }
             None => Err(FeatureError::NotRolledBack),
