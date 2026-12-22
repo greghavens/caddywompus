@@ -241,6 +241,8 @@ pub enum Primitive {
         u: Vector2,
         /// Image y-axis on the sheet (full height, mm).
         v: Vector2,
+        /// The file name (no folder) the image was inserted from.
+        name: String,
     },
 }
 
@@ -269,11 +271,18 @@ impl Primitive {
                 }
                 t
             }
-            Primitive::Image { data, origin, u, v } => Primitive::Image {
+            Primitive::Image {
+                data,
+                origin,
+                u,
+                v,
+                name,
+            } => Primitive::Image {
                 data: data.clone(),
                 origin: f(*origin),
                 u: *u,
                 v: *v,
+                name: name.clone(),
             },
         }
     }
