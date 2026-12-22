@@ -26,6 +26,7 @@
 pub mod animation;
 pub mod enums;
 pub mod error;
+pub mod graphics;
 pub mod host;
 pub mod render;
 

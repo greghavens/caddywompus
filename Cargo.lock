@@ -1564,8 +1564,10 @@ dependencies = [
 name = "cw-render"
 version = "0.1.0"
 dependencies = [
+ "cw-brep",
  "cw-expr",
  "cw-features",
+ "cw-geom",
  "cw-math",
  "cw-units",
 ]

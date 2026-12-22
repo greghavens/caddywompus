@@ -10,6 +10,8 @@ cw-units = { path = "../cw-units" }
 cw-expr = { path = "../cw-expr" }
 cw-math = { path = "../cw-math" }
 cw-features = { path = "../cw-features" }
+cw-geom = { path = "../cw-geom" }
+cw-brep = { path = "../cw-brep" }
 
 [lints]
 workspace = true
