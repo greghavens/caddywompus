@@ -1,7 +1,7 @@
 //! The units-manager calls built on the expression language: expression evaluation, the
 //! validity check and standardization.
 //!
-//! A failed call in Fusion's API returns [`cw_units::API_FAILURE_VALUE`] (or an empty string)
+//! A failed units-manager API call returns [`cw_units::API_FAILURE_VALUE`] (or an empty string)
 //! and records [`ExprError::api_code`] as the application's last error; these functions return
 //! the error instead and leave that mapping to the API layer.
 
