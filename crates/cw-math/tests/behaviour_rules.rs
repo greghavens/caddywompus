@@ -816,3 +816,70 @@ fn parallel_and_perpendicular_with_non_finite_components() {
     assert_eq!(x2.is_parallel_to(Vector2::new(nan, 0.0)), Ok(false));
     assert_eq!(x2.is_perpendicular_to(Vector2::new(nan, 0.0)), Ok(false));
 }
+
+/// The caller-tolerance point comparison: squared distance against `t²`, inclusive, so a
+/// negative tolerance acts as its magnitude, NaN never compares equal, an infinite tolerance
+/// accepts any finite pair, and the same infinite coordinate on both sides never compares
+/// equal.
+#[test]
+fn point_equality_by_caller_tolerance_edge_cases() {
+    let o = Point3::ORIGIN;
+    let q = Point3::new(0.3, 0.4, 0.0);
+    assert!(o.is_equal_to_by_tolerance(q, 0.5));
+    assert!(!o.is_equal_to_by_tolerance(q, 0.4999));
+    assert!(o.is_equal_to_by_tolerance(q, -0.5));
+    assert!(!o.is_equal_to_by_tolerance(q, f64::NAN));
+    assert!(o.is_equal_to_by_tolerance(q, f64::INFINITY));
+    assert!(o.is_equal_to_by_tolerance(Point3::new(1e-170, 0.0, 0.0), 0.0));
+    let inf = Point3::new(f64::INFINITY, 0.0, 0.0);
+    assert!(inf.is_equal_to_by_tolerance(o, f64::INFINITY));
+    assert!(!inf.is_equal_to_by_tolerance(inf, f64::INFINITY));
+    assert!(!inf.is_equal_to_by_tolerance(inf, 1.0));
+}
+
+/// A rejected rotate-to leaves the matrix bit-identical; the `from` check comes first.
+#[test]
+fn rejected_rotate_to_leaves_the_matrix_unchanged() {
+    let cells: Vec<f64> = (1..=16).map(f64::from).collect();
+    let before = Matrix4::from_array(&cells).expect("16 values");
+    let x = Vector3::new(1.0, 0.0, 0.0);
+    let y = Vector3::new(0.0, 1.0, 0.0);
+    let cases = [
+        (Vector3::ZERO, y, None, "from"),
+        (x, Vector3::ZERO, None, "to"),
+        (Vector3::ZERO, Vector3::ZERO, None, "from"),
+        (x, y, Some(Vector3::ZERO), "axis"),
+    ];
+    for (from, to, axis, name) in cases {
+        let mut m = before;
+        assert_eq!(
+            m.set_to_rotate_to(from, to, axis),
+            Err(MathError::InvalidArgument(name))
+        );
+        assert_eq!(
+            m.as_array().map(f64::to_bits),
+            before.as_array().map(f64::to_bits)
+        );
+    }
+    let before2 = Matrix3::from_array(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]).expect("9");
+    let x2 = Vector2::new(1.0, 0.0);
+    for (from, to, name) in [
+        (Vector2::ZERO, x2, "from"),
+        (x2, Vector2::ZERO, "to"),
+        (Vector2::ZERO, Vector2::ZERO, "from"),
+    ] {
+        let mut m = before2;
+        assert_eq!(
+            m.set_to_rotate_to(from, to),
+            Err(MathError::InvalidArgument(name))
+        );
+        assert_eq!(
+            m.as_array().map(f64::to_bits),
+            before2.as_array().map(f64::to_bits)
+        );
+    }
+    // A NaN `from` is not zero-length: the 2D call succeeds with the identity.
+    let mut m = before2;
+    assert_eq!(m.set_to_rotate_to(Vector2::new(f64::NAN, 0.0), x2), Ok(()));
+    assert_eq!(m, Matrix3::IDENTITY);
+}
