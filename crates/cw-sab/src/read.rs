@@ -236,19 +236,24 @@ impl<'a> Tokenizer<'a> {
         }
     }
 
-    /// Reads the length of a text block: a signed integer of the stream's width from 0 to
-    /// [`MAX_WIDE_LEN`].
+    /// Reads the length of a text block: a signed integer of the stream's width. A negative
+    /// length or one above [`MAX_WIDE_LEN`] is a problem, [`ErrorKind::Inconsistent`] when
+    /// problems stop the restore; carrying on, a negative length then fails as
+    /// [`ErrorKind::IdentifierTooLong`] and a large one is read as it is.
     #[inline]
     pub(crate) fn text_len(&mut self) -> Result<usize> {
         let at = self.pos;
         let len = self.raw_int()?;
+        let stop = !self.problems.carry_on();
         if len < 0 {
-            return Err(SabError::new(
-                ErrorKind::Inconsistent("negative text block length"),
-                at,
-            ));
+            let kind = if stop {
+                ErrorKind::Inconsistent("negative text block length")
+            } else {
+                ErrorKind::IdentifierTooLong
+            };
+            return Err(SabError::new(kind, at));
         }
-        if len > MAX_WIDE_LEN as i64 {
+        if stop && len > MAX_WIDE_LEN as i64 {
             return Err(SabError::new(
                 ErrorKind::Inconsistent("text block length too large"),
                 at,
