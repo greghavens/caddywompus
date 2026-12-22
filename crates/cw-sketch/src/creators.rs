@@ -1921,7 +1921,7 @@ fn two_tangent_circle(
         let q1 = foot_on(l1.start(), d1, hint);
         let q2 = foot_on(l2.start(), d2, q1);
         let r = q1.distance_to(q2) / 2.0;
-        if !(r > TANGENT_MIN_RADIUS) {
+        if r.is_nan() || r <= TANGENT_MIN_RADIUS {
             return None;
         }
         let normal = (q2 - q1).cross(d2).normalized();
@@ -1940,12 +1940,12 @@ fn two_tangent_circle(
     let edge = d1 * side_b;
     let bisector = edge + d2 * side_a;
     let len = bisector.length();
-    if !(len > 0.0) {
+    if len.is_nan() || len <= 0.0 {
         return None;
     }
     let u = bisector * (1.0 / len);
     let sin = u.cross(edge).length();
-    if !(sin >= TANGENT_POINT_TOL) {
+    if sin.is_nan() || sin < TANGENT_POINT_TOL {
         return None;
     }
     let (centre, r) = if radius >= TANGENT_HINT_RADIUS {
