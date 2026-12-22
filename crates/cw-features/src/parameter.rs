@@ -164,6 +164,8 @@ pub const UNITLESS_ROLES: &[&str] = &[
     "End Weight",
     "MidParams",
     "Revolutions",
+    "DistanceOne",
+    "DistanceTwo",
     "ScaleFactor",
     "ScaleX",
     "ScaleY",
@@ -194,10 +196,11 @@ pub fn role_units(role: &str) -> &'static str {
         | "AgainstAngle"
         | "ruledAngle"
         | "DraftAngle"
-        | "rDraftAngle" => "rad",
+        | "rDraftAngle"
+        | "TwistAngle" => "rad",
         // Unitless counts, weights and scale factors.
         "countU" | "countV" | "TangencyWeight" | "Start Weight" | "End Weight" | "MidParams"
-        | "Revolutions" => "",
+        | "Revolutions" | "DistanceOne" | "DistanceTwo" => "",
         "ScaleFactor" | "ScaleX" | "ScaleY" | "ScaleZ" => "",
         // Everything else in the §24.6 list is a length (cm internally), including the
         // chamfer labels that contain a space exactly as §24.6 shows them.
