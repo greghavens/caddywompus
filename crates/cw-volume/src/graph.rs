@@ -532,7 +532,14 @@ impl Graph {
             let desc = registry
                 .get(channel_node_type_for(output_type))
                 .expect("the channel node types are in the registry");
-            let node = GraphNode::new(model, graph.next_id, "", desc, Some(output_type), graph_type);
+            let node = GraphNode::new(
+                model,
+                graph.next_id,
+                "",
+                desc,
+                Some(output_type),
+                graph_type,
+            );
             graph.next_id += 1;
             graph.nodes.push(node);
         }
@@ -1169,7 +1176,11 @@ mod tests {
         // Channel (output) nodes are deleted like any other node.
         graph.delete_node(density_id, &ctx).unwrap();
         assert_eq!(graph.node_count(), 6);
-        assert!(graph.output_node(GraphOutputNodeTypes::LatticeDensity).is_none());
+        assert!(
+            graph
+                .output_node(GraphOutputNodeTypes::LatticeDensity)
+                .is_none()
+        );
         // A node that no longer exists is code 2.
         let err = graph.delete_node(density_id, &ctx).unwrap_err();
         assert_eq!(err, VolumeError::StaleNode);
