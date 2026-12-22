@@ -445,7 +445,7 @@ impl FoldBendLineDefinitions {
     /// range check in the API**
     /// (U-43; the range is checked at compute, §12.6 step 4, which runs at the fold's
     /// `add`). The `bendLine` must sit on a sheet-metal face the fold can use, otherwise
-    /// the compute reports `BEND_LINE_OUTSIDE_FACE_ERROR` — geometric and unmodeled
+    /// the compute reports `FOLD_LINE_OFF_FACE` — geometric and unmodeled
     /// (UNCERTAIN SM-43). On a feature's collection the addition is an edit (roll-back,
     /// validated before it is written).
     ///
@@ -664,7 +664,7 @@ fn validate_fold(
 }
 
 /// The stationary face does not lie on a sheet-metal body of the design.
-const FOLD_BODY_MISSING: &str = failure::FOLD_INVALID_SHEET_METAL_BODY;
+const FOLD_BODY_MISSING: &str = failure::FOLD_BODY_NOT_SHEET;
 
 /// The geometric step of a fold: the feature's current state (the one it was added with
 /// until the record exists), validated like `add` and then folded into its body.
@@ -1006,7 +1006,7 @@ impl FoldFeatures {
     /// wrong type, a null sketch line (unrepresentable in the typed model) and an
     /// angle that does not evaluate (`INVALID_BEND_ANGLE_MSG`). The compute validation of
     /// §12.6 then runs over the evaluated angles and the effective rule/override values,
-    /// so a fold at angle 0 fails with `FOLD_INVALID_ANGLE` (code 3).
+    /// so a fold at angle 0 fails with `FOLD_ANGLE_OUT_OF_RANGE` (code 3).
     ///
     /// The feature then copies the input: the stationary face, the bend lines
     /// (not temporary any more), the corner-relief flag and the three overrides
@@ -1155,17 +1155,17 @@ pub fn fold_angle_check(angle: f64, legacy: bool, resabs: f64) -> Option<&'stati
     let pi = std::f64::consts::PI;
     if legacy {
         if angle <= 0.0 || angle >= pi {
-            return Some(failure::FOLD_INVALID_ANGLE_LEGACY);
+            return Some(failure::FOLD_ANGLE_OUT_OF_RANGE_OLD_RULE);
         }
         return None;
     }
     if angle <= -pi || angle >= pi {
-        return Some(failure::FOLD_INVALID_ANGLE);
+        return Some(failure::FOLD_ANGLE_OUT_OF_RANGE);
     }
     if resabs < angle.abs() || resabs == angle.abs() {
         None
     } else {
-        Some(failure::FOLD_INVALID_ANGLE)
+        Some(failure::FOLD_ANGLE_OUT_OF_RANGE)
     }
 }
 
@@ -1175,17 +1175,17 @@ pub fn fold_angle_check(angle: f64, legacy: bool, resabs: f64) -> Option<&'stati
 ///
 /// The steps this function does **not** model:
 ///
-/// - Step 0 (no feature data at all → `FOLD_GENERIC_FEATURE_FAILURE`) — the
+/// - Step 0 (no feature data at all → `FOLD_NO_FEATURE_DATA`) — the
 ///   standalone caller always supplies the values;
 /// - Steps 1–3 (the stationary-face reference, the
 ///   sheet-metal body type, the unfold stationary-face test) and the
 ///   geometry — they need real bodies (UNCERTAIN SM-43);
 /// - The compute failures that need the geometry
-///   (`FOLD_LOST_STATIONARY_FACE`, `FOLD_INVALID_BEND_LINE`,
-///   `FOLD_INSUFFICIENT_REMNANT_ERROR`, `FOLD_UNEXPECTED_SPLIT_DETECTED`,
-///   `FOLD_RELIEF_BODY_FAILURE`, `FOLD_WARNING_SELF_INTERSECTING_BODY`,
-///   `BEND_LINE_OUTSIDE_FACE_ERROR`) and the corner-relief tool body failures
-///   (`CORNER_RELIEF_WIRE_FAILURE`, `CORNER_RELIEF_BODY_FAILURE`).
+///   (`FOLD_LOST_STATIONARY_FACE`, `FOLD_LINE_UNUSABLE`,
+///   `FOLD_REMNANT_TOO_SMALL`, `FOLD_SPLIT_BODY`,
+///   `FOLD_RELIEF_NOT_BUILT`, `FOLD_BODY_SELF_INTERSECTS`,
+///   `FOLD_LINE_OFF_FACE`) and the corner-relief tool body failures
+///   (`FOLD_CORNER_RELIEF_OUTLINE_NOT_BUILT`, `FOLD_CORNER_RELIEF_NOT_BUILT`).
 ///
 /// The modeled steps: 4 (per-line angles, [`fold_angle_check`]), 5 (K factor in
 /// [0, 1] — both bounds pass; NaN passes both comparisons), 6 (radius ≥ 0.001 cm
@@ -1207,12 +1207,12 @@ pub fn fold_validate_inputs(values: &FoldComputeValues) -> Option<&'static str> 
     // 5. The effective K factor must be in [0, 1], both included
     //    (`k < 0 || 1 < k` fails; NaN passes both comparisons).
     if values.k_factor < 0.0 || 1.0 < values.k_factor {
-        return Some(failure::FOLD_INVALID_K_FACTOR);
+        return Some(failure::FOLD_K_FACTOR_OUT_OF_RANGE);
     }
     // 6. The effective bend radius must be ≥ 0.001 cm
     //    (`r <= 0.001 && r != 0.001` fails; NaN passes).
     if values.bend_radius < FOLD_MIN_RADIUS_CM {
-        return Some(failure::FOLD_INVALID_RADIUS);
+        return Some(failure::FOLD_RADIUS_TOO_SMALL);
     }
     // 7. Relief bounds, for the first line that allows relief; only Straight
     //    and Round carry them (`shape & ~2 == 0`), Tear skips everything.
@@ -1223,10 +1223,10 @@ pub fn fold_validate_inputs(values: &FoldComputeValues) -> Option<&'static str> 
         )
     {
         if values.relief_width < FOLD_RELIEF_MIN_CM {
-            return Some(failure::INVALID_BENDRELIEF_WIDTH);
+            return Some(failure::RELIEF_WIDTH_TOO_SMALL);
         }
         if values.relief_depth < FOLD_RELIEF_MIN_CM {
-            return Some(failure::INVALID_BENDRELIEF_DEPTH);
+            return Some(failure::RELIEF_DEPTH_NEGATIVE);
         }
     }
     // 7 (cont.). Round relief: depth ≥ width/2 (the shared round-relief check; the
@@ -1235,7 +1235,7 @@ pub fn fold_validate_inputs(values: &FoldComputeValues) -> Option<&'static str> 
         && values.relief_shape == BendReliefShapes::Round
         && values.relief_width * 0.5 > values.relief_depth
     {
-        return Some(failure::INVALID_ROUND_BENDRELIEF_DEPTH);
+        return Some(failure::ROUND_RELIEF_TOO_SHALLOW);
     }
     // 8. Corner relief: `isUseCornerRelief` with Round or Square two-bend shape
     //    needs size ≥ 1e-5 cm (`shape < 2 && size <= 1e-5 && size != 1e-5`).
@@ -1246,7 +1246,7 @@ pub fn fold_validate_inputs(values: &FoldComputeValues) -> Option<&'static str> 
         )
         && values.two_bend_size < FOLD_CORNER_RELIEF_MIN_CM
     {
-        return Some(failure::INVALID_CORNERRELIEF_SIZE);
+        return Some(failure::CORNER_RELIEF_SIZE_TOO_SMALL);
     }
     None
 }
@@ -1611,24 +1611,24 @@ mod tests {
         let pi = std::f64::consts::PI;
         assert_eq!(
             fold_angle_check(0.0, false, DEFAULT_RESABS),
-            Some("FOLD_INVALID_ANGLE")
+            Some("FOLD_ANGLE_OUT_OF_RANGE")
         );
         assert_eq!(
             fold_angle_check(pi, false, DEFAULT_RESABS),
-            Some("FOLD_INVALID_ANGLE")
+            Some("FOLD_ANGLE_OUT_OF_RANGE")
         );
         assert_eq!(
             fold_angle_check(-pi, false, DEFAULT_RESABS),
-            Some("FOLD_INVALID_ANGLE")
+            Some("FOLD_ANGLE_OUT_OF_RANGE")
         );
         assert_eq!(
             fold_angle_check(f64::NAN, false, DEFAULT_RESABS),
-            Some("FOLD_INVALID_ANGLE")
+            Some("FOLD_ANGLE_OUT_OF_RANGE")
         );
         // Below the resabs floor (default 1e-6).
         assert_eq!(
             fold_angle_check(1e-7, false, DEFAULT_RESABS),
-            Some("FOLD_INVALID_ANGLE")
+            Some("FOLD_ANGLE_OUT_OF_RANGE")
         );
         // Exactly the floor passes (resabs == |a|).
         assert_eq!(
@@ -1650,15 +1650,15 @@ mod tests {
         let pi = std::f64::consts::PI;
         assert_eq!(
             fold_angle_check(0.0, true, DEFAULT_RESABS),
-            Some("FOLD_INVALID_ANGLE_LEGACY")
+            Some("FOLD_ANGLE_OUT_OF_RANGE_OLD_RULE")
         );
         assert_eq!(
             fold_angle_check(-1e-7, true, DEFAULT_RESABS),
-            Some("FOLD_INVALID_ANGLE_LEGACY")
+            Some("FOLD_ANGLE_OUT_OF_RANGE_OLD_RULE")
         );
         assert_eq!(
             fold_angle_check(pi, true, DEFAULT_RESABS),
-            Some("FOLD_INVALID_ANGLE_LEGACY")
+            Some("FOLD_ANGLE_OUT_OF_RANGE_OLD_RULE")
         );
         assert_eq!(fold_angle_check(pi / 2.0, true, DEFAULT_RESABS), None);
         assert_eq!(fold_angle_check(f64::NAN, true, DEFAULT_RESABS), None);
@@ -1683,7 +1683,7 @@ mod tests {
         values.bend_angles = vec![-std::f64::consts::FRAC_PI_2, 0.0];
         assert_eq!(
             fold_validate_inputs(&values),
-            Some(failure::FOLD_INVALID_ANGLE)
+            Some(failure::FOLD_ANGLE_OUT_OF_RANGE)
         );
         values.bend_angles = vec![-std::f64::consts::FRAC_PI_2];
 
@@ -1692,7 +1692,7 @@ mod tests {
         values.bend_angles = vec![-1.0];
         assert_eq!(
             fold_validate_inputs(&values),
-            Some(failure::FOLD_INVALID_ANGLE_LEGACY)
+            Some(failure::FOLD_ANGLE_OUT_OF_RANGE_OLD_RULE)
         );
         values.compute_version = Some(4);
         assert_eq!(fold_validate_inputs(&values), None);
@@ -1701,12 +1701,12 @@ mod tests {
         values.k_factor = -0.1;
         assert_eq!(
             fold_validate_inputs(&values),
-            Some(failure::FOLD_INVALID_K_FACTOR)
+            Some(failure::FOLD_K_FACTOR_OUT_OF_RANGE)
         );
         values.k_factor = 1.5;
         assert_eq!(
             fold_validate_inputs(&values),
-            Some(failure::FOLD_INVALID_K_FACTOR)
+            Some(failure::FOLD_K_FACTOR_OUT_OF_RANGE)
         );
         values.k_factor = 0.0;
         assert_eq!(fold_validate_inputs(&values), None);
@@ -1720,7 +1720,7 @@ mod tests {
         values.bend_radius = 0.0;
         assert_eq!(
             fold_validate_inputs(&values),
-            Some(failure::FOLD_INVALID_RADIUS)
+            Some(failure::FOLD_RADIUS_TOO_SMALL)
         );
         values.bend_radius = 0.001;
         assert_eq!(fold_validate_inputs(&values), None);
@@ -1738,18 +1738,18 @@ mod tests {
         values.relief_allowed = true;
         assert_eq!(
             fold_validate_inputs(&values),
-            Some(failure::INVALID_BENDRELIEF_WIDTH)
+            Some(failure::RELIEF_WIDTH_TOO_SMALL)
         );
         values.relief_width = 1e-5;
         assert_eq!(
             fold_validate_inputs(&values),
-            Some(failure::INVALID_BENDRELIEF_DEPTH)
+            Some(failure::RELIEF_DEPTH_NEGATIVE)
         );
         // The fold depth bound is 1e-5 (stricter than the edge flange's ≥ 0).
         values.relief_depth = 5e-6;
         assert_eq!(
             fold_validate_inputs(&values),
-            Some(failure::INVALID_BENDRELIEF_DEPTH)
+            Some(failure::RELIEF_DEPTH_NEGATIVE)
         );
         values.relief_depth = 1e-5;
         // Straight: no round rule.
@@ -1761,7 +1761,7 @@ mod tests {
         values.relief_depth = 1e-5;
         assert_eq!(
             fold_validate_inputs(&values),
-            Some(failure::INVALID_ROUND_BENDRELIEF_DEPTH)
+            Some(failure::ROUND_RELIEF_TOO_SHALLOW)
         );
         values.relief_depth = 0.001;
         assert_eq!(fold_validate_inputs(&values), None);
@@ -1772,7 +1772,7 @@ mod tests {
         values.two_bend_size = 0.0;
         assert_eq!(
             fold_validate_inputs(&values),
-            Some(failure::INVALID_CORNERRELIEF_SIZE)
+            Some(failure::CORNER_RELIEF_SIZE_TOO_SMALL)
         );
         values.two_bend_size = 1e-5;
         assert_eq!(fold_validate_inputs(&values), None);
@@ -1787,14 +1787,14 @@ mod tests {
     }
     #[test]
     fn add_runs_the_compute_validation() {
-        // §12.6 at add: a fold at angle 0 fails with FOLD_INVALID_ANGLE (code 3) and is
+        // §12.6 at add: a fold at angle 0 fails with FOLD_ANGLE_OUT_OF_RANGE (code 3) and is
         // not added; an angle string reads degrees, so "90" passes and "180" fails.
         let mut features = plate_folds();
         for (angle, expected) in [
-            (real(0.0), Some(failure::FOLD_INVALID_ANGLE)),
+            (real(0.0), Some(failure::FOLD_ANGLE_OUT_OF_RANGE)),
             (
                 ValueInput::Expression("180".to_owned()),
-                Some(failure::FOLD_INVALID_ANGLE),
+                Some(failure::FOLD_ANGLE_OUT_OF_RANGE),
             ),
             (
                 ValueInput::Expression("2 cm".to_owned()),
@@ -1829,7 +1829,7 @@ mod tests {
             .set_override(Some(real(0.0005)));
         assert_eq!(
             features.add(input).unwrap_err().message(),
-            failure::FOLD_INVALID_RADIUS
+            failure::FOLD_RADIUS_TOO_SMALL
         );
     }
 
@@ -1848,7 +1848,7 @@ mod tests {
         assert!(feature.is_use_corner_relief());
         assert!(feature.timeline_object().roll_to(true));
         let err = def.set_bend_angle_value(real(0.0)).unwrap_err();
-        assert_eq!(err.message(), failure::FOLD_INVALID_ANGLE);
+        assert_eq!(err.message(), failure::FOLD_ANGLE_OUT_OF_RANGE);
         assert_eq!(
             def.bend_angle_value_stored().unwrap(),
             real(-std::f64::consts::FRAC_PI_2)
