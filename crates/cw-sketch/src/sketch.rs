@@ -1408,40 +1408,56 @@ impl Sketch {
     }
 
     /// `Sketch::setConstructionState(sketchCurves, constructionState)` — §6.5. Bulk
-    /// construction toggle/set over the collection. Entries that are not curves of this
-    /// sketch are skipped — Fusion's typed collection cannot pass them and the crate's
-    /// id-based collection cannot distinguish them (UNCERTAIN item 46); an empty
-    /// collection is a no-op.
+    /// construction toggle/set, applied entry by entry in order (toggle flips each curve's
+    /// current flag). An empty collection fails with code 3. An id that is not a curve of
+    /// this sketch (the stand-in for a null entry) stops the call with code 2; the entries
+    /// before it stay changed.
     pub fn set_construction_state(
         &mut self,
         curves: &[EntityId],
         state: SketchCurveConstructionState,
-    ) {
-        for id in curves {
-            if let Some(SketchEntity::Curve(c)) = self.entities.iter_mut().find(|e| e.id() == *id) {
-                c.is_construction = match state {
-                    SketchCurveConstructionState::Toggle => !c.is_construction,
-                    SketchCurveConstructionState::Construction => true,
-                    SketchCurveConstructionState::Normal => false,
-                };
-            }
+    ) -> Result<(), SketchError> {
+        if curves.is_empty() {
+            return Err(SketchError::InvalidParameter("sketchCurves"));
         }
+        for id in curves {
+            let Some(SketchEntity::Curve(c)) = self.entities.iter_mut().find(|e| e.id() == *id)
+            else {
+                return Err(SketchError::InternalValidation("state_entry"));
+            };
+            c.is_construction = match state {
+                SketchCurveConstructionState::Toggle => !c.is_construction,
+                SketchCurveConstructionState::Construction => true,
+                SketchCurveConstructionState::Normal => false,
+            };
+        }
+        Ok(())
     }
 
     /// `Sketch::setCenterlineState(sketchLines, centerlineState)` — §6.5. Bulk centerline
-    /// toggle/set over the collection; the state is the §6.5 centerline flag (U-35: it
-    /// leaves the construction flag and the profile participation unchanged). Entries
-    /// that are not curves are skipped (item 46); an empty collection is a no-op.
-    pub fn set_centerline_state(&mut self, lines: &[EntityId], state: SketchLineCenterlineState) {
-        for id in lines {
-            if let Some(SketchEntity::Curve(c)) = self.entities.iter_mut().find(|e| e.id() == *id) {
-                c.is_centerline = match state {
-                    SketchLineCenterlineState::Toggle => !c.is_centerline,
-                    SketchLineCenterlineState::Centerline => true,
-                    SketchLineCenterlineState::Normal => false,
-                };
-            }
+    /// toggle/set; the state is the centerline flag (it leaves the construction flag and
+    /// the profile participation unchanged). Empty collections and bad entries fail as in
+    /// [`Sketch::set_construction_state`] (code 3 / code 2, not atomic).
+    pub fn set_centerline_state(
+        &mut self,
+        lines: &[EntityId],
+        state: SketchLineCenterlineState,
+    ) -> Result<(), SketchError> {
+        if lines.is_empty() {
+            return Err(SketchError::InvalidParameter("sketchLines"));
         }
+        for id in lines {
+            let Some(SketchEntity::Curve(c)) = self.entities.iter_mut().find(|e| e.id() == *id)
+            else {
+                return Err(SketchError::InternalValidation("state_entry"));
+            };
+            c.is_centerline = match state {
+                SketchLineCenterlineState::Toggle => !c.is_centerline,
+                SketchLineCenterlineState::Centerline => true,
+                SketchLineCenterlineState::Normal => false,
+            };
+        }
+        Ok(())
     }
 
     /// `SketchCurve::split(splitPoint, createConstraints)` — spec §7.2. For lines and arcs
