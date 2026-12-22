@@ -426,22 +426,9 @@ mod tests {
     #[test]
     fn stop_reports_failed_and_stop_all_reports_failures() {
         let mut fixture = Fixture::new();
-        let stubborn = fixture.add_program(
-            "Stubborn",
-            "addin",
-            Script {
-                stop_result: Some(false),
-                ..Script::default()
-            },
-        );
-        let other = fixture.add_program(
-            "Other",
-            "addin",
-            Script {
-                fail_stop: true,
-                ..Script::default()
-            },
-        );
+        let stubborn = fixture.add_program("Stubborn", "addin", Script::default());
+        let other = fixture.add_program("Other", "addin", Script::default());
+        fixture.use_refusing_hosts(&["Stubborn", "Other"]);
         fixture.manager.run_script(&stubborn);
         fixture.manager.run_script(&other);
         let mut commands = TextCommands::new(&mut fixture.manager);
