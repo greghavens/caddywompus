@@ -1064,10 +1064,9 @@ mod tests {
     /// the evaluate path (a zero wavelength or zero-length direction
     /// evaluates to nothing — the validity gate recorded in the registry) where the crate normalises, applies
     /// +shift and switches to cos — the pin's values use unit directions and shift 0,
-    /// so they hold under both conventions. Open: the six smooth-min bodies (located,
-    /// not transcribed), SphereUVW, TransformCoords (the companion
-    /// coordinate-mapper name recorded in the registry), FalloffMapping and BinaryOperatorScalar (bodies not
-    /// traced), and ReferencedGeometrySDF (resolves in the geometry kernel). The crate
+    /// so they hold under both conventions. Open: the six smooth-min kinds' maths,
+    /// SphereUVW, TransformCoords, FalloffMapping and BinaryOperatorScalar (maths not
+    /// determined), and ReferencedGeometrySDF (resolves in the geometry kernel). The crate
     /// implements the reference maths pinned by the tests above; compare each value
     /// below against Fusion for the same inputs and properties.
     #[test]
