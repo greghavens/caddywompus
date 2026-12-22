@@ -48,6 +48,7 @@ pub(crate) fn unit(a: V) -> V {
 pub(crate) fn arr(p: Point3) -> V {
     [p.x, p.y, p.z]
 }
+#[cfg(test)]
 pub(crate) fn pt(v: V) -> Point3 {
     Point3::new(v[0], v[1], v[2])
 }
@@ -744,7 +745,7 @@ pub fn plane_deviations(points: &MeasuredPoints, plane: &FittedPlane) -> Vec<Poi
 }
 
 /// The radial result of one point measured from `foot` along the radial vector `v`.
-fn radial_deviation(foot: V, v: V, r: f64, radius: f64, side: i32) -> PointDeviation {
+pub(crate) fn radial_deviation(foot: V, v: V, r: f64, radius: f64, side: i32) -> PointDeviation {
     let l = len(v);
     let u = if l == 0.0 {
         [0.0; 3]
