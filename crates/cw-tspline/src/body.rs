@@ -638,9 +638,8 @@ impl TsplineBody {
             return Ok(*matrix);
         };
         let proxy = self.occurrence_matrix(occurrence)?;
-        let inverse = proxy
-            .inverse()
-            .map_err(|_| TsplineError::internal("the occurrence transform is singular"))?;
+        let inverse = finite_inverse(&proxy)
+            .ok_or_else(|| TsplineError::internal("the occurrence transform is singular"))?;
         Ok(inverse * *matrix * proxy)
     }
 
@@ -987,6 +986,18 @@ fn is_finite_point(p: Point3) -> bool {
 
 fn is_finite_vector(v: Vector3) -> bool {
     v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+/// The inverse of a matrix, or `None` when it is singular. Matrix inversion
+/// always produces a result; a singular matrix inverts to non-finite cells.
+pub(crate) fn finite_inverse(matrix: &Matrix4) -> Option<Matrix4> {
+    let inverse = matrix.inverse();
+    inverse
+        .m
+        .iter()
+        .flatten()
+        .all(|c| c.is_finite())
+        .then_some(inverse)
 }
 
 /// Whether a matrix is a finite affine matrix: every cell finite and the
