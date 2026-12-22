@@ -50,10 +50,6 @@ pub(crate) struct ParamRecord {
     pub owner: ParamOwner,
     /// The parameter number the name allocation consumed.
     pub number: u64,
-    /// The unit the parameter was created with when it differs from the unit its value
-    /// is kept in: a user parameter created with empty units from an expression with a
-    /// unit reports empty units while its value keeps the expression's unit.
-    pub declared_unit: Option<String>,
 }
 
 /// The parameter table plus the design's records, keyed by parameter index (creation
@@ -169,7 +165,6 @@ impl ParamStore {
                 table_id,
                 owner,
                 number,
-                declared_unit: None,
             },
         );
     }
@@ -177,9 +172,6 @@ impl ParamStore {
     /// The unit text a parameter reports: the unit it was created with.
     pub fn unit_text(&self, index: u64) -> Option<String> {
         let r = self.records.get(&index)?;
-        if let Some(declared) = &r.declared_unit {
-            return Some(declared.clone());
-        }
         self.table.get(r.table_id).map(|p| p.unit_text().to_owned())
     }
 
@@ -193,28 +185,11 @@ impl ParamStore {
         unit: &str,
         comment: &str,
     ) -> Result<(), ParameterError> {
-        let (id, declared) = match source {
-            UserParamSource::Expression(e) => match self.table.add(name, e, unit, comment) {
-                Ok(id) => (id, None),
-                // Empty units set no unit expectation: an expression with a length unit
-                // (a bare number standardized with the default length unit) is kept as a
-                // length while the parameter reports empty units.
-                Err(ParameterError::Expression(err)) if unit.is_empty() => {
-                    let mut length = String::new();
-                    let _ = self.table.context().length.write_canonical(&mut length);
-                    match self.table.add(name, e, &length, comment) {
-                        Ok(id) => (id, Some(String::new())),
-                        Err(_) => return Err(ParameterError::Expression(err)),
-                    }
-                }
-                Err(err) => return Err(err),
-            },
-            UserParamSource::Value(v) => (self.table.add_value(name, *v, unit, comment)?, None),
+        let id = match source {
+            UserParamSource::Expression(e) => self.table.add(name, e, unit, comment)?,
+            UserParamSource::Value(v) => self.table.add_value(name, *v, unit, comment)?,
         };
         self.insert(index, id, ParamOwner::User, number);
-        if let Some(r) = self.records.get_mut(&index) {
-            r.declared_unit = declared;
-        }
         Ok(())
     }
 
