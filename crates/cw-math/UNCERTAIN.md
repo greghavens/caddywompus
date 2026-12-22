@@ -77,9 +77,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 8. **`matrix_cells_equal`** compares cell by cell with the equal-vector tolerance (`|Δ| <= 1e-12`).
    Where: `matrix_cells_equal`. Test: `matrix_is_equal_tolerance`.
-   CONFIRMED-DIVERGENT. The reference compares per COLUMN: squared differences summed over rows
-   0-2 of each column <= the equal-vector tolerance squared, and the bottom row is skipped —
-   not per cell.
+   CONFIRMED-DIVERGENT. In the reference, bottom-row changes cannot affect equality, and
+   changes within one column can combine to exceed the equal-vector tolerance squared — not a
+   per-cell rule.
    Single-cell perturbations agree under both rules; cw-math's per-cell rule diverges when the
    bottom row differs or when several cells of one column aggregate past the norm (the test
    covers both). Model kept.
@@ -183,9 +183,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     empty batch succeeds. Where: `run_batch`, `check_batch`.
     Test: `evaluator_out_of_range_fails`.
     CONFIRMED-DIVERGENT. The reference single-point evaluation throws on an out-of-range
-    parameter; the batch evaluation throws on the first out-of-range parameter, and an empty
-    batch throws nothing. The 2D evaluation follows the same pattern (details in the review
-    registry). Two scope notes: the cited behaviour establishes fail-not-extrapolate
+    parameter; the batch evaluation throws on any out-of-range parameter and publishes nothing,
+    and an empty batch succeeds. The 2D evaluation follows the same pattern (details in the
+    review registry). Two scope notes: the cited behaviour establishes fail-not-extrapolate
     but does NOT establish cw-math's relative `1e-10` slack (a cw-math design choice); and the
     reference's batch publishes nothing on failure, while cw-math's
     `run_batch` writes each
@@ -224,8 +224,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     placement will differ from Fusion's; a tolerance of 0 is rejected. Where:
     `numeric::adaptive_strokes`. Test: `strokes_point_counts`.
     PINNED (point count not recoverable). What was checked: the reference stroker rejects
-    `tolerance <= 0` with an invalid-argument error in both the 2D and 3D evaluations, and validates
-    from/to (details in the review registry) — cw-math's `Err(InvalidTolerance)` for
+    `tolerance <= 0` with an invalid-argument error in both the 2D and 3D evaluations, and
+    rejects invalid from/to parameters (details in the review registry) — cw-math's
+    `Err(InvalidTolerance)` for
     tol 0 matches. The
     exact point count is not recoverable (details in the review registry); the
     pin's 9-point expectation is a cw-math sampler value, not a Fusion value.
@@ -237,8 +238,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     `surface_curvature_sign`.
     CONFIRMED-DIVERGENT (mechanism confirmed; parity open; one edge divergence). The reference
     principal-curvature details are recorded in the review registry. The maximum-curvature
-    output is the algebraically
-    larger root and both curvatures are written out. Exact sphere and
+    output is the algebraically larger of the two curvatures and both curvatures are written
+    out. Exact sphere and
     umbilic parity is OPEN pending a
     reference fixture — `+1/r` is cw-math's own convention (sign = -1), and the sphere test is
     kept as a local regression of it, together with the local umbilic fallback (max tangent =
@@ -280,8 +281,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     exactly zero, gets the limit normal). Where: `surface_normal`,
     `SURFACE_NORMAL_RELATIVE_TOLERANCE`. Test: `surface_normal_degeneracy_rule`.
     PINNED (generic rule not recoverable). What was checked: the reference normal export
-    validates its parameter argument (details in the review registry), and the derivation of
-    its normal, including the sphere's pole case, is recorded in the review registry. The
+    rejects an invalid parameter argument (details in the review registry), and its
+    normal-export behaviour is recorded in the review registry. The
     generic degenerate-partials case is surface-specific and remains open;
     cw-math's relative 1e-12 du x dv rule is a design choice with no observed Fusion
     counterpart. Pin stands.

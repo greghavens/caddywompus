@@ -80,21 +80,22 @@ fn matrix_cell_out_of_range() {
 
 #[test]
 fn matrix_is_equal_tolerance() {
-    // Divergent: Fusion compares per-column squared norms over rows 0-2, skipping the bottom
-    // row; cw-math's per-cell rule agrees on single-cell perturbations and diverges on
-    // aggregation. Item 8.
+    // Divergent: in the reference, bottom-row changes cannot affect equality, while changes
+    // within one column can combine past tolerance; cw-math's per-cell rule agrees on
+    // single-cell perturbations and diverges on aggregation. Item 8.
     let mut b = Matrix4::IDENTITY;
     b.m[0][1] = 0.9e-12;
     assert!(Matrix4::IDENTITY.is_equal_to(&b));
     b.m[0][1] = 1.1e-12;
     assert!(!Matrix4::IDENTITY.is_equal_to(&b));
-    // Two individually-tolerated deltas in one column: the per-cell rule accepts both;
-    // Fusion's per-column squared norm (1.62e-24 > 1e-24) would reject.
+    // Two individually-tolerated deltas in one column: the per-cell rule accepts both; in the
+    // reference the two combine past tolerance and reject.
     let mut c = Matrix4::IDENTITY;
     c.m[0][1] = 0.9e-12;
     c.m[2][1] = -0.9e-12;
     assert!(Matrix4::IDENTITY.is_equal_to(&c));
-    // Bottom-row delta: cw-math's per-cell rule includes the bottom row, which Fusion skips.
+    // Bottom-row delta: cw-math's per-cell rule includes the bottom row, which cannot affect
+    // equality in the reference.
     let mut d = Matrix4::IDENTITY;
     d.m[3][2] = 5.0e-12;
     assert!(!Matrix4::IDENTITY.is_equal_to(&d));
@@ -119,9 +120,10 @@ fn matrix_singular_threshold() {
 
 #[test]
 fn non_orthogonal_coordinate_systems() {
-    // Confirmed-divergent: Fusion builds M = M_to · inverse(M_from) and does not orthogonalise;
-    // it fails only on zero-length axes — a coplanar-but-nonzero frame yields non-finite cells
-    // there, while cw-math returns SingularMatrix (details in the review registry).
+    // Confirmed-divergent: the reference returns the alignment matrix M = M_to · inverse(M_from)
+    // without orthogonalising, and fails only on zero-length axes — a coplanar-but-nonzero frame
+    // yields non-finite cells there, while cw-math returns SingularMatrix (details in the review
+    // registry).
     // Item 10.
     let m = Matrix4::from_coordinate_system(
         Point3::ORIGIN,
@@ -282,8 +284,8 @@ fn oriented_box_rules() {
 
 #[test]
 fn projective_point_transform() {
-    // Confirmed: the reference point transform divides by the resulting w; cw-math's
-    // `w != 1` guard is the same behaviour. Item 14.
+    // Confirmed: the reference point transform returns projective coordinates (the result
+    // divided by the resulting w); cw-math's `w != 1` guard is the same behaviour. Item 14.
     let mut m = Matrix4::IDENTITY;
     m.m[3][3] = 2.0;
     assert_eq!(
@@ -417,8 +419,8 @@ fn iso_curve_flag_and_support() {
 #[test]
 #[ignore = "UNCERTAIN.md item 26: generic degenerate-partials rule not recoverable"]
 fn surface_normal_degeneracy_rule() {
-    // PINNED: no generic du x dv tolerance rule observed; the relative-1e-12 rule is a cw-math
-    // design choice (details in the review registry). Item 26.
+    // PINNED: the reference's generic-degeneracy rule is not recoverable; cw-math's
+    // relative-1e-12 du x dv rule is a design choice (details in the review registry). Item 26.
     assert_eq!(SURFACE_NORMAL_RELATIVE_TOLERANCE, 1e-12);
     let s = Sphere {
         center: Point3::ORIGIN,

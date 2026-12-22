@@ -83,7 +83,8 @@ impl Default for Tolerance {
 /// [`kernel::RESABS_DEFAULT`]; the live value is [`application_point_tolerance`].
 pub const APPLICATION_POINT_TOLERANCE: f64 = 1e-6;
 
-/// Fusion's application-point tolerance: the calling thread's current kernel `resabs` (cm).
+/// Fusion's application-point tolerance (cm), implemented by cw-math's thread-local kernel
+/// `resabs` accessor.
 ///
 /// `1e-6` unless the thread changed it with [`kernel::set_resabs`].
 #[inline]
@@ -92,8 +93,8 @@ pub fn application_point_tolerance() -> f64 {
     kernel::resabs()
 }
 
-/// Fusion's vector-angle tolerance: the current process-wide kernel `resnor`
-/// (radians).
+/// Fusion's vector-angle tolerance (radians), implemented by cw-math's process-wide kernel
+/// `resnor` accessor.
 ///
 /// `1e-10` unless changed with [`kernel::set_resnor`].
 #[inline]

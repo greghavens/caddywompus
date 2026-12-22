@@ -39,10 +39,10 @@ pub fn is_singular_determinant(det: f64) -> bool {
 /// Cell-wise matrix comparison used by `is_equal_to` on both matrix types: every pair of cells
 /// differs by at most `tol.equal_vector` (inclusive).
 ///
-/// Confirmed-divergent (UNCERTAIN.md item 8): Fusion compares per COLUMN (squared differences
-/// summed over rows 0-2 <= the equal-vector tolerance squared, bottom row skipped), not per
-/// cell; the rules agree on single-cell perturbations and diverge on aggregation. This function
-/// is the single place that
+/// Confirmed-divergent (UNCERTAIN.md item 8): in the reference, bottom-row changes cannot
+/// affect equality, while changes within a column can combine to exceed the tolerance — not a
+/// per-cell rule; the rules agree on single-cell perturbations and diverge on aggregation. This
+/// function is the single place that
 /// decides cw-math's rule.
 #[inline]
 #[must_use]
