@@ -50,15 +50,16 @@ pub enum PreviewSize {
     Big,
 }
 
-/// The two pattern sets Fusion uses to find a document's thumbnail.
+/// The two pattern sets Fusion uses to find a document's thumbnail. Each set holds two patterns
+/// (exact strings in [`preview_patterns`]): one naming the `Fusion` sub-asset folder, one naming
+/// the `Active` one, in that order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PreviewPatterns {
-    /// The desktop shell's thumbnail provider: `*Fusion*Previews*<file>`, then
-    /// `*Active*Previews*<file>`.
+    /// The desktop shell's thumbnail provider: a `*`-wildcard pattern around each folder word
+    /// (`Fusion` / `Active`), with the file name appended.
     Shell,
-    /// The application itself: `*[Fusion]*Previews*<file>`, then `*[Active]*Previews*<file>`.
-    /// The brackets are character classes, so these match one character of the set, not the
-    /// word.
+    /// The application itself: the same wildcard patterns, but each folder word is wrapped in a
+    /// bracketed character class, so the pattern matches one character of the set, not the word.
     InApp,
 }
 
@@ -84,8 +85,8 @@ pub const fn preview_patterns(set: PreviewPatterns, size: PreviewSize) -> [&'sta
 
 /// Whether member-name matching ignores letter case.
 ///
-/// Fusion's archive library uses its archive-level default, which on Windows is likely
-/// case-insensitive; not confirmed.
+/// Fusion's archive library applies its archive-level default, which is case-insensitive on
+/// Windows (the DLL evidence for the attribution is in the registry).
 #[must_use]
 pub const fn preview_match_ignores_case() -> bool {
     true
@@ -798,11 +799,13 @@ mod tests {
 
     #[test]
     fn character_classes_match_one_character() {
-        let p = Pattern::new("*[Fusion]*Previews*small.png").unwrap();
+        let patterns = preview_patterns(PreviewPatterns::InApp, PreviewSize::Small);
+        let p = Pattern::new(patterns[0]).unwrap();
         assert!(p.matches("F/Previews/small.png", false));
         assert!(p.matches("FusionAssetName[Active]/Previews/small.png", false));
         assert!(!p.matches("X/Previews/small.png", false));
-        let shell = Pattern::new("*Fusion*Previews*small.png").unwrap();
+        let shell_patterns = preview_patterns(PreviewPatterns::Shell, PreviewSize::Small);
+        let shell = Pattern::new(shell_patterns[0]).unwrap();
         assert!(!shell.matches("F/Previews/small.png", false));
         assert!(Pattern::new("[abc").is_err());
         assert!(Pattern::new("abc\\").is_err());
