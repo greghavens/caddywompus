@@ -864,7 +864,7 @@ impl ExtentDefinition {
     // ---------------------------------------------------------------------
 
     /// `ThroughAllExtentDefinition.create()` (m-z §15): the constructor stores the
-    /// positive-direction flag **true** (RESOLVED: the constructor `18057ad30` stores 1).
+    /// positive-direction flag **true** (RESOLVED: the constructor stores 1).
     /// Used only for one-sided extents; ignored for two-sided ones.
     #[must_use]
     pub fn create_through_all() -> Self {
@@ -903,8 +903,8 @@ impl ExtentDefinition {
 
     /// `ThroughAllExtentDefinition.isPositiveDirection` setter (m-z §15): on a standalone
     /// definition it writes the stored flag and returns true. Attached: it asks the owner
-    /// for its `ExtrudeFeature` interface and, when there is one, calls the extrude member
-    /// (vtable offset `0x300`) with the **inverted** value and returns that call's result;
+    /// for its `ExtrudeFeature` interface and, when there is one, calls the extrude
+    /// flip setter with the **inverted** value and returns that call's result;
     /// when the owner is not an extrude it returns **false without recording an error**.
     pub fn set_through_all_is_positive(
         &mut self,
@@ -1496,7 +1496,7 @@ mod tests {
 
     #[test]
     fn through_all_defaults_to_positive_direction() {
-        // RESOLVED: the constructor 18057ad30 stores 1.
+        // RESOLVED: the constructor stores 1.
         let def = through_all();
         assert!(def.through_all_is_positive(None).unwrap());
     }
