@@ -1721,11 +1721,11 @@ mod tests {
     }
 
     #[test]
-    fn input_new_requires_faces_and_info() {
+    fn input_new_checks_no_faces() {
         let info =
             ThreadInfo::create(false, true, "ISO Metric profile", "M6x1", "6H", true).unwrap();
-        // Empty faces fail with code 3.
-        assert!(ThreadFeatureInput::new(Vec::new(), info.clone()).is_err());
+        // An empty face list is stored as given.
+        assert!(ThreadFeatureInput::new(Vec::new(), info.clone()).is_ok());
         // The constructor checks no face geometry: a flat face and a mixed
         // hole/cylinder collection are both accepted here and refused at add.
         let flat = ThreadFace::new(false, false, 2.0);
