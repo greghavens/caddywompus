@@ -1,54 +1,54 @@
 //! The two bridge call shapes over [`ConstraintSystem`](crate::system::ConstraintSystem):
 //!
 //! - the sketch-side [`SketchSolveBridge`]: the solve protocol with the status triple,
-//!   the phase transitions and the abort behaviour of a sketch solve;
-//! - the assembly-side [`AssemblySolveBridge`]: one system per assembly solve, null-system guards
-//!   and the least-motion solve with the crate's defaults (no new, excluded or disturbed
-//!   constraints, redundancy check on, disturbance tolerance 0.0002, restore on).
-//!
-//! Convergence details behind the solve status triple are internal to the solver library;
-//! the observable phase transitions and return values are modelled here and the unknowns
-//! are registered in `UNCERTAIN.md`.
+//!   the phase transitions, the constraint-set solve and the error code of a sketch solve;
+//! - the assembly-side [`AssemblySolveBridge`]: one system per assembly solve, null-system
+//!   guards, the least-motion solve with the assembly defaults (no new constraint, no
+//!   excluded bodies, mode 0, redundancy check on, no disturbed-constraint output,
+//!   disturbance tolerance 0.0002, restore on) and the assembly solve with relaxation.
 
 use crate::rigid::RigidBody;
 use crate::system::{
-    BodyStatus, ConstraintHandle, ConstraintStatus, ConstraintSystem, SolveReport, SolverError,
+    AssemblyState, ConstraintHandle, ConstraintStatus, ConstraintSystem, FreedomReport,
+    LeastMotionOutcome, SolveReport, SolverError,
 };
+use crate::Constraint2D;
+
+/// The disturbance tolerance the sketch and assembly wrappers pass to the least-motion
+/// solve.
+pub const DISTURBANCE_TOLERANCE: f64 = 0.0002;
 
 /// The sketch solve status triple: `(started, entered, offset)`.
 ///
-/// Observable phase values (one status bit per triple position): `(1,0,0)` solve entry /
-/// abort reset, `(1,1,0)` the entered transition, `(1,0,1)` the observed offset phase,
-/// `(0,0,0)` CLEAN — every exit ends at CLEAN, success or failure (UNCERTAIN
-/// U-SOL-1/U-SOL-5 for the rollback and graph effects).
+/// Phase values (one status bit per triple position): `(1,0,0)` solve entry, `(1,1,0)` the
+/// constraint-set solve entered, `(1,0,1)` the offset phase, `(0,0,0)` CLEAN — every exit
+/// ends at CLEAN, success or failure.
 ///
-/// The crate's modelled traces (what `solve_transitions` records here):
-/// - single-constraint `solve`: `(1,0,0)` entry, `(0,0,0)` terminus — no
-///   entered step; a failed solve re-sets the status `(1,0,0)` and resets the
-///   derived constraint statuses before the terminus.
+/// The recorded traces (what `solve_transitions` records here):
+/// - [`SketchSolveBridge::solve`]: `(1,0,0)` entry, `(0,0,0)` terminus;
 /// - [`SketchSolveBridge::solve_subset`]: `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)`
-///   terminus; failures end at CLEAN with no status re-set.
+///   terminus, success or failure.
 ///
-/// This crate has no legacy-offset concept, so `(1,0,1)` is never produced by the modelled
-/// paths (UNCERTAIN U-SOL-5).
+/// The offset phase belongs to offset curves and their dimensions, which this crate does
+/// not model, so no path here produces `(1,0,1)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SolvePhase {
     /// The solve path has started.
     pub started: u8,
-    /// The Newton solve has been entered.
+    /// The constraint-set solve has been entered.
     pub entered: u8,
     /// The offset phase is active.
     pub offset: u8,
 }
 
 impl SolvePhase {
-    /// `(1,0,0)`: solve entry / abort reset value.
+    /// `(1,0,0)`: solve entry.
     pub const ENTRY: Self = Self {
         started: 1,
         entered: 0,
         offset: 0,
     };
-    /// `(1,1,0)`: solve proper entered.
+    /// `(1,1,0)`: constraint-set solve entered.
     pub const ENTERED: Self = Self {
         started: 1,
         entered: 1,
@@ -68,77 +68,72 @@ impl SolvePhase {
     };
 }
 
-/// Error codes reported through [`SketchSolveBridge::error_code`] after a failed solve.
-/// UNCERTAIN (U-SOL-3): the observable failure classes are modelled here as crate-assigned
-/// codes; parity with the reference codes is unverified.
+/// The error code reporting an over-constrained (redundant) failure.
+pub const OVER_CONSTRAINED: i32 = 14;
+
+/// The two classes a failed sketch solve falls into: over-constrained (error code
+/// [`OVER_CONSTRAINED`]) and every other failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SolveErrorCode {
-    /// No error.
-    Ok,
-    /// The solve did not converge.
-    NonConvergent,
-    /// The constraint Jacobian is singular.
-    SingularSystem,
-    /// The system handle is null/destroyed.
-    NullSystem,
-    /// A constraint or body handle does not exist.
-    InvalidHandle,
-    /// A non-finite value reached the numerical core (kept distinct from
-    /// NonConvergent and from a legitimate rank-deficient result).
-    Numerical,
+pub enum FailureClass {
+    /// The constraints could not be solved.
+    SolvingFailed,
+    /// A constraint is implied by (redundant with) the others.
+    OverConstrained,
 }
 
-impl SolveErrorCode {
-    /// The numeric code reported by [`SketchSolveBridge::error_code`].
+impl FailureClass {
+    /// The class of an error code.
     #[must_use]
-    pub fn as_i32(self) -> i32 {
-        match self {
-            Self::Ok => 0,
-            Self::NonConvergent => 1,
-            Self::SingularSystem => 2,
-            Self::NullSystem => 3,
-            Self::InvalidHandle => 4,
-            Self::Numerical => 5,
+    pub fn of_code(code: i32) -> Self {
+        if code == OVER_CONSTRAINED {
+            Self::OverConstrained
+        } else {
+            Self::SolvingFailed
         }
     }
 
-    /// String key of the observable failure class (the crate's `error_key` accessor
-    /// returns this string; the keys are the crate-assigned class names, and parity with
-    /// the reference keys is unverified, U-SOL-3).
+    /// The class key.
     #[must_use]
-    pub fn as_str(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
-            Self::Ok => "Ok",
-            Self::NonConvergent => "NonConvergent",
-            Self::SingularSystem => "SingularSystem",
-            Self::NullSystem => "NullSystem",
-            Self::InvalidHandle => "InvalidHandle",
-            Self::Numerical => "Numerical",
+            Self::SolvingFailed => "SolvingFailed",
+            Self::OverConstrained => "OverConstrained",
         }
     }
 
-    fn from_error(e: &SolverError) -> Self {
-        match e {
-            SolverError::NonConvergent { .. } => Self::NonConvergent,
-            SolverError::SingularSystem => Self::SingularSystem,
-            SolverError::NullSystem => Self::NullSystem,
-            SolverError::InvalidHandle => Self::InvalidHandle,
-            SolverError::Numerical => Self::Numerical,
+    /// A readable message for the class.
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::SolvingFailed => "the sketch could not be solved",
+            Self::OverConstrained => {
+                "the sketch is over-constrained: a constraint repeats what the others already fix"
+            }
         }
     }
 }
 
-/// The sketch-side solver wrapper: owns one [`ConstraintSystem`] and drives the documented solve
-/// protocol over it (`solve`, the constraint overload, drag, fully-constrained checks, the
-/// changed-geometry queries).
+/// The error code a solver error reports through the sketch wrapper: 0 for an invalid
+/// handle (a preparation failure), the solver status otherwise.
+fn code_of(e: &SolverError) -> i32 {
+    match e {
+        SolverError::InvalidHandle => 0,
+        other => other.status().as_i32(),
+    }
+}
+
+/// The sketch-side solver wrapper: owns one [`ConstraintSystem`] and drives the solve
+/// protocol over it (`solve`, the constraint-set solve, constraint creation, drag,
+/// fully-constrained checks, the changed-geometry queries).
 #[derive(Clone, Debug)]
 pub struct SketchSolveBridge {
     system: ConstraintSystem,
     phase: SolvePhase,
-    /// The phase transitions observed during the last solve path, in order (the crate's
-    /// recorded local sequence; the final phase is `phase` itself).
+    /// The phase transitions observed during the last solve path, in order (the final
+    /// phase is `phase` itself).
     transitions: Vec<SolvePhase>,
-    error_code: SolveErrorCode,
+    error_code: i32,
+    failure: Option<FailureClass>,
     error_message: String,
 }
 
@@ -156,7 +151,8 @@ impl SketchSolveBridge {
             system: ConstraintSystem::new(),
             phase: SolvePhase::CLEAN,
             transitions: Vec::new(),
-            error_code: SolveErrorCode::Ok,
+            error_code: 0,
+            failure: None,
             error_message: String::new(),
         }
     }
@@ -184,97 +180,115 @@ impl SketchSolveBridge {
         &self.transitions
     }
 
-    /// The error code: 0 on success, non-zero after a failed solve. The numeric protocol
-    /// view; the typed class is [`SketchSolveBridge::error`].
+    /// The error code of the last call: 0 on success and for a preparation failure (an
+    /// unknown handle), [`OVER_CONSTRAINED`] for a redundant constraint, otherwise the
+    /// solver status of the failure (for example 11 for an inconsistent system).
     #[must_use]
     pub fn error_code(&self) -> i32 {
-        self.error_code.as_i32()
-    }
-
-    /// The typed failure class of the last recorded error (the bridge exposed
-    /// only the numeric view; the crate's error classes are observable through this
-    /// accessor — the numeric code stays the protocol-facing one).
-    #[must_use]
-    pub fn error(&self) -> SolveErrorCode {
         self.error_code
     }
 
-    /// The failure text (empty on success).
+    /// The failure class of the last call (`None` after a success).
+    #[must_use]
+    pub fn error(&self) -> Option<FailureClass> {
+        self.failure
+    }
+
+    /// The failure class key of the last call (empty after a success).
+    #[must_use]
+    pub fn error_key(&self) -> &'static str {
+        self.failure.map_or("", FailureClass::key)
+    }
+
+    /// The failure text: the class message and the detail (empty on success).
     #[must_use]
     pub fn error_message(&self) -> &str {
         &self.error_message
     }
 
-    /// The single-constraint solve path: status triple `(1,0,0)` on entry, then the solve
-    /// (the crate's execution order).
-    /// On failure the crate's recorded abort outcome re-sets the status `(1,0,0)` and
-    /// resets the derived constraint statuses; every exit ends at `(0,0,0)` and returns
-    /// the outcome with the error code and message. The moved poses are not rolled back
-    /// here — the bodies stay at the system layer, and the subset entry reports
-    /// failure by returning `false` and exposing the recorded error code and message
-    /// through its accessors (UNCERTAIN U-SOL-1).
+    fn record_success(&mut self) {
+        self.error_code = 0;
+        self.failure = None;
+        self.error_message.clear();
+    }
+
+    fn record_failure(&mut self, code: i32, detail: &str) {
+        let class = FailureClass::of_code(code);
+        self.error_code = code;
+        self.failure = Some(class);
+        self.error_message = format!("{}: {detail}", class.message());
+    }
+
+    /// Solves the whole sketch: status triple `(1,0,0)` on entry, `(0,0,0)` on every exit.
+    /// A failure leaves the poses as they were, marks the unmet constraints
+    /// [`ConstraintStatus::Inconsistent`] (statuses are never reset) and records the error
+    /// code and message.
     pub fn solve(&mut self) -> bool {
         self.transitions.clear();
         self.set_phase(SolvePhase::ENTRY);
-        match self.system.solve() {
+        let result = self.system.solve();
+        self.set_phase(SolvePhase::CLEAN);
+        match result {
             Ok(_) => {
-                self.set_phase(SolvePhase::CLEAN);
-                self.error_code = SolveErrorCode::Ok;
-                self.error_message.clear();
+                self.record_success();
                 true
             }
             Err(e) => {
-                // Crate abort outcome: the recorded phase re-set to (1,0,0) and the
-                // derived constraint statuses reset (modelled here). The crate has no
-                // graph; the observable derived
-                // state is the constraint status, which is reset here.
-                self.set_phase(SolvePhase::ENTRY);
-                self.reset_handle_statuses();
-                // Crate outcome: every exit of this path ends at (0,0,0).
-                self.set_phase(SolvePhase::CLEAN);
-                self.error_code = SolveErrorCode::from_error(&e);
-                self.error_message = e.to_string();
+                self.record_failure(code_of(&e), &e.to_string());
                 false
             }
         }
     }
 
-    /// The constraint overload of the solve path: the crate's recorded trace for
-    /// this entry is `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)`.
-    /// Unlike the single-constraint path there is no abort-boundary re-set on this path,
-    /// and every exit of this entry — success or failure — ends at the `(0,0,0)` phase
-    /// with the outcome returned. The entry takes the constraint set it operates on
-    /// (the crate models the set as the handle slice `cons: &[usize]`) and fails closed on
-    /// an unknown id — the crate's handle-validation convention — before the solve. The
-    /// system-level
-    /// effect of a non-empty set on the solved subset is unverified (U-SOL-1):
-    /// the modelled solve covers the whole system.
+    /// Solves the parts of the sketch the constraint set touches
+    /// ([`ConstraintSystem::solve_constraint_set`]; an empty set is the whole sketch). The
+    /// trace is `(1,0,0)` → `(1,1,0)` → `(0,0,0)` whether or not the solve succeeds. An
+    /// unknown handle fails the call before the solve with error code 0.
     pub fn solve_subset(&mut self, cons: &[usize]) -> bool {
         self.transitions.clear();
         self.set_phase(SolvePhase::ENTRY);
         self.set_phase(SolvePhase::ENTERED);
-        // The modelled iteration of the handle slice happens after the entered
-        // phase: an unknown handle fails the entry before the solve.
-        if let Some(missing) = cons.iter().find(|id| self.system.handle(**id).is_none()) {
-            self.set_phase(SolvePhase::CLEAN);
-            self.error_code = SolveErrorCode::InvalidHandle;
-            self.error_message = format!("unknown constraint handle {missing}");
-            return false;
-        }
-        match self.system.solve() {
+        let result = self.system.solve_constraint_set(cons);
+        self.set_phase(SolvePhase::CLEAN);
+        match result {
             Ok(_) => {
-                self.set_phase(SolvePhase::CLEAN);
-                self.error_code = SolveErrorCode::Ok;
-                self.error_message.clear();
+                self.record_success();
                 true
             }
             Err(e) => {
-                self.set_phase(SolvePhase::CLEAN);
-                self.error_code = SolveErrorCode::from_error(&e);
-                self.error_message = e.to_string();
+                self.record_failure(code_of(&e), &e.to_string());
                 false
             }
         }
+    }
+
+    /// Adds a constraint and moves it in with the least-motion solve (disturbance
+    /// tolerance 0.0002, restore on). Returns the handle and whether it was solved. A
+    /// redundant constraint — reported redundant by the solve, or an inconsistent one that
+    /// the others already imply — records error code [`OVER_CONSTRAINED`]; any other
+    /// failure records the solver status.
+    pub fn add_constraint(
+        &mut self,
+        c: Constraint2D,
+    ) -> Result<(ConstraintHandle, bool), SolverError> {
+        let h = self.system.add_constraint(c)?;
+        let status = self
+            .system
+            .least_motion_solve(Some(h.id), DISTURBANCE_TOLERANCE, true);
+        let solved = if status.is_success() {
+            self.record_success();
+            true
+        } else if status == ConstraintStatus::Redundant
+            || (status == ConstraintStatus::Inconsistent && self.system.is_implied(h.id)?)
+        {
+            self.record_failure(OVER_CONSTRAINED, ConstraintStatus::describe(14));
+            false
+        } else {
+            self.record_failure(status.as_i32(), ConstraintStatus::describe(status.as_i32()));
+            false
+        };
+        let h = self.system.handle(h.id).cloned().unwrap_or(h);
+        Ok((h, solved))
     }
 
     fn set_phase(&mut self, p: SolvePhase) {
@@ -282,66 +296,41 @@ impl SketchSolveBridge {
         self.transitions.push(p);
     }
 
-    /// Reset every constraint handle status to `Unsolved` (the crate's recorded abort
-    /// outcome resets the derived statuses at the abort boundary).
-    fn reset_handle_statuses(&mut self) {
-        for h in self.system.constraint_handles_mut() {
-            h.status = ConstraintStatus::Unsolved;
-        }
-    }
-
     /// Drags a body to the target pose while the rest of the system follows.
-    /// The code and the message are always updated together (the drag path used to
-    /// update the code and leave the message stale).
+    /// The code and the message are always updated together.
     pub fn drag(&mut self, body: usize, target: (f64, f64, f64)) -> bool {
         match self.system.drag(body, target) {
             Ok(_) => {
-                self.error_code = SolveErrorCode::Ok;
-                self.error_message.clear();
+                self.record_success();
+                true
             }
             Err(e) => {
-                self.error_code = SolveErrorCode::from_error(&e);
-                self.error_message = e.to_string();
+                self.record_failure(code_of(&e), &e.to_string());
+                false
             }
         }
-        self.error_code == SolveErrorCode::Ok
     }
 
-    /// String-valued diagnostic: the key of the observable failure class (a
-    /// string-returning error accessor; keys are crate-assigned, U-SOL-3).
-    #[must_use]
-    pub fn error_key(&self) -> &'static str {
-        self.error_code.as_str()
-    }
-
-    /// Whether the whole system is fully constrained. A numerical (non-finite) Jacobian
-    /// cannot certify full
-    /// constraint, so the conservative answer is `false`.
-    #[must_use]
-    pub fn verify_fully_constrained(&self) -> bool {
+    /// Whether every body is fully constrained (the full freedom analysis). An analysis
+    /// error answers `false`.
+    pub fn verify_fully_constrained(&mut self) -> bool {
         self.system.is_fully_constrained().unwrap_or(false)
     }
 
-    /// The quick fully-constrained check: the rank-wise status variant. A numerical
-    /// (non-finite) Jacobian cannot certify constraint, so the conservative answer
-    /// is `false`.
-    #[must_use]
-    pub fn verify_fully_constrained_quick(&self) -> bool {
+    /// The light fully-constrained check (freedom bookkeeping without probe solves).
+    pub fn verify_fully_constrained_quick(&mut self) -> bool {
         self.system
             .body_freedom_report(true)
-            .map(|statuses| statuses.iter().all(|s| s.constrained))
+            .map(|r| r.bodies.iter().all(|s| s.constrained))
             .unwrap_or(false)
     }
 
-    /// The quick fully-constrained check with an explicit exclusion set of constraint
-    /// handle ids. Excluded constraints are
-    /// dropped BEFORE
-    /// the Jacobian is formed, so they contribute no rows.
-    #[must_use]
-    pub fn verify_fully_constrained_quick_excluding(&self, excluded: &[usize]) -> bool {
+    /// The light fully-constrained check with the constraints `excluded` left out (they
+    /// are active again afterwards).
+    pub fn verify_fully_constrained_quick_excluding(&mut self, excluded: &[usize]) -> bool {
         self.system
             .body_freedom_report_excluding(excluded)
-            .map(|statuses| statuses.iter().all(|s| s.constrained))
+            .map(|r| r.bodies.iter().all(|s| s.constrained))
             .unwrap_or(false)
     }
 
@@ -351,10 +340,16 @@ impl SketchSolveBridge {
         self.system.all_constraints_met()
     }
 
-    /// The constraints that failed the last solve.
+    /// The active constraints that are not met.
     #[must_use]
     pub fn unmet_constraints(&self) -> Vec<ConstraintHandle> {
         self.system.unmet_constraints()
+    }
+
+    /// The constraints recorded as failed by the last failed solve.
+    #[must_use]
+    pub fn failed_constraints(&self) -> &[usize] {
+        self.system.failed_constraints()
     }
 
     /// The bodies the last solve moved.
@@ -411,16 +406,15 @@ impl SketchSolveBridge {
         self.system.created_at()
     }
 
-    /// Assigns ids to bodies that lack one.
+    /// Renumbers every body's id to its index.
     pub fn assign_body_ids(&mut self) {
         self.system.assign_body_ids();
     }
 }
 
-/// The assembly-side interface wrapper: one [`ConstraintSystem`] per assembly solve, created and
-/// released through `new`/`release` (`default` is the null wrapper). Every wrapper call
-/// returns the null result when the system is null (the observed wrappers return 0 for a
-/// null system).
+/// The assembly-side interface wrapper: one [`ConstraintSystem`] per assembly solve,
+/// created and released through `new`/`release` (`default` is the null wrapper). Every
+/// wrapper call returns the null result when the system is null.
 #[derive(Clone, Debug, Default)]
 pub struct AssemblySolveBridge {
     system: Option<ConstraintSystem>,
@@ -474,63 +468,76 @@ impl AssemblySolveBridge {
         self.system.as_mut().map(|s| s.solve_body(body))
     }
 
-    /// Runs a least-motion solve with the crate's defaults: no new, excluded or disturbed
-    /// constraints, redundancy check on, disturbance tolerance 0.0002 and restore on. The
-    /// solve returns true unconditionally; this method returns false only when the system
-    /// is null.
-    pub fn least_motion_solve(&mut self) -> bool {
-        self.least_motion_solve_with(&[], &[], true, &[], 0.0002, true)
+    /// Runs a least-motion solve with the assembly defaults: no new constraint, no excluded
+    /// bodies, mode 0, redundancy check on, no disturbed-constraint output, disturbance
+    /// tolerance 0.0002 and restore on. Returns the solve status, 0 for a null system.
+    pub fn least_motion_solve(&mut self) -> i32 {
+        self.least_motion_solve_with(None, &[], 0, true, false, DISTURBANCE_TOLERANCE, true)
+            .map_or(ConstraintStatus::Null.as_i32(), |o| o.status.as_i32())
     }
 
-    /// Runs a least-motion solve with all six inputs given by the caller. The solve
-    /// returns true unconditionally; this method returns false only when the system is
-    /// null.
+    /// Runs a least-motion solve with every input given by the caller. None when the
+    /// system is null.
     #[allow(clippy::too_many_arguments)]
     pub fn least_motion_solve_with(
         &mut self,
-        new_cons: &[usize],
+        new_con: Option<usize>,
         excluded_bodies: &[usize],
+        mode: u32,
         check_redundancy: bool,
-        disturbed_cons: &[usize],
+        want_disturbed: bool,
         disturbance_tolerance: f64,
         restore: bool,
-    ) -> bool {
-        match self.system.as_mut() {
-            None => false,
-            Some(s) => s.least_motion_solve_with(
-                new_cons,
+    ) -> Option<LeastMotionOutcome> {
+        self.system.as_mut().map(|s| {
+            s.least_motion_solve_with(
+                new_con,
                 excluded_bodies,
+                mode,
                 check_redundancy,
-                disturbed_cons,
+                want_disturbed,
                 disturbance_tolerance,
                 restore,
-            ),
-        }
+            )
+        })
     }
 
-    /// The equal-constraint variant of [`Self::least_motion_solve_with`], forwarding the
-    /// same six inputs to the system's equal-constraint entry. The solve returns true
-    /// unconditionally; this method returns false only when the system is null.
+    /// The two-constraint variant of [`Self::least_motion_solve_with`]. None when the
+    /// system is null.
     #[allow(clippy::too_many_arguments)]
     pub fn least_motion_solve_equal_with(
         &mut self,
-        new_cons: &[usize],
+        new_cons: [Option<usize>; 2],
         excluded_bodies: &[usize],
+        mode: u32,
         check_redundancy: bool,
-        disturbed_cons: &[usize],
+        want_disturbed: bool,
         disturbance_tolerance: f64,
         restore: bool,
-    ) -> bool {
-        match self.system.as_mut() {
-            None => false,
-            Some(s) => s.least_motion_solve_equal_with(
+    ) -> Option<LeastMotionOutcome> {
+        self.system.as_mut().map(|s| {
+            s.least_motion_solve_equal_with(
                 new_cons,
                 excluded_bodies,
+                mode,
                 check_redundancy,
-                disturbed_cons,
+                want_disturbed,
                 disturbance_tolerance,
                 restore,
-            ),
+            )
+        })
+    }
+
+    /// The assembly solve with relaxation ([`ConstraintSystem::solve_assembly`]): the solve
+    /// status and the assembly state. A null system answers status 0 and
+    /// [`AssemblyState::Null`].
+    pub fn solve_assembly(&mut self, retry: bool, remove: bool) -> (i32, AssemblyState) {
+        match self.system.as_mut() {
+            None => (ConstraintStatus::Null.as_i32(), AssemblyState::Null),
+            Some(s) => {
+                let (status, state) = s.solve_assembly(retry, remove);
+                (status.as_i32(), state)
+            }
         }
     }
 
@@ -560,11 +567,12 @@ impl AssemblySolveBridge {
         self.system.as_ref().map(|s| s.rigid_clusters())
     }
 
-    /// Per-body freedom report. None when the system is null; `Err` when the
-    /// rank computation hits a non-finite Jacobian (never a silent status).
-    #[must_use]
-    pub fn body_freedom_report(&self, quick: bool) -> Option<Result<Vec<BodyStatus>, SolverError>> {
-        self.system.as_ref().map(|s| s.body_freedom_report(quick))
+    /// The per-body freedom analysis. None when the system is null.
+    pub fn body_freedom_report(
+        &mut self,
+        quick: bool,
+    ) -> Option<Result<FreedomReport, SolverError>> {
+        self.system.as_mut().map(|s| s.body_freedom_report(quick))
     }
 
     /// Deletes a constraint. None when the system is null.
