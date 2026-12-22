@@ -1,10 +1,9 @@
-//! `cw-solver`: the variational constraint solver layer, modelled on the sketch and
-//! assembly solve behaviour.
+//! `cw-solver`: the variational constraint solver behind sketches and assemblies.
 //!
-//! The crate models the system, body, body-state, constraint-handle and math-tolerance
-//! types, the 2D constraint creators and the bridge protocol (solve status triples, abort
-//! behaviour, null-system guards) with a Newton-iteration solver over the sketch DOF
-//! system.
+//! The crate holds the system, body, body-state, constraint-handle and tolerance types,
+//! the 2D constraints, the per-body freedom analysis, the least-motion and assembly
+//! solves, and the sketch-side and assembly-side wrappers (solve status triples,
+//! failure classes, null-system guards), over a Newton solver of the 2D body poses.
 
 pub mod bridge;
 pub mod constraints;
