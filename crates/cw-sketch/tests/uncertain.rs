@@ -871,7 +871,13 @@ fn blend_accepts_an_elliptical_arc_and_rejects_coincident_ends() {
     let before = s.iter().count();
     let constraints = s.constraints().len();
     let err = s
-        .add_blend_curve(Some(arc), raw(3.0, 0.0), Some(touching), raw(3.0, 0.0), false)
+        .add_blend_curve(
+            Some(arc),
+            raw(3.0, 0.0),
+            Some(touching),
+            raw(3.0, 0.0),
+            false,
+        )
         .unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
     assert_eq!(s.iter().count(), before);
