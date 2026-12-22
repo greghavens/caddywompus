@@ -415,10 +415,9 @@ fn transform_body_geometry(body: &BRepBody, m: &Matrix4) -> PlacedGeometry {
     for eid in body.edges() {
         if let Some(e) = topo.edge(eid)
             && let Some(mut c) = e.curve.clone()
+            && (identity || c.transform_by(m).is_ok())
         {
-            if identity || c.transform_by(m).is_ok() {
-                edges.push((eid, c));
-            }
+            edges.push((eid, c));
         }
     }
     (faces, edges)
