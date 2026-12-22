@@ -5,8 +5,7 @@
 //! use code 3 ([`ErrorCode::BadApiCall`]); broken internal invariants use code 2
 //! ([`ErrorCode::InternalValidation`]); the few members that are declared but not implemented
 //! use code 5 ([`ErrorCode::NotImplemented`]). There is no silent-`false` path for argument
-//! errors. Messages are written in caddywompus' own words (UNCERTAIN.md item 1: the harness
-//! compares codes; the original's message literals are compared at test time, never copied).
+//! errors. Messages are written in caddywompus' own words; tests compare error codes.
 
 use std::fmt;
 
