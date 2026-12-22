@@ -210,6 +210,22 @@ impl MachineConfiguration {
             .all(|a| a.is_cyclic() || a.is_supported(abc[a.coordinate as usize]))
     }
 
+    /// The machine's own interpolation mode from its enabled rotary axes: synchronized (1)
+    /// when none is TCP-enabled, tool tip (2) when all are, mixed (3) otherwise.
+    #[must_use]
+    pub fn interpolation_mode(&self) -> u32 {
+        use crate::enums::interpolation::{MIXED, SYNCHRONIZED, TOOL_TIP};
+        let axes = self.enabled_rotary();
+        let tcp = axes.iter().filter(|a| a.tcp).count();
+        if tcp == 0 {
+            SYNCHRONIZED
+        } else if tcp == axes.len() {
+            TOOL_TIP
+        } else {
+            MIXED
+        }
+    }
+
     /// Forward kinematics: the spindle axis rotated by U, then V, then W.
     #[must_use]
     pub fn get_direction(&self, abc: V3) -> V3 {
@@ -752,6 +768,24 @@ mod tests {
         assert!(m.is_direction_supported([0.0, 0.0, 1.0]));
         // Tilting beyond the A range is not supported.
         assert!(!m.is_direction_supported(m.get_direction([2.5, 0.0, 0.0])));
+    }
+
+    #[test]
+    fn interpolation_mode_from_axes() {
+        use crate::enums::{MachineNonTCPInterpolationMode as N, MachineTCPInterpolationMode as T};
+        let mut m = table_ac();
+        assert_eq!(m.interpolation_mode(), 2);
+        m.rotary.iter_mut().flatten().next().unwrap().tcp = false;
+        assert_eq!(m.interpolation_mode(), 3);
+        m.rotary.iter_mut().flatten().for_each(|a| a.tcp = false);
+        assert_eq!(m.interpolation_mode(), 1);
+        assert_eq!(MachineConfiguration::empty().interpolation_mode(), 1);
+        assert_eq!(T::MachineTCPInterpolationMode_SynchronizedAxes.to_internal(), 1);
+        assert_eq!(T::MachineTCPInterpolationMode_IndependentAxes.to_internal(), 0);
+        assert_eq!(T::from_internal(2), Some(T::MachineTCPInterpolationMode_ToolTip));
+        assert_eq!(T::from_internal(3), None);
+        assert_eq!(N::MachineNonTCPInterpolationMode_IndependentAxes.to_internal(), 0);
+        assert_eq!(N::from_internal(1), Some(N::MachineNonTCPInterpolationMode_SynchronizedAxes));
     }
 
     #[test]

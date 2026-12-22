@@ -561,8 +561,8 @@ cam_enum! {
 }
 
 cam_enum! {
-    /// Non-TCP rapid interpolation (`MachineNonTCPInterpolationMode`). The numeric values are
-    /// preserved end to end; value 0 behaves as independent axes (see UNCERTAIN.md).
+    /// Non-TCP rapid interpolation (`MachineNonTCPInterpolationMode`). The public values are
+    /// the reverse of the internal ones for 0 and 1 (see `to_internal`).
     MachineNonTCPInterpolationMode {
         /// Value 0.
         MachineNonTCPInterpolationMode_SynchronizedAxes = 0,
@@ -580,6 +580,64 @@ cam_enum! {
         MachineTCPInterpolationMode_IndependentAxes = 1,
         /// Tool tip interpolation.
         MachineTCPInterpolationMode_ToolTip = 2,
+    }
+}
+
+/// Internal interpolation mode values (the motion flag bits 28-29 and the controller fields).
+pub mod interpolation {
+    /// Axes move independently.
+    pub const UNSYNCHRONIZED: u32 = 0;
+    /// Axes move synchronized (the default when a machine leaves the field out).
+    pub const SYNCHRONIZED: u32 = 1;
+    /// Tool-tip interpolation; a motion carrying it takes the machine's own mode.
+    pub const TOOL_TIP: u32 = 2;
+    /// Machine mode when TCP and non-TCP rotary axes are mixed.
+    pub const MIXED: u32 = 3;
+}
+
+impl MachineTCPInterpolationMode {
+    /// The internal mode: synchronized axes 1, independent axes 0, tool tip 2.
+    #[must_use]
+    pub fn to_internal(self) -> u32 {
+        match self {
+            Self::MachineTCPInterpolationMode_SynchronizedAxes => interpolation::SYNCHRONIZED,
+            Self::MachineTCPInterpolationMode_IndependentAxes => interpolation::UNSYNCHRONIZED,
+            Self::MachineTCPInterpolationMode_ToolTip => interpolation::TOOL_TIP,
+        }
+    }
+
+    /// The public value of an internal mode (`None` for the machine-only mixed mode).
+    #[must_use]
+    pub fn from_internal(m: u32) -> Option<Self> {
+        match m {
+            interpolation::SYNCHRONIZED => Some(Self::MachineTCPInterpolationMode_SynchronizedAxes),
+            interpolation::UNSYNCHRONIZED => Some(Self::MachineTCPInterpolationMode_IndependentAxes),
+            interpolation::TOOL_TIP => Some(Self::MachineTCPInterpolationMode_ToolTip),
+            _ => None,
+        }
+    }
+}
+
+impl MachineNonTCPInterpolationMode {
+    /// The internal mode: synchronized axes 1, independent axes 0.
+    #[must_use]
+    pub fn to_internal(self) -> u32 {
+        match self {
+            Self::MachineNonTCPInterpolationMode_SynchronizedAxes => interpolation::SYNCHRONIZED,
+            Self::MachineNonTCPInterpolationMode_IndependentAxes => interpolation::UNSYNCHRONIZED,
+        }
+    }
+
+    /// The public value of an internal mode.
+    #[must_use]
+    pub fn from_internal(m: u32) -> Option<Self> {
+        match m {
+            interpolation::SYNCHRONIZED => Some(Self::MachineNonTCPInterpolationMode_SynchronizedAxes),
+            interpolation::UNSYNCHRONIZED => {
+                Some(Self::MachineNonTCPInterpolationMode_IndependentAxes)
+            }
+            _ => None,
+        }
     }
 }
 

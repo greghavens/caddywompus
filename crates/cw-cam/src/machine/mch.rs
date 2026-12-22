@@ -249,7 +249,8 @@ pub struct ControllerConfig {
     pub head_info_part_id: Option<String>,
     /// Table part id.
     pub table_part_id: Option<String>,
-    /// TCP rapid interpolation mode (`Unsynchronized` 0, `Synchronized` 1, `ToolTip` 2).
+    /// TCP rapid interpolation mode (`Unsynchronized` 0, `Synchronized` 1, `ToolTip` 2); a
+    /// missing value reads as 1.
     pub tcp_rapid_interpolation_mode: Option<i32>,
     /// Per-part settings.
     pub parts: BTreeMap<String, ControllerPart>,
@@ -573,6 +574,7 @@ fn parse_controller(name: &str, v: &Json) -> R<ControllerConfig> {
             Some("Unsynchronized") => Some(0),
             Some("Synchronized") => Some(1),
             Some("ToolTip") => Some(2),
+            None => Some(1),
             _ => None,
         },
         parts: BTreeMap::new(),
