@@ -399,6 +399,9 @@ pub enum Op {
     Contact(crate::assemblies::contact::ContactOp),
     /// A joint-origin, joint, rigid-group, motion-link or tangent-relationship operation.
     Assembly(crate::assemblies::record::AssemblyOp),
+    /// Bodies without history added to a component of a direct design, each with its
+    /// solid (the interference bodies `createBodies` makes).
+    AddSolidBodies(u64, Vec<crate::properties::solid::BodySolid>),
 }
 
 /// Serializes an `f32` as its bit pattern.
