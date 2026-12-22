@@ -1037,6 +1037,7 @@ impl Drawing {
             breaks: Vec::new(),
             break_gap: 0.0,
             components: None,
+            source: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "base view creation")
@@ -1076,6 +1077,7 @@ impl Drawing {
             breaks: Vec::new(),
             break_gap: 0.0,
             components: None,
+            source: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "perspective view creation")
@@ -1152,6 +1154,7 @@ impl Drawing {
             breaks: Vec::new(),
             break_gap: 0.0,
             components: None,
+            source: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "projected view creation")
@@ -1223,6 +1226,7 @@ impl Drawing {
             breaks: Vec::new(),
             break_gap: 0.0,
             components: None,
+            source: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "auxiliary view creation")
@@ -1262,6 +1266,7 @@ impl Drawing {
             breaks: Vec::new(),
             break_gap: 0.0,
             components: None,
+            source: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "flat pattern view creation")
