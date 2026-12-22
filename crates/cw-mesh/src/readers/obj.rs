@@ -142,7 +142,7 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
 /// an n-gon); a reference with too few parts is skipped (the whole face then
 /// fails). Texture references are parsed and discarded, never validated and
 /// never stored — the geometry carries no texture coordinates on this path
-/// (UNCERTAIN-80), so a malformed texture reference does not fail the face.
+/// (UNCERTAIN.md item 13), so a malformed texture reference does not fail the face.
 /// A normal reference that fails validation — a non-numeric token or an
 /// out-of-range index against the collected `vn` list — fails the whole face
 /// while parsing continues (the settled disposition: the offending
