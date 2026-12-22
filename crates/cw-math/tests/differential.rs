@@ -195,15 +195,46 @@ fn rotate_to_fallback_uses_unnormalised_from() {
 
 #[test]
 fn set_with_array_lengths() {
-    // Divergent: for the 3D setters the reference rejects only too-SHORT arrays (extra values
-    // ignored); cw-math also rejects too-long on every type.
-    // The Vector2 setter and Matrix4::from_array assertions below are local cw-math contracts
-    // of the same rule. Item 3.
+    // Confirmed: every setter needs at least 2/3 values (points, vectors) or 9/16 (matrices),
+    // ignores any extra values, and leaves the object unchanged when the slice is too short.
+    // Item 3.
     let mut p = Point3::ORIGIN;
-    assert!(p.set_with_array(&[1.0, 2.0, 3.0, 4.0]).is_err());
-    assert_eq!(p, Point3::ORIGIN);
+    assert_eq!(p.set_with_array(&[1.0, 2.0, 3.0, 4.0]), Ok(()));
+    assert_eq!(p, Point3::new(1.0, 2.0, 3.0));
+    assert!(p.set_with_array(&[7.0, 8.0]).is_err());
+    assert_eq!(p, Point3::new(1.0, 2.0, 3.0));
+    let mut q = Point2::ORIGIN;
+    assert_eq!(q.set_with_array(&[5.0, 6.0, 7.0]), Ok(()));
+    assert_eq!(q, Point2::new(5.0, 6.0));
+    assert!(q.set_with_array(&[1.0]).is_err());
+    assert_eq!(q, Point2::new(5.0, 6.0));
     let mut v = Vector2::ZERO;
     assert!(v.set_with_array(&[1.0]).is_err());
+    assert_eq!(v, Vector2::ZERO);
+    assert_eq!(v.set_with_array(&[1.0, 2.0, 3.0]), Ok(()));
+    assert_eq!(v, Vector2::new(1.0, 2.0));
+    let mut w = Vector3::ZERO;
+    assert_eq!(w.set_with_array(&[1.0, 2.0, 3.0, 4.0]), Ok(()));
+    assert_eq!(w, Vector3::new(1.0, 2.0, 3.0));
+
+    // Recorded case: both matrix setters accept [0, 1, ..., 19] and keep the first 9 or 16
+    // cells in row-major order, so cell (1, 0) reads 3 and 4 respectively.
+    let twenty: Vec<f64> = (0..20).map(f64::from).collect();
+    let mut m3 = Matrix3::IDENTITY;
+    assert_eq!(m3.set_with_array(&twenty), Ok(()));
+    assert_eq!(m3.as_array().to_vec(), twenty[..9].to_vec());
+    assert_eq!(m3.get_cell(1, 0), Ok(3.0));
+    let mut m4 = Matrix4::IDENTITY;
+    assert_eq!(m4.set_with_array(&twenty), Ok(()));
+    assert_eq!(m4.as_array().to_vec(), twenty[..16].to_vec());
+    assert_eq!(m4.get_cell(1, 0), Ok(4.0));
+    // Too short: rejected, matrix unchanged.
+    assert!(m3.set_with_array(&twenty[..8]).is_err());
+    assert_eq!(m3.get_cell(1, 0), Ok(3.0));
+    assert!(m4.set_with_array(&twenty[..15]).is_err());
+    assert_eq!(m4.get_cell(1, 0), Ok(4.0));
+    // The standalone constructors keep their exact-size contract.
+    assert!(Matrix3::from_array(&twenty[..10]).is_err());
     assert!(Matrix4::from_array(&[0.0; 17]).is_err());
 }
 
