@@ -827,7 +827,7 @@ pub trait Env {
     /// Copy a favourites file without overwriting .
     fn copy_favourites_file(&mut self, from: &Path, to: &Path) -> std::io::Result<()>;
     /// Sleep (§9.1 `terminate`: the sleep after the `wmic` run; the
-    /// duration is 2 seconds, decoded from the binary).
+    /// duration is 2 seconds).
     fn sleep(&mut self, secs: u64);
     /// End every running `adexmtsv.exe` (§9.1 `terminate`: `wmic process WHERE
     /// ExecutablePath='<dir>\adexmtsv.exe' DELETE`, through the spawn worker; see
