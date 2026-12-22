@@ -135,11 +135,9 @@ the volumetric feature map (section 12) where an item exists there.
    count/order/batching/threading are open. The crate forwards the callback value unchanged and
    tolerates concurrent calls; test `uncertain_callback_frame`.
    **Checked (2026-12-21): the callback shape is settled; frame, clipping, throw
-   behaviour and scheduling stand open.** `NaVF::CustomCallbackSDF` (the
-   details recorded in the registry) carries a box callback
-   `()→SDFBBox` plus an SDF callback
-   `(double,double,double)→double`. `AvkRefSDFCustom`'s get/set accessors
-   (the accessor names recorded in the registry). Callbacks receive bare (x, y, z)
+   behaviour and scheduling stand open.** A registered custom SDF carries a box callback
+   `()→SDFBBox` plus an SDF callback `(double,double,double)→double`, and the node reference
+   reads and writes that callback pair. Callbacks receive bare (x, y, z)
    triples; the coordinate frame, whether evaluation or rendering is clipped to the reported
    box, the throw behaviour and the call count/order/batching/threading are kernel-side and
    runtime-only. The pin stands.
