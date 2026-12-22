@@ -7,6 +7,12 @@
 //!
 //! The assembly-context transform is the occurrence transform `booleanOperation` applies to
 //! the tool copy; it is the identity unless set.
+//!
+//! Face handles: a [`FaceId`] handed out by [`BRepBody::faces`] stays valid as long as its
+//! face exists. `deleteFaces` removes faces without disturbing the handles of the faces that
+//! survive — a held handle keeps naming the same face — while the handles of the deleted
+//! faces stop resolving. Operations that rebuild the whole topology (a boolean) start a new
+//! handle space.
 
 use cw_math::{BoundingBox3, Matrix4};
 use cw_topology::{
@@ -22,6 +28,12 @@ pub struct BRepBody {
     is_temporary: bool,
     assembly_transform: Matrix4,
     extent: BoundingBox3,
+    /// Handle → topology slot of every face handle issued before a deletion; `None`
+    /// while the handles are the topology slots themselves.
+    face_slots: Option<Vec<Option<FaceId>>>,
+    /// The topology slots of the faces marked double-sided (a sheet both of whose sides
+    /// are material boundaries).
+    double_sided: Vec<FaceId>,
 }
 
 impl BRepBody {
@@ -38,6 +50,8 @@ impl BRepBody {
             is_temporary: true,
             assembly_transform: Matrix4::IDENTITY,
             extent: BoundingBox3::EMPTY,
+            face_slots: None,
+            double_sided: Vec::new(),
         }
     }
 
@@ -50,7 +64,55 @@ impl BRepBody {
             is_temporary: true,
             assembly_transform: Matrix4::IDENTITY,
             extent,
+            face_slots: None,
+            double_sided: Vec::new(),
         }
+    }
+
+    /// Replaces the whole topology (an operation that rebuilds the body): the face
+    /// handles start over from the new topology's slots and the double-sided marks are
+    /// dropped.
+    pub(crate) fn replace_topology(&mut self, topo: Topology) {
+        self.topo = topo;
+        self.face_slots = None;
+        self.double_sided.clear();
+    }
+
+    /// The topology slot a face handle names, or `None` when the handle does not
+    /// resolve (never issued, or its face was deleted).
+    #[must_use]
+    pub fn face_slot(&self, handle: FaceId) -> Option<FaceId> {
+        let slot = match &self.face_slots {
+            None => handle,
+            Some(slots) => slots.get(handle.index() as usize).copied().flatten()?,
+        };
+        self.topo.face(slot).map(|_| slot)
+    }
+
+    /// The handle of the face in topology slot `slot`.
+    fn handle_of(&self, slot: FaceId) -> Option<FaceId> {
+        match &self.face_slots {
+            None => Some(slot),
+            Some(slots) => slots
+                .iter()
+                .position(|s| *s == Some(slot))
+                .map(|h| FaceId::new(h as u32)),
+        }
+    }
+
+    /// Marks the face in topology slot `slot` double-sided.
+    pub(crate) fn mark_double_sided(&mut self, slot: FaceId) {
+        if !self.double_sided.contains(&slot) {
+            self.double_sided.push(slot);
+        }
+    }
+
+    /// True when the face is double-sided: a sheet face both of whose sides bound
+    /// material (`createFaceFromPlanarWires` results and the zero-height box).
+    #[must_use]
+    pub fn is_double_sided(&self, face: FaceId) -> bool {
+        self.face_slot(face)
+            .is_some_and(|slot| self.double_sided.contains(&slot))
     }
 
     /// The topology (read-only).
@@ -103,11 +165,7 @@ impl BRepBody {
         self.assembly_transform = value;
     }
 
-    /// The bounding box of the body (cm).
-    ///
-    /// For the primitive bodies the manager builds this is exact; for bodies assembled from
-    /// arbitrary definitions it is sampled from the vertices (curved geometry is not sampled;
-    /// see `UNCERTAIN.md`).
+    /// The bounding box of the body (cm): the exact extent of its geometry.
     #[must_use]
     pub fn bounding_box(&self) -> BoundingBox3 {
         self.extent
@@ -118,7 +176,7 @@ impl BRepBody {
         self.extent = value;
     }
 
-    /// The faces of the body, in kernel order.
+    /// The face handles of the body, in kernel order.
     #[must_use]
     pub fn faces(&self) -> Vec<FaceId> {
         self.topo
@@ -126,14 +184,15 @@ impl BRepBody {
             .shells
             .iter()
             .flat_map(|shell| shell.faces.iter())
-            .copied()
+            .filter_map(|&slot| self.handle_of(slot))
             .collect()
     }
 
-    /// The face, or `None` when the id dangles.
+    /// The face a handle names, or `None` when the handle dangles (never issued, or
+    /// its face was deleted).
     #[must_use]
     pub fn face(&self, id: FaceId) -> Option<&cw_topology::Face> {
-        self.topo.face(id)
+        self.topo.face(self.face_slot(id)?)
     }
 
     /// The edges of the body, in creation order.
@@ -208,10 +267,19 @@ impl BRepBody {
 
     /// Removes the listed faces without healing (§8 `deleteFaces`): the faces, their loops
     /// and their co-edges go; the edges and vertices survive as free entities. The shells
-    /// and lumps survive too (emptied where their faces went) — nothing is healed. Returns
-    /// the new topology; ids of the surviving entities are renumbered.
-    pub fn remove_faces(&mut self, faces: &[FaceId]) -> Topology {
+    /// and lumps survive too (emptied where their faces went) — nothing is healed. The
+    /// handles of the surviving faces keep naming the same faces, the handles of the
+    /// removed faces stop resolving, and edge and vertex ids are unchanged. Handles that
+    /// do not resolve are ignored. Returns the new topology.
+    pub fn remove_faces(&mut self, handles: &[FaceId]) -> Topology {
         use cw_topology::TopologyParts;
+        let faces: Vec<FaceId> = handles.iter().filter_map(|h| self.face_slot(*h)).collect();
+        let issued: Vec<Option<FaceId>> = match &self.face_slots {
+            Some(slots) => slots.clone(),
+            None => (0..self.topo.parts().faces.len())
+                .map(|i| Some(FaceId::new(i as u32)))
+                .collect(),
+        };
         let old = self.topo.parts();
         // Vertices and edges survive untouched.
         let mut parts = TopologyParts {
@@ -296,6 +364,14 @@ impl BRepBody {
         }
         let topo = Topology::from_parts(parts);
         self.topo = topo.clone();
+        // Every issued handle follows its face to the new slot; a removed face's handle
+        // stops resolving.
+        let remap = |slot: FaceId| -> Option<FaceId> {
+            let m = face_map.get(slot.index() as usize).copied()?;
+            (m != u32::MAX).then(|| FaceId::new(m))
+        };
+        self.face_slots = Some(issued.into_iter().map(|s| s.and_then(remap)).collect());
+        self.double_sided = self.double_sided.iter().filter_map(|s| remap(*s)).collect();
         topo
     }
 }
