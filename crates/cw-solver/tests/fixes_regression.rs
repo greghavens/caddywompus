@@ -91,7 +91,7 @@ fn f5_single_cons_success_ends_at_clean() {
 
 /// F5: a failed single-constraint solve aborts: the crate's recorded abort
 /// outcome re-sets the phase `(1,0,0)` and resets the derived constraint
-/// statuses (the native abort sites: registry §11) — every exit ends CLEAN.
+/// statuses — every exit ends CLEAN.
 #[test]
 fn f5_single_cons_failure_passes_abort_boundary_then_epilogue() {
     let (mut s, hid) = unsatisfiable_solver();
@@ -108,15 +108,15 @@ fn f5_single_cons_failure_passes_abort_boundary_then_epilogue() {
     assert!(!s.is_constraint_met());
     assert_eq!(s.failed_constraints().len(), 1);
     assert_eq!(s.system().handle(hid).unwrap().status, ConStatus::Unsolved);
-    // Bodies and constraints stay in place: the pose rollback placement is in
-    // registry §11 (U-SOL-1), and this crate keeps bodies at the VCS layer.
+    // Bodies and constraints stay in place: no pose rollback (U-SOL-1); this
+    // crate keeps bodies at the system layer.
     assert!(s.system().body(0).is_some());
     assert!(s.system().body(1).is_some());
 }
 
 /// F5: the constraint overload has its own recorded sequence — entry → entered
-/// → CLEAN — with no abort-boundary re-set: the reference's abort sites sit
-/// in registry §11, and every exit of this entry ends at CLEAN.
+/// → CLEAN — with no abort-boundary re-set, and every exit of this entry ends
+/// at CLEAN.
 #[test]
 fn f5_multi_cons_paths_have_no_abort_boundary() {
     let mut ok = satisfied_solver();
@@ -127,8 +127,7 @@ fn f5_multi_cons_paths_have_no_abort_boundary() {
     );
     assert_eq!(ok.phase(), SolvePhase::CLEAN);
 
-    // Failure ends at CLEAN: no second (1,0,0) re-set (abort-site presence:
-    // registry §11).
+    // Failure ends at CLEAN: no second (1,0,0) re-set.
     let (mut bad, _) = unsatisfiable_solver();
     assert!(!bad.solve_with_multi_cons(&[]));
     assert_eq!(
@@ -140,7 +139,7 @@ fn f5_multi_cons_paths_have_no_abort_boundary() {
 }
 
 /// F5: in the crate's model the constraint set runs the solve over the whole
-/// system, like the empty set (the reference's set handling: registry §11,
+/// system, like the empty set (the reference set handling is unverified,
 /// U-SOL-1), and the crate's handle-validation convention fails closed on an
 /// unknown handle: the entry returns false with a recorded error naming the
 /// missing handle; no solve runs.
@@ -206,7 +205,7 @@ fn f10_angle_residual_wraps_across_the_branch_cut() {
 }
 
 /// F10: the solver converges across the branch cut. With an unwrapped residual
-/// the convergence check (max |residual| < linTol) could never pass here — the
+/// the convergence check (max |residual| < lin_tol) could never pass here — the
 /// residual would sit at ~-2π even though the constraint is satisfiable — so
 /// this solve fails without the wrap fix and succeeds with it.
 #[test]
@@ -252,7 +251,7 @@ fn f10_strict_angle_predicates_through_public_tol() {
     assert!(t.angle90(std::f64::consts::FRAC_PI_2));
     assert!(!t.angle90(pi / 4.0));
 
-    // angle0Or180: period π.
+    // angle0_or_180: period π.
     assert!(t.angle0_or_180(0.0));
     assert!(t.angle0_or_180(pi));
     assert!(t.angle0_or_180(-pi));
@@ -392,7 +391,7 @@ fn f9_min_movement_begin_record_carries_the_six_inputs() {
     assert!(s.min_movement_solve_with(&[0], &[1], true, &[], 0.0002, false));
     let t = s.transcript();
     assert_eq!(t.len(), 1);
-    assert!(t[0].starts_with("minMovementSolve("), "{}", t[0]);
+    assert!(t[0].starts_with("min_movement_solve("), "{}", t[0]);
     for key in [
         "new_constraint=0",
         "excluded_bodies=1",
@@ -424,7 +423,7 @@ fn f9_bridge_forwards_the_equal_variant_with_the_six_inputs() {
     let t = bridge.vcs_system().unwrap().transcript();
     assert_eq!(t.len(), 1);
     assert!(
-        t[0].starts_with("minMovementSolveForEqualCons("),
+        t[0].starts_with("min_movement_solve_for_equal_cons("),
         "{}",
         t[0]
     );
