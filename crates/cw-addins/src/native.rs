@@ -134,3 +134,133 @@ impl ProgramModule for NativeModule {
         self.run.is_some()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+    use crate::context::{ContextCall, RunStopContext};
+    use crate::enums::ScriptKind;
+    use crate::events::ActiveScriptStack;
+    use crate::hosts::{Console, HostEnvironment, NativeHost, ScriptHost};
+    use crate::paths::EntryPath;
+
+    /// Compiles a C library into `<root>/<name>/<name>.<entry extension>` whose exports
+    /// append what they receive to `log` (`run` returns `run_result`).
+    fn library(root: &Path, name: &str, log: &Path, run_result: bool, exports: &[&str]) -> PathBuf {
+        let folder = root.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut source = String::from("#include <stdbool.h>\n#include <stdio.h>\n");
+        for export in exports {
+            let result = if *export == "run" { run_result } else { true };
+            source.push_str(&format!(
+                "bool {export}(const char* context) {{\n\
+                 FILE* f = fopen(\"{}\", \"a\");\n\
+                 fprintf(f, \"{export} %s\\n\", context);\n\
+                 fclose(f);\n\
+                 return {result};\n}}\n",
+                log.display()
+            ));
+        }
+        let c_file = folder.join(format!("{name}.c"));
+        std::fs::write(&c_file, source).unwrap();
+        let output = folder.join(format!("{name}.{}", HostType::Cpp.entry_extension()));
+        let status = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC", "-o"])
+            .arg(&output)
+            .arg(&c_file)
+            .status()
+            .unwrap();
+        assert!(status.success(), "the C fixture did not compile");
+        output
+    }
+
+    fn native_host(entry: &Path, kind: ScriptKind) -> (NativeHost, Console, Rc<Cell<usize>>) {
+        let console = Console::new();
+        let notifications = Rc::new(Cell::new(0));
+        let environment = HostEnvironment {
+            program: ProgramSpec {
+                entry: EntryPath::new(entry),
+                kind,
+                host_type: HostType::Cpp,
+            },
+            loader: native_loaders()[&HostType::Cpp].clone(),
+            console: console.clone(),
+            active: ActiveScriptStack::new(),
+        };
+        (
+            NativeHost::new(environment, Rc::clone(&notifications)),
+            console,
+            notifications,
+        )
+    }
+
+    fn log_lines(log: &Path) -> Vec<String> {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn native_add_in_runs_and_stops_with_the_context_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.log");
+        let entry = library(dir.path(), "Gear", &log, true, &["run", "stop"]);
+        let (mut host, _console, notifications) = native_host(&entry, ScriptKind::AddIn);
+        let run = RunStopContext::startup();
+        let outcome = host.run(&run, false);
+        assert!(outcome.success && !outcome.ended);
+        assert!(host.is_loaded());
+        let stop = RunStopContext::closing();
+        assert!(host.stop(&stop));
+        assert!(!host.is_loaded());
+        assert_eq!(notifications.get(), 1);
+        assert_eq!(
+            log_lines(&log),
+            [
+                format!("run {}", run.cpp_argument_text(ContextCall::Run)),
+                format!("stop {}", stop.cpp_argument_text(ContextCall::Stop)),
+            ]
+        );
+    }
+
+    #[test]
+    fn native_run_false_stops_at_once_and_missing_pieces_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.log");
+        // `run` returns false: the host stops and unloads at once yet reports success.
+        let entry = library(dir.path(), "Refuse", &log, false, &["run", "stop"]);
+        let (mut host, _console, _notifications) = native_host(&entry, ScriptKind::AddIn);
+        let outcome = host.run(&RunStopContext::api_run(), false);
+        assert!(outcome.success);
+        assert!(!host.is_loaded());
+        assert_eq!(log_lines(&log).len(), 2);
+        // No `run` export: the library is unloaded and the run fails.
+        let entry = library(dir.path(), "NoRun", &log, true, &["stop"]);
+        let (mut host, _console, _notifications) = native_host(&entry, ScriptKind::AddIn);
+        assert!(!host.run(&RunStopContext::api_run(), false).success);
+        assert!(!host.is_loaded());
+        // A file that is not a library is not loaded.
+        let bogus = dir
+            .path()
+            .join("Bogus")
+            .join(format!("Bogus.{}", HostType::Cpp.entry_extension()));
+        std::fs::create_dir_all(bogus.parent().unwrap()).unwrap();
+        std::fs::write(&bogus, "not a library").unwrap();
+        let (mut host, _console, _notifications) = native_host(&bogus, ScriptKind::Script);
+        assert!(!host.run(&RunStopContext::api_run(), false).success);
+        // A script without `stop` ends with its run: only `run` is called and the
+        // library is unloaded.
+        let entry = library(dir.path(), "Once", &log, true, &["run"]);
+        let (mut host, _console, _notifications) = native_host(&entry, ScriptKind::Script);
+        let before = log_lines(&log).len();
+        let outcome = host.run(&RunStopContext::api_run(), false);
+        assert!(outcome.success && outcome.ended);
+        assert!(!host.is_loaded());
+        assert_eq!(log_lines(&log).len(), before + 1);
+    }
+}
