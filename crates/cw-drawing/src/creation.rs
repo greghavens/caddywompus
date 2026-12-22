@@ -442,35 +442,68 @@ fn resolve_configuration(model: &ModelRef, name: &str) -> DrawingResult<Option<S
     }
 }
 
-/// A group of design components that gets one sheet.
-struct ComponentGroup {
-    name: String,
-    members: Vec<String>,
+/// One design component that gets sheets of its own.
+struct SheetComponent {
+    /// The component name (`None`: the whole design).
+    component: Option<String>,
+    /// The name its sheets are named after.
+    sheet_name: String,
+    /// The components a sub-assembly's views show (itself and every deeper component).
+    members: Option<Vec<String>>,
+    /// Whether the component is sheet metal.
+    sheet_metal: bool,
 }
 
-/// Sub-assemblies and parts of a pre-ordered component list: a component followed by a
-/// deeper one is a sub-assembly owning the deeper run.
-fn component_groups(comps: &[ModelComponent]) -> (Vec<ComponentGroup>, Vec<&ModelComponent>) {
-    let mut subs = Vec::new();
-    let mut parts = Vec::new();
+/// The components of a pre-ordered component list (browser order, depth first, parents
+/// before their children) that get sheets, each distinct component once: with `all_levels`
+/// false only first-level components. A component followed by deeper ones is a
+/// sub-assembly owning that run.
+fn sheet_components(
+    model: &ModelRef,
+    comps: &[ModelComponent],
+    all_levels: bool,
+) -> Vec<SheetComponent> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out = Vec::new();
     for (i, c) in comps.iter().enumerate() {
+        if seen.contains(&c.name.as_str()) {
+            continue;
+        }
+        seen.push(&c.name);
+        if !all_levels && c.level > 1 {
+            continue;
+        }
         let run: Vec<String> = comps[i + 1..]
             .iter()
             .take_while(|d| d.level > c.level)
             .map(|d| d.name.clone())
             .collect();
-        if run.is_empty() {
-            parts.push(c);
-        } else {
-            let mut members = vec![c.name.clone()];
-            members.extend(run);
-            subs.push(ComponentGroup {
-                name: c.name.clone(),
-                members,
-            });
-        }
+        let members = (!run.is_empty()).then(|| {
+            let mut m = vec![c.name.clone()];
+            m.extend(run);
+            m
+        });
+        out.push(SheetComponent {
+            component: Some(c.name.clone()),
+            sheet_name: c.occurrence_name().to_string(),
+            sheet_metal: members.is_none() && model.component_flat_pattern(&c.name).is_some(),
+            members,
+        });
     }
-    (subs, parts)
+    out
+}
+
+/// What a template sheet is for, read from the design kinds its root views recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TemplateSheetType {
+    /// No views: copied unchanged.
+    Untyped,
+    /// Only assembly views: applies to the main assembly.
+    Assembly,
+    /// Component views: repeated once per part.
+    ComponentDetail,
+    /// Folded-model or flat-pattern views: repeated once per sheet-metal part.
+    SheetMetalDetail,
 }
 
 fn view_parameters(
@@ -491,6 +524,113 @@ fn view_parameters(
 }
 
 impl Drawing {
+    /// What a template sheet is for: no views, untyped; any folded-model or flat-pattern
+    /// view, sheet-metal detail; otherwise any component view, component detail; otherwise
+    /// (main or sub-assembly views only) assembly.
+    pub fn template_sheet_type(&self, sheet: SheetId) -> DrawingResult<TemplateSheetType> {
+        use AutoDimensionModelType as K;
+        let kinds: Vec<K> = self
+            .sheet(sheet)?
+            .content
+            .views
+            .iter()
+            .filter(|v| v.parent().is_none())
+            .map(|v| self.view_model_type(v.id()))
+            .collect::<DrawingResult<_>>()?;
+        Ok(if kinds.is_empty() {
+            TemplateSheetType::Untyped
+        } else if kinds
+            .iter()
+            .any(|k| matches!(k, K::FoldedModel | K::FlatPattern))
+        {
+            TemplateSheetType::SheetMetalDetail
+        } else if kinds.contains(&K::Component) {
+            TemplateSheetType::ComponentDetail
+        } else {
+            TemplateSheetType::Assembly
+        })
+    }
+
+    /// The parts of the referenced design in browser order, each distinct part once: the
+    /// components without deeper components after them, or the design itself when it has
+    /// no components.
+    fn design_parts(&self) -> Vec<SheetComponent> {
+        let Some(r) = &self.reference else {
+            return Vec::new();
+        };
+        let comps = r.model.components(r.configuration.as_deref());
+        if comps.is_empty() {
+            return vec![SheetComponent {
+                component: None,
+                sheet_name: r.model.name(),
+                members: None,
+                sheet_metal: r.model.flat_pattern().is_some(),
+            }];
+        }
+        sheet_components(&r.model, &comps, true)
+            .into_iter()
+            .filter(|c| c.members.is_none())
+            .collect()
+    }
+
+    fn root_view_ids(&self, sheet: SheetId) -> DrawingResult<Vec<ViewId>> {
+        Ok(self
+            .sheet(sheet)?
+            .content
+            .views
+            .iter()
+            .filter(|v| v.parent().is_none())
+            .map(|v| v.id())
+            .collect())
+    }
+
+    /// Applies a template to the new design (manual creation): every sheet is typed with
+    /// [`template_sheet_type`](Self::template_sheet_type). Untyped sheets stay as they are;
+    /// assembly sheets show the main assembly; component-detail sheets are repeated once per
+    /// part and sheet-metal-detail sheets once per sheet-metal part, each copy keeping the
+    /// template sheet's views and settings with its views showing that part, named after the
+    /// part's occurrence; a detail sheet with no part to show goes. Every view is then
+    /// recomputed.
+    fn apply_template(&mut self) -> DrawingResult<()> {
+        let parts = self.design_parts();
+        for sheet in self.sheet_ids() {
+            let kind = self.template_sheet_type(sheet)?;
+            let targets: Vec<&SheetComponent> = match kind {
+                TemplateSheetType::Untyped => continue,
+                TemplateSheetType::Assembly => {
+                    for v in self.root_view_ids(sheet)? {
+                        self.set_view_components(v, None)?;
+                    }
+                    continue;
+                }
+                TemplateSheetType::ComponentDetail => parts.iter().collect(),
+                TemplateSheetType::SheetMetalDetail => {
+                    parts.iter().filter(|p| p.sheet_metal).collect()
+                }
+            };
+            if targets.is_empty() {
+                self.delete_sheet(sheet)?;
+                continue;
+            }
+            let mut current = sheet;
+            for (i, t) in targets.into_iter().enumerate() {
+                let s = if i == 0 {
+                    let name = self.unique_automatic_sheet_name(&t.sheet_name, Some(sheet));
+                    self.set_sheet_name(sheet, &name)?;
+                    sheet
+                } else {
+                    let name = self.unique_automatic_sheet_name(&t.sheet_name, None);
+                    self.copy_sheet(current, &name, false)?
+                };
+                for v in self.root_view_ids(s)? {
+                    self.set_view_components(v, t.component.clone().map(|c| vec![c]))?;
+                }
+                current = s;
+            }
+        }
+        self.update_placeholders()
+    }
+
     /// Recomputes every view of a manual drawing for its new design.
     fn update_placeholders(&mut self) -> DrawingResult<()> {
         let roots: Vec<ViewId> = self
@@ -516,12 +656,15 @@ impl Drawing {
         }
     }
 
-    /// A sheet for the next layout: the kept first sheet when it is still empty, otherwise
-    /// a new one after it.
-    fn layout_sheet(&mut self, used: &mut bool) -> DrawingResult<SheetId> {
+    /// A sheet for the next layout, named after a design or occurrence name: the kept first
+    /// sheet when it is still unused, otherwise a new one after the last.
+    fn layout_sheet(&mut self, used: &mut bool, raw_name: &str) -> DrawingResult<SheetId> {
         if !*used {
             *used = true;
-            return Ok(self.sheets[0].id);
+            let id = self.sheets[0].id;
+            let name = self.unique_automatic_sheet_name(raw_name, Some(id));
+            self.set_sheet_name(id, &name)?;
+            return Ok(id);
         }
         let last = self
             .sheets
@@ -529,10 +672,21 @@ impl Drawing {
             .map(|s| s.id)
             .ok_or_else(DrawingError::deleted)?;
         self.activate_sheet(last)?;
-        self.add_sheet(&SheetInput::default())
+        let name = self.unique_automatic_sheet_name(raw_name, None);
+        self.add_sheet(&SheetInput { name })
     }
 
-    /// Adds a base view at the sheet's drawing-area centre, limited to some components.
+    /// The centre of a sheet's paper (the origin when the paper size is not known).
+    fn paper_centre(&self, sheet: SheetId) -> DrawingResult<Point2> {
+        let (w, h) = self.sheet(sheet)?.paper_mm;
+        Ok(if w > 0.0 && h > 0.0 {
+            Point2::new(w / 2.0, h / 2.0)
+        } else {
+            Point2::ORIGIN
+        })
+    }
+
+    /// Adds a base view at the automatic scale, limited to some components.
     fn layout_base(
         &mut self,
         sheet: SheetId,
@@ -550,82 +704,100 @@ impl Drawing {
         Ok(v)
     }
 
-    /// Front, top and right views (top and right placed per the projection angle).
-    fn layout_orthographic(
+    /// The projected views of a base view: the orthogonal candidates with repeats removed,
+    /// then (when asked) the isometric view in its corner.
+    fn layout_projections(
         &mut self,
         sheet: SheetId,
-        prefs: &DrawingViewPreferences,
-        components: Option<Vec<String>>,
-        iso: bool,
-    ) -> DrawingResult<ViewId> {
-        let (w, h) = self.sheet(sheet)?.paper_mm;
-        let front = self.layout_base(
-            sheet,
-            prefs,
-            ViewOrientationTypes::Front,
-            components,
-            Point2::new(w * 0.35, h * 0.45),
-        )?;
-        let Some((lo, hi)) = self.view(front)?.extent_mm() else {
-            return Ok(front);
-        };
-        let gap = 0.5 * (hi.x - lo.x).max(hi.y - lo.y).max(20.0);
-        let third = self.settings.projection_angle() == ProjectionAngleTypes::ThirdAngle;
-        let c = lo.midpoint(hi);
-        let (top_at, right_at) = if third {
-            (Point2::new(c.x, hi.y + gap), Point2::new(hi.x + gap, c.y))
-        } else {
-            (Point2::new(c.x, lo.y - gap), Point2::new(lo.x - gap, c.y))
-        };
-        for at in [top_at, right_at] {
-            let mut p = self.create_projected_view_input(front)?;
-            p.placement_point = Some(DrawingPoint::create(self.from_paper(at)));
-            self.add_projected_view(sheet, &p)?;
+        base: ViewId,
+        orthogonal: bool,
+        isometric: bool,
+    ) -> DrawingResult<()> {
+        let units = self.settings.units();
+        let layout = self.automation.view_layout_preferences;
+        if orthogonal {
+            self.add_projections(sheet, base, layout.kept_projections(units))?;
         }
-        if iso {
-            let at = if third {
-                Point2::new(hi.x + gap, hi.y + gap)
-            } else {
-                Point2::new(lo.x - gap, lo.y - gap)
-            };
-            let mut p = self.create_projected_view_input(front)?;
-            p.placement_point = Some(DrawingPoint::create(self.from_paper(at)));
-            self.add_projected_view(sheet, &p)?;
+        if isometric {
+            self.add_corner_isometric(sheet, base, layout.isometric_corner(units))?;
         }
-        Ok(front)
+        Ok(())
     }
 
-    /// Auto-dimensions a generated sheet's base view with the preferences of its design
-    /// kind, then tidies the sheet up with that kind's tidy-up switches.
+    /// Steps 3 to 10 of a generated sheet, each run only when its switch is on: automatic
+    /// breaks; auto-dimension once per non-isometric base view over its chain (when
+    /// `dimensioned`, the global switch and the design kind's switch allow it); center marks
+    /// and lines follow the views' options as the views are computed; nest; automatic scale;
+    /// arrange the dimensions; a second automatic scale only when the views no longer fit;
+    /// a final nest.
     fn finish_layout_sheet(
         &mut self,
         sheet: SheetId,
-        base: Option<ViewId>,
         dims: &AutoDimensionPreferences,
         model_type: AutoDimensionModelType,
+        dimensioned: bool,
     ) -> DrawingResult<()> {
-        if let Some(v) = base
+        let target = self.automation.view_layout_preferences.nest_target;
+        let roots = self.root_view_ids(sheet)?;
+        if dims.is_auto_break_enabled && !roots.is_empty() {
+            let list: Vec<Option<ViewId>> = roots.iter().copied().map(Some).collect();
+            self.auto_break(sheet, Some(&list))?;
+        }
+        if dimensioned
             && self.automation.global_preferences.is_auto_dimension_enabled
             && dims.is_auto_dimension_enabled
         {
-            let mut input = self.create_auto_dimension_input(sheet)?;
-            input.set_view(Some(v))?;
-            input.set_dimension_strategy(dims.dimension_strategy_type);
-            input.set_model_type(Some(model_type));
-            self.auto_dimension(sheet, Some(&input))?;
+            for v in roots {
+                if Self::is_isometric_root(self.view(v)?) {
+                    continue;
+                }
+                let mut input = self.create_auto_dimension_input(sheet)?;
+                input.set_view(Some(v))?;
+                input.set_dimension_strategy(dims.dimension_strategy_type);
+                input.set_model_type(Some(model_type));
+                self.auto_dimension(sheet, Some(&input))?;
+            }
         }
-        self.tidy_up_with(sheet, dims)
+        if dims.is_auto_nest_views_enabled {
+            self.nest_sheet_views(sheet, target)?;
+        }
+        if dims.is_auto_scale_views_enabled {
+            self.auto_scale_sheet_views(sheet, dims.view_fit_type, target)?;
+        }
+        if dims.is_arrange_dimensions_enabled {
+            let arrange_only = AutoDimensionPreferences {
+                is_auto_scale_views_enabled: false,
+                is_auto_nest_views_enabled: false,
+                ..*dims
+            };
+            self.tidy_up_with(sheet, &arrange_only)?;
+        }
+        if dims.is_auto_scale_views_enabled && !self.sheet_views_fit(sheet, target)? {
+            self.auto_scale_sheet_views(sheet, dims.view_fit_type, target)?;
+        }
+        if dims.is_auto_nest_views_enabled {
+            self.nest_sheet_views(sheet, target)?;
+        }
+        Ok(())
     }
 
+    /// The isometric sheet and the orthogonal sheet of the main assembly or a sub-assembly.
+    /// Isometric sheets carry no dimensions.
     fn layout_assembly(
         &mut self,
         prefs: &AssemblyPreferences,
         components: Option<Vec<String>>,
+        sheet_name: &str,
         input: &CreateDrawingInput,
         used: &mut bool,
     ) -> DrawingResult<()> {
         let all_levels = input.sheet_creation == SheetCreationTypes::AllLevels;
         let visible_only = input.content == DrawingContentTypes::VisibleOnly;
+        let kind = if components.is_none() {
+            AutoDimensionModelType::MainAssembly
+        } else {
+            AutoDimensionModelType::SubAssembly
+        };
         for (sheet_prefs, iso) in [
             (&prefs.iso_view_sheet_preferences, true),
             (&prefs.orthogonal_view_sheet_preferences, false),
@@ -633,24 +805,23 @@ impl Drawing {
             if !sheet_prefs.is_sheet_created {
                 continue;
             }
-            let sheet = self.layout_sheet(used)?;
-            let base = if iso {
-                let (w, h) = self.sheet(sheet)?.paper_mm;
-                self.layout_base(
-                    sheet,
-                    &prefs.drawing_view_preferences,
-                    ViewOrientationTypes::IsoTopRight,
-                    components.clone(),
-                    Point2::new(w * 0.45, h * 0.5),
-                )?
+            let sheet = self.layout_sheet(used, sheet_name)?;
+            let at = self.paper_centre(sheet)?;
+            let orientation = if iso {
+                ViewOrientationTypes::IsoTopRight
             } else {
-                self.layout_orthographic(
-                    sheet,
-                    &prefs.drawing_view_preferences,
-                    components.clone(),
-                    false,
-                )?
+                ViewOrientationTypes::Front
             };
+            let base = self.layout_base(
+                sheet,
+                &prefs.drawing_view_preferences,
+                orientation,
+                components.clone(),
+                at,
+            )?;
+            if !iso {
+                self.layout_projections(sheet, base, true, false)?;
+            }
             if sheet_prefs.is_parts_list_included {
                 self.add_parts_list(
                     sheet,
@@ -659,82 +830,84 @@ impl Drawing {
                     visible_only,
                 )?;
             }
-            // Isometric sheets carry no dimensions.
-            let dims = if iso {
-                AutoDimensionPreferences {
-                    is_auto_dimension_enabled: false,
-                    ..prefs.auto_dimension_preferences
-                }
-            } else {
-                prefs.auto_dimension_preferences
-            };
-            let kind = if components.is_none() {
-                AutoDimensionModelType::MainAssembly
-            } else {
-                AutoDimensionModelType::SubAssembly
-            };
-            self.finish_layout_sheet(sheet, Some(base), &dims, kind)?;
+            self.finish_layout_sheet(sheet, &prefs.auto_dimension_preferences, kind, !iso)?;
         }
         Ok(())
     }
 
+    /// The sheet of a part, or the folded sheet of a sheet-metal part.
     fn layout_part(
         &mut self,
         prefs: &ComponentPreferences,
         kind: AutoDimensionModelType,
-        components: Option<Vec<String>>,
+        component: Option<String>,
+        sheet_name: &str,
         used: &mut bool,
     ) -> DrawingResult<()> {
-        let sheet = self.layout_sheet(used)?;
-        let base = if prefs.sheet_view_preferences.is_orthogonal_view_added {
-            self.layout_orthographic(
-                sheet,
-                &prefs.drawing_view_preferences,
-                components,
-                prefs.sheet_view_preferences.is_isometric_view_added,
-            )?
-        } else {
-            let (w, h) = self.sheet(sheet)?.paper_mm;
-            self.layout_base(
-                sheet,
-                &prefs.drawing_view_preferences,
-                ViewOrientationTypes::Front,
-                components,
-                Point2::new(w * 0.45, h * 0.5),
-            )?
-        };
-        let dims = prefs.auto_dimension_preferences;
-        self.finish_layout_sheet(sheet, Some(base), &dims, kind)
+        let sheet = self.layout_sheet(used, sheet_name)?;
+        let at = self.paper_centre(sheet)?;
+        let base = self.layout_base(
+            sheet,
+            &prefs.drawing_view_preferences,
+            ViewOrientationTypes::Front,
+            component.map(|c| vec![c]),
+            at,
+        )?;
+        let v = prefs.sheet_view_preferences;
+        self.layout_projections(
+            sheet,
+            base,
+            v.is_orthogonal_view_added,
+            v.is_isometric_view_added,
+        )?;
+        self.finish_layout_sheet(sheet, &prefs.auto_dimension_preferences, kind, true)
     }
 
-    fn layout_flat_pattern(&mut self, used: &mut bool) -> DrawingResult<()> {
+    /// The flat-pattern sheet of a sheet-metal part (`component`) or design (`None`): the
+    /// flat pattern as base view with its orthogonal projections, the folded model's
+    /// isometric view when asked (a base view of its own at the flat pattern's scale, in the
+    /// top-right corner zone), and the bend table.
+    fn layout_flat_pattern(
+        &mut self,
+        component: Option<String>,
+        sheet_name: &str,
+        used: &mut bool,
+    ) -> DrawingResult<()> {
         let prefs = self.automation.flat_pattern_preferences.clone();
-        let sheet = self.layout_sheet(used)?;
-        let (w, h) = self.sheet(sheet)?.paper_mm;
-        let vp = &prefs.drawing_view_preferences;
+        let sheet = self.layout_sheet(used, sheet_name)?;
+        let at = self.paper_centre(sheet)?;
         let v = self.add_flat_pattern_view(
             sheet,
-            Point2::new(w * 0.45, h * 0.5),
+            at,
             0.0,
-            vp.style(),
-            vp.tangent_edges_type(),
+            &prefs.drawing_view_preferences,
+            component.clone(),
         )?;
+        self.layout_projections(sheet, v, true, false)?;
         let o = &prefs.orthogonal_view_sheet_preferences;
-        if o.is_folded_model_isometric_view_added {
+        if o.is_folded_model_isometric_view_added
+            && let Some((lo, hi)) = self.view(v)?.extent_mm()
+        {
             let folded = self
                 .automation
                 .folded_model_preferences
                 .drawing_view_preferences
                 .clone();
-            self.layout_base(
-                sheet,
-                &folded,
-                ViewOrientationTypes::IsoTopRight,
-                None,
-                Point2::new(w * 0.8, h * 0.75),
-            )?;
+            let c = self.view(v)?.center_mm();
+            let corner = Point2::new(c.x + 2.0 * (hi.x - lo.x), c.y + 2.0 * (hi.y - lo.y));
+            let mut input = view_parameters(self, &folded, ViewOrientationTypes::IsoTopRight)?;
+            input
+                .view_parameters
+                .set_scale_value(self.view(v)?.effective_scale())?;
+            input.placement_point = Some(DrawingPoint::create(self.from_paper(corner)));
+            let iso = self.add_base_view(sheet, &input)?;
+            if component.is_some() {
+                self.set_view_components(iso, component.map(|c| vec![c]))?;
+            }
+            self.keep_in_printable(sheet, iso)?;
         }
         if o.is_bend_table_included {
+            let (w, h) = self.sheet(sheet)?.paper_mm;
             let mut input = self.create_bend_table_input();
             input.set_view(Some(v))?;
             let t = self.add_bend_table(sheet, Some(&input))?;
@@ -750,13 +923,43 @@ impl Drawing {
         }
         self.finish_layout_sheet(
             sheet,
-            Some(v),
             &prefs.auto_dimension_preferences,
             AutoDimensionModelType::FlatPattern,
+            true,
         )
     }
 
-    /// Lays out the sheets of an automatic drawing.
+    /// The folded sheet then the flat-pattern sheet of a sheet-metal part, each when its
+    /// switch is on.
+    fn layout_sheet_metal(
+        &mut self,
+        component: Option<String>,
+        sheet_name: &str,
+        used: &mut bool,
+    ) -> DrawingResult<()> {
+        let g = self.automation.global_preferences.clone();
+        if g.is_folded_model_sheet_generated {
+            let prefs = self.automation.folded_model_preferences.clone();
+            self.layout_part(
+                &prefs,
+                AutoDimensionModelType::FoldedModel,
+                component.clone(),
+                sheet_name,
+                used,
+            )?;
+        }
+        if g.is_flat_pattern_sheet_generated {
+            self.layout_flat_pattern(component, sheet_name, used)?;
+        }
+        Ok(())
+    }
+
+    /// Lays out the sheets of an automatic drawing: the main assembly first (isometric, then
+    /// orthogonal sheet), then the components in browser order, depth first, parents before
+    /// their children, each distinct component once. A sub-assembly gets its isometric then
+    /// orthogonal sheet, a part its component sheet, a sheet-metal part its folded then its
+    /// flat-pattern sheet. A component whose name matches an omission keyword gets no sheet
+    /// of its own; its children are still visited. A design without components is one part.
     fn automatic_layout(&mut self, input: &CreateDrawingInput) -> DrawingResult<()> {
         let Some(r) = self.reference.clone() else {
             return Ok(());
@@ -769,67 +972,58 @@ impl Drawing {
             .into_iter()
             .filter(|c| !visible_only || c.visible)
             .collect();
-        let flat = r.model.flat_pattern();
+        let design_name = r.model.name();
         let mut used = false;
         if comps.is_empty() {
-            // A single part.
-            let generated = if flat.is_some() {
-                g.is_folded_model_sheet_generated
-            } else {
-                g.is_component_sheet_generated
-            };
-            if generated {
-                let (prefs, kind) = if flat.is_some() {
-                    (
-                        self.automation.folded_model_preferences.clone(),
-                        AutoDimensionModelType::FoldedModel,
-                    )
-                } else {
-                    (
-                        self.automation.component_preferences.clone(),
-                        AutoDimensionModelType::Component,
-                    )
-                };
-                self.layout_part(&prefs, kind, None, &mut used)?;
+            if r.model.flat_pattern().is_some() {
+                self.layout_sheet_metal(None, &design_name, &mut used)?;
+            } else if g.is_component_sheet_generated {
+                let prefs = self.automation.component_preferences.clone();
+                self.layout_part(
+                    &prefs,
+                    AutoDimensionModelType::Component,
+                    None,
+                    &design_name,
+                    &mut used,
+                )?;
             }
         } else {
             if g.is_main_assembly_sheet_generated {
                 let prefs = self.automation.main_assembly_preferences.clone();
-                self.layout_assembly(&prefs, None, input, &mut used)?;
+                self.layout_assembly(&prefs, None, &design_name, input, &mut used)?;
             }
             let all_levels = input.sheet_creation == SheetCreationTypes::AllLevels;
-            let omitted = |c: &str| g.omits(c);
-            let (subs, parts) = component_groups(&comps);
-            if g.is_sub_assembly_sheet_generated {
-                let prefs = self.automation.sub_assembly_preferences.clone();
-                for s in subs.iter().filter(|s| !omitted(&s.name)).filter(|s| {
-                    all_levels || comps.iter().any(|c| c.name == s.name && c.level <= 1)
-                }) {
-                    self.layout_assembly(&prefs, Some(s.members.clone()), input, &mut used)?;
+            for c in sheet_components(&r.model, &comps, all_levels) {
+                let Some(name) = c.component.clone() else {
+                    continue;
+                };
+                if g.omits(&name) {
+                    continue;
                 }
-            }
-            if g.is_component_sheet_generated {
-                let prefs = self.automation.component_preferences.clone();
-                let mut done: Vec<&str> = Vec::new();
-                for p in parts {
-                    if (!all_levels && p.level > 1)
-                        || omitted(&p.name)
-                        || done.contains(&p.name.as_str())
-                    {
-                        continue;
+                if let Some(members) = c.members {
+                    if g.is_sub_assembly_sheet_generated {
+                        let prefs = self.automation.sub_assembly_preferences.clone();
+                        self.layout_assembly(
+                            &prefs,
+                            Some(members),
+                            &c.sheet_name,
+                            input,
+                            &mut used,
+                        )?;
                     }
-                    done.push(&p.name);
+                } else if c.sheet_metal {
+                    self.layout_sheet_metal(Some(name), &c.sheet_name, &mut used)?;
+                } else if g.is_component_sheet_generated {
+                    let prefs = self.automation.component_preferences.clone();
                     self.layout_part(
                         &prefs,
                         AutoDimensionModelType::Component,
-                        Some(vec![p.name.clone()]),
+                        Some(name),
+                        &c.sheet_name,
                         &mut used,
                     )?;
                 }
             }
-        }
-        if flat.is_some() && g.is_flat_pattern_sheet_generated {
-            self.layout_flat_pattern(&mut used)?;
         }
         let first = self.sheets[0].id;
         self.activate_sheet(first)?;
