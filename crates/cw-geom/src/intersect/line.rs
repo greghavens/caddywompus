@@ -327,9 +327,9 @@ fn analytic_overlap(line: &LineRef, surface: &Surface) -> Option<(f64, f64)> {
 /// from the point of the line closest to the surface's centre (or axis, or apex), so that a
 /// far-away line origin does not cost the precision of the polynomial coefficients.
 ///
-/// A line lying on the surface gives one point, at the low end of the overlap in line order;
-/// an overlap unbounded below starts at the line's parameter 0 (its origin) when that lies in
-/// the overlap.
+/// A line lying on the surface gives one point, at the low end of the overlap in line order.
+/// An overlap unbounded at both ends starts 10000 cm behind the line's origin; one unbounded
+/// only below starts 20000 cm before its high end.
 pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
     if surface.is_degenerate_ruled() {
         return PointHits::new();
@@ -338,14 +338,18 @@ pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
         let (lo, hi) = (a.max(line.lo), b.min(line.hi));
         let mut out = PointHits::new();
         if lo <= hi {
-            let t = if lo.is_finite() {
-                lo
-            } else {
-                0.0f64.clamp(lo, hi)
+            // An unbounded end of the overlap is replaced by a point on the line: with both
+            // ends unbounded the run starts at arc length −10000 from the line's origin; with
+            // only the low end unbounded it starts 20000 before the high end.
+            let speed = line.dir.length();
+            let unit = line.dir / speed;
+            let at = |t: f64| line.origin + unit * (t * speed);
+            let p = match (lo.is_finite(), hi.is_finite()) {
+                (true, _) => line.origin + line.dir * lo,
+                (false, false) => at(-10000.0 / speed),
+                (false, true) => at(hi - 20000.0 / speed),
             };
-            if t.is_finite() {
-                out.push(line.origin + line.dir * t);
-            }
+            out.push(p);
         }
         return out;
     }
@@ -608,11 +612,11 @@ mod tests {
         let c = Surface::Cylinder(Cylinder::create(Point3::ORIGIN, Vector3::Z, 1.0).unwrap());
         let h = l.intersect_with_surface(&c);
         assert!(close(h[0], p(-1.0, 0.0, 0.0)) && close(h[1], p(1.0, 0.0, 0.0)));
-        // Along a generator: the line's origin.
+        // Along a generator, unbounded both ways: 10000 behind the line's origin.
         let ax = InfiniteLine3D::create(p(1.0, 0.0, 3.0), Vector3::Z).unwrap();
         assert_eq!(
             ax.intersect_with_surface(&c).as_slice(),
-            &[p(1.0, 0.0, 3.0)]
+            &[p(1.0, 0.0, 3.0 - 10000.0)]
         );
         // In a plane: the low end in line order.
         let xy = Surface::Plane(Plane::create(Point3::ORIGIN, Vector3::Z).unwrap());
