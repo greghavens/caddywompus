@@ -17,9 +17,9 @@ use crate::drawing::{Drawing, SheetId, ViewId};
 use crate::enums::{ViewOrientationTypes, ViewTypes};
 use crate::error::DrawingResult;
 use crate::preferences::{
-    IsometricCornerTypes, KEEP_LEFT, KEEP_TOP, NestTargetTypes, ViewFitTypes,
+    IsometricCornerTypes, KEEP_LEFT, KEEP_TOP, NestDirectionTypes, NestTargetTypes, ViewFitTypes,
 };
-use crate::view::View;
+use crate::view::{View, ViewDirection};
 
 /// Cells along the longer side of the largest view compared by repeat detection; every view
 /// of the step is rasterised with the same square cell.
@@ -969,9 +969,8 @@ impl Drawing {
     }
 
     /// The padded box of each of some views of a sheet once the scale of the sheet's views
-    /// is multiplied by `k` about the first root view's centre: the view's curves (scaled),
-    /// its dimensions (kept at their distance outside the curves) and one drawing text height
-    /// all round.
+    /// is multiplied by `k` about the first root view's centre: the view's border rectangle
+    /// (scaled) and one drawing text height all round.
     fn padded_boxes(&self, sheet: SheetId, k: f64, views: &[ViewId]) -> DrawingResult<Vec<Rect>> {
         let s = self.sheet(sheet)?;
         let pad = crate::render::Painter::new(self).text_height();
@@ -986,21 +985,10 @@ impl Drawing {
             let Some((lo, hi)) = v.extent_mm() else {
                 continue;
             };
-            let mut pts = vec![lo, hi];
-            pts.extend(
-                s.content
-                    .dimensions
-                    .iter()
-                    .filter(|d| d.view == v.id())
-                    .map(|d| d.placement),
-            );
-            let Some((alo, ahi)) = crate::geometry2d::extent_of(&pts) else {
-                continue;
-            };
             let c = v.center_mm();
             let c2 = anchor + (c - anchor) * k;
-            let lo2 = c2 + (lo - c) * k - (lo - alo) - Vector2::new(pad, pad);
-            let hi2 = c2 + (hi - c) * k + (ahi - hi) + Vector2::new(pad, pad);
+            let lo2 = c2 + (lo - c) * k - Vector2::new(pad, pad);
+            let hi2 = c2 + (hi - c) * k + Vector2::new(pad, pad);
             out.push((lo2, hi2));
         }
         Ok(out)
@@ -1067,15 +1055,20 @@ impl Drawing {
         Ok((group, isos))
     }
 
-    /// The nesting grid of a sheet: its free space with the title block and the tables
-    /// taken out.
-    fn nest_grid(&self, sheet: SheetId) -> DrawingResult<Option<NestGrid>> {
-        let (area, occupied) = self.sheet_free_space(sheet)?;
+    /// The nesting grid of a sheet over its printable area, with the cells every sheet item
+    /// but the views occupies (border, title block, sketches, texts, dimensions, tables,
+    /// symbols; images and filled marks take none) and the filled cells of the views
+    /// already `placed`.
+    fn nest_grid(&self, sheet: SheetId, placed: &[ViewId]) -> DrawingResult<Option<NestGrid>> {
+        let area = self.printable_area(sheet)?;
         let Some(mut grid) = NestGrid::new(&area) else {
             return Ok(None);
         };
-        for o in &occupied {
-            grid.block_rect(o);
+        for p in self.render_sheet_items(sheet)?.primitives() {
+            grid.mark_primitive(p);
+        }
+        for v in placed {
+            grid.mark_view(self.view(*v)?);
         }
         Ok(Some(grid))
     }
@@ -1104,7 +1097,7 @@ impl Drawing {
     /// Whether the group of a sheet's views (see [`nest_entries`](Self::nest_entries)) has
     /// a place in the sheet's free space with their scale multiplied by `k`.
     fn group_fits(&self, sheet: SheetId, k: f64) -> DrawingResult<bool> {
-        let Some(grid) = self.nest_grid(sheet)? else {
+        let Some(grid) = self.nest_grid(sheet, &[])? else {
             return Ok(true);
         };
         let (group, _) = self.nest_entries(sheet)?;
@@ -1137,9 +1130,6 @@ impl Drawing {
         sheet: SheetId,
         target: NestTargetTypes,
     ) -> DrawingResult<bool> {
-        let Some(grid) = self.nest_grid(sheet)? else {
-            return Ok(true);
-        };
         let direction = self.automation.view_layout_preferences.nest_direction;
         let (group, isos) = self.nest_entries(sheet)?;
         let mut fits = true;
@@ -1154,10 +1144,9 @@ impl Drawing {
             entries.push((vec![iso], corner, d));
         }
         for (n, (views, at, dir)) in entries.into_iter().enumerate() {
-            let mut g = grid.clone();
-            for v in &placed {
-                g.block_curves(self.view(*v)?);
-            }
+            let Some(g) = self.nest_grid(sheet, &placed)? else {
+                return Ok(true);
+            };
             let found = self.entry_anchor(sheet, &g, &views, 1.0, at, dir)?;
             if n == 0 {
                 fits = found.is_some() || self.padded_boxes(sheet, 1.0, &views)?.is_empty();
