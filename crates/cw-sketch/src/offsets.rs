@@ -544,8 +544,7 @@ impl Sketch {
     /// the positive distance (§22.5: the two-sided offset of AB by .3 returns y=.7 then
     /// 1.3, the first parameter being 0.30 cm), the second the negated distance. With
     /// `linkOffsets = true` the reference creates the second side's parameter with an
-    /// expression referring to the first side's parameter (§13.3, §22.5: "the negated first
-    /// parameter name"); the crate has no parameter table, so both sides are stored
+    /// expression that negates the first side's parameter (§13.3, §22.5); the crate has no parameter table, so both sides are stored
     /// independently and the flag only records the caller's intent (item 33). Both sides
     /// are planned before any entity is created: a failing second side leaves the sketch
     /// untouched (the header only states that the call fails — U-3).
