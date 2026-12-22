@@ -160,7 +160,9 @@ impl MotionSetters {
         custom: Option<&ConstructionEntity>,
     ) -> DesignResult<bool> {
         api(|| {
-            self.motion = Some(InputMotion::Revolute(InputDirection::from_api(axis, custom)?));
+            self.motion = Some(InputMotion::Revolute(InputDirection::from_api(
+                axis, custom,
+            )?));
             Ok(true)
         })
     }
@@ -175,7 +177,9 @@ impl MotionSetters {
         custom: Option<&ConstructionEntity>,
     ) -> DesignResult<bool> {
         api(|| {
-            self.motion = Some(InputMotion::Slider(InputDirection::from_api(direction, custom)?));
+            self.motion = Some(InputMotion::Slider(InputDirection::from_api(
+                direction, custom,
+            )?));
             Ok(true)
         })
     }
@@ -190,7 +194,9 @@ impl MotionSetters {
         custom: Option<&ConstructionEntity>,
     ) -> DesignResult<bool> {
         api(|| {
-            self.motion = Some(InputMotion::Cylindrical(InputDirection::from_api(axis, custom)?));
+            self.motion = Some(InputMotion::Cylindrical(InputDirection::from_api(
+                axis, custom,
+            )?));
             Ok(true)
         })
     }
@@ -620,11 +626,17 @@ mod tests {
 
     #[test]
     fn directions_need_their_custom_entity() {
-        assert_eq!(InputDirection::from_api(2, None).unwrap(), InputDirection::Z);
+        assert_eq!(
+            InputDirection::from_api(2, None).unwrap(),
+            InputDirection::Z
+        );
         assert!(InputDirection::from_api(3, None).is_err());
         assert!(InputDirection::from_api(4, None).is_err());
         let e = ConstructionEntity::Point([0.0; 3]);
-        assert_eq!(InputDirection::from_api(3, Some(&e)).unwrap().api_value(), 3);
+        assert_eq!(
+            InputDirection::from_api(3, Some(&e)).unwrap().api_value(),
+            3
+        );
     }
 
     #[test]
