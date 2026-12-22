@@ -23,7 +23,9 @@ use crate::error::{ErrorKind, Result, SabError};
 use crate::format::Format;
 use crate::header::{ASM_MARKER_MIN_FULL_VERSION, Header};
 use crate::read::{Tokenizer, int_value};
+use crate::restore::{Restore, is_root_type};
 use crate::token::{Token, tag};
+use crate::typed::TypedReader;
 use crate::write::Writer;
 
 /// The parts of the marker that ends every stream (`End-of-ASM-data`).
@@ -96,6 +98,9 @@ pub enum Section {
     HistoryStreams,
     /// `delta_state` records in the history section.
     DeltaStates,
+    /// Records read past from the history section's begin marker on when the stream is read
+    /// without history (history and entity records alike); nothing refers to them.
+    Unread,
 }
 
 /// The type name of a record: the bytes of its sub-identifier and identifier tokens.
@@ -189,6 +194,9 @@ pub struct Record<'a> {
     pub offset: usize,
     bytes: &'a [u8],
     name_len: usize,
+    /// Length of the token that ends the record.
+    end_len: usize,
+    restored: bool,
     format: Format,
 }
 
@@ -200,20 +208,31 @@ impl<'a> Record<'a> {
         }
     }
 
-    /// The field tokens, without the name and the byte that ends the record.
+    /// The field tokens, without the name and the token that ends the record.
     pub fn fields(&self) -> Tokenizer<'a> {
         Tokenizer::new(self.field_bytes(), self.format)
     }
 
     /// The encoded field tokens.
     pub fn field_bytes(&self) -> &'a [u8] {
-        &self.bytes[self.name_len..self.bytes.len() - 1]
+        &self.bytes[self.name_len..self.bytes.len() - self.end_len]
     }
 
-    /// The whole encoded record: name, fields and the byte that ends it (the end-of-record
-    /// token, or a byte that is no token tag).
+    /// The encoded token that ends the record: the end-of-record token or a byte that is no
+    /// token tag, or for a history record any one token.
+    pub fn end_bytes(&self) -> &'a [u8] {
+        &self.bytes[self.bytes.len() - self.end_len..]
+    }
+
+    /// The whole encoded record: name, fields and the token that ends it.
     pub const fn bytes(&self) -> &'a [u8] {
         self.bytes
+    }
+
+    /// Whether the restore keeps the record: `false` for one it reads past (of an unknown
+    /// type, or read without history after the history section begins).
+    pub const fn is_restored(&self) -> bool {
+        self.restored
     }
 
     /// The integer width and byte order of the field tokens.
@@ -225,13 +244,17 @@ impl<'a> Record<'a> {
 /// One item of the stream after the header.
 #[derive(Debug, Clone, Copy)]
 pub enum Item<'a> {
-    /// A record.
+    /// A record the restore keeps.
     Record(Record<'a>),
+    /// A record the restore reads past: one of a type the kernel does not know, when the
+    /// restore carries on past problems (its index refers to nothing), or one read without
+    /// history from the history section's begin marker on.
+    Discarded(Record<'a>),
     /// A history section marker, with its byte offset.
     Marker(Marker, usize),
     /// A bare name inside the history section that is neither a history record nor the
     /// section's end marker (the end marker's or a begin marker's name, for example), with its
-    /// byte offset. The kernel reads and skips it; a name must follow it.
+    /// byte offset. The kernel reads it alone; a name must follow it.
     Skipped(TypeName<'a>, usize),
     /// The end marker, with its byte offset. It is the last item; the bytes after it are
     /// never read.
@@ -305,43 +328,79 @@ fn single_name(name: &[u8]) -> Option<&[u8]> {
 enum Phase {
     /// Entity records before the history section.
     Before,
-    /// Inside the history section.
+    /// Inside the history section, read with history.
     History,
-    /// Entity records after the history section.
+    /// Entity records after the history section, read with history.
     After,
+    /// From the history section's begin marker on, read without history: every record is
+    /// read past.
+    Unread,
 }
 
-/// The largest value seen among some pointers, with its offset.
-#[derive(Debug, Clone, Copy)]
-struct MaxPointer(i64, usize);
+/// The pointers of a group of records that are checked against one bound, kept as the
+/// values that rise above every earlier one, with their offsets: the first of them at or
+/// above the bound is the first pointer in stream order that fails it.
+#[derive(Debug, Clone, Default)]
+struct Pointers {
+    rising: Vec<(i64, usize)>,
+}
 
-impl MaxPointer {
-    const NONE: Self = Self(-1, 0);
-
+impl Pointers {
     fn see(&mut self, p: i64, at: usize) {
-        if p > self.0 {
-            *self = Self(p, at);
+        if self.rising.last().map_or(p >= 0, |&(max, _)| p > max) {
+            self.rising.push((p, at));
         }
     }
 
-    /// Fails when the largest pointer is not below `bound`.
-    fn check(self, bound: usize) -> Result<()> {
-        if usize::try_from(self.0).is_ok_and(|p| p >= bound) {
-            return Err(SabError::new(ErrorKind::PointerOutOfRange(self.0), self.1));
+    /// Fails at the first pointer that is not below `bound` (negative pointers are null).
+    fn check(&self, bound: usize) -> Result<()> {
+        match self
+            .rising
+            .iter()
+            .find(|&&(p, _)| usize::try_from(p).is_ok_and(|p| p >= bound))
+        {
+            Some(&(p, at)) => Err(SabError::new(ErrorKind::PointerOutOfRange(p), at)),
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 
-/// Iterator over the [`Item`]s of a stream. Yields an error once and then ends.
+/// A pointer field and its offset.
+type Field = (i64, usize);
+
+/// What the checks after reading need of a `delta_state` record.
+#[derive(Debug, Clone)]
+struct Delta {
+    /// The second integer: non-zero for a state that heads a ring of partners.
+    ring: bool,
+    /// The four `delta_state` pointers, in stream order.
+    links: [Field; 4],
+    /// The `history_stream` pointer.
+    stream: Field,
+    boards: Vec<Board>,
+}
+
+/// What the checks after reading need of a bulletin board.
+#[derive(Debug, Clone)]
+struct Board {
+    /// The owning `delta_state` pointer.
+    owner: Field,
+    /// The old and new entity pointers of each bulletin.
+    bulletins: Vec<[Field; 2]>,
+}
+
+/// Iterator over the [`Item`]s of a stream, read as the kernel's restore reads them with the
+/// given [`Restore`] choices. Yields an error once and then ends.
 ///
-/// It applies the kernel's rules while reading: entity pointers before the history section
-/// must stay below the number of records before it (checked at the begin marker), history
-/// records must follow their layouts, and reading stops at the header's record count. The
-/// checks that need the whole stream are made by [`SabFile::parse`].
+/// It applies the kernel's rules while reading: a record whose type the kernel does not know
+/// stops the restore or is read past, entity pointers before the history section must stay
+/// below the number of records before it (checked at its begin marker, before anything after
+/// it is read), history records follow their layouts, and reading stops at the header's
+/// record count. The checks that need the whole stream are made by [`SabFile::parse`].
 #[derive(Debug, Clone)]
 pub struct Items<'a> {
-    t: Tokenizer<'a>,
+    r: TypedReader<'a>,
+    restore: Restore,
     markers: MarkerNames,
     full_version: i64,
     /// The header's record count, or 0.
@@ -350,22 +409,26 @@ pub struct Items<'a> {
     next_entity: usize,
     next_stream: usize,
     next_delta: usize,
-    /// Largest pointer in the entity records before the history section.
-    before_max: MaxPointer,
-    /// Largest pointer in the entity records after it, and in bulletins.
-    after_max: MaxPointer,
-    /// The entity pointer of every `history_stream` record, with its offset.
-    stream_entities: Vec<(i64, usize)>,
+    next_unread: usize,
+    /// Pointers in the entity records before the history section.
+    before: Pointers,
+    /// Pointers in the entity records after it.
+    after: Pointers,
+    /// The entity pointer of every `history_stream` record.
+    stream_entities: Vec<Field>,
+    deltas: Vec<Delta>,
     has_history_section: bool,
     done: bool,
 }
 
 impl<'a> Items<'a> {
     /// Items of the stream `data` with `header`, starting at byte `start` (the end of the
-    /// header).
-    pub fn new(data: &'a [u8], start: usize, header: &Header<'_>) -> Self {
+    /// header), read with `restore`.
+    pub fn new(data: &'a [u8], start: usize, header: &Header<'_>, restore: Restore) -> Self {
+        let t = Tokenizer::at(data, start, header.format()).with_problems(restore.problems);
         Self {
-            t: Tokenizer::at(data, start, header.format()),
+            r: TypedReader::new(t),
+            restore,
             markers: MarkerNames::new(header.marker_word()),
             full_version: header.full_version(),
             limit: usize::try_from(header.record_count).unwrap_or(0),
@@ -373,9 +436,11 @@ impl<'a> Items<'a> {
             next_entity: 0,
             next_stream: 0,
             next_delta: 0,
-            before_max: MaxPointer::NONE,
-            after_max: MaxPointer::NONE,
+            next_unread: 0,
+            before: Pointers::default(),
+            after: Pointers::default(),
             stream_entities: Vec::new(),
+            deltas: Vec::new(),
             has_history_section: false,
             done: false,
         }
@@ -383,210 +448,233 @@ impl<'a> Items<'a> {
 
     /// Byte offset of the next item.
     pub const fn offset(&self) -> usize {
-        self.t.offset()
+        self.r.offset()
     }
 
-    fn misplaced(what: &'static str, at: usize) -> SabError {
-        SabError::new(ErrorKind::Misplaced(what), at)
-    }
-
-    /// Reads a type name; returns its bytes.
-    fn name(&mut self) -> Result<&'a [u8]> {
-        let data = self.t.data();
-        let start = self.t.offset();
-        loop {
-            match self.t.peek_tag() {
-                Some(tag::SUB_IDENT) => {}
-                Some(tag::IDENT) => {
-                    self.t.skip_token()?;
-                    break;
-                }
-                None => return Err(SabError::new(ErrorKind::UnexpectedEof, start)),
-                Some(_) => return Err(SabError::new(ErrorKind::MissingTypeName, start)),
-            }
-            self.t.skip_token()?;
-        }
-        Ok(&data[start..self.t.offset()])
-    }
-
-    /// The next field token of a history record, with its offset.
-    fn field(&mut self) -> Result<(Token<'a>, usize)> {
-        let at = self.t.offset();
-        match self.t.next_token()? {
-            Some(token) => Ok((token, at)),
-            None => Err(SabError::new(ErrorKind::UnexpectedEof, at)),
-        }
-    }
-
-    fn int(&mut self) -> Result<i64> {
-        match self.field()? {
-            (Token::Int(v), _) => Ok(v),
-            (_, at) => Err(Self::misplaced(
-                "history record field is not an integer",
-                at,
-            )),
-        }
-    }
-
-    fn pointer(&mut self) -> Result<(i64, usize)> {
-        match self.field()? {
-            (Token::Pointer(p), at) => Ok((p, at)),
-            (_, at) => Err(Self::misplaced("history record field is not a pointer", at)),
-        }
-    }
-
-    fn ident(&mut self, name: &[u8]) -> Result<()> {
-        match self.field()? {
-            (Token::Ident(n), _) if n == name => Ok(()),
-            (_, at) => Err(Self::misplaced("history record lacks a bulletin name", at)),
-        }
-    }
-
-    /// Whether this stream's history records use the layout from version 7.0 on.
+    /// Whether this stream's history records use the layout from version 7.0 on, and its
+    /// records start with an integer after their first pointer.
     const fn modern(&self) -> bool {
         self.full_version > NAMED_BULLETINS_MAX_FULL_VERSION
     }
 
+    /// A problem: an error when problems stop the restore, nothing when it carries on.
+    fn problem(&self, what: &'static str, at: usize) -> Result<()> {
+        if self.restore.problems.carry_on() {
+            Ok(())
+        } else {
+            Err(SabError::new(ErrorKind::Inconsistent(what), at))
+        }
+    }
+
+    /// A pointer read as a typed field, with its offset.
+    fn pointer(&mut self) -> Result<Field> {
+        let at = self.r.offset();
+        Ok((self.r.pointer()?, at))
+    }
+
+    /// A type name that must be exactly `name` (the names of old bulletin boards and
+    /// bulletins).
+    fn named(&mut self, name: &[u8]) -> Result<()> {
+        let at = self.r.offset();
+        let read = self.r.type_name()?;
+        if single_name(read) == Some(name) {
+            Ok(())
+        } else {
+            Err(SabError::new(ErrorKind::BadBulletinName, at))
+        }
+    }
+
+    /// The end of a history record: one token of any kind, read whole.
+    fn one_token(&mut self) -> Result<usize> {
+        let t = self.r.tokenizer_mut();
+        let at = t.offset();
+        match t.skip_token()? {
+            Some(_) => Ok(t.offset() - at),
+            None => Err(SabError::new(ErrorKind::UnexpectedEof, at)),
+        }
+    }
+
     /// The fields of a `history_stream` record: three integers (four from version 7.0 on),
-    /// three pointers to `delta_state` records, a pointer to a history attribute, the end.
-    fn history_stream(&mut self) -> Result<()> {
+    /// three pointers to `delta_state` records, a pointer to a history attribute, then one
+    /// token of any kind. Returns the length of that last token.
+    fn history_stream(&mut self) -> Result<usize> {
         for _ in 0..if self.modern() { 4 } else { 3 } {
-            self.int()?;
+            self.r.integer()?;
         }
         for _ in 0..3 {
             self.pointer()?;
         }
         let entity = self.pointer()?;
         self.stream_entities.push(entity);
-        self.end_of_record()
+        self.one_token()
     }
 
-    /// The fields of `delta_state` record `index`: three integers, four pointers to
-    /// `delta_state` records, a pointer to a `history_stream` record, a logical with the
-    /// state's name after it when true, the bulletin boards, a counted list of pointers to
-    /// `delta_state` records, the end.
-    fn delta_state(&mut self, index: usize) -> Result<()> {
-        for _ in 0..3 {
-            self.int()?;
-        }
-        for _ in 0..5 {
-            self.pointer()?;
-        }
-        let named = match self.field()? {
-            (Token::Bool(b), _) => b,
-            (Token::Int(v), _) => v != 0,
-            (_, at) => return Err(Self::misplaced("history record field is not a logical", at)),
-        };
-        if named && !matches!(self.field()?, (Token::Str(_), _)) {
-            let at = self.t.offset();
-            return Err(Self::misplaced("delta state name is not a string", at));
+    /// The fields of a `delta_state` record: three integers, four pointers to `delta_state`
+    /// records and one to a `history_stream` record, a logical (`F`/`T`) with the state's
+    /// name after it when true, the bulletin boards, a counted list of pointers to
+    /// `delta_state` records, then one token of any kind. Returns the length of that last
+    /// token.
+    fn delta_state(&mut self) -> Result<usize> {
+        self.r.integer()?;
+        let ring = self.r.integer()? != 0;
+        self.r.integer()?;
+        let links = [
+            self.pointer()?,
+            self.pointer()?,
+            self.pointer()?,
+            self.pointer()?,
+        ];
+        let stream = self.pointer()?;
+        if self.r.logical_with(b"F", b"T")? {
+            self.r.string()?;
         }
         // Bulletin boards: each opened by a non-zero integer, the list closed by 0.
-        while self.int()? != 0 {
+        let mut boards = Vec::new();
+        while self.r.integer()? != 0 {
             if !self.modern() {
-                self.ident(b"bulletin_board")?;
+                self.named(b"bulletin_board")?;
             }
-            let (owner, at) = self.pointer()?;
-            if usize::try_from(owner) != Ok(index) {
-                return Err(Self::misplaced(
-                    "bulletin board belongs to another delta state",
-                    at,
-                ));
+            let owner = self.pointer()?;
+            let at = self.r.offset();
+            let state = self.r.enumeration()?;
+            if !(0..=3).contains(&state) {
+                self.problem("undefined bulletin board state", at)?;
             }
-            match self.field()? {
-                (Token::Int(_) | Token::Enum(_), _) => {}
-                (_, at) => {
-                    return Err(Self::misplaced("bulletin board type is not an integer", at));
-                }
-            }
-            while self.int()? != 0 {
+            let mut bulletins = Vec::new();
+            while self.r.integer()? != 0 {
                 if !self.modern() {
-                    self.ident(b"bulletin")?;
+                    self.named(b"bulletin")?;
                 }
-                for _ in 0..2 {
-                    let (p, at) = self.pointer()?;
-                    self.after_max.see(p, at);
+                bulletins.push([self.pointer()?, self.pointer()?]);
+            }
+            boards.push(Board { owner, bulletins });
+        }
+        // A count then that many pointers; a negative count reads pointers until a read
+        // fails.
+        let mut n = self.r.integer()?;
+        while n != 0 {
+            self.r.pointer()?;
+            n = n.wrapping_sub(1);
+        }
+        self.deltas.push(Delta {
+            ring,
+            links,
+            stream,
+            boards,
+        });
+        self.one_token()
+    }
+
+    /// The rest of a record, token by token: up to and including the first end-of-record
+    /// token or byte that is no token tag (0x00, 0x18 and above). A subtype opens with its
+    /// name; the kernel does not check that subtype tokens balance. With `pointers`, the
+    /// pointer tokens are noted for the checks after reading.
+    fn rest_of_record(&mut self, mut pointers: Option<&mut Pointers>) -> Result<()> {
+        let t = self.r.tokenizer_mut();
+        let data = t.data();
+        loop {
+            let at = t.offset();
+            match t.skip_token()? {
+                Some(tag) if tag::ends_record(tag) => return Ok(()),
+                Some(tag::SUBTYPE_OPEN) => match t.peek_tag() {
+                    Some(tag::SUB_IDENT | tag::IDENT) => {}
+                    Some(_) => {
+                        return Err(SabError::new(ErrorKind::MissingTypeName, t.offset()));
+                    }
+                    None => return Err(SabError::new(ErrorKind::UnexpectedEof, t.offset())),
+                },
+                Some(tag::POINTER) => {
+                    if let Some(p) = pointers.as_deref_mut() {
+                        p.see(int_value(&data[at + 1..t.offset()], t.format()), at);
+                    }
                 }
+                Some(_) => {}
+                None => return Err(SabError::new(ErrorKind::UnexpectedEof, t.offset())),
             }
         }
-        // A count then that many pointers; a negative count reads pointers until a token
-        // that is not one.
-        let mut n = self.int()?;
-        while n != 0 {
-            self.pointer()?;
-            n -= 1;
-        }
-        self.end_of_record()
     }
 
-    fn end_of_record(&mut self) -> Result<()> {
-        match self.field()? {
-            (Token::EndRecord, _) => Ok(()),
-            (_, at) => Err(Self::misplaced("history record has extra fields", at)),
-        }
-    }
-
-    fn record(&mut self, section: Section, start: usize, name_len: usize) -> Item<'a> {
+    fn record(
+        &mut self,
+        section: Section,
+        start: usize,
+        name_len: usize,
+        end_len: usize,
+        restored: bool,
+    ) -> Record<'a> {
         let counter = match section {
             Section::Entities => &mut self.next_entity,
             Section::HistoryStreams => &mut self.next_stream,
             Section::DeltaStates => &mut self.next_delta,
+            Section::Unread => &mut self.next_unread,
         };
         let index = *counter;
         *counter += 1;
-        Item::Record(Record {
+        Record {
             section,
             index,
             offset: start,
-            bytes: &self.t.data()[start..self.t.offset()],
+            bytes: &self.r.tokenizer().data()[start..self.r.offset()],
             name_len,
-            format: self.t.format(),
-        })
+            end_len,
+            restored,
+            format: self.r.tokenizer().format(),
+        }
+    }
+
+    /// The next item inside the history section.
+    fn history_item(&mut self, start: usize, name: &'a [u8]) -> Result<Item<'a>> {
+        if name == self.markers.get(self.markers.end_history) {
+            self.phase = Phase::After;
+            return Ok(Item::Marker(Marker::EndHistory, start));
+        }
+        let (section, end_len) = match single_name(name) {
+            Some(n) if n == HISTORY_STREAM.as_bytes() => {
+                (Section::HistoryStreams, self.history_stream()?)
+            }
+            Some(n) if n == DELTA_STATE.as_bytes() => (Section::DeltaStates, self.delta_state()?),
+            // Any other name is read alone; another name must follow it.
+            _ => return Ok(Item::Skipped(TypeName { bytes: name }, start)),
+        };
+        Ok(Item::Record(self.record(
+            section,
+            start,
+            name.len(),
+            end_len,
+            true,
+        )))
+    }
+
+    /// The next item from the history section's begin marker on, read without history.
+    fn unread_item(&mut self, start: usize, name: &'a [u8]) -> Result<Item<'a>> {
+        if name == self.markers.get(self.markers.end) {
+            self.done = true;
+            return Ok(Item::End(start));
+        }
+        if name == self.markers.get(self.markers.end_history) {
+            return Ok(Item::Marker(Marker::EndHistory, start));
+        }
+        // Any other name, a begin marker too, is read past with the rest of its record.
+        self.rest_of_record(None)?;
+        let r = self.record(Section::Unread, start, name.len(), 1, false);
+        Ok(Item::Discarded(r))
     }
 
     fn next_item(&mut self) -> Result<Item<'a>> {
-        let start = self.t.offset();
-        if self.phase != Phase::History && self.limit > 0 && self.next_entity == self.limit {
+        let start = self.r.offset();
+        let entities = matches!(self.phase, Phase::Before | Phase::After);
+        if entities && self.limit > 0 && self.next_entity == self.limit {
             self.done = true;
             return Ok(Item::Stop(start));
         }
-        let name = self.name()?;
-        let name_len = name.len();
-        if self.phase == Phase::History {
-            if name == self.markers.get(self.markers.end_history) {
-                self.phase = Phase::After;
-                return Ok(Item::Marker(Marker::EndHistory, start));
-            }
-            let section = match single_name(name) {
-                Some(n) if n == HISTORY_STREAM.as_bytes() => Section::HistoryStreams,
-                Some(n) if n == DELTA_STATE.as_bytes() => Section::DeltaStates,
-                _ => {
-                    // Any other name is skipped, and a name must follow it.
-                    return match self.t.peek_tag() {
-                        Some(tag::SUB_IDENT | tag::IDENT) => {
-                            Ok(Item::Skipped(TypeName { bytes: name }, start))
-                        }
-                        None => Err(SabError::new(ErrorKind::UnexpectedEof, self.t.offset())),
-                        Some(_) => Err(Self::misplaced(
-                            "unknown record in the history section",
-                            self.t.offset(),
-                        )),
-                    };
-                }
-            };
-            match section {
-                Section::HistoryStreams => self.history_stream()?,
-                _ => self.delta_state(self.next_delta)?,
-            }
-            return Ok(self.record(section, start, name_len));
+        let name = self.r.type_name()?;
+        match self.phase {
+            Phase::History => return self.history_item(start, name),
+            Phase::Unread => return self.unread_item(start, name),
+            Phase::Before | Phase::After => {}
         }
-        if name == self.markers.get(self.markers.end) {
-            if self.limit > 0 {
-                return Err(Self::misplaced(
-                    "end marker in a stream with a record count",
-                    start,
-                ));
-            }
+        // With a record count the end marker is not looked for: its name is an unknown type.
+        if self.limit == 0 && name == self.markers.get(self.markers.end) {
             // The kernel stops reading here: whatever follows is never read.
             self.done = true;
             return Ok(Item::End(start));
@@ -598,55 +686,51 @@ impl<'a> Items<'a> {
                 return Ok(Item::Stop(start));
             }
             // The records before the section are resolved here.
-            self.before_max.check(self.next_entity)?;
-            self.phase = Phase::History;
+            self.before.check(self.next_entity)?;
+            self.phase = if self.restore.history {
+                Phase::History
+            } else {
+                Phase::Unread
+            };
             self.has_history_section = true;
             return Ok(Item::Marker(Marker::BeginHistory, start));
         }
-        if name == self.markers.get(self.markers.end_history) {
-            return Err(Self::misplaced(
-                "history section closed outside the history section",
-                start,
-            ));
-        }
-        if single_name(name)
-            .is_some_and(|n| n == HISTORY_STREAM.as_bytes() || n == DELTA_STATE.as_bytes())
-        {
-            return Err(Self::misplaced(
-                "history record outside the history section",
-                start,
-            ));
-        }
-        // The record ends at its first end-of-record token, or at a byte that is no token tag
-        // (0x00, or 0x18 and above), which the kernel consumes as the record's end; it does not
-        // check that subtype blocks balance. Entity pointers are checked against the record
-        // count once the stream has been read.
-        let data = self.t.data();
-        loop {
-            let at = self.t.offset();
-            match self.t.skip_token()? {
-                Some(t) if tag::ends_record(t) => break,
-                // A subtype opens with its name: the kernel's id read takes only name tokens.
-                Some(tag::SUBTYPE_OPEN) => match self.t.peek_tag() {
-                    Some(tag::SUB_IDENT | tag::IDENT) => {}
-                    Some(_) => {
-                        return Err(SabError::new(ErrorKind::MissingTypeName, self.t.offset()));
-                    }
-                    None => return Err(SabError::new(ErrorKind::UnexpectedEof, self.t.offset())),
-                },
-                Some(tag::POINTER) => {
-                    let p = int_value(&data[at + 1..self.t.offset()], self.t.format());
-                    if self.phase == Phase::Before {
-                        self.before_max.see(p, at);
-                    } else {
-                        self.after_max.see(p, at);
-                    }
-                }
-                Some(_) => {}
-                None => return Err(SabError::new(ErrorKind::UnexpectedEof, self.t.offset())),
+        let base = TypeName { bytes: name }.base();
+        if !is_root_type(base) {
+            // A record of an unknown type (a history record or a history section's end
+            // marker outside the section too).
+            if !self.restore.problems.carry_on() {
+                return Err(SabError::new(ErrorKind::UnknownEntityType, start));
             }
+            // Read past: the fields every entity starts with, then the rest; its index
+            // refers to nothing and its pointers are never resolved.
+            self.r.pointer()?;
+            if self.modern() {
+                self.r.integer()?;
+            }
+            self.rest_of_record(None)?;
+            let r = self.record(Section::Entities, start, name.len(), 1, false);
+            return Ok(Item::Discarded(r));
         }
-        Ok(self.record(Section::Entities, start, name_len))
+        let mut pointers = if self.phase == Phase::Before {
+            std::mem::take(&mut self.before)
+        } else {
+            std::mem::take(&mut self.after)
+        };
+        let read = self.rest_of_record(Some(&mut pointers));
+        if self.phase == Phase::Before {
+            self.before = pointers;
+        } else {
+            self.after = pointers;
+        }
+        read?;
+        Ok(Item::Record(self.record(
+            Section::Entities,
+            start,
+            name.len(),
+            1,
+            true,
+        )))
     }
 }
 
@@ -690,8 +774,9 @@ pub enum StreamEnd {
     Stop(usize),
 }
 
-/// A whole stream, checked as the kernel reads it: header, items, and the end marker (or the
-/// stop at the header's record count); the bytes after either are kept but never read.
+/// A whole stream, checked as the kernel restores it with the given [`Restore`] choices:
+/// header, items, and the end marker (or the stop at the header's record count); the bytes
+/// after either are kept but not read.
 ///
 /// Parsing walks every token once and records the counts; the items and tokens can then be
 /// iterated again without errors from the stream structure.
@@ -699,6 +784,7 @@ pub enum StreamEnd {
 pub struct SabFile<'a> {
     data: &'a [u8],
     header: Header<'a>,
+    restore: Restore,
     body_start: usize,
     end: StreamEnd,
     body_end: usize,
@@ -708,51 +794,66 @@ pub struct SabFile<'a> {
     has_history_section: bool,
 }
 
+/// The entity record slot a pointer value resolves to, if it names a restored record (a
+/// negative pointer, or one to a record of an unknown type, resolves to nothing).
+fn resolve(records: &[Option<TypeName<'_>>], p: i64) -> Option<usize> {
+    let i = usize::try_from(p).ok()?;
+    records.get(i)?.map(|_| i)
+}
+
+/// The index a pointer into a list of `len` records resolves to; out of range is null.
+fn resolve_in(len: usize, p: i64) -> Option<usize> {
+    usize::try_from(p).ok().filter(|&i| i < len)
+}
+
 impl<'a> SabFile<'a> {
-    /// Parses and checks the stream in `data` as the kernel reads it: the header, then
-    /// records, history markers and the end marker; the bytes after it are not read. Subtype
-    /// block tokens need not balance (the kernel does not check them) and history records must
-    /// follow their layouts.
-    /// A negative pointer is null. Pointers in entity records before the history section must
-    /// be below the number of those records; other entity pointers (in later entity records
-    /// and in bulletins) below the number of entity records. A `history_stream` record's
-    /// entity pointer must name a history attribute, or lie past the last record but inside
-    /// the kernel's entity array (it is then null).
-    pub fn parse(data: &'a [u8]) -> Result<Self> {
+    /// Parses and checks the stream at the start of `data` as the kernel restores it with
+    /// `restore`.
+    ///
+    /// The header must pass the kernel's checks. Records are read in turn: a record of a type
+    /// the kernel does not know stops the restore or, carrying on past problems, is read past
+    /// and its index refers to nothing. Without history everything from the history section's
+    /// begin marker to the end marker is read past; with it the history records are read
+    /// field by field. Pointers are then resolved in the kernel's order, failing at the first
+    /// that names no record: those of the entity records before the history section (when the
+    /// section begins), those of the records after it, then, per `delta_state` record, its
+    /// bulletins (whose old and new entities must be of one type, and whose boards must
+    /// belong to it), then the rings of partner states, then the history each entity of a
+    /// bulletin belongs to (one per entity), and last the entity of each `history_stream`
+    /// record, which must be a history attribute or lie past the last record inside the
+    /// kernel's entity array (it is then null).
+    pub fn parse(data: &'a [u8], restore: Restore) -> Result<Self> {
         let (header, body_start) = Header::parse(data)?;
-        let mut items = Items::new(data, body_start, &header);
+        let mut items = Items::new(data, body_start, &header, restore);
         let mut end = None;
         let mut body_end = data.len();
+        // The type of each entity record by index, or `None` for one of an unknown type.
+        let mut types: Vec<Option<TypeName<'a>>> = Vec::new();
         while let Some(item) = items.next() {
             match item? {
                 Item::End(offset) => {
                     end = Some(StreamEnd::Marker(offset));
-                    body_end = items.t.offset();
+                    body_end = items.offset();
                 }
                 Item::Stop(offset) => {
                     end = Some(StreamEnd::Stop(offset));
                     body_end = offset;
                 }
-                Item::Record(_) | Item::Marker(..) | Item::Skipped(..) => {}
+                Item::Record(r) if r.section == Section::Entities => {
+                    types.push(Some(r.type_name()));
+                }
+                Item::Discarded(r) if r.section == Section::Entities => types.push(None),
+                Item::Record(_) | Item::Discarded(_) | Item::Marker(..) | Item::Skipped(..) => {}
             }
         }
         let end = end.ok_or(SabError::new(ErrorKind::UnexpectedEof, data.len()))?;
         let entities = items.next_entity;
-        items.before_max.check(entities)?;
-        items.after_max.check(entities)?;
-        let file = Self {
-            data,
-            header,
-            body_start,
-            end,
-            body_end,
-            entity_records: entities,
-            history_streams: items.next_stream,
-            delta_states: items.next_delta,
-            has_history_section: items.has_history_section,
-        };
+        if !items.has_history_section {
+            items.before.check(entities)?;
+        }
+        items.after.check(entities)?;
+        check_deltas(&items, &types)?;
         let capacity = entity_capacity(items.limit, entities);
-        let mut targets = Vec::new();
         for &(p, at) in &items.stream_entities {
             let Ok(index) = usize::try_from(p) else {
                 continue;
@@ -760,24 +861,41 @@ impl<'a> SabFile<'a> {
             if index >= capacity {
                 return Err(SabError::new(ErrorKind::PointerOutOfRange(p), at));
             }
-            if index < entities {
-                targets.push((index, at));
+            if types
+                .get(index)
+                .copied()
+                .flatten()
+                .is_some_and(|name| !is_history_attrib(name))
+            {
+                return Err(SabError::new(ErrorKind::WrongEntityType(p), at));
             }
         }
-        if !targets.is_empty() {
-            let index = file.index();
-            for (i, at) in targets {
-                if !is_history_attrib(index.entities[i].type_name()) {
-                    return Err(SabError::new(
-                        ErrorKind::Misplaced(
-                            "history stream points to a record that is not a history attribute",
-                        ),
-                        at,
-                    ));
-                }
-            }
+        Ok(Self {
+            data,
+            header,
+            restore,
+            body_start,
+            end,
+            body_end,
+            entity_records: entities,
+            history_streams: items.next_stream,
+            delta_states: items.next_delta,
+            has_history_section: items.has_history_section,
+        })
+    }
+
+    /// Parses the streams of `data` as Fusion restores a file: one restore after another,
+    /// each starting where the last one's items ended, until one fails. The first must
+    /// succeed; a later one that fails ends the list and is dropped (the bytes from it on are
+    /// the last stream's ignored tail). Each stream numbers its records from 0.
+    pub fn parse_all(data: &'a [u8], restore: Restore) -> Result<Vec<Self>> {
+        let mut files = vec![Self::parse(data, restore)?];
+        let mut at = files[0].body_end;
+        while let Ok(next) = Self::parse(&data[at..], restore) {
+            at += next.body_end;
+            files.push(next);
         }
-        Ok(file)
+        Ok(files)
     }
 
     /// The whole stream.
@@ -849,6 +967,11 @@ impl<'a> SabFile<'a> {
         self.has_history_section
     }
 
+    /// The choices the stream was restored with.
+    pub const fn restore(&self) -> Restore {
+        self.restore
+    }
+
     /// Every token after the header up to [`SabFile::body_end`], the end marker's included.
     pub fn tokens(&self) -> Tokenizer<'a> {
         Tokenizer::at(
@@ -856,14 +979,15 @@ impl<'a> SabFile<'a> {
             self.body_start,
             self.format(),
         )
+        .with_problems(self.restore.problems)
     }
 
     /// Every item after the header.
     pub fn items(&self) -> Items<'a> {
-        Items::new(self.data, self.body_start, &self.header)
+        Items::new(self.data, self.body_start, &self.header, self.restore)
     }
 
-    /// Every record, in stream order (markers skipped).
+    /// Every record the restore keeps, in stream order.
     pub fn records(&self) -> impl Iterator<Item = Record<'a>> + 'a {
         // The stream was checked by `parse`, so no item is an error.
         self.items().filter_map(|item| match item {
@@ -872,18 +996,23 @@ impl<'a> SabFile<'a> {
         })
     }
 
-    /// Every record, per index space, for lookup by pointer value.
+    /// Every record numbered in an index space (those of unknown types included, which
+    /// pointers resolve to nothing), per space, for lookup by pointer value.
     pub fn index(&self) -> RecordIndex<'a> {
         let mut index = RecordIndex {
             entities: Vec::with_capacity(self.entity_records),
             history_streams: Vec::with_capacity(self.history_streams),
             delta_states: Vec::with_capacity(self.delta_states),
         };
-        for r in self.records() {
+        for item in self.items() {
+            let (Ok(Item::Record(r)) | Ok(Item::Discarded(r))) = item else {
+                continue;
+            };
             match r.section {
                 Section::Entities => index.entities.push(r),
                 Section::HistoryStreams => index.history_streams.push(r),
                 Section::DeltaStates => index.delta_states.push(r),
+                Section::Unread => {}
             }
         }
         index
@@ -912,6 +1041,86 @@ fn is_history_attrib(name: TypeName<'_>) -> bool {
     base == Some(b"attrib") && derived == Some(b"history")
 }
 
+/// The checks the kernel makes on the `delta_state` records once every record is read, in its
+/// three passes over them: their bulletin boards and bulletins, the rings of partner states,
+/// then the history each bulletin's entity belongs to.
+fn check_deltas(items: &Items<'_>, types: &[Option<TypeName<'_>>]) -> Result<()> {
+    let deltas = &items.deltas;
+    let problem = |what, at| items.problem(what, at);
+    // Bulletins: each entity must name a record; old and new entities of one type; each
+    // board owned by its state.
+    for (d, delta) in deltas.iter().enumerate() {
+        for board in &delta.boards {
+            for &[(old, old_at), (new, new_at)] in &board.bulletins {
+                for (p, at) in [(old, old_at), (new, new_at)] {
+                    if usize::try_from(p).is_ok_and(|p| p >= types.len()) {
+                        return Err(SabError::new(ErrorKind::PointerOutOfRange(p), at));
+                    }
+                }
+                if let (Some(o), Some(n)) = (resolve(types, old), resolve(types, new))
+                    && types[o] != types[n]
+                {
+                    problem("bulletin links entities of different types", old_at)?;
+                }
+            }
+            if resolve_in(deltas.len(), board.owner.0) != Some(d) {
+                problem("bulletin board owned by another delta state", board.owner.1)?;
+            }
+        }
+    }
+    // Rings: from a state that heads one, following the third link must come back to it
+    // through states not met before that share its first link.
+    let link = |d: usize, k: usize| resolve_in(deltas.len(), deltas[d].links[k].0);
+    for (start, delta) in deltas.iter().enumerate() {
+        if !delta.ring {
+            continue;
+        }
+        let broken = SabError::new(ErrorKind::BrokenHistory, delta.links[2].1);
+        let mut met = Vec::new();
+        let mut at = link(start, 2);
+        loop {
+            match at {
+                Some(d) if d == start => break,
+                Some(d) if !met.contains(&d) && link(d, 0) == link(start, 0) => {
+                    met.push(d);
+                    at = link(d, 2);
+                }
+                _ => return Err(broken),
+            }
+        }
+    }
+    // History links: each entity of a bulletin belongs to its state's history stream. An
+    // entity starts with none; a bulletin with both entities makes the old one share the new
+    // one's link from then on. Boards are visited last first.
+    let mut block: Vec<usize> = (0..types.len()).collect();
+    let mut owner: Vec<Option<usize>> = vec![None; types.len()];
+    for delta in deltas {
+        let stream = resolve_in(items.next_stream, delta.stream.0);
+        for board in delta.boards.iter().rev() {
+            for &[(old, old_at), (new, new_at)] in &board.bulletins {
+                let (o, n) = (resolve(types, old), resolve(types, new));
+                let (first, at) = match (o, n) {
+                    (Some(o), _) => (o, old_at),
+                    (None, Some(n)) => (n, new_at),
+                    (None, None) => continue,
+                };
+                if owner[block[first]].is_some_and(|s| Some(s) != stream) {
+                    problem("entity in the bulletins of two histories", at)?;
+                }
+                match (o, n) {
+                    (Some(o), Some(n)) => {
+                        owner[block[n]] = stream;
+                        block[o] = block[n];
+                    }
+                    (Some(e), None) | (None, Some(e)) => owner[block[e]] = stream,
+                    (None, None) => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Records grouped by index space, so that pointer values can be resolved.
 #[derive(Debug, Clone, Default)]
 pub struct RecordIndex<'a> {
@@ -925,9 +1134,12 @@ pub struct RecordIndex<'a> {
 
 impl<'a> RecordIndex<'a> {
     /// The entity record a pointer value refers to; `None` for a negative (null) or out of
-    /// range value.
+    /// range value, or one that names a record of an unknown type (the kernel's slot for it is
+    /// null).
     pub fn entity(&self, pointer: i64) -> Option<&Record<'a>> {
-        self.entities.get(usize::try_from(pointer).ok()?)
+        self.entities
+            .get(usize::try_from(pointer).ok()?)
+            .filter(|r| r.is_restored())
     }
 
     /// The `history_stream` record a pointer value refers to; `None` for a negative (null) or
@@ -987,11 +1199,13 @@ impl Writer {
     /// come from a stream of this writer's format.
     pub fn item(&mut self, item: &Item<'_>, word: &[u8]) -> Result<()> {
         match item {
-            Item::Record(r) if r.format() != self.format() => Err(SabError::new(
-                ErrorKind::Misplaced("record of another integer width or byte order"),
-                self.len(),
-            )),
-            Item::Record(r) => {
+            Item::Record(r) | Item::Discarded(r) if r.format() != self.format() => {
+                Err(SabError::new(
+                    ErrorKind::Misplaced("record of another integer width or byte order"),
+                    self.len(),
+                ))
+            }
+            Item::Record(r) | Item::Discarded(r) => {
                 self.raw(r.bytes());
                 Ok(())
             }
