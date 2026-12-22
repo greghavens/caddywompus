@@ -15,7 +15,10 @@ use super::file::{Colour, Entity, Global, IgesFile, Param};
 use crate::atf::model::{AtfData, NodeId, RenderStyle, Universe};
 use crate::atf::processor::EventManager;
 use crate::error::Result;
-use crate::formats::exchange::{XBody, XEdge, XFace, from_body, surface_as_nurbs, trim_curve};
+use crate::formats::construct;
+use crate::formats::exchange::{
+    XBody, XCoedge, XEdge, XFace, edge_span, from_body, surface_as_nurbs, trim_curve,
+};
 use crate::options::IgesConsumerOptions;
 use crate::units::AtfUnit;
 
@@ -122,11 +125,9 @@ impl W<'_> {
     /// A transformation matrix (124) from a 4x4 matrix (translation in the file unit).
     fn matrix(&mut self, m: &Matrix4) -> usize {
         let mut p = Vec::new();
-        for row in 0..3 {
-            for col in 0..3 {
-                p.push(Param::Real(m.m[row][col]));
-            }
-            p.push(Param::Real(m.m[row][3] * self.s));
+        for line in m.m.iter().take(3) {
+            p.extend(line.iter().take(3).map(|v| Param::Real(*v)));
+            p.push(Param::Real(line[3] * self.s));
         }
         self.add(Entity::new(124, 0, p))
     }
@@ -211,8 +212,14 @@ impl W<'_> {
         e
     }
 
-    /// A rational B-spline curve (126).
+    /// A rational B-spline curve (126) in model space.
     fn nurbs_curve(&self, n: &NurbsCurve3) -> Entity {
+        self.nurbs_entity(n, self.s, false)
+    }
+
+    /// A rational B-spline curve (126): coordinates scaled by `scale`; `planar` marks a
+    /// parameter-space curve (in the plane z = 0, normal +z).
+    fn nurbs_entity(&self, n: &NurbsCurve3, scale: f64, planar: bool) -> Entity {
         let periodic = n.is_periodic();
         let n = if periodic { n.to_clamped() } else { n.clone() };
         let cps = n.control_points();
@@ -221,7 +228,7 @@ impl W<'_> {
         let mut p = vec![
             Param::Int(k as i64),
             Param::Int(n.degree() as i64),
-            Param::Int(0),
+            Param::Int(i64::from(planar)),
             Param::Int(i64::from(n.is_closed())),
             Param::Int(i64::from(!rational)),
             Param::Int(i64::from(periodic)),
@@ -232,10 +239,15 @@ impl W<'_> {
             None => p.extend(reals(&vec![1.0; cps.len()])),
         }
         for c in cps {
-            p.extend(reals(&self.pt(*c)));
+            p.extend(reals(&[c.x * scale, c.y * scale, c.z * scale]));
         }
         let r = n.parameter_range();
-        p.extend(reals(&[r.start, r.end, 0.0, 0.0, 0.0]));
+        p.extend(reals(&[r.start, r.end]));
+        p.extend(reals(if planar {
+            &[0.0, 0.0, 1.0]
+        } else {
+            &[0.0, 0.0, 0.0]
+        }));
         Entity::new(126, 0, p)
     }
 
@@ -272,17 +284,22 @@ impl W<'_> {
         Entity::new(128, 0, p)
     }
 
-    /// The model curve of an edge, trimmed to its vertices.
-    fn edge_curve(&mut self, x: &XBody, e: &XEdge) -> Option<Entity> {
-        let (a, b) = (x.vertices[e.start], x.vertices[e.end]);
+    /// The model curve of an edge, trimmed to its vertices, running from its end vertex
+    /// to its start vertex when `reversed`.
+    fn edge_curve(&mut self, x: &XBody, e: &XEdge, reversed: bool) -> Option<Entity> {
+        let (mut a, mut b) = (x.vertices[e.start], x.vertices[e.end]);
+        if reversed {
+            std::mem::swap(&mut a, &mut b);
+        }
+        let flip = |n: Vector3| if reversed { -n } else { n };
         let closed = e.start == e.end;
         Some(match &e.curve {
             Curve3D::Line(_) | Curve3D::InfiniteLine(_) => self.line(a, b),
-            Curve3D::Circle(c) => self.arc(c.center(), c.normal(), a, b, closed),
-            Curve3D::Arc(c) => self.arc(c.center(), c.normal(), a, b, closed),
+            Curve3D::Circle(c) => self.arc(c.center(), flip(c.normal()), a, b, closed),
+            Curve3D::Arc(c) => self.arc(c.center(), flip(c.normal()), a, b, closed),
             Curve3D::Ellipse(el) => self.ellipse(
                 el.center(),
-                el.normal(),
+                flip(el.normal()),
                 el.major_axis(),
                 el.major_radius(),
                 el.minor_radius(),
@@ -291,7 +308,7 @@ impl W<'_> {
             ),
             Curve3D::EllipticalArc(el) => self.ellipse(
                 el.center(),
-                el.normal(),
+                flip(el.normal()),
                 el.major_axis(),
                 el.major_radius(),
                 el.minor_radius(),
@@ -299,8 +316,12 @@ impl W<'_> {
                 b,
             ),
             other => {
-                let t = trim_curve(other, a, b, closed).ok()?;
-                let n = t.as_nurbs_curve().ok()?;
+                let (p0, p1) = (x.vertices[e.start], x.vertices[e.end]);
+                let t = trim_curve(other, p0, p1, closed).ok()?;
+                let mut n = t.as_nurbs_curve().ok()?;
+                if reversed {
+                    n.reverse().ok()?;
+                }
                 self.nurbs_curve(&n)
             }
         })
@@ -360,10 +381,11 @@ impl W<'_> {
         })
     }
 
-    /// The surface entity of a face: a NURBS surface (128) covering the face.
-    fn face_surface(&mut self, x: &XBody, f: &XFace) -> Option<usize> {
+    /// The NURBS surface written for a face: a bilinear patch covering the face for a
+    /// plane, the exact NURBS form otherwise.
+    fn face_nurbs(x: &XBody, f: &XFace) -> Option<(NurbsSurface, Option<PlanePatch>)> {
         let pts = x.face_points(f);
-        let n = match &f.surface {
+        match &f.surface {
             Surface::Plane(pl) => {
                 let (o, nrm) = pl.get_data();
                 let u = nrm.arbitrary_perpendicular().normalized();
@@ -380,7 +402,13 @@ impl W<'_> {
                     hi = (1.0, 1.0);
                 }
                 let pad = ((hi.0 - lo.0).max(hi.1 - lo.1) * 0.01).max(1e-6);
-                let (u0, u1, v0, v1) = (lo.0 - pad, hi.0 + pad, lo.1 - pad, hi.1 + pad);
+                let patch = PlanePatch {
+                    o,
+                    u,
+                    v,
+                    range: [lo.0 - pad, hi.0 + pad, lo.1 - pad, hi.1 + pad],
+                };
+                let [u0, u1, v0, v1] = patch.range;
                 let corner = |a: f64, b: f64| o + u * a + v * b;
                 let cps = [
                     corner(u0, v0),
@@ -389,7 +417,7 @@ impl W<'_> {
                     corner(u1, v1),
                 ];
                 let props = cw_nurbs::NurbsSurfaceProperties::NONE;
-                NurbsSurface::create(
+                let n = NurbsSurface::create(
                     1,
                     1,
                     2,
@@ -401,16 +429,144 @@ impl W<'_> {
                     props,
                     props,
                 )
-                .ok()?
+                .ok()?;
+                Some((n, Some(patch)))
             }
-            s => surface_as_nurbs(s, &pts, !f.same_sense).ok()?,
-        };
-        let e = self.nurbs_surface(&n);
-        Some(self.dependent(e))
+            s => Some((surface_as_nurbs(s, &pts, !f.same_sense).ok()?, None)),
+        }
     }
 
-    /// A manifold solid B-Rep object per lump, sharing one vertex and edge list.
-    fn solid(&mut self, x: &XBody, colour: Colour, face_colours: &[Colour]) -> Written {
+    /// The surface entity of a face: a NURBS surface (128), or with `analytic` the
+    /// analytic entity (190-198) of a plane, cylinder, cone, sphere or torus. Returns the
+    /// entity and whether its normal is the face's material normal.
+    fn face_surface(&mut self, x: &XBody, f: &XFace, analytic: bool) -> Option<(usize, bool)> {
+        if analytic && let Some(r) = self.analytic_surface(f) {
+            return Some(r);
+        }
+        let (n, _) = Self::face_nurbs(x, f)?;
+        let e = self.nurbs_surface(&n);
+        Some((self.dependent(e), true))
+    }
+
+    /// A point (116) and the directions (123) of an analytic surface.
+    fn point_entity(&mut self, p: Point3) -> usize {
+        self.dependent(Entity::new(116, 0, reals(&self.pt(p))))
+    }
+
+    fn direction_entity(&mut self, d: Vector3) -> usize {
+        let d = d.normalized();
+        self.dependent(Entity::new(123, 0, reals(&[d.x, d.y, d.z])))
+    }
+
+    /// The analytic entity (form 1, parametrised) of a face's surface.
+    fn analytic_surface(&mut self, f: &XFace) -> Option<(usize, bool)> {
+        use super::geom::{ISurf, UvMap};
+        let s = self.s;
+        let (kind, o, z, x, r, k, params): (i64, Point3, Vector3, Vector3, f64, f64, Vec<f64>) =
+            match &f.surface {
+                Surface::Plane(p) => {
+                    let o = p.origin();
+                    let (n, x) = (p.normal().normalized(), p.u_direction().normalized());
+                    let pe = self.point_entity(o);
+                    let ne = self.direction_entity(n);
+                    let xe = self.direction_entity(x);
+                    let e = self.dependent(Entity::new(
+                        190,
+                        1,
+                        vec![Param::Ptr(pe), Param::Ptr(ne), Param::Ptr(xe)],
+                    ));
+                    return Some((e, f.same_sense));
+                }
+                Surface::Cylinder(c) => (
+                    192,
+                    c.origin(),
+                    c.axis(),
+                    c.reference_direction(),
+                    c.radius(),
+                    0.0,
+                    vec![c.radius() * s],
+                ),
+                Surface::Cone(c) => (
+                    194,
+                    c.origin(),
+                    c.axis(),
+                    c.reference_direction(),
+                    c.radius(),
+                    c.half_angle(),
+                    vec![c.radius() * s, c.half_angle().to_degrees()],
+                ),
+                Surface::Sphere(sp) => (
+                    196,
+                    sp.origin(),
+                    Vector3::new(0.0, 0.0, 1.0),
+                    Vector3::new(1.0, 0.0, 0.0),
+                    sp.radius(),
+                    0.0,
+                    vec![sp.radius() * s],
+                ),
+                Surface::Torus(t) => (
+                    198,
+                    t.origin(),
+                    t.axis(),
+                    t.reference_direction(),
+                    t.major_radius(),
+                    t.minor_radius(),
+                    vec![t.major_radius() * s, t.minor_radius() * s],
+                ),
+                _ => return None,
+            };
+        // A cone narrowing along its axis is written about the reversed axis (the
+        // semi-angle is positive in IGES).
+        let (z, k, params) = if kind == 194 && k < 0.0 {
+            (-z, -k, vec![params[0], -params[1]])
+        } else {
+            (z, k, params)
+        };
+        if kind == 194 && k == 0.0 {
+            return None;
+        }
+        let (z, x) = (z.normalized(), x.normalized());
+        let pe = self.point_entity(o);
+        let ze = self.direction_entity(z);
+        let xe = self.direction_entity(x);
+        let mut p = vec![Param::Ptr(pe)];
+        if kind == 196 {
+            p.extend(reals(&params));
+            p.extend([Param::Ptr(ze), Param::Ptr(xe)]);
+        } else {
+            p.push(Param::Ptr(ze));
+            p.extend(reals(&params));
+            p.push(Param::Ptr(xe));
+        }
+        let e = self.dependent(Entity::new(kind, 1, p));
+        // The IGES normal against the kernel's (the material normal when the face has
+        // the same sense).
+        let probe = ISurf {
+            surface: f.surface.clone(),
+            map: UvMap::Analytic {
+                kind,
+                o,
+                x,
+                y: z.cross(x),
+                z,
+                r,
+                k,
+            },
+        };
+        Some((e, probe.kernel_agrees() == f.same_sense))
+    }
+
+    /// A manifold solid B-Rep object per lump (with `solid_object`; otherwise the shells
+    /// themselves are the top entities), sharing one vertex and edge list; `analytic`
+    /// writes analytic surfaces as their own entities.
+    fn solid(
+        &mut self,
+        x: &XBody,
+        colour: Colour,
+        face_colours: &[Colour],
+        analytic: bool,
+        solid_object: bool,
+    ) -> Written {
         let mut vl = vec![Param::Int(x.vertices.len() as i64)];
         for v in &x.vertices {
             vl.extend(reals(&self.pt(*v)));
@@ -422,7 +578,7 @@ impl W<'_> {
             if e.degenerate {
                 continue;
             }
-            let Some(c) = self.edge_curve(x, e) else {
+            let Some(c) = self.edge_curve(x, e, false) else {
                 self.events.warning("an edge curve could not be written");
                 continue;
             };
@@ -450,7 +606,7 @@ impl W<'_> {
                 for f in &shell.faces {
                     let fc = face_colours.get(face_no).copied().unwrap_or(colour);
                     face_no += 1;
-                    let Some(surf) = self.face_surface(x, f) else {
+                    let Some((surf, agrees)) = self.face_surface(x, f, analytic) else {
                         self.events.warning("a face surface could not be written");
                         continue;
                     };
@@ -488,14 +644,22 @@ impl W<'_> {
                     fp.extend(loops.iter().map(|l| Param::Ptr(*l)));
                     let fe = self.dependent(Entity::new(510, 1, fp));
                     self.f.entities[fe].colour = fc;
-                    faces.push(fe);
+                    faces.push((fe, agrees));
                 }
                 let mut sp = vec![Param::Int(faces.len() as i64)];
-                for fe in &faces {
-                    sp.extend([Param::Ptr(*fe), Param::Int(1)]);
+                for (fe, agrees) in &faces {
+                    sp.extend([Param::Ptr(*fe), Param::Int(i64::from(*agrees))]);
                 }
                 let form = if shell.closed { 1 } else { 2 };
                 shells.push(self.dependent(Entity::new(514, form, sp)));
+            }
+            if !solid_object {
+                for sh in shells {
+                    self.f.entities[sh].status.subordinate = 0;
+                    self.f.entities[sh].colour = colour;
+                    out.push(sh);
+                }
+                continue;
             }
             let Some((&outer, voids)) = shells.split_first() else {
                 continue;
@@ -515,36 +679,152 @@ impl W<'_> {
         out
     }
 
-    /// One boundary curve of a loop: the edge curves of the loop in loop order.
-    fn loop_curves(
-        &mut self,
-        x: &XBody,
-        lp: &[crate::formats::exchange::XCoedge],
-    ) -> Vec<(usize, bool)> {
+    /// The edge curves of a loop in loop order, each running along the loop.
+    fn loop_curves(&mut self, x: &XBody, lp: &[XCoedge]) -> Vec<usize> {
         let mut out = Vec::new();
         for c in lp {
             let e = &x.edges[c.edge];
             if e.degenerate {
                 continue;
             }
-            if let Some(ent) = self.edge_curve(x, e) {
+            if let Some(ent) = self.edge_curve(x, e, !c.forward) {
+                out.push(self.dependent(ent));
+            }
+        }
+        out
+    }
+
+    /// The edge curves of a loop as written in a boundary (141): forward curves with a
+    /// sense flag.
+    fn boundary_curves(&mut self, x: &XBody, lp: &[XCoedge]) -> Vec<(usize, bool)> {
+        let mut out = Vec::new();
+        for c in lp {
+            let e = &x.edges[c.edge];
+            if e.degenerate {
+                continue;
+            }
+            if let Some(ent) = self.edge_curve(x, e, false) {
                 out.push((self.dependent(ent), c.forward));
             }
         }
         out
     }
 
+    /// The parameter-space curves (126, in the surface's parameter plane) of a loop on
+    /// a face's NURBS surface, one per edge use plus a segment across each pole, in loop
+    /// order; `None` when an edge cannot be mapped.
+    fn loop_pcurves(
+        &mut self,
+        x: &XBody,
+        lp: &[XCoedge],
+        n: &NurbsSurface,
+        patch: Option<&PlanePatch>,
+    ) -> Option<Vec<usize>> {
+        let tol = self.options.tolerance.max(1e-7);
+        let mut pieces: Vec<NurbsCurve3> = Vec::new();
+        if let Some(pp) = patch {
+            for c in lp {
+                let e = &x.edges[c.edge];
+                if e.degenerate {
+                    continue;
+                }
+                let (a, b) = (x.vertices[e.start], x.vertices[e.end]);
+                let t = trim_curve(&e.curve, a, b, e.start == e.end).ok()?;
+                let mut nc = t.as_nurbs_curve().ok()?;
+                if !c.forward {
+                    nc.reverse().ok()?;
+                }
+                let (pts, w) = construct::parts(&nc);
+                let uv: Vec<Point3> = pts.iter().map(|p| pp.uv(*p)).collect();
+                pieces.push(construct::curve(&uv, &w, nc.degree(), nc.knots()).ok()?);
+            }
+        } else {
+            let mut polylines: Vec<Vec<(f64, f64)>> = Vec::new();
+            let mut prev: Option<(f64, f64)> = None;
+            let pu = n.is_closed_u().then(|| n.u_range().end - n.u_range().start);
+            let pv = n.is_closed_v().then(|| n.v_range().end - n.v_range().start);
+            for c in lp {
+                let e = &x.edges[c.edge];
+                if e.degenerate {
+                    continue;
+                }
+                let (t0, t1) = edge_span(e, &x.vertices)?;
+                let (t0, t1) = if c.forward { (t0, t1) } else { (t1, t0) };
+                let poly = sample_uv(&e.curve, n, t0, t1, tol, pu, pv, &mut prev)?;
+                polylines.push(poly);
+            }
+            // Bring the loop into the surface's domain.
+            let all: Vec<(f64, f64)> = polylines.iter().flatten().copied().collect();
+            if all.is_empty() {
+                return Some(Vec::new());
+            }
+            let shift = |vals: &mut dyn Iterator<Item = f64>, start: f64, period: Option<f64>| {
+                period.map_or(0.0, |p| {
+                    let v: Vec<f64> = vals.collect();
+                    let mean = v.iter().sum::<f64>() / v.len() as f64;
+                    ((mean - start) / p).floor() * p
+                })
+            };
+            let su = shift(&mut all.iter().map(|q| q.0), n.u_range().start, pu);
+            let sv = shift(&mut all.iter().map(|q| q.1), n.v_range().start, pv);
+            for poly in polylines {
+                let pts: Vec<Point3> = poly
+                    .iter()
+                    .map(|(u, v)| Point3::new(u - su, v - sv, 0.0))
+                    .collect();
+                let params = construct::chord_params(&pts);
+                let mut knots = vec![0.0, 0.0];
+                knots.extend_from_slice(&params[1..params.len() - 1]);
+                knots.extend([1.0, 1.0]);
+                pieces.push(construct::curve(&pts, &vec![1.0; pts.len()], 1, &knots).ok()?);
+            }
+        }
+        // Close the gaps at poles with straight segments.
+        let mut out = Vec::new();
+        let count = pieces.len();
+        for k in 0..count {
+            let piece = &pieces[k];
+            let e = self.nurbs_entity(piece, 1.0, true);
+            out.push(self.parameter_curve(e));
+            let end = piece.end_points().1;
+            let next = pieces[(k + 1) % count].end_points().0;
+            if end.distance_to(next) > 1e-9 {
+                let l = construct::line(end, next).ok()?;
+                let e = self.nurbs_entity(&l, 1.0, true);
+                out.push(self.parameter_curve(e));
+            }
+        }
+        Some(out)
+    }
+
+    /// A parameter-space entity: physically dependent, use flag 2D parametric.
+    fn parameter_curve(&mut self, e: Entity) -> usize {
+        let i = self.dependent(e);
+        self.f.entities[i].status.use_flag = 5;
+        i
+    }
+
     /// Each face as its own bounded (143) or trimmed (144) surface.
     fn surfaces(&mut self, x: &XBody, colour: Colour, face_colours: &[Colour]) -> Written {
         let trimmed = self.options.surface_output_type == 1;
         let mut out = Vec::new();
+        // Bounded surfaces need a boundary on whole spheres and tori too.
+        let seamed;
+        let x = if trimmed {
+            x
+        } else {
+            seamed = with_seam_loops(x);
+            &seamed
+        };
         let faces: Vec<&XFace> = x.lumps.iter().flatten().flat_map(|s| &s.faces).collect();
         for (k, f) in faces.into_iter().enumerate() {
             let fc = face_colours.get(k).copied().unwrap_or(colour);
-            let Some(surf) = self.face_surface(x, f) else {
+            let Some((n, patch)) = Self::face_nurbs(x, f) else {
                 self.events.warning("a face surface could not be written");
                 continue;
             };
+            let se = self.nurbs_surface(&n);
+            let surf = self.dependent(se);
             let e = if trimmed {
                 let mut bounds = Vec::new();
                 for lp in &f.loops {
@@ -552,12 +832,26 @@ impl W<'_> {
                     if curves.is_empty() {
                         continue;
                     }
-                    let model = if curves.len() == 1 && curves[0].1 {
-                        curves[0].0
+                    let model = if curves.len() == 1 {
+                        curves[0]
                     } else {
                         let mut cp = vec![Param::Int(curves.len() as i64)];
-                        cp.extend(curves.iter().map(|(c, _)| Param::Ptr(*c)));
+                        cp.extend(curves.iter().map(|c| Param::Ptr(*c)));
                         self.dependent(Entity::new(102, 0, cp))
+                    };
+                    let pcurves = self.loop_pcurves(x, lp, &n, patch.as_ref());
+                    let (pspace, pref) = match pcurves {
+                        Some(pc) if !pc.is_empty() => {
+                            let p = if pc.len() == 1 {
+                                pc[0]
+                            } else {
+                                let mut cp = vec![Param::Int(pc.len() as i64)];
+                                cp.extend(pc.iter().map(|c| Param::Ptr(*c)));
+                                self.parameter_curve(Entity::new(102, 0, cp))
+                            };
+                            (Param::Ptr(p), 3)
+                        }
+                        _ => (Param::Int(0), 2),
                     };
                     bounds.push(self.dependent(Entity::new(
                         142,
@@ -565,9 +859,9 @@ impl W<'_> {
                         vec![
                             Param::Int(0),
                             Param::Ptr(surf),
-                            Param::Int(0),
+                            pspace,
                             Param::Ptr(model),
-                            Param::Int(2),
+                            Param::Int(pref),
                         ],
                     )));
                 }
@@ -587,7 +881,7 @@ impl W<'_> {
             } else {
                 let mut bounds = Vec::new();
                 for lp in &f.loops {
-                    let curves = self.loop_curves(x, lp);
+                    let curves = self.boundary_curves(x, lp);
                     if curves.is_empty() {
                         continue;
                     }
@@ -628,7 +922,7 @@ impl W<'_> {
             if e.degenerate {
                 continue;
             }
-            if let Some(c) = self.edge_curve(x, e) {
+            if let Some(c) = self.edge_curve(x, e, false) {
                 let i = self.add(c);
                 self.f.entities[i].colour = colour;
                 out.push(i);
@@ -636,6 +930,194 @@ impl W<'_> {
         }
         out
     }
+}
+
+/// The rectangle a planar face is written on: the plane's frame and the covered range.
+#[derive(Clone, Copy, Debug)]
+struct PlanePatch {
+    o: Point3,
+    u: Vector3,
+    v: Vector3,
+    range: [f64; 4],
+}
+
+impl PlanePatch {
+    /// The patch parameters of a point (exact: the patch is affine).
+    fn uv(&self, p: Point3) -> Point3 {
+        let d = p - self.o;
+        let [u0, u1, v0, v1] = self.range;
+        Point3::new(
+            (d.dot(self.u) - u0) / (u1 - u0),
+            (d.dot(self.v) - v0) / (v1 - v0),
+            0.0,
+        )
+    }
+}
+
+/// Samples the parameters of a curve on a surface from `t0` to `t1`, adding points
+/// until the straight parameter-space segments stay within `tol` of the curve; periodic
+/// directions are unwrapped against the previous point (carried in `prev`), and a point
+/// at a pole takes the degenerate parameter of its neighbour.
+#[allow(clippy::too_many_arguments)]
+fn sample_uv(
+    c: &Curve3D,
+    n: &NurbsSurface,
+    t0: f64,
+    t1: f64,
+    tol: f64,
+    pu: Option<f64>,
+    pv: Option<f64>,
+    prev: &mut Option<(f64, f64)>,
+) -> Option<Vec<(f64, f64)>> {
+    use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+    let at = |t: f64| c.evaluate(t, 0).ok().map(|d| d.point);
+    let raw = |p: Point3| {
+        let q = n.closest_parameters(p);
+        (q.x, q.y)
+    };
+    let unwrap = |q: (f64, f64), r: (f64, f64)| {
+        let fix =
+            |a: f64, b: f64, per: Option<f64>| per.map_or(a, |p| a + p * ((b - a) / p).round());
+        (fix(q.0, r.0, pu), fix(q.1, r.1, pv))
+    };
+    let degenerate = |q: (f64, f64)| -> (bool, bool) {
+        match n.evaluate(cw_math::Point2::new(q.0, q.1), 1) {
+            Ok(d) => (d.du.length() < 1e-9, d.dv.length() < 1e-9),
+            Err(_) => (false, false),
+        }
+    };
+    let mut ts: Vec<f64> = (0..=8)
+        .map(|k| t0 + (t1 - t0) * f64::from(k) / 8.0)
+        .collect();
+    let mut uv: Vec<(f64, f64)> = Vec::new();
+    for t in &ts {
+        uv.push(raw(at(*t)?));
+    }
+    // Refine: split a segment whose middle leaves the curve.
+    let mut k = 0;
+    let mut budget = 4096;
+    while k + 1 < ts.len() && budget > 0 {
+        budget -= 1;
+        let (a, b) = (uv[k], unwrap(uv[k + 1], uv[k]));
+        let mid_t = 0.5 * (ts[k] + ts[k + 1]);
+        let lin = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        let on = n
+            .evaluate(cw_math::Point2::new(lin.0, lin.1), 0)
+            .ok()
+            .map(|d| d.point);
+        let want = at(mid_t)?;
+        let off = on.map_or(f64::INFINITY, |p| p.distance_to(want));
+        if off > tol && (ts[k + 1] - ts[k]).abs() > 1e-9 * (t1 - t0).abs().max(1e-300) {
+            ts.insert(k + 1, mid_t);
+            uv.insert(k + 1, raw(want));
+        } else {
+            k += 1;
+        }
+    }
+    // Unwrap along the loop and settle poles.
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(uv.len());
+    for q in uv {
+        let q = match out.last().copied().or(*prev) {
+            Some(r) => unwrap(q, r),
+            None => q,
+        };
+        out.push(q);
+    }
+    let len = out.len();
+    for i in 0..len {
+        let (du0, dv0) = degenerate(out[i]);
+        let nb = if i + 1 < len {
+            i + 1
+        } else {
+            i.saturating_sub(1)
+        };
+        if du0 {
+            out[i].0 = out[nb].0;
+        }
+        if dv0 {
+            out[i].1 = out[nb].1;
+        }
+    }
+    *prev = out.last().copied();
+    Some(out)
+}
+
+/// The body with a seam loop on each whole sphere or torus face (no loops): a meridian
+/// half-circle between the poles of a sphere, used both ways; the outer equator and a
+/// tube circle of a torus, each used both ways.
+fn with_seam_loops(x: &XBody) -> XBody {
+    use cw_geom::Arc3D;
+    let mut out = x.clone();
+    let add_edge = |out: &mut XBody, curve: Curve3D, start: usize, end: usize| {
+        out.edges.push(XEdge {
+            curve,
+            start,
+            end,
+            degenerate: false,
+        });
+        out.edges.len() - 1
+    };
+    let use_ = |edge: usize, forward: bool| XCoedge { edge, forward };
+    for li in 0..out.lumps.len() {
+        for si in 0..out.lumps[li].len() {
+            for fi in 0..out.lumps[li][si].faces.len() {
+                let f = out.lumps[li][si].faces[fi].clone();
+                if !f.loops.is_empty() {
+                    continue;
+                }
+                let lp = match &f.surface {
+                    Surface::Sphere(sp) => {
+                        let (o, r) = (sp.origin(), sp.radius());
+                        let z = Vector3::new(0.0, 0.0, 1.0);
+                        let xd = Vector3::new(1.0, 0.0, 0.0);
+                        out.vertices.push(o - z * r);
+                        out.vertices.push(o + z * r);
+                        let (s, n) = (out.vertices.len() - 2, out.vertices.len() - 1);
+                        let Ok(arc) = Arc3D::create_by_center(
+                            o,
+                            xd.cross(z),
+                            -z,
+                            r,
+                            0.0,
+                            std::f64::consts::PI,
+                        ) else {
+                            continue;
+                        };
+                        let e = add_edge(&mut out, Curve3D::Arc(arc), s, n);
+                        vec![use_(e, true), use_(e, false)]
+                    }
+                    Surface::Torus(t) => {
+                        let (o, z, xd) = (
+                            t.origin(),
+                            t.axis().normalized(),
+                            t.reference_direction().normalized(),
+                        );
+                        let (rr, r) = (t.major_radius(), t.minor_radius());
+                        out.vertices.push(o + xd * (rr + r));
+                        let p = out.vertices.len() - 1;
+                        let full = 2.0 * std::f64::consts::PI;
+                        let (Ok(a), Ok(b)) = (
+                            Arc3D::create_by_center(o, z, xd, rr + r, 0.0, full),
+                            Arc3D::create_by_center(o + xd * rr, xd.cross(z), xd, r, 0.0, full),
+                        ) else {
+                            continue;
+                        };
+                        let ea = add_edge(&mut out, Curve3D::Arc(a), p, p);
+                        let eb = add_edge(&mut out, Curve3D::Arc(b), p, p);
+                        vec![
+                            use_(ea, true),
+                            use_(eb, true),
+                            use_(ea, false),
+                            use_(eb, false),
+                        ]
+                    }
+                    _ => continue,
+                };
+                out.lumps[li][si].faces[fi].loops.push(lp);
+            }
+        }
+    }
+    out
 }
 
 struct Ctx<'u> {
@@ -646,11 +1128,10 @@ struct Ctx<'u> {
 }
 
 impl Ctx<'_> {
+    /// True for an object the run admitted (every object without a run); hidden
+    /// objects that are written get the blanked status.
     fn writes(&self, id: NodeId) -> bool {
-        match self.admitted {
-            Some(a) => a.contains(&id),
-            None => self.u.node(id).visible,
-        }
+        self.admitted.is_none_or(|a| a.contains(&id))
     }
 
     fn style(&self, id: Option<NodeId>) -> Option<(String, RenderStyle)> {
@@ -729,7 +1210,13 @@ fn content(w: &mut W<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<(Written, i64)>
                 made = if wire {
                     w.wireframe(&x, colour)
                 } else if kind == 1 {
-                    w.solid(&x, colour, &face_colours)
+                    let solid_body = *solid && x.is_solid();
+                    let analytic = if solid_body {
+                        w.options.solid_face_type != 0
+                    } else {
+                        w.options.sheet_face_type != 0
+                    };
+                    w.solid(&x, colour, &face_colours, analytic, solid_body)
                 } else {
                     let faces = w.surfaces(&x, colour, &face_colours);
                     if *solid && x.is_solid() {
@@ -853,17 +1340,15 @@ fn subfigure(w: &mut W<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<(usize, i64)>
         Param::Int(members.len() as i64),
     ];
     p.extend(members.iter().map(|m| Param::Ptr(*m)));
-    let mut e = Entity::new(308, 0, p);
-    e.status.use_flag = 2;
-    let s = w.add(e);
+    let s = w.add(Entity::new(308, 0, p));
     c.subfigures.insert(id, s);
     c.depth.insert(id, depth);
     Ok((s, depth))
 }
 
-/// Writes a universe as IGES text: geometry is written in the file's length unit when
-/// the unit-scale settings ask for a constant target unit IGES has a flag for, in
-/// centimetres otherwise.
+/// Writes a universe as IGES text, in the document's length unit (or the constant target
+/// unit the unit-scale settings ask for) when IGES has a flag for it, in centimetres
+/// otherwise.
 ///
 /// # Errors
 /// A body the exchange form cannot take.
@@ -877,7 +1362,7 @@ pub fn write(
 ) -> Result<String> {
     let unit = options
         .unit_scale
-        .and_then(|s| s.output_unit(Some(AtfUnit::Centimeter)))
+        .map_or(u.file.length_unit, |s| s.output_unit(u.file.length_unit))
         .filter(|u| unit_flag(*u).is_some())
         .unwrap_or(AtfUnit::Centimeter);
     let (flag, uname) = unit_flag(unit).unwrap_or((10, "CM"));
