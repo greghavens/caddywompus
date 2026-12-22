@@ -61,7 +61,7 @@ impl State {
         self.construction
             .records
             .iter()
-            .filter(|(i, r)| r.component == component && r.kind == kind && self.construction_live(**i))
+            .filter(|(i, r)| r.component == component && r.kind == kind && r.ucs.is_none() && self.construction_live(**i))
             .map(|(i, _)| *i)
             .collect()
     }
@@ -557,6 +557,9 @@ impl Design {
             let Some(i) = self.user_index(k)? else {
                 return Err(DesignError::bad_call("an origin entity cannot be renamed"));
             };
+            if self.record(i)?.ucs.is_some() {
+                return Err(DesignError::internal("the entities of a user coordinate system cannot be renamed"));
+            }
             if name.is_empty() {
                 return Err(DesignError::bad_call("the name must not be empty"));
             }
@@ -577,7 +580,11 @@ impl Design {
     pub fn construction_is_parametric(&self, k: &ConstructionKey) -> DesignResult<bool> {
         api(|| {
             Ok(match self.user_index(k)? {
-                Some(i) => self.record(i)?.parametric,
+                Some(i) => {
+                    let r = self.record(i)?;
+                    // The entities of a coordinate system follow its feature.
+                    r.parametric || r.ucs.is_some_and(|u| self.state.construction.ucs.records.get(&u).is_some_and(|s| s.parametric))
+                }
                 None => false,
             })
         })
