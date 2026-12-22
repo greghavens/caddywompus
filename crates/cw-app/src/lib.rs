@@ -6,6 +6,7 @@
 //! browser and timeline views of a design, the viewport and selection model, and the Linux
 //! desktop shell that renders all of it.
 
+pub mod bodies;
 pub mod app;
 pub mod browser;
 pub mod camera;
