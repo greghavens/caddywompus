@@ -847,3 +847,49 @@ direct design", are unsettled.
 **Needs:** differential confirmation of Combine `itemByName` for an unknown
 name (error recording) and in a direct design.
 **Pin:** `combine_item_by_name_unread`.
+
+### CF-81 — circular-pattern role-parameter order
+§24.6 settles the circular-pattern roles — `TotalAngle` (DcCircularPatternData)
+plus the shared pattern-base role `countU` (DcPatternBaseData) — but no fixture
+settles the order the `DcCircularPattern::make` routine allocates them in. The
+model allocates `countU` first, then `TotalAngle`.
+**Needs:** differential confirmation of the allocation order of the
+circular-pattern role parameters.
+**Pin:** `circular_pattern_role_order`.
+
+### CF-82 — circular-pattern expression rounding
+§9.2 settles that a set `quantity` is evaluated as an integer parameter
+(parametric) or straight to an integer (direct, `UnitsManagerUtils::
+evaluateValueToInt`), but how a non-integer value is rounded is in the units
+layer and was not read. The model settles the real path only; an expression
+`quantity` or `totalAngle` fails at this layer with code 6.
+**Needs:** differential confirmation of the expression-to-integer rounding for
+the circular-pattern quantity.
+**Pin:** `circular_pattern_expression_rounding`.
+
+### CF-83 — circular-pattern count 0/1 kernel output
+§9.2 settles that the compute routine rejects only a negative count (above
+birthday 219) and a bad angle (above birthday 246): count 0 and 1 are not
+rejected. What the shared pattern compute then produces for count 0 and 1 is
+unsettled; the model produces no element angles.
+**Needs:** oracle element reads for a count-0 and a count-1 circular pattern.
+**Pin:** `circular_pattern_count_zero_one_kernel`.
+
+### CF-84 — direct-modeling resultFeatures sub-features
+M-Z §22 item 4 settles `resultFeatures`: null for every parametric pattern; a
+direct-modeling pattern returns a new collection of every sub-feature of that
+pattern (`Na::PatternFeature::allSubFeatures`, shared
+`PatternFeatureImp::resultFeatures_raw`). The sub-features are kernel output
+and are not modelled at this layer, so a direct design also reads `None` here.
+**Needs:** differential confirmation of the direct-pattern sub-feature
+collection.
+**Pin:** `direct_result_features_unmodelled`.
+
+### CF-85 — circular-pattern empty entity collection
+§9.1 settles `createInput` rejecting a null entity collection with code 3, but
+the behaviour for an **empty** (non-null) collection was not read. The model
+rejects an empty collection with code 3 as an invalid argument; whether the
+real path rejects it the same way is unsettled.
+**Needs:** differential confirmation of `createInput` with an empty entity
+collection.
+**Pin:** `circular_pattern_empty_entity_collection`.

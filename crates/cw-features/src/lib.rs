@@ -42,6 +42,7 @@
 pub mod assembly;
 pub mod boundary_fill;
 pub mod chamfer;
+pub mod circular_pattern;
 pub mod clearance;
 pub mod collections;
 pub mod combine;
@@ -58,6 +59,7 @@ pub mod hole_add;
 pub mod hole_tables;
 pub mod loft;
 pub mod parameter;
+pub mod pattern_elements;
 pub mod pipe;
 pub mod primitives;
 pub mod rollback;
@@ -75,6 +77,12 @@ pub use chamfer::{
     ChamferCornerTypes, ChamferEdgeSet, ChamferEdgeSetInput, ChamferEdgeSetInputs,
     ChamferEdgeSetKind, ChamferEdgeSets, ChamferFeature, ChamferFeatureInput, ChamferFeatures,
     ChamferState, ChamferTypeDefinition, ChamferTypes, LegacyChamferSetting, add_chamfer,
+};
+pub use circular_pattern::{
+    CircularPatternEntity, CircularPatternFeature, CircularPatternFeatureInput,
+    CircularPatternFeatures, CircularPatternState, PatternAxis, PatternCompute,
+    PatternComputeOptions, PatternEntityTypes, add_circular_pattern, compute_circular_pattern,
+    essentially_zero,
 };
 pub use collections::{CollectionKind, TypedCollection, copy_to};
 pub use combine::{
@@ -118,6 +126,7 @@ pub use loft::{
     LoftSectionsInput, LoftState, Path, PathEntity, SketchCurveId, SketchPointId, add_loft,
 };
 pub use parameter::{ModelParameter, ParamId, ParameterRegistry, role_units};
+pub use pattern_elements::{PatternElement, PatternElements};
 pub use pipe::{
     PipeFeature, PipeFeatureInput, PipeFeatures, PipeSectionTypes, PipeState, add_pipe,
 };

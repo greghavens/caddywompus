@@ -31,6 +31,7 @@ use cw_units::UnitContext;
 use crate::assembly::{OccurrenceId, ProxyHandle, ProxyResult};
 use crate::boundary_fill::BoundaryFillState;
 use crate::chamfer::ChamferState;
+use crate::circular_pattern::CircularPatternState;
 use crate::combine::CombineState;
 use crate::compute::Computed;
 use crate::error::{FeatureError, call_member};
@@ -187,6 +188,10 @@ pub struct Component {
     /// feature never exists on a direct design (A-L §10), so every direct
     /// design holds `None` everywhere.
     combine_states: Vec<Option<CombineState>>,
+    /// The stored circular-pattern state (A-L §9), indexed by [`FeatureId`];
+    /// `None` for features that are not circular patterns or that have been
+    /// deleted. Stored on parametric designs only (§6.3 state pattern).
+    circular_pattern_states: Vec<Option<CircularPatternState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -226,6 +231,7 @@ impl Component {
             split_body_states: Vec::new(),
             split_face_states: Vec::new(),
             combine_states: Vec::new(),
+            circular_pattern_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -939,6 +945,49 @@ impl Component {
         self.combine_states[idx] = Some(state);
     }
 
+    /// The stored circular-pattern state of a live circular-pattern feature
+    /// (A-L §9), when it has one. Foreign handles resolve to nothing here
+    /// (finding 2).
+    #[must_use]
+    pub fn circular_pattern_state(&self, id: FeatureId) -> Option<&CircularPatternState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.circular_pattern_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored circular-pattern state of a live
+    /// circular-pattern feature. Foreign handles resolve to nothing here
+    /// (finding 2).
+    pub fn circular_pattern_state_mut(
+        &mut self,
+        id: FeatureId,
+    ) -> Option<&mut CircularPatternState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.circular_pattern_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the circular-pattern state of a circular-pattern feature (the
+    /// circular-pattern `add` path allocates the state; the table is parallel to
+    /// the feature arena, `None` for non-circular-patterns). A foreign handle
+    /// stores nothing here (finding 2).
+    pub fn set_circular_pattern_state(&mut self, id: FeatureId, state: CircularPatternState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.circular_pattern_states.len() <= idx {
+            self.circular_pattern_states.resize(idx + 1, None);
+        }
+        self.circular_pattern_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1220,6 +1269,10 @@ impl Component {
         }
         // The combine table loses the feature with it too (A-L §10).
         if let Some(slot) = self.combine_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The circular-pattern table loses the feature with it too (A-L §9).
+        if let Some(slot) = self.circular_pattern_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {
