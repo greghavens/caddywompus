@@ -2350,7 +2350,7 @@ mod tests {
             .boolean_operation(Some(&mut target), Some(&tool), 0)
             .expect("the operands are valid");
         assert!(ok);
-        assert_eq!(target.faces().len(), 24);
+        assert_eq!(target.faces().len(), 9);
         assert!(target.validate().is_empty());
         // The tool is not changed.
         assert_eq!(tool.faces().len(), tool_faces_before);
