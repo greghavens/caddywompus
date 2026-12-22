@@ -3879,59 +3879,106 @@ fn finish(topo: Topology) -> BRepBody {
 /// tolerance check (§8, §17 #30).
 const SILHOUETTE_KERNEL_MIN_LENGTH: f64 = 1e-6;
 
-/// The parallel-view silhouette of one face, as untrimmed curves. The face is checked
-/// first (a face without a kernel face has no representation at this layer: every face
-/// carries its surface), then the kernel silhouette tolerance (the API's gTol check is the
-/// manager's). The sign of the direction does not matter (the silhouette is always taken
-/// for the parallel view).
+/// The parallel-view silhouette of one face (§8 `createSilhouetteCurves`): the
+/// curves on the face where the surface normal is at right angles to the view. The
+/// face is checked first, then the kernel silhouette tolerance (the API's gTol check
+/// is the manager's).
 ///
-/// The analytic curve sets are the plane, the cylinder and the sphere; every other
-/// surface gives none (`UNCERTAIN.md` item 11). When `returnCoincident` is false,
-/// curves that lie on the face's own edges are dropped (§8).
+/// Per surface:
+/// - a plane has no silhouette, whatever the view (an edge-on plane included);
+/// - a cylinder, cone, elliptical cylinder or elliptical cone gives the generator
+///   lines where its normal is at right angles to the view, trimmed to the face's
+///   axial range and running along the surface axis — none when the view has less
+///   than the kernel point tolerance left across the axis (a view along the axis),
+///   one when the two lines graze within 1e-10 rad. The line on the side of
+///   `axis × view` comes first, then its opposite;
+/// - a sphere gives the great circle at right angles to the view;
+/// - a torus gives its two silhouette loops: viewed along the axis the circles of
+///   radius major + minor and major − minor in the centre plane; viewed across the
+///   axis the top and bottom circles plus the two tube circles facing the view; any
+///   other view the two closed curves where the tube normal turns perpendicular to
+///   the view, as quintic NURBS within 1e-9 cm of the exact locus;
+/// - a NURBS surface gives the traced locus as curves through its points.
+///
+/// Pieces shorter than the kernel point tolerance are dropped. When
+/// `returnCoincident` is false, curves that lie on the face's own edges are dropped
+/// (§8).
 pub fn silhouette_curves(
     body: &BRepBody,
     face_id: FaceId,
     view_direction: Vector3,
     return_coincident: bool,
 ) -> Result<Vec<Curve3D>, BRepError> {
-    let Some(face) = body.face(face_id) else {
+    if body.face(face_id).is_none() {
         return Err(BRepError::validation("face"));
-    };
-    let _ = face;
+    }
     if view_direction.length() <= SILHOUETTE_KERNEL_MIN_LENGTH {
         return Err(BRepError::validation_message(
             "the view direction is within the kernel silhouette tolerance",
         ));
     }
     let v = view_direction.normalized();
-    silhouette_curves_inner(body, face_id, v, return_coincident)
+    silhouette_curves_inner(body, face_id, v, return_coincident, false)
 }
 
-/// The silhouette computation on a unit view direction, without the kernel checks:
-/// the outline path calls it directly (the projected body outline does not apply the
-/// kernel silhouette tolerance check).
+/// The silhouette computation on a unit view direction, without the kernel checks.
+/// With `outline` set (the projected-outline path) the faces seen edge-on — a plane
+/// parallel to the view, a cylinder or cone viewed along its axis — contribute their
+/// boundary edges, which bound the body's projected shadow.
 fn silhouette_curves_inner(
     body: &BRepBody,
     face_id: FaceId,
     v: Vector3,
     return_coincident: bool,
+    outline: bool,
 ) -> Result<Vec<Curve3D>, BRepError> {
     let Some(face) = body.face(face_id) else {
         return Err(BRepError::validation("face"));
     };
     let mut curves = match &face.surface {
         Surface::Plane(p) => {
-            let n = p.unit_normal();
-            if n.dot(v).abs() <= VECTOR_EQUALITY_TOL {
-                // The view is edge-on: every point of the plane satisfies the
-                // locus equation, and the face's boundary edges are the curve
-                // form of the whole-surface locus (item 11).
+            if outline && p.unit_normal().dot(v).abs() <= VECTOR_EQUALITY_TOL {
                 face_edge_curves(body, face_id)
             } else {
                 Vec::new()
             }
         }
-        Surface::Cylinder(c) => cylinder_silhouette_curves(c, v, body, face_id),
+        Surface::Cylinder(c) => {
+            let (origin, axis, radius) = c.get_data();
+            let axis = axis.normalized();
+            let (m, y) = ruled_frame(axis);
+            ruled_silhouette(
+                body, face_id, v, outline, origin, axis, m, y, radius, radius, 0.0,
+            )
+        }
+        Surface::Cone(c) => {
+            let (origin, axis, radius, half_angle) = c.get_data();
+            let axis = axis.normalized();
+            let (m, y) = ruled_frame(axis);
+            let k = half_angle.tan() / radius;
+            ruled_silhouette(
+                body, face_id, v, outline, origin, axis, m, y, radius, radius, k,
+            )
+        }
+        Surface::EllipticalCylinder(c) => {
+            let (origin, axis, major_dir, major, minor) = c.get_data();
+            let axis = axis.normalized();
+            let m = major_dir.normalized();
+            let y = axis.cross(m).normalized();
+            ruled_silhouette(
+                body, face_id, v, outline, origin, axis, m, y, major, minor, 0.0,
+            )
+        }
+        Surface::EllipticalCone(c) => {
+            let (origin, axis, major_dir, major, minor, half_angle) = c.get_data();
+            let axis = axis.normalized();
+            let m = major_dir.normalized();
+            let y = axis.cross(m).normalized();
+            let k = half_angle.tan() / major;
+            ruled_silhouette(
+                body, face_id, v, outline, origin, axis, m, y, major, minor, k,
+            )
+        }
         Surface::Sphere(s) => {
             // The great circle at right angles to the view, trimmed only by the
             // face: the crate's sphere faces carry no loops, so it comes back whole.
@@ -3941,10 +3988,15 @@ fn silhouette_curves_inner(
                 s.radius(),
             )?)]
         }
-        // Cone, torus, the elliptical surfaces and NURBS have no analytic
-        // silhouette at this layer (item 11).
-        _ => Vec::new(),
+        Surface::Torus(t) => torus_silhouette(t, v)?,
+        surface => surface_silhouette_traced(surface, v)?,
     };
+    curves.retain(|c| {
+        use cw_math::eval::CurveEvaluator;
+        let r = c.parameter_range();
+        c.length_between(r.start, r.end)
+            .is_ok_and(|len| len > KERNEL_POINT_TOL)
+    });
     if !return_coincident {
         let edges = face_edge_curves(body, face_id);
         curves.retain(|c| !curve_coincident_with_edges(c, &edges));
@@ -3952,38 +4004,288 @@ fn silhouette_curves_inner(
     Ok(curves)
 }
 
-/// The two silhouette lines of a cylindrical face, trimmed to the face's axial
-/// range. A view along the axis makes every radial normal at right angles: the
-/// degenerate locus takes the face's boundary edges, as the edge-on plane does.
-fn cylinder_silhouette_curves(
-    c: &Cylinder,
-    v: Vector3,
+/// A unit frame (m, y) across a unit axis, right-handed with the axis.
+fn ruled_frame(axis: Vector3) -> (Vector3, Vector3) {
+    let seed = if axis.x.abs() < 0.9 {
+        Vector3::X
+    } else {
+        Vector3::Y
+    };
+    let m = (seed - axis * seed.dot(axis)).normalized();
+    (m, axis.cross(m))
+}
+
+/// The silhouette generator lines of a cylinder or cone, circular or elliptical:
+/// the surface `origin + t·axis + (1 + k·t)(A cos θ m + B sin θ y)`. Its normal
+/// along the generator at angle θ is `B cos θ m + A sin θ y − k·A·B axis`, so the
+/// silhouette generators solve `P cos θ + Q sin θ = R` with `P = B(m·v)`,
+/// `Q = A(y·v)`, `R = k·A·B(axis·v)`. The lines span the face's axial range and
+/// run along the axis; the one on the `axis × v` side comes first.
+#[allow(clippy::too_many_arguments)]
+fn ruled_silhouette(
     body: &BRepBody,
     face_id: FaceId,
+    v: Vector3,
+    outline: bool,
+    origin: Point3,
+    axis: Vector3,
+    m: Vector3,
+    y: Vector3,
+    a: f64,
+    b: f64,
+    k: f64,
 ) -> Vec<Curve3D> {
-    let (origin, axis, radius) = c.get_data();
-    let a = axis.normalized();
-    let v_perp = v - a * v.dot(a);
-    let len = v_perp.length();
-    if len <= VECTOR_EQUALITY_TOL {
-        return face_edge_curves(body, face_id);
+    let v_perp = v - axis * v.dot(axis);
+    if v_perp.length() < KERNEL_POINT_TOL {
+        // A view along the axis: no silhouette line. The outline path takes the
+        // face's boundary (the end curves bound the shadow).
+        return if outline {
+            face_edge_curves(body, face_id)
+        } else {
+            Vec::new()
+        };
     }
-    // The radial directions at right angles to the view: the in-plane rotation of
-    // `v_perp` by a quarter turn, and its opposite.
-    let m = a.cross(v_perp) / len;
-    let Some((t_min, t_max)) = face_axial_range(body, face_id, origin, a) else {
-        // The face carries no edge geometry to trim against: no curves.
+    let Some((t_min, t_max)) = face_axial_range(body, face_id, origin, axis) else {
         return Vec::new();
     };
-    let mut curves = Vec::with_capacity(2);
-    for sign in [1.0, -1.0] {
-        let start = origin + m * (sign * radius) + a * t_min;
-        let end = origin + m * (sign * radius) + a * t_max;
-        if let Ok(line) = Line3D::create(start, end) {
-            curves.push(Curve3D::Line(line));
+    let p = b * m.dot(v);
+    let q = a * y.dot(v);
+    let r = k * a * b * axis.dot(v);
+    let rho = p.hypot(q);
+    if rho <= f64::MIN_POSITIVE {
+        return Vec::new();
+    }
+    let c = r / rho;
+    if c.abs() > 1.0 {
+        return Vec::new();
+    }
+    let theta0 = q.atan2(p);
+    let spread = c.acos();
+    let mut thetas = vec![theta0 + spread];
+    if spread > 1e-10 && (std::f64::consts::PI - spread) > 1e-10 {
+        thetas.push(theta0 - spread);
+    }
+    let point = |theta: f64, t: f64| {
+        let s = 1.0 + k * t;
+        origin + axis * t + (m * (a * theta.cos()) + y * (b * theta.sin())) * s
+    };
+    // The line on the `axis × v` side first.
+    let side = axis.cross(v_perp);
+    thetas.sort_by(|&t1, &t2| {
+        let d1 = (point(t1, t_min) - origin).dot(side);
+        let d2 = (point(t2, t_min) - origin).dot(side);
+        d2.total_cmp(&d1)
+    });
+    thetas
+        .into_iter()
+        .filter_map(|theta| {
+            Line3D::create(point(theta, t_min), point(theta, t_max))
+                .ok()
+                .map(Curve3D::Line)
+        })
+        .collect()
+}
+
+/// The silhouette of a whole torus. With unit axis `a`, tube centre
+/// `C(φ) = O + R·d(φ)` and tube normal `cos ψ·d(φ) + sin ψ·a`, the normal is at
+/// right angles to `v` where `cos ψ (d·v) + sin ψ (a·v) = 0`.
+fn torus_silhouette(t: &Torus, v: Vector3) -> Result<Vec<Curve3D>, BRepError> {
+    let (origin, axis, major, minor) = t.get_data();
+    let a = axis.normalized();
+    let v_perp = v - a * v.dot(a);
+    let av = v.dot(a);
+    if v_perp.length() < KERNEL_POINT_TOL {
+        // Along the axis: ψ = 0 and π for every φ — the outer and inner equators.
+        let mut out = vec![Curve3D::Circle(Circle3D::create_by_center(
+            origin,
+            a,
+            major + minor,
+        )?)];
+        if major - minor > KERNEL_POINT_TOL {
+            out.push(Curve3D::Circle(Circle3D::create_by_center(
+                origin,
+                a,
+                major - minor,
+            )?));
+        }
+        return Ok(out);
+    }
+    if av.abs() < KERNEL_POINT_TOL {
+        // Across the axis: ψ = ±π/2 for every φ — the top and bottom circles —
+        // plus the whole tube circles where d ⟂ v.
+        let e = v_perp.normalized();
+        let side = a.cross(e);
+        let mut out = vec![
+            Curve3D::Circle(Circle3D::create_by_center(origin + a * minor, a, major)?),
+            Curve3D::Circle(Circle3D::create_by_center(origin - a * minor, a, major)?),
+        ];
+        for sign in [1.0, -1.0] {
+            out.push(Curve3D::Circle(Circle3D::create_by_center(
+                origin + side * (sign * major),
+                e,
+                minor,
+            )?));
+        }
+        return Ok(out);
+    }
+    // The general view: two closed loops ψ₁(φ) = atan(−(d·v)/(a·v)) and ψ₁ + π.
+    let (e1, e2) = ruled_frame(a);
+    let mut out = Vec::with_capacity(2);
+    for branch in [0.0, std::f64::consts::PI] {
+        let f = |phi: f64| -> Point3 {
+            let d = e1 * phi.cos() + e2 * phi.sin();
+            let psi = (-(d.dot(v)) / av).atan() + branch;
+            origin + d * (major + minor * psi.cos()) + a * (minor * psi.sin())
+        };
+        out.push(Curve3D::Nurbs(hermite_curve(
+            &f,
+            0.0,
+            std::f64::consts::TAU,
+            major + minor,
+        )?));
+    }
+    Ok(out)
+}
+
+/// The silhouette locus of a NURBS surface, traced on a grid: along each of the
+/// v iso-lines the roots of `normal·view` in u are found by bisection, and the
+/// roots chain from one iso-line to the next into curves (a root starts a new
+/// curve where no root of the previous line lies within a grid step). Each chain
+/// of at least two points becomes a degree-1 curve through its points.
+fn surface_silhouette_traced(surface: &Surface, view: Vector3) -> Result<Vec<Curve3D>, BRepError> {
+    use cw_math::Point2;
+    use cw_math::eval::SurfaceEvaluator;
+    const GRID: usize = 64;
+    let ur = surface.u_range();
+    let vr = surface.v_range();
+    if !ur.start.is_finite() || !ur.end.is_finite() || !vr.start.is_finite() || !vr.end.is_finite()
+    {
+        return Ok(Vec::new());
+    }
+    let g = |u: f64, w: f64| -> Option<f64> {
+        surface
+            .normal_at_parameter(Point2::new(u, w))
+            .ok()
+            .map(|n| n.dot(view))
+    };
+    let du = (ur.end - ur.start) / GRID as f64;
+    let mut chains: Vec<Vec<(f64, Point3)>> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    for j in 0..=GRID {
+        let w = vr.start + (vr.end - vr.start) * j as f64 / GRID as f64;
+        let mut roots: Vec<f64> = Vec::new();
+        for i in 0..GRID {
+            let (u0, u1) = (ur.start + du * i as f64, ur.start + du * (i + 1) as f64);
+            let (Some(g0), Some(g1)) = (g(u0, w), g(u1, w)) else {
+                continue;
+            };
+            if g0 == 0.0 {
+                roots.push(u0);
+                continue;
+            }
+            if g0 * g1 < 0.0 {
+                let (mut lo, mut hi, mut glo) = (u0, u1, g0);
+                for _ in 0..60 {
+                    let mid = 0.5 * (lo + hi);
+                    let Some(gm) = g(mid, w) else { break };
+                    if (gm < 0.0) == (glo < 0.0) {
+                        lo = mid;
+                        glo = gm;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                roots.push(0.5 * (lo + hi));
+            }
+        }
+        let mut next_open = Vec::new();
+        for u in roots {
+            let Ok(p) = surface.point_at(Point2::new(u, w)) else {
+                continue;
+            };
+            let near = open
+                .iter()
+                .copied()
+                .filter(|&c| (chains[c].last().expect("non-empty").0 - u).abs() <= du)
+                .min_by(|&c1, &c2| {
+                    let d1 = (chains[c1].last().expect("non-empty").0 - u).abs();
+                    let d2 = (chains[c2].last().expect("non-empty").0 - u).abs();
+                    d1.total_cmp(&d2)
+                });
+            match near {
+                Some(c) if !next_open.contains(&c) => {
+                    chains[c].push((u, p));
+                    next_open.push(c);
+                }
+                _ => {
+                    chains.push(vec![(u, p)]);
+                    next_open.push(chains.len() - 1);
+                }
+            }
+        }
+        open = next_open;
+    }
+    let mut out = Vec::new();
+    for chain in chains {
+        if chain.len() < 2 {
+            continue;
+        }
+        let points: Vec<Point3> = chain.iter().map(|(_, p)| *p).collect();
+        if let Ok(curve) = cw_nurbs::convert::polyline(&points) {
+            out.push(Curve3D::Nurbs(curve));
         }
     }
-    curves
+    Ok(out)
+}
+
+/// A quintic NURBS through the parametric curve `f` over `[t0, t1]`: each piece
+/// matches `f`'s position and first two derivatives (by central differences) at its
+/// ends. `scale` is the curve's size, which sets the piece count for a deviation
+/// within 1e-9 cm.
+fn hermite_curve(
+    f: &dyn Fn(f64) -> Point3,
+    t0: f64,
+    t1: f64,
+    scale: f64,
+) -> Result<cw_nurbs::NurbsCurve<Point3>, BRepError> {
+    let total = t1 - t0;
+    let spans = helix_span_count(total, scale.max(1.0) * 4.0).max(8);
+    let h = 1e-4 * total.abs().max(1.0);
+    let derivs = |t: f64| -> (Point3, Vector3, Vector3) {
+        let p = f(t);
+        let (pm2, pm1, pp1, pp2) = (f(t - 2.0 * h), f(t - h), f(t + h), f(t + 2.0 * h));
+        let d1 = ((pm2 - pp2) + (pp1 - pm1) * 8.0) / (12.0 * h);
+        let d2 = ((pp1 - p) + (pm1 - p)) * 16.0 - ((pp2 - p) + (pm2 - p));
+        (p, d1, d2 / (12.0 * h * h))
+    };
+    let mut points: Vec<Point3> = Vec::with_capacity(5 * spans + 1);
+    let mut knots: Vec<f64> = Vec::with_capacity(5 * spans + 7);
+    knots.extend([t0; 6]);
+    for i in 0..spans {
+        let ta = t0 + total * i as f64 / spans as f64;
+        let tb = if i + 1 == spans {
+            t1
+        } else {
+            t0 + total * (i + 1) as f64 / spans as f64
+        };
+        let dh = tb - ta;
+        let (pa, da, aa) = derivs(ta);
+        let (pb, db, ab) = derivs(tb);
+        let p1 = pa + da * (dh / 5.0);
+        let p2 = p1 + (p1 - pa) + aa * (dh * dh / 20.0);
+        let p4 = pb - db * (dh / 5.0);
+        let p3 = p4 + (p4 - pb) + ab * (dh * dh / 20.0);
+        if i == 0 {
+            points.push(pa);
+        }
+        points.extend([p1, p2, p3, p4, pb]);
+        if i + 1 < spans {
+            knots.extend([tb; 5]);
+        }
+    }
+    knots.extend([t1; 6]);
+    cw_nurbs::NurbsCurve::create_non_rational(&points, 5, &knots, false)
+        .map_err(|_| BRepError::internal("silhouette curve construction failed"))
 }
 
 /// The axial parameter range of a face against the axis through `origin`: the
@@ -4000,16 +4302,17 @@ fn face_axial_range(
     for curve in face_edge_curves(body, face_id) {
         match curve {
             Curve3D::Line(line) => {
-                let Ok((start, end)) = curve_endpoints(&Curve3D::Line(line)) else {
-                    continue;
-                };
-                params.push((start - origin).dot(a));
-                params.push((end - origin).dot(a));
+                params.push((line.start_point() - origin).dot(a));
+                params.push((line.end_point() - origin).dot(a));
             }
             Curve3D::Circle(circle) => params.push((circle.center() - origin).dot(a)),
             Curve3D::Ellipse(ellipse) => params.push((ellipse.center() - origin).dot(a)),
             _ => {}
         }
+    }
+    // A pointed apex bounds the face too (its degenerate edge carries no curve).
+    for v in face_degenerate_vertices(body, face_id) {
+        params.push((v - origin).dot(a));
     }
     if params.is_empty() {
         return None;
@@ -4021,6 +4324,31 @@ fn face_axial_range(
     } else {
         Some((min, max))
     }
+}
+
+/// The vertices of a face's degenerate (pole) edges.
+fn face_degenerate_vertices(body: &BRepBody, face_id: FaceId) -> Vec<Point3> {
+    let mut out = Vec::new();
+    let Some(face) = body.face(face_id) else {
+        return out;
+    };
+    let topo = body.topology();
+    for &loop_id in &face.loops {
+        let Some(loop_rec) = topo.loop_(loop_id) else {
+            continue;
+        };
+        for &coedge_id in &loop_rec.coedges {
+            let Some(edge) = topo.coedge(coedge_id).and_then(|c| topo.edge(c.edge)) else {
+                continue;
+            };
+            if edge.is_degenerate() {
+                if let Some(v) = topo.vertex(edge.start) {
+                    out.push(v.point);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Every edge curve of a face, in loop order and coedge order within a loop.
@@ -4040,6 +4368,9 @@ fn face_edge_curves(body: &BRepBody, face_id: FaceId) -> Vec<Curve3D> {
             let Some(edge) = body.topology().edge(coedge.edge) else {
                 continue;
             };
+            if edge.is_degenerate() {
+                continue;
+            }
             curves.push(edge.curve.clone());
         }
     }
@@ -4090,27 +4421,49 @@ pub fn silhouette_wire_body(curves: Vec<Curve3D>) -> Result<BRepBody, BRepError>
     Ok(finish(topo))
 }
 
+/// The tolerance the outline approximation works to (§8
+/// `createProjectedBodyOutline`), from the caller's `tolerance` and the length of
+/// the body's box diagonal `diagonal` (both in the body's own space). The floor is
+/// the larger of 2e-6 and 1e-5 of the diagonal; a tolerance at or below zero, or
+/// positive but below the floor, selects the default — a thousandth of the
+/// diagonal — and anything else is used as given. Nothing is clamped to the floor.
+pub(crate) fn outline_effective_tolerance(tolerance: f64, diagonal: f64) -> f64 {
+    let floor = 2e-6f64.max(1e-5 * diagonal);
+    let default = diagonal / 1000.0;
+    if !(tolerance > 0.0) || tolerance < floor {
+        default
+    } else {
+        tolerance
+    }
+}
+
 /// The approximate body outline (§8 `createProjectedBodyOutline`): the
-/// non-occluded silhouette curves of the body, projected onto the plane, as the
-/// boundary loops of a planar-face body. The tolerance passes through unchanged
-/// (item 14); this layer performs no occlusion analysis and no tolerance-driven
-/// approximation — a curve it cannot project exactly is replaced by a straight
-/// segment and the approximation flag reports it (§8).
+/// silhouette curves of the body — together with the boundaries of the faces seen
+/// edge-on — projected onto the plane, as the boundary loops of a planar-face body.
+/// The tolerance passes through to the kernel unchanged, which applies
+/// [`outline_effective_tolerance`]. A projected curve that is not exactly a line or
+/// a circle is replaced by straight segments within that tolerance, and the
+/// approximation flag reports the replacement (§8).
 ///
 /// For a body seen through an occurrence, the plane moves into the body's native
 /// space by the inverse of the assembly transform, the outline is computed there,
-/// and the result moves back by the assembly transform (a failed move raises an
-/// error-3 exception in Fusion; the crate's move is [`transform_body`]).
+/// and the result moves back by the assembly transform.
 pub fn projected_body_outline(
     body: &BRepBody,
     plane: &Plane,
     tolerance: f64,
 ) -> Result<(BRepBody, bool), BRepError> {
-    let _ = tolerance;
     let n_world = plane.unit_normal();
     if n_world.is_zero_length() {
         return Err(BRepError::validation("projectionPlane"));
     }
+    let bbox = body.bounding_box();
+    let diagonal = if bbox.is_empty() {
+        0.0
+    } else {
+        (bbox.max - bbox.min).length()
+    };
+    let tol = outline_effective_tolerance(tolerance, diagonal).max(KERNEL_POINT_TOL);
     // The occurrence move-in: the plane into the body's native space.
     let assembly = body.assembly_transform();
     let native_plane = if assembly == Matrix4::IDENTITY {
@@ -4125,13 +4478,14 @@ pub fn projected_body_outline(
     let view = native_plane.unit_normal();
     let mut projected: Vec<(Curve3D, bool)> = Vec::new();
     for face_id in body.faces() {
-        // The outline needs the coincident curves too: on the recorded box they
-        // are the whole outline.
-        let curves = silhouette_curves_inner(body, face_id, view, true)?;
+        // The outline needs the edge-on face boundaries too: on the recorded box
+        // they are the whole outline.
+        let curves = silhouette_curves_inner(body, face_id, view, true, true)?;
         for curve in curves {
-            match project_curve_onto_plane(&curve, &native_plane) {
-                Projected::Curve(c, approximated) => projected.push((c, approximated)),
-                Projected::Dropped => {}
+            if let Projected::Curves(cs, approximated) =
+                project_curve_onto_plane(&curve, &native_plane, tol)
+            {
+                projected.extend(cs.into_iter().map(|c| (c, approximated)));
             }
         }
     }
@@ -4184,56 +4538,72 @@ pub fn projected_body_outline(
     Ok((result, contains_approximation))
 }
 
-/// One projected silhouette curve: exact when it is a line on the plane or a
-/// circle parallel to it; a straight-segment replacement otherwise (§8's
+/// One projected silhouette curve: exact when it is a line or a circle parallel to
+/// the plane; straight segments within the outline tolerance otherwise (§8's
 /// approximation, reported through `containsApproximation`); dropped when it
 /// degenerates to a point under the projection.
 enum Projected {
-    Curve(Curve3D, bool),
+    Curves(Vec<Curve3D>, bool),
     Dropped,
 }
 
-fn project_curve_onto_plane(curve: &Curve3D, plane: &Plane) -> Projected {
+fn project_curve_onto_plane(curve: &Curve3D, plane: &Plane, tol: f64) -> Projected {
+    use cw_math::eval::CurveEvaluator;
     let n = plane.unit_normal();
     let o = plane.origin();
     let project = |p: Point3| p - n * (p - o).dot(n);
-    // The straight-segment replacement of a curve: exact when the curve is a
-    // line (a segment projects to a segment), an approximation otherwise.
-    let chord = |curve: &Curve3D, approx: bool| {
-        let Ok((start, end)) = curve_endpoints(curve) else {
-            return Projected::Dropped;
-        };
-        let (a, b) = (project(start), project(end));
-        if points_equal(a, b) {
-            return Projected::Dropped;
-        }
-        match Line3D::create(a, b) {
-            Ok(line) => Projected::Curve(Curve3D::Line(line), approx),
-            Err(_) => Projected::Dropped,
-        }
-    };
     match curve {
-        Curve3D::Line(_) => {
+        Curve3D::Line(line) => {
             // A segment projects to a segment exactly; only a segment
             // perpendicular to the plane degenerates (dropped).
-            chord(curve, false)
-        }
-        Curve3D::Circle(circle) => {
-            let cn = circle.normal();
-            if (cn.dot(n)).abs() >= 1.0 - VECTOR_EQUALITY_TOL {
-                // Parallel to the projection plane: the circle projects to itself
-                // shifted onto the plane.
-                let center = project(circle.center());
-                match Circle3D::create_by_center(center, cn, circle.radius()) {
-                    Ok(shifted) => Projected::Curve(Curve3D::Circle(shifted), false),
-                    Err(_) => Projected::Dropped,
-                }
-            } else {
-                chord(curve, true)
+            let (a, b) = (project(line.start_point()), project(line.end_point()));
+            match Line3D::create(a, b) {
+                Ok(l) if !points_equal(a, b) => Projected::Curves(vec![Curve3D::Line(l)], false),
+                _ => Projected::Dropped,
             }
         }
-        // Every other curve: the straight-segment replacement, an approximation.
-        _ => chord(curve, true),
+        Curve3D::Circle(circle) if circle.normal().dot(n).abs() >= 1.0 - VECTOR_EQUALITY_TOL => {
+            // Parallel to the projection plane: the circle projects to itself
+            // shifted onto the plane.
+            let center = project(circle.center());
+            match Circle3D::create_by_center(center, circle.normal(), circle.radius()) {
+                Ok(shifted) => Projected::Curves(vec![Curve3D::Circle(shifted)], false),
+                Err(_) => Projected::Dropped,
+            }
+        }
+        _ => {
+            // Straight segments through the projected curve, each span halved
+            // until its midpoint lies within the tolerance of the chord.
+            let range = curve.parameter_range();
+            let at = |t: f64| curve.evaluate(t, 0).ok().map(|d| project(d.point));
+            let mut params: Vec<f64> = (0..=8)
+                .map(|k| range.start + (range.end - range.start) * k as f64 / 8.0)
+                .collect();
+            let mut i = 0;
+            while i + 1 < params.len() {
+                let (t0, t1) = (params[i], params[i + 1]);
+                let mid = 0.5 * (t0 + t1);
+                let (Some(a), Some(b), Some(m)) = (at(t0), at(t1), at(mid)) else {
+                    return Projected::Dropped;
+                };
+                let chord_mid = a + (b - a) * 0.5;
+                if m.distance_to(chord_mid) > tol && (t1 - t0) > 1e-9 * (range.end - range.start) {
+                    params.insert(i + 1, mid);
+                } else {
+                    i += 1;
+                }
+            }
+            let points: Vec<Point3> = params.iter().filter_map(|&t| at(t)).collect();
+            let segments: Vec<Curve3D> = points
+                .windows(2)
+                .filter_map(|w| Line3D::create(w[0], w[1]).ok().map(Curve3D::Line))
+                .collect();
+            if segments.is_empty() {
+                Projected::Dropped
+            } else {
+                Projected::Curves(segments, true)
+            }
+        }
     }
 }
 
