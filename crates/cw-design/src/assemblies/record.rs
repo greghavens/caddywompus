@@ -312,6 +312,83 @@ pub(crate) fn entity_direction(state: &State, r: &RefSpec) -> Option<[f64; 3]> {
     None
 }
 
+/// The motion word of a degree of freedom in its limit parameters' names.
+fn limit_word(motion: &MotionSpec, dof: usize) -> Option<&'static str> {
+    let words: &[&'static str] = match motion {
+        MotionSpec::Rigid => &[],
+        MotionSpec::Revolute { .. } => &["Rotate"],
+        MotionSpec::Slider { .. } => &["Slide"],
+        MotionSpec::Cylindrical { .. } | MotionSpec::PinSlot { .. } => &["Rotate", "Slide"],
+        MotionSpec::Planar { .. } => &["Rotate", "Slide", "Slide"],
+        MotionSpec::Ball { .. } => &["Pitch", "Yaw", "Roll"],
+    };
+    words.get(dof).copied()
+}
+
+/// The role of a limit parameter: the motion word and Minimum, Maximum or Rest.
+fn limit_role(word: &str, which: usize) -> &'static str {
+    const ROLES: [(&str, [&str; 3]); 5] = [
+        ("Rotate", ["RotateMinimum", "RotateMaximum", "RotateRest"]),
+        ("Slide", ["SlideMinimum", "SlideMaximum", "SlideRest"]),
+        ("Pitch", ["PitchMinimum", "PitchMaximum", "PitchRest"]),
+        ("Yaw", ["YawMinimum", "YawMaximum", "YawRest"]),
+        ("Roll", ["RollMinimum", "RollMaximum", "RollRest"]),
+    ];
+    ROLES
+        .iter()
+        .find(|(w, _)| *w == word)
+        .map_or("RotateMinimum", |(_, r)| r[which.min(2)])
+}
+
+/// A number with at most `decimals` decimals and no trailing zeros.
+pub(crate) fn trimmed(v: f64, decimals: usize) -> String {
+    let mut t = format!("{v:.decimals$}");
+    if t.contains('.') {
+        while t.ends_with('0') {
+            t.pop();
+        }
+        if t.ends_with('.') {
+            t.pop();
+        }
+    }
+    if t == "-0" { "0".to_owned() } else { t }
+}
+
+/// The text a real value (internal units) gives an assembly parameter: the design's
+/// length unit with at most seven decimals, or degrees with `angle_decimals` decimals,
+/// trailing zeros hidden.
+pub(crate) fn real_text(
+    state: &State,
+    x: f64,
+    unit: crate::construction::definition::SlotUnit,
+    angle_decimals: usize,
+) -> String {
+    use crate::construction::definition::SlotUnit;
+    match unit {
+        SlotUnit::Angle => format!("{} deg", trimmed(x.to_degrees(), angle_decimals)),
+        SlotUnit::Unitless => trimmed(x, 7),
+        SlotUnit::Length => {
+            let (display, factor) = length_factor(state);
+            format!("{} {display}", trimmed(x / factor, 7))
+        }
+    }
+}
+
+/// The design's display length unit and its size in cm.
+pub(crate) fn length_factor(state: &State) -> (String, f64) {
+    let display = crate::state::role_display_unit("AlongDistance", &state.units.context());
+    let factor = cw_expr::evaluate_expression(
+        &format!("1 {display}"),
+        "cm",
+        &state.units.context(),
+        state.params.table(),
+    )
+    .ok()
+    .filter(|f| *f != 0.0)
+    .unwrap_or(1.0);
+    (display, factor)
+}
+
 impl State {
     /// The live, unsuppressed assembly entries before position `end` (all of them in a
     /// direct design), in timeline order.
@@ -802,10 +879,10 @@ impl State {
         }
         solved.values.iter().all(|(j, v)| {
             self.assemblies.joints.get(j).is_none_or(|r| {
-                r.dofs
-                    .iter()
-                    .zip(v)
-                    .all(|(d, x)| r.locked || d.limits.admits(*x))
+                r.locked
+                    || v.iter().enumerate().all(|(k, x)| {
+                        self.dof_limits(*j, k).is_none_or(|l| l.admits(*x))
+                    })
             })
         })
     }
@@ -885,6 +962,96 @@ impl State {
         Ok(out)
     }
 
+    /// Keeps the limit parameters of one degree of freedom in step with its limits
+    /// (parametric designs): each enabled minimum, maximum and rest value has a model
+    /// parameter named by the motion and the limit ("RotateMinimum", "SlideRest" ...),
+    /// added after the existing ones; a disabled value loses its parameter. A rotation
+    /// with exactly one of minimum and maximum enabled leaves its parameters as they are.
+    fn update_limit_parameters(
+        &mut self,
+        joint: u64,
+        dof: usize,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        use crate::construction::definition::SlotUnit;
+        if self.entry(joint).is_none() {
+            return Ok(());
+        }
+        let Some(j) = self.assemblies.joints.get(&joint) else {
+            return Ok(());
+        };
+        let kinds = j.motion.dofs();
+        let rotation = kinds.get(dof) == Some(&super::motion::DofKind::Rotation);
+        let Some(word) = limit_word(&j.motion, dof) else {
+            return Ok(());
+        };
+        let Some(d) = j.dofs.get(dof).copied() else {
+            return Ok(());
+        };
+        let l = d.limits;
+        if rotation && l.minimum_enabled != l.maximum_enabled {
+            return Ok(());
+        }
+        let unit = if rotation { SlotUnit::Angle } else { SlotUnit::Length };
+        let wanted = [
+            (l.minimum_enabled, l.minimum),
+            (l.maximum_enabled, l.maximum),
+            (l.rest_enabled, l.rest),
+        ];
+        let mut params = d.limit_params;
+        for (k, (on, value)) in wanted.into_iter().enumerate() {
+            match (on, params[k]) {
+                (true, None) => {
+                    let text = real_text(self, value, unit, 1);
+                    params[k] = Some(self.new_model_parameter(joint, limit_role(word, k), &text, unit, events)?);
+                }
+                (true, Some(p)) => {
+                    // A value set through the limits replaces the parameter's text.
+                    if self.params.value(p).is_none_or(|v| (v - value).abs() > 1e-12) {
+                        let text = real_text(self, value, unit, 1);
+                        self.params
+                            .modify(&[(p, crate::journal::ParamEdit::Expression(text))])
+                            .map_err(|e| crate::params::request_error(&e))?;
+                    }
+                }
+                (false, Some(p)) => {
+                    self.drop_model_parameter(p);
+                    params[k] = None;
+                }
+                (false, None) => {}
+            }
+        }
+        if let Some(d) = self.assemblies.joints.get_mut(&joint).and_then(|j| j.dofs.get_mut(dof)) {
+            d.limit_params = params;
+        }
+        self.write_through();
+        Ok(())
+    }
+
+    /// Deletes a model parameter with its registry slot.
+    fn drop_model_parameter(&mut self, p: u64) {
+        let registry = match self.params.record(p).map(|r| &r.owner) {
+            Some(crate::params::ParamOwner::Model { registry, .. }) => *registry,
+            _ => None,
+        };
+        if self.params.delete(p).is_ok()
+            && let Some(pid) = registry
+        {
+            self.component.remove_param(pid);
+        }
+    }
+
+    /// The limits of a degree of freedom with the values of its limit parameters.
+    pub(crate) fn dof_limits(&self, joint: u64, dof: usize) -> Option<Limits> {
+        let d = self.assemblies.joints.get(&joint)?.dofs.get(dof)?;
+        let mut l = d.limits;
+        let read = |p: Option<u64>, fallback: f64| p.and_then(|p| self.params.value(p)).unwrap_or(fallback);
+        l.minimum = read(d.limit_params[0], l.minimum);
+        l.maximum = read(d.limit_params[1], l.maximum);
+        l.rest = read(d.limit_params[2], l.rest);
+        Some(l)
+    }
+
     pub(crate) fn apply_assembly_op(
         &mut self,
         op: &AssemblyOp,
@@ -935,6 +1102,14 @@ impl State {
             }
             AssemblyOp::AddJoint(a) => self.apply_add_joint(a, events)?,
             AssemblyOp::RedefineJoint(r) => {
+                let j = self.assemblies.joints.get(&r.index).ok_or_else(missing)?;
+                if j.motion.dofs() != r.motion.dofs() {
+                    // The limits start afresh, so their parameters go.
+                    let old: Vec<u64> = j.dofs.iter().flat_map(|d| d.limit_params).flatten().collect();
+                    for p in old {
+                        self.drop_model_parameter(p);
+                    }
+                }
                 let j = self.assemblies.joints.get_mut(&r.index).ok_or_else(missing)?;
                 let kinds_changed = j.motion.dofs() != r.motion.dofs();
                 j.one.clone_from(&r.one);
@@ -971,6 +1146,7 @@ impl State {
                 let j = self.assemblies.joints.get_mut(index).ok_or_else(missing)?;
                 let d = j.dofs.get_mut(*dof).ok_or_else(missing)?;
                 d.limits = *limits;
+                self.update_limit_parameters(*index, *dof, events)?;
             }
             AssemblyOp::Drive(index, dof, value) => {
                 self.apply_drive(*index, *dof, *value);
