@@ -175,7 +175,7 @@ impl<'a> BRepCells<'a> {
         }
     }
 
-    /// `item(index)` (§15.3, `BRepCells::item_raw`): an index ≥ `count` fails
+    /// `item(index)` (§15.3): an index ≥ `count` fails
     /// with code 3 (null plus last error); a missing source object or a null
     /// result is an internal failure (code 2). The source cannot be missing
     /// here — the wrapper borrows it — so the null-result path is the failed
