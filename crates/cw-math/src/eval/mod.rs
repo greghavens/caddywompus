@@ -91,7 +91,7 @@ impl fmt::Display for EvalError {
                     "output length {actual} does not match input length {expected}"
                 )
             }
-            EvalError::InvalidTolerance => f.write_str("invalid argument tolerance"),
+            EvalError::InvalidTolerance => f.write_str("invalid argument 'tolerance'"),
             EvalError::Degenerate => f.write_str("degenerate geometry at the requested parameter"),
             EvalError::Unbounded => f.write_str("the parameter range is unbounded"),
             EvalError::NoSolution => f.write_str("no solution found"),
@@ -242,7 +242,7 @@ mod tests {
         );
         assert_eq!(
             EvalError::InvalidTolerance.to_string(),
-            "invalid argument tolerance"
+            "invalid argument 'tolerance'"
         );
     }
 }

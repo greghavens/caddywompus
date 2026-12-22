@@ -7,8 +7,9 @@ use std::fmt;
 /// The variants mirror the failure classes Fusion reports for its transient geometry, so an API
 /// layer can map them to Fusion's error codes and messages:
 ///
-/// - [`MathError::InvalidArgument`] corresponds to Fusion's argument-validation failure
-///   ("invalid argument `<name>`", reported with Fusion's generic error code).
+/// - [`MathError::InvalidArgument`] corresponds to Fusion's argument-validation failure — a
+///   message naming the offending argument, reported with Fusion's generic error code (the
+///   reference message template lives in the review registry).
 /// - [`MathError::ZeroLengthParallelTest`] and [`MathError::ZeroLengthPerpendicularTest`]
 ///   correspond to the class-specific failure Fusion reports when a zero-length vector is
 ///   tested for parallelism or perpendicularity.
@@ -37,7 +38,7 @@ pub enum MathError {
 impl fmt::Display for MathError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            MathError::InvalidArgument(name) => write!(f, "invalid argument {name}"),
+            MathError::InvalidArgument(name) => write!(f, "invalid argument '{name}'"),
             MathError::ZeroLengthParallelTest => {
                 f.write_str("zero-length vectors cannot be tested for parallelism")
             }
@@ -62,7 +63,7 @@ mod tests {
     fn messages() {
         assert_eq!(
             MathError::InvalidArgument("from").to_string(),
-            "invalid argument from"
+            "invalid argument 'from'"
         );
         assert_eq!(
             MathError::IndexOutOfRange { row: 4, column: 0 }.to_string(),
