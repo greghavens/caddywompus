@@ -1272,6 +1272,32 @@ impl CamDocument {
         name: &str,
         expression: &str,
     ) -> CamResult<()> {
+        self.edit_parameter(id, name, |p, ctx| p.set_expression(name, expression, ctx))
+    }
+
+    /// Sets a typed parameter value of an object (`ParameterValue.value`): written back as an
+    /// expression in the value type's base unit, with the checks and invalidation of
+    /// [`CamDocument::set_parameter_expression`].
+    ///
+    /// # Errors
+    /// The parameter setter's code 3 checks, and code 3 for a value of the wrong kind.
+    pub fn set_parameter_value(
+        &mut self,
+        id: ObjectId,
+        name: &str,
+        value: crate::params::ParameterValue,
+    ) -> CamResult<()> {
+        self.edit_parameter(id, name, |p, ctx| p.set_value(name, value, ctx))
+    }
+
+    /// Runs one parameter edit with the owner's protection and parent tables; the toolpath is
+    /// invalidated when the edit succeeded or stored a new expression.
+    fn edit_parameter(
+        &mut self,
+        id: ObjectId,
+        name: &str,
+        edit: impl FnOnce(&mut CamParameters, EditContext<'_>) -> CamResult<()>,
+    ) -> CamResult<()> {
         let protected = self.is_effectively_protected(id);
         let parents = self.parent_tables(id);
         let parent_refs: Vec<&crate::expr::table::Table> = parents.iter().collect();
@@ -1279,19 +1305,22 @@ impl CamDocument {
             .objects
             .get_mut(&id)
             .ok_or_else(|| bad("unknown object"))?;
-        let r = o.parameters.set_expression(
-            name,
-            expression,
+        let before = o
+            .parameters
+            .item_by_name(name)
+            .map(|p| p.expression().to_string());
+        let r = edit(
+            &mut o.parameters,
             EditContext {
                 owner_protected: protected,
                 parents: &parent_refs,
             },
         );
-        if r.is_ok()
-            || o.parameters
-                .item_by_name(name)
-                .is_some_and(|p| p.expression() == expression)
-        {
+        let after = o
+            .parameters
+            .item_by_name(name)
+            .map(|p| p.expression().to_string());
+        if r.is_ok() || before != after {
             o.valid = false;
         }
         r
@@ -2513,6 +2542,47 @@ mod tests {
         assert_eq!(
             doc.machining_time(&[], 1.0, 1.0, 1.0).unwrap_err().code,
             ErrorCode::BadApiCall
+        );
+    }
+
+    #[test]
+    fn typed_values_through_the_document() {
+        use crate::params::ParameterValue;
+        let (mut doc, model, s) = doc_with_box();
+        let f = op(&mut doc, s, "face", &model);
+        doc.generate_toolpath(&[f], &model).unwrap();
+        doc.set_parameter_value(
+            f,
+            "stepover",
+            ParameterValue::Float {
+                value: 0.35,
+                value_type: Fv::LengthValueType,
+            },
+        )
+        .unwrap();
+        let p = &doc.object(f).unwrap().parameters;
+        assert_eq!(p.item_by_name("stepover").unwrap().expression(), "3.5 mm");
+        assert!((p.float("stepover", &[]).unwrap() - 0.35).abs() < 1e-12);
+        assert!(!doc.is_toolpath_valid(f));
+        assert_eq!(
+            doc.set_parameter_value(f, "stepover", ParameterValue::Boolean(true))
+                .unwrap_err()
+                .code,
+            ErrorCode::BadApiCall
+        );
+        doc.set_protected(f, true).unwrap();
+        let e = doc
+            .set_parameter_value(f, "stepover", ParameterValue::Integer(1))
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::BadApiCall);
+        assert_eq!(
+            doc.object(f)
+                .unwrap()
+                .parameters
+                .item_by_name("stepover")
+                .unwrap()
+                .expression(),
+            "3.5 mm"
         );
     }
 
