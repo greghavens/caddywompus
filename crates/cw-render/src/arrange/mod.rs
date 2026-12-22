@@ -55,6 +55,9 @@ pub trait ArrangeHost: AssemblyView {
     fn plane_frame(&self, entity: &EntityRef) -> Option<Matrix4>;
     /// Whether the entity is a sketch profile.
     fn is_profile(&self, entity: &EntityRef) -> bool;
+    /// The number of profiles of the sketch that owns a profile (0 when it does not
+    /// resolve).
+    fn sketch_profile_count(&self, profile: &EntityRef) -> usize;
     /// Whether the entity is a live planar B-Rep face.
     fn is_planar_face(&self, entity: &EntityRef) -> bool;
     /// Whether the entity is a live B-Rep face of any shape.
