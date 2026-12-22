@@ -39,7 +39,11 @@ impl EditPlan {
 
     /// The entity `id` as the plan leaves it: the planned replacement, or the sketch's
     /// current entity.
-    pub(crate) fn current<'a>(&'a self, sketch: &'a Sketch, id: EntityId) -> Option<&'a SketchEntity> {
+    pub(crate) fn current<'a>(
+        &'a self,
+        sketch: &'a Sketch,
+        id: EntityId,
+    ) -> Option<&'a SketchEntity> {
         self.entities.get(&id).or_else(|| sketch.entity_by_id(id))
     }
 
