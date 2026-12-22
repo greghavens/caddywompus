@@ -4009,3 +4009,94 @@ fn patch_add_without_boundary_curve() {
     let id = add_patch(&mut comp, &input);
     assert!(id.is_ok());
 }
+
+/// CF-142: §6.1 states that a single-curve input with a chaining option
+/// gathers connected/tangent neighbours (searching only inside the same
+/// sketch or among open edges of the same open body). The model stores the
+/// input entities alone. The externally constructible edge case: option 2
+/// on a BRep edge returns the edge alone. (The sketch-curve rule — options
+/// 1/2 store the curve alone — is covered by the module test
+/// `create_sketch_curve_options`.)
+#[test]
+#[ignore = "needs differential confirmation"]
+fn path_chained_neighbour_results() {
+    use cw_features::{ChainedCurveOptions, ChainedCurveSource, PathEntity, create_path};
+    use cw_topology::EdgeId;
+
+    // The original gathers tangent-connected edges; the model returns the
+    // input edge alone.
+    let path = create_path(
+        ChainedCurveSource::BRepEdge(EdgeId::new(3)),
+        ChainedCurveOptions::TangentChainedCurves,
+    )
+    .unwrap();
+    assert_eq!(path.entities(), &[PathEntity::BRepEdge(EdgeId::new(3))]);
+}
+
+/// CF-143: §6.1 states that a BRep edge whose curve is closed ignores the
+/// option (the edge alone is used, never a failure); option 1 otherwise
+/// fails with code 3. The model assumes non-closed and fails option 1 with
+/// code 3 unconditionally.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn path_closed_edge_option_one() {
+    use cw_features::error::FeatureErrorCode;
+    use cw_features::{ChainedCurveOptions, ChainedCurveSource, create_path};
+    use cw_topology::EdgeId;
+
+    let err = create_path(
+        ChainedCurveSource::BRepEdge(EdgeId::new(0)),
+        ChainedCurveOptions::ConnectedChainedCurves,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        cw_features::error::FeatureError::InvalidArgument("chainOptions")
+    ));
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    // The original's closed-curve exception is unobservable here (the model
+    // layer carries no curve geometry).
+}
+
+/// CF-144: §6.1 states that options 3/4 require the edge to be a free
+/// (boundary) edge of an open BRepBody, otherwise code 3. The model accepts
+/// any edge and stores it alone (the gathering is a BRep property).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn path_free_edge_precondition() {
+    use cw_features::{ChainedCurveOptions, ChainedCurveSource, PathEntity, create_path};
+    use cw_topology::EdgeId;
+
+    // The original would reject a non-free edge with code 3; the model
+    // accepts it for both options.
+    for options in [
+        ChainedCurveOptions::OpenEdgesChainedCurves,
+        ChainedCurveOptions::TangentAndOpenEdgesChainedCurves,
+    ] {
+        let path = create_path(ChainedCurveSource::BRepEdge(EdgeId::new(1)), options).unwrap();
+        assert_eq!(path.entities(), &[PathEntity::BRepEdge(EdgeId::new(1))]);
+    }
+}
+
+/// CF-145: §6.1 states that an ObjectCollection input uses exactly the given
+/// curves, which must meet end to end. The end-to-end requirement is a kernel
+/// property: the model accepts any collection unchanged.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn path_collection_end_to_end() {
+    use cw_features::{ChainedCurveOptions, ChainedCurveSource, PathEntity, create_path};
+    use cw_topology::EdgeId;
+
+    // Two edges that the original would reject unless they meet end to end;
+    // the model stores them verbatim.
+    let entities = vec![
+        PathEntity::BRepEdge(EdgeId::new(0)),
+        PathEntity::BRepEdge(EdgeId::new(1)),
+    ];
+    let path = create_path(
+        ChainedCurveSource::Collection(entities.clone()),
+        ChainedCurveOptions::NoChainedCurves,
+    )
+    .unwrap();
+    assert_eq!(path.entities(), entities.as_slice());
+}

@@ -1398,3 +1398,39 @@ the value; nothing else is checked).
 **Needs:** differential confirmation of `add` on a boundary-less patch
 input.
 **Pin:** `patch_add_without_boundary_curve`.
+
+### CF-142 — Path chained-neighbour search results
+§6.1 states that single-curve inputs with `connectedChainedCurves`/
+`tangentChainedCurves` (sketch curves, via `Sketch::findConnectedCurvesImp`)
+and `tangentChainedCurves` (BRep edges) gather connected/tangent neighbour
+entities, searching only inside the same sketch or among open edges of the
+same open body. The neighbour search is a BRep property the model layer
+cannot read: the model stores the input entities alone.
+**Needs:** differential confirmation of the gathered chain for each option
+and input kind.
+**Pin:** `path_chained_neighbour_results`.
+
+### CF-143 — Path BRepEdge option-1 closed-edge exception
+§6.1 states that for a BRep edge whose curve is closed, the option is
+ignored and the edge alone is used (a closed edge never fails on the
+option); option 1 (`connectedChainedCurves`) otherwise fails with code 3
+for a non-closed edge. The model assumes the edge is non-closed and fails
+option 1 with code 3 unconditionally.
+**Needs:** differential confirmation with a closed-edge curve and option 1.
+**Pin:** `path_closed_edge_option_one`.
+
+### CF-144 — Path BRepEdge option-3/4 free-edge precondition
+§6.1 states that `openEdgesChainedCurves`/`tangentAndOpenEdgesChainedCurves`
+require the edge to be a free (boundary) edge of an open BRepBody, otherwise
+code 3. The free-edge/body preconditions are BRep properties the model
+cannot read: the model accepts any edge.
+**Needs:** differential confirmation with a non-free edge and options 3/4.
+**Pin:** `path_free_edge_precondition`.
+
+### CF-145 — Path collection end-to-end rule
+§6.1 states that an ObjectCollection input uses exactly the given curves,
+which must meet end to end. The end-to-end requirement is a kernel
+property: the model accepts any collection unchanged.
+**Needs:** differential confirmation with a collection whose entities do not
+meet end to end.
+**Pin:** `path_collection_end_to_end`.

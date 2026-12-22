@@ -67,6 +67,7 @@ pub mod offset;
 pub mod parameter;
 pub mod patch;
 pub mod path_pattern;
+pub mod paths;
 pub mod pattern_elements;
 pub mod pipe;
 pub mod primitives;
@@ -163,6 +164,10 @@ pub use patch::{
 pub use path_pattern::{
     DEFAULT_START_POINT, PathPatternEntity, PathPatternFeature, PathPatternFeatureInput,
     PathPatternFeatures, PathPatternState, PatternDistanceType, add_path_pattern,
+};
+pub use paths::{
+    ChainedCurveOptions, ChainedCurveSource, add_curves, add_curves_raw, create_path,
+    create_path_raw,
 };
 pub use pattern_elements::{PatternElement, PatternElements};
 pub use pipe::{

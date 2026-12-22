@@ -248,6 +248,27 @@ impl Path {
         &self.entities
     }
 
+    /// `item(index)` (§6.1): the entity in connection order; an out-of-range
+    /// index gives `None` without an error (§6.1: `item` returns null).
+    #[must_use]
+    pub fn item(&self, index: usize) -> Option<PathEntity> {
+        self.entities.get(index).copied()
+    }
+
+    /// `count` (§6.1): the number of entities (the API-named alias of
+    /// [`Path::len`]).
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.entities.len()
+    }
+
+    /// Appends entities in chain order (§6.1 `addCurves` backs this; the
+    /// closure flag is untouched — the original recomputes it from the
+    /// geometry).
+    pub fn append_entities(&mut self, entities: Vec<PathEntity>) {
+        self.entities.extend(entities);
+    }
+
     /// The number of entities.
     #[must_use]
     pub fn len(&self) -> usize {
