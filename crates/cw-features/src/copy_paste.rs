@@ -35,19 +35,19 @@
 //!   (§6.3: null for a direct feature). §24.7 agrees: its row lists
 //!   `CutPasteBody.sourceBody when the feature is not rolled back` and no
 //!   CopyPasteBody failure beyond the general index-out-of-range rule. §19's
-//!   [RB] mark on `sourceBody` is a doc artifact; §1.6/§24.7 (throw-site
+//!   [RB] mark on `sourceBody` is a doc artifact; §1.6/§24.7 (failure-site
 //!   settled) take precedence (CF-163 pins the asymmetry).
 //! - §24.7 failure rows: `CopyPasteBodies`, `CutPasteBodies` and
 //!   `CutPasteBody` → index out of range (the §1.2 general rule, modelled by
 //!   `item`); `CutPasteBody.sourceBody` when the feature is not rolled back
 //!   (the gate above). No class-specific `add` failure is documented.
 //! - No role parameters: §24.6 lists no roles for either family; the
-//!   modeling classes are `DcPasteBodies` + `DcPasteInstance` (§24.2,
+//!   modeling classes are the paste-bodies record and the paste instance (§24.2,
 //!   compute "none"). The family allocates no parameters at `add`.
 //! - Name keys (§23.3): `FeatureCopyPasteBodies` and `FeatureCutPasteBodies`
-//!   are **settled** (U-NM1: the `DcPasteBodies` constructor reads
+//!   are **settled** (U-NM1: the paste-bodies record reads
 //!   `FeatureCopyPasteBodies`). The alternate keys `FeatureCopyPaste` /
-//!   `FeatureCutPaste` belong to `DcPasteInstance` / the cut instance, which
+//!   `FeatureCutPaste` belong to the paste instance / the cut instance, which
 //!   this crate does not model separately — which of the two modeling
 //!   classes names the API feature's timeline name is UNCERTAIN (CF-159);
 //!   the crate uses the settled `*Bodies` keys.
