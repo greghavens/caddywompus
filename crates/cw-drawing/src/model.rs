@@ -59,8 +59,6 @@ pub struct ModelComponent {
     pub quantity: u32,
     /// The nesting level of the component (1 = first level under the root).
     pub level: u32,
-    /// Whether the design classifies the component as a fastener by its geometry.
-    pub is_fastener: bool,
     /// Whether the component is visible.
     pub visible: bool,
 }
