@@ -295,7 +295,11 @@ impl<P: ControlPoint> NurbsCurve<P> {
             }
             let x = (prm[seg + 1] - prm[seg]) * frac + prm[seg];
             let mut lo = if seg >= 1 { prm[seg - 1] } else { prm[seg] };
-            let mut hi = if seg + 2 < n { prm[seg + 2] } else { prm[seg + 1] };
+            let mut hi = if seg + 2 < n {
+                prm[seg + 2]
+            } else {
+                prm[seg + 1]
+            };
             if hi < lo {
                 std::mem::swap(&mut lo, &mut hi);
             }
