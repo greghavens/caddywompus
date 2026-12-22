@@ -375,3 +375,19 @@ fn a_rotation_with_one_limit_end_has_no_limit_parameters() {
     assert_eq!(roles, ["RotateMinimum", "RotateMaximum", "RotateRest"]);
     assert_eq!(limit_roles(&d)[0].1, "-28.6 deg");
 }
+
+#[test]
+fn a_joint_is_visible_only_with_its_bulb_and_its_components_joints_folder_on() {
+    let mut d = Design::new_parametric();
+    let (_, _, j) = joined(&mut d, None);
+    assert!(d.joint_is_visible(&j).unwrap());
+    let r = root(&d);
+    d.set_component_folder_light_bulb(r, cw_design::types::ComponentFolder::Joints, false)
+        .unwrap();
+    assert!(!d.joint_is_visible(&j).unwrap());
+    assert!(d.joint_light_bulb(&j).unwrap());
+    d.set_component_folder_light_bulb(r, cw_design::types::ComponentFolder::Joints, true)
+        .unwrap();
+    d.set_joint_light_bulb(&j, false).unwrap();
+    assert!(!d.joint_is_visible(&j).unwrap());
+}
