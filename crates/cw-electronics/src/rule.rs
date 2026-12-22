@@ -226,6 +226,20 @@ impl Rule {
         }
     }
 
+    /// Whether every term of the scopes the rule uses names something the design
+    /// has: the first scope, and for a two-object rule the net-class scope and the
+    /// second scope.
+    #[must_use]
+    pub fn is_valid(&self, ctx: &ScopeContext) -> bool {
+        let ok = |s: &Option<Vec<Term>>| {
+            s.as_ref()
+                .is_none_or(|t| t.iter().all(|t| crate::scope::term_counts(t, ctx)))
+        };
+        (self.unary || ok(&self.class_scope))
+            && ok(&self.scope1)
+            && (self.unary || ok(&self.scope2))
+    }
+
     fn class_ok(&self, obj: &ScopeObject, ctx: &ScopeContext) -> bool {
         match &self.class_scope {
             Some(s) if !self.unary => scope_holds(s, obj, ctx),
@@ -401,6 +415,16 @@ impl RuleSet {
             }
         }
         ok
+    }
+
+    /// Disables every rule that is no longer valid ([`Rule::is_valid`]); a rule is
+    /// never enabled again here.
+    pub fn update_validity(&mut self, ctx: &ScopeContext) {
+        for r in self.lists.values_mut().flatten() {
+            if !r.is_valid(ctx) {
+                r.options &= !1;
+            }
+        }
     }
 
     /// Runs a delete-rule command for a kind and target.
@@ -598,5 +622,25 @@ mod tests {
         );
         assert_eq!(set.delete_kind(RuleKind(0)), DeleteResult::NothingMatched);
         assert!(set.delete_all());
+    }
+
+    #[test]
+    fn rules_naming_missing_things_are_disabled() {
+        let ctx = ScopeContext {
+            classes: vec![0, 1],
+            has_document: true,
+            ..ScopeContext::default()
+        };
+        let mut set = RuleSet::default();
+        let mut a = named(0, "a", 0, None);
+        a.scope2 = parse_scope("class=7");
+        let mut b = named(6, "b", 0, None);
+        b.scope2 = parse_scope("class=7");
+        set.push(a);
+        set.push(b);
+        set.update_validity(&ctx);
+        assert_eq!(set.rules(RuleKind(0))[0].options & 1, 0);
+        // A one-object rule ignores its second scope.
+        assert_eq!(set.rules(RuleKind(6))[0].options & 1, 1);
     }
 }
