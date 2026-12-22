@@ -213,7 +213,9 @@ impl StoredDefinition {
     #[must_use]
     pub const fn sides(&self) -> (&RefSpec, &RefSpec) {
         match self {
-            Self::Align { one, two } | Self::Angle { one, two, .. } | Self::Tangent { one, two, .. } => (one, two),
+            Self::Align { one, two }
+            | Self::Angle { one, two, .. }
+            | Self::Tangent { one, two, .. } => (one, two),
             Self::Centered { one, two } => (one.first(), two.first()),
         }
     }
