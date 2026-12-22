@@ -280,7 +280,8 @@ fn members_are_written_breadth_first_in_creation_order() {
     b.add_file("Manifest.dat", b"top").unwrap();
     b.add_file("Z[Active]/Manifest.dat", b"m").unwrap();
     b.add_file("Z[Active]/Previews/small.png", b"png").unwrap();
-    b.add_file("Z[Active]/Design1/Deep/Deeper/x.dat", b"x").unwrap();
+    b.add_file("Z[Active]/Design1/Deep/Deeper/x.dat", b"x")
+        .unwrap();
     b.add_file("A/Manifest.dat", b"m").unwrap();
     b.add_file("A/Breps.BlobParts/b.smb", b"brep").unwrap();
     b.add_file("Properties.dat", b"props").unwrap();
@@ -332,8 +333,7 @@ fn deflate_parameters() {
     let data = b"Fusion design archive member, repeated. ".repeat(40);
     let mut ours = Vec::new();
     Deflater::new().compress_into(&data, &mut ours).unwrap();
-    let mut reference =
-        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(6));
+    let mut reference = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(6));
     reference.write_all(&data).unwrap();
     assert_eq!(ours, reference.finish().unwrap());
     // And the member written with them carries flags 0.
@@ -414,18 +414,29 @@ fn names_outside_ascii() {
         let name_len = usize::from(u16::from_le_bytes([bytes[at + 26], bytes[at + 27]]));
         let extra_len = usize::from(u16::from_le_bytes([bytes[at + 28], bytes[at + 29]]));
         assert_eq!(&bytes[at + 30..at + 30 + name_len], name.as_bytes());
-        assert_eq!(&bytes[at + 30 + name_len..at + 30 + name_len + extra_len], &expected[..]);
+        assert_eq!(
+            &bytes[at + 30 + name_len..at + 30 + name_len + extra_len],
+            &expected[..]
+        );
         if !e.is_dir() {
             assert_eq!(&*archive.read(e).unwrap(), b"m");
         }
     }
-    assert_eq!(archive.by_name("Bücher[Active]/").unwrap().extra().len(), 9 + "Bücher[Active]/".len());
+    assert_eq!(
+        archive.by_name("Bücher[Active]/").unwrap().extra().len(),
+        9 + "Bücher[Active]/".len()
+    );
 
     // Backslashes are written as slashes.
     let mut w = ZipWriter::new(Vec::new(), options());
     w.add_file("A\\b.dat", b"data").unwrap();
     let bytes = w.finish().unwrap();
-    assert!(ZipArchive::new(&bytes).unwrap().by_name("A/b.dat").is_some());
+    assert!(
+        ZipArchive::new(&bytes)
+            .unwrap()
+            .by_name("A/b.dat")
+            .is_some()
+    );
 
     // Reading: an entry from an MS-DOS host (host byte 0) without the flag and the field
     // decodes in the OEM code page; from a Unix host as UTF-8.
@@ -436,7 +447,10 @@ fn names_outside_ascii() {
     let cd = u32::from_le_bytes(bytes[n - 6..n - 2].try_into().unwrap()) as usize;
     bytes[30] = 0x81;
     bytes[cd + 46] = 0x81;
-    assert_eq!(ZipArchive::new(&bytes).unwrap().entries()[0].decoded_name(), "\u{fffd}");
+    assert_eq!(
+        ZipArchive::new(&bytes).unwrap().entries()[0].decoded_name(),
+        "\u{fffd}"
+    );
     bytes[cd + 5] = 0;
     let archive = ZipArchive::new(&bytes).unwrap();
     assert_eq!(archive.entries()[0].decoded_name(), "ü");
@@ -532,7 +546,12 @@ fn the_writer_emits_one_frame_per_member() {
     );
     assert_eq!(frame[4], 0x04, "checksum, no content size, no dictionary");
     assert_eq!(frame[5], (21 - 10) << 3, "a 2 MiB window");
-    let bytes = one_member(&frame, Method::Zstd, crc32fast::hash(&plain), plain.len() as u64);
+    let bytes = one_member(
+        &frame,
+        Method::Zstd,
+        crc32fast::hash(&plain),
+        plain.len() as u64,
+    );
     assert_reads(&bytes, &plain);
 }
 
@@ -547,7 +566,12 @@ fn only_the_first_zstd_frame_is_read() {
     assert_rejected(&one_member(&member, Method::Zstd, crc, 6));
     // A leading skippable frame ends the read with nothing produced.
     let member = [skippable_frame(b"skip"), one.clone()].concat();
-    assert_rejected(&one_member(&member, Method::Zstd, crc32fast::hash(b"one"), 3));
+    assert_rejected(&one_member(
+        &member,
+        Method::Zstd,
+        crc32fast::hash(b"one"),
+        3,
+    ));
 
     // A complete frame followed by a skippable frame, or by bytes that are no frame at all,
     // is accepted: what follows the first frame is never looked at.
@@ -568,10 +592,7 @@ fn only_the_first_zstd_frame_is_read() {
         b"one",
     );
     // An empty member holding only a skippable frame produces its zero bytes.
-    assert_reads(
-        &one_member(&skippable_frame(b"x"), Method::Zstd, 0, 0),
-        b"",
-    );
+    assert_reads(&one_member(&skippable_frame(b"x"), Method::Zstd, 0, 0), b"");
 }
 
 /// An archive with one member `d` whose local header records `local` (CRC-32, compressed size,
@@ -642,9 +663,23 @@ fn data_descriptors_are_required_and_checked() {
     // With bit 3 the local CRC-32 and sizes are not compared; the descriptor, with or without
     // its signature, must repeat the central directory's.
     for signature in [true, false] {
-        let bytes = described(data, 0, bit3, (0, 0, 0), fields, &descriptor(fields, signature));
+        let bytes = described(
+            data,
+            0,
+            bit3,
+            (0, 0, 0),
+            fields,
+            &descriptor(fields, signature),
+        );
         assert_reads(&bytes, data);
-        let bytes = described(data, 0, bit3, (7, 9, 9), fields, &descriptor(fields, signature));
+        let bytes = described(
+            data,
+            0,
+            bit3,
+            (7, 9, 9),
+            fields,
+            &descriptor(fields, signature),
+        );
         assert_reads(&bytes, data);
     }
     // A missing descriptor: the reader reads the central directory instead, and rejects it.
@@ -655,16 +690,47 @@ fn data_descriptors_are_required_and_checked() {
         (fields.0, fields.1 + 1, fields.2),
         (fields.0, fields.1, fields.2 + 1),
     ] {
-        assert_rejected(&described(data, 0, bit3, (0, 0, 0), fields, &descriptor(wrong, true)));
+        assert_rejected(&described(
+            data,
+            0,
+            bit3,
+            (0, 0, 0),
+            fields,
+            &descriptor(wrong, true),
+        ));
     }
 
     // Without bit 3 the local header carries the fields: its CRC-32 and size must match, its
     // compressed size may be 0.
     assert_reads(&described(data, 0, 0, fields, fields, &[]), data);
-    assert_reads(&described(data, 0, 0, (fields.0, 0, fields.2), fields, &[]), data);
-    assert_rejected(&described(data, 0, 0, (fields.0 ^ 1, fields.1, fields.2), fields, &[]));
-    assert_rejected(&described(data, 0, 0, (fields.0, fields.1, fields.2 + 1), fields, &[]));
-    assert_rejected(&described(data, 0, 0, (fields.0, fields.1 + 1, fields.2), fields, &[]));
+    assert_reads(
+        &described(data, 0, 0, (fields.0, 0, fields.2), fields, &[]),
+        data,
+    );
+    assert_rejected(&described(
+        data,
+        0,
+        0,
+        (fields.0 ^ 1, fields.1, fields.2),
+        fields,
+        &[],
+    ));
+    assert_rejected(&described(
+        data,
+        0,
+        0,
+        (fields.0, fields.1, fields.2 + 1),
+        fields,
+        &[],
+    ));
+    assert_rejected(&described(
+        data,
+        0,
+        0,
+        (fields.0, fields.1 + 1, fields.2),
+        fields,
+        &[],
+    ));
     // The low four flag bits must agree between the headers.
     let mut bytes = described(data, 0, 0, fields, fields, &[]);
     bytes[6] = 0x02;
@@ -684,12 +750,26 @@ fn a_zstd_descriptor_is_read_where_the_reader_stands() {
     let small = [frame.clone(), b"tail".to_vec()].concat();
     let fields = (crc, small.len() as u32, size);
     assert_reads(
-        &described(&small, 93, bit3, (0, 0, 0), fields, &descriptor(fields, true)),
+        &described(
+            &small,
+            93,
+            bit3,
+            (0, 0, 0),
+            fields,
+            &descriptor(fields, true),
+        ),
         &plain,
     );
     let large = [frame, noise(200 * 1024)].concat();
     let fields = (crc, large.len() as u32, size);
-    assert_rejected(&described(&large, 93, bit3, (0, 0, 0), fields, &descriptor(fields, true)));
+    assert_rejected(&described(
+        &large,
+        93,
+        bit3,
+        (0, 0, 0),
+        fields,
+        &descriptor(fields, true),
+    ));
     // Without bit 3 nothing is read after the frame, and the member is accepted.
     assert_reads(&described(&large, 93, 0, fields, fields, &[]), &plain);
 }
@@ -739,7 +819,12 @@ fn zstd_window_limit() {
     let plain = vec![b'y'; 1000];
     let frame = frame_of(&plain);
     let member = |frame: &[u8], plain: &[u8]| {
-        one_member(frame, Method::Zstd, crc32fast::hash(plain), plain.len() as u64)
+        one_member(
+            frame,
+            Method::Zstd,
+            crc32fast::hash(plain),
+            plain.len() as u64,
+        )
     };
     let log27 = (27 - 10) << 3;
     let log28 = (28 - 10) << 3;
@@ -750,10 +835,16 @@ fn zstd_window_limit() {
     // A frame declaring a content size that fits the 64 KiB output buffer is decoded in a
     // single pass without a window, so its declared window is never checked — on every path,
     // whatever buffer the caller reads into.
-    assert_reads(&member(&with_window(&frame, log28, Some(1000)), &plain), &plain);
+    assert_reads(
+        &member(&with_window(&frame, log28, Some(1000)), &plain),
+        &plain,
+    );
     // Above 64 KiB of content the window is allocated and checked.
     let big = vec![b'z'; 70_000];
     let big_frame = frame_of(&big);
-    assert_reads(&member(&with_window(&big_frame, log27, Some(70_000)), &big), &big);
+    assert_reads(
+        &member(&with_window(&big_frame, log27, Some(70_000)), &big),
+        &big,
+    );
     assert_rejected(&member(&with_window(&big_frame, log28, Some(70_000)), &big));
 }
