@@ -3,7 +3,7 @@
 use std::io;
 
 use crate::error::{ErrorKind, Result, SabError};
-use crate::format::{Endian, Format, Magic};
+use crate::format::{Endian, Format};
 use crate::header::Header;
 use crate::token::{MAX_WIDE_LEN, Str, StrForm, Token, tag};
 
@@ -32,11 +32,7 @@ impl Writer {
 
     /// A writer whose buffer starts with `header`, in the header's format.
     pub fn for_header(header: &Header<'_>) -> Result<Self> {
-        let format = header
-            .magic
-            .format()
-            .ok_or(SabError::new(ErrorKind::BadMagic, 0))?;
-        let mut w = Self::with_buffer(Vec::with_capacity(header.encoded_len()), format);
+        let mut w = Self::with_buffer(Vec::with_capacity(header.encoded_len()), header.format);
         w.header(header)?;
         Ok(w)
     }
@@ -71,9 +67,13 @@ impl Writer {
         self.out.truncate(len);
     }
 
-    /// Writes a header. Its magic must stand for this writer's format.
+    /// Writes a header. Its format must be this writer's, and a magic that fixes a format must
+    /// fix that one. The block of strings and doubles is written only when the header carries
+    /// it ([`Header::has_block`]).
     pub fn header(&mut self, header: &Header<'_>) -> Result<()> {
-        if header.magic.format() != Some(self.format) {
+        if header.format != self.format
+            || header.magic.format().is_some_and(|f| f != self.format)
+        {
             return Err(self.error(ErrorKind::BadMagic));
         }
         let start = self.out.len();
@@ -88,6 +88,9 @@ impl Writer {
         self.out.extend_from_slice(&h.magic.bytes());
         for v in [h.version, h.record_count, h.entity_count, h.flags] {
             self.int(v)?;
+        }
+        if !h.has_block() {
+            return Ok(());
         }
         for s in [h.product_id, h.kernel_version, h.save_date] {
             self.str(s)?;
@@ -299,10 +302,10 @@ impl Writer {
         self.out.extend_from_slice(bytes);
     }
 
-    /// Writes the marker that ends every stream: sub-identifiers `End`, `of`, `ASM` and the
-    /// identifier `data` (with the product word of [`crate::record::marker_word`]).
-    pub fn end_marker(&mut self, magic: Magic) -> Result<()> {
-        self.type_name(crate::record::end_marker_parts(magic))
+    /// Writes the marker that ends every stream: sub-identifiers `End`, `of`, the product
+    /// `word` ([`Header::marker_word`]) and the identifier `data`.
+    pub fn end_marker(&mut self, word: &[u8]) -> Result<()> {
+        self.type_name(crate::record::end_marker_parts(word))
     }
 
     /// Copies the buffer to `out`.
