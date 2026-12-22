@@ -4465,93 +4465,161 @@ fn extend_edge_rules_run_at_add() {
     assert_eq!(ExtendFeatures::new(&open).count(), 2);
 }
 
-/// CF-97: the mirror stitch-tolerance parameter is allocated with the
-/// provisional role `mirrorStitchTolerance`, whether or not `isCombine` is true.
+/// A parametric mirror of faces, bodies or features owns one
+/// `mirrorStitchTolerance` length parameter holding the input's tolerance
+/// (0.01 cm by default), with or without `isCombine`. A mirror of construction
+/// geometry or of occurrences, and a mirror in a direct design, own no
+/// parameter, and reading their stitch tolerance fails with code 2.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn mirror_stitch_tolerance_role() {
-    use cw_features::Component;
+fn mirror_stitch_tolerance_parameter_by_entity_kind() {
     use cw_features::mirror::{MirrorEntity, MirrorFeatures, MirrorPlane};
     use cw_topology::{BodyId, FaceId};
 
+    let plane = MirrorPlane::BRepFace(FaceId::new(7));
     let mut comp = Component::new();
-    let input = MirrorFeatures::create_input(
-        vec![MirrorEntity::BRepFace(FaceId::new(0))],
-        MirrorPlane::BRepFace(FaceId::new(7)),
-    );
-    let id = cw_features::add_mirror(&mut comp, &input).unwrap();
-    let feature = MirrorFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.id(), id);
-    // The parameter exists even though isCombine is false (the default).
+    let input = MirrorFeatures::create_input(vec![MirrorEntity::BRepFace(FaceId::new(0))], plane);
     assert!(!input.is_combine());
+    cw_features::add_mirror(&mut comp, &input).unwrap();
+    let feature = MirrorFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.feature().unwrap().parameters().len(), 1);
+    let p = feature.stitch_tolerance().unwrap();
+    assert_eq!(p.role(), "mirrorStitchTolerance");
+    assert_eq!(role_units(p.role()), "cm");
     assert!(
-        feature
+        (p.value(&cw_units::UnitContext::for_system(
+            cw_units::UnitSystem::CentimeterGram
+        ))
+        .unwrap()
+            - 0.01)
+            .abs()
+            < 1e-12
+    );
+
+    let mut comp = Component::new();
+    let mut input =
+        MirrorFeatures::create_input(vec![MirrorEntity::BRepBody(BodyId::new(0))], plane);
+    input.set_is_combine(true);
+    input
+        .set_stitch_tolerance(Some(ValueInput::Real(0.05)))
+        .unwrap();
+    cw_features::add_mirror(&mut comp, &input).unwrap();
+    let feature = MirrorFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.feature().unwrap().parameters().len(), 1);
+    let p = feature.stitch_tolerance().unwrap();
+    assert!(
+        (p.value(&cw_units::UnitContext::for_system(
+            cw_units::UnitSystem::CentimeterGram
+        ))
+        .unwrap()
+            - 0.05)
+            .abs()
+            < 1e-12
+    );
+
+    let mut comp = Component::new();
+    let occurrence = comp.allocate_occurrence();
+    for entity in [
+        MirrorEntity::ConstructionPlane(cw_features::PlaneId::new(0)),
+        MirrorEntity::Occurrence(occurrence),
+    ] {
+        let id = cw_features::add_mirror(
+            &mut comp,
+            &MirrorFeatures::create_input(vec![entity], plane),
+        )
+        .unwrap();
+        assert!(comp.feature(id).unwrap().parameters().is_empty());
+    }
+    for i in 0..2 {
+        let err = MirrorFeatures::new(&comp)
+            .item(i)
+            .unwrap()
             .stitch_tolerance()
-            .is_some_and(|p| p.role() == "mirrorStitchTolerance")
-    );
-    // And a combine mirror carries the same role (no second allocation).
-    let mut comp2 = Component::new();
-    let mut input2 = MirrorFeatures::create_input(
-        vec![MirrorEntity::BRepBody(BodyId::new(0))],
-        MirrorPlane::BRepFace(FaceId::new(7)),
-    );
-    input2.set_is_combine(true);
-    let _ = cw_features::add_mirror(&mut comp2, &input2).unwrap();
-    let feature2 = MirrorFeatures::new(&comp2).item(0).unwrap();
-    assert_eq!(feature2.feature().unwrap().parameters().len(), 1);
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    }
+
+    let mut direct = Component::new_direct();
+    let input = MirrorFeatures::create_input(vec![MirrorEntity::BRepFace(FaceId::new(0))], plane);
+    let id = cw_features::add_mirror(&mut direct, &input).unwrap();
+    assert!(direct.feature(id).unwrap().parameters().is_empty());
+    let err = MirrorFeatures::new(&direct)
+        .item(0)
+        .unwrap()
+        .stitch_tolerance()
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
 }
 
-/// CF-98: the mirror default-name key `FeatureMirror` is provisional (§23.3 has
-/// no Mirror key; the Revolve/Split precedent applies) and the display string
-/// `Mirror` is the model's guess at the localized value.
+/// A mirror's default-name key is `FeatureMirrorPattern` and its display name
+/// `Mirror`, so the first mirror is `Mirror1`.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn mirror_default_name_key() {
-    use cw_features::FeatureClass;
+    use cw_features::mirror::{MirrorEntity, MirrorFeatures, MirrorPlane};
+    use cw_topology::FaceId;
 
-    assert_eq!(FeatureClass::Mirror.default_name_key(), "FeatureMirror");
+    assert_eq!(
+        FeatureClass::Mirror.default_name_key(),
+        "FeatureMirrorPattern"
+    );
     assert_eq!(
         FeatureClass::Mirror.class_type(),
         "cw::features::MirrorFeature"
     );
     assert_eq!(FeatureClass::Mirror.default_name(), "Mirror");
     assert!(FeatureClass::Mirror.is_proxyable());
-}
-
-/// CF-99: the model accepts any BRepFace as `mirrorPlane` — planarity is a
-/// kernel property this layer cannot read.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn mirror_plane_planarity_unmodelled() {
-    use cw_features::mirror::{MirrorEntity, MirrorFeatures, MirrorPlane};
-    use cw_topology::FaceId;
-
-    // A face reference passes createInput unconditionally.
-    let input = MirrorFeatures::create_input(
-        vec![MirrorEntity::BRepFace(FaceId::new(0))],
-        MirrorPlane::BRepFace(FaceId::new(7)),
-    );
-    assert_eq!(input.mirror_plane(), &MirrorPlane::BRepFace(FaceId::new(7)));
-}
-
-/// CF-100: `resultFeatures` reads null for a parametric mirror (resolved round
-/// 3: the shared pattern implementation returns null for every
-/// parametric pattern). For a direct-modeling mirror the header says a new
-/// collection of every sub-feature is returned; the sub-features are kernel
-/// output and are not modelled, so the model also reads null here.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn mirror_result_features_direct() {
-    use cw_features::Component;
-    use cw_features::mirror::{MirrorEntity, MirrorFeatures, MirrorPlane};
-    use cw_topology::FaceId;
-
-    // Parametric: null.
     let mut comp = Component::new();
     let input = MirrorFeatures::create_input(
         vec![MirrorEntity::BRepFace(FaceId::new(0))],
         MirrorPlane::BRepFace(FaceId::new(7)),
     );
+    let id = cw_features::add_mirror(&mut comp, &input).unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "Mirror1");
+}
+
+/// Any face is accepted as the mirror plane, curved or flat: `createInput` and
+/// `add` both succeed with a cylindrical side face as the plane.
+#[test]
+fn mirror_accepts_any_face_as_plane() {
+    use cw_features::mirror::{MirrorEntity, MirrorFeatures, MirrorPlane};
+    use cw_topology::{BodyId, FaceId};
+
+    let mut comp = Component::new();
+    let cylinder = cw_brep::TemporaryBRepManager::get()
+        .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 1.0)
+        .unwrap()
+        .unwrap();
+    let curved = cylinder
+        .faces()
+        .into_iter()
+        .find(|f| {
+            !matches!(
+                cylinder.face(*f).unwrap().surface,
+                cw_geom::Surface::Plane(_)
+            )
+        })
+        .unwrap();
+    comp.register_body_geometry(BodyId::new(1), cylinder);
+    let input = MirrorFeatures::create_input(
+        vec![MirrorEntity::BRepFace(FaceId::new(0))],
+        MirrorPlane::BRepFace(curved),
+    );
+    assert_eq!(input.mirror_plane(), &MirrorPlane::BRepFace(curved));
+    cw_features::add_mirror(&mut comp, &input).unwrap();
+    assert_eq!(MirrorFeatures::new(&comp).count(), 1);
+}
+
+/// `resultFeatures` is null for a parametric mirror and a (currently empty)
+/// collection for a direct-modeling mirror.
+#[test]
+fn mirror_result_features_direct() {
+    use cw_features::mirror::{MirrorEntity, MirrorFeatures, MirrorPlane};
+    use cw_topology::FaceId;
+
+    let input = MirrorFeatures::create_input(
+        vec![MirrorEntity::BRepFace(FaceId::new(0))],
+        MirrorPlane::BRepFace(FaceId::new(7)),
+    );
+    let mut comp = Component::new();
     cw_features::add_mirror(&mut comp, &input).unwrap();
     assert!(
         MirrorFeatures::new(&comp)
@@ -4560,38 +4628,31 @@ fn mirror_result_features_direct() {
             .result_features()
             .is_none()
     );
-
-    // Direct: the modeled readback is also null (sub-features unmodelled).
     let mut direct = Component::new_direct();
     cw_features::add_mirror(&mut direct, &input).unwrap();
-    assert!(
+    assert_eq!(
         MirrorFeatures::new(&direct)
             .item(0)
             .unwrap()
-            .result_features()
-            .is_none()
+            .result_features(),
+        Some(vec![])
     );
 }
 
-/// CF-101: an empty entity collection is treated as a rejected argument (code
-/// 3) — the settled ground truth covers null and mixed-kind lists only.
+/// `createInput` accepts an empty entity list; `add` fails on it with code 2
+/// and creates nothing.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn mirror_empty_entity_collection() {
+fn mirror_empty_entity_collection_fails_add_with_code_2() {
     use cw_features::mirror::{MirrorFeatures, MirrorPlane};
-    use cw_features::{Component, FeatureError};
     use cw_topology::FaceId;
 
-    // create_input_raw rejects the empty list with code 3.
-    let err =
+    let input =
         MirrorFeatures::create_input_raw(Some(vec![]), Some(MirrorPlane::BRepFace(FaceId::new(7))))
-            .unwrap_err();
-    assert!(matches!(err, FeatureError::InvalidArgument(_)));
-    // add with an empty entity list fails with code 3 too.
+            .unwrap();
+    assert!(input.input_entities().is_empty());
     let mut comp = Component::new();
-    let input = MirrorFeatures::create_input(vec![], MirrorPlane::BRepFace(FaceId::new(7)));
     let err = cw_features::add_mirror(&mut comp, &input).unwrap_err();
-    assert!(matches!(err, FeatureError::InvalidArgument(_)));
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
     assert_eq!(MirrorFeatures::new(&comp).count(), 0);
 }
 
