@@ -85,8 +85,8 @@ pub const fn preview_patterns(set: PreviewPatterns, size: PreviewSize) -> [&'sta
 
 /// Whether member-name matching ignores letter case.
 ///
-/// Fusion's archive library applies its archive-level default, which is case-insensitive on
-/// Windows (the DLL evidence for the attribution is in the registry).
+/// cw-f3d matches ignoring letter case; every corpus preview name matches under either rule,
+/// and the archive-library default attribution is in the registry (H1).
 #[must_use]
 pub const fn preview_match_ignores_case() -> bool {
     true

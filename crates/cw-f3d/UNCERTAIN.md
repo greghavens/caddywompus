@@ -37,8 +37,8 @@ below keep the corpus observations, project-owned choices, differential checks a
    explains — but no dumped body settles counter-versus-constant; the pin stands. Needs a
    document that actually saves a second segment.
 3. **Case in preview member matching.** The thumbnail patterns are matched ignoring letter
-   case, following the archive library's archive-level default (the analysis is in the
-   registry). All sample names match either way. Isolated in
+   case (cw-f3d's chosen rule; the archive-default attribution is in the registry, H1). All
+   sample names match either way. Isolated in
    `preview::preview_match_ignores_case`; test `preview_matching_ignores_case`.
    **Checked (2026-12-21, decompiled):** corpus fact — every sample preview name matches the
    patterns either way, so case-insensitivity is never decisive. The archive DLL examined is a
