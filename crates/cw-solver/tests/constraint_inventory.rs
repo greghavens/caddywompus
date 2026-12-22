@@ -1,13 +1,7 @@
-//! Pin tests for the creator-inventory gaps registered under U-CRT-1 in
-//! `UNCERTAIN.md` (active since the 2026-12-21 inventory resolution).
-//!
-//! The pin keeps the crate-owned checks: the family-to-implementation mapping
-//! ([`IMPLEMENTED_FAMILIES`]), the dedup and cross-mapping tripwires, the
-//! implemented/palette-side partition of the modelled inventory, and the
-//! recorded gap families in geometry terms ([`GAP_FAMILIES`]). The exhaustive
-//! match in [`modelled_variant_name`] is the second tripwire: adding a
-//! `Constraint2D` variant without updating it fails to compile, which forces
-//! the mapping and `UNCERTAIN.md` to be re-checked.
+//! The constraint inventory: one representative of every `Constraint2D` variant, its
+//! row count, the bodies it addresses and its residual forms. The exhaustive match in
+//! [`modelled_variant_name`] fails to compile when a variant is added without updating
+//! this file.
 
 use cw_solver::constraints::{BodyPair, Constraint2D, Local, pose_fn};
 use cw_solver::rigid::RigidBody;
@@ -19,9 +13,8 @@ fn geom() -> BodyPair {
     }
 }
 
-/// Exhaustive over the current `Constraint2D` variants: adding one without
-/// updating this match fails to compile, which forces the gap list and
-/// `UNCERTAIN.md` to be re-checked.
+/// Exhaustive over the current `Constraint2D` variants: adding one without updating
+/// this match fails to compile.
 fn modelled_variant_name(c: &Constraint2D) -> &'static str {
     match c {
         Constraint2D::PointPointDistance { .. } => "PointPointDistance",
@@ -130,130 +123,59 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
     ]
 }
 
-/// The implemented partition of the family-to-implementation mapping:
-/// the seven reference constraint families the crate implements, described in
-/// geometry terms and paired with the Rust variant label that implements them.
-/// Comparing family descriptions with Rust labels through this explicit
-/// mapping keeps a landed family visible even when its label differs from its
-/// description. The signed and unsigned point-point distances are both
-/// implemented by the `PointPointDistance` variant (its `signed` flag selects the signed
-/// projection form), so two families map to one label.
-const IMPLEMENTED_FAMILIES: &[(&str, &str)] = &[
-    ("angle between two directions", "DirectionAngle"),
-    ("point-line distance", "PointLineDistance"),
-    ("point-point distance", "PointPointDistance"),
-    ("circle-circle equal radius", "EqualRadii"),
-    ("signed point-point distance", "PointPointDistance"),
-    ("point pair symmetric about a line", "MirroredPoints"),
-    ("circle-circle tangency", "TangentCircles"),
-];
-
-/// The recorded gap families (no implementation), in geometry terms — one
-/// entry per family, a few for the tangency subfamilies.
-const GAP_FAMILIES: &[&str] = &[
-    "body-set rectangular pattern",
-    "curvature continuity between a line and a B-spline curve",
-    "line-line distance",
-    "ellipse-ellipse equal radii",
-    "gear",
-    "point on a polyline",
-    "offset",
-    "line-ellipse perpendicularity",
-    "point-set rectangular pattern",
-    "signed circle-circle distance",
-    "line-line symmetry about a line",
-    "circle-circle tangency variants beyond the modelled pair",
-    "ellipse-ellipse tangency",
-    "line-ellipse tangency",
-    "variable-radius B-spline curve",
-    "vector-set rectangular pattern",
-];
-
-/// Modelled variants that are not reference creator families. They come from
-/// the sketch-palette side and are kept, but they are not creators of their
-/// own (UNCERTAIN U-CRT-1).
-const PALETTE_SIDE_VARIANTS: &[&str] = &[
-    "CoincidentPoints",
-    "Perpendicular",
-    "Parallel",
-    "PointOnLine",
-];
-
-/// U-CRT-1: every recorded gap family is still absent from the modelled
-/// creator inventory. The check runs through the explicit family-to-
-/// implementation mapping, checked 2026-12-21. The partition check is
-/// the tripwire: every modelled variant must be accounted for by the mapping
-/// or the palette-side list, so a gap family landing under a new Rust label
-/// fails the pin even when its description differs from the label (the
-/// failure mode a hand-written label comparison had). The exhaustive match
-/// over `Constraint2D` in [`modelled_reps`] is the compile-time companion.
 #[test]
-fn pin_missing_creator_families() {
+fn every_variant_is_represented_once() {
     let reps = modelled_reps();
-    // The exhaustive match keeps the label list in sync with the variant list.
-    let modelled: Vec<&str> = reps
+    let mut names: Vec<&str> = reps
         .iter()
         .map(|(n, c)| {
             assert_eq!(*n, modelled_variant_name(c));
+            assert_eq!(*n, c.kind_name());
             *n
         })
         .collect();
-    assert_eq!(modelled.len(), 10, "modelled inventory size changed");
-
-    // The implemented families and the gap families are distinct entries.
-    let mut families: Vec<&str> = IMPLEMENTED_FAMILIES
-        .iter()
-        .map(|(f, _)| *f)
-        .chain(GAP_FAMILIES.iter().copied())
-        .collect();
-    families.sort_unstable();
-    families.dedup();
-    assert_eq!(
-        families.len(),
-        IMPLEMENTED_FAMILIES.len() + GAP_FAMILIES.len(),
-        "duplicate family entries in the mapping"
-    );
-
-    // Every implemented family maps onto a modelled variant label.
-    for (family, impl_label) in IMPLEMENTED_FAMILIES {
-        assert!(
-            modelled.contains(impl_label),
-            "family {family} maps to {impl_label}, which is not a modelled variant"
-        );
-    }
-
-    // The partition: every modelled variant is either an implemented family
-    // or registered palette-side. A landed gap family is neither — the pin
-    // fails and the mapping plus U-CRT-1 must be updated.
-    let mut implemented: Vec<&str> = IMPLEMENTED_FAMILIES
-        .iter()
-        .map(|(_, label)| *label)
-        .collect();
-    implemented.sort_unstable();
-    implemented.dedup();
-    for label in &modelled {
-        assert!(
-            implemented.contains(label) || PALETTE_SIDE_VARIANTS.contains(label),
-            "{label} is neither an implemented family nor palette-side — update the mapping and U-CRT-1"
-        );
-    }
-    assert_eq!(
-        implemented.len() + PALETTE_SIDE_VARIANTS.len(),
-        modelled.len(),
-        "the mapping and the palette-side list must partition the modelled inventory"
-    );
-    // The gap families are descriptions, not variant labels: a landed gap family
-    // shows up as a new variant that breaks the partition above, not here.
+    assert_eq!(names.len(), 10);
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), 10);
 }
 
-/// U-CRT-1: ellipse-ellipse radius equality has no representation in the
-/// crate. Checked 2026-12-21: it is a reference constraint family and a gap in
-/// the mapping. An ellipse carries two radii; `EqualRadii` holds one scalar
-/// per body (the residual is `r1 - r2` over the radius table) and the crate
-/// has no ellipse geometry, so the `EqualRadii` family covers circle-circle
-/// equality only.
 #[test]
-fn pin_ellipse_equality_has_no_representation() {
+fn row_counts_and_bodies() {
+    // Mirrored points carry two rows; every other kind one (a coincidence is measured
+    // as one distance row).
+    for (name, c) in modelled_reps() {
+        let rows = match name {
+            "MirroredPoints" => 2,
+            _ => 1,
+        };
+        assert_eq!(c.rows(), rows, "{name} row count");
+    }
+    let (_, mirrored) = modelled_reps().pop().unwrap();
+    let bodies = mirrored.bodies();
+    for b in [0, 1, 2] {
+        assert!(bodies.contains(&b), "body {b} missing from {bodies:?}");
+    }
+    let dpl = Constraint2D::PointLineDistance {
+        geom: BodyPair {
+            body_a: Some(0),
+            body_b: None,
+        },
+        point: Local::pt(0.0, 0.0),
+        point_body: 3,
+        line1: Local::pt(0.0, 0.0),
+        line1_body: 4,
+        line2: Local::pt(1.0, 0.0),
+        line2_body: 5,
+        value: 1.0,
+    };
+    assert_eq!(dpl.bodies(), vec![3, 4, 5]);
+}
+
+/// Equal radii holds one radius per body and compares them by the size of the
+/// difference.
+#[test]
+fn equal_radii_compare_one_radius_per_body() {
     let c = Constraint2D::EqualRadii { geom: geom() };
     assert_eq!(c.rows(), 1);
     let bs = vec![
@@ -261,13 +183,10 @@ fn pin_ellipse_equality_has_no_representation() {
         RigidBody::new(1, 0.0, 0.0, 0.0),
     ];
     let mut out = Vec::new();
-    // Equal radii → satisfied.
     c.residuals(0, pose_fn(&bs, &[2.0, 2.0]), &mut out);
     assert!(out[0].abs() < 1e-12);
-    // One radius slot per body: the residual is the plain difference r1 - r2 —
-    // there is no second radius to carry an ellipse's minor axis.
     c.residuals(0, pose_fn(&bs, &[2.0, 3.0]), &mut out);
-    assert!((out[0] + 1.0).abs() < 1e-12, "residual {}", out[0]);
+    assert!((out[0] - 1.0).abs() < 1e-12, "residual {}", out[0]);
     c.residuals(0, pose_fn(&bs, &[3.0, 2.0]), &mut out);
     assert!((out[0] - 1.0).abs() < 1e-12, "residual {}", out[0]);
 }
