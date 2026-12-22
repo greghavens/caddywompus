@@ -228,26 +228,53 @@ pub fn is_entry_extension(extension: &str) -> bool {
     ENTRY_EXTENSIONS.contains(&extension)
 }
 
-/// The kind of a program, from its manifest `type`.
+/// The kind of a program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum ScriptKind {
-    /// `type` is exactly `script`.
+    /// A script: ends when `run` returns unless it turns auto-terminate off.
     Script = 0,
-    /// `type` is any other string, the empty string included.
+    /// An add-in: keeps running until stopped.
     AddIn = 1,
-    /// The manifest has no `type` (or could not be read): neither kind.
+    /// Neither: only the stand-alone manifest probe produces it (no `type` key, or no
+    /// readable manifest); registered programs are always a script or an add-in.
     Unknown = 2,
 }
 
 impl ScriptKind {
-    /// The kind for a manifest `type` value: `None` when the key is absent.
+    /// The stand-alone manifest probe (used when a folder is linked or loaded by a text
+    /// command): exactly `script` is a script, any other string an add-in, and a missing
+    /// key unknown.
     #[must_use]
-    pub fn from_manifest_type(value: Option<&str>) -> Self {
+    pub fn probe_manifest_type(value: Option<&str>) -> Self {
         match value {
             None => Self::Unknown,
             Some("script") => Self::Script,
             Some(_) => Self::AddIn,
+        }
+    }
+
+    /// The manifest reader's rule for a registered program: with a `type` key the program
+    /// is an add-in only when the value is exactly the string `addin` (any other value,
+    /// a non-string included, makes it a script); without the key it is an add-in when its
+    /// entry path lies in one of the add-in folders, otherwise a script.
+    #[must_use]
+    pub fn from_reader(type_value: Option<&serde_json::Value>, in_addin_folder: bool) -> Self {
+        match type_value {
+            Some(serde_json::Value::String(text)) if text == "addin" => Self::AddIn,
+            Some(_) => Self::Script,
+            None if in_addin_folder => Self::AddIn,
+            None => Self::Script,
+        }
+    }
+
+    /// The probe's kind for a program the reader classified: unknown probes count as
+    /// scripts.
+    #[must_use]
+    pub const fn probe_as_registered(self) -> Self {
+        match self {
+            Self::Unknown => Self::Script,
+            other => other,
         }
     }
 
@@ -258,40 +285,53 @@ impl ScriptKind {
     }
 }
 
-/// The location type the scan passes when it registers a program; this integer is what
-/// the per-user store keeps in each record's `location` field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(i32)]
-pub enum LocationType {
-    /// The contents of an installed store bundle.
-    BundleContent = 1,
-    /// The standard installed add-in folder (store installs).
-    StandardInstalled = 2,
-    /// The user's add-in and script folders and the user's linked folders.
-    User = 3,
-    /// The internal add-ins delivered with the application.
-    Internal = 4,
-    /// The shipped sample roots.
-    Samples = 5,
-}
+/// The location type a record carries; this integer is what the per-user store keeps in
+/// each record's `location` field. Values outside the known set can come back from the
+/// store and are kept as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LocationType(pub i32);
 
 impl LocationType {
+    /// No stored location (a restored record without the key); reads as linked.
+    pub const UNSET: Self = Self(0);
+    /// The contents of a store bundle under the App Store root.
+    pub const APP_STORE_BUNDLE: Self = Self(1);
+    /// The standard installed add-in folder.
+    pub const STANDARD_INSTALLED: Self = Self(2);
+    /// The user's add-in and script folders.
+    pub const USER: Self = Self(3);
+    /// The internal add-ins delivered with the application.
+    pub const INTERNAL: Self = Self(4);
+    /// The shipped sample roots.
+    pub const SAMPLES: Self = Self(5);
+    /// A linked folder.
+    pub const LINKED: Self = Self(6);
+
     /// The numeric location type.
     #[must_use]
     pub const fn value(self) -> i32 {
-        self as i32
+        self.0
     }
 
-    /// The location type for a number.
+    /// Whether the record counts as linked (6, or 0 for a restored record without a
+    /// stored location).
     #[must_use]
-    pub const fn from_value(value: i32) -> Option<Self> {
-        match value {
-            1 => Some(Self::BundleContent),
-            2 => Some(Self::StandardInstalled),
-            3 => Some(Self::User),
-            4 => Some(Self::Internal),
-            5 => Some(Self::Samples),
-            _ => None,
+    pub const fn is_linked(self) -> bool {
+        matches!(self.0, 0 | 6)
+    }
+
+    /// `Script.location`; an unknown value is an internal error (code 2).
+    pub fn api_location(self) -> AddinResult<ScriptSourceLocation> {
+        match self.0 {
+            1 => Ok(ScriptSourceLocation::AppStore),
+            2 => Ok(ScriptSourceLocation::OtherInstalled),
+            3 => Ok(ScriptSourceLocation::UserDefined),
+            4 => Ok(ScriptSourceLocation::Internal),
+            5 => Ok(ScriptSourceLocation::Samples),
+            0 | 6 => Ok(ScriptSourceLocation::Linked),
+            other => Err(AddinError::internal(format!(
+                "the stored location {other} is not a known program location"
+            ))),
         }
     }
 }
@@ -380,30 +420,72 @@ mod tests {
     }
 
     #[test]
-    fn kind_is_script_only_for_the_exact_word() {
+    fn probe_is_script_only_for_the_exact_word() {
         assert_eq!(
-            ScriptKind::from_manifest_type(Some("script")),
+            ScriptKind::probe_manifest_type(Some("script")),
             ScriptKind::Script
         );
         for other in ["Script", "addin", "Addin", "", "scripts"] {
             assert_eq!(
-                ScriptKind::from_manifest_type(Some(other)),
+                ScriptKind::probe_manifest_type(Some(other)),
                 ScriptKind::AddIn
             );
         }
-        assert_eq!(ScriptKind::from_manifest_type(None), ScriptKind::Unknown);
+        assert_eq!(ScriptKind::probe_manifest_type(None), ScriptKind::Unknown);
+        assert_eq!(
+            ScriptKind::Unknown.probe_as_registered(),
+            ScriptKind::Script
+        );
         assert_eq!(ScriptKind::Unknown.value(), 2);
     }
 
     #[test]
-    fn location_types_round_trip() {
-        for value in 1..=5 {
+    fn reader_kind_is_add_in_only_for_the_exact_word() {
+        use serde_json::Value;
+        let addin = Value::from("addin");
+        assert_eq!(
+            ScriptKind::from_reader(Some(&addin), false),
+            ScriptKind::AddIn
+        );
+        for other in [
+            Value::from("AddIn"),
+            Value::from("script"),
+            Value::from(""),
+            Value::from(1),
+        ] {
             assert_eq!(
-                LocationType::from_value(value).map(LocationType::value),
-                Some(value)
+                ScriptKind::from_reader(Some(&other), true),
+                ScriptKind::Script
             );
         }
-        assert_eq!(LocationType::from_value(0), None);
-        assert_eq!(LocationType::from_value(6), None);
+        assert_eq!(ScriptKind::from_reader(None, true), ScriptKind::AddIn);
+        assert_eq!(ScriptKind::from_reader(None, false), ScriptKind::Script);
+    }
+
+    #[test]
+    fn locations_map_to_the_public_enum() {
+        let cases = [
+            (
+                LocationType::APP_STORE_BUNDLE,
+                ScriptSourceLocation::AppStore,
+            ),
+            (
+                LocationType::STANDARD_INSTALLED,
+                ScriptSourceLocation::OtherInstalled,
+            ),
+            (LocationType::USER, ScriptSourceLocation::UserDefined),
+            (LocationType::INTERNAL, ScriptSourceLocation::Internal),
+            (LocationType::SAMPLES, ScriptSourceLocation::Samples),
+            (LocationType::LINKED, ScriptSourceLocation::Linked),
+            (LocationType::UNSET, ScriptSourceLocation::Linked),
+        ];
+        for (location, expected) in cases {
+            assert_eq!(location.api_location(), Ok(expected));
+        }
+        assert!(LocationType::LINKED.is_linked());
+        assert!(LocationType::UNSET.is_linked());
+        assert!(!LocationType::USER.is_linked());
+        let error = LocationType(7).api_location().unwrap_err();
+        assert_eq!(error.code().value(), 2);
     }
 }
