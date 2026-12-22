@@ -480,7 +480,7 @@ mod tests {
         let mut server = test_server();
         let created = server.dispatch(
             registry::TOOL_CREATE,
-            &json!({"featureType": "box", "object": {"length": 10, "width": 10, "height": 10}}),
+            &json!({"featureType": "box", "object": {"length": "10cm", "width": "10cm", "height": "10cm"}}),
         );
         assert_eq!(created["success"], true, "{created}");
         let value = server.dispatch(registry::TOOL_UPDATE, &json!({"featureType": "undo"}));
@@ -499,7 +499,7 @@ mod tests {
         server.dispatch(registry::TOOL_UPDATE, &json!({"featureType": "undo"}));
         server.dispatch(
             registry::TOOL_CREATE,
-            &json!({"featureType": "box", "object": {"length": 5, "width": 5, "height": 5}}),
+            &json!({"featureType": "box", "object": {"length": "5cm", "width": "5cm", "height": "5cm"}}),
         );
         let value = server.dispatch(registry::TOOL_UPDATE, &json!({"featureType": "redo"}));
         assert_eq!(value["canRedo"], false);
