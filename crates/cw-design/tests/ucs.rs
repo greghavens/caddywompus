@@ -52,7 +52,9 @@ fn top_edge() -> ConstructionEntity {
 #[test]
 fn a_parametric_system_on_the_origin_point_turns_x_then_y_then_z() {
     let mut d = Design::new_parametric();
-    let g = d.create_ucs_geometry_by_point(Some(&origin_point(&d))).unwrap();
+    let g = d
+        .create_ucs_geometry_by_point(Some(&origin_point(&d)))
+        .unwrap();
     assert_eq!(g.geometry_type(), UcsGeometryType::ConstructionPoint);
     assert_eq!(g.key_point_type(), UcsKeyPointType::Center);
     assert_eq!(g.origin(), Some([0.0; 3]));
@@ -65,20 +67,41 @@ fn a_parametric_system_on_the_origin_point_turns_x_then_y_then_z() {
         (UcsValue::AngleY, "22.9 deg"),
         (UcsValue::AngleZ, "45.8 deg"),
     ] {
-        input.set_value(&d, which, &ValueInput::Expression(v.into())).unwrap();
+        input
+            .set_value(&d, which, &ValueInput::Expression(v.into()))
+            .unwrap();
     }
     let before = d.timeline_count().unwrap();
     let u = d.add_ucs(Some(&input)).unwrap();
     assert_eq!(d.timeline_count().unwrap(), before + 1);
     assert_eq!(d.ucs_name(&u).unwrap(), "User Coordinate System1");
-    assert_eq!(d.undo_labels().last().map(String::as_str), Some("create user coordinate system"));
+    assert_eq!(
+        d.undo_labels().last().map(String::as_str),
+        Some("create user coordinate system")
+    );
     let expected: Transform = [
-        0.642_218_318, -0.660_407_589, 0.389_123_950, 1.0, //
-        0.756_603_674, 0.627_552_215, -0.183_654_832, 2.0, //
-        -0.122_908_553, 0.412_359_107, 0.902_692_336, 3.0, //
-        0.0, 0.0, 0.0, 1.0,
+        0.642_218_318,
+        -0.660_407_589,
+        0.389_123_950,
+        1.0, //
+        0.756_603_674,
+        0.627_552_215,
+        -0.183_654_832,
+        2.0, //
+        -0.122_908_553,
+        0.412_359_107,
+        0.902_692_336,
+        3.0, //
+        0.0,
+        0.0,
+        0.0,
+        1.0,
     ];
-    assert!(close(&d.ucs_transform(&u).unwrap(), &expected), "{:?}", d.ucs_transform(&u).unwrap());
+    assert!(
+        close(&d.ucs_transform(&u).unwrap(), &expected),
+        "{:?}",
+        d.ucs_transform(&u).unwrap()
+    );
     // Six model parameters with their roles.
     let roles: Vec<String> = [
         UcsValue::OffsetX,
@@ -94,7 +117,12 @@ fn a_parametric_system_on_the_origin_point_turns_x_then_y_then_z() {
         d.parameter_role(p).unwrap().unwrap()
     })
     .collect();
-    assert_eq!(roles, ["OffsetX", "OffsetY", "OffsetZ", "AngleX", "AngleY", "AngleZ"]);
+    assert_eq!(
+        roles,
+        [
+            "OffsetX", "OffsetY", "OffsetZ", "AngleX", "AngleY", "AngleZ"
+        ]
+    );
     // Editing a parameter places it again.
     let ox = d.ucs_parameter(&u, UcsValue::OffsetX).unwrap().unwrap();
     d.set_parameter_expression(ox, "50 mm").unwrap();
@@ -104,18 +132,33 @@ fn a_parametric_system_on_the_origin_point_turns_x_then_y_then_z() {
 #[test]
 fn the_owned_entities_follow_the_system_and_stay_out_of_the_collections() {
     let mut d = Design::new_parametric();
-    let g = d.create_ucs_geometry_by_point(Some(&origin_point(&d))).unwrap();
+    let g = d
+        .create_ucs_geometry_by_point(Some(&origin_point(&d)))
+        .unwrap();
     let mut input = d.create_ucs_input(root(&d), Some(&g)).unwrap();
-    input.set_value(&d, UcsValue::OffsetZ, &ValueInput::Real(4.0)).unwrap();
+    input
+        .set_value(&d, UcsValue::OffsetZ, &ValueInput::Real(4.0))
+        .unwrap();
     let u = d.add_ucs(Some(&input)).unwrap();
-    assert_eq!(d.construction_count(root(&d), ConstructionKind::Plane).unwrap(), 0);
-    assert_eq!(d.construction_count(root(&d), ConstructionKind::Axis).unwrap(), 3);
+    assert_eq!(
+        d.construction_count(root(&d), ConstructionKind::Plane)
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        d.construction_count(root(&d), ConstructionKind::Axis)
+            .unwrap(),
+        3
+    );
     let xy = d.ucs_construction(&u, OriginItem::XyPlane).unwrap();
     let f = d.construction_plane_geometry(&xy).unwrap();
     assert_eq!(f.origin, [0.0, 0.0, 4.0]);
     assert_eq!(f.normal(), [0.0, 0.0, 1.0]);
     let xz = d.ucs_construction(&u, OriginItem::XzPlane).unwrap();
-    assert_eq!(d.construction_plane_geometry(&xz).unwrap().normal(), [0.0, 1.0, 0.0]);
+    assert_eq!(
+        d.construction_plane_geometry(&xz).unwrap().normal(),
+        [0.0, 1.0, 0.0]
+    );
     assert!(d.construction_is_ucs_geometry(&xy).unwrap());
     assert_eq!(d.construction_parent_ucs(&xy).unwrap(), Some(u.clone()));
     assert_eq!(d.construction_name(&xy).unwrap(), "XY");
@@ -136,7 +179,11 @@ fn the_owned_entities_follow_the_system_and_stay_out_of_the_collections() {
     assert!(d.user_coordinate_systems(root(&d)).unwrap().is_empty());
     d.undo().unwrap();
     assert!(d.construction_is_valid(&xy));
-    assert_eq!(d.ucs_item_by_name(root(&d), "User Coordinate System1").unwrap(), Some(u));
+    assert_eq!(
+        d.ucs_item_by_name(root(&d), "User Coordinate System1")
+            .unwrap(),
+        Some(u)
+    );
 }
 
 #[test]
@@ -162,7 +209,11 @@ fn a_planar_face_with_an_edge_takes_its_key_point_and_x_along_the_edge() {
         ]
     ));
     let middle = d
-        .create_ucs_geometry_by_planar_face(Some(&face), Some(&edge), UcsKeyPointType::Middle as i32)
+        .create_ucs_geometry_by_planar_face(
+            Some(&face),
+            Some(&edge),
+            UcsKeyPointType::Middle as i32,
+        )
         .unwrap();
     assert_eq!(middle.origin(), Some([1.0, 0.0, 3.0]));
     let center = d
@@ -170,10 +221,22 @@ fn a_planar_face_with_an_edge_takes_its_key_point_and_x_along_the_edge() {
         .unwrap();
     assert_eq!(center.origin(), Some([0.0, 0.0, 3.0]));
     // Without an edge only Center is allowed; the key point must be in range.
-    assert_eq!(code(d.create_ucs_geometry_by_planar_face(Some(&face), None, 0)), 3);
-    assert_eq!(code(d.create_ucs_geometry_by_planar_face(Some(&face), Some(&edge), 4)), 3);
-    assert_eq!(code(d.create_ucs_geometry_by_planar_face(Some(&edge), None, 3)), 3);
-    assert_eq!(code(d.create_ucs_geometry_by_non_planar_face(Some(&face), 3)), 3);
+    assert_eq!(
+        code(d.create_ucs_geometry_by_planar_face(Some(&face), None, 0)),
+        3
+    );
+    assert_eq!(
+        code(d.create_ucs_geometry_by_planar_face(Some(&face), Some(&edge), 4)),
+        3
+    );
+    assert_eq!(
+        code(d.create_ucs_geometry_by_planar_face(Some(&edge), None, 3)),
+        3
+    );
+    assert_eq!(
+        code(d.create_ucs_geometry_by_non_planar_face(Some(&face), 3)),
+        3
+    );
 }
 
 #[test]
@@ -201,13 +264,25 @@ fn non_planar_faces_and_curves_check_their_key_points() {
         axis: [0.0, 0.0, 1.0],
         radius: 1.0,
     });
-    let g = d.create_ucs_geometry_by_non_planar_face(Some(&sphere), 3).unwrap();
+    let g = d
+        .create_ucs_geometry_by_non_planar_face(Some(&sphere), 3)
+        .unwrap();
     assert_eq!(g.origin(), Some([1.0, 1.0, 1.0]));
-    assert_eq!(code(d.create_ucs_geometry_by_non_planar_face(Some(&sphere), 0)), 3);
-    assert_eq!(code(d.create_ucs_geometry_by_non_planar_face(Some(&cylinder), 3)), 3);
-    let end = d.create_ucs_geometry_by_non_planar_face(Some(&cylinder), 2).unwrap();
+    assert_eq!(
+        code(d.create_ucs_geometry_by_non_planar_face(Some(&sphere), 0)),
+        3
+    );
+    assert_eq!(
+        code(d.create_ucs_geometry_by_non_planar_face(Some(&cylinder), 3)),
+        3
+    );
+    let end = d
+        .create_ucs_geometry_by_non_planar_face(Some(&cylinder), 2)
+        .unwrap();
     assert_eq!(end.origin(), Some([0.0, 0.0, 4.0]));
-    let mid = d.create_ucs_geometry_by_non_planar_face(Some(&cylinder), 1).unwrap();
+    let mid = d
+        .create_ucs_geometry_by_non_planar_face(Some(&cylinder), 1)
+        .unwrap();
     assert_eq!(mid.origin(), Some([0.0, 0.0, 2.0]));
     // A straight edge refuses Center and takes its start, middle and end.
     let edge = top_edge();
@@ -222,10 +297,14 @@ fn non_planar_faces_and_curves_check_their_key_points() {
 #[test]
 fn an_axis_entity_replaces_z() {
     let mut d = Design::new_parametric();
-    let g = d.create_ucs_geometry_by_point(Some(&origin_point(&d))).unwrap();
+    let g = d
+        .create_ucs_geometry_by_point(Some(&origin_point(&d)))
+        .unwrap();
     let mut input = d.create_ucs_input(root(&d), Some(&g)).unwrap();
     assert_eq!(code(input.set_z_axis_entity(None)), 3);
-    let x_axis = ConstructionEntity::Construction(d.origin_construction(root(&d), OriginItem::XAxis).unwrap());
+    let x_axis = ConstructionEntity::Construction(
+        d.origin_construction(root(&d), OriginItem::XAxis).unwrap(),
+    );
     input.set_z_axis_entity(Some(&x_axis)).unwrap();
     let u = d.add_ucs(Some(&input)).unwrap();
     let t = d.ucs_transform(&u).unwrap();
@@ -246,11 +325,15 @@ fn an_axis_entity_replaces_z() {
 #[test]
 fn geometry_edits_need_the_marker_before_the_system() {
     let mut d = Design::new_parametric();
-    let g = d.create_ucs_geometry_by_point(Some(&origin_point(&d))).unwrap();
+    let g = d
+        .create_ucs_geometry_by_point(Some(&origin_point(&d)))
+        .unwrap();
     let input = d.create_ucs_input(root(&d), Some(&g)).unwrap();
     let u = d.add_ucs(Some(&input)).unwrap();
     let face = top_face();
-    let to = d.create_ucs_geometry_by_planar_face(Some(&face), None, 3).unwrap();
+    let to = d
+        .create_ucs_geometry_by_planar_face(Some(&face), None, 3)
+        .unwrap();
     assert_eq!(code(d.set_ucs_geometry(&u, Some(&to))), 3);
     assert_eq!(code(d.set_ucs_geometry(&u, None)), 3);
     let entry = d.ucs_timeline_object(&u).unwrap().expect("entry");
@@ -258,18 +341,32 @@ fn geometry_edits_need_the_marker_before_the_system() {
     // Rolled back, the system is not listed, but its geometry can be set.
     assert!(d.user_coordinate_systems(root(&d)).unwrap().is_empty());
     d.set_ucs_geometry(&u, Some(&to)).unwrap();
-    assert_eq!(d.undo_labels().last().map(String::as_str), Some("edit user coordinate system"));
+    assert_eq!(
+        d.undo_labels().last().map(String::as_str),
+        Some("edit user coordinate system")
+    );
     d.move_to_end().unwrap();
     assert_eq!(d.ucs_transform(&u).unwrap()[11], 3.0);
-    assert_eq!(d.ucs_geometry_of(&u).unwrap().geometry_type(), UcsGeometryType::PlanarFace);
+    assert_eq!(
+        d.ucs_geometry_of(&u).unwrap().geometry_type(),
+        UcsGeometryType::PlanarFace
+    );
 }
 
 #[test]
 fn a_direct_system_keeps_its_placement_without_a_timeline_entry() {
     let mut d = Design::new_direct();
-    let g = d.create_ucs_geometry_by_point(Some(&origin_point(&d))).unwrap();
+    let g = d
+        .create_ucs_geometry_by_point(Some(&origin_point(&d)))
+        .unwrap();
     let mut input = d.create_ucs_input(root(&d), Some(&g)).unwrap();
-    input.set_value(&d, UcsValue::OffsetY, &ValueInput::Expression("2 cm".into())).unwrap();
+    input
+        .set_value(
+            &d,
+            UcsValue::OffsetY,
+            &ValueInput::Expression("2 cm".into()),
+        )
+        .unwrap();
     let u = d.add_ucs(Some(&input)).unwrap();
     assert!(d.ucs_timeline_object(&u).unwrap().is_none());
     assert!(d.ucs_parameter(&u, UcsValue::OffsetY).unwrap().is_none());
