@@ -277,6 +277,21 @@ impl TemporaryBRepManager {
         {
             return Err(BRepError::validation("axis"));
         }
+        // The torus surface accepts any centre and some non-finite radii; the solid needs
+        // all of them finite.
+        if !center.x.is_finite() || !center.y.is_finite() || !center.z.is_finite() {
+            return Err(BRepError::validation_message("argument origin is invalid"));
+        }
+        if !(major_radius.is_finite() && major_radius > 0.0) {
+            return Err(BRepError::internal(
+                "internal validation failed: majorRadius must be positive",
+            ));
+        }
+        if !(minor_radius.is_finite() && minor_radius > 0.0) {
+            return Err(BRepError::internal(
+                "internal validation failed: minorRadius must be positive",
+            ));
+        }
         kernel::build_torus(center, axis, major_radius, minor_radius)
     }
 
@@ -675,7 +690,7 @@ mod tests {
     use cw_topology::{EdgeId, FaceId, LoopId, Topology, TopologyError, VertexId};
 
     fn segment_line(from: Point3, to: Point3) -> Curve3D {
-        Curve3D::Line(Line3D::create(from, to).expect("a valid segment"))
+        Curve3D::Line(Line3D::create_proper(from, to).expect("a valid segment"))
     }
 
     fn unit_plane() -> Surface {
@@ -685,7 +700,7 @@ mod tests {
     }
 
     fn line(start: Point3, end: Point3) -> Curve3D {
-        Curve3D::Line(Line3D::create(start, end).expect("valid line"))
+        Curve3D::Line(Line3D::create_proper(start, end).expect("valid line"))
     }
 
     /// A square sheet on the XY plane: four vertices, four line edges, one
@@ -1981,7 +1996,7 @@ mod tests {
         // A full circle is one closed edge carrying the same vertex at both
         // ends (the topology's rule for closed edge geometry).
         let circle =
-            Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0).expect("valid circle");
+            Circle3D::create_proper(Point3::ORIGIN, Vector3::Z, 1.0).expect("valid circle");
         let (body, _) = TemporaryBRepManager::get()
             .create_wire_from_curves(&[Curve3D::Circle(circle)], false)
             .expect("the wire body builds");
@@ -2152,7 +2167,7 @@ mod tests {
 
     fn circle_wire(radius: f64, center: Point3) -> BRepBody {
         let curve = Curve3D::Circle(
-            Circle3D::create_by_center(center, Vector3::Z, radius).expect("a valid circle"),
+            Circle3D::create_proper(center, Vector3::Z, radius).expect("a valid circle"),
         );
         TemporaryBRepManager::get()
             .create_wire_from_curves(&[curve], false)
@@ -2234,8 +2249,7 @@ mod tests {
             .iter()
             .map(|&r| {
                 Curve3D::Circle(
-                    Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, r)
-                        .expect("a valid circle"),
+                    Circle3D::create_proper(Point3::ORIGIN, Vector3::Z, r).expect("a valid circle"),
                 )
             })
             .collect();
@@ -2435,7 +2449,7 @@ mod tests {
                 let a = VertexId::new((base + i) as u32);
                 let b = VertexId::new((base + (i + 1) % 4) as u32);
                 let curve = Curve3D::Line(
-                    Line3D::create(points[a.index() as usize], points[b.index() as usize])
+                    Line3D::create_proper(points[a.index() as usize], points[b.index() as usize])
                         .expect("a valid segment"),
                 );
                 let edge = topo.add_edge(curve, a, b).expect("the vertices exist");
@@ -3034,8 +3048,9 @@ mod tests {
     #[test]
     fn create_ruled_surface_entry_conditions() {
         let mgr = TemporaryBRepManager::get();
-        let seg =
-            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let seg = |a: Point3, b: Point3| {
+            Curve3D::Line(Line3D::create_proper(a, b).expect("a valid segment"))
+        };
         let one = mgr
             .create_wire_from_curves(&[seg(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))], false)
             .expect("the wire builds")
@@ -3056,8 +3071,9 @@ mod tests {
     #[test]
     fn create_ruled_surface_parallel_segments() {
         let mgr = TemporaryBRepManager::get();
-        let seg =
-            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let seg = |a: Point3, b: Point3| {
+            Curve3D::Line(Line3D::create_proper(a, b).expect("a valid segment"))
+        };
         let one = mgr
             .create_wire_from_curves(
                 &[seg(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0))],
@@ -3089,8 +3105,9 @@ mod tests {
     #[test]
     fn create_ruled_surface_twisted_segments() {
         let mgr = TemporaryBRepManager::get();
-        let seg =
-            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let seg = |a: Point3, b: Point3| {
+            Curve3D::Line(Line3D::create_proper(a, b).expect("a valid segment"))
+        };
         let one = mgr
             .create_wire_from_curves(
                 &[seg(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0))],
@@ -3121,8 +3138,9 @@ mod tests {
     #[test]
     fn create_ruled_surface_splits_the_shorter_section() {
         let mgr = TemporaryBRepManager::get();
-        let seg =
-            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let seg = |a: Point3, b: Point3| {
+            Curve3D::Line(Line3D::create_proper(a, b).expect("a valid segment"))
+        };
         let one = mgr
             .create_wire_from_curves(
                 &[seg(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0))],
@@ -3164,8 +3182,9 @@ mod tests {
     #[test]
     fn create_ruled_surface_refuses_a_closed_and_an_open_section() {
         let mgr = TemporaryBRepManager::get();
-        let seg =
-            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let seg = |a: Point3, b: Point3| {
+            Curve3D::Line(Line3D::create_proper(a, b).expect("a valid segment"))
+        };
         let curved = circle_wire(1.0, Point3::ORIGIN);
         let straight = mgr
             .create_wire_from_curves(
@@ -3418,7 +3437,7 @@ mod tests {
     fn imprint_overlap_bodies_rejects_non_planar_operand() {
         let mgr = TemporaryBRepManager::get();
         let line = |from: Point3, to: Point3| -> Curve3D {
-            Curve3D::Line(Line3D::create(from, to).expect("a valid segment"))
+            Curve3D::Line(Line3D::create_proper(from, to).expect("a valid segment"))
         };
         let section_one = mgr
             .create_wire_from_curves(&[line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))], false)
