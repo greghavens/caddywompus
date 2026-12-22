@@ -512,6 +512,9 @@ pub struct DialogDetails {
     pub author: String,
     /// The version.
     pub version: String,
+    /// The "last updated" row: hidden and always empty (no file time or manifest key is
+    /// read for it).
+    pub last_updated: String,
     /// The supported-OS label (`None` when the manifest names no known target).
     pub supported_os: Option<&'static str>,
     /// The language label.
@@ -536,6 +539,7 @@ pub fn details(manager: &ScriptManager, entry: &EntryPath) -> Option<DialogDetai
         icon_filename: record.manifest.icon_filename.clone(),
         author: record.manifest.author.clone(),
         version: record.manifest.version.clone(),
+        last_updated: String::new(),
         supported_os: OperatingSystem::from_supported_os(&record.manifest.supported_os)
             .ok()
             .map(os_label),
