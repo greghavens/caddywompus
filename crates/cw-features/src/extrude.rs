@@ -1892,9 +1892,15 @@ mod tests {
             comp.param(f.parameters()[0]).unwrap().role(),
             "AlongDistance"
         );
-        assert_eq!(comp.param(f.parameters()[0]).unwrap().expression(), "-2.00 cm");
+        assert_eq!(
+            comp.param(f.parameters()[0]).unwrap().expression(),
+            "-2.00 cm"
+        );
         assert_eq!(comp.param(f.parameters()[1]).unwrap().role(), "TaperAngle");
-        assert_eq!(comp.param(f.parameters()[1]).unwrap().expression(), "0.0 deg");
+        assert_eq!(
+            comp.param(f.parameters()[1]).unwrap().expression(),
+            "0.0 deg"
+        );
     }
 
     #[test]

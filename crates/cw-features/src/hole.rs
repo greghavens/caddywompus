@@ -1446,11 +1446,7 @@ mod tests {
         assert_eq!(params.len(), 3, "HoleDepth, HoleDiameter, TipAngle");
         assert_eq!(params[0], "1.00 cm", "the through-hole depth placeholder");
         assert_eq!(params[1], "1.00 cm", "HoleDiameter");
-        assert_eq!(
-            params[2],
-            "118.0 deg",
-            "the 118° tip-angle default (§6.2)"
-        );
+        assert_eq!(params[2], "118.0 deg", "the 118° tip-angle default (§6.2)");
     }
 
     #[test]
@@ -1509,7 +1505,10 @@ mod tests {
         input.set_to_clearance_hole(&info).unwrap();
         let id = HoleFeatures::add(&mut comp, &input).unwrap();
         let params = param_texts(&comp, id);
-        assert_eq!(params[1], "1.00 cm", "the diameter stays the create*Input value");
+        assert_eq!(
+            params[1], "1.00 cm",
+            "the diameter stays the create*Input value"
+        );
         // The tap type and the key are recorded (§6.7).
         let state = comp.hole_state(id).expect("hole state");
         assert_eq!(state.tap_type, HoleTapType::Clearance);

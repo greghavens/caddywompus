@@ -114,14 +114,12 @@ fn create_extrude(
     let any_other_side = sides.any(|def| !matches!(def.kind(), ExtentKindData::ThroughAll { .. }));
     if any_through_all && !any_other_side {
         return Err(FeatureError::RequestFailed(
-            "no body found to extrude through",
+            "no body was found to extrude through; check the inputs and the direction",
         ));
     }
 
-    // The thin-extrude health (U-EX5): the side-one thickness settles against the
-    // profile before the feature is created. Zero and negative thicknesses report
-    // ASM_API_FAILED; a thickness that leaves no inner offset reports
-    // ASM_LOP_OFF_BAD_OFFSET.
+    // The thin-extrude wall check: the side-one thickness and wall location settle
+    // against the profile before the feature is created (`thin_thickness_health`).
     let context = UnitContext::for_system(UnitSystem::CentimeterGram);
     if input.thin.is_thin {
         let Some(thickness_value) = &input.thin.thickness_one else {
@@ -130,8 +128,10 @@ fn create_extrude(
             ));
         };
         let thickness = crate::compute::eval_value_input(&Some(thickness_value.clone()), &context)?;
-        if let Some(health) = crate::compute::thin_thickness_health(profile, thickness) {
-            return Err(FeatureError::RequestFailed(health));
+        if let Some(health) =
+            crate::compute::thin_thickness_health(profile, input.thin.location_one, thickness)
+        {
+            return Err(crate::compute::kernel_failure(health));
         }
     }
 

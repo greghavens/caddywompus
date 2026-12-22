@@ -443,10 +443,8 @@ fn initial_param_expression_placeholder() {
     typed
         .set_one_side_extent(
             Some(
-                ExtentDefinition::create_distance(Some(ValueInput::Expression(
-                    "30 mm".to_owned(),
-                )))
-                .unwrap(),
+                ExtentDefinition::create_distance(Some(ValueInput::Expression("30 mm".to_owned())))
+                    .unwrap(),
             ),
             ExtentDirection::Positive,
             Some(ValueInput::Real(0.0)),
