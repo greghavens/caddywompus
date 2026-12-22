@@ -49,7 +49,6 @@ use crate::circular_pattern::essentially_zero;
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::{PlaneId, ValueInput};
-use crate::extrude::value_text;
 use crate::feature::{Feature, FeatureClass, FeatureHealthState, FeatureId};
 use crate::parameter::{ModelParameter, ParamId};
 use crate::polyhedral::{POINT_TOL, ShellSpec, newell, same_point};
@@ -583,19 +582,15 @@ fn create_rib(comp: &mut Component, input: &RibFeatureInput) -> Result<FeatureId
     }
     let id = comp.add_feature_with_roles(FeatureClass::Rib, &[]);
     let zero = ValueInput::Real(0.0);
-    let thickness = comp.allocate_param(THICKNESS_ROLE, &value_text(&input.thickness));
+    let thickness = comp.allocate_value_param(THICKNESS_ROLE, &input.thickness);
     let depth = input
         .depth
         .as_ref()
         .filter(|_| distance)
-        .map(|d| comp.allocate_param(DEPTH_ROLE, &value_text(d)));
-    let draft_angle = comp.allocate_param(
-        DRAFT_ROLE,
-        &value_text(input.draft_angle.as_ref().unwrap_or(&zero)),
+        .map(|d| comp.allocate_value_param(DEPTH_ROLE, d));
+    let draft_angle = comp.allocate_value_param(DRAFT_ROLE, input.draft_angle.as_ref().unwrap_or(&zero),
     );
-    let fillet_radius = comp.allocate_param(
-        FILLET_ROLE,
-        &value_text(input.fillet_radius.as_ref().unwrap_or(&zero)),
+    let fillet_radius = comp.allocate_value_param(FILLET_ROLE, input.fillet_radius.as_ref().unwrap_or(&zero),
     );
     comp.set_sketch_driven_state(
         id,
@@ -892,13 +887,11 @@ impl<'a> RibFeature<'a> {
         comp.rollback_state(feature).check()?;
         match comp.rib_state(feature).map(|s| s.depth) {
             Some(Some(pid)) => {
-                if let Some(param) = comp.param_mut(pid) {
-                    param.set_expression(&value_text(&depth));
-                }
+                comp.write_value(pid, &depth);
             }
             Some(None) => {
                 // The Distance extent creates its depth parameter.
-                let pid = comp.allocate_param(DEPTH_ROLE, &value_text(&depth));
+                let pid = comp.allocate_value_param(DEPTH_ROLE, &depth);
                 if let Some(state) = comp.rib_state_mut(feature) {
                     state.depth = Some(pid);
                 }
@@ -1510,7 +1503,7 @@ mod tests {
         assert_eq!(comp.feature(id).unwrap().name(), "Rib1");
         let view = RibFeature::new(&comp, id);
         assert_eq!(view.thickness().unwrap().role(), "Thickness");
-        assert_eq!(view.thickness().unwrap().expression(), "0.2");
+        assert_eq!(view.thickness().unwrap().expression(), "0.20 cm");
         assert!(view.depth().is_none(), "ToNext has no depth");
         assert!(comp.rib_state(id).unwrap().depth.is_none());
         assert!(view.draft_angle().is_none());
@@ -1629,7 +1622,7 @@ mod tests {
             RibFeature::set_distance_extent(&mut comp, id, Some(ValueInput::Real(0.7))).unwrap()
         );
         let view = RibFeature::new(&comp, id);
-        assert_eq!(view.depth().unwrap().expression(), "0.7");
+        assert_eq!(view.depth().unwrap().expression(), "0.70 cm");
         assert_eq!(view.depth().unwrap().role(), "Depth");
         assert_eq!(
             view.extent_type(),
