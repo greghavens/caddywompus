@@ -70,7 +70,6 @@ pub fn check(topo: &Topology) -> Vec<TopologyError> {
     let mut problems = Vec::new();
     problems.extend(check_references(topo));
     problems.extend(check_edges(topo));
-    problems.extend(check_vertices(topo));
     problems.extend(check_vertices_on_edges(topo));
     problems.extend(check_loops(topo));
     problems.extend(check_faces(topo));
@@ -79,251 +78,151 @@ pub fn check(topo: &Topology) -> Vec<TopologyError> {
     problems
 }
 
-/// The vertex fans: the co-edges incident to each vertex must form one fan —
-/// a single cycle at an interior vertex or a single path at a sheet boundary.
-/// Two disconnected fans (faces meeting at the vertex without sharing an
-/// edge) or a branching fan are non-manifold.
-fn check_vertices(topo: &Topology) -> Vec<TopologyError> {
-    let fans = FanIndex::build(topo);
-    let mut problems = Vec::new();
-    for index in 0..topo.parts().vertices.len() {
-        if !fans.fan_is_manifold(topo, index) {
-            problems.push(TopologyError::BrokenVertexFan {
-                index: index as u32,
-            });
-        }
-    }
-    problems
-}
-
-/// Whether the co-edges incident to vertex `index` form one fan. The fan is
-/// built on directed edge-end occurrences: every co-edge contributes its
-/// start-end node (placed at the edge's start vertex) and its end-end node
-/// (placed at the edge's end vertex), so a self-loop keeps both ends as
-/// distinct nodes. Neighbours are linked two ways: across a shared
-/// edge-end — the uses of one end of one edge; an end with more than two
-/// uses belongs to a non-manifold edge, where the fan rule does not apply — and
-/// across consecutive co-edges of one face's loop that meet at the vertex
-/// (a single-co-edge loop wraps its own exit onto its entry). The fan must
-/// be one connected component in which every occurrence has degree two (an
-/// interior cycle) or exactly two occurrences have degree one (a sheet
-/// boundary path). Occurrences with no link at all carry no fan structure;
-/// malformed chaining around them is reported by the loop and reference
-/// checks.
+/// Whether the co-edge ends at vertex `index` form a single group (the
+/// vertex is manifold). See [`FanIndex`] for how the groups are formed.
 #[must_use]
 pub fn vertex_fan_is_manifold(topo: &Topology, index: usize) -> bool {
     if topo.parts().vertices.get(index).is_none() {
         return true; // dangling vertex ids are reported elsewhere
     }
-    FanIndex::build(topo).fan_is_manifold(topo, index)
+    FanIndex::build(topo).groups_at(index) <= 1
 }
 
-/// The fan incidences of the whole topology, indexed once: for every vertex
-/// the directed edge-end occurrences at it, and the face-chain links between
-/// consecutive co-edges meeting at it. Built in a single pass over the
-/// co-edges and loops, so validating every vertex costs one incidence pass
-/// plus the per-vertex fan checks instead of rescanning the co-edges and
-/// loops per vertex.
+/// The groups of co-edge ends at every vertex. Every co-edge, of a loop or
+/// of a wire, has an end node at its edge's start vertex and one at its
+/// edge's end vertex. Nodes are joined:
+/// - across the uses of one edge: all co-edges of an edge are one ring, so
+///   their nodes at the same end of the edge join;
+/// - along a loop: a co-edge's exit node joins the next co-edge's entry
+///   node when both sit at one vertex (cyclically);
+/// - along a wire: consecutive co-edges of the wire join at the vertex they
+///   share;
+/// - across a curve-less edge: its two ends join.
+///
+/// Nothing is joined by position. A vertex whose nodes fall into more than
+/// one group is non-manifold: faces meeting only at the vertex, or a wire
+/// edge ending at a face vertex.
 pub(crate) struct FanIndex {
-    /// Per vertex, the (co-edge slot, end flag) occurrences at it.
-    occurrences: Vec<Vec<(usize, u8)>>,
-    /// Per vertex, the (node, node) face-chain links meeting at it.
-    face_links: Vec<Vec<(usize, usize)>>,
+    /// Per vertex, the nodes (`co-edge slot * 2 + end`) at it.
+    nodes_at: Vec<Vec<usize>>,
+    /// Union-find parents over all nodes.
+    parent: Vec<usize>,
 }
 
 impl FanIndex {
     pub(crate) fn build(topo: &Topology) -> FanIndex {
         let parts = topo.parts();
         let vertex_count = parts.vertices.len();
-        let mut occurrences: Vec<Vec<(usize, u8)>> = vec![Vec::new(); vertex_count];
+        let mut index = FanIndex {
+            nodes_at: vec![Vec::new(); vertex_count],
+            parent: (0..parts.coedges.len() * 2).collect(),
+        };
+        // The vertex at each end of each co-edge's edge.
+        let ends = |slot: usize| -> Option<(VertexId, VertexId)> {
+            let c = parts.coedges.get(slot)?;
+            let e = parts.edges.get(c.edge.index() as usize)?;
+            Some((e.start, e.end))
+        };
+        let mut by_edge_end: HashMap<(u32, u8), usize> = HashMap::new();
         for (slot, coedge) in parts.coedges.iter().enumerate() {
-            if coedge.in_loop().is_none() {
-                continue; // wire co-edges bound no face and join no fan
-            }
             let Some(edge) = parts.edges.get(coedge.edge.index() as usize) else {
                 continue; // dangling edge; reported elsewhere
             };
-            if let Some(v) = vertex_slot(edge.start, vertex_count) {
-                occurrences[v].push((slot, 0));
+            for (end, vertex) in [(0u8, edge.start), (1u8, edge.end)] {
+                let node = slot * 2 + end as usize;
+                if let Some(v) = vertex_slot(vertex, vertex_count) {
+                    index.nodes_at[v].push(node);
+                }
+                match by_edge_end.get(&(coedge.edge.index(), end)) {
+                    Some(&first) => index.join(first, node),
+                    None => {
+                        by_edge_end.insert((coedge.edge.index(), end), node);
+                    }
+                }
             }
-            if let Some(v) = vertex_slot(edge.end, vertex_count) {
-                occurrences[v].push((slot, 1));
+            if edge.is_degenerate() {
+                index.join(slot * 2, slot * 2 + 1);
             }
         }
-        let mut face_links: Vec<Vec<(usize, usize)>> = vec![Vec::new(); vertex_count];
+        // Along loops, cyclically: exit node to the next entry node.
         for (loop_index, loop_) in parts.loops.iter().enumerate() {
-            // A loop past the u32 id capacity cannot be named by any co-edge
-            // (in_loop is a u32 id); skipping it keeps a wrapped id from
-            // matching an unrelated loop.
             let Ok(loop_slot) = u32::try_from(loop_index) else {
                 continue;
             };
-            let id = crate::ids::LoopId::new(loop_slot);
+            let id = LoopId::new(loop_slot);
             let n = loop_.coedges.len();
-            if n == 0 {
-                continue;
-            }
             for i in 0..n {
-                let slot_a = loop_.coedges[i].index() as usize;
-                let slot_b = loop_.coedges[(i + 1) % n].index() as usize;
-                let Some(a) = parts.coedges.get(slot_a) else {
+                let (a, b) = (
+                    loop_.coedges[i].index() as usize,
+                    loop_.coedges[(i + 1) % n].index() as usize,
+                );
+                let (Some(ca), Some(cb)) = (parts.coedges.get(a), parts.coedges.get(b)) else {
                     continue;
                 };
-                let Some(b) = parts.coedges.get(slot_b) else {
-                    continue;
-                };
-                // Only co-edges that genuinely belong to the loop count.
-                if a.in_loop() != Some(id) || b.in_loop() != Some(id) {
+                if ca.in_loop() != Some(id) || cb.in_loop() != Some(id) {
                     continue;
                 }
-                let Some(a_edge) = parts.edges.get(a.edge.index() as usize) else {
+                let (Some(ea), Some(eb)) = (ends(a), ends(b)) else {
                     continue;
                 };
-                let Some(b_edge) = parts.edges.get(b.edge.index() as usize) else {
-                    continue;
-                };
-                // Traversal direction picks which end each co-edge exits and
-                // enters at; the linked occurrences must sit at one vertex.
-                let a_exit_end = if a.forward { 1 } else { 0 };
-                let b_entry_end = if b.forward { 0 } else { 1 };
-                let a_exit_vertex = if a.forward { a_edge.end } else { a_edge.start };
-                let b_entry_vertex = if b.forward { b_edge.start } else { b_edge.end };
-                if a_exit_vertex != b_entry_vertex {
-                    continue;
-                }
-                let Some(v) = vertex_slot(a_exit_vertex, vertex_count) else {
-                    continue; // dangling vertex; reported elsewhere
-                };
-                let a_node = slot_a * 2 + a_exit_end as usize;
-                let b_node = slot_b * 2 + b_entry_end as usize;
-                if a_node != b_node {
-                    face_links[v].push((a_node, b_node));
+                let (exit_end, exit_vertex) = if ca.forward { (1, ea.1) } else { (0, ea.0) };
+                let (entry_end, entry_vertex) = if cb.forward { (0, eb.0) } else { (1, eb.1) };
+                if exit_vertex == entry_vertex {
+                    index.join(a * 2 + exit_end, b * 2 + entry_end);
                 }
             }
         }
-        FanIndex {
-            occurrences,
-            face_links,
-        }
-    }
-
-    /// The per-vertex fan check over the indexed incidences: edge links and
-    /// face links are assembled from the vertex's own rows only, then the
-    /// fan is one connected component of degree-two occurrences (an interior
-    /// cycle) or with exactly two degree-one occurrences (a sheet boundary).
-    pub(crate) fn fan_is_manifold(&self, topo: &Topology, index: usize) -> bool {
-        let parts = topo.parts();
-        // Node ids are `slot * 2 + flag`, so every co-edge has exactly two
-        // nodes; the flag names which end of the edge the node sits at.
-        let occurrences = &self.occurrences[index];
-        if occurrences.is_empty() {
-            return true;
-        }
-        let node_id = |slot: usize, end: u8| slot * 2 + end as usize;
-        let mut adjacency = vec![Vec::new(); parts.coedges.len() * 2];
-        let mut linked_any = false;
-
-        // Edge links. The uses of one end of a non-self-loop edge are
-        // neighbours; an end with more than two uses belongs to a non-manifold
-        // edge, where the fan rule does not apply. A self-loop edge (start == end) has
-        // both ends at this vertex: its two uses are paired cross-wise — each
-        // use's start occurrence with the other's end occurrence — which keeps
-        // the closed edge's occurrences in a single fan instead of two; more
-        // than two uses make the edge non-manifold as well.
-        let mut end_groups: std::collections::BTreeMap<(u32, u8), Vec<usize>> =
-            std::collections::BTreeMap::new();
-        let mut selfloop_slots: std::collections::BTreeMap<u32, Vec<usize>> =
-            std::collections::BTreeMap::new();
-        for &(slot, end) in occurrences {
-            let edge_index = parts.coedges[slot].edge.index();
-            let Some(edge) = parts.edges.get(edge_index as usize) else {
-                continue; // unreachable: the index holds resolved edges only
+        // Along wires: consecutive co-edges join at the vertex they share.
+        for (wire_index, wire) in parts.wires.iter().enumerate() {
+            let Ok(wire_slot) = u32::try_from(wire_index) else {
+                continue;
             };
-            if edge.start == edge.end {
-                if end == 0 {
-                    // the start occurrence suffices; a self-loop has both
-                    selfloop_slots.entry(edge_index).or_default().push(slot);
+            let id = WireId::new(wire_slot);
+            for pair in wire.coedges.windows(2) {
+                let (a, b) = (pair[0].index() as usize, pair[1].index() as usize);
+                let (Some(ca), Some(cb)) = (parts.coedges.get(a), parts.coedges.get(b)) else {
+                    continue;
+                };
+                if ca.in_wire() != Some(id) || cb.in_wire() != Some(id) {
+                    continue;
                 }
-            } else {
-                end_groups
-                    .entry((edge_index, end))
-                    .or_default()
-                    .push(node_id(slot, end));
-            }
-        }
-        for members in end_groups.values() {
-            if members.len() > 2 {
-                return true; // a non-manifold edge: no fan rule here
-            }
-            if members.len() == 2 {
-                adjacency[members[0]].push(members[1]);
-                adjacency[members[1]].push(members[0]);
-                linked_any = true;
-            }
-        }
-        for slots in selfloop_slots.values() {
-            if slots.len() > 2 {
-                return true; // a non-manifold self-loop edge
-            }
-            if slots.len() == 2 {
-                let (a, b) = (slots[0], slots[1]);
-                adjacency[node_id(a, 0)].push(node_id(b, 1));
-                adjacency[node_id(b, 1)].push(node_id(a, 0));
-                adjacency[node_id(a, 1)].push(node_id(b, 0));
-                adjacency[node_id(b, 0)].push(node_id(a, 1));
-                linked_any = true;
-            }
-        }
-
-        // Face links: the indexed chain pairs meeting at this vertex,
-        // linked at the first co-edge's exit occurrence and the second's
-        // entry occurrence; a repeated pair is skipped.
-        for &(a_node, b_node) in &self.face_links[index] {
-            if !adjacency[a_node].contains(&b_node) {
-                adjacency[a_node].push(b_node);
-                adjacency[b_node].push(a_node);
-                linked_any = true;
-            }
-        }
-
-        if !linked_any {
-            // No fan structure to check at this vertex; anything malformed
-            // around these occurrences is reported by the other checks.
-            return true;
-        }
-
-        // One connected component, no occurrence with more than two
-        // neighbours, and either every occurrence paired (a cycle) or exactly
-        // two open ends (a path).
-        let mut seen = vec![false; parts.coedges.len() * 2];
-        let mut components = 0;
-        let mut open_ends = 0;
-        for &(slot, end) in occurrences {
-            let start = node_id(slot, end);
-            if !seen[start] {
-                components += 1;
-                let mut stack = vec![start];
-                seen[start] = true;
-                while let Some(node) = stack.pop() {
-                    if adjacency[node].len() > 2 {
-                        return false;
-                    }
-                    if adjacency[node].is_empty() {
-                        // an isolated occurrence beside a linked fan splits
-                        // the component count below; nothing else to check
-                    } else if adjacency[node].len() == 1 {
-                        open_ends += 1;
-                    }
-                    for &neighbour in &adjacency[node] {
-                        if !seen[neighbour] {
-                            seen[neighbour] = true;
-                            stack.push(neighbour);
+                let (Some(ea), Some(eb)) = (ends(a), ends(b)) else {
+                    continue;
+                };
+                for (end_a, va) in [(0, ea.0), (1, ea.1)] {
+                    for (end_b, vb) in [(0, eb.0), (1, eb.1)] {
+                        if va == vb {
+                            index.join(a * 2 + end_a, b * 2 + end_b);
                         }
                     }
                 }
             }
         }
-        components == 1 && (open_ends == 0 || open_ends == 2)
+        index
+    }
+
+    fn find(&mut self, mut node: usize) -> usize {
+        while self.parent[node] != node {
+            self.parent[node] = self.parent[self.parent[node]];
+            node = self.parent[node];
+        }
+        node
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (ra, rb) = (self.find(a), self.find(b));
+        if ra != rb {
+            self.parent[rb] = ra;
+        }
+    }
+
+    /// The number of groups of co-edge ends at vertex `index`.
+    pub(crate) fn groups_at(&mut self, index: usize) -> usize {
+        let nodes = self.nodes_at.get(index).cloned().unwrap_or_default();
+        let mut roots: Vec<usize> = nodes.into_iter().map(|n| self.find(n)).collect();
+        roots.sort_unstable();
+        roots.dedup();
+        roots.len()
     }
 }
 
@@ -1526,43 +1425,52 @@ fn shell_coedges(topo: &Topology, shell_index: usize) -> Vec<CoEdgeId> {
     result
 }
 
-/// Whether the shell is closed by its own faces: it has a face, every
-/// co-edge resolves, and no edge it uses is a boundary — every edge with a
-/// curve has at least two co-edges inside the shell (a non-manifold edge has
-/// more). A degenerate edge bounds nothing and is not counted. A face
-/// without loops (a full sphere or torus) leaves no boundary. A partner
-/// living in another shell does not count towards the closure.
+/// Whether the shell is closed (`BRepShell.isClosed`): it is not a sheet.
+/// A shell is a sheet when one of its faces is a sheet face, when every
+/// face is double-sided, or when a single-sided face has a co-edge on an
+/// edge with a curve and no other use (no partner, in this shell or
+/// another). So an empty shell, a shell holding a wire, a shell whose
+/// partners live in another shell and a shell with non-manifold edges are
+/// closed; curve-less edges and loopless faces leave no boundary. A shell
+/// that does not resolve, or a co-edge or edge that dangles, is not closed.
 #[must_use]
 pub fn shell_is_closed(topo: &Topology, shell_index: usize) -> bool {
-    let has_face = topo.parts().shells.get(shell_index).is_some_and(|shell| {
-        shell.faces.iter().any(|&f| {
-            topo.face(f)
-                .is_some_and(|face| face.shell.index() == shell_index as u32)
-        })
-    });
-    if !has_face {
+    let Some(shell) = topo.parts().shells.get(shell_index) else {
+        return false;
+    };
+    if !shell.wires.is_empty() {
+        return true;
+    }
+    let faces: Vec<&crate::entities::Face> = shell
+        .faces
+        .iter()
+        .filter_map(|&f| topo.face(f))
+        .filter(|face| face.shell.index() == shell_index as u32)
+        .collect();
+    if faces.is_empty() {
+        return true;
+    }
+    if faces.iter().any(|f| f.sides == FaceSides::Sheet)
+        || faces.iter().all(|f| f.sides.is_double_sided())
+    {
         return false;
     }
-    let coedges = shell_coedges(topo, shell_index);
-    // One hashed incidence pass: count the co-edges of every edge inside the
-    // shell, then require none to be used once. A co-edge that does not
-    // resolve makes the closure claim unsound — the co-edge check reports it
-    // separately — so the shell is not closed rather than skipped towards an
-    // empty tally.
-    let mut uses: HashMap<EdgeId, usize> = HashMap::new();
-    for &coedge in &coedges {
-        let Some(c) = topo.coedge(coedge) else {
-            return false; // dangling co-edge: closure cannot be verified
-        };
-        let Some(edge) = topo.edge(c.edge) else {
-            return false; // dangling edge reference: likewise unsound
-        };
-        if edge.is_degenerate() {
-            continue;
+    for face in faces.iter().filter(|f| f.sides == FaceSides::Single) {
+        for &loop_id in &face.loops {
+            for &coedge in topo.loop_coedges(loop_id) {
+                let Some(c) = topo.coedge(coedge) else {
+                    return false;
+                };
+                let Some(edge) = topo.edge(c.edge) else {
+                    return false;
+                };
+                if !edge.is_degenerate() && topo.edge_coedges(c.edge).len() < 2 {
+                    return false;
+                }
+            }
         }
-        *uses.entry(c.edge).or_insert(0) += 1;
     }
-    uses.values().all(|&count| count >= 2)
+    true
 }
 
 /// Whether the faces of the shell form one connected sheet: every face is
