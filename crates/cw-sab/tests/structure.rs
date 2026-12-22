@@ -42,7 +42,7 @@ fn hand_header(out: &mut Vec<u8>, entities: i32, flags: i32, units: f64) {
     for v in [22700, 0, entities, flags] {
         out.extend_from_slice(&v.to_le_bytes());
     }
-    for s in ["Autodesk Neutron", KERNEL, DATE] {
+    for s in ["caddywompus", KERNEL, DATE] {
         name(out, 0x07, s);
     }
     double(out, units);
@@ -472,7 +472,7 @@ fn parse_error(bytes: &[u8]) -> (ErrorKind, usize) {
 }
 
 #[test]
-fn subtype_blocks_must_balance_inside_a_record() {
+fn subtype_tokens_need_not_balance() {
     let ok = stream(
         Format::LE4,
         &[&[
@@ -485,10 +485,11 @@ fn subtype_blocks_must_balance_inside_a_record() {
     );
     SabFile::parse(&ok).unwrap();
 
-    let bad = stream(Format::LE4, &[&[Token::SubtypeClose]], |_| {});
-    let (kind, offset) = parse_error(&bad);
-    assert!(matches!(kind, ErrorKind::Misplaced(_)));
-    assert_eq!(bad[offset], 0x10);
+    // The kernel does not check that subtype tokens balance: a close without an open is
+    // read like any other token.
+    let unmatched = stream(Format::LE4, &[&[Token::SubtypeClose]], |_| {});
+    let file = SabFile::parse(&unmatched).unwrap();
+    assert_eq!(file.to_vec().unwrap(), unmatched);
 
     let bad = stream(Format::LE4, &[&[Token::SubtypeOpen, Token::Int(1)]], |_| {});
     let (kind, offset) = parse_error(&bad);
