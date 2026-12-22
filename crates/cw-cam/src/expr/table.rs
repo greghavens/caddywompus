@@ -34,11 +34,6 @@ pub struct Table {
     next_revision: u64,
 }
 
-/// Names that a table entry may not take (built-in constants and objects).
-pub const RESERVED_NAMES: &[&str] = &[
-    "PI", "Math.PI", "true", "false", "NaN", "Math", "Util", "Math.min", "Math.max",
-];
-
 impl Table {
     /// An empty table.
     #[must_use]
@@ -50,11 +45,10 @@ impl Table {
     /// none) as the default unit. Returns the parse result code: 0 for a constant expression,
     /// 2 for a lone variable name, 1 for any other valid expression, or the error code (the
     /// entry is still stored, so its value reports the error). An unknown unit spelling is
-    /// code 14; a reserved name is code 13 (UNCERTAIN.md item 5).
+    /// code 14. No name is refused: an entry named after a built-in constant is stored but
+    /// shadowed by the constant, and an entry named `Math` or `Util` replaces that library
+    /// object for this table. When the stored entry evaluates as circular the code is 16.
     pub fn set(&mut self, name: &str, expression: &str, unit_name: &str) -> ExprCode {
-        if RESERVED_NAMES.contains(&name) {
-            return ExprCode::VariableExists;
-        }
         let unit = if unit_name.is_empty() {
             None
         } else {
@@ -87,6 +81,9 @@ impl Table {
                 revision: self.next_revision,
             },
         );
+        if code.value() <= 2 && value_in_chain(&[self], name).error_code() == Some(ExprCode::Circular) {
+            return ExprCode::Circular;
+        }
         code
     }
 
@@ -222,6 +219,10 @@ impl Resolver for ChainResolver<'_> {
         let level = self.level;
         self.value_at(level, name)
     }
+
+    fn defines(&self, name: &str) -> bool {
+        self.chain[self.level..].iter().any(|t| t.entries.contains_key(name))
+    }
 }
 
 /// The value of `name` looked up through a chain of tables (`chain[0]` is the innermost,
@@ -267,7 +268,20 @@ mod tests {
         assert_eq!(t.set("c", "a + 1", ""), ExprCode::Valid);
         assert_eq!(t.set("d", "1 +", ""), ExprCode::SyntaxExpression);
         assert_eq!(t.set("e", "1", "furlong"), ExprCode::UnitExists);
-        assert_eq!(t.set("PI", "3", ""), ExprCode::VariableExists);
+        // Nothing is refused: a stored PI is shadowed by the constant.
+        assert_eq!(t.set("PI", "3", ""), ExprCode::Constant);
+        assert_eq!(t.value("PI"), Value::Double(std::f64::consts::PI));
+        assert_eq!(t.set("loop", "loop + 1", ""), ExprCode::Circular);
+        assert_eq!(t.value("nowhere").error_code(), Some(ExprCode::VariableExists));
+        assert_eq!(t.value("nowhere").missing_symbol_name(), Some("nowhere"));
+        // A table entry named Math replaces the library object.
+        t.set("s", "sin(0)", "");
+        assert_eq!(t.value("s"), Value::Double(0.0));
+        t.set("Math", "1", "");
+        assert_eq!(t.value("s").error_code(), Some(ExprCode::InvalidValueData));
+        t.set("s2", "Math.cos(0)", "");
+        assert_eq!(t.value("s2").error_code(), Some(ExprCode::InvalidValueData));
+        assert_eq!(t.value("INVALID").as_f64().map(f64::is_nan), Some(true));
         assert_eq!(t.value("d").error_code(), Some(ExprCode::SyntaxExpression));
     }
 

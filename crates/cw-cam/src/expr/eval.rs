@@ -13,6 +13,12 @@ use super::value::{ExprCode, Value};
 pub trait Resolver {
     /// The value of `name`, or [`Value::missing`] when the name is unknown.
     fn resolve(&mut self, name: &str) -> Value;
+
+    /// True when a table defines `name` itself (a defined `Math` or `Util` replaces the
+    /// library object).
+    fn defines(&self, _name: &str) -> bool {
+        false
+    }
 }
 
 /// A resolver that knows no names.
@@ -28,15 +34,16 @@ impl Resolver for NoNames {
 /// The rounding step of `cuspToDist`/`distToCusp`.
 pub const CUSP_ROUNDING_STEP: f64 = 1e-5;
 
-/// Built-in constants, looked up before any table variable.
+/// Built-in constants, looked up before any table variable (a table entry of the same name is
+/// shadowed). `Math` and `Util` are not constants: they are library objects that a table
+/// entry of that name replaces.
 #[must_use]
 pub fn builtin_constant(name: &str) -> Option<Value> {
     match name {
         "PI" | "Math.PI" => Some(Value::Double(std::f64::consts::PI)),
         "true" => Some(Value::Bool(true)),
         "false" => Some(Value::Bool(false)),
-        "NaN" => Some(Value::Double(f64::NAN)),
-        "Math" | "Util" => Some(Value::Object(name.to_string())),
+        "NaN" | "INVALID" => Some(Value::Double(f64::NAN)),
         _ => None,
     }
 }
@@ -69,18 +76,16 @@ pub fn evaluate(node: &Node, scope: &mut dyn Resolver) -> Value {
     match node {
         Node::Number { value, unit } => evaluate_number(*value, *unit),
         Node::Str(s) => Value::Str(s.clone()),
-        Node::Name(name) => builtin_constant(name).unwrap_or_else(|| scope.resolve(name)),
-        Node::List(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                let v = evaluate(item, scope);
-                if v.is_not_valid() {
-                    return v;
-                }
-                out.push(v);
+        Node::Name(name) => builtin_constant(name).unwrap_or_else(|| {
+            if matches!(name.as_str(), "Math" | "Util") && !scope.defines(name) {
+                Value::Object(name.clone())
+            } else {
+                scope.resolve(name)
             }
-            Value::List(out)
-        }
+        }),
+        // Lists only carry call arguments: as a value a list is invalid, and its elements
+        // are not evaluated.
+        Node::List(_) => Value::error(ExprCode::InvalidValueData),
         Node::Sign { negative, operand } => {
             let v = evaluate(operand, scope);
             match v {
@@ -166,17 +171,17 @@ pub fn binary(op: BinOp, l: &Value, r: &Value) -> Value {
         },
         BinOp::Div => numeric(l, r, |a, b| a / b),
         BinOp::Pow => power(l, r),
-        BinOp::Lt => less(l, r, false),
-        BinOp::Le => less(l, r, true),
-        BinOp::Gt => {
-            // `>` is "not (< or ==)": a NaN operand makes it true.
-            match (less(l, r, false), equal(l, r)) {
-                (Value::Bool(lt), Value::Bool(eq)) => Value::Bool(!(lt || eq)),
-                (e @ Value::Empty { .. }, _) | (_, e @ Value::Empty { .. }) => e,
-                _ => Value::error(ExprCode::IncompatibleTypes),
+        BinOp::Lt => less(l, r),
+        // `<=` is "< or ==" and `>` is "not (< or ==)": with the equality treating two NaNs
+        // as equal, NaN > NaN is false while NaN > 1 is true.
+        BinOp::Le | BinOp::Gt => match less(l, r) {
+            Value::Bool(lt) => {
+                let le = lt || equal(l, r) == Value::Bool(true);
+                Value::Bool(if op == BinOp::Le { le } else { !le })
             }
-        }
-        BinOp::Ge => match less(l, r, false) {
+            other => other,
+        },
+        BinOp::Ge => match less(l, r) {
             Value::Bool(lt) => Value::Bool(!lt),
             other => other,
         },
@@ -217,28 +222,32 @@ fn power(l: &Value, r: &Value) -> Value {
     }
 }
 
-fn less(l: &Value, r: &Value, or_equal: bool) -> Value {
+/// `<`: two strings (ordinal), two numbers (a whole number against a double is widened); any
+/// other pair, two bools included, is an error.
+fn less(l: &Value, r: &Value) -> Value {
     match (l, r) {
-        (Value::Str(a), Value::Str(b)) => Value::Bool(if or_equal { a <= b } else { a < b }),
-        (Value::Int(a), Value::Int(b)) => Value::Bool(if or_equal { a <= b } else { a < b }),
+        (Value::Str(a), Value::Str(b)) => Value::Bool(a < b),
+        (Value::Int(a), Value::Int(b)) => Value::Bool(a < b),
         _ => match (l.as_f64(), r.as_f64()) {
-            (Some(a), Some(b)) => Value::Bool(if or_equal { a <= b } else { a < b }),
+            (Some(a), Some(b)) => Value::Bool(a < b),
             _ => Value::error(ExprCode::IncompatibleTypes),
         },
     }
 }
 
+/// `==`: never an error. Numbers compare with widening and two NaNs are equal; strings
+/// exactly, bools by value, objects by identity; any other mix is unequal.
 fn equal(l: &Value, r: &Value) -> Value {
-    match (l, r) {
-        (Value::Str(a), Value::Str(b)) => Value::Bool(a == b),
-        (Value::Bool(a), Value::Bool(b)) => Value::Bool(a == b),
-        (Value::Int(a), Value::Int(b)) => Value::Bool(a == b),
-        (Value::Object(a), Value::Object(b)) => Value::Bool(a == b),
+    Value::Bool(match (l, r) {
+        (Value::Str(a), Value::Str(b)) => a == b,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Int(a), Value::Int(b)) => a == b,
+        (Value::Object(a), Value::Object(b)) => a == b,
         _ => match (l.as_f64(), r.as_f64()) {
-            (Some(a), Some(b)) => Value::Bool(a == b),
-            _ => Value::error(ExprCode::IncompatibleTypes),
+            (Some(a), Some(b)) => a == b || (a.is_nan() && b.is_nan()),
+            _ => false,
         },
-    }
+    })
 }
 
 /// Splits a called name into its object and method (`Math.sin` -> (`Math`, `sin`); a bare
@@ -264,10 +273,14 @@ fn call(name: &str, args: &[Node], scope: &mut dyn Resolver) -> Value {
         vals.push(v);
     }
     let (object, method) = split_call(name);
+    if scope.defines(object) {
+        // A table entry named `Math` or `Util` replaced the library object.
+        return Value::error(ExprCode::InvalidValueData);
+    }
     match object {
-        "Math" => math(method, &vals).unwrap_or_else(|| Value::missing(name)),
-        "Util" => util(method, &vals).unwrap_or_else(|| Value::missing(name)),
-        _ => Value::missing(name),
+        "Math" => math(method, &vals).unwrap_or_else(|| Value::missing_method(name)),
+        "Util" => util(method, &vals).unwrap_or_else(|| Value::missing_method(name)),
+        _ => Value::missing_method(name),
     }
 }
 
@@ -513,6 +526,20 @@ mod tests {
         assert_eq!(ev("'a' < 'b'"), Value::Bool(true));
         assert_eq!(ev("2 >= 2.0"), Value::Bool(true));
         assert_eq!(ev("NaN > 1"), Value::Bool(true));
+        assert_eq!(ev("NaN > NaN"), Value::Bool(false));
+        assert_eq!(ev("NaN == NaN"), Value::Bool(true));
+        assert_eq!(ev("NaN <= NaN"), Value::Bool(true));
+        assert_eq!(ev("NaN >= NaN"), Value::Bool(true));
+        assert_eq!(ev("1 == 1.0"), Value::Bool(true));
+        assert_eq!(ev("'a' == 1"), Value::Bool(false));
+        assert_eq!(ev("'a' != true"), Value::Bool(true));
+        assert_eq!(ev("true == 1"), Value::Bool(false));
+        assert_eq!(ev("'a' < 'b'"), Value::Bool(true));
+        assert_eq!(ev("true < false").error_code(), Some(ExprCode::IncompatibleTypes));
+        assert_eq!(ev("true >= false").error_code(), Some(ExprCode::IncompatibleTypes));
+        assert_eq!(ev("[1;2]").error_code(), Some(ExprCode::InvalidValueData));
+        assert_eq!(ev("[1;2]+1").error_code(), Some(ExprCode::InvalidValueData));
+        assert_eq!(ev("[nowhere]").error_code(), Some(ExprCode::InvalidValueData));
         assert_eq!(ev("NaN >= 1"), Value::Bool(true));
         assert_eq!(ev("NaN < 1"), Value::Bool(false));
         assert_eq!(ev("1 == 1.0"), Value::Bool(true));

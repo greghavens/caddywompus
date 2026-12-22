@@ -159,6 +159,33 @@ pub enum Node {
 }
 
 impl Node {
+    /// Gives every numeric literal of the tree `unit`, replacing explicit units.
+    pub fn set_literal_units(&mut self, unit: Unit) {
+        match self {
+            Node::Number { unit: u, .. } => *u = Some(unit),
+            Node::Str(_) | Node::Name(_) => {}
+            Node::Call { args, .. } | Node::List(args) => {
+                for a in args {
+                    a.set_literal_units(unit);
+                }
+            }
+            Node::Binary { left, right, .. } => {
+                left.set_literal_units(unit);
+                right.set_literal_units(unit);
+            }
+            Node::Sign { operand, .. } | Node::Not(operand) => operand.set_literal_units(unit),
+            Node::IfThenElse {
+                cond,
+                then,
+                otherwise,
+            } => {
+                cond.set_literal_units(unit);
+                then.set_literal_units(unit);
+                otherwise.set_literal_units(unit);
+            }
+        }
+    }
+
     /// Collects every name the tree reads (variables, not called methods).
     pub fn names(&self, out: &mut Vec<String>) {
         match self {
@@ -245,6 +272,9 @@ enum Tok {
     Colon,
     Not,
     Op(BinOp),
+    /// Whitespace then `+`/`-` after a closing parenthesis: the group before it takes the
+    /// default unit in every literal.
+    PushUnit,
 }
 
 /// Parse failure: the error code of the result.
@@ -255,8 +285,9 @@ struct Scanner {
     chars: Vec<char>,
     pos: usize,
     default_unit: Option<Unit>,
-    /// Set after an exponent rewrite: the exponent literal never takes the default unit.
-    in_exponent: bool,
+    /// After an exponent rewrite: the index of the mantissa token. The exponent literal never
+    /// takes the default unit; the unit decision made at its end goes to the mantissa.
+    in_exponent: Option<usize>,
 }
 
 impl Scanner {
@@ -274,9 +305,12 @@ impl Scanner {
         }
     }
 
-    fn scan(mut self) -> Result<Vec<Tok>, ParseError> {
+    /// Tokens, plus for each `;` in order whether whitespace preceded it.
+    fn scan(mut self) -> Result<(Vec<Tok>, Vec<bool>), ParseError> {
         let mut out = Vec::new();
+        let mut spaced_semis = Vec::new();
         loop {
+            let spaced = self.peek().is_some_and(char::is_whitespace);
             self.skip_ws();
             let Some(c) = self.peek() else { break };
             if c.is_ascii_digit()
@@ -290,10 +324,20 @@ impl Scanner {
                 '.' | ',' => return Err(ParseError(ExprCode::SyntaxError)),
                 '\'' => Tok::Str(self.string()?),
                 '(' => Tok::LParen,
-                ')' => Tok::RParen,
+                ')' => {
+                    if self.default_unit.is_some() && self.ws_then_sign() {
+                        out.push(Tok::RParen);
+                        Tok::PushUnit
+                    } else {
+                        Tok::RParen
+                    }
+                }
                 '[' => Tok::LBracket,
                 ']' => Tok::RBracket,
-                ';' => Tok::Semi,
+                ';' => {
+                    spaced_semis.push(spaced);
+                    Tok::Semi
+                }
                 '?' => Tok::Question,
                 ':' => Tok::Colon,
                 '^' => Tok::Op(BinOp::Pow),
@@ -335,7 +379,7 @@ impl Scanner {
             };
             out.push(tok);
         }
-        Ok(out)
+        Ok((out, spaced_semis))
     }
 
     fn with_eq(&mut self, plain: BinOp, eq: BinOp) -> Tok {
@@ -387,8 +431,7 @@ impl Scanner {
     }
 
     fn number(&mut self, out: &mut Vec<Tok>) -> Result<(), ParseError> {
-        let default_unit = if self.in_exponent { None } else { self.default_unit };
-        self.in_exponent = false;
+        let mantissa = self.in_exponent.take();
         let mut int: i32 = 0;
         while let Some(d) = self.peek().and_then(|c| c.to_digit(10)) {
             int = int.wrapping_mul(10).wrapping_add(d as i32);
@@ -414,11 +457,11 @@ impl Scanner {
             && matches!(self.peek_at(1), Some(c) if c.is_ascii_digit() || matches!(c, '(' | '+' | '-'))
         {
             self.pos += 1;
-            out.push(Tok::Num(value, default_unit));
+            out.push(Tok::Num(value, None));
+            self.in_exponent = Some(mantissa.unwrap_or(out.len() - 1));
             out.push(Tok::Op(BinOp::ExpMul));
             out.push(Tok::Num(Number::Int(10), None));
             out.push(Tok::Op(BinOp::Pow));
-            self.in_exponent = true;
             return Ok(());
         }
         // Unit suffix, with or without spaces.
@@ -446,25 +489,106 @@ impl Scanner {
             return Err(ParseError(ExprCode::UnitExists));
         }
         self.pos = save;
-        out.push(Tok::Num(value, default_unit));
+        if self.peek() == Some('?') {
+            return Err(ParseError(ExprCode::SyntaxError));
+        }
+        let unit = self
+            .default_unit
+            .filter(|_| self.takes_default_unit(matches!(value, Number::Int(_))));
+        match mantissa {
+            Some(i) => {
+                if let Tok::Num(v, None) = &out[i] {
+                    out[i] = Tok::Num(*v, unit);
+                }
+                out.push(Tok::Num(value, None));
+            }
+            None => out.push(Tok::Num(value, unit)),
+        }
         Ok(())
+    }
+
+    /// True when whitespace is followed by `+` or `-`.
+    fn ws_then_sign(&self) -> bool {
+        let mut i = self.pos;
+        if !self.chars.get(i).is_some_and(|c| c.is_whitespace()) {
+            return false;
+        }
+        while self.chars.get(i).is_some_and(|c| c.is_whitespace()) {
+            i += 1;
+        }
+        matches!(self.chars.get(i), Some('+' | '-'))
+    }
+
+    /// Whether a unit-less literal that just ended takes the default unit, decided by what
+    /// ends it: the end of the text or `)`, `]`, `:` always; `+`/`-` directly or after
+    /// whitespace always; another operator directly after a whole number; nothing else (a
+    /// `;`, `?`, or an operator after whitespace or after a decimal number).
+    fn takes_default_unit(&self, whole: bool) -> bool {
+        let direct = self.peek();
+        let mut i = self.pos;
+        while self.chars.get(i).is_some_and(|c| c.is_whitespace()) {
+            i += 1;
+        }
+        let next = self.chars.get(i).copied();
+        match next {
+            None | Some(')' | ']' | ':' | '+' | '-') => true,
+            _ if direct.is_some_and(char::is_whitespace) => false,
+            Some('*' | '/' | '^' | '<' | '>' | '=' | '!' | '&' | '|') => whole,
+            _ => false,
+        }
     }
 }
 
 struct Parser {
     toks: Vec<Tok>,
     pos: usize,
+    default_unit: Option<Unit>,
+    /// For each `;` in order, whether whitespace preceded it.
+    spaced_semis: Vec<bool>,
 }
 
 impl Parser {
+    fn skip_markers(&self, mut i: usize) -> usize {
+        while self.toks.get(i) == Some(&Tok::PushUnit) {
+            i += 1;
+        }
+        i
+    }
+
     fn peek(&self) -> Option<&Tok> {
-        self.toks.get(self.pos)
+        self.toks.get(self.skip_markers(self.pos))
     }
 
     fn next(&mut self) -> Option<Tok> {
+        self.pos = self.skip_markers(self.pos);
         let t = self.toks.get(self.pos).cloned();
         self.pos += 1;
         t
+    }
+
+    /// The error of a `;` outside a list or call at the cursor: directly after a number it is
+    /// a list error, otherwise (after whitespace or another token) a syntax error.
+    fn stray_semicolon(&self) -> ParseError {
+        let at = self.skip_markers(self.pos);
+        let index = self.toks[..at].iter().filter(|t| **t == Tok::Semi).count();
+        let after_number = at > 0
+            && matches!(self.toks[at - 1], Tok::Num(..))
+            && !self.spaced_semis.get(index).copied().unwrap_or(false);
+        ParseError(if after_number {
+            ExprCode::SyntaxList
+        } else {
+            ExprCode::SyntaxError
+        })
+    }
+
+    /// Consumes a [`Tok::PushUnit`] marker right at the cursor.
+    fn take_push_unit(&mut self) -> bool {
+        if self.toks.get(self.pos) == Some(&Tok::PushUnit) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
     }
 
     fn expression(&mut self) -> Result<Node, ParseError> {
@@ -541,11 +665,21 @@ impl Parser {
             }
             Some(Tok::LParen) => {
                 if self.peek() == Some(&Tok::RParen) {
-                    return Err(ParseError(ExprCode::SyntaxBracket));
+                    return Err(ParseError(ExprCode::SyntaxError));
                 }
-                let inner = self.expression()?;
+                let mut inner = self.expression()?;
+                if self.peek() == Some(&Tok::Semi) {
+                    return Err(self.stray_semicolon());
+                }
                 match self.next() {
-                    Some(Tok::RParen) => Ok(inner),
+                    Some(Tok::RParen) => {
+                        if self.take_push_unit() {
+                            if let Some(u) = self.default_unit {
+                                inner.set_literal_units(u);
+                            }
+                        }
+                        Ok(inner)
+                    }
                     None => Err(ParseError(ExprCode::SyntaxBracket)),
                     Some(_) => Err(ParseError(ExprCode::SyntaxBracket)),
                 }
@@ -554,22 +688,29 @@ impl Parser {
             Some(Tok::RParen) | Some(Tok::RBracket) | Some(Tok::Colon) => {
                 Err(ParseError(ExprCode::SyntaxBracket))
             }
-            Some(Tok::Semi) => Err(ParseError(ExprCode::SyntaxError)),
+            Some(Tok::Semi) | Some(Tok::PushUnit) => Err(ParseError(ExprCode::SyntaxError)),
             Some(Tok::Op(_)) | Some(Tok::Question) | Some(Tok::Not) => {
                 Err(ParseError(ExprCode::SyntaxExpression))
             }
         }
     }
 
-    /// `;`-separated items up to `close`; empty brackets are a bracket error.
+    /// `;`-separated items up to `close`. A closing bracket where an item is expected (empty
+    /// brackets, a trailing `;`) is a syntax error; a missing closing bracket is a bracket
+    /// error.
     fn items(&mut self, close: Tok) -> Result<Vec<Node>, ParseError> {
         if self.peek() == Some(&close) {
-            return Err(ParseError(ExprCode::SyntaxBracket));
+            return Err(ParseError(ExprCode::SyntaxError));
         }
         let mut items = vec![self.expression()?];
         loop {
             match self.next() {
-                Some(Tok::Semi) => items.push(self.expression()?),
+                Some(Tok::Semi) => {
+                    if self.peek() == Some(&close) {
+                        return Err(ParseError(ExprCode::SyntaxError));
+                    }
+                    items.push(self.expression()?);
+                }
                 Some(t) if t == close => return Ok(items),
                 _ => return Err(ParseError(ExprCode::SyntaxBracket)),
             }
@@ -577,8 +718,10 @@ impl Parser {
     }
 }
 
-/// Parses an expression. `default_unit` is attached to every unit-less numeric literal
-/// (UNCERTAIN.md item 4: whether only a lone literal receives it).
+/// Parses an expression. `default_unit` goes to a unit-less numeric literal according to what
+/// ends the literal (see `Scanner::takes_default_unit`); a parenthesised group followed by
+/// whitespace and `+`/`-` has the unit pushed into all of its literals, replacing explicit
+/// units. Explicit units are otherwise kept.
 ///
 /// # Errors
 /// The error code of the failed parse (syntax, string, bracket, list, expression or unit).
@@ -587,27 +730,25 @@ pub fn parse(source: &str, default_unit: Option<Unit>) -> Result<Node, ParseErro
         chars: source.chars().collect(),
         pos: 0,
         default_unit,
-        in_exponent: false,
+        in_exponent: None,
     };
-    let toks = scanner.scan()?;
+    let (toks, spaced_semis) = scanner.scan()?;
     if toks.is_empty() {
         return Err(ParseError(ExprCode::SyntaxExpression));
     }
-    let mut p = Parser { toks, pos: 0 };
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        default_unit,
+        spaced_semis,
+    };
     let node = p.expression()?;
     match p.peek() {
         None => Ok(node),
         Some(Tok::RParen) | Some(Tok::RBracket) | Some(Tok::Colon) => {
             Err(ParseError(ExprCode::SyntaxBracket))
         }
-        Some(Tok::Semi) => {
-            let after_number = p.pos > 0 && matches!(p.toks[p.pos - 1], Tok::Num(..));
-            Err(ParseError(if after_number {
-                ExprCode::SyntaxList
-            } else {
-                ExprCode::SyntaxError
-            }))
-        }
+        Some(Tok::Semi) => Err(p.stray_semicolon()),
         Some(_) => Err(ParseError(ExprCode::SyntaxError)),
     }
 }
@@ -682,6 +823,64 @@ mod tests {
         );
     }
 
+    fn units_of(s: &str, u: Unit) -> Vec<Option<Unit>> {
+        fn walk(n: &Node, out: &mut Vec<Option<Unit>>) {
+            match n {
+                Node::Number { unit, .. } => out.push(*unit),
+                Node::Call { args, .. } | Node::List(args) => args.iter().for_each(|a| walk(a, out)),
+                Node::Binary { left, right, .. } => {
+                    walk(left, out);
+                    walk(right, out);
+                }
+                Node::Sign { operand, .. } | Node::Not(operand) => walk(operand, out),
+                Node::IfThenElse {
+                    cond,
+                    then,
+                    otherwise,
+                } => {
+                    walk(cond, out);
+                    walk(then, out);
+                    walk(otherwise, out);
+                }
+                Node::Str(_) | Node::Name(_) => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(&parse(s, Some(u)).unwrap(), &mut out);
+        out
+    }
+
+    #[test]
+    fn default_unit_placement() {
+        let i = Some(Unit::In);
+        assert_eq!(units_of("2*3", Unit::In), vec![i, i]);
+        assert_eq!(units_of("2 * 3", Unit::In), vec![None, i]);
+        assert_eq!(units_of("2.0*3", Unit::In), vec![None, i]);
+        assert_eq!(units_of("2.5+1", Unit::In), vec![i, i]);
+        assert_eq!(units_of("2 + 1", Unit::In), vec![i, i]);
+        assert_eq!(units_of("min(1;2)", Unit::In), vec![None, i]);
+        assert_eq!(units_of("2<3", Unit::In), vec![i, i]);
+        assert_eq!(units_of("2.5<3", Unit::In), vec![None, i]);
+        assert_eq!(units_of("c ? 1 : 2", Unit::In), vec![i, i]);
+        assert_eq!(units_of("c?1:2", Unit::In), vec![i, i]);
+        assert_eq!(units_of("1 ? 2 : 3", Unit::In), vec![None, i, i]);
+        assert_eq!(units_of("(2 )", Unit::In), vec![i]);
+        assert_eq!(units_of("2 ", Unit::In), vec![i]);
+        assert_eq!(units_of("1*2 + 3", Unit::In), vec![i, i, i]);
+        assert_eq!(units_of("1 * 2 + 3", Unit::In), vec![None, i, i]);
+        assert_eq!(parse("1?2:3", Some(Unit::In)).unwrap_err().0, ExprCode::SyntaxError);
+        assert_eq!(parse("2.5?a:b", None).unwrap_err().0, ExprCode::SyntaxError);
+        assert_eq!(units_of("2mm*3", Unit::In), vec![Some(Unit::Mm), i]);
+        // A group followed by whitespace and a sign takes the unit in every literal.
+        assert_eq!(units_of("(2mm) + 1", Unit::In), vec![i, i]);
+        assert_eq!(units_of("(2mm)+1", Unit::In), vec![Some(Unit::Mm), i]);
+        // The unit decided at the end of an exponent goes to the mantissa.
+        assert_eq!(units_of("1.5e3", Unit::In), vec![i, None, None]);
+        assert_eq!(units_of("1.5e3*2", Unit::In), vec![i, None, None, i]);
+        assert_eq!(units_of("2", Unit::In), vec![i]);
+        assert_eq!(parse("2 * 3", None).unwrap().to_expression(), "(2 * 3)");
+    }
+
     #[test]
     fn strings_and_escapes() {
         assert_eq!(parse(r"'a\'b\n'", None).unwrap(), Node::Str("a'b\n".into()));
@@ -694,8 +893,18 @@ mod tests {
     fn syntax_errors() {
         assert_eq!(code(""), ExprCode::SyntaxExpression);
         assert_eq!(code("1 +"), ExprCode::SyntaxExpression);
-        assert_eq!(code("()"), ExprCode::SyntaxBracket);
-        assert_eq!(code("[]"), ExprCode::SyntaxBracket);
+        assert_eq!(code("()"), ExprCode::SyntaxError);
+        assert_eq!(code("[]"), ExprCode::SyntaxError);
+        assert_eq!(code("[1;]"), ExprCode::SyntaxError);
+        assert_eq!(code("[;1]"), ExprCode::SyntaxError);
+        assert_eq!(code("[1;;2]"), ExprCode::SyntaxError);
+        assert_eq!(code("[1;2"), ExprCode::SyntaxBracket);
+        assert_eq!(code("[1;2)"), ExprCode::SyntaxBracket);
+        assert_eq!(code("1 ;2"), ExprCode::SyntaxError);
+        assert_eq!(code("(1 ;2)"), ExprCode::SyntaxError);
+        assert_eq!(code("(1;2)"), ExprCode::SyntaxList);
+        assert_eq!(p("[[1;2];3]"), "[[1; 2]; 3]");
+        assert_eq!(p("[5]"), "[5]");
         assert_eq!(code("(1"), ExprCode::SyntaxBracket);
         assert_eq!(code("1)"), ExprCode::SyntaxBracket);
         assert_eq!(code("a ? b"), ExprCode::SyntaxBracket);

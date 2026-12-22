@@ -148,7 +148,7 @@ pub enum Value {
     Double(f64),
     /// Tag 8: reference to a host object (`Math`, `Util`).
     Object(String),
-    /// A `[a; b; ...]` list (the language's list node; UNCERTAIN.md item 6).
+    /// A list value (lists themselves evaluate to an invalid value; see `evaluate`).
     List(Vec<Value>),
 }
 
@@ -172,6 +172,15 @@ impl Value {
     /// An empty value for an unknown name.
     #[must_use]
     pub fn missing(name: &str) -> Value {
+        Value::Empty {
+            code: ExprCode::VariableExists,
+            missing_symbol: Some(name.to_string()),
+        }
+    }
+
+    /// An unknown method: code 8 carrying the called name.
+    #[must_use]
+    pub fn missing_method(name: &str) -> Value {
         Value::Empty {
             code: ExprCode::SyntaxVariable,
             missing_symbol: Some(name.to_string()),
