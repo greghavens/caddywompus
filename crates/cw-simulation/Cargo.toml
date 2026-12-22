@@ -1,0 +1,19 @@
+[package]
+name = "cw-simulation"
+description = "Local simulation kernel: study model, settled setup objects, solve pipeline, results, Krypton mouldability."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Expression language and units engine behind SimUnitsManager (evaluateExpression and friends).
+cw-expr = { path = "../cw-expr" }
+# Vector and matrix math for the Krypton mouldability engine.
+cw-math = { path = "../cw-math" }
+# Force units, unit systems and the API failure value used by the units manager.
+cw-units = { path = "../cw-units" }
+# ZIP container for the blobs zip, the simulation package and solver archives.
+cw-zip = { path = "../cw-zip" }
+
+[lints]
+workspace = true
