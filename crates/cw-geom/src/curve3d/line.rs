@@ -91,14 +91,14 @@ impl InfiniteLine3D {
     /// Creates the line through `origin` along `direction`.
     ///
     /// # Errors
-    /// `invalid argument for direction` for a zero-length (under the global tolerance) or
-    /// non-finite direction; `invalid argument for origin` for a non-finite origin.
+    /// `argument direction is invalid` for a zero-length (under the global tolerance) or
+    /// non-finite direction; `argument origin is invalid` for a non-finite origin.
     pub fn create(origin: Point3, direction: Vector3) -> Result<Self, GeomError> {
         if !finite_p3(origin) {
-            return invalid("invalid argument for origin");
+            return invalid("argument origin is invalid");
         }
         if !direction_is_valid(direction) {
-            return invalid("invalid argument for direction");
+            return invalid("argument direction is invalid");
         }
         Ok(Self { origin, direction })
     }
@@ -120,10 +120,10 @@ impl InfiniteLine3D {
     /// Replaces the origin.
     ///
     /// # Errors
-    /// `invalid argument for value` for a non-finite point.
+    /// `argument value is invalid` for a non-finite point.
     pub fn set_origin(&mut self, value: Point3) -> Result<(), GeomError> {
         if !finite_p3(value) {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         self.origin = value;
         Ok(())
@@ -146,10 +146,10 @@ impl InfiniteLine3D {
     /// Replaces the direction (stored as given).
     ///
     /// # Errors
-    /// `invalid argument for value` for a zero-length or non-finite vector.
+    /// `argument value is invalid` for a zero-length or non-finite vector.
     pub fn set_direction(&mut self, value: Vector3) -> Result<(), GeomError> {
         if !direction_is_valid(value) {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         self.direction = value;
         Ok(())
@@ -183,7 +183,7 @@ impl InfiniteLine3D {
     /// Applies an affine transform (origin as a point, direction as a vector).
     ///
     /// # Errors
-    /// `invalid argument for matrix` when the matrix is not affine or collapses the direction;
+    /// `argument matrix is invalid` when the matrix is not affine or collapses the direction;
     /// unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         check_affine4(matrix)?;
@@ -307,7 +307,7 @@ mod tests {
         assert_eq!(l.parameter_at_length(0.0, -4.0).unwrap(), -2.0);
         assert_eq!(
             InfiniteLine3D::create(Point3::ORIGIN, Vector3::new(0.0, 0.0, 1e-13)).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument for direction")
+            GeomError::InvalidArgument("argument direction is invalid")
         );
         assert!(l.set_direction(Vector3::ZERO).is_err());
         let other = InfiniteLine3D::create(Point3::new(0.0, -7.0, 0.0), Vector3::Y * -3.0).unwrap();
