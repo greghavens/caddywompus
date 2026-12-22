@@ -373,9 +373,10 @@ mod tests {
         // second dropped — a least-squares fit would give 2.
         let x = solve(&[1.0, 0.0, 1.0, 0.0], &[1.0, 3.0], 2, 2).unwrap();
         assert!(close(&x, &[1.0, 0.0]), "{x:?}");
-        // Ties go to the strictly larger leading coefficient: 2x = 6 wins over x = 1.
-        let x = solve(&[1.0, 2.0], &[1.0, 6.0], 2, 1).unwrap();
-        assert!(close(&x, &[3.0]), "{x:?}");
+        // Ties go to the strictly larger SCALED leading coefficient: x = 3 scales to
+        // [1/3 | 1] and 2x = 1 to [1 | 1/2], so the second row wins.
+        let x = solve(&[1.0, 2.0], &[3.0, 1.0], 2, 1).unwrap();
+        assert!(close(&x, &[0.5]), "{x:?}");
     }
 
     #[test]

@@ -12,6 +12,7 @@
 
 mod analysis;
 mod least_motion;
+mod linsolve;
 
 use std::collections::HashMap;
 
