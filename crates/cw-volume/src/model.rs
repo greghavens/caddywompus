@@ -24,7 +24,7 @@
 //! dependency set; the body is described by its object path, kind, box and occurrence
 //! ([`BoundaryBody`]) and the component is an opaque handle. Setting the boundary body sets
 //! the volume bounds; it never creates or connects a node (see
-//! [`VolFieldModel::set_boundary_body`]).
+//! `VolFieldModel::set_boundary_body`).
 //!
 //! `createSampler` returns the sampler a client still holds, otherwise a fresh one with no
 //! points (rank 0) over this model — see
@@ -53,7 +53,7 @@ struct OccurrenceEntry {
     transform: Matrix4,
 }
 
-/// The boundary body handed to [`VolFieldModel::set_boundary_body`]: a B-Rep or mesh body.
+/// The boundary body handed to `VolFieldModel::set_boundary_body`: a B-Rep or mesh body.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoundaryBody {
     /// The body's object path (what a geometry property stores for it).
