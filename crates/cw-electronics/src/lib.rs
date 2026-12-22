@@ -17,6 +17,7 @@
 //! - [`module`]: modules, ports and module instances;
 //! - [`variant`]: assembly variants;
 //! - [`board`]: elements, board wires and the outline;
+//! - [`frame`]: drawing frames and the frame cell grid (column and row);
 //! - [`layers`]: layers, grid, net classes and DRC/ERC findings;
 //! - [`stackup`]: design-rule parameters, the layer stack and outline chaining.
 
@@ -28,6 +29,7 @@ pub mod command;
 pub mod document;
 pub mod enums;
 pub mod error;
+pub mod frame;
 pub mod ids;
 pub mod layers;
 pub mod module;
