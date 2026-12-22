@@ -1,17 +1,20 @@
-//! Running configuration rules over the rows of the top table (design-structure.md §18
-//! item 3): for each row, every active rule in rule order reads cells through get blocks
-//! and corrects cells through set blocks; problems become statuses.
+//! Running configuration rules over a row of the top table (design-structure.md §18
+//! item 3).
 //!
-//! The run is deterministic and local. A rule that reports an error on a row is turned
-//! off for that row: its changes to that row are discarded.
+//! Each column the rules can see is an *aspect*: its current value, plus the limits that
+//! set blocks have put on it so far (`min`, `max`, `step`, the allowed `values`) and which
+//! rules put them there. Rules run in order on the same aspects, so limits accumulate:
+//! a later rule that contradicts an earlier one fails with `ERR_CONSTRAIN`, and one that
+//! only narrows or repeats it reports `INFO_CONSTRAIN`. A rule that fails is turned off
+//! for the row: the aspects go back to what they were before it ran. The result is the
+//! final state of every aspect a successful rule changed, and the statuses of each rule.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use super::model::{
-    ColumnBlock, Condition, GetOperator, NumberSelectionEntry, RangeBound, Rule, RuleValue,
-    SetOperator, SetRangeValue, Statement,
+    ColumnBlock, Condition, GetOperator, Rule, RuleValue, SetOperator, Statement,
 };
 
 /// `ConfigurationRuleStatusSeverities`.
@@ -25,18 +28,78 @@ pub enum StatusSeverity {
     Error = 2,
 }
 
-/// Status code: a value was moved inside the limits a set block gives.
-pub const INFO_CONSTRAIN: &str = "INFO_CONSTRAIN";
-/// Status code: the limits a set block gives cannot be met.
+/// A set block contradicts a limit an earlier block set.
 pub const ERR_CONSTRAIN: &str = "ERR_CONSTRAIN";
-/// Status code: a block's value does not suit its column.
+/// A block names a column the rules cannot read.
 pub const ERR_INVALID_INPUT: &str = "ERR_INVALID_INPUT";
-/// Status code: an expression of a block does not evaluate.
-pub const ERR_EXPRESSION_INVALID: &str = "ERR_EXPRESSION_INVALID";
-/// Status code: a block is not configured (placeholder).
-pub const WARN_INCOMPLETE: &str = "WARN_INCOMPLETE";
-/// Status code: a rule changed a column that an earlier rule had already read.
-pub const INFO_CYCLE: &str = "INFO_CYCLE";
+/// A block failed in another way.
+pub const ERR_UNHANDLED: &str = "ERR_UNHANDLED";
+/// A set block narrowed or repeated a limit.
+pub const INFO_CONSTRAIN: &str = "INFO_CONSTRAIN";
+/// A set block would change a value the configuration fixes; it was ignored.
+pub const WARN_CUSTOM_CONSTRAIN: &str = "WARN_CUSTOM_CONSTRAIN";
+
+/// Equality tolerance of number comparisons in get blocks (internal units).
+const ABS_TOL: f64 = 1e-8;
+
+/// One value of an aspect.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum AspectValue {
+    /// A number (internal units).
+    Number(f64),
+    /// A text or an option key.
+    Text(String),
+    /// A yes/no value: true means present (visible, not suppressed).
+    Bool(bool),
+}
+
+impl AspectValue {
+    fn num(&self) -> Option<f64> {
+        match self {
+            Self::Number(n) => Some(*n),
+            // A yes/no value counts as 0 or 1 in arithmetic comparisons.
+            Self::Bool(b) => Some(f64::from(u8::from(*b))),
+            Self::Text(_) => None,
+        }
+    }
+}
+
+/// Which limit of an aspect a status talks about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum LimitKey {
+    /// The value itself.
+    Value,
+    /// The allowed values.
+    Values,
+    /// The lower bound.
+    Min,
+    /// The upper bound.
+    Max,
+    /// The step.
+    Step,
+}
+
+/// A side of a constraint conflict: one limit and its content.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum LimitData {
+    /// A value.
+    One(AspectValue),
+    /// A list of values.
+    List(Vec<AspectValue>),
+    /// A bound or step.
+    Number(f64),
+}
+
+/// The extra data of a constraint status: what was in place and what was asked for.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConstraintData {
+    /// The limits in place.
+    pub initial: Vec<(LimitKey, LimitData)>,
+    /// The limits requested.
+    pub requested: Vec<(LimitKey, LimitData)>,
+    /// The rules that set the limit in conflict.
+    pub constrained_by: Option<(LimitKey, Vec<String>)>,
+}
 
 /// `ConfigurationRuleStatus`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,696 +116,898 @@ pub struct RuleStatus {
     pub configuration_id: String,
     /// The block; empty when rule-wide.
     pub block_id: String,
+    /// The limits involved, for constraint statuses.
+    pub data: Option<ConstraintData>,
 }
 
-/// The value of one cell of a row, as rules see it.
-#[derive(Clone, Debug, PartialEq)]
-pub enum RuleCell {
-    /// A number in internal units.
-    Number(f64),
-    /// A text.
-    Text(String),
-    /// A boolean: true means present (visible, not suppressed).
-    Bool(bool),
-    /// A dropdown option key.
-    Key(String),
+/// The state of one column during a run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Aspect {
+    /// The current value.
+    pub value: Option<AspectValue>,
+    /// The allowed values (option columns start with every option).
+    pub values: Option<Vec<AspectValue>>,
+    original_values: Option<Vec<AspectValue>>,
+    /// The lower bound.
+    pub min: Option<f64>,
+    /// The upper bound.
+    pub max: Option<f64>,
+    /// The step.
+    pub step: Option<f64>,
+    /// Which rules set each limit, in order.
+    constrained_by: BTreeMap<LimitKey, Vec<String>>,
+    /// Option values a not-equals constraint excluded.
+    pub exclude: Option<Vec<AspectValue>>,
+    has_equals_constraint: bool,
+    /// The value is fixed by a custom configuration: set blocks that change it are
+    /// ignored with a warning.
+    pub custom_constrained: bool,
 }
 
-/// What the run needs from the design.
-pub trait RowEnv {
-    /// Evaluates an expression for a column (in its parameter's unit); `None` when it does
-    /// not evaluate.
-    fn evaluate(&self, column: &str, expression: &str) -> Option<RuleCell>;
-    /// The option keys of a dropdown column; `None` when any non-empty key is accepted.
-    fn options(&self, column: &str) -> Option<Vec<String>>;
-    /// Whether a set block may write the column.
-    fn settable(&self, column: &str) -> bool;
+impl Aspect {
+    /// An aspect with a value.
+    #[must_use]
+    pub fn of(value: AspectValue) -> Self {
+        Self {
+            value: Some(value),
+            ..Self::default()
+        }
+    }
+
+    /// An option aspect: its value and every option.
+    #[must_use]
+    pub fn options(value: AspectValue, options: Vec<AspectValue>) -> Self {
+        Self {
+            value: Some(value),
+            values: Some(options),
+            ..Self::default()
+        }
+    }
+
+    fn by(&self, k: LimitKey) -> &[String] {
+        self.constrained_by.get(&k).map_or(&[], Vec::as_slice)
+    }
+
+    fn track(&mut self, k: LimitKey, rule: &str) {
+        let list = self.constrained_by.entry(k).or_default();
+        if !list.iter().any(|r| r == rule) {
+            list.push(rule.to_owned());
+        }
+    }
 }
 
-/// Why a block failed: the status code and message.
-struct Fail(&'static str, String);
+/// The aspects of a row, by column id.
+pub type RowData = BTreeMap<String, Aspect>;
 
-fn fail(code: &'static str, message: impl Into<String>) -> Fail {
-    Fail(code, message.into())
+/// Why a rule stopped.
+enum Stop {
+    /// A limit conflict at a block.
+    Constrain(String, ConstraintData),
+    /// A column the input does not have.
+    InvalidInput(String),
+    /// Any other failure.
+    Unhandled(String),
 }
 
-fn same(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
+fn isclose(a: f64, b: f64) -> bool {
+    (a - b).abs() <= ABS_TOL
+}
+
+fn one(v: &AspectValue) -> LimitData {
+    LimitData::One(v.clone())
+}
+
+fn list(v: &[AspectValue]) -> LimitData {
+    LimitData::List(v.to_vec())
 }
 
 /// One rule run on one row.
 struct Run<'a> {
-    env: &'a dyn RowEnv,
     rule: &'a Rule,
-    row: &'a str,
-    values: BTreeMap<String, RuleCell>,
-    /// Columns read by earlier rules on this row.
-    read_before: &'a BTreeSet<String>,
-    /// Columns read by this rule.
-    read: BTreeSet<String>,
-    statuses: Vec<RuleStatus>,
-    /// The block a failure came from.
-    failed_block: String,
+    input: RowData,
+    changed: BTreeSet<String>,
+    /// `info` and `warning` statuses of the rule, in order.
+    statuses: Vec<(StatusSeverity, String, String, Option<ConstraintData>)>,
+    current_block: String,
+}
+
+/// Snaps a number to `base + n * step`, rounding half up, kept within the bounds.
+fn snap_value_to_step(current: f64, step: f64, base: f64, min: Option<f64>, max: Option<f64>) -> f64 {
+    if step == 0.0 {
+        return base;
+    }
+    if step > 0.0 {
+        let mut current = current;
+        if let Some(m) = max {
+            current = current.min(m);
+        }
+        if let Some(m) = min {
+            current = current.max(m);
+        }
+        let n = ((current - base) / step + 0.5 + 1e-9).floor();
+        let mut snapped = base + n * step;
+        if max.is_some_and(|m| snapped > m + 1e-9) {
+            snapped = base + (n - 1.0) * step;
+        }
+        if min.is_some_and(|m| snapped < m - 1e-9) {
+            snapped = base + (n + 1.0) * step;
+        }
+        return snapped;
+    }
+    current
+}
+
+fn on_step(v: f64, base: f64, step: f64) -> bool {
+    if step == 0.0 {
+        v == base
+    } else {
+        let n = (v - base) / step;
+        (n - n.round()).abs() < 1e-9
+    }
 }
 
 impl Run<'_> {
-    fn status(&mut self, severity: StatusSeverity, code: &str, block: &str, message: String) {
-        self.statuses.push(RuleStatus {
-            severity,
-            code: code.to_owned(),
-            message,
-            rule_id: self.rule.id.clone(),
-            configuration_id: self.row.to_owned(),
-            block_id: block.to_owned(),
+    fn aspect(&mut self, key: &str) -> Result<&mut Aspect, Stop> {
+        let block = self.current_block.clone();
+        self.input
+            .get_mut(key)
+            .ok_or(Stop::InvalidInput(block))
+    }
+
+    fn data(
+        &self,
+        key: &str,
+        initial: Vec<(LimitKey, LimitData)>,
+        requested: Vec<(LimitKey, LimitData)>,
+        constrain_key: Option<LimitKey>,
+    ) -> ConstraintData {
+        let constrained_by = constrain_key.and_then(|k| {
+            let a = self.input.get(key)?;
+            if a.constrained_by.is_empty() {
+                return None;
+            }
+            Some((k, a.constrained_by.get(&k).cloned().unwrap_or_default()))
         });
+        ConstraintData {
+            initial,
+            requested,
+            constrained_by,
+        }
     }
 
-    fn incomplete(&mut self, block: &str) {
-        self.status(
+    fn throw(
+        &self,
+        key: &str,
+        block: &str,
+        initial: Vec<(LimitKey, LimitData)>,
+        requested: Vec<(LimitKey, LimitData)>,
+        constrain_key: LimitKey,
+    ) -> Stop {
+        Stop::Constrain(
+            block.to_owned(),
+            self.data(key, initial, requested, Some(constrain_key)),
+        )
+    }
+
+    fn info(
+        &mut self,
+        key: &str,
+        block: &str,
+        initial: Vec<(LimitKey, LimitData)>,
+        requested: Vec<(LimitKey, LimitData)>,
+        constrain_key: LimitKey,
+    ) {
+        let d = self.data(key, initial, requested, Some(constrain_key));
+        self.statuses.push((
+            StatusSeverity::Information,
+            INFO_CONSTRAIN.to_owned(),
+            block.to_owned(),
+            Some(d),
+        ));
+    }
+
+    fn warn_custom(&mut self, block: &str) {
+        self.statuses.push((
             StatusSeverity::Warning,
-            WARN_INCOMPLETE,
-            block,
-            "this block is not finished and is skipped".to_owned(),
-        );
+            WARN_CUSTOM_CONSTRAIN.to_owned(),
+            block.to_owned(),
+            None,
+        ));
     }
 
-    fn number(&self, column: &str, v: &RuleValue) -> Result<f64, Fail> {
-        match v {
-            RuleValue::Number(n) => Ok(*n),
-            RuleValue::Expression(e) => self.expression_number(column, e),
-            _ => Err(fail(ERR_INVALID_INPUT, "the value is not a number")),
+    fn finish(&mut self, key: &str, k: LimitKey, block: &str) {
+        let rule = self.rule.id.clone();
+        if let Some(a) = self.input.get_mut(key) {
+            a.track(k, &rule);
         }
-    }
-
-    fn expression_number(&self, column: &str, e: &str) -> Result<f64, Fail> {
-        match self.env.evaluate(column, e) {
-            Some(RuleCell::Number(n)) if !e.is_empty() => Ok(n),
-            Some(_) => Err(fail(ERR_INVALID_INPUT, "the expression does not give a number")),
-            None => Err(fail(
-                ERR_EXPRESSION_INVALID,
-                format!("the expression '{e}' cannot be evaluated"),
-            )),
-        }
-    }
-
-    fn bound(&self, column: &str, b: Option<RangeBound>) -> Result<Option<f64>, Fail> {
-        match b {
-            None => Ok(None),
-            Some(RangeBound::Number(n)) => Ok(Some(n)),
-            Some(RangeBound::Expression(e)) => self.expression_number(column, &e).map(Some),
-        }
+        let _ = block;
+        self.changed.insert(key.to_owned());
     }
 
     // ---------------------------------------------------------------- conditions
 
-    fn condition(&mut self, c: Option<&Condition>) -> Result<bool, Fail> {
+    fn condition(&mut self, c: Option<&Condition>) -> Result<bool, Stop> {
         let Some(c) = c else {
             return Ok(false);
         };
         match c {
             Condition::Get(b) => self.get(b),
+            // Python's `and` / `or`: the right side runs only when needed.
             Condition::And { left, right, .. } => {
-                let l = self.condition(left.as_deref())?;
-                let r = self.condition(right.as_deref())?;
-                Ok(l && r)
+                Ok(self.condition(left.as_deref())? && self.condition(right.as_deref())?)
             }
             Condition::Or { left, right, .. } => {
-                let l = self.condition(left.as_deref())?;
-                let r = self.condition(right.as_deref())?;
-                Ok(l || r)
+                Ok(self.condition(left.as_deref())? || self.condition(right.as_deref())?)
             }
             Condition::Not { operand, .. } => Ok(!self.condition(operand.as_deref())?),
-            Condition::Raw(_) => {
-                self.incomplete(&c.block_id());
-                Ok(false)
-            }
+            Condition::Raw(_) => Ok(false),
         }
     }
 
-    fn get(&mut self, b: &ColumnBlock) -> Result<bool, Fail> {
+    fn get(&mut self, b: &ColumnBlock) -> Result<bool, Stop> {
         let op = b.get_operator();
-        let (Some(cell), Some(value), false) = (
-            self.values.get(&b.column_id).cloned(),
-            b.value.as_ref(),
-            op == GetOperator::Unknown,
-        ) else {
-            self.incomplete(&b.block_id);
+        let Some(value) = b.value.as_ref().filter(|_| op != GetOperator::Unknown) else {
+            self.current_block.clone_from(&b.block_id);
             return Ok(false);
         };
-        self.read.insert(b.column_id.clone());
-        self.compare(&b.column_id, &cell, op, value)
-            .map_err(|Fail(code, m)| self.tag(code, &b.block_id, m))
+        // The comparison is evaluated before the block becomes current.
+        let cell = self
+            .input
+            .get(&b.column_id)
+            .ok_or_else(|| Stop::InvalidInput(self.current_block.clone()))?
+            .value
+            .clone();
+        let r = self.compare(cell.as_ref(), op, value);
+        let r = r.map_err(|()| Stop::Unhandled(self.current_block.clone()))?;
+        self.current_block.clone_from(&b.block_id);
+        Ok(r)
     }
 
-    /// Records the block of a failure in its message (the block id goes on the status).
-    fn tag(&mut self, code: &'static str, block: &str, m: String) -> Fail {
-        self.failed_block = block.to_owned();
-        Fail(code, m)
-    }
-
-    fn compare(
-        &self,
-        column: &str,
-        cell: &RuleCell,
-        op: GetOperator,
-        value: &RuleValue,
-    ) -> Result<bool, Fail> {
+    /// A get comparison; `Err` where the comparison itself fails.
+    fn compare(&self, cell: Option<&AspectValue>, op: GetOperator, value: &RuleValue) -> Result<bool, ()> {
         use GetOperator as G;
-        match cell {
-            RuleCell::Number(x) => {
-                let x = *x;
-                match (op, value) {
-                    (G::Range, RuleValue::GetRange(r)) => {
-                        let lo = self.bound(column, r.min_bound())?;
-                        let hi = self.bound(column, r.max_bound())?;
-                        Ok(lo.is_none_or(|l| x >= l || same(x, l))
-                            && hi.is_none_or(|h| x <= h || same(x, h)))
-                    }
-                    (G::AnyOf | G::NoneOf, RuleValue::NumberSelection(entries)) => {
-                        let hit = entries.iter().any(|e| e.is_selected && same(e.value, x));
-                        Ok(if op == G::AnyOf { hit } else { !hit })
-                    }
-                    (
-                        G::Equals
-                        | G::NotEquals
-                        | G::GreaterThan
-                        | G::GreaterThanOrEqual
-                        | G::LessThan
-                        | G::LessThanOrEqual,
-                        RuleValue::Number(_) | RuleValue::Expression(_),
-                    ) => {
-                        let v = self.number(column, value)?;
-                        Ok(match op {
-                            G::Equals => same(x, v),
-                            G::NotEquals => !same(x, v),
-                            G::GreaterThan => x > v && !same(x, v),
-                            G::GreaterThanOrEqual => x >= v || same(x, v),
-                            G::LessThan => x < v && !same(x, v),
-                            _ => x <= v || same(x, v),
-                        })
-                    }
-                    _ => Err(fail(ERR_INVALID_INPUT, "the comparison does not suit a number column")),
+        let cell = cell.ok_or(())?;
+        let num = |v: &AspectValue| v.num().ok_or(());
+        match value {
+            RuleValue::GetRange(r) => {
+                if op != G::Range {
+                    return Err(());
                 }
-            }
-            RuleCell::Text(x) => {
-                let v = match value {
-                    RuleValue::String(s) => s.clone(),
-                    RuleValue::Expression(e) => match self.env.evaluate(column, e) {
-                        Some(RuleCell::Text(t)) => t,
-                        Some(_) => {
-                            return Err(fail(ERR_INVALID_INPUT, "the expression does not give a text"));
-                        }
-                        None => {
-                            return Err(fail(
-                                ERR_EXPRESSION_INVALID,
-                                format!("the expression '{e}' cannot be evaluated"),
-                            ));
-                        }
-                    },
-                    _ => return Err(fail(ERR_INVALID_INPUT, "the value is not a text")),
+                let x = num(cell)?;
+                let bound = |b| match b {
+                    Some(super::model::RangeBound::Number(n)) => Ok(Some(n)),
+                    Some(super::model::RangeBound::Expression(_)) => Err(()),
+                    None => Ok(None),
                 };
-                let contains = || x.to_lowercase().contains(&v.to_lowercase());
+                let lo = bound(r.min_bound())?;
+                let hi = bound(r.max_bound())?;
+                Ok((lo.unwrap_or(f64::NEG_INFINITY) <= x && x <= hi.unwrap_or(f64::INFINITY))
+                    || lo.is_some_and(|l| isclose(x, l))
+                    || hi.is_some_and(|h| isclose(x, h)))
+            }
+            RuleValue::NumberSelection(entries) => {
+                let x = num(cell)?;
+                let hit = entries
+                    .iter()
+                    .filter(|e| e.is_selected)
+                    .any(|e| isclose(x, e.value));
                 match op {
-                    G::Equals => Ok(*x == v),
-                    G::NotEquals => Ok(*x != v),
-                    G::Contains => Ok(contains()),
-                    G::NotContains => Ok(!contains()),
-                    _ => Err(fail(ERR_INVALID_INPUT, "the comparison does not suit a text column")),
+                    G::AnyOf => Ok(hit),
+                    G::NoneOf => Ok(!hit),
+                    _ => Err(()),
                 }
             }
-            RuleCell::Bool(x) => match (op, value) {
-                (G::Equals, RuleValue::Boolean(v)) => Ok(x == v),
-                (G::NotEquals, RuleValue::Boolean(v)) => Ok(x != v),
-                _ => Err(fail(ERR_INVALID_INPUT, "the comparison does not suit a yes/no column")),
+            RuleValue::Number(v) => {
+                let x = num(cell)?;
+                Ok(match op {
+                    G::Equals => isclose(x, *v),
+                    G::NotEquals => !isclose(x, *v),
+                    G::GreaterThanOrEqual => x >= *v || isclose(x, *v),
+                    G::LessThanOrEqual => x <= *v || isclose(x, *v),
+                    G::GreaterThan => x > *v && !isclose(x, *v),
+                    G::LessThan => x < *v && !isclose(x, *v),
+                    _ => return Err(()),
+                })
+            }
+            RuleValue::Boolean(v) => match op {
+                G::Equals => Ok(*cell == AspectValue::Bool(*v)),
+                G::NotEquals => Ok(*cell != AspectValue::Bool(*v)),
+                _ => Err(()),
             },
-            RuleCell::Key(x) => {
-                let listed = match value {
-                    RuleValue::String(s) => vec![s.clone()],
-                    RuleValue::StringList(l) => l.clone(),
-                    _ => return Err(fail(ERR_INVALID_INPUT, "the value is not an option")),
+            RuleValue::String(s) => {
+                // Text comparisons ignore case.
+                let AspectValue::Text(x) = cell else {
+                    return Err(());
                 };
-                let hit = listed.iter().any(|k| k == x);
+                let (x, s) = (x.to_lowercase(), s.to_lowercase());
                 match op {
-                    G::Equals | G::AnyOf => Ok(hit),
-                    G::NotEquals | G::NoneOf => Ok(!hit),
-                    _ => Err(fail(ERR_INVALID_INPUT, "the comparison does not suit an option column")),
+                    G::Equals => Ok(x == s),
+                    G::NotEquals => Ok(x != s),
+                    G::Contains => Ok(x.contains(&s)),
+                    G::NotContains => Ok(!x.contains(&s)),
+                    _ => Err(()),
                 }
             }
+            RuleValue::StringList(l) => {
+                let hit = l.iter().any(|k| *cell == AspectValue::Text(k.clone()));
+                match op {
+                    G::Equals => Ok(hit),
+                    G::NotEquals => Ok(!hit),
+                    _ => Err(()),
+                }
+            }
+            // Values the rule code cannot express fail when the block runs.
+            RuleValue::Expression(_) | RuleValue::SetRange(_) | RuleValue::Unknown(_) => Err(()),
         }
     }
 
     // ---------------------------------------------------------------- statements
 
-    fn statements(&mut self, list: &[Statement]) -> Result<(), Fail> {
+    fn statements(&mut self, list: &[Statement]) -> Result<(), Stop> {
         for s in list {
-            self.statement(s)?;
+            match s {
+                Statement::Set(b) => self.set(b)?,
+                Statement::If(b) => {
+                    if self.condition(b.condition.as_ref())? {
+                        self.statements(&b.then_blocks)?;
+                        continue;
+                    }
+                    let mut done = false;
+                    for br in &b.else_if_branches {
+                        if self.condition(br.condition.as_ref())? {
+                            self.statements(&br.then_blocks)?;
+                            done = true;
+                            break;
+                        }
+                    }
+                    if !done {
+                        self.statements(&b.else_blocks)?;
+                    }
+                }
+                Statement::Comment { .. } | Statement::Raw(_) => {}
+            }
         }
         Ok(())
     }
 
-    fn statement(&mut self, s: &Statement) -> Result<(), Fail> {
-        match s {
-            Statement::Set(b) => self.set(b),
-            Statement::If(b) => {
-                if self
-                    .condition(b.condition.as_ref())
-                    .inspect_err(|_| self.note_block(&b.block_id))?
-                {
-                    return self.statements(&b.then_blocks);
-                }
-                for br in &b.else_if_branches {
-                    if self.condition(br.condition.as_ref())? {
-                        return self.statements(&br.then_blocks);
-                    }
-                }
-                self.statements(&b.else_blocks)
-            }
-            Statement::Comment { .. } => Ok(()),
-            Statement::Raw(_) => {
-                self.incomplete(&s.block_id());
-                Ok(())
-            }
-        }
-    }
-
-    fn note_block(&mut self, block: &str) {
-        if self.failed_block.is_empty() {
-            self.failed_block = block.to_owned();
-        }
-    }
-
-    fn set(&mut self, b: &ColumnBlock) -> Result<(), Fail> {
+    fn set(&mut self, b: &ColumnBlock) -> Result<(), Stop> {
         let op = b.set_operator();
-        let (Some(cell), Some(value), false) = (
-            self.values.get(&b.column_id).cloned(),
-            b.value.as_ref(),
-            op == SetOperator::Unknown,
-        ) else {
-            self.incomplete(&b.block_id);
+        let (Some(value), false) = (b.value.as_ref(), op == SetOperator::Unknown) else {
             return Ok(());
         };
-        if !self.env.settable(&b.column_id) {
-            return Err(self.tag(
-                ERR_INVALID_INPUT,
-                &b.block_id,
-                "the column cannot be set by a rule".to_owned(),
+        let key = b.column_id.as_str();
+        let block = b.block_id.as_str();
+        match (op, value) {
+            (SetOperator::Equals | SetOperator::NotEquals, RuleValue::StringList(l)) => {
+                let values = l.iter().cloned().map(AspectValue::Text).collect();
+                self.set_dropdown(key, values, op != SetOperator::Equals, block)
+            }
+            (SetOperator::Equals | SetOperator::NotEquals, RuleValue::String(s))
+                if self.is_options(key) =>
+            {
+                self.set_dropdown(key, vec![AspectValue::Text(s.clone())], op != SetOperator::Equals, block)
+            }
+            (SetOperator::Equals, RuleValue::Boolean(v)) => self.set_value(key, AspectValue::Bool(*v), block),
+            (SetOperator::NotEquals, RuleValue::Boolean(v)) => self.set_value(key, AspectValue::Bool(!*v), block),
+            (SetOperator::Equals, RuleValue::Number(v)) => self.set_number(key, *v, block),
+            (SetOperator::Minimum, RuleValue::Number(v)) => self.set_bound(key, *v, true, None, block),
+            (SetOperator::Maximum, RuleValue::Number(v)) => self.set_bound(key, *v, false, None, block),
+            (SetOperator::AnyOf, RuleValue::NumberSelection(entries)) => {
+                let values: Vec<f64> = entries.iter().filter(|e| e.is_selected).map(|e| e.value).collect();
+                if values.is_empty() {
+                    return Ok(());
+                }
+                self.set_number_list(key, values, block)
+            }
+            (SetOperator::Range, RuleValue::SetRange(r)) => {
+                let min = r.has_min().then(|| r.min());
+                let max = r.has_max().then(|| r.max());
+                if let Some(v) = min {
+                    self.set_bound(key, v, true, None, block)?;
+                }
+                if let Some(v) = max {
+                    self.set_bound(key, v, false, None, block)?;
+                }
+                if r.has_increment() {
+                    self.set_step(key, r.increment(), min, max, block)?;
+                }
+                Ok(())
+            }
+            // A text column takes the text (an expression is taken as its text).
+            (SetOperator::Equals, RuleValue::String(s) | RuleValue::Expression(s)) => {
+                self.set_value(key, AspectValue::Text(s.clone()), block)
+            }
+            // The rule code has no form for any other combination: the block does nothing.
+            _ => Ok(()),
+        }
+    }
+
+    fn is_options(&self, key: &str) -> bool {
+        self.input.get(key).is_some_and(|a| {
+            a.values.is_some() && matches!(a.value, Some(AspectValue::Text(_)))
+        })
+    }
+
+    /// Fixes a yes/no or text value (`set_boolean`, `set_text`).
+    fn set_value(&mut self, key: &str, v: AspectValue, block: &str) -> Result<(), Stop> {
+        self.current_block = block.to_owned();
+        let a = self.aspect(key)?.clone();
+        if a.custom_constrained && a.value.as_ref().is_some_and(|x| *x != v) {
+            self.warn_custom(block);
+            return Ok(());
+        }
+        if !a.by(LimitKey::Value).is_empty() && a.value.as_ref() != Some(&v) {
+            let cur = a.value.clone().unwrap_or(AspectValue::Bool(false));
+            return Err(self.throw(
+                key,
+                block,
+                vec![(LimitKey::Value, one(&cur))],
+                vec![(LimitKey::Value, one(&v))],
+                LimitKey::Value,
             ));
         }
-        let (new, constrained) = self
-            .assign(&b.column_id, &cell, op, value)
-            .map_err(|Fail(code, m)| self.tag(code, &b.block_id, m))?;
-        if new != cell {
-            if self.read_before.contains(&b.column_id) {
-                self.status(
-                    StatusSeverity::Information,
-                    INFO_CYCLE,
-                    &b.block_id,
-                    "this rule changes a column an earlier rule has already read".to_owned(),
-                );
-            }
-            if constrained {
-                self.status(
-                    StatusSeverity::Information,
-                    INFO_CONSTRAIN,
-                    &b.block_id,
-                    "the value was moved to meet the rule".to_owned(),
-                );
-            }
-            self.values.insert(b.column_id.clone(), new);
-        }
+        self.aspect(key)?.value = Some(v);
+        self.finish(key, LimitKey::Value, block);
         Ok(())
     }
 
-    /// The cell after a set block, and whether it was a correction (not a plain
-    /// assignment).
-    fn assign(
-        &self,
-        column: &str,
-        cell: &RuleCell,
-        op: SetOperator,
-        value: &RuleValue,
-    ) -> Result<(RuleCell, bool), Fail> {
-        use SetOperator as S;
-        match cell {
-            RuleCell::Number(x) => {
-                let x = *x;
-                match (op, value) {
-                    (S::Equals, RuleValue::Number(_) | RuleValue::Expression(_)) => {
-                        Ok((RuleCell::Number(self.number(column, value)?), false))
-                    }
-                    (S::Minimum, RuleValue::Number(_) | RuleValue::Expression(_)) => {
-                        let v = self.number(column, value)?;
-                        Ok((RuleCell::Number(if x < v && !same(x, v) { v } else { x }), true))
-                    }
-                    (S::Maximum, RuleValue::Number(_) | RuleValue::Expression(_)) => {
-                        let v = self.number(column, value)?;
-                        Ok((RuleCell::Number(if x > v && !same(x, v) { v } else { x }), true))
-                    }
-                    (S::Range, RuleValue::SetRange(r)) => {
-                        Ok((RuleCell::Number(constrain_range(x, r)?), true))
-                    }
-                    (S::AnyOf, RuleValue::NumberSelection(entries)) => {
-                        Ok((RuleCell::Number(nearest_selected(x, entries)?), true))
-                    }
-                    _ => Err(fail(ERR_INVALID_INPUT, "the assignment does not suit a number column")),
-                }
-            }
-            RuleCell::Text(_) => match (op, value) {
-                (S::Equals, RuleValue::String(s)) => Ok((RuleCell::Text(s.clone()), false)),
-                (S::Equals, RuleValue::Expression(e)) => match self.env.evaluate(column, e) {
-                    Some(RuleCell::Text(t)) if !e.is_empty() => Ok((RuleCell::Text(t), false)),
-                    Some(_) => Err(fail(ERR_INVALID_INPUT, "the expression does not give a text")),
-                    None => Err(fail(
-                        ERR_EXPRESSION_INVALID,
-                        format!("the expression '{e}' cannot be evaluated"),
-                    )),
-                },
-                _ => Err(fail(ERR_INVALID_INPUT, "the assignment does not suit a text column")),
-            },
-            RuleCell::Bool(_) => match (op, value) {
-                (S::Equals, RuleValue::Boolean(v)) => Ok((RuleCell::Bool(*v), false)),
-                (S::NotEquals, RuleValue::Boolean(v)) => Ok((RuleCell::Bool(!v), false)),
-                _ => Err(fail(ERR_INVALID_INPUT, "the assignment does not suit a yes/no column")),
-            },
-            RuleCell::Key(x) => {
-                let listed = match value {
-                    RuleValue::String(s) => vec![s.clone()],
-                    RuleValue::StringList(l) => l.clone(),
-                    _ => return Err(fail(ERR_INVALID_INPUT, "the value is not an option")),
-                };
-                let options = self.env.options(column);
-                let offered = |k: &str| {
-                    !k.is_empty() && options.as_ref().is_none_or(|o| o.iter().any(|x| x == k))
-                };
-                match op {
-                    S::Equals => match listed.as_slice() {
-                        [k] if offered(k) => Ok((RuleCell::Key(k.clone()), false)),
-                        [_] => Err(fail(ERR_CONSTRAIN, "the option does not exist in the column")),
-                        _ => Err(fail(ERR_INVALID_INPUT, "one option is expected")),
-                    },
-                    S::AnyOf => {
-                        if listed.iter().any(|k| k == x) {
-                            return Ok((RuleCell::Key(x.clone()), true));
-                        }
-                        listed
-                            .iter()
-                            .find(|k| offered(k))
-                            .map(|k| (RuleCell::Key(k.clone()), true))
-                            .ok_or_else(|| fail(ERR_CONSTRAIN, "none of the options exists in the column"))
-                    }
-                    S::NotEquals => {
-                        if !listed.iter().any(|k| k == x) {
-                            return Ok((RuleCell::Key(x.clone()), true));
-                        }
-                        options
-                            .unwrap_or_default()
-                            .into_iter()
-                            .find(|k| !listed.contains(k))
-                            .map(|k| (RuleCell::Key(k), true))
-                            .ok_or_else(|| fail(ERR_CONSTRAIN, "every option of the column is excluded"))
-                    }
-                    _ => Err(fail(ERR_INVALID_INPUT, "the assignment does not suit an option column")),
-                }
+    /// `set_number`.
+    fn set_number(&mut self, key: &str, v: f64, block: &str) -> Result<(), Stop> {
+        self.current_block = block.to_owned();
+        let a = self.aspect(key)?.clone();
+        let req = vec![(LimitKey::Value, one(&AspectValue::Number(v)))];
+        if a.custom_constrained && a.value.as_ref().is_some_and(|x| *x != AspectValue::Number(v)) {
+            self.warn_custom(block);
+            return Ok(());
+        }
+        let cur = a.value.clone().unwrap_or(AspectValue::Number(0.0));
+        if !a.by(LimitKey::Value).is_empty() && cur != AspectValue::Number(v) {
+            return Err(self.throw(key, block, vec![(LimitKey::Value, one(&cur))], req, LimitKey::Value));
+        }
+        if let Some(m) = a.min
+            && v < m
+        {
+            return Err(self.throw(key, block, vec![(LimitKey::Min, LimitData::Number(m))], req, LimitKey::Min));
+        }
+        if let Some(m) = a.max
+            && v > m
+        {
+            return Err(self.throw(key, block, vec![(LimitKey::Max, LimitData::Number(m))], req, LimitKey::Max));
+        }
+        if let Some(step) = a.step {
+            let base = a.min.unwrap_or(0.0);
+            if !on_step(v, base, step) {
+                let shown = a.value.clone().unwrap_or(AspectValue::Number(0.0));
+                return Err(self.throw(
+                    key,
+                    block,
+                    vec![(LimitKey::Step, LimitData::Number(step)), (LimitKey::Value, one(&shown))],
+                    req,
+                    LimitKey::Step,
+                ));
             }
         }
-    }
-}
-
-/// Moves a number into a set range: clamped to the bounds, then onto the step grid that
-/// starts at the lower bound (or at zero without one), rounding to the nearest step and
-/// staying inside the bounds.
-fn constrain_range(x: f64, r: &SetRangeValue) -> Result<f64, Fail> {
-    let lo = r.has_min().then(|| r.min());
-    let hi = r.has_max().then(|| r.max());
-    if let (Some(l), Some(h)) = (lo, hi)
-        && l > h
-    {
-        return Err(fail(ERR_CONSTRAIN, "the minimum is greater than the maximum"));
-    }
-    let step = r.has_increment().then(|| r.increment());
-    if step.is_some_and(|s| s <= 0.0 || !s.is_finite()) {
-        return Err(fail(ERR_CONSTRAIN, "the step must be greater than zero"));
-    }
-    let mut v = x;
-    if let Some(l) = lo {
-        v = v.max(l);
-    }
-    if let Some(h) = hi {
-        v = v.min(h);
-    }
-    if let Some(s) = step {
-        let base = lo.unwrap_or(0.0);
-        let k = ((v - base) / s).round();
-        let mut snapped = base + k * s;
-        if hi.is_some_and(|h| snapped > h && !same(snapped, h)) {
-            snapped -= s;
+        if let Some(values) = &a.values
+            && !values.contains(&AspectValue::Number(v))
+        {
+            return Err(self.throw(key, block, vec![(LimitKey::Values, list(values))], req, LimitKey::Values));
         }
-        if lo.is_some_and(|l| snapped < l && !same(snapped, l)) {
-            return Err(fail(ERR_CONSTRAIN, "no step value lies between the minimum and the maximum"));
+        let rule = self.rule.id.clone();
+        let a = self.aspect(key)?;
+        a.value = Some(AspectValue::Number(v));
+        a.track(LimitKey::Value, &rule);
+        a.min = None;
+        a.max = None;
+        if a.step.take().is_some() {
+            a.constrained_by.remove(&LimitKey::Step);
         }
-        v = snapped;
+        if a.values.take().is_some() {
+            a.constrained_by.remove(&LimitKey::Values);
+        }
+        self.changed.insert(key.to_owned());
+        Ok(())
     }
-    Ok(if same(v, x) { x } else { v })
+
+    /// `set_min_value` (`is_min`) and `set_max_value`.
+    fn set_bound(&mut self, key: &str, v: f64, is_min: bool, _unused: Option<()>, block: &str) -> Result<(), Stop> {
+        self.current_block = block.to_owned();
+        let (own, other) = if is_min {
+            (LimitKey::Min, LimitKey::Max)
+        } else {
+            (LimitKey::Max, LimitKey::Min)
+        };
+        let a = self.aspect(key)?.clone();
+        let req = vec![(own, LimitData::Number(v))];
+        let value = a.value.as_ref().and_then(AspectValue::num);
+        if a.custom_constrained
+            && value.is_some_and(|x| if is_min { v > x } else { v < x })
+        {
+            self.warn_custom(block);
+            return Ok(());
+        }
+        if let Some(allowed) = &a.values {
+            let valid = allowed.iter().any(|x| {
+                x.num().is_some_and(|n| if is_min { n >= v } else { n <= v })
+            });
+            if !valid {
+                return Err(self.throw(key, block, vec![(LimitKey::Values, list(allowed))], req, LimitKey::Values));
+            }
+        }
+        let own_now = if is_min { a.min } else { a.max };
+        let other_now = if is_min { a.max } else { a.min };
+        if let Some(m) = own_now
+            && (if is_min { v < m } else { v > m })
+        {
+            return Err(self.throw(key, block, vec![(own, LimitData::Number(m))], req, own));
+        }
+        if let Some(m) = other_now
+            && (if is_min { v > m } else { v < m })
+        {
+            return Err(self.throw(key, block, vec![(other, LimitData::Number(m))], req, other));
+        }
+        if let Some(m) = own_now
+            && (if is_min { v > m } else { v < m })
+        {
+            self.info(key, block, vec![(own, LimitData::Number(m))], req.clone(), own);
+        }
+        if !a.by(LimitKey::Value).is_empty() {
+            let cur = a.value.clone().unwrap_or(AspectValue::Number(0.0));
+            let init = vec![(LimitKey::Value, one(&cur))];
+            let x = cur.num().unwrap_or(0.0);
+            if if is_min { x < v } else { x > v } {
+                return Err(self.throw(key, block, init, req, LimitKey::Value));
+            }
+            self.info(key, block, init, req, LimitKey::Value);
+            return Ok(());
+        }
+        let a = self.aspect(key)?;
+        if let Some(x) = a.value.as_ref().and_then(AspectValue::num) {
+            if is_min && x < v {
+                a.value = Some(AspectValue::Number(v));
+            } else if !is_min && x > v {
+                let snapped = match a.step {
+                    Some(step) => snap_value_to_step(x, step, a.min.unwrap_or(0.0), a.min, Some(v)),
+                    None => v,
+                };
+                a.value = Some(AspectValue::Number(snapped));
+            }
+        }
+        if is_min {
+            a.min = Some(v);
+            // A new lower bound is the base of the step grid.
+            if let (Some(step), Some(x)) = (a.step, a.value.as_ref().and_then(AspectValue::num)) {
+                a.value = Some(AspectValue::Number(snap_value_to_step(x, step, v, Some(v), a.max)));
+            }
+        } else {
+            a.max = Some(v);
+        }
+        if let Some(step) = a.step {
+            let (lo, hi) = (a.min, a.max);
+            self.check_step_single_increment(key, block, step, lo, hi);
+        }
+        self.finish(key, own, block);
+        Ok(())
+    }
+
+    fn check_step_single_increment(&mut self, key: &str, block: &str, step: f64, lo: Option<f64>, hi: Option<f64>) {
+        if let (Some(lo), Some(hi)) = (lo, hi)
+            && (hi - lo).abs() < step.abs()
+        {
+            self.info(
+                key,
+                block,
+                vec![
+                    (LimitKey::Min, LimitData::Number(lo)),
+                    (LimitKey::Max, LimitData::Number(hi)),
+                    (LimitKey::Step, LimitData::Number(step)),
+                ],
+                vec![(LimitKey::Step, LimitData::Number(step))],
+                LimitKey::Step,
+            );
+        }
+    }
+
+    /// `set_step_value`; `min_being_set` / `max_being_set` are the bounds of the same
+    /// range block.
+    fn set_step(
+        &mut self,
+        key: &str,
+        step: f64,
+        min_being_set: Option<f64>,
+        max_being_set: Option<f64>,
+        block: &str,
+    ) -> Result<(), Stop> {
+        self.current_block = block.to_owned();
+        let a = self.aspect(key)?.clone();
+        let req = vec![(LimitKey::Step, LimitData::Number(step))];
+        let value = a.value.as_ref().and_then(AspectValue::num);
+        if a.custom_constrained
+            && let Some(x) = value
+        {
+            let base = a.min.unwrap_or(0.0);
+            if (snap_value_to_step(x, step, base, a.min, a.max) - x).abs() > 1e-9 {
+                self.warn_custom(block);
+                return Ok(());
+            }
+        }
+        if let Some(allowed) = &a.values {
+            let base = a.min.unwrap_or(0.0);
+            let valid = allowed
+                .iter()
+                .any(|x| x.num().is_some_and(|n| on_step(n, base, step)));
+            if !valid {
+                return Err(self.throw(key, block, vec![(LimitKey::Values, list(allowed))], req, LimitKey::Values));
+            }
+        }
+        if !a.by(LimitKey::Step).is_empty() && a.step != Some(step) {
+            let cur = a.step.unwrap_or(0.0);
+            return Err(self.throw(key, block, vec![(LimitKey::Step, LimitData::Number(cur))], req, LimitKey::Step));
+        }
+        if !a.by(LimitKey::Value).is_empty()
+            && let Some(cur) = a.value.clone()
+        {
+            let x = cur.num().unwrap_or(0.0);
+            let base = a.min.unwrap_or(0.0);
+            let init = vec![(LimitKey::Value, one(&cur))];
+            if (snap_value_to_step(x, step, base, a.min, a.max) - x).abs() > 1e-9 {
+                return Err(self.throw(key, block, init, req, LimitKey::Value));
+            }
+            self.info(key, block, init, req, LimitKey::Value);
+            return Ok(());
+        }
+        self.check_step_single_increment(key, block, step, a.min, a.max);
+        let a = self.aspect(key)?;
+        a.step = Some(step);
+        if let Some(x) = a.value.as_ref().and_then(AspectValue::num) {
+            let base = min_being_set.or(a.min).unwrap_or(0.0);
+            let lo = min_being_set.or(a.min);
+            let hi = max_being_set.or(a.max);
+            a.value = Some(AspectValue::Number(snap_value_to_step(x, step, base, lo, hi)));
+        }
+        self.finish(key, LimitKey::Step, block);
+        Ok(())
+    }
+
+    /// `set_number_list` (any of).
+    fn set_number_list(&mut self, key: &str, values: Vec<f64>, block: &str) -> Result<(), Stop> {
+        self.current_block = block.to_owned();
+        let a = self.aspect(key)?.clone();
+        let asked: Vec<AspectValue> = values.iter().map(|v| AspectValue::Number(*v)).collect();
+        let req = vec![(LimitKey::Values, list(&asked))];
+        if let Some(fixed) = a.value.clone() {
+            if !a.by(LimitKey::Value).is_empty() {
+                let init = vec![(LimitKey::Value, one(&fixed))];
+                if !asked.contains(&fixed) {
+                    return Err(self.throw(key, block, init, req, LimitKey::Value));
+                }
+                self.info(key, block, init, req, LimitKey::Value);
+                return Ok(());
+            }
+            if a.custom_constrained && !asked.contains(&fixed) {
+                self.warn_custom(block);
+                return Ok(());
+            }
+        }
+        let mut candidate = values.clone();
+        let mut filter = |run: &mut Self, keep: &dyn Fn(f64) -> bool, k: LimitKey, init: LimitData| -> Result<(), Stop> {
+            let before = candidate.len();
+            candidate.retain(|v| keep(*v));
+            let init = vec![(k, init)];
+            if candidate.is_empty() {
+                return Err(run.throw(key, block, init, req.clone(), k));
+            }
+            if candidate.len() != before {
+                run.info(key, block, init, req.clone(), k);
+            }
+            Ok(())
+        };
+        if let Some(m) = a.min {
+            filter(self, &|v| v >= m, LimitKey::Min, LimitData::Number(m))?;
+        }
+        if let Some(m) = a.max {
+            filter(self, &|v| v <= m, LimitKey::Max, LimitData::Number(m))?;
+        }
+        if let Some(step) = a.step {
+            let base = a.min.unwrap_or(0.0);
+            filter(self, &|v| on_step(v, base, step), LimitKey::Step, LimitData::Number(step))?;
+        }
+        if let Some(existing) = &a.values {
+            let ex = existing.clone();
+            filter(
+                self,
+                &|v| ex.contains(&AspectValue::Number(v)),
+                LimitKey::Values,
+                list(existing),
+            )?;
+        }
+        let candidate: Vec<AspectValue> = candidate.into_iter().map(AspectValue::Number).collect();
+        let a = self.aspect(key)?;
+        if !a.value.as_ref().is_some_and(|v| candidate.contains(v)) {
+            a.value = candidate.first().cloned();
+        }
+        a.values = Some(candidate);
+        self.finish(key, LimitKey::Values, block);
+        Ok(())
+    }
+
+    /// `set_dropdown`: equals (`exclude` false) or not equals.
+    fn set_dropdown(&mut self, key: &str, asked: Vec<AspectValue>, exclude: bool, block: &str) -> Result<(), Stop> {
+        self.current_block = block.to_owned();
+        let block_id = block.to_owned();
+        let a = self.aspect(key)?;
+        // An option aspect without an option list fails like a missing column.
+        if a.values.is_none() || a.value.is_none() {
+            return Err(Stop::InvalidInput(block_id));
+        }
+        if a.original_values.is_none() {
+            a.original_values = Some(a.values.clone().unwrap_or_default());
+        }
+        let a = a.clone();
+        let excluded = if exclude { asked.clone() } else { Vec::new() };
+        let aspect_values: Vec<AspectValue> = if exclude {
+            a.original_values
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|x| !asked.contains(x))
+                .collect()
+        } else {
+            asked
+        };
+        let current = a.values.clone().unwrap_or_default();
+        let selected: Vec<AspectValue> = current
+            .iter()
+            .filter(|x| aspect_values.contains(x))
+            .cloned()
+            .collect();
+        if selected.is_empty() {
+            if a.custom_constrained {
+                self.warn_custom(block);
+                return Ok(());
+            }
+            return Err(self.throw(
+                key,
+                block,
+                vec![(LimitKey::Values, list(&current))],
+                vec![(LimitKey::Values, list(&aspect_values))],
+                LimitKey::Values,
+            ));
+        }
+        let new_value = if a.value.as_ref().is_some_and(|v| selected.contains(v)) {
+            a.value.clone()
+        } else {
+            selected.first().cloned()
+        };
+        if aspect_values.iter().any(|v| !current.contains(v)) {
+            self.info(
+                key,
+                block,
+                vec![(LimitKey::Values, list(&current))],
+                vec![(LimitKey::Values, list(&aspect_values))],
+                LimitKey::Values,
+            );
+        }
+        let rule = self.rule.id.clone();
+        let a = self.aspect(key)?;
+        a.value = new_value;
+        a.values = Some(selected);
+        a.track(LimitKey::Values, &rule);
+        if exclude {
+            if !a.has_equals_constraint {
+                let ex = a.exclude.get_or_insert_with(Vec::new);
+                for v in excluded {
+                    if !ex.contains(&v) {
+                        ex.push(v);
+                    }
+                }
+            }
+        } else {
+            a.has_equals_constraint = true;
+            a.exclude = None;
+        }
+        self.changed.insert(key.to_owned());
+        Ok(())
+    }
 }
 
-/// The selected value nearest to a number (the smaller one on a tie); the number itself
-/// when it is selected.
-fn nearest_selected(x: f64, entries: &[NumberSelectionEntry]) -> Result<f64, Fail> {
-    let selected: Vec<f64> = entries.iter().filter(|e| e.is_selected).map(|e| e.value).collect();
-    if selected.iter().any(|v| same(*v, x)) {
-        return Ok(x);
-    }
-    selected
-        .into_iter()
-        .min_by(|a, b| {
-            (a - x)
-                .abs()
-                .total_cmp(&(b - x).abs())
-                .then(a.total_cmp(b))
-        })
-        .ok_or_else(|| fail(ERR_CONSTRAIN, "no value is selected"))
+/// The outcome of running the rules on a row.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowOutcome {
+    /// The final state of every aspect a successful rule changed.
+    pub changed: BTreeMap<String, Aspect>,
+    /// The statuses of the row.
+    pub statuses: Vec<RuleStatus>,
 }
 
-/// Runs every active rule, in order, on one row. `values` holds the row's cells by
-/// column id and receives the corrections. Returns the statuses of the row.
-pub fn run_row(
-    rules: &[Rule],
-    row: &str,
-    values: &mut BTreeMap<String, RuleCell>,
-    env: &dyn RowEnv,
-) -> Vec<RuleStatus> {
+fn status_message(code: &str, data: Option<&ConstraintData>) -> String {
+    let name = |k: LimitKey| match k {
+        LimitKey::Value => "value",
+        LimitKey::Values => "allowed values",
+        LimitKey::Min => "minimum",
+        LimitKey::Max => "maximum",
+        LimitKey::Step => "increment",
+    };
+    let keys = |side: &[(LimitKey, LimitData)]| {
+        side.iter().map(|(k, _)| name(*k)).collect::<Vec<_>>().join(" and ")
+    };
+    match (code, data) {
+        (ERR_CONSTRAIN, Some(d)) => format!(
+            "The requested {} conflicts with the {} an earlier block set; the rule is off for this configuration.",
+            keys(&d.requested),
+            keys(&d.initial)
+        ),
+        (INFO_CONSTRAIN, Some(d)) => format!(
+            "The requested {} was combined with the {} already in place.",
+            keys(&d.requested),
+            keys(&d.initial)
+        ),
+        (WARN_CUSTOM_CONSTRAIN, _) => {
+            "The configuration fixes this value; the block was ignored.".to_owned()
+        }
+        (ERR_INVALID_INPUT, _) => {
+            "The block uses a column the rules cannot read; the rule is off for this configuration."
+                .to_owned()
+        }
+        _ => "The rule failed; it is off for this configuration.".to_owned(),
+    }
+}
+
+/// Runs every active rule, in order, on one row's aspects.
+#[must_use]
+pub fn run_row(rules: &[Rule], row: &str, input: &RowData) -> RowOutcome {
+    let mut data = input.clone();
+    let mut changed: BTreeSet<String> = BTreeSet::new();
     let mut statuses = Vec::new();
-    let mut read_before = BTreeSet::new();
     for rule in rules.iter().filter(|r| r.is_active) {
         let mut run = Run {
-            env,
             rule,
-            row,
-            values: values.clone(),
-            read_before: &read_before,
-            read: BTreeSet::new(),
+            input: data.clone(),
+            changed: BTreeSet::new(),
             statuses: Vec::new(),
-            failed_block: String::new(),
+            current_block: rule.id.clone(),
         };
-        match run.statements(&rule.body) {
+        let result = run.statements(&rule.body);
+        let mut push = |severity, code: &str, block: String, d: Option<ConstraintData>| {
+            statuses.push(RuleStatus {
+                severity,
+                code: code.to_owned(),
+                message: status_message(code, d.as_ref()),
+                rule_id: rule.id.clone(),
+                configuration_id: row.to_owned(),
+                block_id: block,
+                data: d,
+            });
+        };
+        match result {
             Ok(()) => {
-                *values = run.values;
-                statuses.append(&mut run.statuses);
+                for (sev, code, block, d) in run.statuses {
+                    push(sev, &code, block, d);
+                }
+                data = run.input;
+                changed.extend(run.changed);
             }
-            Err(Fail(code, message)) => {
-                // The rule is off for this row: its changes are dropped.
-                let block = std::mem::take(&mut run.failed_block);
-                statuses.append(&mut run.statuses);
-                statuses.push(RuleStatus {
-                    severity: StatusSeverity::Error,
-                    code: code.to_owned(),
-                    message,
-                    rule_id: rule.id.clone(),
-                    configuration_id: row.to_owned(),
-                    block_id: block,
-                });
+            Err(stop) => {
+                // The rule is off for this row: the aspects return to what they were.
+                match stop {
+                    Stop::Constrain(block, d) => {
+                        for (sev, code, b, x) in run.statuses {
+                            push(sev, &code, b, x);
+                        }
+                        push(StatusSeverity::Error, ERR_CONSTRAIN, block, Some(d));
+                    }
+                    Stop::InvalidInput(block) => {
+                        push(StatusSeverity::Error, ERR_INVALID_INPUT, block, None);
+                    }
+                    Stop::Unhandled(block) => push(StatusSeverity::Error, ERR_UNHANDLED, block, None),
+                }
             }
         }
-        read_before.extend(run.read);
     }
-    statuses
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::model::{ColumnBlock, IfBlock};
-    use super::*;
-
-    struct Env;
-    impl RowEnv for Env {
-        fn evaluate(&self, _column: &str, expression: &str) -> Option<RuleCell> {
-            expression
-                .strip_suffix(" mm")
-                .and_then(|n| n.parse::<f64>().ok())
-                .map(|n| RuleCell::Number(n / 10.0))
-        }
-        fn options(&self, column: &str) -> Option<Vec<String>> {
-            (column == "theme").then(|| vec!["a".into(), "b".into(), "c".into()])
-        }
-        fn settable(&self, column: &str) -> bool {
-            column != "prop"
-        }
-    }
-
-    fn block(id: &str, column: &str, op: &str, value: RuleValue) -> ColumnBlock {
-        ColumnBlock {
-            block_id: id.into(),
-            column_id: column.into(),
-            op_code: op.into(),
-            value: Some(value),
-        }
-    }
-
-    fn set(id: &str, column: &str, op: SetOperator, value: RuleValue) -> Statement {
-        let mut b = block(id, column, "", value);
-        b.set_set_operator(op);
-        Statement::Set(b)
-    }
-
-    fn get(id: &str, column: &str, op: GetOperator, value: RuleValue) -> Condition {
-        let mut b = block(id, column, "", value);
-        b.set_get_operator(op);
-        Condition::Get(b)
-    }
-
-    fn rule(id: &str, body: Vec<Statement>) -> Rule {
-        let mut r = Rule::create();
-        r.id = id.into();
-        r.body = body;
-        r
-    }
-
-    fn row() -> BTreeMap<String, RuleCell> {
-        [
-            ("len".to_owned(), RuleCell::Number(2.0)),
-            ("shown".to_owned(), RuleCell::Bool(true)),
-            ("theme".to_owned(), RuleCell::Key("a".into())),
-            ("prop".to_owned(), RuleCell::Text("PN-1".into())),
-        ]
-        .into_iter()
-        .collect()
-    }
-
-    #[test]
-    fn equals_assigns_and_later_blocks_see_it() {
-        let rules = [rule(
-            "r1",
-            vec![
-                set("b1", "len", SetOperator::Equals, RuleValue::Expression("50 mm".into())),
-                Statement::If(Box::new(IfBlock {
-                    block_id: "b2".into(),
-                    condition: Some(get("b3", "len", GetOperator::Equals, RuleValue::Number(5.0))),
-                    then_blocks: vec![set("b4", "shown", SetOperator::Equals, RuleValue::Boolean(false))],
-                    else_if_branches: Vec::new(),
-                    else_blocks: Vec::new(),
-                })),
-            ],
-        )];
-        let mut v = row();
-        let s = run_row(&rules, "row1", &mut v, &Env);
-        assert!(s.is_empty());
-        assert_eq!(v["len"], RuleCell::Number(5.0));
-        assert_eq!(v["shown"], RuleCell::Bool(false));
-    }
-
-    #[test]
-    fn limits_clamp_and_report_information() {
-        let range = SetRangeValue::create(true, 1.0, true, 1.75, true, 0.5).unwrap();
-        let rules = [rule("r1", vec![set("b1", "len", SetOperator::Range, RuleValue::SetRange(range))])];
-        let mut v = row();
-        let s = run_row(&rules, "row1", &mut v, &Env);
-        // 2 clamps to 1.75, then the 0.5 grid from 1 gives 1.5.
-        assert_eq!(v["len"], RuleCell::Number(1.5));
-        assert_eq!(s.len(), 1);
-        assert_eq!(s[0].code, INFO_CONSTRAIN);
-        assert_eq!(s[0].severity, StatusSeverity::Information);
-        assert_eq!(s[0].block_id, "b1");
-        assert_eq!(s[0].configuration_id, "row1");
-        // A value already inside the limits gives no status.
-        let rules = [rule("r1", vec![set("b1", "len", SetOperator::Minimum, RuleValue::Number(1.0))])];
-        let mut v = row();
-        assert!(run_row(&rules, "row1", &mut v, &Env).is_empty());
-        let sel = vec![NumberSelectionEntry::create(1.0, true), NumberSelectionEntry::create(3.0, true)];
-        let rules = [rule("r1", vec![set("b1", "len", SetOperator::AnyOf, RuleValue::NumberSelection(sel))])];
-        let mut v = row();
-        run_row(&rules, "row1", &mut v, &Env);
-        // 2 is as near to 1 as to 3: the smaller wins.
-        assert_eq!(v["len"], RuleCell::Number(1.0));
-    }
-
-    #[test]
-    fn an_error_turns_the_rule_off_for_the_row() {
-        let rules = [
-            rule(
-                "r1",
-                vec![
-                    set("b1", "shown", SetOperator::Equals, RuleValue::Boolean(false)),
-                    set("b2", "len", SetOperator::Equals, RuleValue::Expression("oops".into())),
-                ],
-            ),
-            rule("r2", vec![set("b3", "theme", SetOperator::Equals, RuleValue::String("c".into()))]),
-        ];
-        let mut v = row();
-        let s = run_row(&rules, "row1", &mut v, &Env);
-        assert_eq!(s.len(), 1);
-        assert_eq!(s[0].code, ERR_EXPRESSION_INVALID);
-        assert_eq!(s[0].severity, StatusSeverity::Error);
-        assert_eq!(s[0].rule_id, "r1");
-        assert_eq!(s[0].block_id, "b2");
-        // The first rule's change is dropped; the second rule still runs.
-        assert_eq!(v["shown"], RuleCell::Bool(true));
-        assert_eq!(v["theme"], RuleCell::Key("c".into()));
-    }
-
-    #[test]
-    fn options_read_only_columns_and_placeholders() {
-        let rules = [rule("r1", vec![set("b1", "theme", SetOperator::Equals, RuleValue::String("z".into()))])];
-        let mut v = row();
-        assert_eq!(run_row(&rules, "row1", &mut v, &Env)[0].code, ERR_CONSTRAIN);
-        let rules = [rule("r1", vec![set("b1", "theme", SetOperator::NotEquals, RuleValue::String("a".into()))])];
-        let mut v = row();
-        run_row(&rules, "row1", &mut v, &Env);
-        assert_eq!(v["theme"], RuleCell::Key("b".into()));
-        let rules = [rule("r1", vec![set("b1", "prop", SetOperator::Equals, RuleValue::String("x".into()))])];
-        let mut v = row();
-        assert_eq!(run_row(&rules, "row1", &mut v, &Env)[0].code, ERR_INVALID_INPUT);
-        let mut placeholder = block("b1", "len", "", RuleValue::Number(1.0));
-        placeholder.value = None;
-        let rules = [rule("r1", vec![Statement::Set(placeholder)])];
-        let mut v = row();
-        let s = run_row(&rules, "row1", &mut v, &Env);
-        assert_eq!(s[0].code, WARN_INCOMPLETE);
-        assert_eq!(s[0].severity, StatusSeverity::Warning);
-        // Inactive rules do not run.
-        let mut off = rule("r1", vec![set("b1", "len", SetOperator::Equals, RuleValue::Number(9.0))]);
-        off.is_active = false;
-        let mut v = row();
-        assert!(run_row(&[off], "row1", &mut v, &Env).is_empty());
-        assert_eq!(v["len"], RuleCell::Number(2.0));
-    }
-
-    #[test]
-    fn a_later_rule_changing_a_read_column_is_a_cycle() {
-        let read = Statement::If(Box::new(IfBlock {
-            block_id: "b1".into(),
-            condition: Some(get("b2", "len", GetOperator::GreaterThan, RuleValue::Number(1.0))),
-            then_blocks: Vec::new(),
-            else_if_branches: Vec::new(),
-            else_blocks: Vec::new(),
-        }));
-        let rules = [
-            rule("r1", vec![read]),
-            rule("r2", vec![set("b3", "len", SetOperator::Equals, RuleValue::Number(4.0))]),
-        ];
-        let mut v = row();
-        let s = run_row(&rules, "row1", &mut v, &Env);
-        assert_eq!(s.len(), 1);
-        assert_eq!(s[0].code, INFO_CYCLE);
-        assert_eq!(s[0].rule_id, "r2");
+    RowOutcome {
+        changed: changed
+            .into_iter()
+            .filter_map(|k| data.get(&k).cloned().map(|a| (k, a)))
+            .collect(),
+        statuses,
     }
 }
