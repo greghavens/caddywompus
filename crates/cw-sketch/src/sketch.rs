@@ -4868,20 +4868,45 @@ mod tests {
         assert_eq!(s.find_connected_curves(middle), vec![middle, before, after]);
     }
 
-    #[ignore = "needs differential confirmation"]
     #[test]
-    fn set_state_non_curve_entries_skipped_unconfirmed() {
-        // Item 46: Fusion's typed collection passes only the matching entity family, so
-        // non-curve entries cannot reach setConstructionState/setCenterlineState; the
-        // crate's id-based collection skips them instead of failing.
+    fn bulk_state_setters_reject_empty_and_stop_at_a_non_curve_entry() {
         let mut s = sketch();
+        let l1 = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         let p = s.add_raw_point(Point3::new(1.0, 1.0, 0.0));
-        let line = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
-        s.set_construction_state(&[p, line], SketchCurveConstructionState::Construction);
-        s.set_centerline_state(&[p, line], SketchLineCenterlineState::Centerline);
-        assert!(curve_of(&s, line).is_construction());
-        assert!(curve_of(&s, line).is_centerline());
-        assert!(matches!(s.entity_by_id(p), Some(SketchEntity::Point(_))));
+        let l2 = line_at(&mut s, 0.0, 2.0, 1.0, 2.0);
+        let err = s
+            .set_construction_state(&[], SketchCurveConstructionState::Construction)
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidParameter("sketchCurves"));
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        let err = s
+            .set_centerline_state(&[], SketchLineCenterlineState::Centerline)
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidParameter("sketchLines"));
+        // Applied entry by entry: the entry before the point stays changed.
+        let err = s
+            .set_construction_state(&[l1, p, l2], SketchCurveConstructionState::Construction)
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::SketchErrorCode::InternalValidationError
+        );
+        assert!(curve_of(&s, l1).is_construction());
+        assert!(!curve_of(&s, l2).is_construction());
+        let err = s
+            .set_centerline_state(&[l2, p, l1], SketchLineCenterlineState::Centerline)
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::SketchErrorCode::InternalValidationError
+        );
+        assert!(curve_of(&s, l2).is_centerline());
+        assert!(!curve_of(&s, l1).is_centerline());
+        // Toggle flips each curve's own flag.
+        s.set_construction_state(&[l1, l2], SketchCurveConstructionState::Toggle)
+            .unwrap();
+        assert!(!curve_of(&s, l1).is_construction());
+        assert!(curve_of(&s, l2).is_construction());
     }
 
     fn point_at(s: &Sketch, id: EntityId) -> Point3 {
