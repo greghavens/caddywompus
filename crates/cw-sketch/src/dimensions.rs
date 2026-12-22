@@ -3,11 +3,11 @@
 //!
 //! The two-phase flow of the reference collapses to one call here: every `add*Dimension`
 //! validates its entity arguments, measures the value from the current geometry and records a
-//! [`SketchDimension`]. The reference also adds a dimension constraint to the solver and —
-//! with `isDriving = true` — solves the geometry to the current value and creates a
+//! [`SketchDimension`]. A new dimension measures the current geometry, so nothing moves at
+//! creation; `is_driving` stores the caller's flag. Setting the value of a driving
+//! dimension moves the geometry to it (`solve` module rules). The reference also creates a
 //! `ModelParameter` whose initial value is the measured value (§10.1); the crate has no
-//! solver and no parameter table (the §11 item-20 and §9 text precedents), so the creators
-//! record the measured value only and `is_driving` stores the caller's flag.
+//! parameter table (the §9 text precedent).
 //!
 //! The two surface-based §10.2 creators (`addDistanceBetweenPointAndSurfaceDimension`,
 //! `addDistanceBetweenLineAndPlanarSurfaceDimension`) and their §10.3 classes are absent:
@@ -824,24 +824,32 @@ impl Sketch {
     }
 
     /// §10.1 `value` setter. A **driven** dimension is read-only and the set fails code 3
-    /// (item 62; edits go through a dedicated dimension-edit operation in Fusion). A driving
-    /// dimension records the new value; the reference re-solves the geometry to it, the crate
-    /// has no solver (module doc). An unknown id fails code 4 (the dimension no longer
-    /// exists).
+    /// (item 62; edits go through a dedicated dimension-edit operation in Fusion). A
+    /// driving dimension moves its geometry to the new value first (`solve` module rules:
+    /// the second entity moves, shared points carry the curves attached to them); a value
+    /// that is not finite and positive, a kind the crate cannot drive, or a result that
+    /// breaks another constraint or driving dimension fails code 3 and changes nothing. An
+    /// unknown id fails code 4 (the dimension no longer exists).
     pub fn set_dimension_value(&mut self, id: DimensionId, value: f64) -> Result<(), SketchError> {
-        match self.dimensions.iter_mut().find(|d| d.id == id) {
-            None => Err(SketchError::Deleted),
-            Some(d) if !d.is_driving => Err(SketchError::InvalidArgument("dimensionValue")),
-            Some(d) => {
-                d.value = value;
-                Ok(())
-            }
+        let (kind, is_driving) = self
+            .dimensions
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| (d.kind.clone(), d.is_driving))
+            .ok_or(SketchError::Deleted)?;
+        if !is_driving || !value.is_finite() || value <= 0.0 {
+            return Err(SketchError::InvalidArgument("dimensionValue"));
         }
+        self.drive_dimension(id, &kind, value)?;
+        if let Some(d) = self.dimensions.iter_mut().find(|d| d.id == id) {
+            d.value = value;
+        }
+        Ok(())
     }
 
     /// §10.1 `isDriving` setter. Setting **true** fails code 3 when another driving
     /// dimension already carries the same signature (§22.1's over-constraint rule; the
-    /// crate's solver-free reading — items 61/62). Setting false always succeeds. An
+    /// crate's reading — items 61/62). Setting false always succeeds. An
     /// unknown id fails code 4.
     pub fn set_dimension_is_driving(
         &mut self,
@@ -1284,11 +1292,97 @@ mod tests {
         s.set_dimension_value(driving.id(), 9.0)
             .expect("driving set");
         assert_eq!(dimension_of(&s, driving.id()).value(), 9.0);
+        // The second point moved to the new value; the first stayed.
+        assert_eq!(point_at(&s, a), ORIGIN);
+        assert_eq!(point_at(&s, b), Point3::new(9.0, 0.0, 0.0));
         // Unknown id: code 4.
         assert_eq!(
             s.set_dimension_value(99, 1.0).expect_err("unknown").code(),
             SketchErrorCode::UnderlyingObjectDeletedError
         );
+    }
+
+    fn point_at(s: &Sketch, id: EntityId) -> Point3 {
+        match s.entity_by_id(id) {
+            Some(SE::Point(p)) => p.geometry(),
+            other => panic!("expected a point, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_driven_distance_stretches_the_line_sharing_the_point() {
+        let mut s = sketch();
+        let a = push_point(&mut s, ORIGIN);
+        let b = push_point(&mut s, Point3::new(3.0, 4.0, 0.0));
+        let line = s.push_curve(
+            CurveKind::Line,
+            CurveGeometry::Line(SketchLine::new(ORIGIN, Point3::new(3.0, 4.0, 0.0))),
+            vec![a, b],
+        );
+        let d = s
+            .add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, true)
+            .expect("aligned");
+        s.set_dimension_value(d.id(), 10.0).expect("drive");
+        assert!(point_at(&s, b).distance_to(Point3::new(6.0, 8.0, 0.0)) < 1e-12);
+        match s.entity_by_id(line) {
+            Some(SE::Curve(c)) => match c.geometry() {
+                CurveGeometry::Line(l) => {
+                    assert_eq!(l.start(), ORIGIN);
+                    assert!(l.end().distance_to(Point3::new(6.0, 8.0, 0.0)) < 1e-12);
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_driven_diameter_resizes_the_circle_about_its_centre() {
+        let mut s = sketch();
+        let c = push_circle(&mut s, Point3::new(2.0, 1.0, 0.0), 1.0);
+        let d = s
+            .add_diameter_dimension(c, ORIGIN, true)
+            .expect("diameter");
+        s.set_dimension_value(d.id(), 5.0).expect("drive");
+        match s.entity_by_id(c) {
+            Some(SE::Curve(curve)) => match curve.geometry() {
+                CurveGeometry::Circle(circle) => {
+                    assert!((circle.radius() - 2.5).abs() < 1e-12);
+                    assert_eq!(circle.center(), Point3::new(2.0, 1.0, 0.0));
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_driven_value_that_breaks_another_dimension_fails_and_changes_nothing() {
+        let mut s = sketch();
+        let a = push_point(&mut s, ORIGIN);
+        let b = push_point(&mut s, Point3::new(3.0, 4.0, 0.0));
+        let aligned = s
+            .add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, true)
+            .expect("aligned");
+        let horizontal = s
+            .add_distance_dimension(a, b, DimensionOrientations::Horizontal, ORIGIN, true)
+            .expect("horizontal");
+        let err = s
+            .set_dimension_value(horizontal.id(), 4.0)
+            .expect_err("conflict");
+        assert_eq!(err, SketchError::InvalidGeometry("constraint_conflict"));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(point_at(&s, b), Point3::new(3.0, 4.0, 0.0));
+        assert_eq!(dimension_of(&s, horizontal.id()).value(), 3.0);
+        assert_eq!(dimension_of(&s, aligned.id()).value(), 5.0);
+        // Values that are not finite and positive are rejected before anything moves.
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                s.set_dimension_value(aligned.id(), bad),
+                Err(SketchError::InvalidArgument("dimensionValue"))
+            );
+        }
+        assert_eq!(point_at(&s, b), Point3::new(3.0, 4.0, 0.0));
     }
 
     #[test]
