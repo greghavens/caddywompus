@@ -4,14 +4,18 @@
 //! (`false`, `None`, `0`, an empty string). Argument and state checks an add-in can trigger
 //! use code 3 ([`ErrorCode::BadApiCall`]); broken internal invariants use code 2
 //! ([`ErrorCode::InternalValidation`]); the few members that are declared but not implemented
-//! use code 5 ([`ErrorCode::NotImplemented`]). There is no silent-`false` path for argument
-//! errors. Messages are written in caddywompus' own words; tests compare error codes.
+//! use code 5 ([`ErrorCode::NotImplemented`]); a failure that is none of these (a lookup
+//! outside a built-in table, a file-system error) uses code 1 ([`ErrorCode::Unexpected`]).
+//! There is no silent-`false` path for argument errors. Messages are written in caddywompus'
+//! own words; tests compare error codes.
 
 use std::fmt;
 
 /// Numeric code of a CAM API failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
+    /// Code 1: an unexpected failure (a lookup outside a built-in table, a file-system error).
+    Unexpected,
     /// Code 2: an internal invariant does not hold (missing native object, missing document,
     /// a request that could not be built).
     InternalValidation,
@@ -26,6 +30,7 @@ impl ErrorCode {
     #[must_use]
     pub const fn value(self) -> i32 {
         match self {
+            ErrorCode::Unexpected => 1,
             ErrorCode::InternalValidation => 2,
             ErrorCode::BadApiCall => 3,
             ErrorCode::NotImplemented => 5,
@@ -59,6 +64,14 @@ impl CamError {
         }
     }
 
+    /// A code-1 failure (unexpected: outside a built-in table, file system).
+    pub fn unexpected(message: impl Into<String>) -> Self {
+        CamError {
+            code: ErrorCode::Unexpected,
+            message: message.into(),
+        }
+    }
+
     /// A code-5 failure (member declared but not implemented).
     pub fn not_implemented(message: impl Into<String>) -> Self {
         CamError {
@@ -85,6 +98,8 @@ mod tests {
 
     #[test]
     fn codes_have_the_documented_values() {
+        assert_eq!(ErrorCode::Unexpected.value(), 1);
+        assert_eq!(CamError::unexpected("x").code.value(), 1);
         assert_eq!(ErrorCode::InternalValidation.value(), 2);
         assert_eq!(ErrorCode::BadApiCall.value(), 3);
         assert_eq!(ErrorCode::NotImplemented.value(), 5);
