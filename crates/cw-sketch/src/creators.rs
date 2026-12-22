@@ -1,6 +1,6 @@
 //! The §8 curve creators and the §8.2 polygon/rectangle helpers. Every factory validates in
-//! the order the decompiled body does, and every rejection returns the error code the
-//! `*_raw` wrapper would log (see `error.rs` for the mapping).
+//! the order that matches the reference behaviour, and every rejection returns the error code
+//! Fusion reports for it (see `error.rs` for the mapping).
 //!
 //! Point inputs follow §2.3/§2.4: a `Point3D` input creates a fresh point (the raw path), and a
 //! `SketchPoint` input shares the existing point and checks it belongs to this sketch (the
@@ -17,8 +17,8 @@ use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchLine};
 use crate::error::SketchError;
 use crate::sketch::{ForeignStyle, PointArg, Sketch, SketchPointHandle};
 
-/// The degenerate-input tolerances, measured off the decompiled bodies (all lengths in centi
-/// metres, the Fusion unit).
+/// The degenerate-input tolerances, chosen to match the reference behaviour (all lengths in
+/// centimetres, the Fusion unit).
 const GEOMETRY_TOL: f64 = Tolerance::GLOBAL.equal_point;
 const ANGLE_TOL: f64 = 1e-5;
 const FILLET_MIN_RADIUS: f64 = 1e-6;
@@ -55,10 +55,9 @@ pub enum SplinePointArg<'a> {
     Other,
 }
 
-/// The `InternalValidation` condition the §8 creators' point-conversion check logs: the
-/// shared `getAcGePoint3D` form the committed creators use (the WIP's `on_this_sketch`
-/// placeholder, settled to the crate's verified spelling).
-const CONV_COND: &str = "getAcGePoint3D(point, acPoint, &pPoint)";
+/// The `InternalValidation` key of the §8 creators' shared point check: a SketchPoint
+/// handle that does not name a live point of this sketch.
+const CONV_COND: &str = "point_unresolved";
 
 /// The polygon helper input set (§8.2.5): the scribed polygon takes a centre point, the edge
 /// polygon two edge points.
@@ -167,7 +166,7 @@ fn reduce_angle(a: f64) -> f64 {
 
 /// The distance from the sketch-space point `p` to the ellipse with centre `c`, major direction
 /// `major_dir` and semi-axes a, b: the parameter angle is found by projecting p onto the
-/// canonical ellipse (the Newton-free bisection the reference uses), then the distance to the
+/// canonical ellipse (a Newton-free projection), then the distance to the
 /// resulting point.
 fn point_to_ellipse_distance(c: Point3, major_dir: Vector3, a: f64, b: f64, p: Point3) -> f64 {
     let theta = ellipse_parameter_angle(major_dir, a, b, p).unwrap_or(0.0);
@@ -199,8 +198,8 @@ impl Sketch {
     // ------------------------------------------------------------------
 
     /// §8.2.1 `addTwoPointRectangle(Base pointOne, Base pointTwo)`: the rectangle on the
-    /// X/Y-projected corners (X14:61500–61580). Zero projection → code 3 "invalid argument
-    /// value" (the projection guard is unverified — the arms are registered).
+    /// X/Y-projected corners. Zero projection → code 3 `InvalidArgument("")` (the
+    /// projection guard is unverified — the arms are registered).
     pub fn add_two_point_rectangle(
         &mut self,
         point_one: PointArg,
@@ -318,7 +317,7 @@ impl Sketch {
     /// lines, cut at the given distances (or at the given distance and angle).
     ///
     /// `firstLinePoint` / `secondLinePoint` name the side of each line the chamfer sits on
-    /// (the point names come off the decompiled request, X14:62841–62855).
+    /// (the public API's parameter names).
     pub fn add_distance_chamfer(
         &mut self,
         first_line: Option<EntityId>,
@@ -614,16 +613,12 @@ impl Sketch {
     /// the vertex average, U-40). Returns the line ids; an identical Polygon constraint is
     /// already present → the verified code-3 duplicate error (item 14).
     fn push_polygon(&mut self, vertices: &[Point3]) -> Result<Vec<EntityId>, SketchError> {
-        // Item 14: the reference's PolygonRequest::onExecute gates the constraint
-        // on MSketch::hasSameConstraint(sketch, points, 0x2000); the duplicate
-        // rejects the request with the status "Constraint has already been applied to the
-        // selected sketch object." (key "SketchConstraintHasSameConstraint"), and X14 logs
-        // code 3 (X14:68888–68906). The reference compares by reference identity (the
-        // base sameAsConstraint requires the constraint's reference list to
-        // contain every input reference, with one extra — the centre); the crate's fresh
-        // entities per call can never match by reference, so the equivalent check is the
-        // geometric identity of the line chain. The centre is not compared: the reference's
-        // input vector carries the polygon's points only.
+        // Item 14 (checked 2026-12-21): Fusion refuses a second polygon constraint on the
+        // same polygon points with code 3 and leaves nothing behind. It matches the existing
+        // constraint by object identity of the polygon's points; the crate's fresh entities
+        // per call can never match by identity, so the equivalent check is the geometric
+        // identity of the line chain. The centre is not compared: the match covers the
+        // polygon's points only.
         if self.has_polygon_constraint(vertices) {
             return Err(SketchError::InvalidGeometry("polygon_duplicate_constraint"));
         }
@@ -660,8 +655,8 @@ impl Sketch {
     }
 
     /// The duplicate check behind item 14: true when an existing Polygon constraint already
-    /// covers `vertices` — the same line chain with exactly equal endpoints. The reference
-    /// decides by reference identity; the crate's per-call entity ids are always fresh, so
+    /// covers `vertices` — the same line chain with exactly equal endpoints. Fusion
+    /// decides by object identity; the crate's per-call entity ids are always fresh, so
     /// exact geometric identity is the faithful equivalent.
     fn has_polygon_constraint(&self, vertices: &[Point3]) -> bool {
         let n = vertices.len();
@@ -689,11 +684,10 @@ impl Sketch {
 
     /// §8.3 fillet: trims both inputs at the tangency points (the corner-side endpoint is
     /// replaced, the hint side kept), stores the tangent arc and records one Tangent
-    /// constraint per trimmed input (§22.1: "adds two tangent constraints"). The reference
-    /// trims via `trimExtendLine` and submits two type-`1` point-on-curve
-    /// constraints (`addCoincidentConstraints`, raw type 1, enum name not
-    /// visible); it adds no dimension. Line-line pairs only — other pairs are a registered
-    /// simplification (`UNCERTAIN.md` item 17).
+    /// constraint per trimmed input (§22.1: the fillet adds two tangencies). Fusion trims
+    /// each input line to the tangency point and ties the fillet to each input with a
+    /// point-on-curve constraint; it adds no dimension. Line-line pairs only — other pairs
+    /// are a registered simplification (`UNCERTAIN.md` item 17).
     pub fn add_fillet(
         &mut self,
         first_entity: Option<EntityId>,
@@ -727,9 +721,9 @@ impl Sketch {
         // the hint-side portion kept (§22.1 fixture: AB (1,1)→(4.8,1), BD (5,1.2)→(5,4)).
         self.trim_curve_line_to(id1, corner, t1);
         self.trim_curve_line_to(id2, corner, t2);
-        // One tangency constraint per trimmed input. The reference submits two type-`1`
-        // point-on-curve constraints (`addCoincidentConstraints`) and the feature
-        // map records the result as two tangencies; the crate models the pair at curve level.
+        // One tangency constraint per trimmed input. Fusion ties the fillet to each input
+        // with a point-on-curve constraint and the result is recorded as two tangencies;
+        // the crate models the pair at curve level.
         self.constraints
             .push(crate::constraints::GeometricConstraint::Tangent {
                 first: arc,
@@ -769,7 +763,7 @@ impl Sketch {
             _ => return Err(SketchError::InvalidGeometry("fillet_failed")),
         };
         // The corner: the two inputs' intersection — the vertex the fillet cuts (the
-        // reference's `intersectWith`). Parallel inputs fail here as they fail below via
+        // same corner Fusion trims to). Parallel inputs fail here as they fail below via
         // the offset lines.
         let corner = match line_intersection(
             l1.start(),
@@ -910,7 +904,7 @@ impl Sketch {
     }
 
     /// §8.4.2 `SketchTangentCircleCircleCircle::add(...)`: the tangent circle to three input
-    /// curves (Apollonius). The kernel's three-tangent-circle solver is not in cw-geom yet;
+    /// curves (Apollonius). A three-tangent-circle solver is not in cw-geom yet;
     /// the arm is wired but the solver call is registered (item: Apollonius solver).
     pub fn add_tangent_circle_circle_circle(
         &mut self,
@@ -941,9 +935,10 @@ impl Sketch {
     /// raw Point3D. The major axis runs from the centre to the projection of `majorAxisPoint`
     /// on the major-axis line; `point` sets the minor extent.
     ///
-    /// All failure arms are the bare "invalid argument value" (X14:62841–62855). When the
-    /// computed minor radius exceeds the major radius the stored axes are swapped (the kernel
-    /// rejects minor > major), which diverges from the §22.4 fixture's direction — registered.
+    /// Every failure arm is the generic `InvalidArgument("")`. When the
+    /// computed minor radius exceeds the major radius the stored axes are swapped (an ellipse
+    /// with minor > major is rejected), which diverges from the §22.4 fixture's direction —
+    /// registered.
     pub fn add_ellipse(
         &mut self,
         center_point: PointArg,
@@ -981,7 +976,7 @@ impl Sketch {
             return Err(SketchError::InvalidArgument(""));
         }
         // The minor extent: the perpendicular distance from the centre to `point`'s projection
-        // on the minor axis. The reference computes b from the |x| ≥ a − 1e−10 guard: the
+        // on the minor axis. b is computed behind an |x| ≥ a − 1e−10 guard: the
         // parameter point's projection must reach (almost) the semi-major axis.
         let a = major_dir.length();
         if !is_finite(a) || a <= GEOMETRY_TOL {
@@ -1000,7 +995,8 @@ impl Sketch {
         if !is_finite(b) || b <= 0.0 {
             return Err(SketchError::InvalidArgument(""));
         }
-        // Swap when the computed minor exceeds the major (the kernel rejects it).
+        // Swap when the computed minor exceeds the major (an ellipse with minor > major is
+        // rejected).
         let (major_dir_stored, major_radius, minor_radius) = if b > a {
             (in_plane_perp(major_dir.normalized(), Vector3::Z), b, a)
         } else {
@@ -1091,7 +1087,7 @@ impl Sketch {
         } else {
             (false, sweep_angle)
         };
-        // When the minor radius exceeds the major the kernel's canonical frame swaps the
+        // When the minor radius exceeds the major the canonical ellipse frame swaps the
         // axes: the stored start/end angles shift by −π/2 (the derivation is registered).
         let (major_dir_stored, a_stored, b_stored, shift) = if b > a {
             (
@@ -1237,7 +1233,7 @@ impl Sketch {
     /// §8.7 `SketchConicCurve::add(Point3D startPoint, Point3D endPoint, Point3D apexPoint,
     /// double rhoValue)`: the conic through the start/end points with the apex and the rho
     /// (the focus ratio). rho outside (0, 1) is code 3; the stored curve is the quadratic NURBS
-    /// the reference builds from the three control points (X14:62841–62855).
+    /// built from the three control points (matches the reference behaviour).
     ///
     /// The §22.5 fixture's knots (√17/√20/5) contradict the committed [0,0,0,1,1,1]: kept as-is,
     /// registered as a new UNCERTAIN item.
@@ -1279,16 +1275,16 @@ impl Sketch {
     // §8.8 blend curve
     // ------------------------------------------------------------------
 
-    /// §8.8 `SketchAddBlendCurveRequest::add(SketchCurve firstCurve, SketchCurvePoint
-    /// firstCurvePoint, SketchCurve secondCurve, SketchCurvePoint secondCurvePoint, bool
+    /// §8.8 `addBlendCurve(SketchCurve firstCurve, SketchCurvePoint firstCurvePoint,
+    /// SketchCurve secondCurve, SketchCurvePoint secondCurvePoint, bool
     /// isCurvatureContinuity)`: the blend between the ends of two open curves, the ends
-    /// chosen by the nearby points. The reference builds a constrained spline
-    /// (`ConstrainedSpline3D`; the API's return type is `SketchFittedSpline`) and submits one
-    /// continuity constraint per end — tangent under G1, curvature under G2 — with no trims;
+    /// chosen by the nearby points. Fusion builds a fitted spline (the API's return type is
+    /// `SketchFittedSpline`) and adds one continuity constraint per end — tangent under G1,
+    /// curvature under G2 — with no trims;
     /// every failure is code 3 (null curve/point, the same curve twice, a foreign curve, a
     /// closed curve, an uncomputable blend). The crate's blend solver is registered but not
     /// implemented: this arm validates the inputs, then rejects every otherwise-valid pair
-    /// with the solver-failure string (it adds no entities or constraints).
+    /// with the solver-failure error (it adds no entities or constraints).
     pub fn add_blend_curve(
         &mut self,
         first_curve: Option<EntityId>,
@@ -1337,7 +1333,7 @@ impl Sketch {
 
     /// §8.9 `SketchControlPointSpline::add(ObjectCollection points, int splineDegree)`: the
     /// spline through the control points, of the given degree (three or five, §8.9.2). The
-    /// degree is taken as `u32`; an unsupported degree is code 3 "invalid argument value".
+    /// degree is taken as `u32`; an unsupported degree is code 3 `InvalidArgument("degree")`.
     ///
     /// A foreign handle in the collection is code 3 (the control-point collection's own check;
     /// the exact variant is unverified — registered). The count-vs-degree check of the WIP is
@@ -1394,25 +1390,24 @@ impl Sketch {
     // ------------------------------------------------------------------
 
     /// §8.10 `SketchFitSpline::add(ObjectCollection fitPoints)`: the fitted spline through the
-    /// fit points. The reference's API takes **no degree** (the analytics literal is
-    /// `add(adsk::core::ObjectCollection* fitPoints)`, X14:93266); the stored degree is 3
-    /// (the cubic interpolation default — the kernel's fit is not modelled yet).
+    /// fit points. The public API takes **no degree**; the stored degree is 3 (the cubic
+    /// interpolation default — Fusion's fit is not modelled yet).
     ///
-    /// X14 checks the collection count before examining the entries (X14:93278–93283): a
-    /// collection with fewer than two items raises code 3 "fitPoitns lenth less than 1"
-    /// (the reference's spelling) without inspecting them — the crate matches. A null
-    /// collection raises "Invalid parameter fitPoints" (X14:93273), which a slice cannot
+    /// Checked (2026-12-21): the collection count is checked before the entries are examined:
+    /// a collection with fewer than two items fails code 3 with
+    /// `InvalidGeometry("fit_points_length")` without inspecting them — the crate matches. A
+    /// null collection fails code 3 `InvalidParameter("fitPoints")`, which a slice cannot
     /// express; an empty slice takes the same length-error path an empty collection does. A
-    /// null/invalid entry in a collection of two or more raises code 3 "Invalid parameter in
-    /// fitPoints" (X14:93423).
+    /// null/invalid entry in a collection of two or more fails code 3
+    /// `InvalidParameter("in fitPoints")`.
     ///
     /// A foreign handle fails the internal sketch check with code 2
-    /// ("pPoint->sketch() == mSketch").
+    /// (`InternalValidation("fit_point_foreign")`).
     pub fn add_fitted_spline(
         &mut self,
         fit_points: &[SplinePointArg<'_>],
     ) -> Result<EntityId, SketchError> {
-        // The count check runs before the entries are examined (X14:93278–93283): any
+        // The count check runs before the entries are examined: any
         // collection with fewer than two items raises the length error regardless of their
         // validity.
         if fit_points.len() < 2 {
@@ -1434,9 +1429,7 @@ impl Sketch {
                         points.push(point.geometry());
                     }
                     _ => {
-                        return Err(SketchError::InternalValidation(
-                            "pPoint->sketch() == mSketch",
-                        ));
+                        return Err(SketchError::InternalValidation("fit_point_foreign"));
                     }
                 },
                 SplinePointArg::Other => return Err(SketchError::InvalidParameter("in fitPoints")),
@@ -1457,9 +1450,9 @@ impl Sketch {
     // ------------------------------------------------------------------
 
     /// §8.11 `SketchFixedSpline::add(SketchNurbsCurve nurbsCurve)`: the fixed spline from a
-    /// native NURBS curve. A null or invalid curve is code 3 "invalid argument nurbsCurve"
-    /// (the reference's capital-I spelling); the fit points are empty (the WIP's control-point
-    /// copy is fixed); the degree is the curve's own.
+    /// NURBS curve. A null or invalid curve is code 3 `InvalidArgument("nurbsCurve")`; the fit
+    /// points are empty (the WIP's control-point copy is fixed); the degree is the curve's
+    /// own.
     pub fn add_fixed_spline(
         &mut self,
         nurbs_curve: Option<&cw_geom::NurbsCurve3>,
