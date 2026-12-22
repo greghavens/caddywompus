@@ -201,9 +201,10 @@ success or failure, and records its local transition sequence separately.
 ## U-SOL-8 — Version string
 
 **Resolved (2026-12-21):** `VCSSystem::versionNumber` is a static getter
-returning the literal `187.0.0.65535` — the crate's default is that string. The second
-version-like string `6.1.4.0` sits inside the SDK telemetry string cluster
-(`_sdk_api_version` / `TrackAPI_AdpSDKCore` neighbours) and is referenced by no solver
+returning a fixed build string (native literal: registry §11) — the crate's
+default is its own package version (`env!("CARGO_PKG_VERSION")`). The second
+version-like string sits inside the SDK telemetry string cluster
+(identifiers: registry §11) and is referenced by no solver
 body: it is the SDK API version, not a solver-version role. The export table carries no
 version setter, so the host-settable round trip stays a crate convention.
 **Pins:** `pin_version_string_roundtrip` (active).
@@ -227,11 +228,12 @@ path is that transcript replay — no load-time code overwrites the template.
 
 **Resolved (2026-12-21) — inventory:** the 86 `create2d*` constraint-creator
 exports (88 create2d exports minus `create2dRBody` and `create2dVCSSystem`)
-match the explicit export-to-implementation mapping in
+match the export-to-implementation mapping in
 `tests/uncertain_gaps.rs` exactly — every export spelling present, no
 `VectorsRectangularPattern2`, and the four label-space divergences
 (`AngVecVec`/`AngleVecVec`, `EqualCirCir`/`EqualRadii`,
-`TanCirCir`/`TangencyCirCir`, `SymmPtPtLn`/`SymmetryPtPtLn`) confirmed. The
+`TanCirCir`/`TangencyCirCir`, `SymmPtPtLn`/`SymmetryPtPtLn`) confirmed
+(full classification: registry §11). The
 gap list and the modelled inventory (ten families, partitioned into six
 implemented exports plus four palette-side variants) are the checked
 inventory.
@@ -267,9 +269,9 @@ crate's `EqualRadii` — one scalar radius per body, no ellipse geometry — so 
 `create2d*` export — `Perpendicular` / `Parallel` (line-line), `MatePtPt` (pt-pt
 coincidence) and `PointOnLine`; they come from the sketch-palette side and are
 kept, but they are not create2d creators. `SignedDistPtPt` is covered by the
-modelled `DistPtPt` (its `signed` flag selects the signed projection form). The
-explicit export-to-implementation mapping in `tests/uncertain_gaps.rs` is the
-checked inventory.
+modelled `DistPtPt` (its `signed` flag selects the signed projection form). The export-to-implementation
+mapping in `tests/uncertain_gaps.rs` (full 86-entry classification: registry §11)
+is the checked inventory.
 **Modelled:** the ten 2D families listed in `constraints.rs`; static radii set
 via `setRadius`; the 3D operations (`flattern`, `globalizeBodies`,
 `localizeBodies`) are identity operations returning true until the 3D creators

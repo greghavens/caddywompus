@@ -4,7 +4,9 @@
 //!
 //! The gap list was checked against the full `create2d*` export inventory
 //! (86 variant names in the VCS export table) and is recorded as the explicit
-//! export-to-implementation mapping [`EXPORT_TO_IMPL`] (P-F11). The exhaustive
+//! export-to-implementation mapping — [`EXPORT_IMPLEMENTED`] plus the
+//! [`EXPORT_GAPS`] spellings (P-F11; the full 86-entry classification is in
+//! private registry §11). The exhaustive
 //! match in [`modelled_variant_name`] is the second tripwire: adding a
 //! `Constraint2D` variant without updating it fails to compile, which forces
 //! the mapping and `UNCERTAIN.md` to be re-checked.
@@ -132,103 +134,112 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
 
 /// Explicit export-to-implementation mapping for the full `create2d*`
 /// inventory (P-F11): the 86 constraint-creator export spellings paired with
-/// the Rust variant label that implements them, or `None` for a confirmed
-/// gap. This replaces the hand-written label list the gap pin used to check —
-/// export spellings and Rust labels diverge for four families (`AngVecVec` vs
-/// `AngleVecVec`, `EqualCirCir` vs `EqualRadii`, `TanCirCir` vs
-/// `TangencyCirCir`, `SymmPtPtLn` vs `SymmetryPtPtLn`), so comparing the two
-/// label spaces directly could miss a landed family under its other label —
-/// and the hand-written list itself had drifted (it carried a
-/// `VectorsRectangularPattern2` the export table does not have). `SignedDistPtPt`
-/// and `DistPtPt` are both implemented by the `DistPtPt` variant (its `signed`
-/// flag selects the signed projection form), so two exports map to one label.
-const EXPORT_TO_IMPL: &[(&str, Option<&str>)] = &[
-    ("AngVecVec", Some("AngleVecVec")),
-    ("BodiesCircularPattern", None),
-    ("BodiesRectangularPattern", None),
-    ("BodiesRectangularPattern2", None),
-    ("CurvatureBSCurBSCur", None),
-    ("CurvatureBSCurCur", None),
-    ("CurvatureCirBSCur1", None),
-    ("CurvatureCirBSCur2", None),
-    ("CurvatureEllBSCur1", None),
-    ("CurvatureEllBSCur2", None),
-    ("CurvatureLnBSCur", None),
-    ("DistLnLn", None),
-    ("DistPtLn", Some("DistPtLn")),
-    ("DistPtPt", Some("DistPtPt")),
-    ("EqualCirCir", Some("EqualRadii")),
-    ("EqualEllEll", None),
-    ("GearCon", None),
-    ("MatePtBSCur", None),
-    ("MatePtCir", None),
-    ("MatePtCir2", None),
-    ("MatePtCur", None),
-    ("MatePtEll", None),
-    ("MatePtEll2", None),
-    ("MatePtPolyline", None),
-    ("OffsetCon1", None),
-    ("OffsetCon2", None),
-    ("PerpLnBSCur", None),
-    ("PerpLnCur", None),
-    ("PerpLnEll", None),
-    ("PerpLnEll2", None),
-    ("PtsCircularPattern", None),
-    ("PtsRectangularPattern", None),
-    ("PtsRectangularPattern2", None),
-    ("SignedDistCirCir", None),
-    ("SignedDistCirCir2", None),
-    ("SignedDistCirCir3", None),
-    ("SignedDistLnLn", None),
-    ("SignedDistPtLn", None),
-    ("SignedDistPtPt", Some("DistPtPt")),
-    ("SymmBodyBodyLn", None),
-    ("SymmCirCirLn", None),
-    ("SymmCirCirLn2", None),
-    ("SymmCirCirLn3", None),
-    ("SymmEllEllLn", None),
-    ("SymmEllEllLn2", None),
-    ("SymmEllEllLn3", None),
-    ("SymmLnLnLn", None),
-    ("SymmPtPtLn", Some("SymmetryPtPtLn")),
-    ("SymmVecVecLn", None),
-    ("TanBSCurBSCur", None),
-    ("TanBSCurCur", None),
-    ("TanCirBSCur1", None),
-    ("TanCirBSCur2", None),
-    ("TanCirCir", Some("TangencyCirCir")),
-    ("TanCirCir2", None),
-    ("TanCirCir3", None),
-    ("TanCirCir4", None),
-    ("TanCirCir5", None),
-    ("TanCirCir6", None),
-    ("TanCirCur", None),
-    ("TanCirCur2", None),
-    ("TanCirEll", None),
-    ("TanCirEll2", None),
-    ("TanCirEll3", None),
-    ("TanCirEll4", None),
-    ("TanCurCur", None),
-    ("TanEllBSCur1", None),
-    ("TanEllBSCur2", None),
-    ("TanEllCur", None),
-    ("TanEllCur2", None),
-    ("TanEllEll", None),
-    ("TanEllEll2", None),
-    ("TanEllEll3", None),
-    ("TanLnBSCur", None),
-    ("TanLnCir", None),
-    ("TanLnCir2", None),
-    ("TanLnCir3", None),
-    ("TanLnCir4", None),
-    ("TanLnCur", None),
-    ("TanLnEll", None),
-    ("TanLnEll2", None),
-    ("VariableBSplineCurve", None),
-    ("VariableCircle", None),
-    ("VariableEllipse", None),
-    ("VectorsCircularPattern", None),
-    ("VectorsRectangularPattern", None),
+/// the Rust variant label that implements them, or a confirmed gap. The full
+/// 86-entry classification is in private registry §11; the committed form
+/// keeps the two partitions the pin checks — the implemented exports paired
+/// with their labels, and the confirmed-gap spellings. Export spellings and
+/// Rust labels diverge for four families (`AngVecVec` vs `AngleVecVec`,
+/// `EqualCirCir` vs `EqualRadii`, `TanCirCir` vs `TangencyCirCir`,
+/// `SymmPtPtLn` vs `SymmetryPtPtLn`), so comparing the two label spaces
+/// directly could miss a landed family under its other label — and the
+/// hand-written label list the gap pin used to check had itself drifted (it
+/// carried a `VectorsRectangularPattern2` the export table does not have).
+/// `SignedDistPtPt` and `DistPtPt` are both implemented by the `DistPtPt`
+/// variant (its `signed` flag selects the signed projection form), so two
+/// exports map to one label.
+const EXPORT_IMPLEMENTED: &[(&str, &str)] = &[
+    ("AngVecVec", "AngleVecVec"),
+    ("DistPtLn", "DistPtLn"),
+    ("DistPtPt", "DistPtPt"),
+    ("EqualCirCir", "EqualRadii"),
+    ("SignedDistPtPt", "DistPtPt"),
+    ("SymmPtPtLn", "SymmetryPtPtLn"),
+    ("TanCirCir", "TangencyCirCir"),
+];
+
+/// The confirmed-gap export spellings (no implementation) — 79 of the 86
+/// exports; the remaining 7 are in [`EXPORT_IMPLEMENTED`]. Full
+/// per-entry classification: private registry §11.
+const EXPORT_GAPS: &[&str] = &[
+    "BodiesCircularPattern",
+    "BodiesRectangularPattern",
+    "BodiesRectangularPattern2",
+    "CurvatureBSCurBSCur",
+    "CurvatureBSCurCur",
+    "CurvatureCirBSCur1",
+    "CurvatureCirBSCur2",
+    "CurvatureEllBSCur1",
+    "CurvatureEllBSCur2",
+    "CurvatureLnBSCur",
+    "DistLnLn",
+    "EqualEllEll",
+    "GearCon",
+    "MatePtBSCur",
+    "MatePtCir",
+    "MatePtCir2",
+    "MatePtCur",
+    "MatePtEll",
+    "MatePtEll2",
+    "MatePtPolyline",
+    "OffsetCon1",
+    "OffsetCon2",
+    "PerpLnBSCur",
+    "PerpLnCur",
+    "PerpLnEll",
+    "PerpLnEll2",
+    "PtsCircularPattern",
+    "PtsRectangularPattern",
+    "PtsRectangularPattern2",
+    "SignedDistCirCir",
+    "SignedDistCirCir2",
+    "SignedDistCirCir3",
+    "SignedDistLnLn",
+    "SignedDistPtLn",
+    "SymmBodyBodyLn",
+    "SymmCirCirLn",
+    "SymmCirCirLn2",
+    "SymmCirCirLn3",
+    "SymmEllEllLn",
+    "SymmEllEllLn2",
+    "SymmEllEllLn3",
+    "SymmLnLnLn",
+    "SymmVecVecLn",
+    "TanBSCurBSCur",
+    "TanBSCurCur",
+    "TanCirBSCur1",
+    "TanCirBSCur2",
+    "TanCirCir2",
+    "TanCirCir3",
+    "TanCirCir4",
+    "TanCirCir5",
+    "TanCirCir6",
+    "TanCirCur",
+    "TanCirCur2",
+    "TanCirEll",
+    "TanCirEll2",
+    "TanCirEll3",
+    "TanCirEll4",
+    "TanCurCur",
+    "TanEllBSCur1",
+    "TanEllBSCur2",
+    "TanEllCur",
+    "TanEllCur2",
+    "TanEllEll",
+    "TanEllEll2",
+    "TanEllEll3",
+    "TanLnBSCur",
+    "TanLnCir",
+    "TanLnCir2",
+    "TanLnCir3",
+    "TanLnCir4",
+    "TanLnCur",
+    "TanLnEll",
+    "TanLnEll2",
+    "VariableBSplineCurve",
+    "VariableCircle",
+    "VariableEllipse",
+    "VectorsCircularPattern",
+    "VectorsRectangularPattern",
 ];
 
 /// Modelled variants with no `create2d*` export (P-F11: checked against the
@@ -262,11 +273,15 @@ fn pin_missing_creator_families() {
 
     // The mapping covers the export inventory exactly once.
     assert_eq!(
-        EXPORT_TO_IMPL.len(),
+        EXPORT_IMPLEMENTED.len() + EXPORT_GAPS.len(),
         86,
         "create2d export inventory size changed"
     );
-    let mut exports: Vec<&str> = EXPORT_TO_IMPL.iter().map(|(e, _)| *e).collect();
+    let mut exports: Vec<&str> = EXPORT_IMPLEMENTED
+        .iter()
+        .map(|(e, _)| *e)
+        .chain(EXPORT_GAPS.iter().copied())
+        .collect();
     exports.sort_unstable();
     exports.dedup();
     assert_eq!(
@@ -276,22 +291,17 @@ fn pin_missing_creator_families() {
     );
 
     // Every implemented export maps onto a modelled variant label.
-    for (export, impl_label) in EXPORT_TO_IMPL {
-        if let Some(label) = impl_label {
-            assert!(
-                modelled.contains(label),
-                "export {export} maps to {label}, which is not a modelled variant"
-            );
-        }
+    for (export, impl_label) in EXPORT_IMPLEMENTED {
+        assert!(
+            modelled.contains(impl_label),
+            "export {export} maps to {impl_label}, which is not a modelled variant"
+        );
     }
 
     // The partition: every modelled variant is either an implemented export
     // or registered palette-side. A landed gap family is neither — the pin
     // fails and the mapping plus U-CRT-1 must be updated.
-    let mut implemented: Vec<&str> = EXPORT_TO_IMPL
-        .iter()
-        .filter_map(|(_, label)| *label)
-        .collect();
+    let mut implemented: Vec<&str> = EXPORT_IMPLEMENTED.iter().map(|(_, label)| *label).collect();
     implemented.sort_unstable();
     implemented.dedup();
     for label in &modelled {
@@ -307,13 +317,11 @@ fn pin_missing_creator_families() {
     );
 
     // The gap families — the exports with no implementation — are still absent.
-    for (export, impl_label) in EXPORT_TO_IMPL {
-        if impl_label.is_none() {
-            assert!(
-                !modelled.contains(export),
-                "gap family {export} has landed — update U-CRT-1 and the mapping"
-            );
-        }
+    for export in EXPORT_GAPS {
+        assert!(
+            !modelled.contains(export),
+            "gap family {export} has landed — update U-CRT-1 and the mapping"
+        );
     }
 }
 

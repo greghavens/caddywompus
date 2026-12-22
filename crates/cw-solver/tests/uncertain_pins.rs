@@ -416,18 +416,19 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
     );
 }
 
-/// U-SOL-8 (resolved): the version number defaults to the build string returned
-/// by the static getter (`187.0.0.65535`). The second version-like string
-/// `6.1.4.0` is confirmed to be an unrelated SDK telemetry version, so the
-/// override value is just an arbitrary string. The host-settable round trip
+/// U-SOL-8 (resolved): the version number defaults to the crate's own package
+/// version (`env!("CARGO_PKG_VERSION")`); the native build-string literal is
+/// in registry §11. The second version-like string is confirmed to be an
+/// unrelated SDK telemetry version, so the override value is just an arbitrary
+/// crate-owned string. The host-settable round trip
 /// stays a crate convention: the export table carries no version setter.
 #[test]
 fn pin_version_string_roundtrip() {
     let s = VcssSystem::new();
-    assert_eq!(s.version_number(), "187.0.0.65535");
+    assert_eq!(s.version_number(), env!("CARGO_PKG_VERSION"));
     let mut s2 = VcssSystem::new();
-    s2.set_version_number("6.1.4.0");
-    assert_eq!(s2.version_number(), "6.1.4.0");
+    s2.set_version_number("crate-owned-fixture");
+    assert_eq!(s2.version_number(), "crate-owned-fixture");
 }
 
 /// U-TOL-1 (resolved): the modelled tolerance defaults are the library's verified

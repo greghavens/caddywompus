@@ -202,9 +202,10 @@ impl VcssSystem {
             transcripting: false,
             transcript_mgr: None,
             transcript: Vec::new(),
-            // F12 (verified): `VCSSystem::versionNumber` is a static getter returning the
-            // build string `187.0.0.65535` — the crate default is that string.
-            version: "187.0.0.65535".to_string(),
+            // F12 (verified): the native `versionNumber` static getter returns a fixed
+            // build string (native literal: private registry §11) — the crate default is
+            // its own package version.
+            version: env!("CARGO_PKG_VERSION").to_string(),
             auto_constraining: false,
             interrupt_tester: false,
             need_check_overconstraint: false,
@@ -1934,9 +1935,10 @@ impl VcssSystem {
         &self.transcript
     }
 
-    /// `versionNumber`. Verified (F12): the static getter returns the literal
-    /// `187.0.0.65535`, which is the crate default. The second version-like string
-    /// `6.1.4.0` is confirmed to be an unrelated SDK telemetry version, not a
+    /// `versionNumber`. Verified (F12): the native static getter returns a fixed
+    /// build string (native literal: private registry §11); the crate default is
+    /// its own package version. A second version-like string is confirmed to be an
+    /// unrelated SDK telemetry version, not a
     /// solver-version role; the export table carries no version setter, so the
     /// host-settable round trip stays a crate convention (U-SOL-8, resolved).
     #[must_use]
