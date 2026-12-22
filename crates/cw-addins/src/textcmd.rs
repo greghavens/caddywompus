@@ -14,12 +14,29 @@
 //! **Results** are the exact words `OK`, `SCRIPT ERROR`, `Stopped`, `Failed`,
 //! `All stopped`, `Running` and `Done`; failures (a missing argument, an unknown program, a
 //! timeout) are errors with a message in our own words.
+//!
+//! **`APIDebug.loadScript <path> [/run]`** succeeds with an empty output. It fails, in
+//! this order, without a path, with an empty path, when the path does not exist, when no
+//! `.manifest` sits beside the entry file, when the manifest is not JSON or has no `type`
+//! key, when registration fails (reported only when exactly one positional argument was
+//! given; otherwise the command goes on) and, with `/run`, when the program already runs.
+//! The kind is add-in only for a `type` of exactly `addin`. `/run` queues an asynchronous
+//! run with the API run context, so the command returns before the program starts.
+//!
+//! **`APIDebug.stopScript <path> [/unload]`** makes the same first three checks, then stops
+//! the program synchronously with the API stop context (true for a program that is not
+//! running) and, with `/unload`, takes the record out of the table (an unknown path
+//! fails). It succeeds with an empty output.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 use crate::context::RunStopContext;
+use crate::enums::ScriptKind;
 use crate::manager::ScriptManager;
+use crate::manifest::manifest_path_for;
 use crate::paths::EntryPath;
 
 /// A text command of this crate.
@@ -39,11 +56,15 @@ pub enum TextCommand {
     EventHandlers,
     /// `APIDebug.ReleaseEventHandlers <owner>`.
     ReleaseEventHandlers,
+    /// `APIDebug.loadScript <path> [/run]`.
+    LoadScript,
+    /// `APIDebug.stopScript <path> [/unload]`.
+    StopScript,
 }
 
 impl TextCommand {
     /// Every command with its subject area and name.
-    pub const ALL: [(Self, &'static str, &'static str); 7] = [
+    pub const ALL: [(Self, &'static str, &'static str); 9] = [
         (Self::Run, "Scripts", "Run"),
         (Self::Stop, "Scripts", "Stop"),
         (Self::StopAll, "Scripts", "StopAll"),
@@ -55,6 +76,8 @@ impl TextCommand {
             "APIDebug",
             "ReleaseEventHandlers",
         ),
+        (Self::LoadScript, "APIDebug", "loadScript"),
+        (Self::StopScript, "APIDebug", "stopScript"),
     ];
 
     /// The full command name, `<Area>.<Command>`.
@@ -274,7 +297,83 @@ impl<'a> TextCommands<'a> {
                 self.manager.hub().release_all_handlers(owner);
                 Ok("Done".to_owned())
             }
+            TextCommand::LoadScript => self.load_script(arguments),
+            TextCommand::StopScript => self.stop_script(arguments),
         }
+    }
+
+    /// The positional arguments (those that are not a `/` switch) and whether `switch`
+    /// was given (compared ignoring case).
+    fn positional_and_switch<'s>(arguments: &'s [String], switch: &str) -> (Vec<&'s str>, bool) {
+        let mut positional = Vec::new();
+        let mut on = false;
+        for argument in arguments {
+            if argument.eq_ignore_ascii_case(switch) {
+                on = true;
+            } else {
+                positional.push(argument.as_str());
+            }
+        }
+        (positional, on)
+    }
+
+    /// The first three checks of `loadScript` and `stopScript`: the path is given, not
+    /// empty, and exists on disk once resolved.
+    fn existing_path(&self, positional: &[&str]) -> Result<EntryPath, String> {
+        let argument = positional
+            .first()
+            .ok_or_else(|| "a program path is needed".to_owned())?;
+        if argument.is_empty() {
+            return Err("the program path is not valid".to_owned());
+        }
+        let entry = self.resolve(argument);
+        if !entry.path().exists() {
+            return Err(format!("{entry} does not exist"));
+        }
+        Ok(entry)
+    }
+
+    fn load_script(&mut self, arguments: &[String]) -> CommandResult {
+        let (positional, run) = Self::positional_and_switch(arguments, "/run");
+        let entry = self.existing_path(&positional)?;
+        let manifest = manifest_path_for(entry.path());
+        if !manifest.is_file() {
+            return Err(format!("no manifest exists at {}", manifest.display()));
+        }
+        let type_value = std::fs::read_to_string(&manifest)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| value.get("type").cloned())
+            .ok_or_else(|| format!("the manifest {} names no type", manifest.display()))?;
+        let kind = if type_value.as_str() == Some("addin") {
+            ScriptKind::AddIn
+        } else {
+            ScriptKind::Script
+        };
+        if self.manager.load_script(entry.path(), kind).is_err() && positional.len() == 1 {
+            return Err(format!("{entry} could not be added"));
+        }
+        if run {
+            if self.manager.is_running(&entry) {
+                return Err(format!("{entry} could not be run"));
+            }
+            self.manager.set_context(RunStopContext::api_run());
+            self.manager.queue_run(entry);
+        }
+        Ok(String::new())
+    }
+
+    fn stop_script(&mut self, arguments: &[String]) -> CommandResult {
+        let (positional, unload) = Self::positional_and_switch(arguments, "/unload");
+        let entry = self.existing_path(&positional)?;
+        self.manager.set_context(RunStopContext::api_stop());
+        if !self.manager.stop_script(&entry) {
+            return Err(format!("{entry} could not be stopped"));
+        }
+        if unload && self.manager.unload_script(&entry).is_err() {
+            return Err(format!("{entry} could not be unloaded"));
+        }
+        Ok(String::new())
     }
 
     fn wait(&mut self, entry: &EntryPath, want_running: bool, seconds: u64) -> CommandResult {
