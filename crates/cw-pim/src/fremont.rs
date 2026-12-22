@@ -71,7 +71,7 @@ pub enum StoreOpen {
 pub fn store_open_decision(user_version: i32, schema_row: Option<(&str, &str)>) -> StoreOpen {
     match user_version {
         0 => StoreOpen::CreateFresh,
-        v if v > FINAL_USER_VERSION || v < 0 => StoreOpen::Refuse,
+        v if !(0..=FINAL_USER_VERSION).contains(&v) => StoreOpen::Refuse,
         v if v < FINAL_USER_VERSION => StoreOpen::Migrate,
         _ => match schema_row {
             Some((STORE_SCHEMA_COMPONENT, STORE_SCHEMA_VERSION)) => StoreOpen::Open,
