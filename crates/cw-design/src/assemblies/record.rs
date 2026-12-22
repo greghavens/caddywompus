@@ -424,7 +424,7 @@ impl State {
         statuses: &mut Vec<ComputeStatus>,
     ) -> (System, Vec<Vec<u64>>, BTreeMap<u64, Vec<usize>>) {
         let mut slots: Vec<Vec<u64>> = Vec::new();
-        let mut slot_of = |p: &[u64], slots: &mut Vec<Vec<u64>>| -> Option<usize> {
+        let slot_of = |p: &[u64], slots: &mut Vec<Vec<u64>>| -> Option<usize> {
             if p.is_empty() {
                 return None;
             }
@@ -877,7 +877,7 @@ impl State {
         roles: &[(&'static str, &str, bool)],
         events: &mut Vec<DesignEvent>,
     ) -> DesignResult<Vec<u64>> {
-        use crate::construction::record::SlotUnit;
+        use crate::construction::definition::SlotUnit;
         let mut out = Vec::new();
         for (role, expression, angle) in roles {
             let unit = if *angle { SlotUnit::Angle } else { SlotUnit::Length };
@@ -887,7 +887,7 @@ impl State {
         Ok(out)
     }
 
-    pub(crate) fn apply_assembly(
+    pub(crate) fn apply_assembly_op(
         &mut self,
         op: &AssemblyOp,
         events: &mut Vec<DesignEvent>,
@@ -1051,7 +1051,7 @@ impl State {
                     .modify(&edits)
                     .map_err(|e| crate::params::request_error(&e))?;
                 for p in params {
-                    self.edited.insert(crate::types::Node::Param(p));
+                    self.edited.insert(crate::state::Node::Param(p));
                 }
                 self.write_through();
                 if !self.parametric() {
@@ -1248,7 +1248,7 @@ impl State {
     /// Marks an assembly entry for computing (parametric designs).
     fn mark_assembly(&mut self, index: u64) {
         if self.parametric() && self.entry(index).is_some() {
-            self.edited.insert(crate::types::Node::Entry(index));
+            self.edited.insert(crate::state::Node::Entry(index));
         }
     }
 
@@ -1299,7 +1299,7 @@ impl State {
             .collect();
         for (pos, index) in order {
             let signature = self.assembly_signature(index, pos);
-            let edited = self.edited.contains(&crate::types::Node::Entry(index));
+            let edited = self.edited.contains(&crate::state::Node::Entry(index));
             if !edited && self.assemblies.signatures.get(&index) == Some(&signature) {
                 continue;
             }
@@ -1307,11 +1307,12 @@ impl State {
             // The signature is taken again: computing the entry may refresh its frames.
             let signature = self.assembly_signature(index, pos);
             self.assemblies.signatures.insert(index, signature);
+            let values = self.entry_parameters(index);
             let r = self.results.entry(index).or_default();
             r.statuses = statuses;
-            r.values = self.entry_parameters(index);
+            r.values = values;
             r.computations += 1;
-            self.edited.remove(&crate::types::Node::Entry(index));
+            self.edited.remove(&crate::state::Node::Entry(index));
             events.push(DesignEvent::EntryComputed {
                 entry: self.entry_key(index),
                 health: self.entry_health(index),
