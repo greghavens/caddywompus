@@ -756,14 +756,16 @@ impl Shell {
                     "RIGHT" => Some(ViewOrientation::Right),
                     _ => None,
                 };
+                let saved = self.saved_view(arg);
                 if let Some(d) = self.app.documents.active() {
-                    let to = match view {
-                        Some(v) => {
+                    let to = match (view, saved) {
+                        (_, Some(c)) => c,
+                        (Some(v), None) => {
                             let mut c = d.camera;
                             c.set_view_orientation(v, &d.scene);
                             c
                         }
-                        None => d.home,
+                        (None, None) => d.home,
                     };
                     self.transition_to(to);
                 }
@@ -1488,10 +1490,7 @@ impl Shell {
         } else {
             "(Unsaved)".to_owned()
         };
-        let views: Vec<String> = browser::DEFAULT_NAMED_VIEWS
-            .iter()
-            .map(|v| (*v).to_owned())
-            .collect();
+        let views = self.named_view_names();
         let tree = browser::build(doc.design(), &name, &units, &views);
         let view = self.browsers.entry(doc_id).or_default();
         let rows: Vec<(usize, browser::Node, bool)> = view
@@ -1645,7 +1644,7 @@ impl Shell {
             {
                 acts.push(Act::Run("NamedViewCommand".to_owned(), v.clone()));
             }
-            if r.clicked()
+            if (r.clicked() || r.secondary_clicked())
                 && let Some(e) = entity.clone()
             {
                 pick = Some(Selection::new(e, None));

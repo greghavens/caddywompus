@@ -296,7 +296,7 @@ impl Shell {
             let title = crate::labels::label("FusionChangeDesignDocTypeCmd").to_uppercase();
             let (mut ok, mut cancel) = (false, false);
             egui::Window::new(egui::RichText::new(title).size(11.0))
-                .id(egui::Id::new("design-type-dialog"))
+                .id(egui::Id::unique("design-type-dialog"))
                 .collapsible(false)
                 .resizable(false)
                 .fixed_pos(egui::pos2(canvas.right() - 324.0, canvas.top() + 4.0))
@@ -328,7 +328,7 @@ impl Shell {
         if let Some((component, mut name)) = self.component_rename.take() {
             let (mut ok, mut cancel) = (false, false);
             egui::Window::new(egui::RichText::new("RENAME").size(11.0))
-                .id(egui::Id::new("component-rename"))
+                .id(egui::Id::unique("component-rename"))
                 .collapsible(false)
                 .resizable(false)
                 .fixed_pos(egui::pos2(canvas.right() - 324.0, canvas.top() + 4.0))

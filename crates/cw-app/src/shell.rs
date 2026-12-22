@@ -774,6 +774,7 @@ impl Shell {
         self.grid_dialog_window(&ctx, canvas);
         self.units_dialog_window(&ctx, canvas);
         self.ground_dialog_window(&ctx, canvas);
+        self.menu_dialogs(&ctx, canvas);
         self.rename_dialog(&ctx);
         self.preferences_window(&ctx);
         self.recovery_window(&ctx, &mut DesktopPrompter);
