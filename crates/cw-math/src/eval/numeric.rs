@@ -18,7 +18,8 @@ const HALF_TURN: f64 = std::f64::consts::PI;
 /// Accuracy target of the length integral and of the parameter-at-length search (cm).
 pub const LENGTH_TOLERANCE: f64 = 1e-10;
 
-/// Starting recursion depth limit of the length integral.
+/// Depth limit of the length integral: a panel at this depth is never computed, and it is the
+/// starting refinement limit (which drops to 7 once the evaluation budget is spent).
 const INTEGRAL_MAX_DEPTH: u32 = 31;
 
 /// Starting evaluation budget of the length integral (speed evaluations).
@@ -74,7 +75,7 @@ impl<E: CurveEvaluator + ?Sized> Integrator<'_, E> {
     /// in each half, refined into the right half first, then the left half, while the change
     /// is not small against the running estimate.
     fn node(&mut self, a: f64, m: f64, b: f64, old: f64) -> Result<f64, EvalError> {
-        if self.depth >= self.max_depth {
+        if self.depth >= INTEGRAL_MAX_DEPTH {
             self.failed = true;
             return Ok(old);
         }
