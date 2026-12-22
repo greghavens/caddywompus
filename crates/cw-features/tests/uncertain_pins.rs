@@ -574,10 +574,50 @@ fn distance_input(
     input
 }
 
-/// CF-15: a through-all side with no other non-through-all side fails with code 3 and the
-/// modeled "no body found" message; the search internals are the capture item.
+/// A 4 × 4 box from z = `z0` to `z1`, centred on the z axis.
+fn z_box(z0: f64, z1: f64) -> cw_brep::BRepBody {
+    let obb = cw_brep::OrientedBoundingBox3D::create(
+        Point3::new(0.0, 0.0, (z0 + z1) / 2.0),
+        Vector3::new(1.0, 0.0, 0.0),
+        Vector3::new(0.0, 1.0, 0.0),
+        4.0,
+        4.0,
+        z1 - z0,
+    )
+    .unwrap();
+    cw_brep::TemporaryBRepManager::get()
+        .create_box(&obb)
+        .unwrap()
+}
+
+/// A two-sided input of two distance sides with no taper.
+fn two_sided_input(
+    comp: &Component,
+    profile: cw_features::extrude::ProfileId,
+    one: ExtentDefinition,
+    two: ExtentDefinition,
+) -> cw_features::extrude::ExtrudeFeatureInput {
+    let mut input = ExtrudeFeatures::new(comp)
+        .create_input(Some(profile), FeatureOperations::NewBodyFeatureOperation)
+        .unwrap();
+    input
+        .set_two_sides_extent(
+            Some(one),
+            Some(two),
+            Some(ValueInput::Real(0.0)),
+            Some(ValueInput::Real(0.0)),
+        )
+        .unwrap();
+    input
+}
+
+fn distance(d: f64) -> ExtentDefinition {
+    ExtentDefinition::create_distance(Some(ValueInput::Real(d))).unwrap()
+}
+
+/// A through-all side fails `add` with code 3 only when neither side passes; a side
+/// passes when it is not through-all or when the search finds a body.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn through_all_without_other_side_fails_code_3() {
     let mut comp = Component::new();
     let profile = comp.add_profile(circle_geometry());
@@ -591,17 +631,70 @@ fn through_all_without_other_side_fails_code_3() {
         .unwrap();
     let err = ExtrudeFeatures::add(&mut comp, &input).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    assert!(err.message().contains("no body found"));
+    assert!(err.message().contains("no body was found"));
+
+    // A distance side one with a through-all side two passes.
+    let input = two_sided_input(
+        &comp,
+        profile,
+        distance(2.0),
+        ExtentDefinition::create_through_all(),
+    );
+    assert!(ExtrudeFeatures::add(&mut comp, &input).is_ok());
+
+    // Both sides through-all: both fail.
+    let input = two_sided_input(
+        &comp,
+        profile,
+        ExtentDefinition::create_through_all(),
+        ExtentDefinition::create_through_all(),
+    );
+    let err = ExtrudeFeatures::add(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-16: the compute layer applies the wall thickness inward regardless of the wall
-/// location; Side2 and Side1 give the same volume today.
+/// With bodies registered, the farther of two bodies is the through-all termination.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn thin_wall_location_does_not_change_geometry() {
-    let volume = |location: ThinExtrudeWallLocation| {
+fn through_all_reaches_the_farthest_body() {
+    let mut comp = Component::new();
+    comp.register_body_geometry(cw_topology::BodyId::new(1), z_box(0.0, 2.0));
+    comp.register_body_geometry(cw_topology::BodyId::new(2), z_box(3.0, 5.0));
+    let profile = comp.add_profile(circle_geometry());
+    let mut input = distance_input(&comp, profile);
+    input
+        .set_one_side_extent(
+            Some(ExtentDefinition::create_through_all()),
+            ExtentDirection::Positive,
+            Some(ValueInput::Real(0.0)),
+        )
+        .unwrap();
+    let id = ExtrudeFeatures::add(&mut comp, &input).unwrap();
+    let computed = comp.compute_extrude(id).unwrap();
+    assert!((computed.volume - 5.0 * std::f64::consts::PI).abs() < 1e-9);
+
+    // Searching the other way finds nothing.
+    let mut input = distance_input(&comp, profile);
+    input
+        .set_one_side_extent(
+            Some(ExtentDefinition::create_through_all()),
+            ExtentDirection::Negative,
+            Some(ValueInput::Real(0.0)),
+        )
+        .unwrap();
+    assert_eq!(
+        ExtrudeFeatures::add(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+}
+
+/// The wall location places the wall: Side1 inward, Side2 outward, Center astride the
+/// profile; `sideFaces` holds both walls.
+#[test]
+fn thin_wall_location_changes_geometry() {
+    use std::f64::consts::PI;
+    let build = |geometry: ProfileGeometry, location: ThinExtrudeWallLocation| {
         let mut comp = Component::new();
-        let profile = comp.add_profile(circle_geometry());
+        let profile = comp.add_profile(geometry);
         let mut input = distance_input(&comp, profile);
         input
             .set_thin_extrude(
@@ -612,38 +705,101 @@ fn thin_wall_location_does_not_change_geometry() {
             )
             .unwrap();
         let id = ExtrudeFeatures::add(&mut comp, &input).unwrap();
-        comp.compute_extrude(id).unwrap().volume
+        comp.compute_extrude(id).unwrap()
     };
-    // The settled fixture volume: r=1, t=0.2, h=3 → 1.08π.
-    assert!((volume(ThinExtrudeWallLocation::Side1) - 1.08 * std::f64::consts::PI).abs() < 1e-9);
-    assert_eq!(
-        volume(ThinExtrudeWallLocation::Side2),
-        volume(ThinExtrudeWallLocation::Side1)
-    );
+    for (location, volume, radii) in [
+        (ThinExtrudeWallLocation::Side1, 1.08 * PI, [1.0, 0.8]),
+        (ThinExtrudeWallLocation::Side2, 1.32 * PI, [1.2, 1.0]),
+        (ThinExtrudeWallLocation::Center, 1.2 * PI, [1.1, 0.9]),
+    ] {
+        let c = build(circle_geometry(), location);
+        assert!((c.volume - volume).abs() < 1e-9, "{location:?}");
+        assert!((c.radii[0] - radii[0]).abs() < 1e-12 && (c.radii[1] - radii[1]).abs() < 1e-12);
+        assert_eq!(c.side_faces.len(), 2);
+    }
+    for (location, volume) in [
+        (ThinExtrudeWallLocation::Side1, 9.12),
+        (ThinExtrudeWallLocation::Side2, 10.08),
+        (ThinExtrudeWallLocation::Center, 9.6),
+    ] {
+        let c = build(square_geometry(2.0), location);
+        assert!((c.volume - volume).abs() < 1e-9, "{location:?}");
+        assert_eq!(c.side_faces.len(), 8);
+    }
 }
 
-/// CF-17: a two-sided extrude is created, but the compute layer does not settle it: the
-/// compute fails with code 2.
+/// Two-sided extents are computed: sides in opposite directions join, sides in the same
+/// direction subtract the shorter from the longer, and a to-entity side ends on its
+/// target.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn two_sided_compute_not_settled() {
+fn two_sided_extents_are_computed() {
+    use std::f64::consts::PI;
     let mut comp = Component::new();
     let profile = comp.add_profile(circle_geometry());
-    let mut input = ExtrudeFeatures::new(&comp)
-        .create_input(Some(profile), FeatureOperations::NewBodyFeatureOperation)
+    let input = two_sided_input(&comp, profile, distance(2.0), distance(1.0));
+    let id = ExtrudeFeatures::add(&mut comp, &input).unwrap();
+    assert!((comp.compute_extrude(id).unwrap().volume - 3.0 * PI).abs() < 1e-9);
+    let input = two_sided_input(&comp, profile, distance(2.0), distance(-1.0));
+    let id = ExtrudeFeatures::add(&mut comp, &input).unwrap();
+    assert!((comp.compute_extrude(id).unwrap().volume - PI).abs() < 1e-9);
+
+    // One side failing leaves the other with a warning.
+    let input = two_sided_input(
+        &comp,
+        profile,
+        distance(2.0),
+        ExtentDefinition::create_through_all(),
+    );
+    let id = ExtrudeFeatures::add(&mut comp, &input).unwrap();
+    assert!((comp.compute_extrude(id).unwrap().volume - 2.0 * PI).abs() < 1e-9);
+    assert_eq!(
+        comp.feature(id).unwrap().health_state(),
+        cw_features::FeatureHealthState::WarningFeatureHealthState
+    );
+
+    // Radius 0.5 to a parallel plane 2 cm away.
+    let mut comp = Component::new();
+    let plane = cw_features::extent::PlaneId::new(1);
+    comp.register_plane_geometry(
+        plane,
+        cw_geom::Plane::create(Point3::new(0.0, 0.0, 2.0), Vector3::new(0.0, 0.0, 1.0)).unwrap(),
+    );
+    let profile = comp.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Circle {
+            center: Point3::ORIGIN,
+            radius: 0.5,
+        },
+    });
+    let mut target = ExtentDefinition::create_to_entity(
+        Some(cw_features::extent::ExtentEntity::ConstructionPlane),
+        false,
+        None,
+    )
+    .unwrap();
+    target
+        .set_to_entity_identity(Some(cw_features::extent::GeometryIdentity::Plane(plane)))
         .unwrap();
+    let mut input = distance_input(&comp, profile);
     input
-        .set_two_sides_extent(
-            Some(ExtentDefinition::create_distance(Some(ValueInput::Real(2.0))).unwrap()),
-            Some(ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap()),
-            Some(ValueInput::Real(0.0)),
+        .set_one_side_extent(
+            Some(target),
+            ExtentDirection::Positive,
             Some(ValueInput::Real(0.0)),
         )
         .unwrap();
     let id = ExtrudeFeatures::add(&mut comp, &input).unwrap();
-    let err = comp.compute_extrude(id).unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
-    assert!(err.message().contains("two-sided"));
+    let c = comp.compute_extrude(id).unwrap();
+    assert!((c.volume - 0.5 * PI).abs() < 1e-9);
+    assert_eq!(c.side_faces.len(), 1);
+    let area = c
+        .face_areas
+        .iter()
+        .find(|(f, _)| *f == c.side_faces[0])
+        .unwrap()
+        .1;
+    assert!((area - 2.0 * PI).abs() < 1e-9);
 }
 
 /// A kernel failure reports the key, a spaced hyphen and a two-line explanation.
@@ -823,41 +979,82 @@ fn thin_thickness_boundary_at_inradius() {
     assert!(add(circle_geometry(), Side2, 2.0).is_ok());
 }
 
-/// CF-22: circular results carry no face topology, so sideFaces reads None; the U-EX9
-/// fixtures (one cone face tapered, two cylinder faces thin Side1) are the divergence.
-/// A polygon profile does build its walls: the square prism has four side faces.
+/// `sideFaces` is always a collection: every face that is not a cap — one cylinder for
+/// a circle, one cone when tapered, both cylinders of a thin wall, the four walls of a
+/// square prism. Before the faces are built it is code 2.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn side_faces_none_for_circular_profiles() {
+fn side_faces_of_circular_profiles() {
+    use std::f64::consts::PI;
+    let side = |input: &cw_features::extrude::ExtrudeFeatureInput, comp: &mut Component| {
+        let id = ExtrudeFeatures::add(comp, input).unwrap();
+        let c = comp.compute_extrude(id).unwrap();
+        let extrudes = ExtrudeFeatures::new(comp);
+        let view = extrudes.item(extrudes.count() - 1).unwrap();
+        assert_eq!(view.side_faces().unwrap(), c.side_faces.as_slice());
+        c.side_faces
+            .iter()
+            .map(|f| c.face_areas.iter().find(|(g, _)| g == f).unwrap().1)
+            .collect::<Vec<f64>>()
+    };
     let mut comp = Component::new();
     let profile = comp.add_profile(circle_geometry());
     let input = distance_input(&comp, profile);
     let id = ExtrudeFeatures::add(&mut comp, &input).unwrap();
+    assert_eq!(
+        ExtrudeFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .side_faces()
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::InternalValidationError
+    );
     comp.compute_extrude(id).unwrap();
-    let view = ExtrudeFeatures::new(&comp).item(0).unwrap();
-    assert!(view.side_faces().is_none());
+    let areas = ExtrudeFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .side_faces()
+        .unwrap()
+        .len();
+    assert_eq!(areas, 1);
+    let plain = side(&input, &mut comp);
+    assert!(plain.len() == 1 && (plain[0] - 6.0 * PI).abs() < 1e-9);
 
-    // The polygon contrast: the square prism's four side walls are grouped.
+    // Tapered inward 0.2 rad over 1 cm: one cone.
+    let mut tapered = distance_input(&comp, profile);
+    tapered
+        .set_one_side_extent(
+            Some(ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap()),
+            ExtentDirection::Positive,
+            Some(ValueInput::Real(-0.2)),
+        )
+        .unwrap();
+    let cone = side(&tapered, &mut comp);
+    let expected = PI * (2.0 - 0.2_f64.tan()) / 0.2_f64.cos();
+    assert!(cone.len() == 1 && (cone[0] - expected).abs() < 1e-9);
+
+    // Thin Side1, t = 0.2: both cylinders.
+    let mut thin = distance_input(&comp, profile);
+    thin.set_thin_extrude(
+        ThinExtrudeWallLocation::Side1,
+        Some(ValueInput::Real(0.2)),
+        ThinExtrudeWallLocation::Side1,
+        None,
+    )
+    .unwrap();
+    let mut walls = side(&thin, &mut comp);
+    walls.sort_by(f64::total_cmp);
+    assert!(
+        walls.len() == 2
+            && (walls[0] - 4.8 * PI).abs() < 1e-9
+            && (walls[1] - 6.0 * PI).abs() < 1e-9
+    );
+
+    // The square prism's four walls.
     let mut comp = Component::new();
-    let square = ProfileGeometry {
-        normal: Vector3::new(0.0, 0.0, 1.0),
-        origin: Point3::new(-2.0, -2.0, 0.0),
-        shape: ProfileShape::Polygon {
-            points: vec![
-                Point3::new(-2.0, -2.0, 0.0),
-                Point3::new(2.0, -2.0, 0.0),
-                Point3::new(2.0, 2.0, 0.0),
-                Point3::new(-2.0, 2.0, 0.0),
-            ],
-            closed: true,
-        },
-    };
-    let profile = comp.add_profile(square);
-    let input = distance_input(&comp, profile);
-    let id = ExtrudeFeatures::add(&mut comp, &input).unwrap();
-    comp.compute_extrude(id).unwrap();
-    let view = ExtrudeFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(view.side_faces().map(<[cw_topology::FaceId]>::len), Some(4));
+    let square = comp.add_profile(square_geometry(2.0));
+    let input = distance_input(&comp, square);
+    assert_eq!(side(&input, &mut comp).len(), 4);
 }
 
 /// The hole-owned clearance redefine runs the gate, validates, then executes one edit
