@@ -26,7 +26,7 @@ fn unconfirmed_unit_spellings() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn magnitude_prefix_support_set() {
-    // Decoded mechanism: the per-class true/false split is confirmed (recorded in the
+    // Decoded mechanism: the true/false prefix-support split is confirmed (recorded in the
     // registry). The expectation is SI-style units only (not inch/foot/degree), which is the
     // set below. For every simple unit, evaluate "1 k<symbol>" and "1 m<symbol>": the set that
     // parses must equal the units marked as accepting prefixes here.

@@ -1,6 +1,6 @@
 //! Number formats and the numeric formatting core of the material engine.
 //!
-//! A value goes through rendering and post-processing (recorded in the registry).
+//! In this engine, a value goes through rendering and post-processing (recorded in the registry).
 
 use core::fmt::Write as _;
 

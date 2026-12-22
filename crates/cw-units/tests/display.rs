@@ -507,8 +507,8 @@ fn scientific_notation() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn scientific_layout_matches_fusion() {
-    // The threshold fields are confirmed, but the units-manager scientific display is a
-    // different engine from the decoded number formatter, and its layout was never recorded.
+    // The threshold fields are confirmed, but the scientific display belongs to a separate
+    // engine, and its layout was never recorded.
     // Compare thresholds (whole digits above, zero decimals below) and the mantissa/exponent
     // layout of scientific display against Fusion.
     let ctx = UnitContext::default();
@@ -525,8 +525,8 @@ fn scientific_layout_matches_fusion() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn default_display_preferences_match_fusion() {
-    // The settings fields and the 0..9 precision range are confirmed (recorded in the
-    // registry), but no default values are recorded anywhere: the reference's defaults are an open question. Read the Unit and Value
+    // The 0..9 precision range is confirmed (recorded in the registry), but no default values
+    // are recorded anywhere: the reference's defaults are an open question. Read the Unit and Value
     // Display preferences of a fresh profile and compare.
     let d = DisplaySettings::default();
     assert_eq!(

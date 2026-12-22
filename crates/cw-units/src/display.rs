@@ -71,8 +71,8 @@ pub struct DisplaySettings {
 }
 
 impl Default for DisplaySettings {
-    /// The default preferences. The settings fields and the 0..9 precision range are confirmed
-    /// (recorded in the registry), but no default values are recorded anywhere, so these
+    /// The default preferences. The 0..9 precision range is confirmed (recorded in the registry),
+    /// but no default values are recorded anywhere, so these
     /// values are the port's choice (UNCERTAIN.md item 9).
     fn default() -> Self {
         Self {
@@ -454,8 +454,8 @@ fn resolve_precision(
 
 /// Whether a value is shown in scientific notation under the settings. The thresholds
 /// (more whole digits than the "above" setting, or a value below `10^-below`) are confirmed
-/// (recorded in the registry), but the units-manager scientific layout was never recorded —
-/// it is a different engine from the decoded number formatter — so the `E+06` rendering below
+/// (recorded in the registry), but the scientific display layout was never recorded — the
+/// scientific display belongs to a separate engine — so the `E+06` rendering below
 /// is the port's choice (UNCERTAIN.md item 11).
 #[must_use]
 pub fn uses_scientific(v: f64, settings: &DisplaySettings) -> bool {

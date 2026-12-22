@@ -23,7 +23,7 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
    SI-style units accept them (metre, gram, second, ampere, kelvin, mole, candela, radian,
    steradian, litre, pascal, newton, joule, watt, volt, ohm, coulomb, farad, siemens, weber,
    tesla, henry, hertz, lumen, lux); inch, foot, degree, bar and the other non-SI units do not.
-   Decoded mechanism: the per-class true/false split is confirmed (recorded in the registry). The expectation is SI-style units only, which is the set below; the exact split
+   Decoded mechanism: the true/false prefix-support split is confirmed (recorded in the registry). The expectation is SI-style units only, which is the set below; the exact split
    is an open question in the decoded reference. Isolated in the `supports_magnitude` column of
    `simple::SIMPLE_UNITS`.
 3. **Prefix spelling combinations.** OPEN, pinned: `case_plural_and_juxtaposition_rules` (shared
@@ -75,7 +75,7 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
    General precision 3, angular precision 1, minimum precision 0, trailing and leading zeros
    shown, scientific notation off (precision 3, above 6 whole digits, below 4 zero decimals),
    full-stop decimal point, decimal degrees, decimal feet and inches, abbreviations on, symbols
-   off. Decoded reference: the settings fields and the 0..9 precision range are confirmed (recorded in the registry), but no
+   off. Decoded reference: the 0..9 precision range is confirmed (recorded in the registry), but no
    default values are recorded anywhere — the reference's defaults are an open question.
    Isolated in `DisplaySettings::default`.
 10. **Angles in `formatInternalValue`.** RESOLVED. In this crate, a unit string forces the
@@ -86,8 +86,8 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
     `format_internal_value_angle_precision_matches_fusion` is a normal test.
 11. **Scientific display.** OPEN, pinned: `scientific_layout_matches_fusion`. Thresholds (more
     whole digits than the "above" setting, or a value below `10^-below`) and the layout
-    `1.235E+06`. The threshold FIELDS are confirmed, but the units-manager scientific display is
-    a different engine from the decoded number formatter and its layout was never recorded.
+    `1.235E+06`. The threshold FIELDS are confirmed, but the scientific display belongs to a
+    separate engine and its layout was never recorded.
     Isolated in `display::uses_scientific` and `display.rs::write_number`.
 12. **Degree-minute-second, fractional and architectural layouts.** OPEN, pinned:
     `degree_minute_second_layout_matches_fusion` and
@@ -151,7 +151,7 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
     pattern text shows. Isolated in `material/patterns.rs` and `UnitsFormatter::write_pattern`;
     covered by `pattern_formatting`.
 20. **Value-symbol separator.** RESOLVED. One space between a formatted number and its symbol —
-    a scope decision for the material engine: the decoded separator field and the recorded
+    a scope decision for the material engine: the separator field and the recorded
     outputs (`0.5906 in`, `45.0 deg`, `15.00000000 mm`) belong to the parameter engine, a
     different engine; no material-formatter reference capture exists. The attached-symbol
     exception is item 14. Isolated in
