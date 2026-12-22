@@ -745,28 +745,12 @@ fn outline_tolerance_passthrough() {
     assert!(outline.edges().len() > 2);
 }
 
-/// `imprintOverlapBodies` pairing, tolerance and operand classes (UNCERTAIN
-/// item 29): §8 records the four out arrays as parallel but not the pairing
-/// rule, the reported face per pair, or how `tolerance` applies. The crate's
-/// current choices, pinned here: pairs are enumerated in operand face-index
-/// order (body one's faces major, body two's minor) and the arrays are
-/// deterministic across runs; each pair reports one cell per side (the first
-/// split cell strictly inside the other operand, with
-/// `imprintCoincidentEdges` the first cell with a vertex on the other
-/// operand's boundary, else the face's first cell). The tolerance replaces the
-/// kernel point tolerance as the coincidence threshold: a 1e-6 gap between the
-/// facing coplanar faces pairs at tolerance 1e-3 (and its facing edges then
-/// coincide) but not at the default 0.0; a negative or NaN tolerance falls
-/// back to the default. Touching bodies report no face pairs with the flag
-/// off but the shared square's four coincident edges; with the flag on the
-/// shared square plus the four edge-touching side-face pairs report (five
-/// pairs) and nothing splits. A face-less operand gives a copy with empty
-/// arrays. Compare against Fusion: the pair order, the reported-cell choice,
-/// the tolerance semantics and the touching/non-solid cases.
+/// `imprintOverlapBodies` pairing and tolerance on 2×2×2 boxes. Only
+/// coincident faces pair; the face arrays are parallel and deterministic; the
+/// coincidence tolerance never drops below 1e-6 (zero, negative and NaN use
+/// 1e-6); a face-less operand is a kernel failure.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn imprint_pairing_and_tolerance_conventions() {
-    use cw_brep::ImprintOutput;
     use cw_geom::{Curve3D, Line3D};
     let mgr = TemporaryBRepManager::get();
     let box_at = |center: Point3| {
@@ -776,83 +760,84 @@ fn imprint_pairing_and_tolerance_conventions() {
         )
         .expect("the box builds")
     };
-
-    // Deterministic, parallel pairing on a volume overlap (A spans x ∈ [-1, 1],
-    // B spans x ∈ [0, 2]).
     let a = box_at(Point3::ORIGIN);
+
+    // A volume overlap (B spans x ∈ [0, 2]): the ±y and ±z faces coincide
+    // over x ∈ [0, 1], whichever way the flag is set; repeated runs agree.
     let b = box_at(Point3::new(1.0, 0.0, 0.0));
-    let first: ImprintOutput = mgr
-        .imprint_overlap_bodies(Some(&a), Some(&b), false, 0.0)
-        .expect("the imprint builds");
-    let second = mgr
-        .imprint_overlap_bodies(Some(&a), Some(&b), false, 0.0)
-        .expect("the imprint builds again");
-    assert!(!first.overlapping_faces_one.is_empty());
-    assert_eq!(
-        first.overlapping_faces_one.len(),
-        first.overlapping_faces_two.len()
-    );
-    // The crate's order: the same operand faces pair in the same order across
-    // runs, and the reported cells are the same faces.
-    assert_eq!(first.overlapping_faces_one, second.overlapping_faces_one);
-    assert_eq!(first.overlapping_faces_two, second.overlapping_faces_two);
+    for flag in [false, true] {
+        let first = mgr
+            .imprint_overlap_bodies(Some(&a), Some(&b), flag, 0.0)
+            .expect("the imprint builds");
+        let second = mgr
+            .imprint_overlap_bodies(Some(&a), Some(&b), flag, 0.0)
+            .expect("the imprint builds again");
+        assert_eq!(first.overlapping_faces_one.len(), 4);
+        assert_eq!(first.overlapping_faces_two.len(), 4);
+        assert_eq!(first.overlapping_edges_one.len(), 12);
+        assert_eq!(first.overlapping_edges_two.len(), 12);
+        assert_eq!(first.body_one.faces().len(), 10);
+        assert_eq!(first.body_two.faces().len(), 10);
+        assert_eq!(first.overlapping_faces_one, second.overlapping_faces_one);
+        assert_eq!(first.overlapping_faces_two, second.overlapping_faces_two);
+        let as_set = |one: &[cw_topology::EdgeId], two: &[cw_topology::EdgeId]| {
+            let mut pairs: Vec<(u32, u32)> = one
+                .iter()
+                .zip(two)
+                .map(|(e1, e2)| (e1.index(), e2.index()))
+                .collect();
+            pairs.sort_unstable();
+            pairs
+        };
+        assert_eq!(
+            as_set(&first.overlapping_edges_one, &first.overlapping_edges_two),
+            as_set(&second.overlapping_edges_one, &second.overlapping_edges_two)
+        );
+    }
 
-    // The tolerance is the coincidence threshold: B sits 1e-6 away from A's
-    // +X face (B spans x ∈ [1 + 1e-6, 3 + 1e-6]), so the facing coplanar
-    // faces are coplanar only within a tolerance.
-    let near = box_at(Point3::new(2.0 + 1e-6, 0.0, 0.0));
-    let at_default = mgr
-        .imprint_overlap_bodies(Some(&a), Some(&near), true, 0.0)
-        .expect("the default tolerance builds");
-    assert!(at_default.overlapping_faces_one.is_empty());
-    assert!(at_default.overlapping_edges_one.is_empty());
-    let within_tol = mgr
-        .imprint_overlap_bodies(Some(&a), Some(&near), true, 1e-3)
-        .expect("the 1e-3 tolerance builds");
-    assert_eq!(within_tol.overlapping_faces_one.len(), 1);
-    assert_eq!(within_tol.overlapping_faces_two.len(), 1);
-    // The facing square's four edges now coincide within 1e-6 ≤ 1e-3.
-    assert_eq!(within_tol.overlapping_edges_one.len(), 4);
-    assert_eq!(
-        within_tol.overlapping_edges_one.len(),
-        within_tol.overlapping_edges_two.len()
-    );
-    // The flag still gates the coplanar pair: off, the gap is irrelevant.
-    let flag_off = mgr
-        .imprint_overlap_bodies(Some(&a), Some(&near), false, 1e-3)
-        .expect("the flag-off imprint builds");
-    assert!(flag_off.overlapping_faces_one.is_empty());
-    // A negative or non-finite tolerance falls back to the kernel default.
-    let negative = mgr
-        .imprint_overlap_bodies(Some(&a), Some(&near), true, -1.0)
-        .expect("the negative tolerance builds");
-    assert!(negative.overlapping_faces_one.is_empty());
-    let nan_tol = mgr
-        .imprint_overlap_bodies(Some(&a), Some(&near), true, f64::NAN)
-        .expect("the NaN tolerance builds");
-    assert!(nan_tol.overlapping_faces_one.is_empty());
-
-    // Touching bodies (B spans x ∈ [1, 3]): no volume overlap. The flag off,
-    // the grazing transverse pairs are excluded and only the shared square's
-    // four edges coincide; the flag on, the shared square pairs with its two
-    // coincident faces and the four side-face pairs share one edge each.
+    // Touching boxes (B spans x ∈ [1, 3]): the two x = 1 squares are one
+    // pair with four coincident edges, either flag; nothing splits.
     let touching = box_at(Point3::new(2.0, 0.0, 0.0));
-    let off = mgr
-        .imprint_overlap_bodies(Some(&a), Some(&touching), false, 0.0)
-        .expect("the flag-off imprint builds");
-    assert!(off.overlapping_faces_one.is_empty());
-    assert_eq!(off.overlapping_edges_one.len(), 4);
-    let on = mgr
-        .imprint_overlap_bodies(Some(&a), Some(&touching), true, 0.0)
-        .expect("the flag-on imprint builds");
-    assert_eq!(on.overlapping_faces_one.len(), 5);
-    assert_eq!(on.overlapping_faces_two.len(), 5);
-    // Nothing splits: the coplanar cuts are the faces' own boundary edges.
-    assert_eq!(on.body_one.faces().len(), 6);
-    assert_eq!(on.body_two.faces().len(), 6);
+    for flag in [false, true] {
+        let out = mgr
+            .imprint_overlap_bodies(Some(&a), Some(&touching), flag, 0.0)
+            .expect("the touching imprint builds");
+        assert_eq!(out.overlapping_faces_one.len(), 1);
+        assert_eq!(out.overlapping_edges_one.len(), 4);
+        assert_eq!(out.body_one.faces().len(), 6);
+        assert_eq!(out.body_two.faces().len(), 6);
+    }
 
-    // A face-less operand: a copy with empty arrays (the crate's choice for
-    // the non-solid operand class).
+    // A 1e-5 gap: no pair at the 1e-6 floor (tolerance 0, −1 or NaN), one
+    // pair with four edge pairs at tolerance 1e-3.
+    let near = box_at(Point3::new(2.0 + 1e-5, 0.0, 0.0));
+    for tol in [0.0, -1.0, f64::NAN, 1e-7] {
+        let out = mgr
+            .imprint_overlap_bodies(Some(&a), Some(&near), true, tol)
+            .expect("the imprint builds");
+        assert!(out.overlapping_faces_one.is_empty());
+        assert!(out.overlapping_faces_two.is_empty());
+        assert!(out.overlapping_edges_one.is_empty());
+        assert!(out.overlapping_edges_two.is_empty());
+    }
+    for flag in [false, true] {
+        let out = mgr
+            .imprint_overlap_bodies(Some(&a), Some(&near), flag, 1e-3)
+            .expect("the imprint builds");
+        assert_eq!(out.overlapping_faces_one.len(), 1);
+        assert_eq!(out.overlapping_faces_two.len(), 1);
+        assert_eq!(out.overlapping_edges_one.len(), 4);
+        assert_eq!(out.overlapping_edges_two.len(), 4);
+    }
+
+    // Disjoint boxes: success with four empty arrays.
+    let far = box_at(Point3::new(10.0, 0.0, 0.0));
+    let out = mgr
+        .imprint_overlap_bodies(Some(&a), Some(&far), true, 0.0)
+        .expect("disjoint bodies imprint");
+    assert!(out.overlapping_faces_one.is_empty() && out.overlapping_edges_one.is_empty());
+
+    // A face-less operand: a kernel failure (code 3).
     let wire = mgr
         .create_wire_from_curves(
             &[Curve3D::Line(
@@ -862,13 +847,11 @@ fn imprint_pairing_and_tolerance_conventions() {
             false,
         )
         .expect("the wire builds");
-    let out = mgr
+    let err = mgr
         .imprint_overlap_bodies(Some(&wire.0), Some(&a), false, 0.0)
-        .expect("the face-less operand imprints");
-    assert!(out.overlapping_faces_one.is_empty() && out.overlapping_faces_two.is_empty());
-    assert!(out.overlapping_edges_one.is_empty() && out.overlapping_edges_two.is_empty());
-    assert!(out.body_one.faces().is_empty());
-    assert_eq!(out.body_two.faces().len(), 6);
+        .err()
+        .expect("a wire body has no faces to imprint");
+    assert_eq!(err.code(), cw_brep::GenericErrorCode::BadApiCallError);
 }
 
 /// A planar face on the XY plane through the origin.

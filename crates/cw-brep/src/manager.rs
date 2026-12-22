@@ -3059,7 +3059,10 @@ mod tests {
                 let r2 = face_points(&out.body_two, f2);
                 assert_eq!(r1.len(), 4);
                 assert_eq!(r2.len(), 4);
-                assert!(r1.iter().all(|p| r2.iter().any(|q| p.distance_to(*q) <= 1e-12)));
+                assert!(
+                    r1.iter()
+                        .all(|p| r2.iter().any(|q| p.distance_to(*q) <= 1e-12))
+                );
                 assert!(r1.iter().all(|p| (0.0..=1.0).contains(&p.x)));
             }
             // Each coincident face splits in two: 10 faces per body.
