@@ -133,6 +133,7 @@ fn recorded_size_does_not_drive_allocation() {
     let mut bytes = one_deflated(&[b'x'; 100]);
     let cd = cd_offset(&bytes);
     bytes[cd + 24..cd + 28].copy_from_slice(&le32(0xffff_fff0)); // central uncompressed size
+    bytes[22..26].copy_from_slice(&le32(0xffff_fff0)); // and the local one, which must agree
     let archive = ZipArchive::new(&bytes).unwrap();
     let e = &archive.entries()[0];
     let mut out = Vec::new();
@@ -206,6 +207,7 @@ fn member_data_must_end_before_the_central_directory() {
     let cd = cd_offset(&bytes);
     let csize = u32::from_le_bytes(bytes[cd + 20..cd + 24].try_into().unwrap());
     bytes[cd + 20..cd + 24].copy_from_slice(&le32(csize + 8));
+    bytes[18..22].copy_from_slice(&le32(csize + 8));
     let (in_memory, seeked) = read_both(&bytes);
     assert!(matches!(in_memory, Err(ZipError::Truncated(_))));
     assert!(matches!(seeked, Err(ZipError::Truncated(_))));
