@@ -283,7 +283,7 @@ fn snapshots_capture_pending_moves() {
     let s = d.add_snapshot().unwrap();
     assert!(!d.has_pending_snapshot());
     assert_eq!(d.entry_kind(s), Some(EntryKind::Snapshot));
-    assert_eq!(d.entry_name(s).unwrap(), "Snapshot1");
+    assert_eq!(d.entry_name(s).unwrap(), "Position1");
     assert_eq!(d.occurrence_transform(occ[0]).unwrap(), moved);
     // Rolling back before the snapshot restores the earlier placement.
     d.roll_to(s, true).unwrap();
