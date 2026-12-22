@@ -1555,7 +1555,16 @@ impl Drawing {
     /// inherited) scale. [`view_effective_scale`](Self::view_effective_scale) gives the scale
     /// the view is drawn at.
     pub fn view_scale(&self, id: ViewId) -> DrawingResult<f64> {
-        Ok(self.view(id)?.scale)
+        let v = self.view(id)?;
+        // Base views report 0 while automatically scaled; views that inherit their
+        // parent's scale report the scale in use.
+        Ok(
+            if v.scale <= 0.0 && matches!(v.kind, ViewTypes::Projected | ViewTypes::Auxiliary) {
+                v.effective_scale
+            } else {
+                v.scale
+            },
+        )
     }
 
     /// The scale the view is drawn at (an automatic or inherited scale resolved).
@@ -2363,7 +2372,8 @@ mod tests {
         let (lo, hi) = av.extent_mm().unwrap();
         assert!(((hi.x - lo.x) - 100.0).abs() < 1e-6, "{lo:?} {hi:?}");
         assert!(((hi.y - lo.y) - 40.0).abs() < 1e-6);
-        assert_eq!(d.view_scale(aux).unwrap(), 0.0);
+        // An inherited scale reports the scale in use.
+        assert_eq!(d.view_scale(aux).unwrap(), 1.0);
         assert_eq!(d.view_effective_scale(aux).unwrap(), 1.0);
         assert_eq!(av.label(), "A");
         assert_eq!(d.view(v).unwrap().label(), "");
