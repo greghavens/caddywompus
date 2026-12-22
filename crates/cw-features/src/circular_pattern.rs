@@ -417,12 +417,10 @@ impl Default for CircularPatternFeatureInput {
 /// BRepBody or Occurrence), mixed kinds are rejected; or exactly one construction
 /// entity. Code 3 on violation.
 fn validate_entity_kinds(entities: &[CircularPatternEntity]) -> Result<(), FeatureError> {
+    // An empty collection is accepted here; `add` rejects it when it
+    // determines the entity type.
     let Some(&first_entity) = entities.first() else {
-        // An empty collection carries no entity to pattern (§9.1); treated as a
-        // rejected argument (the settled ground truth covers null only — pin).
-        return Err(FeatureError::InvalidArgument(
-            "the input entity collection is empty (§9.1)",
-        ));
+        return Ok(());
     };
     let first = first_entity.kind();
     if entities.iter().all(|e| e.kind() == first) {
@@ -985,38 +983,42 @@ fn check_removed_entities(
     }))
 }
 
+/// A pattern count from an evaluated quantity: rounded half away from zero and
+/// clamped to the 32-bit integer range (NaN reads 0).
+fn round_count(value: f64) -> i64 {
+    value.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i64
+}
+
 fn create_circular_pattern(
     comp: &mut Component,
     input: &CircularPatternFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // The request builder's settled values: a still-unset member falls back to the
-    // builder defaults — count 3, angle 2π.
+    if let Some(target) = input.target_base_feature {
+        comp.check_target_base_feature(target)?;
+    }
+    // The entity type is determined first: an empty collection has none.
+    if input.input_entities.is_empty() {
+        return Err(FeatureError::InternalValidation(
+            "the pattern has entities to determine its type from",
+        ));
+    }
+    // The request builder's values: a still-unset member falls back to the
+    // builder defaults — count 3, angle 2π. The quantity, real or expression,
+    // rounds half away from zero into the 32-bit integer range; an expression
+    // that does not evaluate fails with code 3.
     let quantity = match &input.quantity {
-        Some(ValueInput::Real(v)) => {
-            // The conversion check (finding 5): the settled integer conversion —
-            // an out-of-range real saturates (the modelled reading of the reference's
-            // integer cast; the exact rounding is the CF-82 open item). The
-            // saturated extremes stay safe: the compute count check rejects the
-            // negative form, and the element reads are lazy (`pattern_elements`)
-            // and the compute evaluates its angles lazily
-            // (`compute_circular_pattern`).
-            *v as i64
-        }
-        Some(ValueInput::Expression(text)) => {
-            // Finding 10: a valid expression is evaluated through the shared units
-            // evaluator (the `countU` role is unitless) and read to an integer
-            // through the same settled cast as the real path — the exact rounding
-            // stays the CF-82 open item. An invalid expression still fails code 6.
-            eval_expression_value(comp, text, "")? as i64
-        }
+        Some(ValueInput::Real(v)) => round_count(*v),
+        Some(ValueInput::Expression(text)) => round_count(
+            eval_expression_value(comp, text, "")
+                .map_err(|_| FeatureError::InvalidArgument("the pattern quantity"))?,
+        ),
         None => DEFAULT_QUANTITY,
     };
     let total_angle = match &input.total_angle {
         Some(ValueInput::Real(v)) => *v,
         Some(ValueInput::Expression(text)) => {
-            // Finding 10: evaluated through the shared units evaluator in the role's
-            // unit — `TotalAngle` is an angle, so a bare number is radians and a
-            // "30 deg" expression converts. An invalid expression still fails code 6.
+            // Evaluated in the role's unit: `TotalAngle` is an angle, so a bare
+            // number is radians and a "30 deg" expression converts.
             eval_expression_value(comp, text, "rad")?
         }
         None => DEFAULT_TOTAL_ANGLE,
@@ -1123,7 +1125,10 @@ impl ElementAngles {
     fn angle_at(&self, index: usize) -> f64 {
         let i = index as f64;
         let n = self.count as f64;
-        if self.full_turn {
+        if self.count == 1 {
+            // The lone element is the original.
+            0.0
+        } else if self.full_turn {
             i * self.total_angle / n
         } else {
             i * self.total_angle / (n - 1.0)
@@ -1232,7 +1237,7 @@ pub fn compute_circular_pattern(
     // are lazy, so the settled parameters are stored and each angle computed
     // on demand — a saturated huge count never materializes a vector, and a
     // large reservation can never commit memory and kill the process.
-    let element_angles = if count >= 2 {
+    let element_angles = if count >= 1 {
         let full_turn = angle == 2.0 * std::f64::consts::PI || angle == -2.0 * std::f64::consts::PI;
         ElementAngles {
             count: usize::try_from(count).map_err(|_| {
@@ -1242,8 +1247,7 @@ pub fn compute_circular_pattern(
             full_turn,
         }
     } else {
-        // Count 0 and 1 are not rejected (§9.2): what the kernel then produces
-        // is UNCERTAIN — the model produces no element angles.
+        // Count 0 is not rejected: no elements, geometry unchanged.
         ElementAngles::empty()
     };
 
