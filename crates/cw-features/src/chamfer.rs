@@ -4,8 +4,8 @@
 //!
 //! - [`ChamferCornerTypes`] / [`ChamferTypes`]: the two settled enums (§2);
 //! - [`ChamferFeatureInput`]: the input (§8.2) — `cornerType` defaults to
-//!   `ChamferCornerType` (0) and `isTangentChain` to true (U-CH2, ctor @
-//!   `180380d10`); the retired input members (`edges`, `setTo*`,
+//!   `ChamferCornerType` (0) and `isTangentChain` to true (U-CH2, the
+//!   constructor); the retired input members (`edges`, `setTo*`,
 //!   `isTangentChain`) are modelled with their settled §24.7 null checks;
 //! - [`ChamferEdgeSetInput`] and its three kinds (§8.2–8.3): the input-side edge
 //!   set and its sub-collection;
@@ -422,7 +422,7 @@ pub enum LegacyChamferSetting {
 /// `ChamferFeatureInput` (§8.2): the current way to define a chamfer. Add edge
 /// sets through [`chamfer_edge_sets`](Self::chamfer_edge_sets).
 ///
-/// Defaults (U-CH2, settled): the constructor @ `180380d10` zeroes `cornerType`
+/// Defaults (U-CH2, settled): the constructor zeroes `cornerType`
 /// (default [`ChamferCornerTypes::ChamferCornerType`]) and sets `isTangentChain`
 /// true; the retired `createInput(edges, isTangentChain)` factory then stores its
 /// argument, `createInput2` keeps true.
@@ -431,16 +431,16 @@ pub enum LegacyChamferSetting {
 /// **left** of the edge and `distanceTwo` along the face on the **right** (relative
 /// to the edge direction); the distance-and-angle distance lies along the right
 /// face and the angle leans toward the left face. **The angle cannot be negative**
-/// (a geometry convention, not an API check). In the 232.8.1 kernel the two
-/// distances swap when the edge is reversed (`ATTRIB_CONST_CHAMFER::reverse` @
-/// `1801995c0` swaps the attribute's two range values and nothing else).
+/// (a geometry convention, not an API check). In the reference kernel the two
+/// distances swap when the edge is reversed (reversing swaps the chamfer's two
+/// range values and nothing else).
 #[derive(Clone, Debug)]
 pub struct ChamferFeatureInput {
     chamfer_edge_sets: ChamferEdgeSetInputs,
     corner_type: ChamferCornerTypes,
     is_tangent_chain: bool,
-    // RETIRED `edges` (§8.2): the getter @ `180381b60` reports code 2 if unset;
-    // the setter @ `180381a50` rejects a null assignment with code 3 (the
+    // RETIRED `edges` (§8.2): the getter reports code 2 if unset;
+    // the setter rejects a null assignment with code 3 (the
     // reference form cannot carry null) and otherwise retains the collection.
     edges: Option<Vec<BlendEntity>>,
     // The retired `setTo*` single-type setting (§8.2), if any.
@@ -495,7 +495,7 @@ impl ChamferFeatureInput {
         self.is_tangent_chain = value;
     }
 
-    /// RETIRED `edges` (get, §8.2): reports code 2 if unset (`180381b60`).
+    /// RETIRED `edges` (get, §8.2): reports code 2 if unset.
     pub fn edges(&self) -> Result<&[BlendEntity], FeatureError> {
         self.edges
             .as_deref()
@@ -505,7 +505,7 @@ impl ChamferFeatureInput {
     }
 
     /// RETIRED `edges` (set, §8.2): rejects a null assignment with code 3
-    /// (`180381a50` — unrepresentable in the reference form) and otherwise
+    /// (unrepresentable in the reference form) and otherwise
     /// retains the supplied collection.
     pub fn set_edges(&mut self, entities: Vec<BlendEntity>) {
         self.edges = Some(entities);
