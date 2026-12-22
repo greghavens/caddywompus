@@ -291,8 +291,12 @@ impl EcadDesign {
         for net in self.schematic.nets().to_vec() {
             let mut refs = Vec::new();
             for pin in self.schematic.net_pins(net.id()) {
-                let Some(ip) = self.schematic.pin(pin) else { continue };
-                let Some(inst) = self.schematic.instance(ip.instance()) else { continue };
+                let Some(ip) = self.schematic.pin(pin) else {
+                    continue;
+                };
+                let Some(inst) = self.schematic.instance(ip.instance()) else {
+                    continue;
+                };
                 let Some(el) = self
                     .board
                     .elements
@@ -388,9 +392,17 @@ mod tests {
             .unwrap();
         let pin_at = |d: &EcadDesign, part| {
             let s = d.schematic();
-            let i = s.instances().iter().find(|i| i.part() == part).unwrap().id();
+            let i = s
+                .instances()
+                .iter()
+                .find(|i| i.part() == part)
+                .unwrap()
+                .id();
             let pin = s.instance_pins(i)[0];
-            (s.pin_position(pin.id()).unwrap(), pin.pad_numbers()[0].clone())
+            (
+                s.pin_position(pin.id()).unwrap(),
+                pin.pad_numbers()[0].clone(),
+            )
         };
         let (a, pad_a) = pin_at(&d, r1);
         let (b, pad_b) = pin_at(&d, r2);
@@ -408,7 +420,10 @@ mod tests {
         })
         .unwrap();
         let board = d.board();
-        let sig = board.copper().signal_by_name("SIG").expect("the net's signal");
+        let sig = board
+            .copper()
+            .signal_by_name("SIG")
+            .expect("the net's signal");
         let names: Vec<String> = board
             .copper()
             .contact_refs(sig.id())
