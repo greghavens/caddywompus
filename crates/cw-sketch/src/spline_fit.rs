@@ -12,7 +12,7 @@ fn interpolation_degree(count: usize) -> usize {
 }
 
 /// Chord-length parameters in `[0, 1]`; `None` when two consecutive points coincide.
-fn chord_parameters(points: &[Point3]) -> Option<Vec<f64>> {
+pub(crate) fn chord_parameters(points: &[Point3]) -> Option<Vec<f64>> {
     let mut acc = vec![0.0];
     let mut total = 0.0;
     for w in points.windows(2) {
