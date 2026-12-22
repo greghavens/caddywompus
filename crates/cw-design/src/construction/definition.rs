@@ -809,6 +809,7 @@ mod tests {
             reversed: false,
             point_on_face: [1.0, 0.0, 0.0],
             centroid: [0.0; 3],
+            axial_extent: None,
             edge_ids: Vec::new(),
             context: Vec::new(),
         }
