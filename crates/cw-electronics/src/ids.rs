@@ -81,6 +81,8 @@ object_id! {
     VariantId,
     /// Id of a board element.
     ElementId,
+    /// Id of a drawing frame.
+    FrameId,
 }
 
 #[cfg(test)]
