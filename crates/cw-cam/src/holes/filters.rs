@@ -35,7 +35,7 @@ pub trait FilterableHole {
     fn matching_template_count(&self) -> usize;
     /// Machinable under the current axis options.
     fn is_machinable(&self) -> bool;
-    /// Orientation (tilt, turn) in degrees.
+    /// Orientation (tilt, turn) in radians, as [`hole_orientation`] gives it.
     fn orientation(&self) -> (f64, f64);
     /// Ids of the setups whose operations machine the hole.
     fn setup_ids(&self) -> Vec<ObjectId>;
@@ -141,47 +141,102 @@ pub struct OrientationFilters {
     pub included_orientations: Vec<OrientationFilterToken>,
 }
 
-/// True when `value` lies in `[lo, hi]` after wrapping it into `[lo, lo + 360)`.
+/// Wraps a turn angle (degrees) into `[reference, reference + 360]`: 360 is subtracted while
+/// it is above `reference + 360` and added while it is below `reference`.
 #[must_use]
-pub fn turn_in_range(value: f64, lo: f64, hi: f64) -> bool {
-    let wrapped = lo + (value - lo).rem_euclid(360.0);
-    wrapped <= hi + ORIENTATION_TOLERANCE_DEG
-        || (value - lo).rem_euclid(360.0) >= 360.0 - ORIENTATION_TOLERANCE_DEG
+pub fn wrap_turn(mut turn: f64, reference: f64) -> f64 {
+    while turn > reference + 360.0 {
+        turn -= 360.0;
+    }
+    while turn < reference {
+        turn += 360.0;
+    }
+    turn
 }
 
-/// True when two turn angles name the same direction (wrapping at 360°).
+/// The range test of a hole orientation (`isInRange`): the orientation is in radians, the
+/// ranges in degrees. The tilt is not wrapped; the turn is wrapped against `reference`. Both
+/// ends are inclusive with a 1e-6° tolerance.
 #[must_use]
-pub fn same_turn(a: f64, b: f64) -> bool {
-    let d = (a - b).rem_euclid(360.0);
-    d <= ORIENTATION_TOLERANCE_DEG || d >= 360.0 - ORIENTATION_TOLERANCE_DEG
+pub fn orientation_in_range(
+    (tilt, turn): (f64, f64),
+    (tilt_min, tilt_max): (f64, f64),
+    (turn_min, turn_max): (f64, f64),
+    reference: f64,
+) -> bool {
+    let tilt = tilt.to_degrees();
+    let turn = wrap_turn(turn.to_degrees(), reference);
+    tilt >= tilt_min - ORIENTATION_TOLERANCE_DEG
+        && tilt <= tilt_max + ORIENTATION_TOLERANCE_DEG
+        && turn >= turn_min - ORIENTATION_TOLERANCE_DEG
+        && turn <= turn_max + ORIENTATION_TOLERANCE_DEG
+}
+
+/// Angular tolerance (radians) of orientation equality.
+pub const ORIENTATION_EPS_RAD: f64 = 1e-6;
+
+/// Whether two orientations (radians) are equal (`isEqual`): the tilts differ by less than
+/// [`ORIENTATION_EPS_RAD`], and then either the tilt is within it of 0 or π (the turn does not
+/// matter) or the turns differ by less than it. The turns are not wrapped.
+#[must_use]
+pub fn same_orientation((tilt_a, turn_a): (f64, f64), (tilt_b, turn_b): (f64, f64)) -> bool {
+    if (tilt_a - tilt_b).abs() >= ORIENTATION_EPS_RAD {
+        return false;
+    }
+    tilt_a.abs() < ORIENTATION_EPS_RAD
+        || (tilt_a - std::f64::consts::PI).abs() < ORIENTATION_EPS_RAD
+        || (turn_a - turn_b).abs() < ORIENTATION_EPS_RAD
+}
+
+/// The orientation (tilt, turn) in radians of a hole direction `v` against the setup frame
+/// whose columns are `x`, `y`, `z`. The tilt is the angle from Z; when `v` has no part across
+/// Z (within 1e-5) it is exactly 0 or π. The turn is the angle of the across-Z part measured
+/// from X toward Y, 0 when that part is zero within 1e-5, and +π instead of a value within
+/// 1e-9 of −π.
+#[must_use]
+pub fn hole_orientation(v: Vector3, x: Vector3, y: Vector3, z: Vector3) -> (f64, f64) {
+    let along = v.dot(z);
+    let across = v - z * along;
+    if across.length() <= 1e-5 {
+        let tilt = if along >= 0.0 {
+            0.0
+        } else {
+            std::f64::consts::PI
+        };
+        return (tilt, 0.0);
+    }
+    let tilt = along.clamp(-1.0, 1.0).acos();
+    let mut turn = across.dot(y).atan2(across.dot(x));
+    if (turn + std::f64::consts::PI).abs() <= 1e-9 {
+        turn = std::f64::consts::PI;
+    }
+    (tilt, turn)
 }
 
 impl OrientationFilters {
-    fn passes(&self, (tilt, turn): (f64, f64)) -> bool {
+    fn passes(&self, orientation: (f64, f64)) -> bool {
         let tilt_set = self.min_tilt_angle_degrees < self.max_tilt_angle_degrees;
         let turn_set = self.min_turn_angle_degrees < self.max_turn_angle_degrees;
         if tilt_set || turn_set {
-            let (tlo, thi) = if tilt_set {
+            let tilt = if tilt_set {
                 (self.min_tilt_angle_degrees, self.max_tilt_angle_degrees)
             } else {
                 (0.0, 180.0)
             };
-            let (ulo, uhi) = if turn_set {
+            let turn = if turn_set {
                 (self.min_turn_angle_degrees, self.max_turn_angle_degrees)
             } else {
                 (-180.0, 180.0)
             };
-            let tilt_ok =
-                tilt >= tlo - ORIENTATION_TOLERANCE_DEG && tilt <= thi + ORIENTATION_TOLERANCE_DEG;
-            let turn_ok = turn_in_range(turn, ulo, uhi);
-            if !(tilt_ok && turn_ok) {
+            if !orientation_in_range(orientation, tilt, turn, -180.0) {
                 return false;
             }
         }
         self.included_orientations.is_empty()
-            || self.included_orientations.iter().any(|t| {
-                (t.tilt - tilt).abs() <= ORIENTATION_TOLERANCE_DEG && same_turn(t.turn, turn)
-            })
+            || self
+                .included_orientations
+                .iter()
+                .any(|t| same_orientation(orientation, (t.tilt.to_radians(), t.turn.to_radians())))
     }
 }
 
@@ -435,19 +490,21 @@ mod tests {
 
     #[test]
     fn orientation_ranges_and_tokens() {
+        let d = |tilt: f64, turn: f64| (tilt.to_radians(), turn.to_radians());
         let mut o = OrientationFilters {
             min_tilt_angle_degrees: 80.0,
             max_tilt_angle_degrees: 100.0,
             ..Default::default()
         };
         // Degenerate turn range becomes −180..180.
-        assert!(o.passes((90.0, 179.0)));
-        assert!(!o.passes((0.0, 0.0)));
+        assert!(o.passes(d(90.0, 179.0)));
+        assert!(!o.passes(d(0.0, 0.0)));
         o.min_turn_angle_degrees = 170.0;
         o.max_turn_angle_degrees = 190.0;
-        // −175° wraps to 185°.
-        assert!(o.passes((90.0, -175.0)));
-        assert!(!o.passes((90.0, 160.0)));
+        // Turns are wrapped into [−180°, 180°] only, so −175° is not 185°.
+        assert!(!o.passes(d(90.0, -175.0)));
+        assert!(o.passes(d(90.0, 175.0)));
+        assert!(!o.passes(d(90.0, 160.0)));
         // Degenerate tilt becomes 0..180.
         let o = OrientationFilters {
             min_tilt_angle_degrees: 10.0,
@@ -456,8 +513,9 @@ mod tests {
             max_turn_angle_degrees: 45.0,
             ..Default::default()
         };
-        assert!(o.passes((120.0, 30.0)));
-        assert!(!o.passes((120.0, 90.0)));
+        assert!(o.passes(d(120.0, 30.0)));
+        assert!(o.passes(d(120.0, 390.0)));
+        assert!(!o.passes(d(120.0, 90.0)));
         let tok = OrientationFilterToken {
             tilt: 90.0,
             turn: 180.0,
@@ -467,8 +525,19 @@ mod tests {
             included_orientations: vec![tok],
             ..Default::default()
         };
-        assert!(o.passes((90.0, -180.0)));
-        assert!(!o.passes((90.0, 0.0)));
+        let (x, y, z) = (Vector3::X, Vector3::Y, Vector3::Z);
+        // −X comes out as turn +π, never −π, and equals the token.
+        let minus_x = hole_orientation(Vector3::new(-1.0, -1e-12, 0.0), x, y, z);
+        assert_eq!(minus_x.1, std::f64::consts::PI);
+        assert!(o.passes(minus_x));
+        assert!(!o.passes(d(90.0, -180.0)));
+        assert!(!o.passes(d(90.0, 0.0)));
+        // Along ±Z the turn is ignored.
+        assert_eq!(
+            hole_orientation(Vector3::new(0.0, 1e-6, -1.0), x, y, z),
+            (std::f64::consts::PI, 0.0)
+        );
+        assert!(same_orientation(d(0.0, 10.0), d(0.0, 90.0)));
     }
 
     #[test]
