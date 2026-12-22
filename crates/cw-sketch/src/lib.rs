@@ -42,8 +42,8 @@ pub use collections::{
 pub use constraints::GeometricConstraint;
 pub use dimensions::{DimensionId, DimensionKind, DimensionOrientations, SketchDimension};
 pub use entity::{
-    CurveGeometry, CurveKind, EntityId, FitCondition, SketchCurve, SketchEntity, SketchId, SketchLine,
-    SketchPoint, SketchText, TextKind, TextPlane,
+    CurveGeometry, CurveKind, EntityId, FitCondition, SketchCurve, SketchEntity, SketchId,
+    SketchLine, SketchPoint, SketchText, TextKind, TextPlane,
 };
 pub use error::{SketchError, SketchErrorCode};
 pub use lists::{
