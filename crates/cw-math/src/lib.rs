@@ -7,20 +7,15 @@
 //!   radians.
 //! - [`Matrix3`] (2D homogeneous, 3×3) and [`Matrix4`] (3D homogeneous, 4×4). Both use the
 //!   column-vector convention (`p' = M · p`) and keep the translation in the last column;
-//!   the array export is row-major, with the translation at cells 3/7/11 for [`Matrix4`]
-//!   (UNCERTAIN.md item 6) and at cells 2/5 for [`Matrix3`] (cw-math's own layout); the
-//!   internal row-major storage (`m[row][column]`) is cw-math's own.
+//!   the array export is row-major, with the translation at cells 3/7/11 for [`Matrix4`] and
+//!   at cells 2/5 for [`Matrix3`]; the storage is row-major too (`m[row][column]`).
 //! - [`BoundingBox2`], [`BoundingBox3`] and [`OrientedBoundingBox3`].
-//! - [`tolerance`]: the global geometric tolerance that cw-math's predicates share (equal
-//!   point `1e-10`, equal vector `1e-12`; parity with Fusion is confirmed at the outcome
-//!   level, UNCERTAIN.md item 1); the modelling-kernel tolerances (`resabs`, `resnor`,
-//!   `resfit`, `resmch`) are cw-math's own settings, accessors and storage lifetimes.
+//! - [`tolerance`]: the fixed global geometric tolerance the predicates share (equal point
+//!   `1e-10`, equal vector `1e-12`), and the modelling-kernel tolerances (`resabs`, `resnor`,
+//!   `resfit`, `resmch`) with their settings, accessors and storage lifetimes.
 //! - [`eval`]: the curve and surface evaluator traits ([`CurveEvaluator`],
 //!   [`SurfaceEvaluator`]) that the NURBS and analytic-geometry crates implement, with
 //!   allocation-free batch evaluation over slices.
-//!
-//! Behaviour that could not yet be confirmed against Fusion is isolated behind clearly named
-//! functions or constants and listed in the crate's `UNCERTAIN.md`.
 
 #![warn(missing_docs)]
 
