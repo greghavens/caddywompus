@@ -145,7 +145,7 @@ pub enum MotionSpec {
         /// The normal.
         normal: Direction,
         /// A custom primary slide direction.
-        primary: Option<RefSpec>,
+        primary: Option<Box<RefSpec>>,
     },
     /// `BallJointMotion`.
     Ball {
@@ -317,7 +317,7 @@ impl MotionSpec {
             Self::Planar { normal, primary } => {
                 d(&mut out, normal);
                 if let Some(p) = primary {
-                    out.push(p);
+                    out.push(p.as_ref());
                 }
             }
             Self::Ball { pitch, yaw } => {
