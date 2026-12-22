@@ -669,7 +669,7 @@ impl VcssSystem {
     ///
     /// P-F9 field mapping: the crate models the option field as the disturbed constraint
     /// handles, and models the assembly-side path as passing the option as 0. What the
-    /// option slot selects in the reference solver is not confirmed.
+    /// option selects in the reference solver is not confirmed.
     #[allow(clippy::too_many_arguments)]
     pub fn min_movement_solve_with(
         &mut self,
