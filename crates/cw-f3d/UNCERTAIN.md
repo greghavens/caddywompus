@@ -28,11 +28,11 @@ project-owned choices, differential checks and dispositions.
    to be the segment name followed by that constant; a separate per-sub-asset counter that
    always happens to be 1 cannot be ruled out. Isolated in
    `manifest::segment_folder`; test `segment_folder_naming`.
-   **Checked (2026-12-21, decompiled):** the segment unique-name path's counter construction
-   and exact format strings are in the registry (H2). Every 2707 sample stores every segment
-   in a folder whose suffix is the constant `1` whatever its index — which a per-segment
-   counter that is always 1 (each segment name unique) also explains; the pin stands. Needs a
-   document that actually saves a second segment.
+   **Checked (2026-12-21, decompiled):** the segment-naming mechanics are in the registry
+   (H2). Every 2707 sample stores every segment in a folder whose suffix is the constant `1`
+   whatever its index — which a per-segment counter that is always 1 (each segment name
+   unique) also explains; the pin stands. Needs a document that actually saves a second
+   segment.
 3. **Case in preview member matching.** The thumbnail patterns are matched ignoring letter
    case (cw-f3d's chosen rule; the archive-default attribution is in the registry, H1). All
    sample names match either way. Isolated in
@@ -71,10 +71,9 @@ project-owned choices, differential checks and dispositions.
    with any other value are accepted and the value is written back unchanged. Isolated in
    `manifest::container_version_supported`; test `unknown_container_versions_are_accepted`.
    **Checked (2026-12-21, decompiled):** the container version `3-2-0-0` is not a literal in
-   the data-model strings; the meta-stream load path's version gate — its comparisons,
-   abort branches and verbatim diagnostics — is in the registry (H2), and it gates a different
-   field from the manifest container-version string; the pin stands. Needs a document saved
-   with a non-`3-2-0-0` container version.
+   the data-model strings; the meta-stream load path's version gate is in the registry (H2),
+   and it gates a different field from the manifest container-version string; the pin stands.
+   Needs a document saved with a non-`3-2-0-0` container version.
 8. **Member order after edits.** The order of members inside one sub-asset differs between
    similar samples and follows no visible rule. Saving keeps the opened archive's order; once
    members are added or removed, the archive is regrouped in Fusion's order (folders, top-level
@@ -120,7 +119,7 @@ project-owned choices, differential checks and dispositions.
      stream. A nonzero count is read into `MetaHeader::uuids` and written back unchanged, with
      no consistency rule. Whether Fusion ever writes such a list and what the UUIDs mean is not
      known. Isolated in `MetaStream::parse` and `MetaHeader::uuids`; test `meta_2707_uuid_list`.
-     **Checked (2026-12-21, decompiled):** the save path's UUID count arithmetic and the
+     **Checked (2026-12-21, decompiled):** the save path's UUID-header handling and the
      examined load path's matching-read analysis are in the registry (H2). The count is zero
      in every known stream, so whether Fusion ever writes a non-empty header UUID list, and
      what the UUIDs mean, is not confirmed; the pin stands.

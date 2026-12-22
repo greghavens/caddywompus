@@ -48,7 +48,7 @@ fn secondary_index_module_lists() {
 /// is ever saved) and the folder name Fusion gives it. Every 2707 sample stores every segment
 /// in a folder with the constant suffix `1`, whatever its index.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: unique-name counter construction + exact format strings in the registry (H2); constant-1 rendering not settled"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: segment-naming mechanics in the registry (H2); constant-1 rendering not settled"]
 fn segment_folder_naming() {
     assert_eq!(segment_folder("Design"), "Design1");
     assert_eq!(segment_folder("Browser"), "Browser1");
@@ -102,7 +102,7 @@ fn component_reference_formatting() {
 
 /// Compare: open in Fusion a document whose container version is not `3-2-0-0`.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: 3-2-0-0 not a literal; meta-stream version gate, abort branches and diagnostics in the registry (H2); different field from the container-version string"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: 3-2-0-0 not a literal; meta-stream version gate in the registry (H2); different field from the container-version string"]
 fn unknown_container_versions_are_accepted() {
     assert!(container_version_supported(&NarrowString::from("9-9-9-9")));
 }
@@ -170,7 +170,7 @@ fn preview_row_filter() {
 /// count; whether Fusion ever writes one, and what the UUIDs mean, is not known. The parser
 /// reads the list into `MetaHeader::uuids` and the writer stores it back unchanged.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: save-path count arithmetic + load-path matching-read analysis in the registry (H2); corpus count always 0"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: save-path UUID-header handling + load-path matching-read analysis in the registry (H2); corpus count always 0"]
 fn meta_2707_uuid_list() {
     let mut header = MetaHeader::design_2707(0);
     header.uuids = Some(vec![WideString::from(
