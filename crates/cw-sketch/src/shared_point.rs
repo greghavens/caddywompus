@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(glyph.curve_one().id(), curve_ids[0]);
         assert_eq!(glyph.curve_two().id(), curve_ids[1]);
         // A third curve shares the point but is not part of the glyph; the delete
-        // request's choice among three-way sharing is the unsettled U-89 behaviour.
+        // choice under three-way sharing is the unsettled U-89 behaviour.
         let third = match s.entity_by_id(curve_ids[2]).unwrap() {
             SketchEntity::Curve(c) => c.clone(),
             _ => unreachable!(),
