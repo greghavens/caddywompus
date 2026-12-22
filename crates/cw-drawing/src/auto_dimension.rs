@@ -3107,7 +3107,6 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(c.zone, zone, "{standard:?}");
-            let _ = (&mut d, s, v);
         }
     }
 
