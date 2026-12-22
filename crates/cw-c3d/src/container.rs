@@ -8,7 +8,7 @@
 //! no lock: commits are append-only and hash-verified, so torn reads are detectable.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -41,7 +41,9 @@ fn validate_section_id(id: &str) -> Result<()> {
 
 /// Private helpers over the locked handle.
 trait LockedFile {
-    /// Take the advisory exclusive lock; contention becomes [`Error::Locked`].
+    /// Take the advisory exclusive lock without blocking. Contention (another handle holds
+    /// the lock) becomes [`Error::Locked`]; any other failure, such as a filesystem without
+    /// lock support, stays an [`Error::Io`].
     fn try_lock_exclusive_or_locked(&self) -> Result<()>;
 
     /// Rewind to the start of the file and read it whole.
@@ -50,7 +52,10 @@ trait LockedFile {
 
 impl LockedFile for File {
     fn try_lock_exclusive_or_locked(&self) -> Result<()> {
-        self.try_lock().map_err(|_| Error::Locked)
+        self.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => Error::Locked,
+            TryLockError::Error(io) => Error::Io(io),
+        })
     }
 
     fn rewind_and_read_to_end(&mut self, out: &mut Vec<u8>) -> Result<()> {
