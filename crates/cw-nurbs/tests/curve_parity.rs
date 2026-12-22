@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 
 use common::{p2, p3};
 use cw_math::eval::{CurveEvaluator, EvalError};
@@ -477,10 +477,7 @@ fn conics_are_built_over_their_angle_range() {
         &[0.0, 0.0, 0.0, FRAC_PI_2, FRAC_PI_2, PI, PI, PI]
     );
     let w = arc.weights().unwrap();
-    assert_eq!(
-        w,
-        vec![1.0, 0.7071067811865476, 1.0, 0.7071067811865476, 1.0]
-    );
+    assert_eq!(w, vec![1.0, FRAC_1_SQRT_2, 1.0, FRAC_1_SQRT_2, 1.0]);
     let p = arc.control_points();
     assert_eq!(p[0], p2(1.0, 0.0));
     assert!(p[1].distance_to(p2(1.0, 0.9999999999999999)) <= 1.2e-16);
