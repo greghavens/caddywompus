@@ -10,6 +10,7 @@ cw-design = { path = "../cw-design" }
 cw-expr = { path = "../cw-expr" }
 cw-features = { path = "../cw-features" }
 cw-units = { path = "../cw-units" }
+serde_json = "1.0.157"
 
 [lints]
 workspace = true
