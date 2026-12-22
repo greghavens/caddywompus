@@ -53,9 +53,9 @@ pub mod tag {
     pub const INT64: u8 = 0x17;
 }
 
-/// The largest length a string or text block of the stream-width forms can carry: lengths are
-/// signed and must fit 32 bits, on 8-byte streams too.
-pub const MAX_WIDE_LEN: usize = i32::MAX as usize;
+/// The largest length a string or text block of the stream-width forms may carry: the kernel
+/// refuses to read a longer one (its lengths are signed 32-bit values, on 8-byte streams too).
+pub const MAX_WIDE_LEN: usize = 1_000_000_000;
 
 /// The three encodings of a string token, which differ only in the size of the length prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,7 +125,7 @@ impl<'a> Str<'a> {
     /// # Panics
     /// If `bytes` is longer than [`MAX_WIDE_LEN`].
     pub fn new(bytes: &'a [u8]) -> Self {
-        let form = StrForm::for_len(bytes.len()).expect("string longer than i32::MAX bytes");
+        let form = StrForm::for_len(bytes.len()).expect("string longer than MAX_WIDE_LEN bytes");
         Self { form, bytes }
     }
 
