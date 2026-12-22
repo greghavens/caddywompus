@@ -186,7 +186,7 @@ proptest! {
     }
 
     #[test]
-    fn parallel_perpendicular_match_reference(a in vec3(), b in vec3(), sa in -14i32..2, sb in -14i32..2, tilt in -3e-12..3e-12f64) {
+    fn parallel_perpendicular_follow_the_tolerance_rule(a in vec3(), b in vec3(), sa in -14i32..2, sb in -14i32..2, tilt in -3e-12..3e-12f64) {
         let a = a * 10f64.powi(sa);
         // Mix unrelated pairs with constructed near-parallel and near-perpendicular ones.
         let near_par = a + a.arbitrary_perpendicular().normalized() * (tilt * a.length());
