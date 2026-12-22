@@ -12,6 +12,7 @@ pub mod constraint_creators;
 pub mod constraints;
 pub mod creators;
 pub mod dimensions;
+mod edit_plan;
 pub mod entity;
 pub mod error;
 pub mod helpers;
@@ -49,7 +50,8 @@ pub use lists::{
 };
 pub use offsets::{OffsetConstraint, OffsetConstraintInput};
 pub use patterns::{
-    PatternDistanceType, RectangularPatternConstraint, RectangularPatternConstraintInput,
+    MAX_PATTERN_AXIS_COUNT, MAX_PATTERN_COPIES, PatternDistanceType, RectangularPatternConstraint,
+    RectangularPatternConstraintInput,
     ValueInput,
 };
 pub use profiles::{
