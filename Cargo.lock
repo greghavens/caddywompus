@@ -590,6 +590,9 @@ dependencies = [
 [[package]]
 name = "caddywompus"
 version = "0.1.0"
+dependencies = [
+ "cw-app",
+]
 
 [[package]]
 name = "cast"
