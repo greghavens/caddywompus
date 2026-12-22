@@ -189,15 +189,17 @@ the capture exists.
 - **Limit surface.** `limit.rs` evaluates the smooth geometry from the cage on every read (vertex
   limit masks, crease and boundary rules, cubic edge curves, one bicubic patch per quad and
   bilinear patches for star faces). It is this crate's model, not the reference surface.
-- **Editing operations.** `ops.rs` models extrusion (a copy of each selected region, joined by
-  side quads along its boundary, creases kept when asked), edge insertion (item 12), point
+- **Editing operations.** `ops.rs` models extrusion (the region's boundary is duplicated and
+  joined to the original by side quads, the region faces move onto the copy, creases are kept
+  on the copy when asked), edge insertion (item 12), point
   insertion (simple: the recorded points split their edges and consecutive points on one face
-  are joined; exact: the edge ring through the recorded edge — or the parallel edge's ring — is
-  cut at the fraction), subdivision (consistent quads become a `length × width` grid along their
+  are joined; exact: the point at the fraction is carried around the edge ring of the recorded edge —
+  the whole ring, or up to the parallel edge when one is given — and joined across the crossed
+  quads), subdivision (consistent quads become a `length × width` grid along their
   UV directions; other selections cut every side into `length` pieces and star faces fan around
   a centre vertex; neighbours keep the new side vertices as T-junctions) and soft modification
-  (a falloff weight per vertex by distance, face rings or a rectangular face region, scaled by
-  the weight setting).
+  (a factor per vertex — 1 on the selection, falling to 0 at the edge of the region measured by
+  distance, face rings or a rectangular face region — with the falloff `(1 − t)^(2^weight)`).
 - **Undo.** Every successful edit records the previous cage, name and derived-body name under a
   transaction id; one manager call is one transaction, and `TsplineBodies::undo`/`redo` step
   whole transactions across bodies. A refused edit records nothing.
