@@ -363,8 +363,8 @@ pub enum LoftSectionEntity {
     /// A contiguous collection of profiles whose Profiles touch each other.
     ///
     /// The contiguity is a geometric property the map does not settle a check
-    /// for at this layer, so the collection is accepted unconditionally
-    /// (UNCERTAIN: see `crates/cw-features/UNCERTAIN.md`).
+    /// for at this layer, so the collection is accepted without a contiguity
+    /// check.
     ProfileCollection(Vec<ProfileId>),
 }
 
