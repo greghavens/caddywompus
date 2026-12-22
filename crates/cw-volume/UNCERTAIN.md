@@ -205,7 +205,7 @@ the volumetric feature map (section 12) where an item exists there.
    UUID → object path, missing → empty path. The transaction path (`VolFieldNodePropertyUpdateRequest<AvkUuid>::setTransformReference`,
    `onExecute`) fails a null model ref with the transform-ref diagnostic, recorded in the
    registry, and throws code 3 on a request error; the AVKCoreGraph binder propagates changes
-   through its memcmp/deserialize hooks (vfunction slots recorded in the registry). Deletion therefore drops the ref to nil/empty at the next recompute; what
+   (vfunction slots recorded in the registry). Deletion therefore drops the ref to nil/empty at the next recompute; what
    evaluation does with a nil ref — and the exact timing of move pickup relative to a given
    evaluation — is runtime-only. The pin stands.
 10. **U-63 — odd `beams` length.** An odd `beams` length is not rejected by an explicit check;
@@ -286,8 +286,8 @@ the volumetric feature map (section 12) where an item exists there.
     empty channel-node list returns the initial true. There is no presence test anywhere: a
     required channel with no channel node is never checked, so types 1/2 can return true where
     the crate reports `ChannelNotPresent`, and extra channel nodes are skipped by both.
-    The per-channel field-reference resolver resolves the
-    descriptor's uuid in the volume registry (recorded in the registry): not found → outcome 6, out-of-range entry →
+    The per-channel field-reference resolver runs on the
+    descriptor (recorded in the registry): not found → outcome 6, out-of-range entry →
     code 9. The crate's type-3 walk structurally matches the decompiled type-3 branch; the
     pin is un-ignored with the settled `MissingRequiredInput` assertion kept as an active
     regression.

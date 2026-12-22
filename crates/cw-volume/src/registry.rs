@@ -9,10 +9,9 @@
 //! fixed exclusion set initialised at load time: the nine hidden ids
 //! `Texture2dScalar`, `Texture2dVector`, `Texture2dColor`, `Texture3dScalar`, `Texture3dVector`,
 //! `Texture3dColor`, `ScalarChannel`, `VectorChannel`, `ColorChannel`. Removing them leaves
-//! **44** names. The registry **order** of `allPossibleNodeTypes` is the iteration order of
-//! the registry's name-keyed map (the hash, bucket
-//! count and load-time registration order recorded in the registry) (UNCERTAIN-54, narrowed to the order); this
-//! crate keeps registration order and pins the divergence.
+//! **44** names. The registry **order** of `allPossibleNodeTypes` is the native registry's
+//! map iteration order (the map layouts recorded in the registry) (UNCERTAIN-54, narrowed to
+//! the order); this crate keeps registration order and pins the divergence.
 //!
 //! Pin records hold a value type and an input kind: value type 1 is scalar, 3 is vector (three
 //! doubles) and 4 is colour (RGBA); the input kind is 0 for a required input, 1 for an
@@ -1041,7 +1040,7 @@ const fn uuid_of(name: &str) -> [u8; 16] {
 pub struct NodeRegistry {
     /// The descriptions in registration order.
     descriptions: Vec<NodeDescription>,
-    /// The name map, keyed by FNV-1a hash (the native registry's name-keyed map).
+    /// The name map, keyed by FNV-1a hash (the native registry's name map, recorded in the registry).
     by_name: std::collections::HashMap<u64, &'static str>,
 }
 

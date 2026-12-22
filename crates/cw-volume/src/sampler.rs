@@ -300,8 +300,8 @@ impl<'a> VolumetricSampler<'a> {
             Ok(false) => return Err(VolumeError::InvalidParameter("primaryAxis")),
             Err(_) => return Err(VolumeError::ZeroLengthPerpendicularTest),
         }
-        // The host works on a normalised copy of the primary axis; the secondary direction
-        // is the plane normal crossed with that unit primary, normalised.
+        // The host works on a normalised copy of the primary axis (recorded in the registry);
+        // the secondary direction is the plane normal crossed with that unit primary, normalised.
         let primary = primary_axis.normalized();
         let secondary = normal.cross(primary);
         if secondary.length() == 0.0 {

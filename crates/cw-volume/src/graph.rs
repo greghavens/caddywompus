@@ -511,7 +511,7 @@ impl Graph {
     /// `VolFieldGraphConnectRequest` performs the connection replacement: the input pin's
     /// existing connector is replaced by the new one (the request sequence
     /// recorded in the registry); if AVK refuses the new connector the request fails and
-    /// the earlier connector comes back (inferred: the undoable transaction rolls back).
+    /// the earlier connector comes back (the undoable transaction's rollback recorded in the registry).
     pub fn connect(&mut self, a: PinRef, b: PinRef, ctx: &EditContext) -> Result<(), VolumeError> {
         ctx.check()?;
         let (Some(pa), Some(pb)) = (self.resolve_pin(a), self.resolve_pin(b)) else {
@@ -703,9 +703,8 @@ impl Graph {
     /// never checked (there is no presence test anywhere). The original can therefore
     /// return false where this implementation returns `Ok(true)` or an `Err`, and returns
     /// true where this implementation reports `ChannelNotPresent` for a missing required
-    /// channel. The per-channel field-reference resolver resolves the descriptor against the
-    /// volume's registry (recorded in the registry): not found gives outcome 6, an out-of-range entry code 9 (see
-    /// UNCERTAIN item 14).
+    /// channel. The per-channel field-reference resolver runs on the descriptor (recorded in
+    /// the registry): not found gives outcome 6, an out-of-range entry code 9 (see UNCERTAIN item 14).
     pub fn can_evaluate_graph(
         graphs: &[&Graph],
         model_type: VolFieldModelType,
@@ -986,15 +985,15 @@ mod tests {
         // First connection.
         graph.connect(a_out, density_in, &ctx).unwrap();
         assert_eq!(graph.connectors().len(), 1);
-        // The input pin's old connector is removed first and the new one replaces it.
+        // The input pin's existing connector is replaced by the new one.
         graph.connect(b_out, density_in, &ctx).unwrap();
         assert_eq!(graph.connectors().len(), 1);
         assert_eq!(graph.connectors()[0].source.node, b.id());
         // Argument order does not matter: connect(input, output) works too.
         graph.connect(density_in, b_out, &ctx).unwrap();
         assert_eq!(graph.connectors().len(), 1);
-        // A refused replacement rolls the earlier connector back (inferred: the undoable
-        // transaction rolls back) — here a type mismatch against the colour channel.
+        // A refused replacement rolls the earlier connector back (the undoable transaction's
+        // rollback recorded in the registry) — here a type mismatch against the colour channel.
         let err = graph.connect(b_out, color_in, &ctx).unwrap_err();
         assert_eq!(err, VolumeError::PinTypeMismatch);
         assert_eq!(graph.connectors().len(), 1);
