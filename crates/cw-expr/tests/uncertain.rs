@@ -71,14 +71,14 @@ fn double_quote_versus_text() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: no juxtaposition rule in the native grammar; the driver discards the parse node on leftover tokens, so 1 ft 2 in yields no value"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: no juxtaposition rule in the native grammar; the operator trailing check fires only on exactly two real tokens, so the leftover `2 in` is silently ignored and 1 ft 2 in evaluates to 1 ft"]
 fn side_by_side_quantities() {
     // "1 ft 2 in" is 14 in; "1 ft 2" fails to parse.
     // Native: the atom consumes `1 ft` through the unit chain, the tower levels accept
-    // only operands and operators (no juxtaposition rule), and the driver's leftover
-    // gate discards the node — `1 ft 2 in` yields no value there. `1 ft 2` reports
-    // FailedToParse at the trailing `2` (matches cw); only the first assertion
-    // diverges (item 6).
+    // only operands and operators (no juxtaposition rule), and the post-check flags
+    // nothing at three or more real tokens — `1 ft 2 in` evaluates to 1 ft (12 in),
+    // trailing input silently ignored. `1 ft 2` also succeeds (1 ft), where cw reports
+    // FailedToParse; both assertions diverge (item 6).
     close(ev("1 ft 2 in", "in").unwrap(), 14.0 * 2.54);
     assert_eq!(kind("1 ft 2", "in"), ErrorKind::FailedToParse);
 }

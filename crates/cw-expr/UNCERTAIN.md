@@ -34,23 +34,18 @@ and each has a test in `tests/uncertain.rs` marked
    does not count, so `7 % -3` is `7% - 3`, not a modulo by -3 (write `7 % (-3)`).
    `policy::percent_sign_is_unit`; test `percent_sign_versus_modulo`.
    RESOLVED WITH DIVERGENCE: `%` is always tokenized as an operator type and is never a unit
-   factor — the unit parser accepts only identifier tokens — so the percent reading of `50%`
-   is cw-specific. `50%` is exactly two real tokens, and a two-real-token expression whose
+   factor — the tokenize loop runs the operator scanner FIRST at every position (char 0x25
+   emits the modulo token), the string table holds no `%` unit entry, and the unit parser
+   accepts only identifier tokens — so the percent reading of `50%` is cw-specific.
+   `50%` is exactly two real tokens, and a two-real-token expression whose
    second token is an operator fails to parse (the trailing-operator flag covers `%`).
    `50% + 1` evaluates to 50: the unit-parse failure rewinds the cursor to the number, the
    multiply level sees `%` as an operator, its right operand (`+`) produces no node so the
    level returns the left value, and `+ 1` is unreachable trailing input that no post-check
-   flags (three or more real tokens never error). `7 % -3` is 7 modulo (−3): unary minus
+   flags (three or more real tokens never error). `7 % 3` is a genuine modulo and matches.
+   `7 % -3` is 7 modulo (−3): unary minus
    binds into the modulo's right operand. Confirmed: `7 % 3` = 1 and `7 % (-3)` = 1 on both
    sides. The pin stands (ignored); three of its five assertions diverge.
-   RESOLVED WITH DIVERGENCE: `%` is always the modulo operator in Fusion. The tokenize
-   loop runs the operator scanner FIRST at every position and `case 0x25` (`%`) emits the
-   eModulo token; the string table holds no `%` unit entry and no reader for one was
-   found. So native `50%` tokenizes as [NUM(50), eModulo, eEnd] and fails to parse (a
-   binary operator with no right operand); `7 % 3` is a genuine modulo and matches cw;
-   `50% + 1` fails to parse there. cw's percent-unit reading diverges in all four pin
-   contexts (`50%` = 0.5, `50% + 1` = 0.51, `7 % -3` = 0.04 here). The pin stands
-   (ignored).
 5. **Double quote versus text.** `"` after a number is the inch; anywhere else it starts quoted
    text. `policy::double_quote_is_inch`; test `double_quote_versus_text`.
    RESOLVED WITH DIVERGENCE: Fusion text is single-quoted. The quoted-text scanner's opening
