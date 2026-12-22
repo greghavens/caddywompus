@@ -739,7 +739,42 @@ pub(crate) fn compute_hole(
         ))?;
     let context = UnitContext::for_system(UnitSystem::CentimeterGram);
 
-    let depth = role_param_value(comp, hole_id, "HoleDepth", &context)?;
+    // The depth: the HoleDepth parameter, or for a through-all hole the farthest body
+    // along the hole, or for a face-target hole the distance to the target.
+    let target = state
+        .extent
+        .and_then(|eid| comp.extent(eid))
+        .map(|def| def.kind().clone());
+    let depth = match target {
+        Some(ExtentKindData::All { .. }) | Some(ExtentKindData::OneSideTo { .. }) => {
+            let position = state
+                .position
+                .as_ref()
+                .ok_or(FeatureError::InternalValidation(
+                    "hole compute: the hole has no position",
+                ))?;
+            let dir =
+                crate::hole_geometry::hole_direction(comp, position, state.is_default_direction)?;
+            let origins = crate::hole_geometry::hole_origins(comp, position)?;
+            match target {
+                Some(ExtentKindData::OneSideTo {
+                    identity: Some(identity),
+                    ..
+                }) => crate::hole_geometry::face_target_reach(comp, identity, origins[0], dir)?,
+                Some(ExtentKindData::OneSideTo { .. }) => {
+                    return Err(FeatureError::InternalValidation(
+                        "hole compute: the face target has no entity",
+                    ));
+                }
+                _ => crate::hole_geometry::through_reach(comp, &origins, dir).ok_or(
+                    FeatureError::InternalValidation(
+                        "hole compute: no body lies along the through-all hole",
+                    ),
+                )?,
+            }
+        }
+        _ => role_param_value(comp, hole_id, "HoleDepth", &context)?,
+    };
     if depth.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
         return Err(FeatureError::InternalValidation(
             "hole compute: the settled depth is not positive",
