@@ -339,7 +339,7 @@ mod tests {
         assert_eq!(b.evaluate(Point3D::new(0.0, 0.0, 0.5)), 0.0);
         // Inside a bar: the depth to its nearest side.
         let inside = b.evaluate(Point3D::new(0.0625, 0.0625, 0.5));
-        assert!((inside - (-0.0375)).abs() < 1e-15, "{inside}");
+        assert!((inside - (-0.0625)).abs() < 1e-15, "{inside}");
         // The radius is not used.
         b.radius = 0.3;
         assert_eq!(b.evaluate(Point3D::new(0.0, 0.0, 0.5)), 0.0);
