@@ -801,6 +801,39 @@ mod tests {
     }
 
     #[test]
+    fn interpreted_stop_reports_success_whatever_stop_does() {
+        for host_type in [HostType::Python, HostType::TypeScript] {
+            // A throwing stop is reported, the program is unloaded, the result is true.
+            let (env, log) = environment(
+                ScriptKind::AddIn,
+                host_type,
+                Behaviour {
+                    has_stop: true,
+                    stop_result: Some(Err(ProgramFailure::new("stop broke"))),
+                    ..Behaviour::default()
+                },
+            );
+            let console = env.console.clone();
+            let mut host = InterpretedHost::new(env);
+            assert!(host.run(&RunStopContext::api_run(), false).success);
+            assert!(host.stop(&RunStopContext::api_stop()));
+            assert!(!host.is_loaded());
+            assert_eq!(log.borrow().len(), 2);
+            assert_eq!(console.lines().len(), 1);
+            assert!(console.lines()[0].contains("stop broke"));
+            // No stop export: nothing is called and the result is still true.
+            let (env, log) = environment(ScriptKind::AddIn, host_type, Behaviour::default());
+            let mut host = InterpretedHost::new(env);
+            assert!(host.run(&RunStopContext::api_run(), false).success);
+            assert!(host.stop(&RunStopContext::api_stop()));
+            assert!(!host.is_loaded());
+            assert_eq!(log.borrow().len(), 1);
+            // A host that is not running answers true without doing anything.
+            assert!(host.stop(&RunStopContext::api_stop()));
+        }
+    }
+
+    #[test]
     fn typescript_transpile_errors_refuse_the_run() {
         let (env, log) = environment(
             ScriptKind::Script,
