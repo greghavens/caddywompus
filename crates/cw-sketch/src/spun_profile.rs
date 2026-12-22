@@ -1,18 +1,17 @@
 //! §16 spun profile — the input data model with its constructor and setter gates.
 //!
-//! `Sketch.createSpunProfileInput(entities, axis)` (§16.1) only constructs the input:
-//! the constructor (0x1808_5c840) runs the two setters (the axis setter is 0x1808_5ca30),
-//! so the gates live in the setters and a gate failure fails the whole call (code 3,
-//! null result). The entity **types** and the perpendicular-axis rule are checked
-//! later, by `createSpunProfile` (§16.3) — not by the constructor.
+//! `Sketch.createSpunProfileInput(entities, axis)` (§16.1) only constructs the input: the
+//! constructor runs the two setters, so the gates live in the setters and a gate failure
+//! fails the whole call (code 3, null result). The entity **types** and the
+//! perpendicular-axis rule are checked later, by `createSpunProfile` (§16.3) — not by the
+//! constructor.
 //!
 //! # Absent: the compute arm
 //!
-//! `Sketch.createSpunProfile` (§16.3) computes the silhouette through
-//! `Na::SpunProfileComputeUtil` (transient curves, the progenitor map) and inserts it
-//! through the projection machinery (`createProjectRequest`). That arm needs the B-Rep
-//! model — BRepBody/BRepFace entities, BRepEdge axes, the projection requests — which
-//! cw-sketch does not carry, so it is registered absent (the item-39 precedent); the
+//! `Sketch.createSpunProfile` (§16.3) computes the silhouette (transient curves mapped back
+//! to their source entities) and inserts it the way a projection does. That arm needs the
+//! B-Rep model — BRepBody/BRepFace entities, BRepEdge axes, projection — which cw-sketch
+//! does not carry, so it is registered absent (the item-39 precedent); the
 //! perpendicular-axis rule and `readyToCompute` belong to the absent arm. The argument
 //! enums below carry the spec's type tags; the geometry-carrying variants stand in for
 //! BRep sources.
@@ -62,8 +61,8 @@ pub enum SpunProfileAxisArg {
     /// A BRepEdge whose geometry is not linear — the setter rejects it (code 3, §16.1).
     NonLinearEdge,
     /// An object type that is not an axis — construction does not gate on the type
-    /// (§16.1 lists only the three accepted kinds); the absent compute arm's
-    /// `isLegalAxis` would reject it (§16.3: "invalid").
+    /// (§16.1 lists only the three accepted kinds); the absent compute arm would reject it
+    /// as an invalid axis (§16.3).
     Unsupported,
 }
 
@@ -128,7 +127,7 @@ impl SpunProfileInput {
     /// the input unchanged.
     ///
     /// # Errors
-    /// Code 3 ("invalid argument entities", UNCERTAIN item 77) when nothing remains
+    /// Code 3 (`InvalidArgument("entities")`, UNCERTAIN item 77) when nothing remains
     /// after the silent null drop.
     pub fn set_entities(&mut self, entities: Vec<SpunProfileEntityArg>) -> Result<(), SketchError> {
         let mut kept = Vec::with_capacity(entities.len());
@@ -150,13 +149,13 @@ impl SpunProfileInput {
         &self.entities
     }
 
-    /// `axis` setter (§16.2; the constructor's axis setter is 0x1808_5ca30, §16.1). A
+    /// `axis` setter (§16.2; the constructor runs it, §16.1). A
     /// null axis fails; a BRepEdge axis whose geometry is not linear fails. A rejected
     /// value leaves the input unchanged. The perpendicular-axis rule is checked later,
     /// by `createSpunProfile` (§16.1).
     ///
     /// # Errors
-    /// Code 3 ("Invalid parameter axis" for null, "invalid argument axis" for a
+    /// Code 3 (`InvalidParameter("axis")` for null, `InvalidArgument("axis")` for a
     /// non-linear edge — UNCERTAIN item 77).
     pub fn set_axis(&mut self, axis: Option<SpunProfileAxisArg>) -> Result<(), SketchError> {
         let Some(axis) = axis else {
@@ -198,7 +197,7 @@ impl SpunProfileInput {
     /// input unchanged.
     ///
     /// # Errors
-    /// Code 3 ("invalid argument tolerance", item 78) when `tolerance < 1e-6`.
+    /// Code 3 (`InvalidArgument("tolerance")`, item 78) when `tolerance < 1e-6`.
     pub fn set_tolerance(&mut self, tolerance: f64) -> Result<(), SketchError> {
         if tolerance < MIN_SPUN_TOLERANCE_CM {
             return Err(SketchError::InvalidArgument("tolerance"));
@@ -356,33 +355,32 @@ mod tests {
     }
 
     /// Item 77 pin: the constructor-gate messages. §16.1 records code 3 and the null
-    /// result but not the verbatim strings; the crate follows the dominant spellings.
+    /// result; the crate words the messages itself, naming the rejected argument.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn constructor_gate_messages_unconfirmed() {
         assert_eq!(
             SketchError::InvalidArgument("entities").message(),
-            "invalid argument entities"
+            "entities has an unacceptable value"
         );
         assert_eq!(
             SketchError::InvalidParameter("axis").message(),
-            "Invalid parameter axis"
+            "required argument axis was not supplied"
         );
         assert_eq!(
             SketchError::InvalidArgument("axis").message(),
-            "invalid argument axis"
+            "axis has an unacceptable value"
         );
     }
 
     /// Item 78 pin: the tolerance setter's message embeds the formatted limit (§16.2
-    /// [X]); the exact spelling and format are unrecoverable. The crate's message is
-    /// the dominant spelling without the limit.
+    /// [X]); the crate words its own message and does not embed the limit.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn tolerance_message_unconfirmed() {
         assert_eq!(
             SketchError::InvalidArgument("tolerance").message(),
-            "invalid argument tolerance"
+            "tolerance has an unacceptable value"
         );
     }
 }
