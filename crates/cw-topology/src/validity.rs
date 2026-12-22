@@ -50,7 +50,7 @@ use cw_geom::{Curve3D, Surface};
 use cw_math::Tolerance;
 use cw_math::eval::CurveEvaluator;
 
-use crate::entities::{CoEdgeOwner, TopologyParts, WireOwner};
+use crate::entities::{CoEdgeOwner, FaceSides, TopologyParts, WireOwner};
 use crate::error::{EntityKind, FaceLoopProblem, TopologyError};
 use crate::ids::{CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, VertexId, WireId};
 use crate::loops::{LoopType, UvLoop, singular_parameter};
@@ -610,34 +610,39 @@ fn check_edges(topo: &Topology) -> Vec<TopologyError> {
     problems
 }
 
-/// Whether the loop co-edges of an edge alternate in direction around it,
-/// in ring order, wherever two consecutive co-edges both bound single-sided
-/// faces. Two uses must run opposite ways (a seam's two uses in one loop
-/// included); a ring of more uses must alternate all the way round, so an
-/// odd count of single-sided uses cannot. Wire co-edges and co-edges whose
-/// loop or face dangles take no part.
+/// Whether the loop co-edges of an edge are in order around it. Walking the
+/// ring ([`traversal::coedge_ring`](crate::traversal::coedge_ring)), each
+/// use carries a pair of side flags from its face: a single-sided face gives
+/// (runs along the edge, runs against it), an embedded double-sided face
+/// (true, true) and a sheet face (false, false). Each use's first flag must
+/// equal the previous use's second flag, the last use wrapping round to the
+/// first. So two single-sided uses must run opposite ways (a seam's two uses
+/// in one loop included), two sheet uses pass whatever their directions, and
+/// a single-sided face beside a sheet face never passes. Wire co-edges and
+/// co-edges whose loop or face dangles take no part; an edge with fewer than
+/// two loop uses has no order.
 fn ring_alternates(topo: &Topology, edge: EdgeId) -> bool {
-    let uses: Vec<(bool, bool)> = crate::traversal::coedge_ring(topo, edge)
+    let flags: Vec<(bool, bool)> = crate::traversal::coedge_ring(topo, edge)
         .into_iter()
         .filter_map(|id| {
             let c = topo.coedge(id)?;
             let face = topo.face(topo.loop_(c.in_loop()?)?.face)?;
-            Some((c.forward, face.double_sided))
+            Some(match face.sides {
+                FaceSides::Single => (c.forward, !c.forward),
+                FaceSides::Embedded => (true, true),
+                FaceSides::Sheet => (false, false),
+            })
         })
         .collect();
-    if uses.len() < 2 {
+    if flags.len() < 2 {
         return true;
     }
-    if uses.len() == 2 {
-        let ((a, a_double), (b, b_double)) = (uses[0], uses[1]);
-        return a_double || b_double || a != b;
-    }
-    (0..uses.len()).all(|i| {
-        let (a, a_double) = uses[i];
-        let (b, b_double) = uses[(i + 1) % uses.len()];
-        a_double || b_double || a != b
+    (0..flags.len()).all(|i| {
+        let previous = flags[(i + flags.len() - 1) % flags.len()];
+        flags[i].0 == previous.1
     })
 }
+
 
 /// The edge's curve must be valid bounded edge geometry — arc, circle,
 /// ellipse, elliptical arc, line or NURBS, not an infinite line or a polyline
