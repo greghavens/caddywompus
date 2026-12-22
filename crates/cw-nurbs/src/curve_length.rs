@@ -98,6 +98,75 @@ fn romberg(mut f: impl FnMut(f64) -> f64, a: f64, b: f64, tol: f64) -> f64 {
     0.0
 }
 
+/// Relative tolerance of the end-weight Simpson rule.
+const SIMPSON_TOLERANCE: f64 = 1e-10;
+
+/// Refinement steps of one Simpson panel.
+const SIMPSON_MAX_STEPS: usize = 12;
+
+/// End-weight ratio below which an end span is integrated specially.
+const END_WEIGHT_RATIO: f64 = 0.1;
+
+/// Simpson's rule on `[a, b]` by trapezoid refinement: step 1 is the trapezoid, step `j`
+/// adds `2^(j−2)` midpoints, and from step 5 on the estimate is accepted when it moved by at
+/// most its relative tolerance. `None` when 12 steps do not settle it.
+fn simpson(f: &mut impl FnMut(f64) -> f64, a: f64, b: f64) -> Option<f64> {
+    let fb = f(b);
+    let fa = f(a);
+    let mut st = ((fa + fb) * (b - a)) * 0.5;
+    let mut os = (st * 4.0 - 1e21) / 3.0;
+    let mut ost = st;
+    for j in 2..=SIMPSON_MAX_STEPS {
+        let n = 1usize << (j - 2);
+        let del = (b - a) / n as f64;
+        if del.abs() >= 1e-12 {
+            let mut x = del * 0.5 + a;
+            let mut sum = 0.0;
+            for _ in 0..n {
+                sum += f(x);
+                x += del;
+            }
+            st = (st + sum * del) * 0.5;
+        }
+        let est = (st * 4.0 - ost) / 3.0;
+        if j > 4 && (est - os).abs() <= os.abs() * SIMPSON_TOLERANCE {
+            return Some(est);
+        }
+        os = est;
+        ost = st;
+    }
+    None
+}
+
+/// Integral over `[a, b]` by Simpson panels laid from the right end leftwards: the first
+/// panel is `h` wide and each later one twice the previous; a panel that does not settle is
+/// halved and retried. The last panel is the rest of the interval once it is narrower than
+/// the next width.
+fn adaptive_from_end(f: &mut impl FnMut(f64) -> f64, a: f64, b: f64, h: f64) -> f64 {
+    let (mut b, mut h) = (b, h);
+    let mut total = 0.0;
+    loop {
+        let (s, r) = loop {
+            let s = if a <= b - h { b - h } else { a };
+            if let Some(r) = simpson(f, s, b) {
+                break (s, r);
+            }
+            h *= 0.5;
+        };
+        total += r;
+        if s < a + 1e-8 {
+            return total;
+        }
+        if (s - a) < h
+            && let Some(r) = simpson(f, a, s)
+        {
+            return total + r;
+        }
+        h = h + h;
+        b = s;
+    }
+}
+
 impl<P: ControlPoint> NurbsCurve<P> {
     /// Fusion's on-curve parameter check for the length and stroke calls.
     fn check_on_curve(&self, t: f64) -> Result<(), EvalError> {
@@ -123,6 +192,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
             return 0.0;
         }
         let last = k[k.len() - 1];
+        let (first_special, last_special, r1) = self.end_weight_spans(from, to);
         let mut ev = EvalCache::new(self);
         let mut total = 0.0;
         for i in 0..k.len() - 1 {
@@ -134,6 +204,18 @@ impl<P: ControlPoint> NurbsCurve<P> {
             }
             let a = k[i].max(lo);
             let b = k[i + 1].min(hi);
+            let (is_first, is_last) = (first_special == Some(i), last_special == Some(i));
+            if is_first || is_last {
+                let mut f = |t: f64| ev.speed(t);
+                total += if is_first && is_last {
+                    0.0 + adaptive_from_end(&mut f, (hi + lo) * 0.5, hi, r1)
+                } else if is_first {
+                    0.0
+                } else {
+                    adaptive_from_end(&mut f, a, b, r1)
+                };
+                continue;
+            }
             let piece = if (last - hi).abs() < KNOT_TOLERANCE && (b - hi).abs() < KNOT_TOLERANCE {
                 let end = b - KNOT_TOLERANCE;
                 let r = romberg(|t| ev.speed(t), a, end, tol);
@@ -145,6 +227,43 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
         let total = total.abs();
         if to < from { -total } else { total }
+    }
+
+    /// The end spans of a rational curve whose end weight is small against its neighbour's.
+    ///
+    /// With more than two weights, `r0 = w₀ / w₁` and `r1 = w_(n−1) / w_(n−2)` (stored
+    /// order). The first nonempty span is special when `r0 < 0.1` and
+    /// `21·r0 + K₀ >= from`: it contributes nothing. The last nonempty span is special when
+    /// `r1 < 0.1` and `to >= K_last − 21·r1`: it is integrated by [`adaptive_from_end`] with
+    /// a first panel of width `r1`. Returns the two span indices and `r1`.
+    fn end_weight_spans(&self, from: f64, to: f64) -> (Option<usize>, Option<usize>, f64) {
+        let hw = self.homogeneous_points();
+        let k = self.knots();
+        let n = hw.len();
+        if !self.is_rational() || self.is_periodic() || n <= 2 || k.is_empty() {
+            return (None, None, 1.0);
+        }
+        let mut r0 = hw[0][3] / hw[1][3];
+        let mut r1 = hw[n - 1][3] / hw[n - 2][3];
+        let last = k[k.len() - 1];
+        if END_WEIGHT_RATIO < r0 || (r0 * 21.0 + k[0]) < from {
+            r0 = 1.0;
+        }
+        if END_WEIGHT_RATIO < r1 || to < (last - r1 * 21.0) {
+            r1 = 1.0;
+        }
+        let first = (r0 < END_WEIGHT_RATIO).then(|| {
+            let mut i = 0;
+            while i + 1 < k.len() && (k[i + 1] - k[0]).abs() < KNOT_TOLERANCE {
+                i += 1;
+            }
+            i
+        });
+        let last_span = (r1 < END_WEIGHT_RATIO).then(|| {
+            let mult = k.iter().rev().take_while(|&&x| (x - last).abs() < KNOT_TOLERANCE).count();
+            k.len() - mult - 1
+        });
+        (first, last_span, r1)
     }
 
     /// Fusion's `getLengthAtParameter`-style arc length between two parameters on the curve.
