@@ -664,6 +664,22 @@ impl TsplineBody {
         if !is_valid_non_uni_scaled_transform(matrix) {
             return Err(TsplineError::validation("matrix"));
         }
+        self.map_all(occurrence, matrix, transaction)
+    }
+
+    /// Maps the whole cage by a finite affine matrix given in an occurrence
+    /// context (the whole-body path of `editForm`, §6.3, which takes any
+    /// affine matrix). A result outside the finite range is code 3 and
+    /// nothing is written.
+    pub(crate) fn map_all(
+        &mut self,
+        occurrence: Option<OccurrenceId>,
+        matrix: &Matrix4,
+        transaction: u64,
+    ) -> Result<(), TsplineError> {
+        if !is_finite_affine(matrix) {
+            return Err(TsplineError::validation("matrix"));
+        }
         let body_matrix = self.to_body_space(occurrence, matrix)?;
         if self
             .cage
@@ -804,6 +820,17 @@ impl TsplineBody {
         transaction: u64,
     ) -> Result<(), TsplineError> {
         let all = self.symmetry.propagate(&self.cage, moves);
+        self.write_vertex_positions(&all, transaction)
+    }
+
+    /// Moves cage vertices to new positions exactly as given (no symmetric
+    /// partners: the extrusion path, whose copies share their originals'
+    /// positions). Every position must be finite, or nothing is written.
+    pub(crate) fn write_vertex_positions(
+        &mut self,
+        all: &HashMap<u32, Point3>,
+        transaction: u64,
+    ) -> Result<(), TsplineError> {
         if all.values().any(|p| !is_finite_point(*p)) {
             return Err(TsplineError::validation_message(
                 "the edit carries a cage position out of the finite range",
