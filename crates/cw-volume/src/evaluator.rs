@@ -13,7 +13,7 @@
 //! query the custom SDF store, the beam network or the host's geometry resolver of the
 //! [`ReferenceEnv`]. A non-zero `thin band limit` caps a beam network's distance at its
 //! magnitude and is passed to the resolver; custom SDFs ignore it. A `distance type` outside
-//! 0–2 writes no value in Fusion, so the value is undefined there; this crate gives NaN. Texture images are not sampled locally: a texture node fails with
+//! 0–2 gives NaN. Texture images are not sampled: a texture node fails with
 //! [`VolumeError::EvaluatorCannotBeBuilt`].
 //!
 //! Channel/output nodes carry no output pins, so their value is the value flowing into their
