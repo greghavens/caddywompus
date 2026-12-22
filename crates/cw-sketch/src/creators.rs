@@ -25,11 +25,6 @@ const ANGLE_TOL: f64 = 1e-5;
 /// A chamfer input line: its id and its current geometry.
 type ChamferLine = (EntityId, SketchLine);
 
-/// The largest polygon edge count the crate accepts. The reference records no upper bound
-/// (U-38); the crate refuses larger counts (code 3) so a huge count cannot exhaust memory
-/// before any geometry is created.
-pub const MAX_POLYGON_EDGES: u32 = 10_000;
-
 /// The spline-degree input set (§8.9): `ControlPointsDegreeSet` accepts three or five.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SplineDegrees {
@@ -573,8 +568,9 @@ impl Sketch {
 
     /// §8.2.5 polygons. The scribed polygon takes a centre, an edge count, a starting angle, a
     /// radius and the inscribed flag; the edge polygon snaps the two edge points exactly and
-    /// walks the rest around the computed centre. An edge count above
-    /// [`MAX_POLYGON_EDGES`] is refused (code 3) before anything is allocated.
+    /// walks the rest around the computed centre. An edge count below 3 is refused (code 3);
+    /// there is no upper limit, but a count whose points and lines cannot be stored fails
+    /// as an internal failure (code 2) before anything is created.
     pub fn add_polygon(&mut self, input: PolygonInput<'_>) -> Result<Vec<EntityId>, SketchError> {
         match input {
             PolygonInput::Scribed {
@@ -590,9 +586,7 @@ impl Sketch {
                 if edge_count < 3 {
                     return Err(SketchError::InvalidParameter("edgeCount"));
                 }
-                if edge_count > MAX_POLYGON_EDGES {
-                    return Err(SketchError::InvalidArgument("edgeCount"));
-                }
+                self.reserve_polygon(edge_count)?;
                 if radius <= 0.0 {
                     return Err(SketchError::InvalidParameter("radius"));
                 }
@@ -623,9 +617,7 @@ impl Sketch {
                 if edge_count < 3 {
                     return Err(SketchError::InvalidParameter("edgeCount"));
                 }
-                if edge_count > MAX_POLYGON_EDGES {
-                    return Err(SketchError::InvalidArgument("edgeCount"));
-                }
+                self.reserve_polygon(edge_count)?;
                 let (p1, _) = self.resolve_owned(
                     "pointOne",
                     CONV_COND,
@@ -651,6 +643,19 @@ impl Sketch {
             }
             PolygonInput::Other(_) => Err(SketchError::InvalidParameter("centerPoint")),
         }
+    }
+
+    /// Reserve room for a polygon of `edge_count` edges — its corner points, its lines and
+    /// their vertex list — failing with code 2 when the memory is not available.
+    fn reserve_polygon(&mut self, edge_count: u32) -> Result<(), SketchError> {
+        let n = edge_count as usize;
+        let mut vertices: Vec<Point3> = Vec::new();
+        n.checked_mul(2)
+            .and_then(|m| m.checked_add(1))
+            .ok_or(())
+            .and_then(|m| self.entities.try_reserve(m).map_err(|_| ()))
+            .and_then(|()| vertices.try_reserve_exact(n).map_err(|_| ()))
+            .map_err(|()| SketchError::InternalValidation("polygon_out_of_memory"))
     }
 
     /// Pushes the polygon's `n` shared-corner lines and its Polygon constraint around
@@ -2237,19 +2242,31 @@ mod tests {
     }
 
     #[test]
-    fn huge_polygon_edge_counts_are_refused_before_allocating() {
+    fn polygon_edge_counts_have_a_lower_limit_only() {
         let mut s = sketch();
-        let before = s.entity_count();
-        for input in [
-            PolygonInput::scribed(raw(0.0, 0.0), u32::MAX, 0.0, 1.0, true),
-            PolygonInput::edge(raw(0.0, 0.0), raw(1.0, 0.0), false, u32::MAX),
-            PolygonInput::scribed(raw(0.0, 0.0), MAX_POLYGON_EDGES + 1, 0.0, 1.0, false),
-        ] {
-            let err = s.add_polygon(input).expect_err("too many edges");
-            assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        for n in [0, 2] {
+            for input in [
+                PolygonInput::scribed(raw(0.0, 0.0), n, 0.0, 1.0, true),
+                PolygonInput::edge(raw(0.0, 0.0), raw(1.0, 0.0), false, n),
+            ] {
+                let err = s.add_polygon(input).expect_err("too few edges");
+                assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+            }
         }
-        assert_eq!(s.entity_count(), before);
         assert!(s.constraints().is_empty());
+        // Large counts are built: every edge a line, one polygon constraint each.
+        for (n, x) in [(1000_u32, 0.0), (100_000, 10.0)] {
+            let lines = s
+                .add_polygon(PolygonInput::scribed(raw(x, 0.0), n, 0.0, 1.0, true))
+                .expect("large polygon");
+            assert_eq!(lines.len(), n as usize);
+        }
+        let polygons = s
+            .constraints()
+            .iter()
+            .filter(|k| matches!(k, crate::constraints::GeometricConstraint::Polygon { .. }))
+            .count();
+        assert_eq!(polygons, 2);
     }
 
     fn ellipse_report(s: &Sketch, id: EntityId) -> (Vector3, f64, f64) {
