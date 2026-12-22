@@ -659,7 +659,9 @@ impl NamePlan {
             } else if self.level == LEVEL_BUS || level == LEVEL_BUS {
                 return Err(EcadError::caller_kind(
                     "net.bus_join",
-                    format!("points[{at}] would join the bus member name {mine:?} or {name:?} to another name"),
+                    format!(
+                        "points[{at}] would join the bus member name {mine:?} or {name:?} to another name"
+                    ),
                 ));
             } else if self.level == LEVEL_GENERATED || level == LEVEL_GENERATED {
                 // A generated name never conflicts.
@@ -1385,9 +1387,9 @@ impl Schematic {
             })
             .collect();
         if !touching.is_empty() {
-            let member = touching.iter().any(|b| {
-                BusSpec::parse(&b.name).is_ok_and(|spec| spec.nets().contains(&net.name))
-            });
+            let member = touching
+                .iter()
+                .any(|b| BusSpec::parse(&b.name).is_ok_and(|spec| spec.nets().contains(&net.name)));
             return if member { LEVEL_BUS } else { by_name };
         }
         let supply = s.pins.iter().any(|p| {
@@ -2590,12 +2592,7 @@ fn quarter_step(direction: i32) -> Option<(i64, i64)> {
 /// `attempt` × 0.1 inch, then both coordinates snapped to 0.01 inch and then to 0.1
 /// inch, halves away from zero. A pin that is not at a quarter turn escapes at its
 /// tip.
-fn escape_point(
-    tip: EcadPoint2D,
-    outward: i32,
-    length: PinLengths,
-    attempt: i32,
-) -> EcadPoint2D {
+fn escape_point(tip: EcadPoint2D, outward: i32, length: PinLengths, attempt: i32) -> EcadPoint2D {
     let Some((dx, dy)) = quarter_step(outward) else {
         return tip;
     };
@@ -2612,7 +2609,10 @@ fn escape_point(
 /// The cell holding `p`.
 fn cell_of(p: EcadPoint2D) -> Cell {
     let g = i64::from(PIN_ROUTE_GRID);
-    (i64::from(p.x()).div_euclid(g), i64::from(p.y()).div_euclid(g))
+    (
+        i64::from(p.x()).div_euclid(g),
+        i64::from(p.y()).div_euclid(g),
+    )
 }
 
 /// The grid point of cell `c` (its lower-left corner).
@@ -2907,7 +2907,7 @@ impl StdHeap {
             self.v[hole] = self.v[child];
             hole = child;
         }
-        if len % 2 == 0 && child == (len - 2) / 2 {
+        if len.is_multiple_of(2) && child == (len - 2) / 2 {
             child = 2 * (child + 1);
             self.v[hole] = self.v[child - 1];
             hole = child - 1;
@@ -3048,7 +3048,10 @@ impl PinRouteSet {
     }
 
     fn rank(&self, i: usize) -> usize {
-        self.order.iter().position(|o| *o == i).unwrap_or(usize::MAX)
+        self.order
+            .iter()
+            .position(|o| *o == i)
+            .unwrap_or(usize::MAX)
     }
 }
 
@@ -3332,8 +3335,8 @@ impl Schematic {
             let ring = b.grow(1);
             for x in ring.lo.0.max(bounds.lo.0)..=ring.hi.0.min(bounds.hi.0) {
                 for y in ring.lo.1.max(bounds.lo.1)..=ring.hi.1.min(bounds.hi.1) {
-                    let corner = (x == ring.lo.0 || x == ring.hi.0)
-                        && (y == ring.lo.1 || y == ring.hi.1);
+                    let corner =
+                        (x == ring.lo.0 || x == ring.hi.0) && (y == ring.lo.1 || y == ring.hi.1);
                     if corner || bodies.iter().any(|(o, _)| o.contains((x, y))) {
                         continue;
                     }
@@ -3523,7 +3526,10 @@ impl Schematic {
         };
         for p in polylines.iter().flatten() {
             if set.tips.contains(p)
-                || on_wire_of(*p, &|o| matches!(o, SegmentOwner::Net(n) if set.involved.contains(&n)))
+                || on_wire_of(
+                    *p,
+                    &|o| matches!(o, SegmentOwner::Net(n) if set.involved.contains(&n)),
+                )
             {
                 continue;
             }
@@ -3808,9 +3814,23 @@ mod tests {
         assert_eq!(sch.net(m.net).unwrap().net_class(), c);
         assert_eq!(m.merged_net_names, ["N$2"]);
         // Two named nets of different classes: the name conflict is recorded first.
-        let x = path(&mut sch, s, &[p(0, 30 * IN), p(10 * IN, 30 * IN)], "X", FAIL).unwrap();
+        let x = path(
+            &mut sch,
+            s,
+            &[p(0, 30 * IN), p(10 * IN, 30 * IN)],
+            "X",
+            FAIL,
+        )
+        .unwrap();
         sch.set_net_class(x.net, c).unwrap();
-        path(&mut sch, s, &[p(0, 40 * IN), p(10 * IN, 40 * IN)], "Y", FAIL).unwrap();
+        path(
+            &mut sch,
+            s,
+            &[p(0, 40 * IN), p(10 * IN, 40 * IN)],
+            "Y",
+            FAIL,
+        )
+        .unwrap();
         let e = path(&mut sch, s, &[p(0, 30 * IN), p(0, 40 * IN)], "", FAIL).unwrap_err();
         assert_eq!(e.kind(), Some("net.merge_name_conflict"));
         assert!(sch.set_net_class(m.net, 9).is_err());
@@ -4293,7 +4313,15 @@ mod tests {
             named(&mut sch, s, &[p(0, 640_000_000), p(0, 0)], "", None, FAIL).is_ok(),
             "the limit itself is in range"
         );
-        let e = named(&mut sch, s, &[p(0, IN), p(IN, IN), p(IN, IN)], "", None, FAIL).unwrap_err();
+        let e = named(
+            &mut sch,
+            s,
+            &[p(0, IN), p(IN, IN), p(IN, IN)],
+            "",
+            None,
+            FAIL,
+        )
+        .unwrap_err();
         assert_eq!(e.kind(), Some("net.point_twice"));
         assert!(e.text().contains("points[2]"), "{}", e.text());
     }
@@ -4335,7 +4363,14 @@ mod tests {
         let (mut sch, s) = sch1();
         let r = named(&mut sch, s, &[p(0, 0), p(IN, 0)], "a\u{a0}b", None, FAIL).unwrap();
         assert_eq!(sch.net(r.net).unwrap().name(), "A\u{a0}B");
-        let r = named(&mut sch, s, &[p(0, IN), p(IN, IN)], NO_CONNECT_NET_NAME, None, FAIL);
+        let r = named(
+            &mut sch,
+            s,
+            &[p(0, IN), p(IN, IN)],
+            NO_CONNECT_NET_NAME,
+            None,
+            FAIL,
+        );
         assert!(r.is_ok());
     }
 
@@ -4365,17 +4400,48 @@ mod tests {
         assert_eq!(sch.net(a.net).unwrap().name(), "CLK");
         assert!(a.created_net, "CLK is new next to Clk");
         assert_ne!(a.net, b.net);
-        let c = named(&mut sch, s, &[p(0, 9 * IN), p(IN, 9 * IN)], "clk", None, FAIL).unwrap();
+        let c = named(
+            &mut sch,
+            s,
+            &[p(0, 9 * IN), p(IN, 9 * IN)],
+            "clk",
+            None,
+            FAIL,
+        )
+        .unwrap();
         assert_eq!(c.net, a.net, "joins CLK, not Clk");
         assert!(!c.created_net);
         assert_eq!(sch.net(b.net).unwrap().name(), "Clk");
         // Generated means exactly `N$`: a net named `n$9` is an ordinary name and
         // conflicts with another name.
-        let g = named(&mut sch, s, &[p(0, 20 * IN), p(IN, 20 * IN)], "", None, FAIL).unwrap();
+        let g = named(
+            &mut sch,
+            s,
+            &[p(0, 20 * IN), p(IN, 20 * IN)],
+            "",
+            None,
+            FAIL,
+        )
+        .unwrap();
         sch.set_net_name(g.net, "n$9").unwrap();
-        named(&mut sch, s, &[p(0, 30 * IN), p(IN, 30 * IN)], "Y", None, FAIL).unwrap();
+        named(
+            &mut sch,
+            s,
+            &[p(0, 30 * IN), p(IN, 30 * IN)],
+            "Y",
+            None,
+            FAIL,
+        )
+        .unwrap();
         assert_eq!(
-            kind_of(named(&mut sch, s, &[p(0, 20 * IN), p(0, 30 * IN)], "", None, FAIL)),
+            kind_of(named(
+                &mut sch,
+                s,
+                &[p(0, 20 * IN), p(0, 30 * IN)],
+                "",
+                None,
+                FAIL
+            )),
             Some("net.merge_name_conflict")
         );
     }
@@ -4408,7 +4474,14 @@ mod tests {
             DiagonalThenStraightBendStyle,
         ] {
             let r = sch
-                .add_by_path(s, &[p(50 * IN, 0), p(53 * IN, -3 * IN)], "", None, FAIL, style)
+                .add_by_path(
+                    s,
+                    &[p(50 * IN, 0), p(53 * IN, -3 * IN)],
+                    "",
+                    None,
+                    FAIL,
+                    style,
+                )
                 .unwrap();
             assert_eq!(r.wires.len(), 1, "{style:?}");
         }
@@ -4429,16 +4502,19 @@ mod tests {
     fn vertices_are_worked_in_order_and_a_failure_undoes_the_call() {
         let (mut sch, s) = sch1();
         named(&mut sch, s, &[p(0, 0), p(10 * IN, 0)], "A", None, FAIL).unwrap();
-        named(&mut sch, s, &[p(0, 10 * IN), p(10 * IN, 10 * IN)], "B", None, FAIL).unwrap();
+        named(
+            &mut sch,
+            s,
+            &[p(0, 10 * IN), p(10 * IN, 10 * IN)],
+            "B",
+            None,
+            FAIL,
+        )
+        .unwrap();
         let r = place(&mut sch, s, "R", 30 * IN, 0);
         let pin = pin_of(&sch, r, "1");
         sch.add_unconnect_marks(s, &[pin]).unwrap();
-        let pts = [
-            p(0, 0),
-            p(0, 10 * IN),
-            p(28 * IN, 10 * IN),
-            p(28 * IN, 0),
-        ];
+        let pts = [p(0, 0), p(0, 10 * IN), p(28 * IN, 10 * IN), p(28 * IN, 0)];
         let before = sch.clone();
         // The conflict at points[1] stops the call before the marked pin at points[3].
         let e = named(&mut sch, s, &pts, "", None, FAIL).unwrap_err();
@@ -4478,15 +4554,32 @@ mod tests {
         let piece = sch.wire(r.wires[4]).unwrap();
         assert_eq!((piece.start(), piece.end()), (p(5 * IN, 0), p(10 * IN, 0)));
         assert_eq!(r.junctions.len(), 1);
-        assert_eq!(sch.junction(r.junctions[0]).unwrap().position(), p(5 * IN, 0));
+        assert_eq!(
+            sch.junction(r.junctions[0]).unwrap().position(),
+            p(5 * IN, 0)
+        );
     }
 
     #[test]
     fn only_vertices_connect() {
         let (mut sch, s) = sch1();
         let r = place(&mut sch, s, "R", 5 * IN, 0);
-        let x = path(&mut sch, s, &[p(12 * IN, 0), p(12 * IN, -5 * IN)], "X", FAIL).unwrap();
-        let y = path(&mut sch, s, &[p(15 * IN, -5 * IN), p(15 * IN, 5 * IN)], "Y", FAIL).unwrap();
+        let x = path(
+            &mut sch,
+            s,
+            &[p(12 * IN, 0), p(12 * IN, -5 * IN)],
+            "X",
+            FAIL,
+        )
+        .unwrap();
+        let y = path(
+            &mut sch,
+            s,
+            &[p(15 * IN, -5 * IN), p(15 * IN, 5 * IN)],
+            "Y",
+            FAIL,
+        )
+        .unwrap();
         // The leg runs over a pin, a wire end and a crossing wire: none connects.
         let a = path(&mut sch, s, &[p(0, 0), p(20 * IN, 0)], "", FAIL).unwrap();
         assert!(sch.net_pins(a.net).is_empty());
@@ -4516,24 +4609,54 @@ mod tests {
         assert!(sch.net(q.net).is_some());
         // A port tip counts only when no wire is there.
         let m = sch.add_module("amp", "", None, None).unwrap();
-        sch.add_port(m, "IN", crate::enums::PortBorderSides::RightBorderSide, 0,
-            crate::enums::PortDirections::IOPortDirection).unwrap();
-        let mi = sch.add_module_instance(s, m, p(100 * IN, 0), "", 0.0, "").unwrap();
-        let tip = sch.port_instance_position(sch.module_instance_ports(mi)[0].id()).unwrap();
+        sch.add_port(
+            m,
+            "IN",
+            crate::enums::PortBorderSides::RightBorderSide,
+            0,
+            crate::enums::PortDirections::IOPortDirection,
+        )
+        .unwrap();
+        let mi = sch
+            .add_module_instance(s, m, p(100 * IN, 0), "", 0.0, "")
+            .unwrap();
+        let tip = sch
+            .port_instance_position(sch.module_instance_ports(mi)[0].id())
+            .unwrap();
         sch.delete_module_instance(mi).unwrap();
         let w = path(&mut sch, s, &[p(tip.x(), tip.y() + 5 * IN), tip], "W", FAIL).unwrap();
-        let mi = sch.add_module_instance(s, m, p(100 * IN, 0), "", 0.0, "").unwrap();
+        let mi = sch
+            .add_module_instance(s, m, p(100 * IN, 0), "", 0.0, "")
+            .unwrap();
         let pi = sch.module_instance_ports(mi)[0].id();
         let c = path(&mut sch, s, &[p(tip.x() + 5 * IN, tip.y()), tip], "", FAIL).unwrap();
         assert_eq!(c.net, w.net);
-        assert_eq!(sch.port_instance_net(pi), None, "the wire won over the port");
+        assert_eq!(
+            sch.port_instance_net(pi),
+            None,
+            "the wire won over the port"
+        );
         // A bare port tip is taken but gives no name.
-        let mi2 = sch.add_module_instance(s, m, p(200 * IN, 0), "", 0.0, "").unwrap();
+        let mi2 = sch
+            .add_module_instance(s, m, p(200 * IN, 0), "", 0.0, "")
+            .unwrap();
         let pi2 = sch.module_instance_ports(mi2)[0].id();
         let tip2 = sch.port_instance_position(pi2).unwrap();
-        let d = path(&mut sch, s, &[p(tip2.x() + 5 * IN, tip2.y()), tip2], "", FAIL).unwrap();
+        let d = path(
+            &mut sch,
+            s,
+            &[p(tip2.x() + 5 * IN, tip2.y()), tip2],
+            "",
+            FAIL,
+        )
+        .unwrap();
         assert_eq!(sch.port_instance_net(pi2), Some(d.net));
-        assert!(sch.net(d.net).unwrap().name().starts_with(GENERATED_NET_PREFIX));
+        assert!(
+            sch.net(d.net)
+                .unwrap()
+                .name()
+                .starts_with(GENERATED_NET_PREFIX)
+        );
     }
 
     #[test]
@@ -4543,7 +4666,11 @@ mod tests {
         let pin1 = sch.instance_pins(nc1)[0].id();
         sch.add_unconnect_marks(s, &[pin1]).unwrap();
         let e = path(&mut sch, s, &[p(0, 5 * IN), p(0, 0)], "", FAIL).unwrap_err();
-        assert_eq!(e.kind(), Some("net.pin_has_mark"), "the mark is checked first");
+        assert_eq!(
+            e.kind(),
+            Some("net.pin_has_mark"),
+            "the mark is checked first"
+        );
         assert!(e.text().contains("points[1]"));
         let nc2 = place(&mut sch, s, "NC", 20 * IN, 0);
         let pin2 = sch.instance_pins(nc2)[0].id();
@@ -4563,7 +4690,14 @@ mod tests {
         let (mut sch, s) = sch1();
         // Same net, separate segment: the segments join and the name stays.
         let n = path(&mut sch, s, &[p(0, 0), p(10 * IN, 0)], "N", FAIL).unwrap();
-        path(&mut sch, s, &[p(0, 10 * IN), p(10 * IN, 10 * IN)], "N", FAIL).unwrap();
+        path(
+            &mut sch,
+            s,
+            &[p(0, 10 * IN), p(10 * IN, 10 * IN)],
+            "N",
+            FAIL,
+        )
+        .unwrap();
         assert_eq!(sch.net_segments(n.net).len(), 2);
         let j = path(&mut sch, s, &[p(5 * IN, 0), p(5 * IN, 10 * IN)], "", FAIL).unwrap();
         assert_eq!(j.net, n.net);
@@ -4574,17 +4708,33 @@ mod tests {
         let k = path(
             &mut sch,
             s,
-            &[p(2 * IN, 0), p(2 * IN, -5 * IN), p(3 * IN, -5 * IN), p(3 * IN, 0)],
+            &[
+                p(2 * IN, 0),
+                p(2 * IN, -5 * IN),
+                p(3 * IN, -5 * IN),
+                p(3 * IN, 0),
+            ],
             "",
             FAIL,
         )
         .unwrap();
         assert_eq!(k.net, n.net);
         assert_eq!(sch.net_segments(n.net).len(), 1);
-        assert_eq!(k.split_wires.len(), 3, "split at both ends: two halves and a piece");
+        assert_eq!(
+            k.split_wires.len(),
+            3,
+            "split at both ends: two halves and a piece"
+        );
         // Another net's wire: that net joins and its wire is split.
         let a = path(&mut sch, s, &[p(0, 20 * IN), p(10 * IN, 20 * IN)], "", FAIL).unwrap();
-        let t = path(&mut sch, s, &[p(5 * IN, 30 * IN), p(5 * IN, 20 * IN)], "", FAIL).unwrap();
+        let t = path(
+            &mut sch,
+            s,
+            &[p(5 * IN, 30 * IN), p(5 * IN, 20 * IN)],
+            "",
+            FAIL,
+        )
+        .unwrap();
         assert_eq!(t.net, a.net);
         assert_eq!(t.split_wires.len(), 2);
         assert_eq!(t.junctions.len(), 1);
@@ -4616,7 +4766,11 @@ mod tests {
         assert!(w.is_straight());
         assert_eq!(w.curve(), 0);
         assert_eq!(w.style(), WireStyle::Continuous);
-        assert_eq!((w.start(), w.end()), (p(10 * IN, 0), p(0, 0)), "from the earlier point");
+        assert_eq!(
+            (w.start(), w.end()),
+            (p(10 * IN, 0), p(0, 0)),
+            "from the earlier point"
+        );
         let b = sch
             .insert_bus(s, "D[0..1]", &[(p(0, 50 * IN), p(IN, 50 * IN))])
             .unwrap();
@@ -4636,13 +4790,29 @@ mod tests {
         assert_eq!(u.net, a.net);
         // Merged names sorted ascending; a renamed survivor lists its old name;
         // created when the final name is new.
-        named(&mut sch, s, &[p(0, 20 * IN), p(10 * IN, 20 * IN)], "B", None, FAIL).unwrap();
+        named(
+            &mut sch,
+            s,
+            &[p(0, 20 * IN), p(10 * IN, 20 * IN)],
+            "B",
+            None,
+            FAIL,
+        )
+        .unwrap();
         let m = named(&mut sch, s, &[p(0, 20 * IN), p(0, 0)], "Z", None, MERGE).unwrap();
         assert_eq!(m.merged_net_names, ["B", "N$1"]);
         assert!(m.created_net);
         assert_eq!(sch.net(m.net).unwrap().name(), "Z");
         // Renaming back to an existing name is not a creation.
-        let again = named(&mut sch, s, &[p(0, 40 * IN), p(IN, 40 * IN)], "Z", None, FAIL).unwrap();
+        let again = named(
+            &mut sch,
+            s,
+            &[p(0, 40 * IN), p(IN, 40 * IN)],
+            "Z",
+            None,
+            FAIL,
+        )
+        .unwrap();
         assert!(!again.created_net);
         assert!(again.merged_net_names.is_empty());
     }
@@ -4669,12 +4839,26 @@ mod tests {
         let lone = path(&mut sch, s, &[p(0, 60 * IN), p(10 * IN, 60 * IN)], "", FAIL).unwrap();
         let j = sch.add_junction(s, p(10 * IN, 60 * IN)).unwrap();
         let mut kept = sch.clone();
-        let ext = path(&mut sch, s, &[p(10 * IN, 60 * IN), p(20 * IN, 60 * IN)], "", FAIL).unwrap();
+        let ext = path(
+            &mut sch,
+            s,
+            &[p(10 * IN, 60 * IN), p(20 * IN, 60 * IN)],
+            "",
+            FAIL,
+        )
+        .unwrap();
         assert_eq!(ext.net, lone.net);
         assert!(sch.junction(j).is_none(), "removed");
         // With the preference off nothing is removed either.
         kept.set_auto_junction(false);
-        path(&mut kept, s, &[p(10 * IN, 60 * IN), p(20 * IN, 60 * IN)], "", FAIL).unwrap();
+        path(
+            &mut kept,
+            s,
+            &[p(10 * IN, 60 * IN), p(20 * IN, 60 * IN)],
+            "",
+            FAIL,
+        )
+        .unwrap();
         assert!(kept.junction(j).is_some());
     }
 
@@ -4684,22 +4868,51 @@ mod tests {
         place(&mut sch, s, "GND", 0, 0);
         // The given name beats the bare supply pin only with Merge.
         assert_eq!(
-            kind_of(named(&mut sch, s, &[p(0, 0), p(10 * IN, 0)], "PWR", None, FAIL)),
+            kind_of(named(
+                &mut sch,
+                s,
+                &[p(0, 0), p(10 * IN, 0)],
+                "PWR",
+                None,
+                FAIL
+            )),
             Some("net.rename_existing")
         );
         let pwr = named(&mut sch, s, &[p(0, 0), p(10 * IN, 0)], "PWR", None, MERGE).unwrap();
         assert_eq!(sch.net(pwr.net).unwrap().name(), "PWR");
-        named(&mut sch, s, &[p(0, 10 * IN), p(10 * IN, 10 * IN)], "SIG", None, FAIL).unwrap();
+        named(
+            &mut sch,
+            s,
+            &[p(0, 10 * IN), p(10 * IN, 10 * IN)],
+            "SIG",
+            None,
+            FAIL,
+        )
+        .unwrap();
         // PWR holds a supply pin: level 3 beats the plain name SIG under Merge.
         let mut merged = sch.clone();
-        let m = path(&mut merged, s, &[p(10 * IN, 0), p(10 * IN, 10 * IN)], "", MERGE).unwrap();
+        let m = path(
+            &mut merged,
+            s,
+            &[p(10 * IN, 0), p(10 * IN, 10 * IN)],
+            "",
+            MERGE,
+        )
+        .unwrap();
         assert_eq!(merged.net(m.net).unwrap().name(), "PWR");
         assert_eq!(m.merged_net_names, ["SIG"]);
         // A bus touching PWR's wire end (PWR not a member) rules the supply level out:
         // two plain names of one level now refuse without a given name.
         sch.insert_bus(s, "D[0..1]", &[(p(10 * IN, -5 * IN), p(10 * IN, 0))])
             .unwrap();
-        let e = path(&mut sch, s, &[p(10 * IN, 0), p(10 * IN, 10 * IN)], "", MERGE).unwrap_err();
+        let e = path(
+            &mut sch,
+            s,
+            &[p(10 * IN, 0), p(10 * IN, 10 * IN)],
+            "",
+            MERGE,
+        )
+        .unwrap_err();
         assert_eq!(e.kind(), Some("net.merge_name_conflict"));
     }
 
@@ -4707,7 +4920,15 @@ mod tests {
     fn bus_members_never_join_and_rename_existing_is_its_own_conflict() {
         let (mut sch, s) = sch1();
         named(&mut sch, s, &[p(0, 0), p(10 * IN, 0)], "D0", None, FAIL).unwrap();
-        named(&mut sch, s, &[p(0, 10 * IN), p(10 * IN, 10 * IN)], "D1", None, FAIL).unwrap();
+        named(
+            &mut sch,
+            s,
+            &[p(0, 10 * IN), p(10 * IN, 10 * IN)],
+            "D1",
+            None,
+            FAIL,
+        )
+        .unwrap();
         sch.insert_bus(s, "D[0..3]", &[(p(10 * IN, -5 * IN), p(10 * IN, 15 * IN))])
             .unwrap();
         let bridge = [p(0, 0), p(0, 10 * IN)];
@@ -4728,17 +4949,48 @@ mod tests {
         );
         assert!(sch.net(g.net).is_some());
         // The given name against an ordinary name: rename-existing under Fail.
-        named(&mut sch, s, &[p(50 * IN, 0), p(60 * IN, 0)], "A", None, FAIL).unwrap();
+        named(
+            &mut sch,
+            s,
+            &[p(50 * IN, 0), p(60 * IN, 0)],
+            "A",
+            None,
+            FAIL,
+        )
+        .unwrap();
         assert_eq!(
-            kind_of(named(&mut sch, s, &[p(50 * IN, 0), p(50 * IN, 5 * IN)], "Q", None, FAIL)),
+            kind_of(named(
+                &mut sch,
+                s,
+                &[p(50 * IN, 0), p(50 * IN, 5 * IN)],
+                "Q",
+                None,
+                FAIL
+            )),
             Some("net.rename_existing")
         );
-        let r = named(&mut sch, s, &[p(50 * IN, 0), p(50 * IN, 5 * IN)], "Q", None, MERGE).unwrap();
+        let r = named(
+            &mut sch,
+            s,
+            &[p(50 * IN, 0), p(50 * IN, 5 * IN)],
+            "Q",
+            None,
+            MERGE,
+        )
+        .unwrap();
         assert_eq!(sch.net(r.net).unwrap().name(), "Q");
         // The given name against a generated name renames under Fail too.
         let n = path(&mut sch, s, &[p(70 * IN, 0), p(80 * IN, 0)], "", FAIL).unwrap();
         let old = sch.net(n.net).unwrap().name().to_owned();
-        let r = named(&mut sch, s, &[p(70 * IN, 0), p(70 * IN, 5 * IN)], "R", None, FAIL).unwrap();
+        let r = named(
+            &mut sch,
+            s,
+            &[p(70 * IN, 0), p(70 * IN, 5 * IN)],
+            "R",
+            None,
+            FAIL,
+        )
+        .unwrap();
         assert_eq!(r.net, n.net);
         assert_eq!(r.merged_net_names, [old]);
     }
@@ -4747,7 +4999,15 @@ mod tests {
     fn merge_settles_only_what_its_rules_allow() {
         let (mut sch, s) = sch1();
         named(&mut sch, s, &[p(0, 0), p(10 * IN, 0)], "A", None, FAIL).unwrap();
-        named(&mut sch, s, &[p(0, 10 * IN), p(10 * IN, 10 * IN)], "B", None, FAIL).unwrap();
+        named(
+            &mut sch,
+            s,
+            &[p(0, 10 * IN), p(10 * IN, 10 * IN)],
+            "B",
+            None,
+            FAIL,
+        )
+        .unwrap();
         let bridge = [p(0, 0), p(0, 10 * IN)];
         assert_eq!(
             kind_of(named(&mut sch, s, &bridge, "", None, FAIL)),
@@ -4782,7 +5042,15 @@ mod tests {
     fn the_survivor_follows_the_level_and_the_given_name() {
         let (mut sch, s) = sch1();
         let g = path(&mut sch, s, &[p(0, 0), p(10 * IN, 0)], "", FAIL).unwrap();
-        let x = named(&mut sch, s, &[p(0, 10 * IN), p(10 * IN, 10 * IN)], "X", None, FAIL).unwrap();
+        let x = named(
+            &mut sch,
+            s,
+            &[p(0, 10 * IN), p(10 * IN, 10 * IN)],
+            "X",
+            None,
+            FAIL,
+        )
+        .unwrap();
         // No given name: the later, strictly higher net survives.
         let mut a = sch.clone();
         let r = path(&mut a, s, &[p(0, 0), p(0, 10 * IN)], "", FAIL).unwrap();
@@ -4803,7 +5071,15 @@ mod tests {
     fn renaming_into_an_untouched_name_merges_the_two_nets() {
         let (mut sch, s) = sch1();
         let c = sch.classes_mut().add("power", 0, 0, 0).unwrap();
-        let vcc = named(&mut sch, s, &[p(0, 50 * IN), p(10 * IN, 50 * IN)], "VCC", None, FAIL).unwrap();
+        let vcc = named(
+            &mut sch,
+            s,
+            &[p(0, 50 * IN), p(10 * IN, 50 * IN)],
+            "VCC",
+            None,
+            FAIL,
+        )
+        .unwrap();
         let n3 = path(&mut sch, s, &[p(0, 0), p(10 * IN, 0)], "", FAIL).unwrap();
         sch.set_net_class(n3.net, c).unwrap();
         let old = sch.net(n3.net).unwrap().name().to_owned();
@@ -4819,7 +5095,15 @@ mod tests {
         // The resolved class (the touched net's) is re-applied to VCC.
         assert_eq!(sch.net(vcc.net).unwrap().net_class(), c);
         // Touching nothing with an existing name joins that net with its class.
-        let free = named(&mut sch, s, &[p(90 * IN, 0), p(91 * IN, 0)], "VCC", None, FAIL).unwrap();
+        let free = named(
+            &mut sch,
+            s,
+            &[p(90 * IN, 0), p(91 * IN, 0)],
+            "VCC",
+            None,
+            FAIL,
+        )
+        .unwrap();
         assert_eq!(free.net, vcc.net);
         assert_eq!(sch.net(vcc.net).unwrap().net_class(), c);
     }
@@ -4834,14 +5118,29 @@ mod tests {
         // A given class that differs from the connected net's class fails under Fail.
         let before = sch.clone();
         assert_eq!(
-            kind_of(named(&mut sch, s, &[p(0, 0), p(0, 5 * IN)], "", Some(ci), FAIL)),
+            kind_of(named(
+                &mut sch,
+                s,
+                &[p(0, 0), p(0, 5 * IN)],
+                "",
+                Some(ci),
+                FAIL
+            )),
             Some("net.class_differs")
         );
         assert_eq!(sch, before);
         // The same class is no conflict.
         assert!(named(&mut sch, s, &[p(0, 0), p(0, 5 * IN)], "", Some(0), FAIL).is_ok());
         // Merge applies the given class.
-        let m = named(&mut sch, s, &[p(10 * IN, 0), p(10 * IN, 5 * IN)], "", Some(ci), MERGE).unwrap();
+        let m = named(
+            &mut sch,
+            s,
+            &[p(10 * IN, 0), p(10 * IN, 5 * IN)],
+            "",
+            Some(ci),
+            MERGE,
+        )
+        .unwrap();
         assert_eq!(sch.net(m.net).unwrap().net_class(), c);
         // Without a given class the class of the net whose name wins is kept.
         let g = path(&mut sch, s, &[p(0, 20 * IN), p(10 * IN, 20 * IN)], "", FAIL).unwrap();
@@ -4850,16 +5149,22 @@ mod tests {
         assert!(sch.net(g.net).is_none());
         assert_eq!(sch.net(a.net).unwrap().net_class(), c);
         // A new net with a given class.
-        let n = named(&mut sch, s, &[p(0, 40 * IN), p(IN, 40 * IN)], "", Some(ci), FAIL).unwrap();
+        let n = named(
+            &mut sch,
+            s,
+            &[p(0, 40 * IN), p(IN, 40 * IN)],
+            "",
+            Some(ci),
+            FAIL,
+        )
+        .unwrap();
         assert_eq!(sch.net(n.net).unwrap().net_class(), c);
     }
 
     #[test]
     fn nothing_drawn_fails_as_create_failed() {
         let (mut sch, s) = sch1();
-        let e = sch
-            .route_paths(s, &[], &[], None, None, FAIL)
-            .unwrap_err();
+        let e = sch.route_paths(s, &[], &[], None, None, FAIL).unwrap_err();
         assert_eq!(e.kind(), Some("net.create_failed"));
     }
     #[test]
@@ -4873,24 +5178,53 @@ mod tests {
         sch.add_unconnect_marks(s, &[c]).unwrap();
         let foreign = Schematic::new("x.sch").sheets()[0].id();
         let kind = |sch: &mut Schematic, sheet, pins: &[PinId], name: &str, class| {
-            sch.add_by_pins(sheet, pins, name, class, FAIL).unwrap_err().kind()
+            sch.add_by_pins(sheet, pins, name, class, FAIL)
+                .unwrap_err()
+                .kind()
         };
-        assert_eq!(kind(&mut sch, foreign, &[a], "A B", Some(-1)), Some("net.sheet_not_found"));
-        assert_eq!(kind(&mut sch, s, &[a], "A B", Some(-1)), Some("name.forbidden_char"));
-        assert_eq!(kind(&mut sch, s, &[a], "N$2", Some(-1)), Some("net.reserved_name"));
-        assert_eq!(kind(&mut sch, s, &[a], "", Some(-1)), Some("net.unknown_class"));
-        assert_eq!(kind(&mut sch, s, &[a], "", None), Some("value.too_few_items"));
+        assert_eq!(
+            kind(&mut sch, foreign, &[a], "A B", Some(-1)),
+            Some("net.sheet_not_found")
+        );
+        assert_eq!(
+            kind(&mut sch, s, &[a], "A B", Some(-1)),
+            Some("name.forbidden_char")
+        );
+        assert_eq!(
+            kind(&mut sch, s, &[a], "N$2", Some(-1)),
+            Some("net.reserved_name")
+        );
+        assert_eq!(
+            kind(&mut sch, s, &[a], "", Some(-1)),
+            Some("net.unknown_class")
+        );
+        assert_eq!(
+            kind(&mut sch, s, &[a], "", None),
+            Some("value.too_few_items")
+        );
         // Pin rows: instance on the sheet, pin of its gate, not repeated; all rows
         // before any mark or NC check.
         let s2 = sch.add_sheet("", "").unwrap();
         let r3 = place(&mut sch, s2, "R", 0, 0);
         let far = pin_of(&sch, r3, "1");
-        assert_eq!(kind(&mut sch, s, &[c, far], "", None), Some("net.instance_not_found"));
-        assert_eq!(kind(&mut sch, s, &[c, a, a], "", None), Some("net.pin_twice"));
+        assert_eq!(
+            kind(&mut sch, s, &[c, far], "", None),
+            Some("net.instance_not_found")
+        );
+        assert_eq!(
+            kind(&mut sch, s, &[c, a, a], "", None),
+            Some("net.pin_twice")
+        );
         let mut odd = sch.clone();
         odd.pins.iter_mut().find(|x| x.id == b).unwrap().spec.name = "9".into();
-        assert_eq!(kind(&mut odd, s, &[c, b], "", None), Some("net.pin_not_on_instance"));
-        assert_eq!(kind(&mut sch, s, &[a, c], "", None), Some("net.pin_has_mark"));
+        assert_eq!(
+            kind(&mut odd, s, &[c, b], "", None),
+            Some("net.pin_not_on_instance")
+        );
+        assert_eq!(
+            kind(&mut sch, s, &[a, c], "", None),
+            Some("net.pin_has_mark")
+        );
         let nc = place(&mut sch, s, "NC", 80 * IN, 0);
         let ncp = sch.instance_pins(nc)[0].id();
         assert_eq!(kind(&mut sch, s, &[a, ncp], "", None), Some("net.nc_pin"));
@@ -4917,7 +5251,10 @@ mod tests {
         // enum value (3 units), then two snaps.
         assert_eq!(escape_point(at(2.05, 1.0), 180, long, 1), at(2.0, 1.0));
         assert_eq!(escape_point(at(2.05, 1.0), 180, long, 2), at(1.9, 1.0));
-        assert_eq!(escape_point(at(1.0, 1.0), 0, PinLengths::PointPinLength, 1), at(1.1, 1.0));
+        assert_eq!(
+            escape_point(at(1.0, 1.0), 0, PinLengths::PointPinLength, 1),
+            at(1.1, 1.0)
+        );
         assert_eq!(escape_point(at(1.0, 1.0), 90, long, 3), at(1.0, 1.3));
         assert_eq!(escape_point(at(1.0, -1.0), 270, long, 5), at(1.0, -1.5));
         // Not a quarter turn: the tip itself, unsnapped.
@@ -4958,7 +5295,13 @@ mod tests {
         assert_eq!(too(400, 401), Some("net.grid_too_large"));
         assert_eq!(too(160_001, 1), Some("net.grid_too_large"));
         assert_eq!(too(1, 160_001), Some("net.grid_too_large"));
-        assert!(RouteGrid::new(CellBox { lo: (0, 0), hi: (399, 399) }).is_ok());
+        assert!(
+            RouteGrid::new(CellBox {
+                lo: (0, 0),
+                hi: (399, 399)
+            })
+            .is_ok()
+        );
     }
 
     #[test]
@@ -5003,7 +5346,15 @@ mod tests {
             [
                 vec![(0, 0), (0, 1), (-1, 1), (-2, 1), (-3, 1), (-3, 2), (-3, 3)],
                 vec![(0, 0), (1, 0), (2, 0), (2, -1), (2, -2), (2, -3), (3, -3)],
-                vec![(0, 0), (-1, 0), (-2, 0), (-2, -1), (-2, -2), (-2, -3), (-3, -3)],
+                vec![
+                    (0, 0),
+                    (-1, 0),
+                    (-2, 0),
+                    (-2, -1),
+                    (-2, -2),
+                    (-2, -3),
+                    (-3, -3)
+                ],
             ]
         );
         // Two goals at the same distance on either side: −X is tried first.
@@ -5016,7 +5367,8 @@ mod tests {
             let mut g = open_grid();
             for x in -20..=40 {
                 for y in -20..=40 {
-                    let open = (x == 0 && (-2..=2).contains(&y)) || (y == 0 && (0..=4).contains(&x));
+                    let open =
+                        (x == 0 && (-2..=2).contains(&y)) || (y == 0 && (0..=4).contains(&x));
                     if !open {
                         g.set_kind((x, y), CELL_BLOCKED);
                     }
@@ -5036,7 +5388,12 @@ mod tests {
         let mut runs = open_grid();
         runs.mark_run(&[(1, 0), (2, 0), (3, 0)]);
         let path = search_route(&runs, &[(0, 0)], &[(4, 0)], false).unwrap();
-        assert!(path.windows(2).all(|w| !(w[0].1 == 0 && w[1].1 == 0 && w[0].0 >= 1 && w[1].0 >= 1 && w[0].0 <= 3 && w[1].0 <= 3)));
+        assert!(path.windows(2).all(|w| !(w[0].1 == 0
+            && w[1].1 == 0
+            && w[0].0 >= 1
+            && w[1].0 >= 1
+            && w[0].0 <= 3
+            && w[1].0 <= 3)));
         let mut cross = open_grid();
         cross.mark_run(&[(2, -2), (2, -1), (2, 0), (2, 1), (2, 2)]);
         let path = search_route(&cross, &[(0, 0)], &[(4, 0)], false).unwrap();
@@ -5076,12 +5433,22 @@ mod tests {
         let r1 = place(&mut sch, s, "R", 0, 0);
         let r2 = place(&mut sch, s, "R", 10 * IN, 0);
         let (a, b) = (pin_of(&sch, r1, "2"), pin_of(&sch, r2, "1"));
-        let wall = path(&mut sch, s, &[p(5 * IN, -200 * IN), p(5 * IN, 200 * IN)], "WALL", FAIL)
-            .unwrap();
+        let wall = path(
+            &mut sch,
+            s,
+            &[p(5 * IN, -200 * IN), p(5 * IN, 200 * IN)],
+            "WALL",
+            FAIL,
+        )
+        .unwrap();
         let mut crossed = sch.clone();
         let r = crossed.add_by_pins(s, &[a, b], "", None, FAIL).unwrap();
         assert_ne!(r.net, wall.net, "a crossing does not connect");
-        assert!(r.wires.iter().all(|w| crossed.wire(*w).unwrap().start().y() == 0));
+        assert!(
+            r.wires
+                .iter()
+                .all(|w| crossed.wire(*w).unwrap().start().y() == 0)
+        );
         // A foreign wire along the straight run forbids the straight route (here the
         // detour then turns on F's end and the final check refuses it)...
         let mut along = sch.clone();
@@ -5100,7 +5467,11 @@ mod tests {
             .insert_bus(s, "D[0..1]", &[(p(4 * IN, 0), p(6 * IN, 0))])
             .unwrap();
         let r = along.add_by_pins(s, &[a, b], "", None, FAIL).unwrap();
-        assert!(r.wires.iter().all(|w| along.wire(*w).unwrap().start().y() == 0));
+        assert!(
+            r.wires
+                .iter()
+                .all(|w| along.wire(*w).unwrap().start().y() == 0)
+        );
         assert_eq!(along.nets().len(), 3, "F stays its own net");
     }
 
@@ -5151,7 +5522,13 @@ mod tests {
         let r1 = place(&mut sch, s, "R", 0, 0);
         let r2 = place(&mut sch, s, "R", 420 * IN, 420 * IN);
         let e = sch
-            .add_by_pins(s, &[pin_of(&sch, r1, "2"), pin_of(&sch, r2, "1")], "", None, FAIL)
+            .add_by_pins(
+                s,
+                &[pin_of(&sch, r1, "2"), pin_of(&sch, r2, "1")],
+                "",
+                None,
+                FAIL,
+            )
             .unwrap_err();
         assert_eq!(e.kind(), Some("net.grid_too_large"));
         // Ten resistors along a diagonal to (200, 200) and one at (400, 400): one
@@ -5178,7 +5555,14 @@ mod tests {
         let r2 = place(&mut sch, s, "R", 10 * IN, 0);
         let (a, b) = (pin_of(&sch, r1, "2"), pin_of(&sch, r2, "1"));
         // A foreign wire through pin a's escape point (3, 0) for every attempt.
-        path(&mut sch, s, &[p(3 * IN, -100 * IN), p(3 * IN, 100 * IN)], "F", FAIL).unwrap();
+        path(
+            &mut sch,
+            s,
+            &[p(3 * IN, -100 * IN), p(3 * IN, 100 * IN)],
+            "F",
+            FAIL,
+        )
+        .unwrap();
         let mut bussed = sch.clone();
         let before = sch.clone();
         let e = sch.add_by_pins(s, &[a, b], "", None, FAIL).unwrap_err();
@@ -5199,14 +5583,21 @@ mod tests {
         let r1 = place(&mut sch, s, "R", 8 * IN, inch);
         let r2 = place(&mut sch, s, "R", 8 * IN, 2 * inch);
         let r3 = place(&mut sch, s, "R", 32 * IN, 15 * IN);
-        let pins = [pin_of(&sch, r1, "2"), pin_of(&sch, r2, "2"), pin_of(&sch, r3, "1")];
+        let pins = [
+            pin_of(&sch, r1, "2"),
+            pin_of(&sch, r2, "2"),
+            pin_of(&sch, r3, "1"),
+        ];
         assert_eq!(sch.pin_position(pins[2]), Some(p(30 * IN, 15 * IN)));
         let r = sch.add_by_pins(s, &pins, "", None, FAIL).unwrap();
         let seg = sch.net_segments(r.net)[0];
         assert_eq!(sch.net_segments(r.net).len(), 1);
         assert_eq!(seg.wires().len(), 6);
         assert_eq!(seg.junctions().len(), 1);
-        assert_eq!(sch.junction(seg.junctions()[0]).unwrap().position(), p(11 * IN, 15 * IN));
+        assert_eq!(
+            sch.junction(seg.junctions()[0]).unwrap().position(),
+            p(11 * IN, 15 * IN)
+        );
         let ends: Vec<(EcadPoint2D, EcadPoint2D)> = seg
             .wires()
             .iter()
@@ -5217,8 +5608,14 @@ mod tests {
             .collect();
         // The first connection starts at P1's tip; P3's starts at its tip.
         assert_eq!(ends[0], (p(10 * IN, 10 * IN), p(11 * IN, 10 * IN)));
-        assert!(ends.contains(&(p(30 * IN, 15 * IN), p(29 * IN, 15 * IN))), "{ends:?}");
-        assert!(ends.contains(&(p(29 * IN, 15 * IN), p(11 * IN, 15 * IN))), "{ends:?}");
+        assert!(
+            ends.contains(&(p(30 * IN, 15 * IN), p(29 * IN, 15 * IN))),
+            "{ends:?}"
+        );
+        assert!(
+            ends.contains(&(p(29 * IN, 15 * IN), p(11 * IN, 15 * IN))),
+            "{ends:?}"
+        );
     }
 
     #[test]
