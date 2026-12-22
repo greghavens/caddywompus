@@ -40,6 +40,7 @@ pub mod eval;
 pub mod point;
 pub mod policy;
 pub mod properties;
+mod power;
 pub(crate) mod spline;
 pub mod surface;
 mod surface_eval;
