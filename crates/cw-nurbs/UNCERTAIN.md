@@ -156,8 +156,28 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     confirmed). Where:
     `properties_input_valid`, `output_properties`, `PROPERTIES_U_ERROR_NAME`. Test:
     `surface_properties`.
+    **Checked (2026-12-21, decompiled):** partially confirmed. The modern surface factory
+    packs per-direction `propertiesU` / `propertiesV` arguments (argument names confirmed;
+    the dispatched validation body is not in the corpus). The legacy surface setter accepts
+    ANY input bits — no undefined-bit rejection, no Open+Closed rejection, no failure path —
+    and forces only one implication: Periodic input (bit 0x4) makes the direction Closed
+    (bit 0x2 set). So the crate's strict input validation is local policy, kept. The
+    legacy output bitmask uses exactly the crate's four values (Open=1, Closed=2,
+    Periodic=4, Rational=8) and reports Rational as a separate OR-in bit — but it reports
+    Closed|Periodic together when both hold, while the crate reports Periodic alone
+    (priority periodic > closed > open); a local simplification, kept. The `PropertiesV`
+    error-name spelling appears in NO string table in the corpus and stays unconfirmed;
+    the crate reports `PropertiesV` for both directions. The pin stays ignored (its
+    rejection cases and error name are crate-local).
 11. **Surface control points are U-major** (`i * countV + j`: all V for the first U, then the
     next U). Where: `surface_point_index`. Test: `surface_control_points_are_u_major`.
+    **Checked (2026-12-21, decompiled):** confirmed. The kernel surface's control-point
+    getter walks the flat array with U as the outer loop and V as the inner one, indexing
+    `point[u · countV + v]` and emitting the points in that order; the legacy surface setters
+    memcpy the caller's flat `countU · countV` array verbatim with no reordering. (Caveat:
+    this is the legacy modeler kernel path — the modern API's boundary interpretation is not
+    independently confirmed, but the kernel is the geometry authority.) The crate's
+    `surface_point_index(i, j, count_v)` is exactly this index; the pin is un-ignored.
 
 ## Editing
 
@@ -292,6 +312,13 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     no parameter evaluates to exactly, the parameter just below the jump is returned. Where:
     `NurbsCurve::closest_parameter`, `NurbsSurface::closest_parameters`. Test:
     `off_geometry_projection`.
+    **Checked (2026-12-21, decompiled):** no confirmation found. The public
+    `getParameterAtPoint` bindings are thin wrappers that unpack arguments and delegate via
+    vtable dispatch to a core evaluator that is not in the decompiled corpus — the
+    closest-point sampling and Newton machinery is unrecovered. The crate's sampled search
+    refined by Newton iteration, the tie behaviour (any of the equally close points) and the
+    parameter-just-below-the-jump return remain unconfirmed local behaviour; the pin stays
+    ignored.
 
 ## Evaluator details
 
@@ -301,14 +328,27 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     boundary span's rows). An iso curve that collapses inside the range is not reported.
     Where: `NurbsSurface::singular_parameters`. Test:
     `singularities_are_reported_only_at_range_ends`.
+    **Checked (2026-12-21, decompiled):** no confirmation found. The only corpus bodies named
+    "singularity" are legacy surface methods that return a properties-plus-pole-count bitmask
+    (see item 10) — not the crate's rule (boundary iso curve collapses to a point within
+    `closure_tolerance`, reported only at range ends). The crate's end-only reporting stays
+    local policy; the pin stays ignored.
 20. **Strokes** bisect each knot piece's Bézier control polygon until every control point is
     within the tolerance of its chord (a certified bound), and connect the two sides of a
     jump with a segment. Fusion's own point count and placement are not reproduced. Where:
     `curve_length.rs` (`stroke`). Test: `strokes_and_inverse_length_rules`.
+    **Checked (2026-12-21, decompiled):** no confirmation found (items 20 and 21 share this
+    note). Corpus searches for stroke, arc-length and parameter-at-length bodies on NURBS
+    curves find only unrelated code (revolve-cloud setup, font stroking, loft options,
+    arc-length symbol placement). The crate's bisect-until-every-control-point-is-chord-
+    certified rule, the segment connecting the two sides of a jump, and the
+    first-parameter-at-length rule stay local policy; the pin stays ignored.
 21. **Parameter at length** returns the first parameter at which the requested length is
     reached (where the curve stops moving, a whole range of parameters has that length).
     Running past an end of a non-periodic curve fails. Where: `curve_length.rs`
     (`parameter_at_arc_length`). Test: `strokes_and_inverse_length_rules`.
+    **Checked (2026-12-21, decompiled):** see the note on item 20 — no confirming body in
+    the corpus; the rule stays local policy.
 
 ## Decomposition
 
@@ -326,6 +366,11 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     (`w·x, w·y, w·z, w`); their projections are the Cartesian Bézier control points. Fusion's
     own conversion to Bézier form is not yet confirmed. Where: `NurbsCurve::bezier_segments`.
     Test: `bezier_decomposition_convention`.
+    **Checked (2026-12-21, decompiled):** no confirmation found. No Bézier-conversion API
+    for NURBS curves exists anywhere in the public corpus (no Bézier symbols in the curve
+    geometry, layer or API-binding bodies). The crate's one-polygon-per-nonempty-span
+    convention has no Fusion counterpart to confirm against and stays local; the pin stays
+    ignored.
 
 ## Homogeneous representation
 
@@ -340,6 +385,13 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     and does evaluation keep using the homogeneous values? Where:
     `NurbsSurface::homogeneous_points`, `from_homogeneous`, `dehomogenize`. Test:
     `homogeneous_cache_is_authoritative`.
+    **Checked (2026-12-21, decompiled):** no confirmation found, and the question has no
+    legacy counterpart: the legacy curve stores Cartesian points plus a separate weights
+    array — there are no homogeneous tuples to dehomogenise — and the modern API's `getData`
+    implementation is not in the corpus. The crate's homogeneous-authoritative model is a
+    design choice; the pinned behaviours (Cartesian getters reporting the projected values,
+    rejection of a rebuild from them, the 1-ulp round-trip drift via `dehomogenize`) are the
+    crate's own mechanism. The pin stays ignored.
 24. **Control points and weights that no common scale can store are refused** (`invalid
     argument controlPoints`): `create`/`set` (curve and surface) rescale the weights by a
     common power of two — halved while a `weight · coordinate` product overflows, enlarged
@@ -353,3 +405,11 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     `pow2_mul`, `cache_is_exact`, `divide_by_weight`. Test:
     `unrepresentable_weight_coordinate_scales_are_refused`,
     `all_subnormal_weights_and_coordinates_are_accepted`.
+    **Checked (2026-12-21, decompiled):** disposition recorded. Fusion's curve validation
+    layer (settled under items 1–5) has NO weight-value checks and no rescale/refusal path —
+    Fusion's validation ACCEPTS inputs no common scale can store. The crate's power-of-two
+    rescale and `invalid argument controlPoints` refusal are therefore local policy (a
+    stricter guard), and the evaluation-side component-wise division when `1/w` overflows is
+    the local mechanism that keeps stored subnormal weights evaluable; where the kernel
+    stores flushed products is unconfirmed. The ignored pin stays ignored with this
+    disposition recorded; the active subnormal-acceptance test is untouched.

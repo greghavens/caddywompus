@@ -262,10 +262,12 @@ fn interior_knot_of_full_multiplicity_evaluates_from_the_right() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn surface_control_points_are_u_major() {
-    // Fusion: create a 2 × 3 surface and evaluate (u, v) = (0, 1); here it is control point
-    // index 2 (U-major: all V for the first U).
+    // Confirmed: the kernel surface getter walks the flat control-point array with U as the
+    // outer loop and V as the inner one (index u * countV + v) and emits points in that
+    // order; the legacy setters memcpy the caller's flat array verbatim. The crate's
+    // surface_point_index is exactly this index. (Legacy-kernel caveat recorded in
+    // UNCERTAIN.md item 11.)
     let pts: Vec<Point3> = (0..6).map(|k| p3(k as f64, (k * k) as f64, 0.0)).collect();
     let s = NurbsSurface::create(
         1,
@@ -285,7 +287,7 @@ fn surface_control_points_are_u_major() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "partially confirmed: legacy setter accepts any bits and forces Periodic⇒Closed; the PropertiesV spelling and strict rejection are crate-local (UNCERTAIN.md item 10)"]
 fn surface_properties() {
     // Fusion: create with propertiesU = 0x20 (unknown bit) and with Open|Closed; read
     // propertiesU/V of an open, a closed and a periodic surface, rational or not.
@@ -374,7 +376,7 @@ fn polyline_conversion_uses_chord_length_knots() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "no confirmation found: the core projection evaluator is not in the decompiled corpus (UNCERTAIN.md item 18)"]
 fn off_geometry_projection() {
     // Fusion: getParameterAtPoint for a point equidistant from two curve points (the centre
     // of a full circle: here any circle point may be returned, whichever seed converges best)
@@ -453,7 +455,7 @@ fn editing_a_periodic_curve_drops_periodicity() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "no confirmation found: the corpus 'singularity' bodies are legacy property bitmasks, not this rule (UNCERTAIN.md item 19)"]
 fn singularities_are_reported_only_at_range_ends() {
     // Fusion: getParamAnomaly on a bilinear surface S(u, v) = (u, (u − 0.5) v, 0), whose
     // iso curve at u = 0.5 collapses to a point while both U boundaries are regular.
@@ -485,7 +487,7 @@ fn singularities_are_reported_only_at_range_ends() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "no confirmation found: no NURBS stroker or inverse-length body in the corpus (UNCERTAIN.md items 20-21)"]
 fn strokes_and_inverse_length_rules() {
     // Fusion: getStrokes on a unit-radius full circle (NurbsCurve2D from Circle2D) at
     // tolerance 1e-3: compare the point count; then getParameterAtLength on a curve that is
@@ -504,7 +506,7 @@ fn strokes_and_inverse_length_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "no confirmation found: no NURBS-to-Bezier conversion API in the public corpus (UNCERTAIN.md item 22)"]
 fn bezier_decomposition_convention() {
     // Item 22: one polygon per nonempty span of the active domain [knots[degree], knots[N]],
     // in knot order, with the curve's own degree and knot vector. Sol's example: quadratic X
@@ -577,7 +579,7 @@ fn bezier_decomposition_convention() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "no confirmation found: legacy storage has no homogeneous tuples; the modern getData is not in the corpus (UNCERTAIN.md item 23)"]
 fn homogeneous_cache_is_authoritative() {
     // Fusion: after a projective transformBy, does getData report the dehomogenised stored
     // tuples (which can leave the finite range) while evaluation keeps using the finite
@@ -684,7 +686,7 @@ fn homogeneous_cache_is_authoritative() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "local policy: Fusion validation has no weight-value checks and accepts these inputs (UNCERTAIN.md item 24)"]
 fn unrepresentable_weight_coordinate_scales_are_refused() {
     // Fusion: for control points and weights that no common power-of-two scale can store
     // (coordinate and weight magnitudes spanning more than the finite range), does create
