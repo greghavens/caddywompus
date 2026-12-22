@@ -1125,7 +1125,7 @@ impl ParameterTable {
 
     /// Deletes a parameter that nothing references.
     ///
-    /// Fusion's user-parameter `deleteMe` reports success even when it refuses because the
+    /// The user-parameter API's delete call reports success even when it refuses because the
     /// parameter is referenced; an API layer reproducing that returns `true` on
     /// [`ParameterError::Referenced`].
     ///
