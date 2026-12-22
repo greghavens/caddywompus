@@ -368,10 +368,8 @@ impl FeatureClass {
         }
     }
 
-    /// The provisional display string this crate yields for this key. The
-    /// original appends a running number (`Extrude1`, ...); the only confirmed value is
-    /// `Extrude1` (U-NM2). The rest are provisional — the harness compares against the
-    /// original's localized value per key at run time (`UNCERTAIN.md`).
+    /// The display base name of this class. The timeline name appends a running number
+    /// directly, counted separately per base name (`Extrude1`, `Extrude2`, `Hole1`).
     #[must_use]
     pub const fn default_name(self) -> &'static str {
         match self {
@@ -379,21 +377,21 @@ impl FeatureClass {
             Self::Hole => "Hole",
             Self::Fillet => "Fillet",
             Self::Chamfer => "Chamfer",
-            Self::CircularPattern => "Circular Pattern",
+            Self::CircularPattern => "C-Pattern",
             Self::Combine => "Combine",
             Self::Draft => "Draft",
             Self::Emboss => "Emboss",
-            Self::Extend => "Extend",
+            Self::Extend => "SurfaceExtend",
             Self::Loft => "Loft",
-            Self::BoundaryFill => "Sculpt",
+            Self::BoundaryFill => "BoundaryFill",
             Self::BaseFeature => "Base Feature",
             Self::Form => "Form",
-            Self::CopyPasteBodies => "Paste Bodies",
-            Self::CutPasteBodies => "Cut Bodies",
-            Self::DeleteFace => "Delete Face",
-            Self::Box => "Box",
-            Self::Cylinder => "Cylinder",
-            Self::Coil => "Coil",
+            Self::CopyPasteBodies => "CopyPasteBodies",
+            Self::CutPasteBodies => "CutPasteBodies",
+            Self::DeleteFace => "DeleteFace",
+            Self::Box => "BoxPrimitive",
+            Self::Cylinder => "CylinderPrimitive",
+            Self::Coil => "CoilPrimitive",
             Self::Thread => "Thread",
             Self::Revolve => "Revolve",
             Self::Custom => "Custom Feature",
@@ -403,16 +401,16 @@ impl FeatureClass {
             // Provisional display strings for the Split classes (same reason as the
             // keys above; `UNCERTAIN.md`).
             Self::SplitBody => "Split Body",
-            Self::SplitFace => "Split Face",
+            Self::SplitFace => "SplitFace",
             // Provisional display string for Mirror (same reason as the key above;
             // `UNCERTAIN.md`).
             Self::Mirror => "Mirror",
             // Provisional display string for PathPattern (same reason as the key
             // above; `UNCERTAIN.md`).
-            Self::PathPattern => "Path Pattern",
+            Self::PathPattern => "PathPattern",
             // Provisional display string for RectangularPattern (same reason as
             // the key above; `UNCERTAIN.md`).
-            Self::RectangularPattern => "Rectangular Pattern",
+            Self::RectangularPattern => "R-Pattern",
             // Provisional display string for Move (same reason as the key
             // above; `UNCERTAIN.md`).
             Self::Move => "Move",
@@ -427,7 +425,7 @@ impl FeatureClass {
             Self::Stitch => "Stitch",
             // Provisional display string for SurfaceDeleteFace (same reason as
             // the key above; `UNCERTAIN.md`).
-            Self::SurfaceDeleteFace => "Surface Delete Face",
+            Self::SurfaceDeleteFace => "SurfaceDeleteFace",
             // Provisional display string for Thicken (same reason as the key
             // above; `UNCERTAIN.md`).
             Self::Thicken => "Thicken",
@@ -448,8 +446,8 @@ impl FeatureClass {
             Self::VolumetricModelToMesh => "Volumetric Model To Mesh",
             // Provisional display strings for the four direct-edit classes
             // (same reason as the keys above; `UNCERTAIN.md`).
-            Self::OffsetFaces => "Offset Faces",
-            Self::ReplaceFace => "Replace Face",
+            Self::OffsetFaces => "OffsetFaces",
+            Self::ReplaceFace => "ReplaceFace",
             Self::ReverseNormal => "Reverse Normal",
             Self::Remove => "Remove",
             // Provisional display strings for Sphere and Torus (same reason as the
