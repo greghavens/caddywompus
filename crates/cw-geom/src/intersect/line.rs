@@ -338,16 +338,17 @@ pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
         let (lo, hi) = (a.max(line.lo), b.min(line.hi));
         let mut out = PointHits::new();
         if lo <= hi {
-            // An unbounded end of the overlap is replaced by a point on the line: with both
-            // ends unbounded the run starts at arc length −10000 from the line's origin; with
-            // only the low end unbounded it starts 20000 before the high end.
+            // An unbounded end of the overlap is replaced by a point on the line, measured by
+            // arc length along the unit direction from the line's origin: with both ends
+            // unbounded the run starts at −10000; with only the low end unbounded it starts
+            // 20000 before the high end.
             let speed = line.dir.length();
             let unit = line.dir / speed;
-            let at = |t: f64| line.origin + unit * (t * speed);
+            let at = |s: f64| line.origin + unit * s;
             let p = match (lo.is_finite(), hi.is_finite()) {
                 (true, _) => line.origin + line.dir * lo,
-                (false, false) => at(-10000.0 / speed),
-                (false, true) => at(hi - 20000.0 / speed),
+                (false, false) => at(-10000.0),
+                (false, true) => at(hi * speed - 20000.0),
             };
             out.push(p);
         }
