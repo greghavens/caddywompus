@@ -142,10 +142,7 @@ impl<'a> AutoConstrainInput<'a> {
     /// # Errors
     /// Code 3 (`AutoConstrainInput("datumPoint")`, item 80) when the value is not a
     /// SketchPoint of the parent sketch.
-    pub fn set_datum_point(
-        &mut self,
-        point: Option<SketchPointHandle>,
-    ) -> Result<(), SketchError> {
+    pub fn set_datum_point(&mut self, point: Option<SketchPointHandle>) -> Result<(), SketchError> {
         if let Some(handle) = point
             && resolve_datum(self.parent, handle).is_none()
         {
@@ -496,7 +493,10 @@ mod tests {
         // The validator refuses the same handle (injected past the setter).
         input.datum_point = Some(foreign_handle);
         let err = input.validate().expect_err("foreign datum");
-        assert!(matches!(err, SketchError::AutoConstrainInput("datum_point")));
+        assert!(matches!(
+            err,
+            SketchError::AutoConstrainInput("datum_point")
+        ));
         // The local handle with the same id passes both.
         input.set_datum_point(Some(handle(&s, local))).unwrap();
         assert!(input.validate().is_ok());
