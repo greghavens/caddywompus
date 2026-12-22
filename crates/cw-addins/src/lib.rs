@@ -26,6 +26,7 @@ pub mod native;
 pub mod paths;
 pub mod permissions;
 pub mod products;
+pub mod python;
 pub mod store;
 pub mod textcmd;
 pub mod typescript;
