@@ -1244,9 +1244,6 @@ impl Sketch {
         entities: &[SketchEntityArg],
         transform: &Matrix4,
     ) -> Result<(), SketchError> {
-        if entities.is_empty() {
-            return Err(SketchError::EditInput("empty_entities"));
-        }
         if !is_similarity(transform) {
             return Err(SketchError::EditInput("non_similarity_transform"));
         }
@@ -1389,20 +1386,18 @@ impl Sketch {
         Ok(out)
     }
 
-    /// `Sketch::scale(sketchEntities, referencePoint, scaleFactor)` — §6.5. Uniform scale
-    /// of points and curves about the reference point. Validation (§6.5), checked in
-    /// this order, each failing with code 3: an empty/null entity array; a null
-    /// referencePoint; `scaleFactor <= 0`; an entry from another sketch; a `SketchText`
-    /// entry; a fixed entry (`isFixed`); and finally nothing left to scale.
+    /// `Sketch::scale(sketchEntities, referencePoint, scaleFactor)`: uniform scale of points
+    /// and curves about the reference point. Checked in this order, each failing with code 3:
+    /// a null referencePoint (and, as hardening, a non-finite one); `scaleFactor <= 0` (and a
+    /// non-finite factor); then one pass over the entries in order, where the first entry
+    /// that belongs to another sketch, is a text or is fixed decides the failure; and finally
+    /// nothing collected (an empty array included) → `EditInput("nothing_left")`.
     pub fn scale_entities(
         &mut self,
         entities: &[EntityId],
         reference_point: Option<Point3>,
         scale_factor: f64,
     ) -> Result<(), SketchError> {
-        if entities.is_empty() {
-            return Err(SketchError::EditInput("empty_entities"));
-        }
         let reference = reference_point.ok_or(SketchError::EditInput("null_reference_point"))?;
         if !reference.x.is_finite() || !reference.y.is_finite() || !reference.z.is_finite() {
             return Err(SketchError::EditInput("nonfinite_reference_point"));
@@ -4375,7 +4370,7 @@ mod tests {
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         assert_eq!(
             s.move_entities(&[], &Matrix4::IDENTITY).unwrap_err(),
-            SketchError::EditInput("empty_entities")
+            SketchError::EditInput("nothing_left")
         );
         // A shear: the linear columns are not orthogonal.
         let shear = Matrix4 {
@@ -4593,10 +4588,14 @@ mod tests {
         let mut s = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         let zero = Point3::new(0.0, 0.0, 0.0);
-        // Empty array first.
+        // An empty array reaches the final check: nothing to scale.
         assert_eq!(
             s.scale_entities(&[], Some(zero), 2.0).unwrap_err(),
-            SketchError::EditInput("empty_entities")
+            SketchError::EditInput("nothing_left")
+        );
+        assert_eq!(
+            SketchError::EditInput("nothing_left").message(),
+            "no entities available in sketchEntities"
         );
         // Null reference point.
         assert_eq!(
