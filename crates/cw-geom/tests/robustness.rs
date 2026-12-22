@@ -425,23 +425,33 @@ fn transforms_with_non_finite_results_fail() {
 // ----- strokes and singularities -----
 
 #[test]
-fn circle_strokes_meet_small_tolerances() {
+fn circle_strokes_cap_the_step_count() {
+    // The fixed-step conic sampler takes at most 1500 steps: a tolerance the cap cannot meet,
+    // and a span of many turns, both give 1501 points instead of failing or allocating
+    // without bound.
     let c = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0).unwrap();
-    let tol = 1e-9;
     let mut pts = Vec::new();
+    c.strokes(0.0, TAU, 1e-9, &mut pts).unwrap();
+    assert_eq!(pts.len(), 1501);
+    for p in &pts {
+        assert!((p.distance_to(Point3::ORIGIN) - 1.0).abs() < 1e-12);
+    }
+    c.strokes(0.0, 1000.0 * TAU, 0.01, &mut pts).unwrap();
+    assert_eq!(pts.len(), 1501);
+    // A parameter so large that a whole turn no longer changes it cannot be wrapped into
+    // the range: no answer exists there.
+    assert_eq!(
+        c.strokes(0.0, 1e20, 0.01, &mut pts),
+        Err(EvalError::NonFinite)
+    );
+    // A tolerance the cap allows is met: every chord's sagitta stays within it.
+    let tol = 1e-4;
     c.strokes(0.0, TAU, tol, &mut pts).unwrap();
-    assert!(pts.len() > 1000);
+    assert!(pts.len() < 1501);
     for w in pts.windows(2) {
-        // Deviation of the chord: the radius minus the distance of its midpoint from the
-        // centre.
         let mid = Point3::ORIGIN + ((w[0] - Point3::ORIGIN) + (w[1] - Point3::ORIGIN)) * 0.5;
         assert!(1.0 - mid.distance_to(Point3::ORIGIN) <= tol * 1.000_001);
     }
-    // Huge spans fail instead of allocating.
-    assert_eq!(
-        c.strokes(0.0, 1e20, 0.01, &mut pts),
-        Err(EvalError::InvalidTolerance)
-    );
 }
 
 #[test]
