@@ -71,6 +71,7 @@ pub enum FeatureClass {
     SplitFace,
     Mirror,
     PathPattern,
+    RectangularPattern,
 }
 
 impl FeatureClass {
@@ -108,11 +109,12 @@ impl FeatureClass {
             Self::SplitFace => 26,
             Self::Mirror => 27,
             Self::PathPattern => 28,
+            Self::RectangularPattern => 29,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 29;
+    pub const COUNT: usize = 30;
 
     /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -148,6 +150,7 @@ impl FeatureClass {
             Self::SplitFace => "adsk::fusion::SplitFaceFeature",
             Self::Mirror => "adsk::fusion::MirrorFeature",
             Self::PathPattern => "adsk::fusion::PathPatternFeature",
+            Self::RectangularPattern => "adsk::fusion::RectangularPatternFeature",
         }
     }
 
@@ -217,6 +220,10 @@ impl FeatureClass {
             // `UNCERTAIN.md`); the key below follows the Revolve precedent
             // (provisional).
             Self::PathPattern => "FeaturePathPattern",
+            // RectangularPattern's key is not in the §23.3 table either (capture
+            // item, `UNCERTAIN.md`); the key below follows the Revolve precedent
+            // (provisional).
+            Self::RectangularPattern => "FeatureRectangularPattern",
         }
     }
 
@@ -262,6 +269,9 @@ impl FeatureClass {
             // Provisional display string for PathPattern (same reason as the key
             // above; `UNCERTAIN.md`).
             Self::PathPattern => "Path Pattern",
+            // Provisional display string for RectangularPattern (same reason as
+            // the key above; `UNCERTAIN.md`).
+            Self::RectangularPattern => "Rectangular Pattern",
         }
     }
 

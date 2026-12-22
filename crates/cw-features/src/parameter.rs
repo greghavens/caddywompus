@@ -150,8 +150,16 @@ impl fmt::Display for ModelParameter {
 
 /// Roles created unitless by the modeling layer (§24.6): tangency weights, pattern counts.
 /// `Revolutions` (coil) is a count but its unitless-ness is a capture item (`UNCERTAIN.md`).
+/// `countV` is confirmed by `DcRectangularPatternData` (`rCountVParam`) — §24.6 is silent
+/// but the count is a count.
 /// (The same set is encoded in [`role_units`]; the table exists for documentation reads.)
-pub const UNITLESS_ROLES: &[&str] = &["countU", "TangencyWeight", "Start Weight", "End Weight"];
+pub const UNITLESS_ROLES: &[&str] = &[
+    "countU",
+    "countV",
+    "TangencyWeight",
+    "Start Weight",
+    "End Weight",
+];
 
 /// The expected unit string of a role: `cm` for lengths, `rad` for angles, `""` for
 /// unitless counts and weights. Read off the §24.6 role list; roles the section does not
@@ -172,7 +180,7 @@ pub fn role_units(role: &str) -> &'static str {
         | "Angle2"
         | "TotalAngle" => "rad",
         // Unitless counts and weights.
-        "countU" | "TangencyWeight" | "Start Weight" | "End Weight" => "",
+        "countU" | "countV" | "TangencyWeight" | "Start Weight" | "End Weight" => "",
         // Everything else in the §24.6 list is a length (cm internally), including the
         // chamfer labels that contain a space exactly as §24.6 shows them.
         _ => "cm",

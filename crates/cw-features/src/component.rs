@@ -48,6 +48,7 @@ use crate::mirror::MirrorState;
 use crate::parameter::{ParamId, ParameterRegistry};
 use crate::path_pattern::PathPatternState;
 use crate::pipe::PipeState;
+use crate::rectangular_pattern::RectangularPatternState;
 use crate::rollback::RollBackState;
 use crate::split::{SplitBodyState, SplitFaceState};
 use crate::sweep::SweepState;
@@ -217,6 +218,11 @@ pub struct Component {
     /// `None` for features that are not path patterns or that have been
     /// deleted. Stored on parametric designs only (§6.3 state pattern).
     path_pattern_states: Vec<Option<PathPatternState>>,
+    /// The stored rectangular pattern state (M-Z §4.5), indexed by
+    /// [`FeatureId`]; `None` for features that are not rectangular patterns or
+    /// that have been deleted. Stored on parametric designs only (§6.3 state
+    /// pattern).
+    rectangular_pattern_states: Vec<Option<RectangularPatternState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -262,6 +268,7 @@ impl Component {
             extend_states: Vec::new(),
             mirror_states: Vec::new(),
             path_pattern_states: Vec::new(),
+            rectangular_pattern_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1204,6 +1211,49 @@ impl Component {
         self.path_pattern_states[idx] = Some(state);
     }
 
+    /// The stored rectangular pattern state of a live rectangular pattern
+    /// feature (M-Z §4.5), when it has one. Foreign handles resolve to nothing
+    /// here (finding 2).
+    #[must_use]
+    pub fn rectangular_pattern_state(&self, id: FeatureId) -> Option<&RectangularPatternState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.rectangular_pattern_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored rectangular pattern state of a live
+    /// rectangular pattern feature. Foreign handles resolve to nothing here
+    /// (finding 2).
+    pub fn rectangular_pattern_state_mut(
+        &mut self,
+        id: FeatureId,
+    ) -> Option<&mut RectangularPatternState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.rectangular_pattern_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the rectangular pattern state of a rectangular pattern feature
+    /// (the rectangular pattern `add` path allocates the state; the table is
+    /// parallel to the feature arena, `None` for non-rectangular-patterns). A
+    /// foreign handle stores nothing here (finding 2).
+    pub fn set_rectangular_pattern_state(&mut self, id: FeatureId, state: RectangularPatternState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.rectangular_pattern_states.len() <= idx {
+            self.rectangular_pattern_states.resize(idx + 1, None);
+        }
+        self.rectangular_pattern_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1509,6 +1559,10 @@ impl Component {
         }
         // The path pattern table loses the feature with it too (M-Z §4.4).
         if let Some(slot) = self.path_pattern_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The rectangular pattern table loses the feature with it too (M-Z §4.5).
+        if let Some(slot) = self.rectangular_pattern_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

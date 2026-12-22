@@ -67,6 +67,7 @@ pub mod path_pattern;
 pub mod pattern_elements;
 pub mod pipe;
 pub mod primitives;
+pub mod rectangular_pattern;
 pub mod rollback;
 pub mod split;
 pub mod sweep;
@@ -156,6 +157,11 @@ pub use pipe::{
 pub use primitives::{
     BoxFeature, BoxFeatures, CoilFeature, CoilFeatureInput, CoilFeatureSectionPositions,
     CoilFeatureSectionTypes, CoilFeatureTypes, CylinderFeature, CylinderFeatures,
+};
+pub use rectangular_pattern::{
+    RectangularDirectionEntity, RectangularPatternEntity, RectangularPatternFeature,
+    RectangularPatternFeatureInput, RectangularPatternFeatures, RectangularPatternState,
+    add_rectangular_pattern,
 };
 pub use rollback::RollBackState;
 pub use split::{

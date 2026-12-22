@@ -1111,3 +1111,103 @@ an empty one).
 **Needs:** differential confirmation of `createInput`/`add` with a
 disconnected or empty path.
 **Pin:** `path_pattern_path_validation_unmodelled`.
+
+### CF-110 — rectangular-pattern direction-entity mapping
+§4.5 settles the direction entities as a linear edge, a construction axis, a
+sketch line or an existing RectangularPatternFeature, but this layer stores
+them as id handles (`RectangularDirectionEntity`) without confirming the
+kernel mapping — in particular which construction-axis id type a
+`ConstructionAxis` direction entity carries.
+**Needs:** differential confirmation of the direction-entity id mapping
+(including the construction-axis type).
+**Pin:** `rectangular_direction_entity_mapping`.
+
+### CF-111 — rectangular-pattern direction vectors unmodelled
+`directionOne`/`directionTwo` are settled Vector3D read-only values (the
+positive direction), resolved from the direction entities in world space. The
+default direction-two rule (round 3, `FUN_1804dec90` called from the direction
+helper `FUN_1804e1d60`, priority order: adjacent planar faces perpendicular to
+direction one → cylinder/cone axes perpendicular to direction one → work
+planes perpendicular to direction one → the kernel perpendicular vector;
+zero-length result raises code 2; both entities parallel → direction two is
+replaced by the perpendicular vector of direction one; a sketch-line sign
+points away from the other entity) is compute-layer geometry resolution and is
+not modelled at this layer. The state carries `Option<Vector3D>` slots the
+compute layer fills; the readbacks return null until resolved.
+**Needs:** differential confirmation of the resolved vectors for each
+direction-entity kind, including the default-rule priorities.
+**Pin:** `rectangular_direction_vectors_unmodelled`.
+
+### CF-112 — rectangular-pattern spacing roles provisional
+§24.6 is silent on the rectangular-pattern roles. `countU`
+(`DcPatternBaseData` `rCountUParam`) and `countV`
+(`DcRectangularPatternData` `rCountVParam`) are confirmed; the two spacing
+parameters get the provisional roles `distanceU`/`distanceV`. §22.1 run
+20261221T144608Z confirms the positions (params d3–d6 = U count, V count, U
+spacing, V spacing) but not the role names.
+**Needs:** oracle readback of the rectangular-pattern parameter roles.
+**Pin:** `rectangular_spacing_roles_provisional`.
+
+### CF-113 — rectangular-pattern default name key
+The §23.3 default-name table has no key for the rectangular pattern family.
+The model reads `FeatureRectangularPattern` (the Revolve/Split/Mirror/Path
+precedent for families the table misses) and the provisional display string
+`Rectangular Pattern`.
+**Needs:** oracle readback of the default timeline name of a rectangular
+pattern created by `add`.
+**Pin:** `rectangular_default_name_key`.
+
+### CF-114 — setDirectionTwo bool return
+§4.5 `setDirectionTwo(directionTwoEntity or null, quantityTwo, distanceTwo)`
+returns bool; the false path is not settled (which inputs produce false, if
+any). The model stores the members and returns true.
+**Needs:** differential confirmation of the bool return across input shapes.
+**Pin:** `rectangular_set_direction_two_bool`.
+
+### CF-115 — rectangular-pattern resultFeatures on direct designs
+§4.5 settles `resultFeatures` as **null when parametric** (the shared
+implementation `PatternFeatureImp::resultFeatures_raw` returns null for every
+parametric pattern). For direct modeling the sub-feature collection
+(`Na::PatternFeature::allSubFeatures`) is kernel output and is not modelled at
+this layer, so the model reads null for direct designs too.
+**Needs:** oracle readback of `resultFeatures` on a direct-modeling
+rectangular pattern.
+**Pin:** `rectangular_result_features_direct`.
+
+### CF-116 — rectangular-pattern empty entity collection
+§4.1's input-entity rules cover null and mixed-kind lists; an **empty** entity
+collection is not covered. The model treats it as a rejected argument (code 3,
+the §9.1/§4.4 precedent).
+**Needs:** differential confirmation of `createInput` with an empty entity list.
+**Pin:** `rectangular_empty_entity_collection`.
+
+### CF-117 — rectangular-pattern construction-geometry validator text
+§4.5 settles that construction-geometry input (`ConstructionGeometryPatternType`,
+4) with more than one entity fails with code 3, and that the pattern geometry
+is validated **first** (`Na::PatternGeometryValidator::validateRectangularPattern`).
+The failure text is the validator's own and is not settled here; the model
+fails with code 3 and the modeled message `construction-geometry input accepts
+at most one entity (§4.5)`.
+**Needs:** oracle readback of the validator failure text.
+**Pin:** `rectangular_construction_validator_text`.
+
+### CF-118 — rectangular-pattern element count rule
+§4.6/§22.1 settle that fresh rectangular patterns enumerate zero-based ids
+along the first direction first, and that the unset-direction-two case yields
+nine coincident bodies (a 3 × 3 grid); element names are `Occurrence` with
+suffixes (2, 4, 7, 3, 6, 10 observed), and changing the first count keeps
+existing positions/names in sequence. The model enumerates
+`quantityOne × quantityTwo` zero-based ids with no name suffixes; the count
+rule and the naming/ordering rules beyond the first direction are capture
+items.
+**Needs:** differential confirmation of the element enumeration order, names
+and count rule across quantity edits.
+**Pin:** `rectangular_pattern_elements_rule`.
+
+### CF-119 — rectangular-pattern createInput null order
+The §4.5 null order for `createInput`'s arguments is not settled; the model
+follows the §4.4 path-pattern order precedent: `inputEntities`,
+`directionOneEntity`, `quantityOne`, `distanceOne` (code 3 each), then the
+`patternDistanceType` range check, then the same-kind validation.
+**Needs:** differential confirmation of the `createInput` argument null order.
+**Pin:** `rectangular_create_input_null_order`.
