@@ -779,12 +779,18 @@ impl Drawing {
                 g.is_component_sheet_generated
             };
             if generated {
-                let prefs = if flat.is_some() {
-                    self.automation.folded_model_preferences.clone()
+                let (prefs, kind) = if flat.is_some() {
+                    (
+                        self.automation.folded_model_preferences.clone(),
+                        AutoDimensionModelType::FoldedModel,
+                    )
                 } else {
-                    self.automation.component_preferences.clone()
+                    (
+                        self.automation.component_preferences.clone(),
+                        AutoDimensionModelType::Component,
+                    )
                 };
-                self.layout_part(&prefs, None, &mut used)?;
+                self.layout_part(&prefs, kind, None, &mut used)?;
             }
         } else {
             if g.is_main_assembly_sheet_generated {
