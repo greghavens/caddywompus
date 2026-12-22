@@ -520,12 +520,14 @@ impl Drawing {
             if i > 0 && t == target {
                 continue;
             }
-            let d = offset(t);
-            if fits(d) {
-                return Ok(Some((d, true)));
+            for f in &frames {
+                let d = offset(t, f);
+                if fits(d) {
+                    return Ok(Some((d, true)));
+                }
             }
         }
-        Ok(Some((offset(target), false)))
+        Ok(Some((offset(target, &area), false)))
     }
 
     /// Whether every padded view of a sheet fits the free space at the current scale.
