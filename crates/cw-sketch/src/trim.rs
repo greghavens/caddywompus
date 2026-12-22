@@ -39,16 +39,20 @@ use crate::sketch::{
     line_circle_params, line_line_param,
 };
 use crate::solve::features;
+use crate::spline_fit::{chord_parameters, interpolate};
+
+/// The distance within which a split or cut point lies on a curve, and within which an
+/// existing sketch point is reused as a boundary point (cm).
+const CUT_TOL: f64 = 1e-6;
+
+/// The parameter distance within which a fit point counts as lying at a cut.
+const PARAM_TOL: f64 = 1e-6;
 
 /// Segments per curve in the sampled intersection search.
 const SAMPLES: usize = 256;
 
 /// Newton iterations allowed to refine one sampled crossing.
 const NEWTON_STEPS: usize = 60;
-
-fn unsupported() -> SketchError {
-    SketchError::InvalidGeometry("trim_unsupported_curve")
-}
 
 fn failed() -> SketchError {
     SketchError::InvalidGeometry("trim_failed")
@@ -140,7 +144,7 @@ impl Shape {
                 }
                 .ok()?,
             ),
-            CurveGeometry::FittedSpline { .. } => return None,
+            CurveGeometry::FittedSpline { fit_points, .. } => Self::Nurbs(interpolate(fit_points)?),
         })
     }
 
@@ -560,7 +564,7 @@ fn piece_kind(kind: CurveKind) -> CurveKind {
     }
 }
 
-/// True for the kinds that case (a) modifies in place.
+/// True for the kinds an end cut or a split shortens in place.
 fn modified_in_place(kind: CurveKind) -> bool {
     matches!(
         kind,
@@ -568,44 +572,264 @@ fn modified_in_place(kind: CurveKind) -> bool {
     )
 }
 
-/// One planned replacement: the piece geometry and the cutters at its two ends.
+/// True for the spline kinds, which a split or trim replaces by new curves.
+fn is_spline(kind: CurveKind) -> bool {
+    matches!(
+        kind,
+        CurveKind::ControlPointSpline | CurveKind::FittedSpline | CurveKind::FixedSpline
+    )
+}
+
+/// True for the curve kinds whose first defining point is a centre.
+fn has_centre(kind: CurveKind) -> bool {
+    matches!(
+        kind,
+        CurveKind::Arc | CurveKind::Circle | CurveKind::Ellipse | CurveKind::EllipticalArc
+    )
+}
+
+/// One planned piece: its geometry, the boundary points at its cut ends and whether it keeps
+/// the original's centre point.
 struct Piece {
     geometry: CurveGeometry,
-    cutters: Vec<EntityId>,
+    cut_ends: Vec<Boundary>,
+    keep_centre: bool,
+}
+
+/// A cut position on the target and the curve that produced it (`None` for a split).
+#[derive(Clone, Copy, Debug)]
+struct Boundary {
+    position: Point3,
+    cutter: Option<EntityId>,
+}
+
+/// The geometry of a fitted spline's piece between `t0` and `t1`: the point at `t0`, the
+/// fit points strictly between (on the interpolant's chord parameters), the point at `t1`.
+fn fitted_piece(fit_points: &[Point3], shape: &Shape, t0: f64, t1: f64) -> Option<CurveGeometry> {
+    let params = chord_parameters(fit_points)?;
+    let mut points = vec![shape.point(t0)];
+    for (p, u) in fit_points.iter().zip(params) {
+        if u > t0 + PARAM_TOL && u < t1 - PARAM_TOL {
+            points.push(*p);
+        }
+    }
+    points.push(shape.point(t1));
+    Some(CurveGeometry::FittedSpline {
+        degree: 3,
+        fit_points: points,
+    })
+}
+
+/// The geometry of the target between `t0` and `t1` in the target's own family.
+fn cut_piece(
+    original: &CurveGeometry,
+    shape: &Shape,
+    t0: f64,
+    t1: f64,
+) -> Result<CurveGeometry, SketchError> {
+    match original {
+        CurveGeometry::FittedSpline { fit_points, .. } => {
+            fitted_piece(fit_points, shape, t0, t1).ok_or_else(failed)
+        }
+        _ => piece(original, shape, t0, t1),
+    }
 }
 
 impl Sketch {
-    /// The target curve with new geometry and the sketch points of the original that
-    /// still sit on its defining points.
-    fn trimmed_curve(
-        &self,
+    /// An ordinary SketchPoint of this sketch (not reference or projected geometry) within
+    /// the cut tolerance of `p`, which a cut reuses as its boundary point.
+    fn reusable_point_at(&self, p: Point3) -> Option<EntityId> {
+        self.iter().find_map(|e| match e {
+            SketchEntity::Point(q)
+                if !q.is_reference && !q.is_projected && q.point.distance_to(p) <= CUT_TOL =>
+            {
+                Some(q.id)
+            }
+            _ => None,
+        })
+    }
+
+    /// The boundary point at `p`: an existing ordinary point there, or a new one. The flag
+    /// is true for a new point.
+    fn boundary_point(&mut self, p: Point3) -> (EntityId, bool) {
+        match self.reusable_point_at(p) {
+            Some(id) => (id, false),
+            None => (self.add_raw_point(p), true),
+        }
+    }
+
+    /// The point references of a piece of `original` with `geometry`: a boundary point at a
+    /// cut end, the original's point at an unchanged defining point (its centre only when
+    /// `keep_centre`), a new point otherwise.
+    fn piece_refs(
+        &mut self,
+        original: &SketchCurve,
+        geometry: &CurveGeometry,
+        ends: &[(Point3, EntityId)],
+        keep_centre: bool,
+    ) -> Vec<EntityId> {
+        let centre_slot = has_centre(original.kind);
+        let mut refs = Vec::new();
+        for (i, f) in features(geometry).into_iter().enumerate() {
+            if let Some((_, id)) = ends.iter().find(|(q, _)| q.distance_to(f) <= CUT_TOL) {
+                refs.push(*id);
+                continue;
+            }
+            let reuse = !(centre_slot && i == 0 && !keep_centre);
+            let existing = reuse
+                .then(|| {
+                    original.point_refs.iter().copied().find(|r| {
+                        matches!(self.entity_by_id(*r),
+                            Some(SketchEntity::Point(p)) if p.point.distance_to(f) <= CUT_TOL)
+                    })
+                })
+                .flatten();
+            refs.push(existing.unwrap_or_else(|| self.add_raw_point(f)));
+        }
+        refs
+    }
+
+    /// A new curve for a piece of `original`: fresh flags except the copied line style.
+    fn push_piece(
+        &mut self,
         original: &SketchCurve,
         kind: CurveKind,
         geometry: CurveGeometry,
-    ) -> SketchCurve {
-        let feats = features(&geometry);
-        let refs = original
-            .point_refs
-            .iter()
-            .copied()
-            .filter(|r| match self.entity_by_id(*r) {
-                Some(SketchEntity::Point(p)) => feats
+        refs: Vec<EntityId>,
+    ) -> EntityId {
+        let id = self.alloc();
+        let mut curve = SketchCurve::fresh(id, kind, geometry, refs);
+        curve.is_construction = original.is_construction;
+        curve.is_centerline = original.is_centerline && kind == CurveKind::Line;
+        curve.ellipse_axes_swapped = original.ellipse_axes_swapped;
+        self.entities.push(SketchEntity::Curve(curve));
+        id
+    }
+
+    /// Commit planned pieces: the boundary points first (reused or new, with a coincident
+    /// to the cutter for each new one when `create_constraints`), then each piece — in place
+    /// over the original when `in_place` (only for a single piece), otherwise as new curves
+    /// with the original deleted. Returns the new curves (empty for an in-place edit).
+    fn commit_pieces(
+        &mut self,
+        original: &SketchCurve,
+        kind: CurveKind,
+        pieces: Vec<Piece>,
+        in_place: bool,
+        create_constraints: bool,
+    ) -> Vec<EntityId> {
+        let mut ends: Vec<(Point3, EntityId)> = Vec::new();
+        for piece in &pieces {
+            for b in &piece.cut_ends {
+                if ends.iter().any(|(q, _)| q.distance_to(b.position) <= CUT_TOL) {
+                    continue;
+                }
+                let (id, created) = self.boundary_point(b.position);
+                ends.push((b.position, id));
+                if created
+                    && create_constraints
+                    && let Some(cutter) = b.cutter
+                {
+                    self.constraints.push(GeometricConstraint::Coincident {
+                        first: id,
+                        second: cutter,
+                    });
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if in_place {
+            let piece = pieces.into_iter().next().expect("one piece");
+            let refs = self.piece_refs(original, &piece.geometry, &ends, true);
+            if let Some(index) = self.entity_index(original.id)
+                && let SketchEntity::Curve(c) = &mut self.entities[index]
+            {
+                c.kind = kind;
+                c.curve = piece.geometry;
+                c.point_refs = refs;
+            }
+            return out;
+        }
+        for piece in pieces {
+            let refs = self.piece_refs(original, &piece.geometry, &ends, piece.keep_centre);
+            out.push(self.push_piece(original, kind, piece.geometry, refs));
+        }
+        if let Some(index) = self.entity_index(original.id) {
+            self.remove_entity_at(index);
+        }
+        out
+    }
+
+    /// Move the constraints on `original` onto the piece they touch: a point-on-curve
+    /// coincident to the piece nearest its point, any other constraint to the piece sharing
+    /// a point with its other entities (the first piece when none does).
+    fn reattach_constraints(&mut self, original: EntityId, pieces: &[EntityId]) {
+        let refs_of = |s: &Self, id: EntityId| -> Vec<EntityId> {
+            match s.entity_by_id(id) {
+                Some(SketchEntity::Curve(c)) => c.point_refs.clone(),
+                Some(SketchEntity::Point(_)) => vec![id],
+                _ => Vec::new(),
+            }
+        };
+        let mut moved = Vec::new();
+        for c in &self.constraints {
+            if !c.entities().contains(&original) {
+                continue;
+            }
+            let others: Vec<EntityId> = c.entities().into_iter().filter(|e| *e != original).collect();
+            let point = others.iter().find_map(|e| match self.entity_by_id(*e) {
+                Some(SketchEntity::Point(p)) => Some(p.point),
+                _ => None,
+            });
+            let target = match (c, point) {
+                (GeometricConstraint::Coincident { .. }, Some(p)) => pieces
                     .iter()
-                    .any(|f| f.distance_to(p.point) <= Tolerance::GLOBAL.equal_point),
-                _ => false,
-            })
-            .collect();
-        let mut curve = original.clone();
-        curve.kind = kind;
-        curve.curve = geometry;
-        curve.point_refs = refs;
-        curve
+                    .copied()
+                    .min_by(|a, b| {
+                        let d = |id: EntityId| match self.entity_by_id(id) {
+                            Some(SketchEntity::Curve(k)) => nearest_on_carrier(&k.curve, p)
+                                .map_or(f64::INFINITY, |q| q.distance_to(p)),
+                            _ => f64::INFINITY,
+                        };
+                        d(*a).total_cmp(&d(*b))
+                    })
+                    .unwrap_or(pieces[0]),
+                _ => {
+                    let shared: Vec<EntityId> =
+                        others.iter().flat_map(|e| refs_of(self, *e)).collect();
+                    pieces
+                        .iter()
+                        .copied()
+                        .find(|piece| refs_of(self, *piece).iter().any(|r| shared.contains(r)))
+                        .unwrap_or(pieces[0])
+                }
+            };
+            moved.push(c.map_entities(|e| if e == original { target } else { e }));
+        }
+        self.constraints.extend(moved);
+    }
+
+    /// The boundaries every other curve of the sketch makes on `shape`.
+    fn trim_boundaries(&self, curve_id: EntityId, shape: &Shape) -> Vec<(f64, EntityId)> {
+        let mut boundaries = Vec::new();
+        for other in self.iter() {
+            let SketchEntity::Curve(c) = other else {
+                continue;
+            };
+            if c.id == curve_id {
+                continue;
+            }
+            if let Some(cutter) = Shape::of(&c.curve) {
+                boundaries.extend(crossings(shape, &cutter).into_iter().map(|t| (t, c.id)));
+            }
+        }
+        boundaries
     }
 
     /// `SketchCurve::trim(segmentPoint, createConstraints)` — spec §7.2; see the `trim`
-    /// module for the cases and constraints. A non-finite pick, an unknown or non-curve
-    /// target, and a trim that would need a fitted spline's geometry fail with code 3
-    /// before any edit.
+    /// module for the cases and constraints. A non-finite pick and an unknown or non-curve
+    /// target fail with code 3 before any edit, as does a pick on an intersection (no
+    /// segment to remove there).
     pub fn trim(
         &mut self,
         curve_id: EntityId,
@@ -618,35 +842,39 @@ impl Sketch {
         let Some(SketchEntity::Curve(original)) = self.entity_by_id(curve_id).cloned() else {
             return Err(SketchError::InvalidArgument("curve"));
         };
-        let shape = Shape::of(&original.curve).ok_or_else(unsupported)?;
-        let mut boundaries: Vec<(f64, EntityId)> = Vec::new();
-        for other in self.iter() {
-            let SketchEntity::Curve(c) = other else {
-                continue;
-            };
-            if c.id == curve_id {
-                continue;
-            }
-            let cutter = Shape::of(&c.curve).ok_or_else(unsupported)?;
-            boundaries.extend(crossings(&shape, &cutter).into_iter().map(|t| (t, c.id)));
-        }
         let index = self
             .entity_index(curve_id)
             .ok_or(SketchError::InvalidArgument("curve"))?;
-        let zero_length = matches!(&original.curve, CurveGeometry::Line(l) if l.direction().dot(l.direction()) <= 0.0);
-        if boundaries.is_empty() || zero_length {
-            // Case (e): no intersections — deleted, empty collection.
+        let Some(shape) = Shape::of(&original.curve) else {
+            // No parametric form (a degenerate spline): nothing bounds it.
             self.remove_entity_at(index);
             return Ok(vec![]);
+        };
+        let boundaries = self.trim_boundaries(curve_id, &shape);
+        let zero_length = matches!(&original.curve, CurveGeometry::Line(l) if l.direction().dot(l.direction()) <= 0.0);
+        if boundaries.is_empty() || zero_length {
+            // No intersections: the curve is deleted and the result is empty.
+            self.remove_entity_at(index);
+            return Ok(vec![]);
+        }
+        // A pick on an intersection names no segment.
+        if boundaries
+            .iter()
+            .any(|(t, _)| shape.point(*t).distance_to(segment_point) <= CUT_TOL)
+        {
+            return Err(SketchError::InvalidGeometry("trim_not_available"));
         }
         let tol = Tolerance::GLOBAL.equal_point;
         let (lo, hi) = shape.domain();
         let pick = shape.param_of(segment_point);
         let kind = original.kind;
+        let at = |t: f64, cutter: EntityId| Boundary {
+            position: shape.point(t),
+            cutter: Some(cutter),
+        };
         if shape.closed() {
-            // Case (c): the cyclic interval containing the pick is removed; the kept piece
-            // runs from the interval's end boundary round to its start boundary. A pick on
-            // a boundary belongs to the interval starting there.
+            // A closed curve: the cyclic interval containing the pick is removed; the kept
+            // piece runs from the interval's end boundary round to its start boundary.
             let period = hi - lo;
             let mut cuts: Vec<(f64, EntityId)> = boundaries
                 .iter()
@@ -662,8 +890,7 @@ impl Sketch {
                 }
             }
             if bounds.len() < 2 {
-                // A single cut or a tangent touch: the degenerate choice (registered) —
-                // deleted, empty collection.
+                // A single cut or a tangent touch: the whole curve is deleted.
                 self.remove_entity_at(index);
                 return Ok(vec![]);
             }
@@ -682,19 +909,19 @@ impl Sketch {
             let (a0, c0) = bounds[cut];
             let (a1, c1) = bounds[(cut + 1) % n];
             let end = if a0 >= a1 { a0 } else { a0 + period };
-            let geometry = piece(&original.curve, &shape, a1, end)?;
-            let replacement = self.trimmed_curve(&original, piece_kind(kind), geometry);
-            self.remove_entity_at(index);
-            let new_id = self.push_trimmed(replacement);
-            if create_constraints {
-                for cutter in [c1, c0] {
-                    self.constraints.push(GeometricConstraint::Coincident {
-                        first: new_id,
-                        second: cutter,
-                    });
-                }
-            }
-            return Ok(vec![new_id]);
+            let geometry = cut_piece(&original.curve, &shape, a1, end)?;
+            let pieces = vec![Piece {
+                geometry,
+                cut_ends: vec![at(a1, c1), at(a0, c0)],
+                keep_centre: true,
+            }];
+            return Ok(self.commit_pieces(
+                &original,
+                piece_kind(kind),
+                pieces,
+                false,
+                create_constraints,
+            ));
         }
         // Open curves: the boundaries on the domain, sorted and deduplicated.
         let mut sorted: Vec<(f64, EntityId)> = boundaries
@@ -703,136 +930,208 @@ impl Sketch {
             .map(|(t, c)| (t.clamp(lo, hi), c))
             .collect();
         sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let bounds = dedupe_boundaries(sorted);
+        let bounds: Vec<(f64, EntityId)> = dedupe_boundaries(sorted)
+            .into_iter()
+            .filter(|(t, _)| *t - lo > tol && hi - *t > tol)
+            .collect();
         if bounds.is_empty() {
+            // Only the curve's own ends are touched: the whole curve is deleted.
             self.remove_entity_at(index);
             return Ok(vec![]);
         }
         let first = bounds[0];
         let last = *bounds.last().expect("non-empty");
-        // The kept ranges and the cutters at their cut ends.
-        let mut pieces: Vec<Piece> = Vec::new();
-        if pick <= first.0 {
-            if hi - first.0 > tol {
-                pieces.push(Piece {
-                    geometry: piece(&original.curve, &shape, first.0, hi)?,
-                    cutters: vec![first.1],
-                });
+        if pick < first.0 || pick > last.0 {
+            // An end cut: the remaining stretch is kept.
+            let (geometry, b) = if pick < first.0 {
+                (cut_piece(&original.curve, &shape, first.0, hi)?, first)
+            } else {
+                (cut_piece(&original.curve, &shape, lo, last.0)?, last)
+            };
+            let pieces = vec![Piece {
+                geometry,
+                cut_ends: vec![at(b.0, b.1)],
+                keep_centre: true,
+            }];
+            if modified_in_place(kind) {
+                self.commit_pieces(&original, kind, pieces, true, create_constraints);
+                return Ok(vec![curve_id]);
             }
-        } else if pick >= last.0 {
-            if last.0 - lo > tol {
-                pieces.push(Piece {
-                    geometry: piece(&original.curve, &shape, lo, last.0)?,
-                    cutters: vec![last.1],
-                });
-            }
-        } else {
-            let below = bounds
-                .iter()
-                .rev()
-                .find(|(t, _)| *t <= pick)
-                .copied()
-                .unwrap_or(first);
-            let above = bounds
-                .iter()
-                .find(|(t, _)| *t >= pick)
-                .copied()
-                .unwrap_or(last);
-            let mut out = Vec::new();
-            if below.0 > lo + tol {
-                out.push(Piece {
-                    geometry: piece(&original.curve, &shape, lo, below.0)?,
-                    cutters: vec![below.1],
-                });
-            }
-            if above.0 < hi - tol {
-                out.push(Piece {
-                    geometry: piece(&original.curve, &shape, above.0, hi)?,
-                    cutters: vec![above.1],
-                });
-            }
-            return Ok(self.replace_with_pieces(index, &original, out, create_constraints));
+            return Ok(self.commit_pieces(&original, kind, pieces, false, create_constraints));
         }
-        if pieces.is_empty() {
-            // The whole curve lies in the removed segment.
-            self.remove_entity_at(index);
+        // A middle cut: the pieces below and above the removed stretch replace the curve.
+        let below = *bounds.iter().rev().find(|(t, _)| *t < pick).unwrap_or(&first);
+        let above = *bounds.iter().find(|(t, _)| *t > pick).unwrap_or(&last);
+        let pieces = vec![
+            Piece {
+                geometry: cut_piece(&original.curve, &shape, lo, below.0)?,
+                cut_ends: vec![at(below.0, below.1)],
+                keep_centre: true,
+            },
+            Piece {
+                geometry: cut_piece(&original.curve, &shape, above.0, hi)?,
+                cut_ends: vec![at(above.0, above.1)],
+                keep_centre: false,
+            },
+        ];
+        let out = self.commit_pieces(&original, kind, pieces, false, create_constraints);
+        if create_constraints && let [l, r] = out.as_slice() {
+            match kind {
+                CurveKind::Line => self.constraints.push(GeometricConstraint::Collinear {
+                    first: *l,
+                    second: *r,
+                }),
+                CurveKind::Arc => self.constraints.push(GeometricConstraint::Concentric {
+                    first: *l,
+                    second: *r,
+                }),
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    /// `SketchCurve::split(splitPoint, createConstraints)` — spec §7.2.
+    ///
+    /// A closed curve (circle, ellipse, closed spline, full-turn arc) is not split: the
+    /// result is empty. A split point more than 1e-6 from the curve, on one of its ends, at
+    /// the origin (which the request reads as unset) or — for a fitted spline — on one of
+    /// its fit points splits nothing: the result is the original alone.
+    ///
+    /// Otherwise the curve is cut at the split point. The junction is an existing ordinary
+    /// SketchPoint at the split position (any coincident constraint between it and the curve
+    /// is removed) or a new one; both pieces share it. Lines, arcs, elliptical arcs and
+    /// conics keep their id for one piece and gain a new curve for the piece between the
+    /// split point and the nearer end (split→end on a tie); the result is `[original, new]`.
+    /// The new piece copies the original's construction (and a line's centerline) flag; a
+    /// new arc gets its own centre point at the same place and, with `createConstraints`, a
+    /// concentric constraint to the original. A new line also carries the original's
+    /// horizontal, vertical, parallel, perpendicular and collinear constraints. Splines are
+    /// replaced by two new splines (fitted splines through the fit points on each side plus
+    /// the split point, other splines by cutting the NURBS); the original is deleted and the
+    /// result is `[original id (no longer in the sketch), first piece, second piece]`. Equal
+    /// constraints on a split line and linear dimensions between its two ends are removed.
+    pub fn split(
+        &mut self,
+        curve_id: EntityId,
+        split_point: Point3,
+        create_constraints: bool,
+    ) -> Result<Vec<EntityId>, SketchError> {
+        let Some(SketchEntity::Curve(original)) = self.entity_by_id(curve_id).cloned() else {
+            return Err(SketchError::InvalidArgument("curve"));
+        };
+        // A non-finite pick is rejected before any edit.
+        if !all_finite(split_point) {
+            return Err(SketchError::InvalidArgument("splitPoint"));
+        }
+        let Some(shape) = Shape::of(&original.curve) else {
+            return Ok(vec![curve_id]);
+        };
+        let full_turn = matches!(&original.curve, CurveGeometry::Arc(a) if a.sweep() >= TAU - CUT_TOL)
+            || matches!(&original.curve, CurveGeometry::EllipticalArc(e) if e.sweep() >= TAU - CUT_TOL);
+        if shape.closed() || full_turn {
             return Ok(vec![]);
         }
-        if modified_in_place(kind) {
-            // Case (a): the original keeps the remaining portion.
-            let piece = pieces.into_iter().next().expect("one piece");
-            let kept = self.trimmed_curve(&original, kind, piece.geometry);
-            self.entities[index] = SketchEntity::Curve(kept);
-            if create_constraints {
-                for cutter in piece.cutters {
-                    self.constraints.push(GeometricConstraint::Coincident {
-                        first: curve_id,
-                        second: cutter,
-                    });
-                }
-            }
+        if split_point == Point3::ORIGIN {
             return Ok(vec![curve_id]);
         }
-        // Case (d): a spline or conic end cut deletes the original and returns a new curve.
-        Ok(self.replace_with_pieces(index, &original, pieces, create_constraints))
-    }
-
-    /// Delete the target at `index` and add `pieces` in its place, with the middle-cut
-    /// constraints (module rules).
-    fn replace_with_pieces(
-        &mut self,
-        index: usize,
-        original: &SketchCurve,
-        pieces: Vec<Piece>,
-        create_constraints: bool,
-    ) -> Vec<EntityId> {
+        let (lo, hi) = shape.domain();
+        let t = shape.param_of(split_point).clamp(lo, hi);
+        let on = shape.point(t);
+        let (start, end) = (shape.point(lo), shape.point(hi));
+        if on.distance_to(split_point) > CUT_TOL
+            || on.distance_to(start) <= CUT_TOL
+            || on.distance_to(end) <= CUT_TOL
+        {
+            return Ok(vec![curve_id]);
+        }
+        if let CurveGeometry::FittedSpline { fit_points, .. } = &original.curve
+            && fit_points.iter().any(|p| p.distance_to(on) <= CUT_TOL)
+        {
+            return Ok(vec![curve_id]);
+        }
         let kind = original.kind;
-        let planned: Vec<(SketchCurve, Vec<EntityId>)> = pieces
-            .into_iter()
-            .map(|p| (self.trimmed_curve(original, kind, p.geometry), p.cutters))
-            .collect();
-        self.remove_entity_at(index);
-        let mut out = Vec::new();
-        let mut cutters = Vec::new();
-        for (curve, c) in planned {
-            out.push(self.push_trimmed(curve));
-            cutters.push(c);
+        let head = cut_piece(&original.curve, &shape, lo, t)?;
+        let tail = cut_piece(&original.curve, &shape, t, hi)?;
+        // The junction: reused (its coincident with the curve removed) or new.
+        let (junction_id, _) = self.boundary_point(on);
+        self.constraints.retain(|c| {
+            !matches!(c, GeometricConstraint::Coincident { first, second }
+                if (*first == junction_id && *second == curve_id)
+                    || (*first == curve_id && *second == junction_id))
+        });
+        let ends = [(on, junction_id)];
+        // Length-related records of a split line go.
+        if kind == CurveKind::Line {
+            let line_ends = original.point_refs.clone();
+            self.constraints.retain(|c| {
+                !matches!(c, GeometricConstraint::Equal { first, second }
+                    if *first == curve_id || *second == curve_id)
+            });
+            self.dimensions.retain(|d| {
+                !matches!(&d.kind, crate::dimensions::DimensionKind::Linear { entity_one, entity_two, .. }
+                    if line_ends.contains(entity_one) && line_ends.contains(entity_two))
+            });
         }
-        if create_constraints {
-            match (out.as_slice(), kind) {
-                ([l, r], CurveKind::Line) => {
-                    self.constraints.push(GeometricConstraint::Collinear {
-                        first: *l,
-                        second: *r,
-                    })
-                }
-                ([l, r], CurveKind::Arc) => {
-                    self.constraints.push(GeometricConstraint::Concentric {
-                        first: *l,
-                        second: *r,
-                    })
-                }
-                _ => {
-                    for (id, cs) in out.iter().zip(&cutters) {
-                        for c in cs {
-                            self.constraints.push(GeometricConstraint::Coincident {
-                                first: *id,
-                                second: *c,
-                            });
-                        }
-                    }
-                }
+        if is_spline(kind) {
+            let first = {
+                let refs = self.piece_refs(&original, &head, &ends, true);
+                self.push_piece(&original, kind, head, refs)
+            };
+            let second = {
+                let refs = self.piece_refs(&original, &tail, &ends, true);
+                self.push_piece(&original, kind, tail, refs)
+            };
+            self.reattach_constraints(curve_id, &[first, second]);
+            if let Some(index) = self.entity_index(curve_id) {
+                self.remove_entity_at(index);
             }
+            return Ok(vec![curve_id, first, second]);
         }
-        out
-    }
-
-    /// Add a trimmed piece under a new id.
-    fn push_trimmed(&mut self, mut curve: SketchCurve) -> EntityId {
-        let id = self.alloc();
-        curve.id = id;
-        curve.name = None;
-        self.entities.push(SketchEntity::Curve(curve));
-        id
+        // The new piece runs from the split point to the nearer end (split→end on a tie).
+        let (kept, new) = if on.distance_to(end) <= on.distance_to(start) {
+            (head, tail)
+        } else {
+            (tail, head)
+        };
+        let new_refs = self.piece_refs(&original, &new, &ends, false);
+        let kept_refs = self.piece_refs(&original, &kept, &ends, true);
+        if let Some(index) = self.entity_index(curve_id)
+            && let SketchEntity::Curve(c) = &mut self.entities[index]
+        {
+            c.curve = kept;
+            c.point_refs = kept_refs;
+        }
+        let new_id = self.push_piece(&original, kind, new, new_refs);
+        if kind == CurveKind::Line {
+            let carried: Vec<GeometricConstraint> = self
+                .constraints
+                .iter()
+                .filter_map(|c| match c {
+                    GeometricConstraint::Horizontal { line } if *line == curve_id => {
+                        Some(GeometricConstraint::Horizontal { line: new_id })
+                    }
+                    GeometricConstraint::Vertical { line } if *line == curve_id => {
+                        Some(GeometricConstraint::Vertical { line: new_id })
+                    }
+                    GeometricConstraint::Parallel { .. }
+                    | GeometricConstraint::Perpendicular { .. }
+                    | GeometricConstraint::Collinear { .. }
+                        if c.entities().contains(&curve_id) =>
+                    {
+                        Some(c.map_entities(|e| if e == curve_id { new_id } else { e }))
+                    }
+                    _ => None,
+                })
+                .collect();
+            self.constraints.extend(carried);
+        }
+        if create_constraints && kind == CurveKind::Arc {
+            self.constraints.push(GeometricConstraint::Concentric {
+                first: curve_id,
+                second: new_id,
+            });
+        }
+        Ok(vec![curve_id, new_id])
     }
 }
