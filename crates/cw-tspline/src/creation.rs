@@ -15,30 +15,32 @@
 //! a direction is a value, so changing the caller's copy after assigning it
 //! does not change the input: assign the new value to change it.
 //!
-//! The primitive cages are model choices of this crate, not settled spec:
-//! box and quadball are the boundary grid of their control lattice (a hollow
-//! shell, topologically a sphere, whose face count matches the §5.3 budget
-//! 2·(xy + yz + xz)); cylinder is an open tube (no caps — the TSM cap type
-//! handles the ends); sphere is pole-collapsed with triangle bands; torus is
-//! a closed wrapped grid (genus 1); plane is an open grid.
+//! The primitive cages are numbered and shaped as the kernel builds them, so
+//! a fresh primitive's TSM description is the kernel's: the box and the
+//! quadball come from the lattice builder (the quadball's lattice moved onto
+//! its sphere); the plane, cylinder, sphere and torus come from the converter
+//! grid, which puts one vertex at each knot and hangs the extra clamped end
+//! control points on the border vertices as extra grips. The cylinder is an
+//! open tube; each sphere pole is a ring of coincident vertices; the torus is
+//! closed in both directions.
 //!
-//! **Symmetry.** Circular symmetry builds `symmetricFaceCount` copies of the
-//! sector: the cylinder and sphere get `radial × symmetricFaceCount` faces
-//! around the axis and the torus `major × symmetricFaceCount`, and the body
-//! keeps a circular relation of that many sectors about the local Z axis
-//! (the mirror flags are ignored). Mirror flags give the body a mirror
-//! relation about the shape's centre planes; the revolved shapes start their
-//! angular grid at π/2 when X symmetry meets an odd count, so the cage is
-//! symmetric. The relation is kept for editing: moving a vertex moves its
-//! partners.
+//! **Symmetry.** Circular symmetry revolves `radialFaceCount` segments
+//! (longitude for the sphere, major for the torus) of `symmetricFaceCount`
+//! columns each, so the shape has their product of columns around the axis;
+//! the cage carries the radial symmetry record and the body a circular
+//! relation of that many segments about the local Z axis (the mirror flags
+//! are ignored). Mirror flags give the body a mirror relation about the
+//! shape's centre planes. Revolved grids start on local +X. The relation is
+//! kept for editing: moving a vertex moves its partners.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use crate::cage::Cage;
+use crate::cage::{Cage, Radial};
 use crate::design::{BodiesContext, BodiesOwner, Design};
 use crate::manager::{Manager, ManagerOwner};
 use crate::symmetry::Symmetry;
-use crate::tsm::{TsmSurface, decode_cage, read_tsm, read_tsm_file};
+use crate::tsm::{TsmSurface, VertexDirection, decode_cage, read_tsm, read_tsm_file};
 use crate::{TsplineBody, TsplineError};
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 
@@ -1218,28 +1220,6 @@ fn kernel_limits(input: &ShapeInput) -> Result<(), TsplineError> {
 // The primitive cage builders
 // ---------------------------------------------------------------------------
 
-/// The fraction `i / n` of a grid step. Positions are computed as
-/// `size · (i / n)` so a finite size never overflows on the way.
-fn step(i: usize, n: usize) -> f64 {
-    i as f64 / n as f64
-}
-
-/// The angle of step `i` of `n` around a full turn, starting at `start`.
-fn turn(start: f64, i: usize, n: usize) -> f64 {
-    start + std::f64::consts::TAU * step(i, n)
-}
-
-/// The start angle of a revolved grid of `count` steps: π/2 when X mirror
-/// symmetry meets an odd count (so the grid is symmetric about the local
-/// Y-Z plane), 0 otherwise.
-fn start_angle(x_symmetric: bool, count: usize) -> f64 {
-    if x_symmetric && count % 2 == 1 {
-        std::f64::consts::FRAC_PI_2
-    } else {
-        0.0
-    }
-}
-
 /// The mirror relation of the flags, about the planes through `centre`
 /// (local coordinates).
 fn mirror_relation(flags: [bool; 3], centre: Point3) -> Symmetry {
@@ -1253,8 +1233,8 @@ fn mirror_relation(flags: [bool; 3], centre: Point3) -> Symmetry {
     Symmetry::mirror(&planes)
 }
 
-/// The circular relation of `count` sectors about local Z through the
-/// origin; none for a single sector.
+/// The circular relation of `count` segments about local Z through the
+/// origin; none for a single segment.
 fn circular_relation(count: usize) -> Symmetry {
     if count > 1 {
         Symmetry::circular(Point3::ORIGIN, Vector3::Z, count as u32)
@@ -1263,141 +1243,457 @@ fn circular_relation(count: usize) -> Symmetry {
     }
 }
 
-/// The plane cage: an open (nx+1)×(ny+1) vertex grid with nx·ny quad faces
-/// (the §5.3 budget). The origin is the minimum corner; the grid spans xSize
-/// along local X and ySize along local Y at z = 0.
-fn build_plane_cage(input: &PlaneInput) -> Cage {
-    let nx = input.x_face_count as usize;
-    let ny = input.y_face_count as usize;
-    debug_assert!(nx >= 1 && ny >= 1, "validated before the build");
-    let mut cage = Cage::new();
-    let grid: Vec<Vec<u32>> = (0..=ny)
-        .map(|j| {
-            (0..=nx)
-                .map(|i| {
-                    cage.push_vertex(Point3::new(
-                        input.x_size * step(i, nx),
-                        input.y_size * step(j, ny),
-                        0.0,
-                    ))
-                })
-                .collect()
-        })
-        .collect();
-    for j in 0..ny {
-        for i in 0..nx {
-            cage.push_face_loop(&[
-                grid[j][i],
-                grid[j][i + 1],
-                grid[j + 1][i + 1],
-                grid[j + 1][i],
-            ]);
-        }
+/// The lattice coordinate of index `i` of `n` between `min` and `max`:
+/// `min + (i/n)·(max − min)`, and `max` itself for the last index.
+fn lattice(min: f64, max: f64, i: usize, n: usize) -> f64 {
+    if i == n {
+        max
+    } else {
+        min + (i as f64 / n as f64) * (max - min)
     }
-    cage
 }
 
-/// The box cage: the **boundary grid** of the (nx+1)×(ny+1)×(nz+1) control
-/// lattice — every vertex with at least one coordinate on the boundary and
-/// one quad per boundary cell of the six sides, wound outward (the faces
-/// create every boundary lattice edge). The topology is a sphere and the
-/// face count matches the §5.3 budget 2·(xy + yz + xz).
+/// The two thirds and one third the clamped end rows are blended with.
+const TWO_THIRDS: f64 = 0.666_666_666_666_666_6;
+const ONE_THIRD: f64 = 0.333_333_333_333_333_3;
+/// The literals of the clamped knot fraction list.
+const CLAMP_T: f64 = 0.333_333_333_333_333_314_829_616_256_247;
+const CLAMP_S: f64 = 0.666_666_666_666_666_629_659_232_512_495;
+
+/// The control fractions of a clamped direction of `n` spans: `n + 3`
+/// values, `0`, `(1/n)·T`, `i/n` for `i` in `1..n`, `((n−1)/n)·T + S`, `1`.
+fn clamped_fractions(n: usize) -> Vec<f64> {
+    let nf = n as f64;
+    let mut out = vec![0.0 / nf, (1.0 / nf) * CLAMP_T];
+    out.extend((1..n).map(|i| i as f64 / nf));
+    out.push(((n - 1) as f64 / nf) * CLAMP_T + CLAMP_S);
+    out.push(nf / nf);
+    out
+}
+
+/// The radial factor of a revolve or a closed profile of `n` spans: the
+/// control ring sits outside the circle by `3 / (cos(2π/n) + 2)`.
+fn ring_factor(n: usize) -> f64 {
+    3.0 / ((std::f64::consts::TAU / n as f64).cos() + 2.0)
+}
+
+/// The four lattice directions of the box walk, in link order: +Y, −Y, −X,
+/// +X, −Z, +Z.
+const BOX_LINK_ORDER: [(i64, i64, i64); 6] = [
+    (0, 1, 0),
+    (0, -1, 0),
+    (-1, 0, 0),
+    (1, 0, 0),
+    (0, 0, -1),
+    (0, 0, 1),
+];
+
+/// The box cage (§5.3): the boundary of the (nx+1)×(ny+1)×(nz+1) lattice
+/// between `min` and `max`, numbered as the kernel builds it.
 ///
-/// `corner` and `size` are the minimum corner and the extents in the local
-/// placement frame: the box passes the frame origin and (xSize, ySize,
-/// zSize); the quadball passes the centred cube of half-edge `radius / √3`.
-fn build_box_cage(nx: usize, ny: usize, nz: usize, corner: Point3, size: Vector3) -> Cage {
+/// * Vertices: for k (outer) and i (inner), (i,0,k) then (i,ny,k); then for
+///   j in 1..ny (outer) and k (inner), (0,j,k) then (nx,j,k); then for j in
+///   1..ny (outer) and i in 1..nx (inner), (i,j,0) then (i,j,nz). Each
+///   vertex owns one grip with its own number.
+/// * Edges, faces and links walk the surface lattice points sorted by
+///   (i, j, k): at each point the X, Y and Z edges that start there, the
+///   faces whose minimum corner it is (XY on a z side, XZ on a y side, YZ on
+///   an x side), and the links leaving it in the order +Y, −Y, −X, +X, −Z,
+///   +Z. An edge starts at its lower end.
+/// * Every face is counter-clockwise about its outward normal; its loop
+///   starts as the kernel's does (see [`box_face_loop`]).
+/// * A vertex is oriented by its +Y link, else its +Z link, else its −Z
+///   link, running `NORTH`.
+fn build_box_cage(n: [usize; 3], min: Point3, max: Point3) -> Cage {
+    let [nx, ny, nz] = n;
     debug_assert!(nx >= 1 && ny >= 1 && nz >= 1, "validated before the build");
+    let on_surface =
+        |i: usize, j: usize, k: usize| i == 0 || i == nx || j == 0 || j == ny || k == 0 || k == nz;
+    let position = |i: usize, j: usize, k: usize| {
+        Point3::new(
+            lattice(min.x, max.x, i, nx),
+            lattice(min.y, max.y, j, ny),
+            lattice(min.z, max.z, k, nz),
+        )
+    };
     let mut cage = Cage::new();
-    let mut grid = std::collections::HashMap::new();
+    let mut vertex: HashMap<(usize, usize, usize), u32> = HashMap::new();
+    let mut add = |cage: &mut Cage, i, j, k| {
+        let v = cage.push_vertex(position(i, j, k));
+        vertex.insert((i, j, k), v);
+    };
     for k in 0..=nz {
-        for j in 0..=ny {
-            for i in 0..=nx {
-                let boundary = i == 0 || i == nx || j == 0 || j == ny || k == 0 || k == nz;
-                if !boundary {
-                    continue;
-                }
-                let position = Point3::new(
-                    corner.x + size.x * step(i, nx),
-                    corner.y + size.y * step(j, ny),
-                    corner.z + size.z * step(k, nz),
-                );
-                grid.insert((i, j, k), cage.push_vertex(position));
+        for i in 0..=nx {
+            add(&mut cage, i, 0, k);
+            add(&mut cage, i, ny, k);
+        }
+    }
+    for j in 1..ny {
+        for k in 0..=nz {
+            add(&mut cage, 0, j, k);
+            add(&mut cage, nx, j, k);
+        }
+    }
+    for j in 1..ny {
+        for i in 1..nx {
+            add(&mut cage, i, j, 0);
+            add(&mut cage, i, j, nz);
+        }
+    }
+    let mut points: Vec<(usize, usize, usize)> = vertex.keys().copied().collect();
+    points.sort_unstable();
+    let step = |(i, j, k): (usize, usize, usize), (di, dj, dk): (i64, i64, i64)| {
+        let (a, b, c) = (i as i64 + di, j as i64 + dj, k as i64 + dk);
+        if a < 0 || b < 0 || c < 0 || a > nx as i64 || b > ny as i64 || c > nz as i64 {
+            return None;
+        }
+        let q = (a as usize, b as usize, c as usize);
+        // A lattice segment lies on the surface when both ends share a side.
+        let shares_side = (q.0 == i && (i == 0 || i == nx))
+            || (q.1 == j && (j == 0 || j == ny))
+            || (q.2 == k && (k == 0 || k == nz));
+        (on_surface(q.0, q.1, q.2) && shares_side).then_some(q)
+    };
+    // Edges: X, Y, Z at each point, starting at the lower end.
+    let mut edge: HashMap<((usize, usize, usize), (usize, usize, usize)), u32> = HashMap::new();
+    for &p in &points {
+        for d in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+            if let Some(q) = step(p, d) {
+                let e = cage.push_edge(vertex[&p], vertex[&q]);
+                edge.insert((p, q), e);
+                edge.insert((q, p), e);
             }
         }
     }
-    let g = |i, j, k| grid[&(i, j, k)];
-    for i in 0..nx {
-        for j in 0..ny {
-            // Side z = 0 (outward −Z), then z = nz (outward +Z).
-            cage.push_face_loop(&[
-                g(i, j, 0),
-                g(i, j + 1, 0),
-                g(i + 1, j + 1, 0),
-                g(i + 1, j, 0),
-            ]);
-            cage.push_face_loop(&[
-                g(i, j, nz),
-                g(i + 1, j, nz),
-                g(i + 1, j + 1, nz),
-                g(i, j + 1, nz),
-            ]);
+    // Faces.
+    for &(i, j, k) in &points {
+        let mut faces = Vec::new();
+        if (k == 0 || k == nz) && i < nx && j < ny {
+            faces.push(box_face_loop(2, k == nz, (i, j, k)));
+        }
+        if (j == 0 || j == ny) && i < nx && k < nz {
+            faces.push(box_face_loop(1, j == ny, (i, j, k)));
+        }
+        if (i == 0 || i == nx) && j < ny && k < nz {
+            faces.push(box_face_loop(0, i == nx, (i, j, k)));
+        }
+        for corners in faces {
+            let vertices: Vec<u32> = corners.iter().map(|c| vertex[c]).collect();
+            let edges: Vec<u32> = (0..4).map(|s| edge[&(corners[s], corners[(s + 1) % 4])]).collect();
+            cage.push_face_on(vertices, edges);
         }
     }
-    for i in 0..nx {
-        for k in 0..nz {
-            // Side y = 0 (outward −Y), then y = ny (outward +Y).
-            cage.push_face_loop(&[
-                g(i, 0, k),
-                g(i + 1, 0, k),
-                g(i + 1, 0, k + 1),
-                g(i, 0, k + 1),
-            ]);
-            cage.push_face_loop(&[
-                g(i, ny, k),
-                g(i, ny, k + 1),
-                g(i + 1, ny, k + 1),
-                g(i + 1, ny, k),
-            ]);
+    // Links, in walk order; each belongs to the edge it runs along.
+    let mut next_link = 0u32;
+    let mut leaving: HashMap<((usize, usize, usize), (i64, i64, i64)), u32> = HashMap::new();
+    let mut links: HashMap<u32, [u32; 2]> = HashMap::new();
+    for &p in &points {
+        for d in BOX_LINK_ORDER {
+            if let Some(q) = step(p, d) {
+                let e = edge[&(p, q)];
+                let lower = d.0 + d.1 + d.2 > 0;
+                let pair = links.entry(e).or_insert([u32::MAX; 2]);
+                pair[usize::from(!lower)] = next_link;
+                leaving.insert((p, d), next_link);
+                next_link += 1;
+            }
         }
     }
-    for j in 0..ny {
-        for k in 0..nz {
-            // Side x = 0 (outward −X), then x = nx (outward +X).
-            cage.push_face_loop(&[
-                g(0, j, k),
-                g(0, j, k + 1),
-                g(0, j + 1, k + 1),
-                g(0, j + 1, k),
-            ]);
-            cage.push_face_loop(&[
-                g(nx, j, k),
-                g(nx, j + 1, k),
-                g(nx, j + 1, k + 1),
-                g(nx, j, k + 1),
-            ]);
+    for (&e, &pair) in &links {
+        cage.set_links(e, pair);
+    }
+    cage.rebuild_records();
+    for (&p, &v) in &vertex {
+        let link = [(0, 1, 0), (0, 0, 1), (0, 0, -1)]
+            .iter()
+            .find_map(|d| leaving.get(&(p, *d)).copied());
+        if let Some(link) = link {
+            cage.set_orientation(v, Some(link), VertexDirection::North);
         }
     }
     cage
 }
 
-/// The quadball cage: the box boundary grid with three equal counts and the
-/// centred cube whose half-edge is `radius / √3` (§5.3 kernel rule: the cage
-/// corners lie on the sphere of the input radius).
-fn build_quadball_cage(input: &QuadballInput) -> Cage {
-    let n = input.face_count as usize;
-    let half = input.radius / 3.0f64.sqrt();
-    build_box_cage(
-        n,
-        n,
-        n,
-        Point3::new(-half, -half, -half),
-        Vector3::new(2.0 * half, 2.0 * half, 2.0 * half),
+/// The loop of the box face whose minimum lattice corner is `p`, on the
+/// side normal to `axis` (0 x, 1 y, 2 z) at its minimum (`top` false) or
+/// maximum: counter-clockwise about the outward normal, starting where the
+/// kernel's face loop starts.
+fn box_face_loop(
+    axis: usize,
+    top: bool,
+    (i, j, k): (usize, usize, usize),
+) -> [(usize, usize, usize); 4] {
+    match (axis, top) {
+        (2, false) => [(i + 1, j, k), (i, j, k), (i, j + 1, k), (i + 1, j + 1, k)],
+        (2, true) => [(i, j, k), (i + 1, j, k), (i + 1, j + 1, k), (i, j + 1, k)],
+        (1, false) => [(i, j, k), (i + 1, j, k), (i + 1, j, k + 1), (i, j, k + 1)],
+        (1, true) => [(i, j, k + 1), (i + 1, j, k + 1), (i + 1, j, k), (i, j, k)],
+        (0, false) => [(i, j, k), (i, j, k + 1), (i, j + 1, k + 1), (i, j + 1, k)],
+        _ => [(i, j, k + 1), (i, j, k), (i, j + 1, k), (i, j + 1, k + 1)],
+    }
+}
+
+/// A direction of a converter grid: its span count, whether it closes on
+/// itself, and the control positions along it.
+struct GridAxis {
+    spans: usize,
+    periodic: bool,
+}
+
+impl GridAxis {
+    /// The number of distinct vertex columns.
+    fn vertices(&self) -> usize {
+        if self.periodic {
+            self.spans
+        } else {
+            self.spans + 1
+        }
+    }
+
+    /// The number of control points along the direction.
+    fn controls(&self) -> usize {
+        if self.periodic {
+            self.spans
+        } else {
+            self.spans + 3
+        }
+    }
+
+    /// The control indices vertex `i` owns: its position control first,
+    /// then the extra one at a clamped end.
+    fn owned(&self, i: usize) -> (usize, Option<usize>) {
+        if self.periodic {
+            (i, None)
+        } else if i == 0 {
+            (0, Some(1))
+        } else if i == self.spans {
+            (self.spans + 2, Some(self.spans + 1))
+        } else {
+            (i + 1, None)
+        }
+    }
+
+    /// The edge count along the direction for one row.
+    fn edges(&self) -> usize {
+        self.spans
+    }
+}
+
+/// A converter grid cage (plane, cylinder, sphere, torus), numbered as the
+/// kernel's converter builds it from a control grid of `u.controls() ×
+/// v.controls()` points (`control(column, row)`):
+///
+/// * one vertex per distinct knot, id `j·NU + i`; a clamped end vertex owns
+///   the end control point (its position grip) and the extra end rows, so
+///   corner vertices own four grips and border vertices two; grip ids are
+///   `row·MU + column`;
+/// * u-edges row by row (id `j·Su + i`), then v-edges column by column (id
+///   `U + i·Sv + j`); edge `e` has links `2e` (leaving its start) and
+///   `2e + 1`;
+/// * face `(i, j)` has id `j·Su + i` and the loop (i,j), (i+1,j), (i+1,j+1),
+///   (i,j+1), counter-clockwise about +u × +v;
+/// * vertices are oriented by the link of their u-edge running `EAST`; on a
+///   clamped last row by the second link of the v-edge below, `SOUTH`; on a
+///   clamped last column by the second link of the u-edge before, `WEST`;
+/// * every edge on a clamped border gets the end condition 0.
+fn build_grid_cage(
+    u: &GridAxis,
+    v: &GridAxis,
+    control: &dyn Fn(usize, usize) -> Point3,
+    interval: (f64, f64),
+) -> Cage {
+    let (nu, nv) = (u.vertices(), v.vertices());
+    let (mu, mv) = (u.controls(), v.controls());
+    let mut cage = Cage::new();
+    for row in 0..mv {
+        for column in 0..mu {
+            cage.push_loose_grip(control(column, row));
+        }
+    }
+    let grip = |column: usize, row: usize| (row * mu + column) as u32;
+    // Offsets of the four layout directions in (column, row) steps.
+    let directions: [(i64, i64); 4] = [(0, 1), (-1, 0), (0, -1), (1, 0)];
+    for j in 0..nv {
+        for i in 0..nu {
+            let (cu, eu) = u.owned(i);
+            let (cv, ev) = v.owned(j);
+            let mut rows = [0u32; 4];
+            if let Some(e) = ev {
+                rows[if e > cv { 0 } else { 2 }] = 1;
+            }
+            if let Some(e) = eu {
+                rows[if e > cu { 3 } else { 1 }] = 1;
+            }
+            let mut grips = vec![grip(cu, cv)];
+            for k in 0..4 {
+                for r in 1..=rows[k] as i64 {
+                    for s in 0..=rows[(k + 1) % 4] as i64 {
+                        let (a, b) = (directions[k], directions[(k + 1) % 4]);
+                        let column = cu as i64 + r * a.0 + s * b.0;
+                        let row = cv as i64 + r * a.1 + s * b.1;
+                        grips.push(grip(column as usize, row as usize));
+                    }
+                }
+            }
+            cage.push_vertex_on(grips, rows);
+        }
+    }
+    let vertex = |i: usize, j: usize| (j % nv * nu + i % nu) as u32;
+    let (su, sv) = (u.edges(), v.edges());
+    let mut u_edge = vec![vec![0u32; su]; nv];
+    for (j, row) in u_edge.iter_mut().enumerate() {
+        for (i, slot) in row.iter_mut().enumerate() {
+            *slot = cage.push_edge(vertex(i, j), vertex(i + 1, j));
+            cage.set_knot_interval(*slot, interval.0);
+        }
+    }
+    let mut v_edge = vec![vec![0u32; sv]; nu];
+    for (i, column) in v_edge.iter_mut().enumerate() {
+        for (j, slot) in column.iter_mut().enumerate() {
+            *slot = cage.push_edge(vertex(i, j), vertex(i, j + 1));
+            cage.set_knot_interval(*slot, interval.1);
+        }
+    }
+    let edge_count = (nv * su + nu * sv) as u32;
+    for e in 0..edge_count {
+        cage.set_links(e, [2 * e, 2 * e + 1]);
+    }
+    for j in 0..sv {
+        for i in 0..su {
+            let vertices = vec![vertex(i, j), vertex(i + 1, j), vertex(i + 1, j + 1), vertex(i, j + 1)];
+            let edges = vec![
+                u_edge[j][i],
+                v_edge[(i + 1) % nu][j],
+                u_edge[(j + 1) % nv][i],
+                v_edge[i][j],
+            ];
+            cage.push_face_on(vertices, edges);
+        }
+    }
+    cage.rebuild_records();
+    // Orientation.
+    for j in 0..nv.min(sv) {
+        for i in 0..nu.min(su) {
+            let e = u_edge[j][i];
+            cage.set_orientation(vertex(i, j), Some(2 * e), VertexDirection::East);
+        }
+    }
+    if !v.periodic {
+        for i in 0..nu {
+            let e = v_edge[i][sv - 1];
+            cage.set_orientation(vertex(i, nv - 1), Some(2 * e + 1), VertexDirection::South);
+        }
+    }
+    if !u.periodic {
+        for j in 0..nv {
+            let e = u_edge[j][su - 1];
+            cage.set_orientation(vertex(nu - 1, j), Some(2 * e + 1), VertexDirection::West);
+        }
+    }
+    // Clamped borders.
+    if !v.periodic {
+        for j in [0, nv - 1] {
+            for &e in &u_edge[j] {
+                cage.set_end_condition(e, Some(0.0));
+            }
+        }
+    }
+    if !u.periodic {
+        for i in [0, nu - 1] {
+            for &e in &v_edge[i] {
+                cage.set_end_condition(e, Some(0.0));
+            }
+        }
+    }
+    cage
+}
+
+/// The plane cage (§5.3): the converter grid of an `nx × ny` clamped
+/// surface over `[0, xSize] × [0, ySize]`: control fractions from
+/// [`clamped_fractions`], one vertex per knot, knot interval `1/n` along
+/// each direction.
+fn build_plane_cage(input: &PlaneInput) -> Cage {
+    let (nx, ny) = (input.x_face_count as usize, input.y_face_count as usize);
+    debug_assert!(nx >= 1 && ny >= 1, "validated before the build");
+    let fu = clamped_fractions(nx);
+    let fv = clamped_fractions(ny);
+    let control = |c: usize, r: usize| {
+        Point3::new(
+            fu[c] * (input.x_size - 0.0) + 0.0,
+            fv[r] * (input.y_size - 0.0) + 0.0,
+            0.0,
+        )
+    };
+    build_grid_cage(
+        &GridAxis {
+            spans: nx,
+            periodic: false,
+        },
+        &GridAxis {
+            spans: ny,
+            periodic: false,
+        },
+        &control,
+        (1.0 / nx as f64, 1.0 / ny as f64),
     )
 }
 
-/// The number of steps around the axis of a revolved shape: the count times
-/// `symmetricFaceCount` under circular symmetry.
+/// The quadball cage (§5.3): the box cage of the centred cube of half-edge
+/// `r/√3` with `c` faces per side, each vertex then moved onto the sphere of
+/// radius `r`: on each cube face, with corners A, B, C, D on the sphere,
+/// the vertex at grid step (s, t) goes to
+/// `slerp(slerp(A, B, s/c), slerp(D, C, s/c), t/c)`.
+fn build_quadball_cage(input: &QuadballInput) -> Cage {
+    let c = input.face_count as usize;
+    let a = input.radius / 3.0f64.sqrt();
+    let mut cage = build_box_cage([c, c, c], Point3::new(-a, -a, -a), Point3::new(a, a, a));
+    let corner = |x: f64, y: f64, z: f64| Vector3::new(x * a, y * a, z * a);
+    // Faces in processing order: the side, its corners A, B, C, D, and how
+    // the lattice indices give (s, t).
+    type Side = (fn(usize, usize, usize, usize) -> Option<(usize, usize)>, [Vector3; 4]);
+    let sides: [Side; 6] = [
+        (|i, j, k, _| (k == 0).then_some((i, j)), [corner(-1.0, -1.0, -1.0), corner(1.0, -1.0, -1.0), corner(1.0, 1.0, -1.0), corner(-1.0, 1.0, -1.0)]),
+        (|i, j, k, _| (j == 0).then_some((i, k)), [corner(-1.0, -1.0, -1.0), corner(1.0, -1.0, -1.0), corner(1.0, -1.0, 1.0), corner(-1.0, -1.0, 1.0)]),
+        (|i, j, k, c| (i == c).then_some((j, k)), [corner(1.0, -1.0, -1.0), corner(1.0, 1.0, -1.0), corner(1.0, 1.0, 1.0), corner(1.0, -1.0, 1.0)]),
+        (|i, j, k, c| (j == c).then_some((c - i, k)), [corner(1.0, 1.0, -1.0), corner(-1.0, 1.0, -1.0), corner(-1.0, 1.0, 1.0), corner(1.0, 1.0, 1.0)]),
+        (|i, j, k, c| (i == 0).then_some((c - j, k)), [corner(-1.0, 1.0, -1.0), corner(-1.0, -1.0, -1.0), corner(-1.0, -1.0, 1.0), corner(-1.0, 1.0, 1.0)]),
+        (|i, j, k, c| (k == c).then_some((i, j)), [corner(-1.0, -1.0, 1.0), corner(1.0, -1.0, 1.0), corner(1.0, 1.0, 1.0), corner(-1.0, 1.0, 1.0)]),
+    ];
+    let index = |x: f64| (((x + a) / (2.0 * a)) * c as f64).round() as usize;
+    let moves: Vec<(u32, Point3)> = cage
+        .vertices()
+        .map(|v| {
+            let p = v.position();
+            let (i, j, k) = (index(p.x), index(p.y), index(p.z));
+            let (s, t, abcd) = sides
+                .iter()
+                .find_map(|(on, abcd)| on(i, j, k, c).map(|(s, t)| (s, t, abcd)))
+                .expect("a lattice vertex lies on a side");
+            let (fs, ft) = (s as f64 / c as f64, t as f64 / c as f64);
+            let bottom = slerp(abcd[0], abcd[1], fs);
+            let top = slerp(abcd[3], abcd[2], fs);
+            (v.id().index(), slerp(bottom, top, ft).as_point())
+        })
+        .collect();
+    for (v, p) in moves {
+        cage.set_vertex_position(v, p);
+    }
+    cage
+}
+
+/// Spherical interpolation between two vectors of equal length:
+/// `(sin((1−f)Ω)·a + sin(fΩ)·b) / sin Ω`, Ω the angle between them.
+fn slerp(a: Vector3, b: Vector3, f: f64) -> Vector3 {
+    let cos = (a.dot(b) / (a.length() * b.length())).clamp(-1.0, 1.0);
+    let omega = cos.acos();
+    if omega.abs() < 1e-15 {
+        return a;
+    }
+    (a * ((1.0 - f) * omega).sin() + b * (f * omega).sin()) / omega.sin()
+}
+
+/// The number of columns around the axis of a revolved shape: the count
+/// times `symmetricFaceCount` under circular symmetry.
 fn around(count: u32, circular: bool, symmetric: u32) -> usize {
     if circular {
         count as usize * symmetric as usize
@@ -1406,11 +1702,19 @@ fn around(count: u32, circular: bool, symmetric: u32) -> usize {
     }
 }
 
-/// The cylinder cage: an open tube — `n` vertices per ring (`n` is the
-/// radial count, times `symmetricFaceCount` under circular symmetry), one
-/// ring per length step, `n·length` quad side faces and no caps (the TSM cap
-/// type handles the ends). The origin is the centre of the base; the axis is
-/// local +Z and the height extends from z = 0 to z = height.
+/// Revolves a profile point `(x, z)` (x the distance from the axis) to
+/// column `a` of `n`: the distance is scaled by the ring factor and the
+/// point turned counter-clockwise from local +X.
+fn revolve(x: f64, z: f64, a: usize, n: usize, factor: f64) -> Point3 {
+    let theta = (a as f64 / n as f64) * std::f64::consts::TAU;
+    let r = x * factor;
+    Point3::new(r * theta.cos(), r * theta.sin(), z)
+}
+
+/// The cylinder cage (§5.3): an open tube, the converter grid of a periodic
+/// revolve (`radial` columns, counter-clockwise from local +X) by a clamped
+/// line of `length` spans from z = 0 to z = height. Control rings sit at
+/// radius `r · 3/(cos(2π/radial) + 2)`.
 fn build_cylinder_cage(input: &CylinderInput) -> Cage {
     let radial = around(
         input.radial_face_count,
@@ -1419,40 +1723,48 @@ fn build_cylinder_cage(input: &CylinderInput) -> Cage {
     );
     let length = input.length_face_count as usize;
     debug_assert!(radial >= 3 && length >= 1, "validated before the build");
-    let start = start_angle(
-        !input.is_circular_symmetry && input.base.is_x_symmetric,
-        radial,
-    );
-    let mut cage = Cage::new();
-    let rings: Vec<Vec<u32>> = (0..=length)
-        .map(|l| {
-            let z = input.height * step(l, length);
-            (0..radial)
-                .map(|i| {
-                    let theta = turn(start, i, radial);
-                    cage.push_vertex(Point3::new(
-                        input.radius * theta.cos(),
-                        input.radius * theta.sin(),
-                        z,
-                    ))
-                })
-                .collect()
-        })
-        .collect();
-    for l in 0..length {
-        for i in 0..radial {
-            let j = (i + 1) % radial;
-            cage.push_face_loop(&[rings[l][i], rings[l][j], rings[l + 1][j], rings[l + 1][i]]);
-        }
-    }
-    cage
+    let fv = clamped_fractions(length);
+    let factor = ring_factor(radial);
+    let control = |c: usize, r: usize| revolve(input.radius, fv[r] * input.height, c, radial, factor);
+    build_grid_cage(
+        &GridAxis {
+            spans: radial,
+            periodic: true,
+        },
+        &GridAxis {
+            spans: length,
+            periodic: false,
+        },
+        &control,
+        (1.0, 1.0),
+    )
 }
 
-/// The sphere cage: two poles and (latitude−1) rings of `n` vertices (`n` is
-/// the longitude count, times `symmetricFaceCount` under circular symmetry)
-/// — the top and bottom bands are triangles meeting at the poles, the middle
-/// bands are quads; `latitude·n` faces in total. The origin is the centre;
-/// the pole axis is local Z. Winding is outward everywhere.
+/// The control points of a clamped circular arc of `n` spans from angle
+/// `a0` to `a1` and radius `r`, as `(cos, sin)` pairs: the exact ends, the
+/// blended rows next to them, and the scaled interior points
+/// `P_i = r·f·(cos θ_i, sin θ_i)` with `f = 3/(cos((a1−a0)/n) + 2)`.
+fn arc_controls(r: f64, a0: f64, a1: f64, n: usize) -> Vec<(f64, f64)> {
+    let f = 3.0 / (((a1 - a0) / n as f64).cos() + 2.0);
+    let p = |i: usize| {
+        let theta = a0 + (i as f64 / n as f64) * (a1 - a0);
+        (r * f * theta.cos(), r * f * theta.sin())
+    };
+    let mut out = vec![(r * a0.cos(), r * a0.sin())];
+    let (p0, p1) = (p(0), p(1));
+    out.push((p0.0 * TWO_THIRDS + p1.0 * ONE_THIRD, p0.1 * TWO_THIRDS + p1.1 * ONE_THIRD));
+    out.extend((1..n).map(p));
+    let (pn, pm) = (p(n), p(n - 1));
+    out.push((pn.0 * TWO_THIRDS + pm.0 * ONE_THIRD, pn.1 * TWO_THIRDS + pm.1 * ONE_THIRD));
+    out.push((r * a1.cos(), r * a1.sin()));
+    out
+}
+
+/// The sphere cage (§5.3): the converter grid of a periodic revolve
+/// (`longitude` columns) of a clamped half-circle profile (`latitude`
+/// spans) from the −Z pole to the +Z pole. Each pole is a ring of
+/// coincident vertices joined by zero-length border edges; there are no
+/// triangles.
 fn build_sphere_cage(input: &SphereInput) -> Cage {
     let lon = around(
         input.longitude_face_count,
@@ -1461,52 +1773,32 @@ fn build_sphere_cage(input: &SphereInput) -> Cage {
     );
     let lat = input.latitude_face_count as usize;
     debug_assert!(lon >= 3 && lat >= 2, "validated before the build");
-    let start = start_angle(
-        !input.is_circular_symmetry && input.base.is_x_symmetric,
-        lon,
-    );
-    let mut cage = Cage::new();
-    let rings: Vec<Vec<u32>> = (1..lat)
-        .map(|r| {
-            let phi = std::f64::consts::PI * step(r, lat);
-            let ring_radius = input.radius * phi.sin();
-            let z = input.radius * phi.cos();
-            (0..lon)
-                .map(|i| {
-                    let theta = turn(start, i, lon);
-                    cage.push_vertex(Point3::new(
-                        ring_radius * theta.cos(),
-                        ring_radius * theta.sin(),
-                        z,
-                    ))
-                })
-                .collect()
-        })
-        .collect();
-    let north = cage.push_vertex(Point3::new(0.0, 0.0, input.radius));
-    let south = cage.push_vertex(Point3::new(0.0, 0.0, -input.radius));
-    for i in 0..lon {
-        cage.push_face_loop(&[north, rings[0][i], rings[0][(i + 1) % lon]]);
-    }
-    for b in 0..lat - 2 {
-        for i in 0..lon {
-            let j = (i + 1) % lon;
-            cage.push_face_loop(&[rings[b][i], rings[b + 1][i], rings[b + 1][j], rings[b][j]]);
-        }
-    }
-    let last = lat - 2;
-    for i in 0..lon {
-        cage.push_face_loop(&[rings[last][(i + 1) % lon], rings[last][i], south]);
-    }
-    cage
+    let profile = arc_controls(input.radius, 0.0, std::f64::consts::PI, lat);
+    let factor = ring_factor(lon);
+    // The profile frame maps (cos θ, sin θ) to (sin θ, 0, −cos θ).
+    let control = |c: usize, r: usize| {
+        let (px, py) = profile[r];
+        revolve(py, -px, c, lon, factor)
+    };
+    build_grid_cage(
+        &GridAxis {
+            spans: lon,
+            periodic: true,
+        },
+        &GridAxis {
+            spans: lat,
+            periodic: false,
+        },
+        &control,
+        (1.0, 1.0),
+    )
 }
 
-/// The torus cage: a closed wrapped grid — `n·minor` vertices and faces (`n`
-/// is the major count, times `symmetricFaceCount` under circular symmetry),
-/// wrapped in both directions (genus 1). The origin is the centre; the axis
-/// is local +Z; the ring centre circle of radius `majorRadius` lies in the
-/// local X-Y plane and the tube radius is `minorRadius`. A `minorRadius ≥
-/// majorRadius` is **not** refused anywhere (§5.1): the cage self-intersects.
+/// The torus cage (§5.3): the converter grid of a periodic revolve
+/// (`major` columns) of a periodic circle profile (`minor` spans) starting
+/// on the outer equator and turning toward +Z. Profile points sit at
+/// `(R + f·r·cos φ, f·r·sin φ)` with `f = 3/(cos(2π/minor) + 2)`; a
+/// `minorRadius ≥ majorRadius` is not refused (the cage self-intersects).
 fn build_torus_cage(input: &TorusInput) -> Cage {
     let major = around(
         input.major_face_count,
@@ -1515,35 +1807,68 @@ fn build_torus_cage(input: &TorusInput) -> Cage {
     );
     let minor = input.minor_face_count as usize;
     debug_assert!(major >= 3 && minor >= 3, "validated before the build");
-    let start = start_angle(
-        !input.is_circular_symmetry && input.base.is_x_symmetric,
-        major,
-    );
-    let mut cage = Cage::new();
-    let grid: Vec<Vec<u32>> = (0..major)
-        .map(|i| {
-            let theta = turn(start, i, major);
-            (0..minor)
-                .map(|j| {
-                    let phi = turn(0.0, j, minor);
-                    let ring_radius = input.major_radius + input.minor_radius * phi.cos();
-                    cage.push_vertex(Point3::new(
-                        ring_radius * theta.cos(),
-                        ring_radius * theta.sin(),
-                        input.minor_radius * phi.sin(),
-                    ))
-                })
-                .collect()
-        })
-        .collect();
-    for i in 0..major {
-        let i2 = (i + 1) % major;
-        for j in 0..minor {
-            let j2 = (j + 1) % minor;
-            cage.push_face_loop(&[grid[i][j], grid[i2][j], grid[i2][j2], grid[i][j2]]);
+    let f = ring_factor(minor);
+    let g = ring_factor(major);
+    let control = |c: usize, r: usize| {
+        let phi = (r as f64 / minor as f64) * std::f64::consts::TAU;
+        revolve(
+            input.major_radius + f * input.minor_radius * phi.cos(),
+            f * input.minor_radius * phi.sin(),
+            c,
+            major,
+            g,
+        )
+    };
+    build_grid_cage(
+        &GridAxis {
+            spans: major,
+            periodic: true,
+        },
+        &GridAxis {
+            spans: minor,
+            periodic: true,
+        },
+        &control,
+        (1.0, 1.0),
+    )
+}
+
+/// The radial symmetry record of a revolved grid of `columns` columns in
+/// `segments` segments: the local frame, sweep 1, and the forward partner
+/// of every face, edge and vertex one segment further, except in the last
+/// segment.
+fn radial_record(cage: &Cage, columns: usize, segments: usize, v_spans: usize, v_vertices: usize) -> Radial {
+    let step = columns / segments;
+    let mut radial = Radial {
+        plane: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        segments: segments as i32,
+        sweep: 1.0,
+        isolate: Vec::new(),
+        faces: BTreeMap::new(),
+        edges: BTreeMap::new(),
+        vertices: BTreeMap::new(),
+    };
+    for c in 0..columns - step {
+        for j in 0..v_vertices {
+            radial
+                .vertices
+                .insert((j * columns + c) as u32, (j * columns + c + step) as u32);
+            radial
+                .edges
+                .insert((j * columns + c) as u32, (j * columns + c + step) as u32);
+        }
+        for j in 0..v_spans {
+            radial
+                .faces
+                .insert((j * columns + c) as u32, (j * columns + c + step) as u32);
+            let u = v_vertices * columns;
+            radial
+                .edges
+                .insert((u + c * v_spans + j) as u32, (u + (c + step) * v_spans + j) as u32);
         }
     }
-    cage
+    debug_assert!(radial.edges.keys().all(|&e| cage.raw_edge(e).is_some()));
+    radial
 }
 
 /// Builds the cage of a primitive and its symmetry relation in the **local
@@ -1559,11 +1884,13 @@ fn build_cage(input: &ShapeInput) -> (Cage, Symmetry) {
     };
     match input {
         ShapeInput::Box(input) => {
-            let size = Vector3::new(input.x_size, input.y_size, input.z_size);
+            let size = Point3::new(input.x_size, input.y_size, input.z_size);
             let cage = build_box_cage(
-                input.x_face_count as usize,
-                input.y_face_count as usize,
-                input.z_face_count as usize,
+                [
+                    input.x_face_count as usize,
+                    input.y_face_count as usize,
+                    input.z_face_count as usize,
+                ],
                 Point3::ORIGIN,
                 size,
             );
@@ -1580,9 +1907,13 @@ fn build_cage(input: &ShapeInput) -> (Cage, Symmetry) {
             )
         }
         ShapeInput::Cylinder(input) => {
-            let cage = build_cylinder_cage(input);
+            let mut cage = build_cylinder_cage(input);
             let symmetry = if input.is_circular_symmetry {
-                circular_relation(input.symmetric_face_count as usize)
+                let columns = cage.vertex_count() / (input.length_face_count as usize + 1);
+                let segments = input.radial_face_count as usize;
+                let length = input.length_face_count as usize;
+                cage.set_radial(Some(radial_record(&cage, columns, segments, length, length + 1)));
+                circular_relation(segments)
             } else {
                 mirror_relation(
                     flags(&input.base),
@@ -1592,9 +1923,13 @@ fn build_cage(input: &ShapeInput) -> (Cage, Symmetry) {
             (cage, symmetry)
         }
         ShapeInput::Sphere(input) => {
-            let cage = build_sphere_cage(input);
+            let mut cage = build_sphere_cage(input);
             let symmetry = if input.is_circular_symmetry {
-                circular_relation(input.symmetric_face_count as usize)
+                let lat = input.latitude_face_count as usize;
+                let columns = cage.vertex_count() / (lat + 1);
+                let segments = input.longitude_face_count as usize;
+                cage.set_radial(Some(radial_record(&cage, columns, segments, lat, lat + 1)));
+                circular_relation(segments)
             } else {
                 mirror_relation(flags(&input.base), Point3::ORIGIN)
             };
@@ -1605,9 +1940,13 @@ fn build_cage(input: &ShapeInput) -> (Cage, Symmetry) {
             mirror_relation(flags(&input.base), Point3::ORIGIN),
         ),
         ShapeInput::Torus(input) => {
-            let cage = build_torus_cage(input);
+            let mut cage = build_torus_cage(input);
             let symmetry = if input.is_circular_symmetry {
-                circular_relation(input.symmetric_face_count as usize)
+                let minor = input.minor_face_count as usize;
+                let columns = cage.vertex_count() / minor;
+                let segments = input.major_face_count as usize;
+                cage.set_radial(Some(radial_record(&cage, columns, segments, minor, minor)));
+                circular_relation(segments)
             } else {
                 mirror_relation(flags(&input.base), Point3::ORIGIN)
             };
@@ -1615,7 +1954,6 @@ fn build_cage(input: &ShapeInput) -> (Cage, Symmetry) {
         }
     }
 }
-
 // ---------------------------------------------------------------------------
 // §5.1 the TSplineBodies collection
 // ---------------------------------------------------------------------------

@@ -1149,34 +1149,14 @@ impl Cage {
         index
     }
 
-    /// Renumbers the records of a freshly built cage: a builder that numbers
-    /// its tables itself passes the number of every live entity, by slot.
-    /// Links are given per edge. Every pool is rebuilt from the result.
-    pub(crate) fn renumber(
-        &mut self,
-        faces: &[u32],
-        edges: &[(u32, [u32; 2])],
-        vertices: &[u32],
-        grips: &[u32],
-    ) {
-        for (face, &record) in self.faces.iter_mut().flatten().zip(faces) {
-            face.record = record;
-        }
-        for (edge, &(record, links)) in self.edges.iter_mut().flatten().zip(edges) {
-            edge.record = record;
-            edge.links = links;
-        }
-        for (vertex, &record) in self.vertices.iter_mut().flatten().zip(vertices) {
-            vertex.record = record;
-        }
-        for (grip, &record) in self.grips.iter_mut().flatten().zip(grips) {
-            grip.record = record;
-        }
-        self.rebuild_records();
+    /// Gives an edge of a freshly built cage its link numbers; the builder
+    /// calls [`Self::rebuild_records`] once every edge has them.
+    pub(crate) fn set_links(&mut self, edge: u32, links: [u32; 2]) {
+        self.edge_mut(edge).links = links;
     }
 
     /// Rebuilds the record pools from the records the live entities carry.
-    fn rebuild_records(&mut self) {
+    pub(crate) fn rebuild_records(&mut self) {
         let mut records = Records::default();
         for f in self.faces.iter().flatten() {
             records.faces.claim(f.record);
