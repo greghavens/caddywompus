@@ -910,7 +910,12 @@ impl Sketch {
             end_arg,
             ForeignStyle::NotOnSketch,
         )?;
-        let tol = Tolerance::GLOBAL;
+        // The point and direction checks use the modelling kernel's resolution (1e-6 cm,
+        // 1e-10 for directions); the zero-normal check the global vector tolerance.
+        let tol = Tolerance::new(
+            cw_math::tolerance::application_point_tolerance(),
+            cw_math::tolerance::application_vector_angle_tolerance(),
+        );
         // Pairwise coincident points and codirectional start/end rays from the centre both
         // fail with the same arc_points error. The codirectional test is
         // parallel-and-same-direction.
@@ -925,11 +930,10 @@ impl Sketch {
         if to_start.is_parallel_to_with(to_end, tol) && to_start.dot(to_end) > 0.0 {
             return Err(SketchError::InvalidGeometry("arc_points"));
         }
-        // A supplied zero-length normal (Fusion's zero-length threshold for this check is
-        // not known — modelled with the global tolerance). The normal is normalised before
-        // any angle is computed, so its magnitude cannot change the arc.
+        // A supplied zero-length normal, under the global vector tolerance. The normal is
+        // normalised before any angle is computed, so its magnitude cannot change the arc.
         let normal = normal.unwrap_or(Vector3::Z);
-        if normal.is_zero_length_with(tol) {
+        if normal.is_zero_length_with(Tolerance::GLOBAL) {
             return Err(SketchError::InvalidGeometry("arc_normal_zero"));
         }
         let normal = normal.normalized();
@@ -944,7 +948,8 @@ impl Sketch {
         }
         let radius = start.distance_to(center);
         // endPoint on the circle? Within the global equal-point tolerance.
-        let end_on_circle = (end.distance_to(center) - radius).abs() <= tol.equal_point;
+        let end_on_circle =
+            (end.distance_to(center) - radius).abs() <= Tolerance::GLOBAL.equal_point;
         let (end_position, end_shared) = if end_on_circle {
             (end, end_shared)
         } else {
@@ -3816,6 +3821,28 @@ mod tests {
                 .unwrap_err();
             assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
         }
+    }
+
+    #[test]
+    fn centre_start_end_points_within_the_kernel_resolution_coincide() {
+        let mut s = sketch();
+        let err = s
+            .add_arc_by_center_start_end(
+                Some(raw(0.0, 0.0)),
+                Some(raw(1.0, 0.0)),
+                Some(raw(1.0, 5e-7)),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidGeometry("arc_points"));
+        // Points clear of each other build the arc.
+        s.add_arc_by_center_start_end(
+            Some(raw(0.0, 0.0)),
+            Some(raw(1.0, 0.0)),
+            Some(raw(0.0, 1.0)),
+            None,
+        )
+        .expect("arc");
     }
 
     #[test]
