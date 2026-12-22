@@ -1,8 +1,9 @@
 //! `cw-solver`: the variational constraint solver layer (VCS) as reconstructed from the
 //! solver library's verified export table and the sketch/assembly bridge call shapes.
 //!
-//! The crate models the documented API surface — `VCSSystem`, `VCSRigidBody`,
-//! `VCSRigidBodyState`, `VCSConHandle`, `VCSMathTol`, the 2D constraint creators and the
+//! The crate models the documented API surface — the system, body, body-state,
+//! constraint-handle and math-tolerance types (native type spellings: private registry
+//! §11), the 2D constraint creators and the
 //! bridge protocol (solve status triples, abort behaviour, null-system guards) — with a
 //! Newton-iteration solver over the sketch DOF system. VCS internals (convergence details
 //! and status/preference enums) are registered in `UNCERTAIN.md` with ignored pin tests.

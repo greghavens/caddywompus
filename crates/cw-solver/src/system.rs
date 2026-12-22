@@ -48,8 +48,9 @@ impl std::fmt::Display for VcssError {
 
 impl std::error::Error for VcssError {}
 
-/// `VCSConHandle` (`status`, `changeValue`, `changeSense`, `setActive`, `bias1`/`bias2`,
-/// `geom1`/`geom2`). The handle id indexes the constraint in the system.
+/// The constraint handle: status, change value/sense, active flag, bias pair and the
+/// constraint's body pair (native member spellings: private registry §11). The handle id
+/// indexes the constraint in the system.
 #[derive(Clone, Debug)]
 pub struct ConHandle {
     pub id: usize,
@@ -665,9 +666,10 @@ impl VcssSystem {
     /// replay read order. The begin journal record writes all six; the internal effect of
     /// the handle/body lists beyond the disturbance band is unverified (U-SOL-4).
     ///
-    /// P-F9 field mapping (reference `replay_VCSSystem_minMovementSolve`): the third
+    /// P-F9 field mapping (reference min-movement replay entry, native function name:
+    /// private registry §11): the third
     /// field is the replay's "additional option" slot — the option argument of the
-    /// +0x890 slot call. The crate models that slot as disturbed constraint handles;
+    /// min-movement virtual slot call. The crate models that slot as disturbed constraint handles;
     /// the verified assembly-side path passes the option as 0, and the slot call
     /// additionally inserts a reserved zero between the redundancy and tolerance
     /// arguments (an ABI constant, not a replay input, so the record omits it). What
@@ -749,7 +751,7 @@ impl VcssSystem {
         // P-F9: the argument order is the reference's replay read order — handle
         // collection, excluded-body collection, the additional-option slot (modelled as
         // disturbed constraint handles), redundancy check, disturbance tolerance, restore
-        // flag. The slot +0x890 call additionally inserts a reserved zero between the
+        // flag. The slot call additionally inserts a reserved zero between the
         // redundancy and tolerance arguments; that zero is an ABI constant of the slot
         // call, not a replay input, so the record does not carry it.
         let mut args: Vec<JournalArg> =
@@ -761,7 +763,7 @@ impl VcssSystem {
         args.push(JournalArg::Number(disturbance_tolerance));
         args.push(JournalArg::Flag(restore));
         let rendered = format!(
-            "{entry}(newConH={}, excludedBodies={}, disturbedConH={}, checkRedundancy={check_redundancy}, disturbTol={disturbance_tolerance}, needRestore={restore})",
+            "{entry}(new_constraint={}, excluded_bodies={}, disturbed_constraint={}, check_redundancy={check_redundancy}, disturbance_tolerance={disturbance_tolerance}, restore={restore})",
             fmt_id_list(new_cons),
             fmt_id_list(excluded_bodies),
             fmt_id_list(disturbed_cons),

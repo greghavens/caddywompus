@@ -1,5 +1,5 @@
-//! `VCSRigidBody` / `VCSRigidBodyState`: the DOF-carrying body of the constraint system
-//! (member list verified against the export table).
+//! The DOF-carrying body of the constraint system and its state (native type
+//! spellings: private registry §11; member list verified against the export table).
 
 /// Degrees-of-freedom mode of a body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

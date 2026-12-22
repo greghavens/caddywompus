@@ -15,7 +15,8 @@ use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, Vc
 
 /// The sketch solve status triple: `(started, entered, offset)`.
 ///
-/// Verified transition sequences (status bits 0x4/0x8/0x10):
+/// Verified transition sequences (one status bit per triple position; native
+/// bit values: private registry §11):
 ///
 /// - single-constraint `solve`: `(1,0,0)` on entry; the offset branch sets `(1,0,1)` and,
 ///   when legacy offsets exist, `(1,1,0)` before the main solve; a failed main solve passes
@@ -209,7 +210,7 @@ impl SketchConstraintSolver {
     /// the sketch graph (modelled here as: derived constraint statuses reset); the epilogue
     /// then always resets `(0,0,0)` and returns the outcome. The transaction rollback of the
     /// moved poses lives at the document layer — the abort site invokes the document
-    /// transaction manager (`TransactionMgr::abort`) — not inside the solver library, and
+    /// transaction manager's abort — not inside the solver library, and
     /// the multi-constraint entry has no abort site and reports failure through its status
     /// object (UNCERTAIN U-SOL-1).
     pub fn solve(&mut self) -> bool {

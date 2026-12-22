@@ -17,16 +17,18 @@ table stops at U-SOL-4. U-TOL and U-CRT are crate-local registries.
 
 **Resolved (2026-12-21) — abort boundary:** both failure branches of the
 one-constraint `solve` overload pass the same abort sequence:
-status re-set `(1,0,0)` (`updateSolveStatus(true,false,false)`), transaction
-aborted with false (`TransactionMgr::abort`, 34854/34885), sketch graph
-cleared (`clearSketchGraph`, 34860/34890), and the epilogue ends `(0,0,0)`.
-Pose rollback lives at the sketch-document layer (`TransactionMgr::abort`);
+status re-set `(1,0,0)` (native status-update call), transaction
+aborted with false (transaction-manager abort), sketch graph
+cleared (native call names and source lines: registry §11), and the epilogue ends `(0,0,0)`.
+Pose rollback lives at the sketch-document layer (the document transaction
+manager's abort);
 the crate keeps bodies at the VCS layer, so "bodies stay in place, derived
 statuses reset" is the VCS-level observable the model records.
 **Unresolved — multi-cons set effect:** `solveWithMultiCons` is
 verified to enter `(1,0,0)` → `(1,1,0)` with NO abort site — a failure
-reaches the epilogue unchanged and is reported via `Status::addError` with
-`VCSErrorCodes::vcsSolvingFailed()` (35789–35792). What a non-empty
+reaches the epilogue unchanged and is reported via the status object's
+error-add method with the VCS solving-failed error code (native symbols
+and source lines: registry §11). What a non-empty
 constraint set does to the solved subset at the VCS level is still
 unverified: the reference's iteration of the set is offset discovery, which
 the crate does not model.
@@ -72,7 +74,7 @@ touching the body must cover its DOF count — was the superseded convention). T
 so the modelled weighted iteration is not guaranteed to converge — observed:
 the hub-at-last ordering (weight 0.5) diverges to the iteration cap, hub-first
 orderings converge. The light variant additionally takes the verified replay's
-explicit exclusion set (VCS spells the parameter `exludedCons`): excluded
+explicit exclusion set (native parameter spelling: registry §11): excluded
 handles drop out before the Jacobian is formed. Native parity of the
 rank-wise reading stays open (Unknown above).
 **Pins:** `pin_convergence_report_shape`, `pin_light_status_analysis_is_projected_motion`
@@ -81,23 +83,19 @@ rank-wise reading stays open (Unknown above).
 
 **Resolved (2026-12-21) — transcript record shape:** the VCS replay bodies read
 the transcript's structured records — call name plus the complete argument list.
-Confirmed on the DOF replays (`replay_VCSRigidBody_removeRotationFreedom`, `removeTranslationFreedom`, `restoreDOF`,
+Confirmed on the DOF replays (`removeRotationFreedom`, `removeTranslationFreedom`, `restoreDOF`,
 `setDOFMode`; the records read named arguments — body handle,
-grounded body, constraint handles via +0x5c8) and on the min-movement replays. The record shape (name + arguments) is the crate's
+grounded body, constraint handles via a DOF transcript field; native replay
+function names and the field offset: registry §11) and on the min-movement replays. The record shape (name + arguments) is the crate's
 journaling convention; the wire format / binary serialization of the typed
 records remains unverified (P-F8).
 **Checked 2026-12-21 — status enum (revised on review):** the status
-formatter is a 21-case switch over `enum VCSStatus` (cases 0–7: kNull, kError,
-kFailed, kBadMatrix, kOK, kExternallySolved, kPartiallySolved,
-kFatallyInconsistent; 9–10: kSolved, kSolvedMakingAssumptions; 0xb–0xe:
-kInconsistent, kSolvedWithoutDOFAndRedundancyAnalysis,
-kSolvedWithExternalVerificationFailure, kRedundant; 0x10–0x16: kNotSolved,
-kRotationSolvedOnly, kTranslationSolvedOnly, kRotationRedundantOnly,
-kTranslationRedundantOnly, kSolvedButRotationRedundant,
-kSolvedButTranslationRedundant), with `"UnKnown VCS Status"` as the default
-for values without a case (case 8 is unenumerated). The same type is the return type of the
-constraint-handle status getter (`VCSConHandle::status`) AND the argument
-type of `logPrePositioingSolveStatus` (transcript-manager virtual function
+formatter is a 21-case switch over the status enum (cases 0–7, 9–10,
+0xb–0xe and 0x10–0x16 enumerated; case 8 is unenumerated), with a fixed
+fallback string for values without a case (native case labels and fallback
+string: registry §11). The same type is the return type of the
+constraint-handle status getter AND the argument
+type of the transcript-manager status logger (virtual function
 #18), so the earlier "per-constraint vs system-level" framing was a false
 choice: one shared status enum feeds both the per-constraint getter and the
 transcript logger. The crate's four states are a projection of the 21-state
@@ -107,7 +105,8 @@ pin below remains ignored.
 are verified as separate replay calls (above), but the exact DOF-mode encoding
 behind `setDOFMode` is not captured; the accumulate-removals model is a crate
 convention consistent with separate per-DOF-kind calls.
-**Checked 2026-12-21 — error codes (stands):** `VCSErrorCodes` lives in the
+**Checked 2026-12-21 — error codes (stands):** the native error-code
+container lives in the
 component library (NsComponent10 exports), not the solver library; the crate's
 0–4 code strings are not verified against it.
 **Unknown (stands):** the preference enum behind `setSolvePreference`; the
@@ -132,23 +131,24 @@ classes.
 
 **Checked 2026-12-21 — replay shape (stands; restore mechanism refined on
 review):** both replays are verified —
-`replay_VCSSystem_minMovementSolve` reads the constraint handles,
+the min-movement replay reads the constraint handles,
 excluded bodies, the additional-option slot, the redundancy-check flag, the
 disturbance tolerance and the restore flag (default on), and calls the virtual
-slot at +0x890 with a reserved zero between the redundancy and tolerance
-arguments; `replay_VCSSystem_minMovementSolveForEqualCons` reads the two
+min-movement slot with a reserved zero between the redundancy and tolerance
+arguments; the equal-cons replay reads the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
-flag, the disturbance tolerance and the restore field, and calls the slot at
-+0x8b8 with the RECORDED restore value. Both replays initialise restore to
-true as a default, then overwrite it from the transcript's `needRestore`
-record (+0x638), so the equal variant forwards the recorded flag and does NOT
+flag, the disturbance tolerance and the restore field, and calls its slot
+with the RECORDED restore value (native replay names and slot offsets:
+registry §11). Both replays initialise restore to
+true as a default, then overwrite it from the transcript's restore
+record, so the equal variant forwards the recorded flag and does NOT
 force restore on internally. The read order matches the record shape the
 crate journals. What the slot calls do internally — which constraint set the
-redundancy check covers, what the option slot selects, what the +0x8b8 slot
+redundancy check covers, what the option slot selects, what the equal-cons slot
 does with the restore flag — is not visible from the replay bodies.
 **Unknown:** the exact solve order of joints versus assembly constraints, which
-constraint set the redundancy check covers for `minMovementSolveForEqualCons`,
-what the +0x8b8 slot does internally with the recorded restore flag, the
+constraint set the redundancy check covers for the equal-cons variant,
+what the equal-cons slot does internally with the recorded restore flag, the
 internal effect of the handle/body lists beyond the disturbance band, and what
 the additional-option slot (the third replay field, modelled as the disturbed
 constraint handles) selects.
@@ -156,8 +156,8 @@ constraint handles) selects.
 reference's read order (new constraint handles, excluded bodies, disturbed
 constraint handles, redundancy-check flag, disturbance tolerance, restore
 flag) and the begin journal record writes them. The third field is the
-replay's "additional option" slot — the option argument of the +0x890 slot
-call; the crate models it as disturbed constraint handles. The verified
+replay's "additional option" slot — the option argument of the min-movement
+slot call; the crate models it as disturbed constraint handles. The verified
 assembly-side path passes the option as 0, and the slot call additionally
 inserts a reserved zero between the redundancy and tolerance arguments (an
 ABI constant, not a replay input, so the record omits it); what the option
@@ -172,8 +172,8 @@ replay shape with restore on — that forced restore (and the 0.0002 tolerance
 the assembly-side wrapper passes) is the wrapper's default, NOT a verified
 property of the equal variant: the replay itself takes the restore flag and
 tolerance as inputs (verified: restore defaults to true, then is overwritten
-from the transcript's `needRestore` record and forwarded), and what the
-+0x8b8 slot does with the recorded flag is unverified.
+from the transcript's restore record and forwarded), and what the
+equal-cons slot does with the recorded flag is unverified.
 **Pins:** `pin_min_movement_replay_shape`
 
 ## U-SOL-5 — Offset phase
@@ -181,15 +181,15 @@ from the transcript's `needRestore` record and forwarded), and what the
 **Resolved (2026-12-21), refined on review:** `(1,0,1)` is written on
 DISTINCT paths — the exclusive-gate reading was too strong.
 `solveWithMultiCons` writes `(1,0,1)` directly at TWO sites of its own body:
-35407 (on the branch taken when the collection built while walking the
-entered set is empty and the legacy-offset check at 35398 did NOT fire) and
-35513 (on the branch where that collection is non-empty, immediately before
+the branch taken when the collection built while walking the
+entered set is empty and the legacy-offset check did NOT fire, and
+the branch where that collection is non-empty, immediately before
 the iteration over the entered set that checks offset-constraint types
-0x10000/0x20000). `solveWithOffsets` enters offset processing through EITHER
-the legacy-offset check (`hasLegacyOffsets`, 36227/36422) OR a populated
-offset-association collection (36422), and only then binds the offset solver
-(`OffsetAssociation::offsetConstraint`, 36769) and sets the triple via
-`updateSolveStatus(true,false,true)` (36717). The crate has no offsets and no
+(the type masks and source lines: registry §11). `solveWithOffsets` enters offset processing through EITHER
+the legacy-offset check OR a populated
+offset-association collection, and only then binds the offset solver
+(native binding call) and sets the triple via
+the status-update call (source lines: registry §11). The crate has no offsets and no
 offset solver, so no modelled path can produce `(1,0,1)`; the active
 regression keeps the crate-level claim honest, and a future offset
 implementation must model both entry families.
@@ -212,10 +212,10 @@ version setter, so the host-settable round trip stays a crate convention.
 
 **Resolved (2026-12-21):** the literal initials of the thread-local tolerances are read
 off the library's TLS template block (the TLS directory's
-`StartAddressOfRawData`): the linear slot (+0x08) starts at `1e-5`, the angular slot
-(+0x10) at `1e-4`. The `linTol` / `angTol` getters read those
+`StartAddressOfRawData`): the linear slot starts at `1e-5`, the angular slot
+at `1e-4` (slot offsets: registry §11). The `linTol` / `angTol` getters read those
 two slots; `setTol` writes angle first, linear second — confirmed by the
-`replay_VCSSystem_setTol` transcript field order (reads `angTol` then
+set-tolerance replay transcript field order (reads `angTol` then
 `linTol`). The `VCSMathTol` constructor reads the two getters at
 construction time, angle first, linear second. The template's only internal writer
 path is that transcript replay — no load-time code overwrites the template.

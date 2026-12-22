@@ -1,4 +1,4 @@
-//! The 2D constraint set (`VCSSystem::create2d*`): each constraint is one or more
+//! The 2D constraint set (`create2d*`): each constraint is one or more
 //! residual equations over the system variables, with the residual evaluated from the current
 //! body poses. The Jacobian rows are differentiated numerically by the system (central
 //! differences), which keeps the equation set exact and the code small; Newton convergence is
@@ -14,7 +14,8 @@
 use crate::rigid::RigidBody;
 use crate::system::VcssError;
 
-/// Which bodies a constraint touches (the `geom1`/`geom2` of a `VCSConHandle`).
+/// Which bodies a constraint touches (the constraint handle's body pair; native
+/// member spellings: private registry §11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GeomPair {
     pub geom1: Option<usize>,

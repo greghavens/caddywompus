@@ -98,7 +98,7 @@ fn two_body_solver_with_handle(value: f64) -> (SketchConstraintSolver, cw_solver
 /// abort boundary — phase re-set (1,0,0), transaction aborted with false,
 /// sketch graph cleared (both failure branches) — and then the
 /// epilogue; the final observable phase is CLEAN. Pose rollback lives at the
-/// sketch-document layer (TransactionMgr::abort); the model keeps the bodies
+/// sketch-document layer (the document transaction manager's abort); the model keeps the bodies
 /// at the VCS layer (no pose rollback) and resets the derived constraint
 /// statuses.
 #[test]
@@ -121,8 +121,9 @@ fn pin_abort_resets_phase_and_keeps_system() {
 /// U-SOL-1: the multi-cons entry takes a verified constraint set (a vector of
 /// constraint pointers plus a status object in the reference). Verified
 /// transitions: `(1,0,0)` → `(1,1,0)` → `(0,0,0)`, no abort site;
-/// failure is reported via `Status::addError` + `vcsSolvingFailed`
-/// (35789–35792). Modelled: a valid
+/// failure is reported via the status object's error-add method with the
+/// VCS solving-failed error code (native symbols and source lines: registry
+/// §11). Modelled: a valid
 /// set produces the same outcome as the empty set — the VCS-level subset effect
 /// is unverified, the reference's iteration of the set is offset discovery, which
 /// the crate does not model — and an unknown handle fails the entry closed before
@@ -226,9 +227,9 @@ fn pin_light_status_analysis_is_projected_motion() {
 /// U-SOL-3: the constraint status enum carries the four observable states; a
 /// fresh constraint is Unsolved, and a successful solve marks every satisfied
 /// constraint Met. Checked 2026-12-21 (revised on review): the native status
-/// formatter is a 21-case switch over the same `enum VCSStatus` that the
+/// formatter is a 21-case switch over the same status enum that the
 /// constraint-handle status getter returns and that
-/// `logPrePositioingSolveStatus` accepts — one shared enum, not two
+/// the transcript-manager status logger accepts — one shared enum, not two
 /// candidates — so the crate's four states are a projection of the 21-state
 /// native enum; the full enum stays unverified against crate behaviour.
 #[test]
@@ -343,9 +344,10 @@ fn pin_error_code_mapping() {
 /// restores the pre-solve poses on failure, and the equal-constraint variant
 /// delegates with restore on. Checked 2026-12-21 (refined on review): the
 /// replay shapes are verified — the first replay reads its six inputs and
-/// calls the +0x890 slot with a reserved zero; the equal-cons replay
+/// calls the min-movement slot with a reserved zero; the equal-cons replay
 /// initialises restore to true, then forwards the transcript's recorded
-/// `needRestore` value to +0x8b8 (it does not force restore on internally);
+/// restore value to its slot (it does not force restore on internally;
+/// native slot offsets: registry §11);
 /// the internal semantics of the slot calls stay unverified.
 #[test]
 #[ignore = "U-SOL-4: assembly min-movement rule unverified"]
@@ -361,10 +363,11 @@ fn pin_min_movement_replay_shape() {
 
 /// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
 /// written on DISTINCT paths — `solveWithMultiCons` has two direct writes
-/// (35407/35513, the second immediately before the offset-constraint-type
+/// (the second immediately before the offset-constraint-type
 /// iteration), and `solveWithOffsets` enters offset processing through the
-/// legacy-offset check (36227/36422) OR a populated offset-association
-/// collection (36422) before binding (36769) and setting the triple (36717).
+/// legacy-offset check OR a populated offset-association
+/// collection before binding and setting the triple (source lines: registry
+/// §11).
 /// This crate models no offsets, so every modelled solve path ends at CLEAN,
 /// success or failure, and records its local transition sequence separately;
 /// the regression below keeps that crate-level claim honest.

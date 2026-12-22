@@ -108,8 +108,8 @@ fn f5_single_cons_failure_passes_abort_boundary_then_epilogue() {
     assert_eq!(s.failed_constraints().len(), 1);
     assert_eq!(s.system().handle(hid).unwrap().status, ConStatus::Unsolved);
     // Bodies and constraints stay in place: the pose rollback lives at the
-    // document layer (TransactionMgr::abort, U-SOL-1), and this crate keeps
-    // bodies at the VCS layer.
+    // document layer (the document transaction manager's abort, U-SOL-1), and this
+    // crate keeps bodies at the VCS layer.
     assert!(s.system().body(0).is_some());
     assert!(s.system().body(1).is_some());
 }
@@ -391,12 +391,12 @@ fn f9_min_movement_begin_record_carries_the_six_inputs() {
     assert_eq!(t.len(), 1);
     assert!(t[0].starts_with("minMovementSolve("), "{}", t[0]);
     for key in [
-        "newConH=0",
-        "excludedBodies=1",
-        "checkRedundancy=true",
-        "disturbedConH=none",
-        "disturbTol=0.0002",
-        "needRestore=false",
+        "new_constraint=0",
+        "excluded_bodies=1",
+        "check_redundancy=true",
+        "disturbed_constraint=none",
+        "disturbance_tolerance=0.0002",
+        "restore=false",
     ] {
         assert!(t[0].contains(key), "missing {key} in {}", t[0]);
     }
@@ -426,12 +426,12 @@ fn f9_bridge_forwards_the_equal_variant_with_the_six_inputs() {
         t[0]
     );
     for key in [
-        "newConH=0",
-        "excludedBodies=1",
-        "checkRedundancy=true",
-        "disturbedConH=0",
-        "disturbTol=0.0002",
-        "needRestore=false",
+        "new_constraint=0",
+        "excluded_bodies=1",
+        "check_redundancy=true",
+        "disturbed_constraint=0",
+        "disturbance_tolerance=0.0002",
+        "restore=false",
     ] {
         assert!(t[0].contains(key), "missing {key} in {}", t[0]);
     }
