@@ -35,7 +35,7 @@ pub struct Computed {
     /// The area of every face of the settled shape (cm²).
     pub face_areas: Vec<(FaceId, f64)>,
     /// The settled topology the face ids belong to; `None` when the shape is analytic
-    /// only (a circular profile or a thin extrude — both are capture items).
+    /// only (a circular profile or a thin extrude).
     pub topology: Option<Topology>,
 }
 
