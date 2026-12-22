@@ -297,6 +297,9 @@ pub struct SketchCurve {
     /// set the sketch-level major axis and radius are the kernel's minor ones; see
     /// [`SketchCurve::ellipse_major_axis`].
     pub(crate) ellipse_axes_swapped: bool,
+    /// A control-point spline whose control frame (its control vertices joined by lines) is
+    /// shown; hidden by default.
+    pub(crate) is_frame_displayed: bool,
     pub(crate) is_visible: bool,
     pub(crate) is_projected: bool,
     /// The sketch points this curve uses as defining points (§2.3 point sharing: a
@@ -324,6 +327,7 @@ impl SketchCurve {
             is_construction: false,
             is_centerline: false,
             ellipse_axes_swapped: false,
+            is_frame_displayed: false,
             is_visible: true,
             is_projected: false,
             point_refs,
@@ -472,6 +476,12 @@ impl SketchCurve {
     #[must_use]
     pub fn is_fixed(&self) -> bool {
         self.is_fixed
+    }
+
+    /// True for a control-point spline whose control frame is shown.
+    #[must_use]
+    pub fn is_control_frame_displayed(&self) -> bool {
+        self.is_frame_displayed
     }
 
     #[must_use]
@@ -987,6 +997,7 @@ mod tests {
             is_construction: false,
             is_centerline: false,
             ellipse_axes_swapped: false,
+            is_frame_displayed: false,
             is_visible: true,
             is_projected: false,
             point_refs: Vec::new(),
@@ -1070,6 +1081,7 @@ mod tests {
             is_construction: false,
             is_centerline: false,
             ellipse_axes_swapped: false,
+            is_frame_displayed: false,
             is_visible: true,
             is_projected: false,
             point_refs: Vec::new(),

@@ -1199,7 +1199,40 @@ impl Sketch {
             m.point_refs = plan.refs.iter().map(|&i| created[i]).collect();
             let id = self.alloc();
             m.id = id;
+            m.is_frame_displayed = c.is_frame_displayed;
+            let frame = match &m.curve {
+                CurveGeometry::ControlPointSpline { control_points, .. }
+                    if m.is_frame_displayed && control_points.len() >= 2 =>
+                {
+                    Some((control_points.clone(), created[0], created[1]))
+                }
+                _ => None,
+            };
             self.entities.push(SketchEntity::Curve(m));
+            // A displayed control frame is rebuilt: a new point at each interior control
+            // vertex, each followed by the frame line ending at it, then the last frame line
+            // to the spline's end.
+            if let Some((vertices, start, end)) = frame {
+                let mut previous = (start, vertices[0]);
+                let last = vertices.len() - 1;
+                for (i, v) in vertices.iter().enumerate().skip(1) {
+                    let point = if i == last {
+                        end
+                    } else {
+                        self.add_raw_point(*v)
+                    };
+                    let line = self.push_curve(
+                        CurveKind::Line,
+                        CurveGeometry::Line(SketchLine::new(previous.1, *v)),
+                        vec![previous.0, point],
+                    );
+                    if let Some(SketchEntity::Curve(l)) = self.entities.last_mut() {
+                        debug_assert_eq!(l.id, line);
+                        l.is_construction = true;
+                    }
+                    previous = (point, *v);
+                }
+            }
             if c.kind != CurveKind::Line && !pairs.iter().any(|(k, _)| *k == c.id) {
                 pairs.push((c.id, id));
             }
@@ -1384,6 +1417,22 @@ impl Sketch {
                 .expect("a copied dimension dimensions new entities only");
         }
         Ok(out)
+    }
+
+    /// Shows or hides the control frame of the control-point spline `id`. Any other id
+    /// fails with code 3 (`InvalidArgument("sketchCurve")`).
+    pub fn set_control_frame_displayed(
+        &mut self,
+        id: EntityId,
+        displayed: bool,
+    ) -> Result<(), SketchError> {
+        match self.entity_index(id).map(|i| &mut self.entities[i]) {
+            Some(SketchEntity::Curve(c)) if c.kind == CurveKind::ControlPointSpline => {
+                c.is_frame_displayed = displayed;
+                Ok(())
+            }
+            _ => Err(SketchError::InvalidArgument("sketchCurve")),
+        }
     }
 
     /// `Sketch::scale(sketchEntities, referencePoint, scaleFactor)`: uniform scale of points
@@ -1652,9 +1701,20 @@ fn mirror_point_plan(c: &SketchCurve) -> MirrorPointPlan {
             ],
             vec![0, 2, 1],
         ),
-        CurveGeometry::ControlPointSpline { .. }
-        | CurveGeometry::FittedSpline { .. }
-        | CurveGeometry::FixedSpline { .. } => {
+        // A control-point spline's defining points are its two ends.
+        CurveGeometry::ControlPointSpline { control_points, .. } => {
+            let end = |p: Point3| {
+                let source = feats
+                    .iter()
+                    .position(|f| *f == p)
+                    .and_then(|i| c.point_refs.get(i).copied());
+                (source, p, false)
+            };
+            let first = control_points.first().copied().unwrap_or(Point3::ORIGIN);
+            let last = control_points.last().copied().unwrap_or(Point3::ORIGIN);
+            (vec![end(first), end(last)], vec![0, 1])
+        }
+        CurveGeometry::FittedSpline { .. } | CurveGeometry::FixedSpline { .. } => {
             let n = c.point_refs.len().min(feats.len());
             (
                 (0..n).map(|i| (r(i), at(i), false)).collect(),
@@ -3186,27 +3246,33 @@ mod tests {
         )));
     }
 
-    /// Registered: spline mirror auxiliary points (U-88). The crate mirrors a control-point
-    /// spline without creating auxiliary points — it carries no fit points, so the mirror is
-    /// the reflected curve alone (§6.6 lists spline fit points among the auxiliary points; a
-    /// fitted spline's mirror returns the reflected fit points instead). Confirm whether
-    /// Fusion's mirror of a control-point spline creates no auxiliary points.
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn mirror_spline_no_auxiliary() {
-        let mut s = sketch();
-        let spline = s.push_curve(
+    fn spline_with(s: &mut Sketch, control_points: Vec<Point3>) -> EntityId {
+        let n = control_points.len();
+        let degree = (n - 1).min(3);
+        let mut knots = vec![0.0; degree + 1];
+        knots.extend((1..n - degree).map(|i| i as f64));
+        knots.extend(vec![(n - degree) as f64; degree + 1]);
+        s.push_curve(
             CurveKind::ControlPointSpline,
             CurveGeometry::ControlPointSpline {
-                degree: 3,
-                control_points: vec![
-                    Point3::new(0.0, 0.0, 0.0),
-                    Point3::new(1.0, 1.0, 0.0),
-                    Point3::new(2.0, 0.0, 0.0),
-                ],
-                knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                degree: degree as u32,
+                control_points,
+                knots,
             },
             Vec::new(),
+        )
+    }
+
+    #[test]
+    fn mirroring_a_spline_adds_its_two_end_points() {
+        let mut s = sketch();
+        let spline = spline_with(
+            &mut s,
+            vec![
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(2.0, 1.0, 0.0),
+                Point3::new(3.0, 0.0, 0.0),
+            ],
         );
         let axis = s
             .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
@@ -3218,21 +3284,64 @@ mod tests {
                 Some(MirrorLineArg::Line(axis)),
             )
             .unwrap();
-        // The mirror alone: no auxiliary SketchPoints, so the result is one entity and the
-        // sketch grows by exactly the mirrored curve.
-        assert_eq!(out.len(), 1);
-        assert_eq!(s.entity_count(), before + 1);
-        // The mirror is the reflected control polygon about the y axis.
-        match s.entity_by_id(out[0]).unwrap() {
-            SketchEntity::Curve(c) => match &c.curve {
-                CurveGeometry::ControlPointSpline { control_points, .. } => {
-                    assert_eq!(control_points[0], Point3::new(0.0, 0.0, 0.0));
-                    assert_eq!(control_points[1], Point3::new(-1.0, 1.0, 0.0));
-                    assert_eq!(control_points[2], Point3::new(-2.0, 0.0, 0.0));
-                }
-                _ => panic!("not a control-point spline"),
-            },
-            _ => panic!("not a curve"),
+        // The spline, then its mirrored start and end.
+        assert_eq!(out.len(), 3);
+        assert_eq!(s.entity_count(), before + 3);
+        let mirrored = curve_of(&s, out[0]);
+        let CurveGeometry::ControlPointSpline { control_points, .. } = mirrored.geometry() else {
+            panic!("not a control-point spline");
+        };
+        assert_eq!(control_points[0], Point3::new(-1.0, 0.0, 0.0));
+        assert_eq!(control_points[1], Point3::new(-2.0, 1.0, 0.0));
+        assert_eq!(control_points[2], Point3::new(-3.0, 0.0, 0.0));
+        assert_eq!(point_at(&s, out[1]), Point3::new(-1.0, 0.0, 0.0));
+        assert_eq!(point_at(&s, out[2]), Point3::new(-3.0, 0.0, 0.0));
+        assert_eq!(mirrored.point_refs(), &[out[1], out[2]]);
+    }
+
+    #[test]
+    fn mirroring_a_spline_with_its_frame_shown_rebuilds_the_frame() {
+        let mut s = sketch();
+        let spline = spline_with(
+            &mut s,
+            vec![
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(2.0, 1.0, 0.0),
+                Point3::new(3.0, -1.0, 0.0),
+                Point3::new(4.0, 0.0, 0.0),
+            ],
+        );
+        s.set_control_frame_displayed(spline, true).unwrap();
+        assert!(curve_of(&s, spline).is_control_frame_displayed());
+        let axis = s
+            .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
+            .unwrap();
+        assert_eq!(
+            s.set_control_frame_displayed(axis, true).unwrap_err(),
+            SketchError::InvalidArgument("sketchCurve")
+        );
+        let out = s
+            .mirror(
+                &[MirrorInput::Entity(spline)],
+                Some(MirrorLineArg::Line(axis)),
+            )
+            .unwrap();
+        // [spline', start', end', F1, E0, F2, E1, E2].
+        assert_eq!(out.len(), 8);
+        let (start, end, f1, f2) = (out[1], out[2], out[3], out[5]);
+        assert_eq!(point_at(&s, f1), Point3::new(-2.0, 1.0, 0.0));
+        assert_eq!(point_at(&s, f2), Point3::new(-3.0, -1.0, 0.0));
+        for (line, (a, b)) in
+            [out[4], out[6], out[7]]
+                .into_iter()
+                .zip([(start, f1), (f1, f2), (f2, end)])
+        {
+            let frame = curve_of(&s, line);
+            assert_eq!(frame.kind(), CurveKind::Line);
+            assert!(frame.is_construction());
+            assert_eq!(frame.point_refs(), &[a, b]);
+            assert_eq!(curve_line(&s, line).start(), point_at(&s, a));
+            assert_eq!(curve_line(&s, line).end(), point_at(&s, b));
         }
     }
 
