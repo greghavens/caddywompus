@@ -1,11 +1,12 @@
 //! Lexer: expression text to tokens.
 //!
-//! At every position (after blanks) the operators are tried first: `<= <> < >= > == = % ( ) * +
-//! - / ; ^`, and the lowercase words `and` / `or` when a blank, `(` or the end of the text
-//! follows. Otherwise the longest of these wins, the earlier one on a tie: a decimal number, a
-//! whole number with a fraction (`1 1/2"`), the feet-and-inches form (`1' 2"`), whole inches
-//! (`5"`), the degrees-minutes-seconds form (`30° 15'`), a name, a single-quoted text. When nothing matches,
-//! the rest of the text is one unknown token.
+//! At every position (after blanks) the operators are tried first (`<=`, `<>`, `<`, `>=`, `>`,
+//! `==`, `=`, `%`, `(`, `)`, `*`, `+`, `-`, `/`, `;`, `^`), and the lowercase words `and` / `or`
+//! when a blank, `(` or the end of the text follows. Otherwise the longest of these wins, the
+//! earlier one on a tie: a decimal number, a whole number with a fraction (`1 1/2"`), the
+//! feet-and-inches form (`1' 2"`), whole inches (`5"`), the degrees-minutes-seconds form
+//! (`30° 15'`), a name, a single-quoted text. When nothing matches, the rest of the text is one
+//! unknown token.
 
 use crate::ast::{NumberForm, NumericDetails};
 use crate::policy;
