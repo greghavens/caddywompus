@@ -498,3 +498,30 @@ that state what to compare against Fusion.
     timeline/document layers, which cw-sketch does not model (geometry record only). The
     crate registers these absent rather than stubbing them. No differential pin: the APIs
     are absent from the crate's scope, not unconfirmed conventions.
+
+48. **The retired `Sketch.offset`'s side convention.** The feature map records the side
+    only as "the side indicated by `directionPoint`" (§6.5@738) — no formula. The crate
+    takes the direction point's side of the FIRST input curve's flow (a line's
+    right-of-flow; an arc/circle's radial side — farther than its radius = outward),
+    which is well-defined only when the chain is seed-dominated by the first curve;
+    multi-curve chains and non-line arcs are not verified. The native's `OffsetDragger`
+    (X14:30887) sets a base point and computes an offset point; the decompiled
+    register-aliased body does not fully resolve the side formula. Pinned by
+    `retired_offset_side_unconfirmed` (ignored, `offsets.rs`).
+
+49. **The retired `Sketch.offset`'s offset-0 distance.** With `offset` 0 or omitted the
+    distance comes from the direction point (§6.5@738) — the recorded rule, but not its
+    formula: the crate takes the direction point's minimum distance to any input curve
+    (line segments clamp, arcs fall back to endpoints outside the sweep, circles use the
+    in-plane radial distance; the unsupported variants are not measured). The
+    zero-distance case (the direction point on the chain) gives a zero-distance offset
+    — the native's behaviour there is not recorded. Pinned by
+    `retired_offset_zero_distance_unconfirmed` (ignored, `offsets.rs`).
+
+50. **The retired members' null-vs-empty conflation.** The native distinguishes a null
+    array (code-3 "Bad curves parameter" / "invalid argument curves") from an empty one
+    (code 2 / the same code-3 string); the crate's slice input cannot carry null, so
+    every empty input models the empty arm and the null arms are quoted in the doc
+    comments. The per-entry foreign/non-curve arms of the retired `addOffset` are
+    unrepresentable through value-based inputs (the §12.1 precedent). Pinned by
+    `retired_offset_null_empty_conflation` (ignored, `offsets.rs`).

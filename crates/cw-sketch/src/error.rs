@@ -237,6 +237,12 @@ impl SketchError {
                 // "invalid argument <name>" spelling (UNCERTAIN item 34).
                 "offset" => "invalid argument offset",
                 "dimensionPoint" => "invalid argument dimensionPoint",
+                // The retired GeometricConstraints.addOffset's null-argument strings,
+                // verified verbatim at X13:67525 ("invalid argument curves"), :67533
+                // ("invalid argument offset" — the same string as above) and :67541
+                // ("invalid argument basePoint").
+                "curves" => "invalid argument curves",
+                "basePoint" => "invalid argument basePoint",
                 // The empty name is the center/start/sweep arc creator's null-argument
                 // string: the body gives no argument-specific text (X14:42456/:42462).
                 // The ellipse creator (X14:80935–81260) logs the same bare string for
@@ -299,6 +305,12 @@ impl SketchError {
                 "offset_curve_vanished" => "Offset curve vanishes",
                 "offset_unsupported_curve" => "Offset curve variant is not supported",
                 "offset_direction_undefined" => "Offset direction is undefined",
+                // The retired GeometricConstraints.addOffset's basePoint check, verified
+                // verbatim at X13:67654. The per-entry strings it also logs
+                // ("invalid curve in curves" X13:67583/:67594/:67612, "curve not in this
+                // sketch" X13:67603) are unrepresentable through the crate's value-based
+                // curve inputs and are quoted in the `add_offset` doc comment instead.
+                "base_point_not_on_curve" => "basePoint not on a curve",
                 // The §6.3–6.4 helper failures. The strings follow the crate's
                 // sentence-case pattern; none is recorded from a decompiled body (the
                 // §6.4 rows carry no [X] checks — items 35–38).
@@ -344,6 +356,11 @@ impl SketchError {
                 "fixed_entry" => "Fixed entities cannot be scaled",
                 "nothing_left" => "No entities left to scale",
                 "degenerate_transform" => "transform produces degenerate geometry",
+                // The retired Sketch.offset's null-argument strings, verified verbatim at
+                // X14:30802 ("Bad curves parameter") and :30810 ("Bad directionPoint
+                // parameter").
+                "bad_curves" => "Bad curves parameter",
+                "bad_direction_point" => "Bad directionPoint parameter",
                 _ => "invalid edit input",
             },
             Self::InternalValidation(cond) => match *cond {
@@ -358,6 +375,11 @@ impl SketchError {
                 }
                 "requestData" => "InternalValidationError : requestData",
                 "sketch" => "InternalValidationError : sketch",
+                // The retired Sketch.offset's empty-chain check, verified verbatim at
+                // X14:30873.
+                "!orderedCurveList.empty()" => {
+                    "InternalValidationError : !orderedCurveList.empty()"
+                }
                 // The line creators' conversion conditions (verified verbatim at
                 // X14:105164/:105196 for the midpoint creator, :105718/:105742 for the
                 // two-point creator).
