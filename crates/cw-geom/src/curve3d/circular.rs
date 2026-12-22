@@ -380,7 +380,16 @@ impl Arc3D {
     ) -> Result<Self, GeomError> {
         let fail = GeomError::InvalidArgument(ARC3D_OVERLOAD_MESSAGE);
         if let Some(d) = degenerate_three_point_circle(point_one, point_two, point_three) {
-            return Self::create_by_center(d.center, d.normal, d.reference, d.radius, 0.0, PI);
+            // The axes are stored as the rule computes them.
+            return Ok(Self {
+                center: d.center,
+                normal: d.normal,
+                x: d.reference,
+                y: d.second,
+                radius: d.radius,
+                start_angle: 0.0,
+                end_angle: PI,
+            });
         }
         let (c, n) = circumcircle3(point_one, point_two, point_three).ok_or(fail)?;
         let x = unit_scaled3(point_one - c);

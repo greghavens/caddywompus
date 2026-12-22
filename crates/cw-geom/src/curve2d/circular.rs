@@ -298,7 +298,7 @@ impl Arc2D {
         if let Some(d) = degenerate2(start_point, point, end_point) {
             let center = Point2::new(d.center.x, d.center.y);
             let x = Vector2::new(d.reference.x, d.reference.y);
-            let y = if d.all_coincident { perp(x) } else { -perp(x) };
+            let y = Vector2::new(d.second.x, d.second.y);
             return Ok(Self {
                 center,
                 radius: d.radius,

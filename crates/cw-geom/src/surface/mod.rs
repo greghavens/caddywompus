@@ -148,23 +148,35 @@ impl Surface {
     }
 }
 
-/// Fusion's `isClosedInU`/`isClosedInV` for an analytic surface: the parameter range along
-/// the direction is bounded at both ends and the surface points at the two ends coincide
-/// within the point tolerance, at two values of the other parameter (its range ends, 0 for
-/// an unbounded end). A periodic direction closes; so does the latitude range of a sphere
-/// of radius 0, whose poles meet.
+/// `isClosedInU`/`isClosedInV` for an analytic surface: the parameter range along the
+/// direction is bounded at both ends, and at two sample values of the other parameter the
+/// surface points at the two ends coincide within the point tolerance (squared distance at
+/// most its square).
+///
+/// The samples split the other parameter's interval `[lo, hi]` near its golden-ratio points:
+/// `0.6251637485769099·hi + 0.37483625142309·lo` and `0.6251637485769099·lo + 0.37483625142309·hi`.
+/// An unbounded end is replaced 100 away from the bounded one, and an interval unbounded at
+/// both ends reads `[−100, 100]`. A periodic direction closes; so does the latitude range of
+/// a sphere of radius 0, whose poles meet.
 pub(crate) fn closed_by_ends<S: SurfaceEvaluator + ?Sized>(s: &S, along_u: bool) -> bool {
+    // The two blend weights, bit for bit.
+    let wide = f64::from_bits(0x3fe4_0157_67d9_0b04);
+    let narrow = f64::from_bits(0x3fd7_fd51_304d_e9f7);
     let (r, other) = if along_u {
         (s.u_range(), s.v_range())
     } else {
         (s.v_range(), s.u_range())
     };
-    if !(r.start.is_finite() && r.end.is_finite())
-        || r.start.abs() == f64::MAX
-        || r.end.abs() == f64::MAX
-    {
+    let bounded = |x: f64| x.is_finite() && x.abs() != f64::MAX;
+    if !(bounded(r.start) && bounded(r.end)) {
         return false;
     }
+    let (lo, hi) = match (bounded(other.start), bounded(other.end)) {
+        (true, true) => (other.start, other.end),
+        (true, false) => (other.start, other.start + 100.0),
+        (false, true) => (other.end - 100.0, other.end),
+        (false, false) => (-100.0, 100.0),
+    };
     let tol = cw_math::Tolerance::GLOBAL.equal_point;
     let at = |a: f64, b: f64| {
         if along_u {
@@ -173,14 +185,7 @@ pub(crate) fn closed_by_ends<S: SurfaceEvaluator + ?Sized>(s: &S, along_u: bool)
             Point2::new(b, a)
         }
     };
-    let finite_or_zero = |x: f64| {
-        if x.is_finite() && x.abs() != f64::MAX {
-            x
-        } else {
-            0.0
-        }
-    };
-    [finite_or_zero(other.start), finite_or_zero(other.end)]
+    [hi * wide + lo * narrow, lo * wide + hi * narrow]
         .into_iter()
         .all(
             |o| match (s.evaluate(at(r.start, o), 0), s.evaluate(at(r.end, o), 0)) {
