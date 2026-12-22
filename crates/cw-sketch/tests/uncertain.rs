@@ -730,16 +730,14 @@ fn fillet_line_line_trim_and_tangents() {
     assert_eq!(tangents, vec![(arc, ab), (arc, bd)]);
 }
 
-/// Blend-curve validation and the unimplemented-solver stub. The reference facts are settled
+/// Blend-curve validation and construction. The reference facts are settled
 /// (item 18): the blend is a constrained spline (`SketchFittedSpline` at the API level), not
 /// a tangent arc; Fusion adds one continuity constraint per end (tangent under G1,
 /// curvature under G2) and no trims; every failure is code 3 — a null curve or point, the
 /// same curve twice, a foreign curve, a closed curve, an uncomputable blend. The validation
-/// arms below pin the checked reference behaviour; the last assertion pins the crate's
-/// current stub (a valid pair fails with the solver-failure string, adding nothing) and
-/// flips when the solver lands.
+/// arms below pin the checked reference behaviour; the last part builds a valid blend.
 #[test]
-fn blend_curve_validation_and_stub() {
+fn blend_curve_validation_and_construction() {
     let mut s = sketch();
     let l1 = s
         .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
@@ -787,16 +785,91 @@ fn blend_curve_validation_and_stub() {
         .unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
     assert_eq!(err.message(), "the blend curve could not be computed");
-    // Two distinct open curves: the stub rejects the otherwise-valid pair — the reference
-    // would build a spline with two tangent constraints. The stub adds nothing.
-    let entities_before = s.iter().count();
-    let err = s
+    // Two distinct open curves: a fitted spline from (2,0) to (2,1) whose inner fit points
+    // sit on the outward tangents (+X at both ends) at a tenth of the end-to-end distance,
+    // tied to each input by a tangency (the G1 default adds two tangencies).
+    let blend = s
         .add_blend_curve(Some(l1), raw(2.0, 0.0), Some(l2), raw(2.0, 1.0), false)
+        .unwrap();
+    match curve_of(&s, blend).geometry() {
+        CurveGeometry::FittedSpline { fit_points, .. } => {
+            let expected = [
+                Point3::new(2.0, 0.0, 0.0),
+                Point3::new(2.1, 0.0, 0.0),
+                Point3::new(2.1, 1.0, 0.0),
+                Point3::new(2.0, 1.0, 0.0),
+            ];
+            assert_eq!(fit_points.len(), 4);
+            for (got, want) in fit_points.iter().zip(expected) {
+                assert!(got.distance_to(want) < 1e-12, "{got:?} != {want:?}");
+            }
+        }
+        _ => panic!("not a fitted spline"),
+    }
+    // The blend shares the inputs' end points.
+    assert_eq!(
+        curve_of(&s, blend).point_refs()[0],
+        curve_of(&s, l1).point_refs()[1]
+    );
+    assert_eq!(
+        curve_of(&s, blend).point_refs()[3],
+        curve_of(&s, l2).point_refs()[1]
+    );
+    assert_eq!(
+        s.constraints().to_vec(),
+        vec![
+            GeometricConstraint::Tangent {
+                first: blend,
+                second: l1
+            },
+            GeometricConstraint::Tangent {
+                first: blend,
+                second: l2
+            },
+        ]
+    );
+    // Curvature continuity: two Smooth constraints instead.
+    let smooth = s
+        .add_blend_curve(Some(l1), raw(0.0, 0.0), Some(l2), raw(0.0, 1.0), true)
+        .unwrap();
+    let smooth_count = s
+        .constraints()
+        .iter()
+        .filter(|c| matches!(c, GeometricConstraint::Smooth { first, .. } if *first == smooth))
+        .count();
+    assert_eq!(smooth_count, 2);
+}
+
+/// An elliptical arc is open, so it can be blended; a blend whose chosen ends coincide is
+/// uncomputable and adds nothing.
+#[test]
+fn blend_accepts_an_elliptical_arc_and_rejects_coincident_ends() {
+    let mut s = sketch();
+    let arc = s
+        .add_elliptical_arc_by_angle(
+            raw(0.0, 0.0),
+            Vector3::new(3.0, 0.0, 0.0),
+            Vector3::new(0.0, 2.0, 0.0),
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .unwrap();
+    let line = s
+        .add_line_by_two_points(Some(raw(5.0, 0.0)), Some(raw(8.0, 0.0)))
+        .unwrap();
+    s.add_blend_curve(Some(arc), raw(3.0, 0.0), Some(line), raw(5.0, 0.0), false)
+        .expect("elliptical arc blend");
+    let touching = s
+        .add_line_by_two_points(Some(raw(3.0, 0.0)), Some(raw(3.0, -4.0)))
+        .unwrap();
+    let before = s.iter().count();
+    let constraints = s.constraints().len();
+    let err = s
+        .add_blend_curve(Some(arc), raw(3.0, 0.0), Some(touching), raw(3.0, 0.0), false)
         .unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "the blend curve could not be computed");
-    assert_eq!(s.iter().count(), entities_before);
-    assert!(s.constraints().is_empty());
+    assert_eq!(s.iter().count(), before);
+    assert_eq!(s.constraints().len(), constraints);
 }
 
 /// Item 6, resolved (checked): the split/trim constraint kinds. Splitting an arc adds a
