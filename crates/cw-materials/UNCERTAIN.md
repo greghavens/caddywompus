@@ -397,9 +397,31 @@ Stored `gradient_type` choices are settled: the appearance store's `GradientSche
 `ChoiceValue` declarations give all twelve codes (0 = 4corner, 1 = box, 2 = diagonal,
 3 = lighting, 4 = linear — the declared `Choice` default, 5 = mapped, 6 = normal,
 7 = pong, 8 = radial, 9 = spiral, 10 = sweep, 11 = tartan); `schema::gradient_type_identifier`
-now maps from those declarations rather than the baker's list of eight strings. The
-conversion from stored choices to the ten shader modes stays open; no shader-mode surface
-exists in this crate yet, so there is nothing to pin until one does.
+now maps from those declarations rather than the baker's list of eight strings.
+
+The ten shader modes are the `legacy_gradient` nodedef `type` enum: 0 Linear Horiz,
+1 Linear Vert, 2 Four Corners, 3 Box, 4 Diagonal, 5 Pong, 6 Radial, 7 Spiral, 8 Sweep,
+9 Tartan. Decoding the gradient consumers settles the structure but not the conversion:
+
+- The render device evaluates the stored integer without remapping it. `ComputeGradient`
+  (FUN_1803dbce0, lines 208438–208550) switches on the GradientTexture type field with
+  pattern cases {0, 1, 2, 7, 8, 9, 10, 11} — exactly the eight drawable stored codes —
+  and every other value falls through the switch and returns the raw U coordinate, a
+  horizontal-linear gradient. The render path defaults `gradient_type` to 4 and stores the
+  integer unchanged, so linear (4), lighting (3), mapped (5) and normal (6) all evaluate
+  as horizontal linear on this surface.
+- The converter's baker recognises exactly the eight drawable identifiers (box, 4corner,
+  diagonal, pong, radial, spiral, sweep, tartan) and raises "Unsupported Gradient type"
+  for any other value; it rasterises the gradient into a texture image carrying a
+  `gradient:type` metadata attribute, and the converter's static strings contain no
+  `legacy_gradient` node name.
+
+What stays open is the MaterialX conversion: which integer the `legacy_gradient` `type`
+input receives for each stored code — in particular linear (4) → Linear Horiz (0) or
+Linear Vert (1), and what lighting, mapped and normal become. No shipped static code
+writes that integer, so the mapping stays pinned to T-CONV-1 runtime observation. No
+shader-mode surface exists in this crate yet, so there is nothing to pin here until one
+does.
 
 ## U-AL-12 — which process changes `Updated` and `Status` (§8.3)
 
