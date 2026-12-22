@@ -7,6 +7,7 @@ use cw_math::eval::EvalError;
 
 use crate::curve::{KNOT_TOLERANCE, NurbsCurve, POINT_TOLERANCE};
 use crate::point::ControlPoint;
+use crate::power::SpanPoly;
 
 /// Deepest recursion level of the stroke sampler.
 pub const STROKE_MAX_DEPTH: u32 = 20;
@@ -24,26 +25,30 @@ const ROMBERG_MAX_ROW: usize = 19;
 /// Newton steps of the parameter-at-length solver before it bisects.
 const AT_LENGTH_NEWTON_STEPS: usize = 24;
 
-/// Evaluation of one curve for the duration of one call.
+/// An evaluation object: one curve evaluated for the duration of one call through its own
+/// cached span in power form (see [`SpanPoly::point_d1`]).
 pub(crate) struct EvalCache<'a, P: ControlPoint> {
     curve: &'a NurbsCurve<P>,
+    poly: SpanPoly,
 }
 
 impl<'a, P: ControlPoint> EvalCache<'a, P> {
     /// A fresh evaluation object.
     pub(crate) fn new(curve: &'a NurbsCurve<P>) -> Self {
-        Self { curve }
+        Self {
+            curve,
+            poly: SpanPoly::default(),
+        }
     }
 
     /// Point at `t`.
     pub(crate) fn point(&mut self, t: f64) -> [f64; 3] {
-        self.curve.eval_at(t, 0)[0]
+        self.poly.point_d1(self.curve, t).0
     }
 
     /// Point and first derivative at `t`.
     pub(crate) fn d1(&mut self, t: f64) -> ([f64; 3], [f64; 3]) {
-        let c = self.curve.eval_at(t, 1);
-        (c[0], c[1])
+        self.poly.point_d1(self.curve, t)
     }
 
     /// Speed `√(x′² + y′² + z′²)` at `t`.
