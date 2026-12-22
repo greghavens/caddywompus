@@ -1764,10 +1764,11 @@ fn reflection_matrix(axis_point: Point3, n: Vector3) -> Matrix4 {
 /// rational Bézier form; the mirrored conic is rebuilt with the same rho and knots so the
 /// geometry is preserved.
 ///
-/// Fails when the kernel refuses the parts: a ρ inside (0, 1) can still give a weight ratio
-/// beyond the kernel's limit (ρ = 1e-310 makes the middle weight about 1e-310), and a
-/// transformed defining point can overflow to infinity. Callers build the curve before
-/// they change the sketch, so the failure leaves it untouched.
+/// Fails when the parts cannot make a usable curve: a ρ inside (0, 1) can still give a
+/// middle weight that is not a normal positive number (ρ = 1e-310 makes it about 1e-310),
+/// and a transformed defining point can overflow to infinity. The NURBS constructor checks
+/// neither, so they are refused here. Callers build the curve before they change the
+/// sketch, so the failure leaves it untouched.
 pub(crate) fn conic_nurbs(
     start: Point3,
     apex: Point3,
@@ -1775,6 +1776,12 @@ pub(crate) fn conic_nurbs(
     rho: f64,
 ) -> Result<NurbsCurve3, cw_geom::NurbsError> {
     let w_mid = rho / (1.0 - rho);
+    if !(w_mid.is_normal() && w_mid > 0.0) {
+        return Err(cw_geom::NurbsError::InvalidArgument("weights"));
+    }
+    if ![start, apex, end].into_iter().all(all_finite) {
+        return Err(cw_geom::NurbsError::InvalidArgument("controlPoints"));
+    }
     NurbsCurve3::create_rational(
         &[start, apex, end],
         2,
