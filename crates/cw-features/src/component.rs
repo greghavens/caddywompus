@@ -625,6 +625,7 @@ impl Component {
             extent_bindings: ExtentBindings::default(),
             param_ids,
             linked: Vec::new(),
+            link_representative: None,
             base_feature: None,
             occurrence: None,
             native: true,
@@ -755,12 +756,55 @@ impl Component {
         Ok(ProxyResult::Proxy(ProxyHandle::new(id, occurrence)))
     }
 
-    /// The features created with `id` in several components (recorded at `add` time by
-    /// the UI operation that created them).
-    pub fn link_features(&mut self, id: FeatureId, linked: Vec<FeatureId>) {
-        if let Some(f) = self.feature_mut(id) {
-            f.linked = linked;
+    /// Records a link group: `representative` stands for the group in the timeline and
+    /// `members` are the features created with it by the same operation. Each live
+    /// member records the representative.
+    pub fn link_features(&mut self, representative: FeatureId, members: Vec<FeatureId>) {
+        if self.feature(representative).is_none() {
+            return;
         }
+        for &member in &members {
+            if member == representative {
+                continue;
+            }
+            if let Some(f) = self.feature_mut(member) {
+                f.link_representative = Some(representative);
+            }
+        }
+        if let Some(f) = self.feature_mut(representative) {
+            f.linked = members;
+        }
+    }
+
+    /// `linkedFeatures`: the other features of this feature's link group, computed at the
+    /// call. The group's representative lists its associated features in creation order
+    /// (dead ones skipped, only those of the representative's class, the representative
+    /// itself left out), then the representative is appended; the asking feature never
+    /// lists itself. A feature that is neither a member nor has members gets an empty
+    /// list. `None` (null, no error) for a dead feature or a direct design.
+    #[must_use]
+    pub fn linked_features(&self, id: FeatureId) -> Option<Vec<FeatureId>> {
+        if !self.parametric {
+            return None;
+        }
+        let feature = self.feature(id)?;
+        let representative_id = feature.link_representative.unwrap_or(id);
+        let Some(representative) = self.feature(representative_id) else {
+            return Some(Vec::new());
+        };
+        let class = representative.class();
+        let mut members: Vec<FeatureId> = representative
+            .linked
+            .iter()
+            .copied()
+            .filter(|&m| m != representative_id)
+            .filter(|&m| self.feature(m).is_some_and(|f| f.class() == class))
+            .collect();
+        members.sort_unstable();
+        members.dedup();
+        members.push(representative_id);
+        members.retain(|&m| m != id);
+        Some(members)
     }
 
     /// The feature with this id, when it is live. A handle from another component
