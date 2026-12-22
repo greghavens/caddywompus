@@ -1,7 +1,7 @@
 //! Geometric math foundation for caddywompus.
 //!
 //! This crate provides the transient geometry value types that every other geometry crate
-//! builds on, with conventions that match Fusion's core geometry API:
+//! builds on, with the conventions of the public transient-geometry API:
 //!
 //! - [`Point2`], [`Point3`], [`Vector2`], [`Vector3`]: coordinates in centimetres, angles in
 //!   radians.
