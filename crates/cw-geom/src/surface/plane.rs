@@ -11,7 +11,7 @@ use crate::util::{check_affine4, finite_p3, finite3, normalized_guarded3, unit_s
 
 /// An infinite plane (Fusion's `Plane`).
 ///
-/// Stored like Fusion's geometry library stores it: a point and two in-plane vectors `u`, `v`.
+/// Stored as a point and two in-plane vectors `u`, `v`.
 /// [`create`](Self::create) derives them from the normal (`u` is the arbitrary perpendicular of
 /// the normal, `v = normal × u`, both normalised, so `(u, v, normal)` is right-handed);
 /// [`create_using_directions`](Self::create_using_directions) stores them as given. The

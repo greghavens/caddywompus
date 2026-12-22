@@ -63,7 +63,7 @@ needed and remove the `#[ignore]`.
     normal **as given** — the rule is applied to the raw components and the result is
     normalised, not the other way round — also when built from three points. A normal given
     with a large enough length can therefore land in a different rule branch than its unit
-    direction: `(0.02, 0, 2)` gives `+Y` (|x| ≥ 1/64 selects the first branch), while the
+    direction: `(0.02, 0, 2)` gives `+Y`, while the
     unit direction gives about `+X`. Where: `circle_reference_direction`,
     `three_point_circle3d_reference`. Test: `circle_parameter_origin`.
 14. **`Line3D.asInfiniteLine` keeps the direction unnormalised** (`end − start`). Confirmed by
@@ -98,8 +98,7 @@ needed and remove the `#[ignore]`.
     surface modules, `SPHERE_LATITUDE_RANGE`, `SPHERE_AXIS`. Test: `surface_parameter_roles`.
 19. **Cones are bounded at the apex**: the `v` range is `[apex, +∞)` for a cone widening along
     its axis and `(−∞, apex]` for a narrowing one, with the apex as the singular value; a
-    cylinder (zero half-angle) skips the half-bounding. Confirmed by decompilation
-    (`AcGeImpCone::set` sets the axial envelope accordingly). Where: `RuledCore::v_range`.
+    cylinder (zero half-angle) skips the half-bounding. Where: `RuledCore::v_range`.
     Test: `cone_range_is_half_bounded`.
 20. **Elliptical cones**: the half-angle applies to the major radius and the minor radius
     scales in proportion (similar cross-sections). Where: `EllipticalCone::create`. Test:

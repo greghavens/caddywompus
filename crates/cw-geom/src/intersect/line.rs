@@ -92,7 +92,7 @@ fn points(line: &LineRef, params: &Params) -> PointHits {
 }
 
 /// Points where `line` meets the bounded curve `curve`. Fusion's `intersectWithCurve` reports
-/// hits in curve-parameter order (decompiled verdict: angle 0 first, counter-clockwise on a
+/// hits in curve-parameter order (angle 0 first, counter-clockwise on a
 /// circle), so the accepted line parameters are re-ordered by the curve parameter of the hit;
 /// hits without a resolvable curve parameter keep their line order.
 pub(crate) fn line_curve(line: &LineRef, curve: &Curve3D) -> PointHits {

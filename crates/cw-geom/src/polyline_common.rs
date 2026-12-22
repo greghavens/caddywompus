@@ -1,12 +1,10 @@
 //! Members shared by [`Polyline2D`](crate::Polyline2D) and [`Polyline3D`](crate::Polyline3D).
 //!
-//! The parameterisation is the accumulated chord length (Fusion's
-//! `AcGeImpPolyline3d::setKnots` stores knots at `offset_0x10` with `knots[0] = 0` and
-//! `knots[i + 1] = knots[i] + |p_{i+1} − p_i|`): the curve spans `[0, L]` with `L` the total
-//! chord length, the first derivative on a segment is the unit segment direction
-//! (`AcGeImpPolyline3d::evaluate` divides the segment displacement by the parameter span),
-//! and at an interior knot the right-hand segment wins
-//! (`AcGeKnotVector::getInterval`). Zero-length segments are skipped by the span search
+//! The parameterisation is the accumulated chord length: the curve spans `[0, L]` with `L` the
+//! total chord length (`knots[0] = 0` and `knots[i + 1] = knots[i] + |p_{i+1} − p_i|`), the
+//! first derivative on a segment is the unit segment direction (the segment displacement
+//! divided by the parameter span), and at an interior knot the right-hand segment wins.
+//! Zero-length segments are skipped by the span search
 //! (cw-geom choice; Fusion's behaviour is untested), and `t = L` clamps to the last
 //! non-degenerate segment.
 

@@ -691,11 +691,10 @@ fn as_nurbs_curve_matches_the_curve() {
     }
 }
 
-/// Fusion's line→NURBS constructor (`AcGeImpNurbCurve3d::AcGeImpNurbCurve3d(AcGeImpLinearEnt3d
-/// const&)`) measures the segment length into the knots: `[0, 0, L, L]`, degree 1, the two
-/// end points as control points — while the segment itself spans `[0, 1]`, a genuine Fusion
-/// asymmetry (probes: line2d (0, 0)→(1, 1) gives `[0, 0, √2, √2]`, line3d (0, 0, 0)→
-/// (1, 1, 1) gives `[0, 0, √3, √3]`).
+/// Fusion's line→NURBS constructor measures the segment length into the knots:
+/// `[0, 0, L, L]`, degree 1, the two end points as control points — while the segment itself
+/// spans `[0, 1]`, a genuine Fusion asymmetry (probes: line2d (0, 0)→(1, 1) gives
+/// `[0, 0, √2, √2]`, line3d (0, 0, 0)→(1, 1, 1) gives `[0, 0, √3, √3]`).
 #[test]
 fn line_as_nurbs_curve_spans_the_segment_length() {
     let l2 = Line2D::create(Point2::ORIGIN, Point2::new(1.0, 1.0)).unwrap();

@@ -125,9 +125,8 @@ pub fn three_point_arc3d_reference(center: Point3, first: Point3) -> Vector3 {
 
 /// Reference direction (parameter 0) of a circle built from a centre and a normal. Current
 /// choice: the arbitrary perpendicular of the normal **as given** (the rule is applied to the
-/// raw components, not to a pre-normalised direction), normalised — the kernel applies its
-/// default-perpendicular routine to the raw components before normalising, so a normal given
-/// with a large enough length can land in a different rule branch than its unit direction.
+/// raw components, not to a pre-normalised direction), normalised — so a normal given with a
+/// large enough length can land in a different rule branch than its unit direction.
 #[inline]
 #[must_use]
 pub fn circle_reference_direction(normal: Vector3) -> Vector3 {
@@ -218,7 +217,7 @@ pub const PLANE_EVALUATOR_USES_UNIT_DIRECTIONS: bool = true;
 pub const UNBOUNDED_PARAMETRIC_RANGE_IS_ZERO_BOX: bool = true;
 
 /// True when `half_angle` is a valid cone half-angle. Fusion's facade performs no half-angle
-/// validation at all (decompiled verdict: any value is accepted, including `0`, angles beyond
+/// validation at all: any value is accepted, including `0`, angles beyond
 /// `π/2` and NaN). A zero half-angle is the cylinder of the same radii (a cylinder is a
 /// zero-half-angle cone), so `0` must be accepted. Current choice: accept all values; the
 /// stored angle is normalised by [`cone_half_angle_reflect`].

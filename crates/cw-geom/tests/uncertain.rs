@@ -379,8 +379,8 @@ fn circle_parameter_origin() {
     assert!(near3(c(n).point_at(0.0).unwrap(), Point3::ORIGIN + expect));
     // The check that separates the two readings of the rule: the same direction given with
     // length 2. As given, |x| = 0.02 >= 1/64 selects (−y, x, 0) = +Y; normalised first,
-    // |x| ≈ 0.01 < 1/64 selects (z, 0, −x) ≈ +X. The kernel applies the rule to the raw
-    // components, so +Y wins.
+    // |x| ≈ 0.01 < 1/64 selects (z, 0, −x) ≈ +X. The rule is applied to the raw components,
+    // so +Y wins.
     let scaled = c(v3(0.02, 0.0, 2.0)).point_at(0.0).unwrap();
     assert!(near3(scaled, p3(0.0, 1.0, 0.0)), "{scaled:?}");
     let t =
@@ -706,7 +706,7 @@ fn nurbs_tangency_is_not_reported() {
 #[test]
 fn intersection_order() {
     // Curve path: Fusion reports hits in curve-parameter order (angle 0 first, CCW), which
-    // cw-geom now reproduces. Decompiled fixtures: secant (−5→+5 along X) × circle r2@origin
+    // cw-geom now reproduces. Reference fixtures: secant (−5→+5 along X) × circle r2@origin
     // → [(2,0,0), (−2,0,0)]; circle r1@(−3,0,0) → [(−2,·), (−4,·)]; circle r1@(3,0,0) →
     // [(4,·), (2,·)].
     let circle = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 2.0).unwrap();
