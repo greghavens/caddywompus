@@ -519,6 +519,38 @@ fn refused_conversion_and_insert_leave_the_collection_unchanged() {
         )
         .unwrap();
     assert_eq!(next, PmiId(n.0 + 1));
+    // The refused conversion consumed no note name: the first successful one is note 1,
+    // and it replaces its original.
+    let target = all
+        .insert(
+            PmiAnnotation::imported(
+                "T2",
+                PmiType::Flatness,
+                ImportedPmi::Graphical,
+                vec![EntityRef::Face(1)],
+            ),
+            None,
+        )
+        .unwrap();
+    let ok = all
+        .insert(
+            PmiAnnotation::imported(
+                "N2",
+                PmiType::Note,
+                ImportedPmi::Note {
+                    note: "y".into(),
+                    reference: Some(target),
+                },
+                vec![],
+            ),
+            None,
+        )
+        .unwrap();
+    let count = all.count();
+    let converted = all.convert_imported(&HOST, &settings, ok).unwrap();
+    assert_eq!(all.get(converted).unwrap().name(), "LeaderLineNote 1");
+    assert!(all.get(ok).is_err());
+    assert_eq!(all.count(), count);
 }
 
 #[test]
