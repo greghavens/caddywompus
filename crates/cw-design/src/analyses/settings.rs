@@ -350,7 +350,6 @@ fn uv_direction(v: i32) -> DesignResult<UvDirection> {
     })
 }
 
-
 impl Settings {
     /// The defaults of a new input of a kind (the environment map takes its values from
     /// `add`).
@@ -466,7 +465,12 @@ impl Settings {
                 | Self::Zebra { opacity, .. },
                 Edit::Opacity(v),
             ) => *opacity = check_opacity(*v)?,
-            (Self::Accessibility { direction_mode: m, .. }, Edit::DirectionMode(v)) => {
+            (
+                Self::Accessibility {
+                    direction_mode: m, ..
+                },
+                Edit::DirectionMode(v),
+            ) => {
                 *m = direction_mode(*v)?;
             }
             (Self::CurvatureComb { density, .. }, Edit::Density(v)) => {
@@ -476,7 +480,12 @@ impl Settings {
                 *scale = check_scale(*v, "scale")?;
             }
             (Self::CurvatureMap { map_type: m, .. }, Edit::MapType(v)) => *m = map_type(*v)?,
-            (Self::CurvatureMap { display_type: d, .. }, Edit::DisplayType(v)) => {
+            (
+                Self::CurvatureMap {
+                    display_type: d, ..
+                },
+                Edit::DisplayType(v),
+            ) => {
                 *d = display_type(*v)?;
             }
             (Self::CurvatureMap { threshold, .. }, Edit::Threshold(v)) => *threshold = *v,
@@ -508,13 +517,28 @@ impl Settings {
                     *tolerance_negative = 0.0;
                 }
             }
-            (Self::Draft { tolerance_positive, .. }, Edit::TolerancePositive(v)) => {
+            (
+                Self::Draft {
+                    tolerance_positive, ..
+                },
+                Edit::TolerancePositive(v),
+            ) => {
                 *tolerance_positive = check_degrees(*v, 5.0, "toleranceAnglePositive", existing)?;
             }
-            (Self::Draft { tolerance_negative, .. }, Edit::ToleranceNegative(v)) => {
+            (
+                Self::Draft {
+                    tolerance_negative, ..
+                },
+                Edit::ToleranceNegative(v),
+            ) => {
                 *tolerance_negative = check_degrees(*v, 5.0, "toleranceAngleNegative", existing)?;
             }
-            (Self::IsoCurve { uv_direction: d, .. }, Edit::UvDirection(v)) => {
+            (
+                Self::IsoCurve {
+                    uv_direction: d, ..
+                },
+                Edit::UvDirection(v),
+            ) => {
                 *d = uv_direction(*v)?;
             }
             (Self::IsoCurve { quantity, .. }, Edit::Quantity(v)) => {
@@ -559,7 +583,12 @@ impl Settings {
                 }
                 *minimum_radius = *v;
             }
-            (Self::MinimumRadius { sharp_edges_shown, .. }, Edit::SharpEdgesShown(v)) => {
+            (
+                Self::MinimumRadius {
+                    sharp_edges_shown, ..
+                },
+                Edit::SharpEdgesShown(v),
+            ) => {
                 *sharp_edges_shown = *v;
             }
             (Self::Section { distance, .. }, Edit::Distance(v)) if !existing => *distance = *v,
@@ -667,14 +696,22 @@ mod tests {
         assert!((positive - deg(2.0)).abs() < 1e-15 && (negative + deg(2.0)).abs() < 1e-15);
         assert!(tolerance_shown);
         assert_eq!(Settings::defaults(AnalysisKind::Zebra).opacity(), Some(100));
-        assert_eq!(Settings::defaults(AnalysisKind::CurvatureComb).opacity(), None);
+        assert_eq!(
+            Settings::defaults(AnalysisKind::CurvatureComb).opacity(),
+            None
+        );
     }
 
     #[test]
     fn out_of_range_values_fail_and_change_nothing() {
         let mut z = Settings::defaults(AnalysisKind::Zebra);
         let before = z.clone();
-        for e in [Edit::Repeats(0), Edit::Repeats(101), Edit::Opacity(-1), Edit::Opacity(101)] {
+        for e in [
+            Edit::Repeats(0),
+            Edit::Repeats(101),
+            Edit::Opacity(-1),
+            Edit::Opacity(101),
+        ] {
             assert!(z.apply(&e, false).is_err(), "{e:?}");
         }
         assert_eq!(z, before);
