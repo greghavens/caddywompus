@@ -353,9 +353,15 @@ impl State {
         self.entries.iter_mut().find(|e| e.index == index)
     }
 
-    /// Whether entry `index` sits at or after the marker.
+    /// Whether entry `index` sits at or after the marker. A timeline group is rolled back
+    /// only when every member is (a group without members follows its own node).
     pub fn is_rolled_back(&self, index: u64) -> bool {
-        self.pos(index).is_some_and(|p| p >= self.marker)
+        match self.entry(index).map(|e| &e.data) {
+            Some(EntryData::Group { members, .. }) if !members.is_empty() => {
+                members.iter().all(|m| self.is_rolled_back(*m))
+            }
+            _ => self.pos(index).is_some_and(|p| p >= self.marker),
+        }
     }
 
     /// Whether the design is parametric.
