@@ -520,12 +520,26 @@ const MIRROR_ROLES: &[&str] = &["mirrorStitchTolerance"];
 /// The creation checks and the feature creation (§4.1): the entity list is
 /// validated, the feature is created with the provisional stitch-tolerance
 /// role, and the state is stored on parametric designs only.
+/// §3.5: a body or occurrence an active Remove has removed is absent in the
+/// current timeline state, so it cannot be mirrored (code 3).
+fn check_removed_entities(comp: &Component, entities: &[MirrorEntity]) -> Result<(), FeatureError> {
+    comp.check_body_inputs(entities.iter().filter_map(|entity| match entity {
+        MirrorEntity::BRepBody(body) => Some(body),
+        _ => None,
+    }))?;
+    comp.check_occurrence_inputs(entities.iter().filter_map(|entity| match entity {
+        MirrorEntity::Occurrence(occurrence) => Some(occurrence),
+        _ => None,
+    }))
+}
+
 fn create_mirror(
     comp: &mut Component,
     input: &MirrorFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
     // The §4.1 same-kind rule (an empty collection or a mixed-kind list fails).
     validate_mirror_entity_kinds(&input.input_entities)?;
+    check_removed_entities(comp, &input.input_entities)?;
 
     // The request executes: the provisional role parameter is allocated in the
     // fixed source order. A direct design gets no timeline node (§3.1).
@@ -673,6 +687,7 @@ impl<'a> MirrorFeature<'a> {
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
         validate_mirror_entity_kinds(&entities)?;
+        check_removed_entities(comp, &entities)?;
         if let Some(s) = comp.mirror_state_mut(feature) {
             s.set_input_entities(entities);
         }
@@ -986,5 +1001,51 @@ mod tests {
         // §4.1 (resolved round 3): resultFeatures is null when parametric.
         let feature = MirrorFeatures::new(&comp).item(0).unwrap();
         assert!(feature.result_features().is_none());
+    }
+
+    #[test]
+    fn a_removed_body_or_occurrence_is_refused() {
+        // §3.5: a body or occurrence an active Remove has removed is absent
+        // from the end of the Remove onward: add and the gated setter refuse
+        // it (code 3); rolled back before the Removes it is an input again.
+        let mut comp = Component::new();
+        let gone = BodyId::new(9);
+        let occurrence = comp.allocate_occurrence();
+        let first = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(gone)),
+        )
+        .unwrap();
+        crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Occurrence(occurrence)),
+        )
+        .unwrap();
+        let bodies = vec![
+            MirrorEntity::BRepBody(BodyId::new(1)),
+            MirrorEntity::BRepBody(gone),
+        ];
+        let occurrences = vec![MirrorEntity::Occurrence(occurrence)];
+        for list in [&bodies, &occurrences] {
+            let input = MirrorFeatures::create_input(list.clone(), plane());
+            let err = add_mirror(&mut comp, &input).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        }
+
+        let id = add_mirror(
+            &mut comp,
+            &MirrorFeatures::create_input(entities(), plane()),
+        )
+        .unwrap();
+        comp.roll_to(id).unwrap();
+        for list in [&bodies, &occurrences] {
+            let err = MirrorFeature::set_input_entities(&mut comp, id, list.clone()).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        }
+
+        comp.roll_to(first).unwrap();
+        for list in [bodies, occurrences] {
+            assert!(add_mirror(&mut comp, &MirrorFeatures::create_input(list, plane())).is_ok());
+        }
     }
 }
