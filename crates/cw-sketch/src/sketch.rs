@@ -281,7 +281,7 @@ impl Sketch {
         // The origin point is always projected: invisible, reference, fixed.
         let origin = SketchPoint {
             id: s.alloc(),
-            name: Some("OriginPoint".into()),
+            name: Some("sketch origin".into()),
             point: Point3::ORIGIN,
             is_fixed: true,
             is_reference: true,
