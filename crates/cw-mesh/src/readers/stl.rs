@@ -14,7 +14,7 @@
 //! 4. a binary file whose header begins with `solid` is still read as binary
 //!    (the facet test failed);
 //! 5. a file that passes neither test is not recognised: import failure
-//!    (code 2 here; the settled error text is UNCERTAIN-01).
+//!    (code 2 here; the settled error text is UNCERTAIN.md item 1).
 //!
 //! Binary layout: 80-byte header, `uint32` triangle count, then 50 bytes per
 //! facet (`float[3]` normal, `float[3 × 3]` vertices, `uint16` attribute).
@@ -186,7 +186,7 @@ fn read_binary(bytes: &[u8], cm_per_unit: f64) -> Result<PolygonMesh, MeshError>
     for _ in 0..count {
         if offset + 50 > bytes.len() {
             // Truncated: the reader stops at the partial facet (the settled
-            // disposition — text unknown, UNCERTAIN-01).
+            // disposition — text unknown, UNCERTAIN.md item 1).
             break;
         }
         let mut floats = [0f32; 12];
