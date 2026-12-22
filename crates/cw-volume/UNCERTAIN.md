@@ -106,14 +106,12 @@ the volumetric feature map (section 12) where an item exists there.
    property value as usable. Isolated in `graph::has_good_inputs`; test
    `uncertain_property_usability`.
    **Checked (2026-12-21):** the original does gate on per-node property usability.
-   `FieldGraph::node_has_good_inputs` gates on the property usability
-   check (recorded in the registry); if
-   the check fails it throws an `AvkException` with code 0x16 = 22 (the bad-property outcome),
-   and a second path throws code 0x18 = 24 when an input UUID is absent from the graph. So
-   outcome 22 is real and per node type (each node type has its own usability rule); the reference sources
-   do not enumerate each node type's usability rule, and the exact 22 message literal is
-   not pinned (the message datum recorded in the registry). The crate's always-usable stance simplifies this
-   gate; the pin stands.
+   The input check gates on the property usability check; if that check fails it throws
+   code 22 (the bad-property outcome), and a second path throws code 24 when an input UUID
+   is absent from the graph. So outcome 22 is real and per node type (each node type has its
+   own usability rule); each node type's rule is not determined, and the exact 22 message
+   literal is not pinned. The crate's always-usable stance simplifies this gate; the pin
+   stands.
 7. **U-66 — level-set formula link.** The portable level-set formula is settled
    (`max(1 − clamp(lattice_density,0,1) − clamp(lattice_cellshape,0,1), B)` with a lattice, B =
    `boundary_sdf` plus texture cell shape × texture density when textured); open is whether
