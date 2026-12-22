@@ -409,6 +409,31 @@ impl State {
     }
 }
 
+/// The sketch axes on a plane. A sketch on the XZ origin plane has its X along model X
+/// and its Y along model −Z (normal +Y); one on the YZ origin plane has its X along model
+/// −Z and its Y along model Y (normal +X). Both are given relative to the plane's frame,
+/// so an origin plane seen through an occurrence keeps the same orientation. Every other
+/// plane places sketch X along its U direction and sketch Y along its V direction.
+fn sketch_frame_of(frame: PlaneFrame, target: &crate::construction::entity::Target) -> PlaneFrame {
+    use crate::construction::entity::{OriginItem, Target};
+    let neg = |v: [f64; 3]| [-v[0], -v[1], -v[2]];
+    match target {
+        // The XZ plane's frame runs U along X and V along Z.
+        Target::Origin(_, OriginItem::XzPlane) => PlaneFrame {
+            origin: frame.origin,
+            u_direction: frame.u_direction,
+            v_direction: neg(frame.v_direction),
+        },
+        // The YZ plane's frame runs U along Y and V along Z.
+        Target::Origin(_, OriginItem::YzPlane) => PlaneFrame {
+            origin: frame.origin,
+            u_direction: neg(frame.v_direction),
+            v_direction: frame.u_direction,
+        },
+        _ => frame,
+    }
+}
+
 /// Drives every sketch dimension whose model parameter's value changed: the sketch
 /// geometry follows the parameter, the sketch's constraints held. A value the sketch
 /// cannot reach leaves that sketch's geometry as it was.
@@ -447,7 +472,9 @@ impl Design {
 
     /// `Sketches.add(planarEntity)` for a construction plane: adds a sketch at the marker,
     /// placed on the plane (sketch X along the plane's U direction, sketch Y along its V
-    /// direction). A user construction plane becomes an input of the sketch.
+    /// direction; the XZ and YZ origin planes orient their sketches as
+    /// [`sketch_frame_of`] says). A user construction plane becomes an input of the
+    /// sketch.
     ///
     /// # Errors
     /// Code 3 in a direct design, for an empty explicit name, or for a key that is not a
@@ -462,7 +489,7 @@ impl Design {
             if name.is_some_and(str::is_empty) {
                 return Err(DesignError::bad_call("a sketch name must not be empty"));
             }
-            let frame = self.construction_plane_geometry(plane)?;
+            let frame = sketch_frame_of(self.construction_plane_geometry(plane)?, &plane.target);
             let plane_entry = match &plane.target {
                 crate::construction::entity::Target::User(i) => Some(*i),
                 crate::construction::entity::Target::Origin(..) => None,
@@ -830,7 +857,15 @@ mod tests {
         assert_eq!(d.entry_name(sketch).as_deref(), Ok("Sketch1"));
         assert_eq!(
             d.sketch_to_model(sketch, [1.0, 2.0, 0.0]).expect("model"),
-            [1.0, 0.0, 2.0]
+            [1.0, 0.0, -2.0]
+        );
+        let yz = d
+            .origin_construction(root, OriginItem::YzPlane)
+            .expect("yz");
+        let on_yz = d.add_sketch_on_plane(None, &yz).expect("sketch");
+        assert_eq!(
+            d.sketch_to_model(on_yz, [1.0, 2.0, 0.0]).expect("model"),
+            [0.0, 2.0, -1.0]
         );
         rectangle(&mut d, sketch);
         assert_eq!(d.sketch_profile_count(sketch), Ok(1));
