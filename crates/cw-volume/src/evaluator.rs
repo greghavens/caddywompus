@@ -7,16 +7,16 @@
 //! which count as 1; an unconnected required pin fails with
 //! [`VolumeError::EvaluatorCannotBeBuilt`].
 //!
-//! Output resolution dispatches on the node type: the five settled SDF primitives are exact,
-//! and every other node uses the reference maths of `eval` (feature map item 5, UNCERTAIN
-//! item 5). A missing property falls back to the reference default recorded in `eval` (for
+//! Output resolution matches on the node type: the five SDF primitives are exact, and every
+//! other node uses the crate's own maths in `eval` (`UNCERTAIN.md` item 5). A missing
+//! property falls back to the crate default recorded in `eval` (for
 //! example `SphereSDF`'s radius 1 and centre at the origin); a missing `function` string
 //! property falls back to the formula `"0"`. Referenced-geometry nodes return the NaN
 //! stand-ins of [`eval::referenced`]; texture nodes cannot be evaluated and fail with
 //! [`VolumeError::EvaluatorCannotBeBuilt`]; the control-point-map nodes always see an empty
 //! map (no property value can carry one), which evaluates to 0 / the zero colour.
 //!
-//! The dispatch is total over the 53 registry types; the catch-all arm is defensive (graph
+//! The match is total over the 53 registry types; the catch-all arm is defensive (graph
 //! creation validates node types against the registry). Channel/output nodes carry no output
 //! pins, so their value is the value flowing into their single input pin — the sampler reads
 //! it through this module's input resolution.
@@ -331,7 +331,7 @@ fn evaluate_output(
             let translation = vector_prop(node, "translation").unwrap_or(Vector3D::ZERO);
             let rotation = vector_prop(node, "rotation").unwrap_or(Vector3D::ZERO);
             let scaling = vector_prop(node, "scaling").unwrap_or(Vector3D::new(1.0, 1.0, 1.0));
-            // The inverse flag is on by default (feature map, property table).
+            // The inverse flag is on by default.
             let inverse = bool_prop(node, "inverse").unwrap_or(true);
             Ok(FieldValue::Vector(
                 eval::transform_coords(p, translation, rotation, scaling, inverse).as_vector(),
