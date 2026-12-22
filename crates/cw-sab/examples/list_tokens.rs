@@ -1,13 +1,13 @@
 //! Prints the header and the token stream of binary body streams, one token per line.
 //!
-//! Usage: `dump <file>...`. A file ending in `.f3d` is opened as a design archive and every
-//! `.smb`/`.smbh` member in it is dumped; any other file is dumped as a stream.
+//! Usage: `list_tokens <file>...`. A file ending in `.f3d` is opened as a design archive and
+//! every `.smb`/`.smbh` member in it is listed; any other file is listed as a stream.
 
 use std::io::{self, BufWriter, Write};
 
 use cw_sab::{Header, Token, Tokenizer};
 
-fn dump(name: &str, data: &[u8], out: &mut impl Write) -> io::Result<()> {
+fn list(name: &str, data: &[u8], out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "== {name} ({} bytes)", data.len())?;
     let (header, start) = match Header::parse(data) {
         Ok(h) => h,
@@ -34,7 +34,7 @@ fn main() -> io::Result<()> {
     for path in std::env::args().skip(1) {
         let data = std::fs::read(&path)?;
         if !path.ends_with(".f3d") {
-            dump(&path, &data, &mut out)?;
+            list(&path, &data, &mut out)?;
             continue;
         }
         let archive = cw_zip::ZipArchive::new(&data).map_err(io::Error::from)?;
@@ -42,7 +42,7 @@ fn main() -> io::Result<()> {
             let Some(name) = entry.name() else { continue };
             if name.ends_with(".smb") || name.ends_with(".smbh") {
                 let member = archive.read(entry).map_err(io::Error::from)?;
-                dump(&format!("{path}:{name}"), &member, &mut out)?;
+                list(&format!("{path}:{name}"), &member, &mut out)?;
             }
         }
     }
