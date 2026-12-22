@@ -139,8 +139,8 @@ impl Default for AnimationManager {
 }
 
 impl AnimationManager {
-    /// Fresh animation data with one storyboard (the one a design gets when it first has
-    /// animation data, `UNCERTAIN.md` U-ANI-1), no user interface attached. The root's
+    /// Fresh animation data with exactly one storyboard, "Storyboard1", which is active (what
+    /// a design gets when it first has animation data), no user interface attached. The root's
     /// defaults: recording mode overlapped by half a second (model 0), watermark shown,
     /// view recording on.
     #[must_use]
