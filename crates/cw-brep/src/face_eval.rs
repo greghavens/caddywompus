@@ -291,8 +291,9 @@ impl<'a> FaceEvaluator<'a> {
         if !matches!(self.surface, Surface::Sphere(_)) {
             return uv;
         }
-        let mut lat = uv.y - TAU * (uv.y / TAU).round();
-        let mut lon = uv.x;
+        // Latitude is the first parameter, longitude the second.
+        let mut lat = uv.x - TAU * (uv.x / TAU).round();
+        let mut lon = uv.y;
         if lat > FRAC_PI_2 {
             lat = PI - lat;
             lon += PI;
@@ -300,7 +301,7 @@ impl<'a> FaceEvaluator<'a> {
             lat = -PI - lat;
             lon += PI;
         }
-        Point2::new(lon, lat)
+        Point2::new(lat, lon)
     }
 
     /// The surface's area over its whole parameter range (a face without loops).
@@ -319,13 +320,33 @@ impl<'a> FaceEvaluator<'a> {
 
     /// The integration base along the running direction of the wrapping loops: the
     /// singular end on the material side of the first wrapping loop when there is one (so
-    /// the degenerate boundary there adds nothing), the middle of the range otherwise.
+    /// the degenerate boundary there adds nothing), the middle of the range otherwise. The
+    /// singular ends are the surface's singular parameter values and the parameter, along
+    /// this direction, of every degenerate (pole) edge of the face: a surface such as the
+    /// circular cone reports no singularity of its own, yet its apex is a pole of the face.
     fn base(&self, region: &FaceRegion<'_>, along_u: bool) -> f64 {
         let (range, singular) = if along_u {
             (self.surface.u_range(), self.surface.singularities_u())
         } else {
             (self.surface.v_range(), self.surface.singularities_v())
         };
+        let mut singular = singular.as_slice().to_vec();
+        for coedges in self.loop_coedges() {
+            for (edge_id, _) in coedges {
+                let Some(edge) = self.topo.edge(edge_id) else {
+                    continue;
+                };
+                if !edge.is_degenerate() {
+                    continue;
+                }
+                let Some(vertex) = self.topo.vertex(edge.start) else {
+                    continue;
+                };
+                if let Ok(q) = self.surface.parameter_at_point(vertex.point) {
+                    singular.push(if along_u { q.x } else { q.y });
+                }
+            }
+        }
         let mid = finite_mid(range.start, range.end);
         // A loop wrapping the other direction: its material lies on one side along this one.
         let wrapping = region.loops.iter().find(|l| {
@@ -348,7 +369,7 @@ impl<'a> FaceEvaluator<'a> {
             // Around u: the material is on the +v side when the loop runs towards +u.
             (first.y, l.wrap_u * region.orientation > 0.0)
         };
-        nearest_singular(singular.as_slice(), on, toward_high).unwrap_or(mid)
+        nearest_singular(&singular, on, toward_high).unwrap_or(mid)
     }
 
     /// The boundary integral of the area over every loop of the face (Green's theorem in
@@ -404,9 +425,17 @@ impl<'a> FaceEvaluator<'a> {
                             q = Point2::new(unwrap_near(q.x, p.x, pu), unwrap_near(q.y, p.y, pv));
                         }
                         prev = Some(q);
-                        let d = self.surface.evaluate(q, 1)?;
+                        let d = self.surface.evaluate(q, 2)?;
                         let tangent = c.d1 * dt_ds;
-                        let (e, f, g) = (d.du.dot(d.du), d.du.dot(d.dv), d.dv.dot(d.dv));
+                        // The rates of the closest-point parameters of the edge point: the
+                        // first fundamental form less the offset from the surface times the
+                        // second (exact for an edge off the surface, the first form alone on
+                        // it).
+                        let n = self.surface.normal_at_parameter(q)?;
+                        let off = (c.point - d.point).dot(n);
+                        let e = d.du.dot(d.du) - off * n.dot(d.duu);
+                        let f = d.du.dot(d.dv) - off * n.dot(d.duv);
+                        let g = d.dv.dot(d.dv) - off * n.dot(d.dvv);
                         let det = e * g - f * f;
                         if det <= f64::EPSILON * (e * g).max(f64::MIN_POSITIVE) {
                             // A singular point of the parameterisation adds nothing.
@@ -502,7 +531,7 @@ impl<'a> FaceEvaluator<'a> {
                 for k in 0..=SAMPLES {
                     let t = t0 + (t1 - t0) * k as f64 / SAMPLES as f64;
                     let q = angles(edge.curve.evaluate(t, 0)?.point)?;
-                    if seam_distance(q.x) > SEAM_EPS {
+                    if seam_distance(q.y) > SEAM_EPS {
                         on_seam[i] = false;
                     }
                     samples.push((i, t, q));
@@ -515,10 +544,10 @@ impl<'a> FaceEvaluator<'a> {
                 for (_, _, q) in samples.iter().filter(|s| s.0 == i) {
                     let lifted = match phi {
                         None => {
-                            first = q.y;
-                            q.y
+                            first = q.x;
+                            q.x
                         }
-                        Some(p) => unwrap_near(q.y, p, Some(TAU)),
+                        Some(p) => unwrap_near(q.x, p, Some(TAU)),
                     };
                     phi = Some(lifted);
                     last = lifted;
@@ -537,16 +566,16 @@ impl<'a> FaceEvaluator<'a> {
             let n = samples.len();
             let start = (0..n)
                 .max_by(|&a, &b| {
-                    seam_distance(samples[a].2.x).total_cmp(&seam_distance(samples[b].2.x))
+                    seam_distance(samples[a].2.y).total_cmp(&seam_distance(samples[b].2.y))
                 })
                 .unwrap_or(0);
             let mut cuts: Vec<Vec<f64>> = vec![Vec::new(); edges.len()];
             let mut band = 0.0_f64;
-            let mut prev = samples[start].2.x.rem_euclid(TAU);
+            let mut prev = samples[start].2.y.rem_euclid(TAU);
             for step in 1..=n {
                 let j = (start + step) % n;
                 let i_prev = (start + step - 1) % n;
-                let theta = unwrap_near(samples[j].2.x, prev, Some(TAU));
+                let theta = unwrap_near(samples[j].2.y, prev, Some(TAU));
                 loop {
                     let (boundary, up) = if theta > TAU * (band + 1.0) + SEAM_EPS {
                         (TAU * (band + 1.0), true)
@@ -565,7 +594,7 @@ impl<'a> FaceEvaluator<'a> {
                     for _ in 0..80 {
                         let mid = 0.5 * (lo + hi);
                         let q = angles(edge.curve.evaluate(mid, 0)?.point)?;
-                        let m = unwrap_near(q.x, lo_theta, Some(TAU));
+                        let m = unwrap_near(q.y, lo_theta, Some(TAU));
                         if (m > boundary) == up {
                             hi = mid;
                         } else {
@@ -575,7 +604,7 @@ impl<'a> FaceEvaluator<'a> {
                     }
                     let t_cross = 0.5 * (lo + hi);
                     let q = angles(edge.curve.evaluate(t_cross, 0)?.point)?;
-                    let mut phi = q.y.rem_euclid(TAU);
+                    let mut phi = q.x.rem_euclid(TAU);
                     if phi > PI {
                         phi -= TAU;
                     }
@@ -611,12 +640,12 @@ impl<'a> FaceEvaluator<'a> {
                     // The wrapped θ is continuous inside a piece: lift every node near
                     // the piece's middle.
                     let mid_q = angles(edge.curve.evaluate(0.5 * (a + b), 0)?.point)?;
-                    let mid_theta = mid_q.x.rem_euclid(TAU);
+                    let mid_theta = mid_q.y.rem_euclid(TAU);
                     total += orientation
                         * integrate(a, b, EDGE_PANELS, &mut |t| {
                             let c = edge.curve.evaluate(t, 1)?;
                             let q = surface.parameter_at_point(c.point)?;
-                            let theta = unwrap_near(q.x, mid_theta, Some(TAU));
+                            let theta = unwrap_near(q.y, mid_theta, Some(TAU));
                             let d = surface.evaluate(q, 1)?;
                             let (e, fm, g) = (d.du.dot(d.du), d.du.dot(d.dv), d.dv.dot(d.dv));
                             let det = e * g - fm * fm;
@@ -624,8 +653,9 @@ impl<'a> FaceEvaluator<'a> {
                                 return Ok(0.0);
                             }
                             let (pa, pb) = (d.du.dot(c.d1), d.dv.dot(c.d1));
-                            let dphi_dt = (e * pb - fm * pa) / det;
-                            Ok(theta * df(q.y) * dphi_dt)
+                            // The minor angle is the first parameter: its rate from the E/F/G solve.
+                            let dphi_dt = (g * pa - fm * pb) / det;
+                            Ok(theta * df(q.x) * dphi_dt)
                         })?;
                 }
             }
