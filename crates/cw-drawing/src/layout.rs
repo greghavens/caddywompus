@@ -111,6 +111,270 @@ fn union(rects: &[Rect]) -> Option<Rect> {
     }))
 }
 
+/// Cells along the longer side of a sheet's printable area in the nesting grid.
+pub const NEST_CELLS: f64 = 512.0;
+
+/// The occupied cells of a sheet's printable area, for nesting.
+#[derive(Clone, Debug)]
+struct NestGrid {
+    lo: Point2,
+    cell: f64,
+    nx: usize,
+    ny: usize,
+    used: Vec<bool>,
+}
+
+impl NestGrid {
+    /// An empty grid over an area: [`NEST_CELLS`] square cells along its longer side, whole
+    /// cells along the other.
+    fn new(area: &Rect) -> Option<Self> {
+        let (w, h) = (area.1.x - area.0.x, area.1.y - area.0.y);
+        if !(w > 0.0 && h > 0.0) {
+            return None;
+        }
+        let cell = w.max(h) / NEST_CELLS;
+        let n = |v: f64| ((v / cell + EPS).floor() as usize).max(1);
+        let (nx, ny) = (n(w), n(h));
+        Some(Self {
+            lo: area.0,
+            cell,
+            nx,
+            ny,
+            used: vec![false; nx * ny],
+        })
+    }
+
+    /// The cell a point falls in; `None` outside the grid.
+    fn index(&self, p: Point2) -> Option<(usize, usize)> {
+        let x = (p.x - self.lo.x) / self.cell;
+        let y = (p.y - self.lo.y) / self.cell;
+        if !(x >= 0.0 && y >= 0.0) {
+            return None;
+        }
+        let (i, j) = (x.floor() as usize, y.floor() as usize);
+        (i < self.nx && j < self.ny).then_some((i, j))
+    }
+
+    fn is_used(&self, i: usize, j: usize) -> bool {
+        self.used[j * self.nx + i]
+    }
+
+    /// The cells a curve passes through, sampled at the cell size.
+    fn curve_cells(&self, g: &crate::geometry2d::ViewGeometry) -> Vec<(usize, usize)> {
+        let n = (g.length() / self.cell).ceil().max(1.0) as usize;
+        (0..=n)
+            .filter_map(|k| g.point_at(k as f64 / n as f64))
+            .filter_map(|p| self.index(p))
+            .collect()
+    }
+
+    fn mark(&mut self, cells: &[(usize, usize)]) {
+        for (i, j) in cells {
+            self.used[j * self.nx + i] = true;
+        }
+    }
+
+    fn mark_segment(&mut self, a: Point2, b: Point2) {
+        let n = ((b - a).length() / self.cell).ceil().max(1.0) as usize;
+        let cells: Vec<(usize, usize)> = (0..=n)
+            .filter_map(|k| self.index(a + (b - a) * (k as f64 / n as f64)))
+            .collect();
+        self.mark(&cells);
+    }
+
+    /// A drawn item: curves as the cells they pass through; a text as the outline of its
+    /// turned box and the two lines joining the middles of opposite sides. Filled marks and
+    /// images take no cells.
+    fn mark_primitive(&mut self, p: &crate::render::Primitive) {
+        use crate::render::{Primitive, TextAnchor};
+        match p {
+            Primitive::Shape { geometry, .. } => {
+                let cells = self.curve_cells(geometry);
+                self.mark(&cells);
+            }
+            Primitive::Text {
+                position,
+                height,
+                angle,
+                text,
+                font,
+                anchor,
+                bold,
+                italic,
+                ..
+            } => {
+                let w = crate::render::text_width_mm(font, *bold, *italic, text, *height);
+                let x0 = match anchor {
+                    TextAnchor::Left => 0.0,
+                    TextAnchor::Center => -w / 2.0,
+                    TextAnchor::Right => -w,
+                };
+                let (s, c) = angle.sin_cos();
+                let at = |x: f64, y: f64| *position + Vector2::new(x * c - y * s, x * s + y * c);
+                let (x1, h) = (x0 + w, *height);
+                let corners = [at(x0, 0.0), at(x1, 0.0), at(x1, h), at(x0, h)];
+                for k in 0..4 {
+                    self.mark_segment(corners[k], corners[(k + 1) % 4]);
+                }
+                self.mark_segment(at(x0, h / 2.0), at(x1, h / 2.0));
+                self.mark_segment(at((x0 + x1) / 2.0, 0.0), at((x0 + x1) / 2.0, h));
+            }
+            Primitive::Fill { .. } | Primitive::Image { .. } => {}
+        }
+    }
+
+    /// A placed view: the cells of its visible curves, filled where a cell lies both within
+    /// its row's first-to-last drawn cell and within its column's first-to-last drawn cell
+    /// (an L-shaped view keeps its notch free).
+    fn mark_view(&mut self, view: &View) {
+        let drawn: Vec<(usize, usize)> = view
+            .curves()
+            .iter()
+            .filter(|c| c.is_visible())
+            .flat_map(|c| self.curve_cells(c.geometry()))
+            .collect();
+        let mut rows = vec![(usize::MAX, 0usize); self.ny];
+        let mut cols = vec![(usize::MAX, 0usize); self.nx];
+        for (i, j) in &drawn {
+            rows[*j] = (rows[*j].0.min(*i), rows[*j].1.max(*i));
+            cols[*i] = (cols[*i].0.min(*j), cols[*i].1.max(*j));
+        }
+        for (j, (r0, r1)) in rows.iter().enumerate() {
+            if *r0 == usize::MAX {
+                continue;
+            }
+            for i in *r0..=*r1 {
+                let (c0, c1) = cols[i];
+                if c0 != usize::MAX && c0 <= j && j <= c1 {
+                    self.used[j * self.nx + i] = true;
+                }
+            }
+        }
+    }
+
+    /// The rows and columns a rectangle spans, rounded up (at least one each).
+    fn span(&self, r: &Rect) -> (usize, usize) {
+        let n = |v: f64| ((v / self.cell - EPS).ceil() as usize).max(1);
+        (n(r.1.y - r.0.y), n(r.1.x - r.0.x))
+    }
+
+    /// The lower-left corner of a cell.
+    fn corner(&self, i: usize, j: usize) -> Point2 {
+        self.lo + Vector2::new(i as f64 * self.cell, j as f64 * self.cell)
+    }
+
+    /// For every cell, the last cell of the run of free cells it lies in and the run's
+    /// length, along rows (`horizontal`) or columns.
+    fn runs(&self, horizontal: bool) -> Vec<(usize, usize)> {
+        let (outer, inner) = if horizontal {
+            (self.ny, self.nx)
+        } else {
+            (self.nx, self.ny)
+        };
+        let at = |o: usize, k: usize| if horizontal { (k, o) } else { (o, k) };
+        let mut out = vec![(0, 0); self.nx * self.ny];
+        for o in 0..outer {
+            let mut k = 0;
+            while k < inner {
+                let (i, j) = at(o, k);
+                if self.is_used(i, j) {
+                    k += 1;
+                    continue;
+                }
+                let start = k;
+                while k < inner && {
+                    let (i, j) = at(o, k);
+                    !self.is_used(i, j)
+                } {
+                    k += 1;
+                }
+                for m in start..k {
+                    let (i, j) = at(o, m);
+                    out[j * self.nx + i] = (k - 1, k - start);
+                }
+            }
+        }
+        out
+    }
+
+    /// The anchor cell of a group `rows` x `cols` cells at a target: an anchor is a free cell,
+    /// not in the last column or row, whose row run of free cells is longer than `cols + 1`
+    /// and reaches `cols` cells to its right, and whose column run is longer than `rows + 1`
+    /// and reaches `rows` cells above it. Corner targets take the first anchor of their scan
+    /// (rows from the target's side, columns from the target's side; rows outer when the
+    /// direction is horizontal, columns outer when vertical). Centred targets scan rows from
+    /// the bottom, columns from the left, and take the anchor whose group centre (anchor plus
+    /// half the rows and columns) is strictly nearest to the centre column at the top row,
+    /// the bottom row or the middle row.
+    fn find(
+        &self,
+        rows: usize,
+        cols: usize,
+        target: NestTargetTypes,
+        direction: NestDirectionTypes,
+    ) -> Option<(usize, usize)> {
+        use NestTargetTypes as T;
+        let h = self.runs(true);
+        let v = self.runs(false);
+        let ok = |i: usize, j: usize| {
+            if i + 1 >= self.nx || j + 1 >= self.ny || self.is_used(i, j) {
+                return false;
+            }
+            let (hend, hlen) = h[j * self.nx + i];
+            let (vend, vlen) = v[j * self.nx + i];
+            hlen > cols + 1 && hend >= i + cols && vlen > rows + 1 && vend >= j + rows
+        };
+        let corner = match target {
+            T::UpperLeft => Some((true, true)),
+            T::UpperRight => Some((true, false)),
+            T::LowerLeft => Some((false, true)),
+            T::LowerRight => Some((false, false)),
+            T::UpperCenter | T::LowerCenter | T::MiddleCenter => None,
+        };
+        if let Some((from_top, from_left)) = corner {
+            let rows_in: Vec<usize> = if from_top {
+                (0..self.ny).rev().collect()
+            } else {
+                (0..self.ny).collect()
+            };
+            let cols_in: Vec<usize> = if from_left {
+                (0..self.nx).collect()
+            } else {
+                (0..self.nx).rev().collect()
+            };
+            return match direction {
+                NestDirectionTypes::Horizontal => rows_in
+                    .iter()
+                    .find_map(|&j| cols_in.iter().find(|&&i| ok(i, j)).map(|&i| (i, j))),
+                NestDirectionTypes::Vertical => cols_in
+                    .iter()
+                    .find_map(|&i| rows_in.iter().find(|&&j| ok(i, j)).map(|&j| (i, j))),
+            };
+        }
+        let tx = (self.nx / 2) as f64;
+        let ty = match target {
+            T::UpperCenter => (self.ny - 1) as f64,
+            T::LowerCenter => 0.0,
+            _ => (self.ny / 2) as f64,
+        };
+        let mut best: Option<((usize, usize), f64)> = None;
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                if !ok(i, j) {
+                    continue;
+                }
+                let cx = (i + cols / 2) as f64;
+                let cy = (j + rows / 2) as f64;
+                let d = (cx - tx).hypot(cy - ty);
+                if best.is_none_or(|(_, b)| d < b) {
+                    best = Some(((i, j), d));
+                }
+            }
+        }
+        best.map(|(a, _)| a)
+    }
+}
+
 /// The extent of a view's visible curves.
 fn visible_extent(view: &View) -> Option<Rect> {
     let pts: Vec<Point2> = view
