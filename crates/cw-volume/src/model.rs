@@ -390,7 +390,6 @@ impl VolFieldModel {
     }
 
     /// The opaque handle of the parent component, if any.
-    #[must_use]
     pub fn parent_component(&self) -> Result<Option<&str>, VolumeError> {
         self.live()?;
         Ok(self.parent_component.as_deref())
