@@ -1,0 +1,4 @@
+//! Holes: stand-alone hole recognition, the Hole Manager (document hole groups, templates and
+//! staged edits), hole machining and the shared hole filters.
+
+pub mod filters;
