@@ -1653,6 +1653,61 @@ mod tests {
         sch.set_port_name(port, "Q[0..1]").unwrap();
     }
 
+    fn port_kind(sch: &mut Schematic, m: ModuleId, name: &str) -> Option<&'static str> {
+        sch.add_port(m, name, TOP, 0, IO).unwrap_err().kind()
+    }
+
+    #[test]
+    fn port_name_checks_run_in_their_fixed_order() {
+        let (mut sch, _, m) = setup();
+        assert_eq!(port_kind(&mut sch, m, ""), Some("name.empty"));
+        // A space is looked for before ':' even when ':' comes first in the text.
+        let e = sch.add_port(m, "A:B C", TOP, 0, IO).unwrap_err();
+        assert_eq!(e.kind(), Some("name.forbidden_char"));
+        assert!(e.text().contains("' '"), "{}", e.text());
+        let e = sch.add_port(m, "A:B;C", TOP, 0, IO).unwrap_err();
+        assert!(e.text().contains("';'"), "{}", e.text());
+        assert_eq!(port_kind(&mut sch, m, "A\u{1}"), Some("name.forbidden_char"));
+        assert_eq!(port_kind(&mut sch, m, "A\u{7f}"), Some("name.forbidden_char"));
+        // Forbidden characters win over a broken bus specification.
+        assert_eq!(port_kind(&mut sch, m, "D[0..1 "), Some("name.forbidden_char"));
+        assert_eq!(port_kind(&mut sch, m, "D[0..1"), Some("port_bus_invalid"));
+        assert_eq!(port_kind(&mut sch, m, "D[3..1]"), Some("port_bus_invalid"));
+        assert_eq!(port_kind(&mut sch, m, ",]"), Some("port_bus_invalid"));
+    }
+
+    #[test]
+    fn port_names_are_bus_parsed_only_with_brackets_or_commas() {
+        let (mut sch, _, m) = setup();
+        let plain = sch.add_port(m, "d7", TOP, 0, IO).unwrap();
+        assert_eq!(sch.port(plain).unwrap().name(), "D7", "stored upper case");
+        assert!(!sch.port(plain).unwrap().is_bus());
+        let list = sch.add_port(m, "a,b", TOP, 812_800, IO).unwrap();
+        assert!(sch.port(list).unwrap().is_bus());
+        // A plain name inside another port's bus overlaps, as does a shared member.
+        assert_eq!(port_kind(&mut sch, m, "A"), Some("port_name_overlap"));
+        assert_eq!(port_kind(&mut sch, m, "b,c"), Some("port_name_overlap"));
+        assert_eq!(port_kind(&mut sch, m, "D7"), Some("port_name_overlap"));
+    }
+
+    #[test]
+    fn port_overlap_is_checked_before_bus_to_net() {
+        let (mut sch, _, m) = setup();
+        let bus = sch.add_port(m, "D[0..3]", TOP, 0, IO).unwrap();
+        sch.add_port(m, "CLK", TOP, 812_800, IO).unwrap();
+        // Renaming the bus port to a used plain name: the overlap wins.
+        let e = sch.set_port_name(bus, "CLK").unwrap_err();
+        assert_eq!(e.kind(), Some("port_name_overlap"));
+        let e = sch.set_port_name(bus, "RST").unwrap_err();
+        assert_eq!(e.kind(), Some("port_bus_to_net"));
+        assert_eq!(e.code(), 3);
+        // A single-member bus specification is still a plain net.
+        let e = sch.set_port_name(bus, "E[3]").unwrap_err();
+        assert_eq!(e.kind(), Some("port_bus_to_net"));
+        sch.set_port_name(bus, "e[4..5]").unwrap();
+        assert_eq!(sch.port(bus).unwrap().name(), "E[4..5]");
+    }
+
     #[test]
     fn side_change_scales_coord_and_dx_respects_ports() {
         let (mut sch, _, m) = setup();
