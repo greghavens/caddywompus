@@ -461,3 +461,33 @@ fn batches_with_text_parameters() {
     assert_eq!(t.text_value(label).unwrap(), "b");
     assert_eq!(t.text_value(full).unwrap(), "b-2.000");
 }
+
+#[test]
+fn failing_dependents_can_keep_their_previous_values() {
+    let mut t = table();
+    let p = t.add("p", "2", "", "").unwrap();
+    let q = t.add("q", "10 mm / p", "mm", "").unwrap();
+    let r = t.add("r", "q * 2", "mm", "").unwrap();
+    close(t.value(q).unwrap(), 0.5);
+    // The plain batch refuses an edit that leaves a dependent without a finite value.
+    assert!(t.modify(&[(p, ParameterEdit::Expression("0".into()))]).is_err());
+    close(t.value(p).unwrap(), 2.0);
+    // The keeping batch applies it; the dependents keep their values and expressions.
+    t.modify_keeping_failed_dependents(&[(p, ParameterEdit::Expression("0".into()))])
+        .unwrap();
+    assert_eq!(t.value(p).unwrap(), 0.0);
+    close(t.value(q).unwrap(), 0.5);
+    close(t.value(r).unwrap(), 1.0);
+    assert_eq!(t.get(q).unwrap().expression(), "10 mm / p");
+    // A valid value brings them back.
+    t.modify_keeping_failed_dependents(&[(p, ParameterEdit::Expression("4".into()))])
+        .unwrap();
+    close(t.value(q).unwrap(), 0.25);
+    close(t.value(r).unwrap(), 0.5);
+    // The edited parameter itself must still evaluate.
+    assert!(
+        t.modify_keeping_failed_dependents(&[(p, ParameterEdit::Expression("1 / 0".into()))])
+            .is_err()
+    );
+    assert_eq!(t.value(p).unwrap(), 4.0);
+}
