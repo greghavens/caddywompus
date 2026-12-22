@@ -1,7 +1,7 @@
 # Preferences pages described by data. See src/pref_pages.rs for the format.
 
 # Feature Rule: one string option holding the rule set.
-page General/Feature Rule
+page Design/Feature Rule
 text FeatRules - Feature Rules
 
 # Preview Features: the preview feature packs, each feature a check box. Cloud-only
