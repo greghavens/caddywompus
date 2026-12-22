@@ -594,11 +594,14 @@ impl Drawing {
         Ok(front)
     }
 
+    /// Auto-dimensions a generated sheet's base view with the preferences of its design
+    /// kind, then tidies the sheet up with that kind's tidy-up switches.
     fn finish_layout_sheet(
         &mut self,
         sheet: SheetId,
         base: Option<ViewId>,
         dims: &AutoDimensionPreferences,
+        model_type: AutoDimensionModelType,
     ) -> DrawingResult<()> {
         if let Some(v) = base
             && self.automation.global_preferences.is_auto_dimension_enabled
@@ -607,10 +610,10 @@ impl Drawing {
             let mut input = self.create_auto_dimension_input(sheet)?;
             input.set_view(Some(v))?;
             input.set_dimension_strategy(dims.dimension_strategy_type);
+            input.set_model_type(Some(model_type));
             self.auto_dimension(sheet, Some(&input))?;
         }
-        self.tidy_up(sheet)?;
-        Ok(())
+        self.tidy_up_with(sheet, dims)
     }
 
     fn layout_assembly(
