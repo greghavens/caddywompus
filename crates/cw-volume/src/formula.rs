@@ -1,22 +1,52 @@
 //! The formula engine behind `StringGraphNodeProperty` (`Function*` nodes).
 //!
-//! The operator and function table: binary operators `^` (power, tightest), then `*`, `/` and `%` (`%` is
-//! `fmod`), then `+` (loosest), and a prefix minus. One-argument functions `cos`, `sin`, `tan`,
-//! `cosh`, `sinh`, `tanh`, `acos`, `asin`, `atan`, `exp`, `log` (natural), `sqrt`, `abs`,
-//! `floor`, `ceil`, `round`, `isnan` (1 or 0); two-argument `atan2`, `pow`, `mod`;
-//! three-argument `clamp(x, lo, hi)` = min(hi, max(x, lo)) (a NaN `x` stays NaN);
-//! four-argument `select(a, b, p, q)` = p when a < b, otherwise q (so equality and NaN give q);
-//! any-number-of-arguments `min`, `max` (0 arguments give 0), `sum` and `S` (sum), `product` and
-//! `P` (product), `norm` (0 arguments: 0; one: absolute value; several: square root of the sum
-//! of squares), `norm2` (sum of squares), and `rnd`. Constants `pi`, `pi2` (2π) and `e`.
-//! Variables are the node's input names (`x`; `x`, `y`; `x`, `y`, `z` for a vector input).
-//! Numbers are read as C-style decimal literals with an optional exponent.
+//! **Reading.** Every byte outside `0x21..=0x7A` separates tokens (spaces, tabs, newlines,
+//! `{ | } ~`, DEL and every non-ASCII byte). `(` scans forward for its matching `)`, counting
+//! depth: a non-empty match is read recursively as a group, `()` is dropped, and an unmatched
+//! `(` is skipped. A stray `)` is ignored (it ends the current token). `,` separates
+//! arguments, and each of `^ * / % - +` is a one-character operator. Every other byte joins
+//! the current token, with `A`–`Z` lowercased, so names are case-insensitive.
 //!
-//! Binary minus shares `+` precedence and is left-associative. Known differences from Fusion
-//! (`UNCERTAIN.md` item 3): Fusion groups `^` left-associatively where the crate groups it to
-//! the right, and Fusion accepts a trailing operator without an error where the crate fails at
-//! parse time. Whitespace is ignored; `rnd` values differ between runs; the
-//! `FunctionBinaryVectorScalar` variables are `x`, `y`, `z` and `t`.
+//! **Tokens.** A token starting with a digit, or with `.` followed by a digit, is a number
+//! read as the longest valid C `strtod` prefix (hexadecimal `0x…` included; an overflowing
+//! literal does not compile). Since `+` and `-` are operators, `1e-3` reads as `1 − 3`. A
+//! registered function or constant name is that function or constant; any other name is a
+//! variable, and a variable that is not bound evaluates to 0.
+//!
+//! **Structure.** A function name followed by a group takes the group as its argument list;
+//! the arguments are every operand the group's comma-separated pieces reduce to, operands that
+//! do not compile are dropped, then the count is checked (one-argument functions need 1,
+//! `atan2`/`pow`/`mod` 2, `clamp` 3, `select` 4; extra arguments are ignored). A variadic
+//! function without a group takes no arguments; a variadic argument list that ends up empty
+//! does not compile, and so does a fixed-arity name without a group (the constants `pi`, `pi2`
+//! and `e` stand alone). In each piece a prefix `-` (first, or right after another operator)
+//! takes the next operand, scanning right to left; there is no prefix `+`. Then the binary
+//! levels `^`, then `* / %` (`%` is `fmod`), then `+ -` reduce left to right, **every level
+//! left-associative** (`2^3^2` is 64). An operator next to another operator does not compile;
+//! an operator missing an operand at the edge of a piece of three or more items does not
+//! compile, while in a shorter piece it is left alone (`1 +` is 1). A group, and the whole
+//! formula, compiles to its first operand (`2 3` is 2, `1,2` is 1); an empty formula, or one
+//! whose first item is an operator, does not compile.
+//!
+//! **Functions.** One-argument `cos`, `sin`, `tan`, `cosh`, `sinh`, `tanh`, `acos`, `asin`,
+//! `atan`, `exp`, `log` (natural), `sqrt`, `abs`, `floor`, `ceil`, `round`, `isnan` (1 or 0);
+//! two-argument `atan2`, `pow`, `mod`; `clamp(x, lo, hi)` = min(hi, max(x, lo)) (a NaN `x`
+//! stays NaN); `select(a, b, p, q)` = p when a < b, otherwise q; variadic `min`, `max`
+//! (no arguments give 0), `sum`, `product`, `norm` (none: 0; one: absolute value; several:
+//! square root of the sum of squares), `norm2` (sum of squares) and `rnd`. Constants `pi`,
+//! `pi2` (2π) and `e`.
+//!
+//! **`rnd`.** Each thread has three Mersenne Twister (mt19937) generators, one per form; a
+//! uniform value is `((g2 << 21) + (g1 >> 11))·2⁻⁵³` from two consecutive 32-bit draws.
+//! `rnd()` uses a generator seeded from system randomness, so it differs between runs.
+//! `rnd(x)` uses a generator seeded with 5489 on first use in the thread and returns
+//! `lo + (hi − lo)·u` with `lo = min(0, x)`, `hi = max(0, x)`. `rnd(a, b, …)` uses a third
+//! generator seeded with 5489 and returns `lo + (hi − lo)·u` with `lo = min(a, b)`,
+//! `hi = max(a, b)` (further arguments are ignored).
+//!
+//! A compiled formula evaluates with plain IEEE arithmetic and never fails: NaN and the
+//! infinities pass through. The `Function*` nodes bind `x`; `x`, `y`; `x`, `y`, `z`; or `x`,
+//! `y`, `z`, `t` (`FunctionBinaryVectorScalar`).
 
 use crate::types::Color;
 
@@ -25,11 +55,11 @@ use crate::types::Color;
 pub enum Formula {
     /// A numeric literal.
     Literal(f64),
-    /// A variable, by name (`x`, `y`, `z`, `t`).
-    Variable(&'static str),
+    /// A variable, by its lowercased name; an unbound variable evaluates to 0.
+    Variable(String),
     /// A constant (`pi`, `pi2`, `e`).
     Constant(ConstantName),
-    /// `a ^ b` (power, tightest binary operator).
+    /// `a ^ b` (power, tightest binary operator, left-associative).
     Pow(Box<Formula>, Box<Formula>),
     /// `a * b`.
     Mul(Box<Formula>, Box<Formula>),
@@ -120,15 +150,15 @@ pub enum Function {
     Min,
     /// Variadic; 0 arguments give 0.
     Max,
-    /// Variadic sum; alias `S`.
+    /// Variadic sum.
     Sum,
-    /// Variadic product; alias `P`.
+    /// Variadic product.
     Product,
     /// Variadic norm: 0 → 0, one → absolute value, several → sqrt of the sum of squares.
     Norm,
     /// Sum of squares.
     Norm2,
-    /// Random value; see [`FormulaEvalContext::rnd`].
+    /// Random value (see the module documentation).
     Rnd,
 }
 
@@ -160,8 +190,8 @@ impl Function {
             "select" => Self::Select,
             "min" => Self::Min,
             "max" => Self::Max,
-            "sum" | "S" => Self::Sum,
-            "product" | "P" => Self::Product,
+            "sum" => Self::Sum,
+            "product" => Self::Product,
             "norm" => Self::Norm,
             "norm2" => Self::Norm2,
             "rnd" => Self::Rnd,
@@ -207,71 +237,132 @@ impl Function {
 #[derive(Clone, Default, Debug)]
 pub struct FormulaEnv {
     variables: Vec<(&'static str, f64)>,
-    /// The `rnd` state: a 64-bit LCG stream, seeded from the system clock and process id by
-    /// default, so results differ between runs.
-    rnd_state: u64,
 }
 
 impl FormulaEnv {
     /// An empty environment.
     pub fn new() -> Self {
-        Self {
-            variables: Vec::new(),
-            rnd_state: system_random_seed(),
-        }
+        Self::default()
     }
 
-    /// Binds a variable name to a value.
+    /// Binds a (lowercase) variable name to a value.
     pub fn bind(&mut self, name: &'static str, value: f64) -> &mut Self {
         self.variables.push((name, value));
         self
     }
 
-    /// The current `rnd` stream state.
-    pub fn rnd_state(&self) -> u64 {
-        self.rnd_state
-    }
-
-    /// Sets the `rnd` stream state (for deterministic tests).
-    pub fn set_rnd_state(&mut self, state: u64) -> &mut Self {
-        self.rnd_state = state;
-        self
-    }
-
-    fn lookup(&self, name: &str) -> Option<f64> {
+    /// The bound value of `name`, or 0 when it is not bound.
+    fn lookup(&self, name: &str) -> f64 {
         self.variables
             .iter()
             .rev()
             .find(|(n, _)| *n == name)
-            .map(|(_, v)| *v)
-    }
-
-    /// Draws the next uniform value from the `rnd` stream (a 64-bit LCG step, mapped into
-    /// [0, 1)).
-    fn next_rnd(&mut self) -> f64 {
-        // Numerical Recipes LCG constants.
-        self.rnd_state = self
-            .rnd_state
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        let bits = self.rnd_state >> 11; // 53 bits of precision, like a double mantissa.
-        (bits as f64) / ((1u64 << 53) as f64)
+            .map_or(0.0, |(_, v)| *v)
     }
 }
 
-/// Seeds the `rnd` stream from the nanosecond clock mixed with the process id, so each run
-/// draws a different sequence.
-fn system_random_seed() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id() as u128;
-    let mixed = nanos
-        .wrapping_mul(0x9E37_79B9_7F4A_7C15_u128)
-        .wrapping_add(pid.wrapping_mul(0xC2B2_AE3D_27D4_EB4F_u128));
-    mixed as u64
+// ---------------------------------------------------------------- rnd ----------------
+
+/// The 32-bit Mersenne Twister (mt19937) generator.
+#[derive(Clone)]
+struct Mt19937 {
+    state: [u32; 624],
+    index: usize,
+}
+
+impl Mt19937 {
+    fn new(seed: u32) -> Self {
+        let mut state = [0u32; 624];
+        state[0] = seed;
+        for i in 1..624 {
+            let prev = state[i - 1];
+            state[i] = 1_812_433_253u32
+                .wrapping_mul(prev ^ (prev >> 30))
+                .wrapping_add(i as u32);
+        }
+        Self { state, index: 624 }
+    }
+
+    fn twist(&mut self) {
+        for i in 0..624 {
+            let y = (self.state[i] & 0x8000_0000) | (self.state[(i + 1) % 624] & 0x7fff_ffff);
+            let mut next = self.state[(i + 397) % 624] ^ (y >> 1);
+            if y & 1 != 0 {
+                next ^= 0x9908_b0df;
+            }
+            self.state[i] = next;
+        }
+        self.index = 0;
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        if self.index >= 624 {
+            self.twist();
+        }
+        let mut y = self.state[self.index];
+        self.index += 1;
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9d2c_5680;
+        y ^= (y << 15) & 0xefc6_0000;
+        y ^ (y >> 18)
+    }
+
+    /// A uniform value in `[0, 1)` from two consecutive draws.
+    fn uniform(&mut self) -> f64 {
+        let g1 = u64::from(self.next_u32());
+        let g2 = u64::from(self.next_u32());
+        (((g2 << 21) + (g1 >> 11)) as f64) * (1.0 / 9_007_199_254_740_992.0)
+    }
+}
+
+/// A 32-bit seed from system randomness (the per-process random hasher keys).
+fn system_random_seed() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64),
+    );
+    h.finish() as u32
+}
+
+/// Which of the three per-thread `rnd` generators a call draws from.
+#[derive(Clone, Copy)]
+enum RndForm {
+    NoArgument,
+    OneArgument,
+    TwoArguments,
+}
+
+thread_local! {
+    static RND: std::cell::RefCell<[Option<Mt19937>; 3]> =
+        const { std::cell::RefCell::new([None, None, None]) };
+}
+
+/// Draws the next uniform value from this thread's generator for `form`, seeding it on
+/// first use.
+fn rnd_uniform(form: RndForm) -> f64 {
+    RND.with(|cell| {
+        let mut gens = cell.borrow_mut();
+        let slot = &mut gens[form as usize];
+        let g = slot.get_or_insert_with(|| {
+            Mt19937::new(match form {
+                RndForm::NoArgument => system_random_seed(),
+                RndForm::OneArgument | RndForm::TwoArguments => 5489,
+            })
+        });
+        g.uniform()
+    })
+}
+
+/// `std::min` / `std::max` ordering: `min(a, b)` is `b` only when `b < a`.
+fn std_min(a: f64, b: f64) -> f64 {
+    if b < a { b } else { a }
+}
+
+fn std_max(a: f64, b: f64) -> f64 {
+    if a < b { b } else { a }
 }
 
 /// A parse error of the formula engine.
@@ -302,366 +393,400 @@ impl std::fmt::Display for FormulaError {
 
 impl std::error::Error for FormulaError {}
 
-/// Parses a formula expression.
+/// Compiles a formula expression (see the module documentation for the grammar).
 ///
-/// Grammar: `^` tightest, then `* / %`, then `+ -` loosest; prefix minus binds tightest of
-/// all. Binary minus is at the `+` level, left-associative. Function arguments are separated
-/// by `,`.
+/// # Errors
+/// [`FormulaError`] when the formula does not compile.
 pub fn parse(input: &str) -> Result<Formula, FormulaError> {
-    let mut p = Parser {
-        bytes: input.as_bytes(),
-        pos: 0,
+    let raw = read(input.as_bytes());
+    compile_first(&raw).ok_or_else(|| FormulaError::new("the formula does not compile"))
+}
+
+/// Whether `input` compiles.
+#[must_use]
+pub fn compiles(input: &str) -> bool {
+    parse(input).is_ok()
+}
+
+/// One item of the read formula.
+#[derive(Clone, Debug)]
+enum Raw {
+    /// A name or number token (lowercased).
+    Token(String),
+    /// One of `^ * / % - +`.
+    Op(u8),
+    /// `,`.
+    Comma,
+    /// The content of a matched, non-empty parenthesis pair.
+    Group(Vec<Raw>),
+}
+
+fn is_operator(b: u8) -> bool {
+    matches!(b, b'^' | b'*' | b'/' | b'%' | b'-' | b'+')
+}
+
+/// Reads the bytes into items.
+fn read(bytes: &[u8]) -> Vec<Raw> {
+    let mut out = Vec::new();
+    let mut token = Vec::new();
+    let flush = |token: &mut Vec<u8>, out: &mut Vec<Raw>| {
+        if !token.is_empty() {
+            out.push(Raw::Token(String::from_utf8_lossy(token).into_owned()));
+            token.clear();
+        }
     };
-    p.skip_ws();
-    let f = p.parse_additive()?;
-    p.skip_ws();
-    if p.pos < p.bytes.len() {
-        return Err(FormulaError::new(format!(
-            "unexpected character '{}' at position {}",
-            p.bytes[p.pos] as char, p.pos
-        )));
-    }
-    Ok(f)
-}
-
-struct Parser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Parser<'a> {
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn skip_ws(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.pos += 1;
-        }
-    }
-
-    fn parse_additive(&mut self) -> Result<Formula, FormulaError> {
-        let mut left = self.parse_multiplicative()?;
-        loop {
-            self.skip_ws();
-            match self.peek() {
-                Some(b'+') => {
-                    self.pos += 1;
-                    self.skip_ws();
-                    let right = self.parse_multiplicative()?;
-                    left = Formula::Add(Box::new(left), Box::new(right));
-                }
-                Some(b'-') => {
-                    self.pos += 1;
-                    self.skip_ws();
-                    let right = self.parse_multiplicative()?;
-                    left = Formula::Sub(Box::new(left), Box::new(right));
-                }
-                _ => break,
-            }
-        }
-        Ok(left)
-    }
-
-    fn parse_multiplicative(&mut self) -> Result<Formula, FormulaError> {
-        let mut left = self.parse_power()?;
-        loop {
-            self.skip_ws();
-            match self.peek() {
-                Some(b'*') => {
-                    self.pos += 1;
-                    self.skip_ws();
-                    let right = self.parse_power()?;
-                    left = Formula::Mul(Box::new(left), Box::new(right));
-                }
-                Some(b'/') => {
-                    self.pos += 1;
-                    self.skip_ws();
-                    let right = self.parse_power()?;
-                    left = Formula::Div(Box::new(left), Box::new(right));
-                }
-                Some(b'%') => {
-                    self.pos += 1;
-                    self.skip_ws();
-                    let right = self.parse_power()?;
-                    left = Formula::Fmod(Box::new(left), Box::new(right));
-                }
-                _ => break,
-            }
-        }
-        Ok(left)
-    }
-
-    fn parse_power(&mut self) -> Result<Formula, FormulaError> {
-        let base = self.parse_unary()?;
-        self.skip_ws();
-        if self.peek() == Some(b'^') {
-            self.pos += 1;
-            self.skip_ws();
-            // `^` is right-associative here — a documented divergence from Fusion, which
-            // groups it to the left (`UNCERTAIN.md` item 3).
-            let exp = self.parse_power()?;
-            return Ok(Formula::Pow(Box::new(base), Box::new(exp)));
-        }
-        Ok(base)
-    }
-
-    fn parse_unary(&mut self) -> Result<Formula, FormulaError> {
-        self.skip_ws();
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-            let inner = self.parse_unary()?;
-            return Ok(Formula::Neg(Box::new(inner)));
-        }
-        if self.peek() == Some(b'+') {
-            self.pos += 1;
-            return self.parse_unary();
-        }
-        self.parse_primary()
-    }
-
-    fn parse_primary(&mut self) -> Result<Formula, FormulaError> {
-        self.skip_ws();
-        match self.peek() {
-            Some(b'(') => {
-                self.pos += 1;
-                let inner = self.parse_additive()?;
-                self.skip_ws();
-                if self.peek() != Some(b')') {
-                    return Err(FormulaError::new("expected ')'"));
-                }
-                self.pos += 1;
-                Ok(inner)
-            }
-            Some(c) if c.is_ascii_digit() || c == b'.' => self.parse_number(),
-            Some(c) if c.is_ascii_alphabetic() || c == b'_' => self.parse_name(),
-            _ => Err(FormulaError::new(format!(
-                "unexpected end of expression at {}",
-                self.pos
-            ))),
-        }
-    }
-
-    fn parse_number(&mut self) -> Result<Formula, FormulaError> {
-        let start = self.pos;
-        while matches!(self.peek(), Some(c) if c.is_ascii_digit() || c == b'.') {
-            self.pos += 1;
-        }
-        // Optional exponent part.
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            let save = self.pos;
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            if matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                    self.pos += 1;
-                }
-            } else {
-                self.pos = save;
-            }
-        }
-        let text = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap_or("0");
-        text.parse::<f64>()
-            .map(Formula::Literal)
-            .map_err(|_| FormulaError::new(format!("invalid number '{text}'")))
-    }
-
-    fn parse_name(&mut self) -> Result<Formula, FormulaError> {
-        let start = self.pos;
-        while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || c == b'_') {
-            self.pos += 1;
-        }
-        let name = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap_or("");
-        // Constants first, then function calls, then variables.
-        if let Some(c) = match name {
-            "pi" => Some(ConstantName::Pi),
-            "pi2" => Some(ConstantName::Pi2),
-            "e" => Some(ConstantName::E),
-            _ => None,
-        } {
-            return Ok(Formula::Constant(c));
-        }
-        if let Some(f) = Function::from_name(name)
-            && self.peek() == Some(b'(')
-        {
-            self.pos += 1;
-            let mut args = Vec::new();
-            self.skip_ws();
-            if self.peek() != Some(b')') {
-                loop {
-                    self.skip_ws();
-                    args.push(self.parse_additive()?);
-                    self.skip_ws();
-                    match self.peek() {
-                        Some(b',') => {
-                            self.pos += 1;
-                        }
-                        Some(b')') => {
-                            self.pos += 1;
-                            break;
-                        }
-                        _ => return Err(FormulaError::new("expected ',' or ')' in argument list")),
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !(0x21..=0x7a).contains(&b) {
+            flush(&mut token, &mut out);
+            i += 1;
+        } else if b == b'(' {
+            flush(&mut token, &mut out);
+            let mut depth = 0usize;
+            let mut close = None;
+            for (k, &c) in bytes.iter().enumerate().skip(i) {
+                if c == b'(' {
+                    depth += 1;
+                } else if c == b')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(k);
+                        break;
                     }
                 }
-            } else {
-                self.pos += 1;
             }
-            // Arity is checked at evaluation against the settled table; the variadic
-            // family accepts any number of arguments.
-            if let Some(want) = f.arity()
-                && args.len() != want
-            {
-                return Err(FormulaError::new(format!(
-                    "function '{name}' takes {want} arguments, got {}",
-                    args.len()
-                )));
+            match close {
+                Some(j) => {
+                    if j > i + 1 {
+                        out.push(Raw::Group(read(&bytes[i + 1..j])));
+                    }
+                    i = j + 1;
+                }
+                None => i += 1,
             }
-            return Ok(Formula::Call(f, args));
+        } else if b == b')' {
+            flush(&mut token, &mut out);
+            i += 1;
+        } else if b == b',' {
+            flush(&mut token, &mut out);
+            out.push(Raw::Comma);
+            i += 1;
+        } else if is_operator(b) {
+            flush(&mut token, &mut out);
+            out.push(Raw::Op(b));
+            i += 1;
+        } else {
+            token.push(b.to_ascii_lowercase());
+            i += 1;
         }
-        // Any other bare name is a variable: the settled input names (`x`, `y`, `z`, `t`)
-        // or, for a name outside that set, an unbound lookup that evaluates to NaN.
-        Ok(Formula::Variable(leak_name(name)))
+    }
+    flush(&mut token, &mut out);
+    out
+}
+
+/// A piece item during reduction: an operand (`None` when it does not compile) or an
+/// operator.
+enum Node {
+    Operand(Option<Formula>),
+    Op(u8),
+}
+
+impl Node {
+    fn is_op(&self) -> bool {
+        matches!(self, Self::Op(_))
     }
 }
 
-/// Variable names are `'static str` in [`Formula`]; the parser only ever produces the settled
-/// names, so the leaked string is bounded by the set of names a formula can contain.
-fn leak_name(name: &str) -> &'static str {
-    match name {
-        "x" => "x",
-        "y" => "y",
-        "z" => "z",
-        "t" => "t",
-        _ => {
-            // Not one of the settled variable names; keep it for the error path of evaluation
-            // (an unknown variable evaluates to NaN, matching an unbound lookup).
-            Box::leak(name.to_owned().into_boxed_str())
-        }
+/// Splits items at commas, dropping empty pieces.
+fn pieces(items: &[Raw]) -> Vec<&[Raw]> {
+    items
+        .split(|r| matches!(r, Raw::Comma))
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// Compiles a group (or the whole formula) to its first operand.
+fn compile_first(items: &[Raw]) -> Option<Formula> {
+    let first = *pieces(items).first()?;
+    let nodes = reduce(convert(first))?;
+    match nodes.into_iter().next()? {
+        Node::Operand(f) => f,
+        Node::Op(_) => None,
     }
 }
 
-/// The evaluation context of a [`Formula`]: variable bindings plus the `rnd` state.
-pub type FormulaEvalContext<'a> = &'a mut FormulaEnv;
+/// Compiles a function's argument list: every operand of every piece, dropping operands
+/// (and pieces) that do not compile.
+fn compile_args(items: &[Raw]) -> Vec<Formula> {
+    let mut args = Vec::new();
+    for piece in pieces(items) {
+        if let Some(nodes) = reduce(convert(piece)) {
+            for n in nodes {
+                if let Node::Operand(Some(f)) = n {
+                    args.push(f);
+                }
+            }
+        }
+    }
+    args
+}
 
-/// Evaluates a parsed formula against an environment.
-///
-/// Returns `None` when a variable is unbound.
-pub fn eval(f: &Formula, env: &mut FormulaEnv) -> Option<f64> {
+/// Turns a piece's items into nodes, binding function names to a following group.
+fn convert(items: &[Raw]) -> Vec<Node> {
+    let mut nodes = Vec::new();
+    let mut i = 0;
+    while i < items.len() {
+        match &items[i] {
+            Raw::Op(c) => nodes.push(Node::Op(*c)),
+            Raw::Comma => {}
+            Raw::Group(g) => nodes.push(Node::Operand(compile_first(g))),
+            Raw::Token(t) => {
+                let first = t.as_bytes()[0];
+                let is_number = first.is_ascii_digit()
+                    || (first == b'.' && t.as_bytes().get(1).is_some_and(u8::is_ascii_digit));
+                let operand = if is_number {
+                    strtod_prefix(t).map(Formula::Literal)
+                } else if let Some(c) = match t.as_str() {
+                    "pi" => Some(ConstantName::Pi),
+                    "pi2" => Some(ConstantName::Pi2),
+                    "e" => Some(ConstantName::E),
+                    _ => None,
+                } {
+                    Some(Formula::Constant(c))
+                } else if let Some(f) = Function::from_name(t) {
+                    if let Some(Raw::Group(g)) = items.get(i + 1) {
+                        i += 1;
+                        let args = compile_args(g);
+                        let enough = match f.arity() {
+                            Some(want) => args.len() >= want,
+                            None => !args.is_empty(),
+                        };
+                        enough.then_some(Formula::Call(f, args))
+                    } else if f.arity().is_none() {
+                        Some(Formula::Call(f, Vec::new()))
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(Formula::Variable(t.clone()))
+                };
+                nodes.push(Node::Operand(operand));
+            }
+        }
+        i += 1;
+    }
+    nodes
+}
+
+fn level_of(op: u8) -> usize {
+    match op {
+        b'^' => 0,
+        b'*' | b'/' | b'%' => 1,
+        _ => 2,
+    }
+}
+
+fn combine(op: u8, a: Formula, b: Formula) -> Formula {
+    let (a, b) = (Box::new(a), Box::new(b));
+    match op {
+        b'^' => Formula::Pow(a, b),
+        b'*' => Formula::Mul(a, b),
+        b'/' => Formula::Div(a, b),
+        b'%' => Formula::Fmod(a, b),
+        b'+' => Formula::Add(a, b),
+        _ => Formula::Sub(a, b),
+    }
+}
+
+/// Applies prefix minus and the three binary levels; `None` when the piece does not
+/// compile.
+fn reduce(mut v: Vec<Node>) -> Option<Vec<Node>> {
+    // Prefix minus, right to left.
+    let mut i = v.len();
+    while i > 0 {
+        i -= 1;
+        let prefix = matches!(v[i], Node::Op(b'-')) && (i == 0 || v[i - 1].is_op());
+        if prefix && i + 1 < v.len() && !v[i + 1].is_op() {
+            let Node::Operand(inner) = v.remove(i + 1) else {
+                unreachable!()
+            };
+            v[i] = Node::Operand(inner.map(|f| Formula::Neg(Box::new(f))));
+        }
+    }
+    let initial = v.len();
+    for level in 0..3 {
+        let mut i = 0;
+        while i < v.len() {
+            let Node::Op(op) = v[i] else {
+                i += 1;
+                continue;
+            };
+            if level_of(op) != level {
+                i += 1;
+                continue;
+            }
+            let left = i.checked_sub(1).map(|k| v[k].is_op());
+            let right = v.get(i + 1).map(Node::is_op);
+            match (left, right) {
+                (Some(false), Some(false)) => {
+                    let Node::Operand(b) = v.remove(i + 1) else {
+                        unreachable!()
+                    };
+                    v.remove(i);
+                    let Node::Operand(a) = std::mem::replace(&mut v[i - 1], Node::Op(0)) else {
+                        unreachable!()
+                    };
+                    v[i - 1] = Node::Operand(a.zip(b).map(|(a, b)| combine(op, a, b)));
+                }
+                (Some(true), _) | (_, Some(true)) => return None,
+                _ => {
+                    if initial >= 3 {
+                        return None;
+                    }
+                    i += 1;
+                }
+            }
+        }
+    }
+    Some(v)
+}
+
+/// The value of the longest valid C `strtod` prefix of an unsigned token; `None` on
+/// overflow.
+fn strtod_prefix(t: &str) -> Option<f64> {
+    let b = t.as_bytes();
+    let hex = b.len() > 2
+        && b[0] == b'0'
+        && b[1] == b'x'
+        && (b[2].is_ascii_hexdigit()
+            || (b[2] == b'.' && b.get(3).is_some_and(u8::is_ascii_hexdigit)));
+    let v = if hex {
+        let mut i = 2;
+        let mut v = 0.0f64;
+        while i < b.len() && b[i].is_ascii_hexdigit() {
+            v = v * 16.0 + f64::from((b[i] as char).to_digit(16).unwrap_or(0));
+            i += 1;
+        }
+        if i < b.len() && b[i] == b'.' {
+            i += 1;
+            let mut scale = 1.0 / 16.0;
+            while i < b.len() && b[i].is_ascii_hexdigit() {
+                v += f64::from((b[i] as char).to_digit(16).unwrap_or(0)) * scale;
+                scale /= 16.0;
+                i += 1;
+            }
+        }
+        if i + 1 < b.len() && b[i] == b'p' && b[i + 1].is_ascii_digit() {
+            i += 1;
+            let mut e = 0i32;
+            while i < b.len() && b[i].is_ascii_digit() {
+                e = e.saturating_mul(10).saturating_add(i32::from(b[i] - b'0'));
+                i += 1;
+            }
+            v *= 2f64.powi(e);
+        }
+        v
+    } else {
+        let mut i = 0;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i < b.len() && b[i] == b'.' {
+            i += 1;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        if i + 1 < b.len() && b[i] == b'e' && b[i + 1].is_ascii_digit() {
+            i += 1;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        t[..i].parse::<f64>().ok()?
+    };
+    v.is_finite().then_some(v)
+}
+
+/// Evaluates a compiled formula against an environment. Evaluation never fails.
+pub fn eval(f: &Formula, env: &FormulaEnv) -> f64 {
     match f {
-        Formula::Literal(v) => Some(*v),
-        Formula::Constant(c) => Some(c.value()),
+        Formula::Literal(v) => *v,
+        Formula::Constant(c) => c.value(),
         Formula::Variable(name) => env.lookup(name),
-        Formula::Add(a, b) => {
-            let (a, b) = (eval(a, env)?, eval(b, env)?);
-            Some(a + b)
-        }
-        Formula::Sub(a, b) => {
-            let (a, b) = (eval(a, env)?, eval(b, env)?);
-            Some(a - b)
-        }
-        Formula::Mul(a, b) => {
-            let (a, b) = (eval(a, env)?, eval(b, env)?);
-            Some(a * b)
-        }
-        Formula::Div(a, b) => {
-            let (a, b) = (eval(a, env)?, eval(b, env)?);
-            Some(a / b)
-        }
-        Formula::Fmod(a, b) => {
-            let (a, b) = (eval(a, env)?, eval(b, env)?);
-            Some(fmod(a, b))
-        }
-        Formula::Pow(a, b) => {
-            let (a, b) = (eval(a, env)?, eval(b, env)?);
-            Some(a.powf(b))
-        }
-        Formula::Neg(a) => {
-            let a = eval(a, env)?;
-            Some(-a)
-        }
+        Formula::Add(a, b) => eval(a, env) + eval(b, env),
+        Formula::Sub(a, b) => eval(a, env) - eval(b, env),
+        Formula::Mul(a, b) => eval(a, env) * eval(b, env),
+        Formula::Div(a, b) => eval(a, env) / eval(b, env),
+        Formula::Fmod(a, b) => fmod(eval(a, env), eval(b, env)),
+        Formula::Pow(a, b) => eval(a, env).powf(eval(b, env)),
+        Formula::Neg(a) => -eval(a, env),
         Formula::Call(f, args) => eval_call(*f, args, env),
     }
 }
 
-/// Evaluates one function call with the settled semantics.
-fn eval_call(f: Function, args: &[Formula], env: &mut FormulaEnv) -> Option<f64> {
-    // Variadic families first: they tolerate any argument count.
+/// Evaluates one function call; the argument list holds at least the function's arity.
+fn eval_call(f: Function, args: &[Formula], env: &FormulaEnv) -> f64 {
     match f {
         Function::Min | Function::Max => {
-            if args.is_empty() {
-                return Some(0.0);
-            }
-            let mut acc = eval(&args[0], env)?;
-            for a in &args[1..] {
-                let v = eval(a, env)?;
+            let mut values = args.iter().map(|a| eval(a, env));
+            let Some(mut acc) = values.next() else {
+                return 0.0;
+            };
+            for v in values {
                 acc = nan_propagating_min_max(f, acc, v);
             }
-            return Some(acc);
+            return acc;
         }
-        Function::Sum => {
-            let mut acc = 0.0;
-            for a in args {
-                acc += eval(a, env)?;
-            }
-            return Some(acc);
-        }
-        Function::Product => {
-            let mut acc = 1.0;
-            for a in args {
-                acc *= eval(a, env)?;
-            }
-            return Some(acc);
-        }
+        Function::Sum => return args.iter().map(|a| eval(a, env)).sum(),
+        Function::Product => return args.iter().map(|a| eval(a, env)).product(),
         Function::Norm => {
-            return Some(match args.len() {
+            return match args.len() {
                 0 => 0.0,
-                1 => eval(&args[0], env)?.abs(),
-                _ => {
-                    let mut acc = 0.0f64;
-                    for a in args {
-                        let v = eval(a, env)?;
-                        acc += v * v;
-                    }
-                    acc.sqrt()
-                }
-            });
+                1 => eval(&args[0], env).abs(),
+                _ => args
+                    .iter()
+                    .map(|a| {
+                        let v = eval(a, env);
+                        v * v
+                    })
+                    .sum::<f64>()
+                    .sqrt(),
+            };
         }
         Function::Norm2 => {
-            let mut acc = 0.0f64;
-            for a in args {
-                let v = eval(a, env)?;
-                acc += v * v;
-            }
-            return Some(acc);
+            return args
+                .iter()
+                .map(|a| {
+                    let v = eval(a, env);
+                    v * v
+                })
+                .sum();
         }
         Function::Rnd => {
-            // 0 arguments: uniform [0, 1) from the generator seeded from the
-            // system random device; 1 argument: uniform [0, arg); 2+: uniform between the
-            // first two (further arguments are ignored).
-            let u = env.next_rnd();
-            return Some(match args.len() {
-                0 => u,
+            return match args.len() {
+                0 => rnd_uniform(RndForm::NoArgument),
                 1 => {
-                    let hi = eval(&args[0], env)?;
-                    u * hi
+                    let x = eval(&args[0], env);
+                    let (lo, hi) = (std_min(0.0, x), std_max(0.0, x));
+                    lo + (hi - lo) * rnd_uniform(RndForm::OneArgument)
                 }
                 _ => {
-                    let lo = eval(&args[0], env)?;
-                    let hi = eval(&args[1], env)?;
-                    lo + u * (hi - lo)
+                    let a = eval(&args[0], env);
+                    let b = eval(&args[1], env);
+                    let (lo, hi) = (std_min(a, b), std_max(a, b));
+                    lo + (hi - lo) * rnd_uniform(RndForm::TwoArguments)
                 }
-            });
+            };
         }
         _ => {}
     }
-    // Fixed-arity functions: evaluate the arguments in order.
     let mut v = [0.0f64; 4];
     for (i, a) in args.iter().enumerate().take(4) {
-        v[i] = eval(a, env)?;
+        v[i] = eval(a, env);
     }
-    Some(match f {
+    match f {
         Function::Cos => v[0].cos(),
         Function::Sin => v[0].sin(),
         Function::Tan => v[0].tan(),
@@ -685,7 +810,7 @@ fn eval_call(f: Function, args: &[Formula], env: &mut FormulaEnv) -> Option<f64>
                 (v[0] - 0.5).ceil()
             }
         }
-        Function::IsNan => v[0].is_nan() as u8 as f64,
+        Function::IsNan => f64::from(u8::from(v[0].is_nan())),
         Function::Atan2 => v[0].atan2(v[1]),
         Function::Pow => v[0].powf(v[1]),
         Function::Mod => fmod(v[0], v[1]),
@@ -705,7 +830,7 @@ fn eval_call(f: Function, args: &[Formula], env: &mut FormulaEnv) -> Option<f64>
                 v[3]
             }
         }
-        // Unreachable: handled above.
+        // Handled above.
         Function::Min
         | Function::Max
         | Function::Sum
@@ -713,7 +838,7 @@ fn eval_call(f: Function, args: &[Formula], env: &mut FormulaEnv) -> Option<f64>
         | Function::Norm
         | Function::Norm2
         | Function::Rnd => 0.0,
-    })
+    }
 }
 
 /// min/max with NaN propagation: a NaN operand yields NaN, as in `clamp`.
@@ -732,20 +857,25 @@ fn fmod(a: f64, b: f64) -> f64 {
     a % b
 }
 
-/// Evaluates a formula string against an environment, in one step.
-pub fn evaluate(input: &str, env: &mut FormulaEnv) -> Result<f64, FormulaError> {
-    let f = parse(input)?;
-    eval(&f, env).ok_or_else(|| FormulaError::new("unbound variable in formula"))
+/// Compiles and evaluates a formula string against an environment, in one step.
+///
+/// # Errors
+/// [`FormulaError`] when the formula does not compile.
+pub fn evaluate(input: &str, env: &FormulaEnv) -> Result<f64, FormulaError> {
+    Ok(eval(&parse(input)?, env))
 }
 
-/// Evaluates a formula to a colour (four formulas, one per channel; used by the
-/// `FunctionVectorToColor` node family where each component has its own expression).
+/// Evaluates four formulas (one per channel) to a colour, as the `FunctionVectorToColor`
+/// node does.
+///
+/// # Errors
+/// [`FormulaError`] when any of the formulas does not compile.
 pub fn evaluate_color(
     r: &str,
     g: &str,
     b: &str,
     a: &str,
-    env: &mut FormulaEnv,
+    env: &FormulaEnv,
 ) -> Result<Color, FormulaError> {
     Ok(Color::new(
         evaluate(r, env)?,
@@ -761,156 +891,229 @@ mod tests {
 
     fn env() -> FormulaEnv {
         let mut e = FormulaEnv::new();
-        e.set_rnd_state(12345);
+        e.bind("x", 3.0);
         e
+    }
+
+    fn ev(s: &str) -> f64 {
+        evaluate(s, &env()).unwrap_or_else(|_| panic!("{s:?} must compile"))
     }
 
     #[test]
     fn precedence_power_tightest_then_mul_then_add() {
-        let mut e = env();
-        // 2 + 3 * 4 ^ 2 = 2 + 3 * 16 = 50.
-        assert_eq!(evaluate("2 + 3 * 4 ^ 2", &mut e).unwrap(), 50.0);
-        // (2 + 3) * 4 ^ 2 = 80.
-        assert_eq!(evaluate("(2 + 3) * 4 ^ 2", &mut e).unwrap(), 80.0);
+        assert_eq!(ev("2 + 3 * 4 ^ 2"), 50.0);
+        assert_eq!(ev("(2 + 3) * 4 ^ 2"), 80.0);
+    }
+
+    #[test]
+    fn every_level_is_left_associative() {
+        let table: [(&str, f64); 7] = [
+            ("2^3^2", 64.0),
+            ("-2^2", 4.0),
+            ("2^-1", 0.5),
+            ("2*-3^2", 18.0),
+            ("2-3-4", -5.0),
+            ("8/2/2", 2.0),
+            ("-2-3", -5.0),
+        ];
+        for (s, want) in table {
+            assert_eq!(ev(s), want, "{s}");
+        }
     }
 
     #[test]
     fn fmod_and_mod() {
-        let mut e = env();
-        assert_eq!(evaluate("7 % 3", &mut e).unwrap(), 1.0);
-        assert_eq!(evaluate("mod(7, 3)", &mut e).unwrap(), 1.0);
-        assert_eq!(evaluate("-7 % 3", &mut e).unwrap(), -1.0);
+        assert_eq!(ev("7 % 3"), 1.0);
+        assert_eq!(ev("mod(7, 3)"), 1.0);
+        assert_eq!(ev("-7 % 3"), -1.0);
     }
 
     #[test]
     fn prefix_minus() {
-        let mut e = env();
-        assert_eq!(evaluate("-3 + 5", &mut e).unwrap(), 2.0);
-        assert_eq!(evaluate("--3", &mut e).unwrap(), 3.0);
+        assert_eq!(ev("-3 + 5"), 2.0);
+        assert_eq!(ev("--3"), 3.0);
+        assert_eq!(ev("x--1"), 4.0);
+        assert_eq!(ev("-x"), -3.0);
+    }
+
+    #[test]
+    fn lenient_reading() {
+        let table: [(&str, f64); 10] = [
+            ("1 +", 1.0),
+            ("1 -", 1.0),
+            ("(1+2", 3.0),
+            ("2*(3+4", 10.0),
+            ("1+2)*3", 7.0),
+            ("1{+}2", 3.0),
+            ("2 3", 2.0),
+            ("1,2", 1.0),
+            (" 1 + 2 ", 3.0),
+            ("x)", 3.0),
+        ];
+        for (s, want) in table {
+            assert_eq!(ev(s), want, "{s}");
+        }
+    }
+
+    #[test]
+    fn number_tokens_read_as_strtod_prefixes() {
+        let table: [(&str, f64); 10] = [
+            ("1e3", 1000.0),
+            ("1E3", 1000.0),
+            ("1e-3", -2.0),
+            ("2.5E-1", 1.5),
+            ("1e+2", 3.0),
+            (".5", 0.5),
+            ("5.", 5.0),
+            ("0x10", 16.0),
+            ("1.5.2", 1.5),
+            ("2x", 2.0),
+        ];
+        for (s, want) in table {
+            assert_eq!(ev(s), want, "{s}");
+        }
+        assert!(parse("1e400").is_err());
+    }
+
+    #[test]
+    fn names_are_case_insensitive_and_unknown_names_are_zero() {
+        assert_eq!(ev("SIN(0)"), 0.0);
+        assert_eq!(ev("PI"), std::f64::consts::PI);
+        assert_eq!(ev("E"), std::f64::consts::E);
+        assert_eq!(ev("X"), 3.0);
+        // There are no `S`/`P` aliases: `S(1,2)` reads the unbound variable `s`.
+        assert_eq!(ev("S(1,2)"), 0.0);
+        assert_eq!(ev("sum(1,2)"), 3.0);
+        assert_eq!(ev("product(2,3)"), 6.0);
+        assert_eq!(ev("foo"), 0.0);
+        assert_eq!(ev("inf"), 0.0);
+        assert_eq!(ev("nan"), 0.0);
+        assert_eq!(ev("y"), 0.0);
+        assert_eq!(ev("sign(x)"), 0.0);
+        assert_eq!(ev("foo(2)+1"), 0.0);
+        assert_eq!(ev("1+foo(2)"), 1.0);
+    }
+
+    #[test]
+    fn argument_lists_drop_failures_and_ignore_extras() {
+        assert_eq!(ev("sqrt(4,9)"), 2.0);
+        assert_eq!(ev("pow(2,3,4)"), 8.0);
+        assert_eq!(ev("pow(2 3)"), 8.0);
+        assert_eq!(ev("pow(2, sin, 3)"), 8.0);
+        assert_eq!(ev("min()"), 0.0);
+        assert_eq!(ev("sin(x,1)"), 3f64.sin());
+        assert_eq!(ev("1/0"), f64::INFINITY);
+    }
+
+    #[test]
+    fn formulas_that_do_not_compile() {
+        for s in [
+            "atan2(1)",
+            "pow(2)",
+            "clamp(5,0)",
+            "select(1,2,3)",
+            "sin()",
+            "sin",
+            "sin x",
+            "sin(x",
+            "+5",
+            "2*+3",
+            "-",
+            "+",
+            "()",
+            "",
+            "  ",
+            "1e400",
+            "1+2+",
+            "*2+3",
+            "min(sin)",
+        ] {
+            assert!(parse(s).is_err(), "{s:?} must not compile");
+            assert!(!compiles(s));
+        }
     }
 
     #[test]
     fn one_argument_functions() {
-        let mut e = env();
-        assert_eq!(evaluate("cos(0)", &mut e).unwrap(), 1.0);
-        assert_eq!(evaluate("log(e)", &mut e).unwrap(), 1.0);
-        assert_eq!(evaluate("sqrt(4)", &mut e).unwrap(), 2.0);
-        assert_eq!(evaluate("abs(-2.5)", &mut e).unwrap(), 2.5);
-        assert_eq!(evaluate("floor(2.7)", &mut e).unwrap(), 2.0);
-        assert_eq!(evaluate("ceil(2.1)", &mut e).unwrap(), 3.0);
-        assert_eq!(evaluate("round(2.5)", &mut e).unwrap(), 3.0); // away from zero.
-        assert_eq!(evaluate("round(-2.5)", &mut e).unwrap(), -3.0);
-        assert_eq!(evaluate("isnan(1)", &mut e).unwrap(), 0.0);
+        assert_eq!(ev("cos(0)"), 1.0);
+        assert_eq!(ev("log(e)"), 1.0);
+        assert_eq!(ev("sqrt(4)"), 2.0);
+        assert_eq!(ev("abs(-2.5)"), 2.5);
+        assert_eq!(ev("floor(2.7)"), 2.0);
+        assert_eq!(ev("ceil(2.1)"), 3.0);
+        assert_eq!(ev("round(2.5)"), 3.0);
+        assert_eq!(ev("round(-2.5)"), -3.0);
+        assert_eq!(ev("isnan(1)"), 0.0);
     }
 
     #[test]
     fn clamp_nan_stays_nan() {
+        assert_eq!(ev("clamp(5, 0, 3)"), 3.0);
+        assert_eq!(ev("clamp(-5, 0, 3)"), 0.0);
         let mut e = env();
-        assert_eq!(evaluate("clamp(5, 0, 3)", &mut e).unwrap(), 3.0);
-        assert_eq!(evaluate("clamp(-5, 0, 3)", &mut e).unwrap(), 0.0);
-        let nan = evaluate("clamp(nan_val, 0, 3)", &mut {
-            let mut e2 = env();
-            e2.bind("nan_val", f64::NAN);
-            e2
-        });
-        assert!(nan.unwrap().is_nan());
+        e.bind("nan_val", f64::NAN);
+        assert!(evaluate("clamp(nan_val, 0, 3)", &e).unwrap().is_nan());
     }
 
     #[test]
     fn select_equality_and_nan_give_q() {
+        assert_eq!(ev("select(1, 2, 10, 20)"), 10.0);
+        assert_eq!(ev("select(2, 2, 10, 20)"), 20.0);
         let mut e = env();
-        assert_eq!(evaluate("select(1, 2, 10, 20)", &mut e).unwrap(), 10.0);
-        assert_eq!(evaluate("select(2, 2, 10, 20)", &mut e).unwrap(), 20.0); // equality → q.
-        assert_eq!(
-            evaluate("select(nan_v, 2, 10, 20)", &mut {
-                let mut e2 = env();
-                e2.bind("nan_v", f64::NAN);
-                e2
-            })
-            .unwrap(),
-            20.0
-        );
+        e.bind("nan_v", f64::NAN);
+        assert_eq!(evaluate("select(nan_v, 2, 10, 20)", &e).unwrap(), 20.0);
     }
 
     #[test]
     fn variadic_norm_family() {
-        let mut e = env();
-        assert_eq!(evaluate("min()", &mut e).unwrap(), 0.0);
-        assert_eq!(evaluate("max()", &mut e).unwrap(), 0.0);
-        assert_eq!(evaluate("min(3, 1, 2)", &mut e).unwrap(), 1.0);
-        assert_eq!(evaluate("max(3, 1, 2)", &mut e).unwrap(), 3.0);
-        assert_eq!(evaluate("sum(1, 2, 3)", &mut e).unwrap(), 6.0);
-        assert_eq!(evaluate("S(1, 2, 3)", &mut e).unwrap(), 6.0);
-        assert_eq!(evaluate("product(2, 3, 4)", &mut e).unwrap(), 24.0);
-        assert_eq!(evaluate("P(2, 3)", &mut e).unwrap(), 6.0);
-        assert_eq!(evaluate("norm()", &mut e).unwrap(), 0.0);
-        assert_eq!(evaluate("norm(-3)", &mut e).unwrap(), 3.0);
-        assert_eq!(evaluate("norm(3, 4)", &mut e).unwrap(), 5.0);
-        assert_eq!(evaluate("norm2(3, 4)", &mut e).unwrap(), 25.0);
+        assert_eq!(ev("max()"), 0.0);
+        assert_eq!(ev("min(3, 1, 2)"), 1.0);
+        assert_eq!(ev("max(3, 1, 2)"), 3.0);
+        assert_eq!(ev("sum(1, 2, 3)"), 6.0);
+        assert_eq!(ev("product(2, 3, 4)"), 24.0);
+        assert_eq!(ev("norm()"), 0.0);
+        assert_eq!(ev("norm(-3)"), 3.0);
+        assert_eq!(ev("norm(3, 4)"), 5.0);
+        assert_eq!(ev("norm2(3, 4)"), 25.0);
     }
 
     #[test]
-    fn rnd_bounds() {
-        let mut e = env();
-        e.set_rnd_state(999);
-        for _ in 0..64 {
-            let u = evaluate("rnd()", &mut e).unwrap();
-            assert!((0.0..1.0).contains(&u), "rnd() out of [0,1): {u}");
-        }
-        e.set_rnd_state(999);
-        for _ in 0..64 {
-            let u = evaluate("rnd(10)", &mut e).unwrap();
-            assert!((0.0..10.0).contains(&u), "rnd(10) out of [0,10): {u}");
-        }
-        e.set_rnd_state(999);
-        for _ in 0..64 {
-            let u = evaluate("rnd(5, 9, 100)", &mut e).unwrap();
-            assert!((5.0..9.0).contains(&u), "rnd(5,9,..) out of [5,9): {u}");
-        }
+    fn mersenne_twister_reference_stream() {
+        let mut g = Mt19937::new(5489);
+        let first: Vec<u32> = (0..4).map(|_| g.next_u32()).collect();
+        assert_eq!(
+            first,
+            [3_499_211_612, 581_869_302, 3_890_346_734, 3_586_334_585]
+        );
+    }
+
+    #[test]
+    fn rnd_forms_on_a_fresh_thread() {
+        std::thread::spawn(|| {
+            let e = env();
+            assert_eq!(evaluate("rnd(10)", &e).unwrap(), 1.3547700429678045);
+            assert_eq!(evaluate("rnd(10)", &e).unwrap(), 8.350085899945794);
+            assert_eq!(evaluate("rnd(10)", &e).unwrap(), 9.688677711242313);
+            assert_eq!(evaluate("rnd(2,5)", &e).unwrap(), 2.4064310128903412);
+            let u = evaluate("rnd()", &e).unwrap();
+            assert!((0.0..1.0).contains(&u), "{u}");
+        })
+        .join()
+        .unwrap();
+        std::thread::spawn(|| {
+            let e = env();
+            assert_eq!(evaluate("rnd(5,2,100)", &e).unwrap(), 2.4064310128903412);
+            assert_eq!(evaluate("rnd(-10)", &e).unwrap(), -8.645229957032196);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
     fn constants_and_variables() {
-        let mut e = env();
-        e.bind("x", 3.0);
-        assert_eq!(evaluate("pi", &mut e).unwrap(), std::f64::consts::PI);
-        assert_eq!(evaluate("pi2", &mut e).unwrap(), 2.0 * std::f64::consts::PI);
-        assert_eq!(evaluate("e", &mut e).unwrap(), std::f64::consts::E);
-        assert_eq!(evaluate("x ^ 2", &mut e).unwrap(), 9.0);
-        // `^` is right-associative: 2^3^2 = 2^(3^2) = 512.
-        assert_eq!(evaluate("2 ^ 3 ^ 2", &mut e).unwrap(), 512.0);
-    }
-
-    #[test]
-    fn unknown_name_is_an_error() {
-        assert!(parse("foo(1)").is_err());
-        assert!(parse("x +").is_err());
-    }
-
-    #[test]
-    fn std_stod_number_reading() {
-        let mut e = env();
-        assert_eq!(evaluate("1e3", &mut e).unwrap(), 1000.0);
-        assert_eq!(evaluate(".5", &mut e).unwrap(), 0.5);
-        assert_eq!(evaluate("2.5E-1", &mut e).unwrap(), 0.25);
-    }
-
-    // --- UNCERTAIN pins -------------------------------
-
-    /// `UNCERTAIN.md` item 3: binary minus at `+` precedence, left-associative (matches
-    /// Fusion); `2^3^2` is 512 in the crate and 64 in Fusion (divergence, pinned); whitespace is
-    /// ignored (matches); a trailing operator is a parse error in the crate and accepted by
-    /// Fusion (divergence, pinned).
-    #[test]
-    fn uncertain_formula_gaps() {
-        let mut e = env();
-        // Matches Fusion: binary minus at the `+` precedence, left-associative.
-        assert_eq!(evaluate("2 - 3 - 4", &mut e).unwrap(), -5.0); // left-assoc
-        // Divergence: Fusion gives 64 (left grouping); the crate groups `^` to the right.
-        assert_eq!(evaluate("2 ^ 3 ^ 2", &mut e).unwrap(), 512.0); // right-assoc
-        // Matches Fusion: whitespace is ignored.
-        assert_eq!(evaluate(" 1 + 2 ", &mut e).unwrap(), 3.0); // whitespace tolerated
-        // Divergence: Fusion accepts a trailing operator; the crate fails at parse time.
-        assert!(evaluate("1 +", &mut e).is_err()); // malformed → error
+        assert_eq!(ev("pi"), std::f64::consts::PI);
+        assert_eq!(ev("pi2"), 2.0 * std::f64::consts::PI);
+        assert_eq!(ev("e"), std::f64::consts::E);
+        assert_eq!(ev("x ^ 2"), 9.0);
     }
 }
