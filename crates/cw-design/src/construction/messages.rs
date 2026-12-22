@@ -148,7 +148,8 @@ pub(crate) fn invalid_argument(name: &str) -> String {
 }
 
 /// An input with no definition set.
-pub(crate) const NO_DEFINITION: &str = "the input has no definition: call one of its setBy methods first";
+pub(crate) const NO_DEFINITION: &str =
+    "the input has no definition: call one of its setBy methods first";
 /// The design is not in a design environment that can take construction geometry.
 pub(crate) const ENVIRONMENT: &str = "construction geometry cannot be created in this environment";
 /// A transient plane in a parametric design.
@@ -177,13 +178,13 @@ pub(crate) const ORIGIN_NOT_DELETABLE: &str = "origin construction geometry cann
 pub(crate) const TRANSFORM_READ_ONLY: &str =
     "the transform of a parametric construction plane is read-only; edit its definition instead";
 /// The placement is not rigid.
-pub(crate) const TRANSFORM_NOT_RIGID: &str = "the transform must be a rigid placement without scale";
+pub(crate) const TRANSFORM_NOT_RIGID: &str =
+    "the transform must be a rigid placement without scale";
 /// isExtended on a non-parametric plane.
 pub(crate) const EXTENDED_PLANES: &str =
     "isExtended can only be set on parametric construction planes";
 /// isExtended on a non-parametric axis.
-pub(crate) const EXTENDED_AXES: &str =
-    "isExtended can only be set on parametric construction axes";
+pub(crate) const EXTENDED_AXES: &str = "isExtended can only be set on parametric construction axes";
 /// The entity no longer exists.
 pub(crate) const DELETED: &str = "the construction entity no longer exists";
 /// A handle of another design.
@@ -231,7 +232,8 @@ pub(crate) const PATH_KIND: &str = "the path must be an edge, a sketch curve or 
 pub(crate) const TO_OBJECT_KIND: &str =
     "invalid argument toObject: give a BRepVertex, a ConstructionPoint or a SketchPoint";
 /// The planar entity of a perpendicular plane of an unsupported kind.
-pub(crate) const PERPENDICULAR_PLANAR_KIND: &str = "invalid argument planarEntity: give a BRepFace, a ConstructionPlane, a Profile or a Sketch";
+pub(crate) const PERPENDICULAR_PLANAR_KIND: &str =
+    "invalid argument planarEntity: give a BRepFace, a ConstructionPlane, a Profile or a Sketch";
 /// A sketch without profiles.
 pub(crate) const SKETCH_NO_PROFILES: &str = "the sketch has no profiles";
 /// The reference entity of a perpendicular plane of an unsupported kind.
@@ -241,7 +243,8 @@ pub(crate) const PERPENDICULAR_CURVED_REFERENCE: &str = "with a curved face the 
 /// A reference face that is not planar.
 pub(crate) const PERPENDICULAR_REFERENCE_NOT_PLANAR: &str = "the reference face must be planar";
 /// Coincident snap points of an axis.
-pub(crate) const SNAP_COINCIDENT: &str = "the two snap points are at the same place; give two distinct points";
+pub(crate) const SNAP_COINCIDENT: &str =
+    "the two snap points are at the same place; give two distinct points";
 /// A redefine whose inputs are not valid at the marker.
 pub(crate) const INPUTS_AFTER_ENTITY: &str =
     "an input of the definition comes after the entity in the timeline";
@@ -267,7 +270,6 @@ pub(crate) fn snap_null(method: &str, argument: &str) -> String {
         &format!("{argument} is null; build one with ConstructionSnapPoint.create"),
     )
 }
-
 
 /// The snap-point consumer message for a host with no object path in the target design.
 pub(crate) fn snap_no_path(method: &str, argument: &str) -> String {
