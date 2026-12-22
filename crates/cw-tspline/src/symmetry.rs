@@ -230,10 +230,7 @@ mod tests {
         let angle = p.y.atan2(p.x);
         assert!((angle - std::f64::consts::TAU / 3.0).abs() < 1e-12);
         // Two mirror planes generate a group of four.
-        let both = Symmetry::mirror(&[
-            (Point3::ORIGIN, Vector3::X),
-            (Point3::ORIGIN, Vector3::Y),
-        ]);
+        let both = Symmetry::mirror(&[(Point3::ORIGIN, Vector3::X), (Point3::ORIGIN, Vector3::Y)]);
         assert_eq!(both.order(), 4);
     }
 
