@@ -49,6 +49,7 @@ pub mod net;
 pub mod primitives;
 pub mod rules;
 pub mod schematic;
+pub mod scope;
 pub mod stackup;
 pub mod stdsort;
 pub mod units;
