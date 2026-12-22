@@ -37,12 +37,13 @@ use crate::MeshError;
 use crate::body::MeshBody;
 use crate::mesh_data::{PolygonFace, PolygonMesh};
 
-/// The settled unit table (§7.1 step 8): millimetres per file unit, stored as
-/// single-precision values in the native table (widened to double when used).
+/// The settled unit table (§7.1 step 8): millimetres per file unit. The
+/// native table holds single-precision constants widened to double when used
+/// (confirmed from the decompiled unit-scale builder, 2026-12-21; this table
+/// is bit-identical to it).
 ///
-/// **Quirk**: the micrometre entry is 0.1 mm, not the correct 0.001 mm — the
-/// native value — so micrometre files come in 100 times too large [N; confirm
-/// with a fixture].
+/// **Quirk**: the micrometre entry is 0.1 mm, not the correct 0.001 mm — that
+/// is the native value — so micrometre files come in 100 times too large [N].
 const UNIT_MM: [f32; 6] = [0.1, 1.0, 10.0, 25.4, 304.8, 1000.0];
 
 /// The final ×0.1 factor (mm → cm), single-precision widened to double:

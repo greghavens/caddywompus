@@ -17,14 +17,24 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    crate's own texts are used (the read failure names the file). Compare:
    `getLastError` from the original under Wine for each failing case. Isolated
    in `readers` (`add_mesh_file`); test `import_failure_error_texts_are_crate_own`.
-2. **Format detection is extension-only** (register 22). §7.1 step 2 decides the
+2. **Format detection is extension-only** (register 22) — **resolved 2026-12-21**.
+   §7.1 step 2 decides the
    reader from the filename extension (lower-cased, exactly four characters
    including the dot); within STL, step 7 decides text vs binary from content.
-   Open: whether Fusion sniffs content for OBJ or 3MF as well. The crate never
-   looks at content outside the STL test, so a misnamed file fails the chosen
-   reader's test instead of being read as its real format. Compare: renamed
-   files under Wine. Isolated in `body::format_from_extension` /
-   `readers::add_mesh_file`; test `format_is_decided_by_extension_only`.
+   Confirmed from the decompiled import path: the outer layer matches the
+   lower-cased last four characters against the three supported extensions
+   (no match fails with "Unsupport file format", code 3), and the geometry
+   layer lower-cases the filename and dispatches on the extension (.stl/.obj/
+   .3mf at four characters, the internal .ttmesh at seven), gated by caller
+   format flags. There is no content sniffing for OBJ or 3MF anywhere — the
+   STL reader's own text/binary test is the only content check — so a misnamed
+   file fails the chosen reader's test instead of being read as its real
+   format, exactly as the crate models. Settled detail: a zero-triangle STL
+   result is silently dropped. Compare: renamed
+   files under Wine (optional runtime differential). Isolated in
+   `body::format_from_extension` /
+   `readers::add_mesh_file`; test `format_is_decided_by_extension_only`
+   (active regression).
 3. **3MF build-item order, per-item results and transform composition**
    (register 83). Settled: build items are walked in document order, component
    objects expand recursively carrying the accumulated transform, and the unit
@@ -35,12 +45,16 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    component reference that names nothing contributes nothing. Compare: the
    returned bodies and order on a fixture corpus under Wine. Isolated in
    `readers::tmf`; test `tmf_build_items_and_components_pinned`.
-4. **The 3MF micron entry is 0.1 mm, not 0.001 mm** (register 83; unit table
-   settled [N]). The native table maps micron to ×0.1 mm, so a µm-unit file is
-   imported 100× too large (1000 µm becomes 10 cm, not 0.1 cm). Confirmed from
-   the disassembly [N]; the crate reproduces the quirk. Open: confirmation
-   against a real fixture under Wine. Isolated in `readers::tmf`; test
-   `tmf_micron_unit_is_100x_too_large`.
+4. **The 3MF micron entry is 0.1 mm, not 0.001 mm** (register 83) — **resolved
+   2026-12-21**. The native unit-scale table (decompiled scale builder; the
+   private registry holds the addresses) maps micron to ×0.1 mm, and every
+   non-exact entry is a single-precision constant widened to double — the
+   crate's table is bit-identical. A µm-unit file is therefore
+   imported 100× too large (1000 µm becomes 10 cm, not 0.1 cm), and the crate
+   reproduces the quirk. An unrecognised unit ordinal takes the default branch
+   and is treated as millimetres, not rejected. Compare: a real fixture under
+   Wine (optional runtime differential). Isolated in `readers::tmf`; test
+   `tmf_micron_unit_is_100x_too_large` (active regression).
 5. **OBJ group order and malformed files** (register 83; `atf_obj_producer`
    decompiled, not analysed). The crate produces one body per `o`/`g` group in
    file order (an empty group name becomes "MeshBody"), with file-global

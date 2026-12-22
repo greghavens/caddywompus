@@ -1,10 +1,11 @@
 //! Differential pins for every open question in `UNCERTAIN.md`.
 //!
-//! Each test is `#[ignore = "needs differential confirmation"]` and asserts
-//! the behavior cw-mesh currently implements, so the file doubles as an
-//! executable statement of what must be compared against Fusion (under
-//! Wine) when the register rows are resolved. Run with
-//! `cargo test -p cw-mesh -- --ignored`.
+//! Each test asserts the behavior cw-mesh currently implements. Open questions
+//! stay `#[ignore = "needs differential confirmation"]` and double as an
+//! executable statement of what must be compared against Fusion (under Wine)
+//! when the register rows are resolved; questions settled from decompiled
+//! evidence become active regression tests (2026-12-21 wave: items 2 and 4).
+//! Run the remaining pins with `cargo test -p cw-mesh -- --ignored`.
 
 use std::path::PathBuf;
 
@@ -60,11 +61,13 @@ fn import_failure_error_texts_are_crate_own() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 2: format detection is extension-only (register 22).
+// UNCERTAIN 2: format detection is extension-only (register 22) — active
+// regression since 2026-12-21: confirmed from the decompiled import path
+// (both layers dispatch on the extension alone; no content sniffing for
+// OBJ or 3MF; the STL text/binary test is the only content check).
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn format_is_decided_by_extension_only() {
     let dir = scratch_dir("format_by_extension");
     // A real ASCII STL renamed to .obj: the OBJ reader is selected, and STL
@@ -89,7 +92,8 @@ fn format_is_decided_by_extension_only() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 3/4: 3MF build items, components, and the micron quirk
-// (register 83).
+// (register 83). Item 3 (build-item order and composition) is still open;
+// item 4 (the micron quirk) is an active regression since 2026-12-21.
 // ---------------------------------------------------------------------------
 
 /// Builds a minimal 3MF package zip (one stored entry), as in tmf.rs tests.
@@ -214,10 +218,12 @@ fn tmf_build_items_and_components_pinned() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn tmf_micron_unit_is_100x_too_large() {
     // The native unit table maps micron to x0.1 mm, so 1000 um becomes
-    // 10 cm instead of 0.1 cm: the quirk is reproduced here [N].
+    // 10 cm instead of 0.1 cm: the quirk is reproduced here [N]. Active
+    // regression since 2026-12-21: the table is confirmed from the
+    // decompiled unit-scale builder — every non-exact entry is an
+    // f32-widened constant and the crate's table is bit-identical.
     let dir = scratch_dir("tmf_micron");
     let file = dir.join("micron.3mf");
     std::fs::write(&file, make_3mf(UNIT_MODEL)).unwrap();
