@@ -402,7 +402,7 @@ impl Topology {
             .map_or(&[], |s| s.faces.as_slice())
     }
 
-    /// The faces using an edge through their co-edges (`BRepEdge.faces`), in
+    /// The faces using an edge through their co-edges, in
     /// co-edge order and with duplicates (a seam's face appears twice).
     #[must_use]
     pub fn edge_faces(&self, edge: EdgeId) -> Vec<FaceId> {
@@ -424,10 +424,9 @@ impl Topology {
 
     /// True when the body is manifold: every edge is used by at most two
     /// co-edges, and every vertex's fan is one cycle or one path on the
-    /// directed edge-end occurrences (the kernel's aggregate non-manifold
-    /// query result). The use-count guard also covers an over-used edge
-    /// whose end vertices are dangling, which the per-vertex fan pass never
-    /// queries.
+    /// directed edge-end occurrences. The use-count guard also covers an
+    /// over-used edge whose end vertices are dangling, which the per-vertex
+    /// fan pass never queries.
     #[must_use]
     pub fn is_manifold(&self) -> bool {
         self.edge_coedges.iter().all(|list| list.len() <= 2) && {
@@ -438,8 +437,8 @@ impl Topology {
 
     /// True when the body is a closed solid: it has at least one lump, every
     /// lump has at least one shell and every shell is closed. Fails with
-    /// `BodyHasNoGeometry` when the body has no lumps (`BRepBody.isSolid`
-    /// fails on an empty body).
+    /// `BodyHasNoGeometry` when the body has no lumps (the kernel's solid
+    /// check fails on an empty body).
     pub fn is_solid(&self, body: BodyId) -> Result<bool, TopologyError> {
         let Some(part) = self.body(body) else {
             return Err(TopologyError::BodyHasNoGeometry {

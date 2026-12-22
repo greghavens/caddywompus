@@ -1,14 +1,15 @@
 //! Traversal: cyclic neighbours in a loop, edge partners, face adjacency and
 //! flood fill.
 //!
-//! `coedge_next`/`coedge_previous` are the cyclic neighbours of
-//! `BRepCoEdge.next`/`previous`. `coedge_partner` is `BRepCoEdge.partner`: the
+//! `coedge_next`/`coedge_previous` are the cyclic next/previous neighbours of
+//! a co-edge in its loop. `coedge_partner` is the co-edge's partner: the
 //! co-edge of the same edge on the adjacent face, null on a boundary (open)
 //! edge; for a non-manifold edge with more than two co-edges the first other
 //! co-edge is returned (which one Fusion returns is unconfirmed, see
 //! `UNCERTAIN.md`). `adjacent_faces` collects the faces next to a face across
-//! its edges (the full adjacency; `BRepFace.tangentiallyConnectedFaces` is the
-//! smooth subset). `connected_faces` floods the adjacency from a seed face.
+//! its edges (the full adjacency; the kernel's tangentially-connected-faces
+//! query is the smooth subset). `connected_faces` floods the adjacency from a
+//! seed face.
 
 use std::collections::VecDeque;
 
@@ -42,7 +43,7 @@ fn neighbour(topo: &Topology, id: CoEdgeId, step: isize) -> Option<CoEdgeId> {
     Some(loop_.coedges[next])
 }
 
-/// The co-edge of the same edge on the adjacent face (`BRepCoEdge.partner`):
+/// The co-edge of the same edge on the adjacent face:
 /// the first other co-edge of the edge, or `None` on a boundary edge (the edge
 /// has a single co-edge).
 #[must_use]

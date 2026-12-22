@@ -9,10 +9,10 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
 
 1. **A seam face on a periodic surface is modelled as one loop** ("model A" of the
    construction spec): the loop runs the seam edge twice in opposite directions plus the
-   closed rim circles, so the face has one loop and no `isOuter` choice of its own. Spec
-   section 6.7 describes `isOuter` as true for the single outer loop of a face and
+   closed rim circles, so the face has one loop and no outer-loop choice of its own. Spec
+   section 6.7 describes the outer-loop flag as true for the single outer loop of a face and
    confirms a face on a closed periodic surface such as a full cylinder side can have two
-   loops and no inner loop, both reporting true; whether Fusion stores this seam face as
+   loops and no inner loop, both loops outer; whether Fusion stores this seam face as
    this crate's single loop or as such a two-loop layout is what the pin compares.
    Where: the `Face.loops` model (`entities::Face`),
    `tests/periodic.rs`. Test: `periodic_faces_use_one_seam_loop`.
@@ -73,7 +73,15 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
    3D edge — all behind constructors before downstream code depends on the public struct
    layouts. Where: `entities::Face`, `entities::Loop`, `entities::CoEdge`. Test:
    `face_sense_and_trim_are_not_stored`.
-   **Resolution wave 2026-12-21 — pin stands, annotation qualified (review fix).** Face sense is stored: edge and co-edge sense setters plus a face constructor taking the loops, the surface and an integer sense. The co-edge parameter data is derived, not independent trim storage: the co-edge parameter-range getter returns the owning edge's parameter range adjusted for the co-edge sense, and optional p-curve storage is a separate co-edge geometry setter taking a nullable p-curve. The pin is a winding regression: it exercises the winding-reversal path only and cannot establish the absence of trim fields or of a loop role. This crate stores no face sense, infers loop role from list position and keeps no UV trim; the pin records that reversal lives entirely in the winding flags.
+   **Resolution wave 2026-12-21 — pin stands, annotation qualified (review fix; r4 fix:
+   signatures in the private registry).** Face sense is stored: edge and co-edge sense
+   setters plus a face constructor taking the face's sense. The co-edge parameter data is
+   derived, not independent trim storage: the co-edge parameter-range getter returns the
+   owning edge's parameter range adjusted for the co-edge sense, and optional p-curve
+   storage is a separate co-edge geometry setter. The pin is a winding regression: it
+   exercises the winding-reversal path only and cannot establish the absence of trim fields
+   or of a loop role. This crate stores no face sense, infers loop role from list position
+   and keeps no UV trim; the pin records that reversal lives entirely in the winding flags.
 
 7. **Wire bodies cannot own edges** (review finding 12, spec sections 6.8 and 6.11):
    every co-edge must belong to a face loop (`CoEdge.in_loop` is not optional) and shells
@@ -86,7 +94,7 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
    shell → wire → owning body (section 6.11: the wire's parent is its body). Where:
    `entities::CoEdge`,
    `entities::Loop`, `validity::check_references`. Test: `wire_edges_have_no_owner`.
-   **Resolution wave 2026-12-21 — pin stands.** The kernel has a full wire class (defined in the geometry kernel, imported by the resolver library): a wire constructor, wire setters for next/co-edge/body/shell, a wire owner getter, co-edge wire getter and setter, body and shell wire setters, a wire-extraction entry point, and an owner-type diagnostic requiring a co-edge's owner to be a loop — a co-edge owner that may be a wire with ordered uses, exactly this register's `CoEdge.owner: Loop|Wire` sketch. This crate has no Wire, so a wire use fails closed; the pin stands until the owner chain lands.
+   **Resolution wave 2026-12-21 — pin stands.** The kernel has a full wire class (defined in the geometry kernel): a wire constructor, wire setters for next/co-edge/body/shell, a wire owner getter, co-edge wire getter and setter, body and shell wire setters, a wire-extraction entry point, and an owner-type diagnostic requiring a co-edge's owner to be a loop — a co-edge owner that may be a wire with ordered uses, exactly this register's `CoEdge.owner: Loop|Wire` sketch. This crate has no Wire, so a wire use fails closed; the pin stands until the owner chain lands.
 ## Seams
 
 8. **The seam check consults periodicity and direction only** (review finding 13): a

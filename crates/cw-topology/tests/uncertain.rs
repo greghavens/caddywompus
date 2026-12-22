@@ -13,8 +13,8 @@ use cw_topology::{
 };
 
 /// Spec section 6.7 confirms a face on a closed periodic surface such as a
-/// full cylinder side can have two loops and no inner loop, both reporting
-/// `isOuter` true. This crate models a seam face as one loop running the seam
+/// full cylinder side can have two loops and no inner loop, both loops outer.
+/// This crate models a seam face as one loop running the seam
 /// edge twice in opposite directions plus the closed rim circles ("model A");
 /// compare with Fusion's loop layout for a full cylinder side.
 #[test]
@@ -56,7 +56,7 @@ fn periodic_faces_use_one_seam_loop() {
     topo.add_coedge(rim1, loop_id, true).unwrap();
     topo.add_coedge(seam, loop_id, false).unwrap();
     topo.add_coedge(rim0, loop_id, true).unwrap();
-    // one loop, valid; the face carries no isOuter choice of its own
+    // one loop, valid; the face carries no outer-loop choice of its own
     assert_eq!(topo.face_loops(face).len(), 1);
     let problems = validity::check(&topo);
     assert!(problems.is_empty(), "{problems:?}");

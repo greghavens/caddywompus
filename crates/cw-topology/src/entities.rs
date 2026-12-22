@@ -3,9 +3,9 @@
 //! The fields mirror the B-Rep construction spec (section 6): a co-edge is one
 //! face's directed use of an edge (`BRepCoEdge`), a loop is an ordered list of
 //! co-edges bounding a face (`BRepLoop`), a face carries its untrimmed surface
-//! (`BRepFace.geometry`) and its shell, a shell carries its faces and its
-//! closed/void flags (`BRepShell`), a lump carries its shells (`BRepLump`) and
-//! a body carries its lumps (`BRepBody`).
+//! (`BRepFace`) and its shell, a shell carries its faces and its closed/void
+//! flags (`BRepShell`), a lump carries its shells (`BRepLump`) and a body
+//! carries its lumps (`BRepBody`).
 
 use cw_geom::{Curve3D, Surface};
 use cw_math::Point3;
@@ -66,7 +66,7 @@ pub struct CoEdge {
     /// The loop this co-edge belongs to.
     pub in_loop: LoopId,
     /// True when the co-edge runs along its edge (start vertex to end
-    /// vertex); false when opposed to the edge (`BRepCoEdge.isOpposedToEdge`).
+    /// vertex); false when opposed to the edge.
     pub forward: bool,
 }
 
@@ -75,21 +75,21 @@ pub struct CoEdge {
 pub struct Loop {
     /// The face this loop bounds.
     pub face: FaceId,
-    /// The co-edges in loop order (`BRepLoop.coEdges`).
+    /// The co-edges in loop order.
     pub coedges: Vec<CoEdgeId>,
 }
 
 /// A face: a bounded piece of surface (`BRepFace`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Face {
-    /// The underlying untrimmed surface (`BRepFace.geometry`): a copy of the
-    /// geometry, one of the `cw-geom` surface types.
+    /// The underlying untrimmed surface: a copy of the geometry, one of
+    /// the `cw-geom` surface types.
     pub surface: Surface,
     /// The shell owning the face.
     pub shell: ShellId,
-    /// The loops of the face in kernel order. The first loop is the outer loop
-    /// (`BRepLoop.isOuter`); the rest are the inner (hole) loops. A face on a
-    /// closed periodic surface can have two loops and no inner loop; which one
+    /// The loops of the face in kernel order. The first loop is the outer
+    /// loop; the rest are the inner (hole) loops. A face on a closed
+    /// periodic surface can have two loops and no inner loop; which one
     /// reports outer there is unconfirmed (see `UNCERTAIN.md`).
     pub loops: Vec<LoopId>,
 }
@@ -103,7 +103,7 @@ pub struct Shell {
     pub lump: LumpId,
     /// True for a closed shell (bounds a volume).
     pub closed: bool,
-    /// True for an inner shell bounding a cavity (`BRepShell.isVoid`).
+    /// True for an inner shell bounding a cavity.
     pub void: bool,
 }
 

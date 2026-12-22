@@ -1,13 +1,13 @@
 //! The error type: construction-time reference failures and every structural
 //! problem [`validity::check`](crate::validity::check) can report.
 //!
-//! Each structural problem carries the kernel error identifier it maps to,
-//! where the spec has one: a topology-tool identifier (`inconsistent-
+//! Each structural problem carries the crate-owned diagnostic slug it maps
+//! to, where the spec has one: a topology-tool slug (`inconsistent-
 //! coedges`, `inconsistent-orientation`, `nonmanifold-edge`, `sheet-not-
-//! closed`, `no-outside-shell`), an Euler-operator identifier
+//! closed`, `no-outside-shell`), an Euler-operator slug
 //! (`spur-at-both-ends`), or a B-Rep body definition outcome code
 //! (33: a face has no loops, 41: an edge repeated on a face, 43: a loop has
-//! no edges). [`TopologyError::spec_identifier`] gives the identifier as
+//! no edges). [`TopologyError::spec_identifier`] gives the slug as
 //! text; the verbatim reference-kernel strings these slugs mirror live in
 //! the private review registry.
 
@@ -70,8 +70,8 @@ pub enum TopologyError {
         index: u32,
     },
     /// Co-edge structure the kernel cannot represent: a dangling reference,
-    /// an unused-edge situation, or a seam on a non-periodic surface. Kernel
-    /// identifier `inconsistent-coedges`. The index is the offending
+    /// an unused-edge situation, or a seam on a non-periodic surface.
+    /// Crate-owned slug `inconsistent-coedges`. The index is the offending
     /// co-edge, edge or loop.
     InconsistentCoedges {
         /// Raw index of the offending entity.
@@ -79,15 +79,16 @@ pub enum TopologyError {
     },
     /// Faces oriented inconsistently: two co-edges of a manifold edge inside a
     /// closed shell run the same way, or a seam's co-edges are not opposed.
-    /// Kernel identifier `inconsistent-orientation`. The index is the
+    /// Crate-owned slug `inconsistent-orientation`. The index is the
     /// offending edge or co-edge.
     InconsistentOrientation {
         /// Raw index of the offending entity.
         index: u32,
     },
-    /// An edge used by more than two co-edges. Kernel identifier
-    /// `nonmanifold-edge`; the kernel's aggregate non-manifold query result
-    /// is [`Topology::is_manifold`](crate::Topology::is_manifold).
+    /// An edge used by more than two co-edges. Crate-owned slug
+    /// `nonmanifold-edge`; the manifold counterpart is
+    /// [`Topology::is_manifold`](crate::Topology::is_manifold), true when
+    /// the body is manifold.
     NonManifoldEdge {
         /// Raw index of the edge.
         index: u32,
@@ -101,26 +102,26 @@ pub enum TopologyError {
         index: u32,
     },
     /// A shell marked closed has a boundary edge (an edge with a single
-    /// co-edge reachable from its faces). Kernel identifier `sheet-not-closed`.
+    /// co-edge reachable from its faces). Crate-owned slug `sheet-not-closed`.
     SheetNotClosed {
         /// Raw index of the shell.
         index: u32,
     },
     /// The faces of a shell do not form one connected sheet: a face is not
     /// reachable from the rest of the shell across the shell's own edges.
-    /// Kernel identifier `disconnected-sheet`.
+    /// Crate-owned slug `disconnected-sheet`.
     ShellNotConnected {
         /// Raw index of the shell.
         index: u32,
     },
-    /// A body claimed solid has no closed shell. Kernel identifier
+    /// A body claimed solid has no closed shell. Crate-owned slug
     /// `no-outside-shell`.
     NoOutsideShell {
         /// Raw index of the body.
         index: u32,
     },
     /// A degenerate (zero-length) edge used from both sides: its co-edges run
-    /// in both directions. Euler-operator identifier `spur-at-both-ends`.
+    /// in both directions. Euler-operator slug `spur-at-both-ends`.
     SpurAtBothEnds {
         /// Raw index of the edge.
         index: u32,
@@ -169,7 +170,7 @@ pub enum TopologyError {
     },
     /// An inner loop of a planar face that is not strictly inside the outer
     /// loop (a vertex outside it, or a crossing or touching segment). The
-    /// nearest kernel identifier is `unzip-outside-face`.
+    /// nearest crate-owned slug is `unzip-outside-face`.
     InnerLoopOutsideOuter {
         /// Raw index of the inner loop.
         inner: u32,
@@ -178,14 +179,14 @@ pub enum TopologyError {
     },
     /// A loop of a planar face crosses or touches itself: two non-adjacent
     /// boundary segments intersect in the face plane (a bowtie, or a wire
-    /// revisiting a vertex). No kernel identifier: the kernel's self-
+    /// revisiting a vertex). No crate-owned slug: the kernel's self-
     /// intersection checks are body-level.
     SelfIntersectingLoop {
         /// Raw index of the loop.
         index: u32,
     },
     /// Two inner loops (holes) of one planar face intersect or one is nested
-    /// in the other: holes must be disjoint. No kernel identifier.
+    /// in the other: holes must be disjoint. No crate-owned slug.
     HolesIntersecting {
         /// Raw index of one hole.
         first: u32,
@@ -231,7 +232,8 @@ pub enum TopologyError {
 }
 
 impl TopologyError {
-    /// The kernel error identifier this problem maps to, when it has one.
+    /// The crate-owned diagnostic slug (or outcome code) this problem maps
+    /// to, when it has one.
     #[must_use]
     pub fn spec_identifier(&self) -> Option<&'static str> {
         match self {
