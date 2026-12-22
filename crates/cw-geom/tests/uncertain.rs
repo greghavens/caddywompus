@@ -1251,7 +1251,8 @@ fn ulp_span_crossing_reports_nothing() {
 fn leaf_cap_exhaustion_reports_a_subset() {
     // A degree-2 surface with dense uniform knots and stripe-alternating control values
     // oscillates across every span, so neither residual component localises: the split tree
-    // consumes the 100k leaf cap and every further cell is contoured at its size-at-pop.
+    // consumes the 100k leaf cap and every further cell that bounds pruning has not already
+    // dropped is contoured at its size-at-pop.
     // Crossings whose cells the cap never refined are silently omitted — a 300x300 sample
     // of the residuals puts the transverse crossings in the thousands (~1681 cells with
     // both sign flips), while the deterministic result below is a small subset. Fusion's

@@ -38,12 +38,13 @@ needed and remove the `#[ignore]`.
    `cone_nan_half_angle_is_accepted_but_unevaluable` (ignored pins).
 7. **A torus with a minor radius above its major radius (spindle torus) is accepted.** Where:
    `TORUS_ALLOWS_SPINDLE`. Test: `spindle_torus_is_accepted`.
-8. **Non-finite inputs (NaN, infinity) are rejected**: the pin asserts an invalid-argument
-   rejection for each class — circle centres and radii, the sphere origin, plane origins and
+8. **Non-finite inputs (NaN, infinity) are rejected**: the pin asserts a rejection for each
+   class — circle centres and radii, the sphere origin, plane origins and
    normals, a segment's end point, an infinite line's direction, an arc's start angle, a
-   cylinder's radius and a torus's minor radius — and names the exact diagnostic message
-   for two only: the circle centre (`invalid argument for center`) and the sphere origin
-   (`invalid argument for origin`). The arc rejects its start angle with the overload message
+   cylinder's radius and a torus's minor radius — checking that each call errors, and names
+   the exact diagnostic message for two only: the circle centre (`invalid argument for
+   center`) and the sphere origin (`invalid argument for origin`); the other eight calls
+   check rejection without the error variant. The arc rejects its start angle with the overload message
    (`ARC2D_OVERLOAD_MESSAGE`), not an argument-named one. The cone half-angle is the
    exception: the cone constructor and `set_half_angle` accept any half-angle including NaN
    (item 6), leaving the cone unevaluable. Test: `non_finite_inputs_are_rejected`.
@@ -143,8 +144,8 @@ needed and remove the `#[ignore]`.
     plane, a line on a surface). The NURBS line-surface path makes the same choice for the
     overlapping portion: a line lying in a NURBS surface — partly, fully or as an infinite
     line — reports nothing about the part lying in the surface, but the promise is not
-    query-wide: the boundary sweep seeds Newton at every sampled sign change along the patch
-    edges independently of the overlap, so the same query can still report a transverse
+    query-wide: the boundary sweep seeds Newton at every sampled sign change along the
+    nonperiodic edges of the parameter domain independently of the overlap, so the same query can still report a transverse
     crossing elsewhere (a surface `S(u, v) = (u, v, f(u))` with `f` piecewise-linear, zero
     on one span and crossing zero with nonzero slope later, is overlapped by an X-directed
     line at `v = 0` on the first span while the later transverse crossing is seeded and
@@ -266,11 +267,13 @@ ignored pending differential confirmation of that path.
     open section; when fine refinement adds crossings under its own node IDs, one geometric
     component can survive as more than one chain), in the order the marching-squares chain
     walk discovers the chains. Discovery order scopes the chain list, not each curve's start:
-    a closed chain starts at its first-discovered crossing node, but an open chain's walk
-    prepends one arm, so the curve starts at that arm's far endpoint — a boundary endpoint of
-    the section, not necessarily a first-discovered crossing (a horizontal cut across a
-    planar patch registers the first cell's right-edge crossing before its left one, yet the
-    open chain starts at the left endpoint). Each curve is walked in its chain's node order.
+    a closed chain starts at its first-discovered crossing node; an open chain's walk
+    prepends one arm, so the curve usually starts at that arm's far endpoint — a boundary
+    endpoint of the section, not necessarily a first-discovered crossing (a horizontal cut
+    across a planar patch registers the first cell's right-edge crossing before its left
+    one, yet the open chain starts at the left endpoint) — unless the first-discovered
+    crossing is already a chain endpoint: the backward walk is then empty, nothing is
+    prepended and the curve starts at that node. Each curve is walked in its chain's node order.
     Where: `src/intersect/tracer.rs`,
     `TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER`, `TRACER_SECTION_KNOT_RANGE`. Test:
     `tracer_loop_order_and_start`.
@@ -307,14 +310,17 @@ ignored pending differential confirmation of that path.
     reverse order). Fusion's `getParameterAtPoint` and `getStrokes` on a polyline are untested.
     Where: `polyline_common`. Test: `polyline_projection_and_strokes`.
 42. **Tracer enclosed components and isolated contacts**: a section component lying entirely
-    inside one grid cell is found by probing the centre and the four quarter centres of every
+    inside one grid cell is searched by probing the centre and the four quarter centres of every
     monosign cell and refining the flagged cells on an 8×8 sub-lattice. Refinement triggers
     only when a monosign cell's probes flip sign, so a component that contains none of those
-    probes cannot itself trigger refinement and is still missed (the probe set is a current
+    probes cannot itself trigger refinement: it is still missed unless another component in
+    the same cell flips a probe or refinement propagates in from a flagged neighbour (the
+    probe set is a current
     choice, not a guarantee): `z = 0.001²` cuts
     `(u, v, (u−0.504)²+(v−0.507)²)` in a radius-0.001 circle
     around (0.504, 0.507), which sits inside one coarse cell and contains none of the five
-    probes, so the trace reports no components. A plane that only touches a surface at one
+    probes, and nothing else in the cell flags it, so the trace reports no components. A plane
+    that only touches a surface at one
     point — a stationary zero of the
     residual with no sign change, e.g. `z = 0` against `(u, v, (u−65/128)²+(v−65/128)²)` — is
     not classified as an isolated contact and reports no hits; sampling cannot separate an
@@ -341,7 +347,8 @@ ignored pending differential confirmation of that path.
     `ulp_span_crossing_reports_nothing` (ignored pin).
 44. **Leaf-cap exhaustion contours the remainder unrefined and may omit crossings**: the
     split tree of `line_nurbs_surface` stops subdividing once it has produced
-    `SURFACE_MAX_LEAVES` (`100_000`) leaves; every later cell is contoured at its current
+    `SURFACE_MAX_LEAVES` (`100_000`) leaves; every later cell that bounds pruning has not
+    already dropped is contoured at its current
     size and seeded into Newton without further splitting. A surface whose residuals do not
     localise under control-net subdivision — e.g. dense uniform knots with alternating
     control values, which oscillate across every span — consumes the whole budget, and

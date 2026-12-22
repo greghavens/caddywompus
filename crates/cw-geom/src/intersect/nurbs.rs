@@ -29,8 +29,10 @@
 //! absolute cosine with the surface normal is above [`TANGENCY_COS_REL`], the check
 //! inclusive — a final-iterate classification distinct from the in-loop scale-free Jacobian
 //! guard ([`SINGULAR_JACOBIAN_REL`]). A contained line makes the Jacobian singular everywhere along
-//! it, so every seed is rejected and nothing is reported, matching
-//! [`OVERLAP_REPORTS_NOTHING`](crate::conventions::OVERLAP_REPORTS_NOTHING); a tangency is
+//! it, so every seed on the overlapping portion is rejected and nothing is reported there,
+//! matching [`OVERLAP_REPORTS_NOTHING`](crate::conventions::OVERLAP_REPORTS_NOTHING): the
+//! rejection scopes to the overlapping seeds, and a query whose seeds also reach a transverse
+//! crossing elsewhere can pass both guards (UNCERTAIN items 23 and 24). A tangency is
 //! singular at its contact point and is not reported (UNCERTAIN items 23 and 24).
 
 use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
@@ -55,8 +57,9 @@ const TOL: f64 = INTERSECTION_TOLERANCE;
 const DISTANT_ORIGIN_NOISE_ULPS: f64 = 8.0;
 
 /// A subdivision cell stops refining once it is narrower than this fraction of its direction's
-/// parameter range, or once the leaf cap bounds the total work when the bounds stay
-/// conservative over a whole region.
+/// parameter range, or once the leaf cap stops subdivision when the bounds stay
+/// conservative over a whole region. The cap bounds subdivision only: the cells it leaves
+/// unrefined are still queued, contoured and seeded into Newton.
 const SURFACE_SPLIT_REL: f64 = 1e-12;
 const SURFACE_MAX_LEAVES: usize = 100_000;
 
@@ -661,7 +664,8 @@ pub(crate) fn line_nurbs_surface(line: &LineRef, surface: &Surface) -> PointHits
             // reproduce the parent cell, and the last-pushed copy is popped again forever.
             // Splitting only at strictly interior midpoints makes every split shrink the
             // cell in at least one direction, so the split tree is finite and once the leaf
-            // cap is reached every pop contours without pushing.
+            // cap is reached every pop that bounds pruning has not already dropped contours
+            // without pushing.
             let um = u0 + 0.5 * (u1 - u0);
             let vm = v0 + 0.5 * (v1 - v0);
             match (u0 < um && um < u1, v0 < vm && vm < v1) {

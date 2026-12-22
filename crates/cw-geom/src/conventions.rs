@@ -358,10 +358,12 @@ pub const VILLARCEAU_PLUS_SIDE_FIRST: bool = true;
 /// fine refinement adds crossings under its own node IDs), emitted in the order the
 /// marching-squares chain walk discovers the chains — discovery order scopes the chain
 /// list, not each curve's start: a closed chain starts at its first-discovered crossing
-/// node, but an open chain's walk prepends one arm, so it starts at that arm's far endpoint
-/// — a boundary endpoint of the section, not necessarily a first-discovered crossing (a
-/// horizontal cut across a planar patch registers the first cell's right-edge crossing
-/// before its left one, yet the open chain starts at the left endpoint). Each curve is
+/// node; an open chain's walk prepends one arm, so it usually starts at that arm's far
+/// endpoint — a boundary endpoint of the section, not necessarily a first-discovered
+/// crossing (a horizontal cut across a planar patch registers the first cell's right-edge
+/// crossing before its left one, yet the open chain starts at the left endpoint) — unless
+/// the first-discovered crossing is already a chain endpoint: the backward walk is then
+/// empty, nothing is prepended and the chain starts at that node. Each curve is
 /// walked in its chain's node order, fitted over the knot range
 /// [`TRACER_SECTION_KNOT_RANGE`]. Current choice: yes.
 pub const TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER: bool = true;

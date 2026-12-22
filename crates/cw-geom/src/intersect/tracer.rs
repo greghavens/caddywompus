@@ -51,8 +51,11 @@ const REFINE_TARGET: f64 = TRACER_FIT_TOLERANCE / 4.0;
 /// Enclosed-component search: a section component can lie entirely inside one grid cell
 /// (every corner sample shares one sign, so marching squares sees no crossing). Probe the
 /// centre and the four quarter centres of every monosign cell — a component containing
-/// none of the five probes is missed (UNCERTAIN item 42); a cell whose probe flips sign is
-/// refined on a `SUBDIV × SUBDIV` sub-lattice and re-crossed there. Refinement propagates
+/// none of the five probes cannot itself flag its cell (UNCERTAIN item 42), but the cell
+/// can still be refined and the component detected when another component sharing it
+/// flips a probe or refinement propagates in from a flagged neighbour (the clause below).
+/// A cell whose probe flips sign is refined on a `SUBDIV × SUBDIV` sub-lattice and
+/// re-crossed there. Refinement propagates
 /// across every coarse edge that carries a fine crossing, so an arc continues into a
 /// neighbouring cell rather than ending on an interior grid edge — until the cap stops the
 /// propagation, and a seam-crossing arc can still end at a periodic seam, the fine pass
@@ -269,7 +272,8 @@ fn hermite_fit(points: &[Point3], closed: bool) -> Option<NurbsCurve3> {
 /// its coarse and fine chains coexist), and a component lying entirely inside one grid cell
 /// is searched by the enclosed-component probes only: refinement is triggered when a
 /// monosign cell's probes flip sign, so a component containing none of them cannot itself
-/// trigger refinement and yields no curve (UNCERTAIN item 42). The fit error is the
+/// trigger refinement and yields no curve unless its cell is refined by a neighbour's flip
+/// or by propagated refinement (UNCERTAIN item 42). The fit error is the
 /// distance from a fitted point to the returned
 /// projection iterate when the projection returns a point; when the projection returns no
 /// point it falls back to the larger of the point's distance to the plane and its distance
@@ -646,6 +650,10 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
         let closing = adjacency[cur].iter().filter(|n| **n == start).count();
         let closed = cur != start && ((chain.len() >= 3 && closing >= 1) || closing >= 2);
         if !closed {
+            // Prepend the backward arm. The walk can be empty when `start` is already a
+            // chain endpoint (nothing unvisited lies behind it): nothing is prepended and
+            // the open chain then starts at that already-registered node (UNCERTAIN item
+            // 38).
             let mut front = Vec::new();
             let mut cur = start;
             while let Some(&nx) = adjacency[cur].iter().find(|n| !visited[**n]) {
