@@ -52,8 +52,8 @@ pub enum PreviewSize {
 
 /// The two pattern sets cw-f3d uses to find a document's thumbnail. Each set holds two patterns
 /// (exact strings in [`preview_patterns`]): one naming the `Fusion` sub-asset folder, one naming
-/// the `Active` one, in cw-f3d's selection precedence (the native lookup sequence is in the
-/// registry, H1).
+/// the `Active` one, in cw-f3d's selection precedence (Fusion's precedence is unconfirmed;
+/// see the private registry, H1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PreviewPatterns {
     /// cw-f3d's shell-style set: a `*`-wildcard pattern around each folder word (`Fusion` /
@@ -88,7 +88,7 @@ pub const fn preview_patterns(set: PreviewPatterns, size: PreviewSize) -> [&'sta
 /// Whether member-name matching ignores letter case.
 ///
 /// cw-f3d matches ignoring letter case; every corpus preview name matches under either rule,
-/// and the archive-library default attribution is in the registry (H1).
+/// and Fusion's rule is unconfirmed; see the private registry (H1).
 #[must_use]
 pub const fn preview_match_ignores_case() -> bool {
     true
