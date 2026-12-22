@@ -2024,4 +2024,76 @@ mod tests {
         assert!(comp.delete_me(id).unwrap());
         assert!(!comp.is_item_removed(RemoveItem::Body(body(2))));
     }
+
+    #[test]
+    fn remove_predicate_applies_to_body_and_occurrence_resolution() {
+        let mut comp = Component::new();
+        let occ = comp.allocate_occurrence();
+        let other_occ = comp.allocate_occurrence();
+        let body_item = body(7);
+        let id = add_remove(&mut comp, Some(RemoveItem::Occurrence(occ))).unwrap();
+        let id2 = add_remove(&mut comp, Some(RemoveItem::Body(body_item))).unwrap();
+
+        // No rollback is active: both Remove nodes are active, so both items
+        // are absent from resolution (§3.5). Untargeted items stay visible.
+        assert_eq!(comp.resolve_body(body_item), None);
+        assert_eq!(comp.resolve_occurrence(occ), None);
+        assert_eq!(comp.resolve_body(body(8)), Some(body(8)));
+        assert_eq!(comp.resolve_occurrence(other_occ), Some(other_occ));
+
+        // A foreign or unallocated occurrence never resolves (§1.3 scope),
+        // removed or not.
+        let mut foreign = Component::new();
+        let foreign_occ = foreign.allocate_occurrence();
+        assert_eq!(comp.resolve_occurrence(foreign_occ), None);
+        assert_eq!(
+            comp.resolve_occurrence(OccurrenceId::new(comp.id(), 99)),
+            None
+        );
+
+        // Rolling back before the second Remove restores its body; the first
+        // node is still active, so its occurrence stays removed.
+        comp.roll_to(id2).unwrap();
+        assert_eq!(comp.resolve_body(body_item), Some(body_item));
+        assert_eq!(comp.resolve_occurrence(occ), None);
+
+        // Rolling back before the first Remove restores both items.
+        comp.roll_to(id).unwrap();
+        assert_eq!(comp.resolve_body(body_item), Some(body_item));
+        assert_eq!(comp.resolve_occurrence(occ), Some(occ));
+
+        // A suppressed Remove removes nothing: its occurrence resolves again
+        // even with no rollback active.
+        comp.set_timeline_marker(None);
+        comp.set_suppressed(id, true).unwrap();
+        assert_eq!(comp.resolve_occurrence(occ), Some(occ));
+    }
+
+    #[test]
+    fn occurrence_enumeration_hides_removed_occurrences_across_rollback() {
+        let mut comp = Component::new();
+        let first = comp.allocate_occurrence();
+        let second = comp.allocate_occurrence();
+        let id = add_remove(&mut comp, Some(RemoveItem::Occurrence(second))).unwrap();
+
+        // No rollback: the removed occurrence is absent from the enumeration
+        // (§3.5); allocation order is kept.
+        assert_eq!(comp.live_occurrences().collect::<Vec<_>>(), vec![first]);
+
+        // Suppressing the Remove removes nothing: the occurrence stays.
+        comp.set_suppressed(id, true).unwrap();
+        assert_eq!(
+            comp.live_occurrences().collect::<Vec<_>>(),
+            vec![first, second]
+        );
+        comp.set_suppressed(id, false).unwrap();
+        assert_eq!(comp.live_occurrences().collect::<Vec<_>>(), vec![first]);
+
+        // Rolling back before the Remove restores it to the enumeration.
+        comp.roll_to(id).unwrap();
+        assert_eq!(
+            comp.live_occurrences().collect::<Vec<_>>(),
+            vec![first, second]
+        );
+    }
 }

@@ -2367,3 +2367,30 @@ capture-item position as `faces` and `occurrences`).
 1..n of a circular-pattern fixture (position relative to the parent
 objects).
 **Pin:** `pattern_element_transform_values`.
+
+### CF-230 — Replace Face stores face ids without resolution
+M-Z §3.3: the ReplaceFace constructor stores `sourceFaces`/`targetFaces`
+as given (`ReplaceFaceState::new(input)` clones the lists). cw-features
+owns no face registry (CF-215: only the extrude `profiles` vector is
+resolved geometry), so the stored face ids are never resolved against
+live geometry: a stale id — one that no longer exists after a topology
+change — is stored and read back exactly as given, indistinguishable
+from a live face at this layer. Sol r3 finding 6: the adjacent
+direct-edit constructor still stores stale face ids without resolving
+them.
+**Needs:** oracle confirmation of what the original does with
+unresolvable source/target face ids at `add` and at compute (an error
+vs a silent acceptance), and a face-resolution layer to test against.
+**Pin:** `replace_face_stores_face_ids_without_resolution`.
+
+### CF-231 — Zero-thickness Emboss and coincident-body geometry unverified
+Sol r3 finding 6 records two compute-level observations the crate cannot
+confirm: a zero-thickness Emboss (an emboss whose depth settles to zero)
+and bodies coincident with the target geometry. Emboss has no compute
+seam at this layer (CF-215), so neither observable can be produced or
+asserted: creation records the handle-only state and no compute result
+exists.
+**Needs:** oracle compute reads for zero-thickness emboss and
+coincident-body geometry (the differential confirmation CF-215 awaits
+for emboss in general).
+**Pin:** `zero_thickness_emboss_and_coincident_bodies_unverified`.

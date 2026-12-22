@@ -26,6 +26,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use cw_topology::BodyId;
 use cw_units::UnitContext;
 
 use crate::assembly::{OccurrenceId, ProxyHandle, ProxyResult};
@@ -2480,6 +2481,53 @@ impl Component {
                     .remove_state(f.id())
                     .is_some_and(|state| state.item() == &item)
         })
+    }
+
+    /// §3.5 resolution: whether a body is visible in the current timeline
+    /// state. The body is absent when an active Remove node targets it and
+    /// present otherwise; rolling the marker back before the node restores
+    /// it. The body id is an external handle (cw-features owns no body
+    /// table), so visibility is the whole of body resolution at this layer.
+    #[must_use]
+    pub fn is_body_removed(&self, body: BodyId) -> bool {
+        self.is_item_removed(RemoveItem::Body(body))
+    }
+
+    /// §3.5 body resolution: resolve `body` in the current timeline state —
+    /// `Some(body)` when the body is visible, `None` when an active Remove
+    /// node has removed it (the removed body is absent from the end of the
+    /// Remove node onward and rolls back with it, §3.5).
+    #[must_use]
+    pub fn resolve_body(&self, body: BodyId) -> Option<BodyId> {
+        (!self.is_body_removed(body)).then_some(body)
+    }
+
+    /// §3.5 resolution: whether an occurrence is visible in the current
+    /// timeline state — absent when an active Remove node targets it.
+    #[must_use]
+    pub fn is_occurrence_removed(&self, occurrence: OccurrenceId) -> bool {
+        self.is_item_removed(RemoveItem::Occurrence(occurrence))
+    }
+
+    /// §3.5 occurrence resolution: resolve `occurrence` in the current
+    /// timeline state — `Some(occurrence)` when it is allocated by this
+    /// component (the §1.3 resolution scope) and visible, `None` for a
+    /// foreign, unallocated or removed occurrence.
+    #[must_use]
+    pub fn resolve_occurrence(&self, occurrence: OccurrenceId) -> Option<OccurrenceId> {
+        if occurrence.component() != self.id || occurrence.index() >= self.occurrences_allocated {
+            return None;
+        }
+        (!self.is_occurrence_removed(occurrence)).then_some(occurrence)
+    }
+
+    /// §3.5 enumeration: the occurrences allocated by this component in
+    /// allocation order that are visible in the current timeline state — a
+    /// removed occurrence is absent and rolls back with its Remove node.
+    pub fn live_occurrences(&self) -> impl Iterator<Item = OccurrenceId> + '_ {
+        (0..self.occurrences_allocated)
+            .map(move |index| OccurrenceId(self.id, index))
+            .filter(|occurrence| !self.is_occurrence_removed(*occurrence))
     }
 
     /// The settled compute result of a live extrude feature, when the compute layer has

@@ -6747,3 +6747,66 @@ fn pattern_element_transform_values() {
     // (position relative to the parent objects, composed through the
     // pattern's base transform).
 }
+
+/// CF-230: §3.3 ReplaceFace stores `sourceFaces`/`targetFaces` as given
+/// (`ReplaceFaceState::new(input)` clones the lists). cw-features owns no
+/// face registry (CF-215: only the extrude `profiles` vector is resolved
+/// geometry), so the stored face ids are never resolved against live
+/// geometry: a stale id — one that no longer exists after a topology change
+/// — is stored and read back exactly as given, indistinguishable from a live
+/// face at this layer. Sol r3 finding 6: the adjacent direct-edit constructor
+/// still stores stale face ids without resolving them.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn replace_face_stores_face_ids_without_resolution() {
+    use cw_features::{Component, ReplaceFaceFeatures, ReplaceFaceTarget, add_replace_face};
+    use cw_topology::FaceId;
+
+    let mut comp = Component::new();
+    // A fabricated face id: no live geometry backs it, and the constructor
+    // stores it as given.
+    let stale = FaceId::new(900_001);
+    let input =
+        ReplaceFaceFeatures::create_input(vec![stale], true, ReplaceFaceTarget::Face(stale));
+    let id = add_replace_face(&mut comp, &input).unwrap();
+
+    // The modelled state: the stored faces read back exactly as given, with
+    // nothing resolved behind them (the family has no compute result).
+    let state = comp.replace_face_state(id).unwrap();
+    assert_eq!(state.source_faces(), &[stale]);
+    assert_eq!(state.target_faces(), Some(ReplaceFaceTarget::Face(stale)));
+
+    // The open question (differential confirmation): what the original does
+    // with unresolvable source/target face ids at `add` and at compute (an
+    // error vs a silent acceptance), which no crate-layer fixture can observe.
+}
+
+/// CF-231: Sol r3 finding 6 records two compute-level observations the crate
+/// cannot confirm: a zero-thickness Emboss (an emboss whose depth settles to
+/// zero) and bodies coincident with the target geometry. Emboss has no
+/// compute seam at this layer (CF-215), so neither observable can be
+/// produced or asserted: creation records the handle-only state and no
+/// compute result exists.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn zero_thickness_emboss_and_coincident_bodies_unverified() {
+    use cw_features::{Component, EmbossFeatures, ValueInput, add_emboss};
+    use cw_topology::FaceId;
+
+    let mut comp = Component::new();
+    let face = FaceId::new(1);
+    // A zero-depth emboss: the creation accepts it (only a *missing* depth
+    // fails, code 3) and records the handle-only state — the profile list
+    // cannot carry an id at this layer.
+    let emboss = EmbossFeatures::create_input(vec![], vec![face], ValueInput::Real(0.0));
+    let emboss_id = add_emboss(&mut comp, &emboss).unwrap();
+
+    // The modelled state: the selection reads back as given and no compute
+    // result exists, so the zero-thickness observable cannot be produced.
+    assert_eq!(comp.emboss_state(emboss_id).unwrap().input_faces(), &[face]);
+    assert!(comp.computed(emboss_id).is_none());
+
+    // The open question (differential confirmation): the settled behaviour
+    // of a zero-thickness emboss and of bodies coincident with the target
+    // geometry, which no crate-layer fixture can observe.
+}
