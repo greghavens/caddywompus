@@ -172,7 +172,11 @@ impl MessageCatalog for DefaultCatalog {
             "EXTRUDE_ZERO_DISTANCE_ERROR" => "The extrusion distance must not be zero.",
             "DERIVED_REFERENCE_NOT_FOUND" => "A referenced item of the derived design is missing.",
             "FEATURE_FAILED_TO_CREATE" => "The feature could not be created.",
-            _ => return format!("Compute problem: {key}."),
+            "ENTITY_REFERENCE_LOST" => "An input of the feature no longer exists.",
+            _ => match crate::construction::messages::text(key) {
+                Some(text) => text,
+                None => return format!("Compute problem: {key}."),
+            },
         };
         text.to_owned()
     }
