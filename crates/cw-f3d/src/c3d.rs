@@ -188,9 +188,9 @@ pub fn to_c3d(path: &Path, doc: &F3dDocument<'_>, message: &str) -> Result<()> {
 /// Rebuild the f3d document stored in the c3d container at `path`.
 ///
 /// The members are replayed in the order [`DOC_LAYOUT`] records, with the ZIP writer options
-/// stored in [`DOC_WRITER_OPTIONS`]. Saving the result with [`crate::SaveOptions::default`]
-/// (no re-encoding, the stored save time) reproduces the archive the container was written
-/// from byte for byte.
+/// stored in [`DOC_WRITER_OPTIONS`]. Saving the result with the kept stamp
+/// ([`crate::SaveStamp::Kept`]: the stored save time, flags and modes) and no re-encoding
+/// reproduces the archive the container was written from byte for byte.
 ///
 /// # Errors
 ///
