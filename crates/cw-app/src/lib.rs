@@ -20,6 +20,7 @@ pub mod recent;
 pub mod selection;
 pub mod shell;
 pub mod shortcuts;
+pub mod theme;
 pub mod timeline;
 pub mod toolbars;
 pub mod uitree;
