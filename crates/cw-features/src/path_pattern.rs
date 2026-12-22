@@ -12,7 +12,7 @@
 //!   same-kind validation runs in `createInput` (the §9.1 circular-pattern
 //!   precedent) and in the `inputEntities` feature setter.
 //! - §4.4 `createInput(inputEntities, path, quantity, distance,
-//!   patternDistanceType)` (`1804c0d30`) fails with code 3 when
+//!   patternDistanceType)` fails with code 3 when
 //!   `inputEntities`, `path`, `quantity` or `distance` is null — in that
 //!   argument order.
 //! - §4.4 `PatternDistanceType` (enum table): `ExtentPatternDistanceType=0`
@@ -21,10 +21,10 @@
 //!   **from createInput** (§4.4's table); the model initialises it to
 //!   `ExtentPatternDistanceType` and `createInput` overrides it.
 //! - §4.4 `startPoint` is the fraction of total arc length (0 is the path
-//!   start, 1 is the path end); default 0.0 (constructor `1804bc1c0`). The
-//!   input setter (`1804beac0`) accepts `0 <= value <= 1` and fails with code 3
+//!   start, 1 is the path end); default 0.0 (the constructor). The
+//!   input setter accepts `0 <= value <= 1` and fails with code 3
 //!   otherwise — **no clamping**.
-//! - §4.4 endpoint rule (round 3, creation helper `1804bc6a0`): `add` fails
+//! - §4.4 endpoint rule (round 3, creation helper): `add` fails
 //!   with code 3 when `startPoint` is exactly 0 and `isFlipDirection` is true,
 //!   or `startPoint` is exactly 1 and `isFlipDirection` is false (a pattern
 //!   that would run off the path end); every other combination in [0, 1] is
@@ -37,23 +37,22 @@
 //!   `quantity`/`distance` fails at this layer with code 6 (the circular-
 //!   pattern precedent).
 //! - §4.4 `PathPatternFeatureInput` defaults: `isFlipDirection`, `isSymmetric`
-//!   and `isOrientationAlongPath` all false (the constructor zeroes the byte
-//!   the getter reads; `createInput` does not set `isOrientationAlongPath`),
-//!   `patternComputeOption` **AdjustPatternCompute** (2, shared pattern-input
-//!   constructor `1804c8050`); `targetBaseFeature` null.
+//!   and `isOrientationAlongPath` all false (the constructor clears the
+//!   flag; `createInput` does not set `isOrientationAlongPath`),
+//!   `patternComputeOption` **AdjustPatternCompute** (2, the shared pattern-input
+//!   constructor); `targetBaseFeature` null.
 //! - §4.4 `PathPatternFeature` (all setters need rollTo): `inputEntities`,
 //!   `path`, `startPoint`, `isFlipDirection`, `patternDistanceType`,
 //!   `isSymmetric`, `isOrientationAlongPath`, `suppressedElementsIds` and
 //!   `patternComputeOption` are RW; `quantity` and `distance` are
 //!   **ModelParameters, null when non-parametric**; `patternElements` is a
 //!   `PatternElements` (§4.6); `resultFeatures` is **null when parametric**
-//!   (the shared implementation `PatternFeatureImp::resultFeatures_raw`
+//!   (the shared pattern implementation
 //!   returns null for every parametric pattern); `patternEntityType` is a
 //!   `PatternEntityTypes`.
 //! - §24.6 is silent on the path-pattern roles. The shared pattern base
-//!   (`DcPatternBaseData`, `rCountUParam`) confirms the `countU` role for the
-//!   quantity parameter; the distance parameter (`DcPathPatternData`'s
-//!   `rDistance` field) gets the provisional role `Distance` (capture item,
+//!   data confirms the `countU` role for the quantity parameter; the
+//!   distance parameter (the path-pattern distance field) gets the provisional role `Distance` (capture item,
 //!   `UNCERTAIN.md`). The model allocates `countU` first, then `Distance`
 //!   (the circular-pattern order precedent).
 //! - §6.3 state pattern: the state readbacks return null for a direct feature;
@@ -75,7 +74,7 @@ use crate::pattern_elements::PatternElements;
 use crate::sweep::ConstructionAxisId;
 
 /// The default `startPoint` the input constructor stores: 0.0 — the path start
-/// (§4.4, constructor `1804bc1c0`).
+/// (§4.4, the input constructor).
 pub const DEFAULT_START_POINT: f64 = 0.0;
 
 /// The pattern distance types (§4.4, enum table):
@@ -98,7 +97,7 @@ impl PatternDistanceType {
         self as i32
     }
 
-    /// The range check (§4.4): only 0 and 1 exist; the setter (`1804e1be0`,
+    /// The range check (§4.4): only 0 and 1 exist; the setter (as
     /// settled for the sibling rectangular family) accepts 0/1 only.
     #[must_use]
     pub const fn in_range(value: i32) -> bool {
@@ -270,7 +269,7 @@ impl PathPatternFeatureInput {
         &self.path
     }
 
-    /// `path` (set, §4.4): a null path fails with code 3 (`1804c0d30`).
+    /// `path` (set, §4.4): a null path fails with code 3.
     pub fn set_path(&mut self, path: Option<Path>) -> Result<(), FeatureError> {
         let Some(path) = path else {
             return Err(FeatureError::NullArgument("path"));
@@ -334,7 +333,7 @@ impl PathPatternFeatureInput {
     }
 
     /// `patternDistanceType` (set) from the raw API integer: only 0 and 1
-    /// exist; any other value fails with code 3 (the `1804e1be0` setter
+    /// exist; any other value fails with code 3 (the setter
     /// precedent settled for the sibling rectangular family).
     pub fn set_pattern_distance_type_raw(&mut self, value: i32) -> Result<(), FeatureError> {
         if !PatternDistanceType::in_range(value) {
@@ -354,7 +353,7 @@ impl PathPatternFeatureInput {
     }
 
     /// `startPoint` (set, §4.4): accepts `0 <= value <= 1` and fails with code 3
-    /// otherwise — **no clamping** (`1804beac0`).
+    /// otherwise — **no clamping**.
     pub fn set_start_point(&mut self, value: f64) -> Result<(), FeatureError> {
         if !(0.0..=1.0).contains(&value) {
             return Err(FeatureError::InvalidArgument(
@@ -729,7 +728,7 @@ impl<'a> PathPatternFeatures<'a> {
         )
     }
 
-    /// §4.4 `createInput` from the raw API (`1804c0d30`): a null member fails
+    /// §4.4 `createInput` from the raw API: a null member fails
     /// with code 3 in argument order — `inputEntities`, `path`, `quantity`,
     /// `distance` — then the `patternDistanceType` range check (only 0/1
     /// exist), then the same-kind validation.
@@ -806,9 +805,9 @@ pub fn add_path_pattern(
 }
 
 /// The §24.6 path-pattern role parameters: the shared pattern-base role
-/// `countU` (DcPatternBaseData `rCountUParam` — confirmed) for the quantity,
+/// `countU` (confirmed by the pattern-base data) for the quantity,
 /// then the provisional `Distance` role for the distance parameter
-/// (`DcPathPatternData`'s `rDistance` field; §24.6 is silent — capture item,
+/// (the path-pattern distance field; §24.6 is silent — capture item,
 /// `UNCERTAIN.md`). The order follows the circular-pattern precedent
 /// (`countU` first).
 const PATH_PATTERN_ROLES: &[&str] = &["countU", "Distance"];
@@ -824,7 +823,7 @@ fn create_path_pattern(
     // The §4.1 same-kind rule (an empty collection or a mixed-kind list fails).
     validate_path_pattern_entity_kinds(&input.input_entities)?;
 
-    // The §4.4 endpoint rule (creation helper `1804bc6a0`): a pattern that
+    // The §4.4 endpoint rule (creation helper): a pattern that
     // would run off the path end fails with code 3; every other combination in
     // [0, 1] is passed on.
     if (input.start_point == 0.0 && input.is_flip_direction)
@@ -1023,10 +1022,10 @@ impl<'a> PathPatternFeature<'a> {
     }
 
     /// `resultFeatures -> ObjectCollection` (§4.4): **null when parametric** —
-    /// the shared implementation (`PatternFeatureImp::resultFeatures_raw`)
+    /// the shared pattern implementation
     /// returns null for every parametric pattern. A direct-modeling pattern
-    /// returns a new collection of every sub-feature of that pattern
-    /// (`Na::PatternFeature::allSubFeatures`); the sub-features are kernel
+    /// returns a new collection of every sub-feature of that pattern;
+    /// the sub-features are kernel
     /// output and are not modelled at this layer, so a direct design also reads
     /// `None` here (pin, `UNCERTAIN.md`).
     #[must_use]
@@ -1081,7 +1080,7 @@ impl<'a> PathPatternFeature<'a> {
     }
 
     /// `startPoint` (set [RB on set], §4.4): the value check runs first —
-    /// outside [0, 1] fails with code 3, no clamping (`1804beac0`) — then the
+    /// outside [0, 1] fails with code 3, no clamping — then the
     /// roll-back gate.
     pub fn set_start_point(
         comp: &mut Component,
@@ -1313,7 +1312,7 @@ mod tests {
         );
 
         // §4.4 null order (argument order): entities, path, quantity, distance
-        // (code 3 each; `1804c0d30`).
+        // (code 3 each).
         let err = PathPatternFeatures::create_input_raw(None, None, None, None, 0).unwrap_err();
         assert!(matches!(err, FeatureError::NullArgument("inputEntities")));
         let err = PathPatternFeatures::create_input_raw(Some(entities()), None, None, None, 0)
@@ -1352,7 +1351,7 @@ mod tests {
             input.pattern_distance_type(),
             PatternDistanceType::SpacingPatternDistanceType
         );
-        // The distance type check: only 0/1 exist (the `1804e1be0` precedent).
+        // The distance type check: only 0/1 exist (the rectangular precedent).
         let err = PathPatternFeatures::create_input_raw(
             Some(entities()),
             Some(path()),
@@ -1517,7 +1516,7 @@ mod tests {
 
     #[test]
     fn add_endpoint_rule() {
-        // §4.4 (round 3, creation helper `1804bc6a0`): startPoint exactly 0 with
+        // §4.4 (round 3, creation helper): startPoint exactly 0 with
         // flip, or exactly 1 without flip, fails with code 3.
         for (start, flip, fails) in [
             (0.0, false, false),
