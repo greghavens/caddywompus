@@ -668,6 +668,7 @@ impl JoinByBendFeatures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::held;
     use cw_features::{FeatureErrorCode, ValueInput};
 
     fn real(value: f64) -> ValueInput {
@@ -800,18 +801,15 @@ mod tests {
         let feature = features.add(input).unwrap();
         assert!(!feature.bend_radius_override().is_temporary());
         assert!(feature.bend_radius_override().is_overridden());
-        assert_eq!(
-            feature.bend_radius_override().bend_radius(),
-            Some(real(0.5))
-        );
+        assert_eq!(held(feature.bend_radius_override().bend_radius()), Some(real(0.5)));
         assert!(feature.bend_relief_override().is_overridden());
         assert_eq!(
             feature.bend_relief_override().shape(),
             BendReliefShapes::Straight
         );
-        assert_eq!(feature.bend_relief_override().width(), Some(real(0.2)));
-        assert_eq!(feature.bend_relief_override().depth(), Some(real(0.1)));
-        assert_eq!(feature.bend_relief_override().remnant(), Some(real(0.05)));
+        assert_eq!(held(feature.bend_relief_override().width()), Some(real(0.2)));
+        assert_eq!(held(feature.bend_relief_override().depth()), Some(real(0.1)));
+        assert_eq!(held(feature.bend_relief_override().remnant()), Some(real(0.05)));
         // A fresh input without overrides: the feature's overrides stay inactive.
         let timeline = Timeline::new();
         let mut features = JoinByBendFeatures::with_timeline(&timeline);
@@ -1156,7 +1154,7 @@ mod tests {
         assert!(view.set_override(Some(real(0.5))).unwrap());
         let other = features.item(0).unwrap().bend_radius_override();
         assert!(other.is_overridden());
-        assert_eq!(other.bend_radius(), Some(real(0.5)));
+        assert_eq!(held(other.bend_radius()), Some(real(0.5)));
         assert!(feature.bend_relief_override().clear_override().unwrap());
     }
 }
