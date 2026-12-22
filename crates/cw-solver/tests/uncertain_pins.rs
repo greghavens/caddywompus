@@ -340,14 +340,12 @@ fn pin_error_code_mapping() {
     assert_eq!(SolveErrorCode::InvalidHandle.as_i32(), 4);
 }
 
-/// U-SOL-4: the least-motion replay returns true unconditionally; the crate
+/// U-SOL-4: the least-motion solve returns true unconditionally; the crate
 /// restores the pre-solve poses on failure, and the crate's equal-constraint
-/// convenience wrapper forwards with restore on as its default. Checked
-/// 2026-12-21 (refined on review): the crate's replay entries take the
-/// modelled input lists — the crate models the first replay as carrying its
-/// six Rust inputs; the crate models the equal-cons replay as using the
-/// transcript's recorded restore value; what the reference solver does with
-/// these inputs stays unverified.
+/// convenience wrapper passes restore on as its default. Both entries take the
+/// same six inputs. Open check: run an unsatisfiable least-motion solve in
+/// Fusion with restore on and off and compare the body poses afterwards with
+/// this crate's.
 #[test]
 #[ignore = "U-SOL-4: assembly least-motion rule unverified"]
 fn pin_least_motion_run_shape() {
