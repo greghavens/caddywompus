@@ -425,7 +425,7 @@ impl ZstdInflater {
         // describes has even been read.
         out.reserve(INITIAL_RESERVE);
         let mut inp = InBuffer::around(input);
-        // libzstd concatenates frames natively and skips skippable frames, so the
+        // libzstd concatenates frames by itself and skips skippable frames, so the
         // member may hold more than one frame: classify the boundary before the
         // first frame (whose check cannot end the input, empty input included) and
         // again after every completed frame.
