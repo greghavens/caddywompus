@@ -3,8 +3,8 @@
 //! `least_motion_solve`, drag variants, `explode`, `rigid_clusters`, freedom report).
 //!
 //! The solver is a Newton iteration over the DOF variables with a numerically differentiated
-//! Jacobian (central differences). Solver-internal convergence details are U-SOL-2; the replay
-//! functions pin the observable call shape (`least_motion_solve` returns true unconditionally);
+//! Jacobian (central differences). Convergence details not yet compared with Fusion are U-SOL-2; the
+//! least-motion functions have a fixed observable shape (`least_motion_solve` returns true unconditionally);
 //! the crate's assembly-side wrapper passes disturbance tolerance 0.0002 and restore on as
 //! its defaults — see `UNCERTAIN.md`).
 
@@ -90,7 +90,7 @@ pub struct JournalRecord {
     pub args: Vec<JournalArg>,
     /// The legacy transcript line — the ordered call-log projection of the record. The
     /// reference transcript format is not confirmed (U-SOL-3); the typed fields are the crate's
-    /// replay model, the rendered line keeps the string view working unchanged.
+    /// journal model, the rendered line keeps the string view working unchanged.
     rendered: String,
 }
 
