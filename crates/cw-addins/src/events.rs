@@ -214,6 +214,20 @@ impl EventHub {
             .collect()
     }
 
+    /// The connected handlers grouped by event object: each live event that has handlers,
+    /// in creation order, with its name and the owners of its handlers in add order.
+    #[must_use]
+    pub fn handler_groups(&self) -> Vec<(String, Vec<Option<String>>)> {
+        self.live_events()
+            .iter()
+            .filter_map(|event| {
+                let listing = event.listing();
+                let name = listing.first()?.event.clone();
+                Some((name, listing.into_iter().map(|entry| entry.owner).collect()))
+            })
+            .collect()
+    }
+
     fn live_events(&self) -> Vec<Rc<dyn AnyEvent>> {
         self.events
             .borrow()
