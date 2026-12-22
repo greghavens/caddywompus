@@ -4,6 +4,18 @@
 //! spheres, tori, elliptical cylinders and cones) are implemented here; NURBS curves and
 //! surfaces come from `cw-nurbs` and take part in the [`Curve2D`], [`Curve3D`] and [`Surface`]
 //! enums, the `asNurbsCurve` conversions and the intersections.
+//!
+//! # Scope
+//!
+//! This crate is the transient geometry API: free-standing curves and surfaces, their
+//! factories, setters, transforms and `asNurbsCurve` conversions, and the intersection methods
+//! of lines and planes. It holds no bodies. Operations on bodies (construction, booleans,
+//! blends, sweeps and lofts, shelling and thickening, healing and stitching, faceting, mass
+//! properties) belong to the modelling kernel crates, `cw-brep` and the feature crates built on
+//! it, not here. Evaluation queries (points, derivatives, curvature, length, parameter at
+//! point, containment of a parameter, closedness, area, iso and model curves) are the
+//! evaluator traits of `cw-math`, implemented here for every type. NURBS editing (extract,
+//! merge, reverse) is in `cw-nurbs`.
 
 #![warn(missing_docs)]
 
@@ -17,6 +29,7 @@ pub mod error;
 pub mod intersect;
 mod nurbs_form;
 mod polyline_common;
+mod proper;
 mod segment;
 pub mod surface;
 pub mod types;
