@@ -41,9 +41,9 @@ pub enum AutoLookAtSketch {
     AlwaysOrthographic = 2,
 }
 
-/// The product preferences. Every member is read-write; the defaults are this
-/// reference's out-of-box values: look-at-sketch uses the orthographic camera, 3D sketching
-/// is off and the first component is grounded to its parent.
+/// The product preferences. Every member is read-write; the defaults are the reference
+/// application's out-of-box values: look-at-sketch uses the orthographic camera, 3D
+/// sketching is off and the first component is grounded to its parent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct ProductPreferences {
