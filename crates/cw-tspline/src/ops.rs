@@ -470,9 +470,23 @@ fn within_merge_tolerance(a: Point3, b: Point3) -> bool {
 /// otherwise the side keeps its own edge, beside the existing one. The
 /// replaced vertices and zipped edges leave their record numbers free.
 ///
+/// The face's records are appended after the cage's tables, free slots
+/// unused: the face, then for each side in corner order two links, an edge
+/// and its first vertex. A replaced vertex always has the larger number, so
+/// the existing vertex keeps its own; numbers freed at the end of a table
+/// are dropped, inner ones stay free.
+///
 /// Refused (code 3) when two corners give the same vertex, before anything
 /// is written for that case: the caller rolls the cage back on error.
 pub(crate) fn add_merged_face(cage: &mut Cage, corners: &[Point3]) -> Result<u32, TsplineError> {
+    cage.set_appending(true);
+    let result = build_merged_face(cage, corners);
+    cage.set_appending(false);
+    result
+}
+
+/// The body of [`add_merged_face`], with the record pools appending.
+fn build_merged_face(cage: &mut Cage, corners: &[Point3]) -> Result<u32, TsplineError> {
     let existing: Vec<u32> = cage.live_vertex_indices();
     let existing_edges: HashSet<u32> = cage.live_edge_indices().into_iter().collect();
     let failed = || refuse("the face could not be created");
