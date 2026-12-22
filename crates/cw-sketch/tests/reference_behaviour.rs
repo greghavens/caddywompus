@@ -990,8 +990,7 @@ fn polygon_duplicate_constraint_error() {
 
 /// The conic rho failure: Fusion rejects `rho <= 0.0 || 1.0 <= rho` with
 /// code 3 — the strict open interval (0, 1). The crate's `InvalidArgument("rhoValue")` fails
-/// with the same code. The crate additionally rejects non-finite rho: the reference's two
-/// comparisons are both false for NaN, so the reference lets NaN through (crate hardening).
+/// with the same code, and rejects a non-finite rho the same way.
 #[test]
 fn conic_rho_boundaries() {
     let mut s = sketch();
