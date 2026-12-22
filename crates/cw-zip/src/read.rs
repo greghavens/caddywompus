@@ -10,11 +10,11 @@ use flate2::bufread::DeflateDecoder;
 use crate::deflate::Inflater;
 use crate::error::{Result, ZipError};
 use crate::format::{
-    CENTRAL_HEADER_LEN, CENTRAL_HEADER_SIGNATURE, DosDateTime, END_OF_CENTRAL_DIRECTORY_LEN,
+    CENTRAL_HEADER_LEN, CENTRAL_HEADER_SIGNATURE, DATA_DESCRIPTOR_LEN, DATA_DESCRIPTOR_MAX_LEN,
+    DATA_DESCRIPTOR_SIGNATURE, DosDateTime, END_OF_CENTRAL_DIRECTORY_LEN,
     END_OF_CENTRAL_DIRECTORY_SIGNATURE, FLAG_DATA_DESCRIPTOR, FLAG_ENCRYPTED, FLAG_UTF8, HOST_UNIX,
-    DATA_DESCRIPTOR_LEN, DATA_DESCRIPTOR_MAX_LEN, DATA_DESCRIPTOR_SIGNATURE, LOCAL_FLAG_MASK,
-    LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE, MAX_COMMENT_LEN, Method, ZIP64_LOCATOR_LEN,
-    ZIP64_LOCATOR_SIGNATURE, u16_at, u32_at,
+    LOCAL_FLAG_MASK, LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE, MAX_COMMENT_LEN, Method,
+    ZIP64_LOCATOR_LEN, ZIP64_LOCATOR_SIGNATURE, u16_at, u32_at,
 };
 use crate::names::decode_name;
 use crate::zstd::{ZstdInflater, ZstdSource};
@@ -629,8 +629,7 @@ impl<'a> ZipArchive<'a> {
             }
             Method::Deflated => inflater.inflate_into(raw, entry.size as usize, out)?,
             Method::Zstd => {
-                let loaded =
-                    ZstdInflater::new().inflate_member(raw, entry.size as usize, out)?;
+                let loaded = ZstdInflater::new().inflate_member(raw, entry.size as usize, out)?;
                 after = data_start + loaded;
             }
         }
