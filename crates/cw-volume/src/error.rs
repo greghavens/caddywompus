@@ -221,7 +221,7 @@ mod tests {
             VolumeError::DuplicateControlPointParameter.code(),
             VolumeErrorCode::InternalValidationError
         );
-        // Section 2: the core perpendicularity test raises code 100.
+        // The perpendicularity test on a zero-length vector gives code 100.
         assert_eq!(
             VolumeError::ZeroLengthPerpendicularTest.code(),
             VolumeErrorCode::ClassSpecificError
