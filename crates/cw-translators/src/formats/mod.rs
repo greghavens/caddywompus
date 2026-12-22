@@ -3,6 +3,7 @@
 pub mod construct;
 pub mod drawing;
 pub mod exchange;
+pub mod export2d;
 pub mod iges;
 pub mod mesh;
 pub mod obj;
