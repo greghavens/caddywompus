@@ -5,9 +5,10 @@
 //! design file into a [`ModelRef`]) and builds the drawing.
 //!
 //! Manual creation starts from a template whose sheets carry views: each sheet is typed by
-//! the kinds of design its views show (see [`TemplateSheetType`]); assembly sheets show the
-//! main assembly, detail sheets are repeated once per (sheet-metal) part, and every view is
-//! recomputed for the new design.
+//! the set of design kinds its views show (see [`TemplateSheetType`]). Assembly sheets repeat
+//! for the main assembly and each collected sub-assembly, component-detail sheets for each
+//! collected plain part, sheet-metal-detail sheets for each collected sheet-metal part; mixed
+//! and empty sheets stay as they are. Every view is then recomputed for the new design.
 //!
 //! Automatic creation lays out sheets from the automation preferences, in this order: the
 //! main assembly (isometric sheet, then orthogonal sheet), then the components in browser
@@ -18,16 +19,19 @@
 //! single part) or the component's occurrence (see
 //! [`automatic_sheet_name`](crate::drawing::automatic_sheet_name)).
 //!
-//! On each sheet: the base view at the paper centre at the automatic scale; its projected
-//! views (repeats removed, see [`crate::layout`]); automatic breaks; auto-dimension once per
-//! base view over its chain; center marks and lines from the sheet kind's view preferences;
-//! nesting; automatic scale; arranging the dimensions; a second automatic scale only when the
-//! views no longer fit; a final nest. Each step runs only when its switch is on. Isometric
-//! assembly sheets carry no dimensions.
+//! An isometric assembly sheet holds one view and runs no automatic step. An orthogonal
+//! assembly sheet holds the front view and two fixed projections. Component, folded and
+//! flat-pattern sheets hold the base view and its projected views with repeats removed (see
+//! [`crate::layout`]), plus the isometric view when asked. Each sheet with automatic steps
+//! then runs, as each switch allows: automatic breaks on its base views; auto-dimension once
+//! per base view over its chain; center marks and lines from the sheet kind's view
+//! preferences; nesting; automatic scale; arranging the dimensions; a second automatic scale
+//! only when the views no longer fit; a final nest.
 //!
 //! Components whose name matches an omission keyword get no sheet of their own (their
-//! children still do); detecting fasteners by geometry finds nothing locally. A design with
-//! no generated sheet keeps one empty sheet.
+//! children still do); linked components are left out with their subtree unless asked for;
+//! mesh-only parts are left out unless asked for; detecting fasteners by geometry finds
+//! nothing locally. A design with no generated sheet keeps one empty sheet.
 //!
 //! The drawing is returned to the caller in both modes. Documents are local files, so no
 //! file handle is made here; [`DrawingCreation::returns_file`] marks the automatic mode,
