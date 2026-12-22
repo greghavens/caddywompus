@@ -54,7 +54,13 @@ impl Shell {
             self.report_result("Close", r);
             return;
         }
-        if self.app.preferences.general.is_automatic_save_on_close_enabled && d.is_saved() {
+        if self
+            .app
+            .preferences
+            .general
+            .is_automatic_save_on_close_enabled
+            && d.is_saved()
+        {
             let r = self.app.close(doc, &mut Answered(SaveChoice::Save));
             self.report_result("Close", r);
             return;
