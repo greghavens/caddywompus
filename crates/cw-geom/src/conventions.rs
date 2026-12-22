@@ -52,8 +52,9 @@ pub fn ellipse_radii_are_valid(major: f64, minor: f64) -> Result<(), bool> {
     Ok(())
 }
 
-/// Tolerance of `EllipticalArc2D.isCircular`: the radii are equal when they differ by at most
-/// this many cm (the global point tolerance).
+/// Tolerance of `EllipticalArc2D.isCircular`: exactly equal radii short-circuit to circular;
+/// otherwise the radii read equal when the centre translated along the major axis by each
+/// radius gives two points within this many cm of each other (the global point tolerance).
 pub const IS_CIRCULAR_TOLERANCE: f64 = Tolerance::DEFAULT_EQUAL_POINT;
 
 /// Angular sweep of an arc from `start` to `end`, counter-clockwise, in `[0, 2π]`.

@@ -72,11 +72,14 @@ needed and remove the `#[ignore]`.
     assertion (the point at 1 is the endpoint) hold; the spec's normalised direction is the
     unit-vector getter reading. Where: `AS_INFINITE_LINE_NORMALIZES`. Test:
     `as_infinite_line_direction`.
-15. **`isCircular` compares translated points**: the centre translated along the major axis by
-    each radius gives two points, and the arc is circular when they agree within the global
-    point tolerance — not when the radii differ by the tolerance, so with a far centre the two
-    points can round to the same coordinates and a radius gap beyond the tolerance still reads
-    circular. Where: `IS_CIRCULAR_TOLERANCE`. Test: `is_circular_tolerance`.
+15. **`isCircular` compares translated points**: exactly equal radii read circular first (the
+    translated-point comparison overflows for huge radii); otherwise the centre translated
+    along the major axis by each radius gives two points, and the arc is circular when they
+    agree within the global point tolerance — not when the radii differ by the tolerance, so
+    with a far centre the two points can round to the same coordinates and a radius gap beyond
+    the tolerance still reads
+    circular. Where: `IS_CIRCULAR_TOLERANCE`. Test:
+    `is_circular_tolerance`.
 16. **Colinearity**: parallel directions and the other line's origin on this line, under the
     global tolerances — both overloads check the other line's start point/origin only, so a
     far bounded endpoint can leave the line by more than the point tolerance while its

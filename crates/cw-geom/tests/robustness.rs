@@ -274,6 +274,17 @@ fn tiny_perpendicular_gives_a_unit_circle_frame() {
 }
 
 #[test]
+fn equal_huge_radii_read_circular() {
+    // Centre (f64::MAX, 0) with both radii f64::MAX along +X: translating the centre by
+    // either radius overflows to infinity, so the two translated points differ by NaN and
+    // the tolerance comparison reads false. The exact-equality check must come first for an
+    // equal-radius (circular) case to survive the overflow.
+    let e = EllipticalArc2D::create(p2(f64::MAX, 0.0), Vector2::X, f64::MAX, f64::MAX, 0.0, 1.0)
+        .unwrap();
+    assert!(e.is_circular());
+}
+
+#[test]
 fn small_three_point_circles() {
     // A right triangle with 1e-7 cm legs: its edge cross product (1e-14) is below the
     // zero-length tolerance, but the points are distinct and not collinear.
