@@ -586,8 +586,8 @@ fn lofted_input_facet_null_and_expression() {
 
 /// SM-27: the `facetControlParameter` ModelParameter integration and the U-69 residue —
 /// modeled as a lightweight value+units struct (null for DieForm; an expression is evaluated
-/// in its role's unit context); the feature-side facet setters accept DieForm unconditionally (the
-/// edit-request/roll-back semantics of a live feature are not modeled).
+/// in its role's unit context); the feature-side facet setters, after the roll-back gate,
+/// accept DieForm unconditionally.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn lofted_facet_parameter_modeling() {
