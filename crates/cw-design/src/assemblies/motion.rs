@@ -88,7 +88,7 @@ pub enum Direction {
     /// The aligned frame's Z.
     Z,
     /// Along a custom entity.
-    Custom(RefSpec),
+    Custom(Box<RefSpec>),
 }
 
 impl Direction {
