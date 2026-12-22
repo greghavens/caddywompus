@@ -1,7 +1,8 @@
 //! 2D and 3D vectors.
 //!
 //! Predicates follow Fusion's rules under the global geometric tolerance
-//! ([`Tolerance::GLOBAL`]):
+//! ([`Tolerance::GLOBAL`]); the guarded normalisation and sign-flip sequences below are
+//! cw-math's implementation of those rules:
 //!
 //! - **Equality** compares components: the length of the difference vector is at most the
 //!   equal-vector tolerance (`1e-12`), inclusive. Vectors with the same direction and different

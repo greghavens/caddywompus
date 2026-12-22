@@ -1,6 +1,7 @@
 //! Axis-aligned bounding boxes.
 //!
-//! Rules (matching Fusion where confirmed):
+//! Rules (matching Fusion where confirmed; the disjointness algorithm below is cw-math's own
+//! implementation of the confirmed behaviour):
 //!
 //! - [`contains`](BoundingBox3::contains) tests `min <= p <= max` on every axis, exactly, with
 //!   no tolerance: boundary points are inside.

@@ -1,7 +1,7 @@
 //! Regression tests for the behaviours recorded in `UNCERTAIN.md`.
 //!
-//! Each test was resolved against the reference evidence recorded in the review registry
-//! (December 2026 pass): most are confirmed or confirmed-divergent (model kept) and run
+//! Each test was resolved against the reference evidence recorded in the review registry: most
+//! are confirmed or confirmed-divergent (model kept) and run
 //! un-pinned. The tests that remain `#[ignore]` cover items the recorded evidence could not
 //! answer (UNCERTAIN.md items 20, 21, 26).
 
@@ -172,7 +172,7 @@ fn rotation_with_zero_axis() {
 #[test]
 fn rotate_to_fallback_uses_unnormalised_from() {
     // Mechanism confirmed: antiparallel falls back to a perpendicular axis (the reference
-    // fallback guard and its normalisation threshold are in the review registry); Fusion's exact
+    // fallback details are recorded in the review registry); Fusion's exact
     // perpendicular axis is not recoverable. Item 13.
     let from = Vector3::new(0.01, 0.0, 0.1);
     let m = Matrix4::rotate_to(from, -from, None).unwrap();
@@ -295,7 +295,8 @@ fn projective_point_transform() {
 #[test]
 fn evaluator_out_of_range_fails() {
     // Confirmed-divergent: single-point and batch evaluations throw on the first failing element;
-    // the reference publishes no output on failure, while cw-math keeps the earlier successful
+    // cw-math's run_batch stops at that element, and the reference publishes no output on
+    // failure, while cw-math keeps the earlier successful
     // writes in the caller's slice (partial-write contract, pinned below). Empty batch succeeds.
     // Item 18.
     let seg = Segment3 {
@@ -378,8 +379,8 @@ fn strokes_point_counts() {
 
 #[test]
 fn surface_curvature_sign() {
-    // Confirmed-divergent (mechanism): the reference core derives the sign from the surface's
-    // own normal (mechanism in the review registry); exact sphere/umbilic parity is OPEN
+    // Confirmed-divergent (mechanism): the reference core's sign sourcing is recorded in the
+    // review registry; exact sphere/umbilic parity is OPEN
     // pending a reference fixture. These sphere assertions are local regressions of cw-math's
     // own convention: the +1/r value AND the umbilic max-tangent fallback (a sphere is umbilic
     // everywhere, so the max tangent must be the unit du). Item 22.

@@ -156,11 +156,11 @@ pub struct PrincipalCurvatures {
 /// With `-1.0`, a surface that bends away from its normal has positive curvature, so cw-math
 /// reports `+1/r` in both directions for a sphere with outward normals.
 ///
-/// Fusion's principal-curvature core derives its sign from the surface's own normal (mechanism
-/// in the review registry), consistent with this sign convention. The reference's exact sphere
-/// value stays OPEN pending a fixture (the sphere exports remain unconfirmed as a
-/// parametrisation source) — see `UNCERTAIN.md` item 22; the `+1/r` above is cw-math's own
-/// result. This function is the single place that decides the sign.
+/// The reference core's sign sourcing is recorded in the review registry, consistent with this
+/// sign convention. The reference's exact sphere value stays OPEN pending a fixture (the sphere
+/// exports remain unconfirmed as a parametrisation source) — see `UNCERTAIN.md` item 22; the
+/// `+1/r` above is cw-math's own result. This function is the single place that decides the
+/// sign.
 #[inline]
 #[must_use]
 pub const fn surface_curvature_sign() -> f64 {
@@ -172,7 +172,7 @@ pub const fn surface_curvature_sign() -> f64 {
 /// Uses the first fundamental form `E, F, G` and the second `L, M, N` (taken against
 /// `normal`, then multiplied by [`surface_curvature_sign`]). `max_curvature >= min_curvature`
 /// algebraically. At an umbilic point (equal curvatures) the max tangent is the unit `du`;
-/// Fusion diverges there instead (normalisation mechanics in the review registry; a read-back
+/// Fusion diverges there instead (mechanism in the review registry; a read-back
 /// difference at umbilics only, see `UNCERTAIN.md` item 22).
 ///
 /// # Errors

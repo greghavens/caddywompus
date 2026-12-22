@@ -533,7 +533,7 @@ impl Matrix4 {
     }
 
     /// The rotation (no translation) that turns the direction of `from` onto the direction of
-    /// `to`, with Fusion's argument checks.
+    /// `to`, with cw-math's ordered argument checks.
     ///
     /// Checks, in order: a zero-length `from` gives `InvalidArgument("from")`, a zero-length
     /// `to` gives `InvalidArgument("to")`, and a supplied zero-length `axis` gives
