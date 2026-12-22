@@ -2,7 +2,7 @@
 
 use std::ops::{BitOr, BitOrAssign};
 
-/// Fusion's `NurbsSurfaceProperties` bit flags for one surface direction (U or V).
+/// API `NurbsSurfaceProperties` bit flags for one surface direction (U or V).
 ///
 /// The value is an OR of the flags, for example `OPEN | RATIONAL` = 9.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
