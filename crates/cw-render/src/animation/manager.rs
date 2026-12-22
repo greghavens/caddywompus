@@ -106,7 +106,10 @@ pub const fn recording_mode_from_model(model: i32) -> RecordingMode {
 /// The design's animation data.
 pub struct AnimationManager {
     storyboards: Vec<Storyboard>,
-    active: usize,
+    active_id: String,
+    /// The active storyboard after it was deleted from the collection: the design keeps it
+    /// alive (and active) until another storyboard is activated.
+    retired: Option<Storyboard>,
     name_counter: u64,
     next_action: u64,
     recording_mode_model: i32,
@@ -122,7 +125,7 @@ impl std::fmt::Debug for AnimationManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AnimationManager")
             .field("storyboards", &self.storyboards)
-            .field("active", &self.active)
+            .field("active", &self.active_id)
             .field("recording_mode_model", &self.recording_mode_model)
             .field("has_ui", &self.playback.is_some())
             .finish_non_exhaustive()
@@ -144,7 +147,8 @@ impl AnimationManager {
     pub fn new() -> Self {
         let mut m = Self {
             storyboards: Vec::new(),
-            active: 0,
+            active_id: String::new(),
+            retired: None,
             name_counter: 0,
             next_action: 0,
             recording_mode_model: 0,
@@ -156,7 +160,9 @@ impl AnimationManager {
             playback: None,
         };
         let name = m.next_storyboard_name();
-        m.storyboards.push(Storyboard::new(random_uuid(), name));
+        let first = Storyboard::new(random_uuid(), name);
+        first.id.clone_into(&mut m.active_id);
+        m.storyboards.push(first);
         m
     }
 
@@ -178,6 +184,18 @@ impl AnimationManager {
     pub(crate) fn alloc_action(&mut self) -> ActionId {
         self.next_action += 1;
         ActionId(self.next_action)
+    }
+
+    /// The storyboard-name counter. It is saved with the design, so a number is never reused,
+    /// not even after reopening the file.
+    #[must_use]
+    pub const fn storyboard_name_counter(&self) -> u64 {
+        self.name_counter
+    }
+
+    /// Restores the saved storyboard-name counter when a design is opened.
+    pub fn restore_storyboard_name_counter(&mut self, counter: u64) {
+        self.name_counter = counter;
     }
 
     /// Increments the collection counter and returns the prefix followed directly by it.
@@ -303,19 +321,34 @@ impl AnimationManager {
     /// # Errors
     /// Code 4 when it no longer exists.
     pub fn storyboard(&self, id: &str) -> ApiResult<&Storyboard> {
+        if let Some(r) = self.retired.as_ref().filter(|r| r.id == id) {
+            return Ok(r);
+        }
         let i = self.index_of(id)?;
         Ok(&self.storyboards[i])
     }
 
     pub(crate) fn storyboard_mut(&mut self, id: &str) -> ApiResult<&mut Storyboard> {
+        if self.retired.as_ref().is_some_and(|r| r.id == id) {
+            return Ok(self.retired.as_mut().expect("checked"));
+        }
         let i = self.index_of(id)?;
         Ok(&mut self.storyboards[i])
     }
 
-    /// `activeStoryboard`.
+    /// Makes a storyboard of the collection the active one; a retired active storyboard is
+    /// released.
+    fn set_active(&mut self, i: usize) {
+        self.storyboards[i].id.clone_into(&mut self.active_id);
+        self.retired = None;
+    }
+
+    /// `activeStoryboard`. After the active storyboard is deleted this is still that
+    /// storyboard, although it is no longer in the collection.
     #[must_use]
     pub fn active_storyboard(&self) -> &Storyboard {
-        &self.storyboards[self.active]
+        self.storyboard(&self.active_id)
+            .expect("the active storyboard is kept alive")
     }
 
     /// `Storyboards.add(isCleanStoryboard)`: appends a new, inactive storyboard named from
@@ -356,7 +389,11 @@ impl AnimationManager {
     /// # Errors
     /// Code 4 when the storyboard no longer exists.
     pub fn activate(&mut self, id: &str) -> ApiResult<bool> {
-        self.active = self.index_of(id)?;
+        if self.retired.as_ref().is_some_and(|r| r.id == id) {
+            return Ok(true);
+        }
+        let i = self.index_of(id)?;
+        self.set_active(i);
         Ok(true)
     }
 
@@ -389,15 +426,14 @@ impl AnimationManager {
             a.id = ActionId(self.next_action);
         }
         let new_id = copy.id.clone();
-        let active_id = self.active_storyboard().id.clone();
         self.storyboards.insert(index, copy);
-        self.active = self.index_of(&active_id)?;
         Ok(new_id)
     }
 
     /// `Storyboard.deleteMe()`: refused (code 3) when fewer than two storyboards exist.
-    /// Deleting the active storyboard activates its successor, or the new last one
-    /// (`UNCERTAIN.md` U-ANI-8).
+    /// Deleting the active storyboard chooses no new active one: the design keeps the
+    /// deleted storyboard as its active storyboard (outside the collection) until another
+    /// storyboard is activated.
     ///
     /// # Errors
     /// Code 3 for the last storyboard, code 4 for a deleted one.
@@ -406,12 +442,10 @@ impl AnimationManager {
         if self.storyboards.len() < 2 {
             return Err(ApiError::bad_call("the last storyboard cannot be deleted"));
         }
-        let active_id = self.active_storyboard().id.clone();
-        self.storyboards.remove(i);
-        self.active = match self.index_of(&active_id) {
-            Ok(a) => a,
-            Err(_) => i.min(self.storyboards.len() - 1),
-        };
+        let removed = self.storyboards.remove(i);
+        if removed.id == self.active_id {
+            self.retired = Some(removed);
+        }
         Ok(true)
     }
 
@@ -431,11 +465,9 @@ impl AnimationManager {
         }
         let i = self.index_of(id)?;
         self.index_of(target)?;
-        let active_id = self.active_storyboard().id.clone();
         let sb = self.storyboards.remove(i);
         let t = self.index_of(target)?;
         self.storyboards.insert(t + usize::from(!before), sb);
-        self.active = self.index_of(&active_id)?;
         Ok(true)
     }
 
@@ -456,23 +488,25 @@ impl AnimationManager {
     /// # Errors
     /// Code 4 for a deleted storyboard.
     pub fn is_active(&self, id: &str) -> ApiResult<bool> {
-        Ok(self.index_of(id)? == self.active)
+        Ok(self.storyboard(id)?.id == self.active_id)
     }
 
     // ---- playback -----------------------------------------------------------------------
 
     /// `Storyboard.playheadPosition` (set): a time of 0 or more (−0 included) is stored
     /// exactly, with no upper clamp, so it may lie past the storyboard end; a negative or NaN
-    /// time is ignored and the call still succeeds. Setting the playhead of a storyboard that
-    /// is not active makes it the active one first.
+    /// time is ignored entirely and the call still succeeds. Setting a valid time on a
+    /// storyboard that is not active makes it the active one first.
     ///
     /// # Errors
     /// Code 4 for a deleted storyboard.
     pub fn set_playhead(&mut self, id: &str, t: f64) -> ApiResult<bool> {
-        let i = self.index_of(id)?;
-        self.active = i;
+        self.storyboard(id)?;
         if t >= 0.0 {
-            self.storyboards[i].playhead = t;
+            if let Ok(i) = self.index_of(id) {
+                self.set_active(i);
+            }
+            self.storyboard_mut(id)?.playhead = t;
         }
         Ok(true)
     }
@@ -497,7 +531,7 @@ impl AnimationManager {
     /// # Errors
     /// Code 4 for a deleted storyboard.
     pub fn is_in_play_mode(&self, id: &str) -> ApiResult<bool> {
-        let active = self.index_of(id)? == self.active;
+        let active = self.storyboard(id)?.id == self.active_id;
         Ok(active && self.playback.as_ref().is_some_and(|p| p.is_playing()))
     }
 
@@ -526,13 +560,12 @@ impl AnimationManager {
     /// # Errors
     /// Code 4 for a deleted storyboard.
     pub fn reverse(&mut self, id: &str, view: &dyn AssemblyView) -> ApiResult<bool> {
-        let i = self.index_of(id)?;
         let mut next = self.next_action;
         let mut alloc = || {
             next += 1;
             ActionId(next)
         };
-        self.storyboards[i].reverse(view, &mut alloc);
+        self.storyboard_mut(id)?.reverse(view, &mut alloc);
         self.next_action = next;
         Ok(true)
     }
