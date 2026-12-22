@@ -56,11 +56,12 @@ pub enum PreviewSize {
 /// registry, H1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PreviewPatterns {
-    /// The desktop shell's thumbnail provider: a `*`-wildcard pattern around each folder word
-    /// (`Fusion` / `Active`), with the file name appended.
+    /// cw-f3d's shell-style set: a `*`-wildcard pattern around each folder word (`Fusion` /
+    /// `Active`), with the file name appended.
     Shell,
-    /// The application itself: the same wildcard patterns, but each folder word is wrapped in a
-    /// bracketed character class, so the pattern matches one character of the set, not the word.
+    /// cw-f3d's in-application set: the same wildcard patterns, but each folder word is
+    /// wrapped in a bracketed character class, so the pattern matches one character of the
+    /// set, not the word.
     InApp,
 }
 

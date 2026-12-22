@@ -41,11 +41,12 @@ project-owned choices, differential checks and dispositions.
    patterns either way, so case-insensitivity is never decisive. The archive-default attribution
    and the case-rule analysis are in the registry (H1/M3); the pin stands. Needs an archive
    whose preview member names differ only in case.
-4. **Which thumbnail the document reports.** `F3dDocument::preview` applies the application's
-   own patterns for the small preview. The desktop shell uses different patterns (both are
-   available through `F3dDocument::preview_member`), and which size it asks for is not known;
-   every sub-asset with a preview holds both `small.png` (256 x 256) and `big.png`
-   (1024 x 1024), the one sub-asset without previews holds neither. Isolated in
+4. **Which thumbnail the document reports.** `F3dDocument::preview` applies cw-f3d's
+   in-application patterns for the small preview. cw-f3d also carries the other pattern set
+   (`PreviewPatterns::Shell`), available through `F3dDocument::preview_member`, and which set
+   and size the native document reports is not known (the native lookup sequence is in the
+   registry, H1); every sub-asset with a preview holds both `small.png` (256 x 256) and
+   `big.png` (1024 x 1024), the one sub-asset without previews holds neither. Isolated in
    `document::DEFAULT_PREVIEW`; test `default_preview_rule`.
    **Checked (2026-12-21, decompiled):** corpus/shell fact — every sub-asset with a preview
    holds both a 256 x 256 `small.png` and a 1024 x 1024 `big.png`, so which size the shell
