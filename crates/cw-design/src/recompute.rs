@@ -339,6 +339,9 @@ pub struct ComputeInput<'a> {
     /// The bodies a base feature holds (0 for every other entry and for an empty base
     /// feature).
     pub held_bodies: u32,
+    /// The health identifiers of the references the entry lost when a supplier was
+    /// deleted. The engine reports each as an error status whatever the compute returns.
+    pub lost_references: &'a [&'static str],
 }
 
 /// What a compute reports for one entry.
@@ -419,6 +422,11 @@ fn compute_edited(
             EntryData::Feature { fid, .. } => Some(fid),
             _ => None,
         };
+        let lost = state
+            .lost_references
+            .get(&index)
+            .cloned()
+            .unwrap_or_default();
         computer.pre_compute(key);
         let output = computer.compute(&ComputeInput {
             entry: key,
@@ -428,7 +436,18 @@ fn compute_edited(
             component: &state.component,
             feature,
             held_bodies: state.held_bodies.get(&index).copied().unwrap_or(0),
+            lost_references: &lost,
         });
+        let mut output = output;
+        // An entry that lost an input fails: one error per lost reference, no bodies.
+        for identifier in &lost {
+            if !output.statuses.iter().any(|st| st.identifier == *identifier) {
+                output.statuses.push(ComputeStatus::error(*identifier));
+            }
+        }
+        if !lost.is_empty() {
+            output.bodies = 0;
+        }
         computer.post_compute(key, &output);
         let r = state.results.entry(index).or_default();
         r.statuses = output.statuses;
