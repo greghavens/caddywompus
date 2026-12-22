@@ -50,10 +50,22 @@ impl Frame {
     #[must_use]
     pub const fn to_transform(&self) -> Transform {
         [
-            self.x[0], self.y[0], self.z[0], self.origin[0], //
-            self.x[1], self.y[1], self.z[1], self.origin[1], //
-            self.x[2], self.y[2], self.z[2], self.origin[2], //
-            0.0, 0.0, 0.0, 1.0,
+            self.x[0],
+            self.y[0],
+            self.z[0],
+            self.origin[0], //
+            self.x[1],
+            self.y[1],
+            self.z[1],
+            self.origin[1], //
+            self.x[2],
+            self.y[2],
+            self.z[2],
+            self.origin[2], //
+            0.0,
+            0.0,
+            0.0,
+            1.0,
         ]
     }
 
@@ -91,7 +103,12 @@ impl Frame {
     #[must_use]
     pub fn rotated_about_own(&self, axis: usize, angle: f64) -> Self {
         let (s, c) = angle.sin_cos();
-        let rot = |a: [f64; 3], b: [f64; 3]| (add(scale(a, c), scale(b, s)), add(scale(a, -s), scale(b, c)));
+        let rot = |a: [f64; 3], b: [f64; 3]| {
+            (
+                add(scale(a, c), scale(b, s)),
+                add(scale(a, -s), scale(b, c)),
+            )
+        };
         let mut f = *self;
         match axis {
             0 => (f.y, f.z) = rot(self.y, self.z),
