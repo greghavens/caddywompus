@@ -1,16 +1,15 @@
 //! `MachineConfiguration`: three linear and up to three rotary axes, with the orientation
 //! algorithms a post uses (supported directions, inverse kinematics, preferences, remapping).
 //!
-//! Forward kinematics rotates the spindle axis by the effective rotary axes in U, V, W order
-//! (U applied first). The original's exact composition and the full branch structure of its
-//! inverse kinematics are open (UNCERTAIN.md items 20 and 21); the inverse here is the exact
-//! inverse of this forward map.
+//! Forward kinematics rotates the normalized spindle axis by U, then V, then W, each about its
+//! effective axis (the normalized axis vector, reversed for a head axis) with right-handed
+//! positive angles: d = R(W, w) R(V, v) R(U, u) s.
 
 use std::f64::consts::{PI, TAU};
 
 use super::ScriptError;
 use super::axis::{Axis, Preference, wrap};
-use super::range::Actuator;
+use super::range::{Actuator, Range};
 
 /// Direction coincidence for `isDirectionSupported` and `preserveRotaryAtZero`'s check.
 pub const DIRECTION_TOLERANCE: f64 = 0.9999999;
@@ -22,8 +21,10 @@ pub const PERPENDICULAR_TOLERANCE: f64 = 1e-9;
 pub const PREFERENCE_WEIGHT_TOLERANCE: f64 = 1e-4;
 /// Zero threshold of `getAxisDelta`.
 pub const AXIS_DELTA_ZERO: f64 = 1e-5;
-/// Maximum number of aggregate W steps.
+/// Maximum number of W steps of the three-axis search.
 pub const MAX_AGGREGATE_STEPS: f64 = 1002.0;
+/// Angle within which the spindle counts as already aligned with the target (0.005°).
+pub const IK_ALIGNED_ANGLE: f64 = 8.7266e-5;
 
 type V3 = [f64; 3];
 
@@ -68,16 +69,6 @@ pub fn rotate(v: V3, e: V3, angle: f64) -> V3 {
         add(scale(v, c), scale(cross(e, v), s)),
         scale(e, dot(e, v) * (1.0 - c)),
     )
-}
-
-/// Signed angle about `e` from `p` to `q` (0 when either projection vanishes).
-fn signed_angle(e: V3, p: V3, q: V3) -> f64 {
-    let pp = sub(p, scale(e, dot(p, e)));
-    let qq = sub(q, scale(e, dot(q, e)));
-    if norm(pp) < 1e-12 || norm(qq) < 1e-12 {
-        return 0.0;
-    }
-    dot(e, cross(pp, qq)).atan2(dot(pp, qq))
 }
 
 /// A post machine configuration.
@@ -224,7 +215,7 @@ impl MachineConfiguration {
     pub fn get_direction(&self, abc: V3) -> V3 {
         let mut d = unit(self.spindle_axis);
         for a in self.enabled_rotary() {
-            d = rotate(d, a.effective_axis(), abc[a.coordinate as usize]);
+            d = rotate(d, unit(a.effective_axis()), abc[a.coordinate as usize]);
         }
         d
     }
@@ -247,80 +238,190 @@ impl MachineConfiguration {
         }
     }
 
-    fn validate_for_ik(&self) -> Result<Vec<&Axis>, ScriptError> {
-        let axes = self.enabled_rotary();
-        if axes.is_empty() {
-            return Err(ScriptError::ConfigurationNotSupported);
+    /// The enabled rotary axis in slot `i` (U = 0, V = 1, W = 2), which must be rotational.
+    fn rotary_slot(&self, i: usize) -> Result<&Axis, ScriptError> {
+        match &self.rotary[i] {
+            Some(a) if a.is_enabled() && a.actuator == Actuator::Rotational => Ok(a),
+            Some(a) if a.is_enabled() => Err(ScriptError::RotationalRequired),
+            _ => Err(ScriptError::ConfigurationNotSupported),
         }
-        if axes.iter().any(|a| a.actuator != Actuator::Rotational) {
-            return Err(ScriptError::ConfigurationNotSupported);
-        }
-        Ok(axes)
     }
 
-    /// Both inverse-kinematics solutions for direction d (one or two rotary axes, or three with
-    /// an aggregate W searched in resolution steps). Each angle is wrapped into its axis range;
-    /// the first solution has the smaller-magnitude first angle.
+    fn slot_enabled(&self, i: usize) -> bool {
+        self.rotary[i].as_ref().is_some_and(Axis::is_enabled)
+    }
+
+    /// Both inverse-kinematics solutions for direction d.
+    ///
+    /// - No rotary axis: (0, 0, 0) twice.
+    /// - One axis: θ = acos(s·t), wrapped into the axis range when it has one, then negated
+    ///   when the negative rotation points closer to t; both solutions are equal.
+    /// - Two axes (U, V; W disabled): the U angles are −φ ± acos x of the planar construction,
+    ///   each wrapped into U's range (or [−π, π]); the smaller magnitude comes first (θ1 on a
+    ///   tie). V turns the U-rotated spindle onto t about V. When s already points along t
+    ///   (within 0.005°) the first solution is (0, 0); the second is computed only when the two
+    ///   U angles differ by more than twice that angle.
+    /// - Three axes: W is fixed when its range is a single value, the bound of smaller
+    ///   magnitude when it has no resolution, and otherwise searched in resolution steps from
+    ///   the index nearest zero outwards (preferred sign first); for each W the two-axis solve
+    ///   runs on U and V rotated about W, and the pair with the strictly best match wins.
+    ///
+    /// Every result must then reproduce t (getDirection · t ≥ 0.9999999) for the first and
+    /// the second solution; ranges are not checked again.
     ///
     /// # Errors
-    /// Unsupported configuration, too many aggregate steps, or an unreachable direction.
+    /// Unsupported axis setup, too many W steps, or a direction the result does not reach.
     pub fn get_abc_by_direction_both(&self, d: V3) -> Result<(V3, V3), ScriptError> {
-        let axes = self.validate_for_ik()?;
-        let d = unit(d);
+        let t = unit(d);
         let s = unit(self.spindle_axis);
-        let pack = |angles: &[f64]| -> V3 {
-            let mut abc = [0.0; 3];
-            for (a, v) in axes.iter().zip(angles) {
-                abc[a.coordinate as usize] = wrap(*v, TAU, &a.range);
-            }
-            abc
-        };
-        let order = |x: V3, y: V3| -> (V3, V3) {
-            let c = axes[0].coordinate as usize;
-            if y[c].abs() < x[c].abs() { (y, x) } else { (x, y) }
-        };
-        match axes.len() {
+        let k = IK_ALIGNED_ANGLE.cos();
+        let enabled = self.enabled_rotary();
+        let (first, second) = match enabled.len() {
+            0 => ([0.0; 3], [0.0; 3]),
             1 => {
-                let e = axes[0].effective_axis();
-                if (dot(d, e) - dot(s, e)).abs() > 1e-6 {
-                    return Err(ScriptError::DirectionNotSupported);
+                let a = enabled[0];
+                if a.actuator != Actuator::Rotational {
+                    return Err(ScriptError::RotationalRequired);
                 }
-                let a = signed_angle(e, s, d);
-                let abc = pack(&[a]);
-                Ok((abc, abc))
+                let e = unit(a.effective_axis());
+                let mut theta = dot(s, t).clamp(-1.0, 1.0).acos();
+                if !a.range.is_non_range() {
+                    theta = wrap(theta, TAU, &a.range);
+                }
+                if dot(rotate(s, e, theta), t) < dot(rotate(s, e, -theta), t) {
+                    theta = -theta;
+                }
+                let mut abc = [0.0; 3];
+                abc[a.coordinate as usize] = theta;
+                (abc, abc)
             }
             2 => {
-                let (s1, s2) = solve_two(s, d, axes[0].effective_axis(), axes[1].effective_axis())?;
-                Ok(order(pack(&s1), pack(&s2)))
-            }
-            _ => {
-                let w = axes[2];
-                if w.range.is_non_range() || w.resolution <= 0.0 {
+                let (u, v) = (self.rotary_slot(0)?, self.rotary_slot(1)?);
+                if self.slot_enabled(2) {
                     return Err(ScriptError::ConfigurationNotSupported);
                 }
-                let steps = (w.range.max - w.range.min) / w.resolution;
-                if steps > MAX_AGGREGATE_STEPS {
-                    return Err(ScriptError::TooManyAggregateSteps);
-                }
-                let mut k = 0.0;
-                while k <= steps.floor() {
-                    let wv = w.range.min + k * w.resolution;
-                    let target = rotate(d, w.effective_axis(), -wv);
-                    if let Ok((s1, s2)) =
-                        solve_two(s, target, axes[0].effective_axis(), axes[1].effective_axis())
-                    {
-                        let a = pack(&[s1[0], s1[1], wv]);
-                        let b = pack(&[s2[0], s2[1], wv]);
-                        let (a, b) = order(a, b);
-                        if self.is_abc_supported(a) {
-                            return Ok((a, b));
-                        }
+                let (a, b) = (unit(u.effective_axis()), unit(v.effective_axis()));
+                let (p, q) = match two_axis_u(s, t, a, b) {
+                    None if dot(s, t) < k => return Err(ScriptError::DirectionNotSupported),
+                    None => ([0.0; 2], [0.0; 2]),
+                    Some((t1, t2)) => {
+                        let full = Range::new(-PI, PI, Actuator::Rotational);
+                        let ur = if u.range.is_non_range() { &full } else { &u.range };
+                        let vr = if v.range.is_non_range() { &full } else { &v.range };
+                        let (t1, t2) = (wrap(t1, TAU, ur), wrap(t2, TAU, ur));
+                        let (tf, ts) = if t2.abs() < t1.abs() { (t2, t1) } else { (t1, t2) };
+                        let first = if dot(s, t) >= k {
+                            [0.0, 0.0]
+                        } else {
+                            [tf, wrap(v_angle(s, t, a, b, tf), TAU, vr)]
+                        };
+                        let second = if (tf - ts).abs() >= 2.0 * k.acos() {
+                            [ts, wrap(v_angle(s, t, a, b, ts), TAU, vr)]
+                        } else {
+                            first
+                        };
+                        (first, second)
                     }
-                    k += 1.0;
-                }
-                Err(ScriptError::DirectionNotSupported)
+                };
+                let pack = |x: [f64; 2]| {
+                    let mut abc = [0.0; 3];
+                    abc[u.coordinate as usize] = x[0];
+                    abc[v.coordinate as usize] = x[1];
+                    abc
+                };
+                (pack(p), pack(q))
+            }
+            _ => self.three_axis(s, t, k)?,
+        };
+        for sol in [first, second] {
+            if dot(self.get_direction(sol), t) < DIRECTION_TOLERANCE {
+                return Err(ScriptError::DirectionNotSupported);
             }
         }
+        Ok((first, second))
+    }
+
+    /// The W candidates of the three-axis search, in search order.
+    fn w_candidates(w: &Axis) -> Result<Vec<f64>, ScriptError> {
+        let (min, max) = (w.range.min, w.range.max);
+        if min == max {
+            return Ok(vec![min]);
+        }
+        if w.resolution <= 0.0 {
+            return Ok(vec![if max.abs() < min.abs() { max } else { min }]);
+        }
+        let res = w.resolution;
+        if !((max - min) / res <= MAX_AGGREGATE_STEPS) {
+            return Err(ScriptError::TooManyAggregateSteps);
+        }
+        let n_min = (min / res).ceil() as i64;
+        let n_max = (max / res).floor() as i64;
+        let start = if min <= 0.0 && 0.0 <= max {
+            0
+        } else if min > 0.0 {
+            n_min
+        } else {
+            n_max
+        };
+        let mut order = Vec::new();
+        let mut dist = 0i64;
+        while start + dist <= n_max || start - dist >= n_min {
+            for i in if dist == 0 { vec![start] } else { vec![start + dist, start - dist] } {
+                if (n_min..=n_max).contains(&i) {
+                    order.push(i);
+                }
+            }
+            dist += 1;
+        }
+        let preferred = |i: i64| match w.preference {
+            Preference::Positive => i >= 0,
+            Preference::Negative => i <= 0,
+            Preference::None => true,
+        };
+        let (mut first, rest): (Vec<i64>, Vec<i64>) = order.into_iter().partition(|&i| preferred(i));
+        first.extend(rest);
+        Ok(first.into_iter().map(|i| i as f64 * res).collect())
+    }
+
+    fn three_axis(&self, s: V3, t: V3, k: f64) -> Result<(V3, V3), ScriptError> {
+        let (u, v, w) = (self.rotary_slot(0)?, self.rotary_slot(1)?, self.rotary_slot(2)?);
+        let ew = unit(w.effective_axis());
+        let pack = |x: [f64; 3]| {
+            let mut abc = [0.0; 3];
+            abc[u.coordinate as usize] = x[0];
+            abc[v.coordinate as usize] = x[1];
+            abc[w.coordinate as usize] = x[2];
+            abc
+        };
+        let mut best = f64::NEG_INFINITY;
+        let mut result = ([0.0; 3], [0.0; 3]);
+        for wv in Self::w_candidates(w)? {
+            let a = rotate(unit(u.effective_axis()), ew, wv);
+            let b = rotate(unit(v.effective_axis()), ew, wv);
+            let pair = if dot(s, t) >= k {
+                let z = pack([0.0, 0.0, wv]);
+                (z, z)
+            } else {
+                let Some((t1, mut t2)) = two_axis_u(s, t, a, b) else {
+                    continue;
+                };
+                if t2 < -PI {
+                    t2 += TAU;
+                }
+                let (tf, ts) = if t2.abs() < t1.abs() { (t2, t1) } else { (t1, t2) };
+                let vfor = |th: f64| {
+                    if dot(rotate(s, a, th), t) >= k { 0.0 } else { v_angle(s, t, a, b, th) }
+                };
+                (pack([tf, vfor(tf), wv]), pack([ts, vfor(ts), wv]))
+            };
+            let score = |x: V3| dot(self.get_direction(x), t).clamp(-1.0, 1.0);
+            let sc = score(pair.0).max(score(pair.1));
+            if sc > best {
+                best = sc;
+                result = pair;
+            }
+        }
+        Ok(result)
     }
 
     /// The first IK solution for direction d.
@@ -482,26 +583,27 @@ fn dist(a: V3, b: V3) -> f64 {
     norm(sub(a, b))
 }
 
-/// Solves `d = R(e2, b) R(e1, a) s` for (a, b): both solutions.
-fn solve_two(s: V3, d: V3, e1: V3, e2: V3) -> Result<([f64; 2], [f64; 2]), ScriptError> {
-    let g = dot(e1, e2);
-    let c1 = dot(s, e1);
-    let c2 = dot(d, e2);
-    let n = cross(e1, e2);
-    let nn = dot(n, n);
-    if nn < 1e-18 {
-        return Err(ScriptError::ConfigurationNotSupported);
+/// The two U angles that bring the V component of the rotated spindle to t's (`None` when
+/// the construction degenerates).
+fn two_axis_u(s: V3, t: V3, a: V3, b: V3) -> Option<(f64, f64)> {
+    let k = dot(b, a) * dot(a, s);
+    let p = dot(b, s) - k;
+    let q = dot(cross(a, b), s);
+    let r = (p * p + q * q).sqrt();
+    if r <= 0.0 {
+        return None;
     }
-    let alpha = (c1 - g * c2) / (1.0 - g * g);
-    let beta = (c2 - g * c1) / (1.0 - g * g);
-    let rest = 1.0 - (alpha * alpha + beta * beta + 2.0 * alpha * beta * g);
-    if rest < -1e-9 {
-        return Err(ScriptError::DirectionNotSupported);
-    }
-    let gamma = (rest.max(0.0) / nn).sqrt();
-    let base = add(scale(e1, alpha), scale(e2, beta));
-    let sol = |m: V3| [signed_angle(e1, s, m), signed_angle(e2, m, d)];
-    Ok((sol(add(base, scale(n, gamma))), sol(sub(base, scale(n, gamma)))))
+    let phi = q.atan2(p);
+    let x = ((dot(b, t) - k) / r).clamp(-1.0, 1.0).acos();
+    Some((-phi + x, -phi - x))
+}
+
+/// The V angle that turns the spindle, rotated by `theta` about `a`, onto t about `b`.
+fn v_angle(s: V3, t: V3, a: V3, b: V3, theta: f64) -> f64 {
+    let v0 = rotate(s, a, theta);
+    let vp = sub(v0, scale(b, dot(v0, b)));
+    let tp = sub(t, scale(b, dot(t, b)));
+    -dot(vp, cross(b, tp)).atan2(dot(vp, tp))
 }
 
 /// `getAxisDelta(from, to, mode)`.
@@ -650,6 +752,84 @@ mod tests {
         assert!(m.is_direction_supported([0.0, 0.0, 1.0]));
         // Tilting beyond the A range is not supported.
         assert!(!m.is_direction_supported(m.get_direction([2.5, 0.0, 0.0])));
+    }
+
+    #[test]
+    fn no_rotary_axis_only_reaches_the_spindle() {
+        let m = MachineConfiguration::default();
+        assert_eq!(m.get_abc_by_direction_both([0.0, 0.0, 1.0]), Ok(([0.0; 3], [0.0; 3])));
+        assert_eq!(
+            m.get_abc_by_direction_both([1.0, 0.0, 0.0]),
+            Err(ScriptError::DirectionNotSupported)
+        );
+    }
+
+    #[test]
+    fn two_axis_aligned_and_second_solution() {
+        let m = table_ac();
+        // Already aligned: both solutions are zero.
+        assert_eq!(m.get_abc_by_direction_both([0.0, 0.0, 1.0]), Ok(([0.0; 3], [0.0; 3])));
+        // A W axis enabled next to U and V is a three-axis machine; disabling V is refused.
+        let mut bad = MachineConfiguration::default();
+        bad.rotary[1] = Some(Axis::rotary(true, [0.0, 0.0, 1.0], 2, None));
+        bad.rotary[2] = Some(Axis::rotary(true, [1.0, 0.0, 0.0], 0, None));
+        assert_eq!(
+            bad.get_abc_by_direction_both([0.0, 1.0, 0.0]),
+            Err(ScriptError::ConfigurationNotSupported)
+        );
+    }
+
+    #[test]
+    fn w_search_order() {
+        let mut w = Axis::rotary(
+            true,
+            [0.0, 0.0, 1.0],
+            2,
+            Some(Range::new(-0.35, 0.2, Actuator::Rotational)),
+        );
+        w.resolution = 0.1;
+        let c = MachineConfiguration::w_candidates(&w).unwrap();
+        let idx: Vec<i64> = c.iter().map(|x| (x / 0.1).round() as i64).collect();
+        assert_eq!(idx, vec![0, 1, -1, 2, -2, -3]);
+        w.preference = Preference::Negative;
+        let c = MachineConfiguration::w_candidates(&w).unwrap();
+        let idx: Vec<i64> = c.iter().map(|x| (x / 0.1).round() as i64).collect();
+        assert_eq!(idx, vec![0, -1, -2, -3, 1, 2]);
+        w.range = Range::new(0.25, 0.55, Actuator::Rotational);
+        w.preference = Preference::None;
+        let idx: Vec<i64> = MachineConfiguration::w_candidates(&w)
+            .unwrap()
+            .iter()
+            .map(|x| (x / 0.1).round() as i64)
+            .collect();
+        assert_eq!(idx, vec![3, 4, 5]);
+        w.range = Range::new(0.4, 0.4, Actuator::Rotational);
+        assert_eq!(MachineConfiguration::w_candidates(&w).unwrap(), vec![0.4]);
+        w.range = Range::new(-0.5, 0.3, Actuator::Rotational);
+        w.resolution = 0.0;
+        assert_eq!(MachineConfiguration::w_candidates(&w).unwrap(), vec![0.3]);
+        w.resolution = 1e-4;
+        assert_eq!(
+            MachineConfiguration::w_candidates(&w),
+            Err(ScriptError::TooManyAggregateSteps)
+        );
+    }
+
+    #[test]
+    fn three_axis_search_reaches_the_direction() {
+        let mut m = table_ac();
+        let mut w = Axis::rotary(
+            true,
+            [0.0, 1.0, 0.0],
+            1,
+            Some(Range::new(-0.5, 0.5, Actuator::Rotational)),
+        );
+        w.resolution = 0.05;
+        m.add_axis(w).unwrap();
+        let d = m.get_direction([0.4, 0.2, 0.9]);
+        let (a, b) = m.get_abc_by_direction_both(d).unwrap();
+        assert!(dot(m.get_direction(a), d) >= DIRECTION_TOLERANCE);
+        assert!(dot(m.get_direction(b), d) >= DIRECTION_TOLERANCE);
     }
 
     #[test]
