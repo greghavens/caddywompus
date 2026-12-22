@@ -172,9 +172,10 @@ fn pin_convergence_report_shape() {
 }
 
 /// U-SOL-2: both status-analysis variants share ONE rank-wise computation —
-/// the full active Jacobian is formed once (the exclusion set drops handles
-/// before it is formed) and each body's status is the projection of the
-/// Jacobian null space onto that body's DOF columns. Checked 2026-12-21: no
+/// each movable body's status is the projection of the Jacobian null space
+/// onto that body's DOF columns, the full active Jacobian and its null space
+/// rebuilt per body (the exclusion set drops handles before the Jacobian is
+/// formed). Checked 2026-12-21: no
 /// new evidence this wave for the native `bodyConstrainedStatusAnalysis`
 /// rank-wise reading — native parity stays open, so the pin stays ignored.
 #[test]

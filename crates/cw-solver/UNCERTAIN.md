@@ -64,10 +64,11 @@ parametric dependency ordering (not observable without a per-body solve order).
 verified); convergence is decided per row — angular rows against `angTol`, the
 rest against `linTol` (verified per-row tolerance selection; the max absolute
 residual is a diagnostic, not the convergence gate); both status-analysis
-variants share ONE rank-wise computation (P-F7): the full active Jacobian is
-formed once — the exclusion set drops handles BEFORE it is formed — and each
+variants share ONE rank-wise computation (P-F7): each
 body's status is the projection of the Jacobian null space onto that body's
-DOF columns, so redundant rows add no rank and motion coupled through a free
+DOF columns, the full active Jacobian and its null space rebuilt per body —
+the exclusion set drops handles BEFORE the Jacobian is formed — so redundant
+rows add no rank and motion coupled through a free
 partner is not frozen (the earlier count-proxy description — residual rows
 touching the body must cover its DOF count — was the superseded convention). The weighted Newton step is `Jᵀ(JM Jᵀ)⁻¹(−r)` with
 `M = diag(w)²` (P-F4): the unscaled step's eigenvalues can fall outside (0, 2),

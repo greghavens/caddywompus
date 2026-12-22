@@ -1475,10 +1475,11 @@ impl VcssSystem {
     }
 
     /// `bodyConstrainedStatusAnalysis`: per-body DOF count versus independent
-    /// constraints. Both variants share one rank-wise computation (P-F7): the
-    /// FULL active Jacobian is factored once (exclusions applied BEFORE it is
-    /// formed) and each body's status comes from the projection of the Jacobian
-    /// null space onto the body's DOF columns — redundant rows no longer count
+    /// constraints. Both variants share one rank-wise computation (P-F7): each
+    /// movable body's status comes from the projection of the Jacobian
+    /// null space onto the body's DOF columns, the FULL active Jacobian and its
+    /// null space rebuilt per body (exclusions applied BEFORE the Jacobian is
+    /// formed) — redundant rows no longer count
     /// as independent, and motion coupled through a free partner is not frozen.
     /// `independent_constraints` is how many of the body's DOF the constraint
     /// set removes (`dof - motion`); `constrained` means the body retains no
