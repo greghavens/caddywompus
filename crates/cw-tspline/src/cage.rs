@@ -969,7 +969,9 @@ impl Cage {
     #[must_use]
     pub fn is_degenerate(&self, edge: CageEdgeId) -> bool {
         self.edge(edge).is_some_and(|e| {
-            self.position_of(e.start).distance_to(self.position_of(e.end)) <= kernel::resabs()
+            self.position_of(e.start)
+                .distance_to(self.position_of(e.end))
+                <= kernel::resabs()
         })
     }
 
@@ -1523,7 +1525,10 @@ mod tests {
         assert_eq!(cage.grip(t).unwrap().position(), p(1.5, 1.0, 0.0));
         // Moving the vertex moves the position grip.
         cage.set_vertex_position(v.index(), p(2.0, 0.0, 0.0));
-        assert_eq!(cage.grip(position_grip).unwrap().position(), p(2.0, 0.0, 0.0));
+        assert_eq!(
+            cage.grip(position_grip).unwrap().position(),
+            p(2.0, 0.0, 0.0)
+        );
         // A tangency handle moves alone.
         cage.set_grip_position(t.index(), p(9.0, 9.0, 9.0));
         assert_eq!(cage.vertex(v).unwrap().position(), p(2.0, 0.0, 0.0));
@@ -1584,7 +1589,8 @@ mod tests {
         assert!(cage.add_face(&[v[0], v[1], foreign]).is_err());
         let x = cage.add_vertex(p(0.5, -1.0, 0.0)).unwrap();
         let counts = cage.slot_counts();
-        cage.add_face(&[v[1], v[0], x]).expect("second face on the edge");
+        cage.add_face(&[v[1], v[0], x])
+            .expect("second face on the edge");
         let after_second = cage.slot_counts();
         assert_ne!(after_second, counts);
         let y = cage.add_vertex(p(0.5, -2.0, 0.0)).unwrap();
