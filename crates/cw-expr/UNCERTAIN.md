@@ -33,6 +33,24 @@ and each has a test in `tests/uncertain.rs` marked
    percent unit (`50%`, `50% + 1`); otherwise it is the modulo operator. A signed operand
    does not count, so `7 % -3` is `7% - 3`, not a modulo by -3 (write `7 % (-3)`).
    `policy::percent_sign_is_unit`; test `percent_sign_versus_modulo`.
+   RESOLVED WITH DIVERGENCE: `%` is always tokenized as an operator type and is never a unit
+   factor — the unit parser accepts only identifier tokens — so the percent reading of `50%`
+   is cw-specific. `50%` is exactly two real tokens, and a two-real-token expression whose
+   second token is an operator fails to parse (the trailing-operator flag covers `%`).
+   `50% + 1` evaluates to 50: the unit-parse failure rewinds the cursor to the number, the
+   multiply level sees `%` as an operator, its right operand (`+`) produces no node so the
+   level returns the left value, and `+ 1` is unreachable trailing input that no post-check
+   flags (three or more real tokens never error). `7 % -3` is 7 modulo (−3): unary minus
+   binds into the modulo's right operand. Confirmed: `7 % 3` = 1 and `7 % (-3)` = 1 on both
+   sides. The pin stands (ignored); three of its five assertions diverge.
+   RESOLVED WITH DIVERGENCE: `%` is always the modulo operator in Fusion. The tokenize
+   loop runs the operator scanner FIRST at every position and `case 0x25` (`%`) emits the
+   eModulo token; the string table holds no `%` unit entry and no reader for one was
+   found. So native `50%` tokenizes as [NUM(50), eModulo, eEnd] and fails to parse (a
+   binary operator with no right operand); `7 % 3` is a genuine modulo and matches cw;
+   `50% + 1` fails to parse there. cw's percent-unit reading diverges in all four pin
+   contexts (`50%` = 0.5, `50% + 1` = 0.51, `7 % -3` = 0.04 here). The pin stands
+   (ignored).
 5. **Double quote versus text.** `"` after a number is the inch; anywhere else it starts quoted
    text. `policy::double_quote_is_inch`; test `double_quote_versus_text`.
    RESOLVED WITH DIVERGENCE: Fusion text is single-quoted. The quoted-text scanner's opening
@@ -44,6 +62,21 @@ and each has a test in `tests/uncertain.rs` marked
    bare-`"`-starts-text reading (lexer) diverges. The pin stands (ignored).
 6. **Quantities side by side** (`1 ft 2 in`) add; each one after the first needs its own unit.
    `policy::JUXTAPOSED_QUANTITIES_ADD`; test `side_by_side_quantities`.
+   RESOLVED WITH DIVERGENCE: the grammar has no quantity juxtaposition — every precedence
+   level's lookahead only matches its own operators — so after `1 ft` the following number is
+   trailing input that no post-check flags (three or more real tokens never error). Native
+   `1 ft 2 in` is 1 ft (12 in), not 14 in; native `1 ft 2` succeeds (1 ft), where cw reports
+   FailedToParse. The foot/inch mixed scanner handles the QUOTE form (`1' 2"`), not the
+   spelled-out form. The pin stands (ignored); both assertions diverge.
+   RESOLVED WITH DIVERGENCE: no juxtaposition rule exists in the native grammar. The atom
+   consumes `1 ft` through the unit chain, but the tower levels (OR → AND → equality →
+   relational → additive → mult/div/mod → power → atom) accept only operands and operator
+   tokens, and the token-to-unit resolver admits only eName/eNumericConstant tokens, so
+   the chain stops at `NUM(2)`. The driver's leftover gate then discards the parse node
+   whenever tokens remain: `1 ft 2 in` leaves two tokens, the reporter stays silent and
+   the result is null (no value); `1 ft 2` leaves a single token before eEnd, which
+   reports FailedToParse at the trailing `2` — that half matches cw. The pin stands
+   (ignored); only the first assertion diverges (cw gives 14 in, native gives no value).
 7. **Escape character** is the backslash, inside quoted text (`\'`, `\"`, `\\`) and in
    curly-brace text (`\{`, `\}`, `\\`). `policy::ESCAPE_CHAR`; test `escape_character`.
    RESOLVED IN PART, PIN STANDS: the escape character is the backslash, confirmed. In
@@ -77,11 +110,38 @@ and each has a test in `tests/uncertain.rs` marked
    which cw refuses as keywords (the pin asserts cw's side).
 9. **Number literals.** `.5`, `5.`, exponents (`1e3`, `1E-3`); an `E` not followed by digits
    starts a unit (`1Em` is one exametre). Lexer `scan_number`; test `number_literal_forms`.
+   RESOLVED WITH DIVERGENCE: the plain-number validator consumes `.5`, `5.` and `1E-3` as
+   confirmed, but an exponent marker with no digits after it is fatal — no backtracking — so
+   all six tokenizer candidates fail and the whole remainder becomes a single unknown token
+   with no end token; with no parse node the driver reports FailedToParse (the head token has
+   a next token, so it is not the abrupt-termination path). Native `1Em` fails to parse; cw
+   reads one exametre. The pin stands (ignored).
+   RESOLVED WITH DIVERGENCE: `.5`, `5.`, `1e3` and `1E-3` all match — the plain-number
+   scanner accepts `.` (and `,`) as the fraction separator and `E`/`e` with an optional
+   sign, and rejects a dangling `E`. `1Em` fails to tokenize in Fusion: all six
+   tokenizer candidates fail on it (the number candidate returns 0 on the dangling `E`;
+   the inch/foot and DMS candidates need their suffix characters; the name scanner
+   rejects a leading digit; the quoted-text candidate needs a quote), so the
+   flag-gated single-character fallback emits an eUnknown token and the parse fails. cw
+   reads `1Em` as Num(1) + Name("Em") = 1 exametre = 1e20 internal cm (cw's internal
+   length unit is cm). The pin stands (ignored).
 10. **A unit power binds to the unit**: `10 mm^2` is ten square millimetres; `^` followed by an
     optionally signed whole number right after a unit is the unit's power. Parser
     `unit_power`; test `unit_power_binds_to_unit`.
+    RESOLVED: the unit power binds to the unit factor — after a unit factor, `^` requires a
+    bare positive whole number (a signed, non-integral or non-numeric exponent corrupts the
+    token stream and fails to parse), which multiplies the factor by itself that many times.
+    `10 mm^2` is ten square millimetres on both sides. The test is active. Unpinned quirk: a
+    second `^` after a consumed exponent is trailing input that is silently ignored
+    (`10 mm^2^2` is still ten square millimetres natively, where cw reports UnitMismatch).
 11. **Standalone unit names** are operands worth one of the unit (`10 m / s`, `mm`). Compiler
     `resolve_name` (parameters are looked up first); test `standalone_units`.
+    RESOLVED: a standalone unit name resolves through the name chain — variable, function,
+    numeric constant, boolean constant, then a unit lookup that builds a numeric node worth
+    one of the unit — and a lone-token expression additionally passes a single-token
+    evaluation path (unit evaluation, dimension check against the expected units,
+    unitless-rescue). `mm` alone is 1 mm and `10 m / s` is 10 m/s on both sides (the unit
+    chain's `*`/`/` handling inverts denominator factors). The test is active.
 12. **Syntax error kinds.** An operator without operand is an incomplete expression; text that
     ends inside parentheses, a call or a quote is an abrupt termination; a wrong argument count
     fails to parse at the function name; an unknown name followed by `(` fails to parse; a

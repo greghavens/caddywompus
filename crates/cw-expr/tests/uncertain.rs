@@ -42,9 +42,13 @@ fn comma_is_rejected() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native % is always eModulo (the operator scanner runs first at each tokenize position; no percent unit exists in the token string table)"]
 fn percent_sign_versus_modulo() {
     // "50%" with units "%" is 50 percent; "7 % 3" is 1; "50% + 1" is 51 percent.
+    // Native: `%` is unconditionally the modulo operator — `50%` tokenizes as
+    // [NUM(50), eModulo, eEnd] and fails to parse (a binary operator with no right
+    // operand); `7 % 3` matches cw. The cw percent-unit reading diverges in the three
+    // `%`-unit assertions (item 4).
     close(ev("50%", "%").unwrap(), 0.5);
     assert_eq!(ev("7 % 3", "").unwrap(), 1.0);
     close(ev("50% + 1", "%").unwrap(), 0.51);
@@ -67,9 +71,14 @@ fn double_quote_versus_text() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: no juxtaposition rule in the native grammar; the driver discards the parse node on leftover tokens, so 1 ft 2 in yields no value"]
 fn side_by_side_quantities() {
     // "1 ft 2 in" is 14 in; "1 ft 2" fails to parse.
+    // Native: the atom consumes `1 ft` through the unit chain, the tower levels accept
+    // only operands and operators (no juxtaposition rule), and the driver's leftover
+    // gate discards the node — `1 ft 2 in` yields no value there. `1 ft 2` reports
+    // FailedToParse at the trailing `2` (matches cw); only the first assertion
+    // diverges (item 6).
     close(ev("1 ft 2 in", "in").unwrap(), 14.0 * 2.54);
     assert_eq!(kind("1 ft 2", "in"), ErrorKind::FailedToParse);
 }
@@ -106,9 +115,13 @@ fn parameter_name_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: all six native tokenizer candidates fail on 1Em (dangling E, no suffix chars, leading digit rejected); native rejects where cw reads one exametre"]
 fn number_literal_forms() {
     // ".5", "5.", "1e3", "1E-3" parse; "1Em" is one exametre.
+    // Native: `.5`, `5.`, `1e3`, `1E-3` all match; `1Em` fails to tokenize (every
+    // candidate fails — dangling `E`, missing inch/foot/DMS suffix, leading digit in a
+    // name), so the parse fails. cw reads Num(1) + Name("Em") = 1 exametre = 1e20
+    // internal cm (item 9).
     assert_eq!(ev(".5", "").unwrap(), 0.5);
     assert_eq!(ev("5.", "").unwrap(), 5.0);
     assert_eq!(ev("1E-3", "").unwrap(), 0.001);
@@ -277,14 +290,12 @@ fn value_setter_expression_text() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn unit_power_binds_to_unit() {
     // "10 mm^2" is ten square millimetres (not (10 mm)^2).
     close(ev("10 mm^2", "mm^2").unwrap(), 0.1);
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn standalone_units() {
     // "10 m / s" is 10 m/s; "mm" alone is 1 mm.
     close(ev("10 m / s", "m/s").unwrap(), 1000.0);
