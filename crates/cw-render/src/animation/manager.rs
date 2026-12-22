@@ -461,12 +461,19 @@ impl AnimationManager {
 
     // ---- playback -----------------------------------------------------------------------
 
-    /// `Storyboard.playheadPosition` (set): passed to the time controller unchanged.
+    /// `Storyboard.playheadPosition` (set): a time of 0 or more (−0 included) is stored
+    /// exactly, with no upper clamp, so it may lie past the storyboard end; a negative or NaN
+    /// time is ignored and the call still succeeds. Setting the playhead of a storyboard that
+    /// is not active makes it the active one first.
     ///
     /// # Errors
     /// Code 4 for a deleted storyboard.
     pub fn set_playhead(&mut self, id: &str, t: f64) -> ApiResult<bool> {
-        self.storyboard_mut(id)?.playhead = t;
+        let i = self.index_of(id)?;
+        self.active = i;
+        if t >= 0.0 {
+            self.storyboards[i].playhead = t;
+        }
         Ok(true)
     }
 
