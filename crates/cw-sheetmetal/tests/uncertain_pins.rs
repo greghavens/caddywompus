@@ -165,7 +165,10 @@ fn rename_keeps_default_preference() {
     // renaming never updates the stored name. After renaming the active rule the
     // preference still names the old name, so defaultRule reads None.
     let library = SheetMetalRules::library();
-    assert_eq!(library.default_rule().expect("default").name(), "BuiltInRule1");
+    assert_eq!(
+        library.default_rule().expect("default").name(),
+        "BuiltInRule1"
+    );
     let rule = library.item(0).expect("BuiltInRule1");
     rule.set_name("Renamed").expect("rename allowed");
     assert_eq!(library.active_rule_name().as_deref(), Some("BuiltInRule1"));
