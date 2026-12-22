@@ -1657,7 +1657,7 @@ mod tests {
         let id = add_ruled_surface(&mut comp, &input).unwrap();
         let view = RuledSurfaceFeatures::new(&comp).item(0).unwrap();
         assert_eq!(view.id(), id);
-        assert_eq!(comp.feature(id).unwrap().name(), "Ruled Surface1");
+        assert_eq!(comp.feature(id).unwrap().name(), "SurfaceRuled1");
         assert_eq!(
             view.ruled_surface_type(),
             Some(RuledSurfaceTypes::TangentRuledSurfaceType)
@@ -1679,7 +1679,7 @@ mod tests {
         assert_eq!(RuledSurfaceFeatures::new(&comp).count(), 1);
         assert!(
             RuledSurfaceFeatures::new(&comp)
-                .item_by_name("Ruled Surface1")
+                .item_by_name("SurfaceRuled1")
                 .is_some()
         );
         assert!(
