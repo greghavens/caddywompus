@@ -16,7 +16,7 @@
 //!   applied (forward mode);
 //! - the `units` argument of `MeshBodies.add` is **not used** on this path.
 //!
-//! Unit table (settled, 0x1800_e8090): unit 0 (micrometre) ×0.1 mm, 1
+//! Unit table (settled [N]): unit 0 (micrometre) ×0.1 mm, 1
 //! (millimetre) ×1 mm, 2 (centimetre) ×10 mm, 3 (inch) ×25.4 mm, 4 (foot)
 //! ×304.8 mm, 5 (metre) ×1000 mm, each then multiplied by 0.1 to give cm.
 //! The 0.1, 25.4 and 304.8 constants (and the final 0.1 factor) are

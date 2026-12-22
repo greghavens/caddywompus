@@ -1102,7 +1102,7 @@ impl MeshCombineFaceGroupsFeatures {
 /// The `MeshConvertFeatureInput` (§8.4). Derives the §8.1 item 9 defaults
 /// **except** the settled ones: accuracy defaults to `Medium` (=1). The
 /// entitlement-gate flag is always set on API-created inputs (constructor
-/// 0x1806_0d530), so the method setter's checks 2a/2b run for every input; the
+/// settled [N]), so the method setter's checks 2a/2b run for every input; the
 /// local entitlement state lives in [`ConvertEntitlements`] (defaults: not
 /// restricted, organic pack not enabled).
 ///
@@ -2994,8 +2994,8 @@ impl MeshRepairFeatureInput {
     }
 
     /// `meshRepairRebuildType` (rw). Default `FastMeshRepairRebuildType`;
-    /// Rebuild only. All six declared values are accepted (validator
-    /// 0x1806_109d0; UNCERTAIN-03).
+    /// Rebuild only. All six declared values are accepted (validator settled
+    /// [N]; UNCERTAIN-03).
     pub fn set_rebuild_type(&mut self, value: MeshRepairRebuildTypes) -> &Self {
         self.rebuild_type = value;
         self
@@ -4120,11 +4120,10 @@ impl MeshSmoothFeatures {
 
 /// The `TessellateFeatureInput` (§8.15): converts B-Rep bodies into mesh
 /// bodies. The settled non-zero default: `tessellateRefinementType` defaults
-/// to `MediumTessellateRefinementType` (=1, constructor 0x1806_43ae0); the
+/// to `MediumTessellateRefinementType` (=1, constructor settled [N]); the
 /// setter accepts 0..=3, otherwise code 3. `createQuads` defaults false.
 ///
-/// The four Custom `ValueInput` setters (0x1806_45900, 0x1806_45400,
-/// 0x1806_451f0, 0x1806_43cc0) reject only null; all four start **unset** and
+/// The four Custom `ValueInput` setters reject only null; all four start **unset** and
 /// their getters fail with code 2 (§8.1 item 9). The values `add` uses when
 /// unset are UNCERTAIN-40, and the High/Medium/Low presets map to concrete
 /// deviation values that must be measured (UNCERTAIN-41).
@@ -4165,7 +4164,7 @@ impl TessellateFeatureInput {
         Ok(())
     }
 
-    /// `tessellateRefinementType` (rw). Setter 0x1806_45b10 accepts 0..=3; the
+    /// `tessellateRefinementType` (rw). Setter accepts 0..=3; the
     /// raw boundary is [`TessellateRefinementTypes::from_raw`].
     pub fn set_refinement_type(&mut self, value: TessellateRefinementTypes) -> &Self {
         self.refinement_type = value;

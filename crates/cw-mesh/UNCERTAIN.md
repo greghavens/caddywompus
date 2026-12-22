@@ -35,8 +35,8 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    component reference that names nothing contributes nothing. Compare: the
    returned bodies and order on a fixture corpus under Wine. Isolated in
    `readers::tmf`; test `tmf_build_items_and_components_pinned`.
-4. **The 3MF micron entry is 0.1 mm, not 0.001 mm** (register 83, unit table
-   0x1800_e8090). The native table maps micron to ×0.1 mm, so a µm-unit file is
+4. **The 3MF micron entry is 0.1 mm, not 0.001 mm** (register 83; unit table
+   settled [N]). The native table maps micron to ×0.1 mm, so a µm-unit file is
    imported 100× too large (1000 µm becomes 10 cm, not 0.1 cm). Confirmed from
    the disassembly [N]; the crate reproduces the quirk. Open: confirmation
    against a real fixture under Wine. Isolated in `readers::tmf`; test
@@ -183,7 +183,7 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
     `TessellateFeature`; test `tessellate_presets_have_no_numeric_values`.
 24. **The six Repair rebuild styles** (register 03). Settled: all six
     `MeshRepairRebuildTypes` values (0 to 5) are accepted by the input and
-    feature setters (validator 0x1806_109d0 in `FusionXLayer10`). Open:
+    feature setters (validator settled [N] in `FusionXLayer10`). Open:
     does each of the six behave distinctly, given that the Rebuild comment
     mentions four styles? The crate accepts all six and reads each back.
     Compare: run Rebuild with all 6 values under Wine. Isolated in

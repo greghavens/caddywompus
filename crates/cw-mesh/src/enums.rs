@@ -311,7 +311,7 @@ pub enum MeshSeparateTypes {
 }
 
 /// `TessellateRefinementTypes` (§3.2). Setter range: 4 values (0..=3). The input
-/// default is Medium (§8.1 item 9; constructor 0x1806_43ae0).
+/// default is Medium (§8.1 item 9; constructor settled [N]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum TessellateRefinementTypes {
@@ -538,8 +538,7 @@ impl MeshRepairTypes {
 
 impl MeshRepairRebuildTypes {
     /// The enum for a raw ordinal, or `None` outside 0..=5 — the validator
-    /// (0x1806_109d0) accepts all six declared values (§8.1 item 9;
-    /// UNCERTAIN-03).
+    /// accepts all six declared values (§8.1 item 9; UNCERTAIN-03).
     #[must_use]
     pub const fn from_raw(value: i32) -> Option<Self> {
         match value {
@@ -625,7 +624,7 @@ mod tests {
         assert!(valid_raw(3, 3).is_some());
         assert!(valid_raw(4, 3).is_none());
         assert!(valid_raw(-1, 3).is_none());
-        // Repair rebuild type: all six declared values accepted (0x1806_109d0).
+        // Repair rebuild type: all six declared values accepted.
         assert!(valid_raw(5, 5).is_some());
         assert!(valid_raw(6, 5).is_none());
     }
