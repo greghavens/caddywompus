@@ -81,14 +81,23 @@ Confirmed on the DOF replays (`replay_VCSRigidBody_removeRotationFreedom`, `remo
 grounded body, constraint handles via +0x5c8) and on the min-movement replays. The record shape (name + arguments) is the crate's
 journaling convention; the wire format / binary serialization of the typed
 records remains unverified (P-F8).
-**Checked 2026-12-21 — status enum (stands):** a twelve-value status string set
-was found in the library's strings (`kExternallySolved` …
-`kSolvedButTranslationRedundant`, plus `"UnKnown VCS
-Status"`), typed `enum VCSStatus` (the header typedef carries no
-values) and used by `logPrePositioingSolveStatus` (transcript-manager virtual
-function #18). It is not established whether this is the per-constraint
-solve-status enum the crate models (four states) or a system-level solve-status
-enum; the complete per-constraint enum stays unverified.
+**Checked 2026-12-21 — status enum (revised on review):** the status
+formatter is a 21-case switch over `enum VCSStatus` (cases 0–7: kNull, kError,
+kFailed, kBadMatrix, kOK, kExternallySolved, kPartiallySolved,
+kFatallyInconsistent; 9–10: kSolved, kSolvedMakingAssumptions; 0xb–0xe:
+kInconsistent, kSolvedWithoutDOFAndRedundancyAnalysis,
+kSolvedWithExternalVerificationFailure, kRedundant; 0x10–0x16: kNotSolved,
+kRotationSolvedOnly, kTranslationSolvedOnly, kRotationRedundantOnly,
+kTranslationRedundantOnly, kSolvedButRotationRedundant,
+kSolvedButTranslationRedundant), with `"UnKnown VCS Status"` as the default
+for values without a case (case 8 is unenumerated). The same type is the return type of the
+constraint-handle status getter (`VCSConHandle::status`) AND the argument
+type of `logPrePositioingSolveStatus` (transcript-manager virtual function
+#18), so the earlier "per-constraint vs system-level" framing was a false
+choice: one shared status enum feeds both the per-constraint getter and the
+transcript logger. The crate's four states are a projection of the 21-state
+native enum; the full enum stays unverified against crate behaviour, and the
+pin below remains ignored.
 **Checked 2026-12-21 — DOF-mode encoding (stands):** the four DOF entry points
 are verified as separate replay calls (above), but the exact DOF-mode encoding
 behind `setDOFMode` is not captured; the accumulate-removals model is a crate

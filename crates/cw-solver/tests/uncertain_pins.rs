@@ -208,11 +208,12 @@ fn pin_light_status_analysis_is_count_proxy() {
 
 /// U-SOL-3: the constraint status enum carries the four observable states; a
 /// fresh constraint is Unsolved, and a successful solve marks every satisfied
-/// constraint Met. Checked 2026-12-21: a twelve-value status string set exists
-/// in the library (typed `enum VCSStatus`, used by
-/// `logPrePositioingSolveStatus`), but it is not established whether it is the
-/// per-constraint enum or a system-level solve-status enum — the complete
-/// per-constraint enum stays unverified.
+/// constraint Met. Checked 2026-12-21 (revised on review): the native status
+/// formatter is a 21-case switch over the same `enum VCSStatus` that the
+/// constraint-handle status getter returns and that
+/// `logPrePositioingSolveStatus` accepts — one shared enum, not two
+/// candidates — so the crate's four states are a projection of the 21-state
+/// native enum; the full enum stays unverified against crate behaviour.
 #[test]
 #[ignore = "U-SOL-3: complete status enum unverified"]
 fn pin_status_enum_observable_states() {
