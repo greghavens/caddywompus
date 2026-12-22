@@ -366,7 +366,7 @@ count but does not re-run the pair check (the stored pair was checked when it wa
 lofted-input documentation); the set-time rejection follows §7.2. Whether `add` re-runs the
 check stays unsettled.
 **Needs:** oracle confirmation that `add` re-runs the check.
-**Pin:** `lofted_pair_check_deferred_to_geometry` (active regression test for the set-time
+**Pin:** `lofted_pair_check_at_set_time` (active regression test for the set-time
 rejection).
 
 ### SM-26 — input-side facet null path and facet-number expressions
