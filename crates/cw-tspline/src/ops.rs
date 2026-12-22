@@ -1,0 +1,1320 @@
+//! Cage edits behind the manager (§6.3-§6.6): extrusion, edge insertion,
+//! point insertion, subdivision, soft-modification weights and snapping.
+//!
+//! Every function works on raw slot indices of one cage. The callers validate
+//! the caller-facing rules first; the functions here check their own
+//! topological preconditions **before** writing anything, so a refusal leaves
+//! the cage untouched. A vertex created on an existing edge that does not
+//! become a corner of a face beside it is recorded as a T-junction of that
+//! face. The geometric rules are this crate's model (UNCERTAIN-17b, -18, -20,
+//! -31b); the reference kernel's results are compared against fixtures.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use cw_math::{Matrix4, Point3, Vector3};
+
+use crate::cage::{Cage, centroid};
+use crate::enums::FormEdgeInsertionSide;
+use crate::error::TsplineError;
+use crate::manager::SoftModification;
+
+fn refuse(message: &str) -> TsplineError {
+    TsplineError::validation_message(message)
+}
+
+/// Tracks which edges are pieces of one original edge, so a vertex created
+/// inside an edge can be recognised as a T-junction of the faces beside it.
+#[derive(Debug, Default)]
+struct Pieces {
+    group: HashMap<u32, u32>,
+    created: Vec<u32>,
+}
+
+impl Pieces {
+    fn group_of(&self, edge: u32) -> u32 {
+        *self.group.get(&edge).unwrap_or(&edge)
+    }
+
+    /// Splits `edge` at the fraction `t` measured from vertex `from` (one of
+    /// its endpoints) and returns the new vertex.
+    fn split(&mut self, cage: &mut Cage, edge: u32, from: u32, t: f64) -> u32 {
+        let start = cage.raw_edge(edge).expect("live edge").start().index();
+        let local = if start == from { t } else { 1.0 - t };
+        let group = self.group_of(edge);
+        let (middle, tail) = cage.split_edge(edge, local);
+        self.group.insert(edge, group);
+        self.group.insert(tail, group);
+        self.created.push(middle);
+        middle
+    }
+
+    /// Marks every created vertex as a T-junction of each face where both of
+    /// its loop edges are pieces of the same original edge. Faces in `skip`
+    /// (rebuilt with explicit marks) are left alone.
+    fn mark_t_junctions(&self, cage: &mut Cage, skip: &HashSet<u32>) {
+        for &vertex in &self.created {
+            for face in cage.raw_vertex_faces(vertex) {
+                if skip.contains(&face) {
+                    continue;
+                }
+                let f = cage.raw_face(face).expect("live face");
+                let vertices = f.raw_vertices();
+                let edges = f.raw_edges();
+                let n = vertices.len();
+                let Some(at) = vertices.iter().position(|&v| v == vertex) else {
+                    continue;
+                };
+                let incoming = edges[(at + n - 1) % n];
+                let outgoing = edges[at];
+                if self.group_of(incoming) == self.group_of(outgoing) {
+                    cage.mark_t_junction(face, vertex);
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Extrusion (§6.3 isExtrude)
+// ---------------------------------------------------------------------------
+
+/// Extrudes a face region: the region boundary is duplicated, side quads join
+/// the old boundary to the copy, and the region faces move onto the copy.
+/// Returns the vertices of the moved region (the copies plus the region's
+/// interior vertices), which the caller then transforms. With
+/// `maintain_creases` the region's edges keep their crease flags on the copy;
+/// without it the copies are smooth.
+pub(crate) fn extrude_faces(cage: &mut Cage, faces: &[u32], maintain_creases: bool) -> Vec<u32> {
+    let region: HashSet<u32> = faces.iter().copied().collect();
+    let loops: Vec<(u32, Vec<u32>, Vec<u32>)> = faces
+        .iter()
+        .map(|&f| {
+            let face = cage.raw_face(f).expect("live face");
+            (
+                f,
+                face.raw_vertices().to_vec(),
+                face.raw_t_junctions().to_vec(),
+            )
+        })
+        .collect();
+    // Boundary edges: region edges with exactly one region face.
+    let mut boundary_edges: Vec<(u32, u32, u32)> = Vec::new();
+    let mut region_edges: HashSet<u32> = HashSet::new();
+    for (f, vertices, _) in &loops {
+        let n = vertices.len();
+        for i in 0..n {
+            let (a, b) = (vertices[i], vertices[(i + 1) % n]);
+            let edge = cage.find_edge(a, b).expect("loop edge");
+            region_edges.insert(edge);
+            let in_region = cage
+                .raw_edge(edge)
+                .expect("live")
+                .faces()
+                .iter()
+                .filter(|x| region.contains(&x.index()))
+                .count();
+            if in_region == 1 {
+                boundary_edges.push((*f, a, b));
+            }
+        }
+    }
+    let boundary_vertices: HashSet<u32> = boundary_edges
+        .iter()
+        .flat_map(|&(_, a, b)| [a, b])
+        .collect();
+    let creased: HashSet<(u32, u32)> = region_edges
+        .iter()
+        .filter_map(|&e| {
+            let edge = cage.raw_edge(e).expect("live");
+            edge.is_creased().then(|| {
+                let (s, t) = (edge.start().index(), edge.end().index());
+                (s.min(t), s.max(t))
+            })
+        })
+        .collect();
+    // Duplicate the boundary vertices.
+    let mut copy: HashMap<u32, u32> = HashMap::new();
+    let mut ordered: Vec<u32> = boundary_vertices.iter().copied().collect();
+    ordered.sort_unstable();
+    for v in ordered {
+        let position = cage.position_of(v);
+        copy.insert(v, cage.push_vertex(position));
+    }
+    let map = |v: u32| *copy.get(&v).unwrap_or(&v);
+    for (f, _, _) in &loops {
+        cage.remove_face(*f);
+    }
+    // Side quads: the old boundary edge a→b (as the region face walked it),
+    // then up to the copies.
+    for &(_, a, b) in &boundary_edges {
+        cage.push_face_loop(&[a, b, map(b), map(a)]);
+    }
+    // The region faces on the copies.
+    let mut moved: HashSet<u32> = HashSet::new();
+    for (_, vertices, t_junctions) in &loops {
+        let mapped: Vec<u32> = vertices.iter().map(|&v| map(v)).collect();
+        moved.extend(mapped.iter().copied());
+        let face = cage.push_face_loop(&mapped);
+        cage.set_t_junctions(face, t_junctions.iter().map(|&v| map(v)).collect());
+        let n = mapped.len();
+        for i in 0..n {
+            let (a, b) = (vertices[i], vertices[(i + 1) % n]);
+            let edge = cage.find_edge(mapped[i], mapped[(i + 1) % n]).expect("loop");
+            let key = (a.min(b), a.max(b));
+            cage.set_edge_creased(edge, maintain_creases && creased.contains(&key));
+        }
+    }
+    // Interior edges of the old region that no face uses any more.
+    for edge in region_edges {
+        if cage
+            .raw_edge(edge)
+            .is_some_and(|e| e.faces().is_empty())
+        {
+            cage.remove_edge(edge);
+        }
+    }
+    let mut moved: Vec<u32> = moved.into_iter().collect();
+    moved.sort_unstable();
+    moved
+}
+
+// ---------------------------------------------------------------------------
+// Edge insertion (§6.4)
+// ---------------------------------------------------------------------------
+
+/// One side face of a chain edge with its two rails.
+#[derive(Clone, Copy, Debug)]
+struct SideFace {
+    face: u32,
+    /// The chain vertex the rail starts from and the rail edge, at each end.
+    rails: [(u32, u32); 2],
+    fraction: f64,
+}
+
+/// Orders a connected simple chain of edges: `(edge, from, to)` in walk
+/// order, starting at an open end when there is one.
+fn order_chain(cage: &Cage, chain: &[u32]) -> Vec<(u32, u32, u32)> {
+    let mut incidence: HashMap<u32, Vec<u32>> = HashMap::new();
+    for &edge in chain {
+        let e = cage.raw_edge(edge).expect("live edge");
+        incidence.entry(e.start().index()).or_default().push(edge);
+        incidence.entry(e.end().index()).or_default().push(edge);
+    }
+    let first = cage.raw_edge(chain[0]).expect("live");
+    let mut start = first.start().index();
+    if let Some((&end, _)) = incidence
+        .iter()
+        .filter(|(_, list)| list.len() == 1)
+        .min_by_key(|(v, _)| **v)
+    {
+        start = end;
+    }
+    let mut ordered = Vec::new();
+    let mut used = HashSet::new();
+    let mut vertex = start;
+    while let Some(&edge) = incidence[&vertex].iter().find(|e| !used.contains(*e)) {
+        used.insert(edge);
+        let to = cage.raw_edge(edge).expect("live").other(vertex);
+        ordered.push((edge, vertex, to));
+        vertex = to;
+        if !incidence.contains_key(&vertex) {
+            break;
+        }
+    }
+    ordered
+}
+
+/// The rail of a face at a chain vertex: the loop edge at that vertex other
+/// than the chain edge.
+fn rail_at(cage: &Cage, face: u32, chain_edge: u32, vertex: u32) -> u32 {
+    let f = cage.raw_face(face).expect("live face");
+    let vertices = f.raw_vertices();
+    let edges = f.raw_edges();
+    let n = vertices.len();
+    let at = vertices.iter().position(|&v| v == vertex).expect("on loop");
+    let incoming = edges[(at + n - 1) % n];
+    let outgoing = edges[at];
+    if incoming == chain_edge {
+        outgoing
+    } else {
+        incoming
+    }
+}
+
+/// The result of an edge or point insertion: the new edges and vertices.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Inserted {
+    pub edges: Vec<u32>,
+    pub vertices: Vec<u32>,
+}
+
+/// Inserts edges beside a chain of edges (§6.4). `chain` holds distinct live
+/// edges forming one connected simple chain (checked by the caller). With
+/// [`FormEdgeInsertionSide::Single`] the new edges run through the faces on
+/// one side — the left of the walk for a positive distance, the right for
+/// zero or a negative one; with `Both`, through the faces on both sides. In
+/// exact mode the rails are split at `|distance|` of their length on the
+/// picked side and at `1 − |distance|` on the far side; in simple mode at
+/// one half. Refused (code 3, nothing written) when one face lies beside two
+/// chain edges or no face lies on an insertion side. Returns the inserted
+/// edges in walk order (picked side first) and the new rail vertices.
+pub(crate) fn insert_edges(
+    cage: &mut Cage,
+    chain: &[u32],
+    side: FormEdgeInsertionSide,
+    distance: f64,
+    exact: bool,
+) -> Result<Inserted, TsplineError> {
+    let ordered = order_chain(cage, chain);
+    let picked_left = distance > 0.0;
+    let (picked, far) = if exact {
+        (distance.abs(), 1.0 - distance.abs())
+    } else {
+        (0.5, 0.5)
+    };
+    let sides: Vec<(bool, f64)> = match side {
+        FormEdgeInsertionSide::Single => vec![(picked_left, picked)],
+        FormEdgeInsertionSide::Both => vec![(picked_left, picked), (!picked_left, far)],
+    };
+    let chain_set: HashSet<u32> = chain.iter().copied().collect();
+    let mut plan: Vec<SideFace> = Vec::new();
+    let mut used_faces: HashSet<u32> = HashSet::new();
+    for &(left, fraction) in &sides {
+        for &(edge, from, to) in &ordered {
+            let face = cage
+                .raw_edge(edge)
+                .expect("live")
+                .faces()
+                .into_iter()
+                .map(|f| f.index())
+                .find(|&f| {
+                    if left {
+                        cage.face_walks(f, from, to)
+                    } else {
+                        cage.face_walks(f, to, from)
+                    }
+                });
+            let Some(face) = face else { continue };
+            if !used_faces.insert(face) {
+                return Err(refuse("one face lies beside two of the selected edges"));
+            }
+            let rails = [
+                (from, rail_at(cage, face, edge, from)),
+                (to, rail_at(cage, face, edge, to)),
+            ];
+            if rails.iter().any(|(_, r)| chain_set.contains(r)) {
+                return Err(refuse("one face lies beside two of the selected edges"));
+            }
+            plan.push(SideFace {
+                face,
+                rails,
+                fraction,
+            });
+        }
+    }
+    if plan.is_empty() {
+        return Err(refuse("no face lies beside the selected edges on the insertion side"));
+    }
+    // Split each rail once; consecutive side faces share their common rail.
+    let mut pieces = Pieces::default();
+    let mut rail_points: HashMap<u32, u32> = HashMap::new();
+    let mut result = Inserted::default();
+    for side_face in &plan {
+        for &(vertex, rail) in &side_face.rails {
+            if !rail_points.contains_key(&rail) {
+                let point = pieces.split(cage, rail, vertex, side_face.fraction);
+                rail_points.insert(rail, point);
+                result.vertices.push(point);
+            }
+        }
+    }
+    for side_face in &plan {
+        let a = rail_points[&side_face.rails[0].1];
+        let b = rail_points[&side_face.rails[1].1];
+        let (edge, _) = cage.split_face(side_face.face, a, b);
+        result.edges.push(edge);
+    }
+    pieces.mark_t_junctions(cage, &HashSet::new());
+    Ok(result)
+}
+
+// ---------------------------------------------------------------------------
+// Point insertion (§6.5)
+// ---------------------------------------------------------------------------
+
+/// One recorded insertion location, on raw indices.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PointLocation {
+    /// A point on an edge at a fraction measured from the edge's start.
+    Edge { edge: u32, fraction: f64 },
+    /// An existing vertex.
+    Vertex(u32),
+}
+
+/// The face in which two vertices can be joined by a new edge: both on its
+/// loop and not already neighbours there.
+fn joining_face(cage: &Cage, a: u32, b: u32) -> Option<u32> {
+    cage.raw_vertex_faces(a).into_iter().find(|&face| {
+        let f = cage.raw_face(face).expect("live");
+        let vertices = f.raw_vertices();
+        let n = vertices.len();
+        let ia = vertices.iter().position(|&v| v == a);
+        let ib = vertices.iter().position(|&v| v == b);
+        match (ia, ib) {
+            (Some(i), Some(j)) => (i + 1) % n != j && (j + 1) % n != i,
+            _ => false,
+        }
+    })
+}
+
+/// Simple-mode point insertion: every edge location becomes a vertex on its
+/// edge; consecutive locations that share a face are joined by a new edge
+/// across it (the first edge repeated at the end closes the loop). Returns
+/// every new vertex in location order.
+pub(crate) fn insert_points_simple(cage: &mut Cage, locations: &[PointLocation]) -> Inserted {
+    let mut pieces = Pieces::default();
+    let mut result = Inserted::default();
+    let mut sequence: Vec<u32> = Vec::new();
+    let mut by_edge: HashMap<u32, u32> = HashMap::new();
+    for location in locations {
+        match *location {
+            PointLocation::Vertex(v) => sequence.push(v),
+            PointLocation::Edge { edge, fraction } => {
+                if let Some(&existing) = by_edge.get(&edge) {
+                    sequence.push(existing);
+                    continue;
+                }
+                let start = cage.raw_edge(edge).expect("live").start().index();
+                let point = pieces.split(cage, edge, start, fraction);
+                by_edge.insert(edge, point);
+                result.vertices.push(point);
+                sequence.push(point);
+            }
+        }
+    }
+    for pair in sequence.windows(2) {
+        if let Some(face) = joining_face(cage, pair[0], pair[1]) {
+            let (edge, _) = cage.split_face(face, pair[0], pair[1]);
+            result.edges.push(edge);
+        }
+    }
+    pieces.mark_t_junctions(cage, &HashSet::new());
+    result
+}
+
+/// The ring walk from an edge in one direction: each step crosses a quad to
+/// its opposite edge. Returns `(edge, crossed face)` pairs.
+fn ring_walk(cage: &Cage, edge: u32, first_face: u32) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut current = edge;
+    let mut face = first_face;
+    let mut seen = HashSet::from([edge]);
+    loop {
+        let f = cage.raw_face(face).expect("live");
+        let edges = f.raw_edges();
+        if edges.len() != 4 || !f.raw_t_junctions().is_empty() {
+            break;
+        }
+        let at = edges.iter().position(|&e| e == current).expect("on face");
+        let next = edges[(at + 2) % 4];
+        if !seen.insert(next) {
+            break;
+        }
+        out.push((next, face));
+        let Some(other) = cage
+            .raw_edge(next)
+            .expect("live")
+            .faces()
+            .into_iter()
+            .map(|x| x.index())
+            .find(|&x| x != face)
+        else {
+            break;
+        };
+        current = next;
+        face = other;
+    }
+    out
+}
+
+/// Exact-mode point insertion: the point on `edge` at `fraction` (from the
+/// edge's start) propagates around the edge ring — to the whole ring, or
+/// only from the edge up to `parallel` when it is given — and the points are
+/// joined across the crossed quads, so the surface gains a full knot line
+/// instead of a T-junction inside the ring. Returns the vertex on `edge`.
+pub(crate) fn insert_point_exact(
+    cage: &mut Cage,
+    edge: u32,
+    fraction: f64,
+    parallel: Option<u32>,
+) -> Result<Inserted, TsplineError> {
+    let faces: Vec<u32> = cage
+        .raw_edge(edge)
+        .expect("live")
+        .faces()
+        .into_iter()
+        .map(|f| f.index())
+        .collect();
+    let mut walks: Vec<Vec<(u32, u32)>> = faces.iter().map(|&f| ring_walk(cage, edge, f)).collect();
+    if let Some(parallel) = parallel {
+        if parallel == edge {
+            walks.iter_mut().for_each(Vec::clear);
+        } else {
+            let Some(which) = walks
+                .iter()
+                .position(|w| w.iter().any(|&(e, _)| e == parallel))
+            else {
+                return Err(refuse("parallelEdge is not on the ring of the recorded edge"));
+            };
+            for (i, walk) in walks.iter_mut().enumerate() {
+                if i == which {
+                    let stop = walk.iter().position(|&(e, _)| e == parallel).expect("on walk");
+                    walk.truncate(stop + 1);
+                } else {
+                    walk.clear();
+                }
+            }
+        }
+    }
+    // The fraction is measured from a "from" vertex that follows the ring.
+    let origin_from = cage.raw_edge(edge).expect("live").start().index();
+    let mut steps: Vec<(u32, u32, u32)> = Vec::new(); // (edge, from, crossed face)
+    for walk in &walks {
+        let mut from = origin_from;
+        for &(next, face) in walk {
+            // In the quad, `from` is joined by a loop edge to one end of the
+            // opposite edge: that end is the next "from".
+            let next_edge = cage.raw_edge(next).expect("live");
+            let (s, t) = (next_edge.start().index(), next_edge.end().index());
+            let f = cage.raw_face(face).expect("live");
+            let vertices = f.raw_vertices();
+            let at = vertices.iter().position(|&v| v == from).expect("on loop");
+            let n = vertices.len();
+            let neighbours = [vertices[(at + 1) % n], vertices[(at + n - 1) % n]];
+            let next_from = if neighbours.contains(&s) { s } else { t };
+            steps.push((next, next_from, face));
+            from = next_from;
+        }
+    }
+    let mut pieces = Pieces::default();
+    let origin = pieces.split(cage, edge, origin_from, fraction);
+    let mut result = Inserted {
+        edges: Vec::new(),
+        vertices: vec![origin],
+    };
+    let mut point_of: HashMap<u32, u32> = HashMap::from([(edge, origin)]);
+    for &(next, from, _) in &steps {
+        let point = pieces.split(cage, next, from, fraction);
+        point_of.insert(next, point);
+    }
+    // Join consecutive ring points across the crossed quads.
+    for walk in &walks {
+        let mut previous = origin;
+        for &(next, _) in walk {
+            let point = point_of[&next];
+            if let Some(face) = joining_face(cage, previous, point) {
+                let (e, _) = cage.split_face(face, previous, point);
+                result.edges.push(e);
+            }
+            previous = point;
+        }
+    }
+    pieces.mark_t_junctions(cage, &HashSet::new());
+    Ok(result)
+}
+
+// ---------------------------------------------------------------------------
+// Subdivision (§6.6)
+// ---------------------------------------------------------------------------
+
+/// How the selected faces are subdivided.
+#[derive(Clone, Debug)]
+pub(crate) enum SubdividePlan {
+    /// The consistent-quad case: each face becomes an `m × n` grid, `m`
+    /// along sides 0 and 2 and `n` along sides 1 and 3 (from the UV labels).
+    Grid(HashMap<u32, (usize, usize)>),
+    /// Every other case: every side of every face is split into `k` pieces;
+    /// quads become `k × k` grids and other faces one grid per corner region
+    /// around a centre vertex.
+    PerSide(usize),
+}
+
+/// A boundary path with the points the grid needs flagged.
+type Leg = Vec<(u32, bool)>;
+
+/// The loop path of a face from corner `a` to the next corner `b`.
+fn side_path(cage: &Cage, face: u32, a: u32, b: u32) -> Vec<u32> {
+    let f = cage.raw_face(face).expect("live face");
+    let vertices = f.raw_vertices();
+    let n = vertices.len();
+    let start = vertices.iter().position(|&v| v == a).expect("corner on loop");
+    let mut path = vec![a];
+    let mut i = start;
+    loop {
+        i = (i + 1) % n;
+        path.push(vertices[i]);
+        if vertices[i] == b {
+            break;
+        }
+    }
+    path
+}
+
+/// The arc-length parameters of a path's vertices, in [0, 1].
+fn path_params(cage: &Cage, path: &[u32]) -> Vec<f64> {
+    let mut cumulative = vec![0.0];
+    for pair in path.windows(2) {
+        let d = cage.position_of(pair[0]).distance_to(cage.position_of(pair[1]));
+        cumulative.push(cumulative.last().expect("non-empty") + d);
+    }
+    let total = *cumulative.last().expect("non-empty");
+    if total > 0.0 {
+        cumulative.iter().map(|c| c / total).collect()
+    } else {
+        let last = (path.len() - 1) as f64;
+        (0..path.len()).map(|i| i as f64 / last).collect()
+    }
+}
+
+const PARAM_TOLERANCE: f64 = 1e-9;
+
+/// Makes sure a vertex exists on the side path at each fraction, splitting
+/// the side's edges where needed.
+fn ensure_fractions(
+    cage: &mut Cage,
+    pieces: &mut Pieces,
+    face: u32,
+    a: u32,
+    b: u32,
+    fractions: &[f64],
+) {
+    for &fraction in fractions {
+        let path = side_path(cage, face, a, b);
+        let params = path_params(cage, &path);
+        if params
+            .iter()
+            .any(|p| (p - fraction).abs() <= PARAM_TOLERANCE)
+        {
+            continue;
+        }
+        let i = params
+            .windows(2)
+            .position(|w| w[0] < fraction && fraction < w[1])
+            .expect("the fraction lies inside the side");
+        let local = (fraction - params[i]) / (params[i + 1] - params[i]);
+        let edge = cage.find_edge(path[i], path[i + 1]).expect("side edge");
+        pieces.split(cage, edge, path[i], local);
+    }
+}
+
+/// The side path with the wanted fractions flagged as required.
+fn leg(cage: &Cage, face: u32, a: u32, b: u32, fractions: &[f64]) -> Leg {
+    let path = side_path(cage, face, a, b);
+    let params = path_params(cage, &path);
+    path.iter()
+        .zip(&params)
+        .enumerate()
+        .map(|(i, (&v, &p))| {
+            let required = i == 0
+                || i + 1 == path.len()
+                || fractions.iter().any(|f| (f - p).abs() <= PARAM_TOLERANCE);
+            (v, required)
+        })
+        .collect()
+}
+
+fn reversed(leg: &Leg) -> Leg {
+    leg.iter().rev().copied().collect()
+}
+
+/// The indices of the required points of a leg.
+fn required(leg: &Leg) -> Vec<usize> {
+    leg.iter()
+        .enumerate()
+        .filter(|(_, (_, r))| *r)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Builds the cells of a four-legged region (legs: q0→q1, q1→q2, q3→q2,
+/// q0→q3) as a grid whose lines end at the required leg points; leg points
+/// that are not required stay on the cell loops as T-junctions. Interior
+/// lattice points come from the Coons patch of the four legs. Returns the
+/// new faces.
+fn grid_region(cage: &mut Cage, legs: [Leg; 4], created: &mut Vec<u32>) -> Vec<u32> {
+    let r: Vec<Vec<usize>> = legs.iter().map(required).collect();
+    let m = r[0].len() - 1;
+    let n = r[1].len() - 1;
+    debug_assert_eq!(r[2].len() - 1, m);
+    debug_assert_eq!(r[3].len() - 1, n);
+    let at = |leg: usize, k: usize| legs[leg][r[leg][k]].0;
+    let mut lattice = vec![vec![0u32; n + 1]; m + 1];
+    for (i, column) in lattice.iter_mut().enumerate() {
+        column[0] = at(0, i);
+        column[n] = at(2, i);
+    }
+    for j in 0..=n {
+        lattice[0][j] = at(3, j);
+        lattice[m][j] = at(1, j);
+    }
+    let p = |cage: &Cage, v: u32| cage.position_of(v).as_vector();
+    let corners = [
+        p(cage, lattice[0][0]),
+        p(cage, lattice[m][0]),
+        p(cage, lattice[m][n]),
+        p(cage, lattice[0][n]),
+    ];
+    for i in 1..m {
+        for j in 1..n {
+            let u = i as f64 / m as f64;
+            let v = j as f64 / n as f64;
+            let bottom = p(cage, lattice[i][0]);
+            let top = p(cage, lattice[i][n]);
+            let left = p(cage, lattice[0][j]);
+            let right = p(cage, lattice[m][j]);
+            let bilinear = corners[0] * ((1.0 - u) * (1.0 - v))
+                + corners[1] * (u * (1.0 - v))
+                + corners[2] * (u * v)
+                + corners[3] * ((1.0 - u) * v);
+            let point = bottom * (1.0 - v) + top * v + left * (1.0 - u) + right * u - bilinear;
+            let vertex = cage.push_vertex(point.as_point());
+            created.push(vertex);
+            lattice[i][j] = vertex;
+        }
+    }
+    // The points of a leg strictly between two consecutive required ones.
+    let between = |leg: usize, k: usize| -> Vec<u32> {
+        legs[leg][r[leg][k] + 1..r[leg][k + 1]]
+            .iter()
+            .map(|(v, _)| *v)
+            .collect()
+    };
+    let mut faces = Vec::new();
+    for i in 0..m {
+        for j in 0..n {
+            let mut vertices = vec![lattice[i][j]];
+            let mut extras = Vec::new();
+            if j == 0 {
+                extras.extend(between(0, i));
+                vertices.extend(between(0, i));
+            }
+            vertices.push(lattice[i + 1][j]);
+            if i + 1 == m {
+                extras.extend(between(1, j));
+                vertices.extend(between(1, j));
+            }
+            vertices.push(lattice[i + 1][j + 1]);
+            if j + 1 == n {
+                let mut top = between(2, i);
+                top.reverse();
+                extras.extend(top.iter().copied());
+                vertices.extend(top);
+            }
+            vertices.push(lattice[i][j + 1]);
+            if i == 0 {
+                let mut left = between(3, j);
+                left.reverse();
+                extras.extend(left.iter().copied());
+                vertices.extend(left);
+            }
+            let face = cage.push_face_loop(&vertices);
+            cage.set_t_junctions(face, extras);
+            faces.push(face);
+        }
+    }
+    faces
+}
+
+fn fractions(count: usize) -> Vec<f64> {
+    (1..count).map(|i| i as f64 / count as f64).collect()
+}
+
+/// Subdivides the selected faces (§6.6). Returns the new vertices.
+pub(crate) fn subdivide(cage: &mut Cage, faces: &[u32], plan: &SubdividePlan) -> Vec<u32> {
+    // Corners and per-side fractions, fixed before anything is split.
+    let corners: Vec<(u32, Vec<u32>)> = faces
+        .iter()
+        .map(|&f| (f, cage.raw_face(f).expect("live").raw_corners()))
+        .collect();
+    let side_fractions = |face: u32, corner_count: usize, side: usize| -> Vec<f64> {
+        match plan {
+            SubdividePlan::Grid(counts) => {
+                let (m, n) = counts[&face];
+                fractions(if side % 2 == 0 { m } else { n })
+            }
+            SubdividePlan::PerSide(k) => {
+                let mut f = fractions(*k);
+                if corner_count != 4 && !f.iter().any(|x| (x - 0.5).abs() <= PARAM_TOLERANCE) {
+                    f.push(0.5);
+                    f.sort_by(f64::total_cmp);
+                }
+                f
+            }
+        }
+    };
+    let mut pieces = Pieces::default();
+    for (face, c) in &corners {
+        let n = c.len();
+        for s in 0..n {
+            let wanted = side_fractions(*face, n, s);
+            ensure_fractions(cage, &mut pieces, *face, c[s], c[(s + 1) % n], &wanted);
+        }
+    }
+    let mut created = pieces.created.clone();
+    let mut rebuilt: HashSet<u32> = HashSet::new();
+    for (face, c) in &corners {
+        let n = c.len();
+        let legs: Vec<Leg> = (0..n)
+            .map(|s| {
+                let wanted = side_fractions(*face, n, s);
+                leg(cage, *face, c[s], c[(s + 1) % n], &wanted)
+            })
+            .collect();
+        cage.remove_face(*face);
+        if n == 4 {
+            let new = grid_region(
+                cage,
+                [
+                    legs[0].clone(),
+                    legs[1].clone(),
+                    reversed(&legs[2]),
+                    reversed(&legs[3]),
+                ],
+                &mut created,
+            );
+            rebuilt.extend(new);
+            continue;
+        }
+        // Corner regions around a centre vertex: region j has corners
+        // c_j, m_j (middle of side j), the centre, m_{j-1}.
+        let centre_point = centroid(c.iter().map(|&v| cage.position_of(v)));
+        let centre = cage.push_vertex(centre_point);
+        created.push(centre);
+        let halves: Vec<(Leg, Leg)> = legs
+            .iter()
+            .map(|l| {
+                let params = path_params(cage, &l.iter().map(|(v, _)| *v).collect::<Vec<_>>());
+                let mid = params
+                    .iter()
+                    .position(|p| (p - 0.5).abs() <= PARAM_TOLERANCE)
+                    .expect("the side middle exists");
+                let mut first: Leg = l[..=mid].to_vec();
+                let mut second: Leg = l[mid..].to_vec();
+                first.last_mut().expect("non-empty").1 = true;
+                second.first_mut().expect("non-empty").1 = true;
+                (first, second)
+            })
+            .collect();
+        let a = required(&halves[0].0).len() - 1;
+        // Spokes from the centre to each side middle.
+        let spokes: Vec<Leg> = halves
+            .iter()
+            .map(|(first, _)| {
+                let middle = first.last().expect("non-empty").0;
+                let target = cage.position_of(middle);
+                let mut spoke = vec![(centre, true)];
+                for step in 1..a {
+                    let t = step as f64 / a as f64;
+                    let point = centre_point + (target - centre_point) * t;
+                    let v = cage.push_vertex(point);
+                    created.push(v);
+                    spoke.push((v, true));
+                }
+                spoke.push((middle, true));
+                spoke
+            })
+            .collect();
+        for j in 0..n {
+            let previous = (j + n - 1) % n;
+            let new = grid_region(
+                cage,
+                [
+                    halves[j].0.clone(),
+                    reversed(&spokes[j]),
+                    reversed(&spokes[previous]),
+                    reversed(&halves[previous].1),
+                ],
+                &mut created,
+            );
+            rebuilt.extend(new);
+        }
+    }
+    pieces.mark_t_junctions(cage, &rebuilt);
+    created
+}
+
+// ---------------------------------------------------------------------------
+// Soft modification (§6.3)
+// ---------------------------------------------------------------------------
+
+/// The falloff of soft modification at the normalised distance `t` in
+/// [0, 1]: `(1 − t)^(2^weight)`, so weight 0 is linear, positive weights
+/// fall off faster and negative weights slower.
+fn falloff(t: f64, weight: f64) -> f64 {
+    (1.0 - t.clamp(0.0, 1.0)).powf(2f64.powf(weight))
+}
+
+/// The vertices around a vertex that share a face with it.
+fn face_neighbours(cage: &Cage, vertex: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    for face in cage.raw_vertex_faces(vertex) {
+        for &v in cage.raw_face(face).expect("live").raw_vertices() {
+            if v != vertex && !out.contains(&v) {
+                out.push(v);
+            }
+        }
+    }
+    out
+}
+
+/// The soft-modification factor of every affected vertex (§6.3): 1 on the
+/// selection, falling off to 0 at the edge of the region.
+///
+/// * `Distance`: vertices closer than the distance to the selection, at the
+///   normalised distance.
+/// * `FaceCount`: vertices up to `face_count` face rings away, at
+///   `ring / (face_count + 1)`.
+/// * `RectangularFaceCount`: vertices up to `length` steps along the
+///   selection's first edge direction and `width` steps across it, at the
+///   larger of the two normalised step counts.
+pub(crate) fn soft_weights(
+    cage: &Cage,
+    selected: &[u32],
+    mode: SoftModification,
+    weight: f64,
+) -> HashMap<u32, f64> {
+    let mut out: HashMap<u32, f64> = selected.iter().map(|&v| (v, 1.0)).collect();
+    match mode {
+        SoftModification::Distance { distance } => {
+            for v in cage.live_vertex_indices() {
+                if out.contains_key(&v) {
+                    continue;
+                }
+                let p = cage.position_of(v);
+                let nearest = selected
+                    .iter()
+                    .map(|&s| p.distance_to(cage.position_of(s)))
+                    .fold(f64::INFINITY, f64::min);
+                if nearest < distance {
+                    out.insert(v, falloff(nearest / distance, weight));
+                }
+            }
+        }
+        SoftModification::FaceCount { face_count } => {
+            let mut ring: HashMap<u32, u32> = selected.iter().map(|&v| (v, 0)).collect();
+            let mut queue: VecDeque<u32> = selected.iter().copied().collect();
+            while let Some(v) = queue.pop_front() {
+                let r = ring[&v];
+                if r >= face_count {
+                    continue;
+                }
+                for next in face_neighbours(cage, v) {
+                    if let std::collections::hash_map::Entry::Vacant(e) = ring.entry(next) {
+                        e.insert(r + 1);
+                        queue.push_back(next);
+                    }
+                }
+            }
+            for (v, r) in ring {
+                if r > 0 {
+                    out.insert(v, falloff(f64::from(r) / f64::from(face_count + 1), weight));
+                }
+            }
+        }
+        SoftModification::RectangularFaceCount { length, width } => {
+            let Some(&first) = selected.first() else {
+                return out;
+            };
+            let incident = cage.raw_vertex(first).expect("live").edges();
+            let Some(first_edge) = incident.first() else {
+                return out;
+            };
+            let e = cage.raw_edge(first_edge.index()).expect("live");
+            let u = (cage.position_of(e.other(first)) - cage.position_of(first))
+                .normalized_with(cw_math::Tolerance::GLOBAL);
+            let mut steps: HashMap<u32, (u32, u32)> =
+                selected.iter().map(|&v| (v, (0, 0))).collect();
+            let mut queue: VecDeque<u32> = selected.iter().copied().collect();
+            while let Some(v) = queue.pop_front() {
+                let (du, dv) = steps[&v];
+                for next in cage.raw_neighbours(v) {
+                    if steps.contains_key(&next) {
+                        continue;
+                    }
+                    let direction = cage.position_of(next) - cage.position_of(v);
+                    let along = direction.dot(u).abs();
+                    let across = (direction - u * direction.dot(u)).length();
+                    let step = if along >= across {
+                        (du + 1, dv)
+                    } else {
+                        (du, dv + 1)
+                    };
+                    if step.0 <= length && step.1 <= width {
+                        steps.insert(next, step);
+                        queue.push_back(next);
+                    }
+                }
+            }
+            for (v, (du, dv)) in steps {
+                if du + dv > 0 {
+                    let t = (f64::from(du) / f64::from(length + 1))
+                        .max(f64::from(dv) / f64::from(width + 1));
+                    out.insert(v, falloff(t, weight));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The positions after a soft move: each affected vertex moves by its factor
+/// of the full move `M·p − p`.
+pub(crate) fn soft_moves(
+    cage: &Cage,
+    weights: &HashMap<u32, f64>,
+    matrix: &Matrix4,
+) -> HashMap<u32, Point3> {
+    weights
+        .iter()
+        .map(|(&v, &w)| {
+            let p = cage.position_of(v);
+            (v, p + (matrix.transform_point(p) - p) * w)
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Snapping (§6.3 isObjectSnap)
+// ---------------------------------------------------------------------------
+
+/// The kind of a snap target; candidates are searched B-Rep first, then
+/// mesh bodies, then sketch curves (§6.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SnapKind {
+    /// A visible B-Rep body.
+    BRep,
+    /// A visible mesh body.
+    Mesh,
+    /// A visible sketch's curves.
+    Sketch,
+}
+
+/// A geometry the edited positions can snap to (§6.3). Positions are in
+/// world space; a target that lives in an occurrence maps itself.
+pub trait SnapTarget: std::fmt::Debug {
+    /// The target kind.
+    fn kind(&self) -> SnapKind;
+    /// Whether the target is visible; invisible targets are skipped.
+    fn is_visible(&self) -> bool {
+        true
+    }
+    /// The closest point to `query`, with the direction the offset displaces
+    /// along: a B-Rep face normal, a zero vector for a mesh, the search
+    /// vector of a sketch curve.
+    fn closest_point(&self, query: Point3) -> Option<(Point3, Vector3)>;
+    /// For a B-Rep target: the normal, evaluated at `query`, of a face whose
+    /// closest point to `query` is `point` within the global tolerance.
+    fn face_normal_through(&self, _point: Point3, _query: Point3) -> Option<Vector3> {
+        None
+    }
+}
+
+/// Snaps one position (§6.3): the closest candidate over the visible
+/// targets in kind order wins, a later candidate only when strictly closer;
+/// with |offset| > 1e-6 the result is displaced along the winner's vector,
+/// which a still-recorded B-Rep candidate replaces with the normal of its
+/// face through the winning point. A position with no candidate keeps its
+/// value.
+pub(crate) fn snap(targets: &[&dyn SnapTarget], query: Point3, offset: f64) -> Point3 {
+    let mut ordered: Vec<&dyn SnapTarget> = targets.iter().copied().filter(|t| t.is_visible()).collect();
+    ordered.sort_by_key(|t| t.kind());
+    let mut best: Option<(f64, Point3, Vector3, SnapKind)> = None;
+    let mut brep: Option<&dyn SnapTarget> = None;
+    for target in ordered {
+        let Some((point, vector)) = target.closest_point(query) else {
+            continue;
+        };
+        let d = point.distance_to(query);
+        if best.as_ref().is_none_or(|(b, ..)| d < *b) {
+            best = Some((d, point, vector, target.kind()));
+            match target.kind() {
+                SnapKind::BRep => brep = Some(target),
+                SnapKind::Mesh => brep = None,
+                SnapKind::Sketch => {}
+            }
+        }
+    }
+    let Some((_, point, mut vector, kind)) = best else {
+        return query;
+    };
+    if offset.abs() > 1e-6 {
+        if let Some(target) = brep
+            && let Some(normal) = target.face_normal_through(point, query)
+        {
+            vector = normal;
+        }
+        if kind == SnapKind::Mesh {
+            vector = Vector3::ZERO;
+        }
+        return point + vector * offset;
+    }
+    point
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An nx × ny flat quad grid; vertex (i, j) at (i, j, 0).
+    pub(crate) fn grid(nx: usize, ny: usize) -> (Cage, Vec<Vec<u32>>) {
+        let mut cage = Cage::new();
+        let ids: Vec<Vec<_>> = (0..=ny)
+            .map(|j| {
+                (0..=nx)
+                    .map(|i| {
+                        cage.add_vertex(Point3::new(i as f64, j as f64, 0.0))
+                            .unwrap()
+                    })
+                    .collect()
+            })
+            .collect();
+        for j in 0..ny {
+            for i in 0..nx {
+                cage.add_face(&[ids[j][i], ids[j][i + 1], ids[j + 1][i + 1], ids[j + 1][i]])
+                    .unwrap();
+            }
+        }
+        let raw = ids
+            .iter()
+            .map(|r| r.iter().map(|v| v.index()).collect())
+            .collect();
+        (cage, raw)
+    }
+
+    fn euler(cage: &Cage) -> i64 {
+        cage.vertex_count() as i64 - cage.edge_count() as i64 + cage.face_count() as i64
+    }
+
+    fn every_edge_has_one_or_two_faces(cage: &Cage) -> bool {
+        cage.edges().all(|e| (1..=2).contains(&e.faces().len()))
+    }
+
+    #[test]
+    fn extrusion_adds_side_quads_and_moves_the_copy() {
+        let (mut cage, v) = grid(2, 2);
+        let face = cage.raw_vertex_faces(v[0][0])[0];
+        let moved = extrude_faces(&mut cage, &[face], false);
+        // One face extruded: 4 copies, 4 side quads.
+        assert_eq!(moved.len(), 4);
+        assert_eq!(cage.face_count(), 4 + 4);
+        assert_eq!(cage.vertex_count(), 9 + 4);
+        assert!(every_edge_has_one_or_two_faces(&cage));
+        assert_eq!(euler(&cage), 1);
+        // The extruded face no longer uses the original corner.
+        assert!(cage.raw_vertex_faces(v[0][0]).len() == 2);
+    }
+
+    #[test]
+    fn extruding_a_region_moves_its_interior_vertex_without_copying_it() {
+        let (mut cage, v) = grid(2, 2);
+        let faces = cage.live_face_indices();
+        let moved = extrude_faces(&mut cage, &faces, false);
+        // 8 boundary copies plus the interior vertex.
+        assert_eq!(moved.len(), 9);
+        assert!(moved.contains(&v[1][1]));
+        assert_eq!(cage.face_count(), 4 + 8);
+        assert!(every_edge_has_one_or_two_faces(&cage));
+    }
+
+    #[test]
+    fn insert_edge_splits_the_faces_beside_the_chain() {
+        let (mut cage, v) = grid(3, 2);
+        // The middle row of horizontal edges between rows 0 and 1.
+        let chain: Vec<u32> = (0..3).map(|i| cage.find_edge(v[1][i], v[1][i + 1]).unwrap()).collect();
+        let before = cage.face_count();
+        let result = insert_edges(&mut cage, &chain, FormEdgeInsertionSide::Single, 0.5, false).unwrap();
+        assert_eq!(result.edges.len(), 3);
+        assert_eq!(result.vertices.len(), 4);
+        assert_eq!(cage.face_count(), before + 3);
+        assert!(every_edge_has_one_or_two_faces(&cage));
+        // Simple mode places the new knot at half the rail.
+        for &p in &result.vertices {
+            assert!((cage.position_of(p).y - 1.5).abs() < 1e-12 || (cage.position_of(p).y - 0.5).abs() < 1e-12);
+        }
+        // Both sides: two rows of new edges.
+        let (mut cage, v) = grid(3, 2);
+        let chain: Vec<u32> = (0..3).map(|i| cage.find_edge(v[1][i], v[1][i + 1]).unwrap()).collect();
+        let result = insert_edges(&mut cage, &chain, FormEdgeInsertionSide::Both, 0.25, true).unwrap();
+        assert_eq!(result.edges.len(), 6);
+        let ys: Vec<f64> = result.vertices.iter().map(|&p| cage.position_of(p).y).collect();
+        assert!(ys.iter().any(|y| (y - 1.25).abs() < 1e-12));
+        assert!(ys.iter().any(|y| (y - 0.25).abs() < 1e-12));
+    }
+
+    #[test]
+    fn insert_edge_marks_t_junctions_at_open_chain_ends() {
+        let (mut cage, v) = grid(3, 2);
+        let chain = [cage.find_edge(v[1][1], v[1][2]).unwrap()];
+        let result = insert_edges(&mut cage, &chain, FormEdgeInsertionSide::Single, 1.0, false).unwrap();
+        // The rail points sit inside the rails of the neighbouring faces.
+        let t: usize = cage.faces().map(|f| f.t_junctions().len()).sum();
+        assert_eq!(t, 2);
+        assert_eq!(result.edges.len(), 1);
+    }
+
+    #[test]
+    fn insert_edge_refuses_a_face_beside_two_chain_edges() {
+        let (mut cage, v) = grid(2, 2);
+        let chain = [
+            cage.find_edge(v[0][0], v[0][1]).unwrap(),
+            cage.find_edge(v[0][1], v[1][1]).unwrap(),
+        ];
+        let snapshot = cage.snapshot();
+        assert!(insert_edges(&mut cage, &chain, FormEdgeInsertionSide::Both, 0.5, false).is_err());
+        assert_eq!(cage, snapshot);
+    }
+
+    #[test]
+    fn simple_point_insertion_joins_consecutive_points() {
+        let (mut cage, v) = grid(1, 1);
+        let bottom = cage.find_edge(v[0][0], v[0][1]).unwrap();
+        let top = cage.find_edge(v[1][0], v[1][1]).unwrap();
+        let result = insert_points_simple(
+            &mut cage,
+            &[
+                PointLocation::Edge { edge: bottom, fraction: 0.5 },
+                PointLocation::Edge { edge: top, fraction: 0.5 },
+            ],
+        );
+        assert_eq!(result.vertices.len(), 2);
+        assert_eq!(result.edges.len(), 1);
+        assert_eq!(cage.face_count(), 2);
+    }
+
+    #[test]
+    fn exact_point_insertion_runs_around_the_ring_and_stops_at_parallel_edge() {
+        let (mut cage, v) = grid(1, 3);
+        let first = cage.find_edge(v[0][0], v[0][1]).unwrap();
+        let result = insert_point_exact(&mut cage, first, 0.5, None).unwrap();
+        assert_eq!(result.vertices.len(), 1);
+        // The ring of 4 horizontal edges is cut, 3 faces split.
+        assert_eq!(cage.face_count(), 6);
+        assert_eq!(cage.faces().map(|f| f.t_junctions().len()).sum::<usize>(), 0);
+        let (mut cage, v) = grid(1, 3);
+        let first = cage.find_edge(v[0][0], v[0][1]).unwrap();
+        let parallel = cage.find_edge(v[1][0], v[1][1]).unwrap();
+        insert_point_exact(&mut cage, first, 0.5, Some(parallel)).unwrap();
+        assert_eq!(cage.face_count(), 4);
+        // The cut ends inside the next face: a T-junction there.
+        assert_eq!(cage.faces().map(|f| f.t_junctions().len()).sum::<usize>(), 1);
+        // A parallel edge off the ring is refused before anything is written.
+        let (mut cage, v) = grid(1, 3);
+        let first = cage.find_edge(v[0][0], v[0][1]).unwrap();
+        let off = cage.find_edge(v[0][0], v[1][0]).unwrap();
+        let snapshot = cage.snapshot();
+        assert!(insert_point_exact(&mut cage, first, 0.5, Some(off)).is_err());
+        assert_eq!(cage, snapshot);
+    }
+
+    #[test]
+    fn grid_subdivision_splits_shared_edges_once() {
+        let (mut cage, _) = grid(2, 1);
+        let faces = cage.live_face_indices();
+        let counts = faces.iter().map(|&f| (f, (2, 3))).collect();
+        subdivide(&mut cage, &faces, &SubdividePlan::Grid(counts));
+        assert_eq!(cage.face_count(), 12);
+        assert!(every_edge_has_one_or_two_faces(&cage));
+        assert_eq!(euler(&cage), 1);
+        assert!(cage.faces().all(|f| f.side_count() == 4 && f.t_junctions().is_empty()));
+    }
+
+    #[test]
+    fn subdividing_one_face_leaves_t_junctions_in_its_neighbour() {
+        let (mut cage, v) = grid(2, 1);
+        let face = cage.raw_vertex_faces(v[0][0])[0];
+        subdivide(&mut cage, &[face], &SubdividePlan::PerSide(2));
+        assert_eq!(cage.face_count(), 5);
+        let neighbour_t: usize = cage.faces().map(|f| f.t_junctions().len()).sum();
+        assert_eq!(neighbour_t, 1);
+        assert_eq!(euler(&cage), 1);
+    }
+
+    #[test]
+    fn star_subdivision_builds_corner_regions() {
+        let mut cage = Cage::new();
+        let v: Vec<_> = [(0.0, 0.0), (2.0, 0.0), (1.0, 2.0)]
+            .iter()
+            .map(|&(x, y)| cage.add_vertex(Point3::new(x, y, 0.0)).unwrap())
+            .collect();
+        let f = cage.add_face(&v).unwrap();
+        subdivide(&mut cage, &[f.index()], &SubdividePlan::PerSide(2));
+        // Catmull-Clark style: three quads.
+        assert_eq!(cage.face_count(), 3);
+        assert!(cage.faces().all(|f| f.side_count() == 4));
+        // k = 3 adds the side middles: three 2×2 corner grids.
+        let mut cage = Cage::new();
+        let v: Vec<_> = [(0.0, 0.0), (2.0, 0.0), (1.0, 2.0)]
+            .iter()
+            .map(|&(x, y)| cage.add_vertex(Point3::new(x, y, 0.0)).unwrap())
+            .collect();
+        let f = cage.add_face(&v).unwrap();
+        subdivide(&mut cage, &[f.index()], &SubdividePlan::PerSide(3));
+        assert_eq!(cage.face_count(), 12);
+        assert!(every_edge_has_one_or_two_faces(&cage));
+        assert_eq!(euler(&cage), 1);
+    }
+
+    #[test]
+    fn soft_weights_fall_off_with_distance() {
+        let (cage, v) = grid(4, 1);
+        let weights = soft_weights(&cage, &[v[0][0]], SoftModification::Distance { distance: 2.5 }, 0.0);
+        assert_eq!(weights[&v[0][0]], 1.0);
+        assert!((weights[&v[0][1]] - 0.6).abs() < 1e-12);
+        assert!(!weights.contains_key(&v[0][3]));
+        let rings = soft_weights(&cage, &[v[0][0]], SoftModification::FaceCount { face_count: 1 }, 0.0);
+        assert!((rings[&v[1][1]] - 0.5).abs() < 1e-12);
+        assert!(!rings.contains_key(&v[0][2]));
+        let rect = soft_weights(
+            &cage,
+            &[v[0][0]],
+            SoftModification::RectangularFaceCount { length: 2, width: 1 },
+            0.0,
+        );
+        assert!(rect.contains_key(&v[0][2]));
+        assert!(!rect.contains_key(&v[0][3]));
+    }
+
+    #[derive(Debug)]
+    struct PlaneTarget {
+        z: f64,
+        kind: SnapKind,
+    }
+
+    impl SnapTarget for PlaneTarget {
+        fn kind(&self) -> SnapKind {
+            self.kind
+        }
+        fn closest_point(&self, q: Point3) -> Option<(Point3, Vector3)> {
+            Some((Point3::new(q.x, q.y, self.z), Vector3::Z))
+        }
+        fn face_normal_through(&self, _p: Point3, _q: Point3) -> Option<Vector3> {
+            Some(Vector3::Z)
+        }
+    }
+
+    #[test]
+    fn snapping_prefers_the_strictly_closer_and_earlier_kind() {
+        let brep = PlaneTarget { z: 1.0, kind: SnapKind::BRep };
+        let mesh = PlaneTarget { z: -1.0, kind: SnapKind::Mesh };
+        // An exact tie: the B-Rep candidate comes first and wins.
+        let p = snap(&[&mesh, &brep], Point3::ORIGIN, 0.0);
+        assert_eq!(p, Point3::new(0.0, 0.0, 1.0));
+        // A mesh hit is never displaced by the offset.
+        let close_mesh = PlaneTarget { z: -0.5, kind: SnapKind::Mesh };
+        let p = snap(&[&brep, &close_mesh], Point3::ORIGIN, 0.25);
+        assert_eq!(p, Point3::new(0.0, 0.0, -0.5));
+        // A B-Rep hit is displaced along the face normal.
+        let p = snap(&[&brep], Point3::ORIGIN, 0.25);
+        assert_eq!(p, Point3::new(0.0, 0.0, 1.25));
+    }
+}
