@@ -17,7 +17,7 @@
 //! before it changes anything and runs as one undoable transaction: a failure
 //! part-way restores every body it touched.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use cw_math::tolerance::kernel;
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
@@ -884,93 +884,47 @@ impl<'a> Manager<'a> {
         if input.corners.len() < 3 {
             return Err(TsplineError::validation_message("fewer than three corners"));
         }
-        let vertex_entities: Vec<Entity> = input
-            .corners
-            .iter()
-            .filter_map(|c| match c {
-                FaceCorner::Vertex(id) => Some(Entity::vertex(*id)),
-                FaceCorner::Point(_) => None,
-            })
-            .collect();
-        let index = if vertex_entities.is_empty() {
-            if self.bodies.len() != 1 {
-                return Err(TsplineError::validation_message(
-                    "the corners do not identify a body of the parent",
-                ));
-            }
-            0
-        } else {
-            self.one_body(&vertex_entities)?.0
-        };
-        let mut seen_vertices = HashSet::new();
-        let mut points: Vec<Point3> = Vec::new();
+        // Every corner is resolved first: a vertex of the parent (deleted →
+        // 4, outside → 3) or a finite point.
+        let mut positions: Vec<Point3> = Vec::with_capacity(input.corners.len());
+        let mut corner_bodies: Vec<usize> = Vec::new();
         for corner in &input.corners {
             match corner {
-                FaceCorner::Vertex(id) => {
-                    if !seen_vertices.insert(id.index()) {
-                        return Err(TsplineError::validation_message("a repeated corner vertex"));
+                FaceCorner::Vertex(id) => match self.locate(&Entity::vertex(*id)) {
+                    Located::Body(index) => {
+                        positions.push(self.bodies[index].cage().position_of(id.index()));
+                        if !corner_bodies.contains(&index) {
+                            corner_bodies.push(index);
+                        }
                     }
-                }
+                    Located::Stale => return Err(deleted_element()),
+                    Located::Outside | Located::Null => return Err(outside()),
+                },
                 FaceCorner::Point(p) => {
                     if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
                         return Err(TsplineError::validation_message(
                             "a corner point must be finite",
                         ));
                     }
-                    if points.iter().any(|q| q.distance_to(*p) <= kernel::resabs()) {
-                        return Err(TsplineError::validation_message(
-                            "two corner points coincide",
-                        ));
-                    }
-                    points.push(*p);
+                    positions.push(*p);
                 }
             }
         }
-        // Orientation against the reused edges.
-        let cage = self.bodies[index].cage();
-        let n = input.corners.len();
-        let (mut agree, mut clash) = (0usize, 0usize);
-        for i in 0..n {
-            if let (FaceCorner::Vertex(a), FaceCorner::Vertex(b)) =
-                (&input.corners[i], &input.corners[(i + 1) % n])
-                && let Some(edge) = cage.find_edge(a.index(), b.index())
-            {
-                let e = cage.raw_edge(edge).expect("live");
-                let faces = e.faces();
-                if faces.len() >= 2 {
+        let index = match corner_bodies.as_slice() {
+            [] => {
+                if self.bodies.len() != 1 {
                     return Err(TsplineError::validation_message(
-                        "a side would join an edge that already borders two faces",
+                        "the corners do not identify a body of the parent",
                     ));
                 }
-                if let Some(face) = faces.first() {
-                    if cage.face_walks(face.index(), a.index(), b.index()) {
-                        clash += 1;
-                    } else {
-                        agree += 1;
-                    }
-                }
+                0
             }
-        }
-        if clash > 0 && agree > 0 {
-            return Err(TsplineError::validation_message(
-                "the corners run against the orientation of the faces they join",
-            ));
-        }
-        let mut corners = input.corners.clone();
-        if clash > 0 {
-            corners.reverse();
-        }
+            [index] => *index,
+            _ => return Err(two_bodies()),
+        };
         let transaction = next_transaction();
         let face = self.bodies[index].edit_cage(transaction, |cage| {
-            let mut raw = Vec::with_capacity(corners.len());
-            for corner in &corners {
-                raw.push(match corner {
-                    FaceCorner::Vertex(id) => id.index(),
-                    FaceCorner::Point(p) => cage.push_vertex(*p),
-                });
-            }
-            cage.check_face_loop(&raw)?;
-            Ok(cage.push_face_loop(&raw))
+            ops::add_merged_face(cage, &positions)
         })?;
         let cage = self.bodies[index].cage();
         Ok(Entity::face(cage.face_id(face).expect("new face")))
@@ -2363,7 +2317,8 @@ mod tests {
         let (other, ov) = grid_body(1, 1);
         let before = body.cage().snapshot();
         let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut body]);
-        // Mixed corners on the open top side: the face reuses the top edge.
+        // Mixed corners on the open top side, walking the top edge the way
+        // its face does: the new face keeps its own edge beside it.
         let input = FormAddFaceInput::new(vec![
             FaceCorner::Vertex(v[1][1]),
             FaceCorner::Vertex(v[1][0]),
@@ -2374,7 +2329,7 @@ mod tests {
         let (face, error) = manager.add_face(&input);
         assert!(error.is_none(), "{error:?}");
         assert!(face.is_some());
-        // The reversed corner order is oriented to match.
+        // Nothing is reversed or refused for the winding.
         let body_ref = manager.bodies().next().unwrap();
         assert_eq!(body_ref.cage().face_count(), 2);
         assert!(body_ref.cage().edges().all(|e| e.faces().len() <= 2));
@@ -2400,13 +2355,6 @@ mod tests {
                 FaceCorner::Vertex(v[0][0]),
                 FaceCorner::Point(Point3::new(5.0, 5.0, 0.0)),
                 FaceCorner::Point(Point3::new(5.0, 5.0, 0.0)),
-            ],
-            // The bottom edge v00-v01 already borders one face walked
-            // v00→v01 and the top edge now borders two faces.
-            vec![
-                FaceCorner::Vertex(v[1][0]),
-                FaceCorner::Vertex(v[1][1]),
-                FaceCorner::Point(Point3::new(0.5, 3.0, 0.0)),
             ],
         ] {
             let input = FormAddFaceInput::new(corners).unwrap();
