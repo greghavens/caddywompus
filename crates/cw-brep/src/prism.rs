@@ -75,13 +75,31 @@ fn angle_from(a0: f64, sweep: f64, phi: f64) -> f64 {
     raw.rem_euclid(TAU)
 }
 
+/// `(cos φ, sin φ)`, exact at the multiples of π/2: the same quarter-turn point reached
+/// through different angles (0 and −2π at a circle's seam) must give the same
+/// coordinates, or the half-open crossing rule counts it twice or not at all.
+fn exact_cos_sin(phi: f64) -> (f64, f64) {
+    let quarters = phi / std::f64::consts::FRAC_PI_2;
+    let k = quarters.round();
+    if (quarters - k).abs() <= 1e-12 {
+        match (k as i64).rem_euclid(4) {
+            0 => (1.0, 0.0),
+            1 => (0.0, 1.0),
+            2 => (-1.0, 0.0),
+            _ => (0.0, -1.0),
+        }
+    } else {
+        (phi.cos(), phi.sin())
+    }
+}
+
 impl Curve2 {
     fn at(&self, t: f64) -> P2 {
         match *self {
             Curve2::Line { a, b } => (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)),
             Curve2::Arc { c, r, a0, sweep } => {
-                let phi = a0 + t * sweep;
-                (c.0 + r * phi.cos(), c.1 + r * phi.sin())
+                let (cos, sin) = exact_cos_sin(a0 + t * sweep);
+                (c.0 + r * cos, c.1 + r * sin)
             }
         }
     }
