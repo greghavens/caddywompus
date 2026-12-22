@@ -13,7 +13,7 @@ use cw_sab::{Header, Token, Writer};
 pub const FOLDER: &str = "FusionAssetName[Active]";
 pub const ASSET_ID: &str = "e96ae757-a8f2-4ffe-a6d7-221e9b3491dc";
 pub const BODY: &str = "BREP.abe83f41-701b-4fd5-ae01-0e7ac62a11e2.smb";
-pub const BUILD_STAMP: u32 = 0x0800_2A36;
+pub const BUILD_STAMP: u32 = 0x0800_FACE;
 
 /// The base entity type, a core (`CommonData`) type and an application (`Fusion`) type below it.
 pub const BASE_TYPE: &str = "98542EB9-A4F2-4137-A808-DBB5B3CD6159";
@@ -32,14 +32,14 @@ pub fn wide(name: &str) -> Vec<u8> {
 
 /// A valid binary body part, with or without the history flag.
 pub fn body_part(history: bool) -> Vec<u8> {
-    let header = Header::fusion("ASM 227.3.1.65535 NT", "", 1, history);
+    let header = Header::fusion("ASM 227.0.0.0 SYNTH", "", 1, history);
     let mut w = Writer::for_header(&header).unwrap();
     w.record(
         [&b"asmheader"[..]],
         [
             Token::Pointer(-1),
             Token::Int(-1),
-            Token::Str("227.3.1.65535".into()),
+            Token::Str("227.0.0.0".into()),
         ],
     )
     .unwrap();

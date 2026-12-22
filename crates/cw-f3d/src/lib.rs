@@ -35,7 +35,7 @@
 //! doc.set_manifest(Manifest::new_design(
 //!     "7c06fbf2-a12d-407f-a4f0-9ffff1d7e657".into(),
 //!     "c9e099db-bbb8-47b0-86c9-c9282211d1a7".into(),
-//!     0x0800_2A36,
+//!     0x0800_FACE,
 //!     ModuleVersions::default(),
 //!     "e96ae757-a8f2-4ffe-a6d7-221e9b3491dc".into(),
 //!     vec!["FusionAssetName".into()],
@@ -68,7 +68,7 @@
 //!     body: Cow::Borrowed(&[0]),
 //!     section: None,
 //! }];
-//! let design = Design::build(MetaHeader::design(0x0800_2A36), types, &records, 1).unwrap();
+//! let design = Design::build(MetaHeader::design(0x0800_FACE), types, &records, 1).unwrap();
 //! doc.set_design(folder, "Design1", design);
 //! assert!(doc.check().is_empty());
 //! let bytes = doc.save(&SaveOptions::default()).unwrap();

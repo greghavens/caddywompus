@@ -807,7 +807,7 @@ mod tests {
 
     fn sample() -> MetaStream {
         MetaStream {
-            header: MetaHeader::design(0x0800_2A36),
+            header: MetaHeader::design(0x0800_FACE),
             types: vec![
                 TypeEntry {
                     id: "B".into(),
@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(bytes.len(), m.encoded_len());
         assert_eq!(MetaStream::parse(&bytes).unwrap(), m);
         // Build stamp at 0x5A, constant 4 at 0x5E, type count at 0x78.
-        assert_eq!(&bytes[0x5A..0x5E], &0x0800_2A36u32.to_le_bytes());
+        assert_eq!(&bytes[0x5A..0x5E], &0x0800_FACEu32.to_le_bytes());
         assert_eq!(&bytes[0x5E..0x62], &4u32.to_le_bytes());
         assert_eq!(&bytes[0x78..0x7C], &3u32.to_le_bytes());
         assert!(MetaStream::parse(&bytes[..bytes.len() - 1]).is_err());

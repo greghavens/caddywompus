@@ -85,12 +85,12 @@ fn synthetic() -> Vec<u8> {
             section,
         });
     }
-    let design = Design::build(MetaHeader::design(0x0800_2A36), types, &records, 60_000).unwrap();
+    let design = Design::build(MetaHeader::design(0x0800_FACE), types, &records, 60_000).unwrap();
     let mut doc = F3dDocument::new();
     doc.set_manifest(Manifest::new_design(
         "7c06fbf2-a12d-407f-a4f0-9ffff1d7e657".into(),
         "c9e099db-bbb8-47b0-86c9-c9282211d1a7".into(),
-        0x0800_2A36,
+        0x0800_FACE,
         ModuleVersions::default(),
         "e96ae757-a8f2-4ffe-a6d7-221e9b3491dc".into(),
         vec!["FusionAssetName".into()],
@@ -131,14 +131,14 @@ fn synthetic() -> Vec<u8> {
 
 /// A binary body part of about 200 kB.
 fn body_part() -> Vec<u8> {
-    let header = Header::fusion("ASM 227.3.1.65535 NT", "", 1, false);
+    let header = Header::fusion("ASM 227.0.0.0 SYNTH", "", 1, false);
     let mut w = Writer::for_header(&header).unwrap();
     w.record(
         [&b"asmheader"[..]],
         [
             Token::Pointer(-1),
             Token::Int(-1),
-            Token::Str("227.3.1.65535".into()),
+            Token::Str("227.0.0.0".into()),
         ],
     )
     .unwrap();

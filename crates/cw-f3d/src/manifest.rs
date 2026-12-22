@@ -633,7 +633,7 @@ mod tests {
         let mut m = Manifest::new_design(
             "7c06fbf2-a12d-407f-a4f0-9ffff1d7e657".into(),
             "c9e099db-bbb8-47b0-86c9-c9282211d1a7".into(),
-            0x0800_2A36,
+            0x0800_FACE,
             modules,
             "e96ae757-a8f2-4ffe-a6d7-221e9b3491dc".into(),
             vec!["FusionAssetName".into()],
@@ -661,7 +661,7 @@ mod tests {
         assert_eq!(&bytes[..11], b"\x07\0\0\x003-2-0-0");
         assert_eq!(&bytes[0x0B..0x0F], &13u32.to_le_bytes());
         assert_eq!(&bytes[0x70..0x74], &36u32.to_le_bytes());
-        assert_eq!(&bytes[0x108..0x10C], &0x0800_2A36u32.to_le_bytes());
+        assert_eq!(&bytes[0x108..0x10C], &0x0800_FACEu32.to_le_bytes());
         assert_eq!(&bytes[0x10C..0x110], &14u32.to_le_bytes());
     }
 
@@ -714,13 +714,13 @@ mod tests {
     fn manifest_2707_round_trips() {
         let mut m = sample_manifest();
         m.format_constant = FORMAT_CONSTANT_2707;
-        m.format_words = Some([38, 0x2A4C_0040]);
+        m.format_words = Some([1, 2]);
         m.trailing_name = Some("NA_EXPORT".into());
         let bytes = m.to_vec().unwrap();
         // The two words follow the format constant at 0x10C.
         assert_eq!(&bytes[0x10C..0x110], &FORMAT_CONSTANT_2707.to_le_bytes());
-        assert_eq!(&bytes[0x110..0x114], &38u32.to_le_bytes());
-        assert_eq!(&bytes[0x114..0x118], &0x2A4C_0040u32.to_le_bytes());
+        assert_eq!(&bytes[0x110..0x114], &1u32.to_le_bytes());
+        assert_eq!(&bytes[0x114..0x118], &2u32.to_le_bytes());
         // The trailing name ends the file even though the file-name flag is 1.
         let mut want = Vec::new();
         want.extend_from_slice(&9u32.to_le_bytes());
