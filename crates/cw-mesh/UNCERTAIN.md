@@ -193,37 +193,61 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
     range check at set time on any mesh-feature `ValueInput`. Open: whether
     `add` rejects or clamps out-of-range values (the execute helpers are
     disassembly-only). The crate's `add` accepts any finite value and stores it
-    unchanged. Compare: sweep the boundaries under Wine. Isolated in the
+    unchanged. Decompiled NaFusion10: the `Mesh*ActionRequestContext` layer
+    is a pure data holder — trivial `ParameterValue<T>` getters, cached
+    `editFeature` returning the design-capture `IDc*Feature*`, constructors
+    that store parameters with no range checks — so the clamp/reject decision
+    is command/kernel behavior and stays a Wine-differential parity target.
+    Compare: sweep the boundaries under Wine. Isolated in the
     feature inputs' `set_*` methods and `from_input`; test
     `value_inputs_accept_out_of_range_values`.
 15. **Convert's unset `numberOfFaces`** (register 33). Settled: `numberOfFaces`
     is unset on a fresh input (the getter returns null without an error). Open:
     the value `add` uses when it is unset. The crate creates the `ModelParameter`
     only when the input carried a value; the feature getter returns `None`
-    otherwise. Compare: create the feature without setting it, read the
+    otherwise. Decompiled NaFusion10: `Ns::MeshConvertActionRequestContext`
+    holds `numberOfFaces` as an optional `Ns::Parameters::ParameterValue<int>`
+    behind trivial getters, so unset means "no value carried" and the kernel's
+    use of an unset value is Wine-differential parity. Compare: create the
+    feature without setting it, read the
     ModelParameter. Isolated in `MeshConvertFeature`; test
     `convert_number_of_faces_stays_unset`.
 16. **Convert `add` in BaseFeature mode** (register 34). Open: what
     `MeshConvertFeatures.add` returns when `meshConvertOperationType` is
     `BaseFeatureMeshConvertOperationType` (the result would go into a base
     feature instead of a parametric convert feature). The crate returns the
-    parametric feature regardless of the operation type. Compare: differential
+    parametric feature regardless of the operation type. Decompiled
+    NaFusion10: the operation type rides into
+    `Ns::MeshConvertActionRequestContext` as a plain int field with no mode
+    branching in the context, so the base-feature routing is command/kernel
+    behavior — Wine-differential parity target. Compare: differential
     test under Wine. Isolated in `MeshConvertFeatures::add`; test
     `convert_base_feature_mode_returns_parametric`.
 17. **`boundaryTolerance` unit** (register 35). Open: the unit of
     `boundaryTolerance` (cm or relative). The crate stores the raw value in the
-    `ModelParameter` either way. Compare: check the ModelParameter's unit under
+    `ModelParameter` either way. Decompiled NaFusion10:
+    `Ns::MeshGenerateFaceGroupsActionRequestContext::getBoundaryTolerance` is
+    a trivial `ParameterValue<double>` field accessor storing the raw double,
+    so the unit convention is a kernel/consumer question — Wine-differential
+    parity target. Compare: check the ModelParameter's unit under
     Wine. Isolated in `MeshGenerateFaceGroupsFeature`; test
     `boundary_tolerance_stored_raw`.
 18. **Plane Cut trim side when `isFlip=false`** (register 36). Open: which side
     Plane Cut trims when `isFlip` is false. The crate stores the flag and the
-    cut plane and reproduces no geometry. Compare: differential test under
+    cut plane and reproduces no geometry. Decompiled NaFusion10:
+    `Ns::MeshPlaneCutActionRequestContext` stores the flip flag and cut-plane
+    path as fields and reproduces no geometry, so the trimmed side is kernel
+    behavior — Wine-differential parity target. Compare: differential test under
     Wine. Isolated in `MeshPlaneCutFeature`; test
     `plane_cut_is_flip_round_trips`.
 19. **Reduce's unset `proportion` and `facecount`** (register 37). Settled: both
     are unset on a fresh input (the getters fail, code 2); the header defaults
     are not even documented. Open: the values `add` uses when they are unset.
-    The crate leaves the feature parameters unset (`None`). Compare: create the
+    The crate leaves the feature parameters unset (`None`). Decompiled
+    NaFusion10: `Ns::MeshReduceActionRequestContext` holds them as optional
+    `ParameterValue<double>` fields behind trivial getters, so unset means "no
+    value carried" and the kernel's use of unset values is Wine-differential
+    parity. Compare: create the
     feature without setting them, read the ModelParameters. Isolated in
     `MeshReduceFeature`; test `reduce_unset_parameters_fail_and_stay_unset`.
 20. **Remove in direct modeling** (register 38). Settled: `createInput` has no
@@ -231,26 +255,42 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
     (§8.11). Open: whether the helper fails in direct mode, and the order of
     the returned features. The crate models the direct-mode helper as producing
     **no features** (an empty array), and in parametric mode one feature per
-    input body in input order [I]. Compare: differential test under Wine.
+    input body in input order [I]. Decompiled NaFusion10:
+    `Ns::MeshRemoveActionRequestContext::editFeature` only returns the cached
+    design-capture pointer, so the direct-mode failure and feature ordering live
+    in the command/kernel — Wine-differential parity target. Compare:
+    differential test under Wine.
     Isolated in `MeshRemoveFeatures::add`; test
     `remove_direct_mode_is_empty_array`.
 21. **Shell thickness direction and sign** (register 39). Open: whether the
     shell grows inward or outward, and whether negative values are accepted.
     The header default 0.2 has no unit given (cm assumed from the internal-unit
     rule [I]). The crate stores the value as given — negative accepted, no
-    range check. Compare: differential test under Wine. Isolated in
+    range check. Decompiled NaFusion10:
+    `Ns::MeshShellActionRequestContext::getThickness` is a trivial
+    `ParameterValue<double>` field accessor with no sign or range logic, so
+    direction/sign interpretation is kernel behavior — Wine-differential parity
+    target. Compare: differential test under Wine. Isolated in
     `MeshShellFeature`; test `shell_thickness_stored_as_given`.
 22. **Tessellate's unset Custom `ValueInput`s** (register 40). Settled:
     `createQuads` defaults to false, refinement to Medium, and the four Custom
     `ValueInput`s (`surfaceDeviation`, `normalDeviation`, `maximumEdgeLength`,
     `aspectRatio`) are unset on the input. Open: the values `add` uses when
     they are unset. The crate leaves the feature parameters unset (`None`).
-    Compare: create a Custom feature without setting them, read the
+    Decompiled NaFusion10: `Ns::TessellateActionRequestContext` (no `Mesh`
+    prefix) holds the four Custom inputs as optional `ParameterValue<double>`
+    fields behind trivial getters, so unset means "no value carried" and the
+    kernel's use of unset values is Wine-differential parity. Compare: create a
+    Custom feature without setting them, read the
     ModelParameters. Isolated in `TessellateFeature`; test
     `tessellate_custom_inputs_stay_unset`.
 23. **Tessellate preset numerics** (register 41). Open: the numeric values
     behind the High/Medium/Low tessellate presets. The crate stores only the
-    refinement type; no preset deviation values exist. Compare: read the
+    refinement type; no preset deviation values exist. Decompiled NaFusion10:
+    `Ns::TessellateActionRequestContext` stores only the refinement type plus
+    the four optional deviations the caller supplies — the preset names map to
+    deviation values in the command/UI layer, not in this context — so the
+    preset numerics are a Wine-differential parity target. Compare: read the
     feature parameters after creation under Wine. Isolated in
     `TessellateFeature`; test `tessellate_presets_have_no_numeric_values`.
 24. **The six Repair rebuild styles** (register 03). Settled: all six
@@ -258,6 +298,10 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
     feature setters (validator settled [N] in `FusionXLayer10`). Open:
     does each of the six behave distinctly, given that the Rebuild comment
     mentions four styles? The crate accepts all six and reads each back.
+    Decompiled NaFusion10: `Ns::MeshRepairActionRequestContext` stores the
+    rebuild value as a field behind trivial getters, so acceptance is settled
+    but the six-way behavioral distinctness is kernel behavior —
+    Wine-differential parity target.
     Compare: run Rebuild with all 6 values under Wine. Isolated in
     `MeshRepairFeatureInput::set_rebuild_type`; test
     `repair_rebuild_types_all_accepted`.
