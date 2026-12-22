@@ -118,14 +118,18 @@ fn decode_object(whole: &Json, o: &Map<String, Json>, side: BlockSide, op: &str)
             BlockSide::Get => {
                 let only_bounds = o.keys().all(|k| k == "min" || k == "max");
                 if only_bounds
-                    && let (Ok(min), Ok(max)) =
-                        (decode_get_bound(o.get("min")), decode_get_bound(o.get("max")))
+                    && let (Ok(min), Ok(max)) = (
+                        decode_get_bound(o.get("min")),
+                        decode_get_bound(o.get("max")),
+                    )
                 {
                     return RuleValue::GetRange(GetRangeValue::from_bounds(min, max));
                 }
             }
             BlockSide::Set => {
-                let only_keys = o.keys().all(|k| k == "min" || k == "max" || k == "increment");
+                let only_keys = o
+                    .keys()
+                    .all(|k| k == "min" || k == "max" || k == "increment");
                 let num = |k: &str| -> Result<Option<f64>, ()> {
                     match o.get(k) {
                         None => Ok(None),
@@ -318,7 +322,10 @@ pub fn encode_statement(s: &Statement) -> Json {
         Statement::Set(b) => encode_column_block(b, "set"),
         Statement::If(b) => {
             let mut m = Map::new();
-            m.insert("condition".into(), encode_condition_opt(b.condition.as_ref()));
+            m.insert(
+                "condition".into(),
+                encode_condition_opt(b.condition.as_ref()),
+            );
             m.insert("then".into(), encode_statements(&b.then_blocks));
             if !b.else_if_branches.is_empty() {
                 m.insert(
@@ -457,17 +464,33 @@ mod tests {
     #[test]
     fn values_decode_by_shape() {
         let d = |v: Json, side, op| decode_value(&v, side, op);
-        assert_eq!(d(json!("a"), BlockSide::Set, "EQUALS"), RuleValue::String("a".into()));
-        assert_eq!(d(json!(2.5), BlockSide::Set, "EQUALS"), RuleValue::Number(2.5));
-        assert_eq!(d(json!(true), BlockSide::Get, "EQUALS"), RuleValue::Boolean(true));
-        assert_eq!(d(json!([]), BlockSide::Get, "EQUALS"), RuleValue::StringList(vec![]));
+        assert_eq!(
+            d(json!("a"), BlockSide::Set, "EQUALS"),
+            RuleValue::String("a".into())
+        );
+        assert_eq!(
+            d(json!(2.5), BlockSide::Set, "EQUALS"),
+            RuleValue::Number(2.5)
+        );
+        assert_eq!(
+            d(json!(true), BlockSide::Get, "EQUALS"),
+            RuleValue::Boolean(true)
+        );
+        assert_eq!(
+            d(json!([]), BlockSide::Get, "EQUALS"),
+            RuleValue::StringList(vec![])
+        );
         assert_eq!(
             d(json!(["a", "b"]), BlockSide::Get, "EQUALS"),
             RuleValue::StringList(vec!["a".into(), "b".into()])
         );
         // A missing `selected` key means selected; an entry without a number is skipped.
         assert_eq!(
-            d(json!([1, {"value": 2}, {"value": 3, "selected": false}, {"selected": true}]), BlockSide::Get, "ANY_OF"),
+            d(
+                json!([1, {"value": 2}, {"value": 3, "selected": false}, {"selected": true}]),
+                BlockSide::Get,
+                "ANY_OF"
+            ),
             RuleValue::NumberSelection(vec![
                 NumberSelectionEntry::create(1.0, true),
                 NumberSelectionEntry::create(2.0, true),
@@ -479,20 +502,35 @@ mod tests {
             RuleValue::Expression("2".into())
         );
         // Mixed arrays and other objects stay unknown.
-        assert!(matches!(d(json!(["a", {"p": 1}]), BlockSide::Set, "EQUALS"), RuleValue::Unknown(_)));
-        assert!(matches!(d(json!({}), BlockSide::Set, "EQUALS"), RuleValue::Unknown(_)));
+        assert!(matches!(
+            d(json!(["a", {"p": 1}]), BlockSide::Set, "EQUALS"),
+            RuleValue::Unknown(_)
+        ));
+        assert!(matches!(
+            d(json!({}), BlockSide::Set, "EQUALS"),
+            RuleValue::Unknown(_)
+        ));
     }
 
     #[test]
     fn ranges_decode_only_for_their_side_and_shape() {
-        let g = decode_value(&json!({"min": 1, "max": {"expression": "d1"}}), BlockSide::Get, "RANGE");
+        let g = decode_value(
+            &json!({"min": 1, "max": {"expression": "d1"}}),
+            BlockSide::Get,
+            "RANGE",
+        );
         let RuleValue::GetRange(r) = &g else {
             panic!("get range expected")
         };
         assert!(r.has_min() && r.has_max());
         assert_eq!(r.max_expression(), "d1");
         // Both bounds are always written for a get range.
-        assert_eq!(encode_value(&RuleValue::GetRange(GetRangeValue::create(true, 1.0, false, 0.0))), json!({"min": 1.0, "max": null}));
+        assert_eq!(
+            encode_value(&RuleValue::GetRange(GetRangeValue::create(
+                true, 1.0, false, 0.0
+            ))),
+            json!({"min": 1.0, "max": null})
+        );
         assert!(matches!(
             decode_value(&json!({"min": 1, "increment": 1}), BlockSide::Get, "RANGE"),
             RuleValue::Unknown(_)
@@ -501,10 +539,18 @@ mod tests {
             decode_value(&json!({"min": {"expression": ""}}), BlockSide::Get, "RANGE"),
             RuleValue::Unknown(_)
         ));
-        let s = decode_value(&json!({"max": 4, "increment": 0.5}), BlockSide::Set, "RANGE");
+        let s = decode_value(
+            &json!({"max": 4, "increment": 0.5}),
+            BlockSide::Set,
+            "RANGE",
+        );
         assert_eq!(encode_value(&s), json!({"max": 4.0, "increment": 0.5}));
         assert!(matches!(
-            decode_value(&json!({"min": {"expression": "d1"}}), BlockSide::Set, "RANGE"),
+            decode_value(
+                &json!({"min": {"expression": "d1"}}),
+                BlockSide::Set,
+                "RANGE"
+            ),
             RuleValue::Unknown(_)
         ));
         // Outside RANGE an object of bounds is unknown.
@@ -539,7 +585,10 @@ mod tests {
         let r = Rule::create();
         let j: Json = serde_json::from_str(&r.to_json()).unwrap();
         assert!(j.get("id").is_none());
-        assert_eq!(j, json!({"name": "", "comment": "", "active": true, "body": []}));
+        assert_eq!(
+            j,
+            json!({"name": "", "comment": "", "active": true, "body": []})
+        );
         assert!(Rule::from_json("[1]").is_none());
         assert!(Rule::from_json("not json").is_none());
     }
