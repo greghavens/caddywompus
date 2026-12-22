@@ -966,6 +966,13 @@ impl CompatibilityPreferences {
         false
     }
 
+    /// The stored Log HTTP Request and Response Bodies option (what the Preferences page
+    /// shows).
+    #[must_use]
+    pub const fn stored_log_http_bodies(&self) -> bool {
+        self.log_http_bodies
+    }
+
     /// `isLogHTTPRequestAndResponseBodies` setter: stores the option.
     pub fn set_is_log_http_request_and_response_bodies(&mut self, on: bool) -> bool {
         self.log_http_bodies = on;
