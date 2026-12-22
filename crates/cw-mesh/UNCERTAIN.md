@@ -6,7 +6,8 @@ references are to the §12 UNCERTAIN register of that feature map; items 25
 and 26 are new and are proposed as register rows 89 and 90. Pin state:
 eleven pins are active regressions (items 2–6, 8–13); thirteen Y pins stand
 ignored pending Wine-differential confirmation (items 1, 7, 14–24); two N
-pins stand ignored (items 25–26). Each ignored item has its test in
+pins stand ignored (items 25–26). Items 27–28 record current choices that
+active unit regressions cover. Each ignored item has its test in
 `tests/uncertain.rs` marked `#[ignore = "needs differential confirmation"]`,
 stating what to compare against Fusion.
 
@@ -318,6 +319,32 @@ stating what to compare against Fusion.
     read the design's parameter table after feature creation under Wine.
     Isolated in `ModelParameter` / the features' `from_input`; test
     `model_parameter_names_assumed_outside_reduce`.
+27. **Reverse Normal result details** — **current choices, active
+    regressions**. Settled: the operation reverses the selected faces (the
+    whole body, or the triangles whose face-group temp id is selected) and
+    is applied in both design modes before `add` returns. Current choices
+    where Fusion's exact output is unrecorded: a reversed face keeps its first
+    node and lists the others backwards (`[a, b, c]` becomes `[a, c, b]`);
+    quads and n-gons carry no face-group id, so a face-group selection
+    reverses triangles only; the feature's `mesh` returns the selection with
+    its body already reversed; a direct-mode add, which returns null, leaves
+    the reversed selection in `MeshReverseNormalFeatures::direct_results`.
+    Compare: `triangleNodeIndices` and the normals of a reversed body under
+    Wine. Tests: `reverse_normal_reverses_the_whole_body`,
+    `reverse_normal_reverses_only_the_selected_face_groups`.
+28. **Derived node normals and the display mesh** — **current choices,
+    active regressions**. Settled: one normal per node (item 8), computed
+    by the mesh layer rather than taken from the file or from
+    `addByTriangleMeshData`'s normal arguments. Current choice for the
+    computation: each face adds its area-weighted normal (the Newell vector
+    of its corners) to each of its nodes, and the sum is normalised; a node
+    no face uses reads the zero vector. The display mesh is derived from the
+    polygon mesh: the same nodes in the same order with those normals, the
+    triangles as stored, each quad or n-gon split into a fan around its
+    first node. Compare: normals and display indices of an imported body
+    with quads and creases under Wine. Tests:
+    `polygon_mesh_normals_are_per_node`,
+    `triangle_mesh_data_keeps_original_node_order`.
 
 ## Resolved rows cited in code (no pin)
 
@@ -325,5 +352,6 @@ Register rows resolved since the last recount are cited in code comments for
 traceability only: 23 (`addByTriangleMeshData` works in both modes with no
 edit bracket), 42 (`setQuality` changes only `surfaceTolerance`), 43 (quality
 levels 8..=15 accepted, others code 3), 45 (`bestMesh` returns the last list
-entry), 79 (the strict per-property marker check of §8.1 item 6, encoded in
-`check_feature_edit` and the gated getters of features.rs).
+entry), 79 (§8.1 item 6: only the setters run the marker check, encoded in
+`check_feature_edit`; every getter, the selection properties included, reads
+back from any marker position).
