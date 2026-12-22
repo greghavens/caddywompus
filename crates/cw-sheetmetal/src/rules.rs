@@ -1927,7 +1927,7 @@ mod tests {
     }
 
     #[test]
-    fn fail_safe_rule_equals_adsk_rule1() {
+    fn fail_safe_rule_is_the_first_built_in_rule() {
         let fail_safe = SheetMetalRule::fail_safe();
         assert_eq!(fail_safe.name(), "Mild steel, mm");
         assert_eq!(fail_safe.units(), "mm");
