@@ -1040,6 +1040,9 @@ fn schematic_rows(s: &Schematic, class: &str) -> Vec<Row> {
             .iter()
             .map(|inst| {
                 let part = s.part(inst.part());
+                let cell = s
+                    .instance_cell(inst.id())
+                    .unwrap_or_else(|| ("?".to_owned(), "?".to_owned()));
                 row([
                     ("object_id", id(inst.id().value())),
                     ("part_object_id", id(inst.part().value())),
@@ -1055,11 +1058,8 @@ fn schematic_rows(s: &Schematic, class: &str) -> Vec<Row> {
                     ("angle", Cell::Num(inst.angle())),
                     ("mirror", Cell::Bool(inst.mirror())),
                     ("smashed", Cell::Bool(inst.smashed())),
-                    (
-                        "column",
-                        text(inst.column().unwrap_or_else(|| "?".to_owned())),
-                    ),
-                    ("row", text(inst.row().unwrap_or_else(|| "?".to_owned()))),
+                    ("column", text(cell.0.clone())),
+                    ("row", text(cell.1.clone())),
                 ])
             })
             .collect(),
@@ -1097,16 +1097,28 @@ fn schematic_rows(s: &Schematic, class: &str) -> Vec<Row> {
             .nets()
             .iter()
             .map(|net| {
-                let sheet = s
-                    .net_segments(net.id())
-                    .first()
-                    .map_or(0, |seg| seg.sheet().value());
+                let sheet_id = s.net_segments(net.id()).first().map(|seg| seg.sheet());
+                let sheet = sheet_id.map_or(0, cw_electronics::ids::SheetId::value);
                 row([
                     ("object_id", id(net.id().value())),
                     ("sheet_object_id", id(sheet)),
                     ("name", text(net.name())),
-                    ("column", text(s.net_column_range(net.id()))),
-                    ("row", text(s.net_column_range(net.id()))),
+                    (
+                        "column",
+                        text(
+                            sheet_id
+                                .map(|sh| s.net_column_range(net.id(), sh))
+                                .unwrap_or_default(),
+                        ),
+                    ),
+                    (
+                        "row",
+                        text(
+                            sheet_id
+                                .map(|sh| s.net_row_range(net.id(), sh))
+                                .unwrap_or_default(),
+                        ),
+                    ),
                     ("net_class_number", usize_cell(net.net_class())),
                 ])
             })
