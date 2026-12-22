@@ -9,6 +9,7 @@
 //! conventions every language binding shares.
 
 pub mod globals;
+pub mod api;
 pub mod binding;
 pub mod context;
 pub mod discovery;
