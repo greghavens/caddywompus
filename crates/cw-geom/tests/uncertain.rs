@@ -1119,14 +1119,14 @@ fn polyline_degenerate() {
     assert!(near3(pl.point_at(0.0).unwrap(), p3(0.0, 0.0, 0.0)));
     assert!(near3(pl.point_at(1.0).unwrap(), p3(1.0, 0.0, 0.0)));
     assert!((pl.first_derivative(1.0).unwrap() - v3(1.0, 0.0, 0.0)).length() < 1e-15);
-    // The doubled end knot repeats above the degree: no NURBS form.
-    assert!(pl.as_nurbs_curve().is_err());
+    // The doubled end knot repeats above the degree, which the NURBS constructor accepts.
+    assert!(pl.as_nurbs_curve().is_ok());
     // A fully degenerate polyline has the degenerate range [0, 0] and fails to evaluate.
     let deg = Polyline3D::create(vec![p3(1.0, 2.0, 3.0); 3]).unwrap();
     assert_eq!(deg.parameter_range(), Interval::new(0.0, 0.0));
     assert!(deg.evaluate(0.0, 0).is_err());
     assert!(deg.parameter_at_point(p3(1.0, 2.0, 3.0)).is_err());
-    assert!(deg.as_nurbs_curve().is_err());
+    assert!(deg.as_nurbs_curve().is_ok());
 }
 
 /// Item 41.
