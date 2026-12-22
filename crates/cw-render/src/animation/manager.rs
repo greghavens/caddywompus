@@ -859,149 +859,127 @@ impl AnimationManager {
         Ok(true)
     }
 
-    /// `AnimationActor.restoreHome()` for a component actor, in the active storyboard with
-    /// `L` its end.
+    /// `AnimationActor.restoreHome()` for a component actor, in the active storyboard.
     ///
-    /// Every visited occurrence that has transform actions gets one restore action that
-    /// undoes its accumulated animation transform at `L` (a move when no rotation is left
-    /// to undo, else a rotation carrying the whole inverse). A leaf occurrence's restore
-    /// action spans `[L, L+1]`. For an occurrence with children the windows are laid out
-    /// first: the occurrence `[L, L+1]`, its immediate children with transform actions
-    /// `[L+1, L+2]`, then one second per visited child in depth-first order for each
-    /// grandchild group, and finally every restore action is retimed to one shared window
-    /// `[S, E]`: `S` is the latest end, before `L`, of a transform action of a visited
-    /// occurrence (0 when none), `E` is `L`, raised to `S + 1` when not after `S`
-    /// (`UNCERTAIN.md` U-ANI-17 for the leaf case, the value `E` starts from and the action
-    /// kinds the `S` lookup considers).
+    /// Each visited occurrence is put back at its design position. The restore actions are
+    /// recorded by the Animation workspace user interface, so without a [`PlaybackHost`] no
+    /// action is created. With one, each visited occurrence gets one restore action at once
+    /// ([`Self::record_restore`]). A leaf visits only itself. An occurrence with children
+    /// visits itself (window start `L0`, the end when the call starts), then its immediate
+    /// children with move or rotation actions (`L0 + 1`), then each child's own children
+    /// with such actions as one batch per visited child, the counter shared across
+    /// siblings and raised before every batch. Before each occurrence is recorded, `S`
+    /// (from 0) is raised to the end of that occurrence's action found by walking back from
+    /// its latest action starting at or before the current end to the first one ending at
+    /// or before it. Finally `E = max(playhead, L0)` (`S + 1` when not after `S`), and for
+    /// each visited occurrence in path order, separately for its moves and its rotations,
+    /// the earliest action of the trailing run that ends after the occurrence's window
+    /// start is retimed to `[S, E]`: only restore actions recorded past `L0` qualify, so
+    /// nothing moves unless the playhead is past the end.
     ///
-    /// Returns the actor's action with the latest start (the last of equal starts), `None`
-    /// when the actor has no action.
+    /// An occurrence that does not resolve, or that is not an actor of the storyboard (it has
+    /// no action), changes nothing and raises no error. Returns the
+    /// actor's action with the latest start (the first of equal starts), `None` when the
+    /// actor has no action.
     ///
     /// # Errors
-    /// Code 3 when the occurrence does not resolve; code 2 when an accumulated transform
-    /// cannot be inverted.
+    /// Code 4 when the active storyboard was deleted and released.
     pub fn restore_home(
         &mut self,
         view: &dyn AssemblyView,
         path: &OccurrencePath,
     ) -> ApiResult<Option<ActionId>> {
-        if !view.resolves(path) {
-            return Err(ApiError::bad_call(
-                "the component is not part of the assembly",
-            ));
-        }
         let id = self.active_storyboard().id().to_owned();
-        let sb = self.active_storyboard();
-        let l = sb.end();
-        let has_transforms = |p: &OccurrencePath| {
-            sb.actor_actions(&ActorKey::Component(p.clone()), AnimationActionType::None)
-                .iter()
-                .any(|a| a.is_transform())
-        };
-        // The visited occurrences with their provisional windows.
-        let mut pushed: Vec<(OccurrencePath, f64, f64)> = Vec::new();
-        let children = view.children(path);
-        let leaf = children.is_empty();
-        if leaf {
-            pushed.push((path.clone(), l, l + 1.0));
-        } else {
-            pushed.push((path.clone(), l, l + 1.0));
-            for c in &children {
-                if has_transforms(c) {
-                    pushed.push((c.clone(), l + 1.0, l + 2.0));
-                }
-            }
-            let (mut start, mut end) = (l + 1.0, l + 2.0);
-            fn update_kids(
-                view: &dyn AssemblyView,
-                list: &[OccurrencePath],
-                has_transforms: &dyn Fn(&OccurrencePath) -> bool,
-                start: &mut f64,
-                end: &mut f64,
-                pushed: &mut Vec<(OccurrencePath, f64, f64)>,
-            ) {
-                *start = *end;
-                *end += 1.0;
-                for k in list {
-                    if has_transforms(k) {
-                        pushed.push((k.clone(), *start, *end));
+        let is_actor = self
+            .active_storyboard()
+            .actor_order
+            .contains(&ActorKey::Component(path.clone()));
+        if is_actor && view.resolves(path) && self.has_ui() {
+            let has_transforms = |m: &Self, p: &OccurrencePath| {
+                m.active_storyboard()
+                    .actor_actions(&ActorKey::Component(p.clone()), AnimationActionType::None)
+                    .iter()
+                    .any(|a| a.is_transform())
+            };
+            let children = view.children(path);
+            if children.is_empty() {
+                self.record_restore(&id, view, path)?;
+            } else {
+                let l0 = self.storyboard(&id)?.end();
+                let mut s = 0.0_f64;
+                let mut windows: Vec<(OccurrencePath, f64)> = Vec::new();
+                let mut visit = |m: &mut Self, p: &OccurrencePath, n: f64| -> ApiResult<()> {
+                    let sb = m.storyboard(&id)?;
+                    let end = sb.end();
+                    let own = sb
+                        .actor_actions(&ActorKey::Component(p.clone()), AnimationActionType::None);
+                    if let Some(a) = own
+                        .iter()
+                        .filter(|a| a.start <= end)
+                        .rev()
+                        .find(|a| a.end <= end)
+                    {
+                        s = s.max(a.end);
+                    }
+                    windows.push((p.clone(), n));
+                    m.record_restore(&id, view, p)
+                };
+                visit(self, path, l0)?;
+                for c in &children {
+                    if has_transforms(self, c) {
+                        visit(self, c, l0 + 1.0)?;
                     }
                 }
-                for k in list {
-                    update_kids(view, &view.children(k), has_transforms, start, end, pushed);
+                let mut counter = l0 + 1.0;
+                // Depth first: each visited child's children form one batch.
+                fn batches(
+                    view: &dyn AssemblyView,
+                    list: &[OccurrencePath],
+                    out: &mut Vec<Vec<OccurrencePath>>,
+                ) {
+                    for k in list {
+                        let kids = view.children(k);
+                        out.push(kids.clone());
+                        batches(view, &kids, out);
+                    }
+                }
+                let mut all = Vec::new();
+                batches(view, &children, &mut all);
+                for batch in all {
+                    counter += 1.0;
+                    for k in batch {
+                        if has_transforms(self, &k) {
+                            visit(self, &k, counter)?;
+                        }
+                    }
+                }
+                let mut e = self.storyboard(&id)?.playhead.max(l0);
+                if e <= s {
+                    e = s + 1.0;
+                }
+                windows.sort_by(|a, b| a.0.cmp(&b.0));
+                for (p, n) in windows {
+                    for kind in [AnimationActionType::Move, AnimationActionType::Rotation] {
+                        let sb = self.storyboard_mut(&id)?;
+                        let list = sb.actor_actions(&ActorKey::Component(p.clone()), kind);
+                        let pick = list
+                            .iter()
+                            .rev()
+                            .take_while(|a| a.end > n)
+                            .last()
+                            .map(|a| a.id);
+                        if let Some(aid) = pick {
+                            if let Some(a) = sb.action_mut(aid) {
+                                a.start = s;
+                            }
+                            sb.resort();
+                            if let Some(a) = sb.action_mut(aid) {
+                                a.end = e;
+                            }
+                        }
+                    }
                 }
             }
-            for c in &children {
-                update_kids(
-                    view,
-                    &view.children(c),
-                    &has_transforms,
-                    &mut start,
-                    &mut end,
-                    &mut pushed,
-                );
-            }
-        }
-        // The shared window of a restore helper.
-        let shared = if leaf {
-            None
-        } else {
-            let mut s: f64 = 0.0;
-            for (p, _, _) in &pushed {
-                let key = ActorKey::Component(p.clone());
-                let latest = sb
-                    .actor_actions(&key, AnimationActionType::None)
-                    .iter()
-                    .filter(|a| a.is_transform() && a.end < l)
-                    .map(|a| a.end)
-                    .fold(None, |m: Option<f64>, e| Some(m.map_or(e, |m| m.max(e))));
-                if let Some(e) = latest {
-                    s = s.max(e);
-                }
-            }
-            let mut e = l;
-            if e <= s {
-                e = s + 1.0;
-            }
-            Some((s, e))
-        };
-        let mut restores = Vec::new();
-        for (p, start, end) in &pushed {
-            if !has_transforms(p) {
-                continue;
-            }
-            // Inversion always yields a matrix; a singular transform inverts to
-            // non-finite cells and cannot be undone.
-            let inverse = sb.animation_transform(p, l).inverse();
-            if !inverse.m.iter().flatten().all(|c| c.is_finite()) {
-                return Err(ApiError::internal(
-                    "the animated transform cannot be undone",
-                ));
-            }
-            let rotation_left = (0..3).any(|r| {
-                (0..3).any(|c| (inverse.m[r][c] - if r == c { 1.0 } else { 0.0 }).abs() > 1e-12)
-            });
-            let payload = if rotation_left {
-                ActionPayload::Rotation { matrix: inverse }
-            } else {
-                ActionPayload::Move {
-                    translation: inverse.translation(),
-                }
-            };
-            let (start, end) = shared.unwrap_or((*start, *end));
-            restores.push((p.clone(), payload, start, end));
-        }
-        for (p, payload, start, end) in restores {
-            let aid = self.alloc_action();
-            self.storyboard_mut(&id)?.add_action(Action {
-                id: aid,
-                actor: ActorKey::Component(p),
-                payload,
-                start,
-                end,
-                instant: false,
-                enabled: true,
-            });
         }
         let sb = self.storyboard(&id)?;
         Ok(sb
@@ -1011,10 +989,143 @@ impl AnimationManager {
             )
             .iter()
             .fold(None, |best: Option<&Action>, a| match best {
-                Some(b) if b.start > a.start => Some(b),
+                Some(b) if b.start >= a.start => Some(b),
                 _ => Some(a),
             })
             .map(|a| a.id))
+    }
+
+    /// Records the restore action of one occurrence, as the Animation workspace recorder
+    /// does once the occurrence is back at its design position. With `L` the current end
+    /// and `P` the playhead, the action ends at `E = max(P, L)`. Its payload is the inverse
+    /// of the occurrence's accumulated animation at `E` (ancestors and restores already
+    /// recorded included) with 0.001 cm added to its x translation: a move when its rotation
+    /// part is the identity, else a rotation. Nothing is recorded when the transform at `L`
+    /// equals the design transform or is the identity, or when the inverse is the identity
+    /// within 0.01. The start is the larger of the occurrence's own last move or rotation
+    /// end before `E` and the recording-mode start ([`Self::recording_start`]).
+    fn record_restore(
+        &mut self,
+        id: &str,
+        view: &dyn AssemblyView,
+        path: &OccurrencePath,
+    ) -> ApiResult<()> {
+        let sb = self.storyboard(id)?;
+        let l = sb.end();
+        let p = sb.playhead;
+        let e = p.max(l);
+        let at_l = sb.transform_at(view, path, l);
+        if at_l.is_equal_to(&view.original_transform(path)) || at_l.is_equal_to(&Matrix4::IDENTITY)
+        {
+            return Ok(());
+        }
+        let inverse = sb
+            .animation_transform(path, e)
+            .inverse();
+        // Inversion always yields a matrix; a singular transform inverts to non-finite
+        // cells and cannot be undone.
+        if !inverse.m.iter().flatten().all(|c| c.is_finite()) {
+            return Err(ApiError::internal(
+                "the animated transform cannot be undone",
+            ));
+        }
+        let near_identity = (0..4).all(|r| {
+            (0..4).all(|c| (inverse.m[r][c] - if r == c { 1.0 } else { 0.0 }).abs() <= 0.01)
+        });
+        if near_identity {
+            return Ok(());
+        }
+        let payload_matrix = Matrix4::from_translation(Vector3::new(0.001, 0.0, 0.0)) * inverse;
+        let rotation_left = (0..3).any(|r| {
+            (0..3).any(|c| (payload_matrix.m[r][c] - if r == c { 1.0 } else { 0.0 }).abs() > 1e-12)
+        });
+        let (payload, kind) = if rotation_left {
+            (
+                ActionPayload::Rotation {
+                    matrix: payload_matrix,
+                },
+                AnimationActionType::Rotation,
+            )
+        } else {
+            (
+                ActionPayload::Move {
+                    translation: payload_matrix.translation(),
+                },
+                AnimationActionType::Move,
+            )
+        };
+        let key = ActorKey::Component(path.clone());
+        let mut base: f64 = 0.0;
+        for k in [AnimationActionType::Move, AnimationActionType::Rotation] {
+            if let Some(a) = latest_starting(&sb.actor_actions(&key, k), e)
+                && a.end < e
+            {
+                base = base.max(a.end);
+            }
+        }
+        let start = base.max(self.recording_start(sb, &key, kind, p));
+        let aid = self.alloc_action();
+        self.storyboard_mut(id)?.add_action(Action {
+            id: aid,
+            actor: key,
+            payload,
+            start,
+            end: e,
+            instant: false,
+            enabled: true,
+        });
+        Ok(())
+    }
+
+    /// The start the recording mode gives an action of `kind` recorded for `actor` at the
+    /// playhead `p`. `X` is the action, over every actor in actor order (each actor's
+    /// actions by start, stopping at its first action ending at or after `p`), with the
+    /// latest end strictly before `p` (the first found on equal ends); `Y` is the actor's
+    /// latest-starting action of `kind` that starts and ends at or before `p`.
+    /// Overlapped by half seconds: 0 when `p − 0.5 ≤ 0`; `X.end` when `X` is the actor's own
+    /// action of `kind`; otherwise the larger of `X.end − 0.5` (0 without `X`) and `Y.end`,
+    /// never below 0. From time 0: `Y.end`, else 0. Sequential: `X.end`, else 0.
+    fn recording_start(
+        &self,
+        sb: &Storyboard,
+        actor: &ActorKey,
+        kind: AnimationActionType,
+        p: f64,
+    ) -> f64 {
+        let mut x: Option<&Action> = None;
+        for k in &sb.actor_order {
+            for a in sb.actor_actions(k, AnimationActionType::None) {
+                if a.end >= p {
+                    break;
+                }
+                if x.is_none_or(|b| a.end > b.end) {
+                    x = Some(a);
+                }
+            }
+        }
+        let y = latest_starting(&sb.actor_actions(actor, kind), p);
+        match recording_mode_from_model(self.recording_mode_model) {
+            RecordingMode::OverlappedByHalfSeconds => {
+                if p - 0.5 <= 0.0 {
+                    return 0.0;
+                }
+                if let Some(x) = x
+                    && &x.actor == actor
+                    && x.action_type() == kind
+                {
+                    return x.end;
+                }
+                let mut base = x.map_or(0.0, |x| x.end - 0.5);
+                if let Some(y) = y
+                    && y.end > base
+                {
+                    base = y.end;
+                }
+                base.max(0.0)
+            }
+            RecordingMode::StartFromTime0 => y.map_or(0.0, |y| y.end),
+            RecordingMode::Sequential => x.map_or(0.0, |x| x.end),
+        }
     }
 
     /// `AnimationAction.deleteMe()`.
@@ -1279,6 +1390,15 @@ impl AnimationManager {
         }
         Ok(true)
     }
+}
+
+/// The latest-starting action of a list (in start order) that starts and ends at or before
+/// `t`.
+fn latest_starting<'a>(list: &[&'a Action], t: f64) -> Option<&'a Action> {
+    list.iter()
+        .rev()
+        .find(|a| a.start <= t && a.end <= t)
+        .copied()
 }
 
 #[cfg(test)]
@@ -1592,76 +1712,148 @@ pub(crate) mod tests {
             .unwrap();
     }
 
-    #[test]
-    fn restore_home_on_a_leaf_undoes_its_motion_after_the_end() {
-        let (s, [a, _, c, d]) = three_levels();
+    fn with_ui() -> AnimationManager {
         let mut m = AnimationManager::new();
+        m.set_playback_host(Some(Box::new(TestUi(Rc::new(RefCell::new(
+            UiLog::default(),
+        ))))));
+        m
+    }
+
+    fn close_v(a: Vector3, b: Vector3) -> bool {
+        (a - b).length() < 1e-12
+    }
+
+    #[test]
+    fn restore_home_on_a_leaf_records_one_restore_with_the_ancestor_motion() {
+        let (s, [a, _, c, d]) = three_levels();
+        let mut m = with_ui();
         moved(&mut m, &s, &a, Vector3::new(1.0, 0.0, 0.0), 2.0);
         moved(&mut m, &s, &c, Vector3::new(0.0, 0.0, 1.0), 3.0);
-        let id = m.restore_home(&s, &c).unwrap().unwrap();
+        let original = m
+            .active_storyboard()
+            .actor_actions(&ActorKey::Component(c.clone()), AnimationActionType::None)[0]
+            .id;
+        // Both of c's actions start at 0: the first one (the original move) is returned.
+        assert_eq!(m.restore_home(&s, &c).unwrap(), Some(original));
         let sb = m.active_storyboard();
-        let action = sb.action(id).unwrap();
-        assert_eq!((action.start, action.end), (3.0, 4.0));
-        assert_eq!(
-            action.payload,
-            ActionPayload::Move {
-                translation: Vector3::new(0.0, 0.0, -1.0)
-            }
-        );
-        assert_eq!(sb.animation_transform(&c, 4.0), Matrix4::IDENTITY);
-        // A leaf without actions gets nothing and has no action to return.
+        let list = sb.actor_actions(&ActorKey::Component(c.clone()), AnimationActionType::None);
+        assert_eq!(list.len(), 2);
+        let restore = list[1];
+        assert_eq!((restore.start, restore.end), (0.0, 3.0));
+        let ActionPayload::Move { translation } = restore.payload else {
+            panic!("{:?}", restore.payload)
+        };
+        assert!(close_v(translation, Vector3::new(-0.999, 0.0, -1.0)));
+        // The component ends 0.001 cm off its design position along +x.
+        let end = sb.animation_transform(&c, 3.0).translation();
+        assert!(close_v(end, Vector3::new(0.001, 0.0, 0.0)), "{end:?}");
+        // A leaf without actions gets nothing; an unresolved occurrence changes nothing
+        // and raises no error.
         assert_eq!(m.restore_home(&s, &d).unwrap(), None);
         let missing = OccurrencePath::root().child(99);
-        assert_eq!(m.restore_home(&s, &missing).unwrap_err().code_value(), 3);
+        assert_eq!(m.restore_home(&s, &missing).unwrap(), None);
+    }
+
+    #[test]
+    fn restore_home_without_a_user_interface_records_nothing() {
+        let (s, [a, ..]) = three_levels();
+        let mut m = AnimationManager::new();
+        moved(&mut m, &s, &a, Vector3::new(1.0, 0.0, 0.0), 2.0);
+        let only = m.active_storyboard().all_actions()[0].id;
+        assert_eq!(m.restore_home(&s, &a).unwrap(), Some(only));
+        assert_eq!(m.active_storyboard().all_actions().len(), 1);
     }
 
     #[test]
     fn restore_home_undoes_a_rotation_with_its_inverse() {
         let (s, [a, ..]) = three_levels();
-        let mut m = AnimationManager::new();
+        let mut m = with_ui();
         let id = m.active_storyboard().id().to_owned();
         let r = Matrix4::rotation_about_unit_axis(0.5, Vector3::new(0.0, 0.0, 1.0));
         m.rotate_component(&id, &s, Some(&a), r, 0.0, 1.0, false)
             .unwrap();
-        let back = m.restore_home(&s, &a).unwrap().unwrap();
+        m.restore_home(&s, &a).unwrap().unwrap();
         let sb = m.active_storyboard();
-        assert!(matches!(
-            sb.action(back).unwrap().payload,
-            ActionPayload::Rotation { .. }
-        ));
-        assert!(
-            sb.animation_transform(&a, 10.0)
-                .is_equal_to(&Matrix4::IDENTITY)
-        );
+        let list = sb.actor_actions(&ActorKey::Component(a.clone()), AnimationActionType::None);
+        let ActionPayload::Rotation { matrix } = list[1].payload else {
+            panic!()
+        };
+        let expected =
+            Matrix4::from_translation(Vector3::new(0.001, 0.0, 0.0)) * r.inverse();
+        assert!(matrix.is_equal_to(&expected));
+        assert_eq!((list[1].start, list[1].end), (0.0, 1.0));
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_restore_home_shared_window() {
-        // U-ANI-17: on a three-level assembly every restore action shares [S, E], S the
-        // latest transform end before L (A's move ends at 2), E = L = 3.
+    fn restore_home_with_children_retimes_restores_past_the_end() {
         let (s, [a, b, c, _]) = three_levels();
-        let mut m = AnimationManager::new();
+        let mut m = with_ui();
         moved(&mut m, &s, &a, Vector3::new(1.0, 0.0, 0.0), 2.0);
         moved(&mut m, &s, &b, Vector3::new(0.0, 1.0, 0.0), 1.0);
         moved(&mut m, &s, &c, Vector3::new(0.0, 0.0, 1.0), 3.0);
-        let latest = m.restore_home(&s, &a).unwrap().unwrap();
+        let id = m.active_storyboard().id().to_owned();
+        m.set_playhead(&id, 5.0).unwrap();
+        let returned = m.restore_home(&s, &a).unwrap().unwrap();
         let sb = m.active_storyboard();
-        let restores: Vec<_> = sb
-            .all_actions()
-            .iter()
-            .filter(|x| x.start == 2.0)
-            .map(|x| (x.actor.clone(), x.end))
-            .collect();
-        assert_eq!(restores.len(), 3);
-        assert!(restores.iter().all(|(_, e)| *e == 3.0));
-        assert_eq!(sb.action(latest).unwrap().start, 2.0);
-        for p in [&a, &b, &c] {
-            assert!(
-                sb.animation_transform(p, 3.0)
-                    .is_equal_to(&Matrix4::IDENTITY)
-            );
-        }
+        let restore = |p: &OccurrencePath| {
+            let list = sb.actor_actions(&ActorKey::Component(p.clone()), AnimationActionType::None);
+            let r = list[1];
+            let ActionPayload::Move { translation } = r.payload else {
+                panic!()
+            };
+            (r.id, translation, r.start, r.end)
+        };
+        let (ra, ta, sa, ea) = restore(&a);
+        assert_eq!(returned, ra);
+        assert!(close_v(ta, Vector3::new(-0.999, 0.0, 0.0)));
+        assert_eq!((sa, ea), (3.0, 5.0));
+        let (_, tb, sb_, eb) = restore(&b);
+        assert!(close_v(tb, Vector3::new(0.0, -1.0, 0.0)));
+        assert_eq!((sb_, eb), (3.0, 5.0));
+        let (_, tc, sc, ec) = restore(&c);
+        assert!(close_v(tc, Vector3::new(0.0, 0.0, -1.0)));
+        assert_eq!((sc, ec), (3.0, 5.0));
+    }
+
+    #[test]
+    fn restore_home_with_the_playhead_at_zero_keeps_the_recorded_times() {
+        let (s, [a, b, c, _]) = three_levels();
+        let mut m = with_ui();
+        moved(&mut m, &s, &a, Vector3::new(1.0, 0.0, 0.0), 2.0);
+        moved(&mut m, &s, &b, Vector3::new(0.0, 1.0, 0.0), 1.0);
+        moved(&mut m, &s, &c, Vector3::new(0.0, 0.0, 1.0), 3.0);
+        m.restore_home(&s, &a).unwrap();
+        let sb = m.active_storyboard();
+        let times = |p: &OccurrencePath| {
+            let list = sb.actor_actions(&ActorKey::Component(p.clone()), AnimationActionType::None);
+            (list[1].start, list[1].end)
+        };
+        assert_eq!(times(&a), (2.0, 3.0));
+        assert_eq!(times(&b), (1.0, 3.0));
+        assert_eq!(times(&c), (0.0, 3.0));
+    }
+
+    #[test]
+    fn overlapped_recording_starts_half_a_second_before_another_actor_ends() {
+        let mut s = StaticAssembly::new("root");
+        let occ = |n: &str| StaticOccurrence {
+            name: n.into(),
+            transform: Matrix4::IDENTITY,
+            visible: true,
+            block: None,
+        };
+        let c = s.add(&OccurrencePath::root(), 1, occ("C")).unwrap();
+        let k = s.add(&OccurrencePath::root(), 2, occ("K")).unwrap();
+        let mut m = with_ui();
+        moved(&mut m, &s, &c, Vector3::new(0.0, 0.0, 1.0), 3.0);
+        moved(&mut m, &s, &k, Vector3::new(1.0, 0.0, 0.0), 4.0);
+        let id = m.active_storyboard().id().to_owned();
+        m.set_playhead(&id, 5.0).unwrap();
+        m.restore_home(&s, &c).unwrap();
+        let sb = m.active_storyboard();
+        let list = sb.actor_actions(&ActorKey::Component(c.clone()), AnimationActionType::None);
+        assert_eq!((list[1].start, list[1].end), (3.5, 5.0));
     }
 
     #[test]
