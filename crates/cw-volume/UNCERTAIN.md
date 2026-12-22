@@ -1,7 +1,7 @@
 # Unconfirmed behavior in cw-volume
 
-Each item below is the choice the crate makes where the reference implementation leaves a
-behaviour open. Each is pinned by a test that states what to compare against Fusion; the five items
+Each item below is the choice the crate makes where the original's behaviour is not
+settled. Each is pinned by a test that states what to compare against Fusion; the five items
 resolved in the 2026-12-21 wave (3, 7, 11, 14, 15) run their pins as active regressions of
 the documented divergences, and the remaining items keep a test marked
 `#[ignore = "needs differential confirmation"]`. Numbers refer to the UNCERTAIN register of
