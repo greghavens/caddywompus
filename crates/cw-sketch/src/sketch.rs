@@ -18,7 +18,7 @@ use crate::collections::{
 use crate::constraints::GeometricConstraint;
 use crate::entity::{
     CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntity, SketchId, SketchLine,
-    SketchPoint, SketchText, TextPlane,
+    SketchPoint, TextPlane,
 };
 use crate::error::SketchError;
 
@@ -981,13 +981,24 @@ impl Sketch {
     ///    SketchLine mirrorLine from another sketch; 9. a mirrorLine that also appears in
     ///    `sketchEntities`.
     ///
-    /// Copies get fresh flags (not the source's flags — the exact values are DT, registered).
-    /// A SymmetryConstraint is added between each original and its mirror (for lines the
-    /// constraints attach to the endpoint SketchPoints — registered). The return is the
-    /// direct mirrors in input order, then every auxiliary SketchPoint the operation created
-    /// (line endpoints, arc/circle centres); the order of the auxiliary points among
-    /// themselves is U-88. For a non-SketchLine mirrorLine, every call adds a fresh axis line
-    /// to the sketch; the axis line is not returned.
+    /// Mirrored points are fresh points; mirrored curves copy the source's construction and
+    /// centerline flags and are otherwise fresh (not fixed, not reference, visible).
+    ///
+    /// Point inputs are mirrored first, in input order; then each curve input, in input
+    /// order, creates the mirrors of its points and then the mirrored curve: a line its start
+    /// and end; an arc its centre, start and end (the mirrored arc runs counter-clockwise
+    /// from the mirror of the source's end to the mirror of its start); a circle or ellipse
+    /// its centre; an elliptical arc its centre, then the mirrors of its end and its start; a
+    /// conic its start, end and apex; a spline each of its points in order. A source point
+    /// is mirrored once per call, so curves sharing a point (or a point that is also an
+    /// input) share its mirror, and a repeated curve input creates a second curve but no new
+    /// points.
+    ///
+    /// The return is the direct mirrors, one per input in input order, then every other
+    /// entity the call created, in creation order. A symmetry constraint about the mirror
+    /// line is added for every mirrored point other than a centre and every mirrored curve
+    /// other than a line, oldest source first. For a non-SketchLine mirrorLine every call
+    /// adds a fresh axis line to the sketch; the constraints use it and it is not returned.
     pub fn mirror(
         &mut self,
         entities: &[MirrorInput],
@@ -1099,53 +1110,103 @@ impl Sketch {
         }
 
         // --- All checks passed: mutate. ---
-        let mut out = Vec::with_capacity(entities.len());
-        let mut auxiliary = Vec::new();
-        // Side effect: a non-SketchLine source adds a fresh axis line to the sketch on every
-        // call; it is not returned (§6.6).
-        if let MirrorLineArg::Projected { point, direction } = mirror_line {
-            let end = point + direction;
-            self.push_curve(
+        // A non-SketchLine source adds a fresh axis line to the sketch on every call. It is
+        // created before the call's other entities and is never returned.
+        let axis_line = match mirror_line {
+            MirrorLineArg::Projected { point, direction } => self.push_curve(
                 CurveKind::Line,
-                CurveGeometry::Line(SketchLine::new(point, end)),
+                CurveGeometry::Line(SketchLine::new(point, point + direction)),
                 Vec::new(),
-            );
-        }
-        // A repeated input entity mirrors again but shares the first mirror's auxiliary
-        // points (§22.1: repeating a line returns two mirrored lines and just one pair of
-        // endpoints).
-        let mut aux_by_source: Vec<(EntityId, Vec<EntityId>)> = Vec::new();
-        for (src, (mirror, aux_positions)) in sources.iter().zip(mirrors) {
-            // The mirrored curve references fresh mirrored points (§6.6 auxiliary points:
-            // line endpoints, arc/circle centres); each position becomes a fresh SketchPoint.
-            // The order of the auxiliary points among themselves is U-88; this crate groups
-            // them per source, in input order.
-            let point_refs = match aux_by_source.iter().find(|(id, _)| *id == src.id()) {
-                Some((_, ids)) => ids.clone(),
-                None => {
-                    let mut ids = Vec::with_capacity(aux_positions.len());
-                    for p in aux_positions {
-                        let pid = self.add_raw_point(p);
-                        ids.push(pid);
-                        auxiliary.push(pid);
+            ),
+            MirrorLineArg::Line(id) => id,
+            _ => unreachable!("rejected above"),
+        };
+        let first_new = self.next_id;
+        let n = axis_dir.cross(Vector3::Z).normalized();
+        let reflect = |p: Point3| -> Point3 {
+            let d = (p - axis_point).dot(n);
+            Point3::new(p.x - 2.0 * d * n.x, p.y - 2.0 * d * n.y, p.z)
+        };
+        // Each source point is mirrored once per call; later uses share its mirror.
+        let mut point_cache: Vec<(EntityId, EntityId)> = Vec::new();
+        // The source → mirror pairs that get a symmetry constraint (first pair wins).
+        let mut pairs: Vec<(EntityId, EntityId)> = Vec::new();
+        let mut slots: Vec<Option<EntityId>> = vec![None; sources.len()];
+        // Pass 1: point inputs, in input order.
+        for (slot, src) in slots.iter_mut().zip(&sources) {
+            if let SketchEntity::Point(p) = src {
+                let id = match point_cache.iter().find(|(s, _)| *s == p.id) {
+                    Some((_, m)) => *m,
+                    None => {
+                        let m = self.add_raw_point(reflect(p.point));
+                        point_cache.push((p.id, m));
+                        m
                     }
-                    aux_by_source.push((src.id(), ids.clone()));
-                    ids
+                };
+                if !pairs.iter().any(|(s, _)| *s == p.id) {
+                    pairs.push((p.id, id));
                 }
-            };
-            let mut mirror = mirror;
-            let id = self.alloc();
-            mirror.set_id(id);
-            if let SketchEntity::Curve(c) = &mut mirror {
-                c.point_refs = point_refs;
+                *slot = Some(id);
             }
-            out.push(id);
-            self.entities.push(mirror);
+        }
+        // Pass 2: curve inputs, in input order — the curve's points first (in the kind's
+        // order), then the curve.
+        for ((slot, src), mirror) in slots.iter_mut().zip(&sources).zip(mirrors) {
+            let (SketchEntity::Curve(c), SketchEntity::Curve(mut m)) = (src, mirror) else {
+                continue;
+            };
+            let plan = mirror_point_plan(c);
+            let mut created = Vec::with_capacity(plan.points.len());
+            for (source, position, centre) in plan.points {
+                let cached = source.and_then(|s| {
+                    point_cache
+                        .iter()
+                        .find(|(k, _)| *k == s)
+                        .map(|(_, v)| *v)
+                });
+                let id = match cached {
+                    Some(id) => id,
+                    None => {
+                        let id = self.add_raw_point(reflect(position));
+                        if let Some(s) = source {
+                            point_cache.push((s, id));
+                        }
+                        id
+                    }
+                };
+                if let Some(s) = source
+                    && !centre
+                    && !pairs.iter().any(|(k, _)| *k == s)
+                {
+                    pairs.push((s, id));
+                }
+                created.push(id);
+            }
+            m.point_refs = plan.refs.iter().map(|&i| created[i]).collect();
+            let id = self.alloc();
+            m.id = id;
+            self.entities.push(SketchEntity::Curve(m));
+            if c.kind != CurveKind::Line && !pairs.iter().any(|(k, _)| *k == c.id) {
+                pairs.push((c.id, id));
+            }
+            *slot = Some(id);
+        }
+        // One symmetry constraint per pair, oldest source first.
+        pairs.sort_by_key(|(s, _)| self.entity_index(*s).unwrap_or(usize::MAX));
+        for (first, second) in pairs {
             self.constraints.push(GeometricConstraint::Symmetry {
-                first: src.id(),
-                second: id,
+                first,
+                second,
+                line: axis_line,
             });
         }
+        let mut out: Vec<EntityId> = slots.into_iter().flatten().collect();
+        let auxiliary: Vec<EntityId> = self
+            .entities
+            .iter()
+            .map(SketchEntity::id)
+            .filter(|id| *id >= first_new && !out.contains(id))
+            .collect();
         out.extend(auxiliary);
         Ok(out)
     }
@@ -1560,15 +1621,16 @@ impl Sketch {
 }
 
 /// Mirror one entity about the line (axis_point, axis_dir) in the sketch plane: reflection
-/// through the vertical plane containing the line (in-plane components reflect; z is kept —
-/// the treatment of off-plane entities is DT, registered). Returns the mirrored entity (fresh
-/// flags, id 0 — the caller assigns) and the positions of the auxiliary SketchPoints the
-/// mirror creates (§6.6: line endpoints, arc/circle centres, spline fit points).
+/// through the vertical plane containing the line (in-plane components reflect, z is kept).
+/// The mirrored curve copies the source's construction and centerline flags and is
+/// otherwise fresh; circles, arcs, ellipses and elliptical arcs are turned back to a +Z
+/// normal (the reflection flips it), which reverses an open arc's direction. The id is 0
+/// and the point references are empty: the caller assigns both.
 fn mirror_entity(
     e: &SketchEntity,
     axis_point: Point3,
     axis_dir: Vector3,
-) -> Result<(SketchEntity, Vec<Point3>), SketchError> {
+) -> Result<SketchEntity, SketchError> {
     // The mirror plane's normal: perpendicular to the axis within the sketch plane.
     let n = axis_dir.cross(Vector3::Z).normalized();
     let reflect = |p: Point3| -> Point3 {
@@ -1577,96 +1639,71 @@ fn mirror_entity(
         Point3::new(p.x - 2.0 * d * n.x, p.y - 2.0 * d * n.y, p.z)
     };
     let degenerate = SketchError::MirrorInput("degenerate_mirror");
+    let m = reflection_matrix(axis_point, n);
     let mirrored = match e {
-        SketchEntity::Point(p) => (
-            SketchEntity::Point(SketchPoint {
-                id: 0,
-                name: None,
-                point: reflect(p.point),
-                is_fixed: false,
-                is_reference: false,
-                is_visible: true,
-                is_projected: false,
-            }),
-            Vec::new(), // a point mirror is itself; no auxiliary points
-        ),
+        SketchEntity::Point(p) => SketchEntity::Point(SketchPoint {
+            id: 0,
+            name: None,
+            point: reflect(p.point),
+            is_fixed: false,
+            is_reference: false,
+            is_visible: true,
+            is_projected: false,
+        }),
         SketchEntity::Curve(c) => {
-            let (geometry, aux) = match &c.curve {
+            let geometry = match &c.curve {
                 CurveGeometry::Line(l) => {
-                    // Sketch lines mirror to sketch lines (zero-length stays valid).
-                    let s = reflect(l.start());
-                    let e2 = reflect(l.end());
-                    (
-                        CurveGeometry::Line(SketchLine::new(s, e2)),
-                        vec![s, e2], // line endpoints
-                    )
+                    CurveGeometry::Line(SketchLine::new(reflect(l.start()), reflect(l.end())))
                 }
                 CurveGeometry::Arc(a) => {
-                    // The reflected frame: transform_by preserves the reflected point set.
-                    let m = reflection_matrix(axis_point, n);
                     let mut a2 = *a;
                     a2.transform_by(&m).map_err(|_| degenerate.clone())?;
-                    (CurveGeometry::Arc(a2), vec![a2.center()])
+                    upright(CurveGeometry::Arc(a2)).ok_or_else(|| degenerate.clone())?
                 }
                 CurveGeometry::Circle(cir) => {
-                    let m = reflection_matrix(axis_point, n);
                     let mut cir2 = *cir;
                     cir2.transform_by(&m).map_err(|_| degenerate.clone())?;
-                    (CurveGeometry::Circle(cir2), vec![cir2.center()])
+                    upright(CurveGeometry::Circle(cir2)).ok_or_else(|| degenerate.clone())?
                 }
                 CurveGeometry::Ellipse(el) => {
-                    let m = reflection_matrix(axis_point, n);
                     let mut el2 = *el;
                     el2.transform_by(&m).map_err(|_| degenerate.clone())?;
-                    (CurveGeometry::Ellipse(el2), vec![el2.center()])
+                    upright(CurveGeometry::Ellipse(el2)).ok_or_else(|| degenerate.clone())?
                 }
                 CurveGeometry::EllipticalArc(ea) => {
-                    let m = reflection_matrix(axis_point, n);
                     let mut ea2 = *ea;
                     ea2.transform_by(&m).map_err(|_| degenerate.clone())?;
-                    (CurveGeometry::EllipticalArc(ea2), vec![ea2.center()])
+                    upright(CurveGeometry::EllipticalArc(ea2)).ok_or_else(|| degenerate.clone())?
                 }
                 CurveGeometry::Conic {
                     rho,
                     control_points,
                     ..
                 } => {
-                    // Rebuild the rational NURBS from the reflected defining points with the
-                    // same rho (§22.5 form). The auxiliary points are the three reflected
-                    // defining points (UNCERTAIN — registered).
+                    // Rebuilt from the reflected defining points with the same rho.
                     let reflected: Vec<Point3> =
                         control_points.iter().map(|p| reflect(*p)).collect();
-                    (
-                        CurveGeometry::Conic {
-                            nurbs: conic_nurbs(reflected[0], reflected[1], reflected[2], *rho)
-                                .map_err(|_| degenerate.clone())?,
-                            rho: *rho,
-                            control_points: reflected.clone(),
-                        },
-                        reflected,
-                    )
+                    CurveGeometry::Conic {
+                        nurbs: conic_nurbs(reflected[0], reflected[1], reflected[2], *rho)
+                            .map_err(|_| degenerate.clone())?,
+                        rho: *rho,
+                        control_points: reflected,
+                    }
                 }
                 CurveGeometry::ControlPointSpline {
                     degree,
                     control_points,
                     knots,
-                } => (
-                    CurveGeometry::ControlPointSpline {
-                        degree: *degree,
-                        control_points: control_points.iter().map(|p| reflect(*p)).collect(),
-                        knots: knots.clone(),
-                    },
-                    Vec::new(), // registered: spline mirror auxiliary points (U-88)
-                ),
+                } => CurveGeometry::ControlPointSpline {
+                    degree: *degree,
+                    control_points: control_points.iter().map(|p| reflect(*p)).collect(),
+                    knots: knots.clone(),
+                },
                 CurveGeometry::FittedSpline { degree, fit_points } => {
-                    let reflected: Vec<Point3> = fit_points.iter().map(|p| reflect(*p)).collect();
-                    (
-                        CurveGeometry::FittedSpline {
-                            degree: *degree,
-                            fit_points: reflected.clone(),
-                        },
-                        reflected, // spline fit points
-                    )
+                    CurveGeometry::FittedSpline {
+                        degree: *degree,
+                        fit_points: fit_points.iter().map(|p| reflect(*p)).collect(),
+                    }
                 }
                 CurveGeometry::FixedSpline {
                     degree,
@@ -1674,48 +1711,27 @@ fn mirror_entity(
                     knots,
                     weights,
                     fit_points,
-                } => (
-                    CurveGeometry::FixedSpline {
-                        degree: *degree,
-                        control_points: control_points.iter().map(|p| reflect(*p)).collect(),
-                        knots: knots.clone(),
-                        // Weights are scalars per control point; mirroring moves the points,
-                        // the weights themselves are unchanged.
-                        weights: weights.clone(),
-                        fit_points: fit_points.iter().map(|p| reflect(*p)).collect(),
-                    },
-                    Vec::new(),
-                ),
+                } => CurveGeometry::FixedSpline {
+                    degree: *degree,
+                    control_points: control_points.iter().map(|p| reflect(*p)).collect(),
+                    knots: knots.clone(),
+                    // A reflection maps the control points; the weights are unchanged.
+                    weights: weights.clone(),
+                    fit_points: fit_points.iter().map(|p| reflect(*p)).collect(),
+                },
             };
-            (
-                SketchEntity::Curve({
-                    let mut m = SketchCurve::fresh(0, c.kind, geometry, Vec::new());
-                    // The geometry is the source's, so its ellipse labelling carries over.
-                    m.ellipse_axes_swapped = c.ellipse_axes_swapped;
-                    m
-                }),
-                aux,
-            )
+            let mut mirror = SketchCurve::fresh(0, c.kind, geometry, Vec::new());
+            // The geometry is the source's, so its ellipse labelling carries over; the line
+            // style is copied from the source.
+            mirror.ellipse_axes_swapped = c.ellipse_axes_swapped;
+            mirror.is_construction = c.is_construction;
+            mirror.is_centerline = c.is_centerline;
+            SketchEntity::Curve(mirror)
         }
-        // Text cannot be a mirror input (§6.6 check 4); the variant is mirrored for
-        // completeness with fresh flags.
-        SketchEntity::Text(t) => (
-            SketchEntity::Text(SketchText {
-                id: 0,
-                name: None,
-                kind: t.kind,
-                content: t.content.clone(),
-                matrix: t.matrix,
-                plane: t.plane,
-                is_fixed: false,
-                is_reference: false,
-                is_visible: true,
-                format: t.format.clone(),
-            }),
-            Vec::new(),
-        ),
+        // Text cannot be a mirror input (rejected before this point).
+        SketchEntity::Text(_) => return Err(SketchError::MirrorInput("not_point_or_curve")),
     };
-    let finite = match &mirrored.0 {
+    let finite = match &mirrored {
         SketchEntity::Point(p) => all_finite(p.point),
         SketchEntity::Curve(c) => geometry_is_finite(&c.curve),
         SketchEntity::Text(_) => true,
@@ -1724,6 +1740,79 @@ fn mirror_entity(
         return Err(degenerate);
     }
     Ok(mirrored)
+}
+
+/// The points a mirrored curve creates, in creation order, and the mirrored curve's point
+/// references as indices into them.
+struct MirrorPointPlan {
+    /// `(source point, source position, is a centre)` in creation order. The source point
+    /// is the source curve's SketchPoint at that position, when it has one.
+    points: Vec<(Option<EntityId>, Point3, bool)>,
+    refs: Vec<usize>,
+}
+
+/// The mirror point plan of `c` (see [`Sketch::mirror`] for the per-kind order).
+fn mirror_point_plan(c: &SketchCurve) -> MirrorPointPlan {
+    let feats = crate::solve::features(&c.curve);
+    let r = |i: usize| c.point_refs.get(i).copied();
+    let at = |i: usize| feats.get(i).copied().unwrap_or(Point3::ORIGIN);
+    let (points, refs) = match &c.curve {
+        CurveGeometry::Line(_) => (vec![(r(0), at(0), false), (r(1), at(1), false)], vec![0, 1]),
+        CurveGeometry::Arc(_) => (
+            vec![(r(0), at(0), true), (r(1), at(1), false), (r(2), at(2), false)],
+            vec![0, 2, 1],
+        ),
+        CurveGeometry::Circle(_) | CurveGeometry::Ellipse(_) => {
+            (vec![(r(0), at(0), true)], vec![0])
+        }
+        // The crate's elliptical arcs reference only their centre: their end points have no
+        // source point and are created fresh, end first.
+        CurveGeometry::EllipticalArc(_) => (
+            vec![(r(0), at(0), true), (r(2), at(2), false), (r(1), at(1), false)],
+            vec![0, 1, 2],
+        ),
+        CurveGeometry::Conic { .. } => (
+            vec![(r(0), at(0), false), (r(2), at(2), false), (r(1), at(1), false)],
+            vec![0, 2, 1],
+        ),
+        CurveGeometry::ControlPointSpline { .. }
+        | CurveGeometry::FittedSpline { .. }
+        | CurveGeometry::FixedSpline { .. } => {
+            let n = c.point_refs.len().min(feats.len());
+            ((0..n).map(|i| (r(i), at(i), false)).collect(), (0..n).collect())
+        }
+    };
+    MirrorPointPlan { points, refs }
+}
+
+/// `g` with a +Z normal: a circle, arc, ellipse or elliptical arc whose normal points to −Z
+/// is turned over (the same point set, the parameter reversed); other curves and curves
+/// already facing +Z are returned unchanged. `None` when the kernel refuses the result.
+pub(crate) fn upright(g: CurveGeometry) -> Option<CurveGeometry> {
+    Some(match g {
+        CurveGeometry::Arc(a) if a.normal().z < 0.0 => {
+            let (centre, normal, reference, radius, start, end) = a.get_data();
+            CurveGeometry::Arc(
+                Arc3D::create_by_center(centre, -normal, reference, radius, -end, -start).ok()?,
+            )
+        }
+        CurveGeometry::Circle(c) if c.normal().z < 0.0 => {
+            let (centre, normal, radius) = c.get_data();
+            CurveGeometry::Circle(Circle3D::create_by_center(centre, -normal, radius).ok()?)
+        }
+        CurveGeometry::Ellipse(e) if e.normal().z < 0.0 => {
+            let (centre, normal, major, a, b) = e.get_data();
+            CurveGeometry::Ellipse(cw_geom::Ellipse3D::create(centre, -normal, major, a, b).ok()?)
+        }
+        CurveGeometry::EllipticalArc(e) if e.normal().z < 0.0 => {
+            let (centre, normal, major, a, b, start, end) = e.get_data();
+            CurveGeometry::EllipticalArc(
+                cw_geom::EllipticalArc3D::create(centre, -normal, major, a, b, -end, -start)
+                    .ok()?,
+            )
+        }
+        other => other,
+    })
 }
 
 /// The 4×4 reflection matrix through the plane with normal `n` containing `axis_point`.
