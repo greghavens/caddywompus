@@ -23,6 +23,7 @@ pub mod profiles;
 pub mod shared_point;
 pub mod sketch;
 mod solve;
+mod spline_fit;
 pub mod spun_profile;
 #[cfg(test)]
 pub mod support;
