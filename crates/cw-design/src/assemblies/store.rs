@@ -34,6 +34,7 @@ pub enum AssemblyKind {
 }
 
 /// One side of a stored joint.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SideSpec {
     /// A joint geometry.
