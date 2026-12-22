@@ -1,4 +1,4 @@
-//! `cw-sketch`: the sketch layer of the Fusion API surface — the `Sketch` document, its typed
+//! `cw-sketch`: the sketch layer of the API surface — the `Sketch` document, its typed
 //! entity collections, and the creation/editing methods with validation semantics that match
 //! the reference behaviour.
 //!
