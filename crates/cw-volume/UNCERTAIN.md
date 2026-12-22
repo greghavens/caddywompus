@@ -88,14 +88,11 @@ the volumetric feature map (section 12) where an item exists there.
    distances with no range mapping; persistence default 0.35. The crate maps the
    distance onto [-1, 1] via 1 − 2·min(1, dist/cell), reads FNumber as features per axis
    (cell side Stride/2^d/FNumber) and defaults persistence 0.5. SmoothMinimum: the original's
-   selected body follows the `type` property (the body selection recorded in the
-   registry; a non-matching string falls
-   back to the first entry); the original evaluates f(±a, ±b, tol) with an int sign taken from
+   smoothing kind follows the `type` property (six kinds; a non-matching string falls back to
+   the first kind); the original evaluates f(±a, ±b, tol) with an int sign taken from
    `maximum` (result = sign·f(sign·a, sign·b, tol) — a smooth-max via negation, not a clamp)
-   and requires tolerance ≥ 0 with a resolvable type;
-   tolerance default 0.05. The six bodies are located (call-site locators
-   recorded in the registry) but not transcribed.
-   The crate ignores the kind and clamps r at `maximum`. SineWave: the original computes
+   and requires tolerance ≥ 0 with a resolvable type; tolerance default 0.05. The maths of
+   each of the six kinds is not determined. The crate ignores the kind and clamps r at `maximum`. SineWave: the original computes
    amplitude·sin(2π·(dot(direction, p) − shift)/wavelength) with the stored direction used
    raw (no normalisation) and the `cosine` property never consumed on the evaluate path;
    a zero wavelength or zero-length direction
