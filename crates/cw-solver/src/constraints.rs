@@ -289,6 +289,12 @@ impl Constraint2D {
         matches!(self, Self::DirectionAngle { .. }) && row == 0
     }
 
+    /// Whether the equations read circle radii (and so depend on variable radii).
+    #[must_use]
+    pub fn uses_radius(&self) -> bool {
+        matches!(self, Self::EqualRadii { .. } | Self::TangentCircles { .. })
+    }
+
     /// Whether the constraint carries a target value (distances and angles).
     #[must_use]
     pub fn has_value(&self) -> bool {
@@ -443,7 +449,7 @@ impl Constraint2D {
             } => {
                 let p1 = pt(geom.body_a.unwrap(), *local1);
                 let p2 = pt(geom.body_b.unwrap(), *local2);
-                let dv = p2.sub(p1);
+                let dv = p2.minus(p1);
                 out[0] = if *signed {
                     // The distance carries the side of point 1 the reference direction
                     // puts point 2 on: a negative target asks for the opposite side.
@@ -472,12 +478,12 @@ impl Constraint2D {
                 let p = pt(*point_body, *point);
                 let l1 = pt(*line1_body, *line1);
                 let l2 = pt(*line2_body, *line2);
-                let d = l2.sub(l1);
+                let d = l2.minus(l1);
                 let len = d.len();
                 let measured = if len.v() > 0.0 {
-                    p.sub(l1).cross(d).abs() / len
+                    p.minus(l1).cross(d).abs() / len
                 } else {
-                    p.sub(l1).len()
+                    p.minus(l1).len()
                 };
                 // The target compares by absolute value, like the point-point distance.
                 out[0] = abs_if(measured - value.abs());
@@ -522,7 +528,7 @@ impl Constraint2D {
             } => {
                 let p1 = pt(geom.body_a.unwrap(), *local1);
                 let p2 = pt(geom.body_b.unwrap(), *local2);
-                let d = p2.sub(p1);
+                let d = p2.minus(p1);
                 if equations {
                     out[0] = d.x;
                     out[1] = d.y;
@@ -549,7 +555,7 @@ impl Constraint2D {
                 let c1 = ctx.pose(a).origin();
                 let c2 = ctx.pose(b).origin();
                 let (r1, r2) = (ctx.radius(a), ctx.radius(b));
-                let dist = c2.sub(c1).len();
+                let dist = c2.minus(c1).len();
                 let target = if *internal { (r1 - r2).abs() } else { r1 + r2 };
                 out[0] = dist - target;
             }
@@ -562,12 +568,12 @@ impl Constraint2D {
                 let p = pt(geom.body_a.unwrap(), *point);
                 let l1 = pt(geom.body_b.unwrap(), *line1);
                 let l2 = pt(geom.body_b.unwrap(), *line2);
-                let d = l2.sub(l1);
+                let d = l2.minus(l1);
                 let len = d.len();
                 out[0] = if len.v() > 0.0 {
-                    p.sub(l1).cross(d) / len
+                    p.minus(l1).cross(d) / len
                 } else {
-                    p.sub(l1).len()
+                    p.minus(l1).len()
                 };
             }
             Self::MirroredPoints {
@@ -583,14 +589,14 @@ impl Constraint2D {
                 let p2 = pt(geom.body_b.unwrap(), *local2);
                 let l1 = pt(*line1_body, *line1);
                 let l2 = pt(*line2_body, *line2);
-                let m = p1.add(p2).scale(R::c(0.5));
-                let d = l2.sub(l1);
+                let m = p1.plus(p2).scale(R::c(0.5));
+                let d = l2.minus(l1);
                 let len = d.len();
                 if len.v() > 0.0 {
                     // Midpoint on the line.
-                    out[0] = m.sub(l1).cross(d) / len;
+                    out[0] = m.minus(l1).cross(d) / len;
                     // Segment perpendicular to the line.
-                    out[1] = p2.sub(p1).dot(d);
+                    out[1] = p2.minus(p1).dot(d);
                 } else {
                     out[0] = m.x - l1.x;
                     out[1] = m.y - l1.y;
