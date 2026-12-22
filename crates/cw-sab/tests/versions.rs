@@ -280,7 +280,7 @@ fn raw_header(magic: &[u8], format: Format, ints: [i64; 4]) -> Vec<u8> {
         out.extend_from_slice(&b);
     }
     let mut w = Writer::with_buffer(out, format);
-    for s in ["Autodesk Neutron", "ASM 227.3.1.65535 NT", ""] {
+    for s in ["caddywompus", "ASM 227.3.1.65535 NT", ""] {
         w.token(&Token::Str(s.into())).unwrap();
     }
     for v in [10.0, 1e-6, 1e-10] {
