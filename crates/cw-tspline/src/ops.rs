@@ -18,6 +18,7 @@ use crate::cage::{Cage, centroid};
 use crate::enums::FormEdgeInsertionSide;
 use crate::error::TsplineError;
 use crate::manager::SoftModification;
+use crate::relations;
 
 fn refuse(message: &str) -> TsplineError {
     TsplineError::validation_message(message)
@@ -39,6 +40,12 @@ impl Pieces {
     /// Splits `edge` at the fraction `t` measured from vertex `from` (one of
     /// its endpoints) and returns the new vertex.
     fn split(&mut self, cage: &mut Cage, edge: u32, from: u32, t: f64) -> u32 {
+        self.split_with_tail(cage, edge, from, t).0
+    }
+
+    /// Like [`Self::split`], also returning the new edge (the piece from the
+    /// new vertex to the old end).
+    fn split_with_tail(&mut self, cage: &mut Cage, edge: u32, from: u32, t: f64) -> (u32, u32) {
         let start = cage.raw_edge(edge).expect("live edge").start().index();
         let local = if start == from { t } else { 1.0 - t };
         let group = self.group_of(edge);
@@ -46,7 +53,7 @@ impl Pieces {
         self.group.insert(edge, group);
         self.group.insert(tail, group);
         self.created.push(middle);
-        middle
+        (middle, tail)
     }
 
     /// Marks every created vertex as a T-junction of each face where both of
@@ -182,50 +189,35 @@ pub(crate) fn extrude_faces(cage: &mut Cage, faces: &[u32], maintain_creases: bo
 // Edge insertion (§6.4)
 // ---------------------------------------------------------------------------
 
-/// One side face of a chain edge with its two rails.
+/// A face beside a selected edge, with its two rails.
 #[derive(Clone, Copy, Debug)]
 struct SideFace {
     face: u32,
-    /// The chain vertex the rail starts from and the rail edge, at each end.
+    /// The selected edge the face lies beside.
+    edge: u32,
+    /// The selected-edge vertex each rail starts from and the rail edge, at
+    /// the walk's from end and at its to end.
     rails: [(u32, u32); 2],
-    fraction: f64,
 }
 
-/// Orders a connected simple chain of edges: `(edge, from, to)` in walk
-/// order, starting at an open end when there is one.
-fn order_chain(cage: &Cage, chain: &[u32]) -> Vec<(u32, u32, u32)> {
-    let mut incidence: HashMap<u32, Vec<u32>> = HashMap::new();
-    for &edge in chain {
-        let e = cage.raw_edge(edge).expect("live edge");
-        incidence.entry(e.start().index()).or_default().push(edge);
-        incidence.entry(e.end().index()).or_default().push(edge);
+/// The selected edges oriented along the full edge loop of the first one
+/// (which runs start to end), in loop order with the first edge first;
+/// `None` when an edge is not on that loop.
+pub(crate) fn oriented_selection(cage: &Cage, chain: &[u32]) -> Option<Vec<(u32, u32, u32)>> {
+    let full = relations::directed_edge_loop(cage, chain[0]);
+    if chain.iter().any(|e| !full.iter().any(|&(x, _, _)| x == *e)) {
+        return None;
     }
-    let first = cage.raw_edge(chain[0]).expect("live");
-    let mut start = first.start().index();
-    if let Some((&end, _)) = incidence
-        .iter()
-        .filter(|(_, list)| list.len() == 1)
-        .min_by_key(|(v, _)| **v)
-    {
-        start = end;
-    }
-    let mut ordered = Vec::new();
-    let mut used = HashSet::new();
-    let mut vertex = start;
-    while let Some(&edge) = incidence[&vertex].iter().find(|e| !used.contains(*e)) {
-        used.insert(edge);
-        let to = cage.raw_edge(edge).expect("live").other(vertex);
-        ordered.push((edge, vertex, to));
-        vertex = to;
-        if !incidence.contains_key(&vertex) {
-            break;
-        }
-    }
-    ordered
+    let selected: HashSet<u32> = chain.iter().copied().collect();
+    Some(
+        full.into_iter()
+            .filter(|(e, _, _)| selected.contains(e))
+            .collect(),
+    )
 }
 
-/// The rail of a face at a chain vertex: the loop edge at that vertex other
-/// than the chain edge.
+/// The rail of a face at a selected-edge vertex: the loop edge at that
+/// vertex other than the selected edge.
 fn rail_at(cage: &Cage, face: u32, chain_edge: u32, vertex: u32) -> u32 {
     let f = cage.raw_face(face).expect("live face");
     let vertices = f.raw_vertices();
@@ -248,16 +240,30 @@ pub(crate) struct Inserted {
     pub vertices: Vec<u32>,
 }
 
-/// Inserts edges beside a chain of edges (§6.4). `chain` holds distinct live
-/// edges forming one connected simple chain (checked by the caller). With
-/// [`FormEdgeInsertionSide::Single`] the new edges run through the faces on
-/// one side — the left of the walk for a positive distance, the right for
-/// zero or a negative one; with `Both`, through the faces on both sides. In
-/// exact mode the rails are split at `|distance|` of their length on the
-/// picked side and at `1 − |distance|` on the far side; in simple mode at
-/// one half. Refused (code 3, nothing written) when one face lies beside two
-/// chain edges or no face lies on an insertion side. Returns the inserted
-/// edges in walk order (picked side first) and the new rail vertices.
+/// Inserts edges beside selected edges of one edge loop (§6.4). The loop
+/// runs the way of the first selected edge, start to end, and that fixes
+/// the side for every selected edge: the positive side is the face whose
+/// loop runs the way of the walk, the negative side the other face. A
+/// single side uses the positive side for `distance > 0` and the negative
+/// side otherwise; both sides use both faces, except that a zero distance
+/// in simple mode inserts on the positive side only. (The caller handles a
+/// zero distance on a single side, which inserts nothing.)
+///
+/// The new edges sit at one knot offset from the selected edges on every
+/// side: `0.5` (simple mode) or `|distance|` (exact mode) times the
+/// reference interval, which is the interval of the first selected edge's
+/// rail on the side used, or the smaller of the two with both sides. Every
+/// rail is split at that offset from its selected-edge end, in ascending
+/// rail id: the rail keeps the piece at the selected edge and the new edge
+/// the rest, the new vertex on the straight rail. Each side face is then
+/// split between its two new vertices by an edge with the selected edge's
+/// interval.
+///
+/// Refused (code 3, nothing written) when an edge is not on the first
+/// edge's loop, a face lies beside two selected edges, no face lies on an
+/// insertion side, or the offset does not fall inside a rail. Returns the
+/// new edges (the split-off rail pieces and the inserted edges) in
+/// ascending id and the new vertices in creation order.
 pub(crate) fn insert_edges(
     cage: &mut Cage,
     chain: &[u32],
@@ -265,21 +271,17 @@ pub(crate) fn insert_edges(
     distance: f64,
     exact: bool,
 ) -> Result<Inserted, TsplineError> {
-    let ordered = order_chain(cage, chain);
-    let picked_left = distance > 0.0;
-    let (picked, far) = if exact {
-        (distance.abs(), 1.0 - distance.abs())
-    } else {
-        (0.5, 0.5)
-    };
-    let sides: Vec<(bool, f64)> = match side {
-        FormEdgeInsertionSide::Single => vec![(picked_left, picked)],
-        FormEdgeInsertionSide::Both => vec![(picked_left, picked), (!picked_left, far)],
+    let ordered = oriented_selection(cage, chain)
+        .ok_or_else(|| refuse("the edges do not lie on one edge loop"))?;
+    let sides: Vec<bool> = match side {
+        FormEdgeInsertionSide::Single => vec![distance > 0.0],
+        FormEdgeInsertionSide::Both if distance == 0.0 => vec![true],
+        FormEdgeInsertionSide::Both => vec![true, false],
     };
     let chain_set: HashSet<u32> = chain.iter().copied().collect();
     let mut plan: Vec<SideFace> = Vec::new();
     let mut used_faces: HashSet<u32> = HashSet::new();
-    for &(left, fraction) in &sides {
+    for &positive in &sides {
         for &(edge, from, to) in &ordered {
             let face = cage
                 .raw_edge(edge)
@@ -288,7 +290,7 @@ pub(crate) fn insert_edges(
                 .into_iter()
                 .map(|f| f.index())
                 .find(|&f| {
-                    if left {
+                    if positive {
                         cage.face_walks(f, from, to)
                     } else {
                         cage.face_walks(f, to, from)
@@ -305,38 +307,51 @@ pub(crate) fn insert_edges(
             if rails.iter().any(|(_, r)| chain_set.contains(r)) {
                 return Err(refuse("one face lies beside two of the selected edges"));
             }
-            plan.push(SideFace {
-                face,
-                rails,
-                fraction,
-            });
+            plan.push(SideFace { face, edge, rails });
         }
     }
-    if plan.is_empty() {
-        return Err(refuse(
-            "no face lies beside the selected edges on the insertion side",
-        ));
+    let interval = |cage: &Cage, edge: u32| cage.raw_edge(edge).expect("live").knot_interval();
+    let reference = plan
+        .iter()
+        .filter(|s| s.edge == chain[0])
+        .map(|s| interval(cage, s.rails[0].1))
+        .reduce(f64::min)
+        .ok_or_else(|| refuse("no face lies beside the first edge on the insertion side"))?;
+    let offset = if exact { distance.abs() } else { 0.5 } * reference;
+    // Every rail once, in ascending id, with the selected-edge vertex it is
+    // measured from; the offset must fall inside each.
+    let mut rails: Vec<(u32, u32)> = plan
+        .iter()
+        .flat_map(|s| s.rails.iter().map(|&(vertex, rail)| (rail, vertex)))
+        .collect();
+    rails.sort_unstable();
+    rails.dedup_by_key(|(rail, _)| *rail);
+    let fractions: Vec<f64> = rails
+        .iter()
+        .map(|&(rail, _)| offset / interval(cage, rail))
+        .collect();
+    if fractions.iter().any(|t| !(*t > 0.0 && *t < 1.0)) {
+        return Err(refuse("the insertion offset does not fall inside a rail"));
     }
-    // Split each rail once; consecutive side faces share their common rail.
     let mut pieces = Pieces::default();
     let mut rail_points: HashMap<u32, u32> = HashMap::new();
     let mut result = Inserted::default();
-    for side_face in &plan {
-        for &(vertex, rail) in &side_face.rails {
-            if let std::collections::hash_map::Entry::Vacant(slot) = rail_points.entry(rail) {
-                let point = pieces.split(cage, rail, vertex, side_face.fraction);
-                slot.insert(point);
-                result.vertices.push(point);
-            }
-        }
+    for (&(rail, vertex), &t) in rails.iter().zip(&fractions) {
+        let (point, tail) = pieces.split_with_tail(cage, rail, vertex, t);
+        rail_points.insert(rail, point);
+        result.vertices.push(point);
+        result.edges.push(tail);
     }
     for side_face in &plan {
         let a = rail_points[&side_face.rails[0].1];
         let b = rail_points[&side_face.rails[1].1];
         let (edge, _) = cage.split_face(side_face.face, a, b);
+        let along = interval(cage, side_face.edge);
+        cage.set_knot_interval(edge, along);
         result.edges.push(edge);
     }
     pieces.mark_t_junctions(cage, &HashSet::new());
+    result.edges.sort_unstable();
     Ok(result)
 }
 
@@ -1300,7 +1315,8 @@ mod tests {
         let before = cage.face_count();
         let result =
             insert_edges(&mut cage, &chain, FormEdgeInsertionSide::Single, 0.5, false).unwrap();
-        assert_eq!(result.edges.len(), 3);
+        // Four split-off rail pieces and three inserted edges.
+        assert_eq!(result.edges.len(), 7);
         assert_eq!(result.vertices.len(), 4);
         assert_eq!(cage.face_count(), before + 3);
         assert!(every_edge_has_one_or_two_faces(&cage));
@@ -1311,21 +1327,21 @@ mod tests {
                     || (cage.position_of(p).y - 0.5).abs() < 1e-12
             );
         }
-        // Both sides: two rows of new edges.
+        // Both sides: two rows of new edges at the same knot offset.
         let (mut cage, v) = grid(3, 2);
         let chain: Vec<u32> = (0..3)
             .map(|i| cage.find_edge(v[1][i], v[1][i + 1]).unwrap())
             .collect();
         let result =
             insert_edges(&mut cage, &chain, FormEdgeInsertionSide::Both, 0.25, true).unwrap();
-        assert_eq!(result.edges.len(), 6);
+        assert_eq!(result.edges.len(), 14);
         let ys: Vec<f64> = result
             .vertices
             .iter()
             .map(|&p| cage.position_of(p).y)
             .collect();
         assert!(ys.iter().any(|y| (y - 1.25).abs() < 1e-12));
-        assert!(ys.iter().any(|y| (y - 0.25).abs() < 1e-12));
+        assert!(ys.iter().any(|y| (y - 0.75).abs() < 1e-12));
     }
 
     #[test]
@@ -1337,7 +1353,7 @@ mod tests {
         // The rail points sit inside the rails of the neighbouring faces.
         let t: usize = cage.faces().map(|f| f.t_junctions().len()).sum();
         assert_eq!(t, 2);
-        assert_eq!(result.edges.len(), 1);
+        assert_eq!(result.edges.len(), 3);
     }
 
     #[test]

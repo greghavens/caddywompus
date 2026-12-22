@@ -1134,7 +1134,8 @@ fn insert_edge_on_the_default_box() {
             .collect()
     };
     let links = table("l ");
-    assert_eq!(links.len(), 104);
+    // Two links per edge: links 96 to 101 are new.
+    assert_eq!(links.len(), 102);
     for (i, line) in [
         (0, "l 33 12 11 0 24 1 0"),
         (1, "l 5 96 33 0 1 0 0"),

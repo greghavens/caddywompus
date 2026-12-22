@@ -202,6 +202,35 @@ pub(crate) fn edge_loop(cage: &Cage, edge: u32) -> Vec<u32> {
     result
 }
 
+/// The full edge loop through an edge, each edge with the vertex it is
+/// walked from and the vertex it is walked to when the loop runs the way of
+/// `edge` (start to end). Edges ahead of `edge` come first, then those
+/// behind it.
+pub(crate) fn directed_edge_loop(cage: &Cage, edge: u32) -> Vec<(u32, u32, u32)> {
+    let e = cage.raw_edge(edge).expect("live edge");
+    let (start, end) = (e.start().index(), e.end().index());
+    let mut result = vec![(edge, start, end)];
+    let mut at = end;
+    for next in walk_edges(cage, edge, end) {
+        if result.iter().any(|&(x, _, _)| x == next) {
+            break;
+        }
+        let to = cage.raw_edge(next).expect("live").other(at);
+        result.push((next, at, to));
+        at = to;
+    }
+    let mut at = start;
+    for next in walk_edges(cage, edge, start) {
+        if result.iter().any(|&(x, _, _)| x == next) {
+            break;
+        }
+        let from = cage.raw_edge(next).expect("live").other(at);
+        result.push((next, from, at));
+        at = from;
+    }
+    result
+}
+
 /// The vertices of an edge loop.
 fn loop_vertices(cage: &Cage, edges: &[u32]) -> BTreeSet<u32> {
     let mut out = BTreeSet::new();

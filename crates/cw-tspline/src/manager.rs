@@ -706,6 +706,11 @@ impl<'a> Manager<'a> {
                 "an entry that is not an edge",
             ));
         }
+        if !(-1.0..=1.0).contains(&input.distance) {
+            return Err(TsplineError::validation_message(
+                "the insertion distance must lie in [-1, 1]",
+            ));
+        }
         let (index, occurrence) = self.one_body(&input.edges)?;
         let chain = dedup_indices(&input.edges);
         let exact = input.insertion_mode == FormInsertionMode::Exact;
@@ -719,19 +724,20 @@ impl<'a> Manager<'a> {
                 "an immobilized edge in simple insertion mode",
             ));
         }
-        let ids: Vec<CageEdgeId> = chain
-            .iter()
-            .map(|&e| cage.edge_id(e).expect("live"))
-            .collect();
-        if !cage.edges_form_single_chain(&ids) {
+        if ops::oriented_selection(cage, &chain).is_none() {
             return Err(TsplineError::validation_message(
-                "the edges do not lie on a single edge loop",
+                "the edges do not lie on the edge loop of the first edge",
             ));
         }
-        if exact && !(input.distance > -1.0 && input.distance < 1.0) {
-            return Err(TsplineError::validation_message(
-                "the exact insertion distance must lie in (-1, 1)",
-            ));
+        let single = input.insertion_side == FormEdgeInsertionSide::Single;
+        if exact && input.distance.abs() == 1.0 {
+            return Err(TsplineError::status("the new edges could not be created"));
+        }
+        if exact && !single && input.distance == 0.0 {
+            return Err(TsplineError::status("the new edges could not be created"));
+        }
+        if single && input.distance == 0.0 {
+            return Ok(Vec::new());
         }
         let transaction = next_transaction();
         let (side, distance) = (input.insertion_side, input.distance);
@@ -2214,7 +2220,8 @@ mod tests {
             input.insertion_side = FormEdgeInsertionSide::Both;
             let (edges, error) = manager.insert_edge(&input);
             assert!(error.is_none(), "{error:?}");
-            assert_eq!(edges.len(), 6);
+            // Eight split-off rail pieces and six inserted edges.
+            assert_eq!(edges.len(), 14);
             for e in &edges {
                 assert!(!chain.contains(e));
             }
