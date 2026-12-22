@@ -9,7 +9,7 @@
 macro_rules! api_enum {
     ($(#[$m:meta])* $name:ident default $def:ident { $($var:ident = $val:literal),+ $(,)? }) => {
         $(#[$m])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
         #[repr(i32)]
         #[allow(missing_docs)]
         pub enum $name { $($var = $val),+ }
