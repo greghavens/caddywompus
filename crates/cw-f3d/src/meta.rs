@@ -115,7 +115,11 @@ pub struct MetaHeader {
 /// The (major, minor, build) numbers of a packed 64-bit build version.
 #[must_use]
 pub const fn unpack_build_version(v: u64) -> (u32, u32, u64) {
-    ((v >> 50) as u32, ((v >> 38) & 0xFFF) as u32, v & ((1 << 38) - 1))
+    (
+        (v >> 50) as u32,
+        ((v >> 38) & 0xFFF) as u32,
+        v & ((1 << 38) - 1),
+    )
 }
 
 /// A 64-bit build version from (major, minor, build) numbers ([`unpack_build_version`]).

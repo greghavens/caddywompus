@@ -3,7 +3,7 @@
 
 use crate::codec::{
     ModuleVersions, NarrowString, Reader, WideString, capacity_for, put_count, put_narrow, put_u32,
-    put_wide,
+    put_u64, put_wide,
 };
 use crate::error::{F3dError, Result};
 
@@ -22,7 +22,7 @@ pub const DOCUMENT_TYPE_DESCRIPTION: &str = "A Fusion Document";
 pub const FORMAT_CONSTANT: u32 = 14;
 /// The manifest revision of the documents written by Fusion build 2707, the highest it reads (a
 /// higher one is [`F3dError::NewerSchema`]). The revision selects the manifest grammar: two words follow it in the document manifest and a second
-/// word follows the sub-asset manifest's counter (see [`Manifest::format_words`] and
+/// word follows the sub-asset manifest's counter (see [`Manifest::build_version`] and
 /// [`SubAssetManifest::counter2`]).
 pub const FORMAT_CONSTANT_2707: u32 = 20;
 /// Asset type id of a design sub-asset.
@@ -70,11 +70,11 @@ pub struct Manifest {
     /// [`FORMAT_CONSTANT`] or [`FORMAT_CONSTANT_2707`]; it selects the grammar of the rest of
     /// the manifest.
     pub format_constant: u32,
-    /// The two words that follow the format constant in the 2707 grammar (`38` and
-    /// `0x2A4C0040` in every known 2707 document; meaning not known). The 2707 grammar always
-    /// stores them (`None` is written as two zeroes); the old grammar never does, and the
-    /// reader produces `None` for it.
-    pub format_words: Option<[u32; 2]>,
+    /// The saving application's packed 64-bit version, stored after the revision in the 2707
+    /// grammar ([`crate::meta::BUILD_VERSION_2707`] in every known 2707 document; see
+    /// [`crate::meta::unpack_build_version`]). The 2707 grammar always stores it (`None` is
+    /// written as 0); the old grammar never does, and the reader produces `None` for it.
+    pub build_version: Option<u64>,
     /// Data version per module.
     pub modules: ModuleVersions,
     /// Version GUIDs of the document's history, oldest first.
@@ -117,7 +117,7 @@ impl Manifest {
             version_id,
             build_stamp,
             format_constant: FORMAT_CONSTANT,
-            format_words: None,
+            build_version: None,
             modules,
             version_history: Vec::new(),
             flag: 0,
@@ -147,9 +147,9 @@ impl Manifest {
         let build_stamp = r.u32()?;
         let const_at = r.pos();
         let format_constant = r.u32()?;
-        let format_words = match format_constant {
+        let build_version = match format_constant {
             FORMAT_CONSTANT => None,
-            FORMAT_CONSTANT_2707 => Some([r.u32()?, r.u32()?]),
+            FORMAT_CONSTANT_2707 => Some(r.u64()?),
             other if other > FORMAT_CONSTANT_2707 => {
                 return Err(F3dError::NewerSchema(format!(
                     "{TOP} revision {other} is above {FORMAT_CONSTANT_2707}"
@@ -185,7 +185,7 @@ impl Manifest {
             0 => Some(r.wide()?),
             _ => None,
         };
-        let trailing_name = if format_words.is_some() {
+        let trailing_name = if build_version.is_some() {
             Some(r.wide()?)
         } else {
             None
@@ -201,7 +201,7 @@ impl Manifest {
             version_id,
             build_stamp,
             format_constant,
-            format_words,
+            build_version,
             modules,
             version_history,
             flag,
@@ -230,11 +230,9 @@ impl Manifest {
         put_u32(out, self.build_stamp);
         put_u32(out, self.format_constant);
         if self.format_constant == FORMAT_CONSTANT_2707 {
-            // The 2707 grammar always stores the two words; a missing value is stored as
-            // two zeroes (no real document is known without them).
-            let [w0, w1] = self.format_words.unwrap_or([0, 0]);
-            put_u32(out, w0);
-            put_u32(out, w1);
+            // The 2707 grammar always stores the version; a missing one is stored as 0 (no real
+            // document is known without it).
+            put_u64(out, self.build_version.unwrap_or(0));
         }
         self.modules.write(out, TOP)?;
         put_count(out, self.version_history.len(), TOP)?;
@@ -785,7 +783,7 @@ mod tests {
     fn manifest_2707_round_trips() {
         let mut m = sample_manifest();
         m.format_constant = FORMAT_CONSTANT_2707;
-        m.format_words = Some([1, 2]);
+        m.build_version = Some(0x0000_0002_0000_0001);
         m.trailing_name = Some("NA_EXPORT".into());
         let bytes = m.to_vec().unwrap();
         // The two words follow the format constant at 0x10C.
