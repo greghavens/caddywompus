@@ -24,7 +24,6 @@
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;
-use crate::extrude::value_text;
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::fillet::BlendEntity;
 use crate::parameter::ParamId;
@@ -798,23 +797,23 @@ fn build_chamfer_edge_set(
     match input.kind {
         ChamferEdgeSetKind::EqualDistance => {
             if let (Some(pid), Some(distance)) = (it.next(), input.distance.as_ref()) {
-                write_expr(comp, pid, &value_text(distance));
+                comp.write_value(pid, distance);
             }
         }
         ChamferEdgeSetKind::TwoDistances => {
             if let (Some(pid), Some(distance)) = (it.next(), input.distance_one.as_ref()) {
-                write_expr(comp, pid, &value_text(distance));
+                comp.write_value(pid, distance);
             }
             if let (Some(pid), Some(distance)) = (it.next(), input.distance_two.as_ref()) {
-                write_expr(comp, pid, &value_text(distance));
+                comp.write_value(pid, distance);
             }
         }
         ChamferEdgeSetKind::DistanceAndAngle => {
             if let (Some(pid), Some(distance)) = (it.next(), input.distance.as_ref()) {
-                write_expr(comp, pid, &value_text(distance));
+                comp.write_value(pid, distance);
             }
             if let (Some(pid), Some(angle)) = (it.next(), input.angle.as_ref()) {
-                write_expr(comp, pid, &value_text(angle));
+                comp.write_value(pid, angle);
             }
         }
     }
@@ -831,14 +830,6 @@ fn build_chamfer_edge_set(
 fn mark_recompute(comp: &mut Component, id: FeatureId) {
     if let Some(f) = comp.feature_mut(id) {
         f.recompute_pending = true;
-    }
-}
-
-/// Overwrites one parameter's expression with the settled text (the creation path
-/// writes the settled values over the "0" placeholders, §24.6).
-fn write_expr(comp: &mut Component, pid: ParamId, text: &str) {
-    if let Some(param) = comp.param_mut(pid) {
-        param.set_expression(text);
     }
 }
 
@@ -1409,8 +1400,8 @@ impl<'a> ChamferFeature<'a> {
                 "the two-distances set has no parameters",
             ));
         };
-        write_expr(comp, one, &value_text(&distance_one));
-        write_expr(comp, two, &value_text(&distance_two));
+        comp.write_value(one, &distance_one);
+        comp.write_value(two, &distance_two);
         mark_recompute(comp, feature);
         Ok(true)
     }
@@ -1462,8 +1453,8 @@ impl<'a> ChamferFeature<'a> {
                 "the distance-and-angle set has no parameters",
             ));
         };
-        write_expr(comp, dist, &value_text(&distance));
-        write_expr(comp, ang, &value_text(&angle));
+        comp.write_value(dist, &distance);
+        comp.write_value(ang, &angle);
         mark_recompute(comp, feature);
         Ok(true)
     }
@@ -1657,7 +1648,7 @@ mod tests {
         let pid = set.distance_param().expect("the Distance parameter");
         let param = comp.param(pid).expect("the parameter is live");
         assert_eq!(param.role(), "Distance");
-        assert_eq!(param.expression(), "1");
+        assert_eq!(param.expression(), "1.00 cm");
         assert_eq!(comp.params().len(), 1);
     }
 
@@ -1692,10 +1683,10 @@ mod tests {
         assert_eq!(two.kind(), ChamferEdgeSetKind::TwoDistances);
         let one = comp.param(two.distance_one_param().unwrap()).unwrap();
         assert_eq!(one.role(), "Distance 1");
-        assert_eq!(one.expression(), "0.1");
+        assert_eq!(one.expression(), "0.10 cm");
         let two_param = comp.param(two.distance_two_param().unwrap()).unwrap();
         assert_eq!(two_param.role(), "Distance 2");
-        assert_eq!(two_param.expression(), "0.3");
+        assert_eq!(two_param.expression(), "0.30 cm");
 
         let angle = &state.edge_sets()[1];
         assert_eq!(angle.kind(), ChamferEdgeSetKind::DistanceAndAngle);
@@ -1704,7 +1695,7 @@ mod tests {
         assert_eq!(dist.role(), "Distance");
         let ang = comp.param(angle.angle_param().unwrap()).unwrap();
         assert_eq!(ang.role(), "Rotate Angle");
-        assert_eq!(ang.expression(), "0.6");
+        assert_eq!(ang.expression(), "34.4 deg");
     }
 
     /// The feature-side adds are gated (§8.3 **[RB]**): before the roll-back the
@@ -1923,7 +1914,7 @@ mod tests {
             comp.param(state.edge_sets()[0].distance_param().unwrap())
                 .unwrap()
                 .expression(),
-            "1.5"
+            "1.50 cm"
         );
     }
 
