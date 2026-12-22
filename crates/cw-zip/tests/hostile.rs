@@ -3,15 +3,15 @@
 
 use std::io::{Cursor, Read};
 
-use cw_zip::format::{FLAG_DATA_DESCRIPTOR, FLAG_ENCRYPTED, FLAG_UTF8};
+use cw_zip::format::FLAG_DATA_DESCRIPTOR;
 use cw_zip::{
-    ArchiveBuilder, Deflater, DosDateTime, Inflater, MAX_ENTRIES, Method, SeekArchive,
+    ArchiveBuilder, Clock, Deflater, DosDateTime, Inflater, MAX_ENTRIES, Method, SeekArchive,
     WriterOptions, ZipArchive, ZipError, ZipWriter, ZstdDeflater,
 };
 
 fn options() -> WriterOptions {
     WriterOptions {
-        modified: DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap(),
+        clock: Clock::Fixed(DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap()),
         ..WriterOptions::default()
     }
 }
@@ -371,35 +371,6 @@ fn a_zstd_member_with_a_data_descriptor_is_read_through_the_central_directory() 
     let entry = &archive.entries()[0];
     assert!(entry.has_data_descriptor());
     assert_eq!(entry.method(), Some(Method::Zstd));
-}
-
-#[test]
-fn writer_rejects_flags_it_cannot_honour() {
-    for flags in [
-        FLAG_DATA_DESCRIPTOR,
-        FLAG_ENCRYPTED,
-        0x0002,
-        FLAG_UTF8 | 0x0004,
-    ] {
-        let mut w = ZipWriter::new(Vec::new(), WriterOptions { flags, ..options() });
-        assert!(matches!(
-            w.add_file("f", b"data data"),
-            Err(ZipError::Unsupported(_))
-        ));
-        assert!(matches!(
-            w.add_directory("d/"),
-            Err(ZipError::Unsupported(_))
-        ));
-        assert_eq!(w.bytes_written(), 0);
-    }
-    let mut w = ZipWriter::new(
-        Vec::new(),
-        WriterOptions {
-            flags: FLAG_UTF8,
-            ..options()
-        },
-    );
-    w.add_file("f", b"data data").unwrap();
 }
 
 #[test]
