@@ -1136,7 +1136,10 @@ mod tests {
         assert!(sch.edit_frame(id, FrameEdit::Rows(-27)).is_err());
         assert!(sch.edit_frame(id, FrameEdit::Layer(41)).is_err());
         sch.edit_frame(id, FrameEdit::Layer(97)).unwrap();
-        sch.layers_mut().item_by_number_mut(97).unwrap().set_locked(true);
+        sch.layers_mut()
+            .item_by_number_mut(97)
+            .unwrap()
+            .set_locked(true);
         assert!(!sch.frame(id).unwrap().editable(sch.layers()));
         let e = sch.edit_frame(id, FrameEdit::Rows(3)).unwrap_err();
         assert_eq!(e.text(), "the frame is locked");
