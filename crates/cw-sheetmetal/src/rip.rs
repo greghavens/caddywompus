@@ -440,7 +440,7 @@ fn endpoint_point(
     vertex: Option<VertexRef>,
     offset: Option<&ValueInput>,
 ) -> Result<Point3, SheetMetalError> {
-    let missing = || SheetMetalError::Compute(failure::RIP_MISSING_INPUTS);
+    let missing = || SheetMetalError::Compute(failure::RIP_REFERENCE_LOST);
     match RipData::resolve_point(edge, vertex)? {
         RipPointEntity::Vertex(vertex) => bodies
             .body_of_vertex(vertex)
@@ -475,7 +475,7 @@ impl ComputeStep for RipStep {
             Some(record) => record.borrow().data.clone(),
             None => self.initial.clone(),
         };
-        let missing = || SheetMetalError::Compute(failure::RIP_MISSING_INPUTS);
+        let missing = || SheetMetalError::Compute(failure::RIP_REFERENCE_LOST);
         let gap = || -> Result<f64, SheetMetalError> {
             let gap = data
                 .gap
@@ -523,7 +523,7 @@ impl ComputeStep for RipStep {
                     body_of(data.point_one_edge, data.point_one_vertex).ok_or_else(missing)?;
                 if body_of(data.point_two_edge, data.point_two_vertex) != Some(key) {
                     return Err(SheetMetalError::Compute(
-                        failure::RIP_BETWEEN_POINTS_NO_SHARED_FACE,
+                        failure::RIP_POINTS_ON_DIFFERENT_FACES,
                     ));
                 }
                 let body = bodies.take_copy(key).ok_or_else(missing)?;
@@ -1247,7 +1247,7 @@ mod tests {
             )
             .unwrap();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), failure::RIP_NOT_TANGENT_CONTINUOUS);
+        assert_eq!(err.message(), failure::RIP_EDGE_CHAIN_KINKED);
         assert_eq!(features.count(), 0);
         assert_eq!(timeline.bodies().len(), 1);
     }
@@ -1379,7 +1379,7 @@ mod tests {
             )
             .unwrap();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), failure::RIP_BETWEEN_POINTS_NO_SHARED_FACE);
+        assert_eq!(err.message(), failure::RIP_POINTS_ON_DIFFERENT_FACES);
         assert_eq!(features.count(), 0);
     }
 
@@ -1409,7 +1409,7 @@ mod tests {
             .set_by_face(Some(crate::testing::loose_face(0)))
             .unwrap();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), failure::RIP_MISSING_INPUTS);
+        assert_eq!(err.message(), failure::RIP_REFERENCE_LOST);
         assert_eq!(features.count(), 0);
     }
 
