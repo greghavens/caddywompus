@@ -4704,29 +4704,84 @@ mod tests {
         }
     }
 
+    /// A line from `from` to `to`: each end either the point `point_refs[i]` of an existing
+    /// curve, given as `(curve, i)`, or a new point at the coordinates.
+    fn joined_line(
+        s: &mut Sketch,
+        from: Option<(EntityId, usize)>,
+        a: (f64, f64),
+        to: Option<(EntityId, usize)>,
+        b: (f64, f64),
+    ) -> EntityId {
+        let arg = |s: &Sketch, end: Option<(EntityId, usize)>, (x, y): (f64, f64)| match end {
+            Some((curve, i)) => {
+                let id = point_refs_of(s, curve)[i];
+                PointArg::Handle(SketchPointHandle::new(s.id(), id, point_at(s, id)))
+            }
+            None => raw(x, y),
+        };
+        let (pa, pb) = (arg(s, from, a), arg(s, to, b));
+        s.add_line_by_two_points(Some(pa), Some(pb))
+            .expect("valid line")
+    }
+
     #[test]
-    fn find_connected_curves_returns_the_chain_in_connection_order() {
+    fn find_connected_curves_runs_from_one_free_end_to_the_other() {
         let mut s = sketch();
-        let a = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
-        let b = line_at(&mut s, 1.0, 0.0, 2.0, 0.0);
-        let c = line_at(&mut s, 2.0, 0.0, 3.0, 0.0);
-        // From the end of the chain: input first, then the connection order.
-        assert_eq!(s.find_connected_curves(a), vec![a, b, c]);
-        // From the middle: the start endpoint's direction comes first ([b, a], then c).
-        assert_eq!(s.find_connected_curves(b), vec![b, a, c]);
-        // An isolated curve returns only itself.
-        let mut solo = sketch();
-        let l = line_at(&mut solo, 0.0, 0.0, 1.0, 0.0);
-        assert_eq!(solo.find_connected_curves(l), vec![l]);
+        let a = joined_line(&mut s, None, (0.0, 0.0), None, (1.0, 0.0));
+        let b = joined_line(&mut s, Some((a, 1)), (1.0, 0.0), None, (2.0, 0.0));
+        let c = joined_line(&mut s, Some((b, 1)), (2.0, 0.0), None, (3.0, 0.0));
+        for seed in [a, b, c] {
+            assert_eq!(s.find_connected_curves(seed), vec![a, b, c]);
+        }
+        // Curves that only touch, without a shared point, are not connected.
+        let mut apart = sketch();
+        let l1 = line_at(&mut apart, 0.0, 0.0, 1.0, 0.0);
+        let l2 = line_at(&mut apart, 1.0, 0.0, 2.0, 0.0);
+        assert_eq!(apart.find_connected_curves(l1), vec![l1]);
+        assert_eq!(apart.find_connected_curves(l2), vec![l2]);
+    }
+
+    #[test]
+    fn find_connected_curves_of_a_loop_ends_with_the_input() {
+        let mut s = sketch();
+        let l1 = joined_line(&mut s, None, (0.0, 0.0), None, (1.0, 0.0));
+        let l2 = joined_line(&mut s, Some((l1, 1)), (1.0, 0.0), None, (1.0, 1.0));
+        let l3 = joined_line(&mut s, Some((l2, 1)), (1.0, 1.0), None, (0.0, 1.0));
+        let l4 = joined_line(&mut s, Some((l3, 1)), (0.0, 1.0), Some((l1, 0)), (0.0, 0.0));
+        assert_eq!(s.find_connected_curves(l1), vec![l2, l3, l4, l1]);
+        assert_eq!(s.find_connected_curves(l3), vec![l4, l1, l2, l3]);
+        // A closed curve returns only itself.
+        let circle = s
+            .add_circle_by_center_radius(Some(raw(5.0, 5.0)), 1.0)
+            .expect("circle");
+        assert_eq!(s.find_connected_curves(circle), vec![circle]);
+    }
+
+    #[test]
+    fn find_connected_curves_follows_arcs_and_splines_through_their_end_points() {
+        let mut s = sketch();
+        let line = joined_line(&mut s, None, (-1.0, 0.0), None, (0.0, 0.0));
+        let end = point_refs_of(&s, line)[1];
+        let handle = SketchPointHandle::new(s.id(), end, point_at(&s, end));
+        let spline = s
+            .add_fitted_spline(&[
+                crate::creators::SplinePointArg::Handle(&handle),
+                crate::creators::SplinePointArg::Raw(Point3::new(1.0, 1.0, 0.0)),
+                crate::creators::SplinePointArg::Raw(Point3::new(2.0, 0.0, 0.0)),
+            ])
+            .expect("spline");
+        assert_eq!(s.find_connected_curves(line), vec![line, spline]);
+        assert_eq!(s.find_connected_curves(spline), vec![line, spline]);
     }
 
     #[test]
     fn find_connected_curves_stops_at_three_way_junction() {
-        // §22.1: at a shared B with branches AB, BD, BT each seed returns only itself.
+        // At a point B shared by AB, BD and BT each seed returns only itself.
         let mut s = sketch();
-        let ab = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
-        let bd = line_at(&mut s, 1.0, 0.0, 2.0, 1.0);
-        let bt = line_at(&mut s, 1.0, 0.0, 1.0, 1.0);
+        let ab = joined_line(&mut s, None, (0.0, 0.0), None, (1.0, 0.0));
+        let bd = joined_line(&mut s, Some((ab, 1)), (1.0, 0.0), None, (2.0, 1.0));
+        let bt = joined_line(&mut s, Some((ab, 1)), (1.0, 0.0), None, (1.0, 1.0));
         assert_eq!(s.find_connected_curves(ab), vec![ab]);
         assert_eq!(s.find_connected_curves(bd), vec![bd]);
         assert_eq!(s.find_connected_curves(bt), vec![bt]);
@@ -4879,26 +4934,6 @@ mod tests {
             .collect();
         assert_eq!(copied.len(), 1);
         assert!(matches!(copied[0], GeometricConstraint::Parallel { .. }));
-    }
-
-    #[ignore = "needs differential confirmation"]
-    #[test]
-    fn find_connected_curves_chain_order_unconfirmed() {
-        // Item 44: the result follows the connection order (recorded); the crate's order
-        // for a chain with continuations at both ends of the input (input first, then the
-        // start endpoint's direction, then the end endpoint's) is not separately recorded.
-        let mut s = sketch();
-        let middle = line_at(&mut s, 1.0, 0.0, 2.0, 0.0);
-        let refs = point_refs_of(&s, middle);
-        let handle =
-            |s: &Sketch, id| PointArg::Handle(SketchPointHandle::new(s.id(), id, point_at(s, id)));
-        let before = s
-            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(handle(&s, refs[0])))
-            .expect("before");
-        let after = s
-            .add_line_by_two_points(Some(handle(&s, refs[1])), Some(raw(3.0, 0.0)))
-            .expect("after");
-        assert_eq!(s.find_connected_curves(middle), vec![middle, before, after]);
     }
 
     #[test]

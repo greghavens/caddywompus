@@ -1511,77 +1511,92 @@ impl Sketch {
     // §6.5 helpers (read-only lists)
     // ------------------------------------------------------------------
 
-    /// §6.5 `findConnectedCurves`: the chain of end-connected curves containing the input,
-    /// in connection order. From the input curve's endpoints the traversal walks the chain:
-    /// an endpoint shared by exactly two curves (the curve being extended and one neighbour)
-    /// continues to the neighbour; a three-way junction stops the direction — §22.1's shared
-    /// B with branches AB, BD, BT returns only itself for every seed — and a free end (a
-    /// single curve) stops. A visited curve is never re-entered, so a cyclic chain returns
-    /// each curve once; the result starts with the input and follows the connection order
-    /// (the start endpoint's direction first, then the end endpoint's).
+    /// `findConnectedCurves(curve)`: the chain of curves connected to `curve` through shared
+    /// sketch points, in connection order from one free end to the other. A closed curve
+    /// (circle, ellipse, closed spline) returns only itself. From an open curve the walk runs
+    /// separately from its end point and from its start point: at a point used by more than
+    /// two curves (a junction) it stops; otherwise each curve using the point that is not yet
+    /// collected is appended and the walk continues from that curve's start point, then its
+    /// end point. The result is the start-side walk reversed, the input, then the end-side
+    /// walk. When the end-side walk comes round to the input's start (a closed chain) the
+    /// result is that loop, beginning after the input and ending with it.
     pub fn find_connected_curves(&self, curve: EntityId) -> Vec<EntityId> {
-        let mut result: Vec<EntityId> = Vec::new();
-        let mut visited: Vec<EntityId> = Vec::new();
-        let mut work: Vec<EntityId> = Vec::new();
-        result.push(curve);
-        visited.push(curve);
-        work.push(curve);
-        while let Some(id) = work.pop() {
-            let Some(entity) = self.entities.iter().find(|e| e.id() == id) else {
+        let Some((start, end)) = self.curve_end_points(curve) else {
+            return vec![curve];
+        };
+        let mut collected = vec![curve];
+        let mut end_side = Vec::new();
+        if let Some(p) = end {
+            self.walk_connected(p, &mut collected, &mut end_side);
+        }
+        let closed = start.is_some_and(|s| {
+            end_side.iter().any(|id| {
+                self.curve_end_points(*id)
+                    .is_some_and(|(a, b)| a == Some(s) || b == Some(s))
+            })
+        });
+        if closed {
+            end_side.push(curve);
+            return end_side;
+        }
+        let mut start_side = Vec::new();
+        if let Some(p) = start {
+            self.walk_connected(p, &mut collected, &mut start_side);
+        }
+        start_side.reverse();
+        start_side.push(curve);
+        start_side.extend(end_side);
+        start_side
+    }
+
+    /// The sketch points at an open curve's start and end (`None` for an end with no point);
+    /// `None` for a closed curve or an id that names no curve.
+    fn curve_end_points(&self, id: EntityId) -> Option<(Option<EntityId>, Option<EntityId>)> {
+        let Some(crate::entity::SketchEntity::Curve(c)) = self.entity_by_id(id) else {
+            return None;
+        };
+        let shape = crate::trim::Shape::of(&c.curve)?;
+        if shape.closed() {
+            return None;
+        }
+        let (lo, hi) = shape.domain();
+        let point_at = |p: Point3| {
+            c.point_refs.iter().copied().find(|r| {
+                matches!(self.entity_by_id(*r),
+                    Some(crate::entity::SketchEntity::Point(q)) if q.point.distance_to(p) <= GEOMETRY_TOL)
+            })
+        };
+        Some((point_at(shape.point(lo)), point_at(shape.point(hi))))
+    }
+
+    /// One step of the connection walk from the sketch point `point`.
+    fn walk_connected(
+        &self,
+        point: EntityId,
+        collected: &mut Vec<EntityId>,
+        out: &mut Vec<EntityId>,
+    ) {
+        let users: Vec<(EntityId, Option<EntityId>, Option<EntityId>)> = self
+            .entities
+            .iter()
+            .filter_map(|e| {
+                let (s, t) = self.curve_end_points(e.id())?;
+                (s == Some(point) || t == Some(point)).then_some((e.id(), s, t))
+            })
+            .collect();
+        if users.len() > 2 {
+            return;
+        }
+        for (id, s, t) in users {
+            if collected.contains(&id) {
                 continue;
-            };
-            let crate::entity::SketchEntity::Curve(c) = entity else {
-                continue;
-            };
-            for ep in curve_endpoints(c) {
-                // The curves sharing this endpoint (the extended curve included).
-                let mut sharing: Vec<EntityId> = Vec::new();
-                for other in self.entities.iter() {
-                    let crate::entity::SketchEntity::Curve(oc) = other else {
-                        continue;
-                    };
-                    if curve_endpoints(oc)
-                        .iter()
-                        .any(|e| e.distance_to(ep) <= GEOMETRY_TOL)
-                    {
-                        let oid = other.id();
-                        if !sharing.contains(&oid) {
-                            sharing.push(oid);
-                        }
-                    }
-                }
-                // Two curves at the endpoint: continue to the single neighbour. Three or
-                // more: a junction, the direction stops. One: a free end, it stops too.
-                if sharing.len() == 2 {
-                    let neighbour = if sharing[0] == id {
-                        sharing[1]
-                    } else {
-                        sharing[0]
-                    };
-                    if !visited.contains(&neighbour) {
-                        visited.push(neighbour);
-                        result.push(neighbour);
-                        work.push(neighbour);
-                    }
-                }
+            }
+            collected.push(id);
+            out.push(id);
+            for p in [s, t].into_iter().flatten() {
+                self.walk_connected(p, collected, out);
             }
         }
-        result
-    }
-}
-
-/// The endpoint list of a curve's geometry (for the connection helpers).
-fn curve_endpoints(c: &crate::entity::SketchCurve) -> Vec<Point3> {
-    match &c.curve {
-        CurveGeometry::Line(l) => vec![l.start(), l.end()],
-        CurveGeometry::Arc(a) => vec![a.start_point(), a.end_point()],
-        CurveGeometry::Circle(circle) => vec![circle.center()],
-        CurveGeometry::Ellipse(_)
-        | CurveGeometry::EllipticalArc(_)
-        | CurveGeometry::Conic { .. }
-        | CurveGeometry::ControlPointSpline { .. }
-        | CurveGeometry::FittedSpline { .. }
-        | CurveGeometry::FixedSpline { .. } => Vec::new(),
     }
 }
 

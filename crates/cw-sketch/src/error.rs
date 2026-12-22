@@ -388,7 +388,9 @@ impl SketchError {
                 "foreign_entry" => "an entry of sketchEntities belongs to a different sketch",
                 // The move, copy and scale rejections.
                 "null_transform" => "transform was not supplied",
-                "non_similarity_transform" => "invalid transform, only uniform scaling is supported",
+                "non_similarity_transform" => {
+                    "invalid transform, only uniform scaling is supported"
+                }
                 "null_reference_point" => "referencePoint was not supplied",
                 "nonfinite_reference_point" => "referencePoint must be finite",
                 "nonpositive_scale_factor" => "scale factor cannot be zero or negative",
