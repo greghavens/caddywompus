@@ -9,6 +9,8 @@
 pub mod app;
 pub mod browser;
 pub mod camera;
+pub mod canvas;
+pub mod chrome;
 pub mod commands;
 pub mod documents;
 pub mod error;
