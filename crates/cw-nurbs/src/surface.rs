@@ -157,6 +157,8 @@ pub struct NurbsSurface {
     pub(crate) weights: Option<Vec<f64>>,
     pub(crate) rational: bool,
     pub(crate) empty: bool,
+    /// True when a transform has reversed the reported normal.
+    pub(crate) normal_flip: bool,
     /// The homogeneous control points used by evaluation.
     pub(crate) hw: Vec<Homogeneous>,
 }
@@ -360,6 +362,7 @@ impl NurbsSurface {
             rational: weights.is_some(),
             weights,
             empty: false,
+            normal_flip: false,
             hw: Vec::new(),
         };
         s.hw = s.homogeneous_points();
@@ -723,7 +726,7 @@ impl NurbsSurface {
     /// weight counted as a fourth coordinate), neither boundary row may be collapsed, and at
     /// five parameters across the other direction (both ends included, skipping an end whose
     /// boundary row is collapsed) the unit derivatives along `dir` at the two ends must be
-    /// parallel or opposite: `|T₀ × T₁|² <= 1e-16`.
+    /// parallel or opposite: `|T₀ × T₁|² < (100·1e-10)²`.
     fn detect_periodic(&self, dir: Direction) -> bool {
         let (axis, other) = match dir {
             Direction::U => (&self.u, &self.v),
@@ -782,7 +785,7 @@ impl NurbsSurface {
                 t0[2] * t1[0] - t0[0] * t1[2],
                 t0[0] * t1[1] - t0[1] * t1[0],
             ];
-            c[0] * c[0] + c[1] * c[1] + c[2] * c[2] <= limit
+            c[0] * c[0] + c[1] * c[1] + c[2] * c[2] < limit
         })
     }
 
@@ -997,7 +1000,8 @@ impl NurbsSurface {
             Direction::V => (&self.v, &self.u),
         };
         let p = axis.degree;
-        let span = crate::surface_eval::surface_span(axis, t);
+        let span =
+            crate::surface_eval::surface_span(axis, t, crate::surface_eval::surface_side(axis, t));
         let mut n = vec![0.0; p + 1];
         basis_functions(p, &axis.ev_knots, span, t, &mut n);
         let hw = self.homogeneous_points();
@@ -1033,16 +1037,34 @@ impl NurbsSurface {
         }
     }
 
-    /// Fusion's `transformBy` (see [`transform_points`](Self::transform_points)).
+    /// Fusion's `transformBy`: the projective row of `m` is ignored and the weights are kept.
+    ///
+    /// The three upper columns `X`, `Y`, `Z` are each divided by their length
+    /// `√((y² + x²) + z²)` when it exceeds `1e-12`. The scale `s` is the length of the first
+    /// column, or exactly 1 when that length exceeds 0.5 and the column differs from its unit
+    /// vector by a squared length of at most `1e-24`. Each control point becomes
+    /// `s·((y·Y + x·X) + z·Z) + T`, with `T` the fourth column. A determinant of the upper 3×3
+    /// below `1e-10` flips the reported normal and one below 0 flips it back.
     ///
     /// # Errors
     /// Never; the `Result` keeps the shape of the other geometry types' transforms.
     pub fn transform_by(&mut self, m: &Matrix4) -> Result<(), NurbsError> {
+        let a = &m.m;
+        let det = (a[1][1] * a[2][2] - a[1][2] * a[2][1]) * a[0][0]
+            - (a[0][1] * a[2][2] - a[0][2] * a[2][1]) * a[1][0]
+            + (a[0][1] * a[1][2] - a[0][2] * a[1][1]) * a[2][0];
+        if det < 1e-10 {
+            self.normal_flip = !self.normal_flip;
+        }
+        if det < 0.0 {
+            self.normal_flip = !self.normal_flip;
+        }
         if self.empty {
             return Ok(());
         }
         let pts = self.transform_points(m);
         let weights = self.weights.clone();
+        let flip = self.normal_flip;
         *self = Self::build(
             [self.u.degree, self.v.degree],
             [self.u.count, self.v.count],
@@ -1050,11 +1072,43 @@ impl NurbsSurface {
             weights,
             [&self.u.ev_knots, &self.v.ev_knots],
         );
+        self.normal_flip = flip;
         Ok(())
     }
 
-    /// The control points mapped by the similarity part of `m`.
+    /// The control points mapped as described on [`transform_by`](Self::transform_by).
     fn transform_points(&self, m: &Matrix4) -> Vec<Point3> {
-        self.points.iter().map(|p| m.transform_point(*p)).collect()
+        let a = &m.m;
+        let len = |c: [f64; 3]| ((c[1] * c[1] + c[0] * c[0]) + c[2] * c[2]).sqrt();
+        let unit = |c: [f64; 3]| {
+            let l = len(c);
+            if l > 1e-12 {
+                [c[0] / l, c[1] / l, c[2] / l]
+            } else {
+                c
+            }
+        };
+        let col = |j: usize| [a[0][j], a[1][j], a[2][j]];
+        let (x, y, z) = (unit(col(0)), unit(col(1)), unit(col(2)));
+        let c0 = col(0);
+        let l0 = len(c0);
+        let s = if l0 > 0.5 {
+            let d = [c0[0] - c0[0] / l0, c0[1] - c0[1] / l0, c0[2] - c0[2] / l0];
+            if (d[1] * d[1] + d[0] * d[0]) + d[2] * d[2] <= 1e-24 {
+                1.0
+            } else {
+                l0
+            }
+        } else {
+            l0
+        };
+        let t = col(3);
+        self.points
+            .iter()
+            .map(|p| {
+                let q: [f64; 3] = std::array::from_fn(|i| (p.y * y[i] + p.x * x[i]) + p.z * z[i]);
+                Point3::new(s * q[0] + t[0], s * q[1] + t[1], s * q[2] + t[2])
+            })
+            .collect()
     }
 }
