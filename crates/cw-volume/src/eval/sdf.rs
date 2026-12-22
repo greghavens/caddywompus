@@ -6,7 +6,8 @@
 
 use crate::types::Point3D;
 
-/// `SphereSDF`: value `|p − center| − radius`. Defaults: `radius` 1, `center` (0, 0, 0).
+/// `SphereSDF`: value `sqrt((dy² + dx²) + dz²) − radius` with `d = p − center`. Defaults:
+/// `radius` 1, `center` (0, 0, 0).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SphereSdf {
     /// The sphere radius (default 1).
