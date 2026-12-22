@@ -102,6 +102,8 @@ pub struct SnapshotParameter {
     pub favorite: bool,
     /// The role of a model parameter.
     pub role: Option<String>,
+    /// The parameter-counter number its name allocation consumed.
+    pub number: u64,
 }
 
 /// The structural summary of a design: what a reload must reproduce.
@@ -169,6 +171,7 @@ impl Snapshot {
                 comment: design.parameter_comment(p).unwrap_or_default(),
                 favorite: design.parameter_is_favorite(p).unwrap_or(false),
                 role: design.parameter_role(p).unwrap_or(None),
+                number: design.parameter_number(p).unwrap_or(0),
             })
             .collect();
         Self {
