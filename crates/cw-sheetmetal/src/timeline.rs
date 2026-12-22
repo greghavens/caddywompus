@@ -157,6 +157,26 @@ struct TimelineState {
     marker: Option<usize>,
     /// The bodies at the marker.
     bodies: BodySet,
+    /// The last number each naming class gave out.
+    name_numbers: [u32; NameClass::COUNT],
+}
+
+/// The classes of feature whose default names count together: a design numbers each
+/// class on its own. Base, contour, edge and lofted flanges and hems are one class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NameClass {
+    Flange,
+    Rip,
+    Corner,
+    Join,
+    Fold,
+    Unfold,
+    Refold,
+    FlatPattern,
+}
+
+impl NameClass {
+    const COUNT: usize = 8;
 }
 
 impl Default for TimelineState {
@@ -169,6 +189,7 @@ impl Default for TimelineState {
                 design: NEXT_DESIGN.fetch_add(1, Ordering::Relaxed),
                 ..BodySet::default()
             },
+            name_numbers: [0; NameClass::COUNT],
         }
     }
 }
@@ -266,6 +287,20 @@ impl Timeline {
     /// Runs `read` on the bodies at the marker.
     pub(crate) fn with_bodies<R>(&self, read: impl FnOnce(&BodySet) -> R) -> R {
         read(&self.state.borrow().bodies)
+    }
+
+    /// The number the next feature of `class` takes in its default name: one more than the
+    /// last one given out, starting at 1. Only [`Self::take_name_number`] uses it up, so an
+    /// add that fails leaves it for the next one.
+    pub(crate) fn next_name_number(&self, class: NameClass) -> u32 {
+        self.state.borrow().name_numbers[class as usize] + 1
+    }
+
+    /// Gives out the next number of `class` (see [`Self::next_name_number`]).
+    pub(crate) fn take_name_number(&self, class: NameClass) -> u32 {
+        let mut state = self.state.borrow_mut();
+        state.name_numbers[class as usize] += 1;
+        state.name_numbers[class as usize]
     }
 
     /// Adds a node with no geometric step at the marker; the marker moves past it.
