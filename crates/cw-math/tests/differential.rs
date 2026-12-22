@@ -55,7 +55,8 @@ fn matrix_transform_by_order() {
 
 #[test]
 fn matrix_array_layout() {
-    // Confirmed: row-major, cell (r, c) at offset r*32 + c*8, translation last. Item 6.
+    // Confirmed: row-major layout, translation last (byte-offset formula in the review
+    // registry). Item 6.
     let m = Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0)).as_array();
     assert_eq!((m[3], m[7], m[11]), (1.0, 2.0, 3.0));
     let n = Matrix3::from_translation(Vector2::new(1.0, 2.0)).as_array();
