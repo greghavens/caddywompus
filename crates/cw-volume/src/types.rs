@@ -1,6 +1,6 @@
-//! Value and enumeration types of the volumetric model (`adsk::volume`).
+//! Value and enumeration types of the volumetric model.
 //!
-//! Enumerations mirror the public `adsk::volume` API enums. Lengths are centimetres and
+//! Enumerations mirror the public volumetric API enums. Lengths are centimetres and
 //! angles radians. The crate's pin value type codes are 1 = scalar, 3 = vector (three doubles) and 4 = colour (RGBA); any other value is an error
 //! with code 3 when mapped to a [`NodePinTypes`].
 
