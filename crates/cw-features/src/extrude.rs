@@ -1612,10 +1612,10 @@ impl<'a> ExtrudeFeature<'a> {
         Self::check_editable(comp, id)?;
         // The thickness parameters are allocated on demand (the allocation order beyond
         // the settled fixtures is an open item, UNCERTAIN.md CF-2).
-        let pid_one = comp.allocate_param("Side1WallThickness", &value_text(&thickness_one));
+        let pid_one = comp.allocate_value_param("Side1WallThickness", &thickness_one);
         let pid_two = thickness_two
             .as_ref()
-            .map(|t| comp.allocate_param("Side2WallThickness", &value_text(t)));
+            .map(|t| comp.allocate_value_param("Side2WallThickness", t));
         if let Some(state) = comp.extrude_state_mut(id) {
             state.thin.is_thin = true;
             state.thin.location_one = location_one;
@@ -1815,14 +1815,6 @@ impl<'a> ExtrudeFeature<'a> {
     }
 }
 
-/// Formats a `ValueInput` as the parameter expression text (a real keeps its sign, U-EX2).
-pub(crate) fn value_text(value: &ValueInput) -> String {
-    match value {
-        ValueInput::Real(v) => v.to_string(),
-        ValueInput::Expression(text) => text.clone(),
-    }
-}
-
 impl std::convert::From<i32> for ExtentDirection {
     /// The raw API integer mapping (§2: 0/1/2). Values outside 0..=2 map to Positive (the
     /// raw path rejects them before reaching here, §5.4 check 2).
@@ -1900,9 +1892,9 @@ mod tests {
             comp.param(f.parameters()[0]).unwrap().role(),
             "AlongDistance"
         );
-        assert_eq!(comp.param(f.parameters()[0]).unwrap().expression(), "-2");
+        assert_eq!(comp.param(f.parameters()[0]).unwrap().expression(), "-2.00 cm");
         assert_eq!(comp.param(f.parameters()[1]).unwrap().role(), "TaperAngle");
-        assert_eq!(comp.param(f.parameters()[1]).unwrap().expression(), "0");
+        assert_eq!(comp.param(f.parameters()[1]).unwrap().expression(), "0.0 deg");
     }
 
     #[test]
