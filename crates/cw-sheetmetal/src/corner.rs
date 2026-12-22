@@ -1469,7 +1469,7 @@ mod tests {
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "CORNER_KIND_UNRESOLVED");
+        assert_eq!(err.message(), "corner_kind_unresolved");
         // Step 2: Overlap with an out-of-range fraction.
         let mut input = two_bend_input();
         assert!(
@@ -1479,7 +1479,7 @@ mod tests {
         );
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), "CORNER_OVERLAP_OUT_OF_RANGE");
+        assert_eq!(err.message(), "corner_overlap_out_of_range");
         // In range (both ends included): passes.
         let mut input = two_bend_input();
         assert!(
@@ -1494,7 +1494,7 @@ mod tests {
         assert!(input.set_gap(Some(real(1e-6))).unwrap());
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), "CORNER_GAP_TOO_SMALL");
+        assert_eq!(err.message(), "corner_gap_too_small");
         let input = two_bend_input();
         let mut features = CornerClosureFeatures::new();
         assert!(features.add(input).is_ok());
@@ -1508,7 +1508,7 @@ mod tests {
         assert!(input.set_gap(Some(real(0.0))).unwrap());
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), "CORNER_GAP_TOO_SMALL");
+        assert_eq!(err.message(), "corner_gap_too_small");
         // Step 5: TwoBend Square with Tangent placement.
         let mut input = two_bend_input();
         assert!(input.two_bend_override.set_override(
@@ -1518,7 +1518,7 @@ mod tests {
         ));
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), "CORNER_SQUARE_RELIEF_TANGENT");
+        assert_eq!(err.message(), "corner_square_relief_tangent");
         // Step 5: Round with the size below the floor.
         let mut input = two_bend_input();
         assert!(input.two_bend_override.set_override(
@@ -1528,7 +1528,7 @@ mod tests {
         ));
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), "CORNER_TWO_BEND_RELIEF_TOO_SMALL");
+        assert_eq!(err.message(), "corner_two_bend_relief_too_small");
         // Step 6: ThreeBend RoundWithRadius with the radius below the floor.
         let mut input = three_bend_input();
         assert!(
@@ -1538,7 +1538,7 @@ mod tests {
         );
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), "CORNER_THREE_BEND_RELIEF_TOO_SMALL");
+        assert_eq!(err.message(), "corner_three_bend_relief_too_small");
     }
 
     #[test]
