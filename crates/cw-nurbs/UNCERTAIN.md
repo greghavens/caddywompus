@@ -158,7 +158,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     `surface_properties`.
     **Checked (2026-12-21):** partially confirmed. The modern surface factory
     packs per-direction `propertiesU` / `propertiesV` arguments (argument names confirmed;
-    the dispatched validation body is not in the corpus). The legacy surface setter accepts
+    how the modern factory validates them is not determined). The legacy surface setter accepts
     ANY input bits — no undefined-bit rejection, no Open+Closed rejection, no failure path —
     and forces only one implication: Periodic input (bit 0x4) makes the direction Closed
     (bit 0x2 set). So the crate's strict input validation is local policy, kept. The
