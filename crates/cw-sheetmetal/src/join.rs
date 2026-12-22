@@ -56,7 +56,7 @@ use crate::flanges::{EffectiveRuleValues, effective_rule};
 use crate::geometry;
 use crate::overrides::{BendRadiusOverride, BendReliefOverride};
 use crate::rules::{RuleBinding, SheetMetalRule};
-use crate::timeline::{BodySet, ComputeStep, Timeline, TimelineObject};
+use crate::timeline::{BodySet, ComputeStep, NameClass, Timeline, TimelineObject};
 use crate::value::api;
 
 /// The `createInput` null-edge message (first edge).
@@ -295,7 +295,6 @@ struct JoinRecord {
 #[derive(Debug, Default)]
 struct JoinShared {
     records: Vec<Rc<RefCell<JoinRecord>>>,
-    count: u32,
     active_rule: RuleBinding,
 }
 
@@ -396,7 +395,7 @@ impl JoinBendFeature {
         self.record.borrow().id
     }
 
-    /// The timeline name (modeled by convention — UNCERTAIN SM-41).
+    /// The timeline name.
     #[must_use]
     pub fn name(&self) -> String {
         self.record.borrow().name.clone()
@@ -593,14 +592,10 @@ impl JoinByBendFeatures {
             });
             let timeline = self.timeline.add_step(step.clone())?;
             let mut shared = self.shared.borrow_mut();
-            shared.count += 1;
-            // Naming by the flange/hem convention (first plain, nth "JoinByBend{n}")
-            // — unmeasured for joins (UNCERTAIN SM-41).
-            let name = if shared.count <= 1 {
-                "JoinByBend".to_owned()
-            } else {
-                format!("JoinByBend{}", shared.count)
-            };
+            let name = format!(
+                "JoinByBend{}",
+                self.timeline.take_name_number(NameClass::Join)
+            );
             let record = Rc::new(RefCell::new(JoinRecord {
                 id: JoinBendId::new(shared.records.len() as u32),
                 name,
@@ -666,8 +661,8 @@ mod tests {
 
     #[test]
     fn add_copies_edges_and_naming() {
-        // §11: the feature carries the input's edges; naming by convention
-        // (UNCERTAIN SM-41).
+        // §11: the feature carries the input's edges; the name comes from
+        // the join counter.
         let timeline = Timeline::new();
         let mut features = JoinByBendFeatures::with_timeline(&timeline);
         let (one, two) = crate::testing::join_pair(&timeline, 0.0);
@@ -677,7 +672,7 @@ mod tests {
         let first = features.add(input).unwrap();
         assert_eq!(first.edge_one(), one);
         assert_eq!(first.edge_two(), two);
-        assert_eq!(first.name(), "JoinByBend");
+        assert_eq!(first.name(), "JoinByBend1");
         assert_eq!(first.id(), JoinBendId::new(0));
         let (one, two) = crate::testing::join_pair(&timeline, 20.0);
         let input = features
@@ -943,7 +938,7 @@ mod tests {
             crate::testing::loose_edge(9)
         );
         assert_eq!(
-            features.item_by_name("JoinByBend").unwrap().edge_two(),
+            features.item_by_name("JoinByBend1").unwrap().edge_two(),
             crate::testing::loose_edge(9)
         );
     }
