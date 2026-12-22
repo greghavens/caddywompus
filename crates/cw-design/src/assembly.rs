@@ -924,7 +924,21 @@ impl Design {
                     "an occurrence of a referenced design cannot be deleted",
                 ));
             }
-            self.commit("delete", true, vec![Op::DeleteOccurrence(leaf)])?;
+            // The joints and constraints that reference the occurrence go with it.
+            let mut ops = Vec::new();
+            let mut entries = Vec::new();
+            for r in self.state.relations_referencing(leaf) {
+                if self.state.entry(r).is_some() {
+                    entries.push(r);
+                } else {
+                    ops.push(Op::Assembly(crate::assemblies::record::AssemblyOp::Delete(r)));
+                }
+            }
+            if !entries.is_empty() {
+                ops.push(Op::DeleteEntries(entries));
+            }
+            ops.push(Op::DeleteOccurrence(leaf));
+            self.commit("delete", true, ops)?;
             Ok(true)
         })
     }
