@@ -98,19 +98,20 @@ pub fn cm_to(unit: AtfUnit) -> f64 {
     }
 }
 
-/// The path of one body's file in one-file-per-body mode: `<stem><sep><name>.<ext>` next
-/// to `path`, with characters that are not allowed in file names replaced by `_`.
+/// The path of one body's file in one-file-per-body mode: the target path with its
+/// extension (the last one) replaced by `_`, then the root component name, `_`, the
+/// occurrence name and `_` when there is an occurrence, the body name and `.<ext>`. The
+/// nine characters not allowed in file names are replaced by `_` in the occurrence name;
+/// the body name is used as it is, and equal names are not made unique.
 #[must_use]
-pub fn per_body_path(path: &Path, name: &str, separator: &str) -> PathBuf {
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let ext = path
-        .extension()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let clean: String = name
+pub fn per_body_file(path: &Path, root: &str, occurrence: &str, body: &str, ext: &str) -> PathBuf {
+    let s = path.to_string_lossy();
+    let base = match (s.rfind('.'), s.rfind(['/', '\\'])) {
+        (Some(dot), Some(sep)) if dot > sep => &s[..dot],
+        (Some(dot), None) => &s[..dot],
+        _ => &s[..],
+    };
+    let occ: String = occurrence
         .chars()
         .map(|c| {
             if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
@@ -120,12 +121,12 @@ pub fn per_body_path(path: &Path, name: &str, separator: &str) -> PathBuf {
             }
         })
         .collect();
-    let file = if ext.is_empty() {
-        format!("{stem}{separator}{clean}")
+    let occ = if occ.is_empty() {
+        String::new()
     } else {
-        format!("{stem}{separator}{clean}.{ext}")
+        format!("{occ}_")
     };
-    path.with_file_name(file)
+    PathBuf::from(format!("{base}_{root}_{occ}{body}.{ext}"))
 }
 
 /// Gives every item a distinct name by appending ` (n)` to repeats.
@@ -150,8 +151,16 @@ mod tests {
 
     #[test]
     fn per_body_paths_and_unique_names() {
-        let p = per_body_path(Path::new("out/model.stl"), "Body:1", "_");
-        assert_eq!(p, PathBuf::from("out/model_Body_1.stl"));
+        let p = per_body_file(
+            Path::new("out/model.stl"),
+            "Design",
+            "Part:1",
+            "Body:1",
+            "stl",
+        );
+        assert_eq!(p, PathBuf::from("out/model_Design_Part_1_Body:1.stl"));
+        let p = per_body_file(Path::new("out/model.v2.3mf"), "Design", "", "Body1", "3mf");
+        assert_eq!(p, PathBuf::from("out/model.v2_Design_Body1.3mf"));
         let item = |n: &str| MeshItem {
             name: n.into(),
             instance_names: Vec::new(),

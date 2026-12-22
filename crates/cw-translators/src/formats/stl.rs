@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use cw_math::Point3;
 
-use super::mesh::{MeshCollector, MeshItem, cm_to, per_body_path, unique_names};
+use super::mesh::{MeshCollector, MeshItem, cm_to, per_body_file};
 use crate::atf::model::{AtfData, AtfMesh, AtfNode, Rgba, Universe};
 use crate::atf::processor::{ConsumeContext, Consumer, ConsumptionReturn, EventManager, Producer};
 use crate::atf::settings::TessellationSettings;
@@ -12,41 +12,82 @@ use crate::error::{Result, TranslatorError};
 use crate::options::{StlConsumerOptions, StlProducerOptions};
 use crate::units::AtfUnit;
 
-/// The 80-byte binary header.
+/// The 80-byte binary header: `STLB`, a space, the writing program and a space; with a
+/// part colour, `COLOR=` and its four bytes R, G, B, A follow (cut at the first zero
+/// byte, as the header is assembled as text); spaces fill the rest.
 #[must_use]
-pub fn binary_header(name: &str) -> [u8; 80] {
+pub fn binary_header(color: Option<Rgba>) -> [u8; 80] {
+    let mut text: Vec<u8> = format!("STLB {} ", super::TOOLKIT).into_bytes();
+    if let Some(c) = color {
+        text.extend_from_slice(b"COLOR=");
+        for v in [c.r, c.g, c.b, c.a] {
+            if v == 0 {
+                break;
+            }
+            text.push(v);
+        }
+    }
     let mut h = [b' '; 80];
-    let text = format!("Binary STL written by caddywompus: {name}");
     let n = text.len().min(80);
-    h[..n].copy_from_slice(&text.as_bytes()[..n]);
+    h[..n].copy_from_slice(&text[..n]);
     h
 }
 
-/// The two attribute bytes of a facet with colour `c` (5 bits per channel, red in the
-/// low bits, bit 15 set to mark the colour valid); `None` writes zero.
+/// The attribute word of a facet: red in bits 0–4, green in 5–9, blue in 10–14, each
+/// `int(fraction × 31 + 0.001)`; bit 15 clear marks the colour present. No colour is
+/// `0x8000`.
 #[must_use]
 pub fn facet_attribute(c: Option<Rgba>) -> u16 {
     match c {
-        None => 0,
+        None => 0x8000,
         Some(c) => {
-            let q = |v: u8| u16::from(v >> 3);
-            0x8000 | q(c.r) | (q(c.g) << 5) | (q(c.b) << 10)
+            let q = |v: u8| ((f64::from(v) / 255.0 * 31.0 + 0.001) as u16).min(31);
+            q(c.r) | (q(c.g) << 5) | (q(c.b) << 10)
         }
     }
 }
 
-/// Decodes [`facet_attribute`].
+/// The colour of an attribute word under `schema`: 0 (Materialise Magics) reads red from
+/// bits 0–4 and takes bit 15 clear as "this facet has its own colour", falling back to
+/// `header` otherwise; 1 (VisCAM/SolidView) reads red from bits 10–14 and takes bit 15 set
+/// as "valid". Each channel is `n / 31 × 255`.
 #[must_use]
-pub fn facet_color(attr: u16) -> Option<Rgba> {
-    if attr & 0x8000 == 0 {
-        return None;
+pub fn facet_color(attr: u16, schema: i32, header: Option<Rgba>) -> Option<Rgba> {
+    let e = |v: u16| ((f64::from(v & 0x1f) / 31.0 * 255.0) + 0.5) as u8;
+    let (lo, mid, hi) = (attr & 0x1f, (attr >> 5) & 0x1f, (attr >> 10) & 0x1f);
+    if schema == 0 {
+        if attr & 0x8000 != 0 {
+            return header;
+        }
+        Some(Rgba {
+            r: e(lo),
+            g: e(mid),
+            b: e(hi),
+            a: 255,
+        })
+    } else {
+        if attr & 0x8000 == 0 {
+            return None;
+        }
+        Some(Rgba {
+            r: e(hi),
+            g: e(mid),
+            b: e(lo),
+            a: 255,
+        })
     }
-    let e = |v: u16| ((v & 0x1f) << 3 | (v & 0x1f) >> 2) as u8;
+}
+
+/// The `COLOR=` colour of a binary header.
+#[must_use]
+pub fn header_color(header: &[u8]) -> Option<Rgba> {
+    let i = header.windows(6).position(|w| w == b"COLOR=")?;
+    let c = header.get(i + 6..i + 10)?;
     Some(Rgba {
-        r: e(attr),
-        g: e(attr >> 5),
-        b: e(attr >> 10),
-        a: 255,
+        r: c[0],
+        g: c[1],
+        b: c[2],
+        a: c[3],
     })
 }
 
@@ -62,10 +103,15 @@ fn facet_normal(a: Point3, b: Point3, c: Point3) -> [f32; 3] {
 
 /// Writes the items as one binary STL, scaled by `scale` (cm → file unit).
 #[must_use]
-pub fn write_binary(items: &[MeshItem], scale: f64, want_color: bool, name: &str) -> Vec<u8> {
+pub fn write_binary(
+    items: &[MeshItem],
+    scale: f64,
+    want_color: bool,
+    part_color: Option<Rgba>,
+) -> Vec<u8> {
     let count: usize = items.iter().map(|i| i.mesh.triangles.len()).sum();
     let mut out = Vec::with_capacity(84 + count * 50);
-    out.extend_from_slice(&binary_header(name));
+    out.extend_from_slice(&binary_header(part_color.filter(|_| want_color)));
     out.extend_from_slice(&u32::try_from(count).unwrap_or(u32::MAX).to_le_bytes());
     for it in items {
         let m = &it.mesh;
@@ -90,31 +136,35 @@ pub fn write_binary(items: &[MeshItem], scale: f64, want_color: bool, name: &str
     out
 }
 
-/// Writes the items as one ASCII STL (`solid <name>` … `endsolid <name>`).
+/// Writes the items as one ASCII STL: `solid ASCII`, every facet of every body, and a
+/// bare `endsolid`; numbers as C's `%e`.
 #[must_use]
-pub fn write_ascii(items: &[MeshItem], scale: f64, name: &str) -> String {
-    let mut s = format!("solid {name}\n");
+pub fn write_ascii(items: &[MeshItem], scale: f64) -> String {
+    use super::c_exp;
+    let mut s = String::from("solid ASCII\n");
     for it in items {
         let m = &it.mesh;
         for t in &m.triangles {
             let [a, b, c] = t.map(|i| m.positions[i as usize]);
             let n = facet_normal(a, b, c);
             s.push_str(&format!(
-                "  facet normal {:e} {:e} {:e}\n    outer loop\n",
-                n[0], n[1], n[2]
+                "  facet normal {} {} {}\n    outer loop\n",
+                c_exp(f64::from(n[0]), 6),
+                c_exp(f64::from(n[1]), 6),
+                c_exp(f64::from(n[2]), 6)
             ));
             for p in [a, b, c] {
                 s.push_str(&format!(
-                    "      vertex {:e} {:e} {:e}\n",
-                    (p.x * scale) as f32,
-                    (p.y * scale) as f32,
-                    (p.z * scale) as f32
+                    "      vertex   {} {} {}\n",
+                    c_exp(f64::from((p.x * scale) as f32), 6),
+                    c_exp(f64::from((p.y * scale) as f32), 6),
+                    c_exp(f64::from((p.z * scale) as f32), 6)
                 ));
             }
             s.push_str("    endloop\n  endfacet\n");
         }
     }
-    s.push_str(&format!("endsolid {name}\n"));
+    s.push_str("endsolid\n");
     s
 }
 
@@ -151,12 +201,12 @@ impl StlConsumer {
         &self.written
     }
 
-    fn encode(&self, items: &[MeshItem], name: &str) -> Vec<u8> {
+    fn encode(&self, items: &[MeshItem], part_color: Option<Rgba>) -> Vec<u8> {
         let scale = cm_to(self.unit);
         if self.options.want_binary {
-            write_binary(items, scale, self.options.want_color, name)
+            write_binary(items, scale, self.options.want_color, part_color)
         } else {
-            write_ascii(items, scale, name).into_bytes()
+            write_ascii(items, scale).into_bytes()
         }
     }
 }
@@ -190,15 +240,17 @@ impl Consumer for StlConsumer {
             );
         }
         if self.options.file_save_mode == 1 {
-            let names = unique_names(&items);
-            for (it, name) in items.iter().zip(&names) {
-                let p = per_body_path(&self.path, name, "_");
-                write_file(&p, &self.encode(std::slice::from_ref(it), name))?;
+            for it in &items {
+                let occurrence = it.instance_names.last().map_or("", String::as_str);
+                let p = per_body_file(&self.path, &u.file.name, occurrence, &it.name, "stl");
+                write_file(&p, &self.encode(std::slice::from_ref(it), it.color))?;
                 self.written.push(p);
             }
         } else {
-            let name = u.file.name.clone();
-            let bytes = self.encode(&items, &name);
+            // The header carries a colour only when all bodies share one.
+            let first = items.first().and_then(|i| i.color);
+            let shared = first.filter(|c| items.iter().all(|i| i.color == Some(*c)));
+            let bytes = self.encode(&items, shared);
             write_file(&self.path, &bytes)?;
             self.written.push(self.path.clone());
         }
@@ -238,13 +290,20 @@ impl StlProducer {
 ///
 /// # Errors
 /// Bytes that are neither text nor binary STL.
-pub fn read(bytes: &[u8], unit: AtfUnit, want_color: bool) -> Result<AtfMesh> {
+pub fn read(bytes: &[u8], unit: AtfUnit, want_color: bool, schema: i32) -> Result<AtfMesh> {
     let cm = AtfUnit::Centimeter;
     let scale = if unit.is_length() {
         unit.factor_to(cm)
     } else {
         1.0
     };
+    // A well-formed file with no facets reads as an empty mesh (the caller reports it).
+    let empty_binary = bytes.len() == 84 && bytes[80..84] == [0, 0, 0, 0];
+    let empty_text =
+        looks_text(bytes) && !bytes.windows(5).any(|w| w.eq_ignore_ascii_case(b"facet"));
+    if empty_binary || empty_text {
+        return Ok(AtfMesh::default());
+    }
     let bodies = cw_mesh::readers::stl::read(bytes, scale)
         .map_err(|e| TranslatorError::parse(e.to_string()))?;
     let mut mesh = AtfMesh::default();
@@ -261,10 +320,15 @@ pub fn read(bytes: &[u8], unit: AtfUnit, want_color: bool) -> Result<AtfMesh> {
     if want_color && bytes.len() >= 84 && !looks_text(bytes) {
         let n = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
         if bytes.len() == 84 + n * 50 && n == mesh.triangles.len() {
+            let header = if schema == 0 {
+                header_color(&bytes[..80])
+            } else {
+                None
+            };
             let colors: Vec<Option<Rgba>> = (0..n)
                 .map(|i| {
                     let o = 84 + i * 50 + 48;
-                    facet_color(u16::from_le_bytes([bytes[o], bytes[o + 1]]))
+                    facet_color(u16::from_le_bytes([bytes[o], bytes[o + 1]]), schema, header)
                 })
                 .collect();
             if colors.iter().any(Option::is_some) {
@@ -300,7 +364,18 @@ fn looks_text(bytes: &[u8]) -> bool {
 
 impl Producer for StlProducer {
     fn load_universe(&mut self, _events: &mut EventManager) -> Result<Universe> {
-        let mesh = read(&self.bytes, self.unit, self.options.want_color)?;
+        let mesh = read(
+            &self.bytes,
+            self.unit,
+            self.options.want_color,
+            self.options.color_schema,
+        )?;
+        if mesh.triangles.is_empty() {
+            return Err(TranslatorError::file(
+                crate::error::FileErrorCode::EmptyFile,
+                "the STL file has no facets",
+            ));
+        }
         let mut u = Universe::new(self.name.clone(), Some(self.unit), false);
         u.add_child(
             u.root(),
@@ -351,13 +426,41 @@ mod tests {
             b: 0,
             a: 255,
         };
-        let b = write_binary(&[item(cube_mesh(), Some(red))], 10.0, true, "m");
+        let b = write_binary(&[item(cube_mesh(), Some(red))], 10.0, true, Some(red));
         assert_eq!(b.len(), 84 + 12 * 50);
+        assert!(b.starts_with(b"STLB caddywompus translators "));
+        // The zero green byte cuts the colour short.
+        let text = String::from_utf8_lossy(&b[..80]).into_owned();
+        assert!(text.contains("COLOR=\u{fffd}") || b[..80].windows(7).any(|w| w == b"COLOR=\xff"));
+        assert_eq!(b[79], b' ');
         assert_eq!(u32::from_le_bytes([b[80], b[81], b[82], b[83]]), 12);
         let attr = u16::from_le_bytes([b[84 + 48], b[84 + 49]]);
-        assert_eq!(attr, 0x801f);
-        assert_eq!(facet_color(attr), Some(red));
-        let back = read(&b, AtfUnit::Millimeter, true).unwrap();
+        assert_eq!(attr, 0x001f);
+        assert_eq!(facet_attribute(None), 0x8000);
+        assert_eq!(facet_color(attr, 0, None), Some(red));
+        // The same word under the VisCAM layout has bit 15 clear: no colour.
+        assert_eq!(facet_color(attr, 1, None), None);
+        assert_eq!(
+            facet_color(0x8000 | 0x7c00, 1, None).map(|c| c.r),
+            Some(255)
+        );
+        let grey = Rgba {
+            r: 128,
+            g: 128,
+            b: 128,
+            a: 255,
+        };
+        assert_eq!(facet_color(0x8000, 0, Some(grey)), Some(grey));
+        assert_eq!(
+            header_color(b"x COLOR=\x01\x02\x03\x04 "),
+            Some(Rgba {
+                r: 1,
+                g: 2,
+                b: 3,
+                a: 4
+            })
+        );
+        let back = read(&b, AtfUnit::Millimeter, true, 0).unwrap();
         assert_eq!(back.triangles.len(), 12);
         let bb = back.bounding_box().unwrap();
         assert!((bb.max.x - 1.0).abs() < 1e-6);
@@ -366,10 +469,24 @@ mod tests {
 
     #[test]
     fn ascii_round_trip() {
-        let s = write_ascii(&[item(cube_mesh(), None)], 1.0, "part");
-        assert!(s.starts_with("solid part\n") && s.ends_with("endsolid part\n"));
+        let s = write_ascii(&[item(cube_mesh(), None)], 1.0);
+        assert!(s.starts_with("solid ASCII\n") && s.ends_with("endsolid\n"));
         assert_eq!(s.matches("facet normal").count(), 12);
-        let back = read(s.as_bytes(), AtfUnit::Centimeter, false).unwrap();
+        assert!(s.contains("      vertex   0.000000e+00 "));
+        let back = read(s.as_bytes(), AtfUnit::Centimeter, false, 0).unwrap();
+        let mut empty = StlProducer::new(
+            b"solid x\nendsolid x\n".to_vec(),
+            "x",
+            StlProducerOptions::default(),
+            AtfUnit::Centimeter,
+        );
+        let e = empty
+            .load_universe(&mut EventManager::default())
+            .unwrap_err();
+        assert_eq!(
+            e.kind,
+            crate::error::ErrorKind::File(crate::error::FileErrorCode::EmptyFile)
+        );
         assert_eq!(back.triangles.len(), 12);
     }
 

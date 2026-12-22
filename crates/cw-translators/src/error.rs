@@ -27,33 +27,59 @@ pub enum ErrorKind {
     Unsupported,
 }
 
-/// `ATF::FileErrorCodeEnum` values this crate raises. Only code 9 (an unknown USD suffix,
-/// §6.5) is numbered by the specification; the other codes are this crate's own and are
-/// listed in `UNCERTAIN.md`.
+/// `ATF::FileErrorCodeEnum`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileErrorCode {
-    /// The file does not exist or cannot be opened.
+    /// 0: an unspecified failure.
+    Unknown,
+    /// 1: the file (or a file it refers to) does not exist.
     NotFound,
-    /// The file could not be read or parsed.
-    Unreadable,
-    /// The file could not be written.
+    /// 2: the file needs updating.
+    NeedsUpdate,
+    /// 3: the file's version is not supported.
+    VersionNotSupported,
+    /// 4: the file cannot be loaded or is invalid.
+    InvalidFile,
+    /// 5: the file holds (or the run produced) nothing.
+    EmptyFile,
+    /// 6: the output cannot be created or opened for writing.
     NotWritable,
-    /// §6.5: the target suffix selects no writer (USD: file error 9, reporter 3).
+    /// 7: a component failed to load.
+    ComponentLoadFailed,
+    /// 8: unit information was lost.
+    UnitLost,
+    /// 9: the suffix selects no format (USD and SAT writers).
     UnsupportedSuffix,
+    /// 10: the file type is not authorised.
+    UnauthorizedFileType,
+    /// 11: an assembly feature was lost.
+    AssemblyFeatureLost,
+    /// 12: an entity is not supported.
+    EntityNotSupported,
+    /// 13: the file name is invalid.
+    InvalidFileName,
+    /// 14: the schema is not supported.
+    SchemaNotSupported,
+    /// 15: insecure content was found and kept.
+    InsecureFile,
+    /// 16: insecure content was found and the file rejected.
+    InsecureFileRejected,
+    /// 17: an accelerator file was not found.
+    AcceleratorFileNotFound,
 }
 
 impl FileErrorCode {
-    /// The numeric `FileErrorCodeEnum` value (§6.5 numbers only the unsupported suffix).
+    /// The numeric value.
     #[must_use]
     pub const fn code(self) -> i32 {
-        match self {
-            Self::NotFound => 1,
-            Self::Unreadable => 2,
-            Self::NotWritable => 3,
-            Self::UnsupportedSuffix => 9,
-        }
+        self as i32
     }
 }
+
+/// Who raised a file error: readers (producers) report as 2, writers (consumers) as 3.
+pub const PRODUCER_REPORTER: i32 = 2;
+/// See [`PRODUCER_REPORTER`].
+pub const CONSUMER_REPORTER: i32 = 3;
 
 /// A failed translation step.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,7 +115,7 @@ impl TranslatorError {
 
     /// A read/parse failure of file content.
     pub fn parse(detail: impl Into<String>) -> Self {
-        Self::file(FileErrorCode::Unreadable, detail)
+        Self::file(FileErrorCode::InvalidFile, detail)
     }
 
     /// A whole-run failure.
@@ -111,10 +137,12 @@ impl TranslatorError {
 
     /// An I/O error on `path` mapped to a file failure.
     pub fn io(path: &std::path::Path, err: &std::io::Error, writing: bool) -> Self {
-        let code = match err.kind() {
-            std::io::ErrorKind::NotFound if !writing => FileErrorCode::NotFound,
-            _ if writing => FileErrorCode::NotWritable,
-            _ => FileErrorCode::Unreadable,
+        // Readers report a file they cannot open or load as invalid; writers report an
+        // output they cannot create as not writable.
+        let code = if writing {
+            FileErrorCode::NotWritable
+        } else {
+            FileErrorCode::InvalidFile
         };
         Self::file(code, format!("{}: {err}", path.display()))
     }
@@ -155,8 +183,11 @@ mod tests {
         let p = std::path::Path::new("x");
         assert_eq!(
             TranslatorError::io(p, &nf, false).kind,
-            ErrorKind::File(FileErrorCode::NotFound)
+            ErrorKind::File(FileErrorCode::InvalidFile)
         );
+        assert_eq!(FileErrorCode::NotWritable.code(), 6);
+        assert_eq!(FileErrorCode::InvalidFile.code(), 4);
+        assert_eq!(FileErrorCode::AcceleratorFileNotFound.code(), 17);
         assert_eq!(
             TranslatorError::io(p, &nf, true).kind,
             ErrorKind::File(FileErrorCode::NotWritable)

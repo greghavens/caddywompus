@@ -191,6 +191,12 @@ impl Producer for SatProducer {
         let bodies = TemporaryBRepManager::get()
             .create_from_file(&self.path)
             .map_err(|e| TranslatorError::parse(e.to_string()))?;
+        if bodies.is_empty() {
+            return Err(TranslatorError::file(
+                crate::error::FileErrorCode::EmptyFile,
+                "the file holds no bodies",
+            ));
+        }
         let name = self
             .path
             .file_stem()

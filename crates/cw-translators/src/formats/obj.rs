@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use super::mesh::{MeshCollector, MeshItem, cm_to, per_body_path, unique_names};
+use super::mesh::{MeshCollector, MeshItem, cm_to, per_body_file};
 use crate::atf::model::{AtfData, AtfMesh, AtfNode, Rgba, Universe};
 use crate::atf::processor::{ConsumeContext, Consumer, ConsumptionReturn, EventManager, Producer};
 use crate::atf::settings::TessellationSettings;
@@ -14,76 +14,173 @@ use crate::units::AtfUnit;
 /// The attribute the importer tags imported meshes with.
 pub const IMPORTED_MESH_ATTRIBUTE: &str = "netfabb.mesh_body";
 
-/// The material name of a colour.
+/// The material name of a colour-only style: `R,G,B` in 0–255.
 #[must_use]
 pub fn material_name(c: Rgba) -> String {
-    format!("color_{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+    format!("{},{},{}", c.r, c.g, c.b)
+}
+
+/// The material written for a face that has no style after one that had.
+pub const NO_MATERIAL: &str = "MATERIAL_NOT_DEFINED";
+
+/// Mesh names made unique case-insensitively: a repeat gets `:` and its count
+/// (`Body1`, `Body1:2`); an empty name becomes the mesh's running number (from 1).
+#[must_use]
+pub fn group_names(items: &[MeshItem]) -> Vec<String> {
+    let mut seen: Vec<(String, usize)> = Vec::new();
+    let mut out = Vec::with_capacity(items.len());
+    for (k, it) in items.iter().enumerate() {
+        let base = if it.name.is_empty() {
+            (k + 1).to_string()
+        } else {
+            it.name.clone()
+        };
+        let key = base.to_lowercase();
+        let name = match seen.iter_mut().find(|e| e.0 == key) {
+            Some(e) => {
+                e.1 += 1;
+                format!("{base}:{}", e.1)
+            }
+            None => {
+                seen.push((key, 1));
+                base
+            }
+        };
+        out.push(name);
+    }
+    out
 }
 
 /// The OBJ text and, when any item has a colour, the companion MTL text. `mtl_file` is
-/// the MTL file name referenced by `mtllib`.
+/// the MTL file name `mtllib` refers to. Numbers are C's `%f`; normals come from the
+/// meshes (normalised when `normalize_normals`); with `face_segments` each mesh is an
+/// `o` object and each face segment a `g` group numbered from 0 across the file,
+/// otherwise each mesh is one `g` group.
 #[must_use]
 pub fn write(
     items: &[MeshItem],
     scale: f64,
-    keep_face_segments: bool,
+    face_segments: bool,
     normalize_normals: bool,
     mtl_file: &str,
 ) -> (String, Option<String>) {
-    let names = unique_names(items);
-    let colors: Vec<Rgba> = {
-        let mut v: Vec<Rgba> = Vec::new();
-        for c in items.iter().filter_map(|i| i.color) {
-            if !v.contains(&c) {
-                v.push(c);
-            }
+    use super::c_fixed as f;
+    let names = group_names(items);
+    let mut colors: Vec<Rgba> = Vec::new();
+    for c in items.iter().filter_map(|i| i.color) {
+        if !colors.contains(&c) {
+            colors.push(c);
         }
-        v
-    };
-    let mut s = String::from("# OBJ written by caddywompus\n");
-    if !colors.is_empty() {
-        let _ = writeln!(s, "mtllib {mtl_file}");
     }
-    let mut base = 1usize;
+    let mut s = format!("# Wavefront OBJ file written by {}\n\n", super::TOOLKIT);
+    if !colors.is_empty() {
+        let _ = writeln!(s, "mtllib {mtl_file}\n");
+    }
+    let (mut nv, mut nvt, mut nvn, mut nf, mut ngroups) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut current_material: Option<String> = None;
+    let mut segment_number = 0usize;
     for (it, name) in items.iter().zip(&names) {
         let m = &it.mesh;
-        let _ = writeln!(s, "o {name}");
-        for p in &m.positions {
-            let _ = writeln!(s, "v {} {} {}", p.x * scale, p.y * scale, p.z * scale);
-        }
-        let normals = if m.normals.len() == m.positions.len() {
-            m.normals.clone()
+        if face_segments {
+            let _ = writeln!(s, "o {name}\n");
         } else {
-            m.computed_normals()
+            let _ = writeln!(s, "g {name}\n");
+            ngroups += 1;
+        }
+        for p in &m.positions {
+            let _ = writeln!(
+                s,
+                "v {} {} {}",
+                f(p.x * scale),
+                f(p.y * scale),
+                f(p.z * scale)
+            );
+        }
+        let has_uv = m.uvs.len() == m.positions.len() && !m.uvs.is_empty();
+        if has_uv {
+            for uv in &m.uvs {
+                let _ = writeln!(s, "vt {} {} {}", f(uv[0]), f(uv[1]), f(0.0));
+            }
+        }
+        let has_n = m.normals.len() == m.positions.len() && !m.normals.is_empty();
+        if has_n {
+            for n in &m.normals {
+                let n = if normalize_normals {
+                    n.try_normalized().unwrap_or(*n)
+                } else {
+                    *n
+                };
+                let _ = writeln!(s, "vn {} {} {}", f(n.x), f(n.y), f(n.z));
+            }
+        }
+        let material = match it.color {
+            Some(c) => Some(material_name(c)),
+            None if current_material.is_some() => Some(NO_MATERIAL.to_string()),
+            None => None,
         };
-        for n in &normals {
-            let n = if normalize_normals {
-                n.try_normalized().unwrap_or(*n)
-            } else {
-                *n
-            };
-            let _ = writeln!(s, "vn {} {} {}", n.x, n.y, n.z);
+        if let Some(mat) = material
+            && current_material.as_deref() != Some(mat.as_str())
+        {
+            let _ = writeln!(s, "usemtl {mat}");
+            current_material = Some(mat);
         }
-        if let Some(c) = it.color {
-            let _ = writeln!(s, "usemtl {}", material_name(c));
-        }
-        let segments = keep_face_segments && m.face_segments.len() == m.triangles.len();
+        let segmented = face_segments && m.face_segments.len() == m.triangles.len();
         let mut current = None;
         for (k, t) in m.triangles.iter().enumerate() {
-            if segments && current != Some(m.face_segments[k]) {
+            if segmented && current != Some(m.face_segments[k]) {
                 current = Some(m.face_segments[k]);
-                let _ = writeln!(s, "g {name}_face{}", m.face_segments[k]);
+                let _ = writeln!(s, "g {segment_number}");
+                segment_number += 1;
+                ngroups += 1;
             }
-            let [a, b, c] = t.map(|i| i as usize + base);
-            let _ = writeln!(s, "f {a}//{a} {b}//{b} {c}//{c}");
+            let refs: Vec<String> = t
+                .iter()
+                .map(|&i| {
+                    let v = i as usize + 1 + nv;
+                    let vt = i as usize + 1 + nvt;
+                    let vn = i as usize + 1 + nvn;
+                    match (has_uv, has_n) {
+                        (false, false) => format!("{v}"),
+                        (true, false) => format!("{v}/{vt}"),
+                        (false, true) => format!("{v}//{vn}"),
+                        (true, true) => format!("{v}/{vt}/{vn}"),
+                    }
+                })
+                .collect();
+            let _ = writeln!(s, "f {}", refs.join(" "));
         }
-        base += m.positions.len();
+        s.push('\n');
+        nv += m.positions.len();
+        if has_uv {
+            nvt += m.uvs.len();
+        }
+        if has_n {
+            nvn += m.normals.len();
+        }
+        nf += m.triangles.len();
     }
+    let _ = writeln!(s, "# {nv} vertices");
+    let _ = writeln!(s, "# {nvt} texture coordinates");
+    let _ = writeln!(s, "# {nvn} normals");
+    let _ = writeln!(s, "# {nf} facets");
+    if face_segments {
+        let _ = writeln!(s, "# {} objects", items.len());
+    }
+    let _ = writeln!(s, "# {ngroups} groups");
     let mtl = (!colors.is_empty()).then(|| {
-        let mut t = String::from("# MTL written by caddywompus\n");
+        let mut t = format!("# Wavefront MTL file written by {}\n\n", super::TOOLKIT);
         for c in &colors {
             let [r, g, b, a] = c.to_unit();
-            let _ = writeln!(t, "newmtl {}\nKd {r} {g} {b}\nd {a}\n", material_name(*c));
+            let _ = writeln!(
+                t,
+                "newmtl {}\nKd {} {} {}\nNs {}\nd {}\n",
+                material_name(*c),
+                f(r),
+                f(g),
+                f(b),
+                f(0.0),
+                f(a)
+            );
         }
         t
     });
@@ -123,7 +220,16 @@ impl ObjConsumer {
     }
 
     fn emit(&mut self, path: PathBuf, items: &[MeshItem]) -> Result<()> {
-        let mtl_path = path.with_extension("mtl");
+        // The MTL file: the target path up to its last '.', plus ".mtl".
+        let mtl_path = {
+            let t = path.to_string_lossy();
+            let base = match (t.rfind('.'), t.rfind(['/', '\\'])) {
+                (Some(d), Some(sep)) if d > sep => &t[..d],
+                (Some(d), None) => &t[..d],
+                _ => &t[..],
+            };
+            PathBuf::from(format!("{base}.mtl"))
+        };
         let mtl_name = mtl_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -162,7 +268,7 @@ impl Consumer for ObjConsumer {
         ConsumptionReturn::Release
     }
 
-    fn end_process(&mut self, _u: &Universe, _e: &mut EventManager) -> Result<()> {
+    fn end_process(&mut self, u: &Universe, _e: &mut EventManager) -> Result<()> {
         let items = std::mem::take(&mut self.collector.items);
         if items.is_empty() {
             return Err(
@@ -170,9 +276,9 @@ impl Consumer for ObjConsumer {
             );
         }
         if self.options.file_save_mode == 1 {
-            let names = unique_names(&items);
-            for (it, name) in items.iter().zip(&names) {
-                let p = per_body_path(&self.path, name, "_");
+            for it in &items {
+                let occurrence = it.instance_names.last().map_or("", String::as_str);
+                let p = per_body_file(&self.path, &u.file.name, occurrence, &it.name, "obj");
                 self.emit(p, std::slice::from_ref(it))?;
             }
             Ok(())
@@ -285,19 +391,42 @@ mod tests {
         let (obj, mtl) = write(
             &[tri_item(Some(red)), tri_item(None)],
             10.0,
-            true,
+            false,
             false,
             "m.mtl",
         );
-        assert!(obj.contains("mtllib m.mtl\n"));
-        assert!(obj.contains("o Body1\n") && obj.contains("o Body1 (2)\n"));
-        assert!(obj.contains("v 10 0 0\n"));
-        assert!(obj.contains("g Body1_face4\n"));
-        assert!(obj.contains("f 1//1 2//2 3//3\n") && obj.contains("f 4//4 5//5 6//6\n"));
-        assert!(obj.contains("usemtl color_ff0000\n"));
-        assert!(mtl.unwrap().contains("newmtl color_ff0000\nKd 1 0 0\n"));
-        let (_, none) = write(&[tri_item(None)], 1.0, false, false, "m.mtl");
-        assert!(none.is_none());
+        assert!(obj.starts_with("# Wavefront OBJ file written by caddywompus"));
+        assert!(obj.contains("\n\nmtllib m.mtl\n\n"));
+        assert!(obj.contains("g Body1\n\n") && obj.contains("g Body1:2\n\n"));
+        assert!(obj.contains("v 10.000000 0.000000 0.000000\n"));
+        assert!(obj.contains("f 1 2 3\n") && obj.contains("f 4 5 6\n"));
+        assert!(obj.contains("usemtl 255,0,0\n"));
+        assert!(obj.contains("usemtl MATERIAL_NOT_DEFINED\n"));
+        assert!(obj.ends_with(
+            "# 6 vertices\n# 0 texture coordinates\n# 0 normals\n# 2 facets\n# 2 groups\n"
+        ));
+        let mtl = mtl.unwrap();
+        assert!(
+            mtl.contains(
+                "newmtl 255,0,0\nKd 1.000000 0.000000 0.000000\nNs 0.000000\nd 1.000000\n"
+            )
+        );
+        // Face segments: objects per mesh, groups numbered across the file; normals.
+        let mut n = tri_item(None);
+        n.mesh.normals = vec![cw_math::Vector3::new(0.0, 0.0, 2.0); 3];
+        let (seg, none) = write(&[n.clone(), n], 1.0, true, true, "m.mtl");
+        assert!(none.is_none() && !seg.contains("mtllib"));
+        assert!(seg.contains("o Body1\n") && seg.contains("o Body1:2\n"));
+        assert!(seg.contains("g 0\n") && seg.contains("g 1\n"));
+        assert!(seg.contains("vn 0.000000 0.000000 1.000000\n"));
+        assert!(seg.contains("f 4//4 5//5 6//6\n"));
+        assert!(seg.contains("# 2 objects\n"));
+        let mut e = tri_item(None);
+        e.name.clear();
+        assert_eq!(
+            group_names(&[tri_item(None), e, tri_item(None)]),
+            vec!["Body1", "2", "Body1:2"]
+        );
     }
 
     #[test]
