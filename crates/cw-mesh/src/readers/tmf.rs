@@ -649,6 +649,89 @@ mod tests {
         assert_eq!(bodies[1].name(), "first");
     }
 
+    /// One triangle as a mesh object with the given id and `type` attribute text.
+    fn triangle_object(id: &str, type_attr: &str) -> String {
+        format!(
+            r#"<object id="{id}"{type_attr}>
+      <mesh>
+        <vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>
+        <triangles><triangle v1="0" v2="1" v3="2"/></triangles>
+      </mesh>
+    </object>"#
+        )
+    }
+
+    fn model_with(resources: &str, build: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>{resources}</resources>
+  <build>{build}</build>
+</model>"#
+        )
+    }
+
+    /// The resource kind comes from the content (`<mesh>` or `<components>`), not from the
+    /// `type` attribute: the same triangle reads as one body with and without
+    /// `type="model"`.
+    #[test]
+    fn mesh_object_without_type_attribute_is_a_mesh() {
+        for type_attr in ["", r#" type="model""#] {
+            let model = model_with(
+                &triangle_object("1", type_attr),
+                r#"<item objectid="1"/>"#,
+            );
+            let bodies = read(&make_3mf(&model)).expect("read");
+            assert_eq!(bodies.len(), 1, "type attribute {type_attr:?}");
+            assert_eq!(bodies[0].mesh().triangle_count(), 1);
+            assert_eq!(bodies[0].mesh().node_count(), 3);
+        }
+    }
+
+    /// A resource id near `u32::MAX` is a key, not a length: it reads without allocating a
+    /// slot per smaller id.
+    #[test]
+    fn sparse_resource_id_reads_without_dense_allocation() {
+        let model = model_with(
+            &triangle_object("4294967295", ""),
+            r#"<item objectid="4294967295"/>"#,
+        );
+        let bodies = read(&make_3mf(&model)).expect("read");
+        assert_eq!(bodies.len(), 1);
+    }
+
+    /// A component cycle fails the whole import (code 2), even when the cyclic object also
+    /// has a valid mesh child: no partial set of bodies is returned.
+    #[test]
+    fn component_cycle_fails_import() {
+        let resources = format!(
+            r#"{}
+    <object id="2" type="model">
+      <components><component objectid="1"/><component objectid="2"/></components>
+    </object>"#,
+            triangle_object("1", "")
+        );
+        let model = model_with(&resources, r#"<item objectid="1"/><item objectid="2"/>"#);
+        let err = read(&make_3mf(&model)).expect_err("cyclic components");
+        assert_eq!(err.code(), cw_geom::ErrorCode::InternalValidationError);
+    }
+
+    /// Each level referencing the level below twice doubles the instance count; the
+    /// expansion budget fails the import (code 2) instead of expanding 2^n leaves.
+    #[test]
+    fn exponential_component_expansion_fails_import() {
+        let mut resources = triangle_object("1", "");
+        for level in 2..=80 {
+            let child = level - 1;
+            resources.push_str(&format!(
+                r#"<object id="{level}"><components><component objectid="{child}"/><component objectid="{child}"/></components></object>"#
+            ));
+        }
+        let model = model_with(&resources, r#"<item objectid="80"/>"#);
+        let err = read(&make_3mf(&model)).expect_err("expansion budget");
+        assert_eq!(err.code(), cw_geom::ErrorCode::InternalValidationError);
+    }
+
     /// A non-zip file fails to import (code 2).
     #[test]
     fn not_a_zip_is_code_2() {
