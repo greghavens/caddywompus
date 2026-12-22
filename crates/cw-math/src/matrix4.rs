@@ -42,7 +42,8 @@ pub fn is_singular_determinant(det: f64) -> bool {
 /// Confirmed-divergent (UNCERTAIN.md item 8): the recorded reference outcomes are that a
 /// bottom-row-only change leaves equality unchanged, and that same-column perturbations
 /// which each compare equal on their own compare unequal together — not a per-cell rule;
-/// the rules agree on single-cell perturbations and diverge on aggregation. This function
+/// the rules agree on the tested single-cell perturbations and diverge in the tested
+/// bottom-row and paired same-column cases. This function
 /// is the single place that decides cw-math's rule.
 #[inline]
 #[must_use]

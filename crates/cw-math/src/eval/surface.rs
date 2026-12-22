@@ -154,13 +154,13 @@ pub struct PrincipalCurvatures {
 
 /// Sign applied to normal curvatures before they are reported.
 ///
-/// With `-1.0`, a surface that bends away from its normal has positive curvature, so cw-math
-/// reports `+1/r` in both directions for a sphere with outward normals.
+/// cw-math's own convention: with `-1.0`, a surface that bends away from its normal has
+/// positive curvature, so cw-math reports `+1/r` in both directions for a sphere with
+/// outward normals — cw-math's own result, not a reference read-back.
 ///
-/// The reference's details are recorded in the review registry, consistent with this sign
-/// convention. The reference's exact sphere value stays OPEN pending a fixture — see
-/// `UNCERTAIN.md` item 22; the `+1/r` above is cw-math's own result. This function is the
-/// single place that decides the sign.
+/// The reference's exact sphere parity stays OPEN pending a fixture; the reference's
+/// principal-curvature details are recorded in the review registry — see `UNCERTAIN.md`
+/// item 22. This function is the single place that decides the sign.
 #[inline]
 #[must_use]
 pub const fn surface_curvature_sign() -> f64 {

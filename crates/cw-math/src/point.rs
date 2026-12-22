@@ -1,8 +1,8 @@
 //! 2D and 3D points.
 //!
-//! Point equality follows Fusion: two points are equal when the Euclidean distance between
-//! them is at most the equal-point tolerance (`1e-10` cm under the global tolerance), boundary
-//! inclusive; cw-math computes that boundary as a sum-of-squared-differences comparison. This
+//! Point equality follows Fusion's distance-based boundary, decided by cw-math as an
+//! inclusive squared-distance comparison: two points are equal when `|p − q|² <= tol²`
+//! (equal-point tolerance `1e-10` cm under the global tolerance). This
 //! is a distance test, not a per-component test.
 
 use std::fmt::Debug;
@@ -107,12 +107,13 @@ macro_rules! point_common {
             }
 
             /// Equality with an explicit tolerance in cm, under Fusion's equal-by-tolerance
-            /// boundary: two points are equal when the Euclidean distance between them is at
-            /// most the tolerance, boundary inclusive. cw-math compares squared distances
-            /// (`|p − q|² <= tolerance²`) to avoid the square root, so the edge cases follow
-            /// from that comparison: a negative tolerance behaves like its absolute value, and
-            /// a tolerance of 0 compares against the squared tolerance `0` — a tiny nonzero
-            /// displacement whose square underflows to zero also passes.
+            /// boundary. cw-math decides it as an inclusive squared-distance comparison,
+            /// `|p − q|² <= tolerance²` — no square root, and the edge cases follow from
+            /// that comparison: a negative tolerance behaves like its absolute value; a
+            /// tiny nonzero displacement whose square underflows to zero gives a computed
+            /// square of zero and passes for any non-NaN tolerance (a square is never
+            /// negative); and a nonzero tolerance whose own square underflows to zero leaves
+            /// the right side at 0, so only a zero computed squared distance passes.
             #[inline]
             #[must_use]
             pub fn is_equal_to_by_tolerance(self, other: $P, tolerance: f64) -> bool {

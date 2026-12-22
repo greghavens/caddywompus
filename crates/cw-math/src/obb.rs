@@ -21,10 +21,11 @@ pub fn is_valid_obb_size(value: f64) -> bool {
 
 /// Right-angle requirement between the length and width directions.
 ///
-/// Confirmed against Fusion (UNCERTAIN.md item 17): the reference constructor rejects a
-/// width direction that is not perpendicular to the length direction under the equal-vector
+/// Confirmed against Fusion (UNCERTAIN.md item 17): the reference constructor accepted the
+/// tested perpendicular pair and the near-perpendicular width direction within the
+/// equal-vector tolerance, rejected the width direction off a right angle by more than that
 /// tolerance, and callers read back normalised direction values (details in the review
-/// registry); cw-math's threshold matches. Local formula: cw-math decides the check as a
+/// registry). Local formula: cw-math decides the check as a
 /// dot-product test (`|dot| <= 1e-12`). Storage difference: cw-math additionally squares
 /// the accepted width up to the length direction (a local width adjustment), which can
 /// affect containment as well as direction read-back. This function is the single place
@@ -226,8 +227,9 @@ impl OrientedBoundingBox3 {
     /// Containment test: cw-math's rule is that the offset from the centre, projected on each
     /// direction, is at most half the matching size (inclusive, no tolerance).
     ///
-    /// Confirmed against Fusion (UNCERTAIN.md item 17): the reference test is strict and
-    /// boundary-inclusive with no tolerance (details in the review registry).
+    /// Confirmed against Fusion (UNCERTAIN.md item 17): the reference test is strict — the
+    /// tested point exactly on a face was contained and the tested point just beyond the
+    /// bound was not, with no tolerance applied (details in the review registry).
     #[inline]
     #[must_use]
     pub fn contains(&self, p: Point3) -> bool {

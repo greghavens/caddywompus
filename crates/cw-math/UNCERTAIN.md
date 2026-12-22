@@ -51,8 +51,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 4. **NaN and infinite coordinates are stored as given** (no rejection). Storage is distinct
    from normalisation. Test: `non_finite_inputs_are_stored`.
    CONFIRMED. No storage path rejects non-finite input, and both infinities are preserved as
-   given. The guarded normalisation cw-math keeps divides only when |v| exceeds the
-   equal-vector tolerance (details in the review registry): a
+   given (details in the review registry). The guarded normalisation cw-math keeps divides
+   only when |v| exceeds the equal-vector tolerance: a
    NaN length fails the guard and the vector is returned unchanged, but an infinite length
    passes it and scales the vector — an infinite component can become NaN (inf · 0) while
    finite components are zeroed.
@@ -85,9 +85,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
    CONFIRMED-DIVERGENT. The recorded reference outcomes are that a bottom-row-only change
    leaves equality unchanged, and that same-column perturbations which each compare equal on
    their own compare unequal together — not a per-cell rule.
-   Single-cell perturbations agree under both rules; cw-math's per-cell rule diverges when the
-   bottom row differs or when several cells of one column are perturbed together (the test
-   covers both). Model kept.
+   The tested single-cell perturbations agree under both rules; cw-math's per-cell rule
+   diverges in the tested bottom-row-only and paired same-column cases (the test covers
+   both). Model kept.
 
 9. **Singular threshold for `invert`**: singular when `|det| <= 1e-12` (or NaN, or an
    overflowing infinite determinant); the matrix is left unchanged. Where:
@@ -168,12 +168,14 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     width direction squared up to the length direction; `contains` is exact and
     boundary-inclusive. Test: `oriented_box_rules`.
     CONFIRMED-DIVERGENT. The reference constructor rejects zero-length length/width directions,
-    rejects non-perpendicular width directions under the equal-vector tolerance (details in the
-    review registry — matches cw-math's thresholds exactly), rejects negative
-    sizes, allows zero sizes; contains is boundary-inclusive — a point exactly on a face is
-    contained (cw-math expresses the rule as |signed distance| <= size/2; details in the review
-    registry); the orientation setter rejects zero-length and non-perpendicular directions
-    again. Two concrete differences: (1) the reference's direction read-back is
+    accepts the tested perpendicular and near-perpendicular width pairs and rejects the width
+    direction off a right angle by more than the equal-vector tolerance (details in the review
+    registry), rejects negative sizes, allows zero sizes; contains is boundary-inclusive — the
+    tested points exactly on a face were contained and the tested point just beyond the bound
+    was not, with no tolerance applied (details in the review registry). cw-math's local checks
+    are a dot-product test (`|dot| <= 1e-12`) and |signed distance| <= size/2; the orientation
+    setter rejects zero-length and non-perpendicular directions again. Two concrete differences:
+    (1) the reference's direction read-back is
     normalised (details in the review registry), while cw-math additionally squares the
     accepted width up to the length direction — the squaring
     can affect containment as well as direction read-back (a raw near-perpendicular width

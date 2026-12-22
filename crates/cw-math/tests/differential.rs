@@ -20,9 +20,9 @@ use cw_math::{
 #[test]
 fn global_tolerance_is_never_changed() {
     // Confirmed: the reference equal-point tolerance is 1e-10 and the equal-vector tolerance
-    // is 1e-12; point equality's observable boundary is Euclidean distance <= the equal-point
-    // tolerance, boundary inclusive — cw-math computes it as a sum-of-squared-differences
-    // comparison (details in the review registry). Item 1.
+    // is 1e-12, and point equality's observable boundary is Euclidean distance <= the
+    // equal-point tolerance, boundary inclusive (details in the review registry). cw-math
+    // computes that boundary as a sum-of-squared-differences comparison. Item 1.
     assert!(Point3::ORIGIN.is_equal_to(Point3::new(0.9e-10, 0.0, 0.0)));
     assert!(!Point3::ORIGIN.is_equal_to(Point3::new(1.1e-10, 0.0, 0.0)));
     assert!(Vector3::ZERO.is_equal_to(Vector3::new(0.9e-12, 0.0, 0.0)));
@@ -85,8 +85,8 @@ fn matrix_cell_out_of_range() {
 fn matrix_is_equal_tolerance() {
     // Divergent: in the reference, a bottom-row-only change leaves equality unchanged, and
     // two same-column perturbations that each compare equal on their own compare unequal
-    // together; cw-math's per-cell rule agrees on single-cell perturbations and diverges on
-    // aggregation. Item 8.
+    // together; cw-math's per-cell rule agrees on the tested single-cell perturbations and
+    // diverges in the tested bottom-row and paired same-column cases. Item 8.
     let mut b = Matrix4::IDENTITY;
     b.m[0][1] = 0.9e-12;
     assert!(Matrix4::IDENTITY.is_equal_to(&b));
@@ -98,8 +98,9 @@ fn matrix_is_equal_tolerance() {
     c.m[0][1] = 0.9e-12;
     c.m[2][1] = -0.9e-12;
     assert!(Matrix4::IDENTITY.is_equal_to(&c));
-    // Bottom-row delta: cw-math's per-cell rule includes the bottom row, which cannot affect
-    // equality in the reference.
+    // Bottom-row delta: cw-math's per-cell rule includes the bottom row and rejects this
+    // delta; the recorded reference outcome is that a bottom-row-only change leaves
+    // equality unchanged.
     let mut d = Matrix4::IDENTITY;
     d.m[3][2] = 5.0e-12;
     assert!(!Matrix4::IDENTITY.is_equal_to(&d));
@@ -126,8 +127,8 @@ fn matrix_singular_threshold() {
 fn non_orthogonal_coordinate_systems() {
     // Confirmed-divergent: the reference returns an alignment matrix mapping the from frame
     // onto the to frame and fails only on zero-length axes — a coplanar-but-nonzero frame yields
-    // non-finite cells there, while cw-math returns SingularMatrix; cw-math computes the matrix
-    // as M = M_to · inverse(M_from) (details in the review registry). Item 10.
+    // non-finite cells there (details in the review registry) — while cw-math returns
+    // SingularMatrix; cw-math computes the matrix as M = M_to · inverse(M_from). Item 10.
     let m = Matrix4::from_coordinate_system(
         Point3::ORIGIN,
         Vector3::X,
@@ -254,10 +255,14 @@ fn bounding_box_3d_boundaries() {
 
 #[test]
 fn oriented_box_rules() {
-    // Confirmed-divergent: all acceptance rules match the reference constructor, with two
-    // differences — the reference's direction read-back is normalised (details in the review
-    // registry; cw-math also squares the width up, which can affect containment), and it
-    // accepts positive infinite dimensions while cw-math rejects every non-finite size. Item 17.
+    // Confirmed-divergent: the tested acceptance outcomes match the reference constructor —
+    // the perpendicular and near-perpendicular width directions were accepted, the direction
+    // off a right angle by more than the equal-vector tolerance was rejected — and so do the
+    // tested containment outcomes: the face point was contained, the point beyond the bound
+    // was not (details in the review registry). Two differences remain — the reference's
+    // direction read-back is normalised (cw-math also squares the width up, which can affect
+    // containment), and it accepts positive infinite dimensions while cw-math rejects every
+    // non-finite size. Item 17.
     let c = Point3::ORIGIN;
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, 0.0, 1.0, 1.0).is_ok());
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, -1.0, 1.0, 1.0).is_err());
@@ -422,8 +427,8 @@ fn iso_curve_flag_and_support() {
 #[test]
 #[ignore = "UNCERTAIN.md item 26: generic degenerate-partials rule not recoverable"]
 fn surface_normal_degeneracy_rule() {
-    // PINNED: the reference's generic-degeneracy rule is not recoverable; cw-math's
-    // relative-1e-12 du x dv rule is a design choice (details in the review registry). Item 26.
+    // PINNED: the reference's generic-degeneracy rule is not recoverable (details in the
+    // review registry); cw-math's relative-1e-12 du x dv rule is a design choice. Item 26.
     assert_eq!(SURFACE_NORMAL_RELATIVE_TOLERANCE, 1e-12);
     let s = Sphere {
         center: Point3::ORIGIN,
