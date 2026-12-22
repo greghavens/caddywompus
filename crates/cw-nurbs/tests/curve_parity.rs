@@ -21,9 +21,18 @@ fn construction_checks_run_in_order() {
     let pts = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 1.0, 0.0)];
     let k6 = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     // Knots first, then weights, then the degree, then the knot count, then the weight count.
-    assert_eq!(NurbsCurve3::create_non_rational(&pts, 0, &[], false).unwrap_err(), bad("knots"));
-    assert_eq!(NurbsCurve3::create_rational(&pts, 0, &k6, &[], false).unwrap_err(), bad("weights"));
-    assert_eq!(NurbsCurve3::create_non_rational(&pts, 0, &k6, false).unwrap_err(), bad("degree"));
+    assert_eq!(
+        NurbsCurve3::create_non_rational(&pts, 0, &[], false).unwrap_err(),
+        bad("knots")
+    );
+    assert_eq!(
+        NurbsCurve3::create_rational(&pts, 0, &k6, &[], false).unwrap_err(),
+        bad("weights")
+    );
+    assert_eq!(
+        NurbsCurve3::create_non_rational(&pts, 0, &k6, false).unwrap_err(),
+        bad("degree")
+    );
     assert_eq!(
         NurbsCurve3::create_non_rational(&pts, 2, &k6[..5], false).unwrap_err(),
         bad("controlPoints")
@@ -40,10 +49,10 @@ fn construction_checks_run_in_order() {
     // no weight or coordinate value checks.
     let k: Vec<f64> = (0..34).map(|i| if i < 17 { 0.0 } else { 1.0 }).collect();
     assert!(NurbsCurve3::create_non_rational(&pts, 30, &k, false).is_ok());
-    assert!(NurbsCurve3::create_non_rational(&pts, 2, &[3.0, 2.0, 1.0, 0.0, -1.0, -2.0], false).is_ok());
     assert!(
-        NurbsCurve3::create_rational(&pts, 2, &k6, &[0.0, -1.0, f64::NAN], false).is_ok()
+        NurbsCurve3::create_non_rational(&pts, 2, &[3.0, 2.0, 1.0, 0.0, -1.0, -2.0], false).is_ok()
     );
+    assert!(NurbsCurve3::create_rational(&pts, 2, &k6, &[0.0, -1.0, f64::NAN], false).is_ok());
     let nan = [p3(f64::NAN, 0.0, 0.0), p3(f64::INFINITY, 0.0, 0.0)];
     assert!(NurbsCurve3::create_non_rational(&nan, 1, &[0.0, 0.0, 1.0, 1.0], false).is_ok());
     // Zero points: degree 1 needs the two knots [0, 0].
@@ -65,7 +74,10 @@ fn rational_means_weights_were_given_and_set_reads_weights_only_when_rational() 
     // Rational with no weights builds a non-rational curve.
     assert_eq!(c.set(&pts, 2, &k, true, &[], false), Ok(false));
     assert!(!c.is_rational());
-    assert_eq!(c.set(&pts, 2, &k, true, &[1.0, 1.0], false), Err(bad("weights")));
+    assert_eq!(
+        c.set(&pts, 2, &k, true, &[1.0, 1.0], false),
+        Err(bad("weights"))
+    );
     let r = NurbsCurve3::create_rational(&pts, 2, &k, &[1.0; 3], false).unwrap();
     assert!(r.is_rational());
 }
@@ -73,8 +85,8 @@ fn rational_means_weights_were_given_and_set_reads_weights_only_when_rational() 
 #[test]
 fn unclamped_knots_are_converted_to_the_clamped_form() {
     let pts = [p3(0.0, 0.0, 0.0), p3(2.0, 4.0, 0.0), p3(4.0, 0.0, 0.0)];
-    let c = NurbsCurve3::create_non_rational(&pts, 2, &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0], false)
-        .unwrap();
+    let c =
+        NurbsCurve3::create_non_rational(&pts, 2, &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0], false).unwrap();
     assert_eq!(c.knots(), &[2.0, 2.0, 2.0, 3.0, 3.0, 3.0]);
     assert_eq!(
         c.control_points(),
@@ -168,7 +180,11 @@ fn reversing_a_short_periodic_curve_reads_the_insertion_fill_value() {
             [1.0, 0.0, 0.0],
             [-1.0, 0.0, 0.0],
             [-0.3333333333333333, 0.6666666666666667, 0.33333333333333337],
-            [-22.333333333333336, -21.500000000000004, -21.833333333333332],
+            [
+                -22.333333333333336,
+                -21.500000000000004,
+                -21.833333333333332
+            ],
             [-44.333333333333336, -43.66666666666667, -44.0],
         ]
     );
@@ -312,7 +328,10 @@ fn zero_derivatives_succeed() {
     )
     .unwrap();
     assert_eq!(c.tangent(0.0).unwrap(), Vector3::ZERO);
-    assert_eq!(c.second_derivative(0.0).unwrap(), Vector3::new(2.0, 0.0, 0.0));
+    assert_eq!(
+        c.second_derivative(0.0).unwrap(),
+        Vector3::new(2.0, 0.0, 0.0)
+    );
     assert_eq!(c.third_derivative(0.0).unwrap(), Vector3::ZERO);
     let (dir, k) = c.curvature(0.0).unwrap();
     assert!(k.is_nan() && dir.x.is_nan());
@@ -336,8 +355,8 @@ fn rational_third_derivative_matches_fusion() {
     // Fusion's rational third derivative uses the first derivative in both weighted terms:
     // ((A‴ − 3w′·C′) − 3w″·C′ − w‴·C) / w. A quadratic quarter circle has w′ ≠ 0 at its
     // start.
-    let c = convert::circular_arc(Point3::ORIGIN, Vector3::X, Vector3::Y, 1.0, 0.0, FRAC_PI_2)
-        .unwrap();
+    let c =
+        convert::circular_arc(Point3::ORIGIN, Vector3::X, Vector3::Y, 1.0, 0.0, FRAC_PI_2).unwrap();
     let t = 0.25;
     let d = c.evaluate(t, 3).unwrap();
     // The homogeneous curve is quadratic, so A‴ = 0 and w‴ = 0.
@@ -363,7 +382,10 @@ fn the_end_parameter_selects_the_span_one_offset_below() {
             .unwrap();
     let end = 1.0 + 5e-9;
     assert_eq!(narrow.point_at(end).unwrap(), p3(1.000000005, 0.0, 0.0));
-    assert_eq!(narrow.first_derivative(end).unwrap(), Vector3::new(1.0, 0.0, 0.0));
+    assert_eq!(
+        narrow.first_derivative(end).unwrap(),
+        Vector3::new(1.0, 0.0, 0.0)
+    );
     assert_eq!(narrow.point_at(1.0).unwrap(), p3(1.0, 0.0, 0.0));
     assert_eq!(
         narrow.first_derivative(1.0).unwrap(),
@@ -372,7 +394,10 @@ fn the_end_parameter_selects_the_span_one_offset_below() {
     let wide =
         NurbsCurve3::create_non_rational(&pts, 1, &[0.0, 0.0, 1.0, 2.0, 2.0], false).unwrap();
     assert_eq!(wide.point_at(2.0).unwrap(), p3(1.0, 1.0, 0.0));
-    assert_eq!(wide.first_derivative(2.0).unwrap(), Vector3::new(0.0, 1.0, 0.0));
+    assert_eq!(
+        wide.first_derivative(2.0).unwrap(),
+        Vector3::new(0.0, 1.0, 0.0)
+    );
 }
 
 #[test]
@@ -447,9 +472,15 @@ fn weighted_points_are_stored_as_plain_products() {
 #[test]
 fn conics_are_built_over_their_angle_range() {
     let arc = convert::circular_arc(Point2::ORIGIN, Vector2::X, Vector2::Y, 1.0, 0.0, PI).unwrap();
-    assert_eq!(arc.knots(), &[0.0, 0.0, 0.0, FRAC_PI_2, FRAC_PI_2, PI, PI, PI]);
+    assert_eq!(
+        arc.knots(),
+        &[0.0, 0.0, 0.0, FRAC_PI_2, FRAC_PI_2, PI, PI, PI]
+    );
     let w = arc.weights().unwrap();
-    assert_eq!(w, vec![1.0, 0.7071067811865476, 1.0, 0.7071067811865476, 1.0]);
+    assert_eq!(
+        w,
+        vec![1.0, 0.7071067811865476, 1.0, 0.7071067811865476, 1.0]
+    );
     let p = arc.control_points();
     assert_eq!(p[0], p2(1.0, 0.0));
     assert!(p[1].distance_to(p2(1.0, 0.9999999999999999)) <= 1.2e-16);
@@ -464,7 +495,20 @@ fn conics_are_built_over_their_angle_range() {
     let q = FRAC_PI_2;
     assert_eq!(
         circle.knots(),
-        &[0.0, 0.0, 0.0, q, q, q + q, q + q, q + q + q, q + q + q, TAU, TAU, TAU]
+        &[
+            0.0,
+            0.0,
+            0.0,
+            q,
+            q,
+            q + q,
+            q + q,
+            q + q + q,
+            q + q + q,
+            TAU,
+            TAU,
+            TAU
+        ]
     );
     assert!(!circle.is_periodic());
     assert!(circle.is_closed());
@@ -478,11 +522,18 @@ fn conics_are_built_over_their_angle_range() {
 fn polylines_interpolate_their_vertices_at_chord_lengths() {
     let c = convert::polyline(&[p2(0.0, 0.0), p2(3.0, 0.0), p2(3.0, 4.0)]).unwrap();
     assert_eq!(c.knots(), &[0.0, 0.0, 3.0, 7.0, 7.0]);
-    assert_eq!(c.control_points(), vec![p2(0.0, 0.0), p2(3.0, 0.0), p2(3.0, 4.0)]);
+    assert_eq!(
+        c.control_points(),
+        vec![p2(0.0, 0.0), p2(3.0, 0.0), p2(3.0, 4.0)]
+    );
     // A repeated interior or last vertex makes the solve produce NaN everywhere.
     let rep = convert::polyline(&[p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0, 0.0), p2(1.0, 1.0)]).unwrap();
     assert_eq!(rep.knots(), &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0]);
-    assert!(rep.control_points().iter().all(|p| p.x.is_nan() && p.y.is_nan()));
+    assert!(
+        rep.control_points()
+            .iter()
+            .all(|p| p.x.is_nan() && p.y.is_nan())
+    );
     let last = convert::polyline(&[p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0, 0.0)]).unwrap();
     assert!(last.control_points().iter().all(|p| p.x.is_nan()));
     // A repeated first vertex works.
@@ -505,11 +556,17 @@ fn unit_circle() -> NurbsCurve2 {
 #[test]
 fn closest_parameter_follows_the_stroke_seeded_search() {
     let c = unit_circle();
-    assert_eq!(c.parameter_at_point(Point2::ORIGIN).unwrap(), 0.9817477042468103);
+    assert_eq!(
+        c.parameter_at_point(Point2::ORIGIN).unwrap(),
+        0.9817477042468103
+    );
     let c = unit_circle();
     assert_eq!(c.parameter_at_point(p2(2.0, 0.0)).unwrap(), 0.0);
     let c = unit_circle();
-    assert_eq!(c.parameter_at_point(p2(-1.0, -1.0)).unwrap(), 3.9269908169872414);
+    assert_eq!(
+        c.parameter_at_point(p2(-1.0, -1.0)).unwrap(),
+        3.9269908169872414
+    );
 }
 
 #[test]
@@ -526,13 +583,19 @@ fn stroke_counts() {
     }
     c.strokes(1.0, 0.5, 1e-3, &mut out).unwrap();
     assert_eq!(out.len(), 2);
-    assert_eq!(c.strokes(0.0, 1.0, 0.0, &mut out), Err(EvalError::InvalidTolerance));
+    assert_eq!(
+        c.strokes(0.0, 1.0, 0.0, &mut out),
+        Err(EvalError::InvalidTolerance)
+    );
 }
 
 #[test]
 fn arc_lengths() {
     let c = unit_circle();
-    assert_eq!(c.length_between(0.0, FRAC_PI_2).unwrap(), 1.5707963268108078);
+    assert_eq!(
+        c.length_between(0.0, FRAC_PI_2).unwrap(),
+        1.5707963268108078
+    );
     assert_eq!(c.length_between(0.0, TAU).unwrap(), 6.283185307243231);
     assert_eq!(c.length_between(0.0, 1.0).unwrap(), 1.0107980516439492);
     assert_eq!(c.length_between(1.0, 0.0).unwrap(), -1.0107980516439492);
