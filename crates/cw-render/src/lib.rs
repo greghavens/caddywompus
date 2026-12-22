@@ -24,6 +24,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 pub mod animation;
+pub mod arrange;
 pub mod enums;
 pub mod error;
 pub mod graphics;
