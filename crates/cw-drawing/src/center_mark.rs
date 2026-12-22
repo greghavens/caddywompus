@@ -237,7 +237,6 @@ mod tests {
                 Point3::new(0.0, 0.0, 3.0),
                 2.0,
             )
-            .unwrap()
             .unwrap();
         let model = StaticModel::new("Pin")
             .with_body(ModelBody::new("Body1", "Pin", cyl))
