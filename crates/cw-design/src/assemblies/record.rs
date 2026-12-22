@@ -1028,6 +1028,19 @@ impl State {
         Ok(())
     }
 
+    /// The live joints whose sides are placed through an occurrence.
+    pub(crate) fn relations_referencing(&self, occurrence: u64) -> Vec<u64> {
+        self.assemblies
+            .joints
+            .iter()
+            .filter(|(i, j)| {
+                self.entry(**i).is_none_or(|e| !e.suppressed)
+                    && (j.occurrence_one.contains(&occurrence) || j.occurrence_two.contains(&occurrence))
+            })
+            .map(|(i, _)| *i)
+            .collect()
+    }
+
     /// Deletes a model parameter with its registry slot.
     fn drop_model_parameter(&mut self, p: u64) {
         let registry = match self.params.record(p).map(|r| &r.owner) {
