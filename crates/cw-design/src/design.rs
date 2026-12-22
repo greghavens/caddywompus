@@ -18,7 +18,7 @@ use cw_expr::is_valid_parameter_name;
 use cw_features::{Component, FeatureClass, FeatureId};
 use cw_units::{DEFAULT_DISTANCE, DistanceUnits, MassUnits, UnitContext, UnitSystem};
 
-use crate::error::{DesignError, DesignResult, ErrorCode, api};
+use crate::error::{DesignError, DesignResult, api};
 use crate::events::{DesignEvent, EventBus, SubscriptionId};
 use crate::health::{DefaultCatalog, MessageCatalog, error_or_warning_message};
 use crate::journal::{BulbTarget, Op, ParamEdit, Seed, Transaction, UserParamSource};
@@ -2278,8 +2278,12 @@ impl Design {
         &self.state
     }
 
-    /// Records a failure into the last-error sink at the API boundary (crate-internal).
-    pub(crate) fn fail<T>(code: ErrorCode, message: &str) -> DesignResult<T> {
-        api(|| Err(DesignError::new(code, message)))
+    /// The parameter-counter number a parameter's name allocation consumed.
+    #[must_use]
+    pub fn parameter_number(&self, key: ParamKey) -> Option<u64> {
+        if key.design != self.state.uid {
+            return None;
+        }
+        self.state.params.record(key.index).map(|r| r.number)
     }
 }
