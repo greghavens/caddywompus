@@ -989,13 +989,37 @@ fn polylines() {
     }
 
     // Repeated vertices are accepted (two and three copies of the same point succeed);
-    // a fully degenerate polyline still converts (the NURBS constructor has no knot
-    // multiplicity rule).
+    // a fully degenerate polyline still converts: all three vertices take part in the
+    // interpolation, whose system is singular, so every control point is NaN; the knots
+    // are the clamped zero parameters.
     let rep = Polyline3D::create(vec![p3(1.0, 2.0, 3.0); 3]).unwrap();
     assert_eq!(rep.point_count(), 3);
     assert!((rep.length()).abs() < 1e-15);
     let n = rep.as_nurbs_curve().unwrap();
-    assert!(n.control_points().iter().all(|&q| q == p3(1.0, 2.0, 3.0)));
+    assert_eq!(n.degree(), 1);
+    assert_eq!(n.knots(), vec![0.0; 5]);
+    let cps = n.control_points();
+    assert_eq!(cps.len(), 3);
+    assert!(
+        cps.iter()
+            .all(|q| q.x.is_nan() && q.y.is_nan() && q.z.is_nan()),
+        "{cps:?}"
+    );
+    // Without repeated vertices the control points are the vertices and the knots the
+    // chord lengths with the ends doubled.
+    let plain = Polyline3D::create(vec![
+        p3(0.0, 0.0, 0.0),
+        p3(3.0, 0.0, 0.0),
+        p3(3.0, 4.0, 0.0),
+    ])
+    .unwrap()
+    .as_nurbs_curve()
+    .unwrap();
+    assert_eq!(
+        plain.control_points(),
+        vec![p3(0.0, 0.0, 0.0), p3(3.0, 0.0, 0.0), p3(3.0, 4.0, 0.0)]
+    );
+    assert_eq!(plain.knots(), vec![0.0, 0.0, 3.0, 7.0, 7.0]);
 
     // transformBy translates every vertex and rebuilds the knots.
     let mut pl = Polyline3D::create(pts).unwrap();
