@@ -128,13 +128,13 @@ impl SpanPoly {
         }
         let bin = binomials(k - 1);
         for q in 1..k.saturating_sub(1) {
-            for d in 0..nc {
-                t[k - 1][q][d] *= bin[q];
+            for x in &mut t[k - 1][q][..nc] {
+                *x *= bin[q];
             }
         }
         self.a = t[k - 1].clone();
         let mut prev = self.a.clone();
-        for level in 0..3 {
+        for slot in &mut self.d {
             let next: Vec<Homogeneous> = (0..prev.len().saturating_sub(1))
                 .map(|q| {
                     let f = (q + 1) as f64;
@@ -145,7 +145,7 @@ impl SpanPoly {
                     v
                 })
                 .collect();
-            self.d[level] = next.clone();
+            *slot = next.clone();
             prev = next;
         }
         self.centre = c;
