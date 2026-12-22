@@ -586,7 +586,7 @@ fn lofted_input_facet_null_and_expression() {
 
 /// SM-27: the `facetControlParameter` ModelParameter integration and the U-69 residue —
 /// modeled as a lightweight value+units struct (null for DieForm; an expression is evaluated
-/// in its role'"'"'s unit context); the feature-side facet setters accept DieForm unconditionally (the
+/// in its role's unit context); the feature-side facet setters accept DieForm unconditionally (the
 /// edit-request/roll-back semantics of a live feature are not modeled).
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -613,14 +613,18 @@ fn lofted_facet_parameter_modeling() {
     let mut features = LoftedFlangeFeatures::new();
     let mut input = features.create_input(&component, start, end).unwrap();
     input.set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)));
-    let mut feature = features.add(input).unwrap();
+    let feature = features.add(input).unwrap();
+    // Editing a created feature needs the roll-back (§1.4).
+    assert!(feature.timeline_object().roll_to(true));
     // A real value reads back as value + role units; the real ModelParameter's `d<N>`
     // name and registry ownership are not modeled.
     let parameter = feature.facet_control_parameter().unwrap();
     assert_eq!(parameter.value(), 8.0);
     assert_eq!(parameter.units(), "");
     // DieForm → null (§7.3).
-    feature.set_forming_type(LoftedFlangeFormingTypes::DieForm);
+    feature
+        .set_forming_type(LoftedFlangeFormingTypes::DieForm)
+        .unwrap();
     assert!(feature.facet_control_parameter().is_none());
     // U-69 residue: the facet setters on a DieForm feature are accepted unconditionally
     // (no known gate); the stored type reads back unchanged.
@@ -633,8 +637,10 @@ fn lofted_facet_parameter_modeling() {
         feature.facet_control(),
         LoftedFlangeFacetControlTypes::ChordTolerance
     );
-    // An expression facet value is evaluated in its role'"'"'s unit context.
-    feature.set_forming_type(LoftedFlangeFormingTypes::BrakeForm);
+    // An expression facet value is evaluated in its role's unit context.
+    feature
+        .set_forming_type(LoftedFlangeFormingTypes::BrakeForm)
+        .unwrap();
     let _ =
         feature.set_facet_control_by_facet_number(Some(ValueInput::Expression("2 * 4".to_owned())));
     assert_eq!(feature.facet_control_parameter().unwrap().value(), 8.0);
