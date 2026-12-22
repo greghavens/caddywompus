@@ -461,10 +461,8 @@ impl ConstraintSystem {
             && news
                 .iter()
                 .all(|&id| self.constraint(id).is_some_and(|c| self.constraint_met(c)));
-        if all_met {
-            if let Some(outcome) = self.redundancy_check(news, check, tol, restore)? {
-                return Ok(outcome);
-            }
+        if all_met && let Some(outcome) = self.redundancy_check(news, check, tol, restore)? {
+            return Ok(outcome);
         }
         let regions = self.regions(news, excluded);
         let start = self.poses();
