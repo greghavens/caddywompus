@@ -1266,7 +1266,7 @@ fn fold_geometry_checks_unmodeled() {
     );
     assert_eq!(
         fold_angle_check(0.0, false, DEFAULT_RESABS),
-        Some("FOLD_INVALID_ANGLE")
+        Some("FOLD_ANGLE_OUT_OF_RANGE")
     );
     let values = FoldComputeValues {
         bend_angles: vec![-std::f64::consts::FRAC_PI_2],
@@ -1380,11 +1380,11 @@ fn unfold_geometry_checks_unmodeled() {
     assert_eq!(refold_unfold_birthday(Some(42)), 42);
     assert_eq!(
         refold_validate_inputs(true, false),
-        Some("REFOLD_NO_BODY_INPUT")
+        Some("REFOLD_BODY_MISSING")
     );
     assert_eq!(
         refold_validate_inputs(false, true),
-        Some("REFOLD_NO_TARGET_COMPONENT")
+        Some("REFOLD_COMPONENT_MISSING")
     );
     assert_eq!(refold_validate_inputs(false, false), None);
 }
@@ -1641,7 +1641,7 @@ fn relief_geometry_unmodeled() {
     // adjacent bends interact and the remnant behavior at three bends — is
     // not modeled. Checked (2026-12-21): the corner/relief failure surface is
     // the SM_CORNER_* and SM_UNFOLDER_* codes — SM_CORNER_INVALID_RELIEF_
-    // GEOMETRY, SM_CORNER_MISSING_FLANGE, SM_CORNER_EDGES_DONT_MEET,
+    // GEOMETRY, SM_CORNER_MISSING_FLANGE, CORNER_EDGES_APART,
     // SM_CORNER_DISCONNECTED_FACES and SM_UNFOLDER_REPLACEMENT_WARNING
     // (code 86) among them. The corner relief placement (relief location,
     // influence radius, the two-bend centre adjustment) is part of the
@@ -1665,7 +1665,7 @@ fn relief_geometry_unmodeled() {
     values.relief_depth = 0.0;
     assert_eq!(
         validate_rule_overrides(&values),
-        Some(failure::INVALID_ROUND_BENDRELIEF_DEPTH)
+        Some(failure::ROUND_RELIEF_TOO_SHALLOW)
     );
     values.relief_depth = 0.0005;
     assert_eq!(validate_rule_overrides(&values), None);
@@ -1674,7 +1674,7 @@ fn relief_geometry_unmodeled() {
     values.three_bend_radius = 0.0;
     assert_eq!(
         validate_rule_overrides(&values),
-        Some(failure::INVALID_3BENDCORNERRELIEF_RADIUS)
+        Some(failure::THREE_BEND_RELIEF_RADIUS_TOO_SMALL)
     );
     values.three_bend_radius = 1e-4;
     assert_eq!(validate_rule_overrides(&values), None);
@@ -1787,7 +1787,7 @@ fn hem_toolkit_tests_only() {
             BendPositionTypes::Legacy,
             eps
         ),
-        Some("SM_COMPUTE_FLANGE_PROFILE")
+        Some("FLANGE_PROFILE_REJECTED")
     );
     // Rope skips the base test: the same values that pass the rope per-type
     // test (gap 0.5 ≤ 2r, T + r < length, curl clears the sheet) return None
@@ -1816,8 +1816,8 @@ fn hem_toolkit_tests_only() {
 fn flange_angle_toolkit_test_only() {
     // SM-6: which angles the geometry builder rejects as too small or invalid
     // beyond the toolkit test is not settled. Checked (2026-12-21): the
-    // builder failure surface is SM_FLANGE_ANGLE_TOO_SMALL and
-    // SM_FLANGE_ANGLE_INVALID (a too-small bend angle, and a problem with the
+    // builder failure surface is FLANGE_ANGLE_TOO_SHALLOW and
+    // FLANGE_ANGLE_UNUSABLE (a too-small bend angle, and a problem with the
     // bend angle); the trim/extend path also reports an angle that is too
     // sharp. The numeric thresholds still need the angle sweep against the
     // reference.
