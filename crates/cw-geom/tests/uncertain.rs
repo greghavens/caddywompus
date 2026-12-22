@@ -1013,9 +1013,10 @@ fn cone_section_parabolic_boundary() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn plane_parametric_range_null() {
-    // Fusion's Plane parametricRange is a null box (None via the call path); BoundingBox2
-    // cannot represent null, so cw-geom reports the degenerate [0, 0] box that cw-math uses
-    // for a fully unbounded direction, and the anomaly flags say the range is unbounded.
+    // Fusion's Plane parametricRange is a null box (call-path evidence: registry r5);
+    // BoundingBox2 cannot represent null, so cw-geom reports the degenerate [0, 0] box that
+    // cw-math uses for a fully unbounded direction, and the anomaly flags say the range is
+    // unbounded.
     let plane = Plane::create(p3(1.0, 2.0, 3.0), v3(0.0, 1.0, 1.0)).unwrap();
     let r = plane.parametric_range();
     assert_eq!((r.min, r.max), (Point2::ORIGIN, Point2::ORIGIN));

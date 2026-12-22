@@ -67,11 +67,10 @@ needed and remove the `#[ignore]`.
     unit direction gives about `+X`. Where: `circle_reference_direction`,
     `three_point_circle3d_reference`. Test: `circle_parameter_origin`.
 14. **`Line3D.asInfiniteLine` keeps the direction unnormalised** (`end − start`). Confirmed by
-    the public call path: the conversion constructs the infinite line from the two endpoints
-    and its constructor stores `end − start`, which is what makes the pin's parameter-1
-    assertion (the point at 1 is the endpoint) hold; the spec's normalised direction is the
-    unit-vector getter reading. Where: `AS_INFINITE_LINE_NORMALIZES`. Test:
-    `as_infinite_line_direction`.
+    the public call path (call-path evidence: registry §14 L7): the conversion's parameter-1
+    endpoint — the point at parameter 1 is the segment's end point — only holds under raw
+    storage; the spec's normalised direction is the unit-vector getter reading. Where:
+    `AS_INFINITE_LINE_NORMALIZES`. Test: `as_infinite_line_direction`.
 15. **`isCircular` compares translated points**: exactly equal radii read circular first (the
     translated-point comparison overflows for huge radii); otherwise the centre translated
     along the major axis by each radius gives two points, and the arc is circular when they
@@ -185,10 +184,8 @@ needed and remove the `#[ignore]`.
 ## Cone sections
 
 The four conventions below were closed on the verdict that the geometry layer has no
-facade-level plane-cone section: the only `intersectWithPlane` implementations are curve
-level, and `Cone` has none. That closure rested on the wrong method — the documented
-plane×surface path is `Plane.intersectWithSurface`, which runs the general surface-surface
-intersection and collects point and curve results; its cone behaviour is unverified. The
+facade-level plane-cone section. That closure rested on the wrong method — the documented
+plane×surface path is `Plane.intersectWithSurface`, whose cone behaviour is unverified. The
 items therefore reopen against `Plane.intersectWithSurface`, and the cap extent, knot
 range, direction and parabolic-boundary conventions below are cw-geom choices that stay
 ignored pending differential confirmation of that path.
@@ -218,8 +215,8 @@ ignored pending differential confirmation of that path.
 ## Surface parameter ranges
 
 36. **A fully unbounded `parametricRange` is the degenerate `[0, 0]` box**: Fusion's
-    `parametricRange` is a null box for a fully unbounded surface (confirmed for the plane,
-    `None` via the call path). `BoundingBox2` cannot represent null, and cw-math's
+    `parametricRange` is a null box for a fully unbounded surface (confirmed for the plane;
+    call-path evidence: registry r5). `BoundingBox2` cannot represent null, and cw-math's
     `fusion_parametric_range` encodes a direction with no finite end as `[0, 0]`, so
     `Plane::parametric_range` returns the degenerate `(ORIGIN, ORIGIN)` box; the unbounded
     flags of `param_anomaly` (`unbounded_u`, `unbounded_v`) carry the information that the
