@@ -1575,6 +1575,62 @@ impl Sketch {
         Ok(())
     }
 
+    /// The `isFixed` setter of the entity `id`. Setting the value it already has changes
+    /// nothing. Fixing or unfixing a curve writes the same flag to the points it holds by
+    /// kind: none for a line or a fixed spline; the centre of an arc, circle, ellipse or
+    /// elliptical arc; the start, apex and end of a conic; the fit points of a fitted spline;
+    /// the control points of a control-point spline, together with its control-frame lines.
+    /// Unfixing clears those points whether or not they were fixed on their own before.
+    ///
+    /// Some points stay fixed: the sketch origin, and a control point of a fixed
+    /// control-point spline. An id that names no entity of this sketch fails with code 3.
+    pub fn set_is_fixed(&mut self, id: EntityId, value: bool) -> Result<(), SketchError> {
+        let entity = self
+            .entity_by_id(id)
+            .ok_or(SketchError::InvalidArgument("sketchEntity"))?
+            .clone();
+        let must_stay = |s: &Self, point: EntityId| {
+            s.entities.first().is_some_and(|o| o.id() == point)
+                || s.iter().any(|e| {
+                    matches!(e, SketchEntity::Curve(c)
+                        if c.kind == CurveKind::ControlPointSpline
+                            && c.is_fixed
+                            && c.point_refs.contains(&point))
+                })
+        };
+        let mut targets: Vec<EntityId> = vec![id];
+        if let SketchEntity::Curve(c) = &entity {
+            if c.is_fixed == value {
+                return Ok(());
+            }
+            let held: &[EntityId] = match c.kind {
+                CurveKind::Line | CurveKind::FixedSpline => &[],
+                CurveKind::Arc | CurveKind::Circle | CurveKind::Ellipse | CurveKind::EllipticalArc => {
+                    &c.point_refs[..c.point_refs.len().min(1)]
+                }
+                CurveKind::Conic | CurveKind::FittedSpline | CurveKind::ControlPointSpline => {
+                    &c.point_refs
+                }
+            };
+            targets.extend(held.iter().copied());
+            if c.kind == CurveKind::ControlPointSpline {
+                targets.extend(c.helper_lines.iter().copied());
+            }
+        } else if !value && must_stay(self, id) {
+            return Ok(());
+        }
+        // The entity itself first, so an unfixed spline no longer holds its own points.
+        for target in targets {
+            if target != id && !value && must_stay(self, target) {
+                continue;
+            }
+            if let Some(i) = self.entity_index(target) {
+                self.entities[i].set_is_fixed(value);
+            }
+        }
+        Ok(())
+    }
+
     /// `Sketch::setCenterlineState(sketchLines, centerlineState)` — §6.5. Bulk centerline
     /// toggle/set; the state is the centerline flag (it leaves the construction flag and
     /// the profile participation unchanged). Empty collections and bad entries fail as in
@@ -2441,6 +2497,82 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn fixed(s: &Sketch, id: EntityId) -> bool {
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Point(p)) => p.is_fixed,
+            Some(SketchEntity::Curve(c)) => c.is_fixed,
+            Some(SketchEntity::Text(t)) => t.is_fixed,
+            None => panic!("no entity {id}"),
+        }
+    }
+
+    #[test]
+    fn fixing_a_curve_fixes_the_points_its_kind_holds() {
+        let mut s = sketch();
+        let line = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
+        s.set_is_fixed(line, true).expect("fix line");
+        assert!(fixed(&s, line));
+        assert!(point_refs_of(&s, line).iter().all(|p| !fixed(&s, *p)));
+        let arc = s
+            .add_arc_by_center_start_sweep(Some(raw(5.0, 0.0)), Some(raw(6.0, 0.0)), 1.0)
+            .expect("arc");
+        s.set_is_fixed(arc, true).expect("fix arc");
+        let refs = point_refs_of(&s, arc);
+        assert!(fixed(&s, refs[0]));
+        assert!(!fixed(&s, refs[1]) && !fixed(&s, refs[2]));
+        let conic = s
+            .add_conic(
+                Point3::new(0.0, 5.0, 0.0),
+                Point3::new(4.0, 5.0, 0.0),
+                Point3::new(2.0, 7.0, 0.0),
+                0.5,
+            )
+            .expect("conic");
+        s.set_is_fixed(conic, true).expect("fix conic");
+        assert!(point_refs_of(&s, conic).iter().all(|p| fixed(&s, *p)));
+        let args: Vec<crate::creators::SplinePointArg<'_>> = [(0.0, 9.0), (1.0, 10.0), (2.0, 9.0)]
+            .iter()
+            .map(|(x, y)| crate::creators::SplinePointArg::Raw(Point3::new(*x, *y, 0.0)))
+            .collect();
+        let spline = s.add_fitted_spline(&args).expect("spline");
+        s.set_is_fixed(spline, true).expect("fix spline");
+        assert!(point_refs_of(&s, spline).iter().all(|p| fixed(&s, *p)));
+        // Unfixing clears the same points, including one fixed on its own before.
+        let start = point_refs_of(&s, conic)[0];
+        s.set_is_fixed(start, true).expect("fix point");
+        s.set_is_fixed(conic, false).expect("unfix conic");
+        assert!(point_refs_of(&s, conic).iter().all(|p| !fixed(&s, *p)));
+        // Setting the current value again changes nothing.
+        s.set_is_fixed(arc, true).expect("again");
+        assert!(fixed(&s, point_refs_of(&s, arc)[0]));
+        // The origin stays fixed; an unknown id is code 3.
+        let origin = s.points().entity_id(0).expect("origin");
+        s.set_is_fixed(origin, false).expect("origin");
+        assert!(fixed(&s, origin));
+        assert_eq!(
+            s.set_is_fixed(9_999, true).unwrap_err().code(),
+            crate::error::SketchErrorCode::BadApiCallError
+        );
+    }
+
+    #[test]
+    fn a_fixed_control_point_spline_keeps_its_control_points_fixed() {
+        let mut s = sketch();
+        let args: Vec<crate::creators::SplinePointArg<'_>> =
+            [(0.0, 0.0), (1.0, 1.0), (2.0, 0.0), (3.0, 1.0)]
+                .iter()
+                .map(|(x, y)| crate::creators::SplinePointArg::Raw(Point3::new(*x, *y, 0.0)))
+                .collect();
+        let spline = s.add_control_point_spline(&args, 3).expect("spline");
+        s.set_is_fixed(spline, true).expect("fix");
+        let refs = point_refs_of(&s, spline);
+        assert!(refs.iter().all(|p| fixed(&s, *p)));
+        s.set_is_fixed(refs[1], false).expect("unfix a control point");
+        assert!(fixed(&s, refs[1]));
+        s.set_is_fixed(spline, false).expect("unfix");
+        assert!(refs.iter().all(|p| !fixed(&s, *p)));
     }
 
     #[test]
