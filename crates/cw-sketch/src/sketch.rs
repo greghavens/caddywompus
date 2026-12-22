@@ -2027,9 +2027,17 @@ fn reflection_matrix(axis_point: Point3, n: Vector3) -> Matrix4 {
 /// vector repeats each endpoint three times (`[0,0,0,1,1,1]`). This is the single-segment
 /// rational Bézier form; the mirrored conic is rebuilt with the same rho and knots so the
 /// geometry is preserved.
-pub(crate) fn conic_nurbs(start: Point3, apex: Point3, end: Point3, rho: f64) -> NurbsCurve3 {
-    // ρ is validated to the open interval (0, 1) before this is called, so the middle weight
-    // ρ/(1−ρ) is finite and strictly positive; the parts are always a valid clamped quadratic.
+///
+/// Fails when the kernel refuses the parts: a ρ inside (0, 1) can still give a weight ratio
+/// beyond the kernel's limit (ρ = 1e-310 makes the middle weight about 1e-310), and a
+/// transformed defining point can overflow to infinity. Callers build the curve before
+/// they change the sketch, so the failure leaves it untouched.
+pub(crate) fn conic_nurbs(
+    start: Point3,
+    apex: Point3,
+    end: Point3,
+    rho: f64,
+) -> Result<NurbsCurve3, cw_geom::NurbsError> {
     let w_mid = rho / (1.0 - rho);
     NurbsCurve3::create_rational(
         &[start, apex, end],
@@ -2038,12 +2046,41 @@ pub(crate) fn conic_nurbs(start: Point3, apex: Point3, end: Point3, rho: f64) ->
         &[1.0, w_mid, 1.0],
         false,
     )
-    .expect("conic NURBS parts are valid for 0 < rho < 1")
 }
 
 /// True when every coordinate of `p` is finite.
-fn all_finite(p: Point3) -> bool {
+pub(crate) fn all_finite(p: Point3) -> bool {
     p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
+}
+
+/// True when every point that defines the curve is finite (endpoints, centres, control and
+/// fit points). Analytic curves validate their own frames on construction; this catches the
+/// line and spline cases, whose storage accepts any coordinates.
+pub(crate) fn geometry_is_finite(g: &CurveGeometry) -> bool {
+    match g {
+        CurveGeometry::Line(l) => all_finite(l.start()) && all_finite(l.end()),
+        CurveGeometry::Arc(a) => all_finite(a.center()) && a.radius().is_finite(),
+        CurveGeometry::Circle(c) => all_finite(c.center()) && c.radius().is_finite(),
+        CurveGeometry::Ellipse(e) => {
+            all_finite(e.center()) && e.major_radius().is_finite() && e.minor_radius().is_finite()
+        }
+        CurveGeometry::EllipticalArc(e) => {
+            all_finite(e.center()) && e.major_radius().is_finite() && e.minor_radius().is_finite()
+        }
+        CurveGeometry::Conic { control_points, .. }
+        | CurveGeometry::ControlPointSpline { control_points, .. } => {
+            control_points.iter().all(|p| all_finite(*p))
+        }
+        CurveGeometry::FittedSpline { fit_points, .. } => fit_points.iter().all(|p| all_finite(*p)),
+        CurveGeometry::FixedSpline {
+            control_points,
+            fit_points,
+            ..
+        } => {
+            control_points.iter().all(|p| all_finite(*p))
+                && fit_points.iter().all(|p| all_finite(*p))
+        }
+    }
 }
 
 /// Deduplicate sorted boundary values: entries within the global point tolerance of their
