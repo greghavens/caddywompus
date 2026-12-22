@@ -179,7 +179,7 @@ impl Drawing {
             })
             .collect();
         if !out.is_empty() {
-            pic.layer(layers::IMAGES).extend(out);
+            pic.layer(layers::ZERO).extend(out);
         }
         Ok(())
     }
@@ -283,7 +283,7 @@ pub(crate) mod tests {
         input.set_image_file_path(Some(dir.join("missing.png").to_str().unwrap()));
         assert!(d.insert_image(s, Some(&input)).is_err());
         let pic = d.render_sheet(s).unwrap();
-        assert!(pic.layers.iter().any(|l| l.name == layers::IMAGES));
+        assert!(pic.layers.iter().any(|l| l.name == layers::ZERO));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
