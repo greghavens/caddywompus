@@ -246,10 +246,26 @@ mod tests {
     }
 
     /// Points of the measured constraint fixtures (§22.4 coordinates).
-    const A: Point3 = Point3 { x: 1.0, y: 1.0, z: 0.0 };
-    const B: Point3 = Point3 { x: 5.0, y: 1.0, z: 0.0 };
-    const D: Point3 = Point3 { x: 5.0, y: 4.0, z: 0.0 };
-    const T: Point3 = Point3 { x: 3.0, y: 3.0, z: 0.0 };
+    const A: Point3 = Point3 {
+        x: 1.0,
+        y: 1.0,
+        z: 0.0,
+    };
+    const B: Point3 = Point3 {
+        x: 5.0,
+        y: 1.0,
+        z: 0.0,
+    };
+    const D: Point3 = Point3 {
+        x: 5.0,
+        y: 4.0,
+        z: 0.0,
+    };
+    const T: Point3 = Point3 {
+        x: 3.0,
+        y: 3.0,
+        z: 0.0,
+    };
 
     fn close(p: Point3, q: Point3) -> bool {
         p.distance_to(q) < 1e-9
