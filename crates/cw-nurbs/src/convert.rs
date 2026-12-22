@@ -6,7 +6,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::curve::NurbsCurve;
 use crate::error::{NurbsError, invalid};
-use crate::point::ControlPoint;
+use crate::point::{ControlPoint, Homogeneous};
 
 /// Distance between two points as the conversions measure it: `√(dy² + dx² + dz²)`, the
 /// squares summed in that order.
@@ -230,42 +230,55 @@ pub fn elliptical_arc<P: ControlPoint>(
     }
     let (a, b) = (start_angle, end_angle);
     let sweep = b - a;
-    let narcs = if sweep <= FRAC_PI_2 {
+    let narcs = if !(FRAC_PI_2 < sweep) {
         1
-    } else if sweep <= PI {
+    } else if !(PI < sweep) {
         2
-    } else if sweep <= 3.0 * FRAC_PI_2 {
+    } else if !(3.0 * FRAC_PI_2 < sweep) {
         3
     } else {
         4
     };
     let d = sweep / narcs as f64;
-    let half = d / 2.0;
-    let (tn, c) = (half.tan(), half.cos());
-    let (sd, cd) = (d.sin(), d.cos());
-    let mut unit: Vec<(f64, f64)> = Vec::with_capacity(2 * narcs + 1);
-    let mut weights = Vec::with_capacity(2 * narcs + 1);
     let (ca, sa) = (a.cos(), a.sin());
-    unit.push((ca, sa));
-    weights.push(1.0);
-    unit.push((ca - tn * sa, sa + tn * ca));
-    weights.push(c);
+    let h = d * 0.5;
+    let c = h.cos();
+    let tn = h.tan();
+    // Weighted unit-frame points `(w·x, w·y, w)`.
+    let mut unit: Vec<[f64; 3]> = Vec::with_capacity(2 * narcs + 1);
+    unit.push([ca, sa, 1.0]);
+    let q = tn * c;
+    unit.push([c * ca - q * sa, q * ca + c * sa, c]);
+    let (cd, sd) = (d.cos(), d.sin());
     for k in 2..=2 * narcs {
-        let (x, y) = unit[k - 2];
-        unit.push((cd * x - sd * y, sd * x + cd * y));
-        weights.push(if k % 2 == 0 { 1.0 } else { c });
+        let [x, y, w] = unit[k - 2];
+        unit.push([cd * x - sd * y, sd * x + cd * y, w]);
     }
-    let map = |x: f64, y: f64| center + x_axis * (major_radius * x) + y_axis * (minor_radius * y);
-    let points: Vec<P> = unit.iter().map(|&(x, y)| map(x, y)).collect();
+    // Frame rows `[R·A_i, r·B_i, C_i]`; each point is divided by its weight, mapped with
+    // the `y` term first, and multiplied back.
+    let ax = (P::ORIGIN + x_axis).xyz();
+    let bx = (P::ORIGIN + y_axis).xyz();
+    let cx = center.xyz();
+    let rows: [[f64; 3]; 3] =
+        std::array::from_fn(|i| [major_radius * ax[i], minor_radius * bx[i], cx[i]]);
+    let hw: Vec<Homogeneous> = unit
+        .iter()
+        .map(|&[wx, wy, w]| {
+            let (x, y) = (wx / w, wy / w);
+            let out: [f64; 3] =
+                std::array::from_fn(|i| (y * rows[i][1] + x * rows[i][0]) + rows[i][2]);
+            [out[0] * w, out[1] * w, out[2] * w, w]
+        })
+        .collect();
     let mut knots = Vec::with_capacity(2 * narcs + 4);
     knots.extend([a; 3]);
-    let mut k = a;
+    let mut r = a;
     for _ in 1..narcs {
-        k += d;
-        knots.extend([k, k]);
+        r = d + r;
+        knots.extend([r, r]);
     }
     knots.extend([b; 3]);
-    NurbsCurve::create_rational(&points, 2, &knots, &weights, false)
+    Ok(NurbsCurve::from_stored(2, knots, hw, true, false))
 }
 
 /// A circular arc of `radius` (see [`elliptical_arc`] with equal radii).
