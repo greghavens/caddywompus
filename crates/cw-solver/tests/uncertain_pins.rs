@@ -8,7 +8,8 @@ use cw_solver::constraints::{Constraint2D, GeomPair, Local, pose_fn};
 use cw_solver::rigid::RigidBody;
 use cw_solver::tol::VcsMathTol;
 use cw_solver::{
-    ConStatus, SketchConstraintSolver, SolveErrorCode, SolvePhase, VcssError, VcssSystem,
+    ConStatus, JournalArg, SketchConstraintSolver, SolveErrorCode, SolvePhase, VcssError,
+    VcssSystem,
 };
 
 fn dist(value: f64) -> Constraint2D {
@@ -298,15 +299,14 @@ fn pin_transcript_records_structured_calls() {
     sys.solve().unwrap();
     sys.explode(0.5);
     let t = sys.transcript();
-    // Call names are verified; the record shape (name + arguments) is the
-    // crate convention for what VCS replay reads.
-    assert!(t[0].starts_with("solve"), "{}", t[0]);
-    assert!(
-        t.iter()
-            .any(|e| e.starts_with("explode") && e.contains('1')),
-        "{t:?}"
-    );
     assert_eq!(t.len(), 2);
+    // F4: the record shape is checked on the typed fields, not the rendered
+    // projection — exact call names plus the complete argument list. solve
+    // takes no arguments; explode carries its factor as a Number argument.
+    assert_eq!(t[0].call, "solve");
+    assert!(t[0].args.is_empty(), "{:?}", t[0].args);
+    assert_eq!(t[1].call, "explode");
+    assert_eq!(t[1].args, vec![JournalArg::Number(0.5)]);
 }
 
 /// U-SOL-3: the error codes reported through `errorCode` map to 0–4. Checked
