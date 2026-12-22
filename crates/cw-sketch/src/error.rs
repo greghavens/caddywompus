@@ -1,25 +1,25 @@
 //! Error type of the sketch layer.
 //!
-//! The XLayer API wraps every validation failure as `Xl::Exception(file, line, message, code)`;
-//! the `*_raw` member catches it, logs the message and code (code 1 for any other C++ exception)
-//! and returns its zero value — null for factories, `false` for setters, empty arrays for array
-//! returns. `SketchError` reproduces the (message, code) pairs; [`SketchError::code`] gives the
-//! Fusion error code and [`SketchError::message`] the exact logged string.
+//! Every validation failure of a factory, setter or editing operation is reported as a
+//! (message, code) pair, and the operation returns its zero value — null for factories, `false`
+//! for setters, empty arrays for array returns. `SketchError` carries the failing check;
+//! [`SketchError::code`] gives the Fusion error code (which matches the reference behaviour)
+//! and [`SketchError::message`] a human-readable description written for this crate.
 
 use std::fmt;
 
 /// Fusion's generic error codes, as the sketch layer reports them through `getLastError`.
 ///
-/// The sketch classes only ever throw codes 1, 2 and 3 plus the class/function-specific
+/// The sketch classes only ever report codes 1, 2 and 3 plus the class/function-specific
 /// 100/200 ranges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum SketchErrorCode {
     /// No error.
     Ok = 0,
-    /// Unexpected failure — the code logged for any non-`Xl::Exception` C++ exception.
+    /// Unexpected failure — any failure that is not one of the modelled checks.
     UnexpectedError = 1,
-    /// An internal assertion failed; message starts with `InternalValidationError : `.
+    /// An internal consistency check failed.
     InternalValidationError = 2,
     /// An argument was rejected — the dominant user-facing failure of the sketch layer.
     BadApiCallError = 3,
@@ -36,58 +36,52 @@ pub enum SketchErrorCode {
 /// Failure of a sketch factory, setter or editing operation.
 ///
 /// Factories return `Err` where Fusion returns null, setters `Err` where Fusion returns false.
-/// The payload is the parameter/condition name the call site interpolates into its message.
+/// The payload is the parameter name (for argument failures) or the crate's key for the
+/// failing check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SketchError {
-    /// A null pointer argument: message `"Invalid parameter <name>"`, code
-    /// [`SketchErrorCode::BadApiCallError`]. The name is the parameter's API name.
+    /// A required argument was not supplied (null), code
+    /// [`SketchErrorCode::BadApiCallError`]. The payload is the parameter's API name.
     InvalidParameter(&'static str),
     /// A point argument that is a SketchPoint owned by another sketch, checked by the
-    /// midpoint-style creators: message `"<name> is not on this sketch"`, code
-    /// [`SketchErrorCode::BadApiCallError`]. The two-point line creator rejects the same
-    /// input with an internal check instead (see [`SketchError::InternalValidation`]).
+    /// midpoint-style creators, code [`SketchErrorCode::BadApiCallError`]. The two-point line
+    /// creator rejects the same input with an internal check instead (see
+    /// [`SketchError::InternalValidation`]).
     NotOnSketch(&'static str),
-    /// A name argument that is null or empty in `itemByName`: message
-    /// `"invalid argument name"`, code [`SketchErrorCode::BadApiCallError`].
-    InvalidName,
-    /// An index at or above `count` in a collection `item`: the call returns null and records
-    /// message `"Bad index parameter"`, code [`SketchErrorCode::BadApiCallError`] (verified for
-    /// `Sketches`, `SketchCurves` and the type-filtered typed collections through the shared
-    /// lookup).
-    BadIndex,
-    /// A setter rejected its value: message `"invalid argument <name>"` (the dominant spelling;
-    /// the 72-site variant is the bare `"invalid argument value"`), code
+    /// A name argument that is null or empty in `itemByName`, code
     /// [`SketchErrorCode::BadApiCallError`].
+    InvalidName,
+    /// An index at or above `count` in a collection `item`: the call returns null with code
+    /// [`SketchErrorCode::BadApiCallError`] (checked for `Sketches`, `SketchCurves` and the
+    /// type-filtered typed collections through the shared lookup).
+    BadIndex,
+    /// A setter or factory rejected an argument's value, code
+    /// [`SketchErrorCode::BadApiCallError`]. The payload is the parameter's API name, or empty
+    /// where the failure is not specific to one argument.
     InvalidArgument(&'static str),
-    /// A geometry precondition failed (non-perpendicular vectors, zero length, …): message varies
-    /// per call site, code [`SketchErrorCode::BadApiCallError`].
+    /// A geometry precondition failed (non-perpendicular vectors, zero length, …), code
+    /// [`SketchErrorCode::BadApiCallError`].
     InvalidGeometry(&'static str),
     /// A mirror input check failed (§6.6: empty array, null mirrorLine, null entry, wrong
     /// entry type, foreign entry, unsupported/unreducible/foreign mirrorLine, mirrorLine also
     /// listed among the entities). Every check fails the whole call with code 3 and an empty
-    /// result; each check's message is the verified verbatim string from its decompiled call
-    /// site (X14:28575–:28853).
+    /// result.
     MirrorInput(&'static str),
     /// A §6.5 editing-method check failed (`move`/`copy`/`scale` and the construction/
     /// centerline bulk setters): empty collection, null or non-similarity transform, null
     /// or non-finite reference point, non-positive scale factor, null entry, foreign entry,
     /// rejected entry kind (scale's `SketchText`/fixed entries), or nothing left to operate
     /// on. Every check fails the whole call with code 3 and leaves the sketch untouched.
-    /// The mirror-verified strings are reused where the check is the same shape as a §6.6
-    /// mirror check; the rest follow the dominant spelling and are registered in
-    /// `UNCERTAIN.md`.
     EditInput(&'static str),
     /// A §17 auto-constrain rejection: an input setter that rejected its value (§17.2:
     /// `datumPoint`, the four hidden strategy members, `resultOption`) or a §17.3
     /// input-validator gate (empty sketch, entity limit, invalid datum point, strategy
     /// members outside Option2). Every check fails the whole call with code 3 and a null
-    /// result; the message spellings follow the dominant patterns and are registered in
-    /// `UNCERTAIN.md` (items 80-81).
+    /// result.
     AutoConstrainInput(&'static str),
-    /// An internal check failed: message `"InternalValidationError : <cond>"`, code
-    /// [`SketchErrorCode::InternalValidationError`]. The condition string is reproduced verbatim
-    /// from the decompiled call sites where the crate models that check; conditions the crate
-    /// models without a verified literal are registered in `UNCERTAIN.md`.
+    /// An internal consistency check failed, code
+    /// [`SketchErrorCode::InternalValidationError`]. The payload is the crate's key for the
+    /// check.
     InternalValidation(&'static str),
     /// The sketch or an entity was deleted: code
     /// [`SketchErrorCode::UnderlyingObjectDeletedError`].
@@ -113,481 +107,317 @@ impl SketchError {
         }
     }
 
-    /// The exact message Fusion logs for this failure. Every modelled failure has a logged
-    /// message; the interpolations follow the call sites (parameter names and internal
-    /// condition strings).
+    /// A human-readable description of this failure. The wording is the crate's own; every
+    /// modelled failure has one, naming the offending parameter where there is one.
     #[must_use]
     pub fn message(&self) -> &'static str {
         match self {
-            // The call sites interpolate the parameter name; the logged string is
-            // "Invalid parameter <name>".
             Self::InvalidParameter(name) => match *name {
-                "midPoint" => "Invalid parameter midPoint",
-                "secondPoint" => "Invalid parameter secondPoint",
-                "startPoint" => "Invalid parameter startPoint",
-                "endPoint" => "Invalid parameter endPoint",
-                "centerPoint" => "Invalid parameter centerPoint",
-                // The §8 creators' null-argument strings (verified verbatim at the throw
-                // sites quoted per creator in `creators.rs`).
-                "controlPoints" => "Invalid parameter controlPoints",
-                "fitPoints" => "Invalid parameter fitPoints",
-                "in controlPoints" => "Invalid parameter in controlPoints",
-                "in fitPoints" => "Invalid parameter in fitPoints",
-                "firstCurve" => "Invalid parameter firstCurve",
-                "firstCurvePoint" => "Invalid parameter firstCurvePoint",
-                "secondCurve" => "Invalid parameter secondCurve",
-                "secondCurvePoint" => "Invalid parameter secondCurvePoint",
-                "edgeCount" => "Invalid parameter edgeCount",
-                "radius" => "Invalid parameter radius",
-                "pointOne" => "Invalid parameter pointOne",
-                "pointTwo" => "Invalid parameter pointTwo",
-                "pointThree" => "Invalid parameter pointThree",
-                "cornerPoint" => "Invalid parameter cornerPoint",
-                "firstLine" => "Invalid parameter firstLine",
-                "firstLinePoint" => "Invalid parameter firstLinePoint",
-                "secondLine" => "Invalid parameter secondLine",
-                "secondLinePoint" => "Invalid parameter secondLinePoint",
-                "firstEntity" => "Invalid parameter firstEntity",
-                "firstEntityPoint" => "Invalid parameter firstEntityPoint",
-                "secondEntity" => "Invalid parameter secondEntity",
-                "secondEntityPoint" => "Invalid parameter secondEntityPoint",
-                // The §11.2 add* members' null-argument names. The null rejection's code 3 is
-                // verified (§11.2); the message follows the same "Invalid parameter <name>"
-                // interpolation pattern verified at the §8 throw sites.
-                "lineOne" => "Invalid parameter lineOne",
-                "lineTwo" => "Invalid parameter lineTwo",
-                "line" => "Invalid parameter line",
-                "curve" => "Invalid parameter curve",
-                "curveOne" => "Invalid parameter curveOne",
-                "curveTwo" => "Invalid parameter curveTwo",
-                "entityOne" => "Invalid parameter entityOne",
-                "entityTwo" => "Invalid parameter entityTwo",
-                // The §12 pattern members' null names (§12.1 setters). The code-3 rejections
-                // are verified (§12.1, §22.3, §22.4); the message strings follow the same
-                // interpolation pattern (UNCERTAIN item 26: the verbatim strings are
-                // unconfirmed).
-                "directionOneEntity" => "Invalid parameter directionOneEntity",
-                "directionTwoEntity" => "Invalid parameter directionTwoEntity",
-                "quantityOne" => "Invalid parameter quantityOne",
-                "quantityTwo" => "Invalid parameter quantityTwo",
-                "distanceOne" => "Invalid parameter distanceOne",
-                "distanceTwo" => "Invalid parameter distanceTwo",
-                // The §13 offset input members' null names (§13.1, §13.3: a null curves
-                // array and a null offset both fail code 3). The code-3 rejections are
-                // verified; the message strings follow the same interpolation pattern
-                // (UNCERTAIN item 34: the verbatim strings are unconfirmed).
-                "curves" => "Invalid parameter curves",
-                "offset" => "Invalid parameter offset",
-                // The §16.1 spun-profile axis setter's null rejection (the constructor
-                // runs the setters). The code-3 rejection is verified; the message
-                // follows the same interpolation pattern (UNCERTAIN item 77).
-                "axis" => "Invalid parameter axis",
-                _ => "Invalid parameter",
+                "midPoint" => "required argument midPoint was not supplied",
+                "secondPoint" => "required argument secondPoint was not supplied",
+                "startPoint" => "required argument startPoint was not supplied",
+                "endPoint" => "required argument endPoint was not supplied",
+                "centerPoint" => "required argument centerPoint was not supplied",
+                "controlPoints" => "required argument controlPoints was not supplied",
+                "fitPoints" => "required argument fitPoints was not supplied",
+                "in controlPoints" => "controlPoints holds a missing or unusable entry",
+                "in fitPoints" => "fitPoints holds a missing or unusable entry",
+                "firstCurve" => "required argument firstCurve was not supplied",
+                "firstCurvePoint" => "required argument firstCurvePoint was not supplied",
+                "secondCurve" => "required argument secondCurve was not supplied",
+                "secondCurvePoint" => "required argument secondCurvePoint was not supplied",
+                "edgeCount" => "required argument edgeCount was not supplied",
+                "radius" => "required argument radius was not supplied",
+                "pointOne" => "required argument pointOne was not supplied",
+                "pointTwo" => "required argument pointTwo was not supplied",
+                "pointThree" => "required argument pointThree was not supplied",
+                "cornerPoint" => "required argument cornerPoint was not supplied",
+                "firstLine" => "required argument firstLine was not supplied",
+                "firstLinePoint" => "required argument firstLinePoint was not supplied",
+                "secondLine" => "required argument secondLine was not supplied",
+                "secondLinePoint" => "required argument secondLinePoint was not supplied",
+                "firstEntity" => "required argument firstEntity was not supplied",
+                "firstEntityPoint" => "required argument firstEntityPoint was not supplied",
+                "secondEntity" => "required argument secondEntity was not supplied",
+                "secondEntityPoint" => "required argument secondEntityPoint was not supplied",
+                // The §11.2 add* members' null arguments (code 3, §11.2).
+                "lineOne" => "required argument lineOne was not supplied",
+                "lineTwo" => "required argument lineTwo was not supplied",
+                "line" => "required argument line was not supplied",
+                "curve" => "required argument curve was not supplied",
+                "curveOne" => "required argument curveOne was not supplied",
+                "curveTwo" => "required argument curveTwo was not supplied",
+                "entityOne" => "required argument entityOne was not supplied",
+                "entityTwo" => "required argument entityTwo was not supplied",
+                // The §12 pattern members' null arguments (§12.1 setters; code 3, §12.1,
+                // §22.3, §22.4 — UNCERTAIN item 26).
+                "directionOneEntity" => "required argument directionOneEntity was not supplied",
+                "directionTwoEntity" => "required argument directionTwoEntity was not supplied",
+                "quantityOne" => "required argument quantityOne was not supplied",
+                "quantityTwo" => "required argument quantityTwo was not supplied",
+                "distanceOne" => "required argument distanceOne was not supplied",
+                "distanceTwo" => "required argument distanceTwo was not supplied",
+                // The §13 offset input members' null arguments (§13.1, §13.3: a null curves
+                // array and a null offset both fail code 3 — UNCERTAIN item 34).
+                "curves" => "required argument curves was not supplied",
+                "offset" => "required argument offset was not supplied",
+                // The §16.1 spun-profile axis setter's null rejection (the constructor runs
+                // the setters; code 3 — UNCERTAIN item 77).
+                "axis" => "required argument axis was not supplied",
+                _ => "a required argument was not supplied",
             },
             Self::NotOnSketch(name) => match *name {
-                "midPoint" => "midPoint is not on this sketch",
-                "secondPoint" => "secondPoint is not on this sketch",
-                "startPoint" => "startPoint is not on this sketch",
-                "endPoint" => "endPoint is not on this sketch",
-                "centerPoint" => "centerPoint is not on this sketch",
-                // The blend creators' curve checks (X14:92346/:92357) and the polygon
-                // point checks (X14:106582/:106610, :107026).
-                "firstCurve" => "firstCurve is not on this sketch",
-                "secondCurve" => "secondCurve is not on this sketch",
-                "pointOne" => "pointOne is not on this sketch",
-                "pointTwo" => "pointTwo is not on this sketch",
-                // The §6.4 projection/inclusion/intersection batches' foreign-entry
-                // check (the batch entries are the `entities` parameter).
-                "entities" => "entities is not on this sketch",
-                _ => "point is not on this sketch",
+                "midPoint" => "midPoint belongs to a different sketch",
+                "secondPoint" => "secondPoint belongs to a different sketch",
+                "startPoint" => "startPoint belongs to a different sketch",
+                "endPoint" => "endPoint belongs to a different sketch",
+                "centerPoint" => "centerPoint belongs to a different sketch",
+                // The blend creators' curve checks and the polygon point checks.
+                "firstCurve" => "firstCurve belongs to a different sketch",
+                "secondCurve" => "secondCurve belongs to a different sketch",
+                "pointOne" => "pointOne belongs to a different sketch",
+                "pointTwo" => "pointTwo belongs to a different sketch",
+                // The §6.4 projection/inclusion/intersection batches' foreign-entry check
+                // (the batch entries are the `entities` parameter).
+                "entities" => "an entry of entities belongs to a different sketch",
+                _ => "the point belongs to a different sketch",
             },
-            Self::InvalidName => "invalid argument name",
-            Self::BadIndex => "Bad index parameter",
+            Self::InvalidName => "the name is missing or empty",
+            Self::BadIndex => "the index is out of range",
             Self::InvalidArgument(name) => match *name {
-                // Verified verbatim at X14:46541 (circle centre) and :46548 (radius); the
-                // ellipse-arc creators log the same string for a null centre point
-                // (X14:84155/:84497 via the shared extractor).
-                "centerPoint" => "invalid argument centerPoint",
-                "radius" => "invalid argument radius",
-                "normal" => "invalid argument normal",
-                "angle" => "invalid argument angle",
-                // The §8 curve creators' argument strings, verified verbatim at the throw
-                // sites quoted per creator in `creators.rs`: ellipse-arc axes and sweep
-                // (X14:84155/:84158/:84200, :84488 region), endpoints (:84530/:84542/
-                // :84553), conic rho (X14:52255) and apex (the shared extractor builds
-                // "invalid argument <name>"), control-point-spline degree (X14:56669
-                // region).
-                "majorAxis" => "invalid argument majorAxis",
-                "minorAxis" => "invalid argument minorAxis",
-                "sweepAngle" => "invalid argument sweepAngle",
-                "startPoint" => "invalid argument startPoint",
-                "endPoint" => "invalid argument endPoint",
-                "apexPoint" => "invalid argument apexPoint",
-                "degree" => "invalid argument degree",
-                "rhoValue" => "invalid argument rhoValue",
-                // The circle creators' null arguments (verified verbatim at
-                // X14:46932/:46940/:46948 for three points and :47884/:47892 for two).
-                "pointOne" => "invalid argument pointOne",
-                "pointTwo" => "invalid argument pointTwo",
-                "pointThree" => "invalid argument pointThree",
-                // The fixed-spline NURBS check logs a CAPITAL-I string, unlike the
-                // dominant lowercase spelling (X14:96540; the retired fitted-spline
-                // route logs the same string at X14:92940).
-                "nurbsCurve" => "Invalid argument nurbsCurve",
+                "centerPoint" => "centerPoint has an unacceptable value",
+                "radius" => "radius has an unacceptable value",
+                "normal" => "normal has an unacceptable value",
+                "angle" => "angle has an unacceptable value",
+                // The §8 curve creators' argument checks: ellipse-arc axes and sweep,
+                // endpoints, conic rho and apex, control-point-spline degree.
+                "majorAxis" => "majorAxis has an unacceptable value",
+                "minorAxis" => "minorAxis has an unacceptable value",
+                "sweepAngle" => "sweepAngle has an unacceptable value",
+                "startPoint" => "startPoint has an unacceptable value",
+                "endPoint" => "endPoint has an unacceptable value",
+                "apexPoint" => "apexPoint has an unacceptable value",
+                "degree" => "degree has an unacceptable value",
+                "rhoValue" => "rhoValue must lie strictly between 0 and 1",
+                // The circle and rectangle creators' point arguments.
+                "pointOne" => "pointOne has an unacceptable value",
+                "pointTwo" => "pointTwo has an unacceptable value",
+                "pointThree" => "pointThree has an unacceptable value",
+                // The fixed-spline NURBS check.
+                "nurbsCurve" => "nurbsCurve is missing or is not a valid NURBS curve",
                 // The §12 pattern setters' value rejections (§12.1: quantity below 1,
-                // wrong-length suppression mask; §22.4, §22.6). The code-3 rejections are
-                // verified; the message strings follow the dominant "invalid argument <name>"
-                // spelling (UNCERTAIN item 26: the verbatim strings are unconfirmed).
-                "quantityOne" => "invalid argument quantityOne",
-                "quantityTwo" => "invalid argument quantityTwo",
-                "distanceOne" => "invalid argument distanceOne",
-                "distanceTwo" => "invalid argument distanceTwo",
-                "isSuppressed" => "invalid argument isSuppressed",
+                // wrong-length suppression mask; §22.4, §22.6 — UNCERTAIN item 26).
+                "quantityOne" => "quantityOne has an unacceptable value",
+                "quantityTwo" => "quantityTwo has an unacceptable value",
+                "distanceOne" => "distanceOne has an unacceptable value",
+                "distanceTwo" => "distanceTwo has an unacceptable value",
+                "isSuppressed" => "isSuppressed has an unacceptable value",
                 // The §13 offset apply-time rejections (§13.3): an offset that cannot be
-                // evaluated as a length, and a dimensionPoint not on any input curve. The
-                // code-3 rejections are verified; the message strings follow the dominant
-                // "invalid argument <name>" spelling (UNCERTAIN item 34).
-                "offset" => "invalid argument offset",
-                "dimensionPoint" => "invalid argument dimensionPoint",
-                // The retired GeometricConstraints.addOffset's null-argument strings,
-                // verified verbatim at X13:67525 ("invalid argument curves"), :67533
-                // ("invalid argument offset" — the same string as above) and :67541
-                // ("invalid argument basePoint").
-                "curves" => "invalid argument curves",
-                "basePoint" => "invalid argument basePoint",
+                // evaluated as a length, and a dimensionPoint not on any input curve
+                // (UNCERTAIN item 34).
+                "offset" => "offset has an unacceptable value",
+                "dimensionPoint" => "dimensionPoint has an unacceptable value",
+                // The retired GeometricConstraints.addOffset's null curves and basePoint.
+                "curves" => "curves has an unacceptable value",
+                "basePoint" => "basePoint has an unacceptable value",
                 // The §16.1/§16.2 spun-profile setter rejections (an empty or all-null
-                // entities array; a non-linear BRepEdge axis; a tolerance below 1e-6 cm).
-                // The code-3 rejections are verified; the message strings follow the
-                // dominant "invalid argument <name>" spelling (UNCERTAIN items 77-78).
-                "entities" => "invalid argument entities",
-                "axis" => "invalid argument axis",
-                "tolerance" => "invalid argument tolerance",
+                // entities array; a non-linear BRepEdge axis; a tolerance below 1e-6 cm —
+                // UNCERTAIN items 77-78).
+                "entities" => "entities has an unacceptable value",
+                "axis" => "axis has an unacceptable value",
+                "tolerance" => "tolerance has an unacceptable value",
                 // The §9.2 text input's height rejection (createInput/createInput2:
-                // height ≤ 0 fails code 3). The code-3 rejection is recorded; the
-                // verbatim string is not (UNCERTAIN item 51 — it follows the dominant
-                // "invalid argument <name>" spelling).
-                "height" => "invalid argument height",
-                // The §10.1 value setter's driven-dimension rejection (a driven dimension
-                // is read-only; edits go through Na::SketchEditDimensionRequest). The
-                // code-3 rejection is recorded; the dedicated message is not (UNCERTAIN
-                // item 62 — it follows the dominant "invalid argument <name>" spelling).
-                "dimensionValue" => "invalid argument dimensionValue",
-                // The empty name is the center/start/sweep arc creator's null-argument
-                // string: the body gives no argument-specific text (X14:42456/:42462).
-                // The ellipse creator (X14:80935–81260) logs the same bare string for
-                // every failure arm.
-                _ => "invalid argument value",
+                // height ≤ 0 fails code 3 — UNCERTAIN item 51).
+                "height" => "height has an unacceptable value",
+                // The §10.1 value setter's driven-dimension rejection (a driven dimension is
+                // read-only — UNCERTAIN item 62).
+                "dimensionValue" => "dimensionValue has an unacceptable value",
+                // The empty name: a rejection that names no single argument (the
+                // center/start/sweep arc creator's null arguments, every failure arm of the
+                // ellipse creator).
+                _ => "an argument has an unacceptable value",
             },
             Self::InvalidGeometry(ctx) => match *ctx {
-                "not_perpendicular" => "invalid vectors not perpendicular",
-                "zero_length" => "invalid zero length vector",
-                // The center/start/end arc creator's point-set and normal validation
-                // (X14:42046–42135); each message is the verified verbatim string from its
-                // throw site.
-                "arc_points" => "Input points do not create a valid arc",
-                "arc_normal_zero" => "Invalid argument normal",
+                "not_perpendicular" => "the vectors are not perpendicular",
+                "zero_length" => "a vector has zero length",
+                // The center/start/end arc creator's point-set and normal validation.
+                "arc_points" => "the points do not define an arc",
+                "arc_normal_zero" => "the normal has zero length",
                 "arc_normal_line" => {
-                    "Normal is not perpendicular to the line formed by the input points"
+                    "the normal must be perpendicular to the line through the points"
                 }
-                "arc_normal_plane" => {
-                    "Normal is not perpendicular to the plane on which the input points lie"
+                "arc_normal_plane" => "the normal must be perpendicular to the plane of the points",
+                // The §8 creators' geometry preconditions.
+                "chamfer_same_sketch" => "both chamfer lines must belong to the same sketch",
+                "point_on_first_line" => "the point given for the first line is not usable",
+                "point_on_second_line" => "the point given for the second line is not usable",
+                "chamfer_distance_range" => "the chamfer distance is outside the allowed range",
+                "chamfer_angle_range" => "the chamfer angle is outside the allowed range",
+                "invalid_input_points" => "the input points are not usable",
+                "control_point_not_on_same_sketch" => {
+                    "a control point belongs to a different sketch"
                 }
-                // The §8 creators' geometry-precondition strings, verified verbatim at the
-                // throw sites quoted per creator in `creators.rs`.
-                "chamfer_same_sketch" => {
-                    "Invalid arguments, provided lines should be in same sketch"
-                }
-                "point_on_first_line" => "Point on first line is invalid",
-                "point_on_second_line" => "Point on second line is invalid",
-                "chamfer_distance_range" => {
-                    "Invalid parameter distance, Keep parameter distance within range"
-                }
-                "chamfer_angle_range" => {
-                    "Invalid parameter angle, Keep parameter angle within range"
-                }
-                "invalid_input_points" => "Invalid input points",
-                "control_point_not_on_same_sketch" => "control point not on same sketch",
-                "fillet_failed" => "Failed to create fillet.",
-                "blend_failed" => "Failed to create blend curve geometry",
-                "blend_curves_must_differ" => "firstCurve and secondCurve must be different curves",
-                "first_curve_not_open" => "firstCurve must be an open curve",
-                "second_curve_not_open" => "secondCurve must be an open curve",
-                "fit_points_length" => "fitPoitns lenth less than 1",
-                "control_points_length" => "controlPoints length less than 1",
-                // The polygon duplicate-constraint failure (item 14): X14's addPolygon_raw
-                // logs code 3 as the prefix "Failed to add polygon constraint: " plus the
-                // request status text (X14:68888–68906); the duplicate status carries
-                // "Constraint has already been applied to the selected sketch object."
-                // under the key "SketchConstraintHasSameConstraint".
+                "fillet_failed" => "the fillet could not be computed",
+                "blend_failed" => "the blend curve could not be computed",
+                "blend_curves_must_differ" => "firstCurve and secondCurve are the same curve",
+                "first_curve_not_open" => "firstCurve is closed; an open curve is required",
+                "second_curve_not_open" => "secondCurve is closed; an open curve is required",
+                "fit_points_length" => "at least two fit points are required",
+                "control_points_length" => "at least two control points are required",
+                // The polygon duplicate-constraint failure (item 14): the same polygon
+                // constraint is already present.
                 "polygon_duplicate_constraint" => {
-                    "Failed to add polygon constraint: Constraint has already been applied to the selected sketch object."
+                    "the polygon could not be constrained: an identical polygon constraint already exists"
                 }
-                "center_point_not_on_plane" => "centerPoint is not on the sketch plane",
-                "point_one_not_on_plane" => "pointOne is not on the sketch plane",
-                "point_two_not_on_plane" => "pointTwo is not on the sketch plane",
+                "center_point_not_on_plane" => "centerPoint does not lie in the sketch plane",
+                "point_one_not_on_plane" => "pointOne does not lie in the sketch plane",
+                "point_two_not_on_plane" => "pointTwo does not lie in the sketch plane",
                 // The §13 offset apply-time geometry failures. The vanish failure is
-                // verified (§13.1: an offset in which a curve vanishes fails when the
-                // topology is matched) but its error type and string are not recorded
-                // (UNCERTAIN item 31). Unsupported curve variants are rejected by the
-                // crate (item 28); a line parallel to the sketch normal has no in-plane
-                // perpendicular (item 29's extrapolation family).
+                // checked (§13.1: an offset in which a curve vanishes fails when the
+                // topology is matched); its error type is UNCERTAIN item 31. Unsupported
+                // curve variants are rejected by the crate (item 28); a line parallel to the
+                // sketch normal has no in-plane perpendicular (item 29's extrapolation
+                // family).
                 "offset_curve_vanished" => "Offset curve vanishes",
                 "offset_unsupported_curve" => "Offset curve variant is not supported",
                 "offset_direction_undefined" => "Offset direction is undefined",
-                // The retired GeometricConstraints.addOffset's basePoint check, verified
-                // verbatim at X13:67654. The per-entry strings it also logs
-                // ("invalid curve in curves" X13:67583/:67594/:67612, "curve not in this
-                // sketch" X13:67603) are unrepresentable through the crate's value-based
-                // curve inputs and are quoted in the `add_offset` doc comment instead.
-                "base_point_not_on_curve" => "basePoint not on a curve",
+                // The retired GeometricConstraints.addOffset's basePoint check.
+                "base_point_not_on_curve" => "basePoint does not lie on any of the curves",
                 // The §9.2 setAsMultiLine point rejections (null/invalid corner or
                 // diagonal, off the X-Y plane, or axis-aligned with the other point:
-                // code 3). The code-3 rejection is recorded; the verbatim string is not
-                // (UNCERTAIN item 52 — it follows the crate's sentence-case pattern).
+                // code 3 — UNCERTAIN item 52).
                 "invalid_text_box_point" => "Text box corner or diagonal point is invalid",
-                // The §6.3–6.4 helper failures. The strings follow the crate's
-                // sentence-case pattern; none is recorded from a decompiled body (the
-                // §6.4 rows carry no [X] checks — items 35–38).
+                // The §6.3–6.4 helper failures (items 35–38).
                 "sketch_placement_not_invertible" => "Sketch placement is not invertible",
                 "project_unsupported_entity" => "Projected entity kind is not supported",
                 "project_curve_not_in_plane" => "Projected curve is not in the sketch plane",
                 "intersect_unsupported_curve" => "Intersection curve variant is not supported",
-                // The §10 dimension creators' kind gates and geometry failures. The code-3
-                // rejections are recorded (§10.1 failure modes; §22.1's over-constraint
-                // fixture) but the verbatim strings are not (UNCERTAIN items 56/65 — they
-                // follow the crate's sentence-case pattern).
+                // The §10 dimension creators' kind gates and geometry failures (§10.1
+                // failure modes; §22.1's over-constraint fixture — UNCERTAIN items 56/65).
                 "dimension_over_constrained" => "Dimension would over-constrain the sketch",
                 "degenerate_dimension_curve" => "Dimension curve geometry is degenerate",
                 "not_parallel" => "Dimension lines are not parallel",
                 "entity_not_a_point" => "Entity is not a point",
                 "entity_not_a_line" => "Entity is not a line",
                 "unsupported_curve_kind" => "Curve kind is not supported by this dimension",
-                _ => "invalid geometry",
+                _ => "the geometry is not usable",
             },
             Self::MirrorInput(cond) => match *cond {
-                // Verified verbatim at X14:28575, :28583, :28624, :28639, :28656, :28702,
-                // :28716, :28818 and :28853.
-                "empty_input" => "sketchEntities must contain at least one entity",
-                "null_mirror_line" => "Bad mirrorLine parameter",
-                "null_entry" => "Null entity in sketchEntities",
+                "empty_input" => "sketchEntities is empty",
+                "null_mirror_line" => "mirrorLine was not supplied",
+                "null_entry" => "sketchEntities holds a null entry",
                 "not_point_or_curve" => {
-                    "sketchEntities must contain only SketchPoints and SketchCurves"
+                    "sketchEntities may hold only sketch points and sketch curves"
                 }
-                "foreign_entry" => "All entities in sketchEntities must belong to this sketch",
+                "foreign_entry" => "an entry of sketchEntities belongs to a different sketch",
                 "unsupported_mirror_line" => {
-                    "mirrorLine must be a SketchLine, linear BRepEdge, planar BRepFace, ConstructionAxis, or ConstructionPlane"
+                    "mirrorLine must be a sketch line, a straight B-Rep edge, a planar B-Rep face, a construction axis or a construction plane"
                 }
-                "unreducible_mirror_line" => "mirrorLine could not be projected to this sketch",
-                "foreign_mirror_line" => "mirrorLine SketchLine must belong to this sketch",
-                "mirror_line_in_entities" => "mirrorLine cannot also appear in sketchEntities",
-                _ => "invalid mirror input",
+                "unreducible_mirror_line" => "mirrorLine does not project to a line in this sketch",
+                "foreign_mirror_line" => "the mirrorLine sketch line belongs to a different sketch",
+                "mirror_line_in_entities" => "mirrorLine is also listed in sketchEntities",
+                _ => "the mirror input is not usable",
             },
             Self::EditInput(cond) => match *cond {
-                // The same check shapes as the §6.6 mirror checks, reusing the verified
-                // verbatim strings (X14:28575 empty, :28624 null entry, :28656 foreign).
-                "empty_entities" => "sketchEntities must contain at least one entity",
-                "null_entry" => "Null entity in sketchEntities",
-                "foreign_entry" => "All entities in sketchEntities must belong to this sketch",
-                // The §6.5-specific rejections: the code-3 failure is recorded for each,
-                // but the native message strings are not (UNCERTAIN item 41 — they follow
-                // the dominant spellings of the crate's families).
-                "null_transform" => "Bad transform parameter",
+                // The same check shapes as the §6.6 mirror checks, with the same messages.
+                "empty_entities" => "sketchEntities is empty",
+                "null_entry" => "sketchEntities holds a null entry",
+                "foreign_entry" => "an entry of sketchEntities belongs to a different sketch",
+                // The §6.5-specific rejections (code 3 each — UNCERTAIN item 41).
+                "null_transform" => "transform was not supplied",
                 "non_similarity_transform" => "transform is not a rigid-plus-uniform-scale matrix",
-                "null_reference_point" => "Bad referencePoint parameter",
+                "null_reference_point" => "referencePoint was not supplied",
                 "nonfinite_reference_point" => "referencePoint must be finite",
                 "nonpositive_scale_factor" => "scaleFactor must be positive",
                 "text_entry" => "SketchText entries cannot be scaled",
                 "fixed_entry" => "Fixed entities cannot be scaled",
                 "nothing_left" => "No entities left to scale",
                 "degenerate_transform" => "transform produces degenerate geometry",
-                // The retired Sketch.offset's null-argument strings, verified verbatim at
-                // X14:30802 ("Bad curves parameter") and :30810 ("Bad directionPoint
-                // parameter").
-                "bad_curves" => "Bad curves parameter",
-                "bad_direction_point" => "Bad directionPoint parameter",
-                _ => "invalid edit input",
+                // The retired Sketch.offset's null arguments.
+                "bad_curves" => "curves was not supplied",
+                "bad_direction_point" => "directionPoint was not supplied",
+                _ => "the edit input is not usable",
             },
             Self::AutoConstrainInput(cond) => match *cond {
-                // The §17.2 setter rejections (verified code 3; the message strings follow
-                // the dominant "invalid argument <name>" spelling — UNCERTAIN item 80).
-                "datumPoint" => "invalid argument datumPoint",
-                "dimensionStrategy" => "invalid argument dimensionStrategy",
-                "interLoopDimensionStrategy" => "invalid argument interLoopDimensionStrategy",
-                "symmetricDimensionStrategy" => "invalid argument symmetricDimensionStrategy",
-                "linearDiameterDimensionPreference" => {
-                    "invalid argument linearDiameterDimensionPreference"
+                // The §17.2 setter rejections (code 3 — UNCERTAIN item 80).
+                "datumPoint" => "datumPoint has an unacceptable value",
+                "dimensionStrategy" => "dimensionStrategy has an unacceptable value",
+                "interLoopDimensionStrategy" => {
+                    "interLoopDimensionStrategy has an unacceptable value"
                 }
-                "resultOption" => "invalid argument resultOption",
-                // The §17.3 validator gates (verified code 3 with a null result; the
-                // strings are not recorded and follow the descriptive dominant spellings
-                // of the condition families — UNCERTAIN item 81).
+                "symmetricDimensionStrategy" => {
+                    "symmetricDimensionStrategy has an unacceptable value"
+                }
+                "linearDiameterDimensionPreference" => {
+                    "linearDiameterDimensionPreference has an unacceptable value"
+                }
+                "resultOption" => "resultOption has an unacceptable value",
+                // The §17.3 validator gates (code 3 with a null result — UNCERTAIN item 81).
                 "empty_sketch" => "sketch must contain points or at least two curves",
                 "entity_limit" => "sketch has too many points and curves",
                 "datum_point" => "invalid datum point",
                 "strategy_requires_option2" => "dimension strategies require Option2",
-                _ => "invalid argument",
+                _ => "an argument has an unacceptable value",
             },
             Self::InternalValidation(cond) => match *cond {
-                "sketchCurves_" => "InternalValidationError : sketchCurves_",
-                "sketchCurves" => "InternalValidationError : sketchCurves",
-                "mSketch" => "InternalValidationError : mSketch",
-                "pStartPoint->sketch() == mSketch" => {
-                    "InternalValidationError : pStartPoint->sketch() == mSketch"
+                // A SketchPoint argument owned by another sketch, for the creators that
+                // report it as an internal check (code 2).
+                "start_point_foreign" => {
+                    "internal check failed: startPoint belongs to a different sketch"
                 }
-                "pEndPoint->sketch() == mSketch" => {
-                    "InternalValidationError : pEndPoint->sketch() == mSketch"
+                "end_point_foreign" => {
+                    "internal check failed: endPoint belongs to a different sketch"
                 }
-                "requestData" => "InternalValidationError : requestData",
-                "sketch" => "InternalValidationError : sketch",
-                // The retired Sketch.offset's empty-chain check, verified verbatim at
-                // X14:30873.
-                "!orderedCurveList.empty()" => {
-                    "InternalValidationError : !orderedCurveList.empty()"
+                "center_point_foreign" => {
+                    "internal check failed: centerPoint belongs to a different sketch"
                 }
-                // The §9.1 add's missing-definition check: a createInput2/createInput3
-                // input without a setAs* definition fails code 2 (§22.2 verified this
-                // for createInput3). The condition string is the crate's reading; the
-                // native's is not recorded (UNCERTAIN item 54).
-                "sketchTextDefinition" => "InternalValidationError : sketchTextDefinition",
-                // The line creators' conversion conditions (verified verbatim at
-                // X14:105164/:105196 for the midpoint creator, :105718/:105742 for the
-                // two-point creator).
-                "getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)" => {
-                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)"
+                "point_one_foreign" => {
+                    "internal check failed: pointOne belongs to a different sketch"
                 }
-                "getAcGePoint3D(secondPoint, acSecondPoint, &pSecondPoint)" => {
-                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(secondPoint, acSecondPoint, &pSecondPoint)"
+                "point_two_foreign" => {
+                    "internal check failed: pointTwo belongs to a different sketch"
                 }
-                "getAcGePoint3D(startPoint, acStartPoint, &pStartPoint)" => {
-                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(startPoint, acStartPoint, &pStartPoint)"
+                "corner_point_foreign" => {
+                    "internal check failed: cornerPoint belongs to a different sketch"
                 }
-                "getAcGePoint3D(endPoint, acEndPoint, &pEndPoint)" => {
-                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(endPoint, acEndPoint, &pEndPoint)"
+                "fit_point_foreign" => {
+                    "internal check failed: a fit point belongs to a different sketch"
                 }
-                // The arc/circle creators log the same condition without the
-                // `Xl::Fusion::` prefix and with per-creator variable names (verified
-                // verbatim at X14:41961/:41989/:42017, :42507/:42535, :46588).
-                "SketchCurves::getAcGePoint3D(centerPoint, geCenterPt, &centerPt)" => {
-                    "InternalValidationError : SketchCurves::getAcGePoint3D(centerPoint, geCenterPt, &centerPt)"
+                "point_foreign" => "internal check failed: a point belongs to a different sketch",
+                // A SketchPoint handle that does not name a live point of this sketch (a
+                // deleted id or a non-point entity).
+                "mid_point_unresolved" => {
+                    "internal check failed: midPoint does not name a point of this sketch"
                 }
-                "SketchCurves::getAcGePoint3D(startPoint, geStartPt, &startPt)" => {
-                    "InternalValidationError : SketchCurves::getAcGePoint3D(startPoint, geStartPt, &startPt)"
+                "second_point_unresolved" => {
+                    "internal check failed: secondPoint does not name a point of this sketch"
                 }
-                "SketchCurves::getAcGePoint3D(endPoint, geEndPt, &endPt)" => {
-                    "InternalValidationError : SketchCurves::getAcGePoint3D(endPoint, geEndPt, &endPt)"
+                "start_point_unresolved" => {
+                    "internal check failed: startPoint does not name a point of this sketch"
                 }
-                "SketchCurves::getAcGePoint3D(centerPoint, acgeCenter, &center)" => {
-                    "InternalValidationError : SketchCurves::getAcGePoint3D(centerPoint, acgeCenter, &center)"
+                "end_point_unresolved" => {
+                    "internal check failed: endPoint does not name a point of this sketch"
                 }
-                "SketchCurves::getAcGePoint3D(startPoint, acgeStartPt, &startPt)" => {
-                    "InternalValidationError : SketchCurves::getAcGePoint3D(startPoint, acgeStartPt, &startPt)"
+                "center_point_unresolved" => {
+                    "internal check failed: centerPoint does not name a point of this sketch"
                 }
-                // The circle creators' resolution and foreign conditions (verified
-                // verbatim at X14:46996/:47007/:47018/:47936/:47947 and
-                // :47031/:47044/:47057/:47960/:47973).
-                "SketchCurves::getAcGePoint3D(pointOne, acgePointOne, &point3DOne)" => {
-                    "InternalValidationError : SketchCurves::getAcGePoint3D(pointOne, acgePointOne, &point3DOne)"
+                "point_unresolved" => {
+                    "internal check failed: a point argument does not name a point of this sketch"
                 }
-                "SketchCurves::getAcGePoint3D(pointTwo, acgePointTwo, &point3DTwo)" => {
-                    "InternalValidationError : SketchCurves::getAcGePoint3D(pointTwo, acgePointTwo, &point3DTwo)"
+                // The retired Sketch.offset's empty-chain check.
+                "empty_curve_chain" => "internal check failed: the ordered curve chain is empty",
+                // The §9.1 add's missing-definition check: a createInput2/createInput3 input
+                // without a setAs* definition fails code 2 (§22.2 checked this for
+                // createInput3 — UNCERTAIN item 54).
+                "missing_text_definition" => {
+                    "internal check failed: the text input has no definition"
                 }
-                "SketchCurves::getAcGePoint3D(pointThree, acgePointThree, &point3DThree)" => {
-                    "InternalValidationError : SketchCurves::getAcGePoint3D(pointThree, acgePointThree, &point3DThree)"
-                }
-                "point3DOne->sketch() == mSketch" => {
-                    "InternalValidationError : point3DOne->sketch() == mSketch"
-                }
-                "point3DTwo->sketch() == mSketch" => {
-                    "InternalValidationError : point3DTwo->sketch() == mSketch"
-                }
-                "point3DThree->sketch() == mSketch" => {
-                    "InternalValidationError : point3DThree->sketch() == mSketch"
-                }
-                // The §8 creators' internal conditions, verified verbatim at the throw
-                // sites quoted per creator in `creators.rs`.
-                "skLine1" => "InternalValidationError : skLine1",
-                "fusionLine1" => "InternalValidationError : fusionLine1",
-                "skLine2" => "InternalValidationError : skLine2",
-                "fusionLine2" => "InternalValidationError : fusionLine2",
-                "mSketch1" => "InternalValidationError : mSketch1",
-                "mSketch2" => "InternalValidationError : mSketch2",
-                "xlCurveOne" => "InternalValidationError : xlCurveOne",
-                "xlCurveTwo" => "InternalValidationError : xlCurveTwo",
-                "curveOne" => "InternalValidationError : curveOne",
-                "curveTwo" => "InternalValidationError : curveTwo",
-                "xlNurbsCurve" => "InternalValidationError : xlNurbsCurve",
-                "computeSuccess" => "InternalValidationError : computeSuccess",
-                "Xl::Fusion::SketchCurves::getAcGePoint3D(firstLinePoint, pointOnFirstLine)" => {
-                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(firstLinePoint, pointOnFirstLine)"
-                }
-                "Xl::Fusion::SketchCurves::getAcGePoint3D(secondLinePoint, pointOnSecondLine)" => {
-                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(secondLinePoint, pointOnSecondLine)"
-                }
-                "pPointOne->sketch() == mSketch" => {
-                    "InternalValidationError : pPointOne->sketch() == mSketch"
-                }
-                "pPointTwo->sketch() == mSketch" => {
-                    "InternalValidationError : pPointTwo->sketch() == mSketch"
-                }
-                "pCornerPoint->sketch() == mSketch" => {
-                    "InternalValidationError : pCornerPoint->sketch() == mSketch"
-                }
-                "pPoint->sketch() == mSketch" => {
-                    "InternalValidationError : pPoint->sketch() == mSketch"
-                }
-                "Xl::Fusion::SketchCurves::getAcGePoint3D(pointOne, acPointOne, &pPointOne)" => {
-                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(pointOne, acPointOne, &pPointOne)"
-                }
-                "Xl::Fusion::SketchCurves::getAcGePoint3D(pointTwo, acPointTwo, &pPointTwo)" => {
-                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(pointTwo, acPointTwo, &pPointTwo)"
-                }
-                "Xl::Fusion::SketchCurves::getAcGePoint3D(cornerPoint, acCornerPoint, &pCornerPoint)" => {
-                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(cornerPoint, acCornerPoint, &pCornerPoint)"
-                }
-                "SketchCurves::getAcGePoint3D(pointOne, gePtOne, &ptOne)" => {
-                    "InternalValidationError : SketchCurves::getAcGePoint3D(pointOne, gePtOne, &ptOne)"
-                }
-                "SketchCurves::getAcGePoint3D(pointTwo, gePtTwo, &ptTwo)" => {
-                    "InternalValidationError : SketchCurves::getAcGePoint3D(pointTwo, gePtTwo, &ptTwo)"
-                }
-                "SketchCurves::getAcGePoint3D(firstEntityPoint, pointOnCompareCurve, &point1)" => {
-                    "InternalValidationError : SketchCurves::getAcGePoint3D(firstEntityPoint, pointOnCompareCurve, &point1)"
-                }
-                "SketchCurves::getAcGePoint3D(secondEntityPoint, pointOnCandidateCurve, &point2)" => {
-                    "InternalValidationError : SketchCurves::getAcGePoint3D(secondEntityPoint, pointOnCandidateCurve, &point2)"
-                }
-                "SketchCurves::getAcGePoint3D(firstCurvePoint, pickPt1)" => {
-                    "InternalValidationError : SketchCurves::getAcGePoint3D(firstCurvePoint, pickPt1)"
-                }
-                "SketchCurves::getAcGePoint3D(secondCurvePoint, pickPt2)" => {
-                    "InternalValidationError : SketchCurves::getAcGePoint3D(secondCurvePoint, pickPt2)"
-                }
-                "Xl::Fusion::SketchCurves::getAcGePoint3D(points->item(0).get(), first)" => {
-                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(points->item(0).get(), first)"
-                }
-                "Xl::Fusion::SketchCurves::getAcGePoint3D(points->item(points->count() - 1).get(), last)" => {
-                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(points->item(points->count() - 1).get(), last)"
-                }
-                "Xl::Fusion::SketchCurves::getAcGePoint3D(item.get(), acPoint, &pPoint)" => {
-                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(item.get(), acPoint, &pPoint)"
-                }
-                "Fusion::SketchCurves::getAcGePoint3D(controlPoints[0], first)" => {
-                    "InternalValidationError : Fusion::SketchCurves::getAcGePoint3D(controlPoints[0], first)"
-                }
-                "Fusion::SketchCurves::getAcGePoint3D(controlPoints[controlPoints_size - 1], last)" => {
-                    "InternalValidationError : Fusion::SketchCurves::getAcGePoint3D(controlPoints[controlPoints_size - 1], last)"
-                }
-                "Fusion::SketchCurves::getAcGePoint3D(item, acPoint, &pPoint)" => {
-                    "InternalValidationError : Fusion::SketchCurves::getAcGePoint3D(item, acPoint, &pPoint)"
-                }
-                // The §10.2 ellipse-radius creators' elliptical-arc rejection (§22.1:
-                // radii 3,1 spanning 0…2 raise code 2 in both creators). The code-2
-                // rejection is recorded; the condition string is the crate's reading
-                // (UNCERTAIN item 56).
-                "ellipseRequired" => "InternalValidationError : ellipseRequired",
-                _ => "InternalValidationError",
+                // The §10.2 ellipse-radius creators' elliptical-arc rejection (§22.1: radii
+                // 3,1 spanning 0…2 raise code 2 in both creators — UNCERTAIN item 56).
+                "ellipseRequired" => "internal check failed: an ellipse is required",
+                _ => "internal check failed",
             },
-            Self::Deleted => "underlying object deleted",
+            Self::Deleted => "the object has been deleted",
         }
     }
 }
@@ -627,11 +457,11 @@ mod tests {
             SketchErrorCode::BadApiCallError
         );
         assert_eq!(
-            SketchError::InternalValidation("mSketch").code(),
+            SketchError::InternalValidation("empty_curve_chain").code(),
             SketchErrorCode::InternalValidationError
         );
         assert_eq!(
-            SketchError::InternalValidation("pStartPoint->sketch() == mSketch").code(),
+            SketchError::InternalValidation("start_point_foreign").code(),
             SketchErrorCode::InternalValidationError
         );
         assert_eq!(
@@ -641,42 +471,43 @@ mod tests {
     }
 
     #[test]
-    fn messages_are_verbatim() {
+    fn messages_name_the_failing_check() {
         assert_eq!(
             SketchError::InvalidParameter("midPoint").message(),
-            "Invalid parameter midPoint"
+            "required argument midPoint was not supplied"
         );
         assert_eq!(
             SketchError::NotOnSketch("secondPoint").message(),
-            "secondPoint is not on this sketch"
+            "secondPoint belongs to a different sketch"
         );
         assert_eq!(
-            SketchError::InternalValidation("sketchCurves_").message(),
-            "InternalValidationError : sketchCurves_"
+            SketchError::InternalValidation("empty_curve_chain").message(),
+            "internal check failed: the ordered curve chain is empty"
         );
-        // The two-point line creator's foreign-point check logs this exact condition.
+        // The two-point line creator's foreign-point check.
         assert_eq!(
-            SketchError::InternalValidation("pStartPoint->sketch() == mSketch").message(),
-            "InternalValidationError : pStartPoint->sketch() == mSketch"
+            SketchError::InternalValidation("start_point_foreign").message(),
+            "internal check failed: startPoint belongs to a different sketch"
         );
-        // The out-of-range lookup and the name check log their own strings (verified at the
-        // shared type-filtered lookup and the Sketches name lookup).
-        assert_eq!(SketchError::BadIndex.message(), "Bad index parameter");
-        assert_eq!(SketchError::InvalidName.message(), "invalid argument name");
-        // The mirror checks log their own strings (verified at X14:28575–:28853); the
-        // null-axis message is the check-specific "Bad mirrorLine parameter", not the
-        // layer-wide null-argument pattern.
+        // The out-of-range lookup and the name check have their own messages.
+        assert_eq!(SketchError::BadIndex.message(), "the index is out of range");
+        assert_eq!(
+            SketchError::InvalidName.message(),
+            "the name is missing or empty"
+        );
+        // The mirror checks have their own messages; the null-axis message is specific to
+        // mirrorLine, not the layer-wide null-argument pattern.
         assert_eq!(
             SketchError::MirrorInput("null_mirror_line").message(),
-            "Bad mirrorLine parameter"
+            "mirrorLine was not supplied"
         );
         assert_eq!(
             SketchError::MirrorInput("null_entry").message(),
-            "Null entity in sketchEntities"
+            "sketchEntities holds a null entry"
         );
         assert_eq!(
             SketchError::MirrorInput("empty_input").message(),
-            "sketchEntities must contain at least one entity"
+            "sketchEntities is empty"
         );
     }
 
@@ -684,15 +515,15 @@ mod tests {
     fn display_prints_the_message_not_the_debug_form() {
         assert_eq!(
             SketchError::NotOnSketch("centerPoint").to_string(),
-            "centerPoint is not on this sketch (code 3)"
+            "centerPoint belongs to a different sketch (code 3)"
         );
         assert_eq!(
             SketchError::BadIndex.to_string(),
-            "Bad index parameter (code 3)"
+            "the index is out of range (code 3)"
         );
         assert_eq!(
             SketchError::MirrorInput("null_entry").to_string(),
-            "Null entity in sketchEntities (code 3)"
+            "sketchEntities holds a null entry (code 3)"
         );
     }
 }
