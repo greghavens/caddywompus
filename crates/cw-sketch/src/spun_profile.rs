@@ -371,7 +371,10 @@ mod tests {
             SketchErrorCode::BadApiCallError
         );
         assert_eq!(
-            code(SpunProfileInput::new(vec![SpunProfileEntityArg::Body], None)),
+            code(SpunProfileInput::new(
+                vec![SpunProfileEntityArg::Body],
+                None
+            )),
             SketchErrorCode::BadApiCallError
         );
         assert_eq!(
