@@ -157,8 +157,8 @@ impl<V: CpValue> ControlPointMap<V> {
     ///
     /// The interpolator is passed as the raw ordinal the API boundary receives; values
     /// outside the four enum values are refused with code 2. Check order: edit
-    /// preconditions, then the binary search (an exactly-equal parameter is refused with
-    /// code 2, map unchanged), then the interpolator.
+    /// preconditions, then the crate's binary search (an exactly-equal parameter is
+    /// refused with code 2, map unchanged), then the interpolator.
     pub fn add_point(
         &mut self,
         parameter: f64,
@@ -245,7 +245,7 @@ fn central_tangent<V: CpValue>(points: &[ControlPoint<V>], i: usize) -> V {
 /// - an empty map evaluates to [`CpValue::EMPTY`] (0, or all four channels 0);
 /// - a one-point map, or any `t` ≤ the first parameter, gives the first point's value; any
 ///   `t` ≥ the last parameter gives the last point's value (the ends clamp);
-/// - otherwise the native segment-selection rule supplies the segment (recorded in the
+/// - otherwise the segment-selection rule supplies the segment (recorded in the
 ///   registry; `t` exactly on an interior point returns that point's value), and the **left**
 ///   point's interpolator evaluates it:
 ///   - `Linear` interpolates linearly;
@@ -427,9 +427,8 @@ impl GeometryProperty {
     }
 
     /// The `customSDFCallbackID` setter: a null string is an error (code 3). The id is
-    /// resolved through the reference store, which creates the entry on first use (the
-    /// creation timing recorded in the registry), so an id may be set before its handler
-    /// is registered.
+    /// resolved through the reference store (the entry-creation timing recorded in the
+    /// registry), so an id may be set before its handler is registered.
     pub fn set_custom_sdf_callback_id(
         &mut self,
         id: Option<&str>,
@@ -1076,7 +1075,7 @@ mod tests {
     /// Settled (2026-12-21, decompiled): the AVKCoreGraph control-point-map segment
     /// evaluator (the struct name recorded in the registry); other callers exist (the
     /// caller set and dump-line locators recorded in the registry). Structure: empty → 0.0; clamp at both ends (x ≤ first key → first
-    /// value; x ≥ last key → last value); the entry-selection rule supplies the
+    /// value; x ≥ last key → last value); the selection rule supplies the
     /// evaluation (the entry scan, record layout and call convention recorded in the
     /// registry). The
     /// interpolation-type strings exist (type name, unsupported-type diagnostic and the
@@ -1120,7 +1119,7 @@ mod tests {
 
     /// U-63 (item 10): settled (2026-12-21, decompiled): `BeamNetworkData`'s stored record
     /// (the record layout, element types, accessors and
-    /// object offsets recorded in the registry); the stored data's null check is recorded in the registry. No explicit odd-length
+    /// object offsets recorded in the registry); the storage checks are recorded in the registry. No explicit odd-length
     /// rejection appears in the dumped constructors or accessors, and the stored segments
     /// are consistent with left-to-right pair reading where a trailing odd index
     /// is left unpaired; the pair iteration's consumer and location are recorded in the

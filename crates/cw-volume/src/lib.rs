@@ -15,8 +15,9 @@
 //! - [`error`]: the (code, message) pairs of the failing branches.
 //! - [`types`]: the `adsk::volume` enumerations, the AVK pin value-type mapping, colours and
 //!   field values.
-//! - [`registry`]: the `avksdk` node-description registry (53 nodes, FNV-1a-hashed name lookup,
-//!   exact and case-sensitive) and the nine hidden ids filtered from `allPossibleNodeTypes`.
+//! - [`registry`]: the `avksdk` node-description registry (53 nodes, hashed name lookup
+//!   recorded in the registry, exact and case-sensitive) and the nine hidden ids filtered from
+//!   `allPossibleNodeTypes`.
 //! - [`formula`]: the `avk::Formula` expression engine of the `Function*` node properties.
 //! - [`timeline`]: the host feature/timeline model and the shared edit-precondition helper.
 //! - [`requests`]: the undoable document requests and the request log.

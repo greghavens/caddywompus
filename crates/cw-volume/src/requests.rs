@@ -33,7 +33,7 @@ pub enum GraphRequest {
     /// the new connector in place of the input pin's existing one (the request
     /// sequence recorded in the registry). The request runs the AVK `add_connector` checks (section 10.6); if
     /// AVK refuses the new connector the request fails and the removed connector comes
-    /// back (the undoable transaction's rollback recorded in the registry).
+    /// back (the rollback recorded in the registry).
     Connect {
         /// The source (output) pin.
         source: crate::graph::PinRef,

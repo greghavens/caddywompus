@@ -277,9 +277,9 @@ impl GraphNode {
 }
 
 /// The hidden channel node type each built-in output type is an instance of. Settled
-/// (UNCERTAIN-13): the per-ordinal descriptor mapping is confirmed by the decompiled
-/// `outputNode_raw` switch, and the scalar/vector/colour split matches the descriptor
-/// kind tags ("density" = scalar, "lattice_coords" = vector).
+/// (UNCERTAIN-13): `outputNode_raw` maps the ordinal to a channel descriptor (the
+/// descriptor-factory routing recorded in the registry), and the scalar/vector/colour split
+/// matches the descriptor kind tags ("density" = scalar, "lattice_coords" = vector).
 fn channel_node_type_for(output_type: GraphOutputNodeTypes) -> &'static str {
     match output_type.value_type() {
         PinValueType::Scalar => "ScalarChannel",
@@ -394,7 +394,7 @@ impl Graph {
 
     /// `allPossibleNodeTypes`: the type ids offered for `GraphNodes.add`, in registry order
     /// minus the nine hidden ids. The same list for the primary and cell graphs (the order
-    /// is the static registration order locally; the original's map order is U-54).
+    /// is the static registration order locally; the original's order is U-54).
     #[must_use]
     pub fn all_possible_node_types(&self) -> Vec<&'static str> {
         NodeRegistry::standard().all_possible_node_types()
@@ -446,9 +446,10 @@ impl Graph {
 
     /// `GraphNodes.add(name, nodeType)`. Check order (section 10.4), each a failure with
     /// the null result: null name or null type (code 3); edit preconditions (code 3); an
-    /// existing node with the same name in this graph (exact comparison, code 3). Then the
-    /// undoable `VolFieldGraphAddNodeRequest` re-checks the duplicate name and rejects a
-    /// type name the registry does not know (code 3). The nine hidden ids are accepted;
+    /// existing node with the same name in this graph (exact comparison, code 3). The
+    /// request runs its own checks (the request sequence recorded in the registry): a
+    /// duplicate name and an unknown type are refused with code 3. The nine hidden ids are
+    /// accepted;
     /// the returned node is a snapshot — mutate the graph and re-fetch by id.
     pub fn add_node(
         &mut self,
@@ -466,8 +467,8 @@ impl Graph {
         if self.node_by_name(name).is_some() {
             return Err(VolumeError::DuplicateNodeName(name.to_owned()));
         }
-        // The undoable request re-checks the duplicate name, then refuses a type the
-        // registry does not know.
+        // The request runs its own checks: a duplicate name and an unknown type are
+        // refused (code 3).
         self.log.push(GraphRequest::AddNode {
             name: name.to_owned(),
             node_type: node_type.to_owned(),
@@ -511,7 +512,7 @@ impl Graph {
     /// `VolFieldGraphConnectRequest` performs the connection replacement: the input pin's
     /// existing connector is replaced by the new one (the request sequence
     /// recorded in the registry); if AVK refuses the new connector the request fails and
-    /// the earlier connector comes back (the undoable transaction's rollback recorded in the registry).
+    /// the earlier connector comes back (the rollback recorded in the registry).
     pub fn connect(&mut self, a: PinRef, b: PinRef, ctx: &EditContext) -> Result<(), VolumeError> {
         ctx.check()?;
         let (Some(pa), Some(pb)) = (self.resolve_pin(a), self.resolve_pin(b)) else {
@@ -600,7 +601,7 @@ impl Graph {
             return Err(VolumeError::PinTypeMismatch);
         }
         // Outcome 11: the destination input has no connector yet (unreachable through the
-        // API: the connection replacement removes the old connector — recorded in the registry).
+        // API — recorded in the registry).
         if self.connectors.iter().any(|c| c.target == target) {
             return Err(VolumeError::TargetAlreadyConnected);
         }
@@ -992,8 +993,8 @@ mod tests {
         // Argument order does not matter: connect(input, output) works too.
         graph.connect(density_in, b_out, &ctx).unwrap();
         assert_eq!(graph.connectors().len(), 1);
-        // A refused replacement rolls the earlier connector back (the undoable transaction's
-        // rollback recorded in the registry) — here a type mismatch against the colour channel.
+        // A refused replacement rolls the earlier connector back (the rollback recorded in
+        // the registry) — here a type mismatch against the colour channel.
         let err = graph.connect(b_out, color_in, &ctx).unwrap_err();
         assert_eq!(err, VolumeError::PinTypeMismatch);
         assert_eq!(graph.connectors().len(), 1);
@@ -1230,7 +1231,7 @@ mod tests {
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
     /// U-56 (item 6): the gate mechanism is settled; the per-node rules stand open.
-    /// Settled (2026-12-21, decompiled): `node_has_good_inputs` gates on the property usability
+    /// Settled (2026-12-21, decompiled): `node_has_good_inputs` runs the property usability
     /// check (recorded in the registry); false throws code 0x16 = 22, an input UUID absent from the graph throws code
     /// 0x18 = 24. The dumped bodies do not enumerate each node type's rule, and the
     /// outcome-22 message literal is not pinned. The crate treats every stored property
@@ -1253,7 +1254,8 @@ mod tests {
 
     /// UNCERTAIN-13: the built-in output nodes are instances of the hidden channel node
     /// types. Settled (2026-12-21, decompiled): `outputNode_raw` maps the ordinal to
-    /// a channel-descriptor factory — primary graph:
+    /// a channel descriptor (the descriptor-factory routing recorded in the registry) —
+    /// primary graph:
     /// 0→boundary_sdf, 1→lattice_density, 2→color, 3→lattice_cellmapping, 4→voltex_density,
     /// 5→voltex_cellmapping; cell graph: 1/6→lattice_cellshape, 4/7→voltex_cellshape (the
     /// cell graph also accepts ordinals 1/4, aliasing them to the cellshape channels — the
@@ -1261,7 +1263,7 @@ mod tests {
     /// exception; a missing channel node throws code 2 with the node validation diagnostic
     /// (recorded in the registry). Each descriptor carries a kind tag ("density" = scalar,
     /// "lattice_coords" = vector) — the tag-assignment mechanism recorded in the registry;
-    /// the cell-mapping names are stored truncated (the truncation mechanism recorded in the registry). The scalar/vector/colour
+    /// the cell-mapping names are stored truncated (recorded in the registry). The scalar/vector/colour
     /// split matches the kind tags and the output-channel type assertions. Open part: the
     /// original's name strings — in Fusion a node's name is the optional "name" property
     /// (the read path and change notification recorded in the registry), `outputNode_raw` never assigns one, and VolumetricXLayer10

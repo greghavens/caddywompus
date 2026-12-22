@@ -5,8 +5,8 @@
 //! under a string id, referenced by `GeometryGraphNodeProperty.customSDFCallbackID`. The
 //! id lookup and **existing-entry reuse** are recorded in the registry: a duplicate id
 //! silently rebinds and the call returns true (UNCERTAIN-51 resolved). Registration is per model (per reference store),
-//! not global, and the call has **no timeline-marker precondition**. The raw API stores a
-//! non-owning raw pointer (storage layout recorded in the registry), so the client must
+//! not global, and the call has **no timeline-marker precondition**. The handler storage
+//! is non-owning (storage layout recorded in the registry), so the client must
 //! keep the handler alive until it is unregistered — modelled here with the `'store`
 //! lifetime on [`AvkRefStore`].
 //!
@@ -40,8 +40,8 @@ pub trait CustomSDFCallbackEventHandler: Send + Sync {
     fn signed_distance_at(&self, x: f64, y: f64, z: f64) -> f64;
 }
 
-/// The box object the host passes to `boundingBox` (§10.2). The box adapter's
-/// call sequence and the readback layout are recorded in the registry; a
+/// The box object the host passes to `boundingBox` (§10.2). The call sequence and the
+/// readback layout are recorded in the registry; a
 /// handler that never writes the box yields a degenerate box at the origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoundingBoxOut {
@@ -52,7 +52,7 @@ pub struct BoundingBoxOut {
 }
 
 impl BoundingBoxOut {
-    /// The box the adapter creates before calling the handler: both corners at the
+    /// The box created before calling the handler: both corners at the
     /// origin, so a handler that never writes it yields this degenerate box.
     #[must_use]
     pub fn new() -> Self {
@@ -78,8 +78,8 @@ impl Default for BoundingBoxOut {
 }
 
 /// One reference-store entry: the id the client registered under and the handler the
-/// entry currently points at (the raw API's non-owning pointer, storage layout recorded
-/// in the registry, modelled as a shared reference so the entry can replace it on
+/// entry currently points at (the non-owning storage recorded in the registry,
+/// modelled as a shared reference so the entry can replace it on
 /// re-registration).
 #[derive(Clone)]
 struct Entry {
@@ -111,7 +111,7 @@ impl AvkRefStore {
 
     /// `ensureRefFromCustomCallback`: the id lookup and **existing-entry reuse** are
     /// recorded in the registry; the new handler replaces the old one on the existing
-    /// entry (the setter accessor recorded in the registry), so a duplicate id silently
+    /// entry (recorded in the registry), so a duplicate id silently
     /// rebinds. Returns true on
     /// success; the call only fails through internal errors (code 2), which the local
     /// model does not produce.
@@ -139,7 +139,7 @@ impl AvkRefStore {
         self.entries.len() != before
     }
 
-    /// The handler registered under the id, if any: the distance adapter forwards
+    /// The handler registered under the id, if any: the host forwards
     /// (x, y, z) unchanged to it.
     #[must_use]
     pub fn get(&self, id: &str) -> Option<&Arc<dyn CustomSDFCallbackEventHandler>> {
@@ -229,7 +229,7 @@ mod tests {
         );
         assert_eq!(store.len(), 1);
         assert_eq!(store.ids(), vec!["cb1"]);
-        // The distance adapter forwards (x, y, z) unchanged: the value comes back as the
+        // The host forwards (x, y, z) unchanged: the value comes back as the
         // handler returned it (negative inside is the handler's own convention).
         let found = store.get("cb1").unwrap();
         assert_eq!(found.signed_distance_at(1.0, 2.0, 3.0), 6.0);
@@ -291,7 +291,7 @@ mod tests {
         assert_eq!(box_out, BoundingBoxOut::new()); // both corners (0, 0, 0)
         let handler = store.get("deg").unwrap().clone();
         let returned = handler.bounding_box(&mut box_out);
-        assert!(!returned); // the bool is ignored by the adapter
+        assert!(!returned); // the bool is ignored
         assert_eq!(box_out.min.x, 0.0);
         assert_eq!(box_out.max.z, 0.0);
         // A handler that writes the box: the written corners are read back.
@@ -359,8 +359,8 @@ mod tests {
     /// `NaVF::CustomCallbackSDF` (NaVolField10; dump-line locator and member layout
     /// recorded in the registry) carries a box
     /// callback `()→SDFBBox` plus an SDF callback `(double,double,double)→double`.
-    /// `AvkRefSDFCustom`'s get/set accessors apply the wrap/unwrap
-    /// (the accessor names recorded in the registry). Callbacks receive bare
+    /// `AvkRefSDFCustom`'s get/set accessors (the accessor names and the wrap/unwrap
+    /// recorded in the registry). Callbacks receive bare
     /// (x, y, z) triples; the coordinate frame, box clipping, throw behaviour and call
     /// count/order/batching/threading are kernel-side and runtime-only. The crate
     /// forwards the callback value unchanged and tolerates concurrent calls. Compare

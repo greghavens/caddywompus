@@ -212,8 +212,7 @@ impl Function {
 pub struct FormulaEnv {
     variables: Vec<(&'static str, f64)>,
     /// The `rnd` state: a 64-bit LCG stream, seeded from the system random device by default
-    /// (the original seeds a per-thread native RNG — the seeding and RNG
-    /// family recorded in the registry — so
+    /// (the per-thread native seeding and RNG family recorded in the registry — so
     /// results differ between runs; the exact seeding of the argument-taking `rnd` is
     /// UNCERTAIN-59).
     rnd_state: u64,
@@ -649,7 +648,7 @@ fn eval_call(f: Function, args: &[Formula], env: &mut FormulaEnv) -> Option<f64>
             return Some(acc);
         }
         Function::Rnd => {
-            // 0 arguments: uniform [0, 1) from the per-thread generator seeded from the
+            // 0 arguments: uniform [0, 1) from the generator seeded from the
             // system random device; 1 argument: uniform [0, arg); 2+: uniform between the
             // first two (further arguments are ignored).
             let u = env.next_rnd();

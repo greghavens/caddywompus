@@ -88,7 +88,7 @@ const POINT_BUDGET: u64 = 1 << 24;
 
 /// The grid count from an `extent / elementSize` quotient: truncated toward zero; a NaN or
 /// overflowing quotient becomes an enormous count (the conversion recorded in the registry), which
-/// satisfies the unsigned count test and fails the allocation (the guard path recorded in the registry).
+/// fails the allocation (the guard path recorded in the registry).
 fn count_of(quotient: f64) -> u64 {
     if quotient.is_nan() {
         u64::MAX
@@ -805,8 +805,7 @@ mod tests {
     #[ignore = "needs differential confirmation"]
     fn uncertain_nan_element_size() {
         // UNCERTAIN item 12 (U-64b): a NaN element size is not refused by the `≤ 0` check
-        // (`NaN <= 0` is false); the resulting counts satisfy the unsigned count test;
-        // the fill ends in an escaping std::bad_alloc that
+        // (`NaN <= 0` is false); the fill ends in an escaping allocation exception that
         // `setBoundingBoxSampling_raw` does not catch (the guard-to-allocation path
         // recorded in the registry). The crate's code-2
         // allocation failure is a local model (POINT_BUDGET); what code the host logs for
@@ -936,10 +935,10 @@ mod tests {
         // UNCERTAIN item 11 (U-86, settled): a zero-length `primaryAxis` reaches the core
         // `isPerpendicularTo` test and its code 100 propagates out of
         // `setPlaneSampling_raw` unwrapped — the call site (`isPerpendicularTo_raw`,
-        // vtable slot recorded in the registry) has no try/catch. The host runs an axis
-        // copy-and-normalisation (the copy + normalization path recorded in the registry),
-        // so a zero-length copy stays zero-length; the null/proxy-state guards pass a
-        // zero-length axis (the guard branching recorded in the registry), so the test
+        // vtable slot recorded in the registry) has no try/catch. The host runs the axis
+        // normalisation (the copy + normalization path recorded in the registry),
+        // so a zero-length copy stays zero-length; the guards pass a
+        // zero-length axis (the null/proxy-state guard branching recorded in the registry), so the test
         // runs on the zero vector. The host's code-3 non-orthogonal-axis branch is only reached for
         // non-zero non-perpendicular axes. Isolated in `sampler::set_plane_sampling`.
         let model = VolFieldModel::new(VolFieldModelType::Lattice);

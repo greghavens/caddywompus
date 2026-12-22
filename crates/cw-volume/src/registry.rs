@@ -10,7 +10,7 @@
 //! `Texture2dScalar`, `Texture2dVector`, `Texture2dColor`, `Texture3dScalar`, `Texture3dVector`,
 //! `Texture3dColor`, `ScalarChannel`, `VectorChannel`, `ColorChannel`. Removing them leaves
 //! **44** names. The registry **order** of `allPossibleNodeTypes` is the native registry's
-//! map iteration order (the map layouts recorded in the registry) (UNCERTAIN-54, narrowed to
+//! iteration order (the map layouts recorded in the registry) (UNCERTAIN-54, narrowed to
 //! the order); this crate keeps registration order and pins the divergence.
 //!
 //! Pin records hold a value type and an input kind: value type 1 is scalar, 3 is vector (three
@@ -994,8 +994,8 @@ pub const HIDDEN_IDS: [&str; 9] = [
     "ColorChannel",
 ];
 
-/// The FNV-1a 64-bit hash of the name bytes — the hash the native registry lookup uses
-/// (recorded in the registry), so the match is exact and case-sensitive.
+/// The FNV-1a 64-bit hash of the name bytes — this crate's local lookup hash
+/// (the native lookup hash recorded in the registry), so the match is exact and case-sensitive.
 pub fn fnv1a(name: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in name.as_bytes() {
@@ -1040,7 +1040,7 @@ const fn uuid_of(name: &str) -> [u8; 16] {
 pub struct NodeRegistry {
     /// The descriptions in registration order.
     descriptions: Vec<NodeDescription>,
-    /// The name map, keyed by FNV-1a hash (the native registry's name map, recorded in the registry).
+    /// The name map, keyed by FNV-1a hash (the name-map layout recorded in the registry).
     by_name: std::collections::HashMap<u64, &'static str>,
 }
 
@@ -1184,10 +1184,10 @@ mod tests {
     /// U-54: the order mechanism is settled; the exact sequence stands open. Settled
     /// (2026-12-21, decompiled): the native registry's map layouts, the parallel uuid-keyed
     /// lookup and the per-node registration record contents (recorded in the registry).
-    /// `allPossibleNodeTypes_raw` iterates the collection the name lookup returns
+    /// `allPossibleNodeTypes_raw` iterates the collection the lookup returns
     /// (chain traversal and chain-node layout recorded in the registry). The crate
     /// returns the static registration order.
-    /// Open: the exact chain order is runtime-only. Compare against Fusion: enumerate `allPossibleNodeTypes` on
+    /// Open: the exact sequence is runtime-only. Compare against Fusion: enumerate `allPossibleNodeTypes` on
     /// a fresh model and capture the exact order; the membership (44 visible names) is
     /// settled.
     #[test]
@@ -1200,7 +1200,7 @@ mod tests {
         for hidden in HIDDEN_IDS {
             assert!(!names.contains(&hidden));
         }
-        // Open part: the original's map iteration order.
+        // Open part: the original's iteration order.
     }
 
     /// U-55: the tuples are runtime-only; the inferred names stand. Settled

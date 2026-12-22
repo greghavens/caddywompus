@@ -8,8 +8,8 @@
 //! `registerCustomSDFCallback`/`unregisterCustomSDFCallback`, and the occurrence-transform
 //! registry the transform-reference property reads at evaluation time (U-81, pinned).
 //!
-//! `registerCustomSDFCallback` delegates to the reference store: the id is hashed and
-//! looked up, an existing entry is reused and the new handler replaces the old one, so a
+//! `registerCustomSDFCallback` delegates to the reference store: the id lookup reuses an
+//! existing entry (the hashing and lookup recorded in the registry), so a
 //! duplicate id silently rebinds and the call returns true. The call has **no
 //! timeline-marker precondition** and only fails through internal errors (code 2), which
 //! the local model does not produce. `unregisterCustomSDFCallback` returns false for an
@@ -198,9 +198,9 @@ impl VolFieldModel {
     /// provider under the id in the model's reference store. A duplicate id **silently
     /// rebinds** — the new handler replaces the old one on the existing entry (the
     /// entry-reuse mechanism recorded in the registry) — and the call returns true. The
-    /// raw API's storage is non-owning (storage layout recorded in the registry), so the
-    /// client must keep the handler alive until it is unregistered (modelled by the
-    /// `'static` handler bound). Registration is per model, not global, and this method
+    /// client must keep the handler alive until it is unregistered (the non-owning
+    /// handler storage recorded in the registry; modelled by the `'static` handler
+    /// bound). Registration is per model, not global, and this method
     /// has **no timeline-marker precondition**; it only fails through internal errors
     /// (code 2), which the local model does not produce.
     pub fn register_custom_sdf_callback(
@@ -562,10 +562,10 @@ mod tests {
 
     /// U-81 (item 9): the pickup mechanism is settled; the eval-time behaviour stands.
     /// Settled (2026-12-21, decompiled): occurrence transforms are not read live at
-    /// evaluation. The recompute runs a transform-ref-list revalidation
-    /// (the compute entry point and the revalidation call chain recorded in the
+    /// evaluation. The recompute runs a revalidation (the transform-ref-list
+    /// revalidation, compute entry point and call chain recorded in the
     /// registry): an empty path gives false, a dead path leaf resolves to a
-    /// nil UUID, and the recompute ends on a terminal notification (the
+    /// nil UUID, and the recompute ends on a notification (the
     /// terminal call recorded in the registry). Without a volumetric model: the no-model diagnostic, recorded in the
     /// registry. Moves are therefore picked up at
     /// the design-capture recompute boundary, and a deleted occurrence fails the liveness
@@ -599,7 +599,7 @@ mod tests {
     /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): Fusion does wire a
     /// geometry reference into the channel — `setBoundaryBodyDesc` (BaseModelDesc /
     /// VolumetricModelDesc) stores the boundary body as a `GeomRefDesc` wired to the
-    /// channel by a wiring helper (the store-then-wire sequence recorded
+    /// channel (the store-then-wire sequence and the wiring helper recorded
     /// in the registry); the body is also
     /// fed as an AvkRef by `updateBoundaryBodyAvkRef`. Open: the three callers of
     /// the wiring helper are model-update helpers whose exact trigger is untraced, and the

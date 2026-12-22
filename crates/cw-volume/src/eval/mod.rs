@@ -1048,13 +1048,16 @@ mod tests {
     /// cubic fade 3t^2-2t^3, cell = stride·2^−i, octave
     /// weight (2·persistence)^i; defaults stride 0.5,
     /// persistence 0.35) where the crate runs value noise with a quintic fade, weight
-    /// persistence^d and defaults stride 1, persistence 0.5; Voronoi returns raw
-    /// n-th-closest distances (FNumber = selection index over the cell neighbourhood,
-    /// the search, selection and square-root order recorded in the registry; Manhattan = L1 without sqrt, weight (2p)^i;
+    /// persistence^d and defaults stride 1, persistence 0.5; Voronoi gathers jittered
+    /// feature points from the cell neighbourhood (the neighbourhood scan and its extent
+    /// recorded in the registry) and returns raw n-th-closest distances (FNumber =
+    /// selection index over the cell neighbourhood, the selection and square-root order
+    /// recorded in the registry; Manhattan = L1 without sqrt, weight (2p)^i;
     /// persistence default 0.35) where the crate maps distances onto
-    /// [-1, 1] and reads FNumber as features per axis; SmoothMinimum selects a body by
-    /// the `type` property (six-entry registry recorded in the registry; unknown → first
-    /// entry) and implements `maximum` as a sign flip (sign·f(sign·a, sign·b, tol); tolerance
+    /// [-1, 1] and reads FNumber as features per axis; SmoothMinimum's selected body
+    /// follows the `type` property (the six-body dispatch recorded in the registry; a
+    /// non-matching string falls back to the first entry) and implements `maximum` as a
+    /// sign flip (sign·f(sign·a, sign·b, tol); tolerance
     /// default 0.05) where the crate ignores the kind and
     /// clamps at `maximum`; SineWave is amplitude·sin(2π·(dot(direction, p) −
     /// shift)/wavelength) with the direction used raw and `cosine` never consumed on
