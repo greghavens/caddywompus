@@ -8,8 +8,9 @@
 //!
 //! Delivery order inside one committed transaction: the change events of each operation
 //! in operation order, then the compute events of the recompute that follows, then
-//! [`DesignEvent::TransactionCommitted`]. This order is this implementation's choice
-//! (registered in `UNCERTAIN.md`). A history rebuild (undo, redo, reload) delivers no
+//! [`DesignEvent::TransactionCommitted`], as in the reference application, where the
+//! compute runs inside the transaction and the commit comes last. A failed operation
+//! delivers nothing. A history rebuild (undo, redo, reload) delivers no
 //! change events; it reports [`DesignEvent::Undone`], [`DesignEvent::Redone`] or
 //! [`DesignEvent::DocumentOpened`] instead.
 
