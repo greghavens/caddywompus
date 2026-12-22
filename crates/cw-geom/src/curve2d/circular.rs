@@ -222,7 +222,7 @@ impl Circle2D {
     }
 }
 
-conic_evaluator!(Circle2D, Point2, Vector2);
+conic_evaluator!(Circle2D, Point2, Vector2, radius);
 
 /// A 2D circular arc (Fusion's `Arc2D`).
 ///
@@ -532,7 +532,7 @@ impl Arc2D {
     }
 }
 
-conic_evaluator!(Arc2D, Point2, Vector2);
+conic_evaluator!(Arc2D, Point2, Vector2, radius);
 
 #[cfg(test)]
 mod tests {
