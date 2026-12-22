@@ -1,6 +1,6 @@
 //! Error type of the volumetric layer.
 //!
-//! The XLayer API wraps every validation failure as `Xl::Exception(file, line, message, code)`;
+//! The API layer wraps every validation failure as `Xl::Exception(file, line, message, code)`;
 //! implementation methods raise it inside the client-call scope and the caller sees the method's
 //! neutral value (null, `false`, empty array) plus the code and message in `getLastError`. The
 //! volume area uses code **3** (`BadApiCallError`) for caller mistakes — null or out-of-range
