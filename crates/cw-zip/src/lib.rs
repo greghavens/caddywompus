@@ -11,7 +11,7 @@
 //! * Writing: [`ZipWriter`] emits archives byte-identical to Fusion's: Unix host and version 4.6,
 //!   version needed 1.0 for folders and 2.0 for files, no data descriptors, folders Stored,
 //!   files under 5 bytes Stored and the rest compressed with the archive's method — stock zlib
-//!   raw deflate at level 6, or zstd (method 93) at [`ZstdOptions`], Fusion's choice for design
+//!   raw deflate at level 6, or zstd (method 93) at [`ZstdOptions`], the method for design
 //!   files ([`archive_method_for_extension`]). [`ArchiveBuilder`] adds Fusion's member order:
 //!   breadth first through the folder tree, folders before files, in creation order.
 //!
