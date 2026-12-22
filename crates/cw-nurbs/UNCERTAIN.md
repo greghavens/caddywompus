@@ -193,8 +193,19 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     copy behind an end-point-meets check; the former "remove up to `degree + 1` times" policy
     (`merge_max_junction_removals`) is removed.
 13. **Evaluation at an interior knot of multiplicity `degree + 1`** (a jump) uses the piece to
-    the right. Where: `basis::find_span`. Test:
+    the right (the evaluation is right-continuous at interior knots). Where:
+    `basis::find_span`. Test:
     `interior_knot_of_full_multiplicity_evaluates_from_the_right`.
+    **Checked (2026-12-21, decompiled):** confirmed exactly. `evalPoint` first brings the
+    parameter to the domain, then builds its evaluation data through the knot vector's
+    `getInterval`: a binary search for the span with `knots[i] <= t < knots[i + 1]`, searched
+    over `[degree, knotCount)` (the same range the crate's `find_span` uses), landing on the
+    LAST occurrence of a repeated knot. The evaluation data is built over that half-open span,
+    so at a jump the value comes from the right piece. The crate's `find_span` binary-searches
+    the same half-open invariant and therefore agrees; the pin is un-ignored. (Fusion nudges a
+    parameter at the DOMAIN END inward by a tiny amount instead of special-casing it; the crate
+    evaluates the end parameter exactly at the last span — same endpoint value, a representation
+    detail only.)
 14. **`extract`**: a reversed or empty range on a non-periodic curve fails with
     `invalid argument endParam`; parameters outside the range (beyond the evaluator slack)
     fail with `startParam` / `endParam`; on a periodic curve both wrap and an end at or before

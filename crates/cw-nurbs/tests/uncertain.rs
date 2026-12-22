@@ -243,9 +243,12 @@ fn reverse_keeps_the_parameter_range() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn interior_knot_of_full_multiplicity_evaluates_from_the_right() {
-    // Fusion: point at the junction parameter of a merged curve with a gap.
+    // Confirmed: Fusion's evalPoint builds its evaluation data through the knot vector's
+    // getInterval — a half-open span search (knots[i] <= t < knots[i + 1], searched over
+    // [degree, count)) that lands on the LAST occurrence of a repeated knot, so a junction
+    // parameter evaluates from the right piece. Point at the junction parameter of a merged
+    // curve with a gap: this is the second segment's start.
     let a = convert::line_segment(p2(0.0, 0.0), p2(1.0, 0.0)).unwrap();
     let b = convert::line_segment(p2(5.0, 5.0), p2(6.0, 5.0)).unwrap();
     let m = a.merge(&b).unwrap();
