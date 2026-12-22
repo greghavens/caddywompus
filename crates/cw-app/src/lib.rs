@@ -5,3 +5,7 @@
 //! system (definitions, controls, toolbars, workspaces, shortcuts, marking menus), the
 //! browser and timeline views of a design, the viewport and selection model, and the Linux
 //! desktop shell that renders all of it.
+
+pub mod error;
+
+pub use error::{AppError, AppResult, ErrorCode, last_error};
