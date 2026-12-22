@@ -4624,34 +4624,29 @@ mod tests {
         let mut s = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         assert!(!is_construction_of(&s, id));
-        s.set_construction_state(&[id], SketchCurveConstructionState::Toggle);
-        assert!(is_construction_of(&s, id));
-        s.set_construction_state(&[id], SketchCurveConstructionState::Toggle);
-        assert!(!is_construction_of(&s, id));
-        s.set_construction_state(&[id], SketchCurveConstructionState::Construction);
-        assert!(is_construction_of(&s, id));
-        s.set_construction_state(&[id], SketchCurveConstructionState::Normal);
-        assert!(!is_construction_of(&s, id));
-        // An empty collection is a no-op; unknown and non-curve ids are skipped.
-        s.set_construction_state(&[], SketchCurveConstructionState::Construction);
-        s.set_construction_state(&[9999], SketchCurveConstructionState::Construction);
-        let point_id = s
-            .entities
-            .iter()
-            .position(|e| matches!(e, SketchEntity::Point(_)))
-            .map(|i| s.entities[i].id());
-        if let Some(pid) = point_id {
-            s.set_construction_state(&[pid], SketchCurveConstructionState::Construction);
+        for (state, expected) in [
+            (SketchCurveConstructionState::Toggle, true),
+            (SketchCurveConstructionState::Toggle, false),
+            (SketchCurveConstructionState::Construction, true),
+            (SketchCurveConstructionState::Normal, false),
+        ] {
+            s.set_construction_state(&[id], state).unwrap();
+            assert_eq!(is_construction_of(&s, id), expected);
         }
+        // An unknown id is not a curve of this sketch: code 2.
+        assert_eq!(
+            s.set_construction_state(&[9999], SketchCurveConstructionState::Construction),
+            Err(SketchError::InternalValidation("state_entry"))
+        );
     }
 
     #[test]
     fn set_centerline_state_sets_flag_only() {
         let mut s = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
-        // U-35: the centerline state keeps the construction flag unchanged.
-        s.set_construction_state(&[id], SketchCurveConstructionState::Construction);
-        s.set_centerline_state(&[id], SketchLineCenterlineState::Centerline);
+        // The centerline state keeps the construction flag unchanged.
+        s.set_construction_state(&[id], SketchCurveConstructionState::Construction).unwrap();
+        s.set_centerline_state(&[id], SketchLineCenterlineState::Centerline).unwrap();
         match s.entity_by_id(id) {
             Some(SketchEntity::Curve(c)) => {
                 assert!(c.is_centerline);
@@ -4659,12 +4654,12 @@ mod tests {
             }
             _ => panic!("curve"),
         }
-        s.set_centerline_state(&[id], SketchLineCenterlineState::Toggle);
+        s.set_centerline_state(&[id], SketchLineCenterlineState::Toggle).unwrap();
         match s.entity_by_id(id) {
             Some(SketchEntity::Curve(c)) => assert!(!c.is_centerline),
             _ => panic!("curve"),
         }
-        s.set_centerline_state(&[id], SketchLineCenterlineState::Normal);
+        s.set_centerline_state(&[id], SketchLineCenterlineState::Normal).unwrap();
         match s.entity_by_id(id) {
             Some(SketchEntity::Curve(c)) => assert!(!c.is_centerline),
             _ => panic!("curve"),
