@@ -8,15 +8,19 @@
 //! timeline-marker precondition**. The client must keep the handler alive until it is
 //! unregistered.
 //!
-//! The handler's two methods: `boundingBox` writes the extent of the field
-//! into a box object and returns true when that extent is meaningful (the host queries it
-//! only occasionally and ignores the bool); `signedDistanceAt` returns the signed distance
-//! at a point — every built-in SDF node is negative inside and positive outside, and the
-//! host forwards the callback value unchanged (no sign flip). The host may call the
-//! distance method many times and may call it concurrently, so implementations must be
-//! fast and safe to run in parallel (`Send + Sync` here). The coordinate frame passed to
-//! the callback, how downstream evaluation uses the box and the call count/order/batching/
-//! threading are open (`UNCERTAIN.md` item 8, test `uncertain_callback_frame`).
+//! The handler's two methods: `boundingBox` writes the extent of the field into a box that
+//! starts with both corners at the origin; the returned bool is ignored and the corners are
+//! read back unchanged. The box only reports the field's extent: evaluation is never
+//! clipped to it. `signedDistanceAt` receives the point of the `ReferencedGeometrySDF` node
+//! that references the id, already mapped by the node's transform references (see
+//! [`crate::eval::referenced`]), in centimetres; its value is passed through unchanged — no
+//! clipping, no NaN check, no sign flip. Evaluation calls it once per sample point per path
+//! through the node, in sample order, on the calling thread; a handler that panics fails
+//! the evaluation with code 1. Handlers are `Send + Sync` so hosts may share them.
+//!
+//! An entry restored from a saved model whose id has not been registered again in this
+//! session is **blank**: distance 0 everywhere and the box (0, 0, 0)–(1, 1, 1). Unregistering
+//! removes the entry, so nodes that still reference the id become unusable (code 22).
 
 use std::sync::Arc;
 
@@ -74,12 +78,12 @@ impl Default for BoundingBoxOut {
     }
 }
 
-/// One store entry in this crate: the id the client registered under and its current
-/// handler (replaced on re-registration).
+/// One store entry: the id and its current handler (replaced on re-registration), or no
+/// handler for a blank entry restored from a saved model.
 #[derive(Clone)]
 struct Entry {
     id: String,
-    handler: Arc<dyn CustomSDFCallbackEventHandler>,
+    handler: Option<Arc<dyn CustomSDFCallbackEventHandler>>,
 }
 
 impl std::fmt::Debug for Entry {
@@ -112,14 +116,63 @@ impl ReferenceStore {
         handler: Arc<dyn CustomSDFCallbackEventHandler>,
     ) -> Result<bool, VolumeError> {
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
-            entry.handler = handler;
+            entry.handler = Some(handler);
         } else {
             self.entries.push(Entry {
                 id: id.to_owned(),
-                handler,
+                handler: Some(handler),
             });
         }
         Ok(true)
+    }
+
+    /// Restores an entry from a saved model: blank until its id is registered again.
+    pub fn restore_blank(&mut self, id: &str) {
+        if !self.contains(id) {
+            self.entries.push(Entry {
+                id: id.to_owned(),
+                handler: None,
+            });
+        }
+    }
+
+    /// Whether an entry (registered or blank) exists for the id.
+    #[must_use]
+    pub fn contains(&self, id: &str) -> bool {
+        self.entries.iter().any(|e| e.id == id)
+    }
+
+    /// The signed distance of the entry at `(x, y, z)`: `None` when no entry has the id;
+    /// 0 for a blank entry; otherwise the handler's value unchanged. A handler that panics
+    /// fails with code 1.
+    pub fn signed_distance(&self, id: &str, x: f64, y: f64, z: f64) -> Option<Result<f64, VolumeError>> {
+        let entry = self.entries.iter().find(|e| e.id == id)?;
+        Some(match &entry.handler {
+            None => Ok(0.0),
+            Some(h) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                h.signed_distance_at(x, y, z)
+            }))
+            .map_err(|_| VolumeError::Unexpected("the custom SDF handler failed")),
+        })
+    }
+
+    /// The extent the entry reports: `None` when no entry has the id; (0, 0, 0)–(1, 1, 1)
+    /// for a blank entry; otherwise the box the handler wrote into a box starting at the
+    /// origin (its bool is ignored). A handler that panics fails with code 1.
+    pub fn bounding_box(&self, id: &str) -> Option<Result<BoundingBoxOut, VolumeError>> {
+        let entry = self.entries.iter().find(|e| e.id == id)?;
+        Some(match &entry.handler {
+            None => Ok(BoundingBoxOut {
+                min: Point3D::new(0.0, 0.0, 0.0),
+                max: Point3D::new(1.0, 1.0, 1.0),
+            }),
+            Some(h) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut out = BoundingBoxOut::new();
+                h.bounding_box(&mut out);
+                out
+            }))
+            .map_err(|_| VolumeError::Unexpected("the custom SDF handler failed")),
+        })
     }
 
     /// Unregisters `id`: true when an entry with that id existed and was
@@ -130,11 +183,13 @@ impl ReferenceStore {
         self.entries.len() != before
     }
 
-    /// The handler registered under the id, if any: the host forwards
-    /// (x, y, z) unchanged to it.
+    /// The handler registered under the id, if any (a blank entry has none).
     #[must_use]
     pub fn get(&self, id: &str) -> Option<&Arc<dyn CustomSDFCallbackEventHandler>> {
-        self.entries.iter().find(|e| e.id == id).map(|e| &e.handler)
+        self.entries
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.handler.as_ref())
     }
 
     /// The ids currently registered, in insertion order.
@@ -320,25 +375,50 @@ mod tests {
         assert_eq!(handler.calls.load(Ordering::Relaxed), 100);
     }
 
-    // --- UNCERTAIN pins -------------------------------
+    /// A handler that panics.
+    struct PanickingHandler;
 
-    /// `UNCERTAIN.md` item 8. Settled: a custom SDF has a bounding-box callback
-    /// `() → SDFBBox` and a distance callback `(x, y, z) → double` receiving bare coordinates.
-    /// The crate forwards the callback value unchanged and tolerates concurrent calls. Open:
-    /// the coordinate frame, clipping to the box, the throw behaviour and the call pattern.
-    /// Compare against Fusion with a logging handler.
+    impl CustomSDFCallbackEventHandler for PanickingHandler {
+        fn bounding_box(&self, _bbox_out: &mut BoundingBoxOut) -> bool {
+            panic!("box failure")
+        }
+
+        fn signed_distance_at(&self, _x: f64, _y: f64, _z: f64) -> f64 {
+            panic!("distance failure")
+        }
+    }
+
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn uncertain_callback_frame() {
+    fn distance_is_passed_through_unclipped_and_the_box_is_read_back() {
         let mut store = ReferenceStore::new();
-        let handler = CountingHandler::new();
-        store.register_callback("cb", handler.clone()).unwrap();
-        // Settled part: value forwarding and the degenerate-box read-back.
-        let found = store.get("cb").unwrap();
-        assert_eq!(found.signed_distance_at(1.0, 1.0, 1.0), 3.0);
-        let mut box_out = BoundingBoxOut::new();
-        found.bounding_box(&mut box_out);
-        assert_eq!(box_out, BoundingBoxOut::new());
-        // Open part: the frame, the clipping, the throw behaviour and the call pattern.
+        store.register_callback("cb", CountingHandler::new()).unwrap();
+        assert_eq!(store.signed_distance("cb", 1.0, 1.0, 1.0).unwrap().unwrap(), 3.0);
+        // Far outside any box: no clipping.
+        assert_eq!(store.signed_distance("cb", 100.0, 0.0, 0.0).unwrap().unwrap(), 100.0);
+        // A handler that writes nothing reads back the box at the origin.
+        assert_eq!(store.bounding_box("cb").unwrap().unwrap(), BoundingBoxOut::new());
+        assert!(store.signed_distance("other", 0.0, 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn blank_entries_and_panicking_handlers() {
+        let mut store = ReferenceStore::new();
+        store.restore_blank("saved");
+        assert!(store.contains("saved"));
+        assert!(store.get("saved").is_none());
+        assert_eq!(store.signed_distance("saved", 5.0, 6.0, 7.0).unwrap().unwrap(), 0.0);
+        let b = store.bounding_box("saved").unwrap().unwrap();
+        assert_eq!(b.min, Point3D::new(0.0, 0.0, 0.0));
+        assert_eq!(b.max, Point3D::new(1.0, 1.0, 1.0));
+        // Registering the id again replaces the blank entry.
+        store.register_callback("saved", CountingHandler::new()).unwrap();
+        assert_eq!(store.signed_distance("saved", 1.0, 2.0, 3.0).unwrap().unwrap(), 6.0);
+        assert_eq!(store.len(), 1);
+        // A panicking handler fails with code 1.
+        store.register_callback("bad", Arc::new(PanickingHandler)).unwrap();
+        let err = store.signed_distance("bad", 0.0, 0.0, 0.0).unwrap().unwrap_err();
+        assert_eq!(err.code(), crate::error::VolumeErrorCode::UnexpectedError);
+        let err = store.bounding_box("bad").unwrap().unwrap_err();
+        assert_eq!(err.code(), crate::error::VolumeErrorCode::UnexpectedError);
     }
 }
