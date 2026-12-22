@@ -627,18 +627,152 @@ mod tests {
         assert!(model.is_visible(true, true));
     }
 
+    fn body(occurrence: Option<&str>) -> BoundaryBody {
+        BoundaryBody {
+            object_path: "body-1".to_owned(),
+            kind: GeometryKind::BRepBody,
+            bounds: BoundingBox3::new(
+                cw_math::Point3::new(0.0, 0.0, 0.0),
+                cw_math::Point3::new(1.0, 2.0, 3.0),
+            ),
+            occurrence: occurrence.map(str::to_owned),
+        }
+    }
+
     #[test]
     fn boundary_body_and_component_handles_roundtrip() {
         let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
         assert_eq!(model.boundary_body(), None);
         assert_eq!(model.parent_component(), None);
-        model.set_boundary_body(Some("body-1"));
+        // No body is code 2; a body of another kind is code 3; neither changes anything.
+        let err = model.set_boundary_body(None).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::InternalValidationError);
+        let face = BoundaryBody {
+            kind: GeometryKind::BRepFace,
+            ..body(None)
+        };
+        let err = model.set_boundary_body(Some(&face)).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
+        assert_eq!(model.boundary_body(), None);
+        assert!(model.bounds().is_none());
+        model.set_boundary_body(Some(&body(None))).unwrap();
         model.set_parent_component(Some("comp-1"));
         assert_eq!(model.boundary_body(), Some("body-1"));
         assert_eq!(model.parent_component(), Some("comp-1"));
-        // Null clears the handles.
-        model.set_boundary_body(None);
-        assert_eq!(model.boundary_body(), None);
+        model.set_parent_component(None);
+        assert_eq!(model.parent_component(), None);
+    }
+
+    #[test]
+    fn boundary_body_with_the_channel_unconnected_sets_only_the_bounds() {
+        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
+        model.set_occurrence_transform(
+            "o1",
+            Matrix4::from_translation(Vector3::new(10.0, 0.0, 0.0)),
+        );
+        model.set_boundary_body(Some(&body(Some("o1")))).unwrap();
+        let b = model.bounds().unwrap();
+        assert_eq!(b.min, cw_math::Point3::new(10.0, 0.0, 0.0));
+        assert_eq!(b.max, cw_math::Point3::new(11.0, 2.0, 3.0));
+        // Nothing fills the channel.
+        assert_eq!(
+            model.boundary_sdf_source().unwrap_err(),
+            VolumeError::MissingRequiredInput
+        );
+        assert_eq!(model.get_graph(GraphTypes::Primary).node_count(), 6);
+    }
+
+    /// Connects a node's output 0 to the boundary_sdf channel.
+    fn feed_boundary(model: &mut VolFieldModel, id: NodeId) {
+        let ctx = EditContext::editable();
+        let g = model.get_graph_mut(GraphTypes::Primary);
+        let target = g
+            .output_node(GraphOutputNodeTypes::BoundarySdf)
+            .unwrap()
+            .input_pins()[0]
+            .pin_ref(GraphTypes::Primary);
+        let source = g.node_by_id(id).unwrap().output_pins()[0].pin_ref(GraphTypes::Primary);
+        g.connect(source, target, &ctx).unwrap();
+    }
+
+    #[test]
+    fn boundary_body_repoints_nodes_that_reference_it() {
+        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let ctx = EditContext::editable();
+        let r = model
+            .get_graph_mut(GraphTypes::Primary)
+            .add_node(Some("r"), Some("ReferencedGeometrySDF"), &ctx)
+            .unwrap()
+            .id();
+        if let Some(NodePropertyValue::Geometry(g)) = model
+            .get_graph_mut(GraphTypes::Primary)
+            .node_by_id_mut(r)
+            .unwrap()
+            .properties_mut()
+            .value_mut("geometry")
+        {
+            g.set_value(
+                &[crate::properties::GeometryEntity {
+                    kind: 0,
+                    object_path: "body-1".to_owned(),
+                    context_resolves: true,
+                }],
+                &ctx,
+            )
+            .unwrap();
+        }
+        feed_boundary(&mut model, r);
+        let placement = Matrix4::from_translation(Vector3::new(0.0, 0.0, 5.0));
+        model.set_occurrence_transform("o1", placement);
+        model.set_boundary_body(Some(&body(Some("o1")))).unwrap();
+        // The same node still feeds the channel; its source reference is the occurrence.
+        assert_eq!(model.boundary_sdf_source().unwrap(), r);
+        let source_ref = |model: &VolFieldModel| match &model
+            .get_graph(GraphTypes::Primary)
+            .node_by_id(r)
+            .unwrap()
+            .properties()
+            .item_by_name("source tfm ref")
+            .unwrap()
+            .value
+        {
+            NodePropertyValue::TransformRef(t) => (t.occurrence().map(str::to_owned), t.transform().copied()),
+            _ => unreachable!(),
+        };
+        assert_eq!(source_ref(&model), (Some("o1".to_owned()), Some(placement)));
+        // An identity placement leaves the reference empty.
+        model.set_occurrence_transform("o1", Matrix4::IDENTITY);
+        model.set_boundary_body(Some(&body(Some("o1")))).unwrap();
+        assert_eq!(source_ref(&model), (None, None));
+    }
+
+    #[test]
+    fn boundary_body_deletes_other_sources_of_the_channel() {
+        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let ctx = EditContext::editable();
+        let (upstream, c) = {
+            let g = model.get_graph_mut(GraphTypes::Primary);
+            let upstream = g.add_node(Some("u"), Some("ConstantScalar"), &ctx).unwrap().id();
+            let c = g
+                .add_node(Some("c"), Some("FunctionScalarToScalar"), &ctx)
+                .unwrap()
+                .id();
+            let src = g.node_by_id(upstream).unwrap().output_pins()[0].pin_ref(GraphTypes::Primary);
+            let dst = g.node_by_id(c).unwrap().input_pins()[0].pin_ref(GraphTypes::Primary);
+            g.connect(src, dst, &ctx).unwrap();
+            (upstream, c)
+        };
+        feed_boundary(&mut model, c);
+        model.set_boundary_body(Some(&body(None))).unwrap();
+        let g = model.get_graph(GraphTypes::Primary);
+        // The direct source is deleted with its connectors; the node above it stays.
+        assert!(g.node_by_id(c).is_none());
+        assert!(g.node_by_id(upstream).is_some());
+        assert!(g.connectors().is_empty());
+        assert_eq!(
+            model.boundary_sdf_source().unwrap_err(),
+            VolumeError::MissingRequiredInput
+        );
     }
 
     #[test]
@@ -656,14 +790,11 @@ mod tests {
     }
 
     #[test]
-    fn can_evaluate_delegates_to_the_graph_check() {
-        // A lattice model needs the lattice density, lattice coordinates and cell lattice
-        // shape channels; an empty graph fails the required-input walk with code 3.
+    fn can_evaluate_checks_one_graph() {
+        // A fresh lattice model: the lattice channels' required inputs are unconnected.
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
-        let err = model.can_evaluate().unwrap_err();
-        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
-        assert_eq!(err, VolumeError::MissingRequiredInput);
-        // Wire the three required channels and the check passes.
+        assert!(!model.can_evaluate(GraphTypes::Primary));
+        assert!(!model.can_evaluate(GraphTypes::Cell));
         let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
         let ctx = EditContext::editable();
         {
@@ -699,6 +830,8 @@ mod tests {
                 )
                 .unwrap();
         }
+        assert!(model.can_evaluate(GraphTypes::Primary));
+        assert!(!model.can_evaluate(GraphTypes::Cell));
         {
             let cell = model.get_graph_mut(GraphTypes::Cell);
             let shape_src = cell
@@ -716,18 +849,15 @@ mod tests {
             )
             .unwrap();
         }
-        assert!(model.can_evaluate().unwrap());
+        assert!(model.can_evaluate(GraphTypes::Cell));
     }
 
     #[test]
     fn boundary_sdf_source_without_a_source_fails_code_3() {
-        // Crate behaviour (`UNCERTAIN.md` item 16): nothing synthesizes the boundary from the boundary body —
-        // with nothing connected to the BoundarySDF output node, evaluation fails with
-        // code 3 (the required input is unconnected).
+        // Nothing fills the boundary channel from the boundary body.
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
         let err = model.boundary_sdf_source().unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
-        assert_eq!(err, VolumeError::MissingRequiredInput);
     }
 
     #[test]
@@ -758,66 +888,115 @@ mod tests {
         assert_eq!(model.boundary_sdf_source().unwrap(), src);
     }
 
-    #[test]
-    fn occurrence_transform_is_read_at_evaluation_time() {
+    /// `d = x`.
+    struct XHandler;
+
+    impl CustomSDFCallbackEventHandler for XHandler {
+        fn bounding_box(&self, _bbox_out: &mut BoundingBoxOut) -> bool {
+            false
+        }
+
+        fn signed_distance_at(&self, x: f64, _y: f64, _z: f64) -> f64 {
+            x
+        }
+    }
+
+    /// A lattice model whose boundary channel is a ReferencedGeometrySDF on the custom SDF
+    /// `d = x`; returns the model and the node.
+    fn referenced_model() -> (VolFieldModel, NodeId) {
         let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
-        // An unknown occurrence has no transform.
-        assert!(model.occurrence_transform("o1").is_none());
-        // Register an occurrence's transform.
-        let t1 = Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0));
-        model.set_occurrence_transform("o1", t1);
-        assert_eq!(model.occurrence_transform("o1"), Some(&t1));
-        // An occurrence move updates the registry; evaluation reads the current value.
-        let t2 = Matrix4::from_translation(Vector3::new(4.0, 5.0, 6.0));
-        model.set_occurrence_transform("o1", t2);
-        assert_eq!(model.occurrence_transform("o1"), Some(&t2));
-        // Removing the occurrence leaves it unknown afterwards.
+        model
+            .register_custom_sdf_callback("cb", Arc::new(XHandler))
+            .unwrap();
+        let ctx = EditContext::editable();
+        let r = model
+            .get_graph_mut(GraphTypes::Primary)
+            .add_node(Some("r"), Some("ReferencedGeometrySDF"), &ctx)
+            .unwrap()
+            .id();
+        if let Some(NodePropertyValue::Geometry(g)) = model
+            .get_graph_mut(GraphTypes::Primary)
+            .node_by_id_mut(r)
+            .unwrap()
+            .properties_mut()
+            .value_mut("geometry")
+        {
+            g.set_custom_sdf_callback_id(Some("cb"), &ctx).unwrap();
+        }
+        (model, r)
+    }
+
+    fn sdf_at_origin(model: &VolFieldModel, r: NodeId) -> f64 {
+        let mut sampler = model.create_sampler();
+        sampler
+            .set_sample_points(Some(&[Some(crate::types::Point3D::new(0.0, 0.0, 0.0))]))
+            .unwrap();
+        let node = model.get_graph(GraphTypes::Primary).node_by_id(r).unwrap();
+        match sampler.evaluate(node, true, 0).unwrap()[0].value {
+            crate::sampler::SampleValue::Scalar(v) => v,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn transform_references_pick_up_moves_at_recompute() {
+        let (mut model, r) = referenced_model();
+        model.set_occurrence_transform("o1", Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0)));
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("o1"))
+            .unwrap();
+        assert_eq!(sdf_at_origin(&model, r), 1.0);
+        // A move is not seen before the next recompute.
+        model.set_occurrence_transform("o1", Matrix4::from_translation(Vector3::new(5.0, 0.0, 0.0)));
+        assert_eq!(sdf_at_origin(&model, r), 1.0);
+        model.recompute();
+        assert_eq!(sdf_at_origin(&model, r), 5.0);
+        // A deleted occurrence keeps the last copy.
         assert!(model.remove_occurrence("o1"));
         assert!(!model.remove_occurrence("o1"));
-        assert!(model.occurrence_transform("o1").is_none());
-    }
-
-    // --- UNCERTAIN pins -------------------------------
-
-    /// `UNCERTAIN.md` item 9. Settled: Fusion picks up an occurrence move when the design
-    /// recomputes, not when a field is evaluated; after the occurrence is deleted the reference
-    /// is empty from the next recompute on; setting a transform reference with no model fails,
-    /// and a failed request gives code 3. Open: what evaluation returns for an emptied
-    /// reference, and whether a move is visible before the next recompute. The crate reads the
-    /// occurrence's current transform at evaluation time and a removed
-    /// occurrence is unknown. Compare against Fusion: move an occurrence between two
-    /// evaluations and check when the new transform is picked up, then delete the
-    /// occurrence and check what evaluation does.
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn uncertain_transform_reference() {
-        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
-        // Settled part: the registry stores the current transform and evaluation reads it.
-        let t1 = Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0));
-        model.set_occurrence_transform("o1", t1);
-        assert_eq!(model.occurrence_transform("o1"), Some(&t1));
-        // The crate's answer for a removed occurrence: unknown (None).
-        assert!(model.remove_occurrence("o1"));
-        assert!(model.occurrence_transform("o1").is_none());
-        // Open part: when Fusion picks up a move and what a deleted occurrence does
-        // at evaluation time.
-    }
-
-    /// Item 16 (structural half): what fills `boundary_sdf` when nothing is connected to
-    /// the BoundarySDF output node. Settled in the crate: evaluation fails with code 3
-    /// (no synthesis from the boundary body, which would need the geometry crates).
-    /// Settled (`UNCERTAIN.md` item 16): setting the boundary body connects it to the
-    /// `boundary_sdf` channel in Fusion. Open: whether the level-set samples follow the body
-    /// when the BoundarySDF output is unconnected. Compare against Fusion with a
-    /// boundary body and an unconnected BoundarySDF output node: evaluate the level set
-    /// and check whether the body's SDF fills the channel.
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn uncertain_boundary_sdf_source() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
-        // Settled part: with no source, the crate fails with code 3.
-        let err = model.boundary_sdf_source().unwrap_err();
+        model.recompute();
+        assert_eq!(sdf_at_origin(&model, r), 5.0);
+        // A move below six significant digits is not picked up.
+        model.set_occurrence_transform("o2", Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0)));
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("o2"))
+            .unwrap();
+        model.set_occurrence_transform(
+            "o2",
+            Matrix4::from_translation(Vector3::new(1.000_000_1, 0.0, 0.0)),
+        );
+        model.recompute();
+        assert_eq!(sdf_at_origin(&model, r), 1.0);
+        // An unknown occurrence is refused (code 3); null clears the reference.
+        let err = model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("nope"))
+            .unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
-        // Open part: what Fusion's level set samples in this case.
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", None)
+            .unwrap();
+        assert_eq!(sdf_at_origin(&model, r), 0.0);
+    }
+
+    #[test]
+    fn target_reference_maps_back_by_its_inverse() {
+        let (mut model, r) = referenced_model();
+        model.set_occurrence_transform("s", Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0)));
+        // A 90° rotation about z.
+        let rz = Matrix4::from_rows([
+            [0.0, -1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        model.set_occurrence_transform("t", rz);
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("s"))
+            .unwrap();
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "target tfm ref", Some("t"))
+            .unwrap();
+        // q = Rz(−90°)·(1, 0, 0) = (0, −1, 0); d = x = 0 up to rounding.
+        assert!(sdf_at_origin(&model, r).abs() < 1e-15);
     }
 }
