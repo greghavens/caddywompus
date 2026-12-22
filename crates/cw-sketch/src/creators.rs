@@ -1504,7 +1504,7 @@ impl Sketch {
     /// fit points. The public API takes **no degree**; the curve is the minimum-energy
     /// degree-5 B-spline through the fit points (`spline_fit`), so the stored degree is 5.
     ///
-    /// Checked (2026-12-21): the collection count is checked before the entries are examined:
+    /// The collection count is checked before the entries are examined:
     /// a collection with fewer than two items fails code 3 with
     /// `InvalidGeometry("fit_points_length")` without inspecting them — the crate matches. A
     /// null collection fails code 3 `InvalidParameter("fitPoints")`, which a slice cannot
@@ -1546,7 +1546,7 @@ impl Sketch {
 
     /// §8.11 `SketchFixedSpline::add(SketchNurbsCurve nurbsCurve)`: the fixed spline from a
     /// NURBS curve. A null or invalid curve is code 3 `InvalidArgument("nurbsCurve")`; the fit
-    /// points are empty (the WIP's control-point copy is fixed); the degree is the curve's
+    /// points are empty (the control points are copied as they are); the degree is the curve's
     /// own.
     pub fn add_fixed_spline(
         &mut self,
