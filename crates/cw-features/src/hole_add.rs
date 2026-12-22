@@ -10,7 +10,6 @@
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::{ExtentDirection, ExtentKindData, ValueInput};
-use crate::extrude::value_text;
 use crate::feature::{ExtentRole, FeatureClass, FeatureId};
 use crate::hole::{HoleFeatureInput, HoleState};
 use crate::parameter::ParamId;
@@ -88,20 +87,20 @@ fn create_hole(comp: &mut Component, input: &HoleFeatureInput) -> Result<Feature
     // - HoleDiameter: the input's diameter (U-HO4: the fastener key does not
     //   resize the hole on the API path).
     // - TipAngle: the input's tip angle (default 118°, §6.2).
-    let depth_text = match input.extent().map(|def| def.kind()) {
+    let depth = match input.extent().map(|def| def.kind()) {
         Some(ExtentKindData::Distance {
             distance: Some(d), ..
-        }) => Some(value_text(d)),
-        Some(ExtentKindData::All { .. }) => Some(value_text(&ValueInput::Real(1.0))),
+        }) => Some(d.clone()),
+        Some(ExtentKindData::All { .. }) => Some(ValueInput::Real(1.0)),
         _ => None,
     };
-    if let Some(text) = depth_text {
-        write_expr(comp, param_ids[0], &text);
+    if let Some(depth) = depth {
+        comp.write_value(param_ids[0], &depth);
     }
     if let Some(diameter) = input.diameter() {
-        write_expr(comp, param_ids[1], &value_text(diameter));
+        comp.write_value(param_ids[1], diameter);
     }
-    write_expr(comp, param_ids[2], &value_text(input.tip_angle()));
+    comp.write_value(param_ids[2], input.tip_angle());
 
     // The hole state is stored on parametric designs only: a direct feature has no
     // timeline object, so its setters return false without raising an error (§5.4
@@ -141,11 +140,4 @@ fn create_hole(comp: &mut Component, input: &HoleFeatureInput) -> Result<Feature
     }
 
     Ok(id)
-}
-
-/// Overwrites one parameter's expression with the settled text.
-fn write_expr(comp: &mut Component, pid: ParamId, text: &str) {
-    if let Some(param) = comp.param_mut(pid) {
-        param.set_expression(text);
-    }
 }
