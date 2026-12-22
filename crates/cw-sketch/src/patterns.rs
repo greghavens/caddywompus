@@ -377,9 +377,10 @@ pub struct RectangularPatternConstraint {
 }
 
 impl RectangularPatternConstraint {
-    /// `entities` getter (§12.2).
+    /// `entities` getter (§12.2): the source entities' ids; resolve each through
+    /// [`Sketch::entity_by_id`] for its current geometry.
     #[must_use]
-    pub fn entities(&self) -> &[SketchEntity] {
+    pub fn entities(&self) -> &[EntityId] {
         &self.entities
     }
 
