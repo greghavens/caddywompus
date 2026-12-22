@@ -13,10 +13,11 @@ pub mod rigid;
 pub mod system;
 pub mod tol;
 
-pub use bridge::{SketchConstraintSolver, SolveErrorCode, SolvePhase, VCSInterface};
+pub use bridge::{AssemblySolveBridge, SketchSolveBridge, SolveErrorCode, SolvePhase};
 pub use constraints::Constraint2D;
-pub use rigid::{RigidBody, RigidBodyState};
+pub use rigid::{BodyDof, RigidBody};
 pub use system::{
-    ConHandle, ConStatus, JournalArg, JournalRecord, SolveReport, VcssError, VcssSystem,
+    ConstraintHandle, ConstraintStatus, ConstraintSystem, JournalArg, JournalRecord, SolveReport,
+    SolverError,
 };
-pub use tol::VcsMathTol;
+pub use tol::Tolerances;
