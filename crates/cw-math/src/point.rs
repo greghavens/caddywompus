@@ -244,7 +244,7 @@ impl Point2 {
     /// The origin.
     pub const ORIGIN: Point2 = Point2 { x: 0.0, y: 0.0 };
 
-    /// Creates a point. Fusion's defaults are `(0, 0)` ([`Point2::ORIGIN`]).
+    /// Creates a point. The defaults are `(0, 0)` ([`Point2::ORIGIN`]).
     #[inline]
     #[must_use]
     pub const fn new(x: f64, y: f64) -> Self {
@@ -278,7 +278,7 @@ impl Point3 {
         z: 0.0,
     };
 
-    /// Creates a point. Fusion's defaults are `(0, 0, 0)` ([`Point3::ORIGIN`]).
+    /// Creates a point. The defaults are `(0, 0, 0)` ([`Point3::ORIGIN`]).
     #[inline]
     #[must_use]
     pub const fn new(x: f64, y: f64, z: f64) -> Self {
