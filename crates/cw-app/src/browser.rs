@@ -129,16 +129,36 @@ pub fn build(design: &Design, document_name: &str, units: &str, named_views: &[S
         bulb: None,
         children: Vec::new(),
     };
-    let mut settings = Node::new(&node.key, "settings", "Document Settings".to_owned(), NodeKind::DocumentSettings, None);
-    settings
-        .children
-        .push(Node::new(&settings.key, "units", format!("Units: {units}"), NodeKind::Units, None));
+    let mut settings = Node::new(
+        &node.key,
+        "settings",
+        "Document Settings".to_owned(),
+        NodeKind::DocumentSettings,
+        None,
+    );
+    settings.children.push(Node::new(
+        &settings.key,
+        "units",
+        format!("Units: {units}"),
+        NodeKind::Units,
+        None,
+    ));
     node.children.push(settings);
-    let mut views = Node::new(&node.key, "views", "Named Views".to_owned(), NodeKind::NamedViews, None);
+    let mut views = Node::new(
+        &node.key,
+        "views",
+        "Named Views".to_owned(),
+        NodeKind::NamedViews,
+        None,
+    );
     for (i, v) in named_views.iter().enumerate() {
-        views
-            .children
-            .push(Node::new(&views.key, &format!("view{i}"), v.clone(), NodeKind::NamedView(v.clone()), None));
+        views.children.push(Node::new(
+            &views.key,
+            &format!("view{i}"),
+            v.clone(),
+            NodeKind::NamedView(v.clone()),
+            None,
+        ));
     }
     node.children.push(views);
     let key = node.key.clone();
@@ -159,7 +179,13 @@ fn add_component(
 ) {
     for folder in FOLDER_ORDER {
         let bulb = design.component_folder_light_bulb(component, folder).ok();
-        let mut f = Node::new(parent, folder_label(folder), folder_label(folder).to_owned(), NodeKind::Folder(component, folder), bulb);
+        let mut f = Node::new(
+            parent,
+            folder_label(folder),
+            folder_label(folder).to_owned(),
+            NodeKind::Folder(component, folder),
+            bulb,
+        );
         match folder {
             ComponentFolder::Origin => {
                 for item in ORIGIN_ORDER {
@@ -169,9 +195,20 @@ fn add_component(
                 }
             }
             ComponentFolder::Bodies => {
-                for (i, b) in design.component_bodies(component).unwrap_or_default().into_iter().enumerate() {
+                for (i, b) in design
+                    .component_bodies(component)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .enumerate()
+                {
                     let on = design.is_light_bulb_on(Entity::Body(b)).ok();
-                    f.children.push(Node::new(&f.key, &format!("b{i}"), format!("Body{}", i + 1), NodeKind::Body(b), on));
+                    f.children.push(Node::new(
+                        &f.key,
+                        &format!("b{i}"),
+                        format!("Body{}", i + 1),
+                        NodeKind::Body(b),
+                        on,
+                    ));
                 }
             }
             ComponentFolder::Sketches if is_root => {
@@ -179,17 +216,28 @@ fn add_component(
                     if design.entry_kind(e) == Some(EntryKind::Sketch) {
                         let name = design.entry_name(e).unwrap_or_default();
                         let on = design.is_light_bulb_on(Entity::Feature(e)).ok();
-                        f.children.push(Node::new(&f.key, &format!("s{name}"), name, NodeKind::Sketch(e), on));
+                        f.children.push(Node::new(
+                            &f.key,
+                            &format!("s{name}"),
+                            name,
+                            NodeKind::Sketch(e),
+                            on,
+                        ));
                     }
                 }
             }
             ComponentFolder::Construction => {
-                for kind in [ConstructionKind::Plane, ConstructionKind::Axis, ConstructionKind::Point] {
+                for kind in [
+                    ConstructionKind::Plane,
+                    ConstructionKind::Axis,
+                    ConstructionKind::Point,
+                ] {
                     for k in design.constructions(component, kind).unwrap_or_default() {
-                        if ORIGIN_ORDER
-                            .iter()
-                            .any(|o| design.origin_construction(component, *o).is_ok_and(|ok| ok == k))
-                        {
+                        if ORIGIN_ORDER.iter().any(|o| {
+                            design
+                                .origin_construction(component, *o)
+                                .is_ok_and(|ok| ok == k)
+                        }) {
                             continue;
                         }
                         f.children.push(construction_node(design, &f.key, k));
@@ -207,19 +255,36 @@ fn add_component(
 fn construction_node(design: &Design, parent: &str, k: ConstructionKey) -> Node {
     let name = design.construction_name(&k).unwrap_or_default();
     let on = design.construction_light_bulb(&k).ok();
-    Node::new(parent, &format!("c{name}"), name, NodeKind::Construction(k), on)
+    Node::new(
+        parent,
+        &format!("c{name}"),
+        name,
+        NodeKind::Construction(k),
+        on,
+    )
 }
 
 fn add_occurrence(design: &Design, path: OccurrencePath, parent: &str, out: &mut Vec<Node>) {
-    let full = design.occurrence_full_path_name(path.clone()).unwrap_or_default();
+    let full = design
+        .occurrence_full_path_name(path.clone())
+        .unwrap_or_default();
     let label = full.rsplit('+').next().unwrap_or_default().to_owned();
     let on = design.occurrence_light_bulb(path.clone()).ok();
-    let mut node = Node::new(parent, &format!("o{label}"), label, NodeKind::Occurrence(path.clone()), on);
+    let mut node = Node::new(
+        parent,
+        &format!("o{label}"),
+        label,
+        NodeKind::Occurrence(path.clone()),
+        on,
+    );
     if let Ok(component) = design.occurrence_component(path.clone()) {
         let key = node.key.clone();
         add_component(design, component, false, &key, &mut node.children);
     }
-    for child in design.occurrence_child_occurrences(path).unwrap_or_default() {
+    for child in design
+        .occurrence_child_occurrences(path)
+        .unwrap_or_default()
+    {
         let key = node.key.clone();
         add_occurrence(design, child, &key, &mut node.children);
     }
@@ -306,7 +371,11 @@ impl BrowserView {
 
     fn push_rows<'a>(&self, node: &'a Node, depth: usize, out: &mut Vec<Row<'a>>) {
         let expanded = self.is_expanded(&node.key);
-        out.push(Row { depth, node, expanded });
+        out.push(Row {
+            depth,
+            node,
+            expanded,
+        });
         if expanded {
             for c in &node.children {
                 self.push_rows(c, depth + 1, out);
@@ -337,10 +406,14 @@ mod tests {
         let mut d = Design::new_parametric();
         let sk = d.add_sketch(None).unwrap();
         let root = d.root_component_key();
-        d.add_new_component(root, cw_design::types::IDENTITY).unwrap();
+        d.add_new_component(root, cw_design::types::IDENTITY)
+            .unwrap();
         let t = build(&d, "Doc", "mm", &["Front".to_owned()]);
         let labels: Vec<&str> = t.children.iter().map(|n| n.label.as_str()).collect();
-        assert_eq!(labels[..4], ["Document Settings", "Named Views", "Origin", "Sketches"]);
+        assert_eq!(
+            labels[..4],
+            ["Document Settings", "Named Views", "Origin", "Sketches"]
+        );
         assert_eq!(t.children[1].children[0].label, "Front");
         let occ = t.children.last().unwrap();
         assert!(matches!(occ.kind, NodeKind::Occurrence(_)));
@@ -350,7 +423,12 @@ mod tests {
         assert_eq!(sketches.children[0].bulb, Some(true));
         assert!(set_bulb(&mut d, &sketches.children[0].kind, false).unwrap());
         let t2 = build(&d, "Doc", "mm", &[]);
-        let s = t2.walk().into_iter().find(|(_, n)| n.kind == NodeKind::Sketch(sk)).unwrap().1;
+        let s = t2
+            .walk()
+            .into_iter()
+            .find(|(_, n)| n.kind == NodeKind::Sketch(sk))
+            .unwrap()
+            .1;
         assert_eq!(s.bulb, Some(false));
         let mut view = BrowserView::new();
         let rows = view.rows(&t2).len();
