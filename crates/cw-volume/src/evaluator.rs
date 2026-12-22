@@ -54,12 +54,7 @@ fn evaluate_input(
     position: Vector3D,
     env: &ReferenceEnv<'_>,
 ) -> Result<FieldValue, VolumeError> {
-    let pin = PinRef {
-        graph: node.graph_type(),
-        node: node.id(),
-        is_input: true,
-        index,
-    };
+    let pin = graph.pin_handle(node.id(), true, index);
     if let Some(connector) = graph.pin_connectors(pin).first() {
         return evaluate_pin(graph, connector.source, position, env);
     }
@@ -852,12 +847,7 @@ mod tests {
     fn output_index_beyond_the_pin_count_fails() {
         let mut g = graph();
         let sphere = add(&mut g, "s", "SphereSDF");
-        let pin = PinRef {
-            graph: GraphTypes::Primary,
-            node: sphere,
-            is_input: false,
-            index: 1,
-        };
+        let pin = g.pin_handle(sphere, false, 1);
         assert!(eval_at(&g, pin, Vector3D::ZERO).is_err());
     }
 
