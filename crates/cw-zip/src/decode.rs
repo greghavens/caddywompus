@@ -46,6 +46,8 @@ pub(crate) struct Source<R> {
     codec: Codec,
     /// Compressed bytes not yet read from `raw`.
     unread: u64,
+    /// Uncompressed size recorded for the member.
+    size: u64,
     /// Uncompressed bytes the member still owes.
     owed: u64,
     piece: Vec<u8>,
@@ -89,6 +91,7 @@ impl<R: Read> Source<R> {
             raw,
             codec,
             unread: if mismatch { 0 } else { compressed_size },
+            size,
             owed: size,
             piece: Vec::new(),
             pos: 0,
@@ -161,7 +164,12 @@ impl<R: Read> Source<R> {
                 self.out[..produced].copy_from_slice(&z.output()[..produced]);
                 self.ended = z.finished();
                 if produced == 0 && !self.ended {
-                    return Err(ZipError::Corrupt("zstd call produced nothing").into());
+                    let what = if pos == input.len() && self.unread == 0 {
+                        "zstd stream ends early"
+                    } else {
+                        "zstd call produced nothing"
+                    };
+                    return Err(ZipError::Corrupt(what).into());
                 }
                 (pos as u64, produced as u64)
             }
@@ -170,7 +178,11 @@ impl<R: Read> Source<R> {
         self.out_end = produced as usize;
         if produced > self.owed {
             // Only zstd gets more room than it owes; the member is rejected either way.
-            return Err(ZipError::Corrupt("data longer than its recorded size").into());
+            return Err(ZipError::SizeMismatch {
+                expected: self.size,
+                actual: self.size - self.owed + produced,
+            }
+            .into());
         }
         self.owed -= produced;
         if !self.ended && consumed == 0 && produced == 0 {
