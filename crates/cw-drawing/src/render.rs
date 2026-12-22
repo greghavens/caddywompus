@@ -587,6 +587,9 @@ impl Drawing {
         pic: &mut SheetPicture,
     ) -> DrawingResult<()> {
         let s = self.sheet(sheet)?;
+        if !s.bordered {
+            return Ok(());
+        }
         let b = &self.settings.border;
         let border = Stroke {
             width: b.line_width(),
