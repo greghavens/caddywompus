@@ -661,3 +661,63 @@ fn bezier_extraction_of_f64_max_control_points_stays_finite() {
     let (l, r) = (segs[0][2][0], segs[1][0][0]);
     assert!((l - r).abs() <= m * 1e-9, "shared knot: {l} vs {r}");
 }
+
+/// Largest point distance between two curves over `n` samples of `a`'s range.
+fn max_gap<P: cw_nurbs::ControlPoint>(
+    a: &cw_nurbs::NurbsCurve<P>,
+    b: &cw_nurbs::NurbsCurve<P>,
+    n: usize,
+) -> f64 {
+    let r = a.parameter_range();
+    (0..=n)
+        .map(|i| {
+            let t = r.start + (r.end - r.start) * i as f64 / n as f64;
+            let (p, q) = (a.eval_at(t, 0)[0], b.eval_at(t, 0)[0]);
+            (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt()
+        })
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn kernel_operations_keep_the_geometry() {
+    let p: [Point2; 5] = std::array::from_fn(|i| p2(i as f64, (i * i) as f64));
+    let periodic =
+        NurbsCurve2::create_non_rational(&p, 2, &[0.0, 1.0, 2.0, 3.0, 4.0], true).unwrap();
+    let w = FRAC_1_SQRT_2;
+    let arc = NurbsCurve2::create_rational(
+        &[p2(1.0, 0.0), p2(1.0, 1.0), p2(0.0, 1.0)],
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[1.0, w, 1.0],
+        false,
+    )
+    .unwrap();
+    for c in [periodic, arc] {
+        let clamped = c.to_clamped();
+        assert!(!clamped.is_periodic());
+        assert_eq!(clamped.parameter_range(), c.parameter_range());
+        assert!(max_gap(&c, &clamped, 40) < 1e-12);
+
+        let r = c.parameter_range();
+        let mid = r.start + 0.375 * (r.end - r.start);
+        let mut inserted = c.clone();
+        assert_eq!(inserted.insert_knot(mid, 2).unwrap(), 2);
+        assert_eq!(inserted.degree(), 2);
+        assert!(max_gap(&c, &inserted, 40) < 1e-12);
+        assert!(inserted.clone().insert_knot(r.end + 1.0, 1).is_err());
+        assert!(inserted.clone().insert_knot(f64::NAN, 1).is_err());
+
+        let mut elevated = c.clone();
+        elevated.elevate_degree(2);
+        assert_eq!(elevated.degree(), 4);
+        assert_eq!(elevated.is_rational(), c.is_rational());
+        assert!(max_gap(&c, &elevated, 40) < 1e-12);
+
+        let (before, after) = c.split_at(mid).unwrap();
+        assert_eq!(before.parameter_range().end, mid);
+        assert_eq!(after.parameter_range().start, mid);
+        assert!(max_gap(&before, &c, 20) < 1e-12);
+        assert!(max_gap(&after, &c, 20) < 1e-12);
+        assert!(c.split_at(r.start).is_err() && c.split_at(r.end).is_err());
+    }
+}
