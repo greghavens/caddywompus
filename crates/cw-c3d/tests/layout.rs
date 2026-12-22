@@ -51,7 +51,7 @@ fn commit(sections: Vec<(&str, Vec<ChunkRef>)>, blob_refs: Vec<&str>, flags: u32
 /// A file image: header, then `parts` appended at [`ARENA_START`], with the offsets given.
 fn image(parts: &[&[u8]]) -> Vec<u8> {
     let mut data = vec![0u8; HEADER_SIZE];
-    layout::encode_header(&header(), &mut data);
+    layout::encode_header(&header(), data.first_chunk_mut().unwrap());
     for p in parts {
         data.extend_from_slice(p);
     }
@@ -67,7 +67,7 @@ fn header_round_trip() {
         commit_count: 7,
         ..header()
     };
-    layout::encode_header(&h, &mut data);
+    layout::encode_header(&h, data.first_chunk_mut().unwrap());
     assert_eq!(layout::parse_header(&data).unwrap(), h);
     // Reserved region is zero.
     assert!(data[37..].iter().all(|&b| b == 0));
@@ -326,7 +326,7 @@ fn commit_counts_bounded_twice() {
 #[test]
 fn chain_depth_capped() {
     let mut data = vec![0u8; HEADER_SIZE];
-    layout::encode_header(&header(), &mut data);
+    layout::encode_header(&header(), data.first_chunk_mut().unwrap());
     // Minimal records: magic, parent, seq, wall, empty tool and message, no flags, no
     // sections, no blob references, then the hash (81 bytes each).
     let mut offsets: Vec<u64> = Vec::with_capacity(MAX_COMMIT_DEPTH + 1);
