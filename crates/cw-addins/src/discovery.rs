@@ -204,8 +204,8 @@ pub fn read_bundle(bundle: &Path) -> Option<BundleInfo> {
                         .map(|attribute| attribute.value.clone())
                 };
                 if path.is_empty() {
-                    product_ok = attribute("Product")
-                        .is_some_and(|product| is_product_accepted(&product));
+                    product_ok =
+                        attribute("Product").is_some_and(|product| is_product_accepted(&product));
                     info.upgrade_code = attribute("UpgradeCode").unwrap_or_default();
                     info.product_code = attribute("ProductCode").unwrap_or_default();
                     info.help_file = attribute("HelpFile")
