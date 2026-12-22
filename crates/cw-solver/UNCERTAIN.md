@@ -1,6 +1,6 @@
 # UNCERTAIN — cw-solver
 
-Registry of Fusion solver conventions this crate models but cannot yet confirm from
+Register of Fusion solver conventions this crate models but cannot yet confirm from
 observable behaviour. Each entry lists the unknown, the modelled choice, and the ignored
 pin test(s) that encode the expected observable behaviour. Pins live in
 `tests/uncertain_pins.rs` and `tests/uncertain_gaps.rs`. Run the pins with:
