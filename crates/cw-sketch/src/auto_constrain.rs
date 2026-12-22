@@ -275,7 +275,7 @@ impl<'a> AutoConstrainInput<'a> {
         Ok(())
     }
 
-    /// The `useExperimentalAPIs` option state (§17.2): default off. Fusion's setters
+    /// The `useExperimentalAPIs` option state (§17.2): default off. The original's setters
     /// read the auto-constrain option group at call time; the crate carries it on the
     /// input (see the struct docs).
     #[must_use]
@@ -698,7 +698,7 @@ mod tests {
 
     /// The validator's datum re-check: a datum whose point no longer resolves to a
     /// SketchPoint of the parent sketch fails the validator, and the live geometry is what
-    /// the input reports. Fusion's input is constructed before the deletion and re-checked
+    /// the input reports. The original's input is constructed before the deletion and re-checked
     /// at validation; the crate's borrowing input cannot be mutated across the deletion,
     /// so the stale value is injected through the field (module-internal) to reproduce
     /// that state.
