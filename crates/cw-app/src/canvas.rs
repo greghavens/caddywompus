@@ -367,10 +367,11 @@ pub fn context_groups(has_selection: bool) -> Vec<Vec<&'static str>> {
             if groups.last().is_some_and(|g| !g.is_empty()) {
                 groups.push(Vec::new());
             }
-        } else if applies(line) && seen.insert(line) {
-            if let Some(g) = groups.last_mut() {
-                g.push(line);
-            }
+        } else if applies(line)
+            && seen.insert(line)
+            && let Some(g) = groups.last_mut()
+        {
+            g.push(line);
         }
     }
     groups.retain(|g| !g.is_empty());
