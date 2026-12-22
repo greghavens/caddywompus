@@ -412,12 +412,9 @@ and each has a test in `tests/uncertain.rs` marked
 29. **Result codes.** Success is 0, then the error kinds in the order `ErrorKind` declares
     them, from 1. `policy::result_code`; test `result_code_values`.
     RESOLVED: the Fusion parse-result setter table declares
-    the kinds in the same order `ErrorKind::ALL` lists them (the slot-by-slot mapping is
-    recorded at registry r2 F3 classifications); cw's codes 1–9 sit one above
-    Fusion's slots, cw's IncompleteExpression takes the slot Fusion uses for
-    FailedToParse-with-operator-flag, cw's ConfiguredVariableUsed matches Fusion's
-    ConfiguredVariableUsed slot, and cw's NonFiniteResult has no Fusion counterpart. The
-    test is active.
+    the kinds in the same order `ErrorKind::ALL` lists them; cw's codes track Fusion's
+    slots with per-kind offsets (the slot-by-slot mapping is recorded in the private
+    registry). The test is active.
 30. **Canonical text layout** (the units-manager standardization entry): one space around binary operators,
     `; ` between arguments, numbers with 7 decimals and trailing zeros hidden, canonical unit
     abbreviations, the implicit unit attached to the first factor of a product that is a bare

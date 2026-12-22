@@ -49,7 +49,7 @@ fn bench_evaluate(c: &mut Criterion) {
         b.iter(|| black_box(&complex).evaluate_tree(values.as_slice()))
     });
     let ctx = UnitContext::for_system(UnitSystem::MillimeterGram);
-    c.bench_function("evaluateExpression end to end", |b| {
+    c.bench_function("evaluate expression end to end", |b| {
         b.iter(|| evaluate_expression(black_box("1cm + 1in"), "mm", &ctx, &NoVariables))
     });
 }

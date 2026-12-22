@@ -45,13 +45,15 @@ fn comma_is_rejected() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native % is always the modulo token (the tokenizer dispatch order and the token string table's missing percent entry are recorded at registry r2 item 4)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native % is always the modulo token (the tokenizer dispatch order and the token string table's missing percent entry are recorded in the private registry)"]
 fn percent_sign_versus_modulo() {
     // "50%" with units "%" is 50 percent; "7 % 3" is 1; "50% + 1" is 51 percent.
     // Native: `%` is unconditionally the modulo operator — `50%` tokenizes as the number,
-    // the modulo token and the end token (the token spelling is recorded at registry r2
-    // item 4): the multiply level returns the left value when the right-operand parse
-    // fails and the post-parse check reports FailedToParse with the operator flag; `50% + 1`
+    // the modulo token and the end token (the token spellings are recorded in the private
+    // registry): the multiply level returns the left value when the right-operand parse
+    // fails and the post-parse check reports the failed-parse classification with the
+    // leftover-operator flag (the parse classification and the flag are recorded in the
+    // private registry); `50% + 1`
     // leaves the check silent but the driver still discards the node (no value, no error);
     // `7 % 3` matches cw. The cw percent-unit reading diverges in the three `%`-unit
     // assertions (item 4).
