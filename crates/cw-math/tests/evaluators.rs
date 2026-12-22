@@ -9,7 +9,7 @@ use common::{Circle2, Cylinder, Helix3, Line3, PlaneXY, Segment3, Sphere};
 use cw_math::eval::{
     CurveDerivatives, CurveEvaluator, CurveEvaluator2, CurveEvaluator3, CurveOnSurface, EvalError,
     IsoCurve, IsoDirection, Singularities, SurfaceDerivatives, SurfaceEvaluator,
-    fusion_parametric_range, iso_direction_from_flag, principal_curvatures, surface_normal,
+    iso_direction_from_flag, parametric_range_box, principal_curvatures, surface_normal,
 };
 use cw_math::{Interval, Point2, Point3, Vector2, Vector3};
 
@@ -365,13 +365,13 @@ fn singularities_have_no_fixed_limit() {
 
 #[test]
 fn parametric_range_half_bounded() {
-    let r = fusion_parametric_range(
+    let r = parametric_range_box(
         Interval::new(f64::NEG_INFINITY, 2.0),
         Interval::new(3.0, f64::INFINITY),
     );
     assert_eq!((r.min.x, r.max.x), (-f64::MAX, 2.0));
     assert_eq!((r.min.y, r.max.y), (3.0, f64::MAX));
-    let both = fusion_parametric_range(Interval::new(-1.0, 4.0), Interval::UNBOUNDED);
+    let both = parametric_range_box(Interval::new(-1.0, 4.0), Interval::UNBOUNDED);
     assert_eq!((both.min.x, both.max.x), (-1.0, 4.0));
     assert_eq!((both.min.y, both.max.y), (0.0, 0.0));
 }
