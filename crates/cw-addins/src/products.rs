@@ -214,7 +214,10 @@ pub const fn construction_class(kind: ConstructionKind) -> (&'static str, &'stat
             "cw::fusion::ConstructionAxis",
             &["name", "isLightBulbOn", "isExtended"],
         ),
-        ConstructionKind::Point => ("cw::fusion::ConstructionPoint", &["name", "isLightBulbOn"]),
+        ConstructionKind::Point => (
+            "cw::fusion::ConstructionPoint",
+            &["name", "isLightBulbOn"],
+        ),
     }
 }
 
@@ -248,7 +251,11 @@ pub fn api_registry() -> BindingResult<TypeRegistry> {
         registry.register(definition_base(kind), BASE_CLASS, &[])?;
     }
     for class in DEFINITION_CLASSES {
-        registry.register(class.class_type(), definition_base(definition_kind(class)), &[])?;
+        registry.register(
+            class.class_type(),
+            definition_base(definition_kind(class)),
+            &[],
+        )?;
     }
     Ok(registry)
 }
@@ -271,9 +278,10 @@ mod tests {
     #[test]
     fn registry_wraps_features_and_host_classes() {
         let registry = api_registry().unwrap();
+        let construction = 2 * CONSTRUCTION_KINDS.len() + DEFINITION_CLASSES.len();
         assert_eq!(
             registry.len(),
-            1 + CORE_CLASSES.len() + 1 + FeatureClass::COUNT
+            1 + CORE_CLASSES.len() + 1 + FeatureClass::COUNT + construction
         );
         let extrude = registry
             .wrap(
@@ -297,7 +305,78 @@ mod tests {
         assert!(registry.set_attribute(&script, "name").is_err());
         assert_eq!(
             registry.classes_in("fusion").count(),
-            1 + FeatureClass::COUNT
+            1 + FeatureClass::COUNT + construction
+        );
+    }
+
+    #[test]
+    fn construction_definitions_wrap_and_cast_through_their_kind_base() {
+        let mut seen = std::collections::BTreeSet::new();
+        for class in DEFINITION_CLASSES {
+            assert!(seen.insert(class.class_type()), "{class:?} listed twice");
+        }
+        let registry = api_registry().unwrap();
+        let offset = registry
+            .wrap(
+                Some(&Handle::new(3, DefinitionClass::PlaneOffset.class_type())),
+                BASE_CLASS,
+            )
+            .unwrap();
+        assert_eq!(
+            offset.class_type,
+            "cw::fusion::ConstructionPlaneOffsetDefinition"
+        );
+        let plane_base = definition_base(ConstructionKind::Plane);
+        assert!(registry.cast(plane_base, Some(&offset)).is_some());
+        assert!(
+            registry
+                .cast(definition_base(ConstructionKind::Axis), Some(&offset))
+                .is_none()
+        );
+        assert!(registry.is_subclass(
+            DefinitionClass::PointCenter.class_type(),
+            definition_base(ConstructionKind::Point)
+        ));
+        assert!(registry.is_subclass(
+            DefinitionClass::AxisEdge.class_type(),
+            definition_base(ConstructionKind::Axis)
+        ));
+    }
+
+    #[test]
+    fn construction_entities_expose_their_settable_properties() {
+        let registry = api_registry().unwrap();
+        let wrap = |kind| {
+            registry
+                .wrap(
+                    Some(&Handle::new(4, construction_class(kind).0)),
+                    BASE_CLASS,
+                )
+                .unwrap()
+        };
+        let plane = wrap(ConstructionKind::Plane);
+        for property in [
+            "name",
+            "isLightBulbOn",
+            "transform",
+            "displayBounds",
+            "isExtended",
+        ] {
+            assert!(
+                registry.set_attribute(&plane, property).is_ok(),
+                "{property}"
+            );
+        }
+        let axis = wrap(ConstructionKind::Axis);
+        assert!(registry.set_attribute(&axis, "isExtended").is_ok());
+        assert!(registry.set_attribute(&axis, "transform").is_err());
+        let point = wrap(ConstructionKind::Point);
+        assert!(registry.set_attribute(&point, "isLightBulbOn").is_ok());
+        assert!(registry.set_attribute(&point, "isExtended").is_err());
+        assert!(
+            registry
+                .cast(definition_base(ConstructionKind::Point), Some(&point))
+                .is_none()
         );
     }
 }
