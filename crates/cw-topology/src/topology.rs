@@ -15,8 +15,8 @@ use cw_geom::Curve3D;
 use cw_math::{Interval, Point3};
 
 use crate::entities::{
-    Body, CoEdge, CoEdgeOwner, Edge, Face, FaceSides, Loop, Lump, Shell, TopologyParts, Vertex, Wire,
-    WireOwner,
+    Body, CoEdge, CoEdgeOwner, Edge, Face, FaceSides, Loop, Lump, Shell, TopologyParts, Vertex,
+    Wire, WireOwner,
 };
 use crate::error::{EntityKind, TopologyError};
 use crate::ids::{BodyId, CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, VertexId, WireId};
@@ -672,9 +672,10 @@ impl Topology {
         {
             return Ok(false);
         }
-        Ok(!faces
-            .iter()
-            .all(|&f| self.face(f).is_some_and(|face| face.sides.is_double_sided())))
+        Ok(!faces.iter().all(|&f| {
+            self.face(f)
+                .is_some_and(|face| face.sides.is_double_sided())
+        }))
     }
 
     /// True when the lump is closed (`BRepLump.isClosed`): when its body is a
