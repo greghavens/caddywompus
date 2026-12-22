@@ -8,6 +8,7 @@
 //! Units: model geometry is in centimetres and angles in radians. Sheet-space values at the
 //! API boundary follow the drawing's document dimension unit; sheet geometry is held in
 //! millimetres internally (paper space).
+pub mod auto_dimension;
 pub mod center_mark;
 pub mod content;
 pub mod datafile;
