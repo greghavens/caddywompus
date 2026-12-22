@@ -273,6 +273,8 @@ pub struct Shell {
     pub(crate) transition: Option<(Camera, Camera, Option<f64>)>,
     /// The marking menu shows the sketch ring.
     pub(crate) marking_sketch: bool,
+    /// Whether the cursor was over geometry when the marking menu opened.
+    pub(crate) marking_over_geometry: bool,
     /// The Preferences dialog while open.
     pub(crate) prefs: Option<crate::prefs_dialog::PrefsDialog>,
     /// The window context while a frame is drawn.
@@ -354,6 +356,7 @@ impl Shell {
             canvas: CanvasSettings::default(),
             transition: None,
             marking_sketch: false,
+            marking_over_geometry: false,
             ctx: None,
             prefs: None,
             recovery: None,

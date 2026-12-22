@@ -1411,7 +1411,11 @@ impl Shell {
                 ));
             }
             r.context_menu(|ui| {
-                let menu = crate::canvas::timeline_menu(item.is_suppressed, item.is_group);
+                let mut ctx = crate::canvas::MenuContext::new(crate::canvas::MenuSource::Timeline);
+                ctx.picks.push(vec!["Features".to_owned()]);
+                ctx.suppressed = item.is_suppressed;
+                ctx.group = item.is_group;
+                let menu = crate::canvas::context_groups(&ctx);
                 for (gi, group) in menu.into_iter().enumerate() {
                     if gi > 0 {
                         ui.separator();

@@ -315,30 +315,160 @@ pub const SKETCH_RING: [&str; 8] = [
 /// The Design workspace canvas context list in order: command ids, `-` between groups.
 const CONTEXT_LIST: &str = include_str!("../data/context-list.txt");
 
-/// The context-list commands that apply with nothing selected.
-const IDLE_CONTEXT_IDS: [&str; 10] = [
-    "PanCommand",
-    "ZoomCommand",
-    "ConstrainedOrbitCommand",
-    "SetOrbitCenterCommand",
-    "ResetOrbitCenterCommand",
-    "PasteCommand",
-    "ShowAllComponentsCmd",
-    "ShowAllBodiesCmd",
-    "UnisolateAllCmd",
-    "FusionChangeActiveUnitsCommand",
-];
+/// Where a right-click menu was opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuSource {
+    /// The canvas (the marking menu's context list).
+    Canvas,
+    /// A browser node.
+    Browser,
+    /// A timeline item.
+    Timeline,
+}
 
-/// The context-list commands added while something is selected.
-const SELECTION_CONTEXT_IDS: [&str; 2] = ["FusionDeleteCommand", "VisibilityToggleCmd"];
+/// What a right-click menu is opened on: each context-list command decides from this
+/// whether it is offered, as the product's commands do when the menu opens.
+#[derive(Clone, Debug)]
+pub struct MenuContext {
+    /// Where the menu was opened.
+    pub source: MenuSource,
+    /// The categories of each selected entity (filter names, most specific first).
+    pub picks: Vec<Vec<String>>,
+    /// Whether the cursor was over geometry when the canvas menu opened.
+    pub over_geometry: bool,
+    /// Whether the design is in direct modeling (no history).
+    pub direct_modeling: bool,
+    /// Whether the design is a part design.
+    pub part_design: bool,
+    /// Whether an occurrence among the picks is the active edit target.
+    pub active_picked: bool,
+    /// Whether the picked timeline item is suppressed.
+    pub suppressed: bool,
+    /// Whether the picked timeline item is a group.
+    pub group: bool,
+    /// Whether the menu is for the units setting.
+    pub units: bool,
+    /// Whether the menu is for the design type setting.
+    pub design_type: bool,
+    /// Whether the menu is for the named views folder.
+    pub named_views: bool,
+}
 
-/// The canvas context list's groups: the applicable commands in the list's order, split
-/// where the list has separators, empty groups dropped.
+impl MenuContext {
+    /// A context opened at `source` on nothing in particular.
+    #[must_use]
+    pub const fn new(source: MenuSource) -> Self {
+        Self {
+            source,
+            picks: Vec::new(),
+            over_geometry: false,
+            direct_modeling: false,
+            part_design: false,
+            active_picked: false,
+            suppressed: false,
+            group: false,
+            units: false,
+            design_type: false,
+            named_views: false,
+        }
+    }
+
+    fn any(&self, category: &str) -> bool {
+        self.picks.iter().any(|p| p.iter().any(|c| c == category))
+    }
+
+    fn any_planar_solid_face(&self) -> bool {
+        self.picks.iter().any(|p| {
+            p.iter().any(|c| c == "Faces") && p.iter().any(|c| c == "SolidFaces")
+        })
+    }
+
+    /// Whether the context-list command `id` is offered: each rule is the one the
+    /// product's command applies when a menu opens.
+    #[must_use]
+    pub fn applies(&self, id: &str) -> bool {
+        let picked = !self.picks.is_empty();
+        let canvas = self.source == MenuSource::Canvas;
+        let deletable = picked && !self.units && !self.design_type;
+        match id {
+            "PanCommand" | "ZoomCommand" => canvas && !picked,
+            "ConstrainedOrbitCommand" | "SetOrbitCenterCommand" | "ResetOrbitCenterCommand" => {
+                canvas && !self.over_geometry
+            }
+            "Extrude" => self.any("PlanarFaces") || self.any("Profiles"),
+            "SketchCreate" => self.any("ConstructionPlanes") || self.any("PlanarFaces"),
+            "FusionChamferCommand" => self.any("Edges"),
+            "FusionShellBodyCommand" => self.any_planar_solid_face() || self.any("SolidFaces"),
+            "FusionActivateLocalCompCmd" => self.any("Occurrences") && !self.active_picked,
+            "NewAssemblyFromPartCommand" => self.part_design,
+            "CreateSelectionGroupCmd" | "FusionPropertiesCommand" => deletable,
+            "FusionDeleteCommand" => deletable,
+            "SoftDeleteCommand" => deletable && !self.direct_modeling,
+            "IsolateCmd" => self.any("Bodies") || self.any("Occurrences"),
+            "AppearanceCommand" => {
+                self.any("Occurrences") || self.any("Bodies") || self.any("Faces")
+            }
+            "SketchActivate" => self.any("Sketches") && !self.direct_modeling,
+            "FusionRollCommand" => self.any("Features"),
+            "FusionSuppressCommand" => self.any("Features") && !self.suppressed,
+            "FusionUnsuppressCommand" => self.any("Features") && self.suppressed,
+            "FusionCreateGroupFeatureCommand" => self.any("Features") && !self.group,
+            "FusionExpandGroupFeatureCommand" => self.any("Features") && self.group,
+            "FusionEditFeatureCommand" | "FusionRenameTimelineEntryCommand" => {
+                self.source == MenuSource::Timeline
+            }
+            "FusionChangeDesignDocTypeCmd" => self.design_type,
+            "FusionChangeActiveUnitsCommand" => self.units,
+            "AddNamedViewCommand" => self.named_views,
+            "VisibilityToggleCmd" | "SelectabilityToggleCmd" | "CopyCommand" | "CutCommand"
+            | "FindInWindow" => deletable && !self.any("Features"),
+            "ShowAllComponentsCmd" | "ShowAllBodiesCmd" => self.any("Occurrences"),
+            "LookAtCommand" => self.any("Sketches") || self.any("ConstructionPlanes"),
+            "FindInBrowser" => picked && self.source != MenuSource::Browser,
+            "FusionFindInTimeline" => {
+                (self.any("Sketches") || self.any("Features")) && self.source != MenuSource::Timeline
+            }
+            "RenameBrowserCmd" => self.source == MenuSource::Browser && deletable,
+            _ => false,
+        }
+    }
+}
+
+/// The canvas context list's groups for `ctx`.
 #[must_use]
-pub fn context_groups(has_selection: bool) -> Vec<Vec<&'static str>> {
-    context_menu(&|id: &str| {
-        IDLE_CONTEXT_IDS.contains(&id) || (has_selection && SELECTION_CONTEXT_IDS.contains(&id))
-    })
+pub fn context_groups(ctx: &MenuContext) -> Vec<Vec<&'static str>> {
+    context_menu(&|id: &str| ctx.applies(id))
+}
+
+/// A menu context at `source` for `design` with nothing picked yet.
+#[must_use]
+pub fn design_context(design: &cw_design::Design, source: MenuSource) -> MenuContext {
+    let mut ctx = MenuContext::new(source);
+    ctx.direct_modeling = design.design_type() == cw_design::DesignType::Direct;
+    ctx.part_design = design.design_intent() == cw_design::DesignIntent::Part;
+    ctx
+}
+
+/// The menu context of a browser node: `base` with the node's entity picked, or the
+/// setting or folder it stands for.
+#[must_use]
+pub fn browser_context(
+    base: &MenuContext,
+    kind: &NodeKind,
+    entity: Option<&crate::selection::EntityRef>,
+) -> MenuContext {
+    let mut ctx = base.clone();
+    match kind {
+        NodeKind::Units => ctx.units = true,
+        NodeKind::DesignType => ctx.design_type = true,
+        NodeKind::NamedViews => ctx.named_views = true,
+        NodeKind::Document(_) => ctx.picks.push(vec!["Occurrences".to_owned()]),
+        _ => {}
+    }
+    if let Some(e) = entity {
+        ctx.picks.push(e.categories().to_vec());
+    }
+    ctx
 }
 
 /// A right-click menu from the context list: the commands `applies` accepts, in the list's
@@ -646,6 +776,20 @@ impl Shell {
         }
     }
 
+    /// The menu context at `source` for the active design and its selection.
+    pub(crate) fn menu_context(&self, source: MenuSource) -> MenuContext {
+        let Some(d) = self.app.documents.active() else {
+            return MenuContext::new(source);
+        };
+        let mut ctx = design_context(d.design(), source);
+        ctx.picks = d
+            .selection
+            .iter()
+            .map(|s| s.entity.categories().to_vec())
+            .collect();
+        ctx
+    }
+
     fn look_at_selection(&mut self) {
         let Some(d) = self.app.documents.active() else {
             return;
@@ -766,8 +910,16 @@ impl Shell {
         };
         let hidden = self.canvas.hidden_objects.clone();
         if response.secondary_clicked() {
-            self.chrome.marking = response.interact_pointer_pos();
+            let at = response.interact_pointer_pos();
+            self.chrome.marking = at;
             self.marking_sketch = false;
+            self.marking_over_geometry = at
+                .zip(self.app.documents.active())
+                .is_some_and(|(p, d)| {
+                    let prims = viewport::construction_scene(d.design());
+                    let local = [f64::from(p.x - origin.x), f64::from(p.y - origin.y)];
+                    viewport::pick(&prims, &d.camera, rect, local).is_some()
+                });
         }
         // Set Orbit Center: the next click picks the centre.
         let picking_center = self.picking_orbit_center;
@@ -1247,6 +1399,7 @@ impl Shell {
             .map(|s| s.entity.id().to_owned())
             .collect();
         let prims = viewport::construction_scene(doc.design());
+        let base_ctx = design_context(doc.design(), MenuSource::Browser);
         let mut toggle: Option<String> = None;
         let mut bulb: Option<(NodeKind, bool)> = None;
         let mut pick: Option<Selection> = None;
@@ -1391,9 +1544,9 @@ impl Shell {
             {
                 pick = Some(Selection::new(e, None));
             }
-            let kind = node.kind.clone();
+            let node_ctx = browser_context(&base_ctx, &node.kind, entity.as_ref());
             r.context_menu(|ui| {
-                for (gi, group) in browser_menu(&kind).into_iter().enumerate() {
+                for (gi, group) in context_groups(&node_ctx).into_iter().enumerate() {
                     if gi > 0 {
                         ui.separator();
                     }
@@ -1858,12 +2011,9 @@ impl Shell {
                 }
                 // The context list beside the ring.
                 let list_at = at + vec2(radius + 90.0, -radius / 2.0);
-                let has_selection = self
-                    .app
-                    .documents
-                    .active()
-                    .is_some_and(|d| d.selection.count() > 0);
-                let groups = context_groups(has_selection);
+                let mut ctx = self.menu_context(MenuSource::Canvas);
+                ctx.over_geometry = self.marking_over_geometry;
+                let groups = context_groups(&ctx);
                 let mut y = list_at.y;
                 let width = 200.0;
                 let rows: usize = groups.iter().map(Vec::len).sum();
@@ -1931,120 +2081,6 @@ impl Shell {
             self.marking_sketch = false;
         }
     }
-}
-
-/// The context-list commands that apply to each kind of browser node.
-fn browser_commands(kind: &NodeKind) -> &'static [&'static str] {
-    match kind {
-        NodeKind::Document(_) => &[
-            "FusionActivateLocalCompCmd",
-            "FusionCreateNewComponentCommand",
-            "CreateSelectionGroupCmd",
-            "PhysicalMaterialCommand",
-            "AppearanceCommand",
-            "FusionPropertiesCommand",
-            "VisibilityToggleCmd",
-            "ShowAllComponentsCmd",
-            "ShowAllBodiesCmd",
-            "OpacityControlCmd",
-            "FindInWindow",
-            "FusionChangeDesignDocTypeCmd",
-        ],
-        NodeKind::Occurrence(_) => &[
-            "FusionActivateLocalCompCmd",
-            "FusionMoveCommand",
-            "FusionCreateNewComponentCommand",
-            "CreateSelectionGroupCmd",
-            "PhysicalMaterialCommand",
-            "AppearanceCommand",
-            "FusionPropertiesCommand",
-            "CopyCommand",
-            "CutCommand",
-            "FusionDeleteCommand",
-            "SoftDeleteCommand",
-            "RenameBrowserCmd",
-            "VisibilityToggleCmd",
-            "ShowAllComponentsCmd",
-            "ShowAllBodiesCmd",
-            "SelectabilityToggleCmd",
-            "OpacityControlCmd",
-            "IsolateCmd",
-            "FindInWindow",
-        ],
-        NodeKind::Body(_) => &[
-            "FusionMoveCommand",
-            "FusionCreateNewCompCmdFromBody",
-            "CreateSelectionGroupCmd",
-            "PhysicalMaterialCommand",
-            "AppearanceCommand",
-            "FusionPropertiesCommand",
-            "CopyCommand",
-            "CutCommand",
-            "FusionDeleteCommand",
-            "SoftDeleteCommand",
-            "RenameBrowserCmd",
-            "VisibilityToggleCmd",
-            "SelectabilityToggleCmd",
-            "OpacityControlCmd",
-            "IsolateCmd",
-            "FindInWindow",
-            "FusionFindInTimeline",
-        ],
-        NodeKind::Sketch(_) => &[
-            "SketchActivate",
-            "SketchRedefineCommand",
-            "CreateSelectionGroupCmd",
-            "SketchExportToDXFCommand",
-            "FusionDeleteCommand",
-            "RenameBrowserCmd",
-            "LookAtCommand",
-            "ShowProfile",
-            "ShowDimension",
-            "VisibilityToggleCmd",
-            "FindInWindow",
-            "FusionFindInTimeline",
-        ],
-        NodeKind::Construction(_) => &[
-            "FusionEditFeatureCommand",
-            "CreateSelectionGroupCmd",
-            "FusionDeleteCommand",
-            "RenameBrowserCmd",
-            "LookAtCommand",
-            "VisibilityToggleCmd",
-            "FindInWindow",
-            "FusionFindInTimeline",
-        ],
-        NodeKind::Units => &["FusionChangeActiveUnitsCommand"],
-        _ => &[],
-    }
-}
-
-/// The right-click menu of a browser node: groups of command ids in the context list's
-/// order.
-#[must_use]
-pub fn browser_menu(kind: &NodeKind) -> Vec<Vec<&'static str>> {
-    let ids = browser_commands(kind);
-    context_menu(&|id: &str| ids.contains(&id))
-}
-
-/// The right-click menu of a timeline item: groups of command ids in the context list's
-/// order (Suppress or Unsuppress as the item is; the group commands for groups).
-#[must_use]
-pub fn timeline_menu(is_suppressed: bool, is_group: bool) -> Vec<Vec<&'static str>> {
-    context_menu(&|id: &str| match id {
-        "FusionEditFeatureCommand"
-        | "FusionRenameTimelineEntryCommand"
-        | "FusionRollCommand"
-        | "CreateSelectionGroupCmd"
-        | "FusionDeleteCommand"
-        | "FindInBrowser"
-        | "FindInWindow" => true,
-        "FusionSuppressCommand" => !is_suppressed,
-        "FusionUnsuppressCommand" => is_suppressed,
-        "FusionCreateGroupFeatureCommand" => !is_group,
-        "FusionExpandGroupFeatureCommand" => is_group,
-        _ => false,
-    })
 }
 
 fn inside(poly: &[Pos2], p: Pos2) -> bool {
@@ -2115,10 +2151,13 @@ mod tests {
 
     #[test]
     fn browser_menus_by_node() {
+        let base = MenuContext::new(MenuSource::Browser);
+        let units = browser_context(&base, &NodeKind::Units, None);
         assert_eq!(
-            browser_menu(&NodeKind::Units),
+            context_groups(&units),
             vec![vec!["FusionChangeActiveUnitsCommand"]]
         );
-        assert!(browser_menu(&NodeKind::NamedViews).is_empty());
+        let views = browser_context(&base, &NodeKind::NamedViews, None);
+        assert_eq!(context_groups(&views), vec![vec!["AddNamedViewCommand"]]);
     }
 }
