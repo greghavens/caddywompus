@@ -12,45 +12,35 @@
 //! - Both implement the evaluator traits of `cw-math`
 //!   ([`CurveEvaluator`](cw_math::eval::CurveEvaluator),
 //!   [`SurfaceEvaluator`](cw_math::eval::SurfaceEvaluator)): points and derivatives up to the
-//!   third order (all mixed partials for surfaces), rational quotient rule, periodic
-//!   wrapping, closest-point projection, and batch evaluation with span
-//!   caching that never allocates.
-//! - Editing beyond Fusion's API: knot insertion, refinement and removal, degree elevation,
-//!   splitting, clamping, iso curves, transposition and transformation.
-//! - [`convert`]: exact NURBS forms of lines, polylines, circular and elliptical arcs.
-//! - [`basis`]: B-spline basis functions and their derivatives (allocation-free, stack
-//!   buffers), knot spans and knot-vector validation.
-//! - [`policy`]: every behaviour choice not yet confirmed against Fusion, one named item each
-//!   (listed in the crate's `UNCERTAIN.md`).
-//!
-//! Evaluation uses fixed-size stack buffers: small ones for degrees up to
-//! [`basis::SMALL_DEGREE_LIMIT`], larger ones up to [`policy::MAX_DEGREE`].
+//!   third order (all mixed partials for surfaces), closest-point parameters, arc length,
+//!   parameter at length and stroking, with Fusion's arithmetic.
+//! - Surface editing beyond Fusion's API: knot insertion, degree elevation, extraction,
+//!   reversal, iso curves and transposition.
+//! - [`convert`]: NURBS forms of lines, polylines, circular and elliptical arcs.
+//! - [`basis`]: B-spline basis functions and their derivatives and knot spans.
 //!
 //! Units are centimetres, as everywhere in caddywompus.
 
 #![warn(missing_docs)]
 
 pub mod basis;
-mod candidates;
 pub mod convert;
 pub mod curve;
 pub mod curve_eval;
+mod curve_length;
 pub mod error;
 pub mod eval;
 pub mod point;
-pub mod policy;
 pub mod properties;
 mod power;
 pub(crate) mod spline;
 pub mod surface;
 mod surface_eval;
-
-pub(crate) mod routing;
+mod surface_project;
 
 pub use curve::{NurbsCurve, NurbsCurve2, NurbsCurve3, NurbsCurveData};
 pub use error::NurbsError;
 pub use eval::MAX_DERIVATIVE_ORDER;
 pub use point::{ControlPoint, Homogeneous};
 pub use properties::NurbsSurfaceProperties;
-pub use routing::routed_batch_count;
-pub use surface::{Direction, NurbsSurface, NurbsSurfaceData};
+pub use surface::{Direction, NurbsSurface, NurbsSurfaceData, surface_point_index};
