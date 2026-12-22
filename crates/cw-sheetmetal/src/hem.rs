@@ -38,7 +38,7 @@ use crate::error::{SheetMetalError, failure};
 use crate::overrides::{
     BendRadiusOverride, BendReliefOverride, ThreeBendCornerOverride, TwoBendCornerOverride,
 };
-use crate::rules::SheetMetalRule;
+use crate::rules::{RuleBinding, SheetMetalRule};
 use crate::timeline::{CANNOT_BE_EDITED_MSG, Timeline, TimelineObject};
 use crate::value::{self, api};
 
@@ -580,7 +580,7 @@ struct HemRecord {
 struct HemShared {
     records: Vec<Rc<RefCell<HemRecord>>>,
     count: u32,
-    active_rule: Option<SheetMetalRule>,
+    active_rule: RuleBinding,
 }
 
 impl HemShared {
@@ -588,7 +588,8 @@ impl HemShared {
     /// rule's when none is set (§4.4).
     fn thickness(&self) -> Result<f64, SheetMetalError> {
         self.active_rule
-            .clone()
+            .rule()
+            .cloned()
             .unwrap_or_else(SheetMetalRule::fail_safe)
             .thickness()
             .value()
@@ -1323,8 +1324,11 @@ impl HemFeatures {
 
     /// Sets the rule the compute checks use (the component's active rule); `None` falls
     /// back to the fail-safe rule (§4.4).
+    ///
+    /// While set, the rule is used by the component: its `isUsed` reads true and its
+    /// `deleteMe` is refused (§4.2).
     pub fn set_active_rule(&mut self, rule: Option<SheetMetalRule>) {
-        self.shared.borrow_mut().active_rule = rule;
+        self.shared.borrow_mut().active_rule.set(rule);
     }
 
     fn handle(&self, record: &Rc<RefCell<HemRecord>>, timeline: TimelineObject) -> HemFeature {
