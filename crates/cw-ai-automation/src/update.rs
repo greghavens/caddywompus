@@ -135,16 +135,50 @@ fn deg_sin_cos(deg: f64) -> (f64, f64) {
     (rad.sin(), rad.cos())
 }
 
-/// The timeline protocol (§5.1): roll the marker to just before the feature, run the
-/// edit, then roll forward so downstream features recompute. The marker returns to its
-/// saved position (the roll-forward of a mid-timeline edit; fixture U-87).
-pub fn with_timeline_protocol(design: &mut Design, key: EntryKey, apply: impl FnOnce(&mut Design)) {
-    let saved = design.marker_position().ok();
-    let _ = design.roll_to(key, true);
-    apply(design);
-    if let Some(position) = saved {
-        let _ = design.set_marker_position(position as i64);
+/// Where the marker goes once a feature edit is done (§5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RollForward {
+    /// The marker moves to the end of the timeline (extrude, hole, fillet, chamfer and
+    /// shell edits).
+    ToEnd,
+    /// The marker is rolled to just after the edited feature (revolve, circular pattern
+    /// and rectangular pattern edits); later features stay rolled back.
+    AfterFeature,
+}
+
+/// How a feature type's edit moves the marker (§5.1): `None` for the edits that do not
+/// roll the timeline (construction plane, sketch entity).
+#[must_use]
+pub fn roll_forward_of(feature_type: &str) -> Option<RollForward> {
+    match feature_type {
+        "extrude" | "hole" | "fillet" | "chamfer" | "shell" => Some(RollForward::ToEnd),
+        "revolve" | "circularPattern" | "rectangularPattern" => Some(RollForward::AfterFeature),
+        _ => None,
     }
+}
+
+/// The timeline protocol (§5.1): roll the marker to just before the feature, run the
+/// edit, then move the marker as `forward` says. A roll that fails stops the edit
+/// before it runs.
+pub fn with_timeline_protocol<T>(
+    design: &mut Design,
+    key: EntryKey,
+    forward: RollForward,
+    apply: impl FnOnce(&mut Design) -> T,
+) -> Result<T, String> {
+    if design.roll_to(key, true) != Ok(true) {
+        return Err("could not roll the timeline to before the feature".to_owned());
+    }
+    let value = apply(design);
+    match forward {
+        RollForward::ToEnd => {
+            let _ = design.move_to_end();
+        }
+        RollForward::AfterFeature => {
+            let _ = design.roll_to(key, false);
+        }
+    }
+    Ok(value)
 }
 
 fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -183,6 +217,15 @@ pub fn run(
     tokens: &mut TokenCache,
     buffers: &TokenBufferStore,
 ) -> Value {
+    // §5.1: before anything else, `entityTokenBuffer` in the modifications becomes
+    // `entityTokens`; a buffer that cannot expand answers with its error object.
+    let mut args = args.clone();
+    if let Some(Value::Object(modifications)) = args.get_mut("modifications")
+        && let Err(error) = crate::tokens::expand_update_buffers(modifications, buffers)
+    {
+        return error;
+    }
+    let args = &args;
     let Some(feature_type) = arg_str(args, "featureType") else {
         return failure_object("missing required property featureType");
     };
@@ -199,9 +242,9 @@ pub fn run(
         | "circularPattern" | "rectangularPattern" | "sketchEntity" => {
             feature_edit(design, args, tokens, feature_type, &modifications)
         }
-        "visibility" => visibility(design, &modifications, tokens, buffers),
-        "userParameter" => parameter_update(design, &modifications, true),
-        "modelParameter" => parameter_update(design, &modifications, false),
+        "visibility" => visibility(design, args.get("modifications"), tokens),
+        "userParameter" => user_parameter_update(design, args.get("modifications")),
+        "modelParameter" => model_parameter_update(design, args.get("modifications")),
         "timeline" => timeline_update(design, &modifications, tokens),
         "undo" => undo(design),
         "redo" => redo(design),
@@ -249,139 +292,200 @@ fn feature_edit(
 
 // =================================================================== visibility (§5.7)
 
-fn visibility(
-    design: &mut Design,
-    modifications: &Map<String, Value>,
-    tokens: &TokenCache,
-    buffers: &TokenBufferStore,
-) -> Value {
-    // Only entityTokenBuffer is expanded in Update (§5.1).
-    let mut handles: Vec<u32> = Vec::new();
-    if let Some(items) = modifications.get("entityTokens").and_then(Value::as_array) {
-        handles.extend(items.iter().filter_map(Value::as_u64).map(|v| v as u32));
-    }
-    if let Some(Value::String(name)) = modifications.get("entityTokenBuffer")
-        && let Some(stored) = buffers.get(name)
-    {
-        handles.extend(stored.iter().copied());
-    }
-    if handles.is_empty() {
-        return failure_object("missing required property entityTokens");
-    }
-    // `isVisible` (operation sections) or `show` (batch examples); U-39 accepts both.
-    let on = modifications
-        .get("isVisible")
-        .or_else(|| modifications.get("show"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let mut entities = Vec::new();
+fn visibility(design: &mut Design, modifications: Option<&Value>, tokens: &mut TokenCache) -> Value {
+    let Some(modifications) = modifications.and_then(Value::as_object) else {
+        return failure_object("'modifications' must be an object");
+    };
+    let Some(on) = modifications.get("isVisible").and_then(Value::as_bool) else {
+        return failure_object("'isVisible' in modifications must be a boolean");
+    };
+    let ids = match crate::tokens::check_token_id_array(
+        modifications.get("entityTokens"),
+        "entityTokens",
+    ) {
+        Ok(ids) => ids,
+        Err(message) => return failure_object(message),
+    };
+    // Each token counts as succeeded once its entities are found; a light bulb that
+    // cannot be set does not change the count (§5.7).
+    let mut succeeded = 0;
     let mut errors = Vec::new();
-    for handle in handles {
-        let Some(api_token) = tokens.peek(handle) else {
-            errors.push(json!({"entityToken": handle, "error": "token does not resolve"}));
+    for id in &ids {
+        let Some(api_token) = tokens.decode(*id) else {
+            errors.push(format!(
+                "token ID {id}: the token does not decompress (it may have been evicted from the cache)"
+            ));
             continue;
         };
-        match design.find_entity_by_token(Some(api_token)) {
+        match design.find_entity_by_token(Some(&api_token)) {
             Ok(keys) if !keys.is_empty() => {
                 for key in keys {
-                    entities.push(Entity::TimelineObject(key));
+                    let _ = design.set_light_bulb_on(&[Entity::TimelineObject(key)], on);
                 }
+                succeeded += 1;
             }
-            _ => errors.push(json!({"entityToken": handle, "error": "entity not found"})),
+            _ => errors.push(format!("token ID {id}: no entities found")),
         }
     }
-    // Entities without a light bulb are reported as errors (§5.7).
-    entities.retain(|entity| match design.is_light_bulb_on(*entity) {
-        Ok(_) => true,
-        Err(_) => {
-            errors.push(json!({"error": "the entity has no light bulb"}));
-            false
+    let mut text = format!(
+        "Processed {} tokens: {succeeded} succeeded, {} failed",
+        ids.len(),
+        errors.len()
+    );
+    if succeeded > 0 {
+        text.push_str(if on {
+            " (set to visible)"
+        } else {
+            " (set to hidden)"
+        });
+    }
+    if !errors.is_empty() {
+        text.push_str("\n\nErrors:\n");
+        for error in &errors {
+            text.push_str("  - ");
+            text.push_str(error);
+            text.push('\n');
         }
-    });
-    let processed = entities.len();
-    match design.set_light_bulb_on(&entities, on) {
-        Ok(_) => json!({
-            "success": true,
-            "message": format!("Set visibility of {processed} entities."),
-            "processedCount": processed,
-            "errors": errors,
-        }),
-        Err(error) => failure_object(error.to_string()),
+    }
+    // The call fails only when every token failed.
+    if !errors.is_empty() && errors.len() == ids.len() {
+        failure_object(text)
+    } else {
+        crate::server::success(text)
     }
 }
 
 // =================================================================== parameters (§5.6)
 
-fn parameter_update(design: &mut Design, modifications: &Map<String, Value>, user: bool) -> Value {
+/// One entry of a user parameter update (§5.6). An empty string stands for a field
+/// that was not given.
+struct UserParameterEdit {
+    name: String,
+    expression: String,
+    unit: String,
+    comment: String,
+    favorite: Option<bool>,
+}
+
+/// An optional string field of a parameter entry: absent is empty, anything but a
+/// string is an error.
+fn optional_string(item: &Map<String, Value>, key: &str) -> Result<String, String> {
+    match item.get(key) {
+        None => Ok(String::new()),
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(_) => Err(format!("Parameter '{key}' must be a string")),
+    }
+}
+
+/// Reads the `parameters` array of a user parameter update (§5.6). The first entry
+/// that does not parse fails the whole call.
+fn parse_user_parameter_edits(
+    modifications: &Map<String, Value>,
+) -> Result<Vec<UserParameterEdit>, String> {
     let Some(items) = modifications.get("parameters").and_then(Value::as_array) else {
-        return failure_object("missing required property parameters");
+        return Err("'parameters' must be an array".to_owned());
+    };
+    if items.is_empty() {
+        return Err("'parameters' must not be an empty array".to_owned());
+    }
+    let mut edits = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let Some(item) = item.as_object() else {
+            return Err(format!("Parameter at index {index} must be an object"));
+        };
+        let name = match item.get("name") {
+            None => return Err("Missing required parameter 'name'".to_owned()),
+            Some(Value::String(name)) if name.is_empty() => {
+                return Err("Parameter 'name' must not be an empty string".to_owned());
+            }
+            Some(Value::String(name)) => name.clone(),
+            Some(_) => return Err("Parameter 'name' must be a string".to_owned()),
+        };
+        let expression = optional_string(item, "expression")?;
+        let unit = optional_string(item, "unit")?;
+        let comment = optional_string(item, "comment")?;
+        let favorite = match item.get("isFavorite") {
+            None => None,
+            Some(Value::Bool(flag)) => Some(*flag),
+            Some(_) => return Err("Parameter 'isFavorite' must be a boolean".to_owned()),
+        };
+        edits.push(UserParameterEdit {
+            name,
+            expression,
+            unit,
+            comment,
+            favorite,
+        });
+    }
+    Ok(edits)
+}
+
+/// Update `userParameter` (§5.6). A missing parameter is an error and is also listed
+/// as skipped; a unit that differs from the parameter's is a warning (units cannot be
+/// changed); an entry that gives no expression, comment or favorite flag changes
+/// nothing and is not reported. The call itself always succeeds.
+fn user_parameter_update(design: &mut Design, modifications: Option<&Value>) -> Value {
+    let Some(modifications) = modifications.and_then(Value::as_object) else {
+        return failure_object("'modifications' must be an object");
+    };
+    let edits = match parse_user_parameter_edits(modifications) {
+        Ok(edits) => edits,
+        Err(message) => return failure_object(message),
     };
     let mut updated = Vec::new();
     let mut skipped = Vec::new();
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
-    for item in items {
-        let Some(name) = item.get("name").and_then(Value::as_str) else {
-            errors.push(json!({"name": null, "error": "missing required property name"}));
+    for edit in &edits {
+        let name = &edit.name;
+        let Ok(Some(key)) = design.user_parameter_by_name(Some(name)) else {
+            let mut entry = Map::new();
+            entry.insert("name".to_owned(), json!(name));
+            entry.insert("reason".to_owned(), json!("doesNotExist"));
+            entry.insert("requestedExpression".to_owned(), json!(edit.expression));
+            skipped.push(Value::Object(entry));
+            errors.push(json!(format!("Parameter '{name}' does not exist")));
             continue;
         };
-        let found = if user {
-            design.user_parameter_by_name(Some(name))
-        } else {
-            design.model_parameter_by_name(Some(name))
-        };
-        let key = match found {
-            Ok(Some(key)) => key,
-            Ok(None) => {
-                skipped.push(json!(name));
-                continue;
+        if !edit.unit.is_empty() {
+            let current = design.parameter_unit(key).unwrap_or_default();
+            if current != edit.unit {
+                warnings.push(json!(format!(
+                    "Parameter '{name}': the unit cannot be changed (current '{current}', requested '{}'); the other fields were updated.",
+                    edit.unit
+                )));
             }
-            Err(error) => {
-                errors.push(json!({"name": name, "error": error.to_string()}));
-                continue;
-            }
-        };
-        // Units cannot be changed (§5.6): a unit field is ignored with a warning.
-        if item.get("unit").is_some() {
-            warnings.push(json!({"name": name, "warning": "units cannot be changed"}));
         }
-        let expression = item.get("expression").and_then(Value::as_str);
-        let comment = item.get("comment").and_then(Value::as_str);
-        let favorite = item.get("isFavorite").and_then(Value::as_bool);
-        if expression.is_none() && comment.is_none() && favorite.is_none() {
-            // A name-only entry (U-81): reported as skipped with a warning.
-            skipped.push(json!(name));
-            warnings.push(json!({"name": name, "warning": "the entry changes nothing"}));
-            continue;
+        let mut changed = false;
+        if !edit.expression.is_empty() {
+            let _ = design.set_parameter_expression(key, &edit.expression);
+            changed = true;
         }
-        let mut entry_errors = Vec::new();
-        if let Some(text) = expression
-            && let Err(error) = design.set_parameter_expression(key, text)
-        {
-            entry_errors.push(error.to_string());
+        if !edit.comment.is_empty() {
+            let _ = design.set_parameter_comment(key, &edit.comment);
+            changed = true;
         }
-        if let Some(text) = comment
-            && let Err(error) = design.set_parameter_comment(key, text)
-        {
-            entry_errors.push(error.to_string());
+        if let Some(flag) = edit.favorite {
+            let _ = design.set_parameter_favorite(key, flag);
+            changed = true;
         }
-        if let Some(flag) = favorite
-            && let Err(error) = design.set_parameter_favorite(key, flag)
-        {
-            entry_errors.push(error.to_string());
-        }
-        if entry_errors.is_empty() {
+        if changed {
             updated.push(json!(name));
-        } else {
-            errors.push(json!({"name": name, "error": entry_errors}));
         }
     }
-    let success_count = updated.len();
-    let error_count = errors.len();
+    let mut message = format!(
+        "Processed {} parameter(s): {} succeeded",
+        edits.len(),
+        updated.len()
+    );
+    if !errors.is_empty() {
+        message.push_str(&format!(", {} failed", errors.len()));
+    }
     json!({
-        "success": errors.is_empty(),
-        "successCount": success_count,
-        "errorCount": error_count,
+        "success": true,
+        "message": message,
+        "successCount": updated.len(),
+        "errorCount": errors.len(),
         "updatedParameters": updated,
         "skippedParameters": skipped,
         "warnings": warnings,
@@ -389,38 +493,136 @@ fn parameter_update(design: &mut Design, modifications: &Map<String, Value>, use
     })
 }
 
+/// Update `modelParameter` (§5.6). Each entry names a model parameter and may set its
+/// expression, comment, favorite flag and name (`newName`); fields of the wrong type
+/// are ignored. A missing name or parameter and a rejected expression are errors (the
+/// entry stops there); a rejected rename is a warning. Each changed parameter is listed
+/// with its expression, value and unit after the change.
+fn model_parameter_update(design: &mut Design, modifications: Option<&Value>) -> Value {
+    let Some(modifications) = modifications else {
+        return failure_object("missing required property modifications");
+    };
+    let Some(items) = modifications
+        .as_object()
+        .and_then(|m| m.get("parameters"))
+        .and_then(Value::as_array)
+    else {
+        return failure_object("'modifications.parameters' must be an array");
+    };
+    let mut updated = Vec::new();
+    let mut warnings = Vec::new();
+    let mut errors = Vec::new();
+    for item in items {
+        let Some(mut name) = item.get("name").and_then(Value::as_str).map(str::to_owned) else {
+            errors.push(json!("Parameter definition missing 'name' field"));
+            continue;
+        };
+        let Ok(Some(key)) = design.model_parameter_by_name(Some(&name)) else {
+            errors.push(json!(format!("Model parameter '{name}' not found")));
+            continue;
+        };
+        let mut changed = false;
+        if let Some(expression) = item.get("expression").and_then(Value::as_str) {
+            if design.set_parameter_expression(key, expression) != Ok(true) {
+                errors.push(json!(format!(
+                    "Failed to set expression '{expression}' on parameter '{name}'; check for cyclic references or invalid expressions."
+                )));
+                continue;
+            }
+            changed = true;
+        }
+        if let Some(comment) = item.get("comment").and_then(Value::as_str) {
+            let _ = design.set_parameter_comment(key, comment);
+            changed = true;
+        }
+        if let Some(flag) = item.get("isFavorite").and_then(Value::as_bool) {
+            let _ = design.set_parameter_favorite(key, flag);
+            changed = true;
+        }
+        if let Some(new_name) = item.get("newName").and_then(Value::as_str) {
+            if design.set_parameter_name(key, new_name) == Ok(true) {
+                name = new_name.to_owned();
+                changed = true;
+            } else {
+                warnings.push(json!(format!(
+                    "Failed to rename parameter '{name}' to '{new_name}'; the name may be invalid or already in use."
+                )));
+            }
+        }
+        if changed {
+            updated.push(json!({
+                "name": name,
+                "expression": design.parameter_expression(key).unwrap_or_default(),
+                "value": design.parameter_value(key).unwrap_or_default(),
+                "unit": design.parameter_unit(key).unwrap_or_default(),
+            }));
+        }
+    }
+    let mut message = format!("Updated {} model parameter(s)", updated.len());
+    if !errors.is_empty() {
+        message.push_str(&format!(" ({} error(s))", errors.len()));
+    }
+    let mut value = json!({
+        "success": true,
+        "message": message,
+        "successCount": updated.len(),
+        "errorCount": errors.len(),
+        "updatedParameters": updated,
+    });
+    if !errors.is_empty() {
+        value["errors"] = json!(errors);
+    }
+    if !warnings.is_empty() {
+        value["warnings"] = json!(warnings);
+    }
+    value
+}
+
 // =================================================================== timeline (§5.8)
 
-/// Resolves an item from `entityToken` or `timelineIndex` (§5.8). The token wins when
-/// both are given (U-83 fixture).
+/// Resolves an item from `entityToken` or `timelineIndex` (§5.8). A numeric
+/// `entityToken` wins when both are given: its entity must exist and an item of the
+/// timeline must carry it. Otherwise `timelineIndex` must lie within the timeline.
 fn resolve_item(
     design: &Design,
     modifications: &Map<String, Value>,
-    tokens: &TokenCache,
+    tokens: &mut TokenCache,
 ) -> Result<EntryKey, String> {
-    if let Some(handle) = modifications.get("entityToken").and_then(Value::as_u64) {
-        let api_token = tokens
-            .peek(handle as u32)
-            .map(str::to_owned)
-            .ok_or("token does not resolve")?;
-        let found = design
-            .find_entity_by_token(Some(&api_token))
-            .map_err(|e| e.to_string())?;
-        return found.into_iter().next().ok_or("item not found".to_owned());
+    if let Some(token) = modifications.get("entityToken").filter(|v| v.is_number()) {
+        let handle = token.as_f64().unwrap_or(0.0) as u32;
+        let Some(api_token) = tokens.decode(handle) else {
+            return Err(format!("Entity not found for token {handle}"));
+        };
+        let found = design.find_entity_by_token(Some(&api_token)).unwrap_or_default();
+        if found.is_empty() {
+            return Err(format!("Entity not found for token {handle}"));
+        }
+        return found
+            .into_iter()
+            .find(|key| design.entry_item_index(*key).is_ok())
+            .ok_or_else(|| format!("No timeline item found for entity token {handle}"));
     }
-    if let Some(index) = modifications.get("timelineIndex").and_then(Value::as_u64) {
+    if let Some(index) = modifications.get("timelineIndex").filter(|v| v.is_number()) {
+        let count = design.timeline_count().unwrap_or(0);
+        let index = index.as_f64().unwrap_or(-1.0);
+        if index < 0.0 || index as usize >= count {
+            return Err(format!(
+                "Timeline index {index} out of range (0-{})",
+                count.saturating_sub(1)
+            ));
+        }
         return design
             .timeline_item(index as usize)
             .map_err(|e| e.to_string())?
-            .ok_or("item not found".to_owned());
+            .ok_or_else(|| format!("Timeline index {index} out of range"));
     }
-    Err("entityToken or timelineIndex is required".to_owned())
+    Err("Either 'entityToken' or 'timelineIndex' must be provided".to_owned())
 }
 
 fn timeline_update(
     design: &mut Design,
     modifications: &Map<String, Value>,
-    tokens: &TokenCache,
+    tokens: &mut TokenCache,
 ) -> Value {
     let Some(action) = modifications.get("action").and_then(Value::as_str) else {
         return failure_object("missing required property action");
@@ -1056,6 +1258,62 @@ mod tests {
     }
 
     #[test]
+    fn visibility_counts_tokens_and_fails_only_when_all_fail() {
+        let mut design = design();
+        design.add_feature(FeatureClass::Box, &[]).unwrap();
+        let mut tokens = token_cache_with(&design);
+        let mut buffers = TokenBufferStore::new();
+        let name = buffers.store("bodies", vec![1, 7]);
+        // The buffer expands into entityTokens; one id resolves, one does not.
+        let value = run(
+            &mut design,
+            &json!({
+                "featureType": "visibility",
+                "modifications": {"isVisible": false, "entityTokenBuffer": name}
+            }),
+            &mut tokens,
+            &buffers,
+        );
+        assert_eq!(value["success"], true);
+        let message = value["message"].as_str().unwrap();
+        assert!(message.starts_with("Processed 2 tokens: 1 succeeded, 1 failed (set to hidden)"));
+        assert!(message.contains("\n\nErrors:\n  - token ID 7"));
+        // Every token failing fails the call with the same report.
+        let value = run(
+            &mut design,
+            &json!({"featureType": "visibility", "modifications": {"isVisible": true, "entityTokens": [7]}}),
+            &mut tokens,
+            &buffers,
+        );
+        assert_eq!(value["success"], false);
+        assert!(value["error"].as_str().unwrap().starts_with("Processed 1 tokens: 0 succeeded, 1 failed\n"));
+        // isVisible is required and must be a boolean; ids must be valid.
+        for modifications in [
+            json!({"entityTokens": [1]}),
+            json!({"isVisible": "yes", "entityTokens": [1]}),
+            json!({"isVisible": true, "entityTokens": []}),
+            json!({"isVisible": true, "entityTokens": [0]}),
+        ] {
+            let value = run(
+                &mut design,
+                &json!({"featureType": "visibility", "modifications": modifications}),
+                &mut tokens,
+                &buffers,
+            );
+            assert_eq!(value["success"], false, "{modifications}");
+        }
+        // An unknown buffer answers with its error object.
+        let value = run(
+            &mut design,
+            &json!({"featureType": "visibility", "modifications": {"entityTokenBuffer": "Nope_001"}}),
+            &mut tokens,
+            &buffers,
+        );
+        assert_eq!(value["error"], "TokenBufferNotFound");
+        assert_eq!(value["field"], "entityTokenBuffer");
+    }
+
+    #[test]
     fn update_type_list_matches_the_schema_order() {
         assert_eq!(UPDATE_FEATURE_TYPES.len(), 23);
         assert_eq!(UPDATE_FEATURE_TYPES[0], "chamfer");
@@ -1148,12 +1406,26 @@ mod tests {
             &buffers,
         );
         assert_eq!(value["success"], true);
+        assert_eq!(value["message"], "Processed 3 parameter(s): 1 succeeded, 1 failed");
         assert_eq!(value["successCount"], 1);
-        assert_eq!(value["errorCount"], 0);
+        assert_eq!(value["errorCount"], 1);
         assert_eq!(value["updatedParameters"], json!(["d1"]));
-        // The missing parameter and the name-only entry are skipped (U-81 pin).
-        assert_eq!(value["skippedParameters"].as_array().unwrap().len(), 2);
-        assert_eq!(value["warnings"].as_array().unwrap().len(), 1);
+        // The missing parameter is skipped and an error; the name-only entry is not
+        // reported at all.
+        assert_eq!(
+            value["skippedParameters"],
+            json!([{"name": "missing", "reason": "doesNotExist", "requestedExpression": "1cm"}])
+        );
+        assert_eq!(value["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(value["warnings"], json!([]));
+        // A malformed entry fails the whole call.
+        let value = run(
+            &mut design,
+            &json!({"featureType": "userParameter", "modifications": {"parameters": [{"name": "d1", "isFavorite": 1}]}}),
+            &mut tokens,
+            &buffers,
+        );
+        assert_eq!(value["success"], false);
     }
 
     #[test]
@@ -1166,7 +1438,16 @@ mod tests {
             &mut tokens,
             &buffers,
         );
-        assert_eq!(value["error"], "missing required property parameters");
+        assert_eq!(value["success"], false);
+        let value = run(
+            &mut design(),
+            &json!({"featureType": "modelParameter", "modifications": {"parameters": [{"expression": "1"}, {"name": "nope"}]}}),
+            &mut tokens,
+            &buffers,
+        );
+        assert_eq!(value["message"], "Updated 0 model parameter(s) (2 error(s))");
+        assert_eq!(value["errorCount"], 2);
+        assert!(value.get("warnings").is_none());
     }
 
     #[test]
@@ -1305,17 +1586,23 @@ mod tests {
     }
 
     #[test]
-    fn timeline_protocol_restores_the_marker() {
+    fn timeline_protocol_moves_the_marker_per_feature_type() {
         let mut design = design();
         design.add_feature(FeatureClass::Box, &[]).unwrap();
-        design.set_marker_position(1).unwrap();
-        let key = design.entries()[0];
-        with_timeline_protocol(&mut design, key, |d| {
-            // The edit sees the marker just before the feature.
-            assert_eq!(d.marker_position().unwrap(), 0);
+        design.add_feature(FeatureClass::Box, &[]).unwrap();
+        design.add_feature(FeatureClass::Box, &[]).unwrap();
+        let key = design.entries()[1];
+        // Extrude-style edits end with the marker at the end.
+        let seen = with_timeline_protocol(&mut design, key, RollForward::ToEnd, |d| {
+            d.marker_position().unwrap()
         });
-        // The marker returns to its saved position.
-        assert_eq!(design.marker_position().unwrap(), 1);
+        assert_eq!(seen, Ok(1));
+        assert_eq!(design.marker_position().unwrap(), 3);
+        // Pattern-style edits leave the marker just after the feature.
+        let forward = roll_forward_of("circularPattern").unwrap();
+        with_timeline_protocol(&mut design, key, forward, |_| ()).unwrap();
+        assert_eq!(design.marker_position().unwrap(), 2);
+        assert_eq!(roll_forward_of("constructionPlane"), None);
     }
 
     #[test]
