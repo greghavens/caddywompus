@@ -21,26 +21,23 @@
 //!   section header says "needs rollTo"), `nativeObject`,
 //!   `createForAssemblyContext`. There is no `targetBaseFeature` and no
 //!   input-side reference: the family is absent from the line-138
-//!   `checkTargetBaseFeature` creation-helper list (§21.1c), so the model runs
+//!   target-base-feature check list (§21.1c), so the model runs
 //!   no target-base check at `add` — consistent with the property's absence.
 //! - §21.1d does **not** list the surface delete face class, and its preamble
 //!   settles the consequence: "A member of this area that is not listed runs
 //!   no roll-back check at the API layer, whatever its header says." The
 //!   `deletedFaces` setter therefore runs **no** roll-back gate in the model,
 //!   despite the §11.2 header's "needs rollTo" (CF-157).
-//! - §21.2: the persisted `DcSurfaceDeleteFaceFeature` (a DcMultiBodyFeature)
+//! - §21.2: the persisted surface delete face feature (a multi-body feature)
 //!   has **none of its own** fields beyond the base class — the family
-//!   allocates no role parameters at `add`. The compute request is
-//!   `180995840`; `computeVersion` (`180996140`) gives 1 for a birthday below
-//!   84 and 2 otherwise. The API-layer creation entry is `180543750`; the
-//!   request makers are `181971ea0` (`ParametricSurfaceDeleteFaceRequest`)
-//!   and `181971f10` (`SurfaceDeleteFacesRequest`).
-//! - §21.1c vtable listing: `SurfaceDeleteFaceFeature` slots 34
-//!   (assemblyContext), 90 (deletedFaces), 91 (nativeObject), 92
-//!   (createForAssemblyContext) — a single `deletedFaces` slot and no slot 89;
-//!   `SurfaceDeleteFaceFeatures` slots 25 (item), 26 (itemByName), 27 (count)
-//!   — no `add` slot. The listing is partial for other classes too (e.g.
-//!   `RuleFilletFeatures` and `SphereFeatures` also lack an `add` slot), and
+//!   allocates no role parameters at `add`. The compute version is 1 for a
+//!   birthday below 84 and 2 otherwise. A parametric design creates a
+//!   parametric request, a direct design a direct one.
+//! - §21.1c member listing: `SurfaceDeleteFaceFeature` lists assemblyContext,
+//!   deletedFaces, nativeObject and createForAssemblyContext — a single
+//!   `deletedFaces` entry; `SurfaceDeleteFaceFeatures` lists item, itemByName
+//!   and count — no `add` entry. The listing is partial for other classes too (e.g.
+//!   `RuleFilletFeatures` and `SphereFeatures` also lack an `add` entry), and
 //!   §11.2 plus the §21.1 property table settle both the `add` method and the
 //!   `deletedFaces` RW pair, so the model provides the collection `add` and
 //!   the getter/setter pair; the listing gaps are capture artifacts, not
@@ -71,7 +68,7 @@ use crate::feature::{Feature, FeatureClass, FeatureId};
 /// Direct features carry no state (§6.3): their state readbacks return null.
 ///
 /// The family allocates no role parameters (§21.2: the persisted
-/// `DcSurfaceDeleteFaceFeature` has none of its own fields), so `param_ids`
+/// surface delete face feature has none of its own fields), so `param_ids`
 /// is always empty; the field exists for the uniform state shape.
 #[derive(Clone, Debug)]
 pub struct SurfaceDeleteFaceState {
@@ -179,8 +176,8 @@ impl<'a> SurfaceDeleteFaceFeatures<'a> {
 /// # Errors
 /// §11.2 documents **no** `add` check for this family: the only failure path
 /// is the internal-validation guard below. The family has no input object and
-/// no `targetBaseFeature`, so the line-138 `checkTargetBaseFeature` step does
-/// not apply (§21.1c creation-helper list).
+/// no `targetBaseFeature`, so the line-138 target-base-feature check does
+/// not apply (§21.1c).
 pub fn add_surface_delete_face(
     comp: &mut Component,
     faces: Vec<FaceId>,
@@ -196,7 +193,7 @@ pub fn add_surface_delete_face(
 
 /// The feature creation (§11.2): no argument checks — the faces go straight
 /// into the state. The family allocates **no** role parameters (§21.2: the
-/// persisted `DcSurfaceDeleteFaceFeature` has none of its own fields), and the
+/// persisted surface delete face feature has none of its own fields), and the
 /// state is stored on parametric designs only (the §6.3 state pattern): a
 /// direct feature has no timeline object, so its state readbacks return null.
 fn create_surface_delete_face(
