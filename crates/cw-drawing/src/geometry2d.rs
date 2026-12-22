@@ -233,6 +233,77 @@ impl ViewGeometry {
         }
     }
 
+    /// The point at the normalised parameter `t` (0 = start, 1 = end): along the segment,
+    /// the sweep angle, the full turn of a circle (from angle 0) or the arc length of a
+    /// chain.
+    #[must_use]
+    pub fn point_at(&self, t: f64) -> Option<Point2> {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            ViewGeometry::Line { start, end } => Some(*start + (*end - *start) * t),
+            ViewGeometry::Arc {
+                center,
+                radius,
+                start_angle,
+                end_angle,
+            } => Some(polar(
+                *center,
+                *radius,
+                start_angle + (end_angle - start_angle) * t,
+            )),
+            ViewGeometry::Circle { center, radius } => Some(polar(*center, *radius, TAU * t)),
+            ViewGeometry::Ellipse {
+                center,
+                major,
+                ratio,
+                start,
+                end,
+            } => Some(ellipse_point(
+                *center,
+                *major,
+                *ratio,
+                start + (end - start) * t,
+            )),
+            ViewGeometry::Spline { points, .. } | ViewGeometry::Polyline { points } => {
+                chain_point_at(points, t)
+            }
+        }
+    }
+
+    /// The normalised parameter of the curve point nearest to `q`.
+    #[must_use]
+    pub fn nearest_parameter(&self, q: Point2) -> f64 {
+        const N: usize = 512;
+        let at = |t: f64| self.point_at(t).map_or(f64::INFINITY, |p| p.distance_to(q));
+        let mut best = 0.0;
+        let mut best_d = f64::INFINITY;
+        for i in 0..=N {
+            let t = i as f64 / N as f64;
+            let d = at(t);
+            if d < best_d {
+                best_d = d;
+                best = t;
+            }
+        }
+        // Golden-section refinement in the neighbouring cells.
+        let (mut lo, mut hi) = (
+            (best - 1.0 / N as f64).max(0.0),
+            (best + 1.0 / N as f64).min(1.0),
+        );
+        let g = 0.618_033_988_749_895;
+        for _ in 0..60 {
+            let a = hi - g * (hi - lo);
+            let b = lo + g * (hi - lo);
+            if at(a) < at(b) {
+                hi = b;
+            } else {
+                lo = a;
+            }
+        }
+        let t = 0.5 * (lo + hi);
+        if at(t) <= best_d { t } else { best }
+    }
+
     /// The centre of a circular or elliptical shape or an arc-like spline.
     #[must_use]
     pub fn center(&self) -> Option<Point2> {
@@ -671,5 +742,31 @@ mod tests {
         assert!(angle_in_sweep(-0.1 + TAU, -0.5, 0.5));
         assert!(!angle_in_sweep(1.0, -0.5, 0.5));
         assert!(angle_in_sweep(3.0, 0.0, TAU));
+    }
+
+    #[test]
+    fn parameters_round_trip() {
+        let arc = ViewGeometry::Arc {
+            center: Point2::new(1.0, 1.0),
+            radius: 2.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::PI,
+        };
+        let p = arc.point_at(0.5).unwrap();
+        assert!((p - Point2::new(1.0, 3.0)).length() < 1e-12);
+        assert!((arc.nearest_parameter(Point2::new(1.0, 10.0)) - 0.5).abs() < 1e-6);
+        let line = ViewGeometry::Line {
+            start: Point2::new(0.0, 0.0),
+            end: Point2::new(10.0, 0.0),
+        };
+        assert!((line.nearest_parameter(Point2::new(2.5, 3.0)) - 0.25).abs() < 1e-6);
+        let chain = ViewGeometry::Polyline {
+            points: vec![
+                Point2::new(0.0, 0.0),
+                Point2::new(1.0, 0.0),
+                Point2::new(1.0, 1.0),
+            ],
+        };
+        assert_eq!(chain.point_at(0.75).unwrap(), Point2::new(1.0, 0.5));
     }
 }
