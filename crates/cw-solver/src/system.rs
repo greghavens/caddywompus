@@ -1,10 +1,10 @@
-//! `VCSSystem`: the constraint system itself — body storage, constraint creation, and the
-//! solve family (`solve`, `solve1Body`, `lightSolve`, `parametricSolve`, `minMovementSolve`,
-//! drag variants, `explode`, `formRigidSet`, status analysis).
+//! [`VcssSystem`]: the constraint system itself — body storage, constraint creation, and the
+//! solve family (`solve`, `solve1body`, `light_solve`, `parametric_solve`,
+//! `min_movement_solve`, drag variants, `explode`, `form_rigid_set`, status analysis).
 //!
 //! The solver is a Newton iteration over the DOF variables with a numerically differentiated
-//! Jacobian (central differences). VCS-internal convergence details are U-SOL-2; the replay
-//! functions pin the observable call shape (`minMovementSolve` returns true unconditionally);
+//! Jacobian (central differences). Solver-internal convergence details are U-SOL-2; the replay
+//! functions pin the observable call shape (`min_movement_solve` returns true unconditionally);
 //! the crate's assembly-side wrapper passes disturbance tolerance 0.0002 and restore on as
 //! its defaults — see `UNCERTAIN.md`).
 
@@ -14,8 +14,8 @@ use crate::constraints::{Constraint2D, pose_fn};
 use crate::rigid::{Axis, RigidBody};
 use crate::tol::VcsMathTol;
 
-/// Solver errors. `NullSystem` mirrors the bridge wrappers that "return 0 if their system is
-/// null" (the assembly-side `VCSInterface` solve wrappers).
+/// Solver errors. `NullSystem` models the null-system result of the assembly-side
+/// [`VCSInterface`](crate::bridge::VCSInterface) solve wrappers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VcssError {
     /// The Jacobian is singular at the current pose (redundant or conflicting constraints).
@@ -50,7 +50,7 @@ impl std::fmt::Display for VcssError {
 impl std::error::Error for VcssError {}
 
 /// The constraint handle: status, change value/sense, active flag, bias pair and the
-/// constraint's body pair (native member spellings: private registry §11). The handle id
+/// constraint's body pair. The handle id
 /// indexes the constraint in the system.
 #[derive(Clone, Debug)]
 pub struct ConHandle {
@@ -65,7 +65,7 @@ pub struct ConHandle {
     pub geom2: Option<usize>,
 }
 
-/// Constraint solve status. UNCERTAIN (U-SOL-3): the complete status enum is internal to VCS;
+/// Constraint solve status. UNCERTAIN (U-SOL-3): the complete status enum is not confirmed;
 /// the four observable states (met / unsolved / conflict / ignored) are modelled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConStatus {
@@ -79,16 +79,16 @@ pub enum ConStatus {
 /// identities it acted on. P-F8: the old string records dropped operands and targets (two
 /// different constraint creations produced identical records), omitted arguments entirely
 /// (drag, one-body solve) and whole calls (activation changes). The record shape is the
-/// crate's journaling convention (the replay's record-read mechanism: registry §11); the
-/// wire format and binary serialization stay open (U-SOL-3).
+/// crate's journaling convention; the wire format and binary serialization stay open
+/// (U-SOL-3).
 #[derive(Clone, Debug, PartialEq)]
 pub struct JournalRecord {
-    /// The call name (crate method name for mutations, VCS export name for solve entries).
+    /// The call name: the crate method name of the journaled call.
     pub call: &'static str,
     /// The complete call arguments, in call order.
     pub args: Vec<JournalArg>,
     /// The legacy transcript line — the ordered call-log projection of the record. The
-    /// transcript format is internal to VCS (U-SOL-3); the typed fields are the crate's
+    /// reference transcript format is not confirmed (U-SOL-3); the typed fields are the crate's
     /// replay model, the rendered line keeps the string view working unchanged.
     rendered: String,
 }
@@ -131,7 +131,7 @@ pub struct SolveReport {
     pub final_residual: f64,
 }
 
-/// Per-body constrained-status entry (`bodyConstrainedStatusAnalysis`).
+/// Per-body constrained-status entry ([`VcssSystem::body_constrained_status_analysis`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BodyStatus {
     pub body: usize,
@@ -140,7 +140,7 @@ pub struct BodyStatus {
     pub constrained: bool,
 }
 
-/// The VCS system: bodies, constraints, tolerances, transcripting and solve counters.
+/// The constraint system: bodies, constraints, tolerances, transcripting and solve counters.
 #[derive(Clone, Debug)]
 pub struct VcssSystem {
     bodies: Vec<RigidBody>,
@@ -180,7 +180,7 @@ impl Default for VcssSystem {
 }
 
 impl VcssSystem {
-    /// `createVCSSystem` / `create2dVCSSystem`: an empty 2D system.
+    /// An empty 2D system.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -203,9 +203,8 @@ impl VcssSystem {
             transcripting: false,
             transcript_mgr: None,
             transcript: Vec::new(),
-            // The native `versionNumber` static getter returns a fixed build string
-            // (native literal: private registry §11) — the crate default is its own
-            // package version.
+            // The reference solver reports a fixed build string; the crate default is
+            // its own package version.
             version: env!("CARGO_PKG_VERSION").to_string(),
             auto_constraining: false,
             interrupt_tester: false,
@@ -217,7 +216,7 @@ impl VcssSystem {
 
     // ------------------------------------------------------------------ bodies
 
-    /// `createRigidBody`: adds a body; returns its index.
+    /// Adds a body; returns its index.
     pub fn add_body(&mut self, body: RigidBody) -> usize {
         let idx = self.bodies.len();
         self.bodies.push(body);
@@ -245,7 +244,7 @@ impl VcssSystem {
         self.bodies.get_mut(idx)
     }
 
-    /// `deleteRBody`: removes a body and every constraint that touches it, then renumbers
+    /// Removes a body and every constraint that touches it, then renumbers
     /// the body indices of the surviving constraints so they still address the right bodies.
     ///
     /// F6: handle geometry metadata is rebuilt from the remapped constraint (never left
@@ -322,7 +321,7 @@ impl VcssSystem {
 
     // ------------------------------------------------------------- constraints
 
-    /// `create2d*` family entry: adds a constraint, returns its handle.
+    /// Constraint creation: adds a constraint, returns its handle.
     ///
     /// F6: operands are validated at insertion — a missing geometry-pair operand or an
     /// out-of-range body index would otherwise panic residual evaluation later. The error
@@ -370,7 +369,7 @@ impl VcssSystem {
         // different creations no longer produce identical records.
         let mut args = constraint_journal_args(&c);
         args.insert(0, JournalArg::Handle(id));
-        // F8: mutations are journaled (the replay's record-read mechanism: registry §11).
+        // F8: mutations are journaled.
         self.journal(
             "add_constraint",
             args,
@@ -380,7 +379,7 @@ impl VcssSystem {
         Ok(h)
     }
 
-    /// `deleteConstraint`.
+    /// Deletes a constraint by handle id.
     pub fn delete_constraint(&mut self, handle: usize) -> Result<(), VcssError> {
         let before = self.constraints.len();
         self.constraints.retain(|(h, _)| h.id != handle);
@@ -411,7 +410,7 @@ impl VcssSystem {
         self.constraints.iter_mut().map(|(h, _)| h)
     }
 
-    /// `setActive(false)` deactivates without deleting.
+    /// Activates or deactivates a constraint; deactivating does not delete it.
     pub fn set_handle_active(&mut self, id: usize, active: bool) -> Result<(), VcssError> {
         self.constraints
             .iter_mut()
@@ -427,7 +426,7 @@ impl VcssSystem {
         Ok(())
     }
 
-    /// `changeValue`: sets a constraint's target value in place.
+    /// Sets a constraint's target value in place.
     pub fn change_value(&mut self, id: usize, value: f64) -> Result<(), VcssError> {
         let (h, c) = self
             .constraints
@@ -451,7 +450,7 @@ impl VcssSystem {
         Ok(())
     }
 
-    /// `changeSense`: flips the sign convention of a value constraint.
+    /// Flips the sign convention of a value constraint.
     pub fn change_sense(&mut self, id: usize, sense: bool) -> Result<(), VcssError> {
         let (h, c) = self
             .constraints
@@ -471,7 +470,7 @@ impl VcssSystem {
         Ok(())
     }
 
-    /// `bias1`/`bias2` setters (weighting of the two geometries in the residual).
+    /// Sets the bias pair (weighting of the two geometries in the residual).
     pub fn set_bias(&mut self, id: usize, bias1: f64, bias2: f64) -> Result<(), VcssError> {
         self.constraints
             .iter_mut()
@@ -510,18 +509,17 @@ impl VcssSystem {
             self.track_changes(&before);
         }
         // F7: the solve outcome is observable through the handle statuses. On failure
-        // the crate's recorded abort outcome resets them (the abort boundary:
-        // registry §11).
+        // the crate's recorded abort outcome resets them at the abort boundary.
         self.update_handle_statuses();
         result
     }
 
-    /// `solve1Body`: solves only the constraints touching `body`, freezing every other body.
+    /// One-body solve: solves only the constraints touching `body`, freezing every other body.
     pub fn solve1body(&mut self, body: usize) -> Result<SolveReport, VcssError> {
         self.journal(
-            "solve1Body",
+            "solve1body",
             vec![JournalArg::Body(body)],
-            format!("solve1Body(body={body})"),
+            format!("solve1body(body={body})"),
         );
         if self.bodies.get(body).is_none() {
             return Err(VcssError::InvalidHandle);
@@ -543,14 +541,14 @@ impl VcssSystem {
         Ok(report)
     }
 
-    /// `initializeLightSolve`: arms the incremental solve and records the changed set. A
-    /// body counts as changed when its current pose differs from the snapshot remembered
-    /// by `cacheBodyState`; bodies without a snapshot never count as changed.
+    /// Arms the incremental solve and records the changed set. A body counts as changed
+    /// when its current pose differs from the snapshot remembered by
+    /// [`RigidBody::cache_body_state`]; bodies without a snapshot never count as changed.
     pub fn initialize_light_solve(&mut self) {
         self.journal(
-            "initializeLightSolve",
+            "initialize_light_solve",
             Vec::new(),
-            "initializeLightSolve".to_string(),
+            "initialize_light_solve".to_string(),
         );
         self.light_solve_armed = true;
         self.changed_since_init.clear();
@@ -566,10 +564,10 @@ impl VcssSystem {
         }
     }
 
-    /// `lightSolve`: incremental solve over the changed bodies since `initializeLightSolve`.
+    /// Incremental solve over the bodies changed since [`Self::initialize_light_solve`].
     /// Fails with `InvalidHandle` when not armed (the crate checks the armed state).
     pub fn light_solve(&mut self) -> Result<SolveReport, VcssError> {
-        self.journal("lightSolve", Vec::new(), "lightSolve".to_string());
+        self.journal("light_solve", Vec::new(), "light_solve".to_string());
         if !self.light_solve_armed {
             return Err(VcssError::NullSystem);
         }
@@ -589,14 +587,18 @@ impl VcssSystem {
         Ok(report)
     }
 
-    /// `parametricSolve`: computes the parametric-dependency order — each body after
+    /// Parametric solve: computes the parametric-dependency order — each body after
     /// its stored `parametric_dependency1/2` dependencies — validates the dependency
     /// graph (ids in range, no cycles) and passes the order to the solve as the
     /// step-distribution priority: the order weights each body's share of the step
     /// within the shared solve; the bodies are not solved one after another
-    /// (UNCERTAIN U-SOL-2: the exact per-body solve semantics are internal to VCS).
+    /// (UNCERTAIN U-SOL-2: the exact per-body solve semantics are not confirmed).
     pub fn parametric_solve(&mut self) -> Result<SolveReport, VcssError> {
-        self.journal("parametricSolve", Vec::new(), "parametricSolve".to_string());
+        self.journal(
+            "parametric_solve",
+            Vec::new(),
+            "parametric_solve".to_string(),
+        );
         self.solve_count += 1;
         let before: Vec<(f64, f64, f64)> =
             self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
@@ -647,16 +649,14 @@ impl VcssSystem {
         Ok(order)
     }
 
-    /// `minMovementSolve`: solve with minimal body movement. Replay shape: the crate
-    /// entry takes the disturbance tolerance and the restore flag and **returns true
-    /// unconditionally** (the native replay provenance: registry §11). The crate's assembly-side wrapper
-    /// passes option 0, redundancy check on, disturbance tolerance 0.0002 and restore on (the
-    /// assembly wrapper's native argument list: registry §11).
+    /// Solve with minimal body movement. Replay shape: the crate entry takes the
+    /// disturbance tolerance and the restore flag and **returns true unconditionally**.
+    /// The crate's assembly-side wrapper passes option 0, redundancy check on,
+    /// disturbance tolerance 0.0002 and restore on.
     ///
     /// Model: bodies whose displacement stays within `disturbance_tolerance` keep their
     /// original pose (the disturbance band); with `restore`, a failed solve rolls every body
-    /// back to its pre-solve pose. The return value is always `true` (status-check mechanics:
-    /// registry §11).
+    /// back to its pre-solve pose. The return value is always `true`.
     pub fn min_movement_solve(&mut self, disturbance_tolerance: f64, restore: bool) -> bool {
         self.min_movement_solve_with(&[], &[], true, &[], disturbance_tolerance, restore)
     }
@@ -664,17 +664,12 @@ impl VcssSystem {
     /// The crate entry carrying all six inputs (F9): new constraint handles
     /// (one or two), excluded bodies, the disturbed constraint handles, the redundancy
     /// check flag, the disturbance tolerance and the restore flag. The begin journal
-    /// record writes all six (native read sequence:
-    /// registry §11); the internal effect of
-    /// the handle/body lists beyond the disturbance band is unverified (U-SOL-4).
+    /// record writes all six; the internal effect of the handle/body lists beyond the
+    /// disturbance band is unverified (U-SOL-4).
     ///
-    /// P-F9 field mapping (reference min-movement replay entry — native function name and
-    /// the field-to-slot mapping: private registry §11): the crate models the option field
-    /// as the disturbed constraint handles; the crate models the assembly-side path as passing
-    /// the option as
-    /// 0 (the assembly wrapper's native argument list: registry §11), and the slot call's
-    /// argument shape is likewise registry §11. What
-    /// the option slot selects is internal to VCS.
+    /// P-F9 field mapping: the crate models the option field as the disturbed constraint
+    /// handles, and models the assembly-side path as passing the option as 0. What the
+    /// option slot selects in the reference solver is not confirmed.
     #[allow(clippy::too_many_arguments)]
     pub fn min_movement_solve_with(
         &mut self,
@@ -686,7 +681,7 @@ impl VcssSystem {
         restore: bool,
     ) -> bool {
         self.min_movement_replay(
-            "minMovementSolve",
+            "min_movement_solve",
             new_cons,
             excluded_bodies,
             check_redundancy,
@@ -696,10 +691,10 @@ impl VcssSystem {
         )
     }
 
-    /// `minMovementSolveForEqualCons`: the equal-constraint variant — same replay shape;
-    /// which constraint set the redundancy check covers for this variant is unresolved
-    /// (UNCERTAIN U-SOL-4). The crate's assembly-side wrapper passes restore on; the pinned
-    /// signature keeps that default (the assembly wrapper's native argument list: registry §11).
+    /// The equal-constraint variant — same replay shape; which constraint set the
+    /// redundancy check covers for this variant is unresolved (UNCERTAIN U-SOL-4). The
+    /// crate's assembly-side wrapper passes restore on; the pinned signature keeps that
+    /// default.
     pub fn min_movement_solve_for_equal_cons(&mut self, disturbance_tolerance: f64) -> bool {
         self.min_movement_solve_for_equal_cons_with(
             &[],
@@ -723,7 +718,7 @@ impl VcssSystem {
         restore: bool,
     ) -> bool {
         self.min_movement_replay(
-            "minMovementSolveForEqualCons",
+            "min_movement_solve_for_equal_cons",
             new_cons,
             excluded_bodies,
             check_redundancy,
@@ -751,8 +746,7 @@ impl VcssSystem {
         // handle, body, flag and number as its own argument) plus the legacy projection.
         // P-F9: the begin record's argument order — handle collection, excluded-body
         // collection, the additional-option input (modelled as disturbed constraint
-        // handles), redundancy check, disturbance tolerance, restore flag (native read
-        // sequence: registry §11). The slot call's argument shape (registry §11).
+        // handles), redundancy check, disturbance tolerance, restore flag.
         let mut args: Vec<JournalArg> =
             Vec::with_capacity(new_cons.len() + excluded_bodies.len() + disturbed_cons.len() + 3);
         args.extend(new_cons.iter().map(|&h| JournalArg::Handle(h)));
@@ -816,7 +810,7 @@ impl VcssSystem {
     }
 
     /// Whether the active constraint set is satisfied at the current pose: angular rows
-    /// against `angTol`, the rest against `linTol` (the split the solver uses).
+    /// against `ang_tol`, the rest against `lin_tol` (the split the solver uses).
     fn pose_satisfies_active_set(&self) -> bool {
         let cons = self.active_constraints();
         let rows: usize = cons.iter().map(Constraint2D::rows).sum();
@@ -907,10 +901,9 @@ impl VcssSystem {
         let n = vars.len();
         let rows: usize = cons.iter().map(Constraint2D::rows).sum();
 
-        // Per-row tolerances: angular rows compare against `angTol`, the rest against
-        // `linTol` — the crate's per-row selection rule; the native predicate evidence:
-        // registry §11. (The diagnostics currently
-        // compare every row against `linTol`; identical under the default tolerances.)
+        // Per-row tolerances: angular rows compare against `ang_tol`, the rest against
+        // `lin_tol` — the crate's per-row selection rule. (The diagnostics currently
+        // compare every row against `lin_tol`; identical under the default tolerances.)
         let mut row_tols = Vec::with_capacity(rows);
         let mut row_angular = Vec::with_capacity(rows);
         for c in &cons {
@@ -1098,8 +1091,7 @@ impl VcssSystem {
     }
 
     /// The single constraint selection (P-F1): active handles in system order,
-    /// optionally minus the excluded handle ids (the native parameter's
-    /// spelling: registry §11).
+    /// optionally minus the excluded handle ids.
     /// Every path that picks the constraints a solve or diagnostic works on goes
     /// through here, so the active/exclusion predicate cannot drift between paths.
     fn active_iter(&self, excluded: &[usize]) -> impl Iterator<Item = (&ConHandle, &Constraint2D)> {
@@ -1150,13 +1142,14 @@ impl VcssSystem {
         }
     }
 
-    /// `drag`: moves the dragged body toward `target` while the rest of the system follows.
+    /// Moves the dragged body toward `target` while the rest of the system follows.
     /// The dragged body is pinned (externally positioned) for the duration of the solve.
     pub fn drag(&mut self, body: usize, target: (f64, f64, f64)) -> Result<SolveReport, VcssError> {
         self.drag_with_priority(body, target, None)
     }
 
-    /// `drag` with an explicit solve-order priority (used by `prioritizedDrag`).
+    /// [`Self::drag`] with an explicit solve-order priority (used by
+    /// [`Self::prioritized_drag`]).
     fn drag_with_priority(
         &mut self,
         body: usize,
@@ -1218,7 +1211,7 @@ impl VcssSystem {
         report
     }
 
-    /// `prioritizedDrag`: drag honouring the bodies' `solveOrderID` — the computed
+    /// Drag honouring the bodies' `solve_order_id` — the computed
     /// order is fed to the drag solve as the step-distribution priority, weighting
     /// each body's share of the step within the shared solve; the bodies are not
     /// moved one after another. The ordering affects which bodies absorb the
@@ -1229,7 +1222,7 @@ impl VcssSystem {
         target: (f64, f64, f64),
     ) -> Result<SolveReport, VcssError> {
         self.journal(
-            "prioritizedDrag",
+            "prioritized_drag",
             vec![
                 JournalArg::Body(body),
                 JournalArg::Number(target.0),
@@ -1237,7 +1230,7 @@ impl VcssSystem {
                 JournalArg::Number(target.2),
             ],
             format!(
-                "prioritizedDrag(body={body}, target=({},{},{}))",
+                "prioritized_drag(body={body}, target=({},{},{}))",
                 target.0, target.1, target.2
             ),
         );
@@ -1247,9 +1240,8 @@ impl VcssSystem {
         self.drag_with_priority(body, target, Some(&order))
     }
 
-    /// `hybridDrag` with `preHybridDrag`/`postHybridDrag` hooks: the pre-hook runs, the drag
-    /// solve runs, the post-hook runs. Hooks are closures supplied by the caller (the
-    /// native bridge integration of the hooks: private registry).
+    /// Hybrid drag with pre- and post-drag hooks: the pre-hook runs, the drag solve runs,
+    /// the post-hook runs. Hooks are closures supplied by the caller.
     pub fn hybrid_drag(
         &mut self,
         body: usize,
@@ -1258,7 +1250,7 @@ impl VcssSystem {
         post: impl FnOnce(&mut Self),
     ) -> Result<SolveReport, VcssError> {
         self.journal(
-            "hybridDrag",
+            "hybrid_drag",
             vec![
                 JournalArg::Body(body),
                 JournalArg::Number(target.0),
@@ -1266,7 +1258,7 @@ impl VcssSystem {
                 JournalArg::Number(target.2),
             ],
             format!(
-                "hybridDrag(body={body}, target=({},{},{}))",
+                "hybrid_drag(body={body}, target=({},{},{}))",
                 target.0, target.1, target.2
             ),
         );
@@ -1276,7 +1268,7 @@ impl VcssSystem {
         report
     }
 
-    /// `explode`: moves every free body radially away from the system centroid by
+    /// Moves every free body radially away from the system centroid by
     /// `explode_factor × (position − centroid)`.
     pub fn explode(&mut self, factor: f64) {
         if self.bodies.is_empty() {
@@ -1301,8 +1293,7 @@ impl VcssSystem {
             b.y += factor * (b.y - cy);
             moved.push(i);
         }
-        // F8: structured record — call name plus the arguments and the affected bodies
-        // (the native record sourcing: registry §11).
+        // F8: structured record — call name plus the arguments and the affected bodies.
         let ids = if moved.is_empty() {
             "none".to_string()
         } else {
@@ -1319,18 +1310,18 @@ impl VcssSystem {
         );
     }
 
-    /// `setExplodeFactor`.
+    /// Records the explode factor in the journal.
     pub fn set_explode_factor(&mut self, factor: f64) {
         // P-F8: the factor is journaled — HEAD dropped the argument entirely, so
         // different factors produced identical records.
         self.journal(
-            "setExplodeFactor",
+            "set_explode_factor",
             vec![JournalArg::Number(factor)],
-            format!("setExplodeFactor({factor})"),
+            format!("set_explode_factor({factor})"),
         );
     }
 
-    /// `formRigidSet`: groups bodies connected through constraints (union-find over the
+    /// Groups bodies connected through constraints (union-find over the
     /// constraint geom pairs); grounded bodies anchor their group. Returns the groups.
     #[must_use]
     pub fn form_rigid_set(&self) -> Vec<Vec<usize>> {
@@ -1374,7 +1365,7 @@ impl VcssSystem {
         out
     }
 
-    /// Flatten 3D bodies into the 2D system (the native export spelling: registry §11).
+    /// Flatten 3D bodies into the 2D system.
     /// This crate is 2D-only, so the operation is the identity; registered UNCERTAIN
     /// (U-SOL-3) until the 3D creators land.
     pub fn flatten(&mut self) -> bool {
@@ -1382,24 +1373,28 @@ impl VcssSystem {
         true
     }
 
-    /// `globalizeBodies` / `localizeBodies`: convert bodies between the global and the
+    /// Convert bodies between the global and the
     /// sketch-local frame. With an identity sketch placement (this crate has no document
     /// frame yet) both are the identity; UNCERTAIN (U-SOL-3).
     pub fn globalize_bodies(&mut self) -> bool {
-        self.journal("globalizeBodies", Vec::new(), "globalizeBodies".to_string());
+        self.journal(
+            "globalize_bodies",
+            Vec::new(),
+            "globalize_bodies".to_string(),
+        );
         true
     }
 
     /// See `globalize_bodies`.
     pub fn localize_bodies(&mut self) -> bool {
-        self.journal("localizeBodies", Vec::new(), "localizeBodies".to_string());
+        self.journal("localize_bodies", Vec::new(), "localize_bodies".to_string());
         true
     }
 
     // ----------------------------------------------------------------- queries
 
     /// True when every residual row of `c` is finite and within its per-row tolerance
-    /// (angular rows against `angTol`, the rest against `linTol`) — the same verdict
+    /// (angular rows against `ang_tol`, the rest against `lin_tol`) — the same verdict
     /// the solve applies to its final pose. Non-finite rows (F6 poisoning) count as
     /// unsatisfied.
     fn rows_satisfied(&self, c: &Constraint2D, rows: &[f64]) -> bool {
@@ -1449,7 +1444,7 @@ impl VcssSystem {
         }
     }
 
-    /// `isConstraintMet`: every active constraint's residual rows are finite and within
+    /// Whether every active constraint's residual rows are finite and within
     /// their per-row tolerance.
     #[must_use]
     pub fn is_constraint_met(&self) -> bool {
@@ -1462,7 +1457,7 @@ impl VcssSystem {
         true
     }
 
-    /// `failedConstraints`: the handles whose residual rows are not satisfied.
+    /// The handles whose residual rows are not satisfied.
     #[must_use]
     pub fn failed_constraints(&self) -> Vec<ConHandle> {
         let mut out = Vec::new();
@@ -1475,7 +1470,7 @@ impl VcssSystem {
         out
     }
 
-    /// `bodyConstrainedStatusAnalysis`: per-body DOF count versus independent
+    /// Per-body constrained-status analysis: per-body DOF count versus independent
     /// constraints. Both variants share one rank-wise computation (P-F7): each
     /// movable body's status comes from the projection of the Jacobian
     /// null space onto the body's DOF columns, the FULL active Jacobian and its
@@ -1497,9 +1492,7 @@ impl VcssSystem {
     }
 
     /// As [`VcssSystem::body_constrained_status_analysis`], with an explicit exclusion set
-    /// of constraint handle ids (the native parameter's spelling: registry §11): excluded
-    /// constraints are
-    /// dropped BEFORE the Jacobian is formed, so they contribute no rows.
+    /// of constraint handle ids: excluded constraints are dropped BEFORE the Jacobian is formed, so they contribute no rows.
     pub fn body_constrained_status_analysis_with_exclusions(
         &self,
         excluded: &[usize],
@@ -1526,14 +1519,14 @@ impl VcssSystem {
         Ok(out)
     }
 
-    /// `analyzeInconsistent`: constraints that cannot be satisfied simultaneously — modelled
+    /// Constraints that cannot be satisfied simultaneously — modelled
     /// as the failed-constraint list after a solve attempt that did not converge.
     #[must_use]
     pub fn analyze_inconsistent(&self) -> Vec<ConHandle> {
         self.failed_constraints()
     }
 
-    /// `oneBodyConstraintConflictAnalysis`: conflicts for a single body — the active
+    /// Conflicts for a single body — the active
     /// constraints touching it whose residual rows are not satisfied at the current
     /// pose. Satisfied (including redundant) touching constraints are not conflicts
     /// (F7: the query used to return every touching handle).
@@ -1722,13 +1715,13 @@ impl VcssSystem {
         Ok(Some(motion))
     }
 
-    /// `getChangedGeometries`: bodies whose pose changed in the last solve.
+    /// Bodies whose pose changed in the last solve.
     #[must_use]
     pub fn changed_geometries(&self) -> &[usize] {
         &self.last_changed_geometries
     }
 
-    /// `vcsSolveChangedAnyGeometry`: true when the last solve moved at least one body.
+    /// True when the last solve moved at least one body.
     #[must_use]
     pub fn solve_changed_any_geometry(&self) -> bool {
         !self.last_changed_geometries.is_empty()
@@ -1740,15 +1733,16 @@ impl VcssSystem {
         self.solve_count
     }
 
-    /// The body order recorded by `prioritizedDrag` (empty until the first prioritized drag).
+    /// The body order recorded by [`Self::prioritized_drag`] (empty until the first
+    /// prioritized drag).
     #[must_use]
     pub fn solve_order(&self) -> &[usize] {
         &self.solve_order
     }
 
-    // -------------------------------------------------------------- VCSSys set
+    // ----------------------------------------------------------- system flags
 
-    /// `VCSSys::autoConstraining` flag.
+    /// Sets the auto-constraining flag.
     pub fn set_auto_constraining(&mut self, value: bool) {
         self.auto_constraining = value;
     }
@@ -1759,13 +1753,13 @@ impl VcssSystem {
         self.auto_constraining
     }
 
-    /// `VCSSys::constraintFailureAnalysis` — same observable as `failed_constraints`.
+    /// Constraint failure analysis — same observable as `failed_constraints`.
     #[must_use]
     pub fn constraint_failure_analysis(&self) -> Vec<ConHandle> {
         self.failed_constraints()
     }
 
-    /// `VCSSys::isLeafBodySet`: bodies no constraint touches.
+    /// Bodies no constraint touches.
     #[must_use]
     pub fn leaf_bodies(&self) -> Vec<usize> {
         (0..self.bodies.len())
@@ -1778,7 +1772,7 @@ impl VcssSystem {
             .collect()
     }
 
-    /// `setInterruptTester` / `hasInterruptTester`.
+    /// Sets whether an interrupt tester is present.
     pub fn set_interrupt_tester(&mut self, value: bool) {
         self.interrupt_tester = value;
     }
@@ -1789,7 +1783,7 @@ impl VcssSystem {
         self.interrupt_tester
     }
 
-    /// `needCheckOverconstraint` flag.
+    /// Sets the over-constraint check flag.
     pub fn set_need_check_overconstraint(&mut self, value: bool) {
         self.need_check_overconstraint = value;
     }
@@ -1800,8 +1794,7 @@ impl VcssSystem {
         self.need_check_overconstraint
     }
 
-    /// `birthday`: the system's creation instant (crate-stored; the native logging
-    /// relationship is unregistered).
+    /// Sets the system's creation instant (crate-stored).
     pub fn set_birthday(&mut self, t: std::time::SystemTime) {
         self.birthday = Some(t);
     }
@@ -1812,7 +1805,7 @@ impl VcssSystem {
         self.birthday
     }
 
-    /// `fillupIds`: assigns ids to bodies that lack one (the crate assigns at creation, so
+    /// Assigns ids to bodies that lack one (the crate assigns at creation, so
     /// this is the identity — kept for API parity).
     pub fn fillup_ids(&mut self) {
         for (i, b) in self.bodies.iter_mut().enumerate() {
@@ -1822,7 +1815,7 @@ impl VcssSystem {
 
     // ------------------------------------------------------------ groups/misc
 
-    /// `createGroup`. The id is the stable slot index; it is never reused after a
+    /// Creates a body group. The id is the stable slot index; it is never reused after a
     /// delete (N5).
     pub fn create_group(&mut self, bodies: Vec<usize>) -> usize {
         let id = self.next_group;
@@ -1831,7 +1824,7 @@ impl VcssSystem {
         id
     }
 
-    /// `deleteGroup`. The slot is emptied but kept: surviving group ids do not shift
+    /// Deletes a body group. The slot is emptied but kept: surviving group ids do not shift
     /// (N5). A second delete of the same id — or any id that never existed — is
     /// `InvalidHandle`.
     pub fn delete_group(&mut self, id: usize) -> Result<(), VcssError> {
@@ -1853,7 +1846,7 @@ impl VcssSystem {
             .map(Vec::as_slice)
     }
 
-    /// `setTol` / `linTol` / `angTol`.
+    /// Sets both tolerances.
     pub fn set_tol(&mut self, lin: f64, ang: f64) {
         self.tol.set_tol(lin, ang);
     }
@@ -1876,7 +1869,7 @@ impl VcssSystem {
         &self.tol
     }
 
-    /// `setHostAppID`.
+    /// Sets the host application id.
     pub fn set_host_app_id(&mut self, id: u32) {
         self.host_app_id = id;
     }
@@ -1887,7 +1880,7 @@ impl VcssSystem {
         self.host_app_id
     }
 
-    /// `setDoesSupportFirstDimension`.
+    /// Sets whether the first dimension is supported.
     pub fn set_supports_first_dimension(&mut self, value: bool) {
         self.supports_first_dimension = value;
     }
@@ -1898,7 +1891,7 @@ impl VcssSystem {
         self.supports_first_dimension
     }
 
-    /// `setExtCollDetector`.
+    /// Sets whether an external collision detector is present.
     pub fn set_ext_coll_detector(&mut self, value: bool) {
         self.ext_coll_detector = value;
     }
@@ -1909,21 +1902,20 @@ impl VcssSystem {
         self.ext_coll_detector
     }
 
-    /// `isExtProfileRigid`.
+    /// Whether the external profile is rigid.
     #[must_use]
     pub fn is_ext_profile_rigid(&self) -> bool {
         self.ext_profile_rigid
     }
 
-    /// `activateTranscripting`: turns the crate's journal on or off — when on, the
-    /// crate journals the recorded calls (mutations and solve entries) as structured
-    /// records, keeping an ordered call log (the transcript format is internal to VCS
-    /// — U-SOL-3; the native transcript record shape behind the journal: registry §11).
+    /// Turns the crate's journal on or off — when on, the crate journals the recorded
+    /// calls (mutations and solve entries) as structured records, keeping an ordered
+    /// call log (the reference transcript format is not confirmed — U-SOL-3).
     pub fn activate_transcripting(&mut self, value: bool) {
         self.transcripting = value;
     }
 
-    /// `setTranscriptMgr`.
+    /// Sets the transcript manager name.
     pub fn set_transcript_mgr(&mut self, mgr: Option<String>) {
         self.transcript_mgr = mgr;
     }
@@ -1941,11 +1933,10 @@ impl VcssSystem {
         &self.transcript
     }
 
-    /// `versionNumber`. The native static getter returns a fixed build string
-    /// (native literal: private registry §11); the crate default is its own
-    /// package version. Further binary version-string evidence: private
-    /// registry §11; the export table carries no version setter, so the
-    /// host-settable round trip stays a crate convention (U-SOL-8, resolved).
+    /// The version string. The reference solver reports a fixed build string; the
+    /// crate default is its own package version. The reference offers no version
+    /// setter, so the host-settable round trip stays a crate convention (U-SOL-8,
+    /// resolved).
     #[must_use]
     pub fn version_number(&self) -> &str {
         &self.version
@@ -3378,7 +3369,7 @@ mod tests {
             ]
         );
         // One-body solve — the body operand.
-        assert_eq!(rec("solve1Body").args, vec![JournalArg::Body(0)]);
+        assert_eq!(rec("solve1body").args, vec![JournalArg::Body(0)]);
         // Value change — handle plus the new target.
         assert_eq!(
             rec("change_value").args,
@@ -3395,7 +3386,7 @@ mod tests {
 
     /// P-F9: the begin record's typed arguments — handle collection, excluded-body collection, the additional-option input
     /// (modelled as the disturbed handles), redundancy flag, tolerance, restore flag
-    /// (native read sequence: registry §11).
+    /// (the journal write order).
     #[test]
     fn min_movement_begin_record_arguments_follow_the_journal_order() {
         let mut s = two_bodies();
@@ -3404,7 +3395,7 @@ mod tests {
         let t = s.transcript();
         assert_eq!(t.len(), 1);
         let r = &t[0];
-        assert_eq!(r.call, "minMovementSolve");
+        assert_eq!(r.call, "min_movement_solve");
         assert_eq!(
             r.args,
             vec![
@@ -3836,7 +3827,7 @@ mod tests {
 
         // A failed solve records the unsatisfied constraint as Conflict at the system
         // level (the crate's recorded abort outcome resets statuses — the abort
-        // boundary: registry §11).
+        // boundary).
         let mut bad = two_bodies();
         let hb = bad.add_constraint(f7_dist(-5.0)).unwrap();
         assert!(bad.solve().is_err());
@@ -4029,6 +4020,6 @@ mod tests {
         let c = f7_dist(10.0);
         assert!(s.rows_satisfied(&c, &[0.0]));
         assert!(!s.rows_satisfied(&c, &[f64::NAN]));
-        assert!(!s.rows_satisfied(&c, &[11.0])); // beyond linTol
+        assert!(!s.rows_satisfied(&c, &[11.0])); // beyond lin_tol
     }
 }
