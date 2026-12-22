@@ -100,6 +100,22 @@ pub enum ConstructionOp {
     SetOriginBulb(u64, OriginItem, bool),
     /// Sets the display bounds of an origin plane of a component.
     SetOriginBounds(u64, OriginItem, [f64; 4]),
+    /// Creates a user coordinate system and its seven entities.
+    AddUcs(Box<super::ucs::AddUcs>),
+    /// Replaces the geometry and axis entities of a parametric coordinate system (its
+    /// value parameters stay).
+    RedefineUcs {
+        /// The coordinate system.
+        index: u64,
+        /// The new definition.
+        definition: super::ucs::UcsDef,
+    },
+    /// Renames a coordinate system without history.
+    RenameUcs(u64, String),
+    /// Switches a coordinate system's light bulb.
+    SetUcsBulb(u64, bool),
+    /// Deletes a coordinate system without history with its entities.
+    DeleteUcs(u64),
     /// Switches an entity's viewport-size display.
     SetExtended(u64, bool),
     /// Sets a plane's display bounds.
@@ -359,6 +375,36 @@ impl State {
                     return Err(DesignError::internal("display bounds of an origin axis or point"));
                 }
                 self.construction.origin_bounds.insert((*component, *item), *bounds);
+                Ok(())
+            }
+            ConstructionOp::AddUcs(add) => self.apply_add_ucs(add, events),
+            ConstructionOp::RedefineUcs { index, definition } => self.apply_redefine_ucs(*index, definition),
+            ConstructionOp::RenameUcs(index, name) => {
+                let r = self
+                    .construction
+                    .ucs
+                    .records
+                    .get_mut(index)
+                    .ok_or_else(|| DesignError::internal("rename of an unknown coordinate system"))?;
+                r.name.clone_from(name);
+                Ok(())
+            }
+            ConstructionOp::SetUcsBulb(index, on) => {
+                let r = self
+                    .construction
+                    .ucs
+                    .records
+                    .get_mut(index)
+                    .ok_or_else(|| DesignError::internal("light bulb of an unknown coordinate system"))?;
+                r.light_bulb = *on;
+                events.push(DesignEvent::DisplayChanged);
+                Ok(())
+            }
+            ConstructionOp::DeleteUcs(index) => {
+                if self.construction.ucs.records.get(index).is_none_or(|r| r.parametric) {
+                    return Err(DesignError::internal("a parametric coordinate system is deleted by its entry"));
+                }
+                self.forget_ucs(*index);
                 Ok(())
             }
             ConstructionOp::SetExtended(index, on) => {
