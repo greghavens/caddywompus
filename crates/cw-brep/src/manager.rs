@@ -2240,7 +2240,8 @@ mod tests {
             assert_eq!(loop_radius(&body, annulus.loops[0]), 2.0);
             assert_eq!(loop_radius(&body, annulus.loops[1]), 3.0);
         }
-        // The same result from one body holding all three wires.
+        // One body holding all three wires is refused: each body must hold
+        // exactly one closed wire (the kernel's code-3 failure).
         let curves: Vec<Curve3D> = [3.0, 2.0, 1.0]
             .iter()
             .map(|&r| {
@@ -2254,19 +2255,16 @@ mod tests {
             .create_wire_from_curves(&curves, false)
             .expect("the circle wires build")
             .0;
-        let sheet = TemporaryBRepManager::get()
+        let err = TemporaryBRepManager::get()
             .create_face_from_planar_wires(&[body])
-            .expect("the wires in one body make the sheet");
-        assert_eq!(sheet.faces().len(), 2);
-        let disk = sheet.face(sheet.faces()[0]).expect("the face resolves");
-        assert_eq!(loop_radius(&sheet, disk.loops[0]), 1.0);
+            .expect_err("a body with three wires is refused");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
     }
 
     #[test]
     fn create_face_from_planar_wires_overlapping_raises() {
-        // Recorded: with center separation 1 or 2 the call raises 3. The
-        // parameter name is the crate's mapping of "raises 3" onto this
-        // layer's validation errors.
+        // Recorded: with center separation 1 or 2 the call raises 3 — the
+        // kernel's refusal of touching or crossing wires, naming no parameter.
         let mgr = TemporaryBRepManager::get();
         for sep in [1.0, 2.0] {
             let a = circle_wire(2.0, Point3::ORIGIN);
@@ -2275,7 +2273,7 @@ mod tests {
                 .create_face_from_planar_wires(&[a, b])
                 .expect_err("the touching/overlapping wires raise 3");
             assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
-            assert_eq!(err.message(), "a validation failure for `wireBodies`");
+            assert!(!err.message().starts_with("a validation failure"));
         }
     }
 
