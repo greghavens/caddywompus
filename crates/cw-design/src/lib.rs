@@ -25,6 +25,7 @@ pub mod matrix;
 pub mod occurrences;
 pub(crate) mod params;
 pub mod preferences;
+pub mod properties;
 pub mod recompute;
 pub(crate) mod state;
 pub(crate) mod timeline;
