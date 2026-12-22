@@ -96,10 +96,9 @@ fn two_body_solver_with_handle(value: f64) -> (SketchConstraintSolver, cw_solver
 
 /// U-SOL-1 (resolved): a failed single-constraint solve records the phase
 /// re-set (1,0,0) and resets the derived constraint statuses, with the bodies
-/// kept in place (the native transaction abort and sketch-graph clear:
-/// abort-site actions, count and placement: registry §11); the final observable
-/// phase is CLEAN. Pose rollback placement: registry §11; the model keeps the bodies
-/// at the VCS layer (no pose rollback).
+/// kept in place (native failure-path details are in registry §11); the final
+/// observable phase is CLEAN. Pose rollback placement: registry §11; the model
+/// keeps the bodies at the VCS layer (no pose rollback).
 #[test]
 fn pin_abort_resets_phase_and_keeps_system() {
     let (mut s, h) = two_body_solver_with_handle(-5.0); // cannot be met
@@ -366,8 +365,8 @@ fn pin_min_movement_replay_shape() {
 }
 
 /// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
-/// produced by BOTH native entries (the entry assignments and write routing:
-/// write-site count, source lines, predicates and
+/// produced by the native entries (all native entry assignments and write
+/// routing — write-site count, source lines, predicates and
 /// placement details: registry §11).
 /// This crate models no offsets, so every modelled solve path ends at CLEAN,
 /// success or failure, and records its local transition sequence separately;

@@ -17,9 +17,8 @@ table stops at U-SOL-4. U-TOL and U-CRT are crate-local registries.
 
 **Resolved (2026-12-21) — abort boundary:** a failed
 one-constraint `solve` records the phase re-set `(1,0,0)` with the derived
-constraint statuses reset while the bodies stay in place (the native abort and
-graph-clear actions — native call names, abort-site count and source lines:
-registry §11); every exit ends `(0,0,0)`.
+constraint statuses reset while the bodies stay in place (native failure-path
+details are in registry §11); every exit ends `(0,0,0)`.
 Pose rollback placement: registry §11;
 the crate keeps bodies at the VCS layer, so "bodies stay in place, derived
 statuses reset" is the VCS-level observable the model records.
@@ -33,9 +32,8 @@ constraint set does to the solved subset at the VCS level is still
 unverified (the reference's set handling: registry §11).
 **Modelled (recorded transition shapes):** the single-constraint path enters
 `(1,0,0)`; a failure records the phase re-set `(1,0,0)` with all derived
-constraint statuses reset to `Unsolved` and the bodies kept in place (the
-native abort and graph-clear actions — abort-site actions, count and placement:
-registry §11) — every
+constraint statuses reset to `Unsolved` and the bodies kept in place (native
+failure-path details are in registry §11) — every
 exit ends at `(0,0,0)`. The multi-constraint path enters `(1,0,0)` → `(1,1,0)`
 (entered-transition write placement: registry §11) —
 the abort-site presence for this entry: registry §11 — a failure ends at
@@ -179,12 +177,12 @@ equal-cons slot does with the recorded flag is unverified.
 ## U-SOL-5 — Offset phase
 
 **Resolved (2026-12-21), refined on review:** `(1,0,1)` is produced by
-BOTH native entries (the entry assignments and write routing: write-site
-count, source lines, predicates and placement details: registry §11). The crate
-has no offsets and no
+the native entries (all native entry assignments and write routing —
+write-site count, source lines, predicates and placement details: registry
+§11). The crate has no offsets and no
 offset solver, so no modelled path can produce `(1,0,1)`; the active
 regression keeps the crate-level claim honest, and a future offset
-implementation must model both entries.
+implementation must model the native entries.
 **Modelled:** the triple is defined for parity with the observed shape, but no
 solve path in this crate produces it; every modelled path ends at `(0,0,0)`,
 success or failure, and records its local transition sequence separately.

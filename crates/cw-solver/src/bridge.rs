@@ -629,10 +629,9 @@ mod tests {
     fn failed_solve_ends_at_clean_with_error_recorded() {
         // A negative distance cannot be met. The crate's recorded failure sequence:
         // the phase re-set (1,0,0) and the derived constraint statuses reset, with
-        // the bodies kept in place (the native transaction abort and sketch-graph
-        // clear: abort-site actions, count and placement: registry §11); every
-        // exit ends at (0,0,0) — the final observable phase is CLEAN after a failed
-        // solve too.
+        // the bodies kept in place (native failure-path details are in registry
+        // §11); every exit ends at (0,0,0) — the final observable phase is CLEAN
+        // after a failed solve too.
         let mut s = solver_with_distance(-5.0);
         assert!(!s.solve());
         assert_eq!(s.phase(), SolvePhase::CLEAN);
