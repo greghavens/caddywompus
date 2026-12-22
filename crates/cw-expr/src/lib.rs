@@ -70,4 +70,4 @@ pub use text::{
     expression_to_curly_braces, expression_to_literal_text, literal_text_to_expression,
     split_curly_braces,
 };
-pub use vm::{VariableValues, set_random_seed};
+pub use vm::VariableValues;

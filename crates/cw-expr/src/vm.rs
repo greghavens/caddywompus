@@ -4,7 +4,7 @@
 //! program is produced once by the compiler and evaluated any number of times without heap
 //! allocation.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::cell::Cell;
 
 use crate::error::ErrorKind;
 use crate::policy;
@@ -218,46 +218,40 @@ pub(crate) fn apply_binary(op: Op, a: f64, b: f64) -> Result<f64, ErrorKind> {
     })
 }
 
-static RANDOM_STATE: AtomicU64 = AtomicU64::new(0);
-static RANDOM_SEEDED: AtomicBool = AtomicBool::new(false);
-
-/// Seeds the generator behind `random()`. Without a seed every process draws a different
-/// sequence; the seed exists for reproducible tests.
-pub fn set_random_seed(seed: u64) {
-    RANDOM_SEEDED.store(true, Ordering::Relaxed);
-    RANDOM_STATE.store(seed, Ordering::Relaxed);
+std::thread_local! {
+    /// The state of the C runtime's linear congruential generator behind `random()`. Like that
+    /// generator, each thread has its own, seeded on the thread's first draw.
+    static RANDOM_STATE: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
-/// Seeds the generator from the process's random hash keys and the clock, once, unless
-/// [`set_random_seed`] was called.
-fn ensure_seeded() {
-    if RANDOM_SEEDED.load(Ordering::Relaxed) {
-        return;
-    }
-    use std::hash::BuildHasher as _;
-    let seed =
-        std::collections::hash_map::RandomState::new().hash_one(std::time::SystemTime::now());
-    if RANDOM_SEEDED
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-        .is_ok()
-    {
-        RANDOM_STATE.store(seed, Ordering::Relaxed);
-    }
+/// Multiplier of the C runtime generator's state step.
+const RANDOM_MULTIPLIER: u32 = 214_013;
+/// Increment of the C runtime generator's state step.
+const RANDOM_INCREMENT: u32 = 2_531_011;
+
+/// The seed of a thread's first draw: the low 32 bits of the current time in whole seconds
+/// since the Unix epoch.
+fn time_seed() -> u32 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    secs as u32
 }
 
-/// The next random value: a whole number from 0 to [`policy::RANDOM_MAX`] (SplitMix64) divided
-/// by [`policy::RANDOM_MAX`], so both 0 and 1 occur.
+/// The next random value: the C runtime generator's next whole number from 0 to
+/// [`policy::RANDOM_MAX`] (the state steps as `state * 214013 + 2531011`, and the draw is bits
+/// 16 to 30 of the new state) divided by [`policy::RANDOM_MAX`], so both 0 and 1 occur. The
+/// generator is seeded from the clock on the thread's first draw.
 pub(crate) fn next_random() -> f64 {
-    ensure_seeded();
-    let s = RANDOM_STATE
-        .fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed)
-        .wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = s;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^= z >> 31;
-    let n = z % (u64::from(policy::RANDOM_MAX) + 1);
-    n as f64 / f64::from(policy::RANDOM_MAX)
+    RANDOM_STATE.with(|cell| {
+        let state = cell
+            .get()
+            .unwrap_or_else(time_seed)
+            .wrapping_mul(RANDOM_MULTIPLIER)
+            .wrapping_add(RANDOM_INCREMENT);
+        cell.set(Some(state));
+        f64::from((state >> 16) & policy::RANDOM_MAX) / f64::from(policy::RANDOM_MAX)
+    })
 }
 
 /// Source of variable values at evaluation time.
