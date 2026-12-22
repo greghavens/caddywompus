@@ -19,11 +19,9 @@ below keep the corpus observations, project-owned choices, differential checks a
    the samples, but other add-ins persist data too) are treated as neither, so their objects
    get no entry. Isolated in `schema::APPLICATION_MODULES`, `schema::CORE_MODULES` and
    `schema::base_section_type`; test `secondary_index_module_lists`.
-   **Checked (2026-12-21, decompiled):** the data-model dump does not enumerate the module set
-   (the only module literal and its error-path use are in the registry), so both lists are
-   corpus-derived. No dumped body states the secondary-index membership of a type from an
-   add-in module outside the samples; the pin stands. Needs a differential save of a document
-   carrying an out-of-list add-in type.
+   **Checked (2026-12-21, decompiled):** both lists are corpus-derived; the module-set
+   enumeration analysis is in the registry (M3). The pin stands. Needs a differential save of
+   a document carrying an out-of-list add-in type.
 2. **Segment folder names.** The design segment (index 0, named `Design`) is stored in
    `Design1`. In all 221 documents of the 2707 corpus every segment — whatever its index
    (3 to 26) — is stored in a folder whose suffix is the constant `1`, so the folder is taken
@@ -32,19 +30,18 @@ below keep the corpus observations, project-owned choices, differential checks a
    `manifest::segment_folder`; test `segment_folder_naming`.
    **Checked (2026-12-21, decompiled):** the segment unique-name path's counter construction
    and exact format strings are in the registry (H2). Every 2707 sample stores every segment
-   in a folder whose suffix is the constant `1` whatever
-   its index — which a per-segment counter that is always 1 (each segment name unique) also
-   explains — but no dumped body settles counter-versus-constant; the pin stands. Needs a
-   document that actually saves a second segment.
+   in a folder whose suffix is the constant `1` whatever its index — which a per-segment
+   counter that is always 1 (each segment name unique) also explains — but no dumped body
+   settles counter-versus-constant; the pin stands. Needs a document that actually saves a
+   second segment.
 3. **Case in preview member matching.** The thumbnail patterns are matched ignoring letter
    case (cw-f3d's chosen rule; the archive-default attribution is in the registry, H1). All
    sample names match either way. Isolated in
    `preview::preview_match_ignores_case`; test `preview_matching_ignores_case`.
    **Checked (2026-12-21, decompiled):** corpus fact — every sample preview name matches the
-   patterns either way, so case-insensitivity is never decisive. The archive DLL examined is a
-   version-resource stub (stub analysis in the registry); no dumped body states the archive
-   library's case rule; the pin stands. Needs an archive whose preview member names differ only
-   in case.
+   patterns either way, so case-insensitivity is never decisive. The archive-DLL stub analysis
+   and the missing case rule are in the registry (H1/M3); the pin stands. Needs an archive
+   whose preview member names differ only in case.
 4. **Which thumbnail the document reports.** `F3dDocument::preview` applies the application's
    own patterns for the small preview. The desktop shell uses different patterns (both are
    available through `F3dDocument::preview_member`), and which size it asks for is not known;
@@ -59,21 +56,18 @@ below keep the corpus observations, project-owned choices, differential checks a
    (212 samples) or no JSON at all (9, including the oldest). New documents get `{}`. Reading
    and rewriting keep whichever form is stored. Isolated in
    `properties::default_properties_json`; test `properties_form_of_new_documents`.
-   **Checked (2026-12-21, decompiled):** creation/runtime behavior, not a persisted format —
-   saved documents hold either `{}` (212 samples) or no JSON at all (9, including the oldest);
-   no dumped body states what a brand-new empty design writes (classification in the registry);
-   the pin stands. Needs a differential save of a new, empty design.
+   **Checked (2026-12-21, decompiled):** saved documents hold either `{}` (212 samples) or no
+   JSON at all (9, including the oldest); what a brand-new empty design writes is classified
+   in the registry (M3); the pin stands. Needs a differential save of a new, empty design.
 6. **Formatting of non-empty component references.** Every sample has the empty object `{}`.
    For references the writer emits compact JSON, one member per reference keyed by the object
    id in decimal, with `lineageURN`, `versionURN`, `versionNumber`, `filetype` in that order and
    any other members after them. Stored text is always kept as it is. Isolated in
    `properties::reference_json`; test `component_reference_formatting`.
    **Checked (2026-12-21, decompiled):** every sample's `ComponentReferenceData.json` is the
-   empty object `{}`, so the non-empty layout — compact JSON, one member per reference keyed by
-   the object id in decimal, the four member names in `REFERENCE_MEMBERS` order — is
-   unobserved, and no dumped body shows the JSON writer's member order for references (the
-   DLL-derived vocabulary is in the registry); the pin stands. Needs a design with an external
-   component reference.
+   empty object `{}`, so the non-empty layout is unobserved; the writer-order evidence and the
+   DLL-derived vocabulary are in the registry (M3/M4); the pin stands. Needs a design with an
+   external component reference.
 7. **Unknown container versions.** Every sample has container version `3-2-0-0`; documents
    with any other value are accepted and the value is written back unchanged. Isolated in
    `manifest::container_version_supported`; test `unknown_container_versions_are_accepted`.
@@ -104,18 +98,17 @@ below keep the corpus observations, project-owned choices, differential checks a
      sample carries; whether Fusion writes translated texts under another language is not
      known. Stored texts are kept. Isolated in `manifest::DOCUMENT_TYPE_NAME` and
      `manifest::DOCUMENT_TYPE_DESCRIPTION`; test `document_type_names`.
-     **Checked (2026-12-21, decompiled):** the exact strings "Fusion Document" and "A Fusion
-     Document" are not literals in the data model; the type id and the display texts are
-     resource/localization strings (hit analysis in the registry). No dumped body settles
-     whether a non-English Fusion writes translated texts; the pin stands. Needs a manifest
-     written by a non-English Fusion.
+     **Checked (2026-12-21, decompiled):** the literal scan and the resource/localization
+     classifications for the type id and display texts are in the registry (M3/M4). No dumped
+     body settles whether a non-English Fusion writes translated texts; the pin stands. Needs
+     a manifest written by a non-English Fusion.
 11. **The file-name flag.** The last byte of the document manifest is 1 (no original file name
      follows) or 0 (a file name follows) in the samples. Other values are rejected. Isolated in
      `Manifest::parse`; test `file_name_flag_values`.
      **Checked (2026-12-21, decompiled):** the manifest's last byte is 1 (no original file name
-     follows) or 0 (a file name follows) in the samples; the manifest-stream creator's parse and
-     reject semantics are resource-loaded (classification in the registry), so rejecting other
-     values is a cw-f3d choice; the pin stands. Needs a manifest whose flag byte is 2.
+     follows) or 0 (a file name follows) in the samples; the creator's parse/reject
+     classification is in the registry (M3), so rejecting other values is a cw-f3d choice;
+     the pin stands. Needs a manifest whose flag byte is 2.
 12. **Row filters of encoded previews.** Preview pixels are a render and not a byte-parity
      target, but the encoder must pick row filters. It picks, per row, the filter with the
      smallest sum of absolute signed-byte values, as common PNG encoders do for truecolour
@@ -141,10 +134,10 @@ below keep the corpus observations, project-owned choices, differential checks a
      with zstd. Isolated in `F3dDocument::method_2707`; test `compression_cutoff_2707`.
      **Checked (2026-12-21, decompiled):** the corpus stores members of 2 and 4 bytes
      uncompressed and zstd-compresses everything from 60 bytes up, with no member between 5 and
-     59 bytes uncompressed, so the cut-off is only established to lie in that gap; the archive
-     DLL examined carries no compression logic at all (scan in the registry), so no dumped body
-     sets the cut-off; `STORED_MAX_SIZE` (4) is this workspace's own zip constant; the pin
-     stands. Needs members of 5 through 59 bytes uncompressed from Fusion.
+     59 bytes uncompressed, so the cut-off is only established to lie in that gap; the
+     archive-DLL compression scan is in the registry (M3), so no dumped body sets the cut-off;
+     `STORED_MAX_SIZE` (4) is this workspace's own zip constant; the pin stands. Needs members
+     of 5 through 59 bytes uncompressed from Fusion.
 15. **Blob references in the c3d mapping.** The container's save policy is pure set membership
      both ways: every staged `blob/*` section must appear in the commit's `blob_refs`, and every
      reference must name a staged blob (`cw_c3d::Container::save`). The f3d rule is different —
@@ -156,10 +149,10 @@ below keep the corpus observations, project-owned choices, differential checks a
      back into the rebuilt document. Isolated in the blob branch of `c3d::to_c3d`; test
      `c3d_references_every_blob_section`.
      **Checked (2026-12-21, decompiled):** a cw-f3d design decision, not a Fusion behavior —
-     the `.c3d` container is this workspace's format and no decompiled container body exists
-     (target survey in the registry). The mapping references every staged `blob/*` section so
-     the container's set-membership save policy passes, while the f3d rule stays in cw-f3d;
-     the pin stands until a differential c3d comparison.
+     the `.c3d` container is this workspace's format and the container-body survey is in the
+     registry (M3). The mapping references every staged `blob/*` section so the container's
+     set-membership save policy passes, while the f3d rule stays in cw-f3d; the pin stands
+     until a differential c3d comparison.
 16. **Extra section ids in the c3d mapping.** Two section ids are not in the DESIGN_C3D.md §3
      table: `doc/layout`, a JSON array of every member name in archive order (folders included),
      and `doc/writer-options`, the ZIP writer options with the raw DOS date and time. They let
@@ -167,8 +160,8 @@ below keep the corpus observations, project-owned choices, differential checks a
      things the content sections alone do not carry. Readers skip unknown section ids (§3), so
      both are forward-compatible. Isolated in `c3d::DOC_LAYOUT` and `c3d::DOC_WRITER_OPTIONS`;
      test `c3d_extra_section_ids`.
-     **Checked (2026-12-21, decompiled):** a cw-f3d design decision — no decompiled `.c3d`
-     container body exists (target survey in the registry) to confirm or refute the extra
+     **Checked (2026-12-21, decompiled):** a cw-f3d design decision — the `.c3d`
+     container-body survey is in the registry (M3), so nothing confirms or refutes the extra
      `doc/layout` and `doc/writer-options` section ids. Readers skip unknown section ids, so
      both are forward-compatible; the pin stands until a differential c3d comparison.
 17. **Verbatim section content.** DESIGN_C3D.md §4 suggested re-serialising each section from
@@ -178,8 +171,8 @@ below keep the corpus observations, project-owned choices, differential checks a
     stored bytes and `save` reproduces the source archive, while structured re-serialisation
     would have to reproduce Fusion's exact bytes on every save. Isolated in the member loop of
     `c3d::to_c3d`; test `c3d_sections_are_verbatim`.
-    **Checked (2026-12-21, decompiled):** a cw-f3d design decision — no decompiled `.c3d`
-    container body exists (target survey in the registry). Storing every member's bytes
-    verbatim is what makes the round trip byte-identical; structured re-serialisation would
-    have to reproduce Fusion's exact bytes on every save; the pin stands until a differential
-    c3d comparison.
+    **Checked (2026-12-21, decompiled):** a cw-f3d design decision — the `.c3d`
+    container-body survey is in the registry (M3). Storing every member's bytes verbatim is
+    what makes the round trip byte-identical; structured re-serialisation would have to
+    reproduce Fusion's exact bytes on every save; the pin stands until a differential c3d
+    comparison.

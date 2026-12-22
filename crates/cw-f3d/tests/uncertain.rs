@@ -26,7 +26,7 @@ use cw_zip::Method;
 /// type from another module, for example a CAM type deriving from a core type) and inspect
 /// which objects carry a secondary-index entry when Fusion saves.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: module set not enumerated in the data model (the sole module literal and its error-path use are in the registry); lists are corpus-derived"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: module-set enumeration analysis in the registry (M3); lists are corpus-derived"]
 fn secondary_index_module_lists() {
     assert_eq!(APPLICATION_MODULES, ["Fusion", "MSketch", "Animation"]);
     assert_eq!(
@@ -57,7 +57,7 @@ fn segment_folder_naming() {
 /// Compare: thumbnails of archives whose preview member names differ only in case
 /// (`fusion/previews/SMALL.PNG`), in the shell and in the application.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: corpus fact, sample names match either way; the examined archive DLL is a version-resource stub (stub analysis in the registry)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: corpus fact, sample names match either way; archive-DLL stub analysis in the registry (H1/M3)"]
 fn preview_matching_ignores_case() {
     const { assert!(preview_match_ignores_case()) };
 }
@@ -75,7 +75,7 @@ fn default_preview_rule() {
 
 /// Compare: `Properties.dat` of a new, empty design saved by the current build.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: creation/runtime behavior, not a persisted format; no body states what a new design writes (classification in the registry)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: what a new design writes is classified in the registry (M3)"]
 fn properties_form_of_new_documents() {
     assert_eq!(default_properties_json(), b"{}");
 }
@@ -83,7 +83,7 @@ fn properties_form_of_new_documents() {
 /// Compare: `ComponentReferenceData.json` of a design with an external component reference,
 /// saved locally (member order, whitespace, key spelling).
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: no non-empty sample; JSON writer member order unobserved (DLL-derived vocabulary in the registry)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: corpus fact, no non-empty sample; DLL-derived vocabulary + writer-order evidence in the registry (M3/M4)"]
 fn component_reference_formatting() {
     let r = ComponentReference {
         entity_id: "42".into(),
@@ -131,7 +131,7 @@ fn image_part_naming() {
 
 /// Compare: the manifest written by a non-English Fusion.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: type name/description are resource/localization strings (hit analysis in the registry); translation behavior not settled"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: localization classification in the registry (M3/M4); translation behavior not settled"]
 fn document_type_names() {
     assert_eq!(DOCUMENT_TYPE_NAME, "Fusion Document");
     assert_eq!(DOCUMENT_TYPE_DESCRIPTION, "A Fusion Document");
@@ -139,7 +139,7 @@ fn document_type_names() {
 
 /// Compare: open in Fusion a manifest whose file-name flag byte is 2.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: flag parse/reject resource-loaded (classification in the registry); corpus shows 0/1; rejection is a cw-f3d choice"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: corpus shows 0/1; rejection is a cw-f3d choice; parse/reject classification in the registry (M3)"]
 fn file_name_flag_values() {
     let mut m = Manifest::new_design(
         "a".into(),
@@ -201,7 +201,7 @@ fn meta_2707_uuid_list() {
 /// of 2 and 4 bytes and zstd for 60 bytes and more, so the cut-off in between is not
 /// established; every member above the stored size is written with zstd.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the examined archive DLL carries no compression logic (scan in the registry); cut-off corpus-derived (5-59 byte gap)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: cut-off corpus-derived (5-59 byte gap); archive-DLL compression scan in the registry (M3)"]
 fn compression_cutoff_2707() {
     assert_eq!(cw_zip::STORED_MAX_SIZE, 4);
     assert_eq!(F3dDocument::method_2707(4), Method::Stored);
@@ -227,7 +227,7 @@ fn scratch(tag: &str) -> PathBuf {
 /// and `PersistMembers.physmat` are referenced by no record. The mapping references every
 /// `blob/*` section it stages, so the container's set-membership save policy passes.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: cw-f3d design decision; no decompiled .c3d container body exists (target survey in the registry)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: cw-f3d design decision; c3d container-body survey in the registry (M3)"]
 fn c3d_references_every_blob_section() {
     let mut doc = build::document(&[build::BODY]);
     // The physical-material member no known document references, and the preview (not a blob
@@ -265,7 +265,7 @@ fn c3d_references_every_blob_section() {
 /// mapping adds `doc/layout` (the ordered member list, folders included) and `doc/writer-options`
 /// so the rebuild reproduces member order and the uniform save time.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: cw-f3d design decision; no decompiled .c3d container body exists (target survey in the registry)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: cw-f3d design decision; c3d container-body survey in the registry (M3)"]
 fn c3d_extra_section_ids() {
     let doc = build::document(&[build::BODY]);
     let dir = scratch("section-ids");
@@ -288,7 +288,7 @@ fn c3d_extra_section_ids() {
 /// Compare: the bytes a native container stores for a section. The mapping stores every member
 /// verbatim, so a section's content equals its member's bytes exactly.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: cw-f3d design decision; no decompiled .c3d container body exists (target survey in the registry)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: cw-f3d design decision; c3d container-body survey in the registry (M3)"]
 fn c3d_sections_are_verbatim() {
     let doc = build::document(&[build::BODY]);
     let dir = scratch("verbatim");
