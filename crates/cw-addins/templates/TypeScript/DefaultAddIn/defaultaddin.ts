@@ -9,3 +9,6 @@ export function run(_context: string): void {
 export function stop(_context: string): void {
   cw.core.Application.get().userInterface.messageBox("The add-in stopped.");
 }
+
+// The host evaluates the module at top level; this starts the program.
+run("");
