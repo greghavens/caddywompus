@@ -216,7 +216,7 @@ impl PinKind {
 
 /// An RGBA colour (`core::Color`).
 ///
-/// Fusion's `core::Color` carries four channels; colour control-point maps interpolate all
+/// The API's `core::Color` carries four channels; colour control-point maps interpolate all
 /// four (an empty colour map evaluates to all four channels 0). The
 /// colour channels are plain doubles in the same order r, g, b, a.
 #[derive(Clone, Copy, Debug, PartialEq)]
