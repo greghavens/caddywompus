@@ -547,6 +547,95 @@ fn api_page(ui: &mut Ui, p: &mut Preferences) -> bool {
     c
 }
 
+/// The PMI standards: stored value and shown name.
+const PMI_STANDARDS: [(&str, &str); 3] = [
+    ("ISOStandard", "ISO"),
+    ("ASMEStandard", "ASME"),
+    ("InferStandard", "Infer from Units"),
+];
+
+/// The general note sizes in order.
+const NOTE_SIZES: [(i32, &str); 4] = [(0, "Small"), (1, "Medium"), (2, "Large"), (3, "Custom")];
+
+fn pmi_page(ui: &mut Ui, p: &mut Preferences) -> bool {
+    let unit = p.default_units.length_unit();
+    let one = unit.unit().to_internal(1.0);
+    let m = &mut p.pmi;
+    let mut c = false;
+    let mut standard = PMI_STANDARDS
+        .iter()
+        .position(|(v, _)| *v == m.standard)
+        .map_or(-1, |i| i32::try_from(i).unwrap_or(-1));
+    let items: Vec<(i32, &str)> = PMI_STANDARDS
+        .iter()
+        .enumerate()
+        .map(|(i, (_, t))| (i32::try_from(i).unwrap_or(0), *t))
+        .collect();
+    if row(ui, "Default Standard for PMI", |ui| {
+        combo(ui, "pmi-standard", &mut standard, &items)
+    }) && let Some((v, _)) = usize::try_from(standard).ok().and_then(|i| PMI_STANDARDS.get(i))
+    {
+        (*v).clone_into(&mut m.standard);
+        c = true;
+    }
+    c |= check(ui, "Use Automatic Size for PMI", &mut m.use_automatic_size);
+    let mut size = m.size_cm / one;
+    let auto = m.use_automatic_size;
+    if row(ui, "Default Size for PMI", |ui| {
+        ui.add_enabled(
+            !auto,
+            egui::DragValue::new(&mut size)
+                .range(0.0..=f64::MAX)
+                .suffix(format!(" {}", unit.unit())),
+        )
+        .changed()
+    }) {
+        m.size_cm = size * one;
+        c = true;
+    }
+    c |= row(ui, "Default Size for General Notes", |ui| {
+        combo(ui, "pmi-note-size", &mut m.general_note_size, &NOTE_SIZES)
+    });
+    let custom = m.general_note_size == 3;
+    c |= row(ui, "Custom Default Size for General Notes", |ui| {
+        ui.add_enabled(
+            custom,
+            egui::DragValue::new(&mut m.custom_general_note_size).range(0.0..=1000.0),
+        )
+        .changed()
+    });
+    let mut tol = m.tolerance_cm / one;
+    if row(ui, "Default Tolerance for PMI", |ui| {
+        ui.add(
+            egui::DragValue::new(&mut tol)
+                .speed(0.01)
+                .range(0.0..=f64::MAX)
+                .suffix(format!(" {}", unit.unit())),
+        )
+        .changed()
+    }) {
+        m.tolerance_cm = tol * one;
+        c = true;
+    }
+    let precisions: Vec<(i32, String)> = (0..10)
+        .map(|i| {
+            let text = if i == 0 {
+                "0".to_owned()
+            } else {
+                format!("0.{}", "0".repeat(usize::try_from(i).unwrap_or(0)))
+            };
+            (i, text)
+        })
+        .collect();
+    let items: Vec<(i32, &str)> = precisions.iter().map(|(i, t)| (*i, t.as_str())).collect();
+    c |= row(ui, "Default Precision for PMI", |ui| {
+        combo(ui, "pmi-precision", &mut m.precision, &items)
+    });
+    c |= check(ui, "Default Leading Zero for PMI", &mut m.leading_zero);
+    c |= check(ui, "Default Trailing Zero for PMI", &mut m.trailing_zero);
+    c
+}
+
 fn units_page(ui: &mut Ui, p: &mut Preferences) -> bool {
     let u = &mut p.units;
     let mut c = false;
@@ -633,6 +722,7 @@ impl Shell {
                                     (_, "Compatibility & Troubleshooting") => compatibility_page(ui, p),
                                     (_, "API") => api_page(ui, p),
                                     (18, _) => default_units_design_page(ui, p),
+                                    (2, _) => pmi_page(ui, p),
                                     (_, n) if CLOUD_PAGES.contains(&n) => {
                                         ui.label("These settings belong to the vendor's cloud services, which this application does not use.");
                                         ui.end_row();
