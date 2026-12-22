@@ -439,4 +439,15 @@ impl Design {
             Err(DesignError::bad_call("the body no longer exists"))
         }
     }
+
+    /// The component that owns a body (code 3 when it does not exist).
+    pub(crate) fn body_component(&self, body: BodyKey) -> DesignResult<u64> {
+        self.body_check(body)?;
+        self.state()
+            .bodies()
+            .into_iter()
+            .find(|b| b.source == body.source && b.ordinal == body.ordinal)
+            .map(|b| b.component)
+            .ok_or_else(|| DesignError::bad_call("the body no longer exists"))
+    }
 }
