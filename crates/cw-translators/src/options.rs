@@ -7,8 +7,7 @@
 use crate::atf::settings::{FlattenSettings, TessellationSettings, UnitScaleSettings};
 
 /// `ApplicationProtocalEnum` dispatch of the STEP writer (§3): value 2 (and no options at
-/// all) select AP214, 3 selects AP242 and **every other value** AP203 edition 2. The
-/// symbolic enum names are open (U-TD-6).
+/// all) select AP214, 3 selects AP242 and **every other value** AP203 edition 2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StepProtocol {
     /// AP203 edition 2 (`CONFIG_CONTROL_DESIGN`).
@@ -55,7 +54,9 @@ pub struct StepConsumerOptions {
     pub originating_system: String,
     /// `ApplicationProtocal` (sic): 2 = AP214.
     pub application_protocol: i32,
-    /// `ConsumeGeometricSet` (`ConsumeGeometricSetEnum`; names open, U-TD-5).
+    /// `ConsumeGeometricSet`: 1 (the default) maps no container; 0 maps containers with
+    /// the default mapping type; 2 and 3 select container-mapping types 4 and 5 (see
+    /// [`step_container_mapping`]).
     pub consume_geometric_set: i32,
     /// `KeepNestingInConsumingGeometricSet`.
     pub keep_nesting_in_consuming_geometric_set: bool,
@@ -63,7 +64,8 @@ pub struct StepConsumerOptions {
     pub want_semantic_pmi: bool,
     /// `SplitAllPeriodicSurfaces`.
     pub split_all_periodic_surfaces: bool,
-    /// `PMIGraphicPresentation` (`PMIGraphicPresentationEnum`; meanings open, U-TD-6).
+    /// `PMIGraphicPresentation`: 1 and 3 write the tessellated presentation (a
+    /// triangulated surface set), 2 the polyline/curve presentation.
     pub pmi_graphic_presentation: i32,
     /// `FlattenSettings`.
     pub flatten: Option<FlattenSettings>,
@@ -140,12 +142,99 @@ impl Default for StepProducerOptions {
 }
 
 /// `DWGIGESDrawingOptions` (`atf_dwg_iges_extension_data`, §5.6): the 2D drawing exchange
-/// options; held by pointer, `None` means drawings are not exchanged. The fourteen members
-/// are not listed by the specification; this crate models the switch only.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// options; held by pointer, `None` means drawings are not exchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DwgIgesDrawingOptions {
-    /// Exchange 2D drawing entities.
-    pub enabled: bool,
+    /// Map radius dimensions (default on).
+    pub radius_dimension_mapping: bool,
+    /// The group mapping (default 1).
+    pub group_mapping: i32,
+    /// Text font name → IGES text font number.
+    pub text_fonts: Vec<(String, i32)>,
+    /// The text font used for names not in the table (default 1).
+    pub default_text_font: i32,
+    /// Line font name → IGES line pattern number.
+    pub line_fonts: Vec<(String, i32)>,
+    /// The line pattern used for names not in the table (default 2).
+    pub default_line_pattern: i32,
+}
+
+impl Default for DwgIgesDrawingOptions {
+    fn default() -> Self {
+        Self {
+            radius_dimension_mapping: true,
+            group_mapping: 1,
+            text_fonts: Vec::new(),
+            default_text_font: 1,
+            line_fonts: Vec::new(),
+            default_line_pattern: 2,
+        }
+    }
+}
+
+impl DwgIgesDrawingOptions {
+    /// Sets (or replaces) the IGES text font of a font name.
+    pub fn set_text_font(&mut self, name: &str, font: i32) {
+        match self.text_fonts.iter_mut().find(|(n, _)| n == name) {
+            Some(e) => e.1 = font,
+            None => self.text_fonts.push((name.to_string(), font)),
+        }
+    }
+
+    /// Sets (or replaces) the IGES line pattern of a line font name.
+    pub fn set_line_font(&mut self, name: &str, pattern: i32) {
+        match self.line_fonts.iter_mut().find(|(n, _)| n == name) {
+            Some(e) => e.1 = pattern,
+            None => self.line_fonts.push((name.to_string(), pattern)),
+        }
+    }
+
+    /// The IGES text font of a font name (the default font for unknown names).
+    #[must_use]
+    pub fn text_font(&self, name: &str) -> i32 {
+        self.text_fonts
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or(self.default_text_font, |e| e.1)
+    }
+
+    /// The IGES line pattern of a line font name (the default pattern for unknown names).
+    #[must_use]
+    pub fn line_pattern(&self, name: &str) -> i32 {
+        self.line_fonts
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or(self.default_line_pattern, |e| e.1)
+    }
+
+    /// True when the line font name has a definition.
+    #[must_use]
+    pub fn has_line_font(&self, name: &str) -> bool {
+        self.line_fonts.iter().any(|(n, _)| n == name)
+    }
+}
+
+/// The container mapping the STEP writer applies for a `ConsumeGeometricSet` value:
+/// `None` for 1 (no mapping), `Some(None)` for 0 (mapping on, default type), `Some(Some(4))`
+/// for 2 and `Some(Some(5))` for 3.
+#[must_use]
+pub fn step_container_mapping(value: i32) -> Option<Option<i32>> {
+    match value {
+        0 => Some(None),
+        2 => Some(Some(4)),
+        3 => Some(Some(5)),
+        _ => None,
+    }
+}
+
+/// The container mapping of the IGES writer: 0 (the default) none, 1 type 4, 2 type 5.
+#[must_use]
+pub fn iges_container_mapping(value: i32) -> Option<i32> {
+    match value {
+        1 => Some(4),
+        2 => Some(5),
+        _ => None,
+    }
 }
 
 /// `ATF::IGESConsumerOptions` (`atf_iges_consumer`).
@@ -161,15 +250,20 @@ pub struct IgesConsumerOptions {
     pub want_group_brep_output: bool,
     /// `Tolerance`.
     pub tolerance: f64,
-    /// `SolidOutputType` (mapping open, U-TD-11).
+    /// `SolidOutputType`: 1 (default) a manifold solid B-Rep object (entity 186 with
+    /// shells 514, faces 510, loops 508, edge and vertex lists 504/502); 0 the surfaces in
+    /// an unordered group (402); 2 wireframe (lines 110 and curves).
     pub solid_output_type: i32,
-    /// `SheetOutputType`.
+    /// `SheetOutputType`: 0 (default) surfaces; 1 shell/face B-Rep (514/510/508); 2
+    /// wireframe.
     pub sheet_output_type: i32,
-    /// `SurfaceOutputType`.
+    /// `SurfaceOutputType`: 0 (default) bounded surfaces (143 with boundaries 141); 1
+    /// trimmed surfaces (144 with curves on surface 142); 2 wireframe (also for sheets).
     pub surface_output_type: i32,
-    /// `SolidFaceType`.
+    /// `SolidFaceType`: 0 (default) writes analytic surfaces as NURBS (128) in 186
+    /// output; nonzero keeps analytic and revolved surfaces.
     pub solid_face_type: i32,
-    /// `SheetFaceType`.
+    /// `SheetFaceType` (as `SolidFaceType`, for sheets).
     pub sheet_face_type: i32,
     /// `StartSection`: free text of the IGES start section.
     pub start_section: String,
@@ -218,7 +312,7 @@ impl Default for IgesConsumerOptions {
 }
 
 /// `ATF::IGESProducerOptions`: every flag false, no drawing options.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IgesProducerOptions {
     /// `WantGeometryUsedAsAnnotation`.
     pub want_geometry_used_as_annotation: bool,
@@ -419,9 +513,10 @@ impl Default for StlConsumerOptions {
 pub struct StlProducerOptions {
     /// `WantColor`.
     pub want_color: bool,
-    /// `ColorSchema` (`STLColorSchemaEnum`; names open, U-TD-5).
+    /// `ColorSchema`: 0 reads the Materialise Magics layout (red in bits 0–4, a `COLOR=`
+    /// header), 1 the VisCAM/SolidView layout (red in bits 10–14).
     pub color_schema: i32,
-    /// `UnitType` (0 has no table entry, U-TD-5; this crate reads it as centimetres).
+    /// `UnitType`: 0 is "no unit", read as centimetres.
     pub unit_type: i32,
 }
 
@@ -495,7 +590,8 @@ pub struct C3mfConsumerOptions {
     pub want_use_part_style: bool,
     /// `WantUseMeshStyle`.
     pub want_use_mesh_style: bool,
-    /// `ResolutionType` (`ResolutionTypeEnum`; names open, U-TD-5).
+    /// `ResolutionType`: 0 low, 1 medium, 2 high, 3 custom (the supplied tessellation
+    /// settings as they are); see [`crate::formats::tmf::resolution_settings`].
     pub resolution_type: i32,
     /// A fresh tessellation settings object.
     pub tessellation: Option<TessellationSettings>,
@@ -691,6 +787,27 @@ impl Default for UsdConsumerOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawing_options_and_container_mappings() {
+        let mut d = DwgIgesDrawingOptions::default();
+        assert!(d.radius_dimension_mapping);
+        assert_eq!(
+            (d.group_mapping, d.text_font("x"), d.line_pattern("x")),
+            (1, 1, 2)
+        );
+        d.set_line_font("DASHED", 5);
+        d.set_line_font("DASHED", 6);
+        d.set_text_font("Arial", 3);
+        assert_eq!((d.line_pattern("DASHED"), d.text_font("Arial")), (6, 3));
+        assert!(d.has_line_font("DASHED") && !d.has_line_font("CENTER"));
+        assert_eq!(d.line_fonts.len(), 1);
+        assert_eq!(step_container_mapping(1), None);
+        assert_eq!(step_container_mapping(0), Some(None));
+        assert_eq!(step_container_mapping(3), Some(Some(5)));
+        assert_eq!(iges_container_mapping(0), None);
+        assert_eq!(iges_container_mapping(1), Some(4));
+    }
 
     #[test]
     fn step_protocol_dispatch() {

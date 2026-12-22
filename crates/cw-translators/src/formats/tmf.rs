@@ -87,6 +87,33 @@ pub const fn override_path_status(code: i32) -> i32 {
     }
 }
 
+/// The tessellation settings of a `ResolutionType`: the presets 0 (low), 1 (medium)
+/// and 2 (high) replace surface tolerance, normal tolerance, maximum edge length (all
+/// absolute, cm) and grid aspect ratio; 3 (custom, the default) keeps `supplied` as it
+/// is; any other value sets the four fields to 0.00001, 0.01, 0.00001 and 0.01.
+#[must_use]
+pub fn resolution_settings(
+    resolution_type: i32,
+    supplied: TessellationSettings,
+) -> TessellationSettings {
+    let (surface, normal, edge, grid) = match resolution_type {
+        0 => (0.0004, 30.0, 1.0, 21.5),
+        1 => (0.00016, 15.0, 1.0, 21.5),
+        2 => (0.00005, 10.0, 1.0, 21.5),
+        3 => return supplied,
+        _ => (0.00001, 0.01, 0.00001, 0.01),
+    };
+    TessellationSettings {
+        surface_tolerance: surface,
+        surface_tolerance_relative: false,
+        normal_tolerance: normal,
+        max_edge_length: edge,
+        max_edge_length_relative: false,
+        grid_aspect_ratio: grid,
+        ..supplied
+    }
+}
+
 /// The library binder's version check: major 2, minor at least 3; otherwise code 8.
 #[must_use]
 pub const fn check_library_version(major: u32, minor: u32) -> i32 {
@@ -329,9 +356,12 @@ impl C3mfConsumer {
     /// A consumer writing to `path`.
     #[must_use]
     pub fn new(path: impl Into<PathBuf>, options: C3mfConsumerOptions) -> Self {
-        let settings = options
-            .tessellation
-            .unwrap_or_else(TessellationSettings::mesh_export_defaults);
+        let settings = resolution_settings(
+            options.resolution_type,
+            options
+                .tessellation
+                .unwrap_or_else(TessellationSettings::mesh_export_defaults),
+        );
         Self {
             path: path.into(),
             options,
@@ -546,6 +576,21 @@ mod tests {
         assert_eq!(check_library_version(3, 0), 8);
         assert_eq!(unit_name(AtfUnit::Millimeter), Some("millimeter"));
         assert_eq!(unit_name(AtfUnit::Kilometer), None);
+        let custom = TessellationSettings::mesh_export_defaults();
+        assert_eq!(resolution_settings(3, custom), custom);
+        let low = resolution_settings(0, custom);
+        assert_eq!(
+            (
+                low.surface_tolerance,
+                low.normal_tolerance,
+                low.max_edge_length,
+                low.grid_aspect_ratio
+            ),
+            (0.0004, 30.0, 1.0, 21.5)
+        );
+        assert!(!low.surface_tolerance_relative && !low.max_edge_length_relative);
+        assert_eq!(resolution_settings(2, custom).normal_tolerance, 10.0);
+        assert_eq!(resolution_settings(9, custom).grid_aspect_ratio, 0.01);
     }
 
     #[test]
