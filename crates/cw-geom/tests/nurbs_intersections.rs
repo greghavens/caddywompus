@@ -58,7 +58,7 @@ fn vertical_line_boundary_hit_both_directions() {
         (p3(0.0, 0.5, 1.0), p3(0.0, 0.5, -1.0)),
     ] {
         let line = Line3D::create(start, end).unwrap();
-        let hits = line.intersect_with_surface(&surf);
+        let hits = line.intersect_with_surface(&surf).unwrap();
         assert_eq!(hits.len(), 1, "dir {start:?}->{end:?}: {hits:?}");
         assert!(
             hits.as_slice()[0].distance_to(p3(0.0, 0.5, 0.0)) < 1e-12,
@@ -96,7 +96,7 @@ fn dipped_patch_two_interior_hits() {
     )
     .unwrap();
     let line = Line3D::create(p3(-0.1, 0.5, 0.0), p3(1.1, 0.5, 0.0)).unwrap();
-    let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
+    let hits = line.intersect_with_surface(&Surface::Nurbs(surf)).unwrap();
     assert_eq!(hits.len(), 2, "{hits:?}");
     let mut xs: Vec<f64> = hits.as_slice().iter().map(|p| p.x).collect();
     xs.sort_by(f64::total_cmp);
@@ -179,7 +179,7 @@ fn tiny_parameter_patch_interior_hit() {
     )
     .unwrap();
     let line = Line3D::create(p3(0.5, 0.5, -1.0), p3(0.5, 0.5, 1.0)).unwrap();
-    let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
+    let hits = line.intersect_with_surface(&Surface::Nurbs(surf)).unwrap();
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert!(
         hits.as_slice()[0].distance_to(p3(0.5, 0.5, 0.0)) < 1e-12,
@@ -194,7 +194,7 @@ fn tiny_parameter_patch_interior_hit() {
 fn distant_origin_line_hit() {
     let surf = planar_patch(1.0);
     let line = Line3D::create(p3(0.5, 0.5, 1e6), p3(0.5, 0.5, -1e6)).unwrap();
-    let hits = line.intersect_with_surface(&surf);
+    let hits = line.intersect_with_surface(&surf).unwrap();
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert!(
         hits.as_slice()[0].distance_to(p3(0.5, 0.5, 0.0)) < 1e-9,
@@ -216,7 +216,7 @@ fn oblique_distant_origin_hit_is_found() {
     for dist in [1e6_f64, 1e9] {
         let o = hit - dhat * dist;
         let line = Line3D::create(o, o + dhat * (2.0 * dist)).unwrap();
-        let hits = line.intersect_with_surface(&surf);
+        let hits = line.intersect_with_surface(&surf).unwrap();
         assert_eq!(hits.len(), 1, "dist {dist}: {hits:?}");
         assert!(
             hits.as_slice()[0].distance_to(hit) < 1e-9,
@@ -256,7 +256,7 @@ fn anisotropic_knot_scales_keep_transversal_hit() {
     )
     .unwrap();
     let line = Line3D::create(p3(0.5, 0.5, -1.0), p3(0.5, 0.5, 1.0)).unwrap();
-    let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
+    let hits = line.intersect_with_surface(&Surface::Nurbs(surf)).unwrap();
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert!(
         hits.as_slice()[0].distance_to(p3(0.5, 0.5, 0.0)) < 1e-12,
@@ -296,7 +296,7 @@ fn ulp_width_knot_span_terminates() {
     )
     .unwrap();
     let line = Line3D::create(p3(0.5, 0.5, -1.0), p3(0.5, 0.5, 1.0)).unwrap();
-    let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
+    let hits = line.intersect_with_surface(&Surface::Nurbs(surf)).unwrap();
     assert_eq!(hits.len(), 0, "{hits:?}");
 }
 
@@ -328,7 +328,7 @@ fn folded_unit_square_over_ulp_span_reports_hit() {
     )
     .unwrap();
     let line = Line3D::create(p3(0.5, 0.5, -1.0), p3(0.5, 0.5, 1.0)).unwrap();
-    let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
+    let hits = line.intersect_with_surface(&Surface::Nurbs(surf)).unwrap();
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert!(
         hits.as_slice()[0].distance_to(p3(0.5, 0.5, 0.0)) < 1e-9,
@@ -371,7 +371,7 @@ fn unseeded_transverse_hits_are_reported() {
     )
     .unwrap();
     let line = Line3D::create(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)).unwrap();
-    let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
+    let hits = line.intersect_with_surface(&Surface::Nurbs(surf)).unwrap();
     assert_eq!(hits.len(), 2, "{hits:?}");
     let lo = 0.25 - 0.000375f64.sqrt();
     let hi = 0.25 + 0.000375f64.sqrt();
@@ -416,15 +416,27 @@ fn nurbs_overlap_reports_run_start() {
     };
     // Half in, half out.
     let half = Line3D::create(p3(0.5, 0.5, 0.0), p3(1.5, 0.5, 0.0)).unwrap();
-    one(half.intersect_with_surface(&flat), p3(0.5, 0.5, 0.0));
+    one(
+        half.intersect_with_surface(&flat).unwrap(),
+        p3(0.5, 0.5, 0.0),
+    );
     let back = Line3D::create(p3(1.5, 0.5, 0.0), p3(0.5, 0.5, 0.0)).unwrap();
-    one(back.intersect_with_surface(&flat), p3(1.0, 0.5, 0.0));
+    one(
+        back.intersect_with_surface(&flat).unwrap(),
+        p3(1.0, 0.5, 0.0),
+    );
     // Fully inside.
     let full = Line3D::create(p3(0.2, 0.5, 0.0), p3(0.8, 0.5, 0.0)).unwrap();
-    one(full.intersect_with_surface(&flat), p3(0.2, 0.5, 0.0));
+    one(
+        full.intersect_with_surface(&flat).unwrap(),
+        p3(0.2, 0.5, 0.0),
+    );
     // An infinite line in the patch's plane.
     let inf = InfiniteLine3D::create(p3(0.0, 0.5, 0.0), Vector3::X).unwrap();
-    one(inf.intersect_with_surface(&flat), p3(0.0, 0.5, 0.0));
+    one(
+        inf.intersect_with_surface(&flat).unwrap(),
+        p3(0.0, 0.5, 0.0),
+    );
 }
 
 /// A line tangent to a NURBS surface reports its contact once.
@@ -456,7 +468,7 @@ fn nurbs_tangency_is_reported_once() {
     );
     // The tangent line at (1, 0.5, 1): direction S_u = (1, 0, 2u) at u = 1 is (1, 0, 2).
     let line = Line3D::create(p3(-1.0, 0.5, -3.0), p3(3.0, 0.5, 5.0)).unwrap();
-    let h = line.intersect_with_surface(&par);
+    let h = line.intersect_with_surface(&par).unwrap();
     assert_eq!(h.len(), 1, "{h:?}");
     assert!(h[0].distance_to(p3(1.0, 0.5, 1.0)) < 1e-9, "{h:?}");
 }
@@ -490,6 +502,7 @@ fn ulp_span_crossing_reports_nothing() {
     let line = Line3D::create(p3(0.5, 0.5, -1.0), p3(0.5, 0.5, 1.0)).unwrap();
     assert!(
         line.intersect_with_surface(&Surface::Nurbs(surf))
+            .unwrap()
             .is_empty()
     );
 }
@@ -556,7 +569,7 @@ fn dense_crossings_are_all_reported() {
     };
     let surface = Surface::Nurbs(surf.clone());
     let line = InfiniteLine3D::create(p3(0.0, 0.0, 0.0), Vector3::X).unwrap();
-    let hits = line.intersect_with_surface(&surface);
+    let hits = line.intersect_with_surface(&surface).unwrap();
     assert_eq!(hits.len(), roots, "{hits:?}");
     for h in hits.iter() {
         let dz = surf_z_under(h.x);
@@ -593,7 +606,9 @@ fn corner_contact_hit_in_both_directions() {
         InfiniteLine3D::create(p3(-1.0, 0.0, 0.0), Vector3::X).unwrap(),
         InfiniteLine3D::create(p3(1.0, 0.0, 0.0), Vector3::new(-1.0, 0.0, 0.0)).unwrap(),
     ] {
-        let hits = line.intersect_with_surface(&Surface::Nurbs(surf.clone()));
+        let hits = line
+            .intersect_with_surface(&Surface::Nurbs(surf.clone()))
+            .unwrap();
         assert_eq!(hits.len(), 1, "{hits:?}");
         assert!(hits[0].distance_to(p3(0.0, 0.0, 0.0)) < 1e-12, "{hits:?}");
     }
