@@ -607,17 +607,19 @@ impl LoftedFlangeFeature {
         self.record.borrow().facet_value.clone()
     }
 
-    /// The facet setters' shared edit: the roll-back gate, then `value` (already checked
-    /// by the caller, `None` = refused with `message`) becomes the stored value of
-    /// `control`.
+    /// The facet setters' shared edit: a null `value` is refused with `message` first, then
+    /// the roll-back gate, then the value resolved as add resolves it becomes the stored
+    /// value of `control`.
     fn set_facet(
         &self,
         control: LoftedFlangeFacetControlTypes,
         value: Option<ValueInput>,
         message: &'static str,
     ) -> Result<bool, SheetMetalError> {
+        let Some(value) = value else {
+            return api(|| Err(SheetMetalError::BadApi(message)));
+        };
         self.edit(|record| {
-            let value = value.ok_or(SheetMetalError::BadApi(message))?;
             record.facet_value = Some(resolve_facet(control, &value)?);
             record.facet_control = control;
             Ok(true)
@@ -1080,6 +1082,13 @@ mod tests {
             fn(&LoftedFlangeFeature, Option<ValueInput>) -> Result<bool, SheetMetalError>;
         let mut features = LoftedFlangeFeatures::new();
         let feature = features.add(ready_input()).unwrap();
+        // The null check comes before the roll-back gate.
+        let err = feature.set_facet_control_by_facet_angle(None).unwrap_err();
+        assert_eq!(err.message(), FACET_ANGLE_MSG);
+        let err = feature
+            .set_facet_control_by_facet_angle(Some(ValueInput::Real(0.1)))
+            .unwrap_err();
+        assert_eq!(err.message(), CANNOT_BE_EDITED_MSG);
         // Editing a created feature needs the roll-back (§1.4).
         assert!(feature.timeline_object().roll_to(true));
         let cases: &[(&str, FacetSetter)] = &[
