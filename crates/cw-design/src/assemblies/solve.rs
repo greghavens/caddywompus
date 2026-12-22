@@ -107,9 +107,21 @@ pub fn rotation_matrix(w: [f64; 3]) -> [[f64; 3]; 3] {
     let (s, c) = angle.sin_cos();
     let t = 1.0 - c;
     [
-        [c + k[0] * k[0] * t, k[0] * k[1] * t - k[2] * s, k[0] * k[2] * t + k[1] * s],
-        [k[1] * k[0] * t + k[2] * s, c + k[1] * k[1] * t, k[1] * k[2] * t - k[0] * s],
-        [k[2] * k[0] * t - k[1] * s, k[2] * k[1] * t + k[0] * s, c + k[2] * k[2] * t],
+        [
+            c + k[0] * k[0] * t,
+            k[0] * k[1] * t - k[2] * s,
+            k[0] * k[2] * t + k[1] * s,
+        ],
+        [
+            k[1] * k[0] * t + k[2] * s,
+            c + k[1] * k[1] * t,
+            k[1] * k[2] * t - k[0] * s,
+        ],
+        [
+            k[2] * k[0] * t - k[1] * s,
+            k[2] * k[1] * t + k[0] * s,
+            c + k[2] * k[2] * t,
+        ],
     ]
 }
 
@@ -284,7 +296,11 @@ impl System {
         let mut deltas = vec![IDENTITY; self.clusters.len()];
         for (k, c) in free.0.iter().enumerate() {
             let p = &x[6 * k..6 * k + 6];
-            deltas[*c] = motion([p[0], p[1], p[2]], [p[3], p[4], p[5]], self.clusters[*c].pivot);
+            deltas[*c] = motion(
+                [p[0], p[1], p[2]],
+                [p[3], p[4], p[5]],
+                self.clusters[*c].pivot,
+            );
         }
         let placements = self
             .start
@@ -422,7 +438,11 @@ pub fn turn_between(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
         if d > 0.0 {
             return [0.0; 3];
         }
-        let p = if a[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+        let p = if a[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
         let axis = cross(a, p);
         return scale(axis, std::f64::consts::PI / norm(axis));
     }
@@ -517,7 +537,11 @@ mod tests {
 
     #[test]
     fn joined_slots_move_together_and_conflicts_are_inconsistent() {
-        let mut s = System::new(vec![at(0.0, 0.0, 0.0), at(10.0, 0.0, 0.0), at(20.0, 0.0, 0.0)]);
+        let mut s = System::new(vec![
+            at(0.0, 0.0, 0.0),
+            at(10.0, 0.0, 0.0),
+            at(20.0, 0.0, 0.0),
+        ]);
         s.fix(0);
         s.join(1, 2);
         assert!(s.same_cluster(1, 2));
