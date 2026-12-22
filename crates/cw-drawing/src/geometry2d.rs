@@ -444,6 +444,60 @@ impl ViewGeometry {
         }
     }
 
+    /// The shape moved by `delta`.
+    #[must_use]
+    pub fn translated(&self, delta: Vector2) -> ViewGeometry {
+        self.mapped_points(&|q| q + delta)
+    }
+
+    /// The shape with its defining points sent through `f`: line ends and chain points are
+    /// mapped one by one, round shapes are moved with their centre (so `f` should be a
+    /// translation near each round shape).
+    #[must_use]
+    pub fn mapped_points(&self, f: &dyn Fn(Point2) -> Point2) -> ViewGeometry {
+        match self {
+            ViewGeometry::Line { start, end } => ViewGeometry::Line {
+                start: f(*start),
+                end: f(*end),
+            },
+            ViewGeometry::Arc {
+                center,
+                radius,
+                start_angle,
+                end_angle,
+            } => ViewGeometry::Arc {
+                center: f(*center),
+                radius: *radius,
+                start_angle: *start_angle,
+                end_angle: *end_angle,
+            },
+            ViewGeometry::Circle { center, radius } => ViewGeometry::Circle {
+                center: f(*center),
+                radius: *radius,
+            },
+            ViewGeometry::Ellipse {
+                center,
+                major,
+                ratio,
+                start,
+                end,
+            } => ViewGeometry::Ellipse {
+                center: f(*center),
+                major: *major,
+                ratio: *ratio,
+                start: *start,
+                end: *end,
+            },
+            ViewGeometry::Spline { points, center } => ViewGeometry::Spline {
+                points: points.iter().map(|q| f(*q)).collect(),
+                center: center.map(f),
+            },
+            ViewGeometry::Polyline { points } => ViewGeometry::Polyline {
+                points: points.iter().map(|q| f(*q)).collect(),
+            },
+        }
+    }
+
     /// The axis-aligned extent `(min, max)` of the shape.
     #[must_use]
     pub fn extent(&self) -> Option<(Point2, Point2)> {
