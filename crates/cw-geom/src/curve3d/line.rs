@@ -5,17 +5,16 @@ use cw_math::eval::{
 };
 use cw_math::{Interval, Matrix4, Point3, Tolerance, Vector3};
 
-use crate::conventions::{AS_INFINITE_LINE_NORMALIZES, line_points_are_valid};
-use crate::error::{GeomError, invalid};
+use crate::conventions::guarded_unit;
+use crate::error::GeomError;
 use crate::segment::segment_common;
 use crate::types::Curve3DType;
-use crate::util::{check_affine4, finite_p3, finite3};
 
 /// A 3D line segment (Fusion's `Line3D`).
 ///
 /// Parameterisation: `C(t) = start + t·(end − start)` for `t ∈ [0, 1]`, so the parameter is
-/// not arc length. The two end points may not coincide. Intersections are computed on the
-/// bounded segment.
+/// not arc length. The end points may coincide (a segment of zero length). Intersections are
+/// computed on the bounded segment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Line3D {
     start: Point3,
@@ -27,7 +26,6 @@ segment_common!(
     Point3,
     Vector3,
     Matrix4,
-    check_affine4,
     Curve3DType::Line3D,
     Curve3DType
 );
@@ -44,18 +42,13 @@ pub(crate) fn point_on_line(origin: Point3, dir: Vector3, p: Point3) -> bool {
 
 impl Line3D {
     /// The unbounded line through this segment: origin at the start point, direction
-    /// `end − start` (not normalised, see
-    /// [`AS_INFINITE_LINE_NORMALIZES`](crate::conventions::AS_INFINITE_LINE_NORMALIZES)).
+    /// `end − start` as is (not normalised), so parameter 1 is the end point; the
+    /// [`direction`](InfiniteLine3D::direction) getter reads the unit vector.
     #[must_use]
     pub fn as_infinite_line(&self) -> InfiniteLine3D {
-        let d = self.direction();
         InfiniteLine3D {
             origin: self.start,
-            direction: if AS_INFINITE_LINE_NORMALIZES {
-                d.normalized()
-            } else {
-                d
-            },
+            direction: self.direction(),
         }
     }
 
@@ -76,7 +69,9 @@ impl Line3D {
 ///
 /// Parameterisation: `C(t) = origin + t·direction` with cw-geom storing the direction as given
 /// (not normalised), so `t` measures distance in units of the direction's length. The
-/// [`direction`](Self::direction) getter returns the unit vector. The parameter range is
+/// [`direction`](Self::direction) getter returns the unit vector (the stored vector when its
+/// length is `1e-12` or less). Any origin and direction are accepted, a zero direction
+/// included. The parameter range is
 /// unbounded: [`CurveEvaluator::parameter_extents`] is `None` and both end points are `None`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InfiniteLine3D {
@@ -84,24 +79,12 @@ pub struct InfiniteLine3D {
     direction: Vector3,
 }
 
-#[inline]
-fn direction_is_valid(d: Vector3) -> bool {
-    finite3(d) && !d.is_zero_length()
-}
-
 impl InfiniteLine3D {
-    /// Creates the line through `origin` along `direction`.
+    /// Creates the line through `origin` along `direction` (stored as given).
     ///
     /// # Errors
-    /// `argument direction is invalid` for a zero-length (under the global tolerance) or
-    /// non-finite direction; `argument origin is invalid` for a non-finite origin.
+    /// None; the `Result` keeps the factory shape.
     pub fn create(origin: Point3, direction: Vector3) -> Result<Self, GeomError> {
-        if !finite_p3(origin) {
-            return invalid("argument origin is invalid");
-        }
-        if !direction_is_valid(direction) {
-            return invalid("argument direction is invalid");
-        }
         Ok(Self { origin, direction })
     }
 
@@ -119,23 +102,20 @@ impl InfiniteLine3D {
         self.origin
     }
 
-    /// Replaces the origin.
+    /// Replaces the origin (any point is accepted).
     ///
     /// # Errors
-    /// `argument value is invalid` for a non-finite point.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_origin(&mut self, value: Point3) -> Result<(), GeomError> {
-        if !finite_p3(value) {
-            return invalid("argument value is invalid");
-        }
         self.origin = value;
         Ok(())
     }
 
-    /// The unit direction.
+    /// The unit direction (the stored vector when its length is `1e-12` or less).
     #[inline]
     #[must_use]
     pub fn direction(&self) -> Vector3 {
-        self.direction.normalized()
+        guarded_unit(self.direction)
     }
 
     /// The direction as stored (the first derivative of the parameterisation).
@@ -145,14 +125,11 @@ impl InfiniteLine3D {
         self.direction
     }
 
-    /// Replaces the direction (stored as given).
+    /// Replaces the direction (stored as given; any vector is accepted).
     ///
     /// # Errors
-    /// `argument value is invalid` for a zero-length or non-finite vector.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_direction(&mut self, value: Vector3) -> Result<(), GeomError> {
-        if !direction_is_valid(value) {
-            return invalid("argument value is invalid");
-        }
         self.direction = value;
         Ok(())
     }
@@ -166,7 +143,9 @@ impl InfiniteLine3D {
             && point_on_line(self.origin, self.direction, line.origin)
     }
 
-    /// `(origin, direction)`, with the unit direction as the getter reports it.
+    /// `(origin, direction)`, with the direction as the getter reports it (unit when longer
+    /// than `1e-12`), so `set` with it keeps the line but makes its parameter measure
+    /// distance.
     #[inline]
     #[must_use]
     pub fn get_data(&self) -> (Point3, Vector3) {
@@ -176,26 +155,23 @@ impl InfiniteLine3D {
     /// Replaces the whole definition (same rules as [`create`](Self::create)).
     ///
     /// # Errors
-    /// As [`create`](Self::create); unchanged on error.
+    /// None; the `Result` keeps the setter shape.
     pub fn set(&mut self, origin: Point3, direction: Vector3) -> Result<(), GeomError> {
         *self = Self::create(origin, direction)?;
         Ok(())
     }
 
-    /// Applies an affine transform (origin as a point, direction as a vector).
+    /// Maps the line by any matrix: the origin and the point at parameter 1 through the full
+    /// matrix (with the perspective divide), so the direction is the image of that point minus
+    /// the image of the origin.
     ///
     /// # Errors
-    /// `argument matrix is invalid` when the matrix is not affine or collapses the direction;
-    /// unchanged on error.
+    /// None; the `Result` keeps the transform shape.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
-        check_affine4(matrix)?;
-        let d = matrix.transform_vector(self.direction);
         let origin = matrix.transform_point(self.origin);
-        if !(direction_is_valid(d) && finite_p3(origin)) {
-            return invalid(crate::util::MATRIX_MESSAGE);
-        }
+        let tip = matrix.transform_point(self.origin + self.direction);
         self.origin = origin;
-        self.direction = d;
+        self.direction = tip - origin;
         Ok(())
     }
 }
@@ -278,6 +254,18 @@ mod tests {
         .unwrap();
         assert!(!l.is_colinear_to(&n));
         assert_eq!(l.end_points().unwrap().1, Some(Point3::new(3.0, 2.0, 3.0)));
+        // Coincident points are accepted: every parameter is the start point.
+        let a = Point3::new(1.0, 2.0, 3.0);
+        let z = Line3D::create(a, a).unwrap();
+        assert_eq!(z.point_at(0.7).unwrap(), a);
+        assert_eq!(z.direction(), Vector3::ZERO);
+        assert_eq!(
+            z.parameter_at_point(Point3::new(9.0, 9.0, 9.0)).unwrap(),
+            0.0
+        );
+        let mut m = l;
+        m.set_end_point(a).unwrap();
+        assert_eq!(m.get_data(), (a, a));
     }
 
     #[test]
@@ -301,11 +289,15 @@ mod tests {
             pts,
             [Point3::new(0.0, -2.0, 0.0), Point3::new(0.0, 2.0, 0.0)]
         );
-        assert_eq!(
-            InfiniteLine3D::create(Point3::ORIGIN, Vector3::new(0.0, 0.0, 1e-13)).unwrap_err(),
-            GeomError::InvalidArgument("argument direction is invalid")
+        // Any direction is accepted; a direction of length 1e-12 or less reads back as is.
+        let tiny = InfiniteLine3D::create(Point3::ORIGIN, Vector3::new(0.0, 0.0, 1e-13)).unwrap();
+        assert_eq!(tiny.get_data().1, Vector3::new(0.0, 0.0, 1e-13));
+        assert!(
+            InfiniteLine3D::create(Point3::ORIGIN, Vector3::new(f64::INFINITY, 0.0, 0.0)).is_ok()
         );
-        assert!(l.set_direction(Vector3::ZERO).is_err());
+        let mut z = l;
+        z.set_direction(Vector3::ZERO).unwrap();
+        assert_eq!(z.direction(), Vector3::ZERO);
         let other = InfiniteLine3D::create(Point3::new(0.0, -7.0, 0.0), Vector3::Y * -3.0).unwrap();
         assert!(l.is_colinear_to(&other));
         let mut m = Matrix4::IDENTITY;
