@@ -20,11 +20,11 @@ use cw_units::{ComplexUnit, DistanceUnits, MassUnits, UnitContext, UnitSystem};
 use crate::error::{DesignError, DesignResult};
 use crate::events::DesignEvent;
 use crate::health::ComputeStatus;
-use crate::journal::{BulbTarget, Op, ParamEdit, Seed};
+use crate::journal::{BulbTarget, Op, Seed};
 use crate::params::{ParamOwner, ParamStore, request_error};
 use crate::types::{
     DesignIntent, DesignType, EntryKey, EntryKind, OccurrenceKey, ParamKey, Transform,
-    VisibilityFlag, feature_class_from_index,
+    feature_class_from_index,
 };
 use crate::units::DesignUnits;
 
@@ -1378,6 +1378,7 @@ impl State {
 
     /// The feature-layer timeline slot of every feature entry, in design order (for the
     /// consistency checks).
+    #[cfg(test)]
     pub fn component_slots(&self) -> Vec<Option<usize>> {
         self.entries
             .iter()
@@ -1416,16 +1417,6 @@ impl State {
                 Some((role, self.params.value(i).unwrap_or(f64::NAN)))
             })
             .collect()
-    }
-
-    /// The edit of a parameter edit for a value input in the parameter's own unit.
-    pub fn value_edit(&self, index: u64, value: f64) -> Option<ParamEdit> {
-        let p = self.params.param(index)?;
-        Some(if crate::params::is_text(p) {
-            ParamEdit::Text(format!("{value}"))
-        } else {
-            ParamEdit::Value(value)
-        })
     }
 }
 
