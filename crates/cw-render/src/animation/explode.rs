@@ -304,8 +304,9 @@ impl AnimationManager {
                 }
             }
             ExplosionType::Sequential => {
-                // Stable: leaves with equal projections keep the grouped path order.
-                moves.sort_by(|a, b| b.2.total_cmp(&a.2));
+                // The reference sort, descending: up to 32 leaves, equal projections keep the
+                // grouped path order.
+                crate::sort::sort_by(&mut moves, |a, b| a.2 > b.2);
                 let step = 1.0 / n as f64;
                 for (i, (leaf, v, _)) in moves.into_iter().enumerate() {
                     let s = window.0 + i as f64 * step;

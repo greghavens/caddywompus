@@ -182,8 +182,9 @@ impl Storyboard {
     /// The accumulated animation transform of a component at time `t` (without the design
     /// transform). It takes the enabled transform actions of the component and of every
     /// ancestor occurrence (the root included) that have started by `t` — an action of
-    /// positive length is not yet started at exactly its start — in storyboard order (start
-    /// time, ties in insertion order). Starting from the identity, every completed action
+    /// positive length is not yet started at exactly its start — ordered by start time
+    /// (creation order, then the reference sort, which keeps ties in creation order up to
+    /// 32 actions). Starting from the identity, every completed action
     /// (`end ≤ t`) contributes its full transform, then every action still in progress
     /// contributes the in-between of identity → its final transform at its linear progress,
     /// each left-multiplied (`M := C·M`). An in-progress action therefore applies after the
@@ -196,7 +197,7 @@ impl Storyboard {
             p = q.parent();
             keys.push(ActorKey::Component(q));
         }
-        let started: Vec<&Action> = self
+        let mut started: Vec<&Action> = self
             .actions
             .iter()
             .filter(|a| {
@@ -207,6 +208,9 @@ impl Storyboard {
                     && !(a.end > a.start && a.start == t)
             })
             .collect();
+        // Creation order, then the reference sort by start time.
+        started.sort_by_key(|a| a.id);
+        crate::sort::sort_by(&mut started, |a, b| a.start < b.start);
         let mut m = Matrix4::IDENTITY;
         for a in started.iter().filter(|a| a.end <= t) {
             m = a.final_transform() * m;

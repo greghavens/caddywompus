@@ -32,5 +32,6 @@ pub mod host;
 pub mod image;
 pub mod pmi;
 pub mod render;
+mod sort;
 
 pub use error::{ApiError, ApiResult, ErrorCode, call};
