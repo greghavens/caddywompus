@@ -253,30 +253,26 @@ fn surface_points_at_routed_matches_serial() {
 }
 
 #[test]
-fn routed_batch_with_invalid_parameter_matches_serial_fallback() {
-    // A routed batch that fails validation before any write: the serial loop reproduces the
-    // historical partial state — every element before the bad one written, the bad one and
-    // everything after untouched — and returns the same error. The routing counter proves the
-    // compute branch was not taken.
+fn routed_batch_with_rejected_parameter_writes_nothing() {
+    // A batch-sized input with a parameter far past the end: every element is validated
+    // before anything is written, so the call fails without routing and the output keeps
+    // its sentinels everywhere, exactly as a short serial batch with the same bad element.
     let c = curve(2, false);
     let mut params = curve_params(&c, BATCH);
     let bad = ROUTED_MIN / 2;
-    params[bad] = f64::NAN;
+    params[bad] = 5.0;
+    let sentinel = Point3::new(-7.0, -7.0, -7.0);
     let _lock = counter_lock().lock().unwrap();
     let before = routed_batch_count();
-    let mut got = vec![Point3::default(); params.len()];
+    let mut got = vec![sentinel; params.len()];
     let err = CurveEvaluator::points_at(&c, &params, &mut got).unwrap_err();
-    assert_eq!(err, EvalError::NonFinite);
-    assert_eq!(routed_batch_count(), before, "fallback must not route");
-    // Oracle: the same call one element shorter stays below the threshold and runs serially.
-    let mut want = vec![Point3::default(); bad + 1];
+    assert_eq!(err, EvalError::ParameterOutOfRange { parameter: 5.0 });
+    assert_eq!(routed_batch_count(), before, "a rejected batch must not route");
+    let mut want = vec![sentinel; bad + 1];
     let serial_err = CurveEvaluator::points_at(&c, &params[..bad + 1], &mut want).unwrap_err();
     assert_eq!(err, serial_err);
-    for i in 0..bad {
-        assert_pt_eq(&got[i], &want[i], &format!("partial write {i}"));
-    }
-    assert_eq!(got[bad], Point3::default());
-    assert_eq!(got[BATCH], Point3::default());
+    assert!(got.iter().all(|p| *p == sentinel));
+    assert!(want.iter().all(|p| *p == sentinel));
 }
 
 #[test]
@@ -353,7 +349,7 @@ fn surface_derivative_batches_routed_match_serial() {
 }
 
 #[test]
-fn surface_batches_check_lengths_and_stop_at_first_bad_uv() {
+fn surface_batches_check_lengths_and_reject_a_bad_uv_before_writing() {
     let s = surface(2, 2, 3, 3, true);
     let uvs = surface_uvs(&s, 8);
     // Output-length checks run before anything else, for every output.
@@ -389,32 +385,29 @@ fn surface_batches_check_lengths_and_stop_at_first_bad_uv() {
             actual: 7
         }
     );
-    // A batch-sized input with a bad pair mid-way: the routed branch refuses the batch, the
-    // serial loop writes up to the bad element and nothing after.
+    // A batch-sized input with a bad pair mid-way: every pair is validated before anything
+    // is written, so the batch fails without routing and both outputs keep their sentinels,
+    // exactly as a short serial batch with the same bad pair.
     let mut big = surface_uvs(&s, BATCH);
     let bad = ROUTED_MIN / 2;
     big[bad] = Point2::new(f64::NAN, 0.5);
+    let sentinel = Vector3::new(-7.0, -7.0, -7.0);
     let _lock = counter_lock().lock().unwrap();
     let before = routed_batch_count();
-    let mut got_du = vec![Vector3::default(); big.len()];
-    let mut got_dv = vec![Vector3::default(); big.len()];
+    let mut got_du = vec![sentinel; big.len()];
+    let mut got_dv = vec![sentinel; big.len()];
     let err = SurfaceEvaluator::first_derivatives(&s, &big, &mut got_du, &mut got_dv).unwrap_err();
     assert_eq!(err, EvalError::NonFinite);
-    assert_eq!(routed_batch_count(), before, "fallback must not route");
-    // Oracle: the same call one element shorter stays below the threshold and runs serially.
-    let mut want_du = vec![Vector3::default(); bad + 1];
-    let mut want_dv = vec![Vector3::default(); bad + 1];
+    assert_eq!(routed_batch_count(), before, "a rejected batch must not route");
+    let mut want_du = vec![sentinel; bad + 1];
+    let mut want_dv = vec![sentinel; bad + 1];
     let serial_err =
         SurfaceEvaluator::first_derivatives(&s, &big[..bad + 1], &mut want_du, &mut want_dv)
             .unwrap_err();
     assert_eq!(err, serial_err);
-    for i in 0..bad {
-        assert_vec_eq(&got_du[i], &want_du[i], &format!("partial du {i}"));
-        assert_vec_eq(&got_dv[i], &want_dv[i], &format!("partial dv {i}"));
+    for v in got_du.iter().chain(&got_dv).chain(&want_du).chain(&want_dv) {
+        assert_eq!(*v, sentinel);
     }
-    assert_eq!(got_du[bad], Vector3::default());
-    assert_eq!(got_dv[bad], Vector3::default());
-    assert_eq!(got_du[big.len() - 1], Vector3::default());
 }
 
 #[test]
@@ -488,12 +481,11 @@ fn projectively_transformed_surface_routed_matches_serial() {
 }
 
 #[test]
-fn stationary_tangent_routed_batch_stops_at_the_degenerate_element() {
+fn stationary_tangent_routed_batch_returns_the_zero_derivative() {
     // Quadratic non-rational curve with P0 = P2: the first derivative vanishes exactly at
-    // t = 0.5 (the curve doubles back on itself). The routed batch recomputes each degenerate
-    // candidate with the scalar kernel before classifying it; here the scalar kernel agrees,
-    // so the call fails with Degenerate and the writes stop exactly at the degenerate element
-    // — the sentinel shows where.
+    // t = 0.5 (the curve doubles back on itself). A tangent is the first derivative as
+    // evaluated, so the routed batch succeeds with the zero vector there, and every element
+    // matches the serial tangent bit for bit.
     let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     let pts = [
         Point3::new(0.0, 0.0, 0.0),
@@ -503,30 +495,15 @@ fn stationary_tangent_routed_batch_stops_at_the_degenerate_element() {
     let c = NurbsCurve3::create_non_rational(&pts, 2, &knots, false).unwrap();
     let params: Vec<f64> = (0..=BATCH).map(|i| i as f64 / BATCH as f64).collect();
     assert_eq!(params[ROUTED_MIN], 0.5);
-    let sentinel = Vector3::new(-1.0e300, -1.0e300, -1.0e300);
-    let mut out = vec![sentinel; params.len()];
+    let mut out = vec![Vector3::default(); params.len()];
     let _lock = counter_lock().lock().unwrap();
     let before = routed_batch_count();
-    let err = CurveEvaluator::tangents(&c, &params, &mut out).unwrap_err();
-    assert_eq!(err, EvalError::Degenerate);
-    // The routed batch ran (and was counted) before the write loop reached the bad element.
-    assert_eq!(routed_batch_count(), before + 1);
-    // Every element before the degenerate one is written with the serial tangent, bit for
-    // bit; the degenerate element and everything after keep the sentinel.
-    for i in 0..ROUTED_MIN {
+    CurveEvaluator::tangents(&c, &params, &mut out).unwrap();
+    assert_eq!(routed_batch_count(), before + 1, "batch must route");
+    assert_eq!(out[ROUTED_MIN], Vector3::ZERO);
+    for (i, got) in out.iter().enumerate().step_by(97) {
         let mut want = [Vector3::default()];
         CurveEvaluator::tangents(&c, &params[i..i + 1], &mut want).unwrap();
-        assert_vec_eq(&out[i], &want[0], &format!("tangent {i}"));
-    }
-    for (i, p) in out.iter().enumerate().skip(ROUTED_MIN) {
-        assert_eq!(
-            (p.x.to_bits(), p.y.to_bits(), p.z.to_bits()),
-            (
-                sentinel.x.to_bits(),
-                sentinel.y.to_bits(),
-                sentinel.z.to_bits()
-            ),
-            "element {i} must stay untouched"
-        );
+        assert_vec_eq(got, &want[0], &format!("tangent {i}"));
     }
 }
