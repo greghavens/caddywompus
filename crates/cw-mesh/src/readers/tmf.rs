@@ -3,7 +3,7 @@
 //! Settled native behavior reproduced:
 //!
 //! - the file is read with a zip reader and a model reader (a read failure
-//!   raises a Lib3MF exception, so the import fails — code 2 here);
+//!   fails the whole import — code 2 here; registry C3);
 //! - the **build items** are walked in document order; each item contributes
 //!   its results in iterator order, so the bodies are one per mesh leaf in
 //!   build-item document order (settled 2026-12-21 from the decompiled walk);
@@ -16,8 +16,7 @@
 //!   applied (registry C5);
 //! - the `units` argument of `MeshBodies.add` is **not used** on this path;
 //! - a reference to a missing object (build item or component) fails the
-//!   whole import (the native exception disposition — registry C3; code 2
-//!   here).
+//!   whole import (registry C3; code 2 here).
 //!
 //! Unit table (settled [N]): unit 0 (micrometre) ×0.1 mm, 1
 //! (millimetre) ×1 mm, 2 (centimetre) ×10 mm, 3 (inch) ×25.4 mm, 4 (foot)
@@ -34,11 +33,9 @@
 //! build-item translations are scaled with the unit. Scaling the composed
 //! coordinates here is the equivalent. Repeated instances of one resource
 //! each contribute their own body; a cyclic component reference has no
-//! native counterpart (the native walk would exhaust the stack — registry
-//! C5), so the depth guard below is a deliberate robustness divergence. The
-//! settled native walk internals (Lib3MF model/reader, build-item iterator,
-//! missing-object exception with no catch) are recorded in the registry
-//! (cw-mesh r1 fix relocation C1-C6).
+//! native counterpart (registry C5), so the depth guard below is a deliberate
+//! robustness divergence. The settled native walk internals are recorded in
+//! the registry (C1-C6).
 
 use cw_zip::ZipArchive;
 use xml::attribute::OwnedAttribute;
@@ -94,8 +91,8 @@ struct BuildItem {
 /// Code 2 for any failure: an unreadable zip, a missing or malformed model
 /// part, or invalid XML (the settled error texts are UNCERTAIN-01).
 pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
-    // The file is read with a Lib3MF model and reader; a read failure raises a
-    // Lib3MF exception, so the import fails (registry C3).
+    // The file is read with a model and reader; a read failure fails the
+    // import (registry C3).
     let archive = ZipArchive::new(bytes)
         .map_err(|e| MeshError::internal(format!("3mf: cannot open package: {e}")))?;
     let model = find_model_part(&archive)?;
@@ -107,9 +104,8 @@ pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
 
     let doc = parse_model(text)?;
 
-    // Walk the build items with the build-item iterator; each item contributes
-    // its results in iterator order (document order, settled 2026-12-21 —
-    // registry C3).
+    // Walk the build items; each item contributes its results in document
+    // order (settled 2026-12-21 — registry C3).
     let unit_mm = f64::from(UNIT_MM[doc.unit]);
     let cm_per_unit = unit_mm * MM_TO_CM;
     let mut bodies = Vec::new();
@@ -358,8 +354,8 @@ fn compose(parent: &cw_math::Matrix4, local: &cw_math::Matrix4) -> cw_math::Matr
 /// expanded through the recursive helper carrying the accumulated transform
 /// (the settled per-item routine — registry C5); at each mesh leaf the same
 /// unit scale is applied. The `depth` guard breaks cyclic component references
-/// — a deliberate divergence: the native walk has no cycle guard and would
-/// exhaust the stack on a cyclic file (registry C5).
+/// — a deliberate divergence: the native walk has no cycle guard (registry
+/// C5).
 fn emit_leaves(
     object: &ObjectResource,
     accumulated: &cw_math::Matrix4,
@@ -374,9 +370,8 @@ fn emit_leaves(
     if object.is_component {
         for (child_id, transform) in &object.components {
             let Some(child) = objects.get(*child_id as usize).and_then(|o| o.as_ref()) else {
-                // Settled (2026-12-21): a null component reference throws in
-                // the native walk, which has no catch — the import fails
-                // (registry C3).
+                // Settled (2026-12-21): a null component reference fails the
+                // native walk — the import fails (registry C3).
                 return Err(MeshError::internal(format!(
                     "3mf: component references missing object {child_id}"
                 )));

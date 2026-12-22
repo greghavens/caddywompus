@@ -15,8 +15,7 @@
 //! - every body gets the full imported mesh; the file's coordinates are
 //!   unitless and scaled into cm by the caller.
 //!
-//! The settled native parser internals are recorded in the registry (cw-mesh
-//! r1 fix relocation C7-C10).
+//! The settled native parser internals are recorded in the registry (C7-C10).
 
 use crate::MeshError;
 use crate::body::MeshBody;
@@ -64,9 +63,9 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
             }
             "vt" => {
                 // Texture coordinates: the form is accepted, but on a fresh
-                // import the file's vt lines never reach the geometry (the
-                // texture-array feed — UNCERTAIN.md item 13); the pairs are
-                // parsed for validation and dropped (item 13, resolved).
+                // import the file's vt lines never reach the geometry
+                // (UNCERTAIN.md item 13); the pairs are parsed for validation
+                // and dropped.
                 let v: Vec<f32> = tokens.filter_map(|t| t.parse().ok()).collect();
                 let _ = !v.is_empty();
             }

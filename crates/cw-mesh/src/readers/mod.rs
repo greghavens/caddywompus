@@ -3,11 +3,9 @@
 //!
 //! The unit scaling settled by §7.1: STL and OBJ are unitless files whose
 //! coordinates the `units` argument scales into cm (cm ×1, mm ×0.1, m ×100,
-//! in ×2.54, ft ×30.48 — the request receives the millimetres-per-unit factor
-//! and converts to the document unit); a 3MF that declares its own units
+//! in ×2.54, ft ×30.48); a 3MF that declares its own units
 //! **ignores** `units` and uses the Lib3MF unit table (step 8). The settled
-//! native scaling chain is recorded in the registry (cw-mesh r1 fix
-//! relocation B6-B7).
+//! native scaling chain is recorded in the registry (B6-B7).
 
 use std::fs;
 
@@ -31,18 +29,17 @@ pub enum ImportFormat {
 
 /// Reads and parses one mesh file (§7.1 steps 4-8).
 ///
-/// `mm_per_unit` is the millimetres-per-file-unit factor the import request
-/// receives (§7.1 step 3: cm 10, mm 1, m 1000, in 25.4, foot 304.8, any other
-/// integer 1). The bodies' coordinates come out in the document unit (cm):
-/// file coordinates are multiplied by `mm_per_unit / 10`.
+/// `mm_per_unit` is the millimetres-per-file-unit factor (§7.1 step 3: cm 10,
+/// mm 1, m 1000, in 25.4, foot 304.8, any other integer 1). The bodies'
+/// coordinates come out in the document unit (cm): file coordinates are
+/// multiplied by `mm_per_unit / 10`.
 ///
 /// # Errors
 /// Code 2 (`InternalValidationError`) for any import failure: an unreadable
 /// file, an unrecognised STL (§7.1 step 7: "a file that passes neither test is
 /// not recognised"), or any parser failure. The settled error **texts** are not
 /// recorded (UNCERTAIN-01); the texts here are this crate's own. The settled
-/// native dispatch chain is recorded in the registry (cw-mesh r1 fix
-/// relocation B7).
+/// native dispatch chain is recorded in the registry (B7).
 pub fn add_mesh_file(
     filename: &str,
     format: ImportFormat,
@@ -50,7 +47,7 @@ pub fn add_mesh_file(
 ) -> Result<Vec<MeshBody>, MeshError> {
     let bytes = fs::read(filename)
         .map_err(|e| MeshError::internal(format!("cannot read mesh file `{filename}`: {e}")))?;
-    // cm per file unit: the request receives mm per unit and the document unit
+    // cm per file unit: the factor is mm per unit and the document unit
     // is cm (§7.1 table: cm ×1, mm ×0.1, m ×100, in ×2.54, ft ×30.48).
     let cm_per_unit = mm_per_unit / 10.0;
     match format {

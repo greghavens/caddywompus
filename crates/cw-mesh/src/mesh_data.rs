@@ -308,8 +308,7 @@ impl PolygonFace {
 ///
 /// The triangle, quad and polygon index arrays index **both** the node array and
 /// the normal array with the same value (§9.5 [H]), so the normal array is
-/// addressed per node and its length equals `nodeCount` (both counts come
-/// from one shared native counter — registry D5). Storage
+/// addressed per node and its length equals `nodeCount` (registry D5). Storage
 /// holds exactly one normal per vertex — there is no
 /// crease mechanism in mesh storage (creases live in the selection tool) —
 /// so a node that needs two normals (sharp edge) must appear twice in the
@@ -325,8 +324,8 @@ pub struct PolygonMesh {
     /// triangle in increasing triangle-id order. Group ids are 1-based; the
     /// value 0 marks a triangle with no group (the mesh's group counter
     /// starts at 1, reserving 0, and the per-triangle record area is
-    /// zero-initialized). Native getters pass recorded values through
-    /// unchanged at every layer (UNCERTAIN-47, resolved 2026-12-22).
+    /// zero-initialized — registry D11). Native getters pass recorded values
+    /// through unchanged at every layer (UNCERTAIN-47, resolved 2026-12-22).
     triangle_face_group_temp_ids: Vec<i32>,
     /// Per-node wall thickness, cm (§9.5 `wallThickness`).
     wall_thickness: Vec<f32>,
@@ -477,14 +476,13 @@ impl PolygonMesh {
     /// The per-node wall thickness, cm (§9.5 `wallThickness`).
     ///
     /// Produced by the native thickness kernel (registry D4; UNCERTAIN-48,
-    /// resolved 2026-12-22): a local ray kernel fans 20 rays around the
-    /// flipped (inward) vertex normal and stores the minimum unsigned
-    /// ray-hit distance per vertex (propagated to hit faces' vertices); a
-    /// vertex no ray hits keeps FLT_MAX ("infinitely thick"). The returned
-    /// array is that per-vertex vector copied verbatim; the call
-    /// hard-codes the float argument to 1.0 (code 2 on a false result; the
-    /// native call-site details land in registry D4), which feed
-    /// coloring/defect thresholds only, not the values.
+    /// resolved 2026-12-22): a local ray kernel around the flipped
+    /// (inward) vertex normal stores the minimum unsigned ray-hit distance
+    /// per vertex; a vertex no ray hits keeps FLT_MAX ("infinitely thick").
+    /// The returned array is that per-vertex vector copied verbatim; the
+    /// call hard-codes the float argument to 1.0 (code 2 on a false result;
+    /// registry D4), which feed coloring/defect thresholds only, not the
+    /// values.
     #[must_use]
     pub fn wall_thickness(&self) -> &[f32] {
         &self.wall_thickness
@@ -546,7 +544,7 @@ impl PolygonMesh {
     ///
     /// Applies `transform` (null means identity) to each vertex — widened
     /// f32→f64, transformed in f64, narrowed back to f32 (the native
-    /// consumer's sequence before invoking the hull kernel — UNCERTAIN-49)
+    /// consumer's pre-kernel sequence — UNCERTAIN-49; registry A18)
     /// — and computes the hull with the ported GTE kernel ([`crate::hull`]).
     /// The model side narrows every live vertex to 32-bit floats and **fails
     /// (false) when there are no vertices**; on failure both caller arrays
@@ -556,9 +554,9 @@ impl PolygonMesh {
     /// (the kernel's input indices = ascending vertex id), widened to
     /// `double` as a flat xyz array; triangles follow the kernel's
     /// deterministic order with indices remapped through the compact
-    /// old-id→new-index table. Degenerate hulls (dimension below 3 — a
-    /// point, segment or planar polygon) are discarded by the native
-    /// wrapper: they fail here as well.
+    /// old-id→new-index table (registry A18). Degenerate hulls (dimension
+    /// below 3 — a point, segment or planar polygon) are discarded by the
+    /// native wrapper: they fail here as well.
     ///
     /// # Errors
     /// Code 2 when there are no vertices, and code 2 for a degenerate hull.
@@ -790,9 +788,8 @@ impl TriangleMeshCalculator {
     ///
     /// The native path requires at least one face to mesh (internal error
     /// otherwise) and runs the native triangle mesher (registry D8;
-    /// decompiled but not reproduced in this lane): passing the surface
-    /// tolerance, the aspect ratio, the normal deviation and the side length,
-    /// in that order. This lane has no faceter
+    /// decompiled but not reproduced in this lane) with the settled
+    /// configuration values, in the settled order. This lane has no faceter
     /// and no parent `MeshManager` (§9.1 is scene-geometry integration), so the
     /// call fails with the internal error the native path reports for "no face
     /// to mesh"; the mesher itself is a known gap (section 14 parity caveat).

@@ -26,9 +26,9 @@
 //!   which returns null without an error. On the existing feature they are
 //!   `ModelParameter` objects (read-only getters); Reduce's are named `maxdev`,
 //!   `proportion` and `facecount`, the others use their property identifier;
-//! - enum setters check the ordinal range as an unsigned comparison (the raw
-//!   boundary lives in [`from_raw`](crate::enums) and is unit-tested there);
-//!   selection setters reject null or empty (code 3);
+//! - enum setters check the ordinal range
+//!   (registry B10; the raw boundary lives in [`from_raw`](crate::enums) and
+//!   is unit-tested there); selection setters reject null or empty (code 3);
 //! - `add` refuses a null input (code 3); a failing execute helper would be
 //!   code 2 — the helpers themselves are not reproduced here (the faceter gap).
 //!
@@ -364,9 +364,10 @@ impl MeshTimeline {
     }
 }
 
-/// The §8.1 item 6 gate (`FeatureImp::canBeEdited`): code 3 unless the
-/// feature's timeline reports `isRolledBack` (the marker is before the
-/// feature), and code 3 when that rolled-back feature is suppressed.
+/// The §8.1 item 6 gate (the native implementation's edit check): code 3
+/// unless the feature's timeline reports `isRolledBack` (the marker is
+/// before the feature), and code 3 when that rolled-back feature is
+/// suppressed.
 fn check_feature_edit(timeline: &MeshTimeline, index: usize) -> Result<(), MeshError> {
     if !timeline.is_rolled_back(index) {
         return Err(MeshError::validation_message(
@@ -488,11 +489,11 @@ pub struct PlaneCutPlane;
 /// restricted" and the organic feature pack is not enabled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ConvertEntitlements {
-    /// The first flag pair (native pair A) is known and restricted (both
-    /// bytes non-zero).
+    /// The first flag pair (native pair A) is known and restricted
+    /// (registry D1).
     known_and_restricted_pair_a: bool,
-    /// The second flag pair (native pair B) is known and restricted (both
-    /// bytes non-zero).
+    /// The second flag pair (native pair B) is known and restricted
+    /// (registry D1).
     known_and_restricted_pair_b: bool,
     /// The organic feature pack is enabled.
     organic_mesh_feature_pack_enabled: bool,
@@ -1108,8 +1109,8 @@ impl MeshCombineFaceGroupsFeatures {
 /// **except** the settled ones: accuracy defaults to `Medium` (=1). The
 /// entitlement-gate flag is always set on API-created inputs (constructor
 /// settled [N]), so the method setter's checks 2a/2b run for every input; the
-/// local entitlement state lives in [`ConvertEntitlements`] (defaults: not
-/// restricted, organic pack not enabled).
+/// local entitlement state lives in [`ConvertEntitlements`] (registry D1;
+/// defaults: not restricted, organic pack not enabled).
 ///
 /// `numberOfFaces` starts **unset**: its getter returns null **without** an
 /// error (§8.4); the value `add` uses when unset is UNCERTAIN-33.

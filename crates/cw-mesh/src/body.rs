@@ -15,7 +15,7 @@
 //! coordinates narrowed to `f32` and interpreted as cm, index count not checked
 //! for multiple-of-3, non-finite coordinates not checked). The native
 //! routing/branch-order details behind these behaviors are recorded in the
-//! registry (cw-mesh r1 fix relocation B2-B5).
+//! registry (B2-B5).
 
 use crate::enums::MeshUnits;
 use crate::error::MeshError;
@@ -195,7 +195,7 @@ impl MeshBodies {
 
     /// Imports a mesh file (§7.1 `add(fullFilename, units, baseOrFormFeature)`).
     ///
-    /// The settled native behavior, in order:
+    /// The settled behavior, in order (native evidence: registry B1–B3, B6–B9):
     ///
     /// 1. a null filename is an error (code 3);
     /// 2. the format is chosen **by file extension only**: the extension is
@@ -213,8 +213,8 @@ impl MeshBodies {
     ///    **if the count did not grow, the call fails (code 2)**;
     /// 6. any import failure returns null (encoded here as code 2).
     ///
-    /// The settled native two-layer routing behind these steps is recorded
-    /// in the registry (cw-mesh r1 fix relocation B2).
+    /// The settled native routing behind these steps is recorded
+    /// in the registry (B2).
     ///
     /// Parametric design: the call itself makes a fresh mesh-type base feature
     /// to hold the result (the caller does no startEdit/finishEdit bracketing);
@@ -305,7 +305,7 @@ impl MeshBodies {
     /// Context (UNCERTAIN-23 resolved): works in both modes with no edit
     /// bracket; the returned body is the **first** body produced by the request.
     /// The native check order behind these items is recorded in the registry
-    /// (cw-mesh r1 fix relocation B4).
+    /// (B4).
     ///
     /// # Errors
     /// Code 3 for any argument-check failure; code 2 for an empty index list or

@@ -1,7 +1,7 @@
-//! The STL reader (§7.1 step 7): the settled text/binary detection chain.
+//! The STL reader (§7.1 step 7): the crate's text/binary detection probe.
 //!
-//! The crate's detection algorithm, in order (the settled native chain it
-//! reproduces — registry B8-B9):
+//! The crate's detection algorithm, in order (native evidence: registry
+//! B8-B9):
 //!
 //! 1. look at the **first 1,000 bytes**; skip leading spaces and tabs; the
 //!    first token (delimited by space, tab, CR or LF) must be exactly `solid`
@@ -18,7 +18,7 @@
 //!    (code 2 here; the settled error text is UNCERTAIN-01).
 //!
 //! The settled native detection chain behind these steps is recorded in the
-//! registry (cw-mesh r1 fix relocation B8-B9).
+//! registry (B8-B9).
 //!
 //! Binary layout: 80-byte header, `uint32` triangle count, then 50 bytes per
 //! facet (`float[3]` normal, `float[3 × 3]` vertices, `uint16` attribute).

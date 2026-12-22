@@ -73,8 +73,9 @@ fn import_failure_error_texts_are_crate_own() {
 // ---------------------------------------------------------------------------
 // UNCERTAIN 2: format detection is extension-only (register 22) — active
 // regression since 2026-12-21: confirmed from the decompiled import path
-// (both layers dispatch on the extension alone; no content sniffing for
-// OBJ or 3MF; the STL text/binary test is the only content check).
+// (dispatch on the extension alone; no content sniffing for
+// OBJ or 3MF; the STL text/binary test is the only content check — registry
+// B1-B2).
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -209,7 +210,7 @@ const UNIT_MODEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 #[test]
 fn tmf_build_items_and_components_pinned() {
     // Active regression since 2026-12-21: the build-item walk order and the
-    // recursive component expansion are confirmed from the decompiled loop
+    // recursive component expansion are confirmed from the decompiled walk
     // (registry C6).
     let dir = scratch_dir("tmf_components");
     // The component object expands recursively: its two references each
@@ -374,8 +375,7 @@ fn add_by_triangle_mesh_data_accepts_malformed_inputs() {
 // ---------------------------------------------------------------------------
 // UNCERTAIN 7: calculator default tolerance unset; calculate is a gap
 // (register 44). Settled 2026-12-22 from the decompiled bodies
-// (registry D7): the native default is indeterminate — neither written nor
-// zero-filled — and the crate's `None`
+// (registry D7): the native default is indeterminate, and the crate's `None`
 // ("never set") is the faithful encoding; `calculate` fails with code 2 on
 // the no-face path, matching the native contract. The faceting kernel is
 // not reproduced in this lane, so the pin stands ignored as a
@@ -398,13 +398,13 @@ fn calculator_default_tolerance_is_unset() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 8: PolygonMesh normals per node (register 46) — settled
-// 2026-12-22 from the decompiled chain. The native `nodeCount` getter and
-// the normal count are literally the same function (one counter), so the
+// 2026-12-22 from the decompiled chain (registry D5). The native `nodeCount`
+// getter and the normal count are one shared counter, so the
 // normal array length always equals `nodeCount`; storage holds exactly one
 // normal per vertex (the normal-data getter emits one normal per live
 // vertex id, ascending), and creases exist only in the selection tool — a
 // sharp edge needing two normals forces node duplication, never a longer
-// normal array. The X-layer transforms normals with the mesh.
+// normal array. Normals transform with the mesh.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -428,7 +428,7 @@ fn polygon_mesh_normals_are_per_node() {
 // registry D11). Face-group ids are 1-based with 0 for "no group"
 // (the native assignment/clear paths land in registry D11).
 // The per-triangle record area is zero-initialized, so ungrouped triangles
-// read 0. Internal group-id validity scans accept only
+// read 0. Internal group-id validity scans (registry D10a) accept only
 // 1 <= id <= 0x7ffffffe (signed `0 < v && v != 0x7fffffff`); the per-triangle
 // getter passes values through verbatim, and the setter stores whatever it
 // is given (0, negative values included).
@@ -451,12 +451,12 @@ fn ungrouped_temp_ids_stored_as_given() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 10: wall thickness direction and no-hit value (register 48) —
-// settled 2026-12-22 from the decompiled chain. The thickness kernel is
-// local to the decompiled mesh bodies: rays fan around the flipped (inward)
-// vertex normal in a 20-ray cone (rings 10/6/3/1 at polar 30°/20°/10°/0°),
-// origins inset along the normal as a self-hit guard, values are unsigned
-// min ray-hit distances propagated to hit faces' vertices; no-hit vertices
-// keep FLT_MAX ("infinitely thick"), never 0. The API array is the
+// settled 2026-12-22 from the decompiled chain (registry D10a records the
+// ray-ring layout). The thickness kernel is local to the decompiled mesh
+// bodies: rays fan around the flipped (inward) vertex normal in a 20-ray
+// cone, origins inset along the normal as a self-hit guard, values are
+// unsigned min ray-hit distances propagated to hit faces' vertices; no-hit
+// vertices keep FLT_MAX ("infinitely thick"), never 0. The API array is the
 // per-vertex value vector copied verbatim; the call's 1.0 float feeds
 // coloring/defect thresholds only (registry D4). The crate stores as given.
 // ---------------------------------------------------------------------------
@@ -475,14 +475,14 @@ fn wall_thickness_round_trips() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 11: convex hull (register 49) — resolved 2026-12-22. The kernel
-// is the public GeometricTools `ConvexHull3<float>` port (single-threaded —
-// the thread-count argument at the call site is 0, registry A1; provenance
-// established against the public upstream source — registry cw-mesh r1 fix
-// relocation A1-A17). The wrapper widens each vertex f32→f64, applies the
-// caller's transform, narrows back to f32, and fails with code 2 when there
-// are no vertices. Degenerate hulls (dimension below 3) are discarded with
-// code 2. Vertices emit in ascending sparse-id order widened to `double`;
-// triangles remap through a compact old-id→new-index table.
+// is the public GeometricTools `ConvexHull3<float>` port (single-threaded,
+// registry A1; provenance established against the public upstream source —
+// registry A1-A17). The wrapper widens each vertex
+// f32→f64, applies the caller's transform, narrows back to f32, and fails
+// with code 2 when there are no vertices. Degenerate hulls (dimension below
+// 3) are discarded with code 2. Vertices emit in ascending sparse-id order
+// widened to `double`; triangles remap through a compact old-id→new-index
+// table (registry A18).
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -557,10 +557,11 @@ fn convex_hull_contract() {
 // ---------------------------------------------------------------------------
 // UNCERTAIN 12: TextureImage is a placeholder (register 50) — settled
 // 2026-12-22 from the decompiled surfaces. TextureImage is a declared but
-// unreachable interface stub (classType/queryInterface only) whose sole
-// data member is the getter-only `transform` (a Matrix2D-class object); no
-// factory, collection or getter on any class produces an instance. The
-// workspace has no Matrix2D type, so the empty placeholder is faithful.
+// unreachable interface stub (type and interface-query exports only —
+// registry cw-mesh pin table row 12) whose sole data member is the
+// getter-only `transform` (a Matrix2D-class object); no factory, collection
+// or getter on any class produces an instance. The workspace has no Matrix2D
+// type, so the empty placeholder is faithful.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -589,10 +590,9 @@ fn obj_texture_coordinates_are_dropped() {
     // face parses (references validated), but the crate carries no
     // texture-coordinate storage on the import path at all — "the file's vt
     // lines never reach the geometry" is a structural fact of the container,
-    // not an observed array — plus the settled decompiled finding that the
-    // imported geometry's texture array is fed only by the document
-    // texture-image store, which is empty on a fresh import (UNCERTAIN.md
-    // item 13, resolved 2026-12-22; the registry holds the chain).
+    // not an observed array; the texture-store feed behind the fresh-import
+    // outcome is a settled registry finding, recorded in UNCERTAIN.md item
+    // 13 (resolved 2026-12-22; the registry holds the chain).
     assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[0].mesh().node_count(), 3);
     std::fs::remove_dir_all(&dir).ok();

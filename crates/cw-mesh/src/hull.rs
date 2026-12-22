@@ -1,14 +1,14 @@
 //! The 3-D convex-hull kernel (§9.5 `convexHull`).
 //!
 //! Port of the public GeometricTools hull kernel `ConvexHull3<float>`
-//! (Eberly, Boost license), invoked single-threaded (the native call-site
-//! threading setting: registry A1) — with the same lexicographic sort +
+//! (Eberly, Boost license), invoked single-threaded (registry A1) — with the
+//! same lexicographic sort +
 //! dimension detection (Hull0/1/2/3), the planar-hull projection through the
 //! 2-D divide-and-conquer hull (`ConvexHull2`) and incremental
 //! visible-triangle insertion. Provenance established against the public
 //! upstream source (2026-12-22); the native-binary-specific mechanics
-//! (asserts, sort stability, map iteration, diagnostics) are recorded in the
-//! same registry subsection (A3-A16).
+//! (asserts, sort stability, map iteration, diagnostics) are recorded in
+//! the registry (A3-A16).
 //! Predicates: the public kernel blends float interval arithmetic
 //! (`SWInterval`) with an exact rational (`BSNumber`) fallback when the
 //! interval is indeterminate (registry A15); this port's 3-D side tests use exact
@@ -20,16 +20,15 @@
 //! `f64` (products exact; the collinear tie-breakers likewise), diverging
 //! from the native rational fallback in the same near-degenerate regime.
 //!
-//! Ordering contract (UNCERTAIN-49): the native wrapper adds hull vertices
-//! to the result mesh under **explicit sparse ids equal to the GTE input
-//! indices** (gaps where non-hull vertices are), and triangles under
-//! sequential ids in hull-mesh triangle-map iteration order; the X-layer
-//! consumer then emits vertices in ascending sparse-id order (widened to
-//! `double`) and triangles in hull-mesh triangle-storage order, remapped
-//! through a compact table. The native triangle order is the triangle-map
-//! bucket order over rotation-canonicalized triangle keys
-//! (implementation-defined; registry A4); this
-//! port orders triangles by ascending rotation-canonicalized key — the
+//! Ordering contract (UNCERTAIN-49): the native wrapper records hull vertices
+//! under **explicit sparse ids equal to the GTE input indices** (gaps where
+//! non-hull vertices are), and triangles under sequential ids in hull-mesh
+//! triangle-map iteration order, and the consumer emits vertices in ascending
+//! sparse-id order (widened to `double`) and triangles in hull-mesh
+//! triangle-storage order, remapped through a compact table (registry A18).
+//! The native triangle order is the triangle-map bucket order over
+//! rotation-canonicalized triangle keys (implementation-defined; registry A4);
+//! this port orders triangles by ascending rotation-canonicalized key — the
 //! same key structure, a deterministic stand-in for the bucket order.
 //! Winding (counterclockwise viewed from outside) survives the key
 //! rotation, so it is preserved, not destroyed.
@@ -53,7 +52,7 @@ pub struct ConvexHull {
     /// single point. Dimension 1: the lexicographic segment endpoints.
     /// Dimension 2: the planar polygon vertices in counterclockwise order
     /// as seen from the positive side of the plane (the native
-    /// `GetVertices` contract; the X-layer wrapper discards degenerate
+    /// `GetVertices` contract; the wrapper discards degenerate
     /// hulls, so the consumer never sees this case).
     pub vertices: Vec<u32>,
     /// Dimension 3 only: triangle index triples in ascending
@@ -329,9 +328,9 @@ fn hull3(points: &[[f32; 3]], sorted: &[u32], hull: &[u32], start: usize, mesh: 
             }
         }
         if seed == NO_ADJ {
-            // Native asserts a non-empty visible set here; in release the
-            // empty set simply skips the removal/insertion step (registry
-            // A7; the port degrades gracefully).
+            // Native asserts a non-empty visible set; release builds skip
+            // the removal/insertion step (registry A7) — the port degrades
+            // gracefully.
             h0 = h1;
             continue;
         }

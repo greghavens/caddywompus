@@ -5,9 +5,9 @@
 //! (§3 preamble); [`TriangleMeshQualityOptions`] is the exception — its values are
 //! explicit because the value *is* the LOD exponent (§3.2).
 //!
-//! The input/feature enum setters check the ordinal range as an **unsigned
-//! comparison**, so negative values are refused too (§8.1 item 9; registry
-//! B10). The accepted
+//! The input/feature enum setters check the ordinal range (registry B10),
+//! so negative values are refused too
+//! (§8.1 item 9). The accepted
 //! count per enum is stated on each variant set; [`valid_raw`] applies it.
 
 /// The unit a mesh file's unitless coordinates are in (§7.1 `MeshBodies.add`).

@@ -30,12 +30,12 @@ stating what to compare against Fusion.
    §7.1 step 2 decides the
    reader from the filename extension (lower-cased, exactly four characters
    including the dot); within STL, step 7 decides text vs binary from content.
-   Confirmed from the decompiled import path: the outer layer matches the
-   lower-cased last four characters against the three supported extensions
-   (no match fails with code 3; the native throw-site text is a recorded
-   misspelling — registry B1), and the geometry layer lower-cases the
-   filename and dispatches on the extension, gated by caller format flags
-   (registry B2). There is no content sniffing for OBJ or 3MF anywhere — the
+   The crate matches the lower-cased last four characters against the three
+   supported extensions (no match fails with code 3 before the file is opened).
+   Confirmed from the decompiled import path (registry B1-B2): the native
+   dispatch performs the same lower-cased last-four-character match at both
+   layers, the geometry layer gated by caller format flags. There is no
+   content sniffing for OBJ or 3MF anywhere — the
    STL reader's own text/binary test is the only content check — so a misnamed
    file fails the chosen reader's test instead of being read as its real
    format, exactly as the crate models. Settled detail: a zero-triangle STL
@@ -56,10 +56,9 @@ stating what to compare against Fusion.
    leaf's transform (registry C4/C6), so build-item translations are scaled
    with the unit — scaling the composed coordinates, as the crate does, is
    equivalent. A reference to a missing object (build item or component)
-   fails the whole import (the native exception disposition — registry C3):
-   the crate now fails with code 2 instead of skipping the reference. A
-   cyclic component reference has no native counterpart (the native walk
-   would exhaust the stack — registry C5); the crate's depth guard is a
+   fails the whole import (registry C3): the crate now fails with code 2
+   instead of skipping the reference. A cyclic component reference has no
+   native counterpart (registry C5); the crate's depth guard is a
    deliberate robustness divergence. Compare: the returned bodies and order on a
    fixture corpus under Wine (optional runtime differential). Isolated in
    `readers::tmf`; test `tmf_build_items_and_components_pinned`
@@ -79,7 +78,7 @@ stating what to compare against Fusion.
    one per `o`/`g` group in file order — parse order preserved — as the crate
    does, with file-global vertex lists and 1-based/negative face references. Malformed input is
    handled leniently: an out-of-range vertex/normal index or a non-float
-   token is reported as an event and the offending face/token is skipped
+   token skips the offending face/token
    while parsing continues; the whole file fails only when no geometry
    results or the file cannot be opened. The crate matches this disposition
    (registry E1): a face whose normal reference fails validation — a
@@ -97,8 +96,8 @@ stating what to compare against Fusion.
 ## `addByTriangleMeshData` (§7.1)
 
 6. **Malformed index counts and non-finite coordinates** (register 77) —
-   **resolved 2026-12-22**. Confirmed from the decompiled chain (the
-   private registry holds the addresses): the converter
+   **resolved 2026-12-22**. Confirmed from the decompiled chain (registry
+   B4): the converter
    bounds-checks every index against the vertex count but does NOT check
    the index count for multiple-of-3, and casts double→float with no
    finiteness check (unreferenced vertices are compacted out). The
@@ -118,13 +117,11 @@ stating what to compare against Fusion.
 
 7. **Calculator default `surfaceTolerance` and the `calculate` faceter**
    (register 44) — **pin stands, ignored**. The default tolerance is settled:
-   the constructor writes
-   the vtables, mesh manager, owning body and face vector but never writes
-   the tolerance slot, and the allocator does not
-   zero-fill (registry D7), so the native default is indeterminate (fresh-
-   page `0.0` in
-   practice, not contractual) and the crate's `None` ("never set") is the
-   faithful encoding. The `calculate` contract is settled from the body:
+   the constructor never writes
+   the tolerance slot and the allocator does not zero-fill (registry D7), so
+   the native default is indeterminate (fresh-page `0.0` in practice, not
+   contractual) and the crate's `None` ("never set") is the faithful
+   encoding. The `calculate` contract is settled from the body:
    code 2 for a null body, code 2 for no face to mesh, code 2 on any
    faceter-setter failure; the faceter is configured in the order surface
    tolerance, aspect ratio, normal deviation, side length (registry D8;
@@ -136,52 +133,52 @@ stating what to compare against Fusion.
    under Wine. Isolated in `TriangleMeshCalculator`; test
    `calculator_default_tolerance_is_unset`.
 8. **PolygonMesh normals: is `k` always `nodeCount`?** (register 46) —
-   **resolved 2026-12-22**. Confirmed from the decompiled chain (the private
-   registry holds the addresses): yes — the native `nodeCount` getter and the
-   normal count are one shared counter (registry D5), so the normal array
-   length always equals `nodeCount`. Storage
+   **resolved 2026-12-22**. Confirmed from the decompiled chain (registry
+   D5): yes — the native `nodeCount` getter and the normal count are one
+   shared counter, so the normal array length always equals `nodeCount`. Storage
    holds exactly one normal per vertex: the normal-data getter emits one
    normal per live vertex id, ascending, and there is no per-corner normal
    storage. Creases exist only in the selection tool, not in mesh storage —
    a sharp edge needing two normals forces the node to appear twice as
-   distinct vertices, never a longer normal array. The X-layer transforms the
-   normals together with the mesh. The crate addresses normals per node and
+   distinct vertices, never a longer normal array. Normals transform together
+   with the mesh. The crate addresses normals per node and
    expects `k == nodeCount`; the container matches. Compare: array lengths on
    a cube import with creases (optional runtime differential). Isolated in
    `PolygonMesh`; test `polygon_mesh_normals_are_per_node` (active
    regression).
 9. **`triangleFaceGroupTempIds` for ungrouped triangles** (register 47) —
-   **resolved 2026-12-22**. Confirmed from the decompiled chain (the
-   private registry holds the addresses): group ids are 1-based and 0 is
-   reserved for "no group" — the mesh's group counter starts at 1 and the
-   first created group is assigned id 1 ("max group id" reports 0 when no
-   group exists). The per-triangle group record area is zero-initialized
-   and the builder writes
-   a triangle's group slot only when the input mesh carries group information,
-   so an ungrouped triangle reads 0. The getter emits exactly one entry per
-   live triangle in increasing triangle-id order, and every layer (native
-   object, X-layer, script bindings) passes the recorded values through
-   verbatim — no sentinel mapping anywhere. The crate's store-as-given
+   **resolved 2026-12-22**. Confirmed from the decompiled chain (registry
+   D11): group ids are 1-based and 0 is
+   reserved for "no group" — ids are assigned from 1 ("max group id" reports
+   0 when no group exists), the per-triangle group record area is
+   zero-initialized, and a triangle's group slot is written only when the
+   input mesh carries group information, so an ungrouped triangle reads 0.
+   The getter emits exactly one entry per live triangle in increasing
+   triangle-id order, and every layer (native object, wrapper, script
+   bindings) passes the recorded values through verbatim — no sentinel
+   mapping anywhere. The crate's store-as-given
    container matches: a native-filled array carries 0 for ungrouped
    triangles and is never empty for a non-empty mesh. Compare: import a mesh
    with no groups (optional runtime differential). Isolated in `PolygonMesh`;
    test `ungrouped_temp_ids_stored_as_given` (active regression).
 10. **`wallThickness` direction and no-hit value** (register 48) —
-   **resolved 2026-12-22**. Confirmed from the decompiled chain (the private
-   registry holds the addresses): the thickness kernel is local to the
+   **resolved 2026-12-22**. Confirmed from the decompiled chain (registry
+   D4): the thickness kernel is local to the
    decompiled mesh bodies — the compute step is an in-process dispatch
-   over a local analysis object, not a serialized request (registry D4). Rays fan around the FLIPPED (inward) vertex normal: a 20-ray
-   cone of four rings (10/6/3/1 rays) at polar angles 30°/20°/10°/0° from
-   the inward normal, azimuth stepping 2π per ring; each ray origin is the
-   vertex position inset along the normal by a per-component epsilon (a
-   self-hit guard). A value is the unsigned distance from origin to ray hit;
+   over a local analysis object, not a serialized request. Rays fan around
+   the FLIPPED (inward) vertex normal: a 20-ray cone of four rings (10/6/3/1
+   rays) at polar angles 30°/20°/10°/0° from the inward normal, azimuth
+   stepping 2π per ring; each ray origin is the vertex position inset along
+   the normal by a per-component epsilon (a self-hit guard) — ring layout
+   and guard recorded in registry D10a. A value is the unsigned distance
+   from origin to ray hit;
    per-vertex values are the minimum over the whole cone, propagated to the
    three vertices of each hit face as well. A vertex no ray ever hits keeps
    the accumulator's fill value — FLT_MAX ("infinitely thick"), never 0:
    the defect extractor reads the same values and flags value ≤ threshold,
    so a 0.0 would read as a defect. The returned array is the per-vertex
    value vector copied verbatim, indexed by vertex id; the 1.0 float the
-   X-layer hard-codes feeds coloring/defect thresholds only, not the values
+   wrapper hard-codes feeds coloring/defect thresholds only, not the values
    (its error string names it literally and the body 4×4 transform rides
    along through the geometry-duplication step — registry D4 — and a false
    result throws code 2).
@@ -190,19 +187,18 @@ stating what to compare against Fusion.
    (optional runtime differential). Isolated in `PolygonMesh`; test
    `wall_thickness_round_trips` (active regression).
 11. **`convexHull` vertex and triangle ordering** (register 49) —
-    **resolved 2026-12-22**. Confirmed from the decompiled chain (the
-    private registry holds the addresses): the hull kernel is local to the
+    **resolved 2026-12-22**. Confirmed from the decompiled chain (registry
+    A1-A17): the hull kernel is local to the
     mesh library and is a port of the GeometricTools incremental 3-D convex
     hull (the decompiled constants match the upstream implementation,
-    single-threaded — the thread-count argument at the call site is 0
-    (registry A1), so the output order is deterministic). Hull input: the input-mesh vertices
+    single-threaded — registry A1, so the output order is deterministic). Hull input: the input-mesh vertices
     in ascending vertex-id order, widened to double, transformed by the
     caller's matrix (null = identity), narrowed back to float and packed
     densely. Output: vertices are emitted in ascending sparse-id order
     (the kernel's input indices) widened to double as a flat xyz array;
     triangles follow the hull-mesh triangle-storage order — deterministic
     for a given input, winding surviving the key canonicalization (registry
-    A4) — remapped through a compact old-id→new-index table. Any non-ok
+    A4) — remapped through a compact old-id→new-index table (registry A18). Any non-ok
     hull result is false (code 2) with both caller arrays untouched; the
     internal codes are library-level diagnostics. No vertices fails early
     with code 2.
@@ -216,10 +212,10 @@ stating what to compare against Fusion.
     the registry. Isolated in `PolygonMesh` / `hull`; test
     `convex_hull_contract` (active regression).
 12. **`TextureImage` provenance** (register 50) —
-    **resolved 2026-12-22**. Confirmed from the decompiled surfaces (the
-    private registry holds the addresses): the class is a declared but
+    **resolved 2026-12-22**. Confirmed from the decompiled surfaces (registry
+    cw-mesh pin table row 12): the class is a declared but
     unreachable interface stub — the declared interface exports only
-    `classType` and `queryInterface`, and the settled API surface (both the
+    the type and interface-query stubs, and the settled API surface (both the
     TypeScript and Python bindings) carries a single getter-only data member,
     `transform`, returning a `core::Matrix2D` that places the texture image in
     parametric (UV) space. No factory, no collection and no getter on any
@@ -233,7 +229,7 @@ stating what to compare against Fusion.
     (the canonical home is the registry's "items 1/5/13 disposition"
     subsection): the imported geometry's
     texture-coordinate array is fed only by the document-level texture-image
-    store — the importer's zero-init and store-fetch-gate chain is recorded
+    store — the importer's feed chain is recorded
     there. A fresh import has an empty texture store, so the array is empty
     and the file's `vt` lines never reach the geometry. The crate's
     `PolygonMesh` (§9.5) carries positions, normals and faces only — no
@@ -255,7 +251,7 @@ stating what to compare against Fusion.
     range check at set time on any mesh-feature `ValueInput`. Open: whether
     `add` rejects or clamps out-of-range values (the execute helpers are
     disassembly-only). The crate's `add` accepts any finite value and stores it
-    unchanged. Decompiled NaFusion10: the mesh-feature request-context layer
+    unchanged. Decompiled: the mesh-feature request-context layer
     is a pure data holder — parameter-value getters, cached
     design-capture feature pointers, constructors
     that store parameters with no range checks (registry cw-mesh pin table
@@ -268,7 +264,7 @@ stating what to compare against Fusion.
     is unset on a fresh input (the getter returns null without an error). Open:
     the value `add` uses when it is unset. The crate creates the `ModelParameter`
     only when the input carried a value; the feature getter returns `None`
-    otherwise. Decompiled NaFusion10: the convert request context holds
+    otherwise. Decompiled: the convert request context holds
     `numberOfFaces` as an optional parameter-value field behind trivial
     getters (registry cw-mesh pin table row 15), so unset means "no value carried" and the
     kernel's use of an unset value is Wine-differential parity. Compare: create the
@@ -279,8 +275,8 @@ stating what to compare against Fusion.
     `MeshConvertFeatures.add` returns when `meshConvertOperationType` is
     `BaseFeatureMeshConvertOperationType` (the result would go into a base
     feature instead of a parametric convert feature). The crate returns the
-    parametric feature regardless of the operation type. Decompiled
-    NaFusion10: the operation type rides into the convert request context as
+    parametric feature regardless of the operation type. Decompiled:
+    the operation type rides into the convert request context as
     a plain int field with no mode branching there (registry cw-mesh pin table row 16), so
     the base-feature routing is command/kernel behavior — Wine-differential
     parity target. Compare: differential
@@ -288,7 +284,7 @@ stating what to compare against Fusion.
     `convert_base_feature_mode_returns_parametric`.
 17. **`boundaryTolerance` unit** (register 35) — **pin stands, ignored**. Open: the unit of
     `boundaryTolerance` (cm or relative). The crate stores the raw value in the
-    `ModelParameter` either way. Decompiled NaFusion10: the face-groups request context's boundary-tolerance accessor is a
+    `ModelParameter` either way. Decompiled: the face-groups request context's boundary-tolerance accessor is a
     trivial field accessor storing the raw double (registry cw-mesh pin table row 17), so
     the unit convention is a kernel/consumer question — Wine-differential
     parity target. Compare: check the ModelParameter's unit under
@@ -296,7 +292,7 @@ stating what to compare against Fusion.
     `boundary_tolerance_stored_raw`.
 18. **Plane Cut trim side when `isFlip=false`** (register 36) — **pin stands, ignored**. Open: which side
     Plane Cut trims when `isFlip` is false. The crate stores the flag and the
-    cut plane and reproduces no geometry. Decompiled NaFusion10: the plane-cut request context stores the flip flag and
+    cut plane and reproduces no geometry. Decompiled: the plane-cut request context stores the flip flag and
     cut-plane path as fields and reproduces no geometry (registry cw-mesh pin table row 18),
     so the trimmed side is kernel behavior — Wine-differential parity target. Compare: differential test under
     Wine. Isolated in `MeshPlaneCutFeature`; test
@@ -304,8 +300,8 @@ stating what to compare against Fusion.
 19. **Reduce's unset `proportion` and `facecount`** (register 37) — **pin stands, ignored**. Settled: both
     are unset on a fresh input (the getters fail, code 2); the header defaults
     are not even documented. Open: the values `add` uses when they are unset.
-    The crate leaves the feature parameters unset (`None`). Decompiled
-    NaFusion10: the reduce request context holds them as optional
+    The crate leaves the feature parameters unset (`None`). Decompiled:
+    the reduce request context holds them as optional
     parameter-value fields behind trivial getters (registry cw-mesh pin table row 19), so
     unset means "no value carried" and the kernel's use of unset values is
     Wine-differential parity. Compare: create the
@@ -316,7 +312,7 @@ stating what to compare against Fusion.
     (§8.11). Open: whether the helper fails in direct mode, and the order of
     the returned features. The crate models the direct-mode helper as producing
     **no features** (an empty array), and in parametric mode one feature per
-    input body in input order [I]. Decompiled NaFusion10: the remove request context's design-capture accessor only returns the
+    input body in input order [I]. Decompiled: the remove request context's design-capture accessor only returns the
     cached pointer (registry cw-mesh pin table row 20), so the direct-mode
     failure and feature ordering live in the command/kernel — Wine-differential
     parity target. Compare:
@@ -327,7 +323,7 @@ stating what to compare against Fusion.
     shell grows inward or outward, and whether negative values are accepted.
     The header default 0.2 has no unit given (cm assumed from the internal-unit
     rule [I]). The crate stores the value as given — negative accepted, no
-    range check. Decompiled NaFusion10: the shell request context's thickness accessor is a trivial field
+    range check. Decompiled: the shell request context's thickness accessor is a trivial field
     accessor with no sign or range logic (registry cw-mesh pin table row 21), so
     direction/sign interpretation is kernel behavior — Wine-differential parity
     target. Compare: differential test under Wine. Isolated in
@@ -337,7 +333,7 @@ stating what to compare against Fusion.
     `ValueInput`s (`surfaceDeviation`, `normalDeviation`, `maximumEdgeLength`,
     `aspectRatio`) are unset on the input. Open: the values `add` uses when
     they are unset. The crate leaves the feature parameters unset (`None`).
-    Decompiled NaFusion10: the tessellate request context
+    Decompiled: the tessellate request context
     holds the four Custom inputs as optional parameter-value fields behind
     trivial getters (registry cw-mesh pin table row 22), so unset means "no value carried"
     and the kernel's use of unset values is Wine-differential parity. Compare: create a
@@ -346,7 +342,7 @@ stating what to compare against Fusion.
     `tessellate_custom_inputs_stay_unset`.
 23. **Tessellate preset numerics** (register 41) — **pin stands, ignored**. Open: the numeric values
     behind the High/Medium/Low tessellate presets. The crate stores only the
-    refinement type; no preset deviation values exist. Decompiled NaFusion10: the tessellate request context stores only the refinement type
+    refinement type; no preset deviation values exist. Decompiled: the tessellate request context stores only the refinement type
     plus the four optional deviations the caller supplies (registry cw-mesh pin table row 23)
     — the preset names map to deviation values in the command/UI layer, not in
     this context — so the preset numerics are a Wine-differential parity target. Compare: read the
@@ -354,10 +350,10 @@ stating what to compare against Fusion.
     `TessellateFeature`; test `tessellate_presets_have_no_numeric_values`.
 24. **The six Repair rebuild styles** (register 03) — **pin stands, ignored**. Settled: all six
     `MeshRepairRebuildTypes` values (0 to 5) are accepted by the input and
-    feature setters (validator settled [N] in `FusionXLayer10`). Open:
+    feature setters (validator settled [N]). Open:
     does each of the six behave distinctly, given that the Rebuild comment
     mentions four styles? The crate accepts all six and reads each back.
-    Decompiled NaFusion10: the repair request context stores the rebuild value as a field
+    Decompiled: the repair request context stores the rebuild value as a field
     behind trivial getters (registry cw-mesh pin table row 24), so acceptance is settled
     but the six-way behavioral distinctness is kernel behavior —
     Wine-differential parity target.
