@@ -134,6 +134,14 @@ pub struct HostPaths {
     pub samples: SampleRoots,
     /// The base folder relative text-command paths resolve against.
     pub test_data: PathBuf,
+    /// The templates new programs are made from: `<language>/Default`,
+    /// `<language>/DefaultAddIn` and the editor files of `<language>/vscode`, for the
+    /// language folders `Python`, `TypeScript` and `CPP`, plus
+    /// `TypeScript/tsconfig.template.json`.
+    pub templates: PathBuf,
+    /// The folder of the TypeScript API declarations a new TypeScript program's
+    /// `tsconfig.json` points at.
+    pub typescript_api: PathBuf,
 }
 
 impl HostPaths {
@@ -156,6 +164,8 @@ impl HostPaths {
                 typescript: samples.join("typescript"),
             },
             test_data: root.join("testdata"),
+            templates: root.join("templates"),
+            typescript_api: root.join("typescript-api"),
         }
     }
 
@@ -206,6 +216,40 @@ impl HostPaths {
             !folder.is_empty() && entry.contains(folder.as_ref())
         })
     }
+
+    /// The location a newly created program gets from its entry file: the entry is
+    /// resolved (a missing entry gives 0) and tested in this order against the resolved
+    /// folders: the fixed add-ins and scripts folders and the preference ones give 3, the
+    /// App Store root 1, the internal add-ins 4, any sample root 5; anything else is 6.
+    #[must_use]
+    pub fn classify_new(&self, entry: &Path) -> crate::enums::LocationType {
+        use crate::enums::LocationType;
+        let Ok(entry) = entry.canonicalize() else {
+            return LocationType::UNSET;
+        };
+        let under = |folder: &Path| {
+            folder
+                .canonicalize()
+                .is_ok_and(|folder| entry.starts_with(folder))
+        };
+        let user = [
+            self.fixed_addins(),
+            self.fixed_scripts(),
+            self.user_scripts(),
+            self.user_addins(),
+        ];
+        if user.iter().any(|folder| under(folder)) {
+            LocationType::USER
+        } else if under(&self.app_store) {
+            LocationType::APP_STORE_BUNDLE
+        } else if under(&self.internal_addins) {
+            LocationType::INTERNAL
+        } else if self.samples.scan_order().iter().any(|folder| under(folder)) {
+            LocationType::SAMPLES
+        } else {
+            LocationType::LINKED
+        }
+    }
 }
 
 #[cfg(test)]
@@ -250,6 +294,28 @@ mod tests {
             PathBuf::from("/root/programs/Scripts")
         );
         assert_eq!(paths.user_addins(), PathBuf::from("/root/programs/AddIns"));
+    }
+
+    #[test]
+    fn new_programs_are_classified_by_their_resolved_folder() {
+        use crate::enums::LocationType;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = HostPaths::under(dir.path());
+        let place = |folder: &Path| {
+            let entry = folder.join("N/N.py");
+            std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+            std::fs::write(&entry, "").unwrap();
+            paths.classify_new(&entry)
+        };
+        assert_eq!(place(&paths.user_scripts()), LocationType::USER);
+        assert_eq!(place(&paths.app_store), LocationType::APP_STORE_BUNDLE);
+        assert_eq!(place(&paths.internal_addins), LocationType::INTERNAL);
+        assert_eq!(place(&paths.samples.typescript), LocationType::SAMPLES);
+        assert_eq!(place(&dir.path().join("custom")), LocationType::LINKED);
+        assert_eq!(
+            paths.classify_new(&dir.path().join("missing/M/M.py")),
+            LocationType::UNSET
+        );
     }
 
     #[test]
