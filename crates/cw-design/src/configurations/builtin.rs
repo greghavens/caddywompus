@@ -82,6 +82,7 @@ impl Design {
                 id: random_guid(),
                 target: r,
                 snaps: Vec::new(),
+                original: None,
             }));
         }
         let column = random_guid();
@@ -90,6 +91,7 @@ impl Design {
             id: column.clone(),
             target,
             snaps: Vec::new(),
+            original: None,
         }));
         self.commit("configure", true, ops)?;
         Ok(ConfigColumnKey {
