@@ -1068,17 +1068,38 @@ pub const DEFAULT_PREVIEW: (PreviewPatterns, PreviewSize) =
 /// The order in which [`F3dDocument::save`] writes the members called `names` (given in the
 /// document's order): a permutation of `0..names.len()`.
 ///
-/// An opened document keeps its archive's order, because the order Fusion uses inside one
-/// sub-asset follows no visible rule. Once members were added or removed
-/// (`layout_changed`), Fusion's grouping is applied ([`member_order`]), which keeps the given
-/// order inside each group. Not confirmed against Fusion's own saves of edited documents.
+/// An opened document keeps its archive's order. Once members were added or removed
+/// (`layout_changed`), Fusion's breadth-first order is applied ([`member_order`]) with the
+/// members taken in the document's order, except that the top-level files are taken in the
+/// order Fusion's save creates them: `Manifest.dat`, `Properties.dat`, any other, and
+/// `ComponentReferenceData.json` last.
 #[must_use]
 pub fn save_order<S: AsRef<str>>(names: &[S], layout_changed: bool) -> Vec<usize> {
-    if layout_changed {
-        member_order(names)
-    } else {
-        (0..names.len()).collect()
+    if !layout_changed {
+        return (0..names.len()).collect();
     }
+    let rank = |name: &str| match name {
+        MANIFEST_MEMBER => 0,
+        PROPERTIES_MEMBER => 1,
+        REFERENCES_MEMBER => 3,
+        _ => 2,
+    };
+    // Reorder the top-level files among their own positions; every other member keeps its
+    // place in the creation order.
+    let top: Vec<usize> = (0..names.len())
+        .filter(|&i| !names[i].as_ref().contains('/'))
+        .collect();
+    let mut sorted = top.clone();
+    sorted.sort_by_key(|&i| rank(names[i].as_ref()));
+    let mut created: Vec<usize> = (0..names.len()).collect();
+    for (&at, &i) in top.iter().zip(&sorted) {
+        created[at] = i;
+    }
+    let created_names: Vec<&str> = created.iter().map(|&i| names[i].as_ref()).collect();
+    member_order(&created_names)
+        .into_iter()
+        .map(|k| created[k])
+        .collect()
 }
 
 /// A module a version table lists more than once, if any.
