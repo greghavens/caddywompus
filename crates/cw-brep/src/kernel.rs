@@ -4462,9 +4462,9 @@ struct CopyMap {
 }
 
 /// The copy-failure message (§15.2, `Body copy failed`). The code the layer raises it
-/// with is not recorded (§17 #1); the crate uses `OperationFailed`.
+/// with is the internal-validation code (2): the kernel produced no body.
 fn copy_failed() -> BRepError {
-    BRepError::operation_failed("Body copy failed")
+    BRepError::internal("Body copy failed")
 }
 
 /// Copies the vertex `vertex` into `out` under `map`, returning the new id. A dangling
@@ -5064,7 +5064,7 @@ fn curve_midpoint(curve: &Curve3D) -> Option<Point3> {
 }
 
 /// A curve lies on the face's own edges when some edge shares both its ends (up
-/// to orientation) and its parameter-midpoint (item 11: the whole curve is
+/// to orientation) and its parameter-midpoint (the whole curve is
 /// classified; partial overlaps are not split).
 fn curve_coincident_with_edges(curve: &Curve3D, edge_curves: &[Curve3D]) -> bool {
     let (Ok((cs, ce)), Some(cm)) = (curve_endpoints(curve), curve_midpoint(curve)) else {
@@ -5114,9 +5114,54 @@ pub(crate) fn outline_effective_tolerance(tolerance: f64, diagonal: f64) -> f64 
     }
 }
 
+/// The body edges on the outline of the view along `view`: the sharp silhouette
+/// edges, whose two faces turn one toward the view and one away from it (outward
+/// normals at the edge's midpoint on opposite sides of the view, each beyond the
+/// vector tolerance), and the free boundary edges of sheets, used by one face only.
+fn outline_edge_curves(body: &BRepBody, view: Vector3) -> Vec<Curve3D> {
+    use cw_math::eval::SurfaceEvaluator;
+    let topo = body.topology();
+    let facing = |face: FaceId, at: Point3| -> Option<f64> {
+        let surface = &topo.face(face)?.surface;
+        let mut normal = surface.normal_at_point(at).ok()?;
+        if body.slot_is_param_reversed(face) {
+            normal = -normal;
+        }
+        Some(normal.dot(view))
+    };
+    let mut curves = Vec::new();
+    for (ei, edge) in topo.parts().edges.iter().enumerate() {
+        if edge.is_degenerate() {
+            continue;
+        }
+        let faces = topo.edge_faces(EdgeId::new(ei as u32));
+        let on_outline = match faces.as_slice() {
+            [_] => true,
+            [a, b] if a != b => {
+                let Some(mid) = curve_midpoint(&edge.curve) else {
+                    continue;
+                };
+                match (facing(*a, mid), facing(*b, mid)) {
+                    (Some(da), Some(db)) => {
+                        (da > VECTOR_EQUALITY_TOL && db < -VECTOR_EQUALITY_TOL)
+                            || (da < -VECTOR_EQUALITY_TOL && db > VECTOR_EQUALITY_TOL)
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if on_outline {
+            curves.push(edge.curve.clone());
+        }
+    }
+    curves
+}
+
 /// The approximate body outline (§8 `createProjectedBodyOutline`): the
 /// silhouette curves of the body — together with the boundaries of the faces seen
-/// edge-on — projected onto the plane, as the boundary loops of a planar-face body.
+/// edge-on and the body edges on the outline ([`outline_edge_curves`]) — projected
+/// onto the plane, as the boundary loops of a planar-face body.
 /// The tolerance passes through to the kernel unchanged, which applies
 /// [`outline_effective_tolerance`]. A projected curve that is not exactly a line or
 /// a circle is replaced by straight segments within that tolerance, and the
@@ -5164,6 +5209,13 @@ pub fn projected_body_outline(
             {
                 projected.extend(cs.into_iter().map(|c| (c, approximated)));
             }
+        }
+    }
+    for curve in outline_edge_curves(body, view) {
+        if let Projected::Curves(cs, approximated) =
+            project_curve_onto_plane(&curve, &native_plane, tol)
+        {
+            projected.extend(cs.into_iter().map(|c| (c, approximated)));
         }
     }
     let contains_approximation = projected.iter().any(|(_, a)| *a);
@@ -5286,9 +5338,9 @@ fn project_curve_onto_plane(curve: &Curve3D, plane: &Plane, tol: f64) -> Project
 
 /// The projected curves as closed loops: closed curves are their own loops; open
 /// curves chain through shared endpoints (within the point tolerance) and close
-/// into a loop only when the chain returns to its start. Open chains and
-/// branching vertices are not recorded; the chain keeps the first unused segment
-/// at each step and drops a chain that cannot close (item 11).
+/// into a loop only when the chain returns to its start. At a branching vertex
+/// the chain keeps the first unused segment, and a chain that cannot close is
+/// dropped.
 fn outline_loops(projected: Vec<(Curve3D, bool)>) -> Result<Vec<Vec<Curve3D>>, BRepError> {
     let mut closed: Vec<Curve3D> = Vec::new();
     let mut open: Vec<Curve3D> = Vec::new();
