@@ -7,11 +7,15 @@
 //! written back when they change and when the application closes.
 //!
 //! What adds a recent entry: opening a file, the first save of a never-saved document and
-//! every save-as (§5.2). The entry id is the design's creation id.
+//! every save-as (§5.2). The entry id is the design's creation id. The list is written when
+//! the application closes ([`Application::store_user_files`]).
+//!
+//! The recent list is `MRU.xml` in the data folder: a `Documents` root with one `Document`
+//! element per entry, most recent first, carrying `Path`, `Pinned`, `DisplayName` and
+//! `DocumentGUID` (the id) in that order. On reading, `DisplayName` and `DocumentGUID` may be
+//! missing.
 
 use std::path::{Path, PathBuf};
-
-use serde_json::{Value, json};
 
 use cw_design::{Design, DesignType, NewDesignOptions};
 
@@ -25,8 +29,8 @@ use crate::shortcuts::HotKeys;
 use crate::toolbars::Layout;
 use crate::uitree::{DEFAULT_LAYOUT, parse};
 
-/// The name of the recent-files list in the configuration folder.
-pub const RECENT_FILE: &str = "recent.json";
+/// The name of the recent-files list in the data folder.
+pub const RECENT_FILE: &str = "MRU.xml";
 
 /// The native workspaces: (environment id, name, product type, asset toolbar).
 pub const NATIVE_WORKSPACES: [(&str, &str, &str, &str); 4] = [
@@ -46,7 +50,7 @@ pub struct UserFiles {
 }
 
 impl UserFiles {
-    /// The files inside a configuration folder.
+    /// The files inside one folder (for tests and portable setups).
     #[must_use]
     pub fn in_dir(dir: &Path) -> Self {
         Self {
@@ -54,56 +58,90 @@ impl UserFiles {
             recent: dir.join(RECENT_FILE),
         }
     }
+
+    /// The user's files: the options in the configuration folder, the recent list in the
+    /// data folder. `None` when neither folder can be found.
+    #[must_use]
+    pub fn for_user() -> Option<Self> {
+        Some(Self {
+            preferences: preferences::config_dir()?.join(preferences::OPTIONS_FILE),
+            recent: preferences::data_dir()?.join(RECENT_FILE),
+        })
+    }
 }
 
 /// Reads a recent-files list; a missing or unreadable file gives an empty list.
 #[must_use]
 pub fn load_recent(path: &Path) -> RecentFiles {
-    let Some(v) = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-    else {
+    use xml::reader::{EventReader, XmlEvent};
+    let Ok(file) = std::fs::File::open(path) else {
         return RecentFiles::new();
     };
-    let entries = v
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|e| {
-                    Some(RecentEntry {
-                        id: e.get("id")?.as_str()?.to_owned(),
-                        path: PathBuf::from(e.get("path")?.as_str()?),
-                        display_name: e.get("name")?.as_str()?.to_owned(),
-                        pinned: e.get("pinned").and_then(Value::as_bool).unwrap_or(false),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    RecentFiles::from_entries(entries)
+    let mut newest_first = Vec::new();
+    for event in EventReader::new(std::io::BufReader::new(file)) {
+        match event {
+            Ok(XmlEvent::StartElement { name, attributes, .. }) if name.local_name == "Document" => {
+                let get = |key: &str| {
+                    attributes
+                        .iter()
+                        .find(|a| a.name.local_name == key)
+                        .map(|a| a.value.clone())
+                };
+                let Some(path) = get("Path") else {
+                    continue;
+                };
+                newest_first.push(RecentEntry {
+                    id: get("DocumentGUID").unwrap_or_default(),
+                    display_name: get("DisplayName").unwrap_or_default(),
+                    pinned: get("Pinned").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
+                    path: PathBuf::from(path),
+                });
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    newest_first.reverse();
+    RecentFiles::from_entries(newest_first)
 }
 
-/// Writes a recent-files list.
+fn xml_attr(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            '\t' => out.push_str("&#9;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Writes a recent-files list (the whole list, most recent first).
 ///
 /// # Errors
 /// The I/O error when the file cannot be written.
 pub fn store_recent(recent: &RecentFiles, path: &Path) -> std::io::Result<()> {
-    let list: Vec<Value> = recent
-        .entries()
-        .iter()
-        .map(|e| {
-            json!({
-                "id": e.id,
-                "path": e.path.to_string_lossy(),
-                "name": e.display_name,
-                "pinned": e.pinned,
-            })
-        })
-        .collect();
+    let mut text = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Documents>\n");
+    for e in recent.entries().iter().rev() {
+        text.push_str(&format!(
+            "  <Document Path=\"{}\" Pinned=\"{}\" DisplayName=\"{}\" DocumentGUID=\"{}\"/>\n",
+            xml_attr(&e.path.to_string_lossy()),
+            e.pinned,
+            xml_attr(&e.display_name),
+            xml_attr(&e.id),
+        ));
+    }
+    text.push_str("</Documents>\n");
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let text = serde_json::to_string_pretty(&Value::Array(list)).map_err(std::io::Error::other)?;
     std::fs::write(path, text)
 }
 
@@ -250,7 +288,6 @@ impl Application {
         {
             let (cid, name, path) = (d.creation_id().to_owned(), d.name().to_owned(), path.to_path_buf());
             self.recent.add(&cid, &path, &name);
-            self.write_recent();
         }
     }
 
@@ -307,7 +344,6 @@ impl Application {
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 self.recent.add(&cid, &path, &name);
-                self.write_recent();
             }
             self.sync_workspace();
             Ok(true)
@@ -343,14 +379,6 @@ impl Application {
     /// The recent files the menu shows.
     pub fn recent_shown(&mut self) -> Vec<RecentEntry> {
         self.recent.shown(&Path::exists)
-    }
-
-    fn write_recent(&mut self) {
-        if let Some(f) = &self.files
-            && store_recent(&self.recent, &f.recent).is_ok()
-        {
-            self.recent.dirty = false;
-        }
     }
 
     /// Writes the preferences and the recent list.
@@ -432,7 +460,11 @@ mod tests {
         assert!(app.close(id, &mut Ask(None)).unwrap());
         assert_eq!(app.documents.count(), 1);
         app.activate_workspace(RENDER_WORKSPACE).unwrap();
+        let first = app.recent.entries()[0].id.clone();
+        app.recent.set_pinned(&first, true);
+        app.store_user_files().unwrap();
         let again = Application::start(Some(files));
+        assert!(again.recent.entries()[0].pinned);
         assert_eq!(again.recent.entries().len(), 1);
         assert_eq!(again.recent.entries()[0].display_name, "part");
         let mut app = again;
@@ -457,5 +489,30 @@ mod tests {
         assert!(app.activate_workspace("NoSuchEnvironment").is_err());
         assert_eq!(crate::error::last_error().0, 4);
         let _ = b;
+    }
+
+    #[test]
+    fn recent_list_file_layout() {
+        let d = dir("mru");
+        let path = d.join(RECENT_FILE);
+        let mut r = RecentFiles::new();
+        r.add("id-a", Path::new("a&b.c3d"), "A \"quoted\"");
+        r.add("id-b", Path::new("b.c3d"), "B");
+        r.set_pinned("id-a", true);
+        store_recent(&r, &path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let b_at = text.find("id-b").unwrap();
+        let a_at = text.find("id-a").unwrap();
+        assert!(b_at < a_at, "most recent first");
+        assert!(text.contains(
+            "<Document Path=\"b.c3d\" Pinned=\"false\" DisplayName=\"B\" DocumentGUID=\"id-b\"/>"
+        ));
+        let back = load_recent(&path);
+        assert_eq!(back.entries(), r.entries());
+        std::fs::write(&path, "<Documents><Document Path=\"x.c3d\"/></Documents>").unwrap();
+        let bare = load_recent(&path);
+        assert_eq!(bare.entries().len(), 1);
+        assert_eq!(bare.entries()[0].id, "");
+        assert!(load_recent(&d.join("missing.xml")).entries().is_empty());
     }
 }
