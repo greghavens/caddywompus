@@ -819,7 +819,12 @@ impl Drawing {
                         continue;
                     }
                     done.push(&p.name);
-                    self.layout_part(&prefs, Some(vec![p.name.clone()]), &mut used)?;
+                    self.layout_part(
+                        &prefs,
+                        AutoDimensionModelType::Component,
+                        Some(vec![p.name.clone()]),
+                        &mut used,
+                    )?;
                 }
             }
         }
