@@ -216,6 +216,8 @@ pub struct Sketch {
     /// §12 pattern constraints: a distinct API class from the pairwise
     /// [`GeometricConstraint`] enum, so they get their own store.
     pub(crate) patterns: Vec<crate::patterns::RectangularPatternConstraint>,
+    /// §13 offset constraints: likewise a distinct API class, with their own store.
+    pub(crate) offsets: Vec<crate::offsets::OffsetConstraint>,
     next_id: EntityId,
 }
 
@@ -231,6 +233,7 @@ impl Clone for Sketch {
             entities: self.entities.clone(),
             constraints: self.constraints.clone(),
             patterns: self.patterns.clone(),
+            offsets: self.offsets.clone(),
             next_id: self.next_id,
         }
     }
@@ -247,6 +250,7 @@ impl Sketch {
             entities: Vec::new(),
             constraints: Vec::new(),
             patterns: Vec::new(),
+            offsets: Vec::new(),
             next_id: 0,
         };
         // The origin point is always projected: invisible, reference, fixed.
@@ -430,6 +434,13 @@ impl Sketch {
     #[must_use]
     pub fn pattern_constraints(&self) -> &[crate::patterns::RectangularPatternConstraint] {
         &self.patterns
+    }
+
+    /// The §13 offset constraints the sketch's operations created (likewise a distinct API
+    /// class; `dimension` members are unrepresentable until the §10 step).
+    #[must_use]
+    pub fn offset_constraints(&self) -> &[crate::offsets::OffsetConstraint] {
+        &self.offsets
     }
 
     /// The geometric-constraint collection (§2.5).

@@ -1,0 +1,936 @@
+//! §13 offset constraints: the input, the constraint record, the verified sign convention
+//! and the two creation calls.
+//!
+//! Two-phase flow follows the reference: `GeometricConstraints.createOffsetInput(curves,
+//! offset)` builds an [`OffsetConstraintInput`] (§13.1), its setters validate each
+//! assignment, then [`Sketch::add_offset2`] applies the input (§13.3). The reference's
+//! null-array and null-offset rejections map to the empty-vector and unevaluable-expression
+//! failures below (a Rust `Vec`/`ValueInput` cannot be null).
+//!
+//! Sign convention verified against the sketch feature map evidence:
+//! - positive offset = right of the flow direction, negative = left (§13.1); the flow runs
+//!   from curve 1 to curve 2 in the chain order (§13.1).
+//! - for a line the right-of-flow direction is the flow direction rotated −90° about the
+//!   sketch normal: `direction × Z`. §22.5 pins it: the two-sided offset of AB (A=(1,1),
+//!   B=(5,1), §22.1 — flow +X at y=1) by .3 returns y=.7 for the first constraint, whose
+//!   parameter is +0.30, i.e. the positive side moved along −Y = (+X) × Z.
+//! - a single closed circle or ellipse always flows CCW, so positive = outward (§13.1):
+//!   the child radius is `r + d`. The crate's arcs travel CCW about their stored normal
+//!   (the stored-angle parameterisation), so the same outward rule is applied to arcs —
+//!   an extrapolation from the recorded circle/ellipse rule (item 29).
+//! - a spline offset produces a SketchControlPointSpline without a displayed control frame
+//!   (§8.9, §22.5); the crate has no NURBS offset algorithm, so splines, conics, ellipses
+//!   and elliptical arcs are rejected at apply time (item 28).
+//!
+//! The input's `offset` property is the same `ValueInput` type as §12.1 (numeric or
+//! expression); it lives in [`crate::patterns`] until a shared home exists.
+
+use cw_geom::{Arc3D, Circle3D};
+use cw_math::{Point3, Tolerance, Vector3};
+
+use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchCurve, SketchLine};
+use crate::error::SketchError;
+use crate::patterns::ValueInput;
+use crate::sketch::Sketch;
+
+/// §13.1: the offset input, created by
+/// `GeometricConstraints.createOffsetInput(curves, offset)`.
+#[derive(Clone, Debug)]
+pub struct OffsetConstraintInput {
+    /// The end-connected chain of curves to offset; `Sketch.findConnectedCurves` is the
+    /// usual source (§13.1). The reference's "null array → code 3" (§13.3) maps to the
+    /// empty vector; a null or non-curve entry and a curve from another sketch are
+    /// unrepresentable in Rust (owned values — noted in the report).
+    curves: Vec<SketchCurve>,
+    /// Real = cm, or an expression (§13.1). Sign: positive = right of the flow direction.
+    /// The reference's "null → code 3" is unrepresentable (the value is passed directly);
+    /// an unevaluable expression fails code 3 at apply time (§13.3).
+    offset: ValueInput,
+    /// A point **on one of the input curves** where the offset dimension is attached;
+    /// null = Fusion picks a default spot (§13.1). A point not on any input curve makes
+    /// the add fail with code 3 (§13.3, helper 0x1807_97a60 — it runs for both
+    /// `addOffset2` and `addTwoSidesOffset`, DT confirms).
+    dimension_point: Option<Point3>,
+    /// When true, every input curve must still have its own counterpart in the result, in
+    /// the same sequence; an offset in which some curve would vanishes fails (§13.1).
+    /// When false, such curves may drop out and the result may have fewer segments.
+    /// Zero distance and self-intersecting results are U-70 (§13.1).
+    is_topology_matched: bool,
+}
+
+impl OffsetConstraintInput {
+    /// `createOffsetInput(curves, offset)` — the verified constructor (§13.1). A null
+    /// (here: empty) curves array fails code 3 (§13.3). §22.5's fresh input carries the
+    /// given offset; the dimension point is null and `isTopologyMatched` is true by
+    /// default (§13.1).
+    pub fn new(curves: Vec<SketchCurve>, offset: ValueInput) -> Result<Self, SketchError> {
+        if curves.is_empty() {
+            return Err(SketchError::InvalidParameter("curves"));
+        }
+        Ok(Self {
+            curves,
+            offset,
+            dimension_point: None,
+            is_topology_matched: true,
+        })
+    }
+
+    /// `curves` setter (§13.1: get/set): a null (here: empty) array fails code 3 (§13.3).
+    pub fn set_curves(&mut self, curves: Vec<SketchCurve>) -> Result<(), SketchError> {
+        if curves.is_empty() {
+            return Err(SketchError::InvalidParameter("curves"));
+        }
+        self.curves = curves;
+        Ok(())
+    }
+
+    /// `curves` getter (§13.1).
+    #[must_use]
+    pub fn curves(&self) -> &[SketchCurve] {
+        &self.curves
+    }
+
+    /// `offset` setter (§13.1: get/set). The value is stored unevaluated; an unevaluable
+    /// expression fails code 3 at apply time (§13.3, item 22's pattern).
+    pub fn set_offset(&mut self, offset: ValueInput) {
+        self.offset = offset;
+    }
+
+    /// `offset` getter (§13.1).
+    #[must_use]
+    pub fn offset(&self) -> &ValueInput {
+        &self.offset
+    }
+
+    /// `dimensionPoint` setter (§13.1: get/set, default null). No check runs at set time —
+    /// the on-curve test runs when the input is turned into request data (§13.3).
+    pub fn set_dimension_point(&mut self, point: Option<Point3>) {
+        self.dimension_point = point;
+    }
+
+    /// `dimensionPoint` getter (§13.1).
+    #[must_use]
+    pub fn dimension_point(&self) -> Option<Point3> {
+        self.dimension_point
+    }
+
+    /// `isTopologyMatched` setter (§13.1: get/set, default true).
+    pub fn set_is_topology_matched(&mut self, matched: bool) {
+        self.is_topology_matched = matched;
+    }
+
+    /// `isTopologyMatched` getter (§13.1).
+    #[must_use]
+    pub fn is_topology_matched(&self) -> bool {
+        self.is_topology_matched
+    }
+}
+
+/// §13.2: the offset constraint created by `addOffset2`/`addTwoSidesOffset`. The
+/// reference's `dimension` member (normally a SketchOffsetCurvesDimension, or a
+/// SketchOffsetDimension after the user deleted it, or null) is unrepresentable until the
+/// §10 dimension step; the record omits it (noted in the report). `childCurves` is stored
+/// as ids resolvable through [`Sketch::entity_by_id`] (the pattern precedent stores the
+/// created copies as ids too); the reference's parent/child orders are unspecified (§13.2),
+/// so the crate stores both in chain order.
+#[derive(Clone, Debug)]
+pub struct OffsetConstraint {
+    /// The originals; chain order (the reference's order is unspecified).
+    parent_curves: Vec<SketchCurve>,
+    /// The created child curves' ids, in chain order; a curve that dropped out (§13.1
+    /// `isTopologyMatched = false`) has no entry.
+    child_curve_ids: Vec<EntityId>,
+    /// The current offset in cm; read-only (change it through the dimension's parameter —
+    /// unrepresentable until §10).
+    distance: f64,
+    /// Get-only (§13.2): mirrors the input's flag.
+    is_topology_matched: bool,
+}
+
+impl OffsetConstraint {
+    /// `parentCurves` getter (§13.2).
+    #[must_use]
+    pub fn parent_curves(&self) -> &[SketchCurve] {
+        &self.parent_curves
+    }
+
+    /// `childCurves` getter (§13.2): the created children's ids; resolve each through
+    /// [`Sketch::entity_by_id`].
+    #[must_use]
+    pub fn child_curve_ids(&self) -> &[EntityId] {
+        &self.child_curve_ids
+    }
+
+    /// `distance` getter (§13.2: read-only, cm).
+    #[must_use]
+    pub fn distance(&self) -> f64 {
+        self.distance
+    }
+
+    /// `isTopologyMatched` getter (§13.2: get-only).
+    #[must_use]
+    pub fn is_topology_matched(&self) -> bool {
+        self.is_topology_matched
+    }
+}
+
+/// The right-of-flow direction of a flow `direction` in the sketch plane: the direction
+/// rotated −90° about the sketch normal +Z, i.e. `direction × Z` (§13.1; §22.5 fixture:
+/// flow +X at y=1 offset +0.3 lands at y=0.7, along −Y). `None` when the direction is
+/// parallel to the sketch normal — a vertical line has no in-plane perpendicular, so the
+/// offset direction is undefined (item 29).
+fn right_of_flow(direction: Vector3) -> Option<Vector3> {
+    let right = direction.cross(Vector3::Z);
+    if right.length_squared() <= f64::EPSILON {
+        return None;
+    }
+    Some(right.normalized())
+}
+
+/// The planned child geometry of one parent curve at signed distance `d`, or `None` when
+/// the curve vanishes (§13.1: an inward offset whose radius is non-positive — a fillet arc
+/// smaller than the offset distance). Unsupported variants fail: the kernel offsets them
+/// (§22.5: a spline offset yields a SketchControlPointSpline with a hidden frame) but the
+/// crate has no offset algorithm for them (item 28).
+fn plan_child(
+    curve: &SketchCurve,
+    d: f64,
+) -> Result<Option<(CurveKind, CurveGeometry)>, SketchError> {
+    match &curve.curve {
+        CurveGeometry::Line(l) => {
+            if l.is_zero_length() {
+                return Err(SketchError::InvalidGeometry("zero_length"));
+            }
+            // A line parallel to the sketch normal has no in-plane perpendicular
+            // (direction × Z vanishes): unreachable in a 2D sketch, kept as a guard.
+            let Some(right) = right_of_flow(l.direction().normalized()) else {
+                return Err(SketchError::InvalidGeometry("offset_direction_undefined"));
+            };
+            let child = SketchLine::new(l.start() + right * d, l.end() + right * d);
+            Ok(Some((CurveKind::Line, CurveGeometry::Line(child))))
+        }
+        CurveGeometry::Arc(a) => {
+            // The arc travels CCW about its stored normal (the stored-angle parameterisation),
+            // so right of flow = radially outward (§13.1's circle rule extrapolated — item 29).
+            let radius = a.radius() + d;
+            if radius <= 0.0 {
+                return Ok(None);
+            }
+            let child = Arc3D::create_by_center(
+                a.center(),
+                a.normal(),
+                a.reference_vector(),
+                radius,
+                a.start_angle(),
+                a.end_angle(),
+            )
+            .map_err(|_| SketchError::InvalidGeometry("offset_curve_vanished"))?;
+            Ok(Some((CurveKind::Arc, CurveGeometry::Arc(child))))
+        }
+        CurveGeometry::Circle(c) => {
+            // A closed circle always flows CCW, so positive = outward (§13.1).
+            let radius = c.radius() + d;
+            if radius <= 0.0 {
+                return Ok(None);
+            }
+            let child = Circle3D::create_by_center(c.center(), c.normal(), radius)
+                .map_err(|_| SketchError::InvalidGeometry("offset_curve_vanished"))?;
+            Ok(Some((CurveKind::Circle, CurveGeometry::Circle(child))))
+        }
+        // Ellipses, elliptical arcs, conics and splines: rejected (item 28).
+        _ => Err(SketchError::InvalidGeometry("offset_unsupported_curve")),
+    }
+}
+
+/// True when `p` lies on any of `curves` within the global point tolerance (§13.3's
+/// dimension-point check, helper 0x1807_97a60). Unsupported curve variants are skipped: the
+/// crate cannot evaluate them, and an add over a chain containing one fails on the variant
+/// anyway (item 28) — the divergence is unreachable in outcomes. A non-finite point fails
+/// every distance test and is rejected.
+fn point_on_any_curve(p: Point3, curves: &[SketchCurve]) -> bool {
+    let tol = Tolerance::GLOBAL.equal_point;
+    for curve in curves {
+        match &curve.curve {
+            CurveGeometry::Line(l) => {
+                let start = l.start();
+                if l.is_zero_length() {
+                    if start.distance_to(p) <= tol {
+                        return true;
+                    }
+                    continue;
+                }
+                // Clamp the projection parameter so the endpoints count as on-curve.
+                let dir = l.direction();
+                let dd = dir.dot(dir);
+                let t = ((p - start).dot(dir) / dd).clamp(0.0, 1.0);
+                if (start + dir * t).distance_to(p) <= tol {
+                    return true;
+                }
+            }
+            CurveGeometry::Arc(a) => {
+                // The split's on-arc test: the angle from the arc's frame plus the positional
+                // distance to the evaluated arc (the angle test alone accepts points off the
+                // circle or off the plane). Endpoints count as on-curve.
+                let b = a.normal().cross(a.reference_vector());
+                let offset = p - a.center();
+                let t = offset.dot(b).atan2(offset.dot(a.reference_vector()));
+                if cw_geom::conventions::arc_sweep(a.start_angle(), t) > a.sweep() + tol {
+                    continue;
+                }
+                let on_arc = a.center()
+                    + a.reference_vector() * (a.radius() * t.cos())
+                    + b * (a.radius() * t.sin());
+                if on_arc.distance_to(p) <= tol {
+                    return true;
+                }
+            }
+            CurveGeometry::Circle(c) => {
+                // Drop the out-of-plane component, then test the radius.
+                let v = p - c.center();
+                let in_plane = v - c.normal() * v.dot(c.normal());
+                if (in_plane.length() - c.radius()).abs() <= tol {
+                    return true;
+                }
+            }
+            // Ellipses, elliptical arcs, conics and splines: no on-curve test available
+            // (item 28); skip — the add fails on the variant anyway.
+            _ => {}
+        }
+    }
+    false
+}
+
+impl Sketch {
+    /// The §13.3 input checks, in the spec's order: the curves array (null/empty → code 3),
+    /// the offset (unevaluable or non-finite → code 3), then the dimension point (not on
+    /// any input curve → code 3). Returns the evaluated distance.
+    fn validate_offset_input(input: &OffsetConstraintInput) -> Result<f64, SketchError> {
+        if input.curves().is_empty() {
+            return Err(SketchError::InvalidParameter("curves"));
+        }
+        let distance = match input.offset().as_real() {
+            Some(v) if v.is_finite() => v,
+            _ => return Err(SketchError::InvalidArgument("offset")),
+        };
+        if let Some(point) = input.dimension_point()
+            && !point_on_any_curve(point, input.curves())
+        {
+            return Err(SketchError::InvalidArgument("dimensionPoint"));
+        }
+        Ok(distance)
+    }
+
+    /// Plan one side's child geometries: every curve is planned before any mutation, so a
+    /// failure leaves the sketch untouched. A vanishing curve fails when
+    /// `is_topology_matched` (§13.1) and drops out otherwise; `None` entries mark the
+    /// dropped curves.
+    fn plan_offset(
+        &self,
+        curves: &[SketchCurve],
+        distance: f64,
+        is_topology_matched: bool,
+    ) -> Result<Vec<Option<(CurveKind, CurveGeometry)>>, SketchError> {
+        let mut planned = Vec::with_capacity(curves.len());
+        for curve in curves {
+            match plan_child(curve, distance)? {
+                Some(child) => planned.push(Some(child)),
+                None => {
+                    if is_topology_matched {
+                        return Err(SketchError::InvalidGeometry("offset_curve_vanished"));
+                    }
+                    planned.push(None);
+                }
+            }
+        }
+        Ok(planned)
+    }
+
+    /// Create the planned child curves (fresh flags, empty point references — the pattern
+    /// precedent) and record the constraint (§13.2).
+    fn commit_offset(
+        &mut self,
+        input: &OffsetConstraintInput,
+        planned: Vec<Option<(CurveKind, CurveGeometry)>>,
+        distance: f64,
+    ) -> OffsetConstraint {
+        let mut child_curve_ids = Vec::new();
+        for (kind, geometry) in planned.into_iter().flatten() {
+            let id = self.push_curve(kind, geometry, Vec::new());
+            child_curve_ids.push(id);
+        }
+        let constraint = OffsetConstraint {
+            parent_curves: input.curves().to_vec(),
+            child_curve_ids,
+            distance,
+            is_topology_matched: input.is_topology_matched(),
+        };
+        self.offsets.push(constraint.clone());
+        constraint
+    }
+
+    /// §13.3: `addOffset2(input) → OffsetConstraint` — creates the child curves and the
+    /// offset constraint. The reference also creates a SketchOffsetCurvesDimension and its
+    /// ModelParameter (§10 — unrepresentable until then).
+    pub fn add_offset2(
+        &mut self,
+        input: &OffsetConstraintInput,
+    ) -> Result<OffsetConstraint, SketchError> {
+        let distance = Self::validate_offset_input(input)?;
+        let planned = self.plan_offset(input.curves(), distance, input.is_topology_matched())?;
+        Ok(self.commit_offset(input, planned, distance))
+    }
+
+    /// §13.3: `addTwoSidesOffset(input, linkOffsets) → vector of 2 OffsetConstraints`: one
+    /// constraint per side, the same input definition applying to both. The first side is
+    /// the positive distance (§22.5: the two-sided offset of AB by .3 returns y=.7 then
+    /// 1.3, the first parameter being 0.30 cm), the second the negated distance. With
+    /// `linkOffsets = true` the reference creates the second side's parameter with an
+    /// expression referring to the first side's parameter (§13.3, §22.5: "the negated first
+    /// parameter name"); the crate has no parameter table, so both sides are stored
+    /// independently and the flag only records the caller's intent (item 33). Both sides
+    /// are planned before any entity is created: a failing second side leaves the sketch
+    /// untouched (the header only states that the call fails — U-3).
+    pub fn add_two_sides_offset(
+        &mut self,
+        input: &OffsetConstraintInput,
+        link_offsets: bool,
+    ) -> Result<Vec<OffsetConstraint>, SketchError> {
+        let _ = link_offsets; // item 33: the expression link is unrepresentable.
+        let distance = Self::validate_offset_input(input)?;
+        let first = self.plan_offset(input.curves(), distance, input.is_topology_matched())?;
+        let second = self.plan_offset(input.curves(), -distance, input.is_topology_matched())?;
+        let first_constraint = self.commit_offset(input, first, distance);
+        let second_constraint = self.commit_offset(input, second, -distance);
+        Ok(vec![first_constraint, second_constraint])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::SketchEntity;
+    use crate::error::SketchErrorCode;
+    use crate::sketch::Sketch;
+    use cw_math::Matrix4;
+
+    fn sketch() -> Sketch {
+        Sketch::new("Offsets", Matrix4::IDENTITY)
+    }
+
+    fn curve_of(s: &Sketch, id: EntityId) -> SketchCurve {
+        match s.entity_by_id(id).expect("entity") {
+            SketchEntity::Curve(c) => c.clone(),
+            _ => panic!("not a curve"),
+        }
+    }
+
+    /// Pushes the §22.1/§22.5 seed line AB (A=(1, 1), B=(5, 1)) and returns an input over
+    /// it with the given offset.
+    fn ab_input(s: &mut Sketch, offset: ValueInput) -> OffsetConstraintInput {
+        let line = SketchLine::new(Point3::new(1.0, 1.0, 0.0), Point3::new(5.0, 1.0, 0.0));
+        let id = s.push_curve(CurveKind::Line, CurveGeometry::Line(line), vec![]);
+        OffsetConstraintInput::new(vec![curve_of(s, id)], offset).expect("input")
+    }
+
+    fn line_of(curve: &SketchCurve) -> &SketchLine {
+        match &curve.curve {
+            CurveGeometry::Line(l) => l,
+            _ => panic!("not a line"),
+        }
+    }
+
+    #[test]
+    fn fresh_input_defaults_match_13_1() {
+        let line = SketchLine::new(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0));
+        let input = OffsetConstraintInput::new(
+            vec![SketchCurve::fresh(
+                0,
+                CurveKind::Line,
+                CurveGeometry::Line(line),
+                vec![],
+            )],
+            ValueInput::Real(0.0),
+        )
+        .expect("input");
+        assert_eq!(input.curves().len(), 1);
+        assert_eq!(input.offset(), &ValueInput::Real(0.0));
+        assert_eq!(input.dimension_point(), None);
+        assert!(input.is_topology_matched());
+    }
+
+    #[test]
+    fn empty_curves_fail_code_3() {
+        // §13.3: a null (here: empty) curves array fails code 3, at creation and at the setter.
+        let err = OffsetConstraintInput::new(Vec::new(), ValueInput::Real(0.1))
+            .expect_err("empty curves");
+        assert!(matches!(err, SketchError::InvalidParameter("curves")));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        let mut input = OffsetConstraintInput::new(
+            vec![SketchCurve::fresh(
+                0,
+                CurveKind::Line,
+                CurveGeometry::Line(SketchLine::new(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))),
+                vec![],
+            )],
+            ValueInput::Real(0.1),
+        )
+        .expect("input");
+        let err = input.set_curves(Vec::new()).expect_err("empty setter");
+        assert!(matches!(err, SketchError::InvalidParameter("curves")));
+        assert_eq!(input.curves().len(), 1); // the old array is kept
+    }
+
+    #[test]
+    fn line_positive_moves_right_of_flow_22_5() {
+        // §22.5: AB (A=(1,1), B=(5,1)) offset +0.3 → the child at y = 1 − 0.3 = 0.7.
+        let mut s = sketch();
+        let input = ab_input(&mut s, ValueInput::Real(0.3));
+        let before = s.entity_count();
+        let constraint = s.add_offset2(&input).expect("offset");
+        assert_eq!(constraint.distance(), 0.3);
+        assert!(constraint.is_topology_matched());
+        assert_eq!(constraint.parent_curves().len(), 1);
+        assert_eq!(constraint.child_curve_ids().len(), 1);
+        let child = curve_of(&s, constraint.child_curve_ids()[0]);
+        let line = line_of(&child);
+        assert_eq!(line.start(), Point3::new(1.0, 1.0 - 0.3, 0.0));
+        assert_eq!(line.end(), Point3::new(5.0, 1.0 - 0.3, 0.0));
+        assert_eq!(s.entity_count(), before + 1);
+        assert_eq!(s.offset_constraints().len(), 1);
+    }
+
+    #[test]
+    fn line_negative_moves_left_of_flow() {
+        let mut s = sketch();
+        let input = ab_input(&mut s, ValueInput::Real(-0.3));
+        let constraint = s.add_offset2(&input).expect("offset");
+        let child = curve_of(&s, constraint.child_curve_ids()[0]);
+        let line = line_of(&child);
+        assert_eq!(line.start(), Point3::new(1.0, 1.0 + 0.3, 0.0));
+        assert_eq!(line.end(), Point3::new(5.0, 1.0 + 0.3, 0.0));
+    }
+
+    #[test]
+    fn line_follows_its_own_direction() {
+        // A +Y line's right of flow is +X: (+Y) × Z = +X.
+        let mut s = sketch();
+        let line = SketchLine::new(Point3::ORIGIN, Point3::new(0.0, 2.0, 0.0));
+        let id = s.push_curve(CurveKind::Line, CurveGeometry::Line(line), vec![]);
+        let input = OffsetConstraintInput::new(vec![curve_of(&s, id)], ValueInput::Real(0.3))
+            .expect("input");
+        let constraint = s.add_offset2(&input).expect("offset");
+        let child = curve_of(&s, constraint.child_curve_ids()[0]);
+        let line = line_of(&child);
+        assert_eq!(line.start(), Point3::new(0.0 + 0.3, 0.0, 0.0));
+        assert_eq!(line.end(), Point3::new(0.0 + 0.3, 2.0, 0.0));
+    }
+
+    #[test]
+    fn unevaluable_offset_fails_code_3() {
+        // §13.3: a value that cannot be evaluated as a length fails code 3.
+        let mut s = sketch();
+        let input = ab_input(&mut s, ValueInput::Expression("d".into()));
+        let before = s.entity_count();
+        let err = s.add_offset2(&input).expect_err("expression");
+        assert!(matches!(err, SketchError::InvalidArgument("offset")));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(s.entity_count(), before);
+        assert!(s.offset_constraints().is_empty());
+        // A non-finite real fails the same way (not a length).
+        let input = ab_input(&mut s, ValueInput::Real(f64::NAN));
+        assert!(matches!(
+            s.add_offset2(&input).expect_err("nan"),
+            SketchError::InvalidArgument("offset")
+        ));
+    }
+
+    #[test]
+    fn circle_positive_grows_radius() {
+        // §13.1: a closed circle always flows CCW, so positive = outward.
+        let mut s = sketch();
+        let circle = Circle3D::create_by_center(Point3::new(1.0, 1.0, 0.0), Vector3::Z, 2.0)
+            .expect("circle");
+        let id = s.push_curve(CurveKind::Circle, CurveGeometry::Circle(circle), vec![]);
+        let input = OffsetConstraintInput::new(vec![curve_of(&s, id)], ValueInput::Real(0.3))
+            .expect("input");
+        let constraint = s.add_offset2(&input).expect("offset");
+        let child = curve_of(&s, constraint.child_curve_ids()[0]);
+        assert_eq!(child.kind, CurveKind::Circle);
+        match &child.curve {
+            CurveGeometry::Circle(c) => {
+                assert_eq!(c.radius(), 2.3);
+                assert_eq!(c.center(), Point3::new(1.0, 1.0, 0.0));
+            }
+            _ => panic!("not a circle"),
+        }
+        // Negative: inward.
+        let input = OffsetConstraintInput::new(vec![curve_of(&s, id)], ValueInput::Real(-0.7))
+            .expect("input");
+        let constraint = s.add_offset2(&input).expect("offset");
+        let child = curve_of(&s, constraint.child_curve_ids()[0]);
+        match &child.curve {
+            CurveGeometry::Circle(c) => assert_eq!(c.radius(), 1.3),
+            _ => panic!("not a circle"),
+        }
+    }
+
+    #[test]
+    fn arc_positive_grows_radius() {
+        let mut s = sketch();
+        let arc = Arc3D::create_by_center(
+            Point3::new(1.0, 1.0, 0.0),
+            Vector3::Z,
+            Vector3::X,
+            2.0,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .expect("arc");
+        let id = s.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), vec![]);
+        let input = OffsetConstraintInput::new(vec![curve_of(&s, id)], ValueInput::Real(0.3))
+            .expect("input");
+        let constraint = s.add_offset2(&input).expect("offset");
+        let child = curve_of(&s, constraint.child_curve_ids()[0]);
+        assert_eq!(child.kind, CurveKind::Arc);
+        match &child.curve {
+            CurveGeometry::Arc(a) => {
+                assert_eq!(a.radius(), 2.3);
+                assert_eq!(a.center(), Point3::new(1.0, 1.0, 0.0));
+                assert_eq!(a.start_angle(), 0.0);
+                assert_eq!(a.end_angle(), std::f64::consts::FRAC_PI_2);
+            }
+            _ => panic!("not an arc"),
+        }
+    }
+
+    #[test]
+    fn vanished_arc_fails_when_matched() {
+        // §13.1: an inward offset larger than the radius fails when topology is matched.
+        let mut s = sketch();
+        let arc = Arc3D::create_by_center(
+            Point3::ORIGIN,
+            Vector3::Z,
+            Vector3::X,
+            0.2,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .expect("arc");
+        let id = s.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), vec![]);
+        let input = OffsetConstraintInput::new(vec![curve_of(&s, id)], ValueInput::Real(-0.5))
+            .expect("input");
+        let before = s.entity_count();
+        let err = s.add_offset2(&input).expect_err("vanished");
+        assert!(matches!(
+            err,
+            SketchError::InvalidGeometry("offset_curve_vanished")
+        ));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(s.entity_count(), before);
+        assert!(s.offset_constraints().is_empty());
+    }
+
+    #[test]
+    fn unmatched_drops_vanished_child() {
+        // §13.1: with isTopologyMatched = false such curves may drop out.
+        let mut s = sketch();
+        let arc = Arc3D::create_by_center(
+            Point3::ORIGIN,
+            Vector3::Z,
+            Vector3::X,
+            0.2,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .expect("arc");
+        let id = s.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), vec![]);
+        let mut input = OffsetConstraintInput::new(vec![curve_of(&s, id)], ValueInput::Real(-0.5))
+            .expect("input");
+        input.set_is_topology_matched(false);
+        let before = s.entity_count();
+        let constraint = s.add_offset2(&input).expect("offset");
+        assert!(constraint.child_curve_ids().is_empty());
+        assert_eq!(constraint.parent_curves().len(), 1);
+        assert!(!constraint.is_topology_matched());
+        assert_eq!(s.entity_count(), before); // no child created
+    }
+
+    #[test]
+    fn dimension_point_off_curve_fails_code_3() {
+        // §13.3: a dimensionPoint not on any input curve fails code 3.
+        let mut s = sketch();
+        let mut input = ab_input(&mut s, ValueInput::Real(0.3));
+        input.set_dimension_point(Some(Point3::new(3.0, 5.0, 0.0)));
+        let before = s.entity_count();
+        let err = s.add_offset2(&input).expect_err("off curve");
+        assert!(matches!(
+            err,
+            SketchError::InvalidArgument("dimensionPoint")
+        ));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(s.entity_count(), before);
+    }
+
+    #[test]
+    fn dimension_point_on_curve_accepted() {
+        let mut s = sketch();
+        let mut input = ab_input(&mut s, ValueInput::Real(0.3));
+        // (3, 1) lies on AB; an endpoint and a point off the segment both test too.
+        input.set_dimension_point(Some(Point3::new(3.0, 1.0, 0.0)));
+        assert!(s.add_offset2(&input).is_ok());
+        let mut input = ab_input(&mut s, ValueInput::Real(0.3));
+        input.set_dimension_point(Some(Point3::new(5.0, 1.0, 0.0))); // endpoint B
+        assert!(s.add_offset2(&input).is_ok());
+        let mut input = ab_input(&mut s, ValueInput::Real(0.3));
+        input.set_dimension_point(Some(Point3::new(6.0, 1.0, 0.0))); // beyond B
+        assert!(matches!(
+            s.add_offset2(&input).expect_err("beyond"),
+            SketchError::InvalidArgument("dimensionPoint")
+        ));
+    }
+
+    #[test]
+    fn two_sides_first_positive_second_negative_22_5() {
+        // §22.5: the two-sided offset of AB by .3 returns y=.7 then 1.3; the first
+        // parameter is 0.30 cm, the second −0.30 cm when independent.
+        let mut s = sketch();
+        let input = ab_input(&mut s, ValueInput::Real(0.3));
+        let before = s.entity_count();
+        let constraints = s.add_two_sides_offset(&input, false).expect("two sides");
+        assert_eq!(constraints.len(), 2);
+        assert_eq!(constraints[0].distance(), 0.3);
+        assert_eq!(constraints[1].distance(), -0.3);
+        let first = curve_of(&s, constraints[0].child_curve_ids()[0]);
+        let second = curve_of(&s, constraints[1].child_curve_ids()[0]);
+        assert_eq!(line_of(&first).start().y, 1.0 - 0.3);
+        assert_eq!(line_of(&second).start().y, 1.0 + 0.3);
+        assert_eq!(s.entity_count(), before + 2);
+        assert_eq!(s.offset_constraints().len(), 2);
+    }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn offset_children_are_fresh_flags() {
+        // Item 30: §13.2 does not record the children's entity flags; the crate gives
+        // them fresh flags (the mirror/pattern precedent) and empty point references.
+        let mut s = sketch();
+        let input = ab_input(&mut s, ValueInput::Real(0.3));
+        let constraint = s.add_offset2(&input).expect("offset");
+        let child = curve_of(&s, constraint.child_curve_ids()[0]);
+        assert!(child.is_visible);
+        assert!(!child.is_fixed);
+        assert!(!child.is_reference);
+        assert!(!child.is_construction);
+        assert!(!child.is_projected);
+        assert!(child.point_refs.is_empty());
+        assert_eq!(child.name, None);
+    }
+
+    #[test]
+    fn chain_children_follow_chain_order() {
+        // Two end-connected lines: each child follows its own parent's right vector.
+        let mut s = sketch();
+        let l1 = SketchLine::new(Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0));
+        let l2 = SketchLine::new(Point3::new(2.0, 0.0, 0.0), Point3::new(2.0, 2.0, 0.0));
+        let id1 = s.push_curve(CurveKind::Line, CurveGeometry::Line(l1), vec![]);
+        let id2 = s.push_curve(CurveKind::Line, CurveGeometry::Line(l2), vec![]);
+        let input = OffsetConstraintInput::new(
+            vec![curve_of(&s, id1), curve_of(&s, id2)],
+            ValueInput::Real(0.3),
+        )
+        .expect("input");
+        let constraint = s.add_offset2(&input).expect("offset");
+        assert_eq!(constraint.child_curve_ids().len(), 2);
+        let first_curve = curve_of(&s, constraint.child_curve_ids()[0]);
+        let second_curve = curve_of(&s, constraint.child_curve_ids()[1]);
+        let first = line_of(&first_curve);
+        let second = line_of(&second_curve);
+        // +X flow → right is −Y; +Y flow → right is +X.
+        assert_eq!(first.start(), Point3::new(0.0, -0.3, 0.0));
+        assert_eq!(first.end(), Point3::new(2.0, -0.3, 0.0));
+        assert_eq!(second.start(), Point3::new(2.3, 0.0, 0.0));
+        assert_eq!(second.end(), Point3::new(2.3, 2.0, 0.0));
+    }
+
+    #[test]
+    fn two_sides_link_flag_does_not_change_storage() {
+        // Item 33: linkOffsets = true stores the same independent sides (the expression
+        // link is unrepresentable without a parameter table).
+        let mut s = sketch();
+        let input = ab_input(&mut s, ValueInput::Real(0.3));
+        let constraints = s.add_two_sides_offset(&input, true).expect("linked");
+        assert_eq!(constraints.len(), 2);
+        assert_eq!(constraints[0].distance(), 0.3);
+        assert_eq!(constraints[1].distance(), -0.3);
+    }
+
+    #[test]
+    fn zero_distance_coincides_with_parent() {
+        // Item 30 (U-70, §13.1): zero distance is unresolved in the reference; the crate
+        // allows it and the children coincide with the parents.
+        let mut s = sketch();
+        let input = ab_input(&mut s, ValueInput::Real(0.0));
+        let constraint = s.add_offset2(&input).expect("zero");
+        let child = curve_of(&s, constraint.child_curve_ids()[0]);
+        assert_eq!(line_of(&child).start(), Point3::new(1.0, 1.0, 0.0));
+        assert_eq!(line_of(&child).end(), Point3::new(5.0, 1.0, 0.0));
+    }
+
+    // --- Ignored pins: the crate's choice for each unconfirmed convention. ---
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn offset_unsupported_variants_are_rejected() {
+        // Item 28: the kernel offsets ellipses, conics and splines (§22.5: a spline offset
+        // yields a SketchControlPointSpline with a hidden frame and zero listed controls
+        // and frame lines); the crate rejects them at apply time.
+        let mut s = sketch();
+        let ellipse = cw_geom::Ellipse3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0)
+            .expect("ellipse");
+        let id = s.push_curve(CurveKind::Ellipse, CurveGeometry::Ellipse(ellipse), vec![]);
+        let input = OffsetConstraintInput::new(vec![curve_of(&s, id)], ValueInput::Real(0.1))
+            .expect("input");
+        let err = s.add_offset2(&input).expect_err("ellipse");
+        assert!(matches!(
+            err,
+            SketchError::InvalidGeometry("offset_unsupported_curve")
+        ));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert!(s.entity_count() == 2); // origin + the ellipse only
+    }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn offset_arc_direction_is_extrapolated() {
+        // Item 29: §13.1 records the outward rule for closed circles/ellipses only; the
+        // crate applies it to arcs (travel CCW about the stored normal). A line parallel to
+        // the sketch normal has no in-plane perpendicular: the crate rejects it.
+        let mut s = sketch();
+        let arc = Arc3D::create_by_center(
+            Point3::ORIGIN,
+            Vector3::Z,
+            Vector3::X,
+            2.0,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .expect("arc");
+        let id = s.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), vec![]);
+        let input = OffsetConstraintInput::new(vec![curve_of(&s, id)], ValueInput::Real(0.3))
+            .expect("input");
+        let constraint = s.add_offset2(&input).expect("arc offset");
+        match &curve_of(&s, constraint.child_curve_ids()[0]).curve {
+            CurveGeometry::Arc(a) => assert_eq!(a.radius(), 2.3),
+            _ => panic!("not an arc"),
+        }
+        // A vertical line: direction × Z is zero, so the offset direction is undefined.
+        let vertical = SketchLine::new(Point3::ORIGIN, Point3::new(0.0, 0.0, 1.0));
+        let id = s.push_curve(CurveKind::Line, CurveGeometry::Line(vertical), vec![]);
+        let input = OffsetConstraintInput::new(vec![curve_of(&s, id)], ValueInput::Real(0.3))
+            .expect("input");
+        let err = s.add_offset2(&input).expect_err("vertical");
+        assert!(matches!(
+            err,
+            SketchError::InvalidGeometry("offset_direction_undefined")
+        ));
+    }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn offset_vanished_curve_strings_unconfirmed() {
+        // Item 31: the vanish failure is verified as a failure (§13.1) but its code and
+        // string are not recorded; the crate's mapping follows the InvalidGeometry family.
+        let mut s = sketch();
+        let arc = Arc3D::create_by_center(
+            Point3::ORIGIN,
+            Vector3::Z,
+            Vector3::X,
+            0.2,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .expect("arc");
+        let id = s.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), vec![]);
+        let input = OffsetConstraintInput::new(vec![curve_of(&s, id)], ValueInput::Real(-0.5))
+            .expect("input");
+        let err = s.add_offset2(&input).expect_err("vanished");
+        assert_eq!(err.message(), "Offset curve vanishes");
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn offset_chain_children_are_per_curve() {
+        // Item 32: the crate offsets each curve by its own right vector, so chain children
+        // need not be end-connected at a corner (a miter would join them). §13.1's
+        // per-curve counterpart rule supports the per-curve reading; the kernel's corner
+        // handling is not recorded.
+        let mut s = sketch();
+        let l1 = SketchLine::new(Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0));
+        let l2 = SketchLine::new(Point3::new(2.0, 0.0, 0.0), Point3::new(2.0, 2.0, 0.0));
+        let id1 = s.push_curve(CurveKind::Line, CurveGeometry::Line(l1), vec![]);
+        let id2 = s.push_curve(CurveKind::Line, CurveGeometry::Line(l2), vec![]);
+        let input = OffsetConstraintInput::new(
+            vec![curve_of(&s, id1), curve_of(&s, id2)],
+            ValueInput::Real(0.3),
+        )
+        .expect("input");
+        let constraint = s.add_offset2(&input).expect("offset");
+        let first_curve = curve_of(&s, constraint.child_curve_ids()[0]);
+        let second_curve = curve_of(&s, constraint.child_curve_ids()[1]);
+        let first = line_of(&first_curve);
+        let second = line_of(&second_curve);
+        // The corner (2, 0) offsets to (2, −0.3) on the first side and (2.3, 0) on the
+        // second: a gap, not a miter joint.
+        assert_ne!(first.end(), second.start());
+        assert_eq!(first.end(), Point3::new(2.0, -0.3, 0.0));
+        assert_eq!(second.start(), Point3::new(2.3, 0.0, 0.0));
+    }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn offset_link_offsets_stores_independent_sides() {
+        // Item 33: §13.3/§22.5 — with linkOffsets = true the second side's parameter is
+        // created with an expression referring to the first side's parameter ("the negated
+        // first parameter name"); the crate has no parameter table, so both sides are
+        // stored independently.
+        let mut s = sketch();
+        let input = ab_input(&mut s, ValueInput::Real(0.3));
+        let constraints = s.add_two_sides_offset(&input, true).expect("linked");
+        assert_eq!(constraints[0].distance(), 0.3);
+        assert_eq!(constraints[1].distance(), -0.3);
+        // Nothing records the link: the two constraints are independent.
+        assert_eq!(s.offset_constraints().len(), 2);
+    }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn offset_rejection_strings_unconfirmed() {
+        // Item 34: the §13 rejections are verified as code-3 failures (§13.3) but their
+        // message strings are not recorded; the crate follows the dominant interpolation
+        // patterns.
+        let mut s = sketch();
+        let input = ab_input(&mut s, ValueInput::Real(0.3));
+        let err = s.add_offset2(&input).expect("sanity");
+        assert_eq!(err.distance(), 0.3);
+        let input = ab_input(&mut s, ValueInput::Expression("d".into()));
+        assert_eq!(
+            s.add_offset2(&input).expect_err("expr").message(),
+            "invalid argument offset"
+        );
+        let mut input = ab_input(&mut s, ValueInput::Real(0.3));
+        input.set_dimension_point(Some(Point3::new(9.0, 9.0, 0.0)));
+        assert_eq!(
+            s.add_offset2(&input).expect_err("off").message(),
+            "invalid argument dimensionPoint"
+        );
+        assert_eq!(
+            SketchError::InvalidParameter("curves").message(),
+            "Invalid parameter curves"
+        );
+        assert_eq!(
+            SketchError::InvalidParameter("offset").message(),
+            "Invalid parameter offset"
+        );
+    }
+}

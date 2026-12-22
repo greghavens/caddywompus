@@ -330,3 +330,59 @@ that state what to compare against Fusion.
     step of 0 makes the recorded quantity become 1 with no copies created — verified for
     direction one only. The crate applies the same collapse to direction two. Pinned by
     `pattern_step_zero_direction_two_collapse_is_extrapolated` (ignored, `patterns.rs`).
+
+28. **Unsupported offset curve variants are rejected.** §22.5 records that the kernel offsets
+    splines (§8.9: offsetting a spline produces a SketchControlPointSpline with a hidden
+    frame and zero listed controls and frame lines); ellipses, elliptical arcs and conics are
+    offsettable too. The crate has no offset algorithm for them in cw-geom/cw-nurbs, so those
+    variants fail at apply time with a code-3-family error rather than produce silently wrong
+    geometry. Exactly supported: Line (translate by d · right-of-flow), Arc/Circle (radius + d,
+    same center/normal/reference/angles). Pinned by
+    `offset_unsupported_variants_are_rejected` (ignored, `offsets.rs`).
+
+29. **The arc offset direction is extrapolated; normal-parallel lines are undefined.** §13.1
+    records that a closed circle or ellipse always flows CCW, so a positive offset is outward
+    (radius + d); the crate applies the same outward rule to arcs, which travel CCW about
+    their stored normal. A line parallel to the sketch normal has no in-plane perpendicular
+    (direction × Z vanishes), so the offset direction is undefined; the crate rejects it
+    (unreachable in a 2D sketch, kept as a guard). Pinned by
+    `offset_arc_direction_is_extrapolated` (ignored, `offsets.rs`).
+
+30. **Zero distance, self-intersections and the children's flags.** §13.1 records zero
+    distance and self-intersecting results as unresolved in the reference (U-70); the crate
+    allows a zero distance (children coincide with the parents) and does not detect
+    self-intersecting results. §13.2 does not record the children's entity flags: the crate
+    gives them fresh flags (the mirror/pattern precedent) and empty point references. The
+    record's `dimension` member (SketchOffsetCurvesDimension, or null after the user deletes
+    it) is unrepresentable until the §10 dimension step; the record omits it (reported, not
+    pinned). Pinned by `offset_children_are_fresh_flags` (ignored, `offsets.rs`).
+
+31. **The vanish failure's error type and string are unconfirmed.** §13.1 verifies that an
+    offset in which a curve vanishes (arc/circle radius non-positive after the offset) fails
+    when `isTopologyMatched` is true, but the exact error type and message are not recorded.
+    The crate maps it to `InvalidGeometry("offset_curve_vanished")` ("Offset curve vanishes").
+    With `isTopologyMatched = false` such curves drop from the child list and the parents are
+    kept (§13.1: "result may have fewer segments"). Pinned by
+    `offset_vanished_curve_strings_unconfirmed` (ignored, `offsets.rs`).
+
+32. **Chain children are offset per curve; corner handling is unevidenced.** §13.1's
+    per-curve counterpart rule (`isTopologyMatched` guarantees each input curve's own
+    counterpart in the same sequence) supports offsetting each curve by its own
+    right-of-flow vector; a corner between two end-connected curves therefore has a gap,
+    not a miter joint. The kernel's miter-vs-per-segment behavior is not recorded. Pinned by
+    `offset_chain_children_are_per_curve` (ignored, `offsets.rs`).
+
+33. **linkOffsets stores independent sides.** §13.3/§22.5: with `linkOffsets = true` the
+    second side's parameter is created with an expression referring to the first side's
+    parameter ("the negated first parameter name"); the crate has no parameter table (§10 is
+    a later step), so both sides are stored independently and the flag records the caller's
+    intent only. Pinned by `offset_link_offsets_stores_independent_sides` (ignored,
+    `offsets.rs`).
+
+34. **§13 rejection strings are unconfirmed.** The §13 rejections are verified as code-3
+    failures (§13.3: null/empty curves array, null/non-curve or foreign-sketch entries, null
+    or unevaluable offset, null input, a dimensionPoint not on any input curve; the retired
+    addOffset's null curves/offset/basePoint family) but their message strings are not
+    recorded. The crate follows the verified "Invalid parameter <name>" / "invalid argument
+    <name>" interpolation patterns; null/foreign entries are unrepresentable in Rust (owned
+    values). Pinned by `offset_rejection_strings_unconfirmed` (ignored, `offsets.rs`).

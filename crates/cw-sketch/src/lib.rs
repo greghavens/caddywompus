@@ -13,6 +13,7 @@ pub mod constraints;
 pub mod creators;
 pub mod entity;
 pub mod error;
+pub mod offsets;
 pub mod patterns;
 pub mod sketch;
 #[cfg(test)]
@@ -29,6 +30,7 @@ pub use entity::{
     SketchPoint, SketchText, TextKind, TextPlane,
 };
 pub use error::{SketchError, SketchErrorCode};
+pub use offsets::{OffsetConstraint, OffsetConstraintInput};
 pub use patterns::{
     PatternDistanceType, RectangularPatternConstraint, RectangularPatternConstraintInput,
     ValueInput,

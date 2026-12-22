@@ -154,6 +154,12 @@ impl SketchError {
                 "quantityTwo" => "Invalid parameter quantityTwo",
                 "distanceOne" => "Invalid parameter distanceOne",
                 "distanceTwo" => "Invalid parameter distanceTwo",
+                // The §13 offset input members' null names (§13.1, §13.3: a null curves
+                // array and a null offset both fail code 3). The code-3 rejections are
+                // verified; the message strings follow the same interpolation pattern
+                // (UNCERTAIN item 34: the verbatim strings are unconfirmed).
+                "curves" => "Invalid parameter curves",
+                "offset" => "Invalid parameter offset",
                 _ => "Invalid parameter",
             },
             Self::NotOnSketch(name) => match *name {
@@ -212,6 +218,12 @@ impl SketchError {
                 "distanceOne" => "invalid argument distanceOne",
                 "distanceTwo" => "invalid argument distanceTwo",
                 "isSuppressed" => "invalid argument isSuppressed",
+                // The §13 offset apply-time rejections (§13.3): an offset that cannot be
+                // evaluated as a length, and a dimensionPoint not on any input curve. The
+                // code-3 rejections are verified; the message strings follow the dominant
+                // "invalid argument <name>" spelling (UNCERTAIN item 34).
+                "offset" => "invalid argument offset",
+                "dimensionPoint" => "invalid argument dimensionPoint",
                 // The empty name is the center/start/sweep arc creator's null-argument
                 // string: the body gives no argument-specific text (X14:42456/:42462).
                 // The ellipse creator (X14:80935–81260) logs the same bare string for
@@ -265,6 +277,15 @@ impl SketchError {
                 "center_point_not_on_plane" => "centerPoint is not on the sketch plane",
                 "point_one_not_on_plane" => "pointOne is not on the sketch plane",
                 "point_two_not_on_plane" => "pointTwo is not on the sketch plane",
+                // The §13 offset apply-time geometry failures. The vanish failure is
+                // verified (§13.1: an offset in which a curve vanishes fails when the
+                // topology is matched) but its error type and string are not recorded
+                // (UNCERTAIN item 31). Unsupported curve variants are rejected by the
+                // crate (item 28); a line parallel to the sketch normal has no in-plane
+                // perpendicular (item 29's extrapolation family).
+                "offset_curve_vanished" => "Offset curve vanishes",
+                "offset_unsupported_curve" => "Offset curve variant is not supported",
+                "offset_direction_undefined" => "Offset direction is undefined",
                 _ => "invalid geometry",
             },
             Self::MirrorInput(cond) => match *cond {
