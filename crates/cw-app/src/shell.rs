@@ -269,6 +269,8 @@ pub struct Shell {
     pub(crate) recovery_dialog: Option<crate::recovery_ui::RecoveryDialog>,
     /// When the last backup round ran.
     pub(crate) last_backup: Option<std::time::Instant>,
+    /// The Grid Settings or Set Increments dialog while open.
+    pub(crate) grid_dialog: Option<crate::grid_dialogs::GridDialog>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -331,6 +333,7 @@ impl Shell {
             recovery: None,
             recovery_dialog: None,
             last_backup: None,
+            grid_dialog: None,
         }
     }
 
@@ -733,7 +736,11 @@ impl Shell {
                 .show_separator_line(false)
                 .show(ui, |ui| self.timeline_bar(ui));
         }
-        egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+        let canvas = egui::CentralPanel::no_frame()
+            .show(ui, |ui| self.canvas(ui))
+            .response
+            .rect;
+        self.grid_dialog_window(&ctx, canvas);
         self.rename_dialog(&ctx);
         self.preferences_window(&ctx);
         self.recovery_window(&ctx, &mut DesktopPrompter);
