@@ -494,6 +494,7 @@ impl State {
             names: NameCounters::default(),
             construction: crate::construction::record::ConstructionStore::default(),
             analyses: crate::analyses::AnalysisStore::default(),
+            contacts: crate::assemblies::contact::ContactStore::default(),
         }
     }
 
