@@ -190,14 +190,22 @@ fn angle_residual_ignores_the_sense_and_wraps() {
     bs[1].angle = 3.0 * std::f64::consts::FRAC_PI_4;
     let radii = vec![0.0, 0.0];
     let mut out = Vec::new();
-    direction_angle(-3.0 * std::f64::consts::FRAC_PI_4).residuals(0, pose_fn(&bs, &radii), &mut out);
+    direction_angle(-3.0 * std::f64::consts::FRAC_PI_4).residuals(
+        0,
+        pose_fn(&bs, &radii),
+        &mut out,
+    );
     assert!(out[0].abs() < 1e-12, "residual {}", out[0]);
     // A target of 5π/4 normalises to -3π/4: met as well.
     direction_angle(5.0 * std::f64::consts::FRAC_PI_4).residuals(0, pose_fn(&bs, &radii), &mut out);
     assert!(out[0].abs() < 1e-12, "residual {}", out[0]);
     // A target of π/4 leaves π/2 to go.
     direction_angle(std::f64::consts::FRAC_PI_4).residuals(0, pose_fn(&bs, &radii), &mut out);
-    assert!((out[0] - std::f64::consts::FRAC_PI_2).abs() < 1e-12, "residual {}", out[0]);
+    assert!(
+        (out[0] - std::f64::consts::FRAC_PI_2).abs() < 1e-12,
+        "residual {}",
+        out[0]
+    );
 }
 
 /// The solver converges across the branch cut.
@@ -283,7 +291,10 @@ fn body_locks() {
     s.solve().unwrap();
     let b = s.body(1).unwrap();
     assert!((b.x - 4.0).abs() < 1e-9 && (b.y - 1.0).abs() < 1e-9);
-    assert_eq!(s.lock_translation(7, Some(0)), Err(cw_solver::SolverError::InvalidHandle));
+    assert_eq!(
+        s.lock_translation(7, Some(0)),
+        Err(cw_solver::SolverError::InvalidHandle)
+    );
 }
 
 /// The drag path updates the error code and the message together — an invalid
@@ -394,7 +405,11 @@ fn least_motion_begin_record_carries_every_input() {
             JournalArg::Flag(false),
         ]
     );
-    assert!(begin.line().starts_with("least_motion_solve("), "{}", begin.line());
+    assert!(
+        begin.line().starts_with("least_motion_solve("),
+        "{}",
+        begin.line()
+    );
 }
 
 /// The assembly wrapper forwards the equal-constraints variant with every input.
@@ -412,7 +427,10 @@ fn bridge_forwards_the_equal_variant() {
     let out = bridge
         .least_motion_solve_equal_with([Some(0), Some(1)], &[], 0, true, true, 0.0002, false)
         .unwrap();
-    assert!(out.status == ConstraintStatus::Redundant || out.status.is_success(), "{out:?}");
+    assert!(
+        out.status == ConstraintStatus::Redundant || out.status.is_success(),
+        "{out:?}"
+    );
     let t = bridge.system().unwrap().transcript();
     let begin = t
         .iter()
