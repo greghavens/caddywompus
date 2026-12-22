@@ -494,6 +494,8 @@ pub struct SketchText {
     pub(crate) is_fixed: bool,
     pub(crate) is_reference: bool,
     pub(crate) is_visible: bool,
+    /// The height, font, angle, flips and layout kept from the input (§9.2).
+    pub(crate) format: crate::text::TextFormat,
 }
 
 /// A text placement plane: origin and normal, in sketch space.
@@ -568,6 +570,12 @@ impl SketchText {
     #[must_use]
     pub fn content(&self) -> &str {
         &self.content
+    }
+
+    /// The definition and style the text keeps from its input.
+    #[must_use]
+    pub fn format(&self) -> &crate::text::TextFormat {
+        &self.format
     }
 
     #[must_use]
@@ -800,6 +808,7 @@ mod tests {
             is_fixed: false,
             is_reference: false,
             is_visible: true,
+            format: Default::default(),
         };
         assert!(t.is2d());
         // A pure translation is not identity: legacy text off the plane is 3D.
@@ -821,6 +830,7 @@ mod tests {
             is_fixed: false,
             is_reference: false,
             is_visible: true,
+            format: Default::default(),
         };
         assert!(t.is2d());
     }
@@ -841,6 +851,7 @@ mod tests {
             is_fixed: false,
             is_reference: false,
             is_visible: true,
+            format: Default::default(),
         };
         assert!(!t.is2d());
     }
@@ -904,6 +915,7 @@ mod tests {
                 is_fixed: false,
                 is_reference: false,
                 is_visible: true,
+                format: Default::default(),
             })
         };
         assert!(legacy(Matrix4::IDENTITY).is2d());
@@ -928,6 +940,7 @@ mod tests {
             is_fixed: false,
             is_reference: false,
             is_visible: true,
+            format: Default::default(),
         });
         assert!(!multiline.is2d());
     }
