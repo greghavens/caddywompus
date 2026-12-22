@@ -557,13 +557,16 @@ const NOTE_SIZES: [(i32, &str); 4] = [(0, "Small"), (1, "Medium"), (2, "Large"),
 
 fn pmi_page(ui: &mut Ui, p: &mut Preferences) -> bool {
     let unit = p.default_units.distance_display_units();
+    let decimal_period = p.units.is_period_decimal_point;
     let one = unit.unit().to_internal(1.0);
     let m = &mut p.pmi;
     let mut c = false;
+    // A stored value matching no choice (the default is empty) shows the first choice,
+    // as the product's list does; the empty value still infers the standard.
     let mut standard = PMI_STANDARDS
         .iter()
         .position(|(v, _)| *v == m.standard)
-        .map_or(-1, |i| i32::try_from(i).unwrap_or(-1));
+        .map_or(0, |i| i32::try_from(i).unwrap_or(0));
     let items: Vec<(i32, &str)> = PMI_STANDARDS
         .iter()
         .enumerate()
@@ -617,12 +620,16 @@ fn pmi_page(ui: &mut Ui, p: &mut Preferences) -> bool {
         m.tolerance_cm = tol * one;
         c = true;
     }
+    // The product's labels: "0", then "0", the decimal point and the first n digits of
+    // "123456789".
+    let point = if decimal_period { '.' } else { ',' };
     let precisions: Vec<(i32, String)> = (0..10)
         .map(|i| {
-            let text = if i == 0 {
+            let n = usize::try_from(i).unwrap_or(0);
+            let text = if n == 0 {
                 "0".to_owned()
             } else {
-                format!("0.{}", "0".repeat(usize::try_from(i).unwrap_or(0)))
+                format!("0{point}{}", &"123456789"[..n])
             };
             (i, text)
         })
