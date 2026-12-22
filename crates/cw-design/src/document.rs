@@ -151,6 +151,7 @@ fn kind_text(kind: EntryKind) -> String {
         EntryKind::Group => "Group".into(),
         EntryKind::Ground => "Ground".into(),
         EntryKind::Construction(k) => format!("Construction:{k:?}"),
+        EntryKind::UserCoordinateSystem => "UserCoordinateSystem".into(),
     }
 }
 
