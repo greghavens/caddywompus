@@ -229,15 +229,17 @@ path is that transcript replay — no load-time code overwrites the template.
 
 **Resolved (2026-12-21) — inventory:** the 86 `create2d*` constraint-creator
 exports (88 create2d exports minus `create2dRBody` and `create2dVCSSystem`)
-match the export-to-implementation mapping in
-`tests/uncertain_gaps.rs` exactly — every export spelling present, no
-`VectorsRectangularPattern2`, and the four label-space divergences
-(`AngVecVec`/`AngleVecVec`, `EqualCirCir`/`EqualRadii`,
-`TanCirCir`/`TangencyCirCir`, `SymmPtPtLn`/`SymmetryPtPtLn`) confirmed
-(full classification: registry §11). The
-gap list and the modelled inventory (ten families, partitioned into six
-implemented exports plus four palette-side variants) are the checked
-inventory.
+match the export-to-implementation mapping in private registry §11 exactly
+— every export spelling present, no `VectorsRectangularPattern2`, and the
+four label-space divergences (`AngVecVec`/`AngleVecVec`, `EqualCirCir`/
+`EqualRadii`, `TanCirCir`/`TangencyCirCir`, `SymmPtPtLn`/`SymmetryPtPtLn`)
+confirmed (full classification: registry §11). The public pin
+(`tests/uncertain_gaps.rs`) carries the crate-owned checks: the 86 total and
+the 7-implemented/79-gap counts, the dedup and implemented→modelled
+cross-mapping, the modelled-inventory partition (ten families: six
+implemented labels plus four palette-side variants) and one representative
+spelling per gap family; the exact 79-entry gap enumeration is verified in
+registry §11.
 **Unresolved — radii:** the export table confirms the variable-radius creators
 (`VariableCircle`, `VariableEllipse`, `VariableBSplineCurve`) and the
 variable-radius handle type (`VCSVarGeomHandle`); the crate's static radii
@@ -271,8 +273,8 @@ crate's `EqualRadii` — one scalar radius per body, no ellipse geometry — so 
 coincidence) and `PointOnLine`; they come from the sketch-palette side and are
 kept, but they are not create2d creators. `SignedDistPtPt` is covered by the
 modelled `DistPtPt` (its `signed` flag selects the signed projection form). The export-to-implementation
-mapping in `tests/uncertain_gaps.rs` (full 86-entry classification: registry §11)
-is the checked inventory.
+mapping (full 86-entry classification: registry §11; the public pin keeps the
+counts, partition and representative gap spellings) is the checked inventory.
 **Modelled:** the ten 2D families listed in `constraints.rs`; static radii set
 via `setRadius`; the 3D operations (`flattern`, `globalizeBodies`,
 `localizeBodies`) are identity operations returning true until the 3D creators
