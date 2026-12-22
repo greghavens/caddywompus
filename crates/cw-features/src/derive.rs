@@ -8,9 +8,8 @@
 //!   the derive would be created in also fails with code 3 (a design cannot
 //!   derive from itself); otherwise the input is constructed (all option
 //!   flags false) and **only the source design is stored** — nothing else is
-//!   preset (settled from `FusionXLayer10`, `XLayerDeriveFeatures.cpp`;
-//!   the constructor `Xl::Fusion::DeriveFeatureInput::DeriveFeatureInput`
-//!   @ `1803c4590` zero-initializes all three option flags — U-DV1).
+//!   preset (settled: the input constructor zero-initializes all three option
+//!   flags — U-DV1).
 //! - The same-design check needs the design the derive is created in: the
 //!   crate has no `Design` type, so the model gives each component one
 //!   design identity ([`crate::component::DesignId`]) and compares against
@@ -19,9 +18,9 @@
 //!   and `excludedEntities` (Base[], get/set), and the three option flags
 //!   `isIncludeFavoriteParameters`, `isIncludeComponentParameters`,
 //!   `isPlaceObjectsAtOrigin` (bool, default false — U-DV1). §24.7 lists the
-//!   null `sourceEntities` as an input throw site (code 3); the null
+//!   null `sourceEntities` as an input failure site (code 3); the null
 //!   `excludedEntities` follows the general null-object rule (CF-170).
-//! - §18 `add(input)`: §24.7 lists the null input as a throw site (code 3).
+//! - §18 `add(input)`: §24.7 lists the null input as a failure site (code 3).
 //!   The family has no other documented `add` check: the "source document
 //!   cannot be loaded" failures are load conditions (compute layer,
 //!   CF-171). The feature is created with **no role parameters** (§24.6 has
@@ -132,9 +131,8 @@ pub enum DeriveEntity {
 // The local link (D-A3, D-B1, D-B2, D-B4, D-B5)
 // ---------------------------------------------------------------------------
 
-/// The link status of a derive feature (`DcExternalDerivedFeature::linkStatus`,
-/// D-B5): 2 when the feature has no link information, otherwise 1 when the
-/// linked version is the latest and 0 when it is not.
+/// The link status of a derive feature (D-B5): 2 when the feature has no link
+/// information, otherwise 1 when the linked version is the latest and 0 when it is not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkStatus {
     /// 0: the linked version is not the latest — the source lineage has a
@@ -757,7 +755,7 @@ impl<'a> DeriveFeature<'a> {
     // The getters (§18). §1.6's gated-getter list does not include the derive
     // readers, so they are ungated: they return the stored value, or null for
     // a direct feature (§6.3). The §24.7 "source document cannot be loaded"
-    // throw site is a load condition (compute layer, CF-171); the state layer
+    // failure site is a load condition (compute layer, CF-171); the state layer
     // returns the stored value unconditionally.
     // -----------------------------------------------------------------------
 
