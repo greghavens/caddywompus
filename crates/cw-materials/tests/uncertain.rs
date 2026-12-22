@@ -385,27 +385,33 @@ fn local_material_records_reader_ignores_status() {
     // place that changes.
 }
 
-/// U-MIG-6 (export chain): the filter file location is not decoded. The port reads
-/// `<base>/<current tag>/ReducedLibraryContent.xml` — the only copy observed in the
-/// install tree — and passes the parsed identifiers (plus `PhysMat`) with the library
-/// paths to the copy operation. The decoded exit-0 contract is kept even though the
-/// review suggested returning a failure. A differential run confirms the location, the
-/// operation order and the failure semantics.
+/// U-MIG-6 (export chain gate, RESOLVED 2026-12-22): the filter file is
+/// `<base>/<current tag>/ReducedLibraryContent.xml`, read by the gate (`FUN_140008de0`)
+/// BEFORE any platform action — a read/parse failure exits 1 with nothing done and logs
+/// nothing. The gate also requires BOTH Mats folders of the current tag to stat (status >=
+/// 2); the preferred folder is required here, unlike [`migrator::texture_probe`], which
+/// treats it as optional. On the success path the export chain drives the four platform
+/// operations in order and exits 0.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn export_filter_file_location_unconfirmed() {
-    let mut env = ProbeEnv::new();
-    env.filter_data = Some(
-        b"<ReducedLibraryContent><Material ID=\"A\"/><Material ID=\"B\"/></ReducedLibraryContent>"
-            .to_vec(),
-    );
+fn export_gate_reads_filter_and_requires_both_mats() {
     let argv: Vec<String> = vec![
         "MaterialLibraryMigrator".into(),
         "export".into(),
         "/base".into(),
     ];
-    assert_eq!(migrator::dispatch(&argv, &probe_paths(), &mut env), 0);
     let folder = Path::new("/base").join("5.0.0");
+
+    // Success: filter readable, both Mats folders stat → the four operations, exit 0.
+    let mut env = ProbeEnv::new();
+    env.filter_data = Some(
+        b"<ReducedLibraryContent><Material ID=\"A\"/><Material ID=\"B\"/></ReducedLibraryContent>"
+            .to_vec(),
+    );
+    env.stat_ok
+        .push(folder.join(migrator::files::TEXTURE_PREFERRED));
+    env.stat_ok
+        .push(folder.join(migrator::files::TEXTURE_FALLBACK));
+    assert_eq!(migrator::dispatch(&argv, &probe_paths(), &mut env), 0);
     assert_eq!(
         env.actions,
         vec![
@@ -428,15 +434,18 @@ fn export_filter_file_location_unconfirmed() {
             },
         ]
     );
-    // Without the filter file the chain aborts before the commit; the exit code stays 0.
+
+    // Filter missing → the gate fails before any platform action; exit 1, nothing done.
     let mut env = ProbeEnv::new();
-    assert_eq!(migrator::dispatch(&argv, &probe_paths(), &mut env), 0);
-    assert_eq!(env.actions.len(), 2);
-    assert!(
-        env.logs
-            .iter()
-            .any(|l| l.starts_with("export: filter read failed:")),
-        "logs: {:?}",
-        env.logs
-    );
+    assert_eq!(migrator::dispatch(&argv, &probe_paths(), &mut env), 1);
+    assert!(env.actions.is_empty());
+    assert!(env.logs.is_empty(), "the gate's failure paths are silent");
+
+    // Filter readable but the fallback Mats folder missing → the gate still fails; exit 1.
+    let mut env = ProbeEnv::new();
+    env.filter_data = Some(b"<ReducedLibraryContent/>".to_vec());
+    env.stat_ok
+        .push(folder.join(migrator::files::TEXTURE_PREFERRED));
+    assert_eq!(migrator::dispatch(&argv, &probe_paths(), &mut env), 1);
+    assert!(env.actions.is_empty());
 }

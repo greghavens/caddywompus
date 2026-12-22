@@ -159,21 +159,27 @@ paths render natively (the original, running on Windows, rendered backslash sepa
 only the worker adapter renders the Windows form.
 Pin: `only_two_verbatim_log_lines_are_known`.
 
-## U-MIG-6 — export chain: filter file location and failure semantics (§9.6)
+## U-MIG-6 — export chain: gate, filter file location and failure semantics (§9.6) — RESOLVED
 
-The export chain (`FUN_140009e50` then `FUN_140007560`) is decoded as four platform
-operations in order — load the old pair read-only, create the export pair,
-`OverrideCopyDefinitionByLibrary` for every definition whose identifier is in the filter
-set, commit both. The filter set comes from `ReducedLibraryContent.xml` (`FUN_14000a770`),
-but the path construction that reads it is not decoded. The port reads it from the current
-version folder (`<base>/<current tag>/ReducedLibraryContent.xml`): the only copy observed
-in the install tree sits under the current version folder, and its shape (root
-`ReducedLibraryContent`, `Material` children with `ID` attributes, `PhysMat` appended) is
-the shape `filter_ids` parses. Aborting the chain before the commit when the filter file
-cannot be read or parsed is the port's own semantics; the decoded binary's behaviour on
-that failure is a T-MIG capture. The decoded exit-0 contract is kept (U-MIG-3) even though
-the review suggested returning a failure — a differential run decides.
-Pin: `export_filter_file_location_unconfirmed`.
+Resolved 2026-12-22. The export chain is decoded as four platform operations in order —
+load the old pair read-only, create the export pair, `OverrideCopyDefinitionByLibrary` for
+every definition whose identifier is in the filter set, commit both — but they run only
+after a gate (`FUN_140008de0`, lines 7115–7336) that precedes any platform action. The
+gate, in order: read + parse the history file; initialise the asset-library manager; build
+the base⊕current-tag path; read the filter file `FUN_14000a770`
+(`<base>/<tag>/ReducedLibraryContent.xml`, where `<tag>` is the history's current tag);
+then stat BOTH Mats folders of the current tag — `assetlibrary_base.fbm/1/Mats` and
+`assetlibrary_base.fbm/Mats` — and both are REQUIRED (the preferred-folder stat must pass
+`>= 2` at line 7251 and the fallback-folder stat must pass `1 < status` at line 7322). Any
+gate failure forces the gate result's low byte to 0, so the dispatch exits 1 with no
+platform action and no logging (the gate's failure paths are silent — verified in native).
+The texture-probe "preferred optional" rule is a different function (`FUN_140009670`) over
+working/legacy folders; it does not conflict with the gate. On success the gate threads the
+parsed history and the filter ids into the command bodies, so the internal history/filter
+re-reads are dropped. The former ignored pin is removed (settled evidence); the resolved
+contract — the gate runs before any action, both Mats folders are required, a missing
+filter exits 1 silently, and the success path drives the four operations and exits 0 — is
+asserted by the active regression `export_gate_reads_filter_and_requires_both_mats`.
 
 ## U-AL-8 — gradient conversion to the ten shader modes (§6.2, §6)
 

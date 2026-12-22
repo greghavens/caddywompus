@@ -867,9 +867,9 @@ pub struct MigratorPaths<'a> {
 /// argument) exit 1 with nothing done. `argv[1]` is compared case-sensitively and by
 /// exact length (word-wise compare plus a length check, e.g. `local_120 == 9 && ...
 /// L"terminate",9`). `argv[2]` is the authoritative base path of the per-version library
-/// folders (§9.1). An unknown command still runs the asset-library-manager initialiser
-/// and exits 1 even when that succeeds (the dispatch default `uVar32 = 1` is never
-/// overwritten for unknown commands).
+/// folders (§9.1). An unknown command still runs the [`gate`] (including the
+/// asset-library-manager initialiser) and exits 1 even when the gate succeeds (the
+/// dispatch default `uVar32 = 1` is never overwritten for unknown commands).
 pub fn dispatch(argv: &[String], paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
     if argv.len() < 3 {
         return 1;
@@ -953,30 +953,60 @@ fn migrate_history(
 }
 
 /// The in-process branch (§9.1, dispatch lines 14155–14179): the default result is 1;
-/// `FUN_140008de0` (asset-library-manager initialiser) runs first; when it succeeds,
-/// `migrate` → [`run_migrate`], `export` → [`run_export`], any other command stays at 1.
-/// When the initialiser fails the result stays 1.
+/// the gate [`gate`] runs first and every step must succeed, otherwise the result stays 1
+/// and no platform action runs. When the gate succeeds, `migrate` → [`run_migrate`],
+/// `export` → [`run_export`], any other command stays at 1.
 fn in_process(command: &str, base: &Path, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
-    if !env.asset_library_manager_init() {
-        return 1;
-    }
-    match command {
-        "migrate" => run_migrate(base, paths, env),
-        "export" => run_export(base, paths, env),
-        _ => 1,
+    match gate(base, paths, env) {
+        Some((history, ids)) => match command {
+            "migrate" => run_migrate(base, &history, env),
+            "export" => run_export(base, &history, ids, env),
+            _ => 1,
+        },
+        None => 1,
     }
 }
 
+/// The gate `FUN_140008de0` (§9.6, lines 7115–7336). Every step must succeed; the first
+/// failure returns `None` (the original forces the low byte of the gate result to 0, so
+/// the dispatch exits 1). The steps, in the original's order:
+///
+/// 1. read + parse the history file (lines 7148–7150, `FUN_140007d80`);
+/// 2. initialise the asset-library manager (lines 7151–7160);
+/// 3. read + parse `ReducedLibraryContent.xml` under the current tag's folder
+///    (lines 7206–7207, `FUN_14000a770`) — the filter set;
+/// 4. stat the preferred Mats folder `<current>\assetlibrary_base.fbm/1/Mats`
+///    (lines 7213–7252, status >= 2 required);
+/// 5. stat the fallback Mats folder `<current>\assetlibrary_base.fbm/Mats`
+///    (lines 7258–7326, status >= 2 required).
+///
+/// Both Mats folders are REQUIRED here — unlike [`texture_probe`], which treats the
+/// preferred folder as optional. On success the gate hands the parsed history and the
+/// filter ids to the command body.
+fn gate(
+    base: &Path,
+    paths: &MigratorPaths<'_>,
+    env: &mut dyn Env,
+) -> Option<(History, Vec<String>)> {
+    let data = env.read_file(paths.history_path).ok()?;
+    let history = parse_history(&data).ok()?;
+    if !env.asset_library_manager_init() {
+        return None;
+    }
+    let folder = base.join(&history.current);
+    let ids = filter_ids(&env.read_file(&folder.join(files::REDUCED)).ok()?).ok()?;
+    if !env.stat_ok(&folder.join(files::TEXTURE_PREFERRED)) {
+        return None;
+    }
+    if !env.stat_ok(&folder.join(files::TEXTURE_FALLBACK)) {
+        return None;
+    }
+    Some((history, ids))
+}
+
 /// The `migrate` command (§9.6): the four-way state decision, then the state actions.
-fn run_migrate(base: &Path, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
-    let data = match env.read_file(paths.history_path) {
-        Ok(data) => data,
-        Err(_) => return 1,
-    };
-    let history = match parse_history(&data) {
-        Ok(history) => history,
-        Err(_) => return 1,
-    };
+/// The history is already parsed by [`gate`].
+fn run_migrate(base: &Path, history: &History, env: &mut dyn Env) -> i32 {
     // Point the working folder at the current tag's folder and probe it.
     let current_folder = base.join(&history.current);
     let current_ready = texture_probe(&current_folder, env);
@@ -1013,24 +1043,14 @@ fn run_migrate(base: &Path, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32
     apply_state(state, &ctx, env)
 }
 
-/// The `export` command (`FUN_140007420`, lines 5564–5647): build the paths from the
-/// current tag and the base, then drive the §9.6 export chain — open the old pair
-/// read-only, create the export pair, copy the filtered definitions, commit both.
-/// **Always return 0**, whatever the operations decided (U-MIG-2: the decoded command
-/// never folds action failures into its exit code); failures are logged instead. The
-/// operations are Fusion asset-platform hooks.
-fn run_export(base: &Path, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
-    // The export pair paths come from the current tag of the history file; when the
-    // history cannot be read there is no current tag and the command does nothing but
-    // return 0.
-    let data = match env.read_file(paths.history_path) {
-        Ok(data) => data,
-        Err(_) => return 0,
-    };
-    let history = match parse_history(&data) {
-        Ok(history) => history,
-        Err(_) => return 0,
-    };
+/// The `export` command (`FUN_140007420`, lines 5564–5647): drive the §9.6 export chain —
+/// open the old pair read-only, create the export pair, copy the filtered definitions,
+/// commit both. The paths and the filter set are decoded by [`gate`], which runs before
+/// any platform action; the body itself only drives the operations. **Always return 0**,
+/// whatever the operations decided (the decoded command never folds action failures into
+/// its exit code); failures are logged instead. The operations are Fusion asset-platform
+/// hooks.
+fn run_export(base: &Path, history: &History, ids: Vec<String>, env: &mut dyn Env) -> i32 {
     let folder = base.join(&history.current);
     let old_physical = folder.join(files::PHYSICAL);
     let old_base = folder.join(files::BASE);
@@ -1054,22 +1074,8 @@ fn run_export(base: &Path, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 
         env.log(&format!("export: create export pair failed: {e}"));
         return 0;
     }
-    // The filter set (§9.6, FUN_14000a770): ReducedLibraryContent.xml under the current
-    // version folder plus the identifier PhysMat. An unreadable or unparseable filter
-    // file aborts the chain before anything is committed; the exit code stays 0.
-    let ids = match env.read_file(&folder.join(files::REDUCED)) {
-        Ok(data) => match filter_ids(&data) {
-            Ok(ids) => ids,
-            Err(e) => {
-                env.log(&format!("export: filter parse failed: {e}"));
-                return 0;
-            }
-        },
-        Err(e) => {
-            env.log(&format!("export: filter read failed: {e}"));
-            return 0;
-        }
-    };
+    // The filter set (§9.6, FUN_14000a770) was read and parsed by the gate; a failure
+    // there exits 1 before any platform action runs.
     if let Err(e) = env.platform_action(PlatformAction::CopyDefinitionsById {
         ids,
         from: folder.clone(),
@@ -1250,6 +1256,19 @@ mod tests {
         Path::new(base).join(tag).join(name)
     }
 
+    /// Make the in-process [`gate`] pass for the current tag: a readable filter file plus
+    /// both Mats folders stat-able. The gate stats Mats under `/base/5.0.0` (the test base
+    /// and the history's current tag).
+    fn gate_ready(env: &mut FakeEnv) {
+        env.filter_data = Some(
+            b"<ReducedLibraryContent><Material ID=\"A\"/><Material ID=\"B\"/></ReducedLibraryContent>"
+                .to_vec(),
+        );
+        let folder = Path::new("/base").join("5.0.0");
+        env.stat_ok.push(folder.join(files::TEXTURE_PREFERRED));
+        env.stat_ok.push(folder.join(files::TEXTURE_FALLBACK));
+    }
+
     #[test]
     fn fewer_than_three_argv_exits_1() {
         let mut env = FakeEnv::new();
@@ -1270,9 +1289,11 @@ mod tests {
 
     #[test]
     fn unknown_command_initialises_the_manager_and_exits_1() {
-        // Dispatch default `uVar32 = 1`; unknown commands never overwrite it, even after a
-        // successful asset-library-manager init (lines 14155–14179).
+        // Dispatch default `uVar32 = 1`; unknown commands never overwrite it, even after
+        // a fully successful gate — asset-library-manager init, filter read, both Mats
+        // stats (lines 14155–14179).
         let mut env = FakeEnv::new();
+        gate_ready(&mut env);
         assert_eq!(dispatch(&argv("bogus"), &paths(), &mut env), 1);
         assert!(env.logs.is_empty());
         // A failed initialisation also exits 1.
@@ -1725,6 +1746,7 @@ mod tests {
     #[test]
     fn run_migrate_skips_legacy_probes_when_current_pair_qualifies() {
         let mut env = FakeEnv::new();
+        gate_ready(&mut env);
         // The current export pair fully qualifies: working folder, preferred mats,
         // fallback mats, both export files, both opens.
         let working = Path::new("/base").join("5.0.0");
@@ -1753,8 +1775,10 @@ mod tests {
     #[test]
     fn run_migrate_creation_probe_short_circuits_the_texture_probe() {
         let mut env = FakeEnv::new();
-        // The current pair does not qualify (nothing stats), but the first legacy tag's
-        // folder can create the export.
+        // The gate passes (filter + both Mats), but the current pair still does not
+        // qualify — the texture probe fails on the working folder — while the first
+        // legacy tag's folder can create the export.
+        gate_ready(&mut env);
         env.creatable.push(Path::new("/base").join("16021701"));
         // State 3; the state actions succeed → exit 0.
         assert_eq!(dispatch(&argv("migrate"), &paths(), &mut env), 0);
@@ -1778,12 +1802,8 @@ mod tests {
     #[test]
     fn export_chain_drives_the_four_operations() {
         let mut env = FakeEnv::new();
-        env.filter_data = Some(
-            "<ReducedLibraryContent><Material ID=\"A\"/><Material ID=\"B\"/></ReducedLibraryContent>"
-                .as_bytes()
-                .to_vec(),
-        );
-        // The decoded command always exits 0 (U-MIG-2).
+        gate_ready(&mut env);
+        // The decoded command always exits 0 (U-MIG-3).
         assert_eq!(dispatch(&argv("export"), &paths(), &mut env), 0);
         let folder = Path::new("/base").join("5.0.0");
         assert_eq!(
@@ -1811,33 +1831,20 @@ mod tests {
     }
 
     #[test]
-    fn export_chain_aborts_before_commit_when_the_filter_file_is_missing() {
+    fn export_gate_fails_before_any_action_when_the_filter_file_is_missing() {
         let mut env = FakeEnv::new();
-        // filter_data stays None: the filter file cannot be read.
-        assert_eq!(dispatch(&argv("export"), &paths(), &mut env), 0);
-        // The chain stops after creation: no filtered copy, no commit.
-        assert_eq!(env.actions.len(), 2);
-        assert!(matches!(
-            env.actions[0],
-            PlatformAction::LoadOldLibraries { .. }
-        ));
-        assert!(matches!(
-            env.actions[1],
-            PlatformAction::CreateExportLibraries { .. }
-        ));
-        assert!(
-            env.logs
-                .iter()
-                .any(|l| l.starts_with("export: filter read failed:")),
-            "logs: {:?}",
-            env.logs
-        );
+        // filter_data stays None: the gate's filter read fails.
+        assert_eq!(dispatch(&argv("export"), &paths(), &mut env), 1);
+        // The gate fails before any platform action runs, and logs nothing (the gate's
+        // failure paths are silent — U-MIG-6).
+        assert!(env.actions.is_empty());
+        assert!(env.logs.is_empty());
     }
 
     #[test]
     fn export_action_failures_never_change_the_exit_code() {
         let mut env = FakeEnv::new();
-        env.filter_data = Some(b"<ReducedLibraryContent/>".to_vec());
+        gate_ready(&mut env);
         // Every operation would fail; the decoded contract keeps the exit code at 0.
         env.action_results = vec![
             Err(std::io::Error::other("load")),
