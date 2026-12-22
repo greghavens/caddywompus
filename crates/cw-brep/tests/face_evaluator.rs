@@ -425,11 +425,35 @@ fn occurrence_moves_points_but_not_area_or_membership() {
     assert!(close(area, 100.0 - 4.0 * PI), "area {area}");
     let p = eval.point_at(native_uv).expect("point");
     assert!(p.distance_to(Point3::new(11.0, 1.0, 0.0)) < 1e-12);
-    let back = eval
-        .parameter_at_point(Point3::new(11.0, 1.0, 0.0))
-        .expect("parameter");
-    assert!(back.distance_to(native_uv) < 1e-12);
     assert!(eval.is_parameter_on_face(native_uv));
+}
+
+/// Through an occurrence translated by (10, 0, 0), the batch parameter lookup moves the
+/// world point (10, 0, 0) back to the native origin, while the single-point lookup moves
+/// it forward to (20, 0, 0), as the product does. The normal lookups move it back.
+#[test]
+fn occurrence_parameter_lookups_single_forward_batch_inverse() {
+    let mut body = holed_plate(false);
+    let face = first_face(&body);
+    let (origin_uv, twenty_uv) = {
+        let eval = body.face_evaluator(face).expect("evaluator");
+        (
+            eval.parameter_at_point(Point3::ORIGIN).expect("parameter"),
+            eval.parameter_at_point(Point3::new(20.0, 0.0, 0.0))
+                .expect("parameter"),
+        )
+    };
+    body.set_assembly_transform(Matrix4::from_translation(Vector3::new(10.0, 0.0, 0.0)));
+    let eval = body.face_evaluator(face).expect("evaluator");
+    let world = Point3::new(10.0, 0.0, 0.0);
+    let single = eval.parameter_at_point(world).expect("parameter");
+    assert!(single.distance_to(twenty_uv) < 1e-12, "{single:?}");
+    let mut batch = [Point2::new(0.0, 0.0)];
+    eval.parameters_at_points(&[world], &mut batch)
+        .expect("parameters");
+    assert!(batch[0].distance_to(origin_uv) < 1e-12, "{batch:?}");
+    let n = eval.normal_at_point(world).expect("normal");
+    assert!((n - Vector3::Z).length() < 1e-12);
 }
 
 #[test]
