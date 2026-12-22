@@ -71,10 +71,12 @@ pub fn compute_value_violation(limit: &AxisLimit, v: f64) -> Option<Violation> {
     if (lo..=hi).contains(&v) {
         return None;
     }
-    let (which, amount) = if v < lo {
-        (Limit::Lower, r.min - v)
-    } else {
+    // Upper when the value is at or above the nominal minimum, lower otherwise; a NaN value
+    // therefore reports the lower limit with a NaN amount.
+    let (which, amount) = if v >= r.min {
         (Limit::Upper, v - r.max)
+    } else {
+        (Limit::Lower, r.min - v)
     };
     Some(Violation {
         axis: limit.name.clone(),
@@ -195,6 +197,9 @@ mod tests {
         let v = compute_value_violation(&l, -2.0).unwrap();
         assert_eq!((v.limit, v.amount), (Limit::Lower, 2.0));
         assert_eq!(v.format("mm"), "axis X exceeds its lower limit by 2mm");
+        let v = compute_value_violation(&l, f64::NAN).unwrap();
+        assert_eq!(v.limit, Limit::Lower);
+        assert!(v.amount.is_nan());
     }
 
     #[test]
