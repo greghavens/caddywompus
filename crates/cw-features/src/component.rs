@@ -2661,11 +2661,11 @@ impl Component {
     /// - an **empty** name fails with code 3 **before any request**;
     /// - for a direct-design feature (no parametric object) the setter does nothing and
     ///   returns false **without** recording an error;
-    /// - for a parametric feature the setter builds a rename request (`Ns::RenameRequest`;
+    /// - for a parametric feature the setter builds a rename request (an
     ///   undo label of the form "rename old to new") and executes it; a failed execution
-    ///   is code 2. No uniqueness check happens in the API layer, but the rename target
-    ///   (`DcFeature::onRename`) replaces an unacceptable name with
-    ///   `IRenameTarget::getUniqueName` — the model applies the same replacement.
+    ///   is code 2. No uniqueness check happens in the API layer, but the renamed
+    ///   feature replaces an unacceptable name with the unique-name helper
+    ///   — the model applies the same replacement.
     pub fn rename(&mut self, id: FeatureId, new_name: &str) -> Result<bool, FeatureError> {
         if new_name.is_empty() {
             return Err(FeatureError::InvalidArgument("name"));
@@ -3464,7 +3464,7 @@ mod tests {
 
     #[test]
     fn rename_to_a_taken_name_gets_the_unique_suffix() {
-        // DcFeature::onRename replaces an unacceptable name with getUniqueName.
+        // The renamed feature replaces an unacceptable name with a unique one.
         let mut c = Component::new();
         let a = c.add_feature(FeatureClass::Extrude);
         let b = c.add_feature(FeatureClass::Extrude);
