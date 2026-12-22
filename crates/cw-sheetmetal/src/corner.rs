@@ -103,7 +103,7 @@ use crate::enums::{
 };
 use crate::error::{SheetMetalError, failure};
 use crate::flanges::effective_rule;
-use crate::overrides::{ThreeBendCornerOverride, TwoBendCornerOverride};
+use crate::overrides::{OverrideHost, ThreeBendCornerOverride, TwoBendCornerOverride};
 use crate::rules::{RuleBinding, SheetMetalRule};
 use crate::timeline::{CANNOT_BE_EDITED_MSG, NameClass, Timeline, TimelineObject};
 use crate::value::{self, api};
@@ -1082,62 +1082,51 @@ impl CornerClosureFeature {
         Ok(())
     }
 
-    /// `twoBendCornerOverride()` (§10.3): get — the feature-side override (not
-    /// temporary, §1.6). The gate order: the history-based gate ("This is currently
-    /// supported just with history based model", code 3), then the kind gate ("Not a
-    /// two-bend corner closure", code 3), then the override retrieval (whose internal
-    /// failure "InternalValidationError : override", code 2, is unrepresentable).
+    /// `twoBendCornerOverride()` (§10.3): the feature's override, a live view whose
+    /// changes edit the feature. A feature of a design without history fails with
+    /// `HISTORY_BASED_MSG`, one whose kind is not two-bend with
+    /// `NOT_A_TWO_BEND_CLOSURE_MSG` (both code 3).
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] with the history literal when the feature is
-    /// not history-based, else with `NOT_A_TWO_BEND_CLOSURE_MSG` when the
-    /// closure kind is not TwoBend.
+    /// The two gates above (code 3).
     pub fn two_bend_corner_override(&self) -> Result<TwoBendCornerOverride, SheetMetalError> {
         api(|| {
             self.override_gate(CornerClosureTypes::TwoBend, NOT_A_TWO_BEND_CLOSURE_MSG)?;
-            Ok(self.input().two_bend_override.clone())
+            let (read, write) = (self.clone(), self.clone());
+            Ok(TwoBendCornerOverride::hosted(OverrideHost::new(
+                move || read.input().two_bend_override.clone(),
+                move |change| {
+                    api(|| {
+                        write.edit(|input| {
+                            change(&mut input.two_bend_override);
+                            Ok(())
+                        })
+                    })
+                },
+            )))
         })
     }
 
-    /// Edits the two-bend override: the getter's gates, then the edit pattern.
+    /// `threeBendCornerOverride()` (§10.3): as the two-bend one, for three-bend closures
+    /// (`NOT_A_THREE_BEND_CLOSURE_MSG`).
     ///
     /// # Errors
-    /// The getter's gates, the roll-back gate or a failing record build or §10.4 check.
-    pub fn edit_two_bend_corner_override<R>(
-        &self,
-        edit: impl FnOnce(&mut TwoBendCornerOverride) -> R,
-    ) -> Result<R, SheetMetalError> {
-        api(|| {
-            self.override_gate(CornerClosureTypes::TwoBend, NOT_A_TWO_BEND_CLOSURE_MSG)?;
-            self.edit(|input| Ok(edit(&mut input.two_bend_override)))
-        })
-    }
-
-    /// `threeBendCornerOverride()` (§10.3): get — the same gate order with
-    /// `NOT_A_THREE_BEND_CLOSURE_MSG` (code 3).
-    ///
-    /// # Errors
-    /// [`SheetMetalError::BadApi`] with the history literal when the feature is
-    /// not history-based, else with `NOT_A_THREE_BEND_CLOSURE_MSG` when the
-    /// closure kind is not ThreeBend.
+    /// The two gates (code 3).
     pub fn three_bend_corner_override(&self) -> Result<ThreeBendCornerOverride, SheetMetalError> {
         api(|| {
             self.override_gate(CornerClosureTypes::ThreeBend, NOT_A_THREE_BEND_CLOSURE_MSG)?;
-            Ok(self.input().three_bend_override.clone())
-        })
-    }
-
-    /// Edits the three-bend override: the getter's gates, then the edit pattern.
-    ///
-    /// # Errors
-    /// As [`Self::edit_two_bend_corner_override`].
-    pub fn edit_three_bend_corner_override<R>(
-        &self,
-        edit: impl FnOnce(&mut ThreeBendCornerOverride) -> R,
-    ) -> Result<R, SheetMetalError> {
-        api(|| {
-            self.override_gate(CornerClosureTypes::ThreeBend, NOT_A_THREE_BEND_CLOSURE_MSG)?;
-            self.edit(|input| Ok(edit(&mut input.three_bend_override)))
+            let (read, write) = (self.clone(), self.clone());
+            Ok(ThreeBendCornerOverride::hosted(OverrideHost::new(
+                move || read.input().three_bend_override.clone(),
+                move |change| {
+                    api(|| {
+                        write.edit(|input| {
+                            change(&mut input.three_bend_override);
+                            Ok(())
+                        })
+                    })
+                },
+            )))
         })
     }
 }
@@ -1823,14 +1812,13 @@ mod tests {
         assert_eq!(features.item(0).unwrap().gap(), Some(real(0.1)));
         // The override edit runs the same pattern.
         let err = feature
-            .edit_two_bend_corner_override(|o| {
-                o.set_override(
-                    TwoBendReliefShapes::Square,
-                    Some(real(0.5)),
-                    TwoBendCornerOverridePlacements::Tangent,
-                )
-                .unwrap()
-            })
+            .two_bend_corner_override()
+            .unwrap()
+            .set_override(
+                TwoBendReliefShapes::Square,
+                Some(real(0.5)),
+                TwoBendCornerOverridePlacements::Tangent,
+            )
             .unwrap_err();
         assert_eq!(err.message(), failure::CORNER_SQUARE_RELIEF_TANGENT);
         assert!(!feature.two_bend_corner_override().unwrap().is_overridden());
