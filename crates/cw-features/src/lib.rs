@@ -107,9 +107,9 @@ pub use chamfer::{
 };
 pub use circular_pattern::{
     CircularPatternEntity, CircularPatternFeature, CircularPatternFeatureInput,
-    CircularPatternFeatures, CircularPatternState, PatternAxis, PatternCompute,
-    PatternComputeOptions, PatternEntityTypes, add_circular_pattern, compute_circular_pattern,
-    essentially_zero,
+    CircularPatternFeatures, CircularPatternState, ElementAngles, ElementAnglesIter, PatternAxis,
+    PatternCompute, PatternComputeOptions, PatternEntityTypes, add_circular_pattern,
+    compute_circular_pattern, essentially_zero,
 };
 pub use collections::{CollectionKind, TypedCollection, copy_to};
 pub use combine::{

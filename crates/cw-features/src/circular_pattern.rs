@@ -962,7 +962,8 @@ fn create_circular_pattern(
             // integer cast; the exact rounding is the CF-82 open item). The
             // saturated extremes stay safe: the compute count check rejects the
             // negative form, and the element reads are lazy (`pattern_elements`)
-            // or fallible (`compute_circular_pattern`).
+            // and the compute evaluates its angles lazily
+            // (`compute_circular_pattern`).
             *v as i64
         }
         Some(ValueInput::Expression(text)) => {
@@ -1021,11 +1022,108 @@ pub struct PatternCompute {
     pub quantity: i64,
     /// The settled total angle (radians).
     pub total_angle: f64,
-    /// The per-element rotation angles: element `i` rotates by
-    /// `i × A/N` for exactly +2π or −2π, otherwise `i × A/(N−1)`, for `N ≥ 2`
-    /// (§9.2). Empty when the compute ended before the shared pattern compute ran
-    /// (a failed count or angle check).
-    pub element_angles: Vec<f64>,
+    /// The per-element rotation angles, evaluated lazily (§9.2): element `i`
+    /// rotates by `i × A/N` for exactly +2π or −2π, otherwise `i × A/(N−1)`,
+    /// for `N ≥ 2`. Empty when the compute ended before the shared pattern
+    /// compute ran (a failed count or angle check) or the count is 0 or 1.
+    pub element_angles: ElementAngles,
+}
+
+/// The per-element rotation angles of a settled circular-pattern compute,
+/// evaluated lazily (§9.2): element `i` rotates by `i × A/N` for exactly +2π
+/// or −2π, otherwise `i × A/(N−1)`, for `N ≥ 2`. The native collection reads
+/// are lazy, so the model never materializes the angle vector (finding 5):
+/// the settled parameters are stored and each angle computed on demand, so a
+/// saturated huge count enumerates without allocating and a large reservation
+/// can never commit memory. Empty (no element angles) when the compute ended
+/// before the shared pattern compute ran or the count is 0 or 1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ElementAngles {
+    count: usize,
+    total_angle: f64,
+    full_turn: bool,
+}
+
+impl ElementAngles {
+    /// The empty result: no element angles.
+    const fn empty() -> Self {
+        Self {
+            count: 0,
+            total_angle: 0.0,
+            full_turn: false,
+        }
+    }
+
+    /// The number of element angles.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.count
+    }
+
+    /// Whether the compute produced no element angles.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// The rotation angle of element `index`, evaluated lazily; `None` when
+    /// the index is out of range or the compute produced no angles.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<f64> {
+        (index < self.count).then(|| self.angle_at(index))
+    }
+
+    /// An iterator over the element angles in index order, evaluated lazily.
+    #[must_use]
+    pub fn iter(&self) -> ElementAnglesIter<'_> {
+        ElementAnglesIter {
+            angles: self,
+            next: 0,
+        }
+    }
+
+    fn angle_at(&self, index: usize) -> f64 {
+        let i = index as f64;
+        let n = self.count as f64;
+        if self.full_turn {
+            i * self.total_angle / n
+        } else {
+            i * self.total_angle / (n - 1.0)
+        }
+    }
+}
+
+/// A lazy iterator over [`ElementAngles`] in index order (finding 5): the
+/// angles are evaluated on demand, never materialized.
+#[derive(Clone, Debug)]
+pub struct ElementAnglesIter<'a> {
+    angles: &'a ElementAngles,
+    next: usize,
+}
+
+impl Iterator for ElementAnglesIter<'_> {
+    type Item = f64;
+
+    fn next(&mut self) -> Option<f64> {
+        if self.next < self.angles.count {
+            let angle = self.angles.angle_at(self.next);
+            self.next += 1;
+            Some(angle)
+        } else {
+            None
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.angles.count - self.next;
+        (remaining, Some(remaining))
+    }
+}
+
+impl ExactSizeIterator for ElementAnglesIter<'_> {
+    fn len(&self) -> usize {
+        self.angles.count - self.next
+    }
 }
 
 /// `essentiallyZero` (§9.2): magnitude strictly below 1e-8 (exactly 1e-8 is not
@@ -1076,7 +1174,7 @@ pub fn compute_circular_pattern(
         return Ok(PatternCompute {
             quantity: count,
             total_angle: angle,
-            element_angles: Vec::new(),
+            element_angles: ElementAngles::empty(),
         });
     }
 
@@ -1088,32 +1186,23 @@ pub fn compute_circular_pattern(
         ));
     }
 
-    // The shared pattern compute: the angle formula (§9.2) — element i rotates by
-    // i × A/N for exactly +2π or −2π, otherwise i × A/(N−1), for N ≥ 2. The
-    // allocation is fallible (finding 5): a saturated huge count must not
-    // terminate the process — the reservation fails and the compute ends with
-    // the code-1 exception mapping (a native bad_alloc is "any other C++
-    // exception") instead of allocating.
+    // The shared pattern compute: the angle formula (§9.2) — element i rotates
+    // by i × A/N for exactly +2π or −2π, otherwise i × A/(N−1), for N ≥ 2.
+    // The angles are evaluated lazily (finding 5): the native collection reads
+    // are lazy, so the settled parameters are stored and each angle computed
+    // on demand — a saturated huge count never materializes a vector, and a
+    // large reservation can never commit memory and kill the process.
     let element_angles = if count >= 2 {
         let full_turn = angle == 2.0 * std::f64::consts::PI || angle == -2.0 * std::f64::consts::PI;
-        let n = count as f64;
-        let mut angles: Vec<f64> = Vec::new();
-        angles.try_reserve_exact(count as usize).map_err(|_| {
-            FeatureError::Unexpected("the circular-pattern element allocation failed")
-        })?;
-        for i in 0..count {
-            let i = i as f64;
-            angles.push(if full_turn {
-                i * angle / n
-            } else {
-                i * angle / (n - 1.0)
-            });
+        ElementAngles {
+            count: count as usize,
+            total_angle: angle,
+            full_turn,
         }
-        angles
     } else {
-        // Count 0 and 1 are not rejected (§9.2): what the kernel then produces is
-        // UNCERTAIN — the model produces no element angles.
-        Vec::new()
+        // Count 0 and 1 are not rejected (§9.2): what the kernel then produces
+        // is UNCERTAIN — the model produces no element angles.
+        ElementAngles::empty()
     };
 
     Ok(PatternCompute {
@@ -1313,10 +1402,10 @@ mod tests {
         let compute = compute_circular_pattern(&comp, id, 300).unwrap();
         assert_eq!(compute.element_angles.len(), 4);
         let quarter = std::f64::consts::PI / 2.0;
-        assert!((compute.element_angles[0] - 0.0).abs() < 1e-12);
-        assert!((compute.element_angles[1] - quarter).abs() < 1e-12);
-        assert!((compute.element_angles[2] - std::f64::consts::PI).abs() < 1e-12);
-        assert!((compute.element_angles[3] - 3.0 * quarter).abs() < 1e-12);
+        assert!((compute.element_angles.get(0).unwrap() - 0.0).abs() < 1e-12);
+        assert!((compute.element_angles.get(1).unwrap() - quarter).abs() < 1e-12);
+        assert!((compute.element_angles.get(2).unwrap() - std::f64::consts::PI).abs() < 1e-12);
+        assert!((compute.element_angles.get(3).unwrap() - 3.0 * quarter).abs() < 1e-12);
     }
 
     #[test]
@@ -1330,8 +1419,10 @@ mod tests {
             .unwrap();
         let id = add_circular_pattern(&mut comp, &input).unwrap();
         let compute = compute_circular_pattern(&comp, id, 300).unwrap();
-        assert!((compute.element_angles[1] - std::f64::consts::PI / 3.0).abs() < 1e-12);
-        assert!((compute.element_angles[3] - std::f64::consts::PI).abs() < 1e-12);
+        assert!(
+            (compute.element_angles.get(1).unwrap() - std::f64::consts::PI / 3.0).abs() < 1e-12
+        );
+        assert!((compute.element_angles.get(3).unwrap() - std::f64::consts::PI).abs() < 1e-12);
     }
 
     #[test]
@@ -1346,7 +1437,10 @@ mod tests {
         let id = add_circular_pattern(&mut comp, &input).unwrap();
         let compute = compute_circular_pattern(&comp, id, 300).unwrap();
         // Full-turn branch: i × A/N.
-        assert!((compute.element_angles[1] + 2.0 * std::f64::consts::PI / 3.0).abs() < 1e-12);
+        assert!(
+            (compute.element_angles.get(1).unwrap() + 2.0 * std::f64::consts::PI / 3.0).abs()
+                < 1e-12
+        );
     }
 
     #[test]
@@ -1588,12 +1682,13 @@ mod tests {
     }
 
     #[test]
-    fn a_saturated_quantity_stays_readable_and_the_compute_is_fallible() {
+    fn a_saturated_quantity_stays_readable_and_the_compute_is_lazy() {
         // Finding 5: the creation cast saturates at i64::MAX. The element view
         // is lazy, so the saturated count enumerates without allocating, and
-        // the compute allocation is fallible — the reservation fails and the
-        // compute ends with the code-1 exception mapping (a native bad_alloc is
-        // "any other C++ exception") instead of allocating.
+        // the compute evaluates its angles lazily too — the settled parameters
+        // are stored and each angle computed on demand, so a saturated huge
+        // count never materializes an angle vector (a large reservation that
+        // commits memory cannot kill the process).
         let mut comp = Component::new();
         let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
         input.set_quantity(ValueInput::Real(1e300)).unwrap();
@@ -1607,10 +1702,20 @@ mod tests {
         assert_eq!(elements.count(), i64::MAX as usize);
         assert!(!elements.item(5).unwrap().is_identity_transform());
         assert!(elements.item(elements.count()).is_none());
-        // The compute reservation fails on the saturated count.
-        let err = compute_circular_pattern(&comp, id, 300).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::UnexpectedError);
-        assert!(matches!(err, FeatureError::Unexpected(_)));
+        // The compute succeeds with the saturated count and lazy angles: the
+        // default angle is exactly +2π, so element i rotates by i × A/N.
+        let compute = compute_circular_pattern(&comp, id, 300).unwrap();
+        assert_eq!(compute.quantity, i64::MAX);
+        assert_eq!(compute.element_angles.len(), i64::MAX as usize);
+        let n = i64::MAX as f64;
+        let expected5 = 5.0 * (2.0 * std::f64::consts::PI) / n;
+        assert!((compute.element_angles.get(5).unwrap() - expected5).abs() < 1e-9);
+        assert!(
+            compute
+                .element_angles
+                .get(compute.element_angles.len())
+                .is_none()
+        );
     }
 
     #[test]
