@@ -306,7 +306,10 @@ fn header_errors() {
         assert_eq!(e.kind.restore_code(), Some(58000));
     }
     let e = Header::parse(b"NOT A BODY FILE AT ALL").unwrap_err();
-    assert_eq!((e.kind, e.kind.restore_code()), (ErrorKind::BadMagic, Some(58000)));
+    assert_eq!(
+        (e.kind, e.kind.restore_code()),
+        (ErrorKind::BadMagic, Some(58000))
+    );
     // The block after the integers is read token by token: running out there is a token read
     // running out.
     for cut in [31, 40, bytes.len() - 1] {
@@ -379,26 +382,60 @@ fn tokenizer_errors_point_at_the_token() {
     // A string token read whole bounds its length plus one: -1 passes that bound and fails
     // as an over-long identifier, -2 and below and 1,000,000,000 and above are inconsistent.
     for (bad, kind, code) in [
-        (&[0x08, 0x00, 0x80][..], ErrorKind::Inconsistent("negative string length"), 75015),
-        (&[0x08, 0xfe, 0xff][..], ErrorKind::Inconsistent("negative string length"), 75015),
+        (
+            &[0x08, 0x00, 0x80][..],
+            ErrorKind::Inconsistent("negative string length"),
+            75015,
+        ),
+        (
+            &[0x08, 0xfe, 0xff][..],
+            ErrorKind::Inconsistent("negative string length"),
+            75015,
+        ),
         (&[0x08, 0xff, 0xff][..], ErrorKind::IdentifierTooLong, 75001),
-        (&[0x09, 0xff, 0xff, 0xff, 0xff][..], ErrorKind::IdentifierTooLong, 75001),
-        (&[0x09, 0x00, 0x00, 0x00, 0x80][..], ErrorKind::Inconsistent("negative string length"), 75015),
-        (&[0x09, 0x00, 0xca, 0x9a, 0x3b][..], ErrorKind::Inconsistent("string length too large"), 75015),
+        (
+            &[0x09, 0xff, 0xff, 0xff, 0xff][..],
+            ErrorKind::IdentifierTooLong,
+            75001,
+        ),
+        (
+            &[0x09, 0x00, 0x00, 0x00, 0x80][..],
+            ErrorKind::Inconsistent("negative string length"),
+            75015,
+        ),
+        (
+            &[0x09, 0x00, 0xca, 0x9a, 0x3b][..],
+            ErrorKind::Inconsistent("string length too large"),
+            75015,
+        ),
     ] {
         let e = Tokenizer::new(bad, f).next_token().unwrap_err();
         assert_eq!((e.kind, e.offset), (kind, 1), "{bad:02x?}");
         assert_eq!(e.kind.restore_code(), Some(code));
     }
     // 999,999,999 passes the bound: the data then runs out.
-    let e = Tokenizer::new(&[0x09, 0xff, 0xc9, 0x9a, 0x3b], f).next_token().unwrap_err();
+    let e = Tokenizer::new(&[0x09, 0xff, 0xc9, 0x9a, 0x3b], f)
+        .next_token()
+        .unwrap_err();
     assert_eq!(e.kind, ErrorKind::UnexpectedEof);
     // A text block bounds the length itself: negative is inconsistent, 1,000,000,000 passes.
     for (bad, kind) in [
-        (&[0x12, 0xff, 0xff, 0xff, 0xff][..], ErrorKind::Inconsistent("negative text block length")),
-        (&[0x12, 0xfe, 0xff, 0xff, 0xff][..], ErrorKind::Inconsistent("negative text block length")),
-        (&[0x12, 0x01, 0xca, 0x9a, 0x3b][..], ErrorKind::Inconsistent("text block length too large")),
-        (&[0x12, 0x00, 0xca, 0x9a, 0x3b][..], ErrorKind::UnexpectedEof),
+        (
+            &[0x12, 0xff, 0xff, 0xff, 0xff][..],
+            ErrorKind::Inconsistent("negative text block length"),
+        ),
+        (
+            &[0x12, 0xfe, 0xff, 0xff, 0xff][..],
+            ErrorKind::Inconsistent("negative text block length"),
+        ),
+        (
+            &[0x12, 0x01, 0xca, 0x9a, 0x3b][..],
+            ErrorKind::Inconsistent("text block length too large"),
+        ),
+        (
+            &[0x12, 0x00, 0xca, 0x9a, 0x3b][..],
+            ErrorKind::UnexpectedEof,
+        ),
     ] {
         let e = Tokenizer::new(bad, f).next_token().unwrap_err();
         assert_eq!(e.kind, kind, "{bad:02x?}");
