@@ -144,7 +144,7 @@ the volumetric feature map (section 12) where an item exists there.
    check (recorded in the registry); if
    that bool is false it throws an `AvkException` with code 0x16 = 22 (the bad-property outcome),
    and a second path throws code 0x18 = 24 when an input UUID is absent from the graph. So
-   outcome 22 is real and per node type (the usability virtual is polymorphic); the reference bodies
+   outcome 22 is real and per node type (each node type has its own usability rule); the reference sources
    do not enumerate each node type's usability rule, and the exact 22 message literal is
    not pinned (the message datum recorded in the registry). The crate's always-usable stance simplifies this
    gate; the pin stands.
@@ -178,8 +178,8 @@ the volumetric feature map (section 12) where an item exists there.
    count/order/batching/threading are open. The crate forwards the callback value unchanged and
    tolerates concurrent calls; test `uncertain_callback_frame`.
    **Checked (2026-12-21): the callback shape is settled; frame, clipping, throw
-   behaviour and scheduling stand open.** `NaVF::CustomCallbackSDF` (call-site
-   locator and member layout recorded in the registry) carries a box callback
+   behaviour and scheduling stand open.** `NaVF::CustomCallbackSDF` (the
+   details recorded in the registry) carries a box callback
    `()→SDFBBox` plus an SDF callback
    `(double,double,double)→double`. `AvkRefSDFCustom`'s get/set accessors
    (the accessor names and the wrap/unwrap recorded in the registry). Callbacks receive bare (x, y, z)
@@ -202,7 +202,7 @@ the volumetric feature map (section 12) where an item exists there.
    UUID → object path, missing → empty path. The transaction path (`VolFieldNodePropertyUpdateRequest<AvkUuid>::setTransformReference`,
    `onExecute`) fails a null model ref with the transform-ref diagnostic, recorded in the
    registry, and throws code 3 on a request error; the AVK core graph library binder propagates changes
-   (virtual-dispatch slots recorded in the registry). Deletion therefore drops the ref to nil/empty at the next recompute; what
+   (details recorded in the registry). Deletion therefore drops the ref to nil/empty at the next recompute; what
    evaluation does with a nil ref — and the exact timing of move pickup relative to a given
    evaluation — is runtime-only. The pin stands.
 10. **U-63 — odd `beams` length.** An odd `beams` length is not rejected by an explicit check;
@@ -223,7 +223,7 @@ the volumetric feature map (section 12) where an item exists there.
     `setPlaneSampling` runs the axis normalisation
     (the copy + normalization path recorded in the registry), so a zero-length copy
     stays zero-length. The guards
-    pass a zero-length axis (the null/proxy-state guard branching recorded in the registry). The perpendicularity call (virtual-dispatch slot recorded in the registry =
+    pass a zero-length axis (the null/proxy-state guard branching recorded in the registry). The perpendicularity call (
     `isPerpendicularTo`, core layer) throws code 100 with the zero-length-vector
     diagnostic, recorded in the registry, for either zero-length vector, and the call site has no try/catch — the
     exception escapes `setPlaneSampling`. The host's code-3 non-orthogonal-axis
