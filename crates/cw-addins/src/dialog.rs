@@ -270,6 +270,8 @@ pub struct DialogRow {
     pub run_on_startup: bool,
     /// The favourite star.
     pub is_favorite: bool,
+    /// The version column's text (the manifest `version`).
+    pub version: String,
     /// Whether the unlink action is offered (linked programs only).
     pub can_unlink: bool,
     /// Whether the reset-permission-policy action is offered (TypeScript only).
@@ -289,6 +291,7 @@ impl DialogRow {
             is_running,
             run_on_startup: record.run_on_startup,
             is_favorite: record.is_favorite,
+            version: record.manifest.version.clone(),
             can_unlink: record.location.is_linked(),
             can_reset_permissions: record.host_type == HostType::TypeScript,
         }
@@ -328,6 +331,155 @@ pub fn would_hide(manager: &ScriptManager, filters: &DialogFilters, entry: &Entr
     manager
         .record(entry)
         .is_some_and(|record| !swapped.passes(&DialogRow::new(record, manager.is_running(entry))))
+}
+
+/// A sortable table column, in display order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DialogColumn {
+    /// The program's name (double-click runs or stops it).
+    Name,
+    /// `isRunning`: a switch for add-ins, a play/stop button for scripts.
+    Run,
+    /// `isRunOnStartup`: a checkbox for add-ins, an empty cell for scripts.
+    RunOnStartup,
+    /// The manifest version, as text.
+    Version,
+}
+
+impl DialogColumn {
+    /// The columns in display order.
+    pub const ALL: [Self; 4] = [Self::Name, Self::Run, Self::RunOnStartup, Self::Version];
+}
+
+/// The direction a column sorts in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortDirection {
+    /// Smallest first.
+    Ascending,
+    /// Largest first.
+    Descending,
+}
+
+/// The table's sort state: the sorted columns, primary key first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DialogSort {
+    keys: Vec<(DialogColumn, SortDirection)>,
+}
+
+impl Default for DialogSort {
+    /// Name ascending, every other column unsorted.
+    fn default() -> Self {
+        Self {
+            keys: vec![(DialogColumn::Name, SortDirection::Ascending)],
+        }
+    }
+}
+
+impl DialogSort {
+    /// The sorted columns, primary key first.
+    #[must_use]
+    pub fn keys(&self) -> &[(DialogColumn, SortDirection)] {
+        &self.keys
+    }
+
+    /// The direction of a column, `None` while it is unsorted.
+    #[must_use]
+    pub fn direction(&self, column: DialogColumn) -> Option<SortDirection> {
+        self.keys
+            .iter()
+            .find(|(sorted, _)| *sorted == column)
+            .map(|(_, direction)| *direction)
+    }
+
+    /// A click on a column's sort button: a descending column becomes ascending, any other
+    /// (ascending or unsorted) becomes descending, and the column becomes the primary key.
+    pub fn click(&mut self, column: DialogColumn) {
+        let direction = match self.direction(column) {
+            Some(SortDirection::Descending) => SortDirection::Ascending,
+            _ => SortDirection::Descending,
+        };
+        self.keys.retain(|(sorted, _)| *sorted != column);
+        self.keys.insert(0, (column, direction));
+    }
+
+    /// Sorts rows in place (stable, so rows equal on every key keep model order).
+    pub fn sort(&self, rows: &mut [DialogRow], collator: &CollatorBorrowed<'_>) {
+        rows.sort_by(|a, b| self.compare(a, b, collator));
+    }
+
+    /// The order of two rows under this sort state.
+    #[must_use]
+    pub fn compare(&self, a: &DialogRow, b: &DialogRow, collator: &CollatorBorrowed<'_>) -> Ordering {
+        for (column, direction) in &self.keys {
+            let order = match column {
+                DialogColumn::Name => collator.compare(&a.name, &b.name),
+                DialogColumn::Run => a.is_running.cmp(&b.is_running),
+                DialogColumn::RunOnStartup => a.run_on_startup.cmp(&b.run_on_startup),
+                DialogColumn::Version => collator.compare(&a.version, &b.version),
+            };
+            let order = match direction {
+                SortDirection::Ascending => order,
+                SortDirection::Descending => order.reverse(),
+            };
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+        Ordering::Equal
+    }
+}
+
+/// The locale the table collates by: the first non-empty of `LC_ALL`, `LC_COLLATE` and
+/// `LANG`, with its encoding and modifier dropped; `C`, `POSIX` or nothing give the root
+/// collation.
+#[must_use]
+pub fn system_collation_locale() -> Locale {
+    let value = ["LC_ALL", "LC_COLLATE", "LANG"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.is_empty())
+        .unwrap_or_default();
+    collation_locale(&value)
+}
+
+/// The locale for a POSIX locale name such as `de_DE.UTF-8@euro`.
+#[must_use]
+pub fn collation_locale(posix: &str) -> Locale {
+    let name = posix
+        .split(['.', '@'])
+        .next()
+        .unwrap_or_default()
+        .replace('_', "-");
+    if name.is_empty() || name == "C" || name == "POSIX" {
+        return Locale::UNKNOWN;
+    }
+    Locale::try_from_str(&name).unwrap_or(Locale::UNKNOWN)
+}
+
+/// The collator the table sorts text with: case and punctuation are ignored. The built-in
+/// collation data reaches every locale through fallback; should a locale still have none,
+/// the root collation is used.
+#[must_use]
+pub fn table_collator(locale: &Locale) -> CollatorBorrowed<'static> {
+    let mut options = CollatorOptions::default();
+    options.strength = Some(Strength::Secondary);
+    options.alternate_handling = Some(AlternateHandling::Shifted);
+    Collator::try_new(CollatorPreferences::from(locale), options)
+        .or_else(|_| Collator::try_new(CollatorPreferences::from(&Locale::UNKNOWN), options))
+        .expect("the built-in root collation data is always present")
+}
+
+/// The rows that pass the filters, in the sort state's order.
+#[must_use]
+pub fn sorted_rows(
+    manager: &ScriptManager,
+    filters: &DialogFilters,
+    sort: &DialogSort,
+    collator: &CollatorBorrowed<'_>,
+) -> Vec<DialogRow> {
+    let mut rows = filtered_rows(manager, filters);
+    sort.sort(&mut rows, collator);
+    rows
 }
 
 /// The supported-OS label of the details pane.
