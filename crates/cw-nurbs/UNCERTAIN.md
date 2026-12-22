@@ -313,9 +313,8 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     `NurbsCurve::closest_parameter`, `NurbsSurface::closest_parameters`. Test:
     `off_geometry_projection`.
     **Checked (2026-12-21):** no confirmation found. The public
-    `getParameterAtPoint` bindings are thin wrappers that unpack arguments and delegate
-    to a core evaluator that is not in the reference corpus — the
-    closest-point sampling and Newton machinery has no reference implementation. The crate's
+    `getParameterAtPoint` methods delegate to a core evaluator — the closest-point sampling
+    and Newton machinery is not determined. The crate's
     sampled search refined by Newton iteration, the tie behaviour (any of the equally close
     points) and the parameter-just-below-the-jump return remain unconfirmed local behaviour;
     the pin stays ignored.
