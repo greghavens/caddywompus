@@ -11,6 +11,7 @@ pub mod mesh;
 pub mod obj;
 pub mod pc3;
 pub mod pdf;
+pub mod preview;
 pub mod raster;
 pub mod sat;
 pub mod step;
