@@ -10,18 +10,21 @@ use crate::enums::ViewCurveTypes;
 
 /// One planar curve. Arcs and elliptical pieces run counter-clockwise from `start` to `end`
 /// (`end > start`, sweep at most a full turn).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ViewGeometry {
     /// A straight segment.
     Line {
         /// First point.
+        #[serde(with = "crate::serde_util::p2")]
         start: Point2,
         /// Second point.
+        #[serde(with = "crate::serde_util::p2")]
         end: Point2,
     },
     /// A circular arc.
     Arc {
         /// Centre.
+        #[serde(with = "crate::serde_util::p2")]
         center: Point2,
         /// Radius.
         radius: f64,
@@ -33,6 +36,7 @@ pub enum ViewGeometry {
     /// A full circle.
     Circle {
         /// Centre.
+        #[serde(with = "crate::serde_util::p2")]
         center: Point2,
         /// Radius.
         radius: f64,
@@ -41,8 +45,10 @@ pub enum ViewGeometry {
     /// `major` turned a quarter counter-clockwise and scaled by `ratio`.
     Ellipse {
         /// Centre.
+        #[serde(with = "crate::serde_util::p2")]
         center: Point2,
         /// The major semi-axis vector.
+        #[serde(with = "crate::serde_util::v2")]
         major: Vector2,
         /// Minor over major radius, in (0, 1].
         ratio: f64,
@@ -55,23 +61,28 @@ pub enum ViewGeometry {
     /// whose points lie on a circle).
     Spline {
         /// The points in curve order.
+        #[serde(with = "crate::serde_util::vec_p2")]
         points: Vec<Point2>,
         /// The centre of an arc-like spline.
+        #[serde(with = "crate::serde_util::opt_p2")]
         center: Option<Point2>,
     },
     /// Connected straight segments.
     Polyline {
         /// The vertices in order.
+        #[serde(with = "crate::serde_util::vec_p2")]
         points: Vec<Point2>,
     },
 }
 
 /// The placement of view coordinates on the sheet: `sheet = origin + k·(p - anchor)`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Placement {
     /// The view-coordinate point mapped onto `origin`.
+    #[serde(with = "crate::serde_util::p2")]
     pub anchor: Point2,
     /// The sheet point (paper millimetres) of the anchor.
+    #[serde(with = "crate::serde_util::p2")]
     pub origin: Point2,
     /// Paper millimetres per view unit (view scale times millimetres per centimetre).
     pub k: f64,
