@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 
-use cw_geom::{Arc3D, Circle3D, Curve3D, Cylinder, Line3D, Plane, Surface};
+use cw_geom::{Arc3D, Circle3D, Curve3D, Cylinder, GeomError, Line3D, Plane, Surface};
 use cw_math::{Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, LoopId, Topology, VertexId};
 
@@ -989,7 +989,7 @@ fn side_faces(frame: &Frame, group: &SideGroup) -> Result<Vec<PFace>, BRepError>
             let normal = frame.e1 * normal2.0 + frame.e2 * normal2.1;
             let origin = frame.to3(Carrier::Line { t, offset }.point(0.0), 0.0);
             (
-                Surface::Plane(Plane::create(origin, normal)?),
+                Surface::Plane(face_plane(origin, normal)?),
                 !group.material_left,
                 false,
             )
@@ -997,7 +997,7 @@ fn side_faces(frame: &Frame, group: &SideGroup) -> Result<Vec<PFace>, BRepError>
         Carrier::Circle { c, r } => {
             let inside_material = group.material_left;
             (
-                Surface::Cylinder(Cylinder::create(frame.to3(c, 0.0), frame.d, r)?),
+                Surface::Cylinder(face_cylinder(frame.to3(c, 0.0), frame.d, r)?),
                 !inside_material,
                 !inside_material,
             )
@@ -1219,7 +1219,7 @@ pub(crate) fn boolean(target: &BRepBody, tool: &BRepBody, op: Op) -> Result<Outc
                 }
                 let normal = if up { frame.d } else { -frame.d };
                 faces.push(PFace {
-                    surface: Surface::Plane(Plane::create(frame.to3((0.0, 0.0), h), normal)?),
+                    surface: Surface::Plane(face_plane(frame.to3((0.0, 0.0), h), normal)?),
                     reversed: false,
                     loops,
                 });
@@ -1442,10 +1442,47 @@ fn merge_two_edge_vertices(faces: &mut [PFace], frame: &Frame) {
     }
 }
 
+/// Every coordinate of `p` is finite.
+fn finite_point(p: Point3) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
+}
+
+/// Every component of `v` is finite.
+fn finite_vector(v: Vector3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+/// The plane of a face. The geometry factory accepts non-finite input; a face plane
+/// needs a finite origin and a finite, non-zero normal.
+fn face_plane(origin: Point3, normal: Vector3) -> Result<Plane, BRepError> {
+    if !finite_point(origin) {
+        return Err(GeomError::InvalidArgument("argument origin is invalid").into());
+    }
+    if !finite_vector(normal) {
+        return Err(GeomError::InvalidArgument("argument normal is invalid").into());
+    }
+    Ok(Plane::create(origin, normal)?)
+}
+
+/// The cylinder of a face. The geometry factory accepts non-finite input and any axis; a
+/// face cylinder needs a finite origin, a finite, non-zero axis and a finite radius of at
+/// least 0.
+fn face_cylinder(origin: Point3, axis: Vector3, radius: f64) -> Result<Cylinder, BRepError> {
+    if !finite_point(origin) {
+        return Err(GeomError::InvalidArgument("argument origin is invalid").into());
+    }
+    if !finite_vector(axis) || axis.is_zero_length() {
+        return Err(GeomError::InvalidArgument("argument axis is invalid").into());
+    }
+    if !(radius.is_finite() && radius >= 0.0) {
+        return Err(GeomError::InternalValidation("radius must not be negative").into());
+    }
+    Ok(Cylinder::create(origin, axis, radius)?)
+}
 /// The curve of one edge from `p` to `end` along `span`.
 fn edge_curve(p: Point3, span: Span, end: Point3, frame: &Frame) -> Result<Curve3D, BRepError> {
     Ok(match span {
-        Span::Line => Curve3D::Line(Line3D::create(p, end)?),
+        Span::Line => Curve3D::Line(Line3D::create_proper(p, end)?),
         Span::Arc { center, sweep } => {
             let w = p - center;
             let radius = w.length();
@@ -1453,9 +1490,9 @@ fn edge_curve(p: Point3, span: Span, end: Point3, frame: &Frame) -> Result<Curve
             // A whole circle always runs counter-clockwise about the direction, from its
             // parameter-0 point; the co-edges give the sense.
             if sweep.abs() >= TAU - 1e-9 {
-                Curve3D::Circle(Circle3D::create_by_center(center, frame.d, radius)?)
+                Curve3D::Circle(Circle3D::create_proper(center, frame.d, radius)?)
             } else {
-                Curve3D::Arc(Arc3D::create_by_center(
+                Curve3D::Arc(Arc3D::create_proper(
                     center,
                     normal,
                     w.normalized(),
