@@ -256,21 +256,17 @@ compiled-in list, including the last id — is asserted by the active unit test
 ## U-MIG-2 — terminate `wmic` argument text (§9.1) — RESOLVED
 
 Resolved 2026-12-22. The `terminate` command builds the `wmic` invocation. The program is
-the wide literal `wmic`, passed to the spawn worker separately as
-its program — not an argv element. The argv vector is exactly four
-elements: `process`, `WHERE`, `ExecutablePath='<escaped path>'`, and `DELETE` (appended
-by a vector-append). There is no `call` token; the dispatch word `terminate` never
-reaches the argv. The target path is `<dir>\adexmtsv.exe`: `<dir>` comes from
-the platform's executable-directory getter with trailing separators stripped (floored at the
-UNC/drive prefix), and `adexmtsv.exe` is appended with
-a separator guarantee (one `\` unless the directory is empty or
-already ends in `/`, `\`, or `:`). The full path is then escaped by a string replace
-turning every `\` into `\\` BEFORE the single-quote
-wrapping; no double-quote literal appears anywhere in the function. The spawn worker
-starts the process with mode 3 and sets no working directory at this
-call site; a 2.0-second sleep then runs (decoded from a double
-constant). `migrator::terminate_wmic_args` is the decoded form, asserted by the active
-unit test `terminate_wmic_args_matches_the_decoded_form`.
+`wmic`, passed to the process launcher separately as its program — not an argv element.
+The argv vector is exactly four elements: `process`, `WHERE`,
+`ExecutablePath='<escaped path>'`, and `DELETE`. There is no `call` token; the command
+word `terminate` never reaches the argv. The target path is `<dir>\adexmtsv.exe`: `<dir>`
+is the executable directory with trailing separators stripped (floored at the UNC/drive
+prefix), and `adexmtsv.exe` is appended with a separator guarantee (one `\` unless the
+directory is empty or already ends in `/`, `\`, or `:`). The full path is then escaped by
+turning every `\` into `\\` BEFORE the single-quote wrapping; no double quotes are used.
+The process is started with mode 3 and no working directory; a 2.0-second sleep then runs.
+`migrator::terminate_wmic_args` is the settled form, asserted by the active unit test
+`terminate_wmic_args_matches_the_settled_form`.
 
 ## U-MIG-3 — migrator exit codes (§9.1, §9.6) — RESOLVED
 
