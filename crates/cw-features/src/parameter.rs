@@ -28,8 +28,8 @@ use std::collections::HashMap;
 use std::fmt;
 
 use cw_expr::{
-    CompileOptions, Expected, Expression, NoVariables, Variable, VariableKind, VariableResolver,
-    evaluate_expression, expected_from_units,
+    CompileOptions, ErrorKind, Expected, ExprError, Expression, NoVariables, ResultType, Variable,
+    VariableKind, VariableResolver, evaluate_expression, expected_from_units,
 };
 use cw_units::{ComplexUnit, UnitContext};
 
@@ -360,6 +360,49 @@ impl ParameterRegistry {
         Ok(v)
     }
 
+    /// Evaluates a free-standing expression (one not stored in the registry, such as
+    /// an add-time feature input) in internal units, with the registry's live
+    /// parameters as the variable scope: `text` may reference them by name
+    /// (`d1 * 2`). A bare number reads in `units`; the dimension of the result must
+    /// match `units`. Each referenced parameter settles through
+    /// [`ParameterRegistry::value`] (its own cycle check applies).
+    ///
+    /// # Errors
+    /// [`FeatureError::Expression`] (code 6) when a referenced name does not resolve,
+    /// a dimension does not match, a referenced parameter does not evaluate, or the
+    /// expression does not parse or evaluate.
+    pub fn evaluate(
+        &self,
+        text: &str,
+        units: &str,
+        context: &UnitContext,
+    ) -> Result<f64, FeatureError> {
+        let expected = expected_from_units(units, context)
+            .map_err(|e| FeatureError::Expression(e.to_string()))?;
+        let opts = CompileOptions {
+            context: *context,
+            expected,
+            ..CompileOptions::default()
+        };
+        let scope = RegistryScope { reg: self, context };
+        let compiled = Expression::compile(text, &opts, &scope)
+            .map_err(|e| FeatureError::Expression(e.to_string()))?;
+        // A text result has no numeric value (the shared evaluator's rule).
+        if compiled.result_type() == ResultType::Text {
+            return Err(FeatureError::Expression(
+                ExprError::new(ErrorKind::UnitMismatch).to_string(),
+            ));
+        }
+        let mut values = vec![f64::NAN; self.params.len()];
+        for var in compiled.variables() {
+            // resolve guarantees a real parameter index (see `value_rec`).
+            values[var.id as usize] = self.value(ParamId(self.owner, var.id as u64), context)?;
+        }
+        compiled
+            .evaluate(&values)
+            .map_err(|e| FeatureError::Expression(e.to_string()))
+    }
+
     /// Edits the expression of `id` and propagates the change (finding 10): the new
     /// expression is validated against the registry scope — names resolve, dimensions
     /// match, no self reference, no cycle — and every parameter that (transitively)
@@ -627,6 +670,26 @@ mod tests {
         let angle = reg.allocate("TaperAngle", "d1");
         let err = reg.value(angle, &ctx()).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+    }
+
+    #[test]
+    fn free_expressions_evaluate_against_the_registry_scope() {
+        // A free-standing expression (an add-time feature input) resolves named
+        // parameters like a stored one: `d1 * 2` with d1 = 3 reads 6; an angle
+        // expression references an angle parameter; an unknown name, a dimension
+        // mismatch and a text result fail code 6.
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
+        reg.allocate("AlongDistance", "3");
+        reg.allocate("TaperAngle", "90 deg");
+        assert!((reg.evaluate("d1 * 2", "cm", &ctx()).unwrap() - 6.0).abs() < 1e-9);
+        assert!(
+            (reg.evaluate("d2 / 2", "rad", &ctx()).unwrap() - std::f64::consts::FRAC_PI_4).abs()
+                < 1e-9
+        );
+        for bad in ["nope * 2", "d2 + 1 cm", "'text'"] {
+            let err = reg.evaluate(bad, "rad", &ctx()).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::ExpressionError, "{bad}");
+        }
     }
 
     #[test]
