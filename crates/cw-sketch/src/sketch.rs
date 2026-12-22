@@ -2322,7 +2322,7 @@ fn is_similarity(m: &Matrix4) -> bool {
 
 /// Uniform scale about a point: p ↦ center + factor·(p − center). The linear part is
 /// factor·I and the translation is (1 − factor)·center.
-fn scale_about_point(center: Point3, factor: f64) -> Matrix4 {
+pub(crate) fn scale_about_point(center: Point3, factor: f64) -> Matrix4 {
     Matrix4 {
         m: [
             [factor, 0.0, 0.0, center.x * (1.0 - factor)],
