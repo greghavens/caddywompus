@@ -5,10 +5,12 @@
 //! geometry is 32-bit floats, parameters, points, frames and axis values are doubles.
 
 pub mod context;
+pub mod tool;
 
 use std::io;
 
 pub use context::NciContext;
+pub use tool::NciTool;
 
 /// Format namespace written in the header.
 pub const NAMESPACE: &str = "http://www.cimco-software.com/namespace/nc/format/compact-nci";
@@ -128,6 +130,8 @@ impl ArcKind {
 pub enum NciRecord {
     /// Machining context (the tag follows from its contents).
     Context(NciContext),
+    /// A tool with its extension, tail and geometry records.
+    Tool(Box<NciTool>),
     /// String parameter (narrow or wide).
     ParamStr {
         /// Name.
@@ -413,6 +417,7 @@ impl NciWriter {
     pub fn write(&mut self, r: &NciRecord) -> io::Result<()> {
         match r {
             NciRecord::Context(c) => self.write_context(c),
+            NciRecord::Tool(t) => self.write_tool(t)?,
             NciRecord::ParamStr { name, value, wide } => {
                 self.u32(if *wide { tag::PARAM_WSTR } else { tag::PARAM_STR });
                 self.narrow(name)?;
@@ -732,8 +737,17 @@ pub fn read(bytes: &[u8]) -> Result<Vec<NciRecord>, NciError> {
     let mut c = Cursor { b: bytes, p: 0 };
     read_header(&mut c)?;
     let mut out = Vec::new();
+    let mut staging = tool::ToolExtensions::default();
     while c.p < c.b.len() {
         let t = c.u32()?;
+        if tool::is_extension_tag(t) {
+            tool::stage_extension(t, &mut c, &mut staging)?;
+            continue;
+        }
+        if tool::is_tool_tag(t) {
+            out.push(NciRecord::Tool(Box::new(tool::read_tool(t, &mut c, &mut staging)?)));
+            continue;
+        }
         if context::is_context_tag(t) {
             out.push(NciRecord::Context(context::read_context(t, &mut c)?));
             continue;
