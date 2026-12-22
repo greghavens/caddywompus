@@ -347,6 +347,27 @@ impl<'a> FaceEvaluator<'a> {
                 }
             }
         }
+        // A finite end of the range where the surface collapses to a point (the apex of a
+        // circular cone, whose range is bounded there) is singular too.
+        let other = if along_u {
+            self.surface.v_range()
+        } else {
+            self.surface.u_range()
+        };
+        let across = finite_mid(other.start, other.end);
+        for end in [range.start, range.end] {
+            if !end.is_finite() || end.abs() == f64::MAX {
+                continue;
+            }
+            let uv = if along_u {
+                Point2::new(end, across)
+            } else {
+                Point2::new(across, end)
+            };
+            if area_element(self.surface, uv).is_ok_and(|a| a <= f64::EPSILON) {
+                singular.push(end);
+            }
+        }
         let mid = finite_mid(range.start, range.end);
         // A loop wrapping the other direction: its material lies on one side along this one.
         let wrapping = region.loops.iter().find(|l| {
@@ -491,7 +512,9 @@ impl<'a> FaceEvaluator<'a> {
         const SAMPLES: usize = 64;
         /// Angular distance from the seam within which a point lies on it.
         const SEAM_EPS: f64 = 1e-9;
-        let orientation = region.orientation;
+        // The region's orientation is that of the (u, v) = (φ, θ) parameter plane; the
+        // integral below runs in the (θ, φ) plane, whose orientation is the opposite.
+        let orientation = -region.orientation;
         let f = |phi: f64| r * (big * phi + r * phi.sin());
         let df = |phi: f64| r * (big + r * phi.cos());
         let seam_distance = |theta: f64| {
@@ -499,7 +522,12 @@ impl<'a> FaceEvaluator<'a> {
             w.min(TAU - w)
         };
         let surface = self.surface;
-        let angles = |p: Point3| -> Result<Point2, EvalError> { surface.parameter_at_point(p) };
+        // (φ, θ): the tube angle and the major angle measured from the seam meridian, which
+        // lies at the end of the angle range about the axis (θ = v + π).
+        let angles = |p: Point3| -> Result<Point2, EvalError> {
+            let q = surface.parameter_at_point(p)?;
+            Ok(Point2::new(q.x, q.y + PI))
+        };
 
         let mut total = 0.0;
         // Seam crossings over all loops: the minor angle in (−π, π] and whether the face
@@ -645,7 +673,7 @@ impl<'a> FaceEvaluator<'a> {
                         * integrate(a, b, EDGE_PANELS, &mut |t| {
                             let c = edge.curve.evaluate(t, 1)?;
                             let q = surface.parameter_at_point(c.point)?;
-                            let theta = unwrap_near(q.y, mid_theta, Some(TAU));
+                            let theta = unwrap_near(q.y + PI, mid_theta, Some(TAU));
                             let d = surface.evaluate(q, 1)?;
                             let (e, fm, g) = (d.du.dot(d.du), d.du.dot(d.dv), d.dv.dot(d.dv));
                             let det = e * g - fm * fm;
@@ -665,7 +693,7 @@ impl<'a> FaceEvaluator<'a> {
         if crossings.is_empty() {
             // A point on the boundary is not inside: a seam meridian that is itself a
             // boundary edge has already counted through its θ rule.
-            let seam_point = Point2::new(0.0, 0.0);
+            let seam_point = Point2::new(0.0, -PI);
             let on_edge = surface
                 .evaluate(seam_point, 0)
                 .is_ok_and(|d| self.on_boundary(d.point));
