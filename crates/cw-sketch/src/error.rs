@@ -305,16 +305,25 @@ impl SketchError {
                 "intersect_unsupported_curve" => {
                     "this curve kind cannot be intersected with the sketch plane"
                 }
-                // The §10 dimension creators' kind gates and geometry failures (§10.1
-                // failure modes; §22.1's over-constraint fixture — UNCERTAIN items 56/65).
+                // The §10 dimension creators' and setters' sketch-side failures.
                 "dimension_over_constrained" => {
-                    "a matching driving dimension already exists; the sketch would be over-constrained"
+                    "the sketch would be over-constrained: another driving dimension already controls this geometry"
+                }
+                "dimension_duplicate" => {
+                    "the dimension duplicates an existing driving dimension on the same geometry"
+                }
+                "dimension_same_entity" => {
+                    "the selected geometry is invalid: the same entity is given twice"
+                }
+                "dimension_unsolvable" => "the dimension cannot be measured on this geometry",
+                "driven_dimension_read_only" => {
+                    "a driven dimension is read-only; make it driving to change its value"
                 }
                 "degenerate_dimension_curve" => "the dimensioned curve has no usable length",
                 "not_parallel" => "the two lines must be parallel",
-                "entity_not_a_point" => "a sketch point is required",
-                "entity_not_a_line" => "a sketch line is required",
-                "unsupported_curve_kind" => "this curve kind is not accepted here",
+                "entity_two_unsupported" => "entityTwo has an unsupported geometry kind",
+                "entity_one_unsupported" => "entityOne is of an unsupported kind",
+                "entity_two_circle" => "entityTwo must be a circle or an arc",
                 // The §12 pattern resource and range limits.
                 "pattern_too_large" => "the pattern would create too many entities",
                 "pattern_out_of_range" => "a pattern copy would leave the finite coordinate range",
@@ -447,9 +456,34 @@ impl SketchError {
                 "missing_text_definition" => {
                     "internal check failed: the text input has no definition"
                 }
-                // The §10.2 ellipse-radius creators' elliptical-arc rejection (§22.1: radii
-                // 3,1 spanning 0…2 raise code 2 in both creators — UNCERTAIN item 56).
-                "ellipse_required" => "internal check failed: an ellipse is required",
+                // The §10.2 dimension creators' argument conversions (code 2).
+                "pointOne" => {
+                    "internal check failed: pointOne is not a sketch point of this sketch"
+                }
+                "pointTwo" => {
+                    "internal check failed: pointTwo is not a sketch point of this sketch"
+                }
+                "centerLine" => {
+                    "internal check failed: centerLine is not a sketch line of this sketch"
+                }
+                "entity" => {
+                    "internal check failed: entity is not a sketch circle or arc of this sketch"
+                }
+                "ellipse" => {
+                    "internal check failed: ellipse is not a sketch ellipse of this sketch"
+                }
+                "circleOne" => {
+                    "internal check failed: circleOne is not a sketch circle or arc of this sketch"
+                }
+                "circleTwo" => {
+                    "internal check failed: circleTwo is not a sketch circle or arc of this sketch"
+                }
+                // The tangent-distance creator's tangent-point search: a point at the
+                // circle's centre or on it, coincident centres, or entities off the
+                // circle's plane.
+                "tangent_point_search" => {
+                    "internal check failed: no tangent point can be found for these entities"
+                }
                 // The §11.2 constraint creators' argument conversions: an entity that no
                 // longer exists or is of the wrong family for a typed parameter.
                 "lineOne" => "internal check failed: lineOne is not a sketch line of this sketch",
