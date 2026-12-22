@@ -142,7 +142,7 @@ impl Default for PlaneSdf {
 }
 
 impl PlaneSdf {
-    /// Evaluates the crate's signed plane distance (normalized; see UNCERTAIN item 15).
+    /// Evaluates the crate's signed plane distance (normalized; see `UNCERTAIN.md` item 15).
     #[must_use]
     pub fn evaluate(&self, p: Point3D) -> f64 {
         let d = p - self.origin;
