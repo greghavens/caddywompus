@@ -164,7 +164,11 @@ impl Design {
     /// 0 when unset) is written in the design's length unit with at most seven decimals,
     /// or in degrees with one decimal (the angular display precision), trailing zeros
     /// hidden; a string is kept as written. Either text is then standardized.
-    pub(crate) fn expression_of(&self, v: Option<&ValueInput>, unit: SlotUnit) -> DesignResult<String> {
+    pub(crate) fn expression_of(
+        &self,
+        v: Option<&ValueInput>,
+        unit: SlotUnit,
+    ) -> DesignResult<String> {
         self.expression_with(v, unit, 1)
     }
 
@@ -287,7 +291,11 @@ impl Design {
     }
 
     /// Resolves a handle of the given kinds.
-    pub(crate) fn assembly_index(&self, k: &AssemblyKey, kinds: &[AssemblyKind]) -> DesignResult<u64> {
+    pub(crate) fn assembly_index(
+        &self,
+        k: &AssemblyKey,
+        kinds: &[AssemblyKind],
+    ) -> DesignResult<u64> {
         if k.design != self.state.uid {
             return Err(bad("the object belongs to another design"));
         }
