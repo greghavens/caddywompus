@@ -355,8 +355,8 @@ mod tests {
     /// Fusion with a logging handler: the frame the callback receives, the box the host
     /// clips to, the throw behaviour and the call pattern.
     /// U-52/U-52b (item 8): the callback shape is settled; frame, clipping, throw
-    /// behaviour and scheduling stand open. Settled (2026-12-21, decompiled):
-    /// `NaVF::CustomCallbackSDF` (NaVolField10; dump-line locator and member layout
+    /// behaviour and scheduling stand open. Settled (2026-12-21):
+    /// `NaVF::CustomCallbackSDF` (call-site locator and member layout
     /// recorded in the registry) carries a box
     /// callback `()→SDFBBox` plus an SDF callback `(double,double,double)→double`.
     /// `AvkRefSDFCustom`'s get/set accessors (the accessor names and the wrap/unwrap
