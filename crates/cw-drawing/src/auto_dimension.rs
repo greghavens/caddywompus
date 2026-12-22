@@ -1642,35 +1642,17 @@ impl Drawing {
         Ok(chain)
     }
 
-    /// The kind of design a view shows: a flat-pattern view shows the flat pattern; a view
-    /// limited to one component shows a component, to several a sub-assembly; a view of the
-    /// whole design shows the folded model of a sheet-metal design, the main assembly of a
-    /// design with components, and otherwise a component.
+    /// The kind of design a view shows: the kind its chain's root recorded when it was made
+    /// or limited to components; without a record, a flat-pattern view shows the flat
+    /// pattern; a view limited to one component shows a component (a folded model when the
+    /// component is sheet metal), to several a sub-assembly; a view of the whole design
+    /// shows the folded model of a sheet-metal design, the main assembly of a design with
+    /// components, and otherwise a component.
     pub fn view_model_type(&self, view: ViewId) -> DrawingResult<AutoDimensionModelType> {
-        let mut root = self.view(view)?;
-        while let Some(p) = root.parent() {
-            root = self.view(p)?;
-        }
-        if root.view_type() == ViewTypes::FlatPattern {
-            return Ok(AutoDimensionModelType::FlatPattern);
-        }
-        if let Some(list) = &root.components {
-            return Ok(if list.len() > 1 {
-                AutoDimensionModelType::SubAssembly
-            } else {
-                AutoDimensionModelType::Component
-            });
-        }
-        let Some(r) = &self.reference else {
-            return Ok(AutoDimensionModelType::Component);
-        };
-        Ok(if r.model.flat_pattern().is_some() {
-            AutoDimensionModelType::FoldedModel
-        } else if !r.model.components(r.configuration.as_deref()).is_empty() {
-            AutoDimensionModelType::MainAssembly
-        } else {
-            AutoDimensionModelType::Component
-        })
+        let root = self.root_of(self.view(view)?);
+        Ok(root
+            .source
+            .unwrap_or_else(|| self.design_kind_of(root.view_type(), root.components.as_deref())))
     }
 
     /// The strategy `Automatic` resolves to for a kind of design: the preference of that
