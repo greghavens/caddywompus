@@ -2,10 +2,10 @@
 //! reimplementation.
 //!
 //! The crate models the settled parts of the sheet-metal API surface (the sheet-metal
-//! spec §§3–13, 16 and the toolkit/toolchain behaviour in §§21.5–21.6):
+//! spec §§3–13 and 16, plus the tolerance window the sheet-metal geometry runs in):
 //!
-//! - [`enums`]: the §3 enum reference (API numeric values) and the internal (NaFusion10)
-//!   numbering where the two differ;
+//! - [`enums`]: the §3 enum reference (API numeric values) and the persisted numbering
+//!   where the two differ;
 //! - [`rules`]: [`rules::SheetMetalRule`], the value objects ([`rules::SheetMetalRuleValue`]),
 //!   the rule collections, the built-in library (ADSKRule1–6 with their fixed GUIDs), the
 //!   fail-safe rule, the unfold-method record that stores the K factor, and the set-time
@@ -15,7 +15,7 @@
 //! - [`flanges`]: base, contour and edge flanges (§6), the edge-flange compute-time rule
 //!   and override validation (§6.10) and the flange-angle test (§6.11);
 //! - [`lofted`]: the lofted flange (§7);
-//! - [`hem`]: the six hem types (§8) and the SMTK toolkit value tests (§8.5);
+//! - [`hem`]: the six hem types (§8) and the compute-time hem value tests (§8.5);
 //! - [`rip`]: face, along-edge and between-points rips (§9);
 //! - [`corner`]: corner closure (§10) with the collect-all validation of §10.4;
 //! - [`join`]: join by bend (§11);
@@ -23,8 +23,8 @@
 //! - [`unfold`]: unfold and refold (§13);
 //! - [`flatpattern`]: the flat-pattern unfold/fold geometry (§16): bend allowance
 //!   `BA = θ(R + K·T)`, setback, deduction and the flat layout;
-//! - [`tolerance`]: the SMTK `SheetMetalTol` guard of §21.6 — the tolerance window
-//!   (point and vector tolerance set to the kernel `resabs`, restored on exit);
+//! - [`tolerance`]: the sheet-metal tolerance guard — the tolerance window (point and
+//!   vector tolerance set to the kernel `resabs`, restored on exit);
 //! - [`error`]: the compute failure identifiers (`SM_*`, `FOLD_*`, `CORNER_*`, …) and the
 //!   mapping onto the feature-layer error model.
 //!
