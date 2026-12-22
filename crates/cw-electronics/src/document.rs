@@ -138,7 +138,11 @@ impl EcadDesign {
     /// `Signal.name` on the linked board: renames the signal and the schematic net
     /// of the same name together; renames never merge. Either refusal changes
     /// nothing.
-    pub fn set_signal_name(&mut self, s: crate::ids::SignalId, name: &str) -> Result<(), EcadError> {
+    pub fn set_signal_name(
+        &mut self,
+        s: crate::ids::SignalId,
+        name: &str,
+    ) -> Result<(), EcadError> {
         let before = self.clone();
         let out = (|| {
             let old = self
@@ -162,12 +166,18 @@ impl EcadDesign {
 
     /// `Signal.netClass` on the linked board: changes the signal and the schematic
     /// net of the same name together.
-    pub fn set_signal_class(&mut self, s: crate::ids::SignalId, class: usize) -> Result<(), EcadError> {
+    pub fn set_signal_class(
+        &mut self,
+        s: crate::ids::SignalId,
+        class: usize,
+    ) -> Result<(), EcadError> {
         let before = self.clone();
         let out = (|| {
             self.board.set_signal_class(s, class)?;
             let name = self.board.copper().signal(s).map(|x| x.name().to_owned());
-            if let Some(net) = name.and_then(|n| self.schematic.net_by_name(&n).map(crate::net::Net::id)) {
+            if let Some(net) =
+                name.and_then(|n| self.schematic.net_by_name(&n).map(crate::net::Net::id))
+            {
                 self.schematic.set_net_class(net, class)?;
             }
             self.sync_board()
@@ -334,8 +344,12 @@ impl EcadDesign {
         for sig in self.schematic.board_signals() {
             let mut refs = Vec::new();
             for (pin, path) in &sig.pins {
-                let Some(ip) = self.schematic.pin(*pin) else { continue };
-                let Some(inst) = self.schematic.instance(ip.instance()) else { continue };
+                let Some(ip) = self.schematic.pin(*pin) else {
+                    continue;
+                };
+                let Some(inst) = self.schematic.instance(ip.instance()) else {
+                    continue;
+                };
                 let Some(el) = self
                     .board
                     .elements
@@ -481,9 +495,15 @@ mod tests {
         d.set_signal_name(id, "OUT").unwrap();
         assert!(d.schematic().net_by_name("OUT").is_some());
         assert!(d.schematic().net_by_name("SIG").is_none());
-        assert_eq!(d.board().copper().signal_by_name("OUT").map(|x| x.id()), Some(id));
+        assert_eq!(
+            d.board().copper().signal_by_name("OUT").map(|x| x.id()),
+            Some(id)
+        );
         assert_eq!(d.board().copper().contact_refs(id).len(), 2);
-        assert!(d.set_signal_name(id, "A:B").is_err(), "':' on a linked board");
+        assert!(
+            d.set_signal_name(id, "A:B").is_err(),
+            "':' on a linked board"
+        );
         assert!(d.board().copper().signal_by_name("OUT").is_some());
         let class = d
             .edit_board(|b| b.classes_mut().add("power", 0, 0, 0))
