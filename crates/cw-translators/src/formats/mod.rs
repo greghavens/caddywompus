@@ -2,6 +2,7 @@
 
 pub mod construct;
 pub mod exchange;
+pub mod iges;
 pub mod mesh;
 pub mod obj;
 pub mod pc3;
