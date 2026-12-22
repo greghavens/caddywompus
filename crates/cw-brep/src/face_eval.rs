@@ -15,9 +15,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use cw_geom::Surface;
 use cw_math::eval::{
-    CurveEvaluator, CurveEvaluator2, EvalError, IsoDirection, PrincipalCurvatures,
-    Singularities, SurfaceDerivatives, SurfaceEvaluator, fusion_parametric_range,
-    principal_curvatures,
+    CurveEvaluator, CurveEvaluator2, EvalError, IsoDirection, PrincipalCurvatures, Singularities,
+    SurfaceDerivatives, SurfaceEvaluator, fusion_parametric_range, principal_curvatures,
 };
 use cw_math::{BoundingBox2, Interval, Matrix4, Point2, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, Topology};
@@ -415,7 +414,8 @@ impl<'a> FaceEvaluator<'a> {
     /// and pinched at both ends of the other).
     fn surface_is_closed(&self) -> bool {
         let s = self.surface;
-        (s.period_u().is_some() && (s.period_v().is_some() || s.singularities_v().as_slice().len() >= 2))
+        (s.period_u().is_some()
+            && (s.period_v().is_some() || s.singularities_v().as_slice().len() >= 2))
             || (s.period_v().is_some() && s.singularities_u().as_slice().len() >= 2)
     }
 
@@ -530,11 +530,8 @@ impl<'a> FaceEvaluator<'a> {
                     for axis in 0..2 {
                         for sign in [1.0, -1.0] {
                             let value = |p: Point2| sign * if axis == 0 { p.x } else { p.y };
-                            let (prev_v, here, next_v) = (
-                                value(samples[k - 1].1),
-                                value(q),
-                                value(samples[k + 1].1),
-                            );
+                            let (prev_v, here, next_v) =
+                                (value(samples[k - 1].1), value(q), value(samples[k + 1].1));
                             if here < prev_v || here < next_v {
                                 continue;
                             }
