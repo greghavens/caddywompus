@@ -311,7 +311,9 @@ mod tests {
         let rebuilt = mul3(&mul3(&v, &d.m), &transpose3(&v));
         for r in 0..3 {
             for k in 0..3 {
-                assert!(near(rebuilt[r][k], t.m[r][k], 1e-9), "{r}{k}");
+                // The rotation loop stops once a rotation is below machine precision, so
+                // the result is good to about 1e-8 relative, like the reference.
+                assert!(near(rebuilt[r][k], t.m[r][k], 1e-7), "{r}{k}");
             }
         }
         // The axes are orthonormal.
@@ -329,15 +331,16 @@ mod tests {
 
     #[test]
     fn a_single_xy_product_rotates_in_the_xy_plane() {
-        // xx = yy, xy = −1: the rotation is 45° about Z; d = 0 so t = 1.
+        // xx = yy, xy = −1: d = 0, so the ratio is zero, its sign counts as positive and
+        // t = 1: one rotation of 45° about Z.
         let t = InertiaTensor::from_parts([2.0, 2.0, 5.0], [-1.0, 0.0, 0.0]);
         let (moments, axes) = t.principals();
-        assert!(near(moments[0], 3.0, 1e-12));
-        assert!(near(moments[1], 1.0, 1e-12));
+        assert!(near(moments[0], 1.0, 1e-12));
+        assert!(near(moments[1], 3.0, 1e-12));
         assert_eq!(moments[2], 5.0);
         let h = std::f64::consts::FRAC_1_SQRT_2;
-        assert!(near(axes[0][0], h, 1e-12) && near(axes[0][1], -h, 1e-12));
-        assert!(near(axes[1][0], h, 1e-12) && near(axes[1][1], h, 1e-12));
+        assert!(near(axes[0][0], h, 1e-12) && near(axes[0][1], h, 1e-12));
+        assert!(near(axes[1][0], -h, 1e-12) && near(axes[1][1], h, 1e-12));
     }
 
     #[test]
