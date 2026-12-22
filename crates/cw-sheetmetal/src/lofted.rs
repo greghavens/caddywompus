@@ -983,8 +983,8 @@ mod tests {
 
         // §7.1 U-33: exactly two profile bodies compute.
         assert_eq!(loft_min_profiles_check(2), None);
-        assert_eq!(loft_min_profiles_check(1), Some("LOFT_TOO_FEW_PROFILES"));
-        assert_eq!(loft_min_profiles_check(3), Some("LOFT_TOO_FEW_PROFILES"));
+        assert_eq!(loft_min_profiles_check(1), Some("loft_too_few_profiles"));
+        assert_eq!(loft_min_profiles_check(3), Some("loft_too_few_profiles"));
     }
 
     #[test]
