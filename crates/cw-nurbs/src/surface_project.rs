@@ -110,7 +110,9 @@ impl Local<'_> {
             };
             let r = [c[0] - q[0], c[1] - q[1], c[2] - q[2]];
             let g = r[0] * c1[0] + r[1] * c1[1] + r[2] * c1[2];
-            let h = c1[0] * c1[0] + c1[1] * c1[1] + c1[2] * c1[2]
+            let h = c1[0] * c1[0]
+                + c1[1] * c1[1]
+                + c1[2] * c1[2]
                 + r[0] * c2[0]
                 + r[1] * c2[1]
                 + r[2] * c2[2];
@@ -168,14 +170,22 @@ impl Local<'_> {
         let (du, dv) = (self.s.degree_u().max(1), self.s.degree_v().max(1));
         let mut start = (f64::INFINITY, 0.0, 0.0);
         for i in 0..=2 * du {
-            let s = if i == 2 * du { 1.0 } else { i as f64 / (2 * du) as f64 };
+            let s = if i == 2 * du {
+                1.0
+            } else {
+                i as f64 / (2 * du) as f64
+            };
             let (dd, t) = self.project_iso(q, s, true);
             if dd < start.0 {
                 start = (dd, s, t);
             }
         }
         for j in 0..=2 * dv {
-            let t = if j == 2 * dv { 1.0 } else { j as f64 / (2 * dv) as f64 };
+            let t = if j == 2 * dv {
+                1.0
+            } else {
+                j as f64 / (2 * dv) as f64
+            };
             let (dd, s) = self.project_iso(q, t, false);
             if dd < start.0 {
                 start = (dd, s, t);
