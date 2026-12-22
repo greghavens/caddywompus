@@ -306,20 +306,21 @@ pub fn display_text(content: &str, property: &dyn Fn(&str) -> Option<String>) ->
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        if c == '%' && chars.get(i + 1) == Some(&'%') {
-            if let Some(code) = chars.get(i + 2) {
-                let mapped = match code.to_ascii_lowercase() {
-                    'c' => Some('\u{2300}'),
-                    'p' => Some('\u{00B1}'),
-                    'd' => Some('\u{00B0}'),
-                    '%' => Some('%'),
-                    _ => None,
-                };
-                if let Some(m) = mapped {
-                    out.push(m);
-                    i += 3;
-                    continue;
-                }
+        if c == '%'
+            && chars.get(i + 1) == Some(&'%')
+            && let Some(code) = chars.get(i + 2)
+        {
+            let mapped = match code.to_ascii_lowercase() {
+                'c' => Some('\u{2300}'),
+                'p' => Some('\u{00B1}'),
+                'd' => Some('\u{00B0}'),
+                '%' => Some('%'),
+                _ => None,
+            };
+            if let Some(m) = mapped {
+                out.push(m);
+                i += 3;
+                continue;
             }
         }
         if c == '\\' && chars.get(i + 1) == Some(&'U') && chars.get(i + 2) == Some(&'+') {
