@@ -1246,12 +1246,22 @@ impl Sketch {
                 ids.push(self.alloc());
             }
         }
-        // Constraints between copied entities: remapped onto the copies (item 43).
+        // Constraints between copied entities: remapped onto the copies (item 43), when they
+        // stay valid under the transform (§6.5): a horizontal or vertical constraint is
+        // dropped when the transform turns the sketch axes.
+        let keeps_axes = {
+            let x = transform.transform_vector(Vector3::X);
+            x.cross(Vector3::X).length() <= 1e-12 * x.length()
+        };
         let remap = remap_pairs(&sources, &ids);
         let mut added: Vec<GeometricConstraint> = Vec::new();
         for c in &self.constraints {
             let refs = c.entities();
-            if refs.iter().all(|e| remap_of(&remap, *e).is_some()) {
+            let axis_bound = matches!(
+                c,
+                GeometricConstraint::Horizontal { .. } | GeometricConstraint::Vertical { .. }
+            );
+            if refs.iter().all(|e| remap_of(&remap, *e).is_some()) && (keeps_axes || !axis_bound) {
                 added.push(remap_constraint(c, &remap));
             }
         }
@@ -2552,6 +2562,8 @@ fn remap_constraint(
         }
         GeometricConstraint::Axis { entity } => GeometricConstraint::Axis { entity: r(*entity) },
         GeometricConstraint::Lock { entity } => GeometricConstraint::Lock { entity: r(*entity) },
+        GeometricConstraint::Horizontal { line } => GeometricConstraint::Horizontal { line: r(*line) },
+        GeometricConstraint::Vertical { line } => GeometricConstraint::Vertical { line: r(*line) },
         GeometricConstraint::Polygon { vertices, center } => GeometricConstraint::Polygon {
             vertices: vertices.iter().map(|&v| r(v)).collect(),
             center: r(*center),
