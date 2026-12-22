@@ -48,7 +48,7 @@ Section references are to the B-Rep construction feature map (§ numbers).
 ## CoordinateSystem3D
 
 9. **No ground truth.** The construction feature map describes no `CoordinateSystem3D` member
-   set (it appears only in the dispatch scope); the crate stores origin + three axes as a 4×4
+   set (the feature map leaves it open); the crate stores origin + three axes as a 4×4
    placement, axes normalised, non-perpendicular axes accepted. Compare: the Fusion type's
    member set and normalisation. Isolated in `coordinate_system`; test
    `coordinate_system_provisional_member_set`.
@@ -177,7 +177,7 @@ Section references are to the B-Rep construction feature map (§ numbers).
      `face_from_planar_wires_open_conventions`.
 
 26. **`booleanOperation` operand rejections.** §8 records the entry
-     conditions and the three dispatches, but the M1 planar engine refuses
+     conditions and the three operation kinds, but the M1 planar engine refuses
      operand classes it cannot represent: non-planar or curved faces, faces
      with more than one loop, and coplanar face pairs whose polygons
      overlap. The crate rejects these with code-2 internal errors
