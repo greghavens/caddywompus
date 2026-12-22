@@ -21,8 +21,8 @@ pub fn format(t: &DateTime<Local>) -> String {
 /// The next time to issue after `last`, given the current time.
 #[must_use]
 pub fn next(now: DateTime<Local>, last: Option<DateTime<Local>>) -> DateTime<Local> {
-    let truncated = now
-        - TimeDelta::nanoseconds(i64::from(now.timestamp_subsec_nanos() % 1_000_000));
+    let truncated =
+        now - TimeDelta::nanoseconds(i64::from(now.timestamp_subsec_nanos() % 1_000_000));
     match last {
         Some(l) if truncated <= l => l + TimeDelta::milliseconds(1),
         _ => truncated,
@@ -32,7 +32,9 @@ pub fn next(now: DateTime<Local>, last: Option<DateTime<Local>>) -> DateTime<Loc
 /// A fresh part number.
 #[must_use]
 pub fn generate() -> String {
-    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let t = next(Local::now(), *last);
     *last = Some(t);
     format(&t)
