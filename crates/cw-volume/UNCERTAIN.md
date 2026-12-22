@@ -191,9 +191,7 @@ the volumetric feature map (section 12) where an item exists there.
     output nodes `"output:<TypeName>"` and maps descriptors per section 10.3; test
     `uncertain_output_node_names`.
     **Mapping half resolved (2026-12-21); name half stands.** `outputNode`
-    maps the ordinal to a channel descriptor (the descriptor routing recorded in the
-    registry): primary
-    0→boundary_sdf, 1→lattice_density, 2→color, 3→lattice_cellmapping, 4→voltex_density,
+    maps the ordinal to a channel descriptor: primary 0→boundary_sdf, 1→lattice_density, 2→color, 3→lattice_cellmapping, 4→voltex_density,
     5→voltex_cellmapping; cell graph 1/6→lattice_cellshape, 4/7→voltex_cellshape — the cell
     graph also accepts ordinals 1/4, which the crate rejects (its cell graph creates only
     6/7; the feature map's "primary 0–5, cell 6–7" matches the crate, not the reference
