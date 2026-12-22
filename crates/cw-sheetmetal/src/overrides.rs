@@ -36,12 +36,17 @@ use crate::value::api;
 /// The U-5 failure messages of the six `*Value` setters on a feature's override
 /// (BadApiCallError, code 3).
 const BEND_RADIUS_VALUE_MSG: &str =
-    "bendRadiusValue can only be set on temporary (input) overrides";
-const WIDTH_VALUE_MSG: &str = "widthValue can only be set on temporary (input) overrides";
-const DEPTH_VALUE_MSG: &str = "depthValue can only be set on temporary (input) overrides";
-const REMNANT_VALUE_MSG: &str = "remnantValue can only be set on temporary (input) overrides";
-const SIZE_VALUE_MSG: &str = "sizeValue can only be set on temporary (input) overrides";
-const RADIUS_VALUE_MSG: &str = "radiusValue can only be set on temporary (input) overrides";
+    "bendRadiusValue is set on an input's override only, not on a created feature's";
+const WIDTH_VALUE_MSG: &str =
+    "widthValue is set on an input's override only, not on a created feature's";
+const DEPTH_VALUE_MSG: &str =
+    "depthValue is set on an input's override only, not on a created feature's";
+const REMNANT_VALUE_MSG: &str =
+    "remnantValue is set on an input's override only, not on a created feature's";
+const SIZE_VALUE_MSG: &str =
+    "sizeValue is set on an input's override only, not on a created feature's";
+const RADIUS_VALUE_MSG: &str =
+    "radiusValue is set on an input's override only, not on a created feature's";
 
 /// The U-23 failure message of the corner-closure override getters when `closureType` is
 /// Undefined (0): code 3, exact literal not captured (UNCERTAIN.md).
