@@ -480,62 +480,6 @@ impl MeshSelection {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PlaneCutPlane;
 
-/// The local entitlement inputs of the §8.4 Convert method gate: the
-/// settled flag pairs (read as "known and
-/// restricted") and the feature-pack switch for the organic mesh pack.
-/// In Fusion these come from the
-/// online account (out of scope); the host keeps these local inputs so
-/// tests can drive both branches. Defaults: the restriction flags are "not
-/// restricted" and the organic feature pack is not enabled.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ConvertEntitlements {
-    /// The first flag pair is known and restricted.
-    known_and_restricted_pair_a: bool,
-    /// The second flag pair is known and restricted.
-    known_and_restricted_pair_b: bool,
-    /// The organic feature pack is enabled.
-    organic_mesh_feature_pack_enabled: bool,
-}
-
-impl ConvertEntitlements {
-    /// The defaults: not restricted, organic pack not enabled.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Sets the first restriction flag.
-    pub fn set_known_and_restricted_pair_a(&mut self, value: bool) -> &Self {
-        self.known_and_restricted_pair_a = value;
-        self
-    }
-
-    /// Sets the second restriction flag.
-    pub fn set_known_and_restricted_pair_b(&mut self, value: bool) -> &Self {
-        self.known_and_restricted_pair_b = value;
-        self
-    }
-
-    /// Sets the organic-mesh feature-pack switch.
-    pub fn set_organic_mesh_feature_pack_enabled(&mut self, value: bool) -> &Self {
-        self.organic_mesh_feature_pack_enabled = value;
-        self
-    }
-
-    /// Whether either restriction flag pair is known and restricted (§8.4
-    /// check 2a: any non-zero method value is refused).
-    #[must_use]
-    pub fn any_restricted(&self) -> bool {
-        self.known_and_restricted_pair_a || self.known_and_restricted_pair_b
-    }
-
-    /// Whether the organic-mesh feature pack is enabled (§8.4 check 2b).
-    #[must_use]
-    pub fn organic_mesh_feature_pack_enabled(&self) -> bool {
-        self.organic_mesh_feature_pack_enabled
-    }
-}
-
 // ---------------------------------------------------------------------------
 // §8.2 MeshCombineFeature / Input / Features
 // ---------------------------------------------------------------------------
@@ -1123,9 +1067,7 @@ impl MeshCombineFaceGroupsFeatures {
 // ---------------------------------------------------------------------------
 
 /// The `MeshConvertFeatureInput` (§8.4). Derives the §8.1 item 9 defaults
-/// **except** the settled ones: accuracy defaults to `Medium` (=1). The
-/// local entitlement state lives in [`ConvertEntitlements`] (defaults: not
-/// restricted, organic pack not enabled).
+/// **except** the settled ones: accuracy defaults to `Medium` (=1).
 ///
 /// `numberOfFaces` starts **unset**: its getter returns null **without** an
 /// error (§8.4); the value `add` uses when unset is UNCERTAIN.md item 15.
@@ -1140,7 +1082,6 @@ pub struct MeshConvertFeatureInput {
     is_preprocess_holes: bool,
     operation_type: MeshConvertOperationTypes,
     target_base_feature: Option<String>,
-    entitlements: ConvertEntitlements,
 }
 
 impl MeshConvertFeatureInput {
@@ -1156,34 +1097,16 @@ impl MeshConvertFeatureInput {
             is_preprocess_holes: false,
             operation_type: MeshConvertOperationTypes::default(),
             target_base_feature: None,
-            entitlements: ConvertEntitlements::new(),
         }
     }
 
-    /// `meshConvertMethodType` (rw). The settled §8.4 check order, all code 3
-    /// with the stored value unchanged on refusal:
-    ///
-    /// 1. a value outside 0..=2 (the raw boundary is
-    ///    [`MeshConvertMethodTypes::from_raw`], unrepresentable here);
-    ///
-    /// 2a. any non-zero value (Prismatic or Organic) is refused when either
-    ///     local entitlement flag pair is known and restricted;
-    ///
-    /// 2b. **Organic only** is refused when the organic feature pack is
-    ///     not enabled (Prismatic is not subject to the feature-pack test).
+    /// `meshConvertMethodType` (rw). Every method is accepted; a value outside
+    /// 0..=2 is refused with code 3 at the raw boundary
+    /// ([`MeshConvertMethodTypes::from_raw`]), unrepresentable here.
     pub fn set_method_type(&mut self, value: MeshConvertMethodTypes) -> Result<(), MeshError> {
-        if !matches!(value, MeshConvertMethodTypes::Faceted) && self.entitlements.any_restricted() {
-            return Err(MeshError::validation("meshConvertMethodType"));
-        }
-        if value == MeshConvertMethodTypes::Organic
-            && !self.entitlements.organic_mesh_feature_pack_enabled()
-        {
-            return Err(MeshError::validation("meshConvertMethodType"));
-        }
         self.method_type = value;
         Ok(())
     }
-
     /// `meshConvertResolutionType` (rw). Default `ByAccuracy`; Organic only.
     pub fn set_resolution_type(&mut self, value: MeshConvertResolutionTypes) -> &Self {
         self.resolution_type = value;
@@ -1224,18 +1147,6 @@ impl MeshConvertFeatureInput {
     pub fn set_target_base_feature(&mut self, value: Option<impl Into<String>>) -> &Self {
         self.target_base_feature = value.map(Into::into);
         self
-    }
-
-    /// The local entitlement inputs (host-driven; defaults: not restricted,
-    /// organic pack not enabled).
-    #[must_use]
-    pub fn entitlements(&self) -> &ConvertEntitlements {
-        &self.entitlements
-    }
-
-    /// Mutable access to the local entitlement inputs.
-    pub fn entitlements_mut(&mut self) -> &mut ConvertEntitlements {
-        &mut self.entitlements
     }
 
     /// The input bodies.
@@ -1354,9 +1265,8 @@ impl MeshConvertFeature {
         self.method_type
     }
 
-    /// `meshConvertMethodType` setter (gated). The §8.4 checks 2a/2b are
-    /// **set-time** checks on the input; the feature setter re-runs them
-    /// against the input's entitlement state carried at creation.
+    /// `meshConvertMethodType` setter, behind the timeline-marker gate; every
+    /// method is accepted.
     pub fn set_method_type(&mut self, value: MeshConvertMethodTypes) -> Result<(), MeshError> {
         check_feature_edit(&self.timeline, self.index)?;
         self.method_type = value;
@@ -5055,7 +4965,7 @@ mod tests {
         );
     }
 
-    // -- §8.4 Convert: defaults, entitlement gate, numberOfFaces ----------
+    // -- §8.4 Convert: defaults, method, numberOfFaces ----------------
 
     #[test]
     fn convert_defaults_and_number_of_faces() {
@@ -5090,63 +5000,17 @@ mod tests {
     }
 
     #[test]
-    fn convert_method_entitlement_gate() {
+    fn convert_method_accepts_every_method() {
         let coll = MeshConvertFeatures::new(DesignMode::Parametric);
         let mut input = coll.create_input(vec![body("a")]).unwrap();
-
-        // Defaults: no restriction, organic pack off. Prismatic passes 2a and
-        // is not subject to 2b, so it is accepted.
-        assert!(
-            input
-                .set_method_type(MeshConvertMethodTypes::Prismatic)
-                .is_ok()
-        );
-        assert_eq!(input.method_type(), MeshConvertMethodTypes::Prismatic);
-
-        // 2a: either flag pair known and restricted refuses any non-zero.
-        input
-            .entitlements_mut()
-            .set_known_and_restricted_pair_a(true);
-        assert_code(
-            &input
-                .set_method_type(MeshConvertMethodTypes::Prismatic)
-                .unwrap_err(),
-            ErrorCode::BadApiCallError,
-        );
-        assert_code(
-            &input
-                .set_method_type(MeshConvertMethodTypes::Organic)
-                .unwrap_err(),
-            ErrorCode::BadApiCallError,
-        );
-        // Faceted (zero) is never refused by 2a.
-        assert!(
-            input
-                .set_method_type(MeshConvertMethodTypes::Faceted)
-                .is_ok()
-        );
-        // The stored value is unchanged on refusal.
-        assert_eq!(input.method_type(), MeshConvertMethodTypes::Faceted);
-
-        // 2b: Organic only, refused without the feature pack, accepted with.
-        input
-            .entitlements_mut()
-            .set_known_and_restricted_pair_a(false);
-        assert_code(
-            &input
-                .set_method_type(MeshConvertMethodTypes::Organic)
-                .unwrap_err(),
-            ErrorCode::BadApiCallError,
-        );
-        input
-            .entitlements_mut()
-            .set_organic_mesh_feature_pack_enabled(true);
-        assert!(
-            input
-                .set_method_type(MeshConvertMethodTypes::Organic)
-                .is_ok()
-        );
-        assert_eq!(input.method_type(), MeshConvertMethodTypes::Organic);
+        for method in [
+            MeshConvertMethodTypes::Prismatic,
+            MeshConvertMethodTypes::Organic,
+            MeshConvertMethodTypes::Faceted,
+        ] {
+            assert!(input.set_method_type(method).is_ok());
+            assert_eq!(input.method_type(), method);
+        }
     }
 
     // -- §8.1 item 9: unset ValueInput getters -----------------------------

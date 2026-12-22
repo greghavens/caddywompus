@@ -46,7 +46,7 @@ pub use enums::{
 };
 pub use error::{GenericErrorCode, MeshError};
 pub use features::{
-    ConvertEntitlements, DesignMode, FaceGroup, FaceGroups, MeshCombineFaceGroupsFeature,
+    DesignMode, FaceGroup, FaceGroups, MeshCombineFaceGroupsFeature,
     MeshCombineFaceGroupsFeatureInput, MeshCombineFaceGroupsFeatures, MeshCombineFeature,
     MeshCombineFeatureInput, MeshCombineFeatures, MeshConvertFeature, MeshConvertFeatureInput,
     MeshConvertFeatures, MeshGenerateFaceGroupsFeature, MeshGenerateFaceGroupsFeatureInput,
