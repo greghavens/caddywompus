@@ -7,6 +7,7 @@ pub mod config;
 pub mod mch;
 pub mod overtravel;
 pub mod range;
+pub mod solver;
 pub mod xml;
 
 pub use axis::{Axis, Preference, ResetMode};
