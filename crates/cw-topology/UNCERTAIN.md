@@ -16,7 +16,7 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
    this crate's single loop or as such a two-loop layout is what the pin compares.
    Where: the `Face.loops` model (`entities::Face`),
    `tests/periodic.rs`. Test: `periodic_faces_use_one_seam_loop`.
-   **Resolution wave 2026-12-21 — pin stands.** The kernel's seam machinery is real — an edge-periodicity test (an edge is periodic when its two endpoints coincide and its curve is periodic), coedge-level seam repair in the p-curve tidy pass (closed-seam healing, a co-edge lying on the wrong seam, co-edges disconnected at the seam), a periodic-face split during healing and UV-space loop classification in the face-loop validator — so a seam face carrying a seam edge is a supported kernel representation. But nothing yet states the loop count of a seam face (this single loop vs the spec's two-loop layout); the question stays open. Needs a live Fusion check.
+   **Checked 2026-12-21 — pin stands.** The kernel supports seam faces: it treats an edge as periodic when its two endpoints coincide and its curve is periodic, heals seam co-edges (closed seams, a co-edge on the wrong seam, co-edges disconnected at the seam), can split periodic faces while healing, and classifies face loops in UV space — so a seam face carrying a seam edge is a supported kernel representation. But nothing yet states the loop count of a seam face (this single loop vs the spec's two-loop layout); the question stays open. Needs a live Fusion check.
 2. **Inner-loop containment is checked on planar faces only**: the loop
    points are projected onto the face plane (point-in-polygon, segment
    crossing; a signed-area guard skips degenerate projections). Containment
@@ -27,13 +27,13 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
    faces skip the check because it needs p-curves, which are
    deferred to the construction round. Where: `validity::check_faces`,
    `validity::check_planar_loops`. Test: `non_planar_containment_is_skipped`.
-   **Resolution wave 2026-12-21 — pin stands, annotation qualified (review fix).** The face-loop validator builds a UV-space polygon per loop (ray-crossing parity; loops classified periphery/separator/hole by winding and area) and runs a polygon containment test, so curved faces can undergo UV containment — but containment is not unconditional: the validator has classification-dependent paths that bypass it (loopless spheres and tori are accepted, isolated-vertex loops get their own outcome, separator loops go through a dedicated separator-containment path), and degenerate loops are skipped (the validator reports that containment is not run on loops it detects as degenerate). This crate's planar-only skip is broader than the kernel's — a p-curve deferral, not parity; the pin records the skip, and what the kernel does with the pinned fixture (a loop far outside the outer loop on a curved face) stays open.
+   **Checked 2026-12-21 — pin stands, annotation qualified (review fix).** The kernel checks face-loop containment in UV space (each loop as a UV polygon, classified as periphery, separator or hole by winding and area), so curved faces can undergo UV containment — but containment is not unconditional: some loop classes bypass it (loopless spheres and tori are accepted, isolated-vertex loops get their own outcome, separator loops have their own containment rule), and loops detected as degenerate are not checked for containment. This crate's planar-only skip is broader than the kernel's — a p-curve deferral, not parity; the pin records the skip, and what the kernel does with the pinned fixture (a loop far outside the outer loop on a curved face) stays open.
 3. **A loop touching the outer loop counts as not inside**: a point on an outer-loop
    segment or vertex is outside (the boundary is outside), and crossing or collinear
    overlap is rejected. Spec test 56 notes nested/touching loop ambiguity. Where:
    `planar::point_in_polygon`, `planar::segments_intersect`. Test:
    `touching_loops_are_rejected`.
-   **Resolution wave 2026-12-21 — pin stands, conclusion qualified (review fix).** The strict side test (cross product > 0) is one branch of native containment: a point exactly on an outer-loop segment or vertex gives a zero cross product in that branch, but other branches of the polygon containment test can answer true outright (a classification shortcut) or retry with a different query point, and the polygon self-intersection test intersects one polygon against itself — it cannot establish rejection between two separate loops. The kernel's verdict for a touching inner loop is therefore not settled. The mechanisms also differ: the kernel works on UV-space polygons while this crate projects onto the face plane and checks planar faces only. The pin records this crate's boundary-is-outside rule; the fixtures isolate an otherwise-contained vertex contact and an otherwise-contained shared-segment contact, so a confirmation run in Fusion compares boundary contact against loops that fail containment for other reasons.
+   **Checked 2026-12-21 — pin stands, conclusion qualified (review fix).** A strict side test (cross product > 0) is only part of the kernel's containment decision: a point exactly on an outer-loop segment or vertex gives a zero cross product there, but the containment decision can also answer true outright (a classification shortcut) or retry with a different query point, and the kernel's polygon self-intersection check tests one loop against itself — it cannot establish rejection between two separate loops. The kernel's verdict for a touching inner loop is therefore not settled. The mechanisms also differ: the kernel works on UV-space polygons while this crate projects onto the face plane and checks planar faces only. The pin records this crate's boundary-is-outside rule; the fixtures isolate an otherwise-contained vertex contact and an otherwise-contained shared-segment contact, so a confirmation run in Fusion compares boundary contact against loops that fail containment for other reasons.
 
 ## Traversal
 
@@ -41,7 +41,7 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
    back-reference order; spec section 6.8 leaves which co-edge Fusion returns for an edge
    with more than two co-edges unconfirmed. Where: `traversal::coedge_partner`. Test:
    `partner_on_nonmanifold_edge_returns_first_other`.
-   **Resolution wave 2026-12-21 — pin stands.** The co-edge partner setter and the co-edge constructor show the kernel stores a co-edge's partner as an explicit pointer set at construction/edit, not a scan over the edge's back-references. Which co-edge an edge reports as partner on a non-manifold edge is therefore a stored relationship; nothing derives it from back-reference order. This crate's first-other-in-back-reference-order heuristic is a divergence.
+   **Checked 2026-12-21 — pin stands.** The kernel stores a co-edge's partner as an explicit relationship set when the co-edge is built or edited, not a scan over the edge's back-references. Which co-edge an edge reports as partner on a non-manifold edge is therefore a stored relationship; nothing derives it from back-reference order. This crate's first-other-in-back-reference-order heuristic is a divergence.
 
 ## Degenerate edges
 
@@ -55,7 +55,7 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
    (`validity::check_degenerate`, `point_is_on_singular_locus`). Where:
    `entities::Edge::is_degenerate`, `validity::check_degenerate`,
    `validity::check_edge_curve`. Test: `degenerate_edge_curve_is_unchecked`.
-   **Resolution wave 2026-12-21 — pin stands.** The kernel refuses curve-property queries on a degenerate edge (a degenerate-edge diagnostic covers the refusal) and routes pole geometry through an apex family (co-edge end/start at the cone apex), rather than binding a stand-in curve. This crate keeps a stand-in curve, exempts it from the code-37 agreement check, and checks the singular locus instead — a different, deliberate scheme.
+   **Checked 2026-12-21 — pin stands.** The kernel refuses curve-property queries on a degenerate edge (with a degenerate-edge diagnostic) and handles pole geometry as apex geometry (co-edge end/start at the cone apex), rather than binding a stand-in curve. This crate keeps a stand-in curve, exempts it from the code-37 agreement check, and checks the singular locus instead — a different, deliberate scheme.
 
 ## Orientation and ownership
 
@@ -73,12 +73,11 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
    3D edge — all behind constructors before downstream code depends on the public struct
    layouts. Where: `entities::Face`, `entities::Loop`, `entities::CoEdge`. Test:
    `face_sense_and_trim_are_not_stored`.
-   **Resolution wave 2026-12-21 — pin stands, annotation qualified (review fix; r4 fix:
-   signatures in the private registry).** Face sense is stored: edge and co-edge sense
-   setters plus a face constructor taking the face's sense. The co-edge parameter data is
-   derived, not independent trim storage: the co-edge parameter-range getter returns the
-   owning edge's parameter range adjusted for the co-edge sense, and optional p-curve
-   storage is a separate co-edge geometry setter. The pin is a winding regression: it
+   **Checked 2026-12-21 — pin stands, annotation qualified (review fix).** The kernel
+   stores sense: edges and co-edges carry a sense, and a face is built with its own sense.
+   The co-edge parameter data is derived, not independent trim storage: a co-edge's
+   parameter range is the owning edge's parameter range adjusted for the co-edge sense,
+   and an optional p-curve is stored separately on the co-edge. The pin is a winding regression: it
    exercises the winding-reversal path only and cannot establish the absence of trim fields
    or of a loop role. This crate stores no face sense, infers loop role from list position
    and keeps no UV trim; the pin records that reversal lives entirely in the winding flags.
@@ -94,7 +93,7 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
    shell → wire → owning body (section 6.11: the wire's parent is its body). Where:
    `entities::CoEdge`,
    `entities::Loop`, `validity::check_references`. Test: `wire_edges_have_no_owner`.
-   **Resolution wave 2026-12-21 — pin stands.** The kernel has a full wire class (defined in the geometry kernel): a wire constructor, wire setters for next/co-edge/body/shell, a wire owner getter, co-edge wire getter and setter, body and shell wire setters, a wire-extraction entry point, and an owner-type diagnostic requiring a co-edge's owner to be a loop — a co-edge owner that may be a wire with ordered uses, exactly this register's `CoEdge.owner: Loop|Wire` sketch. This crate has no Wire, so a wire use fails closed; the pin stands until the owner chain lands.
+   **Checked 2026-12-21 — pin stands.** The kernel has a full wire entity: a wire links to its next wire, its co-edges, its body and its shell and reports its owner; a co-edge can belong to a wire; bodies and shells hold wires; wires can be extracted; and outside wires a co-edge's owner must be a loop — a co-edge owner that may be a wire with ordered uses, exactly this register's `CoEdge.owner: Loop|Wire` sketch. This crate has no Wire, so a wire use fails closed; the pin stands until the owner chain lands.
 ## Seams
 
 8. **The seam check consults periodicity and direction only** (review finding 13): a
@@ -105,4 +104,4 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
    edge is not a seam of the surface at all. Compare with Fusion's seam validation,
    which checks the relevant periodic direction and the two UV uses. Where:
    `validity::check_edge_pair`. Test: `seam_edge_off_the_surface_is_accepted`.
-   **Resolution wave 2026-12-21 — pin stands.** The kernel validates that a seam co-edge actually lies across the surface's periodic direction — the edge-periodicity test, U- and V-seam intersection helpers, the p-curve tidy pass's wrong-seam and disconnected-at-seam diagnostics, and the periodic-face split — which needs the co-edge's UV trim. This crate's rule consults only surface periodicity and opposed direction, so an opposed pair passes even when the edge is nowhere near the surface; the trim-dependent check is deferred with item 6.
+   **Checked 2026-12-21 — pin stands.** The kernel validates that a seam co-edge actually lies across the surface's periodic direction — it checks edge periodicity, intersects with the U and V seams, diagnoses co-edges on the wrong seam or disconnected at the seam, and can split periodic faces — which needs the co-edge's UV trim. This crate's rule consults only surface periodicity and opposed direction, so an opposed pair passes even when the edge is nowhere near the surface; the trim-dependent check is deferred with item 6.
