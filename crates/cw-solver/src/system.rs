@@ -16,7 +16,8 @@ mod linsolve;
 
 use std::collections::HashMap;
 
-use crate::constraints::{BodyPair, Constraint2D, Local, pose_fn};
+use crate::constraints::{BodyPair, Constraint2D, Ctx, Local, Pose};
+use crate::real::{Dual, Real};
 use crate::rigid::{Axis, DofMode, RigidBody};
 use crate::tol::Tolerances;
 
@@ -1446,17 +1447,77 @@ impl ConstraintSystem {
         (0..self.bodies.len()).collect()
     }
 
-    /// Every body pose, in body order.
-    fn poses(&self) -> Vec<(f64, f64, f64)> {
-        self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect()
+    /// Every body pose (with its rotation length) and every radius, in body order.
+    fn poses(&self) -> Snapshot {
+        Snapshot {
+            poses: self
+                .bodies
+                .iter()
+                .map(|b| (b.x, b.y, b.angle, b.norm))
+                .collect(),
+            radii: self.radii.clone(),
+        }
     }
 
-    /// Puts every body back at `poses`.
-    fn restore_poses(&mut self, poses: &[(f64, f64, f64)]) {
-        for (b, &(x, y, a)) in self.bodies.iter_mut().zip(poses) {
+    /// Puts every body pose and every radius back as `snap` holds them.
+    fn restore_poses(&mut self, snap: &Snapshot) {
+        for (b, &(x, y, a, n)) in self.bodies.iter_mut().zip(&snap.poses) {
             b.x = x;
             b.y = y;
             b.angle = a;
+            b.norm = n;
+        }
+        for (r, &v) in self.radii.iter_mut().zip(&snap.radii) {
+            *r = v;
+        }
+    }
+
+    /// The journal form of the body poses: `(x, y, angle)` per body.
+    fn pose_triples(&self) -> Vec<(f64, f64, f64)> {
+        self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect()
+    }
+
+    /// The solve state of every body and radius.
+    fn state(&self) -> State {
+        State {
+            poses: self
+                .bodies
+                .iter()
+                .map(|b| [b.norm * b.angle.cos(), -b.norm * b.angle.sin(), b.x, b.y])
+                .collect(),
+            radii: self.radii.clone(),
+            roots: (0..self.radii.len()).map(|i| self.radius_root(i)).collect(),
+        }
+    }
+
+    /// Writes the solved values of `unknowns` from `st` back into the bodies and radii.
+    /// A body's angle moves by the turn its rotation unknowns describe, so the angle stays
+    /// continuous across the solve; its rotation length is kept. A rotation whose two
+    /// unknowns are both zero (a singular pose) is rejected and the body keeps its old
+    /// rotation.
+    fn write_back(&mut self, unknowns: &[Unknown], st: &State) {
+        let pi = std::f64::consts::PI;
+        for &u in unknowns {
+            match u {
+                Unknown::P0(b) => {
+                    let [p0, p1, ..] = st.poses[b];
+                    if p0 == 0.0 && p1 == 0.0 {
+                        continue;
+                    }
+                    let body = &mut self.bodies[b];
+                    let turn = (-p1).atan2(p0) - body.angle;
+                    let turn = (turn + pi).rem_euclid(2.0 * pi) - pi;
+                    body.angle += turn;
+                    body.norm = p0.hypot(p1);
+                }
+                Unknown::X(b) => self.bodies[b].x = st.poses[b][2],
+                Unknown::Y(b) => self.bodies[b].y = st.poses[b][3],
+                Unknown::Radius(root) => {
+                    self.radii[root] = st.radii[root];
+                    self.sync_linked_radii();
+                }
+                Unknown::P1(_) | Unknown::Angle(_) => {}
+            }
         }
     }
 
@@ -1539,22 +1600,129 @@ impl ConstraintSystem {
             .filter(|i| movable.is_none_or(|m| m.contains(i)))
             .collect();
         if !still.is_empty() {
-            let vars = self.solve_vars(movable, &still);
-            match self.solve_over(cons, &vars, priority) {
+            let layout = self.solve_layout(cons, movable, &still);
+            match self.solve_over(cons, &layout, priority) {
                 Ok(report) => return Ok(report),
                 Err(SolverError::Inconsistent { .. }) => {}
                 Err(e) => return Err(e),
             }
         }
-        let vars = self.solve_vars(movable, &[]);
-        self.solve_over(cons, &vars, priority)
+        let layout = self.solve_layout(cons, movable, &[]);
+        self.solve_over(cons, &layout, priority)
     }
 
-    /// The solve attempts over a fixed variable layout (see the module docs).
+    /// The unknowns and the row order of one Newton solve of `cons`.
+    ///
+    /// The bodies that may move (not grounded, not externally driven, inside `movable` when
+    /// given, outside `held`) and that a constraint of `cons` touches get one block of
+    /// unknowns each, `p0, p1, tx, ty` (a rotation-locked body `tx, ty`; a body with one
+    /// translation freedom `tx`), in breadth-first order: the first remaining body in body
+    /// order opens a group, then every remaining body sharing a constraint with a body taken
+    /// from the queue joins it, in body order. The variable radii the constraints reference
+    /// follow, in the order the constraints first reference them. The rows follow the same
+    /// visit: each body's normalisation row (bodies with rotation unknowns), then its
+    /// constraints not emitted yet, in creation order; constraints touching no moving body
+    /// come last.
+    fn solve_layout(
+        &self,
+        cons: &[Constraint2D],
+        movable: Option<&[usize]>,
+        held: &[usize],
+    ) -> Layout {
+        let moves = |bi: usize| {
+            let b = &self.bodies[bi];
+            !(b.grounded
+                || b.externally_driven
+                || held.contains(&bi)
+                || movable.is_some_and(|m| !m.contains(&bi)))
+        };
+        let touching: Vec<Vec<usize>> = cons
+            .iter()
+            .map(|c| {
+                let mut bs: Vec<usize> = c
+                    .bodies()
+                    .into_iter()
+                    .filter(|&b| b < self.bodies.len() && moves(b))
+                    .collect();
+                bs.sort_unstable();
+                bs.dedup();
+                bs
+            })
+            .collect();
+        let active: Vec<usize> = (0..self.bodies.len())
+            .filter(|b| touching.iter().any(|t| t.contains(b)))
+            .collect();
+        let mut order: Vec<usize> = Vec::new();
+        let mut taken = vec![false; self.bodies.len()];
+        for &start in &active {
+            if taken[start] {
+                continue;
+            }
+            taken[start] = true;
+            let mut queue = std::collections::VecDeque::from([start]);
+            while let Some(b) = queue.pop_front() {
+                order.push(b);
+                for &o in &active {
+                    if !taken[o] && touching.iter().any(|t| t.contains(&b) && t.contains(&o)) {
+                        taken[o] = true;
+                        queue.push_back(o);
+                    }
+                }
+            }
+        }
+        let mut unknowns = Vec::new();
+        let mut rows = Vec::new();
+        let mut emitted = vec![false; cons.len()];
+        for &b in &order {
+            let st = self.bodies[b].state();
+            let rotates = st.rotation_dof > 0;
+            if rotates {
+                unknowns.push(Unknown::P0(b));
+                unknowns.push(Unknown::P1(b));
+            }
+            if st.translation_dof > 0 {
+                unknowns.push(Unknown::X(b));
+            }
+            if st.translation_dof > 1 {
+                unknowns.push(Unknown::Y(b));
+            }
+            if rotates {
+                rows.push(RowItem::Norm(b));
+            }
+            for (i, t) in touching.iter().enumerate() {
+                if !emitted[i] && t.contains(&b) {
+                    emitted[i] = true;
+                    rows.push(RowItem::Con(i));
+                }
+            }
+        }
+        for (i, e) in emitted.iter().enumerate() {
+            if !e {
+                rows.push(RowItem::Con(i));
+            }
+        }
+        for item in &rows {
+            let RowItem::Con(i) = *item else { continue };
+            if !cons[i].uses_radius() {
+                continue;
+            }
+            for b in cons[i].bodies() {
+                if b < self.radii.len() && self.radius_variable[b] {
+                    let u = Unknown::Radius(self.radius_root(b));
+                    if !unknowns.contains(&u) {
+                        unknowns.push(u);
+                    }
+                }
+            }
+        }
+        Layout { unknowns, rows }
+    }
+
+    /// The solve attempts over a fixed layout (see the module docs).
     fn solve_over(
         &mut self,
         cons: &[Constraint2D],
-        vars: &[(usize, Axis)],
+        layout: &Layout,
         priority: Option<&[usize]>,
     ) -> Result<SolveReport, SolverError> {
         let start = self.poses();
@@ -1565,8 +1733,11 @@ impl ConstraintSystem {
                 // system is over-constrained). The Jacobian columns are scaled, the step
                 // is unscaled after the solve.
                 let m = order.len().max(1);
-                vars.iter()
-                    .map(|&(bi, _)| {
+                layout
+                    .unknowns
+                    .iter()
+                    .map(|&u| {
+                        let Some(bi) = u.body() else { return 1.0 };
                         let pos = order
                             .iter()
                             .position(|&o| o == bi)
@@ -1576,17 +1747,27 @@ impl ConstraintSystem {
                     })
                     .collect()
             }
-            None => vec![1.0; vars.len()],
+            None => vec![1.0; layout.unknowns.len()],
         };
         let single = self.solve_mode & solve_mode::SINGLE_ATTEMPT != 0;
         let linear_tol = self.tol.linear_tolerance();
-        let x0 = self.read_vars(vars);
+        let base = self.state();
+        let x0: Vec<f64> = layout.unknowns.iter().map(|&u| base.read(u)).collect();
         let mut problem = SystemProblem {
             system: self,
             cons,
-            vars,
+            layout,
+            base,
             weight: &weight,
+            column_pivoting: false,
         };
+        // The probe on the starting Jacobian picks the linear-solve path for the whole call.
+        if layout.unknowns.len() < HALVING_UNKNOWN_LIMIT {
+            let st = problem.state_at(&x0);
+            let (jac, rows) = problem.jacobian(&st);
+            problem.column_pivoting =
+                rows > 0 && linsolve::near_singular(&jac, rows, layout.unknowns.len());
+        }
         let outcome = solve_attempts(&mut problem, &x0, single, linear_tol)?;
         match outcome {
             AttemptsOutcome::Accepted {
@@ -1595,7 +1776,8 @@ impl ConstraintSystem {
                 norm,
                 attempts,
             } => {
-                self.write_state(vars, &x);
+                let st = problem.state_at(&x);
+                self.write_back(&layout.unknowns, &st);
                 Ok(SolveReport {
                     iterations: steps,
                     converged: true,
@@ -1610,32 +1792,6 @@ impl ConstraintSystem {
             }
         }
     }
-
-    fn read_vars(&self, vars: &[(usize, Axis)]) -> Vec<f64> {
-        vars.iter()
-            .map(|&(bi, axis)| {
-                let b = &self.bodies[bi];
-                match axis {
-                    Axis::Tx => b.x,
-                    Axis::Ty => b.y,
-                    Axis::Rot => b.angle,
-                }
-            })
-            .collect()
-    }
-
-    /// Evaluate the equation rows of `cons` at the current body poses into `out`
-    /// (resized to the total equation row count).
-    fn eval_equations(&self, cons: &[Constraint2D], out: &mut Vec<f64>) {
-        let pose = pose_fn(&self.bodies, &self.radii);
-        out.clear();
-        let mut off = 0;
-        for c in cons {
-            c.equations(off, &pose, out);
-            off += c.eq_rows();
-        }
-    }
-
     /// The active constraints, in system order — the single selection used by solving,
     /// Jacobian construction and diagnostics.
     fn active_iter(
@@ -1652,35 +1808,10 @@ impl ConstraintSystem {
         self.active_iter(&[]).map(|(_, c)| c.clone()).collect()
     }
 
-    fn write_state(&mut self, vars: &[(usize, Axis)], x: &[f64]) {
-        for (vi, &(bi, axis)) in vars.iter().enumerate() {
-            let b = &mut self.bodies[bi];
-            match axis {
-                Axis::Tx => b.x = x[vi],
-                Axis::Ty => b.y = x[vi],
-                Axis::Rot => b.angle = x[vi],
-            }
-        }
-    }
-
-    fn set_body_delta(&mut self, body: usize, delta: (f64, f64, f64)) {
-        let b = &mut self.bodies[body];
-        b.x += delta.0;
-        b.y += delta.1;
-        b.angle += delta.2;
-    }
-
-    fn restore_body_pose(&mut self, body: usize, x: f64, y: f64, a: f64) {
-        let b = &mut self.bodies[body];
-        b.x = x;
-        b.y = y;
-        b.angle = a;
-    }
-
-    fn track_changes(&mut self, before: &[(f64, f64, f64)]) {
+    fn track_changes(&mut self, before: &Snapshot) {
         self.last_moved_bodies.clear();
         for (i, b) in self.bodies.iter().enumerate() {
-            let (x0, y0, a0) = before[i];
+            let (x0, y0, a0, _) = before.poses[i];
             if (b.x, b.y, b.angle) != (x0, y0, a0) {
                 self.last_moved_bodies.push(i);
             }
@@ -2189,7 +2320,8 @@ impl ConstraintSystem {
         let lin = self.tol.linear_tolerance();
         let mut updates: Vec<(BodyPair, Local, Local, f64, Local)> = Vec::new();
         {
-            let pose = pose_fn(&self.bodies, &self.radii);
+            let st = self.state();
+            let pose = |b: usize| -> Pose<f64> { st.ctx().pose(b) };
             for c in cons {
                 if let Constraint2D::PointPointDistance {
                     geom,
@@ -2202,8 +2334,9 @@ impl ConstraintSystem {
                     && let (Some(a), Some(b)) = (geom.body_a, geom.body_b)
                     && value.abs() >= lin
                 {
-                    let (p1x, p1y) = local_point(pose(a), *local1);
-                    let (p2x, p2y) = local_point(pose(b), *local2);
+                    let p1 = pose(a).point(*local1);
+                    let p2 = pose(b).point(*local2);
+                    let (p1x, p1y, p2x, p2y) = (p1.x, p1.y, p2.x, p2.y);
                     let len = (p2x - p1x).hypot(p2y - p1y);
                     if len > 0.0 {
                         updates.push((
@@ -2258,9 +2391,9 @@ impl ConstraintSystem {
 
     /// Evaluate one constraint's residual rows at the current pose.
     fn residual_rows_at_pose(&self, c: &Constraint2D) -> Vec<f64> {
-        let pose = pose_fn(&self.bodies, &self.radii);
+        let st = self.state();
         let mut rows = Vec::with_capacity(c.rows());
-        c.residuals(0, &pose, &mut rows);
+        c.residuals(0, st.ctx(), &mut rows);
         rows
     }
 
@@ -2371,50 +2504,11 @@ impl ConstraintSystem {
             .collect()
     }
 
-    /// Constraint-equation Jacobian (equation rows × vars) at the current pose, by central
-    /// differences. Angular rows have their difference wrapped into [-π, π), so a branch
-    /// cut does not corrupt the slope.
+    /// Constraint-equation Jacobian (equation rows × vars) at the current pose, with
+    /// exact derivatives by the body translation and angle.
     fn build_jacobian(&self, cons: &[Constraint2D], vars: &[(usize, Axis)]) -> Vec<f64> {
-        let rows: usize = cons.iter().map(Constraint2D::eq_rows).sum();
-        let n = vars.len();
-        let mut jac = vec![0.0f64; rows * n];
-        if n == 0 || rows == 0 {
-            return jac;
-        }
-        let angular: Vec<bool> = cons
-            .iter()
-            .flat_map(|c| (0..c.eq_rows()).map(|r| c.eq_row_is_angular(r)))
-            .collect();
-        let h = 1e-7;
-        let mut probe = self.clone();
-        let mut r_plus = Vec::with_capacity(rows);
-        let mut r_minus = Vec::with_capacity(rows);
-        for (vi, &(bi, axis)) in vars.iter().enumerate() {
-            let delta = match axis {
-                Axis::Tx => (h, 0.0, 0.0),
-                Axis::Ty => (0.0, h, 0.0),
-                Axis::Rot => (0.0, 0.0, h),
-            };
-            let (x0, y0, a0) = {
-                let b = &probe.bodies[bi];
-                (b.x, b.y, b.angle)
-            };
-            probe.set_body_delta(bi, delta);
-            probe.eval_equations(cons, &mut r_plus);
-            // -h column: from pose + h, step -2h to reach pose - h.
-            probe.set_body_delta(bi, (-2.0 * delta.0, -2.0 * delta.1, -2.0 * delta.2));
-            probe.eval_equations(cons, &mut r_minus);
-            for row in 0..rows {
-                let mut d = r_plus[row] - r_minus[row];
-                if angular[row] {
-                    let two_pi = 2.0 * std::f64::consts::PI;
-                    d = (d + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI;
-                }
-                jac[row * n + vi] = d / (2.0 * h);
-            }
-            probe.restore_body_pose(bi, x0, y0, a0);
-        }
-        jac
+        let unknowns: Vec<Unknown> = vars.iter().map(|&v| Unknown::from_axis(v)).collect();
+        equation_jacobian(cons, &self.state(), &unknowns)
     }
 
     /// DOF variables of every movable body, in body order — the variable layout the
@@ -2715,7 +2809,7 @@ impl ConstraintSystem {
     /// Journals the begin record of a long operation, with every body pose before it.
     fn begin(&mut self, call: &'static str, args: Vec<JournalArg>, rendered: String) {
         if self.journaling {
-            let snapshot = self.poses();
+            let snapshot = self.pose_triples();
             self.transcript.push(JournalRecord {
                 call,
                 kind: RecordKind::Begin,
@@ -2732,7 +2826,7 @@ impl ConstraintSystem {
     /// every body pose after it.
     fn end(&mut self, call: &'static str, status: i32) {
         if self.journaling {
-            let snapshot = self.poses();
+            let snapshot = self.pose_triples();
             self.transcript.push(JournalRecord {
                 call,
                 kind: RecordKind::End,
@@ -2908,13 +3002,6 @@ fn status_of(result: &Result<SolveReport, SolverError>) -> i32 {
     }
 }
 
-/// A point given in a body frame, in global coordinates (`pose` is `(x, y, angle, _)`).
-fn local_point(pose: (f64, f64, f64, f64), l: Local) -> (f64, f64) {
-    let (x, y, a, _) = pose;
-    let (cos, sin) = (a.cos(), a.sin());
-    (x + cos * l.x - sin * l.y, y + sin * l.x + cos * l.y)
-}
-
 /// The identity frame.
 const IDENTITY: (f64, f64, f64) = (0.0, 0.0, 0.0);
 
@@ -2962,39 +3049,324 @@ trait AttemptProblem {
     fn unknowns(&self) -> usize;
     /// The equation norm at `x`.
     fn norm_at(&mut self, x: &[f64]) -> Result<f64, SolverError>;
-    /// The correction step at `x` (the least-squares solution of `J dx = -r`).
-    fn step_at(&mut self, x: &[f64]) -> Result<Vec<f64>, SolverError>;
+    /// The correction step at `x` (the minimum-norm solution of the independent rows of
+    /// `J dx = -r`); `None` when the linear solve fails, which ends the attempt.
+    fn step_at(&mut self, x: &[f64]) -> Result<Option<Vec<f64>>, SolverError>;
     /// Whether every constraint passes the strict met test at `x`.
     fn accepted_at(&mut self, x: &[f64]) -> bool;
 }
 
-/// The constraint system as an [`AttemptProblem`] over a variable layout.
+/// One Newton unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unknown {
+    /// The first rotation unknown of a body (`norm·cos θ`).
+    P0(usize),
+    /// The second rotation unknown of a body (`−norm·sin θ`).
+    P1(usize),
+    /// A body's translation.
+    X(usize),
+    Y(usize),
+    /// A body's angle (the rank diagnostics differentiate by the angle).
+    Angle(usize),
+    /// A variable radius, by the body whose value it is (the root of a merged set).
+    Radius(usize),
+}
+
+impl Unknown {
+    /// The body the unknown belongs to (none for a radius).
+    fn body(self) -> Option<usize> {
+        match self {
+            Self::P0(b) | Self::P1(b) | Self::X(b) | Self::Y(b) | Self::Angle(b) => Some(b),
+            Self::Radius(_) => None,
+        }
+    }
+
+    /// The diagnostic unknown of a `(body, axis)` pair.
+    fn from_axis((b, axis): (usize, Axis)) -> Self {
+        match axis {
+            Axis::Tx => Self::X(b),
+            Axis::Ty => Self::Y(b),
+            Axis::Rot => Self::Angle(b),
+        }
+    }
+}
+
+/// One row group of a Newton solve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowItem {
+    /// A body's normalisation row `|(p0, p1)| − 1`.
+    Norm(usize),
+    /// The equation rows of the constraint at this index.
+    Con(usize),
+}
+
+/// The unknowns and row order of one Newton solve.
+#[derive(Clone, Debug, PartialEq)]
+struct Layout {
+    unknowns: Vec<Unknown>,
+    rows: Vec<RowItem>,
+}
+
+/// Every body pose (with its rotation length) and radius, saved before a solve.
+#[derive(Clone, Debug, PartialEq)]
+struct Snapshot {
+    poses: Vec<(f64, f64, f64, f64)>,
+    radii: Vec<f64>,
+}
+
+/// The values the equations are evaluated at: per body the unknowns `(p0, p1, tx, ty)`,
+/// the radii, and the root of each radius.
+#[derive(Clone, Debug, PartialEq)]
+struct State {
+    poses: Vec<[f64; 4]>,
+    radii: Vec<f64>,
+    roots: Vec<usize>,
+}
+
+impl State {
+    fn read(&self, u: Unknown) -> f64 {
+        match u {
+            Unknown::P0(b) => self.poses[b][0],
+            Unknown::P1(b) => self.poses[b][1],
+            Unknown::X(b) => self.poses[b][2],
+            Unknown::Y(b) => self.poses[b][3],
+            Unknown::Angle(b) => (-self.poses[b][1]).atan2(self.poses[b][0]),
+            Unknown::Radius(r) => self.radii[r],
+        }
+    }
+
+    fn write(&mut self, u: Unknown, v: f64) {
+        match u {
+            Unknown::P0(b) => self.poses[b][0] = v,
+            Unknown::P1(b) => self.poses[b][1] = v,
+            Unknown::X(b) => self.poses[b][2] = v,
+            Unknown::Y(b) => self.poses[b][3] = v,
+            Unknown::Angle(b) => {
+                let n = self.poses[b][0].hypot(self.poses[b][1]);
+                self.poses[b][0] = n * v.cos();
+                self.poses[b][1] = -n * v.sin();
+            }
+            Unknown::Radius(r) => {
+                for (i, root) in self.roots.iter().enumerate() {
+                    if *root == r {
+                        self.radii[i] = v;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The plain-value context.
+    fn ctx(&self) -> EvalCtx<'_> {
+        EvalCtx {
+            st: self,
+            seed: None,
+        }
+    }
+}
+
+/// A [`State`] as an evaluation context, optionally seeding one unknown's derivative.
+#[derive(Clone, Copy, Debug)]
+struct EvalCtx<'a> {
+    st: &'a State,
+    seed: Option<Unknown>,
+}
+
+impl<R: Real> Ctx<R> for EvalCtx<'_> {
+    fn pose(&self, b: usize) -> Pose<R> {
+        let [p0, p1, tx, ty] = self.st.poses[b];
+        let d = |u: Unknown| if self.seed == Some(u) { 1.0 } else { 0.0 };
+        let (dp0, dp1) = if self.seed == Some(Unknown::Angle(b)) {
+            // d/dθ of norm·(cos θ, −sin θ).
+            (p1, -p0)
+        } else {
+            (d(Unknown::P0(b)), d(Unknown::P1(b)))
+        };
+        Pose::from_unknowns(
+            R::dual(p0, dp0),
+            R::dual(p1, dp1),
+            R::dual(tx, d(Unknown::X(b))),
+            R::dual(ty, d(Unknown::Y(b))),
+        )
+    }
+
+    fn radius(&self, b: usize) -> R {
+        let seeded = self.seed == Some(Unknown::Radius(self.st.roots[b]));
+        R::dual(self.st.radii[b], if seeded { 1.0 } else { 0.0 })
+    }
+}
+
+/// Whether the equations of `c` depend on the unknown `u`.
+fn depends_on(c: &Constraint2D, u: Unknown, st: &State) -> bool {
+    match u {
+        Unknown::Radius(r) => {
+            c.uses_radius()
+                && c.bodies()
+                    .iter()
+                    .any(|&b| st.roots.get(b).is_some_and(|&root| root == r))
+        }
+        other => other.body().is_some_and(|b| c.bodies().contains(&b)),
+    }
+}
+
+/// The equation rows of `cons` at `st`, plus the Jacobian columns over `unknowns` (exact
+/// derivatives, one dual-number pass per unknown), with no normalisation rows: the rank
+/// diagnostics' matrix.
+fn equation_jacobian(cons: &[Constraint2D], st: &State, unknowns: &[Unknown]) -> Vec<f64> {
+    let rows: usize = cons.iter().map(Constraint2D::eq_rows).sum();
+    let n = unknowns.len();
+    let mut jac = vec![0.0; rows * n];
+    let mut buf = Vec::new();
+    for (j, &u) in unknowns.iter().enumerate() {
+        let ctx = EvalCtx { st, seed: Some(u) };
+        let mut off = 0;
+        for c in cons {
+            let k = c.eq_rows();
+            if depends_on(c, u, st) {
+                buf.clear();
+                buf.resize(k, Dual::c(0.0));
+                c.equations_in(&ctx, &mut buf);
+                for (r, v) in buf.iter().enumerate() {
+                    jac[(off + r) * n + j] = v.d;
+                }
+            }
+            off += k;
+        }
+    }
+    jac
+}
+
+/// The constraint system as an [`AttemptProblem`] over a [`Layout`].
 struct SystemProblem<'a> {
     system: &'a mut ConstraintSystem,
     cons: &'a [Constraint2D],
-    vars: &'a [(usize, Axis)],
+    layout: &'a Layout,
+    /// The state before the solve; the unknowns overwrite it.
+    base: State,
     weight: &'a [f64],
+    /// The linear solves use the column-pivoting path (chosen once per solve).
+    column_pivoting: bool,
+}
+
+impl SystemProblem<'_> {
+    fn state_at(&self, x: &[f64]) -> State {
+        let mut st = self.base.clone();
+        for (&u, &v) in self.layout.unknowns.iter().zip(x) {
+            st.write(u, v);
+        }
+        st
+    }
+
+    /// The scalar error of each constraint (the length of its residual rows) and each
+    /// normalisation residual, in row order.
+    fn errors(&self, st: &State) -> Vec<f64> {
+        let ctx = st.ctx();
+        let mut out = Vec::with_capacity(self.layout.rows.len());
+        let mut rows = Vec::new();
+        for item in &self.layout.rows {
+            match *item {
+                RowItem::Norm(b) => {
+                    let [p0, p1, ..] = st.poses[b];
+                    out.push(p0.hypot(p1) - 1.0);
+                }
+                RowItem::Con(i) => {
+                    let c = &self.cons[i];
+                    c.residuals(0, ctx, &mut rows);
+                    out.push(l2_norm(&rows[..c.rows()]));
+                }
+            }
+        }
+        out
+    }
+
+    /// The Newton rows at `st` and their Jacobian over the layout's unknowns (row-major),
+    /// with the row count.
+    fn jacobian(&self, st: &State) -> (Vec<f64>, usize) {
+        let rows: usize = self
+            .layout
+            .rows
+            .iter()
+            .map(|item| match *item {
+                RowItem::Norm(_) => 1,
+                RowItem::Con(i) => self.cons[i].eq_rows(),
+            })
+            .sum();
+        let n = self.layout.unknowns.len();
+        let lin = self.system.tol.linear_tolerance();
+        let mut jac = vec![0.0; rows * n];
+        let mut buf = Vec::new();
+        for (j, &u) in self.layout.unknowns.iter().enumerate() {
+            let ctx = EvalCtx { st, seed: Some(u) };
+            let mut off = 0;
+            for item in &self.layout.rows {
+                match *item {
+                    RowItem::Norm(b) => {
+                        let [p0, p1, ..] = st.poses[b];
+                        let mut len = p0.hypot(p1);
+                        if len.abs() <= lin {
+                            len = 1.0;
+                        }
+                        jac[off * n + j] = match u {
+                            Unknown::P0(ub) if ub == b => p0 / len,
+                            Unknown::P1(ub) if ub == b => p1 / len,
+                            _ => 0.0,
+                        };
+                        off += 1;
+                    }
+                    RowItem::Con(i) => {
+                        let c = &self.cons[i];
+                        let k = c.eq_rows();
+                        if depends_on(c, u, st) {
+                            buf.clear();
+                            buf.resize(k, Dual::c(0.0));
+                            c.equations_in(&ctx, &mut buf);
+                            for (r, v) in buf.iter().enumerate() {
+                                jac[(off + r) * n + j] = v.d;
+                            }
+                        }
+                        off += k;
+                    }
+                }
+            }
+        }
+        (jac, rows)
+    }
+
+    /// The Newton rows' values at `st`.
+    fn equation_values(&self, st: &State) -> Vec<f64> {
+        let ctx = st.ctx();
+        let mut out = Vec::new();
+        for item in &self.layout.rows {
+            match *item {
+                RowItem::Norm(b) => {
+                    let [p0, p1, ..] = st.poses[b];
+                    out.push(p0.hypot(p1) - 1.0);
+                }
+                RowItem::Con(i) => {
+                    let off = out.len();
+                    self.cons[i].equations(off, ctx, &mut out);
+                }
+            }
+        }
+        out
+    }
 }
 
 impl AttemptProblem for SystemProblem<'_> {
     fn unknowns(&self) -> usize {
-        self.vars.len()
+        self.layout.unknowns.len()
     }
 
     fn norm_at(&mut self, x: &[f64]) -> Result<f64, SolverError> {
-        self.system.write_state(self.vars, x);
-        let mut r = Vec::new();
-        self.system.eval_equations(self.cons, &mut r);
-        Ok(l2_norm(&r))
+        let st = self.state_at(x);
+        Ok(l2_norm(&self.errors(&st)))
     }
 
-    fn step_at(&mut self, x: &[f64]) -> Result<Vec<f64>, SolverError> {
-        self.system.write_state(self.vars, x);
-        let mut r = Vec::new();
-        self.system.eval_equations(self.cons, &mut r);
-        let rows = r.len();
-        let n = self.vars.len();
-        let mut jac = self.system.build_jacobian(self.cons, self.vars);
+    fn step_at(&mut self, x: &[f64]) -> Result<Option<Vec<f64>>, SolverError> {
+        let st = self.state_at(x);
+        let r = self.equation_values(&st);
+        let (mut jac, rows) = self.jacobian(&st);
+        let n = self.layout.unknowns.len();
         // The priority weights scale the columns before the solve and unscale the step
         // after.
         for (vi, &w) in self.weight.iter().enumerate() {
@@ -3003,13 +3375,28 @@ impl AttemptProblem for SystemProblem<'_> {
             }
         }
         let neg: Vec<f64> = r.iter().map(|v| -*v).collect();
-        let (dx, _) = ls_solve(&jac, &neg, rows, n)?;
-        Ok(dx.iter().zip(self.weight).map(|(d, w)| d / w).collect())
+        let solved = if self.column_pivoting {
+            linsolve::solve_column_pivoting(&jac, &neg, rows, n)
+        } else {
+            linsolve::solve(&jac, &neg, rows, n)
+        };
+        match solved {
+            Ok(dx) => Ok(Some(
+                dx.iter().zip(self.weight).map(|(d, w)| d / w).collect(),
+            )),
+            Err(linsolve::LinearFailure::NonFinite) => Err(SolverError::Numerical),
+            Err(linsolve::LinearFailure::DegenerateFiller) => Ok(None),
+        }
     }
 
     fn accepted_at(&mut self, x: &[f64]) -> bool {
-        self.system.write_state(self.vars, x);
-        self.cons.iter().all(|c| self.system.constraint_met(c))
+        let st = self.state_at(x);
+        let ctx = st.ctx();
+        let mut rows = Vec::new();
+        self.cons.iter().all(|c| {
+            c.residuals(0, ctx, &mut rows);
+            self.system.rows_satisfied(c, &rows)
+        })
     }
 }
 
@@ -3058,7 +3445,9 @@ fn run_attempt<P: AttemptProblem>(
     let mut steps = 0;
     let mut converged = false;
     while steps < STEP_LIMIT {
-        let mut dx = p.step_at(&x)?;
+        let Some(mut dx) = p.step_at(&x)? else {
+            break;
+        };
         let trial = |dx: &[f64], f: f64| -> Vec<f64> {
             x.iter().zip(dx).map(|(xi, di)| xi + f * di).collect()
         };
@@ -3096,7 +3485,10 @@ fn run_attempt<P: AttemptProblem>(
                 dx.iter_mut().for_each(|d| *d *= alpha);
             }
             if new_norm > norm {
-                dx = p.step_at(&x)?;
+                let Some(again) = p.step_at(&x)? else {
+                    break;
+                };
+                dx = again;
                 dx.iter_mut().for_each(|d| *d *= 0.01);
                 x_new = trial(&dx, 1.0);
                 new_norm = p.norm_at(&x_new)?;
@@ -4793,8 +5185,8 @@ mod tests {
         fn norm_at(&mut self, _: &[f64]) -> Result<f64, SolverError> {
             Ok(5e-10)
         }
-        fn step_at(&mut self, _: &[f64]) -> Result<Vec<f64>, SolverError> {
-            Ok(vec![1e-6])
+        fn step_at(&mut self, _: &[f64]) -> Result<Option<Vec<f64>>, SolverError> {
+            Ok(Some(vec![1e-6]))
         }
         fn accepted_at(&mut self, _: &[f64]) -> bool {
             true
