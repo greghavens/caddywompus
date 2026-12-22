@@ -68,23 +68,51 @@ that state what to compare against Fusion.
    failure sub-question (§6.6) is likewise untouched. Isolated in `Sketch::mirror`; test
    `mirror_auxiliary_order` (the open order) and the ignored in-crate pin
    `mirror_spline_no_auxiliary` in `sketch.rs` (the public API has no spline creator).
-6. **U-32 — the order of split/trim results and the constraint kinds.** `split` returns the
-   original (shortened) and the new curve; which comes first is U-32 (the crate returns the
-   original first). `trim` returns the kept portions; their order is U-32 (the crate follows
-   the boundary order along the curve — for a middle cut, the piece at the lower parameter
-   first). The constraints `split`/`trim` submit at the new boundary are coincident, tangent or
-   smooth — which kind is U-32 (the crate adds Coincident constraints; for a middle cut, each
-   kept piece's cut end is tied to the cutter that produced it). Isolated in `Sketch::split`
-   and `Sketch::trim`; tests `split_result_order_and_constraint` and
+6. **U-32 — the order of split/trim results and the constraint kinds. Kinds RESOLVED
+   (verified); the result order stays open.** The constraint names decode through the string
+   decoder (@18017cc10: coincident `1`, collinear `2`, concentric `4`). Split
+   (`SplitSketchRequest::processNonClosedCurve` @18021cba0): the CircArc/EllipticArc branches
+   (@18021d418 and @18021d79d) submit a concentric constraint (raw `4`) between the original
+   and the new piece, gated by the request's add-constraints flag (offset 0x68); a line split
+   adds no constraint — only constraint transfer (`removeConstraintForGeometry` /
+   `cloneConstraintOnGeometry`). Trim (`TrimSketchRequest::processNonClosedCurve` @180233100):
+   the end cuts (trimType 1/2) submit a coincident (raw `1`) between a point at the cut — the
+   existing SketchPoint or a fresh `Point3D` — and the curve from
+   `TrimExtendInference::compareCurveOnPoint`; the middle cut (trimType 3) builds two new
+   pieces and submits one constraint between them — collinear (raw `2`, line, site @18023444f)
+   or concentric (raw `4`, arc) — gated by the flag at offset 0x48, plus the original's
+   constraint transfer. The closed-curve path (`processClosedCurve` @18022c0f0) submits
+   coincident (raw `1`) at each cut — the §22.6 fixture's two coincidences. The previous
+   "coincident, tangent or smooth" premise is refuted: tangent/smooth belong to fillet/blend
+   (items 17/18). The crate now mirrors these kinds: split adds Concentric for arcs and
+   nothing for lines; a middle line cut adds Collinear between the two pieces (a single-piece
+   cut keeps the per-piece Coincident stand-in — collinear needs two curves); end cuts and
+   the circle trim keep Coincident (the reference ties a point at the cut; the crate ties the
+   curve to its cutter — it creates no point entity). Active regression
+   `split_and_trim_constraint_kinds` in `tests/uncertain.rs`. What stays open is the result
+   order: `createdCurves` (@18021c760) holds only the new curve for a non-closed split (the
+   original is trimmed in place through vtable slots whose names are not visible), so the API
+   collection order is built by the X14 wrapper and remains U-32. Isolated in `Sketch::split`
+   and `Sketch::trim`; order pins `split_result_order_and_constraint` and
    `trim_result_order_and_constraint`.
-7. **Spline splits are a divergence.** Splitting a spline does not keep the original in
-   Fusion — two new splines replace it — but the crate builds no splines, so a spline split
-   returns an empty result. Isolated in the spline branch of `Sketch::split`; pinned by the
-   ignored unit test `spline_split_is_divergence` in `sketch.rs` (the public API has no spline
-   creator).
-8. **Arc trim boundaries are a divergence.** `trim` computes boundaries from intersections with
-   line and circle curves only; an arc target is returned with an empty result (the arc
-   boundary computation is not implemented). Isolated in the arc branch of `Sketch::trim`; test
+7. **Spline splits are a divergence. Pin stands (annotated).** Splitting a spline does not
+   keep the original in Fusion — two new splines replace it — but the crate builds no
+   splines, so a spline split returns an empty result. The reference mechanism is verified:
+   `SplitSketchRequest::processSpline` (@18021d8b0) gates on `TrimExtendUtil::isSplineFitPoint`,
+   rebuilds the two pieces through `createSplinePiece` (@18021be10 — start→split first, then
+   split→end), transfers the constraints with `replaceConstraintOnSpline` (no new constraint is
+   submitted) and deletes the original through `deleteCurveToSplit` (@18021c8d0). The crate
+   cannot build splines, so the divergence stands; differential confirmation of the rebuild is
+   the only path to closing it. Isolated in the spline branch of `Sketch::split`; pinned by
+   the ignored unit test `spline_split_is_divergence` in `sketch.rs` (the public API has no
+   spline creator).
+8. **Arc trim boundaries are a divergence. Pin stands (annotated).** `trim` computes
+   boundaries from intersections with line and circle curves only; an arc target is returned
+   with an empty result (the arc boundary computation is not implemented). The decompiled body
+   confirms Fusion does trim arcs — the end cuts (trimType 1/2) trim the arc in place and the
+   middle cut (trimType 3) builds two new pieces tied by a concentric constraint (raw `4`, the
+   arc branch of `TrimSketchRequest::processNonClosedCurve` @180233100) — so the divergence is
+   real and stays registered. Isolated in the arc branch of `Sketch::trim`; test
    `arc_trim_is_divergence`.
 9. **Mirrored copies get fresh flags. Pin stands (annotated).** The exact flag values a mirror
    copy carries are DT; the crate gives copies the fresh-geometry defaults (visible, not fixed,
@@ -119,14 +147,21 @@ that state what to compare against Fusion.
     X14:41961/:41989/:42017, :42507/:42535, :46588). Isolated in the `InternalValidation` arms
     of `SketchError::message`; active regression `get_ac_ge_point3d_condition_literals` drives
     a real creator path (a handle naming a deleted point) in `tests/uncertain.rs`.
-13. **Spline trims are a divergence.** `trim` computes boundaries from intersections with line
-    and circle curves only: a spline target never finds a boundary, so it is deleted with an
-    empty result (the no-intersections case), and a spline as a cutter is ignored. Fusion
-    computes spline boundaries and rebuilds the trimmed spline. Isolated in `Sketch::trim` and
-    `Sketch::boundaries_for`; pinned by the ignored in-crate test `spline_trim_is_divergence`
-    in `sketch.rs` (the public API has no spline creator). The related active test
-    `trim_new_kinds_deletes_original_and_returns_empty` covers the ellipse, elliptical-arc and
-    conic targets; the arc-target divergence is registered separately (item 8).
+13. **Spline trims are a divergence. Pin stands (annotated).** `trim` computes boundaries
+    from intersections with line and circle curves only: a spline target never finds a
+    boundary, so it is deleted with an empty result (the no-intersections case), and a spline
+    as a cutter is ignored. Fusion computes spline boundaries and rebuilds the trimmed
+    spline: `TrimSketchRequest::processSpline` (@180237350) trims the spline's ends through
+    `trimSplineStart` (@180238740) / `trimSplineEnd` (@180238150), rebuilds the pieces through
+    its own `createSplinePiece` (@180229110), transfers the constraints with
+    `replaceConstraintOnSpline` (no new constraint) and deletes the original through the same
+    `deleteCurveToSplit` alias as split (@18021c8d0); the path gates on
+    `TrimExtendUtil::isSplineFitPoint`. The crate cannot build splines, so the divergence
+    stands. Isolated in `Sketch::trim` and `Sketch::boundaries_for`; pinned by the ignored
+    in-crate test `spline_trim_is_divergence` in `sketch.rs` (the public API has no spline
+    creator). The related active test `trim_new_kinds_deletes_original_and_returns_empty`
+    covers the ellipse, elliptical-arc and conic targets; the arc-target divergence is
+    registered separately (item 8).
 14. **Polygon duplicate-constraint error. RESOLVED (verified).** The §22.1 fixture "two calls
     with the same inscribed constraint leave one polygon and the request status reports
     `SketchConstraintHasSameConstraint`" is verified end to end: `PolygonRequest::onExecute`

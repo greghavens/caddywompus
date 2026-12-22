@@ -1038,10 +1038,11 @@ impl Sketch {
     /// original — the original is removed and two new splines replace it; the crate builds no
     /// splines, so spline splits are a registered divergence (empty result).
     ///
-    /// `createConstraints` adds the constraints that tie the two pieces together at the split
-    /// (coincident, tangent or smooth — which kind is U-32); this crate adds a Coincident
-    /// constraint. A split at an endpoint, off the curve, or at an unknown id is a registered
-    /// DT: endpoints and off-curve points are no-ops (empty result) — an arc pick must lie on
+    /// `createConstraints` adds the verified boundary constraints: splitting an arc adds a
+    /// Concentric constraint between the original and the new piece (raw code `4`); splitting
+    /// a line adds none (the reference only transfers existing constraints). A split at an
+    /// endpoint, off the curve, or at an unknown id is a registered DT: endpoints and
+    /// off-curve points are no-ops (empty result) — an arc pick must lie on
     /// the evaluated arc, not merely inside its angular range — unknown ids are errors.
     pub fn split(
         &mut self,
@@ -1192,8 +1193,11 @@ impl Sketch {
             c.point_refs = original_refs;
         }
         let new_id = self.push_curve(kind, new_geometry, new_refs);
-        if create_constraints {
-            self.constraints.push(GeometricConstraint::Coincident {
+        if create_constraints && kind == CurveKind::Arc {
+            // Splitting an arc ties the two pieces concentrically (raw code `4`, the
+            // CircArc/EllipticArc branches of the reference's split body); a line split adds
+            // no constraint — the reference only transfers the original's constraints.
+            self.constraints.push(GeometricConstraint::Concentric {
                 first: curve_id,
                 second: new_id,
             });
@@ -1215,13 +1219,16 @@ impl Sketch {
     ///
     /// Boundaries are finite 3D intersections, each paired with the cutter curve that
     /// produced it; they are sorted and deduplicated on the target's parameter domain and,
-    /// for a circle target, the cyclic neighbours are selected. The constraints tie each new
-    /// cut end to its cutter (kind is U-32; the crate adds Coincident), and the replacement
-    /// geometry is built before the original is deleted. A non-finite pick is rejected before
-    /// any edit. Boundary computation covers line targets bounded by line and circle curves,
-    /// and circle targets bounded by line and circle curves; arc targets and arc/spline
-    /// cutters are registered divergences (arcs are ignored as cutters). The returned order
-    /// is U-32.
+    /// for a circle target, the cyclic neighbours are selected. The constraint kinds are
+    /// verified: an end cut adds a Coincident constraint at the cut junction (the reference
+    /// ties a point at the cut to the kept curve; the crate ties the kept curve to its
+    /// cutter — it creates no point entity), a middle line cut adds a Collinear constraint
+    /// between the two pieces (raw code `2`), and a circle trim adds one Coincident per arc
+    /// endpoint. The replacement geometry is built before the original is deleted. A
+    /// non-finite pick is rejected before any edit. Boundary computation covers line targets
+    /// bounded by line and circle curves, and circle targets bounded by line and circle
+    /// curves; arc targets and arc/spline cutters are registered divergences (arcs are
+    /// ignored as cutters). The returned order is U-32.
     pub fn trim(
         &mut self,
         curve_id: EntityId,
@@ -1352,20 +1359,29 @@ impl Sketch {
                 }
                 self.remove_entity_at(index);
                 if create_constraints {
-                    // The constraints bind at the actual cut junctions: each kept piece's
-                    // cut end lies on its cutter. (Tying the two pieces to each other would
-                    // span the removed gap.)
-                    if let Some(l) = left {
-                        self.constraints.push(GeometricConstraint::Coincident {
+                    // The middle cut ties the two pieces to each other with a collinear
+                    // constraint (raw code `2`, verified): the reference accepts the removed
+                    // gap between them. A cut that reached the curve's end leaves a single
+                    // piece, which keeps the per-piece coincident stand-in — collinear needs
+                    // two curves.
+                    if let (Some(l), Some(r)) = (left, right) {
+                        self.constraints.push(GeometricConstraint::Collinear {
                             first: l,
-                            second: c_lo,
+                            second: r,
                         });
-                    }
-                    if let (Some(r), Some((_, c_hi))) = (right, above) {
-                        self.constraints.push(GeometricConstraint::Coincident {
-                            first: r,
-                            second: c_hi,
-                        });
+                    } else {
+                        if let Some(l) = left {
+                            self.constraints.push(GeometricConstraint::Coincident {
+                                first: l,
+                                second: c_lo,
+                            });
+                        }
+                        if let (Some(r), Some((_, c_hi))) = (right, above) {
+                            self.constraints.push(GeometricConstraint::Coincident {
+                                first: r,
+                                second: c_hi,
+                            });
+                        }
                     }
                 }
                 let mut out = Vec::new();
@@ -2935,12 +2951,8 @@ mod tests {
         // The original now ends at the split.
         let original = curve_line(&s, line);
         assert!((original.end().x - 2.0).abs() < 1e-12);
-        // A coincident constraint ties the pieces (kind is U-32).
-        assert!(
-            s.constraints()
-                .iter()
-                .any(|c| matches!(c, GeometricConstraint::Coincident { .. }))
-        );
+        // A line split adds no constraint (verified): the pieces are only trimmed.
+        assert!(s.constraints().is_empty());
     }
 
     #[test]
@@ -3269,7 +3281,7 @@ mod tests {
     }
 
     #[test]
-    fn trim_middle_binds_pieces_to_their_cutters() {
+    fn trim_middle_ties_the_pieces_collinear() {
         let mut s = sketch();
         let line = s
             .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(10.0, 0.0)))
@@ -3286,11 +3298,16 @@ mod tests {
         // Each piece keeps the point reference for its kept end.
         assert_eq!(point_refs_of(&s, out[0]), vec![before[0]]);
         assert_eq!(point_refs_of(&s, out[1]), vec![before[1]]);
-        // The constraints bind at the actual cut junctions: each kept piece's cut end
-        // lies on its cutter — not a constraint spanning the removed gap.
-        assert_eq!(coincidences_between(&s, out[0], c1), 1);
-        assert_eq!(coincidences_between(&s, out[1], c2), 1);
-        assert_eq!(coincidences_between(&s, out[0], out[1]), 0);
+        // The middle cut ties the two pieces to each other with a collinear constraint
+        // (verified, raw code 2 — the reference accepts the removed gap between them),
+        // not a per-piece coincident to the cutters.
+        assert!(s.constraints().iter().any(|c| matches!(
+            c,
+            GeometricConstraint::Collinear { first, second }
+                if *first == out[0] && *second == out[1]
+        )));
+        assert_eq!(coincidences_between(&s, out[0], c1), 0);
+        assert_eq!(coincidences_between(&s, out[1], c2), 0);
         assert_point_refs_resolve(&s, &out);
         assert_constraints_resolve(&s);
     }

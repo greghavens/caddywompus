@@ -1,12 +1,12 @@
 //! Choices the crate makes where the XLayer bodies leave a behaviour open (see
 //! `UNCERTAIN.md`). Each test pins the current choice and is ignored until a differential run
-//! against Fusion confirms it; the choices with direct evidence (items 3, 4, 11, 12, 14, 15,
-//! 16, 17, 18) are active regressions here.
+//! against Fusion confirms it; the choices with direct evidence (items 3, 4, 6, 11, 12, 14,
+//! 15, 16, 17, 18) are active regressions here.
 //!
-//! Four choices are pinned by ignored unit tests inside the crate instead, because the public
-//! API cannot construct them: the legacy-text `is2D` rule (item 2, `entity.rs`), the
-//! spline-split divergence (item 7, `sketch.rs`), the spline-mirror auxiliary-point rule
-//! (item 5, `sketch.rs`) and the spline-trim divergence (item 13, `sketch.rs`).
+//! Three choices are pinned by ignored unit tests inside the crate instead, because the public
+//! API cannot construct them: the spline-mirror auxiliary-point rule (item 5, `sketch.rs`),
+//! the spline-split divergence (item 7, `sketch.rs`) and the spline-trim divergence
+//! (item 13, `sketch.rs`).
 
 use cw_math::{Matrix4, Point3, Vector3};
 use cw_sketch::creators::{PolygonInput, SplinePointArg};
@@ -218,9 +218,10 @@ fn mirror_auxiliary_order() {
     assert_eq!(curve_of(&s, out[1]).point_refs(), &out[4..5]);
 }
 
-/// Compare: the order of the collection `SketchCurve::split` returns and the constraint kind
-/// it creates (U-32). The crate returns the original (shortened) first, then the new curve,
-/// and adds a Coincident constraint.
+/// Compare: the order of the collection `SketchCurve::split` returns (U-32). The crate returns
+/// the original (shortened) first, then the new curve. The constraint kinds are settled (a
+/// line split adds none; an arc split adds a Concentric — active regression
+/// `split_and_trim_constraint_kinds`); what stays open is the order alone.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn split_result_order_and_constraint() {
@@ -245,18 +246,16 @@ fn split_result_order_and_constraint() {
     };
     assert!((new_start.x - 1.0).abs() < 1e-12);
     assert_eq!(new_end, Point3::new(2.0, 0.0, 0.0));
-    // The constraint tying the pieces is Coincident (kind settled by U-32).
-    assert!(s.constraints().iter().any(
-        |c| matches!(c, GeometricConstraint::Coincident { first, second }
-            if *first == line && *second == out[1])
-    ));
+    // A line split adds no constraint (kind settled; only the order is open).
+    assert!(s.constraints().is_empty());
 }
 
-/// Compare: the order of the pieces `trim` returns and the constraint kinds it creates for a
-/// middle cut (U-32). The crate removes the segment nearest the pick, returns the kept pieces
-/// in boundary order (the piece at the lower parameter first), and ties each kept piece's cut
-/// end to the cutter that produced it with a Coincident constraint. Compare Fusion's result
-/// order and constraint kinds; if they differ, update the crate and this pin.
+/// Compare: the order of the pieces `trim` returns for a middle cut (U-32). The crate removes
+/// the segment nearest the pick, returns the kept pieces in boundary order (the piece at the
+/// lower parameter first), and ties the two pieces with a Collinear constraint (the kind is
+/// settled; verified from the reference's trim body — active regression
+/// `split_and_trim_constraint_kinds`). Compare Fusion's result order; if it differs, update
+/// the crate and this pin.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn trim_result_order_and_constraint() {
@@ -264,10 +263,11 @@ fn trim_result_order_and_constraint() {
     let line = s
         .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(4.0, 0.0)))
         .unwrap();
-    let cutter_a = s
+    // The cutters producing the two boundaries; the crate trims only the target.
+    let _cutter_a = s
         .add_line_by_two_points(Some(raw(0.5, -1.0)), Some(raw(0.5, 1.0)))
         .unwrap();
-    let cutter_b = s
+    let _cutter_b = s
         .add_line_by_two_points(Some(raw(1.5, -1.0)), Some(raw(1.5, 1.0)))
         .unwrap();
     // The pick lies between the two crossings: the middle segment is removed.
@@ -288,17 +288,18 @@ fn trim_result_order_and_constraint() {
     assert!((right_start.x - 1.5).abs() < 1e-12);
     assert_eq!(right_end, Point3::new(4.0, 0.0, 0.0));
     assert!(s.entity_by_id(line).is_none());
-    // Each kept piece's cut end lies on the cutter that produced it.
+    // The middle cut ties the two pieces with a collinear constraint (kind settled).
     assert!(s.constraints().iter().any(|c| matches!(
         c,
-        GeometricConstraint::Coincident { first, second }
-            if *first == out[0] && *second == cutter_a
+        GeometricConstraint::Collinear { first, second }
+            if *first == out[0] && *second == out[1]
     )));
-    assert!(s.constraints().iter().any(|c| matches!(
-        c,
-        GeometricConstraint::Coincident { first, second }
-            if *first == out[1] && *second == cutter_b
-    )));
+    // Nothing else: no per-piece coincident stand-ins for a two-piece middle cut.
+    assert!(
+        !s.constraints()
+            .iter()
+            .any(|c| matches!(c, GeometricConstraint::Coincident { .. }))
+    );
 }
 
 /// Compare: Fusion's trim of an arc target. The crate does not compute arc boundaries, so
@@ -812,4 +813,62 @@ fn blend_curve_validation_and_stub() {
     assert_eq!(err.message(), "Failed to create blend curve geometry");
     assert_eq!(s.iter().count(), entities_before);
     assert!(s.constraints().is_empty());
+}
+
+/// Item 6, resolved (verified): the split/trim constraint kinds. Splitting an arc adds a
+/// Concentric constraint between the original and the new piece (raw code `4`); splitting a
+/// line adds none. A middle line cut adds a Collinear constraint between the two pieces
+/// (raw code `2`) — the reference accepts the removed gap between them — and no per-piece
+/// coincident stand-ins remain.
+#[test]
+fn split_and_trim_constraint_kinds() {
+    // Arc split: the two pieces are concentric, tied original ↔ new piece.
+    let mut s = sketch();
+    let arc = s
+        .add_arc_by_center_start_sweep(
+            Some(raw(0.0, 0.0)),
+            Some(raw(1.0, 0.0)),
+            std::f64::consts::PI,
+        )
+        .unwrap();
+    let k = std::f64::consts::FRAC_1_SQRT_2;
+    let parts = s.split(arc, Point3::new(k, k, 0.0), true).unwrap();
+    assert_eq!(parts.len(), 2);
+    assert!(s.constraints().iter().any(|c| matches!(
+        c,
+        GeometricConstraint::Concentric { first, second }
+            if *first == arc && *second == parts[1]
+    )));
+    // Line split: no constraint at all — the reference only transfers existing ones.
+    let mut s = sketch();
+    let line = s
+        .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(4.0, 0.0)))
+        .unwrap();
+    let parts = s.split(line, Point3::new(2.0, 0.0, 0.0), true).unwrap();
+    assert_eq!(parts.len(), 2);
+    assert!(s.constraints().is_empty());
+    // Middle line cut: the two pieces are collinear with each other.
+    let mut s = sketch();
+    let line = s
+        .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(4.0, 0.0)))
+        .unwrap();
+    let _cut_a = s
+        .add_line_by_two_points(Some(raw(1.0, -1.0)), Some(raw(1.0, 1.0)))
+        .unwrap();
+    let _cut_b = s
+        .add_line_by_two_points(Some(raw(3.0, -1.0)), Some(raw(3.0, 1.0)))
+        .unwrap();
+    let out = s.trim(line, Point3::new(2.0, 0.0, 0.0), true).unwrap();
+    assert_eq!(out.len(), 2);
+    assert!(s.constraints().iter().any(|c| matches!(
+        c,
+        GeometricConstraint::Collinear { first, second }
+            if *first == out[0] && *second == out[1]
+    )));
+    // The collinear tie replaces the per-piece coincident stand-ins.
+    assert!(
+        !s.constraints()
+            .iter()
+            .any(|c| matches!(c, GeometricConstraint::Coincident { .. }))
+    );
 }

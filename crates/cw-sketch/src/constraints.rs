@@ -4,9 +4,11 @@
 //! needs the constraint kinds its own operations are verified to submit: the midpoint
 //! constraint `addByMidpoint` submits (internal code `0x1000`, the code
 //! `GeometricConstraints.addMidPoint` uses), the symmetry constraints `mirror` submits
-//! between each original and its mirror, the coincident constraint split/trim submit
-//! at the new boundary (kind settled by U-32 — registered in `UNCERTAIN.md`), the tangent
-//! constraint the fillet creator submits (two per fillet, one per trimmed pair), the
+//! between each original and its mirror, the boundary constraints split/trim submit
+//! (kinds verified per case — coincident at end trims, collinear between the pieces of a
+//! middle line cut, concentric for split arcs and middle arc cuts; the raw codes come from
+//! the constraint-name decoder @18017cc10), the tangent constraint the fillet creator
+//! submits (two per fillet, one per trimmed pair), the
 //! polygon constraint the polygon creators submit (internal code `0x2000`, §11.3) and
 //! the smooth constraint the G2 blend creator submits (internal code `0x200`).
 
@@ -28,10 +30,18 @@ pub enum GeometricConstraint {
     /// mirrored pair; for lines these attach to the endpoint SketchPoints in Fusion — the
     /// crate models the pair at entity level and registers the attachment detail.
     Symmetry { first: EntityId, second: EntityId },
-    /// A coincident constraint tying two pieces together at a shared boundary point.
-    /// `split`/`trim` submit these when `createConstraints` is true; which constraint kinds
-    /// they are (coincident, tangent or smooth) is U-32.
+    /// A coincident constraint tying two entities at a shared point. The trim end cuts
+    /// submit one of these at the cut junction (raw code `1`, verified); the circle trim
+    /// case submits one per arc endpoint. A line split adds none.
     Coincident { first: EntityId, second: EntityId },
+    /// A concentric constraint between two curves sharing a centre (raw code `4`). Splitting
+    /// an arc adds one between the original and the new piece; a middle cut of an arc adds
+    /// one between the two new pieces (verified from the constraint-name decoder).
+    Concentric { first: EntityId, second: EntityId },
+    /// A collinear constraint between two curves on one line (raw code `2`). A middle cut of
+    /// a line adds one between the two new pieces — the removed gap spans the cut, which the
+    /// reference accepts (verified from the constraint-name decoder).
+    Collinear { first: EntityId, second: EntityId },
     /// A tangent constraint between two curves touching at one point. The fillet creator
     /// records exactly two per fillet (one per trimmed input). The reference instead submits
     /// two type-`1` point-on-curve constraints (`addCoincidentConstraints` @18020a530) and
@@ -61,6 +71,8 @@ impl GeometricConstraint {
             Self::MidPoint { line, point } => vec![*line, *point],
             Self::Symmetry { first, second }
             | Self::Coincident { first, second }
+            | Self::Concentric { first, second }
+            | Self::Collinear { first, second }
             | Self::Tangent { first, second }
             | Self::Smooth { first, second } => vec![*first, *second],
             Self::Polygon { vertices, center } => {
