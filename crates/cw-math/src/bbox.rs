@@ -19,9 +19,8 @@ use crate::vector::{Vector2, Vector3};
 
 /// Orders two 2D corners per axis into `(min, max)`.
 ///
-/// What Fusion does when `create` is given `min > max` on some axis (order, reject, or store
-/// as given) is not confirmed; this function is the single place that decides it for 2D boxes
-/// (listed in `UNCERTAIN.md`).
+/// Confirmed against Fusion (UNCERTAIN.md item 15): the box constructor swaps per axis so
+/// `min <= max`; this function is the single place that decides it for 2D boxes.
 #[inline]
 #[must_use]
 pub fn order_corners_2d(a: Point2, b: Point2) -> (Point2, Point2) {
@@ -211,8 +210,9 @@ impl BoundingBox3 {
 
     /// Inclusive, exact containment test.
     ///
-    /// Fusion's 3D box test is not confirmed to be the same as the 2D one (listed in
-    /// `UNCERTAIN.md`); this uses the 2D rule.
+    /// Confirmed-divergent (UNCERTAIN.md item 16): Fusion's 3D test is boundary-inclusive like
+    /// the 2D one but applies an outer tolerance whose value is not recoverable; cw-math's exact
+    /// rule corresponds to tolerance 0.
     #[inline]
     #[must_use]
     pub fn contains(&self, p: Point3) -> bool {

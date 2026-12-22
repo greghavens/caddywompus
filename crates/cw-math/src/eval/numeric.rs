@@ -130,9 +130,10 @@ pub fn integrate_speed<E: CurveEvaluator + ?Sized>(
 /// Adaptive Gauss–Legendre quadrature of `|C'|` to a relative accuracy of
 /// [`ARC_LENGTH_TOLERANCE`].
 ///
-/// Whether Fusion reports a negative length when `from > to` is not confirmed (listed in
-/// `UNCERTAIN.md`); this function is the single place that decides it (currently: never
-/// negative).
+/// Partially settled (UNCERTAIN.md item 20, pin stands): Fusion's 2D getParameterAtLength
+/// clamps at bounded ends without error, which implies a DIRECTIONAL (signed) length; the 3D
+/// path delegates to an unrecoverable virtual. cw-math keeps "never negative" as its contract;
+/// this function is the single place that decides it.
 ///
 /// # Errors
 /// As [`integrate_speed`].

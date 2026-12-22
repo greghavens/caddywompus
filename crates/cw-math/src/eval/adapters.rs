@@ -20,9 +20,10 @@ pub enum IsoDirection {
 
 /// Maps Fusion's `isUDirection` flag of `getIsoCurve` to an [`IsoDirection`].
 ///
-/// Current reading: `true` means the curve runs in the U direction (V fixed). Whether Fusion
-/// means that or "U fixed" is not confirmed (listed in `UNCERTAIN.md`); this function is the
-/// single place that decides it.
+/// Reading: `true` means the curve runs in the U direction (V fixed). Confirmed-divergent
+/// (UNCERTAIN.md item 23): Fusion's getIsoCurve always reports no curve, so the flag semantics
+/// are unobservable and cw-math's IsoCurve support is an extension. This function is the single
+/// place that decides the mapping.
 #[inline]
 #[must_use]
 pub const fn iso_direction_from_flag(is_u_direction: bool) -> IsoDirection {

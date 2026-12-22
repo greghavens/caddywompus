@@ -20,8 +20,10 @@ use crate::vector::Vector3;
 
 /// Determinant magnitude at or below which a matrix counts as singular for inversion.
 ///
-/// The threshold Fusion applies is not confirmed (listed in `UNCERTAIN.md`); this constant and
-/// [`is_singular_determinant`] are the single place that decides it, for both matrix types.
+/// Confirmed-divergent (UNCERTAIN.md item 9): Fusion never rejects a singular matrix — its
+/// inverse copies the inf/NaN result cells and reports success — so cw-math's absolute
+/// `|det| <= 1e-12` rejection is stricter. This constant and [`is_singular_determinant`] are
+/// the single place that decides it, for both matrix types.
 pub const SINGULAR_DETERMINANT_TOLERANCE: f64 = 1e-12;
 
 /// True when a determinant makes a matrix non-invertible: `|det| <= 1e-12`, NaN, or infinite.
@@ -37,8 +39,10 @@ pub fn is_singular_determinant(det: f64) -> bool {
 /// Cell-wise matrix comparison used by `is_equal_to` on both matrix types: every pair of cells
 /// differs by at most `tol.equal_vector` (inclusive).
 ///
-/// Which tolerance Fusion uses and whether it compares per cell is not confirmed (listed in
-/// `UNCERTAIN.md`); this function is the single place that decides it.
+/// Confirmed-divergent (UNCERTAIN.md item 8): Fusion compares per COLUMN (squared differences
+/// summed over rows 0-2 <= equalVector^2, bottom row skipped), not per cell; the rules agree on
+/// single-cell perturbations and diverge on aggregation. This function is the single place that
+/// decides cw-math's rule.
 #[inline]
 #[must_use]
 pub fn matrix_cells_equal(a: &[f64], b: &[f64], tol: Tolerance) -> bool {
@@ -258,8 +262,9 @@ impl Matrix4 {
     /// Composes in place: `self = matrix · self`, so the result applies `self` first and then
     /// `matrix`.
     ///
-    /// The order Fusion uses is not confirmed (listed in `UNCERTAIN.md`); this method is the
-    /// single place that decides it.
+    /// Confirmed against Fusion (UNCERTAIN.md item 5, assembly-verified): Xl::Matrix3D's
+    /// transformBy pre-multiplies, `self = matrix · self`. This method is the single place that
+    /// decides the order.
     #[inline]
     pub fn transform_by(&mut self, matrix: &Matrix4) {
         *self = *matrix * *self;
@@ -494,8 +499,9 @@ impl Matrix4 {
     /// (the axis is normalised; its length does not matter).
     ///
     /// # Errors
-    /// `InvalidArgument("axis")` when `axis` is zero-length under the global tolerance (what
-    /// Fusion does with a zero axis is not confirmed; listed in `UNCERTAIN.md`).
+    /// `InvalidArgument("axis")` when `axis` is zero-length under the global tolerance.
+    /// Confirmed-divergent (UNCERTAIN.md item 12): Fusion has no zero-axis check and yields the
+    /// exact identity rotation; this rejection is stricter.
     pub fn rotation(angle: f64, axis: Vector3, origin: Point3) -> Result<Matrix4, MathError> {
         let k = axis
             .try_normalized()

@@ -8,9 +8,9 @@ use crate::vector::Vector3;
 
 /// Validation of an oriented box size (length, width or height).
 ///
-/// Fusion's exact rule is not confirmed (listed in `UNCERTAIN.md`); this function is the single
-/// place that decides it. Current rule: the value must be finite and not negative (zero is
-/// allowed, so a flat box is representable).
+/// Confirmed against Fusion (UNCERTAIN.md item 17): Xl::OrientedBoundingBox3D::create rejects
+/// negative sizes and allows zero. This function is the single place that decides the rule:
+/// the value must be finite and not negative (zero is allowed, so a flat box is representable).
 #[inline]
 #[must_use]
 pub fn is_valid_obb_size(value: f64) -> bool {
@@ -19,9 +19,10 @@ pub fn is_valid_obb_size(value: f64) -> bool {
 
 /// Right-angle requirement between the length and width directions.
 ///
-/// Fusion's tolerance and whether it rejects or orthogonalises are not confirmed (listed in
-/// `UNCERTAIN.md`); this function is the single place that decides it. Current rule: reject
-/// unless perpendicular under the global geometric tolerance.
+/// Confirmed against Fusion (UNCERTAIN.md item 17): Fusion rejects non-perpendicular widths
+/// under the equal-vector tolerance (|dot| <= 1e-12) rather than orthogonalising; cw-math's
+/// threshold matches. Storage caveat: Fusion keeps the raw width direction, cw-math normalises
+/// and squares it up. This function is the single place that decides the rule.
 #[inline]
 #[must_use]
 pub fn obb_directions_perpendicular(length_direction: Vector3, width_direction: Vector3) -> bool {
@@ -215,7 +216,8 @@ impl OrientedBoundingBox3 {
     /// Containment test: the offset from the centre, projected on each direction, is at most
     /// half the matching size (inclusive, no tolerance).
     ///
-    /// Fusion's boundary and tolerance behaviour is not confirmed (listed in `UNCERTAIN.md`).
+    /// Confirmed against Fusion (UNCERTAIN.md item 17): the 3-plane test is strict and
+    /// boundary-inclusive with no tolerance (|signedDistance| <= size/2).
     #[inline]
     #[must_use]
     pub fn contains(&self, p: Point3) -> bool {

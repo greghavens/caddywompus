@@ -376,8 +376,10 @@ impl Matrix3 {
 /// Signed rotation angle used by [`Matrix3::rotate_to`]: the unsigned angle between the
 /// vectors, negative when turning from `from` to `to` is clockwise.
 ///
-/// How Fusion signs this angle (and what it does with zero vectors) is not confirmed; this
-/// function is the single place that decides it (listed in `UNCERTAIN.md`).
+/// Confirmed against Fusion (UNCERTAIN.md item 11): Xl::Matrix2D::setToRotateTo_raw uses
+/// angleTo in [0, π] negated when cross(from, to) < 0 — the same convention. Divergence: Fusion
+/// throws on zero-length from/to; cw-math returns the identity. This function is the single
+/// place that decides the sign.
 #[inline]
 #[must_use]
 pub fn rotate_to_angle_2d(from: Vector2, to: Vector2) -> f64 {

@@ -60,8 +60,9 @@ pub struct Periodicity {
 }
 
 /// Length of Fusion's periodicity array for a non-periodic direction (`[0]` when 1,
-/// `[0, 0]` when 2). Not confirmed (listed in `UNCERTAIN.md`); this constant is the single
-/// place that decides it.
+/// `[0, 0]` when 2). Confirmed-divergent (UNCERTAIN.md item 24): Fusion's getParamAnomaly
+/// always emits size-2 arrays and uses `[0, 0]` for non-periodic directions; cw-math keeps the
+/// length-1 convention. This constant is the single place that decides it.
 pub const NOT_PERIODIC_ARRAY_LEN: usize = 1;
 
 impl Periodicity {
@@ -153,8 +154,14 @@ pub struct PrincipalCurvatures {
 /// Sign applied to normal curvatures before they are reported.
 ///
 /// With `-1.0`, a surface that bends away from its normal has positive curvature, so a sphere
-/// with outward normals reports `+1/r` in both directions. Fusion's convention is not
-/// confirmed (listed in `UNCERTAIN.md`); this function is the single place that decides it.
+/// with outward normals reports `+1/r` in both directions.
+///
+/// Fusion's principal-curvature core (XLayer10 @0x1801_5a5a0, reached via getCurvature_raw
+/// @0x1801_5ab50) computes `du × dv` internally and applies NO sign flip; for an
+/// outward-normalled sphere it reports `+1/r`, which matches this sign. Caveat: Fusion's sphere
+/// parametrisation is inferred from export names (geographic, v = colatitude), not directly
+/// observed — see `UNCERTAIN.md` item 22. This function is the single place that decides the
+/// sign.
 #[inline]
 #[must_use]
 pub const fn surface_curvature_sign() -> f64 {
@@ -165,7 +172,9 @@ pub const fn surface_curvature_sign() -> f64 {
 ///
 /// Uses the first fundamental form `E, F, G` and the second `L, M, N` (taken against
 /// `normal`, then multiplied by [`surface_curvature_sign`]). `max_curvature >= min_curvature`
-/// algebraically. At an umbilic point (equal curvatures) the max tangent is the unit `du`.
+/// algebraically. At an umbilic point (equal curvatures) the max tangent is the unit `du`;
+/// Fusion skips normalisation there instead (a read-back difference at umbilics only, see
+/// `UNCERTAIN.md` item 22).
 ///
 /// # Errors
 /// [`EvalError::Degenerate`] when `du` and `dv` are parallel or zero (`EG − F² <= 0`).

@@ -1,8 +1,8 @@
-//! Behaviour chosen where Fusion's exact behaviour is not yet confirmed.
+//! Regression tests for the behaviours recorded in `UNCERTAIN.md`.
 //!
-//! Each test pins the behaviour this crate currently implements and describes what to compare
-//! against Fusion. They are ignored until a differential run confirms or corrects them; see
-//! `UNCERTAIN.md` for the list.
+//! Each test was resolved against the decompiled Fusion bodies (December 2026 pass): most are
+//! confirmed or confirmed-divergent (model kept) and run un-pinned. The tests that remain
+//! `#[ignore]` cover items the static evidence could not answer (UNCERTAIN.md items 20, 21, 26).
 
 mod common;
 
@@ -16,14 +16,10 @@ use cw_math::{
     Tolerance, Vector2, Vector3,
 };
 
-const WHY: &str = "needs differential confirmation";
-
 #[test]
-#[ignore = "needs differential confirmation"]
 fn global_tolerance_is_never_changed() {
-    // Fusion: compare Point3D.isEqualTo for offsets 0.9e-10 and 1.1e-10 cm, and Vector3D.isEqualTo
-    // for 0.9e-12 / 1.1e-12, to confirm the defaults are in force at run time.
-    let _ = WHY;
+    // Confirmed: AcGeTol ctor (acge26 @0x1800_dcd50) sets equalPoint = 1e-10 / equalVector =
+    // 1e-12; point equality is sum-of-squares <= equalPoint^2 (@0x1800_448a0). Item 1.
     assert!(Point3::ORIGIN.is_equal_to(Point3::new(0.9e-10, 0.0, 0.0)));
     assert!(!Point3::ORIGIN.is_equal_to(Point3::new(1.1e-10, 0.0, 0.0)));
     assert!(Vector3::ZERO.is_equal_to(Vector3::new(0.9e-12, 0.0, 0.0)));
@@ -32,9 +28,9 @@ fn global_tolerance_is_never_changed() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn vector_transform_ignores_translation() {
-    // Fusion: Vector3D(1,0,0).transformBy(pure translation (5,6,7)) should stay (1,0,0).
+    // Confirmed: AcGeVector3d::transformBy (acge26 @0x1800_4b6a0) applies the linear part only.
+    // Item 2.
     let mut v = Vector3::X;
     v.transform_by(&Matrix4::from_translation(Vector3::new(5.0, 6.0, 7.0)));
     assert_eq!(v, Vector3::X);
@@ -44,10 +40,9 @@ fn vector_transform_ignores_translation() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn matrix_transform_by_order() {
-    // Fusion: T = translation (1,0,0), R = rotation 90° about Z; T.transformBy(R); transform the
-    // origin. "Apply T, then R" gives (0,1,0); the other order gives (1,0,0).
+    // Confirmed: Xl::Matrix3D::transformBy_raw (XLayer10 @0x1801_45590) pre-multiplies
+    // self = M·self (assembly-verified). "Apply T, then R" gives (0,1,0). Item 5.
     let mut m = Matrix4::from_translation(Vector3::X);
     m.transform_by(
         &Matrix4::rotation(std::f64::consts::FRAC_PI_2, Vector3::Z, Point3::ORIGIN).unwrap(),
@@ -59,10 +54,9 @@ fn matrix_transform_by_order() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn matrix_array_layout() {
-    // Fusion: Matrix3D with translation (1,2,3): asArray() should be row-major with the
-    // translation at indices 3, 7, 11; Matrix2D translation at indices 2, 5.
+    // Confirmed: row-major, cell (r, c) at offset r*32 + c*8, translation last
+    // (XLayer10 @0x1801_43620 / @0x1801_43190). Item 6.
     let m = Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0)).as_array();
     assert_eq!((m[3], m[7], m[11]), (1.0, 2.0, 3.0));
     let n = Matrix3::from_translation(Vector2::new(1.0, 2.0)).as_array();
@@ -70,10 +64,9 @@ fn matrix_array_layout() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn matrix_cell_out_of_range() {
-    // Fusion: getCell(4, 0) / setCell(-1, 0, 1) on Matrix3D and getCell(3, 0) on Matrix2D:
-    // record return value and getLastError.
+    // Divergent: Fusion never range-checks cells (unchecked arithmetic, XLayer10 @0x1801_44240);
+    // IndexOutOfRange is cw-math's safe-Rust equivalent. Item 7.
     assert!(matches!(
         Matrix4::IDENTITY.get_cell(4, 0),
         Err(MathError::IndexOutOfRange { .. })
@@ -85,9 +78,9 @@ fn matrix_cell_out_of_range() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn matrix_is_equal_tolerance() {
-    // Fusion: identity vs identity with one cell perturbed by 0.9e-12, 1.1e-12, 1e-11, 1e-10.
+    // Divergent: Fusion compares per-column squared norms over rows 0-2, skipping the bottom row
+    // (@0x1800_3d640); the per-cell rule agrees on single-cell perturbations. Item 8.
     let mut b = Matrix4::IDENTITY;
     b.m[0][1] = 0.9e-12;
     assert!(Matrix4::IDENTITY.is_equal_to(&b));
@@ -96,9 +89,9 @@ fn matrix_is_equal_tolerance() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn matrix_singular_threshold() {
-    // Fusion: invert diag(s, s, s, 1) for s = 1e-3, 1e-4, 1e-5; record which fail.
+    // Divergent: Fusion never rejects singular matrices (invert returns the inf/NaN cells and
+    // true, @0x1801_438e0 / @0x1800_3cb20); the |det| <= 1e-12 rejection is stricter. Item 9.
     let diag = |s: f64| {
         let mut m = Matrix4::IDENTITY;
         (m.m[0][0], m.m[1][1], m.m[2][2]) = (s, s, s);
@@ -113,11 +106,9 @@ fn matrix_singular_threshold() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn non_orthogonal_coordinate_systems() {
-    // Fusion: setWithCoordinateSystem with x=(1,0,0), y=(1,1,0), z=(0,0,2); read back with
-    // getAsCoordinateSystem and asArray. Then setToAlignCoordinateSystems with the same "from"
-    // frame to the world frame and transform (1,1,0).
+    // Confirmed: Fusion builds M = M_to · inverse(M_from) with the general inverse (@0x1800_3ea20)
+    // and does not orthogonalise; caveat: Fusion fails only on zero-length axes. Item 10.
     let m = Matrix4::from_coordinate_system(
         Point3::ORIGIN,
         Vector3::X,
@@ -143,10 +134,9 @@ fn non_orthogonal_coordinate_systems() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn matrix2d_rotate_to_sign() {
-    // Fusion: Matrix2D.setToRotateTo((1,0), (0,-1)) then transform (1,0): expect (0,-1).
-    // Also setToRotateTo((0,0), (1,0)): record result and getLastError.
+    // Divergent: Fusion's angle convention matches (unsigned, negated when cross < 0,
+    // @0x1801_42280) but zero vectors THROW there; cw-math returns identity. Item 11.
     let m = Matrix3::rotate_to(Vector2::X, -Vector2::Y);
     assert!(m.transform_vector(Vector2::X).is_equal_to(-Vector2::Y));
     assert_eq!(
@@ -156,9 +146,9 @@ fn matrix2d_rotate_to_sign() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rotation_with_zero_axis() {
-    // Fusion: Matrix3D.setToRotation(1.0, Vector3D(0,0,0), origin): record result.
+    // Divergent: Fusion's setToRotation has no zero-axis check and yields the exact identity
+    // (@0x1800_3de10); the InvalidArgument("axis") rejection is stricter. Item 12.
     assert_eq!(
         Matrix4::rotation(1.0, Vector3::ZERO, Point3::ORIGIN),
         Err(MathError::InvalidArgument("axis"))
@@ -166,11 +156,9 @@ fn rotation_with_zero_axis() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rotate_to_fallback_uses_unnormalised_from() {
-    // Fusion: setToRotateTo(from=(0.01,0,0.1), to=-from, no axis): the default perpendicular is
-    // chosen from the raw components ((0.1,0,-0.01) here) rather than the unit vector
-    // ((0,0.0995,0)); read the matrix.
+    // Mechanism confirmed: antiparallel falls back to a perpendicular axis, normalised iff
+    // |o| > 1e-12 (@0x1800_46110); Fusion's exact axis (gOrthoVector) is not recoverable. Item 13.
     let from = Vector3::new(0.01, 0.0, 0.1);
     let m = Matrix4::rotate_to(from, -from, None).unwrap();
     let axis = Vector3::new(0.1, 0.0, -0.01).normalized();
@@ -181,10 +169,9 @@ fn rotate_to_fallback_uses_unnormalised_from() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn set_with_array_lengths() {
-    // Fusion: Point3D.setWithArray([1,2,3,4]), Vector2D.setWithArray([1]), Matrix3D.setWithArray
-    // with 17 values: record result and object state.
+    // Divergent: Fusion rejects only too-SHORT arrays (extra values ignored, @0x1801_44fd0 /
+    // @0x1801_55000); cw-math also rejects too-long. Item 3.
     let mut p = Point3::ORIGIN;
     assert!(p.set_with_array(&[1.0, 2.0, 3.0, 4.0]).is_err());
     assert_eq!(p, Point3::ORIGIN);
@@ -194,9 +181,9 @@ fn set_with_array_lengths() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn non_finite_inputs_are_stored() {
-    // Fusion: Point3D.create(NaN, inf, -inf), Vector3D.create(NaN,0,0).normalize(); record.
+    // Confirmed: normalize divides only when |v| > equalVector and stores NaN/inf as-is
+    // (@0x1800_4c340). Item 4.
     let p = Point3::new(f64::NAN, f64::INFINITY, f64::NEG_INFINITY);
     assert!(p.x.is_nan());
     let mut v = Vector3::new(f64::NAN, 0.0, 0.0);
@@ -205,10 +192,9 @@ fn non_finite_inputs_are_stored() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn bounding_box_corner_order() {
-    // Fusion: BoundingBox3D.create((1,0,5), (0,1,2)); read minPoint/maxPoint. Then set
-    // minPoint to (2,0,0) and read both again.
+    // Confirmed: Ns::BBox(min, max) ctor (NsTypes10 @0x1800_d97d0) swaps per axis; setters
+    // re-order too (@0x1800_d6ab0). Item 15.
     let b = BoundingBox3::new(Point3::new(1.0, 0.0, 5.0), Point3::new(0.0, 1.0, 2.0));
     assert_eq!(
         (b.min, b.max),
@@ -223,10 +209,10 @@ fn bounding_box_corner_order() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn bounding_box_3d_boundaries() {
-    // Fusion: BoundingBox3D (0,0,0)-(1,1,1): contains((1,1,1)), contains((1+1e-12,0,0));
-    // intersects with a box starting at x=1 (touching) and at x=1+1e-12.
+    // Confirmed-divergent: contains is boundary-inclusive (@0x1800_da280) but Fusion applies an
+    // outer tolerance (DAT_1801_c8aa8, value not recoverable); cw-math's exact rule = tol 0.
+    // intersects = !isDisjoint (@0x1801_1d900 / @0x1800_d8380). Item 16.
     let b = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
     assert!(b.contains(Point3::new(1.0, 1.0, 1.0)));
     assert!(!b.contains(Point3::new(1.0 + 1e-12, 0.0, 0.0)));
@@ -241,11 +227,10 @@ fn bounding_box_3d_boundaries() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn oriented_box_rules() {
-    // Fusion: OrientedBoundingBox3D.create with sizes 0 and -1; with width direction
-    // (1e-13,1,0) and (1e-11,1,0) against length (1,0,0); contains() on a face point and 1e-12
-    // outside it.
+    // Confirmed (storage caveat): all acceptance rules match Xl::OrientedBoundingBox3D::create
+    // (@0x1801_4dd10); Fusion stores directions raw, cw-math normalises + squares up — a
+    // read-back difference only. Item 17.
     let c = Point3::ORIGIN;
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, 0.0, 1.0, 1.0).is_ok());
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, -1.0, 1.0, 1.0).is_err());
@@ -268,9 +253,9 @@ fn oriented_box_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn projective_point_transform() {
-    // Fusion: Matrix3D with cell (3,3) = 2; Point3D(2,4,6).transformBy: divided by w or not.
+    // Confirmed: AcGePoint3d::transformBy (acge26 @0x1800_440b0) divides by the resulting w;
+    // cw-math's `w != 1` guard is the same behaviour. Item 14.
     let mut m = Matrix4::IDENTITY;
     m.m[3][3] = 2.0;
     assert_eq!(
@@ -280,10 +265,9 @@ fn projective_point_transform() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn evaluator_out_of_range_fails() {
-    // Fusion: Line3D (0,0,0)-(1,0,0) evaluator: getPointAtParameter(1.5) and (-0.5); fail or
-    // extrapolate. Also a batch [0, 2] (all fail, or partial) and an empty batch.
+    // Confirmed: single-point and batch bodies (@0x1801_2b690 / @0x1801_2b810) throw on the
+    // first failing element — all-or-nothing; empty batch succeeds. Item 18.
     let seg = Segment3 {
         p0: Point3::ORIGIN,
         p1: Point3::new(1.0, 0.0, 0.0),
@@ -298,11 +282,10 @@ fn evaluator_out_of_range_fails() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn tangent_and_curvature_conventions() {
-    // Fusion: Circle2D radius 2: getTangent(0) length (1 vs 2), getCurvature(0) direction length
-    // and sign; Line2D getCurvature: direction and curvature; a degenerate (zero-length)
-    // derivative: result.
+    // Divergent (tangent): Fusion returns the RAW derivative, no normalisation, no zero error
+    // (@0x1801_28790 / @0x1801_2c5e0); cw-math's unit tangent + Err(Degenerate) is stricter.
+    // Curvature matches. Item 19.
     let c = Circle2 {
         center: Point2::ORIGIN,
         radius: 2.0,
@@ -323,10 +306,12 @@ fn tangent_and_curvature_conventions() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "UNCERTAIN.md item 20: AcGeCurve::length is virtual dispatch; sign/overrun not recoverable"]
 fn length_sign_and_overrun() {
-    // Fusion: getLengthAtParameter(1, 0) on a curve (negative or positive), and
-    // getParameterAtLength running past the end (fail, clamp or extrapolate).
+    // PINNED: 2D getParameterAtLength (@0x1801_27110) clamps at bounded ends without error and
+    // implies a signed length; 3D (@0x1801_2b030) delegates to an unrecoverable virtual. The
+    // cw-math contract (never negative, Err on overrun) likely diverges from Fusion's 2D path.
+    // Item 20.
     let h = Helix3 {
         radius: 1.0,
         rise_per_radian: 0.0,
@@ -340,10 +325,11 @@ fn length_sign_and_overrun() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "UNCERTAIN.md item 21: Fusion stroke point count depends on kernel sampling, not recoverable"]
 fn strokes_point_counts() {
-    // Fusion: Circle2D radius 1 getStrokes(0, 2π, tol) for tol 1e-1..1e-5: compare point counts
-    // and coordinates; tolerance 0 accepted or rejected.
+    // PINNED: tol <= 0 rejection matches Fusion ("invalid argument tolerance", @0x1801_2c2a0 /
+    // @0x1801_28450), but the 9-point count is cw-math's own sampler — Fusion's depends on
+    // AcGeCurve::getSamplePoints (virtual). Item 21.
     let c = Circle2 {
         center: Point2::ORIGIN,
         radius: 1.0,
@@ -359,10 +345,10 @@ fn strokes_point_counts() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn surface_curvature_sign() {
-    // Fusion: Sphere radius 2 evaluator getCurvature at (0.3, 0.4): sign of max/min curvature
-    // (+0.5 expected here) and which principal direction is reported first.
+    // Confirmed-divergent (mechanism): Fusion's core (@0x1801_5a5a0) computes du x dv internally
+    // with NO sign flip; the +1/r sphere result implies a geographic parametrisation (inferred
+    // from export names, not directly observed). Matches cw-math's +0.5. Item 22.
     let s = Sphere {
         center: Point3::ORIGIN,
         radius: 2.0,
@@ -372,10 +358,9 @@ fn surface_curvature_sign() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn iso_curve_flag_and_support() {
-    // Fusion: Cylinder evaluator getIsoCurve(0.5, true): fails, or returns a circle (V fixed)
-    // or a line (U fixed). Here: a circle of radius 3 at height 0.5.
+    // Confirmed-divergent: Fusion's getIsoCurve (@0x1801_5bc30) ALWAYS returns false — the flag
+    // semantics are unobservable; cw-math's IsoCurve is an extension. Item 23.
     assert_eq!(iso_direction_from_flag(true), IsoDirection::U);
     let cyl = Cylinder { radius: 3.0 };
     let iso = IsoCurve::new(&cyl, 0.5, iso_direction_from_flag(true)).unwrap();
@@ -389,11 +374,11 @@ fn iso_curve_flag_and_support() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "UNCERTAIN.md item 26: Fusion delegates to the surface's own evalPoint; generic degenerate-partials rule not recoverable"]
 fn surface_normal_degeneracy_rule() {
-    // Fusion: Sphere geometry evaluator getNormalAtParameter at a pole (0, π/2), and a plane
-    // built so its partials are 1e-7 long: fails, or returns the limit normal / +Z. Here the
-    // normal fails only when the partials are parallel within a relative 1e-12 or one is zero.
+    // PINNED: Fusion's getNormalAtParameter (@0x1801_5bfc0) delegates to the surface's own
+    // evalPoint — no generic du x dv tolerance rule observed; the relative-1e-12 rule is a
+    // cw-math design choice. Item 26.
     assert_eq!(SURFACE_NORMAL_RELATIVE_TOLERANCE, 1e-12);
     let s = Sphere {
         center: Point3::ORIGIN,
@@ -415,17 +400,17 @@ fn surface_normal_degeneracy_rule() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn param_anomaly_array_length() {
-    // Fusion: Plane evaluator getParamAnomaly: length of periodicityU when not periodic.
+    // Divergent: Fusion's getParamAnomaly (@0x1801_5cda0) ALWAYS emits size-2 arrays; a
+    // non-periodic direction gets [0.0, 0.0]. cw-math's length-1 convention diverges. Item 24.
     assert_eq!(NOT_PERIODIC_ARRAY_LEN, 1);
     assert_eq!(Periodicity::to_fusion_array(None).1, 1);
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn area_on_geometry_evaluator() {
-    // Fusion: Sphere geometry evaluator area(): fails or returns 4πr².
+    // Confirmed: area_raw (@0x1801_5a4d0) ALWAYS throws "area is only valid when it's associated
+    // with BRepFace" — same contract as cw-math's Err(NotSupported). Item 25.
     let s = Sphere {
         center: Point3::ORIGIN,
         radius: 1.0,

@@ -109,8 +109,9 @@ pub const PARAMETER_RANGE_RELATIVE_SLACK: f64 = 1e-10;
 
 /// Whether evaluating outside the parameter range fails (`true`) or extrapolates (`false`).
 ///
-/// Fusion documents out-of-range parameters as invalid but whether it fails or extrapolates is
-/// not confirmed (listed in `UNCERTAIN.md`). [`check_parameter`] and [`check_uv`] honour this.
+/// Confirmed against Fusion (UNCERTAIN.md item 18): out-of-range parameters throw (isOn checks
+/// in the evaluator bodies), never extrapolate. [`check_parameter`] and [`check_uv`] honour
+/// this.
 pub const OUT_OF_RANGE_FAILS: bool = true;
 
 /// Validates a curve parameter against a parameter range.
@@ -182,9 +183,9 @@ pub fn check_batch(input_len: usize, output_len: usize) -> Result<(), EvalError>
 /// Runs a single-output batch: validates lengths with [`check_batch`], then writes `f(input)`
 /// for each element, stopping at the first error.
 ///
-/// Whether Fusion fails a whole batch when one element is invalid (rather than returning
-/// partial results) is not confirmed (listed in `UNCERTAIN.md`); every provided batch method
-/// goes through this rule.
+/// Confirmed against Fusion (UNCERTAIN.md item 18): a batch fails as a whole on the first
+/// invalid element (the throw discards every provided batch method's output); every provided
+/// batch method goes through this rule.
 ///
 /// # Errors
 /// [`EvalError::LengthMismatch`] or the first error returned by `f`.
