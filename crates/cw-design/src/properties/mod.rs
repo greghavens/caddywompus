@@ -6,4 +6,5 @@
 //! interference between bodies.
 
 pub mod inertia;
+pub mod physical;
 pub mod solid;
