@@ -7,6 +7,7 @@ pub mod dwg;
 pub mod dxf;
 pub mod exchange;
 pub mod export2d;
+pub mod flat_pattern;
 pub mod fst;
 pub mod iges;
 pub mod mesh;
