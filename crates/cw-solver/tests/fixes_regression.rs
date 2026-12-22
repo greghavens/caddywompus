@@ -78,7 +78,7 @@ fn satisfied_solver_with_handle() -> (SketchSolveBridge, usize) {
 /// The single-constraint success path ends at the CLEAN phase (recorded
 /// transitions: entry → CLEAN).
 #[test]
-fn f5_single_cons_success_ends_at_clean() {
+fn single_cons_success_ends_at_clean() {
     let mut s = satisfied_solver();
     assert!(s.solve());
     assert_eq!(s.phase(), SolvePhase::CLEAN);
@@ -93,7 +93,7 @@ fn f5_single_cons_success_ends_at_clean() {
 /// A failed solve ends at CLEAN with the error recorded, the poses kept and the unmet
 /// constraint marked inconsistent.
 #[test]
-fn f5_single_cons_failure_ends_at_clean() {
+fn single_cons_failure_ends_at_clean() {
     let (mut s, hid) = unsatisfiable_solver();
     assert!(!s.solve());
     assert_eq!(
@@ -117,7 +117,7 @@ fn f5_single_cons_failure_ends_at_clean() {
 /// The constraint-set entry has its own recorded sequence — entry → entered → CLEAN —
 /// and every exit of this entry ends at CLEAN.
 #[test]
-fn f5_subset_paths_have_no_abort_boundary() {
+fn constraint_set_paths_end_at_clean() {
     let mut ok = satisfied_solver();
     assert!(ok.solve_subset(&[]));
     assert_eq!(
@@ -140,7 +140,7 @@ fn f5_subset_paths_have_no_abort_boundary() {
 /// An unknown handle in the constraint set fails the entry before the solve, with
 /// error code 0.
 #[test]
-fn f5_subset_fails_closed_on_unknown_handles() {
+fn constraint_set_fails_closed_on_unknown_handles() {
     let (mut ok, h) = satisfied_solver_with_handle();
     assert!(ok.solve_subset(&[h]));
     assert_eq!(
@@ -162,7 +162,7 @@ fn f5_subset_fails_closed_on_unknown_handles() {
 
 /// Each entry point clears the recorded transition sequence on entry.
 #[test]
-fn f5_transitions_reset_per_solve_call() {
+fn transitions_reset_per_solve_call() {
     let mut s = satisfied_solver();
     assert!(s.solve());
     assert!(s.solve_subset(&[]));
@@ -182,7 +182,7 @@ fn f5_transitions_reset_per_solve_call() {
 /// with the magnitude of the target: a turn of +3π/4 meets a target of -3π/4, and the
 /// residual takes the short way across the branch cut.
 #[test]
-fn f10_angle_residual_ignores_the_sense_and_wraps() {
+fn angle_residual_ignores_the_sense_and_wraps() {
     let mut bs = vec![
         RigidBody::new(0, 0.0, 0.0, 0.0),
         RigidBody::new(1, 0.0, 0.0, 0.0),
@@ -202,7 +202,7 @@ fn f10_angle_residual_ignores_the_sense_and_wraps() {
 
 /// The solver converges across the branch cut.
 #[test]
-fn f10_solver_converges_across_the_branch_cut() {
+fn solver_converges_across_the_branch_cut() {
     let mut s = ConstraintSystem::new();
     let mut grounded = RigidBody::new(0, 0.0, 0.0, 0.0);
     grounded.set_grounded(true);
@@ -226,7 +226,7 @@ fn f10_solver_converges_across_the_branch_cut() {
 /// from a multiple of the period is rejected. Boundary inputs keep the fmod
 /// remainder exactly representable (the tolerance itself as the angle).
 #[test]
-fn f10_strict_angle_predicates_through_public_tol() {
+fn strict_angle_predicates_through_public_tol() {
     let t = Tolerances::default();
     let tol = t.angular_tolerance();
     let pi = std::f64::consts::PI;
@@ -264,7 +264,7 @@ fn f10_strict_angle_predicates_through_public_tol() {
 /// The rotation lock is a flag nothing clears; translation is locked against a reference
 /// body by a hidden coincidence.
 #[test]
-fn f10_body_locks() {
+fn body_locks() {
     let mut c = RigidBody::new(1, 0.0, 0.0, 0.0);
     assert_eq!(c.state().dof, 3);
     c.lock_rotation();
@@ -289,7 +289,7 @@ fn f10_body_locks() {
 /// The drag path updates the error code and the message together — an invalid
 /// body sets both, a successful drag clears both.
 #[test]
-fn f8_drag_updates_code_and_message_together() {
+fn drag_updates_code_and_message_together() {
     let mut s = SketchSolveBridge::new();
     {
         let sys = s.system_mut();
@@ -310,7 +310,7 @@ fn f8_drag_updates_code_and_message_together() {
 /// The transcript journals structured records — mutations (add_constraint) are
 /// recorded when journaling is on, with the handle identity and the variant name.
 #[test]
-fn f8_transcript_records_mutations_and_arguments() {
+fn transcript_records_mutations_and_arguments() {
     let mut s = SketchSolveBridge::new();
     let sys = s.system_mut();
     sys.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
@@ -334,7 +334,7 @@ fn f8_transcript_records_mutations_and_arguments() {
 
 /// A small correction (below the disturbance tolerance) is still made.
 #[test]
-fn f9_a_sub_tolerance_correction_is_kept() {
+fn a_sub_tolerance_correction_is_kept() {
     let mut s = ConstraintSystem::new();
     s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
@@ -351,7 +351,7 @@ fn f9_a_sub_tolerance_correction_is_kept() {
 
 /// The least-motion solve reports the moved bodies; a failed one moves none.
 #[test]
-fn f9_least_motion_reports_changes_from_the_committed_pose() {
+fn least_motion_reports_changes_from_the_committed_pose() {
     let mut s = ConstraintSystem::new();
     s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
@@ -370,7 +370,7 @@ fn f9_least_motion_reports_changes_from_the_committed_pose() {
 
 /// The least-motion begin record carries every input in order.
 #[test]
-fn f9_least_motion_begin_record_carries_every_input() {
+fn least_motion_begin_record_carries_every_input() {
     let mut s = ConstraintSystem::new();
     s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
@@ -399,7 +399,7 @@ fn f9_least_motion_begin_record_carries_every_input() {
 
 /// The assembly wrapper forwards the equal-constraints variant with every input.
 #[test]
-fn f9_bridge_forwards_the_equal_variant() {
+fn bridge_forwards_the_equal_variant() {
     let mut bridge = AssemblySolveBridge::new();
     {
         let sys = bridge.system_mut().unwrap();
