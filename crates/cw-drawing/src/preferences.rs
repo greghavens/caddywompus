@@ -373,6 +373,26 @@ mod tests {
         assert_eq!(f.tangent_edges_type(), TangentEdgeDisplayTypes::Shortened);
         assert!(!f.is_show_thread_edges);
         assert!(f.is_show_bend_extents);
+        // Every tidy-up step is on and views are scaled down to fit.
+        let a = AutoDimensionPreferences::default();
+        assert_eq!(a.dimension_strategy_type, DimensionStrategyTypes::Overall);
+        assert!(a.is_arrange_dimensions_enabled);
+        assert!(a.is_auto_scale_views_enabled);
+        assert!(a.is_auto_nest_views_enabled);
+        assert_eq!(a.view_fit_type, ViewFitTypes::ScaleDown);
+        // Preferences stored before the switches existed read back with them on.
+        let mut stored = serde_json::to_value(a).unwrap();
+        let fields = stored.as_object_mut().unwrap();
+        for k in [
+            "is_arrange_dimensions_enabled",
+            "is_auto_scale_views_enabled",
+            "view_fit_type",
+            "is_auto_nest_views_enabled",
+        ] {
+            fields.remove(k);
+        }
+        let back: AutoDimensionPreferences = serde_json::from_value(stored).unwrap();
+        assert_eq!(back, a);
     }
 
     #[test]
