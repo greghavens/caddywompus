@@ -3196,47 +3196,82 @@ fn apply_cell_changes_needs_an_open_edit_session() {
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-62: the pipe's `sectionType` reads back Circular on a fresh pipe (the
-/// constructor zero-inits the field the getter reads).
+/// A pipe path over handle-only BRep edges, open or closed.
+fn pipe_path(closed: bool) -> cw_features::loft::Path {
+    use cw_features::loft::{Path, PathEntity};
+    Path::from_entities_closed(
+        vec![
+            PathEntity::BRepEdge(cw_topology::EdgeId::new(0)),
+            PathEntity::BRepEdge(cw_topology::EdgeId::new(1)),
+        ],
+        closed,
+    )
+}
+
+/// A fresh pipe input reads Circular before any setter; the feature reads
+/// Circular; a direct-design pipe's section type fails with code 2.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn pipe_section_type_default() {
+fn pipe_section_type_defaults_to_circular() {
     use cw_features::pipe::{PipeFeatureInput, PipeFeatures, PipeSectionTypes};
     use cw_features::{Component, add_pipe};
 
-    let mut comp = Component::new();
     let mut input = PipeFeatureInput::new();
-    let id = add_pipe(&mut comp, &mut input).unwrap();
-    let pipe = PipeFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(pipe.id(), id);
-    assert_eq!(pipe.section_type(), Some(PipeSectionTypes::Circular));
+    assert_eq!(input.section_type(), PipeSectionTypes::Circular);
+    let mut comp = Component::new();
+    add_pipe(&mut comp, &mut input).unwrap();
+    assert_eq!(
+        PipeFeatures::new(&comp).item(0).unwrap().section_type(),
+        Ok(PipeSectionTypes::Circular)
+    );
+    let mut direct = Component::new_direct();
+    add_pipe(&mut direct, &mut PipeFeatureInput::new()).unwrap();
+    assert_eq!(
+        PipeFeatures::new(&direct)
+            .item(0)
+            .unwrap()
+            .section_type()
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::InternalValidationError
+    );
 }
 
-/// CF-63: the open-path pipe's `distanceTwo` getter reads back null
-/// (header-stated, not traced); the constructor's stored 0.0 stays in the
-/// state.
+/// An open-path pipe reads no distanceTwo and distanceOne "1". On a closed
+/// path distanceTwo is the second fraction when the two cover at most the
+/// whole path (0.3 and 0.4 give 0.4), else 0 (0.8 and 0.5).
 #[test]
-#[ignore = "needs differential confirmation"]
-fn pipe_distance_two_open_path_null() {
+fn pipe_distance_two_follows_the_path() {
     use cw_features::pipe::{PipeFeatureInput, PipeFeatures};
     use cw_features::{Component, add_pipe};
 
+    let ctx = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
     let mut comp = Component::new();
-    let mut input = PipeFeatureInput::new();
-    let id = add_pipe(&mut comp, &mut input).unwrap();
+    let mut open = PipeFeatureInput::new();
+    open.set_path(pipe_path(false));
+    add_pipe(&mut comp, &mut open).unwrap();
     let pipe = PipeFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(pipe.id(), id);
-    // The default path is open: distanceTwo reads back null.
     assert!(pipe.distance_two().is_none());
-    // distanceOne keeps its 1.0 default.
     assert_eq!(pipe.distance_one().unwrap().expression(), "1");
+
+    for (index, (one, two, expected)) in [(0.3, 0.4, 0.4), (0.8, 0.5, 0.0)].into_iter().enumerate()
+    {
+        let mut closed = PipeFeatureInput::new();
+        closed.set_path(pipe_path(true));
+        closed.set_distance_one(ValueInput::Real(one)).unwrap();
+        closed.set_distance_two(ValueInput::Real(two)).unwrap();
+        add_pipe(&mut comp, &mut closed).unwrap();
+        let pipe = PipeFeatures::new(&comp).item(index + 1).unwrap();
+        let value = pipe.distance_two().unwrap().value(&ctx).unwrap();
+        assert!((value - expected).abs() < 1e-12);
+        let value = pipe.distance_one().unwrap().value(&ctx).unwrap();
+        assert!((value - one).abs() < 1e-12);
+    }
 }
 
-/// CF-64: unset and empty participantBodies are alike (zero participants,
-/// identical cuts, §22.1 items 42/51); the model stores a plain vector.
+/// Unset and empty participant bodies read the same empty list once rolled
+/// back; before the roll-back the read fails with code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn pipe_participant_bodies_null_trigger() {
+fn pipe_participant_bodies_read_empty_and_gated() {
     use cw_features::pipe::{PipeFeatureInput, PipeFeatures};
     use cw_features::{Component, add_pipe};
 
@@ -3246,82 +3281,89 @@ fn pipe_participant_bodies_null_trigger() {
     let mut empty = PipeFeatureInput::new();
     empty.set_participant_bodies(vec![]);
     let id2 = add_pipe(&mut comp, &mut empty).unwrap();
-    // Both read back the empty vector; the null trigger is unsettled.
+    assert_eq!(
+        PipeFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .participant_bodies()
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::BadApiCallError
+    );
     comp.roll_to(id1).unwrap();
-    let b1 = PipeFeatures::new(&comp)
-        .item(0)
-        .unwrap()
-        .participant_bodies()
-        .unwrap()
-        .to_vec();
+    assert!(
+        PipeFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .participant_bodies()
+            .unwrap()
+            .is_empty()
+    );
     comp.roll_to(id2).unwrap();
-    let b2 = PipeFeatures::new(&comp)
-        .item(1)
-        .unwrap()
-        .participant_bodies()
-        .unwrap()
-        .to_vec();
-    assert!(b1.is_empty());
-    assert!(b2.is_empty());
+    assert!(
+        PipeFeatures::new(&comp)
+            .item(1)
+            .unwrap()
+            .participant_bodies()
+            .unwrap()
+            .is_empty()
+    );
 }
 
-/// CF-65: Pipe's default-name key is provisional ("FeaturePipe", the Revolve
-/// precedent); the display name is "Pipe" plus a per-class running number.
+/// Pipes take the "FeaturePipe" name key: Pipe1, Pipe2.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn pipe_default_name_key() {
+fn pipe_default_names_count_up() {
     use cw_features::pipe::PipeFeatureInput;
     use cw_features::{Component, FeatureClass, add_pipe};
 
     assert_eq!(FeatureClass::Pipe.default_name_key(), "FeaturePipe");
     let mut comp = Component::new();
-    let mut input = PipeFeatureInput::new();
-    let id = add_pipe(&mut comp, &mut input).unwrap();
-    assert_eq!(comp.feature(id).unwrap().name(), "Pipe1");
+    let first = add_pipe(&mut comp, &mut PipeFeatureInput::new()).unwrap();
+    let second = add_pipe(&mut comp, &mut PipeFeatureInput::new()).unwrap();
+    assert_eq!(comp.feature(first).unwrap().name(), "Pipe1");
+    assert_eq!(comp.feature(second).unwrap().name(), "Pipe2");
 }
 
-/// CF-66: §12.1's header states distanceTwo is "0 if the path is closed", but
-/// the constructor stores 1.0 and the §22.1 fixtures retained 1; the model
-/// stores 1.0 on the constructor evidence.
+/// A sweep input's distanceTwo is 1.0 whatever the path; a sweep on a path
+/// that starts at the profile reads no distanceTwo and distanceOne "1".
 #[test]
-#[ignore = "needs differential confirmation"]
-fn sweep_distance_two_header_conflict() {
+fn sweep_distance_two_on_a_one_sided_path() {
     use cw_features::sweep::{SweepFeatureInput, SweepFeatures};
     use cw_features::{Component, add_sweep};
 
-    let mut comp = Component::new();
     let mut input = SweepFeatureInput::new();
-    let id = add_sweep(&mut comp, &mut input).unwrap();
+    assert_eq!(input.distance_two().as_real(), Some(1.0));
+    input.set_path(pipe_path(true));
+    assert_eq!(input.distance_two().as_real(), Some(1.0));
+    let mut comp = Component::new();
+    add_sweep(&mut comp, &mut input).unwrap();
     let sweep = SweepFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(sweep.id(), id);
-    // The stored default is 1.0 (the constructor evidence), not the header's 0.
-    // (The differential test exercises a closed path; the crate has no public
-    // SketchCurveId constructor yet, so this pin uses the default empty path.)
-    assert_eq!(sweep.distance_two().unwrap().expression(), "1");
+    assert!(sweep.distance_two().is_none());
+    assert_eq!(sweep.distance_one().unwrap().expression(), "1");
 }
 
-/// CF-67: the constructor writes 1 to the isDirectionFlipped byte (round 1
-/// guessed false); the model stores true on the constructor evidence.
+/// The direction flag starts true and a sweep without a guide rail keeps it;
+/// the feature reads it without a roll-back.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn sweep_direction_flipped_default() {
+fn sweep_direction_flipped_defaults_to_true() {
     use cw_features::sweep::{SweepFeatureInput, SweepFeatures};
     use cw_features::{Component, add_sweep};
 
-    let mut comp = Component::new();
     let mut input = SweepFeatureInput::new();
-    let id = add_sweep(&mut comp, &mut input).unwrap();
-    // The reader is gated: roll to the feature first.
-    comp.roll_to(id).unwrap();
-    let sweep = SweepFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(sweep.id(), id);
-    assert!(sweep.is_direction_flipped().unwrap());
+    assert!(input.is_direction_flipped());
+    let mut comp = Component::new();
+    add_sweep(&mut comp, &mut input).unwrap();
+    assert!(
+        SweepFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .is_direction_flipped()
+            .unwrap()
+    );
 }
 
-/// CF-68: Sweep's default-name key is provisional ("FeatureSweep", the Revolve
-/// precedent); the display name is "Sweep" plus a per-class running number.
+/// Sweeps take the "FeatureSweep" name key: Sweep1.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn sweep_default_name_key() {
     use cw_features::sweep::SweepFeatureInput;
     use cw_features::{Component, FeatureClass, add_sweep};
@@ -3333,58 +3375,56 @@ fn sweep_default_name_key() {
     assert_eq!(comp.feature(id).unwrap().name(), "Sweep1");
 }
 
-/// CF-69: the Pipe and Sweep feature-side ModelParameter role names are
-/// provisional (neither section states them); the model uses the
-/// member-index-order placeholders.
+/// A pipe creates AlongDistance, AgainstDistance, SectionSize and
+/// SectionThickness; a sweep AlongDistance, AgainstDistance,
+/// AlongRailDistance, AgainstRailDistance, TwistAngle and TaperAngle. A
+/// pipe's distanceOne is AgainstDistance and an open pipe has no distanceTwo;
+/// a sweep's distanceOne is AlongDistance.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn pipe_sweep_parameter_roles_provisional() {
+fn pipe_and_sweep_parameter_roles() {
     use cw_features::pipe::{PipeFeatureInput, PipeFeatures};
-    use cw_features::sweep::SweepFeatureInput;
+    use cw_features::sweep::{SweepFeatureInput, SweepFeatures};
     use cw_features::{Component, add_pipe, add_sweep};
 
     let mut comp = Component::new();
     let mut pipe_input = PipeFeatureInput::new();
+    pipe_input.set_path(pipe_path(false));
     let pipe_id = add_pipe(&mut comp, &mut pipe_input).unwrap();
-    let mut sweep_input = SweepFeatureInput::new();
-    let sweep_id = add_sweep(&mut comp, &mut sweep_input).unwrap();
-    assert_eq!(PipeFeatures::new(&comp).count(), 1);
-    assert_eq!(comp.feature(pipe_id).unwrap().name(), "Pipe1");
-    assert_eq!(comp.feature(sweep_id).unwrap().name(), "Sweep1");
-    // The provisional roles, in member-index order.
-    let pipe_state = comp.pipe_state(pipe_id).unwrap();
-    let roles: Vec<&str> = [
-        pipe_state.distance_one(),
-        pipe_state.distance_two(),
-        pipe_state.section_size(),
-        pipe_state.section_thickness(),
-    ]
-    .iter()
-    .map(|pid| comp.param(*pid).unwrap().role())
-    .collect();
+    let sweep_id = add_sweep(&mut comp, &mut SweepFeatureInput::new()).unwrap();
+    let roles = |id| -> Vec<&'static str> {
+        comp.feature(id)
+            .unwrap()
+            .parameters()
+            .iter()
+            .map(|p| comp.param(*p).unwrap().role())
+            .collect()
+    };
     assert_eq!(
-        roles,
-        vec![
-            "DistanceOne",
-            "DistanceTwo",
+        roles(pipe_id),
+        [
+            "AlongDistance",
+            "AgainstDistance",
             "SectionSize",
             "SectionThickness"
         ]
     );
-    let sweep_state = comp.sweep_state(sweep_id).unwrap();
-    let roles: Vec<&str> = [
-        sweep_state.distance_one(),
-        sweep_state.distance_two(),
-        sweep_state.taper_angle(),
-        sweep_state.twist_angle(),
-    ]
-    .iter()
-    .map(|pid| comp.param(*pid).unwrap().role())
-    .collect();
     assert_eq!(
-        roles,
-        vec!["DistanceOne", "DistanceTwo", "TaperAngle", "TwistAngle"]
+        roles(sweep_id),
+        [
+            "AlongDistance",
+            "AgainstDistance",
+            "AlongRailDistance",
+            "AgainstRailDistance",
+            "TwistAngle",
+            "TaperAngle"
+        ]
     );
+    let pipe = PipeFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(pipe.distance_one().unwrap().role(), "AgainstDistance");
+    assert!(pipe.distance_two().is_none());
+    let sweep = SweepFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(sweep.distance_one().unwrap().role(), "AlongDistance");
+    assert_eq!(sweep.twist_angle().unwrap().expression(), "0");
 }
 
 /// CF-70: SplitBody and SplitFace are not in the §23.3 name-key table; the
