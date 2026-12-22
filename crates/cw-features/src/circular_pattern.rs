@@ -732,18 +732,14 @@ impl<'a> CircularPatternFeature<'a> {
         ))
     }
 
-    /// `resultFeatures -> ObjectCollection` (§9.3, M-Z §22 item 4): **null when
-    /// parametric** — the shared pattern implementation
-    /// returns null for every parametric pattern. A direct-modeling pattern returns
-    /// a new collection of every sub-feature of that pattern;
-    /// the sub-features are kernel output and
-    /// are not modelled at this layer, so a direct design also reads `None` here
-    /// (pin, `UNCERTAIN.md`).
+    /// `resultFeatures -> ObjectCollection`: null for a parametric pattern. A
+    /// direct-modeling pattern returns a collection of its sub-features, walking
+    /// the occurrences in index order and, within each, a nested pattern's
+    /// sub-features before the feature itself; no occurrence features are
+    /// modelled, so the collection is empty.
     #[must_use]
     pub fn result_features(&self) -> Option<Vec<FeatureId>> {
-        // Parametric: null (settled). Direct: the sub-feature collection is kernel
-        // output, not modelled at this layer — reads None here (pin).
-        None
+        (!self.comp.is_parametric_component()).then(Vec::new)
     }
 
     /// `patternEntityType -> PatternEntityTypes` (§9.3).
