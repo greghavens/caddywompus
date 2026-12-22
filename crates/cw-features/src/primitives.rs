@@ -311,6 +311,42 @@ impl CoilFeatureTypes {
     }
 }
 
+impl CoilFeatureTypes {
+    /// The parameter roles a coil of this type creates, in creation order: `Diameter`,
+    /// `SectionSize`, `TaperAngle` (every type but Spiral), then the two type-specific
+    /// roles.
+    #[must_use]
+    pub const fn parameter_roles(self) -> &'static [&'static str] {
+        match self {
+            Self::RevolutionsAndHeightCoilFeatureType => &[
+                "Diameter",
+                "SectionSize",
+                "TaperAngle",
+                "Revolutions",
+                "Height",
+            ],
+            Self::RevolutionsAndPitchCoilFeatureType => &[
+                "Diameter",
+                "SectionSize",
+                "TaperAngle",
+                "Revolutions",
+                "Pitch",
+            ],
+            Self::HeightAndPitchCoilFeatureType => {
+                &["Diameter", "SectionSize", "TaperAngle", "Height", "Pitch"]
+            }
+            Self::SpiralCoilFeatureType => &["Diameter", "SectionSize", "Revolutions", "Pitch"],
+        }
+    }
+}
+
+/// Creates a coil feature of `coil_type` (the interactive creation path; the API itself
+/// has no coil factory). Its parameters are allocated in the type's role order
+/// ([`CoilFeatureTypes::parameter_roles`]), each taking the next `d<n>` number.
+pub fn add_coil(comp: &mut Component, coil_type: CoilFeatureTypes) -> FeatureId {
+    comp.add_feature_with_roles(FeatureClass::Coil, coil_type.parameter_roles())
+}
+
 /// `CoilFeatureSectionTypes` (§2): values count up from 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(i32)]

@@ -737,13 +737,25 @@ fn thin_thickness_boundary_at_inradius() {
         assert!(err.message().starts_with(key), "{}", err.message());
     };
     use ThinExtrudeWallLocation::{Center, Side1, Side2};
-    refused(add(square_geometry(2.0), Side1, 2.0), "ASM_LOP_OFF_BAD_OFFSET - ");
-    refused(add(square_geometry(2.0), Side1, 3.0), "ASM_LOP_OFF_BAD_OFFSET - ");
-    refused(add(square_geometry(2.0), Center, 4.0), "ASM_LOP_OFF_BAD_OFFSET - ");
+    refused(
+        add(square_geometry(2.0), Side1, 2.0),
+        "ASM_LOP_OFF_BAD_OFFSET - ",
+    );
+    refused(
+        add(square_geometry(2.0), Side1, 3.0),
+        "ASM_LOP_OFF_BAD_OFFSET - ",
+    );
+    refused(
+        add(square_geometry(2.0), Center, 4.0),
+        "ASM_LOP_OFF_BAD_OFFSET - ",
+    );
     let (mut comp, id) = add(square_geometry(2.0), Side1, 1.9).unwrap();
     assert!((comp.compute_extrude(id).unwrap().volume - 47.88).abs() < 1e-9);
     refused(add(circle_geometry(), Side1, 1.0), "ASM_REM_NO_SOLUTION - ");
-    refused(add(circle_geometry(), Center, 2.0), "ASM_REM_NO_SOLUTION - ");
+    refused(
+        add(circle_geometry(), Center, 2.0),
+        "ASM_REM_NO_SOLUTION - ",
+    );
     assert!(add(circle_geometry(), Side1, 0.999).is_ok());
     assert!(add(circle_geometry(), Side2, 2.0).is_ok());
 }
