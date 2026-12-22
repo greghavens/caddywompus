@@ -24,7 +24,8 @@ use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, Vc
 ///   after every exit, success or failure (UNCERTAIN U-SOL-1/U-SOL-5 for the rollback and
 ///   graph effects).
 /// - `solveWithMultiCons`: `(1,0,0)` on entry, `(1,1,0)` when the solve proper starts,
-///   `(1,0,1)` only under the legacy-offset gate; no abort or graph-clear site — failures
+///   `(1,0,1)` written at two branches of the entry's own body — not only under the
+///   legacy-offset gate (UNCERTAIN U-SOL-5); no abort or graph-clear site — failures
 ///   reach the same `(0,0,0)` epilogue.
 ///
 /// This crate has no legacy-offset concept, so `(1,0,1)` is never produced by the modelled
