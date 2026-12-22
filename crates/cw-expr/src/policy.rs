@@ -14,15 +14,13 @@ use crate::error::ErrorKind;
 // ---------------------------------------------------------------------------------------------
 
 /// Whether unary minus binds tighter than `^`, so `-2^2` is `(-2)^2 = 4`. The precedence,
-/// highest first, is: unary minus; `^` (left-associative, folded left by Fusion's power level
-/// — the fold shape is recorded at registry r2 item 1);
-/// `*` `/` `%`; `+` `-`; comparisons; `and`; `or`.
+/// highest first, is: unary minus; `^` (left-associative, as in Fusion — recorded at registry
+/// r2 item 1); `*` `/` `%`; `+` `-`; comparisons; `and`; `or`.
 pub const UNARY_MINUS_ABOVE_POWER: bool = true;
 
 /// Whether a leading `+` is accepted (and dropped). There is no unary-plus node; when this is
-/// false a unary `+` is a syntax error. Fusion rejects a leading `+` (the missing dispatch
-/// case is recorded in the private registry) — so a leading `+` fails to parse; this matches
-/// that.
+/// false a unary `+` is a syntax error. Fusion rejects a leading `+` (recorded in the private
+/// registry) — so a leading `+` fails to parse; this matches that.
 pub const UNARY_PLUS_ACCEPTED: bool = false;
 
 /// Whether `,` is accepted as a function-argument separator. The comma is not a token of the
