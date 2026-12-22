@@ -3,12 +3,12 @@
 //! Every validation failure of a factory, setter or editing operation is reported as a
 //! (message, code) pair, and the operation returns its zero value — null for factories, `false`
 //! for setters, empty arrays for array returns. `SketchError` carries the failing check;
-//! [`SketchError::code`] gives the Fusion error code (which matches the reference behaviour)
+//! [`SketchError::code`] gives the API error code (which matches the reference behaviour)
 //! and [`SketchError::message`] a human-readable description written for this crate.
 
 use std::fmt;
 
-/// Fusion's generic error codes, as the sketch layer reports them through `getLastError`.
+/// The API's generic error codes, as the sketch layer reports them through `getLastError`.
 ///
 /// The sketch classes only ever report codes 1, 2 and 3 plus the class/function-specific
 /// 100/200 ranges.
@@ -35,7 +35,7 @@ pub enum SketchErrorCode {
 
 /// Failure of a sketch factory, setter or editing operation.
 ///
-/// Factories return `Err` where Fusion returns null, setters `Err` where Fusion returns false.
+/// Factories return `Err` where the original returns null, setters `Err` where the original returns false.
 /// The payload is the parameter name (for argument failures) or the crate's key for the
 /// failing check.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,7 +106,7 @@ pub enum SketchError {
 }
 
 impl SketchError {
-    /// The Fusion error code this failure maps to.
+    /// The API error code this failure maps to.
     #[must_use]
     pub fn code(&self) -> SketchErrorCode {
         match self {
