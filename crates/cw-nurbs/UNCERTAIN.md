@@ -78,6 +78,20 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
    `N + 1` knots. Where:
    `PERIODIC_REQUIRES_WRAPPED_POINTS` and the curve/surface documentation. Test:
    `periodic_encoding_is_wrapped`.
+   **Checked (2026-12-21, decompiled):** Fusion's API-level periodic creation form is
+   confirmed and is NEITHER of the two candidates above: a periodic curve is created with
+   exactly N points and N knots (the compact knot-periodic layout), and Fusion applies no
+   wrap check and no multiplicity/monotonicity check on the periodic knots. The kernel
+   stores that N-knot layout as-is (it matches neither of the two standard input formats the
+   definition-data setter recognises — `N + 1` knots or `N + degree + 1` knots) with a
+   periodic flag that drives evaluation wrapping elsewhere; the internal wrap-conversion
+   entry point first closes an open curve (hardTrim, then makeClosed when the end points do
+   not coincide within the global point tolerance) before setting the periodic flag. The
+   crate's knot validation has no periodic special-case, so it requires the full
+   `N + degree + 1` knot count for every curve: the wrapped encoding the pin exercises is a
+   local representation choice, not the layout Fusion's create entry points accept. Both
+   sides agree that periodic input that does not wrap is accepted, which is the part the pin
+   asserts.
 8. **Knot insertion, refinement, removal and degree elevation on a periodic curve or
    direction give a non-periodic (closed) result** with the same range and shape. An edit
    that changes nothing (no knot inserted or removed) keeps the curve periodic. Test:

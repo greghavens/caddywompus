@@ -114,9 +114,10 @@ pub const SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL: bool = true;
 ///
 /// The periodic encoding this crate uses is the "wrapped" one: `N + degree + 1` knots whose
 /// spacing repeats with the period, and `N` control points of which the last `degree` repeat
-/// the first `degree`. The parameter range is `[knots[degree], knots[N]]`. Whether Fusion
-/// rejects periodic input that does not wrap is not confirmed; this crate accepts it (the flag
-/// is kept and evaluation wraps the parameter).
+/// the first `degree`. The parameter range is `[knots[degree], knots[N]]`. Fusion's own API
+/// periodic form is the compact layout — N points with N knots (confirmed 2026-12-21) — and
+/// Fusion applies no wrap check, so periodic input that does not wrap is accepted here too
+/// (the flag is kept and evaluation wraps the parameter).
 pub const PERIODIC_REQUIRES_WRAPPED_POINTS: bool = false;
 
 /// Tolerance used to decide closure (`isClosed`, the Closed surface property) and degenerate

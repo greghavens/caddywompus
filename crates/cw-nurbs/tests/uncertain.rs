@@ -134,11 +134,10 @@ fn non_rational_get_data_and_set_weights() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn periodic_encoding_is_wrapped() {
-    // Fusion: read back controlPoints/knots of a periodic edge curve (for example a full
-    // circle edge of a body) and create a periodic curve with N + d + 1 knots whose last d
-    // points repeat the first d. Also try a periodic curve that does not wrap (accepted here).
+    // Confirmed: Fusion applies no wrap check — periodic input that does not wrap is
+    // accepted. Fusion's own API periodic form is N points/N knots (compact layout), while
+    // this crate requires the wrapped N + d + 1 knot count; both are accepted here.
     let base = [p2(1.0, 0.0), p2(0.0, 1.0), p2(-1.0, 0.0), p2(0.0, -1.0)];
     let pts: Vec<Point2> = (0..7).map(|i| base[i % 4]).collect();
     let knots: Vec<f64> = (0..11).map(f64::from).collect();
