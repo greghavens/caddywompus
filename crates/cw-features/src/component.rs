@@ -36,6 +36,7 @@ use crate::combine::CombineState;
 use crate::compute::Computed;
 use crate::copy_paste::{CopyPasteState, CutPasteState};
 use crate::delete_face::DeleteFaceState;
+use crate::derive::DeriveState;
 use crate::draft::DraftState;
 use crate::emboss::EmbossState;
 use crate::error::{FeatureError, call_member};
@@ -66,6 +67,28 @@ use crate::thread::ThreadState;
 /// components, so every owner-qualified handle names exactly one component. Ids start
 /// at 1 — 0 is the sentinel owner for handles built outside a component.
 static NEXT_COMPONENT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Process-wide design id allocator (A–L §18, CF-164): every component carries
+/// one design identity (the crate models a flat scope: a component stands in for
+/// the design that owns it). The derive family compares the source design against
+/// it at `createInput` (a design cannot derive from itself). Ids start at 1, like
+/// component ids — there is no null sentinel: a missing source design is the
+/// `Option<DesignId>` `None` of the derive input, not a design id.
+static NEXT_DESIGN_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A design identity (A–L §18): the scope a derive can read entities from.
+/// Opaque; unique process-wide (CF-164, the flat scope model — the real
+/// Design -> RootComponent -> Component hierarchy is not modelled).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DesignId(u64);
+
+impl DesignId {
+    /// The raw value (test and diagnostic use).
+    #[must_use]
+    pub const fn index(self) -> u64 {
+        self.0
+    }
+}
 
 /// A component, addressed by this id (§3.1: a component is the owning scope of
 /// features, extents and parameters). Every handle the component allocates carries
@@ -127,6 +150,11 @@ pub struct Component {
     /// This component's process-wide id (finding 2): every handle it allocates carries
     /// it, and its accessors reject handles from any other component.
     id: ComponentId,
+    /// This component's design identity (A-L §18, CF-164): the scope the derive
+    /// family compares its source design against at `createInput` (a design cannot
+    /// derive from itself). Unique process-wide; the flat scope model stands in for
+    /// the real Design -> RootComponent -> Component hierarchy.
+    design_id: DesignId,
     /// The feature arena, in **creation order** (U-GEN1: enumeration is by creation
     /// order even after a timeline reorder). `None` marks a deleted feature: a list slot
     /// with no live feature (code 2 in the collection pattern).
@@ -268,6 +296,10 @@ pub struct Component {
     /// `None` for features that are not cut/paste bodies or that have been
     /// deleted. Stored on parametric designs only (§6.3 state pattern).
     cut_paste_states: Vec<Option<CutPasteState>>,
+    /// The stored derive state (A-L §18), indexed by [`FeatureId`]; `None`
+    /// for features that are not derives or that have been deleted. Stored on
+    /// parametric designs only (§6.3 state pattern).
+    derive_states: Vec<Option<DeriveState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -285,6 +317,7 @@ impl Component {
         let id = ComponentId(NEXT_COMPONENT_ID.fetch_add(1, Ordering::Relaxed));
         Self {
             id,
+            design_id: DesignId(NEXT_DESIGN_ID.fetch_add(1, Ordering::Relaxed)),
             features: Vec::new(),
             extents: Vec::new(),
             params: ParameterRegistry::new(id),
@@ -323,6 +356,7 @@ impl Component {
             delete_face_states: Vec::new(),
             copy_paste_states: Vec::new(),
             cut_paste_states: Vec::new(),
+            derive_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1651,6 +1685,50 @@ impl Component {
         self.cut_paste_states[idx] = Some(state);
     }
 
+    /// This component's design identity (A-L §18, CF-164): the scope the derive
+    /// family's `createInput` rejects when it equals the source design.
+    #[must_use]
+    pub const fn design_id(&self) -> DesignId {
+        self.design_id
+    }
+
+    /// The stored derive state of a live derive feature (A-L §18), when it has
+    /// one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn derive_state(&self, id: FeatureId) -> Option<&DeriveState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.derive_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored derive state of a live derive feature. Foreign
+    /// handles resolve to nothing here (finding 2).
+    pub fn derive_state_mut(&mut self, id: FeatureId) -> Option<&mut DeriveState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.derive_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the derive state of a derive feature (the family `add` path
+    /// allocates the state; the table is parallel to the feature arena, `None`
+    /// for non-members). A foreign handle stores nothing here (finding 2).
+    pub fn set_derive_state(&mut self, id: FeatureId, state: DeriveState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.derive_states.len() <= idx {
+            self.derive_states.resize(idx + 1, None);
+        }
+        self.derive_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1997,6 +2075,10 @@ impl Component {
         }
         // The cut/paste table loses the feature with it too (A-L §19).
         if let Some(slot) = self.cut_paste_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The derive table loses the feature with it too (A-L §18).
+        if let Some(slot) = self.derive_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

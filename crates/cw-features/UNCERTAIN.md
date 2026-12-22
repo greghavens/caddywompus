@@ -1593,3 +1593,92 @@ throw-site lists take precedence.
 **Needs:** differential confirmation that the copy read succeeds while the
 feature is not rolled back and the cut read fails with code 3.
 **Pin:** `paste_source_body_gate_asymmetry`.
+
+### CF-164 — Design identity: flat scope model
+§18 `DeriveFeatures.createInput(sourceDesign: Design)` needs a design
+identity to compare the source against (a design cannot derive from
+itself). The crate has no `Design` type and no Design -> RootComponent
+-> Component hierarchy; the model gives each component one design
+identity (`Component::design_id`, process-wide allocator starting at 1)
+and compares against it (flat scope model).
+**Needs:** differential confirmation of the same-design rejection and of
+the design identity scope (a component deriving from a design that owns
+another component).
+**Pin:** `derive_design_identity_flat_scope`.
+
+### CF-165 — DeriveEntity raw representation
+§18 lists the entity kinds a derive can include or exclude (BRepBody,
+MeshBody, Sketch, ConstructionPlane, Occurrence, Component, FlatPattern,
+Canvas, "and so on") but does not settle the raw `Base[]` representation.
+The model carries the four kinds with crate id types (BRepBody,
+ConstructionPlane, Occurrence, Component) as their ids and the rest as
+raw `u64` handles, with `Other(u64)` for the open set.
+**Needs:** differential confirmation of the raw representation and of
+the full kind list.
+**Pin:** `derive_entity_raw_representation`.
+
+### CF-166 — breakLink aftermath
+§18/D-B4: `breakLink()` severs the source link; the derived content
+becomes base features that appear in the timeline. The model records the
+severed link (`DeriveState::link_broken`) and leaves the source design
+and the entity lists stored — how many base features result, where the
+nodes land and whether downstream references survive are unsettled
+(U-DV2). The dissolve request itself (`NaFusion10` `1811ec250`,
+execution `181657d00`) is compute-layer; its request failure carries
+the status text (§24.7, code 3).
+**Needs:** differential confirmation of the base-feature count, node
+placement and downstream-reference survival after `breakLink`.
+**Pin:** `derive_break_link_aftermath`.
+
+### CF-167 — documentReference and mapping calls unmodelled
+§18: `documentReference -> core::DocumentReference` persists (§1.9) and
+the two entity mapping calls (`getSourceEntity`, `getDerivedEntity`)
+build id maps at compute time (`getIdMapsFromDeriveComponentFeature`
+`180d75540`, `getReverseIdMapsFromDeriveComponentFeature`
+`180d77eb0`). The link storage lineage id/version/config row is
+compute/attachment layer per D-A1/D-B5; §24.7 lists the throw sites
+("the document reference cannot be found", null/unmatched entity in the
+mapping calls). The model stores neither at the state layer.
+**Needs:** differential confirmation of the document reference storage
+and of the mapping-call id maps.
+**Pin:** `derive_document_reference_unmodelled`.
+
+### CF-168 — Empty source list at add
+§18 states no empty-list rule for the family (§24.7 lists only the null
+input at `add`). The model accepts an empty source list at `add`.
+**Needs:** differential confirmation of a derive with an empty source
+list.
+**Pin:** `derive_add_empty_source_entities`.
+
+### CF-169 — Timeline name at creation
+§18: the `Derive` class name key is `ExternalDeriveFeatureName_Short`
+(feature.rs: the name comes from the add-in or the source design). The
+`sourceAsset` label (source name + version) and the stored name are
+unsettled as to which lands on the timeline node (trace the callers of
+`sourceAsset` `1808234c0`). The model names the feature from the class
+default (§23.3 house pattern): "Derive1".
+**Needs:** differential confirmation of the timeline name at creation.
+**Pin:** `derive_timeline_name`.
+
+### CF-170 — Null excludedEntities follows the general rule
+§24.7's input row lists only the null `sourceEntities` as a throw site;
+the null `excludedEntities` follows the general null-object rule (the
+model rejects it with code 3).
+**Needs:** differential confirmation of the null `excludedEntities`
+rejection.
+**Pin:** `derive_input_null_excluded_entities`.
+
+### CF-171 — Load-failure getter throws are compute-layer
+§24.7 lists "the source document cannot be loaded" as a feature-getter
+throw site (`sourceDesign`, `sourceEntities`, `excludedEntities`). The
+load condition is compute-layer; the state layer returns the stored
+value unconditionally (ungated readers, §1.6).
+**Needs:** differential confirmation of the load-failure throw sites.
+**Pin:** `derive_load_failure_getters`.
+
+### CF-172 — setSourceEntities bool semantics
+§18: `setSourceEntities(entities, excludedEntities) -> bool` replaces
+both lists together. The model returns true whenever the roll-back gate
+passes; what makes the original return false is unsettled.
+**Needs:** differential confirmation of the false-return condition.
+**Pin:** `derive_set_source_entities_bool`.

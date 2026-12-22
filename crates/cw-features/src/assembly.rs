@@ -42,6 +42,14 @@ impl OccurrenceId {
     pub const fn component(self) -> crate::component::ComponentId {
         self.0
     }
+
+    /// Builds an occurrence id from its component and raw allocation index
+    /// (the same raw-constructor shape as the cw_topology id types).
+    #[inline]
+    #[must_use]
+    pub const fn new(component: crate::component::ComponentId, index: u64) -> Self {
+        Self(component, index)
+    }
 }
 
 /// The handle of an assembly-context proxy (finding 9): the native feature the proxy

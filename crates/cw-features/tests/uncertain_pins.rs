@@ -4574,3 +4574,215 @@ fn paste_source_body_gate_asymmetry() {
         &[BodyId::new(1)][..]
     );
 }
+
+/// CF-164: §18 `createInput` needs a design identity to compare the source
+/// against (a design cannot derive from itself). The crate has no `Design`
+/// type; the model gives each component one design identity
+/// (`Component::design_id`, process-wide allocator starting at 1) and
+/// compares against it (flat scope model).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn derive_design_identity_flat_scope() {
+    use cw_features::{Component, DeriveFeatures};
+
+    let comp = Component::new();
+    // A foreign design is accepted.
+    let other = Component::new();
+    assert!(DeriveFeatures::create_input(&comp, other.design_id()).is_ok());
+    // The same design is rejected with code 3.
+    let err = DeriveFeatures::create_input(&comp, comp.design_id()).unwrap_err();
+    assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
+}
+
+/// CF-165: §18 lists the entity kinds a derive can include or exclude but
+/// does not settle the raw `Base[]` representation. The model carries the
+/// four kinds with crate id types (BRepBody, ConstructionPlane, Occurrence,
+/// Component) as their ids and the rest as raw `u64` handles, with
+/// `Other(u64)` for the open set.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn derive_entity_raw_representation() {
+    use cw_features::{DeriveEntity, DeriveFeatures};
+    use cw_topology::BodyId;
+
+    let comp = Component::new();
+    let other = Component::new();
+    let mut input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
+    let entities = vec![
+        DeriveEntity::BRepBody(BodyId::new(0)),
+        DeriveEntity::MeshBody(7),
+        DeriveEntity::Sketch(8),
+        DeriveEntity::ConstructionPlane(cw_features::PlaneId::new(1)),
+        DeriveEntity::Occurrence(cw_features::OccurrenceId::new(
+            cw_features::ComponentId::NULL,
+            2,
+        )),
+        DeriveEntity::Component(cw_features::ComponentId::NULL),
+        DeriveEntity::FlatPattern(9),
+        DeriveEntity::Canvas(10),
+        DeriveEntity::Other(11),
+    ];
+    input.set_source_entities(Some(entities.clone())).unwrap();
+    assert_eq!(input.source_entities(), &entities[..]);
+}
+
+/// CF-166: §18/D-B4: `breakLink()` severs the source link; the derived
+/// content becomes base features that appear in the timeline. The model
+/// records the severed link and leaves the source design and the entity
+/// lists stored — the aftermath is unsettled (U-DV2).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn derive_break_link_aftermath() {
+    use cw_features::{Component, DeriveEntity, DeriveFeature, DeriveFeatures, add_derive};
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let other = Component::new();
+    let mut input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
+    input
+        .set_source_entities(Some(vec![DeriveEntity::BRepBody(BodyId::new(0))]))
+        .unwrap();
+    let id = add_derive(&mut comp, Some(&input)).unwrap();
+    comp.roll_to(id).unwrap();
+
+    assert!(DeriveFeature::break_link(&mut comp, id).unwrap());
+    let state = comp.derive_state(id).unwrap();
+    assert!(state.link_broken());
+    // The source design and the entity lists stay stored (CF-166).
+    assert!(state.source_design().is_some());
+    assert_eq!(state.source_entities().len(), 1);
+}
+
+/// CF-167: §18: `documentReference -> core::DocumentReference` persists
+/// (§1.9) and the two entity mapping calls build id maps at compute time.
+/// The model stores neither at the state layer.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn derive_document_reference_unmodelled() {
+    use cw_features::{Component, DeriveEntity, DeriveFeatures, add_derive};
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let other = Component::new();
+    let mut input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
+    input
+        .set_source_entities(Some(vec![DeriveEntity::BRepBody(BodyId::new(0))]))
+        .unwrap();
+    let id = add_derive(&mut comp, Some(&input)).unwrap();
+    comp.roll_to(id).unwrap();
+
+    // The state layer stores no document reference and no mapping calls.
+    let state = comp.derive_state(id).unwrap();
+    assert!(state.source_design().is_some());
+    assert_eq!(state.source_entities().len(), 1);
+    // The mapping calls are compute-layer (getIdMapsFromDeriveComponentFeature
+    // 180d75540, getReverseIdMapsFromDeriveComponentFeature 180d77eb0).
+}
+
+/// CF-168: §18 states no empty-list rule for the family (§24.7 lists only
+/// the null input at `add`). The model accepts an empty source list at
+/// `add`.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn derive_add_empty_source_entities() {
+    use cw_features::{Component, DeriveFeatures, add_derive};
+
+    let mut comp = Component::new();
+    let other = Component::new();
+    let input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
+    let id = add_derive(&mut comp, Some(&input)).unwrap();
+    comp.roll_to(id).unwrap();
+    let feature = DeriveFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.source_entities().unwrap(), &[][..]);
+}
+
+/// CF-169: §18: the `Derive` class name key is `ExternalDeriveFeatureName_Short`
+/// (the name comes from the add-in or the source design). The `sourceAsset`
+/// label and the stored name are unsettled as to which lands on the timeline
+/// node. The model names the feature from the class default (§23.3 house
+/// pattern): "Derive1".
+#[test]
+#[ignore = "needs differential confirmation"]
+fn derive_timeline_name() {
+    use cw_features::{Component, DeriveFeatures, add_derive};
+
+    let mut comp = Component::new();
+    let other = Component::new();
+    let input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
+    let id = add_derive(&mut comp, Some(&input)).unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "Derive1");
+}
+
+/// CF-170: §24.7's input row lists only the null `sourceEntities` as a throw
+/// site; the null `excludedEntities` follows the general null-object rule
+/// (the model rejects it with code 3).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn derive_input_null_excluded_entities() {
+    use cw_features::{Component, DeriveFeatures};
+
+    let comp = Component::new();
+    let other = Component::new();
+    let mut input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
+    let err = input.set_excluded_entities(None).unwrap_err();
+    assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
+}
+
+/// CF-171: §24.7 lists "the source document cannot be loaded" as a
+/// feature-getter throw site. The load condition is compute-layer; the state
+/// layer returns the stored value unconditionally (ungated readers, §1.6).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn derive_load_failure_getters() {
+    use cw_features::{Component, DeriveEntity, DeriveFeatures, add_derive};
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let other = Component::new();
+    let mut input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
+    input
+        .set_source_entities(Some(vec![DeriveEntity::BRepBody(BodyId::new(0))]))
+        .unwrap();
+    let id = add_derive(&mut comp, Some(&input)).unwrap();
+    comp.roll_to(id).unwrap();
+
+    // The state layer returns the stored value unconditionally; the
+    // load-failure throw sites are compute-layer.
+    let feature = DeriveFeatures::new(&comp).item(0).unwrap();
+    assert!(feature.source_design().is_some());
+    assert_eq!(feature.source_entities().unwrap().len(), 1);
+}
+
+/// CF-172: §18: `setSourceEntities(entities, excludedEntities) -> bool`
+/// replaces both lists together. The model returns true whenever the
+/// roll-back gate passes; what makes the original return false is
+/// unsettled.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn derive_set_source_entities_bool() {
+    use cw_features::{Component, DeriveEntity, DeriveFeature, DeriveFeatures, add_derive};
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let other = Component::new();
+    let mut input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
+    input
+        .set_source_entities(Some(vec![DeriveEntity::BRepBody(BodyId::new(0))]))
+        .unwrap();
+    let id = add_derive(&mut comp, Some(&input)).unwrap();
+    comp.roll_to(id).unwrap();
+
+    // The model returns true whenever the gate passes.
+    assert!(
+        DeriveFeature::set_source_entities(
+            &mut comp,
+            id,
+            vec![DeriveEntity::BRepBody(BodyId::new(1))],
+            vec![DeriveEntity::BRepBody(BodyId::new(2))],
+        )
+        .unwrap()
+    );
+    let state = comp.derive_state(id).unwrap();
+    assert_eq!(state.source_entities().len(), 1);
+    assert_eq!(state.excluded_entities().len(), 1);
+}

@@ -177,6 +177,15 @@ impl PlaneId {
     pub const fn index(self) -> u32 {
         self.0
     }
+
+    /// Builds a plane id from its raw allocation index (the geometry layer
+    /// owns the ids; the foundation carries the reference — the same
+    /// raw-constructor shape as the cw_topology id types).
+    #[inline]
+    #[must_use]
+    pub const fn new(index: u32) -> Self {
+        Self(index)
+    }
 }
 
 /// What a `Base`-typed member reads back as (§1.7): a [`ValueInput`] standalone, the
