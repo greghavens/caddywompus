@@ -112,12 +112,25 @@ impl<'a> Member<'a> {
     }
 }
 
+/// The time and Unix modes [`F3dDocument::save`] writes on every entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveStamp {
+    /// What Fusion writes: the current UTC time, read as each entry is written (to two
+    /// seconds), and the modes `0100664` for files and `040775` for folders.
+    #[default]
+    Now,
+    /// Fusion's modes with this save time on every entry.
+    At(DosDateTime),
+    /// The opened archive's time and modes, so that saving an unedited document reproduces it
+    /// byte for byte (Fusion's modes and the 1980 epoch for a new document).
+    Kept,
+}
+
 /// How [`F3dDocument::save`] writes the archive.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SaveOptions {
-    /// The save time written on every entry; `None` keeps the opened archive's time (the
-    /// 1980 epoch for a new document).
-    pub modified: Option<DosDateTime>,
+    /// The time and modes written on every entry.
+    pub stamp: SaveStamp,
     /// Re-encode every typed part from its parsed form and recompress every member, instead of
     /// copying unchanged members' compressed bytes.
     pub reencode: bool,
@@ -962,10 +975,14 @@ impl<'a> F3dDocument<'a> {
     }
 
     fn write_members<W: Write>(&self, out: W, options: &SaveOptions) -> Result<W> {
-        let mut opts = self.options;
-        if let Some(t) = options.modified {
-            opts.clock = Clock::Fixed(t);
-        }
+        let opts = match options.stamp {
+            SaveStamp::Kept => self.options,
+            SaveStamp::At(t) => WriterOptions {
+                clock: Clock::Fixed(t),
+                ..WriterOptions::default()
+            },
+            SaveStamp::Now => WriterOptions::default(),
+        };
         // Image parts no record refers to are not written (see `SubAsset::unreferenced_images`).
         let dropped: HashSet<&str> = self
             .sub_assets()
