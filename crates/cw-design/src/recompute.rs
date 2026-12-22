@@ -355,6 +355,10 @@ pub struct ComputeOutput {
     /// of the component the entry belongs to (cm). A body without a box has no known
     /// size.
     pub extents: Vec<BodyExtent>,
+    /// The solid of each body it produces, in the order of the bodies, in the space of the
+    /// component the entry belongs to. A missing or empty solid is unknown: mass
+    /// properties and interference skip the body.
+    pub solids: Vec<crate::properties::solid::BodySolid>,
 }
 
 /// An axis-aligned box around a body (cm).
@@ -424,6 +428,11 @@ impl FeatureComputer for DefaultComputer {
                         min: [0.0; 3],
                         max: [x.abs(), y.abs(), z.abs()],
                     });
+                    // A box is exactly its extent.
+                    out.solids.push(crate::properties::solid::BodySolid::cuboid(
+                        [0.0; 3],
+                        [x.abs(), y.abs(), z.abs()],
+                    ));
                 }
             }
             EntryKind::Feature(FeatureClass::Cylinder) => {
@@ -520,12 +529,14 @@ fn compute_edited(
         if !lost.is_empty() {
             output.bodies = 0;
             output.extents.clear();
+            output.solids.clear();
         }
         computer.post_compute(key, &output);
         let r = state.results.entry(index).or_default();
         r.statuses = output.statuses;
         r.bodies = output.bodies;
         r.extents = output.extents;
+        r.solids = output.solids;
         r.values = parameters;
         r.computations += 1;
         state.edited.remove(&Node::Entry(index));
