@@ -2680,3 +2680,135 @@ fn extend_edge_rules_unmodelled() {
         Some(&cw_features::extent::ValueInput::Real(-0.3))
     );
 }
+
+/// CF-97: the mirror stitch-tolerance parameter is allocated with the
+/// provisional role `mirrorStitchTolerance`, whether or not `isCombine` is true.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn mirror_stitch_tolerance_role() {
+    use cw_features::mirror::{MirrorEntity, MirrorFeatures, MirrorPlane};
+    use cw_features::Component;
+    use cw_topology::{BodyId, FaceId};
+
+    let mut comp = Component::new();
+    let input = MirrorFeatures::create_input(
+        vec![MirrorEntity::BRepFace(FaceId::new(0))],
+        MirrorPlane::BRepFace(FaceId::new(7)),
+    );
+    let id = cw_features::add_mirror(&mut comp, &input).unwrap();
+    let feature = MirrorFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.id(), id);
+    // The parameter exists even though isCombine is false (the default).
+    assert!(!input.is_combine());
+    assert!(
+        feature
+            .stitch_tolerance()
+            .is_some_and(|p| p.role() == "mirrorStitchTolerance")
+    );
+    // And a combine mirror carries the same role (no second allocation).
+    let mut comp2 = Component::new();
+    let mut input2 = MirrorFeatures::create_input(
+        vec![MirrorEntity::BRepBody(BodyId::new(0))],
+        MirrorPlane::BRepFace(FaceId::new(7)),
+    );
+    input2.set_is_combine(true);
+    let _ = cw_features::add_mirror(&mut comp2, &input2).unwrap();
+    let feature2 = MirrorFeatures::new(&comp2).item(0).unwrap();
+    assert_eq!(feature2.feature().unwrap().parameters().len(), 1);
+}
+
+/// CF-98: the mirror default-name key `FeatureMirror` is provisional (§23.3 has
+/// no Mirror key; the Revolve/Split precedent applies) and the display string
+/// `Mirror` is the model's guess at the localized value.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn mirror_default_name_key() {
+    use cw_features::FeatureClass;
+
+    assert_eq!(FeatureClass::Mirror.default_name_key(), "FeatureMirror");
+    assert_eq!(
+        FeatureClass::Mirror.class_type(),
+        "adsk::fusion::MirrorFeature"
+    );
+    assert_eq!(FeatureClass::Mirror.default_name(), "Mirror");
+    assert!(FeatureClass::Mirror.is_proxyable());
+}
+
+/// CF-99: the model accepts any BRepFace as `mirrorPlane` — planarity is a
+/// kernel property this layer cannot read.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn mirror_plane_planarity_unmodelled() {
+    use cw_features::mirror::{MirrorEntity, MirrorFeatures, MirrorPlane};
+    use cw_topology::FaceId;
+
+    // A face reference passes createInput unconditionally.
+    let input = MirrorFeatures::create_input(
+        vec![MirrorEntity::BRepFace(FaceId::new(0))],
+        MirrorPlane::BRepFace(FaceId::new(7)),
+    );
+    assert_eq!(input.mirror_plane(), &MirrorPlane::BRepFace(FaceId::new(7)));
+}
+
+/// CF-100: `resultFeatures` reads null for a parametric mirror (resolved round
+/// 3: the shared `PatternFeatureImp::resultFeatures_raw` returns null for every
+/// parametric pattern). For a direct-modeling mirror the header says a new
+/// collection of every sub-feature is returned; the sub-features are kernel
+/// output and are not modelled, so the model also reads null here.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn mirror_result_features_direct() {
+    use cw_features::mirror::{MirrorEntity, MirrorFeatures, MirrorPlane};
+    use cw_features::Component;
+    use cw_topology::FaceId;
+
+    // Parametric: null.
+    let mut comp = Component::new();
+    let input = MirrorFeatures::create_input(
+        vec![MirrorEntity::BRepFace(FaceId::new(0))],
+        MirrorPlane::BRepFace(FaceId::new(7)),
+    );
+    cw_features::add_mirror(&mut comp, &input).unwrap();
+    assert!(
+        MirrorFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .result_features()
+            .is_none()
+    );
+
+    // Direct: the modeled readback is also null (sub-features unmodelled).
+    let mut direct = Component::new_direct();
+    cw_features::add_mirror(&mut direct, &input).unwrap();
+    assert!(
+        MirrorFeatures::new(&direct)
+            .item(0)
+            .unwrap()
+            .result_features()
+            .is_none()
+    );
+}
+
+/// CF-101: an empty entity collection is treated as a rejected argument (code
+/// 3) — the settled ground truth covers null and mixed-kind lists only.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn mirror_empty_entity_collection() {
+    use cw_features::mirror::{MirrorFeatures, MirrorPlane};
+    use cw_features::{Component, FeatureError};
+    use cw_topology::FaceId;
+
+    // create_input_raw rejects the empty list with code 3.
+    let err = MirrorFeatures::create_input_raw(
+        Some(vec![]),
+        Some(MirrorPlane::BRepFace(FaceId::new(7))),
+    )
+    .unwrap_err();
+    assert!(matches!(err, FeatureError::InvalidArgument(_)));
+    // add with an empty entity list fails with code 3 too.
+    let mut comp = Component::new();
+    let input = MirrorFeatures::create_input(vec![], MirrorPlane::BRepFace(FaceId::new(7)));
+    let err = cw_features::add_mirror(&mut comp, &input).unwrap_err();
+    assert!(matches!(err, FeatureError::InvalidArgument(_)));
+    assert_eq!(MirrorFeatures::new(&comp).count(), 0);
+}

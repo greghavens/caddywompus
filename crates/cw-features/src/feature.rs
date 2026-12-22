@@ -69,6 +69,7 @@ pub enum FeatureClass {
     Pipe,
     SplitBody,
     SplitFace,
+    Mirror,
 }
 
 impl FeatureClass {
@@ -104,11 +105,12 @@ impl FeatureClass {
             Self::Pipe => 24,
             Self::SplitBody => 25,
             Self::SplitFace => 26,
+            Self::Mirror => 27,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 27;
+    pub const COUNT: usize = 28;
 
     /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -142,6 +144,7 @@ impl FeatureClass {
             Self::Pipe => "adsk::fusion::PipeFeature",
             Self::SplitBody => "adsk::fusion::SplitBodyFeature",
             Self::SplitFace => "adsk::fusion::SplitFaceFeature",
+            Self::Mirror => "adsk::fusion::MirrorFeature",
         }
     }
 
@@ -204,6 +207,9 @@ impl FeatureClass {
             // `UNCERTAIN.md`).
             Self::SplitBody => "FeatureSplitBody",
             Self::SplitFace => "FeatureSplitFace",
+            // Mirror's key is not in the §23.3 table (capture item, `UNCERTAIN.md`);
+            // the key below follows the Revolve precedent (provisional).
+            Self::Mirror => "FeatureMirror",
         }
     }
 
@@ -243,6 +249,9 @@ impl FeatureClass {
             // keys above; `UNCERTAIN.md`).
             Self::SplitBody => "Split Body",
             Self::SplitFace => "Split Face",
+            // Provisional display string for Mirror (same reason as the key above;
+            // `UNCERTAIN.md`).
+            Self::Mirror => "Mirror",
         }
     }
 

@@ -995,3 +995,48 @@ when) is unsettled.
 **Needs:** differential confirmation of `createInput` with closed-body edges or
 a negative distance on a Natural type.
 **Pin:** `extend_edge_rules_unmodelled`.
+
+### CF-97 — mirror stitch-tolerance role provisional
+§24.6 does not confirm a role string for any of the four transform families, but
+§4.1 storage settles that every API-created mirror gets a stitch-tolerance model
+parameter (`DcMirrorPatternData::setStitchTolerance` creates a length-typed
+`DcDoubleParameter` named internally `mirrorStitchTolerance`), whether or not
+`isCombine` is true. The model allocates the parameter with the provisional role
+`mirrorStitchTolerance` (the internal name is the best evidence §4.1 gives).
+**Needs:** oracle dump of the mirror feature's parameters (role string).
+**Pin:** `mirror_stitch_tolerance_role`.
+
+### CF-98 — mirror default-name key provisional
+§23.3's default-name table has no key for Mirror. The model reads
+`FeatureMirror` (the Revolve/Split precedent for families the table misses) and
+the provisional display string `Mirror`.
+**Needs:** oracle readback of the default timeline name of a mirror created by
+`add`.
+**Pin:** `mirror_default_name_key`.
+
+### CF-99 — mirror plane planarity unmodelled
+§4.1 accepts a planar BRepFace as `mirrorPlane`; planarity is a kernel property
+this layer cannot read, so the model accepts any face reference. How the real
+path rejects a non-planar face (or whether at `createInput` or `add`) is
+unsettled.
+**Needs:** differential confirmation of `createInput`/`add` with a non-planar
+BRepFace as `mirrorPlane`.
+**Pin:** `mirror_plane_planarity_unmodelled`.
+
+### CF-100 — mirror resultFeatures on direct designs
+§4.1 (resolved round 3) settles `resultFeatures` as **null when parametric** —
+the shared implementation `PatternFeatureImp::resultFeatures_raw` returns null
+for every parametric pattern, and the Mirror header wording is wrong. For direct
+modeling the header says a new collection of every sub-feature
+(`Na::PatternFeature::allSubFeatures`) is returned; the sub-features are kernel
+output and are not modelled at this layer, so the model returns null for direct
+designs too.
+**Needs:** oracle readback of `resultFeatures` on a direct-modeling mirror.
+**Pin:** `mirror_result_features_direct`.
+
+### CF-101 — mirror empty entity collection
+§4.1's input-entity rules cover null and mixed-kind lists; an **empty** entity
+collection is not covered. The model treats it as a rejected argument (code 3,
+the §9.1 circular-pattern precedent).
+**Needs:** differential confirmation of `createInput` with an empty entity list.
+**Pin:** `mirror_empty_entity_collection`.

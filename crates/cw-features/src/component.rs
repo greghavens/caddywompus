@@ -44,6 +44,7 @@ use crate::feature::{ExtentBindings, ExtentRole, Feature, FeatureClass, FeatureI
 use crate::fillet::FilletState;
 use crate::hole::HoleState;
 use crate::loft::LoftState;
+use crate::mirror::MirrorState;
 use crate::parameter::{ParamId, ParameterRegistry};
 use crate::pipe::PipeState;
 use crate::rollback::RollBackState;
@@ -207,6 +208,10 @@ pub struct Component {
     /// features that are not extends or that have been deleted. Stored on
     /// parametric designs only (§6.3 state pattern).
     extend_states: Vec<Option<ExtendState>>,
+    /// The stored mirror state (M-Z §4.1), indexed by [`FeatureId`]; `None`
+    /// for features that are not mirrors or that have been deleted. Stored on
+    /// parametric designs only (§6.3 state pattern).
+    mirror_states: Vec<Option<MirrorState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -250,6 +255,7 @@ impl Component {
             draft_states: Vec::new(),
             emboss_states: Vec::new(),
             extend_states: Vec::new(),
+            mirror_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1117,6 +1123,43 @@ impl Component {
         self.extend_states[idx] = Some(state);
     }
 
+    /// The stored mirror state of a live mirror feature (M-Z §4.1), when it has
+    /// one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn mirror_state(&self, id: FeatureId) -> Option<&MirrorState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.mirror_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored mirror state of a live mirror feature. Foreign
+    /// handles resolve to nothing here (finding 2).
+    pub fn mirror_state_mut(&mut self, id: FeatureId) -> Option<&mut MirrorState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.mirror_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the mirror state of a mirror feature (the mirror `add` path
+    /// allocates the state; the table is parallel to the feature arena, `None`
+    /// for non-mirrors). A foreign handle stores nothing here (finding 2).
+    pub fn set_mirror_state(&mut self, id: FeatureId, state: MirrorState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.mirror_states.len() <= idx {
+            self.mirror_states.resize(idx + 1, None);
+        }
+        self.mirror_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1414,6 +1457,10 @@ impl Component {
         }
         // The extend table loses the feature with it too (A-L §13).
         if let Some(slot) = self.extend_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The mirror table loses the feature with it too (M-Z §4.1).
+        if let Some(slot) = self.mirror_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

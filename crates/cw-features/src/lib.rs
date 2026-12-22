@@ -61,6 +61,7 @@ pub mod hole;
 pub mod hole_add;
 pub mod hole_tables;
 pub mod loft;
+pub mod mirror;
 pub mod parameter;
 pub mod pattern_elements;
 pub mod pipe;
@@ -137,6 +138,10 @@ pub use loft::{
     LoftFeatureInput, LoftFeatures, LoftRailEdgeConditions, LoftRailEntity, LoftRailState,
     LoftSection, LoftSectionEntity, LoftSectionInput, LoftSectionState, LoftSections,
     LoftSectionsInput, LoftState, Path, PathEntity, SketchCurveId, SketchPointId, add_loft,
+};
+pub use mirror::{
+    DEFAULT_STITCH_TOLERANCE, MirrorEntity, MirrorFeature, MirrorFeatureInput, MirrorFeatures,
+    MirrorPlane, MirrorState, add_mirror,
 };
 pub use parameter::{ModelParameter, ParamId, ParameterRegistry, role_units};
 pub use pattern_elements::{PatternElement, PatternElements};
