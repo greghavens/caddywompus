@@ -44,6 +44,10 @@ use crate::enums::{
     BendReliefShapes, ThreeBendReliefShapes, TwoBendCornerOverridePlacements, TwoBendReliefShapes,
 };
 use crate::error::SheetMetalError;
+use crate::parameters::{
+    Display, Quantity, SheetMetalParameter, Slot, parameter_number,
+};
+use crate::timeline::Timeline;
 use crate::value::api;
 
 /// The refusals of the `*Value` setters on a created feature's override (code 3).
@@ -72,8 +76,10 @@ const THREE_BEND_RADIUS_NEEDED_MSG: &str =
 type HostWrite<T> = dyn Fn(&mut dyn FnMut(&mut T)) -> Result<(), SheetMetalError>;
 
 /// The link between a feature-side override and the feature it belongs to: `read` gives
-/// the feature's current override, `write` applies a change to it as a feature edit.
+/// the feature's current override, `write` applies a change to it as a feature edit, and
+/// `timeline` is the design that holds the feature's parameters.
 pub(crate) struct OverrideHost<T> {
+    timeline: Timeline,
     read: Rc<dyn Fn() -> T>,
     write: Rc<HostWrite<T>>,
 }
@@ -81,6 +87,7 @@ pub(crate) struct OverrideHost<T> {
 impl<T> Clone for OverrideHost<T> {
     fn clone(&self) -> Self {
         Self {
+            timeline: self.timeline.clone(),
             read: Rc::clone(&self.read),
             write: Rc::clone(&self.write),
         }
@@ -95,14 +102,44 @@ impl<T> fmt::Debug for OverrideHost<T> {
 
 impl<T> OverrideHost<T> {
     pub(crate) fn new(
+        timeline: Timeline,
         read: impl Fn() -> T + 'static,
         write: impl Fn(&mut dyn FnMut(&mut T)) -> Result<(), SheetMetalError> + 'static,
     ) -> Self {
         Self {
+            timeline,
             read: Rc::new(read),
             write: Rc::new(write),
         }
     }
+
+    /// The feature parameter a value of the feature's override names.
+    fn parameter(&self, value: Option<ValueInput>) -> Option<SheetMetalParameter> {
+        let Some(ValueInput::Expression(name)) = value else {
+            return None;
+        };
+        let number = parameter_number(&name)?;
+        Some(SheetMetalParameter::new(self.timeline.clone(), number))
+    }
+}
+
+/// The slot of one override length that a parameter holds.
+fn length_slot<'a>(
+    role: &'static str,
+    rank: &mut u32,
+    value: &'a mut Option<ValueInput>,
+) -> Option<Slot<'a>> {
+    let value = value.as_mut()?;
+    let slot = Slot {
+        role,
+        ordinal: 0,
+        quantity: Quantity::Length,
+        display: Display::Millimetres,
+        rank: Some(*rank),
+        value,
+    };
+    *rank += 1;
+    Some(slot)
 }
 
 /// The owner's check that an override may be turned on (§5.6).
@@ -318,14 +355,32 @@ impl BendRadiusOverride {
         })
     }
 
-    /// `bendRadius` (§5.2): the feature's radius while the override is on; null on an input.
+    /// `bendRadius` (§5.2): the feature's radius parameter while the override is on; null
+    /// on an input.
     #[must_use]
-    pub fn bend_radius(&self) -> Option<ValueInput> {
-        if self.temporary {
-            return None;
-        }
+    pub fn bend_radius(&self) -> Option<SheetMetalParameter> {
+        let host = self.host.as_ref()?;
         let state = self.current();
-        if state.overridden { state.radius } else { None }
+        host.parameter(state.overridden.then_some(state.radius).flatten())
+    }
+
+    /// The radius the compute uses: an input's stored radius, or a feature's while the
+    /// override is on.
+    pub(crate) fn stored_radius(&self) -> Option<ValueInput> {
+        let state = self.current();
+        (self.temporary || state.overridden)
+            .then_some(state.radius)
+            .flatten()
+    }
+
+    /// The values of an active override that parameters hold, in creation order.
+    pub(crate) fn slots(&mut self, rank: &mut u32) -> Vec<Slot<'_>> {
+        if !self.overridden {
+            return Vec::new();
+        }
+        length_slot("BendRadius", rank, &mut self.radius)
+            .into_iter()
+            .collect()
     }
 }
 
@@ -439,20 +494,64 @@ impl BendReliefOverride {
         })
     }
 
-    fn feature_value(&self, pick: impl Fn(&Self) -> Option<ValueInput>) -> Option<ValueInput> {
-        if self.temporary {
-            return None;
-        }
+    fn feature_value(
+        &self,
+        pick: impl Fn(&Self) -> Option<ValueInput>,
+    ) -> Option<SheetMetalParameter> {
+        let host = self.host.as_ref()?;
         let state = self.current();
         let uses = matches!(
             state.shape,
             BendReliefShapes::Straight | BendReliefShapes::Round
         );
-        if state.overridden && uses {
-            pick(&state)
-        } else {
-            None
+        host.parameter((state.overridden && uses).then(|| pick(&state)).flatten())
+    }
+
+    /// A value the compute uses: an input's stored value, or a feature's while the override
+    /// is on and its shape uses the value.
+    fn stored(&self, pick: impl Fn(&Self) -> Option<ValueInput>) -> Option<ValueInput> {
+        let state = self.current();
+        let uses = matches!(
+            state.shape,
+            BendReliefShapes::Straight | BendReliefShapes::Round
+        );
+        (self.temporary || (state.overridden && uses))
+            .then(|| pick(&state))
+            .flatten()
+    }
+
+    /// The width the compute uses.
+    pub(crate) fn stored_width(&self) -> Option<ValueInput> {
+        self.stored(|s| s.width.clone())
+    }
+
+    /// The depth the compute uses.
+    pub(crate) fn stored_depth(&self) -> Option<ValueInput> {
+        self.stored(|s| s.depth.clone())
+    }
+
+    /// The remnant the compute uses.
+    pub(crate) fn stored_remnant(&self) -> Option<ValueInput> {
+        self.stored(|s| s.remnant.clone())
+    }
+
+    /// The values of an active override that parameters hold, in creation order: width and
+    /// depth unless the shape is Tear, then the remnant.
+    pub(crate) fn slots(&mut self, rank: &mut u32) -> Vec<Slot<'_>> {
+        if !self.overridden {
+            return Vec::new();
         }
+        let tear = self.shape == BendReliefShapes::Tear;
+        let (width, depth) = if tear {
+            (None, None)
+        } else {
+            (
+                length_slot("BendWidth", rank, &mut self.width),
+                length_slot("BendDepth", rank, &mut self.depth),
+            )
+        };
+        let remnant = length_slot("BendRemnant", rank, &mut self.remnant);
+        [width, depth, remnant].into_iter().flatten().collect()
     }
 
     fn input_value(&self, value: &Option<ValueInput>) -> Option<ValueInput> {
@@ -490,7 +589,7 @@ impl BendReliefOverride {
 
     /// `width` (feature side, §5.3).
     #[must_use]
-    pub fn width(&self) -> Option<ValueInput> {
+    pub fn width(&self) -> Option<SheetMetalParameter> {
         self.feature_value(|s| s.width.clone())
     }
 
@@ -510,7 +609,7 @@ impl BendReliefOverride {
 
     /// `depth` (feature side, §5.3).
     #[must_use]
-    pub fn depth(&self) -> Option<ValueInput> {
+    pub fn depth(&self) -> Option<SheetMetalParameter> {
         self.feature_value(|s| s.depth.clone())
     }
 
@@ -533,7 +632,7 @@ impl BendReliefOverride {
 
     /// `remnant` (feature side, §5.3).
     #[must_use]
-    pub fn remnant(&self) -> Option<ValueInput> {
+    pub fn remnant(&self) -> Option<SheetMetalParameter> {
         self.feature_value(|s| s.remnant.clone())
     }
 }
@@ -694,20 +793,45 @@ impl TwoBendCornerOverride {
 
     /// `size` (feature side, §5.4): while on and Round or Square.
     #[must_use]
-    pub fn size(&self) -> Option<ValueInput> {
-        if self.temporary {
-            return None;
-        }
+    pub fn size(&self) -> Option<SheetMetalParameter> {
+        let host = self.host.as_ref()?;
         let state = self.current();
         let uses = matches!(
             state.shape,
             TwoBendReliefShapes::Round | TwoBendReliefShapes::Square
         );
         if state.overridden && uses {
-            state.size
+            host.parameter(state.size)
         } else {
             None
         }
+    }
+
+    /// The size the compute uses: an input's stored size, or a feature's while the override
+    /// is on and Round or Square.
+    pub(crate) fn stored_size(&self) -> Option<ValueInput> {
+        let state = self.current();
+        let uses = matches!(
+            state.shape,
+            TwoBendReliefShapes::Round | TwoBendReliefShapes::Square
+        );
+        (self.temporary || (state.overridden && uses))
+            .then_some(state.size)
+            .flatten()
+    }
+
+    /// The size of an active round or square override, which a parameter holds.
+    pub(crate) fn slots(&mut self, rank: &mut u32) -> Vec<Slot<'_>> {
+        let uses = matches!(
+            self.shape,
+            TwoBendReliefShapes::Round | TwoBendReliefShapes::Square
+        );
+        if !self.overridden || !uses {
+            return Vec::new();
+        }
+        length_slot("TwoBendReliefSize", rank, &mut self.size)
+            .into_iter()
+            .collect()
     }
 }
 
@@ -834,22 +958,41 @@ impl ThreeBendCornerOverride {
 
     /// `radius` (feature side, §5.5): while on and RoundWithRadius.
     #[must_use]
-    pub fn radius(&self) -> Option<ValueInput> {
-        if self.temporary {
-            return None;
-        }
+    pub fn radius(&self) -> Option<SheetMetalParameter> {
+        let host = self.host.as_ref()?;
         let state = self.current();
         if state.overridden && state.shape == ThreeBendReliefShapes::RoundWithRadius {
-            state.radius
+            host.parameter(state.radius)
         } else {
             None
         }
+    }
+
+    /// The radius the compute uses: an input's stored radius, or a feature's while the
+    /// override is on and RoundWithRadius.
+    pub(crate) fn stored_radius(&self) -> Option<ValueInput> {
+        let state = self.current();
+        let uses = state.shape == ThreeBendReliefShapes::RoundWithRadius;
+        (self.temporary || (state.overridden && uses))
+            .then_some(state.radius)
+            .flatten()
+    }
+
+    /// The radius of an active round-with-radius override, which a parameter holds.
+    pub(crate) fn slots(&mut self, rank: &mut u32) -> Vec<Slot<'_>> {
+        if !self.overridden || self.shape != ThreeBendReliefShapes::RoundWithRadius {
+            return Vec::new();
+        }
+        length_slot("ThreeBendReliefRadius", rank, &mut self.radius)
+            .into_iter()
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parameters::Numbers;
     use cw_features::FeatureErrorCode;
     use std::cell::RefCell;
 
@@ -958,6 +1101,8 @@ mod tests {
         assert_eq!(two.placement(), TwoBendCornerOverridePlacements::Vertex);
         // The feature-side getter reads null on an input.
         assert!(two.size().is_none());
+        // The compute still reads an input's stored size.
+        assert_eq!(two.stored_size(), real(0.7));
     }
 
     #[test]
@@ -1020,14 +1165,24 @@ mod tests {
         // host, and the shape and placement setters do nothing while the override is off.
         let stored = Rc::new(RefCell::new(TwoBendCornerOverride::feature()));
         let edits = Rc::new(RefCell::new(0));
+        let timeline = Timeline::new();
         let host = {
             let read = Rc::clone(&stored);
             let write = Rc::clone(&stored);
             let edits = Rc::clone(&edits);
+            let numbers = Rc::new(RefCell::new(Numbers::default()));
+            let design = timeline.clone();
             OverrideHost::new(
+                timeline.clone(),
                 move || read.borrow().clone(),
                 move |change| {
-                    change(&mut write.borrow_mut());
+                    let mut state = write.borrow_mut();
+                    change(&mut state);
+                    // The feature keeps the override's values in parameters.
+                    let mut rank = 0;
+                    numbers
+                        .borrow_mut()
+                        .reconcile(&design, 0, state.slots(&mut rank));
                     *edits.borrow_mut() += 1;
                     Ok(())
                 },
@@ -1050,11 +1205,17 @@ mod tests {
         .unwrap();
         assert_eq!(*edits.borrow(), 1);
         assert!(stored.borrow().is_overridden());
-        assert_eq!(view.size(), real(0.2));
+        let size = view.size().unwrap();
+        assert_eq!(size.name(), "d1");
+        assert_eq!(size.role(), Some("TwoBendReliefSize"));
+        assert_eq!(size.expression().as_deref(), Some("2 mm"));
+        assert_eq!(size.value(), Some(0.2));
         assert!(view.size_value().is_none());
-        // While on, the placement setter edits whatever the shape.
+        // While on, the placement setter edits whatever the shape. A Tear shape uses no
+        // size, so its parameter is deleted.
         view.set_shape(TwoBendReliefShapes::Tear).unwrap();
         assert!(view.size().is_none());
+        assert!(!size.is_valid());
         view.set_placement(TwoBendCornerOverridePlacements::Vertex)
             .unwrap();
         assert_eq!(
@@ -1073,6 +1234,7 @@ mod tests {
         let stored = Rc::new(RefCell::new(BendRadiusOverride::feature()));
         let read = Rc::clone(&stored);
         let mut view = BendRadiusOverride::hosted(OverrideHost::new(
+            Timeline::new(),
             move || read.borrow().clone(),
             |_| Err(SheetMetalError::BadApi("refused")),
         ));
@@ -1095,7 +1257,9 @@ mod tests {
         let feature = input.materialized();
         assert!(!feature.is_temporary());
         assert!(feature.is_overridden());
-        assert_eq!(feature.bend_radius(), real(0.5));
+        // The stored copy holds the value; parameters exist once a feature owns it.
+        assert_eq!(feature.stored_radius(), real(0.5));
+        assert!(feature.bend_radius().is_none());
         assert!(feature.bend_radius_value().is_none());
         assert!(input.is_temporary());
         assert!(!BendReliefOverride::input().materialized().is_temporary());
