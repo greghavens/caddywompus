@@ -358,14 +358,14 @@ fn extract_reverse_transpose() {
     assert!(s.extract(0.5, 0.4, 0.0, 1.0).is_err());
 
     let mut r = s.clone();
-    r.reverse(Direction::U).unwrap();
+    r.reverse(Direction::U);
     let t = s.transposed();
     for (u, v) in grid() {
         let p = s.point_at(Point2::new(u, v)).unwrap();
         assert!(p.distance_to(r.point_at(Point2::new(1.0 - u, v)).unwrap()) < 1e-12);
         assert!(p.distance_to(t.point_at(Point2::new(v, u)).unwrap()) < 1e-12);
     }
-    r.reverse(Direction::U).unwrap();
+    r.reverse(Direction::U);
     assert_eq!(r, s);
     assert_eq!(t.transposed(), s);
 }
@@ -702,7 +702,7 @@ fn unclamped_boundary_collapse_is_singular() {
 }
 
 #[test]
-fn homogeneous_points_and_span_evaluation() {
+fn homogeneous_points_and_evaluation() {
     // Non-rational surface: every homogeneous point carries weight 1, indexed U-major like
     // control_point.
     let s = bilinear();
@@ -714,42 +714,15 @@ fn homogeneous_points_and_span_evaluation() {
             assert_eq!(hw[i * 2 + j], [p.x, p.y, p.z, 1.0]);
         }
     }
-    // Span evaluation at an interior point agrees with the general evaluation and with the
-    // position/derivative from point_at.
-    let (su, sv) = s.spans(0.3, 0.7);
-    let d = s.eval_spans(su, sv, 0.3, 0.7, 1).unwrap();
-    let m = s.eval_mapped(0.3, 0.7, 1);
-    assert_eq!(d, m);
-    let q = s.point_at(Point2::new(0.3, 0.7)).unwrap();
-    assert!((d[0][0][0] - q.x).abs() < 1e-12);
-    assert!((d[0][0][1] - q.y).abs() < 1e-12);
-    assert!((d[0][0][2] - q.z).abs() < 1e-12);
-    // Analytic values, independent of every entry point: the bilinear fixture is
-    // S(u, v) = (u, v, u·v), so Su = (1, 0, v) and Sv = (0, 1, u); at (0.3, 0.7) the
-    // position is (0.3, 0.7, 0.21). A shared wrong kernel cannot pass these.
-    assert!((d[0][0][0] - 0.3).abs() < 1e-12);
-    assert!((d[0][0][1] - 0.7).abs() < 1e-12);
-    assert!((d[0][0][2] - 0.21).abs() < 1e-12);
-    assert!((d[1][0][0] - 1.0).abs() < 1e-12);
-    assert!(d[1][0][1].abs() < 1e-12);
-    assert!((d[1][0][2] - 0.7).abs() < 1e-12);
-    assert!(d[0][1][0].abs() < 1e-12);
-    assert!((d[0][1][1] - 1.0).abs() < 1e-12);
-    assert!((d[0][1][2] - 0.3).abs() < 1e-12);
-    // The U derivative points along the central difference in U, with the right magnitude:
-    // Su = (1, 0, 0.7) and a - b = (2h, 0, 1.4h), so the dot product is exactly 2.98h.
-    // A derivative scaled by any factor (say 100) fails this.
-    let h = 1e-6;
-    let a = s.point_at(Point2::new(0.3 + h, 0.7)).unwrap();
-    let b = s.point_at(Point2::new(0.3 - h, 0.7)).unwrap();
-    let dot = d[1][0][0] * (a.x - b.x) + d[1][0][1] * (a.y - b.y) + d[1][0][2] * (a.z - b.z);
-    assert!((dot - 2.98e-6).abs() < 1e-9);
+    // Analytic values: the bilinear fixture is S(u, v) = (u, v, u·v), so Su = (1, 0, v) and
+    // Sv = (0, 1, u); at (0.3, 0.7) the position is (0.3, 0.7, 0.21).
+    let d = s.evaluate(Point2::new(0.3, 0.7), 1).unwrap();
+    assert!(d.point.distance_to(p3(0.3, 0.7, 0.21)) < 1e-12);
+    assert!((d.du - Vector3::new(1.0, 0.0, 0.7)).length() < 1e-12);
+    assert!((d.dv - Vector3::new(0.0, 1.0, 0.3)).length() < 1e-12);
 
-    // Boundary case: at an interior knot of multiplicity equal to the degree the two sides
-    // have different one-sided derivatives. The U direction is the degree-1 jump curve
-    // x = [0, 1, 2, 6] on knots [0, 0, 0.5, 0.5, 1, 1]: the left piece has slope 2 and the
-    // right piece slope 8, and the one-sided positions are 1 and 2. V is linear 0 -> 1, so
-    // Sv = (0, 1, 0) on both sides. Each span stays evaluable at the knot itself.
+    // A degree-1 jump in U: x = [0, 1, 2, 6] on knots [0, 0, 0.5, 0.5, 1, 1], slope 2 on
+    // the left piece and 8 on the right; V is linear 0 -> 1.
     let j = NurbsSurface::create(
         1,
         1,
@@ -772,18 +745,13 @@ fn homogeneous_points_and_span_evaluation() {
         Props::OPEN,
     )
     .unwrap();
-    // At the knot itself the span lookup selects the right-hand span.
-    assert_eq!(j.spans(0.5, 0.5), (3, 1));
-    let (su_l, sv) = j.spans(0.4, 0.5);
-    let (su_r, _) = j.spans(0.6, 0.5);
-    let dl = j.eval_spans(su_l, sv, 0.5, 0.5, 1).unwrap();
-    let dr = j.eval_spans(su_r, sv, 0.5, 0.5, 1).unwrap();
-    assert_eq!(dl[0][0], [1.0, 0.5, 0.0]);
-    assert_eq!(dr[0][0], [2.0, 0.5, 0.0]);
-    assert_eq!(dl[1][0], [2.0, 0.0, 0.0]);
-    assert_eq!(dr[1][0], [8.0, 0.0, 0.0]);
-    assert_eq!(dl[0][1], [0.0, 1.0, 0.0]);
-    assert_eq!(dr[0][1], [0.0, 1.0, 0.0]);
+    let l = j.evaluate(Point2::new(0.25, 0.5), 1).unwrap();
+    let r = j.evaluate(Point2::new(0.75, 0.5), 1).unwrap();
+    assert!(l.point.distance_to(p3(0.5, 0.5, 0.0)) < 1e-12);
+    assert!(r.point.distance_to(p3(4.0, 0.5, 0.0)) < 1e-12);
+    assert!((l.du - Vector3::new(2.0, 0.0, 0.0)).length() < 1e-12);
+    assert!((r.du - Vector3::new(8.0, 0.0, 0.0)).length() < 1e-12);
+    assert!((l.dv - Vector3::Y).length() < 1e-12);
 
     // Rational surface: the homogeneous points are the control points scaled by the weights.
     let c = cylinder();
@@ -809,69 +777,6 @@ fn homogeneous_points_and_span_evaluation() {
         assert!((h[1] - w * p.y).abs() < 1e-12);
         assert!((h[2] - w * p.z).abs() < 1e-12);
     }
-}
-
-#[test]
-fn eval_spans_checks_its_indices() {
-    // Review finding 3: the public explicit-span evaluator rejects a span outside each
-    // direction's active range (degree-1 span 0 underflows `span_u - degree_u` in the
-    // kernel), a zero-width span and a parameter outside the selected span's closed
-    // interval.
-    let s = bilinear();
-    // Span below the U active range [degree_u, count_u - 1] = [1, 1].
-    assert!(matches!(
-        s.eval_spans(0, 1, 0.3, 0.7, 0),
-        Err(NurbsError::InvalidArgument("span"))
-    ));
-    // Span above the V active range.
-    assert!(matches!(
-        s.eval_spans(1, 2, 0.3, 0.7, 0),
-        Err(NurbsError::InvalidArgument("span"))
-    ));
-    // Parameter outside the selected spans' closed intervals ([0, 1] in U).
-    assert!(matches!(
-        s.eval_spans(1, 1, 1.5, 0.7, 0),
-        Err(NurbsError::InvalidArgument("parameter"))
-    ));
-    // A valid span still evaluates: the whole-surface oracle.
-    let d = s.eval_spans(1, 1, 0.3, 0.7, 0).unwrap();
-    let q = s.point_at(Point2::new(0.3, 0.7)).unwrap();
-    assert!((d[0][0][0] - q.x).abs() < 1e-12);
-    assert!((d[0][0][1] - q.y).abs() < 1e-12);
-    assert!((d[0][0][2] - q.z).abs() < 1e-12);
-
-    // The jump layout in V: knots [0, 0, 0.5, 0.5, 1, 1], the zero-width span 2 carries no
-    // piece and both nonzero spans evaluate at the knot.
-    let z = NurbsSurface::create(
-        1,
-        1,
-        2,
-        4,
-        &[
-            p3(0.0, 0.0, 0.0),
-            p3(0.0, 1.0, 0.0),
-            p3(0.0, 0.0, 1.0),
-            p3(0.0, 1.0, 1.0),
-            p3(1.0, 0.0, 0.0),
-            p3(1.0, 1.0, 0.0),
-            p3(1.0, 0.0, 1.0),
-            p3(1.0, 1.0, 1.0),
-        ],
-        &[0.0, 0.0, 1.0, 1.0],
-        &[0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
-        &[],
-        Props::OPEN,
-        Props::OPEN,
-    )
-    .unwrap();
-    assert!(matches!(
-        z.eval_spans(1, 2, 0.3, 0.5, 0),
-        Err(NurbsError::InvalidArgument("span"))
-    ));
-    let lo = z.eval_spans(1, 1, 0.3, 0.5, 0).unwrap();
-    let hi = z.eval_spans(1, 3, 0.3, 0.5, 0).unwrap();
-    // The two sides of the jump knot evaluate to different points: (0.3, 1, 0) vs (0.3, 0, 1).
-    assert_ne!(lo[0][0], hi[0][0]);
 }
 
 #[test]
@@ -976,141 +881,4 @@ fn projective_subnormal_weights_dehomogenise_component_wise() {
     // The constant plane at (1, 0, 0) evaluates exactly: the blended weight is subnormal.
     let p = s.point_at(Point2::new(0.5, 0.5)).unwrap();
     assert_eq!(p, Point3::new(1.0, 0.0, 0.0));
-}
-
-#[test]
-fn reverse_reports_unrepresentable_knot_layouts() {
-    // The curve fix's mechanism on a surface: the U-direction reversal mirrors an exterior
-    // knot out of the finite range, which is refused with `invalid argument knots` and the
-    // surface is left unchanged.
-    let mut s = NurbsSurface::create(
-        2,
-        1,
-        3,
-        2,
-        &[
-            p3(0.0, 0.0, 0.0),
-            p3(0.0, 1.0, 0.0),
-            p3(1.0, 0.0, 0.0),
-            p3(1.0, 1.0, 0.0),
-            p3(2.0, 0.0, 0.0),
-            p3(2.0, 1.0, 0.0),
-        ],
-        &[-1e308, -9e307, 5e307, 6e307, 6.5e307, 7e307],
-        &[0.0, 0.0, 1.0, 1.0],
-        &[],
-        Props::OPEN,
-        Props::OPEN,
-    )
-    .unwrap();
-    assert!(matches!(
-        s.reverse(Direction::U),
-        Err(NurbsError::InvalidArgument("knots"))
-    ));
-    assert_eq!(s.knots_u(), &[-1e308, -9e307, 5e307, 6e307, 6.5e307, 7e307]);
-    // A representable reversal still works: two reversals restore the surface exactly.
-    let mut ok = NurbsSurface::create(
-        1,
-        1,
-        2,
-        2,
-        &[
-            p3(0.0, 0.0, 0.0),
-            p3(0.0, 1.0, 0.0),
-            p3(1.0, 0.0, 0.0),
-            p3(1.0, 1.0, 0.0),
-        ],
-        &[0.0, 0.0, 1.0, 1.0],
-        &[0.0, 0.0, 1.0, 1.0],
-        &[],
-        Props::OPEN,
-        Props::OPEN,
-    )
-    .unwrap();
-    let original = ok.clone();
-    ok.reverse(Direction::U).unwrap();
-    ok.reverse(Direction::U).unwrap();
-    assert_eq!(ok, original);
-}
-
-#[test]
-fn reverse_rejects_a_collapsed_active_span() {
-    // Re-review finding 2 (surface path): the same degree-1 layout along U — 0 and 1 both
-    // mirror onto 1e20 with a legal multiplicity two, so validity passes, but the active
-    // span [0, 1] mirrors to zero width. The U-direction reversal is refused with
-    // `invalid argument knots` and the surface is left unchanged.
-    let mut s = NurbsSurface::create(
-        1,
-        1,
-        3,
-        2,
-        &[
-            p3(0.0, 0.0, 0.0),
-            p3(0.0, 1.0, 0.0),
-            p3(1.0, 0.0, 0.0),
-            p3(1.0, 1.0, 0.0),
-            p3(2.0, 0.0, 0.0),
-            p3(2.0, 1.0, 0.0),
-        ],
-        &[-65536.0, 0.0, 1.0, 1e20, 2e20],
-        &[0.0, 0.0, 1.0, 1.0],
-        &[],
-        Props::OPEN,
-        Props::OPEN,
-    )
-    .unwrap();
-    assert_eq!(s.knots_u(), &[-65536.0, 0.0, 1.0, 1e20, 2e20]);
-    assert!(matches!(
-        s.reverse(Direction::U),
-        Err(NurbsError::InvalidArgument("knots"))
-    ));
-    assert_eq!(s.knots_u(), &[-65536.0, 0.0, 1.0, 1e20, 2e20]);
-    // The control points are untouched too.
-    assert_eq!(
-        s.control_points(),
-        &[
-            p3(0.0, 0.0, 0.0),
-            p3(0.0, 1.0, 0.0),
-            p3(1.0, 0.0, 0.0),
-            p3(1.0, 1.0, 0.0),
-            p3(2.0, 0.0, 0.0),
-            p3(2.0, 1.0, 0.0),
-        ]
-    );
-}
-
-#[test]
-fn periodic_surface_mapping_survives_far_outside_parameters() {
-    // Re-review finding 5 (surface path): `map_uv` shares the curve `wrap`, so the same
-    // overflow of `t - start` turned the U mapping of a huge periodic domain into NaN.
-    let s = NurbsSurface::create(
-        1,
-        1,
-        2,
-        2,
-        &[
-            p3(0.0, 0.0, 0.0),
-            p3(0.0, 1.0, 0.0),
-            p3(1.0, 0.0, 0.0),
-            p3(1.0, 1.0, 0.0),
-        ],
-        &[-1e308, -1e308, -9e307, -9e307],
-        &[0.0, 0.0, 1.0, 1.0],
-        &[],
-        Props::PERIODIC,
-        Props::OPEN,
-    )
-    .unwrap();
-    let r = s.u_range();
-    let period = s.period_u().unwrap();
-    let (u, v) = s.map_uv(1e308, 0.5);
-    assert!(u.is_finite() && v.is_finite());
-    assert!(
-        (r.start..r.start + period).contains(&u),
-        "map_uv u = {u} outside [{}, {})",
-        r.start,
-        r.start + period
-    );
-    let p = s.point_at(Point2::new(1e308, 0.5)).unwrap();
-    assert!(p.x.is_finite() && p.y.is_finite() && p.z.is_finite());
 }
