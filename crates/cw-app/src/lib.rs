@@ -15,6 +15,7 @@ pub mod commands;
 pub mod documents;
 pub mod error;
 pub mod events;
+pub mod grid_dialogs;
 pub mod icons;
 pub mod ids;
 pub mod inputs;
