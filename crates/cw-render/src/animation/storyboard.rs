@@ -340,7 +340,10 @@ fn reversed_payload(p: &ActionPayload) -> ActionPayload {
             translation: -*translation,
         },
         ActionPayload::Rotation { matrix } => ActionPayload::Rotation {
-            matrix: matrix.inverse().unwrap_or(*matrix),
+            // A singular matrix inverts to non-finite cells; keep it as given then.
+            matrix: Some(matrix.inverse())
+                .filter(|inverse| inverse.m.iter().flatten().all(|c| c.is_finite()))
+                .unwrap_or(*matrix),
         },
         other => other.clone(),
     }
