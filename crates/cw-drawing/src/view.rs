@@ -1995,6 +1995,166 @@ mod tests {
         );
     }
 
+    /// Builds a drawing of the given standard holding one body, sized and oriented before the
+    /// base view is placed, and returns the automatic scale the view received.
+    fn auto_scaled(
+        standard: DrawingStandardTypes,
+        units: DrawingUnitTypes,
+        body: BRepBody,
+        sheet: impl FnOnce(&mut Drawing, SheetId),
+        orientation: ViewOrientationTypes,
+    ) -> f64 {
+        let mut d = Drawing::new(standard, units);
+        let model = StaticModel::new("Part")
+            .with_body(ModelBody::new("Body1", "Part", body))
+            .into_ref();
+        d.set_model_reference(model, None);
+        let s = d.active_sheet();
+        sheet(&mut d, s);
+        let mut input = d.create_base_view_input();
+        input.placement_point = Some(DrawingPoint::create(Point2::new(50.0, 50.0)));
+        input.view_parameters.set_orientation(orientation).unwrap();
+        input.view_parameters.set_scale_value(0.0).unwrap();
+        let v = d.add_base_view(s, &input).unwrap();
+        assert_eq!(d.view_scale(v).unwrap(), 0.0);
+        d.view_effective_scale(v).unwrap()
+    }
+
+    #[test]
+    fn automatic_scale_across_sheets_orientations_and_shapes() {
+        use crate::drawing::CustomSheetSize;
+        use crate::enums::ViewOrientationTypes as O;
+        let iso = |size: SheetSizes, o: SheetOrientationTypes| {
+            move |d: &mut Drawing, s: SheetId| {
+                d.set_sheet_size(s, size).unwrap();
+                d.set_sheet_orientation(s, o).unwrap();
+            }
+        };
+        let (land, port) = (
+            SheetOrientationTypes::Landscape,
+            SheetOrientationTypes::Portrait,
+        );
+        let iso_mm = (DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let asme_in = (DrawingStandardTypes::Asme, DrawingUnitTypes::Inch);
+        // Each case: standard, block size (cm), sheet, view orientation, expected scale.
+        // Expected values are worked by hand from the sheet reach and the block diagonal.
+        type SheetSetup = Box<dyn FnOnce(&mut Drawing, SheetId)>;
+        type Case = (
+            (DrawingStandardTypes, DrawingUnitTypes),
+            (f64, f64, f64),
+            SheetSetup,
+            O,
+            f64,
+        );
+        let cases: Vec<Case> = vec![
+            // diag 12.33: 38.7 / 12.33 = 3.14 -> 3 -> 2:1.
+            (
+                iso_mm,
+                (10.0, 6.0, 4.0),
+                Box::new(iso(SheetSizes::A0Iso, land)),
+                O::Front,
+                2.0,
+            ),
+            // 9.0 / 12.33 = 0.73 -> 1:2.
+            (
+                iso_mm,
+                (10.0, 6.0, 4.0),
+                Box::new(iso(SheetSizes::A4Iso, port)),
+                O::Front,
+                0.5,
+            ),
+            // 23.39 / 12.33 = 1.90 -> 1 -> 1:1.
+            (
+                iso_mm,
+                (10.0, 6.0, 4.0),
+                Box::new(iso(SheetSizes::A1Iso, port)),
+                O::Top,
+                1.0,
+            ),
+            // The view orientation does not change the scale (3D diagonal).
+            (
+                iso_mm,
+                (10.0, 6.0, 4.0),
+                Box::new(iso(SheetSizes::A0Iso, land)),
+                O::IsoTopRight,
+                2.0,
+            ),
+            // diag 2.45: 11.69 / 2.45 = 4.77 -> 4 -> ISO offers 2:1.
+            (
+                iso_mm,
+                (2.0, 1.0, 1.0),
+                Box::new(iso(SheetSizes::A3Iso, port)),
+                O::Right,
+                2.0,
+            ),
+            // 11.0 / 2.45 = 4.49 -> 4 -> ASME offers 4:1.
+            (
+                asme_in,
+                (2.0, 1.0, 1.0),
+                Box::new(iso(SheetSizes::BAsme, port)),
+                O::Front,
+                4.0,
+            ),
+            // 37.46 / 2.45 = 15.29 -> 15 -> 10:1 (16:1 is too large).
+            (
+                asme_in,
+                (2.0, 1.0, 1.0),
+                Box::new(iso(SheetSizes::EAsme, land)),
+                O::Front,
+                10.0,
+            ),
+            // diag 45.83: 6.65 / 45.83 = 0.145 -> 0.15 -> ASME offers 1:8.
+            (
+                asme_in,
+                (40.0, 20.0, 10.0),
+                Box::new(iso(SheetSizes::AAsme, land)),
+                O::Front,
+                0.125,
+            ),
+            // 7.15 / 45.83 = 0.156 -> 0.16 -> ISO offers 1:10.
+            (
+                iso_mm,
+                (40.0, 20.0, 10.0),
+                Box::new(iso(SheetSizes::A4Iso, land)),
+                O::Front,
+                0.1,
+            ),
+            // Custom 200 x 150 mm: reach 150 * 11.5 / 297 = 5.81; / 12.33 = 0.47 -> 0.48 -> 1:5.
+            (
+                iso_mm,
+                (10.0, 6.0, 4.0),
+                Box::new(|d: &mut Drawing, s: SheetId| {
+                    let mut c = CustomSheetSize::default();
+                    c.set_width(200.0).unwrap();
+                    c.set_height(150.0).unwrap();
+                    d.set_sheet_custom_size(s, &c).unwrap();
+                }),
+                O::Front,
+                0.2,
+            ),
+        ];
+        for (i, ((std, units), (l, w, h), sheet, o, expected)) in cases.into_iter().enumerate() {
+            let got = auto_scaled(std, units, block(l, w, h), sheet, o);
+            assert!(
+                (got - expected).abs() < 1e-12,
+                "case {i}: {got} != {expected}"
+            );
+        }
+        // A non-box shape: a sphere of radius 2 cm has a 6.93 cm box diagonal;
+        // 11.5 / 6.93 = 1.66 -> 1 -> 1:1 on A3 landscape.
+        let sphere = TemporaryBRepManager::get()
+            .create_sphere(Point3::new(0.0, 0.0, 0.0), 2.0)
+            .unwrap();
+        let got = auto_scaled(
+            DrawingStandardTypes::Iso,
+            DrawingUnitTypes::Millimeter,
+            sphere,
+            iso(SheetSizes::A3Iso, land),
+            O::Front,
+        );
+        assert_eq!(got, 1.0);
+    }
+
     #[test]
     fn projected_views_follow_the_projection_angle() {
         let mut d = drawing_with_block();
