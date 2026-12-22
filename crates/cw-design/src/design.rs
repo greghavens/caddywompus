@@ -29,7 +29,8 @@ use crate::recompute::{
 use crate::state::{EntryData, State};
 use crate::types::{
     DesignIntent, DesignType, Entity, EntryKey, EntryKind, HealthState, OccurrenceKey, ParamKey,
-    ParameterValueType, Transform, ValueInput, VisibilityFlag, next_design_uid,
+    ParameterValueType, SketchDimensionKind, Transform, ValueInput, VisibilityFlag,
+    next_design_uid,
 };
 use crate::units::{DefaultUnitsPreferences, check_unit_system};
 
@@ -693,7 +694,8 @@ impl Design {
         })
     }
 
-    /// Adds a driving dimension to a sketch: a model parameter owned by the sketch.
+    /// Adds a linear driving dimension to a sketch: a model parameter owned by the sketch,
+    /// in the design's length unit.
     ///
     /// # Errors
     /// Code 3 for a stale or non-sketch entry, or an expression that does not evaluate
@@ -701,6 +703,23 @@ impl Design {
     pub fn add_sketch_dimension(
         &mut self,
         sketch: EntryKey,
+        expression: &str,
+    ) -> DesignResult<ParamKey> {
+        self.add_sketch_dimension_of_kind(sketch, SketchDimensionKind::Linear, expression)
+    }
+
+    /// Adds a driving dimension of a kind to a sketch: a model parameter owned by the
+    /// sketch, in the design's angle unit for an angular dimension and its length unit
+    /// otherwise. Its role is the kind name, a hyphen and one more than the number of
+    /// the sketch's dimensions of that kind counting the new one.
+    ///
+    /// # Errors
+    /// Code 3 for a stale or non-sketch entry, or an expression that does not evaluate
+    /// to the kind's unit.
+    pub fn add_sketch_dimension_of_kind(
+        &mut self,
+        sketch: EntryKey,
+        kind: SketchDimensionKind,
         expression: &str,
     ) -> DesignResult<ParamKey> {
         api(|| {
@@ -717,6 +736,7 @@ impl Design {
                 true,
                 vec![Op::AddSketchDimension {
                     sketch: index,
+                    kind,
                     expression: expression.to_owned(),
                 }],
             )?;
