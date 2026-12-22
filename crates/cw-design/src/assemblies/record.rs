@@ -312,6 +312,9 @@ pub(crate) fn entity_direction(state: &State, r: &RefSpec) -> Option<[f64; 3]> {
     None
 }
 
+/// A joint frame with the occurrence path whose space it is in.
+type PlacedFrame = (Vec<u64>, Transform);
+
 /// The motion word of a degree of freedom in its limit parameters' names.
 fn limit_word(motion: &MotionSpec, dof: usize) -> Option<&'static str> {
     let words: &[&'static str] = match motion {
@@ -713,7 +716,7 @@ impl State {
         &mut self,
         index: u64,
         statuses: &mut Vec<ComputeStatus>,
-    ) -> Option<((Vec<u64>, Transform), (Vec<u64>, Transform))> {
+    ) -> Option<(PlacedFrame, PlacedFrame)> {
         let j = self.assemblies.joints.get(&index)?.clone();
         if j.as_built {
             let (a, b) = j.frames?;
