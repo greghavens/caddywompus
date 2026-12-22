@@ -969,8 +969,8 @@ fn in_process(command: &str, base: &Path, paths: &MigratorPaths<'_>, env: &mut d
 /// failure returns `None`, producing a silent exit with status 1 before any
 /// platform action. The check set and its native order are recorded in the
 /// private registry; it includes the filter-file read (the current tag's
-/// `ReducedLibraryContent.xml` — the filter set) and the preferred/fallback
-/// Mats-folder stats.
+/// `ReducedLibraryContent.xml` — the filter set) and a check on each of the
+/// two Mats folders.
 ///
 /// Both Mats folders are REQUIRED here — unlike [`texture_probe`], which treats the
 /// preferred folder as optional. On success the gate's result feeds the command

@@ -1,35 +1,39 @@
-//! The noncryptographic lookup3-variant checksum used by SPD containers.
+//! The noncryptographic lookup3 checksum used by SPD containers.
 //!
 //! The algorithm applied to every stored segment and to the compressed
 //! index, pinned by the observable input/output vectors below
 //! (synthetic lengths covering every tail case, plus the shipped files' recorded checksums).
-//! It is *not* the canonical `hashlittle2` from lookup3.c, but it follows the
-//! reference's decomposition — initialize, 12-byte word loop, per-accumulator
-//! tail fold, seven-step finalization cycle — with the variant's observed
-//! parameters:
+//! It is a direct Rust port of the public-domain `hashlittle2` from lookup3.c
+//! (Bob Jenkins, May 2006), cited here as the implementation source:
+//! initialize, 12-byte word loop, per-accumulator tail switch, seven-step
+//! finalization cycle, report.
 //!
-//! - the block mix uses the reference's `a -= c; a ^= rot(c, k); c += b`
-//!   arrangement with the observed rotation sequence 4/6/8/16/13/4 (the
-//!   reference's first candidate tuple carries 19 in the fifth position);
-//! - the finalization cycle is the reference's own seven-step cycle (rotation
-//!   set 14/11/25/16/4/14/24) started one step later (`b` from `a`);
-//! - initialization is the reference's `0xdeadbeef + len + seed1` form with the
-//!   second seed added to `b` (the reference adds it to `c`);
-//! - the tail fold rotates the accumulator roles one step (the block's first
-//!   word goes to `c`, not `a`);
-//! - the block-loop bound (`length > 12`, i.e. at least 13 bytes remain) and
-//!   the skipped finalization on empty input match the reference.
+//! The port keeps the reference's accumulator roles. The earlier transcription
+//! this module replaced held the same values in cyclically rotated roles (the
+//! reference's `(a, b, c)` ↔ the transcription's `(c, a, b)`), which made the
+//! variant look different: the reference's `rot(c, 19)` equals the
+//! transcription's `rotr(c, 13)` (identical 32-bit rotations), and the
+//! reference's `c += *pb` seed placement equals the transcription's
+//! `b = a + seed2`. The frozen vectors pin the port's behavior — an
+//! independent evaluation of the public reference matched all 35 checksum
+//! assertions across the three tests (the 12-byte case exercises the full
+//! tail; the first block-loop iteration is exercised at 13 bytes).
 //!
-//! Fusion's call sites seed the primary with 33 and the secondary with 0. The result is
-//! combined with the primary output as the high word and the secondary as the low word.
+//! Crate boundary — seeds and output packing: Fusion's call sites seed the
+//! primary with 33 ([`PRIMARY_SEED`]) and the secondary with 0
+//! ([`SECONDARY_SEED`]); the reference's `*pc`/`*pb` inputs are these seeds,
+//! and the combined result is `(primary << 32) | secondary` — in the port's
+//! accumulator roles, `(c << 32) | b` (the reference reports `*pc = c`
+//! primary and `*pb = b` secondary).
 //!
 //! The implementation is single-path: the block loop and tail fold assemble the
 //! little-endian words and apply the accumulator updates, so the result depends
 //! only on the bytes. Finalization runs for every input except the empty one
 //! (pinned by the synthetic vectors below).
 //!
-//! The step-by-step derivation (reference correspondence + observed
-//! differences, each pinned by a vector) is recorded in the private registry.
+//! The per-portion derivation record (the reference correspondence and the
+//! transcription mapping that established the equivalence) is recorded in the
+//! private registry.
 
 /// Primary seed supplied at Fusion's hash call sites.
 pub const PRIMARY_SEED: u32 = 33;
@@ -42,20 +46,21 @@ const MAGIC: u32 = 0xdead_beef;
 
 /// Hash `data` with the given seeds; returns `(primary << 32) | secondary`.
 ///
-/// `seed1` is mixed into the first accumulator together with the length and `MAGIC`; `seed2`
-/// is added on top of that result. The decomposition follows the public-domain
-/// lookup3 reference: initialize, run the 12-byte word loop, fold the tail per
-/// accumulator, finalize, report.
+/// Direct port of the reference's `hashlittle2` (aligned little-endian path):
+/// `a = b = c = 0xdeadbeef + length + *pc; c += *pb`, the 12-byte word loop
+/// (`length > 12`), the tail switch, the seven-step finalization cycle, and
+/// the report `*pc = c` (primary), `*pb = b` (secondary). `seed1` is the
+/// reference's `*pc` input, `seed2` the `*pb` input.
 pub fn hashlittle2(data: &[u8], seed1: u32, seed2: u32) -> u64 {
     let len = data.len() as u64;
-    // The reference's `0xdeadbeef + len + initval` initialization; the variant
-    // adds the second seed to `b` (the reference adds it to `c`).
+    // The reference's initialization: all three accumulators start at
+    // `0xdeadbeef + length + *pc`; `c += *pb` adds the second seed.
     let mut a = MAGIC.wrapping_add(len as u32).wrapping_add(seed1);
-    let mut b = a.wrapping_add(seed2);
-    let mut c = a;
+    let mut b = a;
+    let mut c = a.wrapping_add(seed2);
 
-    // The reference's block-loop bound: `length > 12`, i.e. at least 13 bytes
-    // remain (a 12-byte remainder is left for the tail fold).
+    // The reference's block-loop bound: `while (length > 12)`, i.e. at least
+    // 13 bytes remain (a 12-byte remainder is left for the tail switch).
     let mut k = 0usize;
     while len - k as u64 >= 13 {
         let (na, nb, nc) = mix_block(a, b, c, word(data, k), word(data, k + 4), word(data, k + 8));
@@ -66,15 +71,16 @@ pub fn hashlittle2(data: &[u8], seed1: u32, seed2: u32) -> u64 {
     }
     let r = (len - k as u64) as usize;
 
-    // Empty input: accumulators written straight out; no finalization (the
-    // reference's zero-length case returns without mixing).
+    // Empty input: the reference's `case 0` writes the accumulators straight
+    // out and returns without mixing.
     if r == 0 {
-        return (b as u64) << 32 | a as u64;
+        return (c as u64) << 32 | b as u64;
     }
     tail_fold(data, &mut a, &mut b, &mut c, r, k);
     finalize(&mut a, &mut b, &mut c);
 
-    (b as u64) << 32 | a as u64
+    // The reference's report: primary = `c`, secondary = `b`.
+    (c as u64) << 32 | b as u64
 }
 
 /// Hash `data` with Fusion's SPD seeds ([`PRIMARY_SEED`], [`SECONDARY_SEED`]).
@@ -96,80 +102,111 @@ fn partial(data: &[u8], i: usize, n: usize) -> u32 {
     v
 }
 
-/// The reference's tail fold with the accumulator roles rotated one step: the
-/// block's first word goes to `c`, the second to `a`, the third to `b` (the
-/// reference sends them to `a`, `b`, `c`). Partial tails land in the
-/// accumulator the reference would give the corresponding full word. `r == 12`
-/// folds a full block through the tail (the loop bound leaves a 12-byte
-/// remainder; no `mod 12`).
+/// The reference's tail switch, in the reference's accumulator roles: the
+/// first word folds into `a`, the second into `b`, the third into `c`
+/// (`case 12: c += k[2]; b += k[1]; a += k[0]`, and so on down the cases).
+/// The reference's masked full-word reads (`k[2] & 0xffffff` etc.) equal the
+/// little-endian partial words assembled by [`partial`] — the reference's own
+/// VALGRIND variant accumulates exactly those bytes — so the partial cases
+/// use the helper. `r == 12` folds a full block through the tail (the loop
+/// bound leaves a 12-byte remainder; no `mod 12`). `r == 0` returns before
+/// this call (the reference's zero-length case).
 fn tail_fold(data: &[u8], a: &mut u32, b: &mut u32, c: &mut u32, r: usize, k: usize) {
     match r {
-        1..=3 => *c = c.wrapping_add(partial(data, k, r)),
-        4 => *c = c.wrapping_add(word(data, k)),
-        5..=7 => {
-            *a = a.wrapping_add(partial(data, k + 4, r - 4));
-            *c = c.wrapping_add(word(data, k));
+        12 => {
+            *c = c.wrapping_add(word(data, k + 8));
+            *b = b.wrapping_add(word(data, k + 4));
+            *a = a.wrapping_add(word(data, k));
+        }
+        11 => {
+            *c = c.wrapping_add(partial(data, k + 8, 3));
+            *b = b.wrapping_add(word(data, k + 4));
+            *a = a.wrapping_add(word(data, k));
+        }
+        10 => {
+            *c = c.wrapping_add(partial(data, k + 8, 2));
+            *b = b.wrapping_add(word(data, k + 4));
+            *a = a.wrapping_add(word(data, k));
+        }
+        9 => {
+            *c = c.wrapping_add(partial(data, k + 8, 1));
+            *b = b.wrapping_add(word(data, k + 4));
+            *a = a.wrapping_add(word(data, k));
         }
         8 => {
-            *a = a.wrapping_add(word(data, k + 4));
-            *c = c.wrapping_add(word(data, k));
+            *b = b.wrapping_add(word(data, k + 4));
+            *a = a.wrapping_add(word(data, k));
         }
-        9..=11 => {
-            *b = b.wrapping_add(partial(data, k + 8, r - 8));
-            *a = a.wrapping_add(word(data, k + 4));
-            *c = c.wrapping_add(word(data, k));
+        7 => {
+            *b = b.wrapping_add(partial(data, k + 4, 3));
+            *a = a.wrapping_add(word(data, k));
         }
-        _ => {
-            // r == 12: a full block folds through the tail (no `mod 12`).
-            *b = b.wrapping_add(word(data, k + 8));
-            *a = a.wrapping_add(word(data, k + 4));
-            *c = c.wrapping_add(word(data, k));
+        6 => {
+            *b = b.wrapping_add(partial(data, k + 4, 2));
+            *a = a.wrapping_add(word(data, k));
         }
+        5 => {
+            *b = b.wrapping_add(partial(data, k + 4, 1));
+            *a = a.wrapping_add(word(data, k));
+        }
+        4 => {
+            *a = a.wrapping_add(word(data, k));
+        }
+        3 => {
+            *a = a.wrapping_add(partial(data, k, 3));
+        }
+        2 => {
+            *a = a.wrapping_add(partial(data, k, 2));
+        }
+        1 => {
+            *a = a.wrapping_add(partial(data, k, 1));
+        }
+        _ => unreachable!("r == 0 returns before the tail fold"),
     }
 }
 
-/// The reference's seven-step finalization cycle (each accumulator XORs the
-/// previous one in the cycle and subtracts its rotation), started at the
-/// observed first step (`b` from `a`) rather than the reference's `c` from
-/// `b`. Rotations as observed: 14/11/25/16/4/14/24 — the reference's
-/// "constants passed" set (25 and 24 written as right-rotations 7 and 8).
+/// The reference's seven-step finalization cycle, ported step for step in the
+/// reference's accumulator roles (rotations 14/11/25/16/4/14/24; the first
+/// step XORs `b` into `c` and subtracts `rot(b, 14)`).
 fn finalize(a: &mut u32, b: &mut u32, c: &mut u32) {
+    *c = (*c ^ *b).wrapping_sub(b.rotate_left(14));
+    *a = (*a ^ *c).wrapping_sub(c.rotate_left(11));
+    *b = (*b ^ *a).wrapping_sub(a.rotate_left(25));
+    *c = (*c ^ *b).wrapping_sub(b.rotate_left(16));
+    *a = (*a ^ *c).wrapping_sub(c.rotate_left(4));
     *b = (*b ^ *a).wrapping_sub(a.rotate_left(14));
-    *c = (*b ^ *c).wrapping_sub(b.rotate_left(11));
-    *a = (*a ^ *c).wrapping_sub(c.rotate_right(7));
-    *b = (*b ^ *a).wrapping_sub(a.rotate_left(16));
-    *c = (*b ^ *c).wrapping_sub(b.rotate_left(4));
-    *a = (*a ^ *c).wrapping_sub(c.rotate_left(14));
-    *b = (*b ^ *a).wrapping_sub(a.rotate_right(8));
+    *c = (*c ^ *b).wrapping_sub(b.rotate_left(24));
 }
 
-/// One 12-byte block update: the reference's `a -= c; a ^= rot(c, k); c += b`
-/// arrangement with the observed rotation sequence 4/6/8/16/13/4 (the
-/// reference's candidate tuple has 19 in the fifth position), and the block's
-/// three little-endian words folded at the observed positions: `w1`/`w2` into
-/// the running sums, `w0` into the first subtraction.
-///
-/// The chain's running sums are evaluated as single regrouped expressions:
-/// the second accumulator's `w2` fold is applied inline in `sum1` rather than
-/// as a separate reassignment, and each sum feeds the mixes that follow in
-/// chain order. Behavior is pinned by the vectors in the tests.
-fn mix_block(a: u32, b: u32, c: u32, w0: u32, w1: u32, w2: u32) -> (u32, u32, u32) {
-    // The chain's running sums (the `w2` fold applied inline in `sum1`).
-    let sum1 = a.wrapping_add(w1).wrapping_add(b).wrapping_add(w2);
-    let folded = b.wrapping_add(w2);
-    // Successive `c` states: rotate-and-XOR against the running sums.
-    let c1 = folded.rotate_left(4) ^ (w0.wrapping_sub(folded).wrapping_add(c));
-    let sum2 = c1.wrapping_add(sum1);
-    let c2 = c1.rotate_left(6) ^ (a.wrapping_add(w1).wrapping_sub(c1));
-    let sum3 = c2.wrapping_add(sum2);
-    let c3 = c2.rotate_left(8) ^ (sum1.wrapping_sub(c2));
-    let sum4 = c3.wrapping_add(sum3);
-    // The final mixes: `a` from `c3`, then the closing `a`/`b`/`c` updates.
-    let a1 = c3.rotate_left(16) ^ (sum2.wrapping_sub(c3));
-    let c = a1.wrapping_add(sum4);
-    let b = a1.rotate_right(13) ^ (sum3.wrapping_sub(a1));
-    let a = b.wrapping_add(c);
-    let b = b.rotate_left(4) ^ (sum4.wrapping_sub(b));
+/// One 12-byte block update: the reference's block body (`a += k[0];
+/// b += k[1]; c += k[2]`) followed by the reference's `mix()` — the
+/// `a -= c; a ^= rot(c, k); c += b` arrangement with the reference's
+/// rotation tuple 4/6/8/16/19/4 and its closing updates (`c += b`, `a += c`,
+/// `b += a`, per step). The block's three little-endian words fold at the
+/// reference's positions. Behavior is pinned by the vectors in the tests.
+const fn mix_block(a: u32, b: u32, c: u32, w0: u32, w1: u32, w2: u32) -> (u32, u32, u32) {
+    let mut a = a.wrapping_add(w0);
+    let mut b = b.wrapping_add(w1);
+    let mut c = c.wrapping_add(w2);
+    // The reference's mix().
+    a = a.wrapping_sub(c);
+    a ^= c.rotate_left(4);
+    c = c.wrapping_add(b);
+    b = b.wrapping_sub(a);
+    b ^= a.rotate_left(6);
+    a = a.wrapping_add(c);
+    c = c.wrapping_sub(b);
+    c ^= b.rotate_left(8);
+    b = b.wrapping_add(a);
+    a = a.wrapping_sub(c);
+    a ^= c.rotate_left(16);
+    c = c.wrapping_add(b);
+    b = b.wrapping_sub(a);
+    b ^= a.rotate_left(19);
+    a = a.wrapping_add(c);
+    c = c.wrapping_sub(b);
+    c ^= b.rotate_left(4);
+    b = b.wrapping_add(a);
     (a, b, c)
 }
 
