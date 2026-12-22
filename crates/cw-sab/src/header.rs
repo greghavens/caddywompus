@@ -9,8 +9,8 @@
 use crate::error::{ErrorKind, Result, SabError};
 use crate::format::{Endian, Format, MAGIC_LEN, Magic};
 use crate::read::Tokenizer;
-use crate::typed::TypedReader;
 use crate::token::{Str, Token};
+use crate::typed::TypedReader;
 
 /// Bit of [`Header::flags`] that is set when the stream carries modelling history.
 pub const HISTORY_FLAG: i64 = 1;
