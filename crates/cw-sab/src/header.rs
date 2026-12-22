@@ -9,6 +9,7 @@
 use crate::error::{ErrorKind, Result, SabError};
 use crate::format::{Endian, Format, MAGIC_LEN, Magic};
 use crate::read::Tokenizer;
+use crate::typed::TypedReader;
 use crate::token::{Str, Token};
 
 /// Bit of [`Header::flags`] that is set when the stream carries modelling history.
@@ -270,14 +271,15 @@ fn check_header_ints(
     Ok(())
 }
 
-/// The full-version checks the kernel applies after reading the header integers.
-fn check_full_version(full: i64, records: i64) -> Result<(), i64> {
-    if full < 10_500
-        || (80_000..2_080_000).contains(&full)
-        || full > MAX_FULL_VERSION
-        || (records == 0 && full < 10_600)
-    {
-        Err(full)
+/// The full-version checks the kernel applies after reading the header integers, in its
+/// order: too old, then the old range it does not read, then newer than the kernel.
+fn check_full_version(full: i64) -> Result<(), ErrorKind> {
+    if full < 10_500 {
+        Err(ErrorKind::SaveVersionTooOld(full))
+    } else if (80_000..2_080_000).contains(&full) {
+        Err(ErrorKind::IncompatibleSaveVersion(full))
+    } else if full > MAX_FULL_VERSION {
+        Err(ErrorKind::SaveVersionTooNew(full))
     } else {
         Ok(())
     }
@@ -551,9 +553,8 @@ impl<'a> Header<'a> {
             None => detect(data)?,
         };
         let full = full_version(ints.version, ints.flags);
-        check_full_version(full, ints.records)
-            .map_err(|full| SabError::new(ErrorKind::UnsupportedVersion(full), MAGIC_LEN))?;
-        let mut t = Tokenizer::at(data, ints.end, ints.format);
+        check_full_version(full).map_err(|kind| SabError::new(kind, MAGIC_LEN))?;
+        let mut t = TypedReader::new(Tokenizer::at(data, ints.end, ints.format));
         let empty = Str::from("");
         let mut header = Self {
             magic,
@@ -570,12 +571,28 @@ impl<'a> Header<'a> {
             resnor: 0.0,
         };
         if header.has_block() {
-            header.product_id = header_str(&mut t, "product id")?;
-            header.kernel_version = header_str(&mut t, "kernel version")?;
-            header.save_date = header_str(&mut t, "save date")?;
-            header.units = header_double(&mut t, "units")?;
-            header.resabs = header_double(&mut t, "resabs")?;
-            header.resnor = header_double(&mut t, "resnor")?;
+            // Typed reads: a string takes tag 0x07, 0x08 or 0x09 (else the integer mismatch),
+            // a double tag 0x06 (else the real mismatch); an embedded text block may supply
+            // them, and must then be used up by the header.
+            header.product_id = t.string()?;
+            header.kernel_version = t.string()?;
+            header.save_date = t.string()?;
+            header.units = t.double()?;
+            header.resabs = t.double()?;
+            header.resnor = t.double()?;
+            if t.has_pending_text() {
+                return Err(SabError::new(
+                    ErrorKind::Misplaced("a text block that runs past the header"),
+                    t.offset(),
+                ));
+            }
+        }
+        // Without a record count the stream ends with a marker, which 1.05 did not write.
+        if ints.records == 0 && full < 10_600 {
+            return Err(SabError::new(
+                ErrorKind::BadHeader("no record count before version 1.06"),
+                MAGIC_LEN,
+            ));
         }
         Ok((header, t.offset()))
     }
@@ -612,35 +629,5 @@ impl<'a> Header<'a> {
         } && a.0.to_bits() == b.0.to_bits()
             && a.1.to_bits() == b.1.to_bits()
             && a.2.to_bits() == b.2.to_bits()
-    }
-}
-
-fn header_str<'a>(t: &mut Tokenizer<'a>, field: &'static str) -> Result<Str<'a>> {
-    let offset = t.offset();
-    match t.next_token()? {
-        Some(Token::Str(s)) => Ok(s),
-        Some(other) => Err(SabError::new(
-            ErrorKind::BadHeaderToken {
-                field,
-                tag: other.tag(),
-            },
-            offset,
-        )),
-        None => Err(SabError::new(ErrorKind::UnexpectedEof, offset)),
-    }
-}
-
-fn header_double(t: &mut Tokenizer<'_>, field: &'static str) -> Result<f64> {
-    let offset = t.offset();
-    match t.next_token()? {
-        Some(Token::Double(v)) => Ok(v),
-        Some(other) => Err(SabError::new(
-            ErrorKind::BadHeaderToken {
-                field,
-                tag: other.tag(),
-            },
-            offset,
-        )),
-        None => Err(SabError::new(ErrorKind::UnexpectedEof, offset)),
     }
 }
