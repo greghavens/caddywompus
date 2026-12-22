@@ -636,6 +636,8 @@ mod tests {
                 vec![top.into()]
             },
             node: 0,
+            world: cw_math::Matrix4::IDENTITY,
+            style: None,
             mesh: AtfMesh {
                 positions: vec![
                     Point3::new(0.0, 0.0, 0.0),

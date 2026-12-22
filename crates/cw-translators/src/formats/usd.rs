@@ -390,6 +390,8 @@ mod tests {
             name: "Body1".into(),
             instance_names: vec![],
             node: 0,
+            world: cw_math::Matrix4::IDENTITY,
+            style: None,
             mesh: AtfMesh {
                 positions: vec![
                     Point3::new(0.0, 0.0, 0.0),

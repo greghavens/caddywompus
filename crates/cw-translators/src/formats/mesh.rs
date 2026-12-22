@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use cw_math::Matrix4;
+
 use crate::atf::model::{AtfData, AtfMesh, NodeId, Rgba, Universe};
 use crate::atf::processor::{ConsumeContext, EventManager, Severity};
 use crate::atf::settings::TessellationSettings;
@@ -19,6 +21,10 @@ pub struct MeshItem {
     pub instance_names: Vec<String>,
     /// The source node.
     pub node: NodeId,
+    /// The world placement of the body (`mesh` already has it applied).
+    pub world: Matrix4,
+    /// The render-style node of the body, when it has one.
+    pub style: Option<NodeId>,
     /// The triangles, world space, centimetres.
     pub mesh: AtfMesh,
     /// The body colour, when the node has a render style.
@@ -54,6 +60,8 @@ pub fn mesh_item(
             .map(|&i| u.node(i).name.clone())
             .collect(),
         node: ctx.node,
+        world: ctx.world,
+        style: node.style,
         mesh: mesh.transformed(&ctx.world),
         color,
     }))
@@ -165,6 +173,8 @@ mod tests {
             name: n.into(),
             instance_names: Vec::new(),
             node: 0,
+            world: cw_math::Matrix4::IDENTITY,
+            style: None,
             mesh: AtfMesh::default(),
             color: None,
         };
