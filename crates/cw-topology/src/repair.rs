@@ -78,7 +78,12 @@ fn reversed_pcurve(curve: &Curve2D) -> Option<Curve2D> {
             data.is_periodic,
         )
     } else {
-        NurbsCurve2::create_non_rational(&data.control_points, data.degree, &knots, data.is_periodic)
+        NurbsCurve2::create_non_rational(
+            &data.control_points,
+            data.degree,
+            &knots,
+            data.is_periodic,
+        )
     };
     shifted.ok().map(Curve2D::Nurbs)
 }
@@ -137,9 +142,8 @@ fn weld_pass(topo: &Topology, search: f64, cap: Option<f64>) -> Option<TopologyP
     let parts = topo.parts();
     let order = VisitOrder::build(topo).vertices;
     let point = |v: VertexId| parts.vertices[v.index() as usize].point;
-    let within = |a: VertexId, b: VertexId| {
-        point(a).distance_squared_to(point(b)) < search * search
-    };
+    let within =
+        |a: VertexId, b: VertexId| point(a).distance_squared_to(point(b)) < search * search;
     let (shells, wires) = vertex_owners(topo);
     let apart = |a: VertexId, b: VertexId| {
         let (sa, sb) = (&shells[a.index() as usize], &shells[b.index() as usize]);
