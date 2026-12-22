@@ -339,7 +339,7 @@ fn f8_transcript_records_mutations_and_arguments() {
     );
     assert!(
         t.iter()
-            .any(|e| e.starts_with("change_value") && e.contains("value=6")),
+            .any(|e| e.starts_with("set_value") && e.contains("value=6")),
         "{t:?}"
     );
 }
@@ -396,7 +396,7 @@ fn f9_least_motion_begin_record_carries_the_six_inputs() {
     assert!(s.least_motion_solve_with(&[0], &[1], true, &[], 0.0002, false));
     let t = s.transcript();
     assert_eq!(t.len(), 1);
-    assert!(t[0].starts_with("min_movement_solve("), "{}", t[0]);
+    assert!(t[0].starts_with("least_motion_solve("), "{}", t[0]);
     for key in [
         "new_constraint=0",
         "excluded_bodies=1",
@@ -428,7 +428,7 @@ fn f9_bridge_forwards_the_equal_variant_with_the_six_inputs() {
     let t = bridge.system().unwrap().transcript();
     assert_eq!(t.len(), 1);
     assert!(
-        t[0].starts_with("min_movement_solve_for_equal_cons("),
+        t[0].starts_with("least_motion_solve_equal("),
         "{}",
         t[0]
     );

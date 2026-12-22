@@ -83,8 +83,8 @@ pub enum ConstraintStatus {
 /// (U-SOL-3).
 #[derive(Clone, Debug, PartialEq)]
 pub struct JournalRecord {
-    /// The call key: a stable string per journaled operation. Keys keep their established
-    /// spelling when a method is renamed, so recorded journals stay readable.
+    /// The call key: the name of the public method that was journaled (for example
+    /// `remove_body` or `solve_body`).
     pub call: &'static str,
     /// The complete call arguments, in call order.
     pub args: Vec<JournalArg>,
@@ -313,9 +313,9 @@ impl ConstraintSystem {
         }
         // F8: mutations are journaled — P-F8: typed record with the object identity.
         self.journal(
-            "delete_rbody",
+            "remove_body",
             vec![JournalArg::Body(body)],
-            format!("delete_rbody(body={body})"),
+            format!("remove_body(body={body})"),
         );
         Ok(())
     }
@@ -389,9 +389,9 @@ impl ConstraintSystem {
         }
         // F8: mutations are journaled — P-F8: typed record with the handle identity.
         self.journal(
-            "delete_constraint",
+            "remove_constraint",
             vec![JournalArg::Handle(handle)],
-            format!("delete_constraint(handle={handle})"),
+            format!("remove_constraint(handle={handle})"),
         );
         Ok(())
     }
@@ -444,9 +444,9 @@ impl ConstraintSystem {
         // F8: mutations are journaled — P-F8: typed record with the handle and the new
         // value.
         self.journal(
-            "change_value",
+            "set_value",
             vec![JournalArg::Handle(id), JournalArg::Number(value)],
-            format!("change_value(handle={id}): value={value}"),
+            format!("set_value(handle={id}): value={value}"),
         );
         Ok(())
     }
@@ -464,9 +464,9 @@ impl ConstraintSystem {
         h.sense = sense;
         // P-F8: handle-state changes are journaled like activation changes.
         self.journal(
-            "change_sense",
+            "set_sense",
             vec![JournalArg::Handle(id), JournalArg::Flag(sense)],
-            format!("change_sense(handle={id}, sense={sense})"),
+            format!("set_sense(handle={id}, sense={sense})"),
         );
         Ok(())
     }
@@ -518,9 +518,9 @@ impl ConstraintSystem {
     /// One-body solve: solves only the constraints touching `body`, freezing every other body.
     pub fn solve_body(&mut self, body: usize) -> Result<SolveReport, SolverError> {
         self.journal(
-            "solve1body",
+            "solve_body",
             vec![JournalArg::Body(body)],
-            format!("solve1body(body={body})"),
+            format!("solve_body(body={body})"),
         );
         if self.bodies.get(body).is_none() {
             return Err(SolverError::InvalidHandle);
@@ -547,9 +547,9 @@ impl ConstraintSystem {
     /// [`RigidBody::save_pose`]; bodies without a snapshot never count as changed.
     pub fn arm_quick_solve(&mut self) {
         self.journal(
-            "initialize_light_solve",
+            "arm_quick_solve",
             Vec::new(),
-            "initialize_light_solve".to_string(),
+            "arm_quick_solve".to_string(),
         );
         self.quick_solve_armed = true;
         self.changed_since_init.clear();
@@ -568,7 +568,7 @@ impl ConstraintSystem {
     /// Incremental solve over the bodies changed since [`Self::arm_quick_solve`].
     /// Fails with `InvalidHandle` when not armed (the crate checks the armed state).
     pub fn quick_solve(&mut self) -> Result<SolveReport, SolverError> {
-        self.journal("light_solve", Vec::new(), "light_solve".to_string());
+        self.journal("quick_solve", Vec::new(), "quick_solve".to_string());
         if !self.quick_solve_armed {
             return Err(SolverError::NullSystem);
         }
@@ -596,9 +596,9 @@ impl ConstraintSystem {
     /// (UNCERTAIN U-SOL-2: the exact per-body solve semantics are not confirmed).
     pub fn solve_by_dependencies(&mut self) -> Result<SolveReport, SolverError> {
         self.journal(
-            "parametric_solve",
+            "solve_by_dependencies",
             Vec::new(),
-            "parametric_solve".to_string(),
+            "solve_by_dependencies".to_string(),
         );
         self.solve_count += 1;
         let before: Vec<(f64, f64, f64)> =
@@ -676,7 +676,7 @@ impl ConstraintSystem {
         restore: bool,
     ) -> bool {
         self.least_motion_run(
-            "min_movement_solve",
+            "least_motion_solve",
             new_cons,
             excluded_bodies,
             check_redundancy,
@@ -706,7 +706,7 @@ impl ConstraintSystem {
         restore: bool,
     ) -> bool {
         self.least_motion_run(
-            "min_movement_solve_for_equal_cons",
+            "least_motion_solve_equal",
             new_cons,
             excluded_bodies,
             check_redundancy,
@@ -1216,7 +1216,7 @@ impl ConstraintSystem {
         target: (f64, f64, f64),
     ) -> Result<SolveReport, SolverError> {
         self.journal(
-            "prioritized_drag",
+            "drag_with_priorities",
             vec![
                 JournalArg::Body(body),
                 JournalArg::Number(target.0),
@@ -1224,7 +1224,7 @@ impl ConstraintSystem {
                 JournalArg::Number(target.2),
             ],
             format!(
-                "prioritized_drag(body={body}, target=({},{},{}))",
+                "drag_with_priorities(body={body}, target=({},{},{}))",
                 target.0, target.1, target.2
             ),
         );
@@ -1244,7 +1244,7 @@ impl ConstraintSystem {
         post: impl FnOnce(&mut Self),
     ) -> Result<SolveReport, SolverError> {
         self.journal(
-            "hybrid_drag",
+            "drag_with_hooks",
             vec![
                 JournalArg::Body(body),
                 JournalArg::Number(target.0),
@@ -1252,7 +1252,7 @@ impl ConstraintSystem {
                 JournalArg::Number(target.2),
             ],
             format!(
-                "hybrid_drag(body={body}, target=({},{},{}))",
+                "drag_with_hooks(body={body}, target=({},{},{}))",
                 target.0, target.1, target.2
             ),
         );
@@ -1263,7 +1263,7 @@ impl ConstraintSystem {
     }
 
     /// Moves every free body radially away from the system centroid by
-    /// `explode_factor × (position − centroid)`.
+    /// `explosion_scale × (position − centroid)`.
     pub fn explode(&mut self, factor: f64) {
         if self.bodies.is_empty() {
             // P-F8: typed record — the factor is the call argument; the affected bodies
@@ -1309,9 +1309,9 @@ impl ConstraintSystem {
         // P-F8: the factor is journaled — HEAD dropped the argument entirely, so
         // different factors produced identical records.
         self.journal(
-            "set_explode_factor",
+            "set_explosion_scale",
             vec![JournalArg::Number(factor)],
-            format!("set_explode_factor({factor})"),
+            format!("set_explosion_scale({factor})"),
         );
     }
 
@@ -1372,16 +1372,16 @@ impl ConstraintSystem {
     /// frame yet) both are the identity; UNCERTAIN (U-SOL-3).
     pub fn to_global_frames(&mut self) -> bool {
         self.journal(
-            "globalize_bodies",
+            "to_global_frames",
             Vec::new(),
-            "globalize_bodies".to_string(),
+            "to_global_frames".to_string(),
         );
         true
     }
 
     /// See `to_global_frames`.
     pub fn to_local_frames(&mut self) -> bool {
-        self.journal("localize_bodies", Vec::new(), "localize_bodies".to_string());
+        self.journal("to_local_frames", Vec::new(), "to_local_frames".to_string());
         true
     }
 
@@ -3360,17 +3360,17 @@ mod tests {
             ]
         );
         // One-body solve — the body operand.
-        assert_eq!(rec("solve1body").args, vec![JournalArg::Body(0)]);
+        assert_eq!(rec("solve_body").args, vec![JournalArg::Body(0)]);
         // Value change — handle plus the new target.
         assert_eq!(
-            rec("change_value").args,
+            rec("set_value").args,
             vec![JournalArg::Handle(h2.id), JournalArg::Number(9.0)]
         );
         // The legacy projection still renders the HEAD string shapes.
         assert!(
             t.iter()
-                .any(|r| r.call == "change_value"
-                    && r.to_string().starts_with("change_value(handle=")),
+                .any(|r| r.call == "set_value"
+                    && r.to_string().starts_with("set_value(handle=")),
             "{t:?}"
         );
     }
@@ -3386,7 +3386,7 @@ mod tests {
         let t = s.transcript();
         assert_eq!(t.len(), 1);
         let r = &t[0];
-        assert_eq!(r.call, "min_movement_solve");
+        assert_eq!(r.call, "least_motion_solve");
         assert_eq!(
             r.args,
             vec![
@@ -3401,7 +3401,7 @@ mod tests {
     }
 
     #[test]
-    fn change_value_moves_the_target() {
+    fn set_value_moves_the_target() {
         let mut s = two_bodies();
         let h = s
             .add_constraint(Constraint2D::PointPointDistance {
