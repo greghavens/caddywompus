@@ -296,7 +296,7 @@ pub const TORUS_ALLOWS_SPINDLE: bool = true;
 /// Relative tolerance of the similarity test used by `transformBy` on circular and elliptical
 /// geometry: the columns of the linear part must have equal lengths and be pairwise orthogonal
 /// within this fraction of the scale. A matrix that fails it (non-uniform scale or shear) is
-/// rejected with `invalid argument for matrix`.
+/// rejected with `argument matrix is invalid`.
 pub const UNIFORM_SCALE_RELATIVE_TOLERANCE: f64 = 1e-10;
 
 // ----- intersections -----
