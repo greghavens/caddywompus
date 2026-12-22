@@ -165,6 +165,7 @@ impl CenteredPlane {
 }
 
 /// One side of a centered definition.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum CenteredSide {
     /// The midplane of two planes.
@@ -195,6 +196,7 @@ pub struct InputLimits {
 }
 
 /// What a definition is.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum DefinitionKind {
     /// Align: two entities and an offset.
