@@ -176,7 +176,6 @@ pub const fn priority_weight(priority: ArrangePriority) -> i32 {
 pub struct ArrangeFeature {
     name: String,
     solver: ArrangeSolverType,
-    advanced: bool,
     create_copies: bool,
     settings_2d: Arrange2DSettings,
     components: ArrangeComponents,
@@ -463,10 +462,9 @@ impl ArrangeFeature {
     /// The new list keeps the length of the old one: extra entries are dropped.
     pub fn set_profiles_and_faces(&mut self, entities: &[EntityRef]) -> ApiResult<()> {
         self.require_rolled_back()?;
-        let advanced = self.advanced;
         match &mut self.envelope {
             EnvelopeSpec::ProfileOrFace { profiles_and_faces } => {
-                super::input::check_profiles_or_faces(entities, advanced)?;
+                super::input::check_profiles_or_faces(entities)?;
                 let keep = profiles_and_faces.len().min(entities.len());
                 *profiles_and_faces = entities[..keep].to_vec();
                 self.recompute_pending = true;
@@ -479,7 +477,6 @@ impl ArrangeFeature {
     fn component_context(&self) -> ComponentContext {
         ComponentContext {
             solver: self.solver,
-            advanced: self.advanced,
             create_copies: self.create_copies,
         }
     }
@@ -1332,10 +1329,10 @@ pub struct ArrangeFeatures {
 }
 
 impl ArrangeFeatures {
-    /// `createInput(solverType)`; `advanced` is the local advanced-arrange switch.
+    /// `createInput(solverType)`.
     #[must_use]
-    pub fn create_input(&self, solver: ArrangeSolverType, advanced: bool) -> ArrangeFeatureInput {
-        ArrangeFeatureInput::new(solver, advanced)
+    pub fn create_input(&self, solver: ArrangeSolverType) -> ArrangeFeatureInput {
+        ArrangeFeatureInput::new(solver)
     }
 
     /// `count`.
@@ -1512,7 +1509,6 @@ impl ArrangeFeatures {
         let mut feature = ArrangeFeature {
             name: format!("Arrange{}", self.next_number),
             solver,
-            advanced: input.is_advanced(),
             create_copies: definition.is_create_copies(),
             settings_2d: Arrange2DSettings {
                 global_rotation: if solver == ArrangeSolverType::Box3D {

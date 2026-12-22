@@ -1,11 +1,10 @@
 //! The creation input of an arrange feature: the definition (solver, copies, 2D global
 //! settings), the components and three envelope slots (plane, profile/face and 3D).
 //!
-//! Setter validation follows the API layer: null arguments fail with code 3, and the
-//! members gated by the advanced-arrange entitlement fail with code 3 when it is off. The
-//! entitlement is a local configuration switch here, passed when the input is created. No
-//! setter checks the solver type against the envelope kind, and value ranges are not checked
-//! at set time: both surface when the feature is computed.
+//! Setter validation follows the API layer: null arguments fail with code 3. Every member
+//! is available; none is withheld behind an entitlement. No setter checks the solver type
+//! against the envelope kind, and value ranges are not checked at set time: both surface
+//! when the feature is computed.
 
 use cw_features::ValueInput;
 use cw_math::Vector3;
@@ -36,7 +35,6 @@ fn require_value(value: Option<ValueInput>, what: &str) -> ApiResult<ValueInput>
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArrangeDefinitionInput {
     solver: ArrangeSolverType,
-    advanced: bool,
     is_create_copies: bool,
     global_rotation: ArrangeRotationType,
     global_quantity: ValueInput,
@@ -46,10 +44,9 @@ pub struct ArrangeDefinitionInput {
 }
 
 impl ArrangeDefinitionInput {
-    fn new(solver: ArrangeSolverType, advanced: bool) -> Self {
+    fn new(solver: ArrangeSolverType) -> Self {
         Self {
             solver,
-            advanced,
             is_create_copies: true,
             global_rotation: ArrangeRotationType::AllRotations,
             global_quantity: ValueInput::Real(1.0),
@@ -110,17 +107,12 @@ impl ArrangeDefinitionInput {
         Ok(&self.global_quantity)
     }
 
-    /// `globalQuantity` (set, 2D): needs the entitlement, then a value.
+    /// `globalQuantity` (set, 2D).
     ///
     /// # Errors
-    /// Code 3 on a 3D definition, without the entitlement, or for a null value.
+    /// Code 3 on a 3D definition or for a null value.
     pub fn set_global_quantity(&mut self, value: Option<ValueInput>) -> ApiResult<()> {
         self.require_2d()?;
-        if !self.advanced {
-            return Err(ApiError::bad_call(
-                "the global quantity needs advanced arrange",
-            ));
-        }
         self.global_quantity = require_value(value, "the global quantity")?;
         Ok(())
     }
@@ -172,17 +164,12 @@ impl ArrangeDefinitionInput {
         Ok(&self.grain_direction)
     }
 
-    /// `grainDirection` (set, 2D): needs the entitlement, then a value.
+    /// `grainDirection` (set, 2D).
     ///
     /// # Errors
-    /// Code 3 on a 3D definition, without the entitlement, or for a null value.
+    /// Code 3 on a 3D definition or for a null value.
     pub fn set_grain_direction(&mut self, value: Option<ValueInput>) -> ApiResult<()> {
         self.require_2d()?;
-        if !self.advanced {
-            return Err(ApiError::bad_call(
-                "the grain direction needs advanced arrange",
-            ));
-        }
         self.grain_direction = require_value(value, "the grain direction")?;
         Ok(())
     }
@@ -243,7 +230,6 @@ pub enum EnvelopeInputKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArrangeEnvelopeInput {
     handle: EnvelopeHandle,
-    advanced: bool,
     pub(crate) kind: EnvelopeInputKind,
     is_partial_arrange_allowed: bool,
     placement_clearance: Option<ValueInput>,
@@ -303,10 +289,9 @@ macro_rules! kind_member {
 }
 
 impl ArrangeEnvelopeInput {
-    fn new(handle: EnvelopeHandle, advanced: bool, kind: EnvelopeInputKind) -> Self {
+    fn new(handle: EnvelopeHandle, kind: EnvelopeInputKind) -> Self {
         Self {
             handle,
-            advanced,
             kind,
             is_partial_arrange_allowed: DEFAULT_PARTIAL_ARRANGE,
             placement_clearance: None,
@@ -434,23 +419,13 @@ impl ArrangeEnvelopeInput {
         }
     }
 
-    /// `quantity` (set). Without the entitlement a real value above 1 is refused (checked
-    /// before the null check); an expression is not evaluated here.
+    /// `quantity` (set). Any value is stored; the count is checked by compute.
     ///
     /// # Errors
-    /// Code 3 on another envelope kind, above 1 without the entitlement, or for null.
+    /// Code 3 on another envelope kind or for null.
     pub fn set_quantity(&mut self, value: Option<ValueInput>) -> ApiResult<()> {
-        let advanced = self.advanced;
         match &mut self.kind {
             EnvelopeInputKind::Plane { quantity, .. } => {
-                if !advanced
-                    && let Some(ValueInput::Real(v)) = &value
-                    && *v > 1.0
-                {
-                    return Err(ApiError::bad_call(
-                        "more than one sheet needs advanced arrange",
-                    ));
-                }
                 *quantity = Some(require_value(value, "quantity")?);
                 Ok(())
             }
@@ -471,21 +446,15 @@ impl ArrangeEnvelopeInput {
         }
     }
 
-    /// `envelopeSpacing` (set): needs the entitlement, then a value.
+    /// `envelopeSpacing` (set).
     ///
     /// # Errors
-    /// Code 3 on another envelope kind, without the entitlement, or for null.
+    /// Code 3 on another envelope kind or for null.
     pub fn set_envelope_spacing(&mut self, value: Option<ValueInput>) -> ApiResult<()> {
-        let advanced = self.advanced;
         match &mut self.kind {
             EnvelopeInputKind::Plane {
                 envelope_spacing, ..
             } => {
-                if !advanced {
-                    return Err(ApiError::bad_call(
-                        "the envelope spacing needs advanced arrange",
-                    ));
-                }
                 *envelope_spacing = Some(require_value(value, "envelopeSpacing")?);
                 Ok(())
             }
@@ -507,10 +476,9 @@ impl ArrangeEnvelopeInput {
     /// `profilesOrFaces` (set).
     ///
     /// # Errors
-    /// Code 3 on another envelope kind, for an empty list, or for more than one entry
-    /// without the entitlement.
+    /// Code 3 on another envelope kind or for an empty list.
     pub fn set_profiles_or_faces(&mut self, entities: &[EntityRef]) -> ApiResult<()> {
-        check_profiles_or_faces(entities, self.advanced)?;
+        check_profiles_or_faces(entities)?;
         match &mut self.kind {
             EnvelopeInputKind::ProfileOrFace { profiles_or_faces } => {
                 *profiles_or_faces = entities.to_vec();
@@ -521,17 +489,11 @@ impl ArrangeEnvelopeInput {
     }
 }
 
-/// The checks of a profile/face envelope list: not empty, and one entry without the
-/// entitlement. The entries themselves are not checked here: an unusable profile or face
-/// is reported by compute.
-pub(crate) fn check_profiles_or_faces(entities: &[EntityRef], advanced: bool) -> ApiResult<()> {
+/// The check of a profile/face envelope list: not empty. The entries themselves are not
+/// checked here: an unusable profile or face is reported by compute.
+pub(crate) fn check_profiles_or_faces(entities: &[EntityRef]) -> ApiResult<()> {
     if entities.is_empty() {
         return Err(ApiError::bad_call("no profile or face was given"));
-    }
-    if entities.len() > 1 && !advanced {
-        return Err(ApiError::bad_call(
-            "more than one envelope needs advanced arrange",
-        ));
     }
     Ok(())
 }
@@ -541,8 +503,6 @@ pub(crate) fn check_profiles_or_faces(entities: &[EntityRef], advanced: bool) ->
 pub struct ComponentContext {
     /// The solver.
     pub solver: ArrangeSolverType,
-    /// Whether the advanced-arrange entitlement is on.
-    pub advanced: bool,
     /// Whether the arrangement creates copies (false: move mode).
     pub create_copies: bool,
 }
@@ -678,16 +638,11 @@ impl ArrangeComponentMut<'_> {
         self.component
     }
 
-    /// `quantity` (set). In order: the entitlement, move mode, then values below −1.
+    /// `quantity` (set). In order: move mode, then values below −1.
     ///
     /// # Errors
-    /// Code 3 without the entitlement, in move mode, or below −1.
+    /// Code 3 in move mode or below −1.
     pub fn set_quantity(&mut self, value: i32) -> ApiResult<()> {
-        if !self.ctx.advanced {
-            return Err(ApiError::bad_call(
-                "a component quantity needs advanced arrange",
-            ));
-        }
         if !self.ctx.create_copies {
             return Err(ApiError::bad_call(
                 "a component quantity needs copies to be created",
@@ -936,7 +891,6 @@ impl ArrangeComponents {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArrangeFeatureInput {
     solver: ArrangeSolverType,
-    advanced: bool,
     definition: ArrangeDefinitionInput,
     components: ArrangeComponents,
     /// Every envelope input ever returned, by handle.
@@ -947,14 +901,12 @@ pub struct ArrangeFeatureInput {
 }
 
 impl ArrangeFeatureInput {
-    /// `ArrangeFeatures.createInput(solverType)`; `advanced` is the local advanced-arrange
-    /// switch.
+    /// `ArrangeFeatures.createInput(solverType)`.
     #[must_use]
-    pub fn new(solver: ArrangeSolverType, advanced: bool) -> Self {
+    pub fn new(solver: ArrangeSolverType) -> Self {
         Self {
             solver,
-            advanced,
-            definition: ArrangeDefinitionInput::new(solver, advanced),
+            definition: ArrangeDefinitionInput::new(solver),
             components: ArrangeComponents::default(),
             envelopes: Vec::new(),
             plane_slot: None,
@@ -967,12 +919,6 @@ impl ArrangeFeatureInput {
     #[must_use]
     pub const fn solver_type(&self) -> ArrangeSolverType {
         self.solver
-    }
-
-    /// Whether the advanced-arrange entitlement is on for this input.
-    #[must_use]
-    pub const fn is_advanced(&self) -> bool {
-        self.advanced
     }
 
     /// `definition`.
@@ -1004,7 +950,6 @@ impl ArrangeFeatureInput {
     pub const fn component_context(&self) -> ComponentContext {
         ComponentContext {
             solver: self.solver,
-            advanced: self.advanced,
             create_copies: self.definition.is_create_copies,
         }
     }
@@ -1053,7 +998,7 @@ impl ArrangeFeatureInput {
     fn push_envelope(&mut self, kind: EnvelopeInputKind) -> (usize, EnvelopeHandle) {
         let handle = EnvelopeHandle(self.envelopes.len() as u64 + 1);
         self.envelopes
-            .push(ArrangeEnvelopeInput::new(handle, self.advanced, kind));
+            .push(ArrangeEnvelopeInput::new(handle, kind));
         (self.envelopes.len() - 1, handle)
     }
 
@@ -1097,12 +1042,12 @@ impl ArrangeFeatureInput {
     /// envelope per entry. A 2D arrangement uses it only when no plane envelope is set.
     ///
     /// # Errors
-    /// Code 3 for an empty list or more than one entry without the entitlement.
+    /// Code 3 for an empty list.
     pub fn set_profile_or_face_envelope(
         &mut self,
         profiles_or_faces: &[EntityRef],
     ) -> ApiResult<EnvelopeHandle> {
-        check_profiles_or_faces(profiles_or_faces, self.advanced)?;
+        check_profiles_or_faces(profiles_or_faces)?;
         let (i, handle) = self.push_envelope(EnvelopeInputKind::ProfileOrFace {
             profiles_or_faces: profiles_or_faces.to_vec(),
         });
