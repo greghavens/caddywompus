@@ -425,6 +425,15 @@ impl<'a> TypedReader<'a> {
         }
     }
 
+    /// Fails as a type name read does when an active text block still holds text (a name
+    /// cannot come from text); drops a block that holds only whitespace.
+    pub(crate) fn refuse_pending_text(&mut self) -> Result<()> {
+        if self.settle_text() {
+            return Err(self.text_mut().error(ErrorKind::MissingTypeName));
+        }
+        Ok(())
+    }
+
     fn text_mut(&mut self) -> &mut Text<'a> {
         // Only called after `source` returned `Source::Text`.
         self.text.as_mut().expect("an active text block")
