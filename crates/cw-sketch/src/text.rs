@@ -7,7 +7,7 @@
 //! then `SketchTexts.add` creates the [`SketchText`](crate::entity::SketchText) entity. The
 //! retired `createInput` form needs no definition and yields legacy single-line text.
 //!
-//! The native `add` also creates a text `ModelParameter` and a height `ModelParameter`
+//! Fusion's `add` also creates a text `ModelParameter` and a height `ModelParameter`
 //! (except on the retired `createInput`); those live in the parameter table the crate does
 //! not model (the §6.4 BRep / request-dispatch precedent), so `add_text` records the entity
 //! only. Glyph layout, font resolution, `explode`/`asCurves` and the height `ModelParameter`
@@ -19,9 +19,9 @@ use crate::patterns::ValueInput;
 use crate::sketch::Sketch;
 use cw_math::{Matrix4, Point3, Vector3};
 
-/// Horizontal text alignment (§4.2 CoreTypeDefs.h): Left = 0, Center = 1, Right = 2. The
-/// typed enum makes the native's "alignment outside the enum → code 3" rejection
-/// unrepresentable (the §12.1 null-vs-value precedent).
+/// Horizontal text alignment (§4.2, the public `HorizontalAlignments` enum): Left = 0,
+/// Center = 1, Right = 2. The typed enum makes Fusion's code-3 rejection of an alignment
+/// outside the enum unrepresentable (the §12.1 null-vs-value precedent).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HorizontalAlignments {
     Left,
@@ -41,7 +41,7 @@ pub enum VerticalAlignments {
 /// The layout definition a `setAs*` call selects (§9.2). `None` until one succeeds; reading
 /// the unset definition raises code 2 in Python (§9.2), which the crate's `Option` models.
 ///
-/// The path is a `SketchCurve`; the native also accepts a `BRepEdge`, which the crate does
+/// The path is a `SketchCurve`; Fusion also accepts a `BRepEdge`, which the crate does
 /// not model (the §6.4 absence precedent). The definition is recorded on the input; the
 /// created entity stores only the placement geometry (the path itself has no entity field —
 /// registered).
@@ -78,13 +78,13 @@ pub const DEFAULT_FONT_NAME: &str = "Arial";
 
 /// The default stored height of a new input before the `createInput*` height argument
 /// overwrites it (§9.2: 0.1 cm). The crate stores the height argument directly; this constant
-/// documents the native default.
+/// documents Fusion's default.
 pub const DEFAULT_INPUT_HEIGHT_CM: f64 = 0.1;
 
 /// §9.2 `SketchTextInput`. The three constructors mirror `createInput` / `createInput2` /
-/// `createInput3`; the native's null-argument rejections (null text, null position, null
+/// `createInput3`; Fusion's null-argument rejections (null text, null position, null
 /// expression, null height) are unrepresentable through the crate's owned-value inputs and
-/// are quoted in the constructor docs rather than modelled.
+/// are listed in the constructor docs rather than modelled.
 #[derive(Clone, Debug)]
 pub struct SketchTextInput {
     content: String,
@@ -103,15 +103,15 @@ pub struct SketchTextInput {
 
 impl SketchTextInput {
     /// §9.1 (retired): `createInput(formattedText, height, position)` — plain single-line
-    /// text; `height` in cm; `position` on X-Y (z ignored and forced to 0). The native fails
+    /// text; `height` in cm; `position` on X-Y (z ignored and forced to 0). Fusion fails
     /// code 3 for a null text, `height ≤ 0`, or a null position; the crate checks the height
     /// (the null arms are unrepresentable). Yields legacy single-line text — no `setAs*`
     /// definition required.
     ///
     /// # Errors
     /// Code 3 [`SketchError::InvalidArgument`] `"height"` when the height is non-finite or
-    /// `≤ 0` (the message follows the dominant `"invalid argument <name>"` spelling; the
-    /// native's exact string is not recorded — UNCERTAIN item 51).
+    /// `≤ 0` (the crate words the message itself; which argument Fusion reports is
+    /// UNCERTAIN item 51).
     pub fn create_input(text: &str, height: f64, position: Point3) -> Result<Self, SketchError> {
         if !height.is_finite() || height <= 0.0 {
             return Err(SketchError::InvalidArgument("height"));
@@ -132,7 +132,7 @@ impl SketchTextInput {
 
     /// §9.1 (retired): `createInput2(formattedText, height)` — the text may be plain, or an
     /// expression whose literal parts are single-quoted; the kind must then be chosen with a
-    /// `setAs*` method. The native fails code 3 for a null text or `height ≤ 0`.
+    /// `setAs*` method. Fusion fails code 3 for a null text or `height ≤ 0`.
     ///
     /// # Errors
     /// Code 3 [`SketchError::InvalidArgument`] `"height"` when the height is non-finite or
@@ -157,7 +157,7 @@ impl SketchTextInput {
     /// §9.1: `createInput3(expression, height)` — `expression` becomes the text parameter's
     /// expression (literal text single-quoted and joined with `+`); `height` becomes the
     /// height parameter (a real in cm, or a length expression). One of `setAsFitOnPath`,
-    /// `setAsAlongPath` or `setAsMultiLine` must be called before `add`. The native fails
+    /// `setAsAlongPath` or `setAsMultiLine` must be called before `add`. Fusion fails
     /// code 3 for a null expression or a null height; there is no `height ≤ 0` check here
     /// (§22.2: `h = -1` and `1e-6` both produce the box lines).
     ///
@@ -178,9 +178,9 @@ impl SketchTextInput {
         })
     }
 
-    /// §9.2 `setAsFitOnPath(path, isAbovePath)`. The native fails code 3 for a null or
+    /// §9.2 `setAsFitOnPath(path, isAbovePath)`. Fusion fails code 3 for a null or
     /// unusable path; the crate's `SketchCurve` input cannot carry null, and "unusable" is
-    /// the native's layout check (absent — §9.5), so the definition is recorded directly.
+    /// Fusion's layout check (absent — §9.5), so the definition is recorded directly.
     pub fn set_as_fit_on_path(&mut self, path: SketchCurve, is_above_path: bool) {
         self.definition = Some(TextDefinition::FitOnPath {
             path,
@@ -189,7 +189,7 @@ impl SketchTextInput {
     }
 
     /// §9.2 `setAsAlongPath(path, isAbovePath, horizontalAlignment, characterSpacing)`. The
-    /// native fails code 3 for a null/unusable path or an alignment outside the enum; the
+    /// Fusion fails code 3 for a null/unusable path or an alignment outside the enum; the
     /// crate's typed enum and value inputs make those unrepresentable.
     pub fn set_as_along_path(
         &mut self,
@@ -209,7 +209,7 @@ impl SketchTextInput {
     /// §9.2 `setAsMultiLine(corner, diagonal, horizontalAlignment, verticalAlignment,
     /// characterSpacing)`. A rectangle box; both points are point-like on X-Y (z = 0). The
     /// diagonal must not be horizontally or vertically aligned with the corner (it would not
-    /// be a valid opposite corner). The native fails code 3 for a null/invalid corner or
+    /// be a valid opposite corner). Fusion fails code 3 for a null/invalid corner or
     /// diagonal, an alignment outside its enum, or an aligned diagonal; the crate checks the
     /// points (finite, on X-Y within the point tolerance, not axis-aligned with each other)
     /// — the typed alignment enums make the out-of-enum arm unrepresentable.
@@ -217,7 +217,7 @@ impl SketchTextInput {
     /// # Errors
     /// Code 3 [`SketchError::InvalidGeometry`] `"invalid_text_box_point"` when a point is
     /// non-finite, off the X-Y plane (|z| above [`crate::entity::IS_2D_POINT_TOLERANCE`]), or
-    /// shares an x or y with the other point (the message is not recorded verbatim —
+    /// shares an x or y with the other point (the crate's own message —
     /// UNCERTAIN item 52). Returns `Ok(())` on success.
     pub fn set_as_multi_line(
         &mut self,
@@ -291,7 +291,7 @@ impl SketchTextInput {
         &self.font_name
     }
 
-    /// §9.2 `fontName` setter. The native fails code 3 for a null name; the crate's `String`
+    /// §9.2 `fontName` setter. Fusion fails code 3 for a null name; the crate's `String`
     /// cannot carry null (unrepresentable).
     pub fn set_font_name(&mut self, name: &str) {
         self.font_name = name.to_string();
@@ -308,7 +308,7 @@ impl SketchTextInput {
     ///
     /// # Errors
     /// Code 3 [`SketchError::InvalidArgument`] `"angle"` when the angle is outside
-    /// `[0, 2π]` (the message is not recorded verbatim — UNCERTAIN item 51).
+    /// `[0, 2π]` (the crate's own message — UNCERTAIN item 51).
     pub fn set_angle(&mut self, angle: f64) -> Result<(), SketchError> {
         let two_pi = std::f64::consts::PI * 2.0;
         if !angle.is_finite() || angle < 0.0 || angle > two_pi {
@@ -378,14 +378,14 @@ fn legacy_matrix(input: &SketchTextInput) -> Matrix4 {
 }
 
 impl Sketch {
-    /// §9.1 `SketchTexts.add(input) → SketchText`. Creates the text entity. The native also
+    /// §9.1 `SketchTexts.add(input) → SketchText`. Creates the text entity. Fusion also
     /// creates a text `ModelParameter` and a height `ModelParameter` (except on the retired
     /// `createInput`); those live in the parameter table the crate does not model, so this
     /// records the entity only (the §6.4 / §9.5 absence precedent).
     ///
     /// Check order: a `createInput2`/`createInput3` input without a `setAs*` definition is
-    /// code 2 (§22.2, verified for `createInput3`: "For createInput3 without any definition,
-    /// add raises code 2"; the `createInput2` form requires a definition per §9.1 and is
+    /// code 2 (§22.2, checked for `createInput3`: add fails code 2 for a createInput3 input
+    /// without any definition; the `createInput2` form requires a definition per §9.1 and is
     /// modelled the same — UNCERTAIN item 54). The retired `createInput` form needs no
     /// definition and yields [`TextKind::LegacyText`].
     ///
@@ -394,12 +394,11 @@ impl Sketch {
     /// definition records it), so its plane is `None` (registered — UNCERTAIN item 55).
     ///
     /// # Errors
-    /// Code 2 [`SketchError::InternalValidation`] `"sketchTextDefinition"` when a definition
-    /// is required but absent (the native's exact condition string is not recorded —
-    /// UNCERTAIN item 54).
+    /// Code 2 [`SketchError::InternalValidation`] `"missing_text_definition"` when a
+    /// definition is required but absent (the key is the crate's own — UNCERTAIN item 54).
     pub fn add_text(&mut self, input: SketchTextInput) -> Result<EntityId, SketchError> {
         if input.definition_required && input.definition.is_none() {
-            return Err(SketchError::InternalValidation("sketchTextDefinition"));
+            return Err(SketchError::InternalValidation("missing_text_definition"));
         }
         let (kind, matrix, plane) = match &input.definition {
             Some(TextDefinition::MultiLine { corner, .. }) => (
@@ -469,7 +468,7 @@ mod tests {
         let origin = Point3::new(0.0, 0.0, 0.0);
         let err = SketchTextInput::create_input("t", 0.0, origin).expect_err("h");
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "invalid argument height");
+        assert_eq!(err.message(), "height has an unacceptable value");
         assert!(SketchTextInput::create_input("t", -1.0, origin).is_err());
         assert!(SketchTextInput::create_input2("t", 0.0).is_err());
         // Non-finite height.
@@ -596,7 +595,7 @@ mod tests {
 
     #[test]
     fn add_text_create_input3_without_definition_is_code_2() {
-        // §22.2: "For createInput3 without any definition, add raises code 2."
+        // §22.2: add fails code 2 for a createInput3 input without any definition.
         let mut s = Sketch::new("Text", M4::IDENTITY);
         let input =
             SketchTextInput::create_input3("'L' + d3", ValueInput::Real(1.0)).expect("input");
@@ -666,23 +665,23 @@ mod tests {
     #[test]
     #[ignore = "needs differential confirmation"]
     fn text_rejection_message_strings_unconfirmed() {
-        // UNCERTAIN item 51: the code-3 rejections are recorded (§9.2) but their verbatim
-        // message strings are not; the crate uses the dominant "invalid argument <name>"
-        // spelling. This pin records the crate's current strings.
+        // UNCERTAIN item 51: the code-3 rejections are recorded (§9.2); the crate words the
+        // messages itself, naming the rejected argument. This pin records the crate's
+        // current messages.
         let origin = Point3::new(0.0, 0.0, 0.0);
         let err = SketchTextInput::create_input("t", 0.0, origin).expect_err("h");
-        assert_eq!(err.message(), "invalid argument height");
+        assert_eq!(err.message(), "height has an unacceptable value");
         let mut input = SketchTextInput::create_input("t", 1.0, origin).expect("input");
         let err = input.set_angle(-0.1).expect_err("angle");
-        assert_eq!(err.message(), "invalid argument angle");
+        assert_eq!(err.message(), "angle has an unacceptable value");
     }
 
     #[test]
     #[ignore = "needs differential confirmation"]
     fn multi_line_point_rejection_message_unconfirmed() {
         // UNCERTAIN item 52: setAsMultiLine's code-3 rejections are recorded (§9.2) but
-        // their verbatim strings and the alignment tolerance are not; the crate uses a
-        // sentence-case InvalidGeometry message and an f64::EPSILON axis-alignment test.
+        // the alignment tolerance is not; the crate uses its own sentence-case
+        // InvalidGeometry message and an f64::EPSILON axis-alignment test.
         let mut input = SketchTextInput::create_input3("t", ValueInput::Real(1.0)).expect("in");
         let err = input
             .set_as_multi_line(
@@ -705,14 +704,14 @@ mod tests {
     fn create_input2_without_definition_code_2_unconfirmed() {
         // UNCERTAIN item 54: §22.2 verified code 2 for a createInput3 input without a
         // definition; the createInput2 form's identical behaviour is extrapolated (§9.1
-        // requires a setAs* for it), and the native's condition string is unrecorded.
+        // requires a setAs* for it).
         let mut s = Sketch::new("Text", M4::IDENTITY);
         let input = SketchTextInput::create_input2("t", 1.0).expect("input");
         let err = s.add_text(input).expect_err("no definition");
         assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
         assert_eq!(
             err.message(),
-            "InternalValidationError : sketchTextDefinition"
+            "internal check failed: the text input has no definition"
         );
     }
 
@@ -720,7 +719,7 @@ mod tests {
     #[ignore = "needs differential confirmation"]
     fn path_text_is2d_unrecorded() {
         // UNCERTAIN item 55: the crate's PathText entity has no path field and an unset
-        // plane, so its is2D reads false; the native's path-text is2D behaviour is not
+        // plane, so its is2D reads false; Fusion's path-text is2D behaviour is not
         // recorded (§9.3 records is2D only for the legacy identity and the plane tests).
         let mut s = Sketch::new("Text", M4::IDENTITY);
         let mut input = SketchTextInput::create_input3("t", ValueInput::Real(1.0)).expect("in");
