@@ -1432,15 +1432,13 @@ impl Shell {
                                 Act::StartRename(item.key, item.name.clone())
                             }
                             "FusionRollCommand" => Act::Timeline(Action::RollTo(item.key, false)),
-                            "FusionSuppressCommand" | "FusionUnsuppressCommand" => Act::Timeline(
-                                Action::Suppress(item.key, !item.is_suppressed),
-                            ),
-                            "FusionCreateGroupFeatureCommand" => {
-                                Act::Timeline(Action::Group(i, i))
+                            "FusionSuppressCommand" | "FusionUnsuppressCommand" => {
+                                Act::Timeline(Action::Suppress(item.key, !item.is_suppressed))
                             }
-                            "FusionExpandGroupFeatureCommand" => Act::Timeline(
-                                Action::Collapse(item.key, !item.is_collapsed),
-                            ),
+                            "FusionCreateGroupFeatureCommand" => Act::Timeline(Action::Group(i, i)),
+                            "FusionExpandGroupFeatureCommand" => {
+                                Act::Timeline(Action::Collapse(item.key, !item.is_collapsed))
+                            }
                             "FusionDeleteCommand" => Act::Timeline(Action::Delete(item.key)),
                             other => Act::Run(other.to_owned(), item.name.clone()),
                         });
