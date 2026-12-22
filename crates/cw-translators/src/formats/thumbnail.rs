@@ -1,6 +1,5 @@
 //! Design thumbnails: the square images stored with a design (`Previews/small.png` at 256
-//! pixels, `Previews/big.png` at 1024) and beside a viewer derivative (100, 200 and 400
-//! pixels).
+//! pixels, `Previews/big.png` at 1024).
 //!
 //! A thumbnail is an orthographic view of the visible bodies: the design's home view when
 //! it has one, otherwise the isometric view looking along (−1, −1, −1) with +Y up. The view
@@ -45,10 +44,8 @@ pub const EDGE_COLOR: [f64; 3] = [0.08, 0.08, 0.08];
 /// The opacity of the ground shadow at its darkest.
 pub const SHADOW_OPACITY: f64 = 0.35;
 
-/// The thumbnail sizes stored with a design (small, big) and beside a viewer derivative.
+/// The thumbnail sizes stored with a design (small, big).
 pub const DESIGN_SIZES: [u32; 2] = [256, 1024];
-/// The viewer derivative's thumbnail sizes.
-pub const DERIVATIVE_SIZES: [u32; 3] = [100, 200, 400];
 
 impl ThumbnailMesh {
     /// A body from a collected mesh item: its triangles, its colour (the default grey

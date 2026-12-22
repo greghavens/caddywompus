@@ -1,8 +1,7 @@
 //! The ATF option classes with their settled defaults (translators-and-derivatives.md §3).
 //!
 //! Each struct's `Default` is the constructor of the reference option class: the values a
-//! run uses when the per-format translator does not set the option. The SVF writer's
-//! options live in [`crate::svf`] (they carry path-normalising setters).
+//! run uses when the per-format translator does not set the option.
 
 use crate::atf::settings::{FlattenSettings, TessellationSettings, UnitScaleSettings};
 

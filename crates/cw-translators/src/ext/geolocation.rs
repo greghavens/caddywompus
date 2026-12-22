@@ -53,13 +53,6 @@ impl GeolocationExtensionData {
     pub fn geo_location(&self) -> Option<(f64, f64)> {
         self.has_location.then_some((self.latitude, self.longitude))
     }
-
-    /// The SVF metadata `positionLL84` point the viewer writer builds: (longitude,
-    /// latitude, 0), when the flag is set.
-    #[must_use]
-    pub fn position_ll84(&self) -> Option<[f64; 3]> {
-        self.geo_location().map(|(a, b)| [b, a, 0.0])
-    }
 }
 
 impl ExtensionData for GeolocationExtensionData {
@@ -103,7 +96,7 @@ mod tests {
         assert_eq!(g.geo_location(), None);
         let mut h = GeolocationExtensionData::new();
         h.set_geolocation(47.5, -122.25);
-        assert_eq!(h.position_ll84(), Some([-122.25, 47.5, 0.0]));
+        assert_eq!(h.geo_location(), Some((47.5, -122.25)));
     }
 
     #[test]
