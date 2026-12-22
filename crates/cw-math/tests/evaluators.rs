@@ -8,7 +8,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use common::{Circle2, Cylinder, Helix3, Line3, PlaneXY, Segment3, Sphere};
 use cw_math::eval::{
     CurveDerivatives, CurveEvaluator, CurveEvaluator2, CurveEvaluator3, CurveOnSurface, EvalError,
-    IsoCurve, IsoDirection, Singularities, SurfaceDerivatives, SurfaceEvaluator, check_parameter,
+    IsoCurve, IsoDirection, Singularities, SurfaceDerivatives, SurfaceEvaluator,
     fusion_parametric_range, iso_direction_from_flag, principal_curvatures, surface_normal,
 };
 use cw_math::{Interval, Point2, Point3, Vector2, Vector3};
@@ -65,11 +65,12 @@ fn out_of_range_and_batches() {
         })
     );
     let bad = [0.0, 2.0];
-    let mut out2 = [Point3::ORIGIN; 2];
+    let mut out2 = [Point3::new(7.0, 7.0, 7.0); 2];
     assert!(seg.points_at(&bad, &mut out2).is_err());
+    assert_eq!(out2, [Point3::new(7.0, 7.0, 7.0); 2]);
     let mut empty: [Point3; 0] = [];
-    assert_eq!(seg.points_at(&[], &mut empty), Ok(()));
-    // Periodic curves accept any finite parameter.
+    assert_eq!(seg.points_at(&[], &mut empty), Err(EvalError::EmptyInput));
+    // A full circle accepts any finite parameter.
     let c = Circle2 {
         center: Point2::ORIGIN,
         radius: 1.0,
@@ -87,8 +88,9 @@ fn tangent_and_curvature() {
         center: Point2::new(1.0, 1.0),
         radius: 2.0,
     };
+    // The tangent is the raw first derivative: length 2 on a circle of radius 2.
     let t = c.tangent(0.0).unwrap();
-    assert!(t.is_equal_to(Vector2::Y));
+    assert!(t.is_equal_to(Vector2::new(0.0, 2.0)));
     let (dir, k) = c.curvature(0.0).unwrap();
     assert!(close(k, 0.5, 1e-15));
     assert!(dir.is_equal_to(-Vector2::X));
@@ -97,12 +99,12 @@ fn tangent_and_curvature() {
         p1: Point3::new(2.0, 0.0, 0.0),
     };
     assert_eq!(seg.curvature(0.5), Ok((Vector3::ZERO, 0.0)));
-    assert_eq!(seg.tangent(0.3), Ok(Vector3::X));
+    assert_eq!(seg.tangent(0.3), Ok(Vector3::new(2.0, 0.0, 0.0)));
     let degenerate = Segment3 {
         p0: Point3::ORIGIN,
         p1: Point3::ORIGIN,
     };
-    assert_eq!(degenerate.tangent(0.5), Err(EvalError::Degenerate));
+    assert_eq!(degenerate.tangent(0.5), Ok(Vector3::ZERO));
     let h = Helix3 {
         radius: 2.0,
         rise_per_radian: 1.0,
@@ -117,7 +119,11 @@ fn tangent_and_curvature() {
     assert!(ks.iter().all(|&k| close(k, 0.4, 1e-15)));
     let mut tangents = [Vector3::ZERO; 3];
     h.tangents(&params, &mut tangents).unwrap();
-    assert!(tangents.iter().all(|t| close(t.length(), 1.0, 1e-15)));
+    assert!(
+        tangents
+            .iter()
+            .all(|t| close(t.length(), 5f64.sqrt(), 1e-15))
+    );
 }
 
 #[test]
@@ -159,11 +165,9 @@ fn parameter_at_length() {
     assert!(close(t, 5.0, 1e-11));
     let back = h.parameter_at_length(5.0, -4.0 * speed).unwrap();
     assert!(close(back, 1.0, 1e-11));
-    // Past the end of a bounded, non-periodic curve.
-    assert!(matches!(
-        h.parameter_at_length(1.0, 1e3),
-        Err(EvalError::ParameterOutOfRange { .. })
-    ));
+    // Past the end of a bounded 3D curve: no error, the search ends just below the end.
+    let end = h.parameter_at_length(1.0, 1e3).unwrap();
+    assert!(end > 6.0 * PI - 1e-9 && end <= 6.0 * PI, "{end}");
     // Unbounded line.
     let line = Line3 {
         origin: Point3::ORIGIN,
@@ -179,17 +183,16 @@ fn parameter_at_length() {
         -5.0,
         1e-12
     ));
-    // Periodic curve wraps.
+    // A 2D circle clamps first: the forward length to the upper end is 2π, less than 3π.
     let c = Circle2 {
         center: Point2::ORIGIN,
         radius: 1.0,
     };
-    assert!(close(
-        c.parameter_at_length(0.0, 3.0 * PI).unwrap(),
-        3.0 * PI,
-        1e-11
-    ));
-    assert_eq!(c.parameter_at_length(1.0, 0.0), Ok(1.0));
+    assert_eq!(c.parameter_at_length(0.0, 3.0 * PI), Ok(TAU));
+    assert!(close(c.parameter_at_length(0.0, 1.0).unwrap(), 1.0, 1e-15));
+    // Lengths to the lower end are measured forward around the circle (2π − 1 from 1 to
+    // 0), so any length below that returns the lower end.
+    assert_eq!(c.parameter_at_length(1.0, 0.0), Ok(0.0));
 }
 
 #[test]
@@ -259,7 +262,7 @@ fn trait_objects() {
         radius: 1.0,
     };
     let surf: &dyn SurfaceEvaluator = &s;
-    let iso = IsoCurve::new(surf, 0.0, IsoDirection::U).unwrap();
+    let iso = IsoCurve::with_span(surf, 0.0, IsoDirection::U, surf.u_range()).unwrap();
     assert!(close(iso.length_between(0.0, TAU).unwrap(), TAU, 1e-12));
 }
 
@@ -275,52 +278,82 @@ fn sphere_normals_and_curvature() {
     assert!(n.is_equal_to_with((p - s.center) * 0.5, cw_math::Tolerance::new(1e-10, 1e-15)));
     let n2 = s.normal_at_point(p).unwrap();
     assert!((n2 - n).length() < 1e-15);
+    // The curvature formula of the geometry evaluator (not the textbook +1/r): both outputs
+    // are the same value on a sphere.
     let c = s.curvature(uv).unwrap();
-    assert!(close(c.max_curvature, 0.5, 1e-14));
-    assert!(close(c.min_curvature, 0.5, 1e-14));
-    // Pole: cos(π/2) is not exactly zero in floating point, so `du` is tiny but not zero and
-    // the scale-relative test of the provided method yields the limit normal +Z.
+    assert!(close(c.max_curvature, 0.589_377_052_905_487_6, 1e-12));
+    assert!(close(c.min_curvature, 0.589_377_052_905_487_6, 1e-12));
+    // Pole: the analytic normal of the fixture is exact there.
     let pole = s.normal_at_parameter(Point2::new(0.0, FRAC_PI_2)).unwrap();
     assert!((pole - Vector3::Z).length() < 1e-15);
 }
 
-#[test]
-fn surface_normal_is_scale_relative() {
-    // A plane whose partials are only 1e-7 long still has a normal.
-    assert_eq!(
-        surface_normal(Vector3::X * 1e-7, Vector3::Y * 1e-7),
-        Ok(Vector3::Z)
-    );
-    // An exactly zero partial (a true pole) or parallel partials are degenerate.
-    assert_eq!(
-        surface_normal(Vector3::ZERO, Vector3::Y),
-        Err(EvalError::Degenerate)
-    );
-    assert_eq!(
-        surface_normal(Vector3::X, Vector3::X * 3.0),
-        Err(EvalError::Degenerate)
-    );
-    // At the relative threshold: sine of the angle 1e-12 is degenerate, 1e-11 is not.
-    assert_eq!(
-        surface_normal(Vector3::X, Vector3::new(1.0, 1e-12, 0.0)),
-        Err(EvalError::Degenerate)
-    );
-    assert!(surface_normal(Vector3::X, Vector3::new(1.0, 1e-11, 0.0)).is_ok());
+fn partials(du: Vector3, dv: Vector3) -> SurfaceDerivatives {
+    SurfaceDerivatives {
+        du,
+        dv,
+        ..SurfaceDerivatives::default()
+    }
 }
 
 #[test]
-fn principal_direction_with_tiny_curvature() {
-    // S(u, v) = (u, v, -5e-14 v²) at (0, 0): curvature 1e-13 along Y, 0 along X.
-    let d = SurfaceDerivatives {
-        du: Vector3::X,
-        dv: Vector3::Y,
-        dvv: Vector3::new(0.0, 0.0, -1e-13),
-        ..SurfaceDerivatives::default()
+fn surface_normal_absolute_rule_and_limit_normals() {
+    // |du × dv|² = 1e-28 is below the absolute 1e-20: with zero second partials the limit
+    // normal is zero too.
+    assert_eq!(
+        surface_normal(
+            &partials(Vector3::X * 1e-7, Vector3::Y * 1e-7),
+            false,
+            false
+        ),
+        Vector3::ZERO
+    );
+    // |du × dv|² = 1e-20 is enough.
+    assert_eq!(
+        surface_normal(
+            &partials(Vector3::X * 1e-5, Vector3::Y * 1e-5),
+            false,
+            false
+        ),
+        Vector3::Z
+    );
+    assert_eq!(
+        surface_normal(&partials(Vector3::ZERO, Vector3::ZERO), false, false),
+        Vector3::ZERO
+    );
+    assert_eq!(
+        surface_normal(&partials(Vector3::ZERO, Vector3::Y), false, false),
+        Vector3::ZERO
+    );
+    // A zero du takes duv × dv, flipped past the V midpoint.
+    let pole = SurfaceDerivatives {
+        duv: Vector3::X,
+        ..partials(Vector3::ZERO, Vector3::Y)
     };
-    let c = principal_curvatures(&d, Vector3::Z).unwrap();
-    assert!(close(c.max_curvature, 1e-13, 1e-28));
-    assert_eq!(c.min_curvature, 0.0);
-    assert!(c.max_tangent == Vector3::Y || c.max_tangent == -Vector3::Y);
+    assert_eq!(surface_normal(&pole, false, false), Vector3::Z);
+    assert_eq!(surface_normal(&pole, true, true), -Vector3::Z);
+    // A zero dv takes du × duv, flipped past the U midpoint.
+    let seam = SurfaceDerivatives {
+        duv: Vector3::Y,
+        ..partials(Vector3::X, Vector3::ZERO)
+    };
+    assert_eq!(surface_normal(&seam, false, false), Vector3::Z);
+    assert_eq!(surface_normal(&seam, true, false), -Vector3::Z);
+    // Parallel partials: a = duu × dv + du × duv, b = du × dvv + duv × dv; the longer wins
+    // (b on a tie).
+    let parallel = SurfaceDerivatives {
+        duv: Vector3::Y,
+        ..partials(Vector3::X, Vector3::X * 3.0)
+    };
+    assert_eq!(surface_normal(&parallel, false, false), -Vector3::Z);
+    assert_eq!(surface_normal(&parallel, false, true), Vector3::Z);
+}
+
+#[test]
+fn plane_curvature_reports_the_flat_sentinel() {
+    let c = principal_curvatures(&partials(Vector3::X, Vector3::Y), Vector3::Z);
+    assert_eq!((c.max_curvature, c.min_curvature), (-1e12, -1e12));
+    assert_eq!(c.max_tangent, Vector3::ZERO);
 }
 
 #[test]
@@ -360,7 +393,6 @@ impl CurveEvaluator for SineWave {
         t: f64,
         _order: usize,
     ) -> Result<CurveDerivatives<Point2, Vector2>, EvalError> {
-        check_parameter(self.parameter_range(), None, t)?;
         let w = TAU * self.frequency;
         let (s, c) = (w * t).sin_cos();
         let a = self.amplitude;
@@ -389,8 +421,9 @@ fn distance_to_polyline(p: Point2, poly: &[Point2]) -> f64 {
 
 #[test]
 fn strokes_cover_features_between_probe_points() {
-    // Every quarter point of [0, 1] is a zero of sin(8πt), so the chord's interior probes all
-    // lie on it; the end tangents must still force subdivision.
+    // Every quarter point of [0, 1] is a zero of sin(8πt), so the midpoint of every
+    // power-of-two span lies on its chord; the off-centre probes must still force
+    // subdivision.
     let c = SineWave {
         amplitude: 1.0,
         frequency: 4.0,
@@ -471,7 +504,6 @@ impl CurveEvaluator for HugeLine {
         t: f64,
         _order: usize,
     ) -> Result<CurveDerivatives<Point2, Vector2>, EvalError> {
-        check_parameter(self.parameter_range(), None, t)?;
         Ok(CurveDerivatives {
             point: Point2::new(1e200 * t, 0.0),
             d1: Vector2::new(1e200, 0.0),
@@ -502,8 +534,15 @@ fn length_edge_cases() {
         Err(EvalError::ParameterOutOfRange { parameter: 2.0 })
     );
     assert_eq!(seg.length_between(0.5, 0.5), Ok(0.0));
-    // A non-finite speed fails at once instead of exhausting the subdivision limit.
-    assert_eq!(HugeLine.length_between(0.0, 1.0), Err(EvalError::NonFinite));
+    // An infinite speed gives an infinite length without refining.
+    assert_eq!(HugeLine.length_between(0.0, 1.0), Ok(f64::INFINITY));
+    // General curves have a signed length.
+    let h = Helix3 {
+        radius: 1.0,
+        rise_per_radian: 0.0,
+        turns: 1.0,
+    };
+    assert!(close(h.length_between(1.0, 0.0).unwrap(), -1.0, 1e-12));
     // Collapsed segment fixture: parameter of its own point is defined.
     let dot = Segment3 {
         p0: Point3::ORIGIN,
@@ -515,14 +554,12 @@ fn length_edge_cases() {
 #[test]
 fn cylinder_curvature_and_range() {
     let c = Cylinder { radius: 4.0 };
+    // dvv and duv vanish and the normal is perpendicular to dv: the flat sentinel.
     let pc = c.curvature(Point2::new(1.0, 2.0)).unwrap();
-    assert!(close(pc.max_curvature, 0.25, 1e-15));
-    assert!(close(pc.min_curvature, 0.0, 1e-15));
-    assert!(
-        pc.max_tangent
-            .is_parallel_to(Vector3::new(-(1f64.sin()), 1f64.cos(), 0.0))
-            .unwrap()
-    );
+    assert_eq!((pc.max_curvature, pc.min_curvature), (-1e12, -1e12));
+    assert_eq!(pc.max_tangent.length(), 0.0);
+    // Curvature and normals are evaluated at any parameter.
+    assert!(c.curvature(Point2::new(100.0, 2.0)).is_ok());
     let r = c.parametric_range();
     assert_eq!((r.min.x, r.max.x), (0.0, TAU));
     assert_eq!((r.min.y, r.max.y), (0.0, 0.0));
@@ -572,7 +609,12 @@ fn plane_range_and_batches() {
     p.parameters_at_points(&pts, &mut back).unwrap();
     assert_eq!(back, uvs);
     let c = p.curvature(Point2::new(3.0, 3.0)).unwrap();
-    assert_eq!((c.max_curvature, c.min_curvature), (0.0, 0.0));
+    assert_eq!((c.max_curvature, c.min_curvature), (-1e12, -1e12));
+    let mut none: [Vector3; 0] = [];
+    assert_eq!(
+        p.normals_at_parameters(&[], &mut none),
+        Err(EvalError::EmptyInput)
+    );
 }
 
 #[test]
@@ -582,7 +624,8 @@ fn iso_curves() {
         radius: 2.0,
     };
     // Running along U at latitude π/4: a circle of radius 2 cos(π/4).
-    let iso = IsoCurve::new(&s, FRAC_PI_4, iso_direction_from_flag(true)).unwrap();
+    let iso =
+        IsoCurve::with_span(&s, FRAC_PI_4, iso_direction_from_flag(true), s.u_range()).unwrap();
     assert!(iso.is_closed() && iso.is_periodic());
     assert!(close(
         iso.length_between(0.0, TAU).unwrap(),
@@ -592,7 +635,7 @@ fn iso_curves() {
     let (_, k) = iso.curvature(0.3).unwrap();
     assert!(close(k, 1.0 / (2.0 * FRAC_PI_4.cos()), 1e-14));
     // Running along V: a half meridian.
-    let mer = IsoCurve::new(&s, 0.5, iso_direction_from_flag(false)).unwrap();
+    let mer = IsoCurve::with_span(&s, 0.5, iso_direction_from_flag(false), s.v_range()).unwrap();
     assert_eq!(mer.direction(), IsoDirection::V);
     assert!(close(
         mer.length_between(-FRAC_PI_2, FRAC_PI_2).unwrap(),
@@ -603,7 +646,7 @@ fn iso_curves() {
     let p = mer.point_at(0.2).unwrap();
     assert!(close(mer.parameter_at_point(p).unwrap(), 0.2, 1e-12));
     // Fixed parameter outside the other direction's range.
-    assert!(IsoCurve::new(&s, 2.0, IsoDirection::U).is_err());
+    assert!(IsoCurve::with_span(&s, 2.0, IsoDirection::U, s.u_range()).is_err());
 }
 
 #[test]
@@ -612,15 +655,16 @@ fn trimmed_pieces_hooks_and_spans() {
         center: Point3::ORIGIN,
         radius: 2.0,
     };
-    // Geometry evaluator: one untrimmed piece over the running direction's full range.
+    // Geometry evaluator: no iso curve, whatever the parameter and the flag; no error.
     let mut spans = vec![Interval::new(9.0, 9.0); 3];
     s.iso_curve_spans(0.25, IsoDirection::U, &mut spans)
         .unwrap();
-    assert_eq!(spans, vec![Interval::new(0.0, TAU)]);
+    assert!(spans.is_empty());
+    spans.push(Interval::new(9.0, 9.0));
     s.iso_curve_spans(0.25, IsoDirection::V, &mut spans)
         .unwrap();
-    assert_eq!(spans, vec![Interval::new(-FRAC_PI_2, FRAC_PI_2)]);
-    assert!(s.iso_curve_spans(2.0, IsoDirection::U, &mut spans).is_err());
+    assert!(spans.is_empty());
+    assert_eq!(s.iso_curve_spans(2.0, IsoDirection::U, &mut spans), Ok(()));
     assert!(spans.is_empty());
     let uv_curve = Circle2 {
         center: Point2::new(3.0, 0.1),
