@@ -30,12 +30,16 @@
 //!   that would run off the path end); every other combination in [0, 1] is
 //!   passed on. §22.1 run 35 confirms the second combination ("At 1 with
 //!   default flip, code 3").
-//! - §4.4 `quantity` includes the seed (§22.1); `distance` negative reverses
-//!   direction. §4.4's table lists **no default** for either — the model
-//!   leaves them unset in the constructor and `add` fails with code 3 when
-//!   either is still unset (capture item, `UNCERTAIN.md`). An expression
-//!   `quantity`/`distance` fails at this layer with code 6 (the circular-
-//!   pattern precedent).
+//! - §4.4 `quantity` includes the seed (§22.1). The constructor leaves
+//!   `quantity` and `distance` unset. The setters evaluate at once: the
+//!   quantity as a unitless value (a real as given, an expression that may
+//!   name parameters) rounded half away from zero, the distance in cm (an
+//!   expression in the document's default length unit). A count below 1, a
+//!   negative distance or a failed expression fails the setter with code 3.
+//! - `add` checks in order: the target base feature, the endpoint rule (3),
+//!   an empty entity list (2), mixed kinds (3), an unset quantity or distance
+//!   (2), a count below 2 (2), an empty path (2). The path is used as given;
+//!   the connection of its curves is not checked.
 //! - §4.4 `PathPatternFeatureInput` defaults: `isFlipDirection`, `isSymmetric`
 //!   and `isOrientationAlongPath` all false (the constructor clears the
 //!   flag; `createInput` does not set `isOrientationAlongPath`),
@@ -50,12 +54,9 @@
 //!   (the shared pattern implementation
 //!   returns null for every parametric pattern); `patternEntityType` is a
 //!   `PatternEntityTypes`.
-//! - §24.6 is silent on the path-pattern roles. The shared pattern base
-//!   data confirms the `countU` role for the quantity parameter; the
-//!   distance parameter (the path-pattern distance field) gets the
-//!   provisional role `Distance` (capture item, `UNCERTAIN.md`). The model
-//!   allocates `countU` first, then `Distance` (the circular-pattern order
-//!   precedent).
+//! - The path-pattern role parameters are `countU` (the quantity, keeping its
+//!   expression text with the rounded count) then `PathPatternDelta` (the
+//!   evaluated distance, a length).
 //! - §6.3 state pattern: the state readbacks return null for a direct feature;
 //!   the role parameters are allocated on both design kinds (the shared add
 //!   body allocates them), but `quantity`/`distance` read null on a direct
@@ -174,7 +175,7 @@ impl PathPatternEntity {
 // ---------------------------------------------------------------------------
 
 /// The path pattern request builder (§4.4): the input entities, the path, the
-/// quantity (includes the seed, §22.1), the distance (negative reverses), the
+/// quantity (includes the seed, §22.1), the distance, the
 /// distance type, the start fraction, the flip/symmetry/orientation flags, the
 /// compute option and the target base feature.
 ///
@@ -182,7 +183,7 @@ impl PathPatternEntity {
 /// `isOrientationAlongPath` false, `patternComputeOption` AdjustPatternCompute
 /// (2); `targetBaseFeature` null. §4.4's table lists **no default** for
 /// `quantity`/`distance`: the constructor leaves them unset and `add` fails
-/// with code 3 while either is unset (capture item, `UNCERTAIN.md`).
+/// with code 2 while either is unset.
 #[derive(Clone, Debug)]
 pub struct PathPatternFeatureInput {
     /// `inputEntities` (§4.1/§4.4): all one kind, or exactly one construction
@@ -195,8 +196,7 @@ pub struct PathPatternFeatureInput {
     /// `quantity` (§4.4): the element count, **including the seed** (§22.1).
     /// Unset in the constructor (§4.4 lists no default).
     pub(crate) quantity: Option<ValueInput>,
-    /// `distance` (§4.4): a negative value reverses direction. Unset in the
-    /// constructor (§4.4 lists no default).
+    /// `distance` (§4.4): never negative. Unset in the constructor.
     pub(crate) distance: Option<ValueInput>,
     /// `patternDistanceType` (§4.4): the default is taken **from createInput**;
     /// the constructor initialises `ExtentPatternDistanceType` and
@@ -280,39 +280,55 @@ impl PathPatternFeatureInput {
     }
 
     /// `quantity` (get, §4.4): the element count, including the seed. Reading
-    /// it while it is **unset** (the constructor leaves it unset — §4.4 lists no
-    /// default) fails with code 2, as for the circular-pattern quantity (§9.2).
+    /// it while it is **unset** (the constructor leaves it unset) fails with
+    /// code 2.
     pub fn quantity(&self) -> Result<ValueInput, FeatureError> {
         match &self.quantity {
             Some(quantity) => Ok(quantity.clone()),
             None => Err(FeatureError::InternalValidation(
-                "quantity is unset: §4.4 lists no default for it",
+                "the path pattern quantity is unset",
             )),
         }
     }
 
-    /// `quantity` (set, §4.4): the value is stored through the input; it does
-    /// not range-check (the add-time checks apply).
-    pub fn set_quantity(&mut self, quantity: ValueInput) -> Result<(), FeatureError> {
+    /// `quantity` (set, §4.4): evaluated at once — a real as given, an
+    /// expression as a unitless value that may name parameters — and rounded
+    /// half away from zero. A count below 1, or an expression that fails or
+    /// carries a unit, fails with code 3 and keeps the previous value.
+    pub fn set_quantity(
+        &mut self,
+        comp: &Component,
+        quantity: ValueInput,
+    ) -> Result<(), FeatureError> {
+        if evaluate_quantity(comp, &quantity)? < 1 {
+            return Err(FeatureError::InvalidArgument("quantity"));
+        }
         self.quantity = Some(quantity);
         Ok(())
     }
 
-    /// `distance` (get, §4.4): a negative value reverses direction. Reading it
-    /// while it is **unset** (the constructor leaves it unset — §4.4 lists no
-    /// default) fails with code 2, as for `quantity`.
+    /// `distance` (get, §4.4). Reading it while it is **unset** (the
+    /// constructor leaves it unset) fails with code 2, as for `quantity`.
     pub fn distance(&self) -> Result<ValueInput, FeatureError> {
         match &self.distance {
             Some(distance) => Ok(distance.clone()),
             None => Err(FeatureError::InternalValidation(
-                "distance is unset: §4.4 lists no default for it",
+                "the path pattern distance is unset",
             )),
         }
     }
 
-    /// `distance` (set, §4.4): the value is stored through the input; a negative
-    /// value reverses direction.
-    pub fn set_distance(&mut self, distance: ValueInput) -> Result<(), FeatureError> {
+    /// `distance` (set, §4.4): evaluated at once — a real in cm, an expression
+    /// in the document's default length unit. A negative distance, or an
+    /// expression that fails, fails with code 3 and keeps the previous value.
+    pub fn set_distance(
+        &mut self,
+        comp: &Component,
+        distance: ValueInput,
+    ) -> Result<(), FeatureError> {
+        if evaluate_distance(comp, &distance)? < 0.0 {
+            return Err(FeatureError::InvalidArgument("distance"));
+        }
         self.distance = Some(distance);
         Ok(())
     }
@@ -456,7 +472,7 @@ pub struct PathPatternState {
     /// The settled element count (the input value; §22.1: quantity includes the
     /// seed).
     quantity: i64,
-    /// The settled distance (cm; a negative value reverses direction).
+    /// The settled distance (cm).
     distance: f64,
     pattern_distance_type: PatternDistanceType,
     start_point: f64,
@@ -529,7 +545,7 @@ impl PathPatternState {
         self.quantity
     }
 
-    /// The settled distance (§4.4 `distance`): negative reverses.
+    /// The settled distance (§4.4 `distance`), in cm.
     #[must_use]
     pub const fn distance(&self) -> f64 {
         self.distance
@@ -633,12 +649,9 @@ impl PathPatternState {
 /// entity. Runs in `createInput` and in the `inputEntities` feature setter (the
 /// §9.1 circular-pattern precedent).
 fn validate_path_pattern_entity_kinds(entities: &[PathPatternEntity]) -> Result<(), FeatureError> {
+    // An empty collection passes here; `add` rejects it with code 2.
     let Some(&first_entity) = entities.first() else {
-        // An empty collection carries no entity to pattern (§4.1); treated as a
-        // rejected argument (the settled ground truth covers null only — pin).
-        return Err(FeatureError::InvalidArgument(
-            "the input entity collection is empty (§4.1)",
-        ));
+        return Ok(());
     };
     let first = first_entity.kind();
     if entities.iter().all(|e| e.kind() == first) {
@@ -711,9 +724,11 @@ impl<'a> PathPatternFeatures<'a> {
     }
 
     /// §4.4 `createInput(inputEntities, path, quantity, distance,
-    /// patternDistanceType)`: the members are stored through the input; the
-    /// same-kind rule runs here (the §9.1 precedent).
+    /// patternDistanceType)`: the members are stored through the input
+    /// setters in that order, so the same-kind rule and the quantity and
+    /// distance evaluation run here.
     pub fn create_input(
+        comp: &Component,
         input_entities: Vec<PathPatternEntity>,
         path: Path,
         quantity: ValueInput,
@@ -721,6 +736,7 @@ impl<'a> PathPatternFeatures<'a> {
         pattern_distance_type: PatternDistanceType,
     ) -> Result<PathPatternFeatureInput, FeatureError> {
         Self::create_input_raw(
+            comp,
             Some(input_entities),
             Some(path),
             Some(quantity),
@@ -732,8 +748,11 @@ impl<'a> PathPatternFeatures<'a> {
     /// §4.4 `createInput` from the raw API: a null member fails
     /// with code 3 in argument order — `inputEntities`, `path`, `quantity`,
     /// `distance` — then the `patternDistanceType` range check (only 0/1
-    /// exist), then the same-kind validation.
+    /// exist), then the setters in order: entities (the same-kind rule), path,
+    /// quantity, distance (code 3 for a failed evaluation, a count below 1 or
+    /// a negative distance).
     pub fn create_input_raw(
+        comp: &Component,
         input_entities: Option<Vec<PathPatternEntity>>,
         path: Option<Path>,
         quantity: Option<ValueInput>,
@@ -753,18 +772,15 @@ impl<'a> PathPatternFeatures<'a> {
         let Some(distance) = distance else {
             return Err(FeatureError::NullArgument("distance"));
         };
-        // The distance type only takes the two settled values.
+        let mut input = PathPatternFeatureInput::new();
+        input.set_input_entities(Some(input_entities))?;
+        input.set_path(Some(path))?;
+        input.set_quantity(comp, quantity)?;
+        input.set_distance(comp, distance)?;
+        // The distance type setter runs last and takes only the two values.
         if !PatternDistanceType::in_range(pattern_distance_type) {
             return Err(FeatureError::EnumOutOfRange("patternDistanceType"));
         }
-        // The same-kind rule (§4.1).
-        validate_path_pattern_entity_kinds(&input_entities)?;
-
-        let mut input = PathPatternFeatureInput::new();
-        input.input_entities = input_entities;
-        input.path = path;
-        input.quantity = Some(quantity);
-        input.distance = Some(distance);
         input.pattern_distance_type = match pattern_distance_type {
             0 => PatternDistanceType::ExtentPatternDistanceType,
             _ => PatternDistanceType::SpacingPatternDistanceType,
@@ -789,9 +805,10 @@ impl<'a> PathPatternFeatures<'a> {
 /// (§24) before they are returned.
 ///
 /// # Errors
-/// Code 3 for a same-kind violation, an endpoint-rule violation, or a
-/// still-unset `quantity`/`distance` at request time; code 6 for an expression
-/// `quantity`/`distance` (not settled at this layer).
+/// Code 3 for a target base feature that is not one in edit, the endpoint
+/// rule, a same-kind violation or a quantity or distance that no longer
+/// evaluates; code 2 for an empty entity list, an unset quantity or distance,
+/// a count below 2 or an empty path.
 pub fn add_path_pattern(
     comp: &mut Component,
     input: &PathPatternFeatureInput,
@@ -805,18 +822,43 @@ pub fn add_path_pattern(
     }
 }
 
-/// The §24.6 path-pattern role parameters: the shared pattern-base role
-/// `countU` (confirmed by the pattern-base data) for the quantity,
-/// then the provisional `Distance` role for the distance parameter
-/// (the path-pattern distance field; §24.6 is silent — capture item,
-/// `UNCERTAIN.md`). The order follows the circular-pattern precedent
-/// (`countU` first).
-const PATH_PATTERN_ROLES: &[&str] = &["countU", "Distance"];
+/// The path-pattern role parameters, in order: the shared pattern-base count
+/// `countU`, then the spacing length `PathPatternDelta`.
+const PATH_PATTERN_ROLES: &[&str] = &["countU", "PathPatternDelta"];
 
-/// The creation checks and the feature creation (§4.4): the entity list is
-/// validated, the endpoint rule runs, the quantity/distance resolve, the
-/// feature is created with the role parameters, and the state is stored on
-/// parametric designs only.
+/// A path-pattern quantity: a real as given, an expression as a unitless
+/// value that may name parameters, rounded half away from zero into the 32-bit
+/// range. A failed or dimensioned expression fails with code 3.
+fn evaluate_quantity(comp: &Component, quantity: &ValueInput) -> Result<i64, FeatureError> {
+    let value = match quantity {
+        ValueInput::Real(v) => *v,
+        ValueInput::Expression(text) => {
+            let context = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
+            comp.params()
+                .evaluate(text, "", &context)
+                .map_err(|_| FeatureError::InvalidArgument("quantity"))?
+        }
+    };
+    if value.is_nan() {
+        return Err(FeatureError::InvalidArgument("quantity"));
+    }
+    Ok(value
+        .round()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i64)
+}
+
+/// A path-pattern distance in cm: a real as given, an expression in the
+/// document's default length unit. A failed expression fails with code 3.
+fn evaluate_distance(comp: &Component, distance: &ValueInput) -> Result<f64, FeatureError> {
+    match distance {
+        ValueInput::Real(v) => Ok(*v),
+        ValueInput::Expression(text) => comp
+            .params()
+            .evaluate(text, "cm", comp.document_units())
+            .map_err(|_| FeatureError::InvalidArgument("distance")),
+    }
+}
+
 /// §3.5: a body or occurrence an active Remove has removed is absent in the
 /// current timeline state, so it cannot be patterned (code 3).
 fn check_removed_entities(
@@ -837,58 +879,57 @@ fn create_path_pattern(
     comp: &mut Component,
     input: &PathPatternFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // The §4.1 same-kind rule (an empty collection or a mixed-kind list fails).
-    validate_path_pattern_entity_kinds(&input.input_entities)?;
-    // §3.5: a removed body or occurrence is absent (code 3).
-    check_removed_entities(comp, &input.input_entities)?;
+    if let Some(target) = input.target_base_feature {
+        comp.check_target_base_feature(target)?;
+    }
 
-    // The §4.4 endpoint rule (creation helper): a pattern that
-    // would run off the path end fails with code 3; every other combination in
-    // [0, 1] is passed on.
+    // The endpoint rule (creation helper): a pattern that would run off the
+    // path end fails with code 3; every other combination in [0, 1] is passed
+    // on.
     if (input.start_point == 0.0 && input.is_flip_direction)
         || (input.start_point == 1.0 && !input.is_flip_direction)
     {
         return Err(FeatureError::InvalidArgument(
-            "the pattern would run off the path end (§4.4 endpoint rule)",
+            "the pattern would run off the path end",
         ));
     }
 
-    // The settled request values: §4.4 lists no default for `quantity` or
-    // `distance`, so a still-unset member fails with code 3 (capture item,
-    // `UNCERTAIN.md`). A set value is evaluated as a real; an expression fails
-    // at this layer with code 6 (the circular-pattern precedent).
-    let quantity = match &input.quantity {
-        // The conversion check (finding 5): an out-of-range real saturates (the
-        // modelled integer-cast reading; the evaluation path is the CF-103 open
-        // item). The element view is lazy, so the saturated count stays readable.
-        Some(ValueInput::Real(v)) => *v as i64,
-        Some(ValueInput::Expression(_)) => {
-            return Err(FeatureError::Expression(
-                "the path-pattern quantity expression is not settled at this layer".to_owned(),
-            ));
-        }
-        None => {
-            return Err(FeatureError::InvalidArgument(
-                "quantity is unset: §4.4 lists no default and createInput requires it",
-            ));
-        }
-    };
-    let distance = match &input.distance {
-        Some(ValueInput::Real(v)) => *v,
-        Some(ValueInput::Expression(_)) => {
-            return Err(FeatureError::Expression(
-                "the path-pattern distance expression is not settled at this layer".to_owned(),
-            ));
-        }
-        None => {
-            return Err(FeatureError::InvalidArgument(
-                "distance is unset: §4.4 lists no default and createInput requires it",
-            ));
-        }
-    };
+    // The entities: an empty list has no pattern type (code 2); mixed kinds or
+    // more than one construction entity fail with code 3.
+    if input.input_entities.is_empty() {
+        return Err(FeatureError::InternalValidation(
+            "the pattern has no entities to determine its type from",
+        ));
+    }
+    validate_path_pattern_entity_kinds(&input.input_entities)?;
+    // §3.5: a removed body or occurrence is absent (code 3).
+    check_removed_entities(comp, &input.input_entities)?;
 
-    // The request executes: the §24.6 role parameters are allocated in the
-    // fixed source order. A direct design gets no timeline node (§3.1).
+    // The quantity and distance must be set (code 2) and are evaluated again.
+    let (Some(quantity_input), Some(distance_input)) = (&input.quantity, &input.distance) else {
+        return Err(FeatureError::InternalValidation(
+            "the path pattern quantity or distance is unset",
+        ));
+    };
+    let quantity = evaluate_quantity(comp, quantity_input)?;
+    let distance = evaluate_distance(comp, distance_input)?;
+    if distance < 0.0 {
+        return Err(FeatureError::InvalidArgument("distance"));
+    }
+    if quantity < 2 {
+        return Err(FeatureError::InternalValidation(
+            "a path pattern needs at least two elements",
+        ));
+    }
+    // The path chain must hold a curve (code 2). It is used as given: the
+    // connection of its curves is not checked.
+    if input.path.is_empty() {
+        return Err(FeatureError::InternalValidation(
+            "the path pattern path has no curves",
+        ));
+    }
+
+    // A direct design gets no timeline node (§3.1).
     let id = if comp.is_parametric_component() {
         comp.add_feature_with_roles(FeatureClass::PathPattern, PATH_PATTERN_ROLES)
     } else {
@@ -897,9 +938,8 @@ fn create_path_pattern(
 
     // The state is stored on parametric designs only (the §6.3 state pattern):
     // a direct feature has no timeline object, so its state readbacks return
-    // null. The role parameters exist on both design kinds (the shared add body
-    // allocates them), but §4.4 settles `quantity`/`distance` as null when
-    // non-parametric — the state-gated readbacks below model that.
+    // null. `countU` keeps the quantity's expression text and holds the
+    // rounded count; the delta parameter holds only the evaluated length.
     if comp.is_parametric_component() {
         let param_ids: Vec<crate::parameter::ParamId> = match comp.feature(id) {
             Some(f) => f.parameters().to_vec(),
@@ -909,6 +949,22 @@ fn create_path_pattern(
                 ));
             }
         };
+        if let Some(count_id) = param_ids.first().copied() {
+            comp.write_value(count_id, quantity_input);
+            let text = match quantity_input {
+                ValueInput::Expression(text) => text.clone(),
+                ValueInput::Real(_) => comp
+                    .param(count_id)
+                    .map(|p| p.expression().to_owned())
+                    .unwrap_or_default(),
+            };
+            if let Some(param) = comp.param_mut(count_id) {
+                param.set_real(&text, quantity as f64);
+            }
+        }
+        if let Some(delta_id) = param_ids.get(1).copied() {
+            comp.write_value(delta_id, &ValueInput::Real(distance));
+        }
         let mut state = PathPatternState::new(input, quantity, distance);
         state.set_param_ids(param_ids);
         comp.set_path_pattern_state(id, state);
@@ -980,11 +1036,11 @@ impl<'a> PathPatternFeature<'a> {
         self.param_with_role("countU")
     }
 
-    /// `distance -> ModelParameter` (§4.4): **null when non-parametric**. A
-    /// negative value reverses direction.
+    /// `distance -> ModelParameter` (§4.4): the `PathPatternDelta` length;
+    /// **null when non-parametric**.
     #[must_use]
     pub fn distance_param(&self) -> Option<&'a ModelParameter> {
-        self.param_with_role("Distance")
+        self.param_with_role("PathPatternDelta")
     }
 
     /// `patternDistanceType` (get, §4.4): null for a direct feature (§6.3).
