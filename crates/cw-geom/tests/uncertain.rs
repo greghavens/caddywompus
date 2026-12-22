@@ -636,8 +636,10 @@ fn tangency_gives_one_point() {
 }
 
 /// Item 23, NURBS line-surface path: a line lying in a NURBS surface — partly, fully or as
-/// an infinite line — reports nothing, the same choice the analytic paths make. Unresolved
-/// against Fusion; compare a line crossing a planar patch half-in half-out.
+/// an infinite line — reports nothing about the overlapping portion, the same choice the
+/// analytic paths make; the promise scopes to that portion, because the boundary sweep seeds
+/// Newton independently and the same query can still report a transverse crossing elsewhere.
+/// Unresolved against Fusion; compare a line crossing a planar patch half-in half-out.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn nurbs_overlaps_report_nothing() {
@@ -674,8 +676,9 @@ fn nurbs_overlaps_report_nothing() {
     assert!(inf.intersect_with_surface(&flat).is_empty());
 }
 
-/// Item 24, NURBS line-surface path: a tangent line reports nothing, diverging from the
-/// confirmed analytic behaviour above (a tangent line→circle gives exactly one point). A
+/// Item 24, NURBS line-surface path: a tangent line reports nothing at its tangent contact,
+/// diverging from the confirmed analytic behaviour above (a tangent line→circle gives exactly
+/// one point). A
 /// tangency is a singular root of the cross-product system, so the candidate iterate at the
 /// contact fails the in-loop test (a non-finite `det_s` or `|det_s| <= 2 *
 /// SINGULAR_JACOBIAN_REL`) and is rejected; the rejection scopes to that candidate iterate —

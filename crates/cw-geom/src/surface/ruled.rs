@@ -792,7 +792,10 @@ impl EllipticalCone {
     /// `invalid argument for origin`, `invalid argument for axis`,
     /// `invalid argument for majorAxisDirection` (zero-length, non-finite or not perpendicular
     /// to the axis), `invalid argument for majorRadius` / `invalid argument for minorRadius`
-    /// (not finite and strictly positive), `invalid argument for halfAngle`.
+    /// (not finite and strictly positive), `invalid argument for halfAngle` (see
+    /// [`cone_half_angle_is_valid`](crate::conventions::cone_half_angle_is_valid): the check
+    /// accepts every value, so a non-finite half-angle — NaN included — is accepted and
+    /// leaves the cone unevaluable, UNCERTAIN item 6).
     pub fn create(
         origin: Point3,
         axis: Vector3,
@@ -912,7 +915,10 @@ impl EllipticalCone {
     /// Replaces the half-angle.
     ///
     /// # Errors
-    /// `invalid argument for value` for an invalid half-angle.
+    /// `invalid argument for value` for an invalid half-angle — but no half-angle is invalid
+    /// ([`cone_half_angle_is_valid`](crate::conventions::cone_half_angle_is_valid) accepts
+    /// every value, NaN included), so this setter never fails on its argument and a NaN
+    /// half-angle is accepted, leaving the cone unevaluable (UNCERTAIN item 6).
     pub fn set_half_angle(&mut self, value: f64) -> Result<(), GeomError> {
         if !cone_half_angle_is_valid(value) {
             return invalid("invalid argument for value");

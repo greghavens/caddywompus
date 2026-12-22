@@ -4,7 +4,8 @@
 //! [`Line3D::intersect_with_surface`], the same pair on [`InfiniteLine3D`], and
 //! [`Plane::intersect_with_curve`] / [`Plane::intersect_with_surface`] (plus
 //! [`Plane::intersect_with_plane`] and [`Plane::intersect_with_line`]). Results come back in
-//! fixed-capacity lists ([`PointHits`], [`SurfaceHits`]) without allocating.
+//! result lists ([`PointHits`], [`SurfaceHits`]) that hold up to [`MAX_HITS`] results inline
+//! and spill to a heap vector beyond that.
 //!
 //! [`Line3D::intersect_with_curve`]: crate::Line3D::intersect_with_curve
 //! [`Line3D::intersect_with_surface`]: crate::Line3D::intersect_with_surface

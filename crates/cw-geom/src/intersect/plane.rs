@@ -421,14 +421,20 @@ fn plane_torus(plane: &Plane, n: Vector3, t: &Torus) -> Result<SurfaceHits, Geom
         push_circle(&mut out, f.origin - w * big, n, r);
         return Ok(out);
     }
-    // The torus reaches `R·|n⊥| + r` from its centre along the plane normal (n⊥ the part of
-    // the normal perpendicular to the axis), at `centre ± (R·m + r·n)` with `m` the unit n⊥.
-    // The reach boundary is a tolerance band, not an exact distance: a plane further than
-    // reach + TOL misses it (nothing returned), and a plane within TOL of reach touches it at
-    // one point — so an oblique plane just past the geometric reach (within TOL) still
-    // receives the supporting point although it misses the torus geometrically; after those
-    // two cases and the analytic Villarceau branch below, the remaining oblique sections have
-    // no closed form here and are traced numerically and fitted as cubic NURBS curves.
+    // General-cut reach: the perpendicular-to-axis and axis-containing cases above have
+    // returned with tolerance bands of their own. The torus reaches `R·|n⊥| + r` from its
+    // centre along the plane normal (n⊥ the part of the normal perpendicular to the axis),
+    // at `centre ± (R·m + r·n)` with `m` the unit n⊥. This reach boundary is a tolerance
+    // band, not an exact distance: a plane further than reach + TOL misses it (nothing
+    // returned), and a plane within TOL of reach touches it at one point — so an oblique
+    // plane just past the geometric reach (within TOL) still receives the supporting point
+    // although it misses the torus geometrically. The supporting-point rule is specific to
+    // this branch: the axial branch keeps a separate band — a cut beyond r + TOL from the
+    // centre plane misses, one within TOL of r returns the major circle — so a ring torus
+    // about Z at `z = r + TOL/2` takes that branch and returns a circle of the major radius
+    // although the plane misses geometrically. After those two cases and the analytic
+    // Villarceau branch below, the remaining oblique sections have no closed form here and
+    // are traced numerically and fitted as cubic NURBS curves.
     let nz = n.dot(f.z);
     let n_perp = n - f.z * nz;
     let reach = big * n_perp.length() + r;
@@ -490,13 +496,19 @@ impl Plane {
     ///   branch vertex), and the apex point or one or two lines along the generators for a
     ///   plane through the apex.
     /// - Torus: up to two circles for a plane perpendicular to the axis, containing it, or
-    ///   bitangent through the centre (Villarceau, `+` side first); a plane beyond the
-    ///   torus's reach along the cut normal misses it, and a plane within a tolerance of
-    ///   that reach touches it at one point — a plane just past the reach can receive the
-    ///   point although it misses geometrically; a circle of radius at or below the point
-    ///   tolerance is reported as the point at its centre instead (an equatorial cut of a
-    ///   horn torus returns the outer circle and a point at the torus centre); the remaining
-    ///   oblique sections are traced as closed cubic NURBS curves.
+    ///   bitangent through the centre (Villarceau, `+` side first). The branches keep
+    ///   separate tolerance bands: a cut perpendicular to the axis misses when it sits
+    ///   beyond the minor radius plus the tolerance from the centre plane, and one within
+    ///   the tolerance of the minor radius returns the major circle (a ring torus about Z
+    ///   cut half the intersection tolerance beyond its minor radius takes that branch
+    ///   although the plane misses geometrically); for the remaining oblique cuts a plane
+    ///   beyond the torus's reach plus the tolerance along the cut normal misses it, and a
+    ///   plane within a tolerance of that reach touches it at one point — a plane just past
+    ///   the reach can receive the supporting point although it misses geometrically; a
+    ///   circle of radius at or below the point tolerance is reported as the point at its
+    ///   centre instead (an equatorial cut of a horn torus returns the outer circle and a
+    ///   point at the torus centre); the remaining oblique sections are traced as closed
+    ///   cubic NURBS curves.
     /// - NURBS surface: traced as cubic NURBS curves, as for a torus.
     ///
     /// The closed-form circles and ellipses lie in this plane and use its normal, except the

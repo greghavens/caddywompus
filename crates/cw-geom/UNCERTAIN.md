@@ -38,12 +38,15 @@ needed and remove the `#[ignore]`.
    `cone_nan_half_angle_is_accepted_but_unevaluable` (ignored pins).
 7. **A torus with a minor radius above its major radius (spindle torus) is accepted.** Where:
    `TORUS_ALLOWS_SPINDLE`. Test: `spindle_torus_is_accepted`.
-8. **Non-finite inputs (NaN, infinity) are rejected** with the message of the offending
-   argument: the pin covers circle centres and radii, the sphere origin, plane origins and
+8. **Non-finite inputs (NaN, infinity) are rejected**: the pin asserts an invalid-argument
+   rejection for each class — circle centres and radii, the sphere origin, plane origins and
    normals, a segment's end point, an infinite line's direction, an arc's start angle, a
-   cylinder's radius and a torus's minor radius. The cone half-angle is the exception: the
-   cone constructor and `set_half_angle` accept any half-angle including NaN (item 6),
-   leaving the cone unevaluable. Test: `non_finite_inputs_are_rejected`.
+   cylinder's radius and a torus's minor radius — and names the exact diagnostic message
+   for two only: the circle centre (`invalid argument for center`) and the sphere origin
+   (`invalid argument for origin`). The arc rejects its start angle with the overload message
+   (`ARC2D_OVERLOAD_MESSAGE`), not an argument-named one. The cone half-angle is the
+   exception: the cone constructor and `set_half_angle` accept any half-angle including NaN
+   (item 6), leaving the cone unevaluable. Test: `non_finite_inputs_are_rejected`.
 9. **A failed setter, `set` or `transformBy` leaves the object unchanged.** Test:
    `failed_setter_leaves_object_unchanged`.
 10. **Setter failures report `invalid argument for value`** (the setter's parameter name).
@@ -137,9 +140,15 @@ needed and remove the `#[ignore]`.
 ## Intersections
 
 23. **Overlapping geometry reports nothing** (parallel overlapping lines, a curve lying in the
-    plane, a line on a surface). The NURBS line-surface path makes the same choice: a line
-    lying in a NURBS surface — partly, fully or as an infinite line — reports nothing.
-    Where: `OVERLAP_REPORTS_NOTHING`. Tests: `overlaps_report_nothing`,
+    plane, a line on a surface). The NURBS line-surface path makes the same choice for the
+    overlapping portion: a line lying in a NURBS surface — partly, fully or as an infinite
+    line — reports nothing about the part lying in the surface, but the promise is not
+    query-wide: the boundary sweep seeds Newton at every sampled sign change along the patch
+    edges independently of the overlap, so the same query can still report a transverse
+    crossing elsewhere (a surface `S(u, v) = (u, v, f(u))` with `f` piecewise-linear, zero
+    on one span and crossing zero with nonzero slope later, is overlapped by an X-directed
+    line at `v = 0` on the first span while the later transverse crossing is seeded and
+    reported). Where: `OVERLAP_REPORTS_NOTHING`. Tests: `overlaps_report_nothing`,
     `nurbs_overlaps_report_nothing` (ignored).
 24. **Tolerance and tangency**: points within the global point tolerance count, and two
     candidate intersections are reported once, at the tangency, when the geometry stays within
@@ -256,8 +265,13 @@ ignored pending differential confirmation of that path.
     surviving chain over the knot range `[0, 1]` (a plane cutting a planar patch returns an
     open section; when fine refinement adds crossings under its own node IDs, one geometric
     component can survive as more than one chain), in the order the marching-squares chain
-    walk discovers the chains, each chain starting at its first-discovered crossing node and
-    walked in chain order. Where: `src/intersect/tracer.rs`,
+    walk discovers the chains. Discovery order scopes the chain list, not each curve's start:
+    a closed chain starts at its first-discovered crossing node, but an open chain's walk
+    prepends one arm, so the curve starts at that arm's far endpoint — a boundary endpoint of
+    the section, not necessarily a first-discovered crossing (a horizontal cut across a
+    planar patch registers the first cell's right-edge crossing before its left one, yet the
+    open chain starts at the left endpoint). Each curve is walked in its chain's node order.
+    Where: `src/intersect/tracer.rs`,
     `TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER`, `TRACER_SECTION_KNOT_RANGE`. Test:
     `tracer_loop_order_and_start`.
 
@@ -294,9 +308,11 @@ ignored pending differential confirmation of that path.
     Where: `polyline_common`. Test: `polyline_projection_and_strokes`.
 42. **Tracer enclosed components and isolated contacts**: a section component lying entirely
     inside one grid cell is found by probing the centre and the four quarter centres of every
-    monosign cell and refining the flagged cells on an 8×8 sub-lattice. A component that
-    contains none of those probes is still missed (the probe set is a current choice, not a
-    guarantee): `z = 0.001²` cuts `(u, v, (u−0.504)²+(v−0.507)²)` in a radius-0.001 circle
+    monosign cell and refining the flagged cells on an 8×8 sub-lattice. Refinement triggers
+    only when a monosign cell's probes flip sign, so a component that contains none of those
+    probes cannot itself trigger refinement and is still missed (the probe set is a current
+    choice, not a guarantee): `z = 0.001²` cuts
+    `(u, v, (u−0.504)²+(v−0.507)²)` in a radius-0.001 circle
     around (0.504, 0.507), which sits inside one coarse cell and contains none of the five
     probes, so the trace reports no components. A plane that only touches a surface at one
     point — a stationary zero of the
@@ -330,8 +346,10 @@ ignored pending differential confirmation of that path.
     localise under control-net subdivision — e.g. dense uniform knots with alternating
     control values, which oscillate across every span — consumes the whole budget, and
     crossings in cells the cap never refined are silently dropped: the result is a subset of
-    the true intersections, indistinguishable from a complete empty one in the returned
-    `PointHits`. With extraction-based cell bounds (fix-cycle round 2, N3) exhaustion needs
+    the true intersections. A capped result carrying hits is distinguishable (it is
+    non-empty), but a capped empty result is indistinguishable from a complete miss in the
+    returned `PointHits`, which carries no exhaustion status. With extraction-based cell
+    bounds (fix-cycle round 2, N3) exhaustion needs
     such a non-localising surface; the probe surface (degree 2, 40 uniform knots per
     direction, stripe-alternating values) reports 41 hits where a `300×300` residual sample
     counts ~1681 crossing cells. `NURBS_DEBUG` announces the first cap hit on stderr.

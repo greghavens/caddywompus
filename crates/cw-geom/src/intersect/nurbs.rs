@@ -640,9 +640,10 @@ pub(crate) fn line_nurbs_surface(line: &LineRef, surface: &Surface) -> PointHits
                 // stderr diagnostic below: the returned PointHits carries no exhaustion
                 // status, so with the diagnostic unset a search that exhausts the cap and
                 // accepts no hit returns the same empty result as a complete miss. Once the
-                // cap is reached every further pop contours at its current size without
-                // splitting, so crossings in cells never reached before the cap can be
-                // omitted (fix-cycle round 2, N3; UNCERTAIN item 44).
+                // cap is reached every further pop that bounds pruning has not already
+                // dropped contours at its current size without splitting, so crossings in
+                // cells never reached before the cap can be omitted (fix-cycle round 2, N3;
+                // UNCERTAIN item 44).
                 cap_reported = true;
                 if std::env::var_os("NURBS_DEBUG").is_some() {
                     eprintln!(

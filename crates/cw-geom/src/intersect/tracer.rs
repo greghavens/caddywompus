@@ -5,7 +5,8 @@
 //! the analytic geometry cannot represent in closed form is routed here, and the section is
 //! traced: the plane-distance function `F(u, v) = n·(S(u, v) − o)` is sampled on a coarse grid
 //! over the parameter range, its zero crossings are found by edge bisection, chained into
-//! ordered loops, and fitted with a C1 cubic Hermite NURBS. Spans whose sampled midpoint
+//! ordered loops or open chains, and fitted with a C1 cubic Hermite NURBS. Spans whose
+//! sampled midpoint
 //! measures further than the refinement target — a quarter of [`TRACER_FIT_TOLERANCE`] —
 //! under the fallback-aware deviation measure (the distance to the returned projection
 //! iterate when the projection returns a point, the larger of the plane and surface distances
@@ -263,10 +264,12 @@ fn hermite_fit(points: &[Point3], closed: bool) -> Option<NurbsCurve3> {
 /// Trace the section of the plane `n · (p − o) = 0` against `surface`, as one closed or open
 /// cubic NURBS curve per surviving chain of crossings, in the order their first crossing is
 /// found by the marching-squares scan. The component-to-curve mapping is not one-to-one: a
-/// component whose crossings straddle the coarse/fine refinement boundary survives as two
-/// chains (the fine crossings are keyed separately from the coarse grid's), and a component
-/// lying entirely inside one grid cell is searched by the enclosed-component probes only —
-/// one containing none of them yields no curve (UNCERTAIN item 42). The fit error is the
+/// component whose crossings straddle the coarse/fine refinement boundary can survive as
+/// more than one chain (the fine crossings are keyed separately from the coarse grid's, so
+/// its coarse and fine chains coexist), and a component lying entirely inside one grid cell
+/// is searched by the enclosed-component probes only: refinement is triggered when a
+/// monosign cell's probes flip sign, so a component containing none of them cannot itself
+/// trigger refinement and yields no curve (UNCERTAIN item 42). The fit error is the
 /// distance from a fitted point to the returned
 /// projection iterate when the projection returns a point; when the projection returns no
 /// point it falls back to the larger of the point's distance to the plane and its distance
@@ -427,12 +430,13 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
     // of a refined cell is refined too and the arc continues into it, until the refinement cap
     // stops the propagation; a refined cell can still miss a component that never contains one
     // of its probes or sub-lattice samples, and an open chain that ends away from the patch
-    // boundary is rejected rather than returned.
+    // boundary fails the whole trace with an internal validation error rather than returning a
+    // section that silently stops.
     // Keyed by the exact bit patterns: two cells sharing a sub-lattice edge bisect
     // identical arguments, so their crossing coordinates are bitwise equal. Fine crossings
     // are keyed separately from the coarse grid's node IDs, so a component whose crossings
-    // straddle the coarse/fine boundary survives as two chains — one coarse, one fine —
-    // and is fitted as two curves.
+    // straddle the coarse/fine boundary can survive as more than one chain — a coarse chain
+    // and a fine chain coexist — and is fitted as one curve per surviving chain.
     let mut fine_ids: HashMap<(bool, u64, u64), usize> = HashMap::new();
     let mut hidden_cells: Vec<(usize, usize)> = Vec::new();
     for ci in 0..nu - 1 {
@@ -656,7 +660,8 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
     }
     // An open chain must end on the patch boundary: an endpoint on an interior grid line
     // means the section continues into a cell that was never refined, so the trace is
-    // incomplete and is rejected rather than returned as a section that silently stops.
+    // incomplete and the whole trace fails with `InternalValidation` rather than returning a
+    // section that silently stops.
     for (chain, closed) in &chains {
         if *closed || chain.len() < 2 {
             continue;
