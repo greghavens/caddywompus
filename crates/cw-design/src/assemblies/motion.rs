@@ -300,29 +300,29 @@ impl MotionSpec {
     /// The custom entities the motion refers to.
     #[must_use]
     pub fn custom_entities(&self) -> Vec<&RefSpec> {
-        let mut out = Vec::new();
-        let mut d = |x: &Direction| {
+        fn d<'a>(out: &mut Vec<&'a RefSpec>, x: &'a Direction) {
             if let Some(r) = x.custom() {
                 out.push(r);
             }
-        };
+        }
+        let mut out = Vec::new();
         match self {
             Self::Rigid => {}
-            Self::Revolute { axis } | Self::Cylindrical { axis } => d(axis),
-            Self::Slider { direction } => d(direction),
+            Self::Revolute { axis } | Self::Cylindrical { axis } => d(&mut out, axis),
+            Self::Slider { direction } => d(&mut out, direction),
             Self::PinSlot { axis, slide } => {
-                d(axis);
-                d(slide);
+                d(&mut out, axis);
+                d(&mut out, slide);
             }
             Self::Planar { normal, primary } => {
-                d(normal);
+                d(&mut out, normal);
                 if let Some(p) = primary {
                     out.push(p);
                 }
             }
             Self::Ball { pitch, yaw } => {
-                d(pitch);
-                d(yaw);
+                d(&mut out, pitch);
+                d(&mut out, yaw);
             }
         }
         out

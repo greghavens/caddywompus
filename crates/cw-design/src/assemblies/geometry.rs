@@ -7,6 +7,7 @@
 //! from the referenced entities' current geometry, in the space of the component that
 //! owns them, and carried into the assembly through the entities' occurrence path.
 
+use cw_math::CurveEvaluator;
 use serde::{Deserialize, Serialize};
 
 use super::frame::{Frame, project_on_line};
