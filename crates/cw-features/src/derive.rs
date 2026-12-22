@@ -44,8 +44,7 @@
 //!   lists persist; the state stores the lists (the document reference is
 //!   CF-167).
 //! - §18.1 D-B1: the derive's compute records source-to-derived id maps
-//!   (`getIdMapsFromDeriveComponentFeature` forward,
-//!   `getReverseIdMapsFromDeriveComponentFeature` reverse);
+//!   in both directions (forward and reverse);
 //!   `getSourceEntity`/`getDerivedEntity` resolve through them and fail
 //!   with null. The state layer stores both directions; the crate has no
 //!   derive compute layer, so a model hook stands in for the recording.
@@ -999,10 +998,9 @@ fn mark_recompute(comp: &mut Component, id: FeatureId) {
 
 /// The compute-layer id-map recording (D-B1): the derive's compute records
 /// which destination entity was derived from which source entity
-/// (`getIdMapsFromDeriveComponentFeature` forward,
-/// `getReverseIdMapsFromDeriveComponentFeature` reverse). The crate has no
+/// (a forward and a reverse map). The crate has no
 /// derive compute layer (the load conditions are CF-171), so this hook is
-/// the model's stand-in for the native recording: it fills both directions
+/// the model's stand-in for the reference recording: it fills both directions
 /// of the stored id maps, which [`DeriveFeature::get_source_entity`] and
 /// [`DeriveFeature::get_derived_entity`] resolve through. The compute layer
 /// calls it once it exists; until then it is exercised by the tests.
