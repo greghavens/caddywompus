@@ -1986,8 +1986,9 @@ pub(crate) fn scale_about_point(center: Point3, factor: f64) -> Matrix4 {
 /// fit points while keeping degree, knots and the stored weights unchanged, and conics are
 /// rebuilt from their transformed defining points the way the mirror rebuilds a mirrored
 /// conic. Text moves its placement: the transform composes in front of the stored placement
-/// matrix, and a placement plane's origin moves as a point and its normal as a vector
-/// (UNCERTAIN item 40 — Fusion's composition order is not recorded).
+/// matrix (new = transform · placement) and a placement plane's origin moves as a point;
+/// the placement's directions turn with the transform but stay unit length, and a uniform
+/// scale in the transform scales the text's height and box instead.
 pub(crate) fn transform_entity(e: &SketchEntity, m: &Matrix4) -> Result<SketchEntity, SketchError> {
     match e {
         SketchEntity::Point(p) => {
@@ -2008,16 +2009,35 @@ pub(crate) fn transform_entity(e: &SketchEntity, m: &Matrix4) -> Result<SketchEn
         }
         SketchEntity::Text(t) => {
             let mut t2 = t.clone();
+            let scale = m.transform_vector(Vector3::X).length();
+            if !(scale.is_finite() && scale > 0.0) {
+                return Err(SketchError::EditInput("degenerate_transform"));
+            }
             match (&mut t2.matrix, &mut t2.plane) {
                 (Some(matrix), _) => {
                     *matrix = *m * *matrix;
+                    for row in matrix.m.iter_mut().take(3) {
+                        for v in row.iter_mut().take(3) {
+                            *v /= scale;
+                        }
+                    }
                 }
                 (_, Some(plane)) => {
                     let origin = m.transform_point(plane.origin());
-                    let normal = m.transform_vector(plane.normal());
+                    let normal = m.transform_vector(plane.normal()) * (1.0 / scale);
                     *plane = TextPlane::new(origin, normal);
                 }
                 _ => {}
+            }
+            if scale != 1.0 {
+                t2.format.height = match &t2.format.height {
+                    crate::patterns::ValueInput::Real(h) => {
+                        crate::patterns::ValueInput::Real(h * scale)
+                    }
+                    crate::patterns::ValueInput::Expression(e) => {
+                        crate::patterns::ValueInput::Expression(format!("({e}) * {scale}"))
+                    }
+                };
             }
             // The multi-line box moves with the text; path text follows its own curve.
             if let Some(crate::text::TextLayout::MultiLine {
