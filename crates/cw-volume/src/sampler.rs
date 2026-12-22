@@ -393,11 +393,13 @@ impl<'a> VolumetricSampler<'a> {
     /// not present in either graph of the sampler's model (the null node, a node from
     /// another API layer and a node of neither graph all land here — the node ids restart
     /// at 1 in each graph, so the node's own graph type picks the graph); a negative
-    /// `index`; `index` not below the pin count; the evaluator cannot be built for the node;
-    /// a pin type outside the supported set. The supported set is scalar, vector and colour —
-    /// the only value types the API has — so that check never fires. Fusion's missing-model
-    /// failure (code 2) cannot occur here: the sampler borrows its model. No check on the
-    /// number of sample points exists, so a sampler with zero points returns an empty array.
+    /// `index`; `index` not below the pin count; an evaluator that cannot be built — an
+    /// unconnected input pin of any kind (the defaults and the sample position apply only
+    /// when a node's output is evaluated) or a failed input walk below the evaluated node
+    /// (outcomes 1, 20, 22, 24, see [`crate::graph::Graph::node_has_good_inputs`]). A custom
+    /// SDF handler that panics during evaluation is code 1. Fusion's missing-model failure
+    /// (code 2) cannot occur here: the sampler borrows its model. No check on the number of
+    /// sample points exists, so a sampler with zero points returns an empty array.
     pub fn evaluate(
         &self,
         node: &GraphNode,
@@ -423,6 +425,18 @@ impl<'a> VolumetricSampler<'a> {
         let pin_type = pins[index].value_type();
         let pin = pins[index].pin_ref(node.graph_type());
         let env = self.model.reference_env();
+        let walk_from = if is_output {
+            node.id()
+        } else {
+            graph
+                .pin_connectors(pin)
+                .first()
+                .map(|c| c.source.node)
+                .ok_or(VolumeError::EvaluatorCannotBeBuilt)?
+        };
+        graph
+            .node_has_good_inputs(walk_from, &env)
+            .map_err(build_failure)?;
         let mut samples = Vec::with_capacity(self.points.len());
         for &point in &self.points {
             let value = evaluator::evaluate_pin(graph, pin, point.as_vector(), &env)?;
@@ -437,8 +451,9 @@ impl<'a> VolumetricSampler<'a> {
         Ok(samples)
     }
 
-    /// The pin a channel reads: the input pin of the channel's output node. A channel whose
-    /// output node is missing or whose input is unconnected cannot be resolved (code 1).
+    /// Resolves a channel: the input pin of the channel's output node, after the input walk
+    /// from the node feeding it. A missing channel node, an unconnected channel input or a
+    /// failed walk cannot be resolved: code 3.
     fn channel_pin(
         &self,
         graph_type: GraphTypes,
@@ -449,10 +464,15 @@ impl<'a> VolumetricSampler<'a> {
             .output_node(output)
             .and_then(|node| node.input_pins().first())
             .map(|input| input.pin_ref(graph_type))
-            .ok_or(VolumeError::Unexpected("the channel node is missing"))?;
-        if graph.pin_connectors(pin).is_empty() {
-            return Err(VolumeError::Unexpected("the channel is not connected"));
-        }
+            .ok_or(VolumeError::NodeNotPresent)?;
+        let source = graph
+            .pin_connectors(pin)
+            .first()
+            .map(|c| c.source.node)
+            .ok_or(VolumeError::MissingRequiredInput)?;
+        graph
+            .node_has_good_inputs(source, &self.model.reference_env())
+            .map_err(build_failure)?;
         Ok(pin)
     }
 
@@ -500,12 +520,13 @@ impl<'a> VolumetricSampler<'a> {
     }
 
     /// `evaluateDensity`: one scalar sample per point holding the **raw, unscaled** lattice
-    /// density channel.
+    /// density channel, whatever the model type. A channel that cannot be resolved is code 3.
     pub fn evaluate_density(&self) -> Result<Vec<VolumetricSample>, VolumeError> {
         self.evaluate_channel(GraphOutputNodeTypes::LatticeDensity)
     }
 
-    /// `evaluateColor`: one colour sample per point from the colour channel.
+    /// `evaluateColor`: one colour sample per point from the colour channel, whatever the
+    /// model type. A channel that cannot be resolved is code 3.
     pub fn evaluate_color(&self) -> Result<Vec<VolumetricSample>, VolumeError> {
         self.evaluate_channel(GraphOutputNodeTypes::Color)
     }
@@ -524,8 +545,11 @@ impl<'a> VolumetricSampler<'a> {
     ///   sending NaN to 1, then `v = L` unless `L ≤ v` (a tie keeps `v`, a NaN `L` gives NaN
     ///   and a NaN `v` gives `L`).
     ///
-    /// The result is `v` with no further clamp. A channel the enabled terms read that is not
-    /// connected, or whose output node is missing, cannot be resolved: code 1.
+    /// The result is `v` with no further clamp. The channels are resolved before any point is
+    /// evaluated, in order: boundary_sdf; with the lattice term the lattice cell shape, cell
+    /// mapping and density; with the texture term the texture cell shape, cell mapping and
+    /// density. The first channel that cannot be resolved (a missing channel node, an
+    /// unconnected channel input or a failed input walk) fails the call with code 3.
     pub fn evaluate_level_set(&self) -> Result<Vec<VolumetricSample>, VolumeError> {
         use GraphOutputNodeTypes as O;
         use GraphTypes::{Cell, Primary};
@@ -543,14 +567,13 @@ impl<'a> VolumetricSampler<'a> {
             if !enabled {
                 return Ok(None);
             }
-            Ok(Some((
-                self.channel_pin(Primary, density)?,
-                self.channel_pin(Primary, mapping)?,
-                self.channel_pin(Cell, shape)?,
-            )))
+            let shape = self.channel_pin(Cell, shape)?;
+            let mapping = self.channel_pin(Primary, mapping)?;
+            let density = self.channel_pin(Primary, density)?;
+            Ok(Some((density, mapping, shape)))
         };
-        let texture_pins = term(texture, O::TextureDensity, O::TextureCoordinates, O::CellTextureShape)?;
         let lattice_pins = term(lattice, O::LatticeDensity, O::LatticeCoordinates, O::CellLatticeShape)?;
+        let texture_pins = term(texture, O::TextureDensity, O::TextureCoordinates, O::CellTextureShape)?;
         // The cell shape at the fractional part of the cell mapping.
         let cell_shape = |mapping: PinRef, shape: PinRef, p: Vector3D| -> Result<f64, VolumeError> {
             let m = self
@@ -592,6 +615,16 @@ impl<'a> VolumetricSampler<'a> {
             });
         }
         Ok(samples)
+    }
+}
+
+/// A failed input walk as the API reports it: every outcome is the code-3 evaluator-creation
+/// failure (a node missing from the walk included).
+fn build_failure(err: VolumeError) -> VolumeError {
+    if err.code() == crate::error::VolumeErrorCode::BadApiCallError {
+        err
+    } else {
+        VolumeError::EvaluatorCannotBeBuilt
     }
 }
 

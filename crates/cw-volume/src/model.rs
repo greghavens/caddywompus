@@ -275,8 +275,8 @@ impl VolFieldModel {
 
     /// The structural source of the boundary SDF channel: the node whose output feeds the
     /// BoundarySDF output node's required `channel_value` input. Nothing fills the channel
-    /// from the boundary body: with nothing connected the channel cannot be resolved, a
-    /// code-1 failure.
+    /// from the boundary body: with nothing connected the channel cannot be resolved
+    /// (code 3).
     pub fn boundary_sdf_source(&self) -> Result<NodeId, VolumeError> {
         let node = self
             .primary
@@ -290,7 +290,7 @@ impl VolFieldModel {
         let pin = input.pin_ref(GraphTypes::Primary);
         match self.primary.connectors().iter().find(|c| c.target == pin) {
             Some(connector) => Ok(connector.source.node),
-            None => Err(VolumeError::Unexpected("the boundary_sdf channel is not connected")),
+            None => Err(VolumeError::MissingRequiredInput),
         }
     }
 
