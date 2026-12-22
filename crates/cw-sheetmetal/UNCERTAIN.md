@@ -250,10 +250,10 @@ the pin rewritten as `rename_to_self_fails`, active.
 §4.4: the built-in rule display names may be localized (LOCID keys); the dumped table gives
 the English literals only.
 **Modeled:** the English literals as LOCID keys; no localization table exists in the crate.
-**Checked (2026-12-21, decompiled):** the built-in-rule loader `initADSKProvidedRules` disables the locale fix and switches to the classic locale before
-reading
-`SheetMetalADSKRules.xml`, and the dumped corpus carries the English literals only — both
-consistent with the names staying English regardless of UI locale. Whether a localized rule
+**Checked (2026-12-21):** the built-in rule loader switches to the classic locale before
+reading the built-in rule file, and only the English names are recorded — both consistent
+with the names staying English regardless of UI locale. The crate gives the six rules our
+own names; their GUIDs identify them. Whether a localized rule
 table can still override them elsewhere is not answered by the dumped bodies.
 **Needs:** oracle under a non-English locale: read the built-in rule names.
 **Pin:** `built_in_names_are_locid_keys`.
