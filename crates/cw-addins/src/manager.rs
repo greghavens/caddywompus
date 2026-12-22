@@ -1098,6 +1098,62 @@ pub(crate) mod tests {
         pub(crate) fn store_text(&self) -> String {
             std::fs::read_to_string(store::store_path(self.manager.paths())).unwrap()
         }
+
+        /// Replaces the Python host with one that keeps every program loaded and whose
+        /// `stop` reports false for the programs named in `refusing`.
+        pub(crate) fn use_refusing_hosts(&mut self, refusing: &[&str]) {
+            let refusing: Vec<String> = refusing.iter().map(|&name| name.to_owned()).collect();
+            let log = Rc::clone(&self.log);
+            self.manager.register_host_factory(
+                HostType::Python,
+                Rc::new(move |environment| {
+                    let name = environment.program.entry.name();
+                    Box::new(RefusingHost {
+                        refuse: refusing.contains(&name),
+                        name,
+                        log: Rc::clone(&log),
+                    })
+                }),
+            );
+        }
+    }
+
+    /// A host whose `stop` result the test chooses.
+    pub(crate) struct RefusingHost {
+        name: String,
+        refuse: bool,
+        log: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl ScriptHost for RefusingHost {
+        fn run(&mut self, _context: &RunStopContext, _debug: bool) -> crate::hosts::RunOutcome {
+            self.log.borrow_mut().push(format!("run {}", self.name));
+            crate::hosts::RunOutcome {
+                success: true,
+                ended: false,
+            }
+        }
+
+        fn stop(&mut self, context: &RunStopContext) -> bool {
+            self.log.borrow_mut().push(format!(
+                "stop {} closing={}",
+                self.name,
+                context
+                    .stored()
+                    .get(crate::context::IS_APPLICATION_CLOSING)
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+            ));
+            !self.refuse
+        }
+
+        fn is_loaded(&self) -> bool {
+            true
+        }
+
+        fn runtime(&self) -> Option<Rc<ProgramRuntime>> {
+            None
+        }
     }
 
     const STARTUP_ADDIN: &str =
@@ -1202,6 +1258,19 @@ pub(crate) mod tests {
                 ..Script::default()
             },
         );
+        fixture.manager.run_script(&b);
+        fixture.manager.run_script(&a);
+        fixture.log.borrow_mut().clear();
+        // A raising Python `stop` does not fail the host's stop.
+        assert!(fixture.manager.fire_closing_down());
+        assert!(fixture.manager.running().is_empty());
+        assert_eq!(
+            fixture.log(),
+            ["stop Ant closing=true", "stop Bee closing=true"]
+        );
+        // A host whose stop fails makes the whole shutdown report failure, after every
+        // program got its stop.
+        fixture.use_refusing_hosts(&["Ant"]);
         fixture.manager.run_script(&b);
         fixture.manager.run_script(&a);
         fixture.log.borrow_mut().clear();
