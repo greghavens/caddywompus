@@ -1,7 +1,7 @@
-//! The kernel boundary (§8): the operations `TemporaryBRepManager` delegates to, read
-//! from the reference kernel call sets. Every function here works
+//! The kernel boundary (§8): the operations `TemporaryBRepManager` delegates to, as the
+//! feature map specifies them. Every function here works
 //! on whole topologies (the kernel's own bodies) and never mutates its inputs: the
-//! manager copies first exactly as the implementation does.
+//! manager copies first, as Fusion does.
 //!
 //! A wire body — the result of copying a loop or an edge, and of the wire-building
 //! operations — is represented as a body whose edges are free entities (no faces, loops
@@ -138,7 +138,7 @@ pub fn copy_edge_entity(body: &BRepBody, edge: EdgeId) -> Result<BRepBody, BRepE
 
 /// Applies the 4×4 homogeneous `matrix` to every vertex,
 /// edge curve and face surface of the body, in place (§8 `transform`). The identity matrix
-/// is skipped (the interface layer skips it before the kernel call). Scale, reflection and
+/// is skipped (Fusion leaves the body untouched for it). Scale, reflection and
 /// shear are all accepted — the layer makes no rigidity check. The body is left unchanged
 /// when any geometry rejects the matrix (the kernel transform is all-or-nothing here: the
 /// parts are transformed on a clone and committed only when every piece accepts).
@@ -3546,18 +3546,16 @@ fn finish(topo: Topology) -> BRepBody {
 // silhouette curves (§8 createSilhouetteCurves) and the projected body outline
 // (§8 createProjectedBodyOutline)
 
-/// The kernel silhouette tolerance `resabs`: the kernel silhouette routine returns outcome
-/// 58000 when the two positions are within it of each other (the squared separation
-/// against resabs², inclusive). A view direction of length L with
-/// `1e-12 < L ≤ resabs` passes the API check and fails here (§8, §17 #30).
+/// The kernel silhouette tolerance `resabs`. A view direction of length L with
+/// `1e-12 < L ≤ resabs` (inclusive) passes the API check and fails the kernel silhouette
+/// tolerance check (§8, §17 #30).
 const SILHOUETTE_KERNEL_MIN_LENGTH: f64 = 1e-6;
 
-/// The kernel silhouette routine (face, transform, view position, returnCoincident):
-/// the parallel-view silhouette of one face, as untrimmed curves. The
-/// checks run in the recorded order — the face first (a face without a kernel face
-/// has no representation at this layer: every face carries its surface), then the
-/// kernel resabs stage (the API's gTol stage is the manager's). The sign of the
-/// direction does not matter (the kernel always asks for the parallel view).
+/// The parallel-view silhouette of one face, as untrimmed curves. The face is checked
+/// first (a face without a kernel face has no representation at this layer: every face
+/// carries its surface), then the kernel silhouette tolerance (the API's gTol check is the
+/// manager's). The sign of the direction does not matter (the silhouette is always taken
+/// for the parallel view).
 ///
 /// The analytic curve sets are the plane, the cylinder and the sphere; every other
 /// surface gives none (`UNCERTAIN.md` item 11). When `returnCoincident` is false,
@@ -3582,9 +3580,8 @@ pub fn silhouette_curves(
 }
 
 /// The silhouette computation on a unit view direction, without the kernel checks:
-/// the outline path calls it directly (the kernel's resabs stage belongs to
-/// the kernel silhouette routine; the outline's retrieval operation does not go
-/// through it).
+/// the outline path calls it directly (the projected body outline does not apply the
+/// kernel silhouette tolerance check).
 fn silhouette_curves_inner(
     body: &BRepBody,
     face_id: FaceId,
