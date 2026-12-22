@@ -5690,34 +5690,106 @@ fn volumetric_to_mesh_roles_provisional() {
 /// (finding 4) — the settled rejections for unregistered and foreign handles
 /// are active regressions in the lib tests. What stays unmodelled is the
 /// internal component/asset check (code 2): the registry is the stand-in, so
-/// a handle registered to the component is accepted without any check that
-/// it corresponds to a real asset.
+/// a registered handle is accepted whether or not it names a real asset. The
+/// pin records that on a topology-backed fixture: a body of a computed prism
+/// and a phantom body id that resolves to nothing in the same topology are
+/// both accepted; likewise a real volumetric-model feature and a phantom model
+/// handle on the to-mesh side. The differential confirmation decides whether
+/// the phantom forms fail with code 2.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn volumetric_same_component_checks_unmodelled() {
-    // A body that exists nowhere in any kernel: the registry is the stand-in
-    // for the internal component/asset check, so the model add accepts it
-    // once it is registered to the component (the settled code-3 rejection
-    // covers only the unregistered and foreign forms).
+    use cw_features::volumetric::{
+        VolumetricBoundaryBody, VolumetricModelFeatures, VolumetricModelToMeshFeatures,
+        add_volumetric_model, add_volumetric_model_to_mesh, record_boundary_body,
+        record_volumetric_model,
+    };
+    use cw_topology::BodyId;
+
     let mut comp = Component::new();
-    let body = fresh_volumetric_body(&comp);
-    let id = cw_features::volumetric::add_volumetric_model(
+    let (_prism, topology) = computed_square_prism(&mut comp);
+    let real = BodyId::new(0);
+    let phantom = BodyId::new(1_000);
+    assert!(topology.body(real).is_some(), "the prism's body is real");
+    assert!(
+        topology.body(phantom).is_none(),
+        "the phantom names no body"
+    );
+
+    let mut models = Vec::new();
+    for body in [real, phantom] {
+        let body = VolumetricBoundaryBody::BRepBody(body);
+        record_boundary_body(body, comp.id());
+        let id =
+            add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body)).unwrap();
+        assert!(comp.feature(id).is_some());
+        models.push(id);
+    }
+
+    // The to-mesh side: a handle naming the real model feature and a phantom
+    // handle naming no feature are both accepted once registered.
+    let real_model = models[0].index();
+    let phantom_model = 1_000_000;
+    assert!(
+        models.iter().all(|m| m.index() != phantom_model),
+        "the phantom names no model feature"
+    );
+    for model in [real_model, phantom_model] {
+        record_volumetric_model(model, comp.id());
+        let id = add_volumetric_model_to_mesh(
+            &mut comp,
+            &VolumetricModelToMeshFeatures::create_input(model),
+        )
+        .unwrap();
+        assert!(comp.feature(id).is_some());
+    }
+}
+
+/// CF-233: the license gate at volumetric creation is excluded (cloud
+/// licensing is out of scope, GOALS.md): caddywompus always allows the three
+/// volumetric families, so creation never takes the license branch. The pin
+/// records the observable on a topology-backed fixture — with no license
+/// state of any kind, the model, custom and to-mesh features are all created
+/// for a real body — and the differential confirmation checks that the
+/// licensed reference creates the same three features from the same inputs
+/// (the exclusion removes only the refusal branch).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn volumetric_license_gate_excluded() {
+    use cw_features::volumetric::{
+        VolumetricBoundaryBody, VolumetricCustomEntity, VolumetricCustomFeatures,
+        VolumetricModelFeatures, VolumetricModelToMeshFeatures, add_volumetric_custom,
+        add_volumetric_model, add_volumetric_model_to_mesh, record_boundary_body,
+        record_volumetric_model,
+    };
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let (_prism, topology) = computed_square_prism(&mut comp);
+    let real = BodyId::new(0);
+    assert!(topology.body(real).is_some());
+    let body = VolumetricBoundaryBody::BRepBody(real);
+    record_boundary_body(body, comp.id());
+
+    let model =
+        add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body)).unwrap();
+    let custom = add_volumetric_custom(
         &mut comp,
-        &cw_features::volumetric::VolumetricModelFeatures::create_input(body),
+        &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(body)),
     )
     .unwrap();
-    assert!(comp.feature(id).is_some());
-    // The to-mesh side: the model handle is a raw u64; the internal sanity
-    // check (code 2) is the registry resolution, and a registered handle is
-    // accepted without an asset check.
-    let mut comp2 = Component::new();
-    let model = fresh_volumetric_model(&comp2);
-    let id2 = cw_features::volumetric::add_volumetric_model_to_mesh(
-        &mut comp2,
-        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(model),
+    record_volumetric_model(model.index(), comp.id());
+    let to_mesh = add_volumetric_model_to_mesh(
+        &mut comp,
+        &VolumetricModelToMeshFeatures::create_input(model.index()),
     )
     .unwrap();
-    assert!(comp2.feature(id2).is_some());
+    for id in [model, custom, to_mesh] {
+        assert!(
+            comp.feature(id).is_some(),
+            "creation is never license-gated"
+        );
+    }
 }
 
 /// CF-204: the computed element size is not modelled — the presets are
@@ -6098,20 +6170,53 @@ fn direct_edit_null_rejection_codes() {
     );
 }
 
-/// CF-215: draft, emboss and extend have no compute seam — creation records
-/// handle-only state (face/edge/profile handles) and the compute layer models
-/// none of the three families (the CF-76 precedent); the kernel entry points
-/// (`DraftComputeUtil` → `SMITweakReblend`, `EmbossComputeUtil` →
-/// `SMISurfThicken`, `SurfaceExtendComputeUtil` → `SMISurfExtend`) resolve
-/// geometry the handle-only state cannot supply. Finding 13: the settled
-/// dispatch refusal — the extrude-only accessor failing the three families
-/// with code 2 — is an active regression in the lib tests
-/// (`compute_extrude_rejects_draft_emboss_extend_code_2`); what stays here is
-/// the unresolved differential observation: the selections are recorded as
-/// opaque handles (non-empty below; nothing is resolved behind them, and the
-/// emboss profile list stays empty because `ProfileId` has no public
-/// constructor at this layer) and no compute result exists until the oracle
-/// face/body reads land.
+/// A square profile of half-width `half` centred at the origin (the plain-prism
+/// fixture profile).
+fn square_geometry(half: f64) -> ProfileGeometry {
+    ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::new(-half, -half, 0.0),
+        shape: ProfileShape::Polygon {
+            points: vec![
+                Point3::new(-half, -half, 0.0),
+                Point3::new(half, -half, 0.0),
+                Point3::new(half, half, 0.0),
+                Point3::new(-half, half, 0.0),
+            ],
+            closed: true,
+        },
+    }
+}
+
+/// A topology-backed fixture: a computed 4 × 4 × 2 prism (volume 32) whose
+/// face and edge ids resolve in the settled topology.
+fn computed_square_prism(comp: &mut Component) -> (cw_features::FeatureId, cw_topology::Topology) {
+    let profile = comp.add_profile(square_geometry(2.0));
+    let id = ExtrudeFeatures::add_simple(
+        comp,
+        Some(profile),
+        Some(ValueInput::Real(2.0)),
+        FeatureOperations::NewBodyFeatureOperation,
+    )
+    .unwrap();
+    let computed = comp.compute_extrude(id).unwrap();
+    assert!((computed.volume - 32.0).abs() < 1e-9);
+    let topology = computed
+        .topology
+        .expect("a polygon prism carries its topology");
+    (id, topology)
+}
+
+/// CF-215: draft, emboss and extend have no compute seam — the compute layer
+/// models none of the three families (the CF-76 precedent). The settled
+/// dispatch refusal (the extrude-only accessor failing the three families
+/// with code 2) is an active regression in the lib tests
+/// (`compute_extrude_rejects_draft_emboss_extend_code_2`). This pin records
+/// the unresolved differential observation on a topology-backed fixture: the
+/// three features select real faces and edges of a computed prism, and the
+/// prism's settled geometry is unchanged by them (no taper, no emboss, no
+/// extension). The oracle face/body reads for the three recomputes replace
+/// these assertions.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn draft_emboss_extend_have_no_compute() {
@@ -6119,30 +6224,52 @@ fn draft_emboss_extend_have_no_compute() {
         DraftFeatures, DraftPlane, EmbossFeatures, ExtendFeatures, SurfaceExtendTypes, add_draft,
         add_emboss, add_extend,
     };
-    use cw_topology::{EdgeId, FaceId};
 
     let mut comp = Component::new();
-    let face = FaceId::new(1);
-    let draft = DraftFeatures::create_input(vec![face], DraftPlane::BRepFace(face), true);
+    let (prism, topology) = computed_square_prism(&mut comp);
+    let before = comp.computed(prism).unwrap().clone();
+    let side = before.side_faces[0];
+    let start = before.start_faces[0];
+    let end = before.end_faces[0];
+    // A real edge of the prism: the first co-edge of the end cap's outer loop.
+    let cap_loop = topology.face_loops(end)[0];
+    let edge = topology
+        .coedge(topology.loop_coedges(cap_loop)[0])
+        .unwrap()
+        .edge;
+    // The selections resolve in the settled topology.
+    for face in [side, start, end] {
+        assert!(topology.face(face).is_some());
+    }
+    assert!(topology.edge(edge).is_some());
+
+    // Draft the side walls from the start plane; emboss a small square onto a
+    // side wall; extend the cap edge.
+    let draft =
+        DraftFeatures::create_input(before.side_faces.clone(), DraftPlane::BRepFace(start), true);
     let draft_id = add_draft(&mut comp, &draft).unwrap();
-    // The emboss creation requires only the depth; the face selection carries
-    // the handle-only readback (the profile list cannot carry an id here).
-    let emboss = EmbossFeatures::create_input(vec![], vec![face], ValueInput::Real(0.2));
+    let emboss_profile = comp.add_profile(square_geometry(0.5));
+    let emboss =
+        EmbossFeatures::create_input(vec![emboss_profile], vec![side], ValueInput::Real(0.2));
     let emboss_id = add_emboss(&mut comp, &emboss).unwrap();
-    let edge = EdgeId::new(2);
     let extend = ExtendFeatures::create_input(
         vec![edge],
         ValueInput::Real(0.5),
         SurfaceExtendTypes::NaturalSurfaceExtendType,
     );
     let extend_id = add_extend(&mut comp, &extend).unwrap();
-
-    // The recorded state is handle-only: the selections read back exactly as
-    // given, with nothing resolved behind them.
-    assert_eq!(comp.draft_state(draft_id).unwrap().input_faces(), &[face]);
-    assert_eq!(comp.emboss_state(emboss_id).unwrap().input_faces(), &[face]);
+    assert_eq!(
+        comp.draft_state(draft_id).unwrap().input_faces(),
+        &before.side_faces[..]
+    );
+    assert_eq!(
+        comp.emboss_state(emboss_id).unwrap().profiles(),
+        &[emboss_profile]
+    );
     assert_eq!(comp.extend_state(extend_id).unwrap().edges(), &[edge]);
 
+    // The unresolved observation: none of the three produces a result, and
+    // the prism they select reads back its pre-feature geometry.
     for id in [draft_id, emboss_id, extend_id] {
         comp.roll_to(id).unwrap();
         assert!(
@@ -6150,6 +6277,11 @@ fn draft_emboss_extend_have_no_compute() {
             "the compute layer models no draft/emboss/extend"
         );
     }
+    let after = comp.computed(prism).unwrap();
+    assert!((after.volume - before.volume).abs() < 1e-12);
+    assert_eq!(after.side_faces, before.side_faces);
+    assert_eq!(after.start_faces, before.start_faces);
+    assert_eq!(after.end_faces, before.end_faces);
 }
 
 /// CF-216: mirror, move and path-pattern have no compute seam — the transform
