@@ -1,92 +1,135 @@
-//! Profiles — the computed-region model of sketch.md §14.
+//! Profiles — the computed regions of a sketch (§14).
 //!
 //! `Sketch::profiles` enumerates the faces a sketch computes: closed loops of
 //! non-construction geometry, nested into profiles with void (inner) loops. The
-//! boundary set is every sketch curve with `!is_construction`; construction curves
-//! never participate (§22.1: marking an edge as a centerline preserves the profile —
-//! `is_centerline` is not the construction flag, and the flag, not the mark, drives
-//! the boundary set). Reference curves participate (spec letter; item 71).
+//! boundary set is every sketch curve except construction curves: reference
+//! (projected or included) curves and centerlines take part (§22.1: marking an edge as
+//! a centerline keeps the profile; making it construction removes it). Fitted splines
+//! take part through the cubic interpolating their fit points.
 //!
 //! # The engine
 //!
-//! The walk is analytic end to end:
+//! The boundary curves are grouped by plane: the curves in the sketch plane form one
+//! group; curves off the sketch plane join the plane they lie in (an arc, circle,
+//! ellipse or elliptical arc defines its own plane, a planar spline or conic the plane
+//! of its points, lines join a plane they lie in and two coplanar lines define one).
+//! Each group runs the same walk in its plane's own frame, and the profiles of the other
+//! planes follow the sketch-plane ones, reporting their own plane.
 //!
-//! 1. **Boundary set** — every 2D, non-construction sketch curve, mapped to its
-//!    `Curve3D` form (FittedSpline has no direct form: registered absence, item 70).
-//! 2. **Cuts** — endpoints plus analytic intersection parameters (line–line 2×2,
-//!    line–conic quadratic, conic–conic resultant pencil). Closed curves carry their
-//!    seam as a single vertex; an uncut closed curve gets a synthetic midpoint cut so
-//!    its full-circle face is a normal two-span orbit.
-//! 3. **Spans and darts** — every cut piece is a span; both traversal directions of
-//!    every span are darts, listed at their tail vertex.
-//! 4. **Orbits** — from each unassigned dart, the arrival-tangent turn rule: the next
+//! 1. **Cuts** — endpoints plus intersection parameters: closed forms for line–line,
+//!    line–circle/ellipse and circle/ellipse pairs; every other pair (arcs, elliptical
+//!    arcs, conics and splines) is sampled and refined by Newton steps to
+//!    [`MERGE_TOL_CM`]. Closed curves carry their seam as a single vertex; an uncut
+//!    closed curve gets a synthetic midpoint cut so its full-circle face is a normal
+//!    two-span orbit.
+//! 2. **Spans and darts** — every cut piece is a span; both traversal directions of
+//!    every span are darts, listed at their tail vertex. Vertices closer than
+//!    [`MERGE_TOL_CM`] merge, so curve ends further apart than that do not join.
+//! 3. **Orbits** — from each unassigned dart, the arrival-tangent turn rule: the next
 //!    dart at the head vertex is the one whose tangent angle there is the largest
 //!    strictly less than the arrival angle plus π (cyclically), else the largest
-//!    overall. Cycles are faces; paths and entries into other orbits are not.
-//! 5. **Containment** — a face's representative point (first half-edge midpoint pushed
-//!    toward the enclosed region, by at least the chord-sagitta band the winding
-//!    sampling cuts into concave edges) is tested against every other face by
-//!    winding number; the smallest containing face is the direct parent. The lattice
-//!    is global across components.
-//! 6. **Profiles** — every face becomes a profile: its own orbit is the outer loop,
-//!    its direct children's orbits are the void loops, listed before it (§22.4). Area and
-//!    moments come from Green's-theorem integrals — exact polynomial forms on lines
-//!    and the circle family, adaptive Simpson on NURBS — with child moments
-//!    subtracted.
-//! 7. **Enumeration** — by the minimum entity id of the outer-loop curves, area as
-//!    tie-break, discovery order (§22.4/§22.5, item 67).
+//!    overall. Counter-clockwise cycles are faces; paths and entries into other orbits
+//!    are not. Every such face is kept, however small.
+//! 4. **Containment** — a face's representative point (first half-edge midpoint pushed
+//!    toward the enclosed region) is tested against every other face by winding
+//!    number; the smallest containing face is the direct parent.
+//! 5. **Profiles** — every face becomes a profile: its own orbit is the outer loop,
+//!    its direct children's orbits are the void loops, listed before it (§22.4). Each
+//!    loop starts on the coedge leaving the start point of the most recently created
+//!    open curve whose start lies on the loop; without one, on the seam of the
+//!    earliest-created closed curve on the loop. Area and moments come from Green's
+//!    theorem — exact polynomial forms on lines and the circle family, adaptive
+//!    Gauss–Legendre elsewhere — with child moments subtracted.
+//! 6. **Enumeration** — by the minimum entity id of the outer-loop curves, then area,
+//!    then discovery order (§22.4/§22.5).
 //!
 //! Everything is reported in sketch space; the fixtures use identity placement.
 //!
-//! # Divergences (final report)
+//! # Representation notes
 //!
 //! - `ProfileCurve::geometry` returns the source curve untrimmed; the trimmed span is
 //!   the `[start_parameter, end_parameter]` range of that curve.
 //! - `Plane3` is this crate's minimal plane (origin + normal); cw-geom's `Plane`
 //!   carries a cached frame and result-returning constructors the model does not use.
-//! - Bounding boxes are sampled (endpoints exact, interior sampled): documented
-//!   approximate, not an UNCERTAIN item.
+//! - Bounding boxes are sampled (endpoints exact, interior sampled).
 //! - `entityToken`, `face` (BRepFace), `assemblyContext`/`nativeObject`/
-//!   `createForAssemblyContext` and proxy members are skipped (module docs, not items).
+//!   `createForAssemblyContext` and proxy members are not modelled.
 
 use crate::entity::{CurveGeometry, EntityId, SketchId};
+use crate::error::SketchError;
 use crate::sketch::Sketch;
 use cw_geom::{Curve3D, Curve3DType};
-use cw_math::{CurveEvaluator, Point3, Vector3};
+use cw_math::{CurveEvaluator, Matrix4, Point3, Vector3};
 use std::f64::consts::{PI, TAU};
 
-/// Fusion's absolute merge tolerance, centimetres (spec §14; item 69).
-const MERGE_TOL_CM: f64 = 1e-4;
+/// The absolute merge tolerance, centimetres: vertices closer than this merge, spans
+/// shorter than this are degenerate, and numeric intersections converge to it.
+pub const MERGE_TOL_CM: f64 = 1e-6;
+
+/// How far a curve may stray from a plane, centimetres, and still belong to that plane's
+/// group of off-plane curves.
+const OFF_PLANE_TOL_CM: f64 = 1e-5;
+
+/// The chord height of the tessellation that measures curved spans at the Low and Medium
+/// tiers, centimetres (also capped by the tier's relative accuracy times the chord).
+const COARSE_CHORD_HEIGHT_CM: f64 = 1e-4;
 
 /// The representative-point offset used to place a face's interior test point away
 /// from its boundary (cm). A face's representative point is the midpoint of the loop's
 /// first half-edge pushed perpendicular to the boundary by this distance, toward the
 /// enclosed region; containment tests ask whether a face's representative point lies
-/// inside another face. The value is an engine-side choice of this lane (item 75).
+/// inside another face.
 const REP_OFFSET: f64 = 1e-8;
 
-/// The Simpson panel count for NURBS Green's-theorem integrals. NURBS curves are
-/// polynomial on each knot span; the engine integrates over the whole knot range with
-/// composite Simpson at this many panels (even count, as Simpson requires). The value
-/// is an engine-side choice of this lane (item 75).
-const NURBS_SIMPSON_PANELS: usize = 1024;
-
 /// The per-edge sample count for winding-number sampling. Odd, so no sample lands on
-/// an edge endpoint when the loop is sampled edge by edge. The value is an engine-side
-/// choice of this lane (item 75).
+/// an edge endpoint when the loop is sampled edge by edge.
 const WINDING_SAMPLES_PER_EDGE: usize = 15;
 
-/// Simpson-rule composite integration of `f` over `[a, b]` with
-/// [`NURBS_SIMPSON_PANELS`] panels (even count, as the rule requires).
-fn simpson(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
-    let n = NURBS_SIMPSON_PANELS;
-    let h = (b - a) / n as f64;
-    let mut total = f(a) + f(b);
-    for i in 1..n {
-        let x = a + h * i as f64;
-        total += if i % 2 == 1 { 4.0 * f(x) } else { 2.0 * f(x) };
+/// Gauss–Legendre nodes and weights on `[-1, 1]`, five points (exact for polynomials up
+/// to degree nine).
+const GL5: [(f64, f64); 5] = [
+    (0.0, 0.568_888_888_888_888_9),
+    (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+    (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+    (-0.906_179_845_938_664, 0.236_926_885_056_189_08),
+    (0.906_179_845_938_664, 0.236_926_885_056_189_08),
+];
+
+fn gauss5(a: f64, b: f64, f: &dyn Fn(f64) -> f64) -> f64 {
+    let (m, h) = ((a + b) / 2.0, (b - a) / 2.0);
+    GL5.iter().map(|&(x, w)| w * f(m + h * x)).sum::<f64>() * h
+}
+
+/// Adaptive Gauss–Legendre integration of `f` over `[a, b]`: halves an interval until its
+/// halves agree with it to a relative 1e-13.
+fn adaptive(a: f64, b: f64, f: &dyn Fn(f64) -> f64) -> f64 {
+    fn go(a: f64, b: f64, whole: f64, f: &dyn Fn(f64) -> f64, depth: u32) -> f64 {
+        let m = (a + b) / 2.0;
+        let (l, r) = (gauss5(a, m, f), gauss5(m, b, f));
+        let tol = 1e-13 * (l.abs() + r.abs()).max(1e-300);
+        if depth >= 40 || ((l + r) - whole).abs() <= tol {
+            return l + r;
+        }
+        go(a, m, l, f, depth + 1) + go(m, b, r, f, depth + 1)
     }
-    total * h / 3.0
+    go(a, b, gauss5(a, b, f), f, 0)
+}
+
+/// Integrate `f` along `curve` over `[a, b]` (either order): adaptive Gauss–Legendre on
+/// each piece between the curve's interior knots, where a NURBS curve's integrands are
+/// smooth.
+fn integrate(curve: &Curve3D, a: f64, b: f64, f: &dyn Fn(f64) -> f64) -> f64 {
+    let (lo, hi, sign) = if a <= b { (a, b, 1.0) } else { (b, a, -1.0) };
+    let mut breaks = vec![lo];
+    if let Curve3D::Nurbs(n) = curve {
+        breaks.extend(n.knots().iter().copied().filter(|&k| k > lo && k < hi));
+        breaks.dedup();
+    }
+    breaks.push(hi);
+    sign * breaks
+        .windows(2)
+        .map(|w| adaptive(w[0], w[1], f))
+        .sum::<f64>()
 }
 
 // ────────────────────────────── §14.1–14.4 — model types ──────────────────────────────
@@ -98,9 +141,16 @@ pub struct AreaProperties {
     area: f64,
     perimeter: f64,
     centroid: Point3,
+    accuracy: CalculationAccuracy,
 }
 
 impl AreaProperties {
+    /// The accuracy tier the properties were asked for.
+    #[must_use]
+    pub fn accuracy(&self) -> CalculationAccuracy {
+        self.accuracy
+    }
+
     /// The profile area (cm²). Holes subtract; the result is non-negative for the
     /// engine's lattice.
     #[must_use]
@@ -121,20 +171,44 @@ impl AreaProperties {
     }
 }
 
-/// The calculation-accuracy tier a property request carries (§14.4). The lower two
-/// tiers measure the perimeter along the boundary tessellation, the upper two
-/// precisely; the area is exact at every tier (item 74).
+/// The calculation-accuracy tier a property request carries (§14.4): the relative
+/// accuracy asked of the numeric integrals. Results may be better than requested; the
+/// area and the length of lines and circular arcs are exact at every tier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CalculationAccuracy {
-    /// Default tier.
+    /// Default tier: relative accuracy 1e-2.
     #[default]
     Low,
-    /// Mid tier.
+    /// Relative accuracy 5e-3.
     Medium,
-    /// High tier.
+    /// Relative accuracy 1e-3.
     High,
-    /// Highest tier.
+    /// Relative accuracy 1e-4.
     VeryHigh,
+}
+
+impl CalculationAccuracy {
+    /// The relative accuracy the tier asks for.
+    #[must_use]
+    pub fn relative_accuracy(self) -> f64 {
+        match self {
+            Self::Low => 1e-2,
+            Self::Medium => 5e-3,
+            Self::High => 1e-3,
+            Self::VeryHigh => 1e-4,
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Low => 0,
+            Self::Medium => 1,
+            Self::High => 2,
+            Self::VeryHigh => 3,
+        }
+    }
+
+    const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::VeryHigh];
 }
 
 /// A computed region of a sketch (§14): exactly one outer loop plus zero or more
@@ -144,10 +218,14 @@ pub enum CalculationAccuracy {
 pub struct Profile {
     loops: Vec<ProfileLoop>,
     sketch: SketchId,
-    /// The properties at the higher accuracy tiers (exact area, precise perimeter).
-    area: AreaProperties,
-    /// The perimeter measured along the boundary tessellation (the lower tiers).
-    coarse_perimeter: f64,
+    /// The exact area and the centroid.
+    area: f64,
+    centroid: Point3,
+    /// The perimeter measured at each accuracy tier.
+    perimeters: [f64; 4],
+    /// The plane the profile lies in, and whether it is the sketch plane.
+    plane: Plane3,
+    on_sketch_plane: bool,
 }
 
 impl Profile {
@@ -175,7 +253,7 @@ impl Profile {
     }
 
     /// The profile's bounding box (§14.1, sketch space). Sampled: exact at endpoints,
-    /// sampled over each span (documented approximate; item 75).
+    /// sampled over each span.
     #[must_use]
     pub fn bounding_box(&self) -> cw_math::BoundingBox3 {
         let mut bb = cw_math::BoundingBox3::EMPTY;
@@ -185,32 +263,32 @@ impl Profile {
         bb
     }
 
-    /// The sketch plane the profile lies in (§14.1): the sketch-space XY plane, in
-    /// sketch space regardless of the sketch's placement.
+    /// The plane the profile lies in (§14.1), in sketch space: the sketch-space XY plane
+    /// for a profile in the sketch plane, otherwise the plane of its off-plane curves.
     #[must_use]
-    pub fn plane(&self) -> &'static Plane3 {
-        &PLANE_Z
+    pub fn plane(&self) -> &Plane3 {
+        &self.plane
     }
 
     /// True when the profile's plane is the sketch plane (§14.1 `isOnSketchPlane`).
     #[must_use]
     pub fn is_on_sketch_plane(&self) -> bool {
-        true
+        self.on_sketch_plane
     }
 
     /// Area, perimeter and centroid at the requested accuracy (§14.4, §22.5). The area
-    /// and centroid are exact at every tier. The perimeter is precise at the High and
-    /// VeryHigh tiers; at Low and Medium it is measured along the boundary tessellation
-    /// (chords within the merge tolerance of the curve), so it reads slightly short on
-    /// curved boundaries, as the reference does (item 74).
+    /// and centroid are exact at every tier, as are the lengths of lines and circular
+    /// arcs. Other curved spans are measured to the tier: precisely at High and
+    /// VeryHigh, along a tessellation at Low and Medium (chord height at most
+    /// 1e-4 cm and at most the tier's relative accuracy times the chord), which reads
+    /// slightly short on curved boundaries.
     #[must_use]
     pub fn area_properties(&self, accuracy: CalculationAccuracy) -> AreaProperties {
-        match accuracy {
-            CalculationAccuracy::Low | CalculationAccuracy::Medium => AreaProperties {
-                perimeter: self.coarse_perimeter,
-                ..self.area
-            },
-            CalculationAccuracy::High | CalculationAccuracy::VeryHigh => self.area,
+        AreaProperties {
+            area: self.area,
+            perimeter: self.perimeters[accuracy.index()],
+            centroid: self.centroid,
+            accuracy,
         }
     }
 }
@@ -232,8 +310,8 @@ impl ProfileLoop {
         self.is_outer
     }
 
-    /// The loop's curves (§14.3 `profileCurves`), in traversal order (the starting
-    /// curve is unpinned, U-72).
+    /// The loop's curves (§14.3 `profileCurves`), in traversal order from the loop's
+    /// starting coedge (see the module docs).
     #[must_use]
     pub fn profile_curves(&self) -> ProfileCurves<'_> {
         ProfileCurves {
@@ -275,7 +353,7 @@ pub struct ProfileLoops<'a> {
 }
 
 impl<'a> ProfileLoops<'a> {
-    /// Number of loops: the outer loop first, then the void loops.
+    /// Number of loops: the void loops, then the outer loop.
     #[must_use]
     pub fn count(&self) -> usize {
         self.loops.len()
@@ -324,7 +402,7 @@ impl<'a> ProfileCurves<'a> {
 ///
 /// `geometry()` returns the source curve untrimmed; the trimmed span is the
 /// `[start_parameter, end_parameter]` range of that curve. The §14.3 member list does
-/// not pin the representation, so this is a divergence of this lane (final report).
+/// not fix the representation; this one keeps the source curve whole.
 #[derive(Clone, Debug)]
 pub struct ProfileCurve {
     geometry: CurveGeometry,
@@ -407,7 +485,10 @@ pub struct Profiles<'a> {
 
 impl<'a> Profiles<'a> {
     pub(crate) fn from_sketch(sketch: &'a Sketch) -> Self {
-        let profiles = ProfileEngine::new(sketch).compute();
+        let mut profiles = Vec::new();
+        for group in boundary_groups(sketch) {
+            profiles.extend(ProfileEngine::new(sketch, group).compute());
+        }
         Self { sketch, profiles }
     }
 
@@ -417,11 +498,12 @@ impl<'a> Profiles<'a> {
         self.profiles.len()
     }
 
-    /// The profile at `index`, or `None` when out of range — without recording an
-    /// error (§14.1).
-    #[must_use]
-    pub fn item(&self, index: usize) -> Option<&Profile> {
-        self.profiles.get(index)
+    /// The profile at `index`.
+    ///
+    /// # Errors
+    /// Code 3 [`SketchError::BadIndex`] for an index at or past [`count`](Self::count).
+    pub fn item(&self, index: usize) -> Result<&Profile, SketchError> {
+        self.profiles.get(index).ok_or(SketchError::BadIndex)
     }
 
     /// The owning sketch id.
@@ -438,7 +520,7 @@ impl<'a> Profiles<'a> {
 
 /// A plane in sketch space (§14.1). cw-geom's `Plane` carries a cached frame and
 /// result-returning constructors; the profile model only needs origin + normal, so
-/// this crate carries the minimal form (divergence: final report).
+/// this crate carries the minimal form.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plane3 {
     origin: Point3,
@@ -471,9 +553,232 @@ static PLANE_Z: Plane3 = Plane3 {
     normal: Vector3::Z,
 };
 
+// ────────────────────────────── boundary groups ──────────────────────────────
+
+/// One boundary curve handed to the engine: its entity, its sketch-space geometry and
+/// the same geometry in the group's local frame (the group's plane as local X-Y).
+struct BoundaryEntry {
+    entity: EntityId,
+    original: CurveGeometry,
+    local: CurveGeometry,
+}
+
+/// The boundary curves of one plane.
+struct BoundaryGroup {
+    plane: Plane3,
+    on_sketch_plane: bool,
+    /// Local frame → sketch space.
+    to_sketch: Matrix4,
+    entries: Vec<BoundaryEntry>,
+}
+
+/// What a curve off the sketch plane says about its plane.
+enum CurvePlane {
+    /// The curve defines this plane.
+    Plane(Plane3),
+    /// The curve is straight, between these points: it can only join a plane.
+    Straight(Point3, Point3),
+    /// The curve is not planar.
+    None,
+}
+
+/// The plane through `points` within `tol`, or the straight segment they lie along.
+fn points_plane(points: &[Point3], tol: f64) -> CurvePlane {
+    let Some(&first) = points.first() else {
+        return CurvePlane::None;
+    };
+    let far = points
+        .iter()
+        .copied()
+        .max_by(|a, b| first.distance_to(*a).total_cmp(&first.distance_to(*b)))
+        .unwrap_or(first);
+    let Some(axis) = (far - first).try_normalized() else {
+        return CurvePlane::Straight(first, first);
+    };
+    let off_axis = |p: Point3| {
+        let d = p - first;
+        d - axis * axis.dot(d)
+    };
+    let widest = points
+        .iter()
+        .copied()
+        .max_by(|a, b| off_axis(*a).length().total_cmp(&off_axis(*b).length()))
+        .unwrap_or(first);
+    if off_axis(widest).length() <= tol {
+        return CurvePlane::Straight(first, far);
+    }
+    let Some(n) = axis.cross(widest - first).try_normalized() else {
+        return CurvePlane::Straight(first, far);
+    };
+    if points.iter().all(|p| n.dot(*p - first).abs() <= tol) {
+        CurvePlane::Plane(Plane3::new(first, n))
+    } else {
+        CurvePlane::None
+    }
+}
+
+/// The plane information of a curve that lies off the sketch plane.
+fn curve_plane(g: &CurveGeometry) -> CurvePlane {
+    match g {
+        CurveGeometry::Line(l) => CurvePlane::Straight(l.start(), l.end()),
+        CurveGeometry::Arc(a) => CurvePlane::Plane(Plane3::new(a.center(), a.normal())),
+        CurveGeometry::Circle(c) => CurvePlane::Plane(Plane3::new(c.center(), c.normal())),
+        CurveGeometry::Ellipse(e) => CurvePlane::Plane(Plane3::new(e.center(), e.normal())),
+        CurveGeometry::EllipticalArc(e) => CurvePlane::Plane(Plane3::new(e.center(), e.normal())),
+        CurveGeometry::Conic { control_points, .. }
+        | CurveGeometry::ControlPointSpline { control_points, .. }
+        | CurveGeometry::FixedSpline { control_points, .. } => {
+            points_plane(control_points, crate::entity::IS_2D_CURVE_TOLERANCE)
+        }
+        CurveGeometry::FittedSpline { fit_points, .. } => {
+            points_plane(fit_points, crate::entity::IS_2D_CURVE_TOLERANCE)
+        }
+    }
+}
+
+/// The plane with a unit normal turned to a canonical side (+Z first, then +Y, then +X).
+fn canonical(plane: Plane3) -> Option<Plane3> {
+    let mut n = plane.normal().try_normalized()?;
+    let flip = if n.z.abs() > 1e-12 {
+        n.z < 0.0
+    } else if n.y.abs() > 1e-12 {
+        n.y < 0.0
+    } else {
+        n.x < 0.0
+    };
+    if flip {
+        n = -n;
+    }
+    Some(Plane3::new(plane.origin(), n))
+}
+
+/// True when `p` lies within [`OFF_PLANE_TOL_CM`] of `plane`.
+fn on_plane(plane: &Plane3, p: Point3) -> bool {
+    plane.normal().dot(p - plane.origin()).abs() <= OFF_PLANE_TOL_CM
+}
+
+/// True when two canonical planes are the same within [`OFF_PLANE_TOL_CM`].
+fn same_plane(a: &Plane3, b: &Plane3) -> bool {
+    a.normal().cross(b.normal()).length() <= OFF_PLANE_TOL_CM && on_plane(a, b.origin())
+}
+
+/// The boundary set grouped by plane: the sketch plane first, then each plane of the
+/// off-plane curves in discovery order. Construction curves never take part; an off-plane
+/// curve that is not planar, or a line that lies in no plane of the others, adds nothing.
+fn boundary_groups(sketch: &Sketch) -> Vec<BoundaryGroup> {
+    let mut sketch_plane = Vec::new();
+    let mut off: Vec<(EntityId, CurveGeometry)> = Vec::new();
+    for entity in &sketch.entities {
+        let crate::entity::SketchEntity::Curve(sc) = entity else {
+            continue;
+        };
+        if sc.is_construction {
+            continue;
+        }
+        if sc.is2d() {
+            sketch_plane.push(BoundaryEntry {
+                entity: sc.id(),
+                original: sc.geometry().clone(),
+                local: sc.geometry().clone(),
+            });
+        } else {
+            off.push((sc.id(), sc.geometry().clone()));
+        }
+    }
+    let mut groups = vec![BoundaryGroup {
+        plane: PLANE_Z,
+        on_sketch_plane: true,
+        to_sketch: Matrix4::IDENTITY,
+        entries: sketch_plane,
+    }];
+    // Planes of the off-plane curves and the curves (indices into `off`) in each.
+    let mut planes: Vec<(Plane3, Vec<usize>)> = Vec::new();
+    let mut straight: Vec<(usize, Point3, Point3)> = Vec::new();
+    for (i, (_, g)) in off.iter().enumerate() {
+        match curve_plane(g) {
+            CurvePlane::Plane(p) => {
+                let Some(p) = canonical(p) else { continue };
+                match planes.iter_mut().find(|(q, _)| same_plane(q, &p)) {
+                    Some((_, members)) => members.push(i),
+                    None => planes.push((p, vec![i])),
+                }
+            }
+            CurvePlane::Straight(a, b) => straight.push((i, a, b)),
+            CurvePlane::None => {}
+        }
+    }
+    // Lines join a plane they lie in; two coplanar, non-collinear lines define one.
+    let mut pending: Vec<(usize, Point3, Point3)> = Vec::new();
+    for (i, a, b) in straight {
+        match planes
+            .iter_mut()
+            .find(|(q, _)| on_plane(q, a) && on_plane(q, b))
+        {
+            Some((_, members)) => members.push(i),
+            None => pending.push((i, a, b)),
+        }
+    }
+    while let Some((i, a, b)) = pending.first().copied() {
+        let found = pending.iter().skip(1).find_map(|&(_, c, d)| {
+            let axis = (b - a).try_normalized()?;
+            let far = [c, d].into_iter().max_by(|x, y| {
+                let off = |p: Point3| ((p - a) - axis * axis.dot(p - a)).length();
+                off(*x).total_cmp(&off(*y))
+            })?;
+            let n = axis.cross(far - a).try_normalized()?;
+            let plane = canonical(Plane3::new(a, n))?;
+            (((far - a) - axis * axis.dot(far - a)).length() > OFF_PLANE_TOL_CM
+                && on_plane(&plane, c)
+                && on_plane(&plane, d))
+            .then_some(plane)
+        });
+        match found {
+            Some(plane) => {
+                let members: Vec<usize> = pending
+                    .iter()
+                    .filter(|(_, c, d)| on_plane(&plane, *c) && on_plane(&plane, *d))
+                    .map(|(k, _, _)| *k)
+                    .collect();
+                pending.retain(|(k, _, _)| !members.contains(k));
+                planes.push((plane, members));
+            }
+            None => {
+                pending.retain(|(k, _, _)| *k != i);
+            }
+        }
+    }
+    for (plane, mut members) in planes {
+        members.sort_unstable();
+        let frame = Frame::new(&plane);
+        let to_sketch =
+            Matrix4::from_coordinate_system(plane.origin(), frame.u, frame.v, plane.normal());
+        let to_local = to_sketch.inverse();
+        let entries = members
+            .into_iter()
+            .filter_map(|i| {
+                let (entity, original) = &off[i];
+                let local = crate::sketch::transform_curve(original, &to_local).ok()?;
+                Some(BoundaryEntry {
+                    entity: *entity,
+                    original: original.clone(),
+                    local,
+                })
+            })
+            .collect();
+        groups.push(BoundaryGroup {
+            plane,
+            on_sketch_plane: false,
+            to_sketch,
+            entries,
+        });
+    }
+    groups
+}
+
 // ────────────────────────────── §14 engine ──────────────────────────────
 
-/// A boundary curve of the boundary set, mapped to sketch space.
+/// A boundary curve of one group: its curve in the group's local frame and its source
+/// geometry in sketch space.
 struct BoundaryCurve {
     entity: EntityId,
     curve: Curve3D,
@@ -545,11 +850,17 @@ impl Frame {
     }
 }
 
-/// The profile engine: one pass over a sketch's boundary set.
+/// The profile engine: one pass over the boundary curves of one plane, worked in that
+/// plane's local frame (the plane as local X-Y).
 struct ProfileEngine<'a> {
     sketch: &'a Sketch,
     frame: Frame,
+    plane: Plane3,
+    on_sketch_plane: bool,
+    to_sketch: Matrix4,
     curves: Vec<BoundaryCurve>,
+    /// The vertex positions (local frame), indexed by vertex slot.
+    vertices: Vec<Point3>,
     /// Per-curve sorted cut parameters (endpoints, intersections, synthetic seams).
     cuts: Vec<Vec<f64>>,
     spans: Vec<Span>,
@@ -564,25 +875,19 @@ struct ProfileEngine<'a> {
 }
 
 impl<'a> ProfileEngine<'a> {
-    fn new(sketch: &'a Sketch) -> Self {
+    fn new(sketch: &'a Sketch, group: BoundaryGroup) -> Self {
         let frame = Frame::new(&PLANE_Z);
         let mut curves = Vec::new();
-        for entity in &sketch.entities {
-            let crate::entity::SketchEntity::Curve(sc) = entity else {
-                continue;
-            };
-            if sc.is_construction || !sc.is2d() {
-                continue;
-            }
-            let Some(curve) = curve_to_curve3d(sc.geometry()) else {
+        for entry in group.entries {
+            let Some(curve) = curve_to_curve3d(&entry.local) else {
                 continue;
             };
             let range = curve.parameter_range();
             let period = curve.period();
             curves.push(BoundaryCurve {
-                entity: sc.id(),
+                entity: entry.entity,
                 curve,
-                geometry: sc.geometry().clone(),
+                geometry: entry.original,
                 t0: range.start,
                 t1: range.end,
                 period,
@@ -592,7 +897,11 @@ impl<'a> ProfileEngine<'a> {
         Self {
             sketch,
             frame,
+            plane: group.plane,
+            on_sketch_plane: group.on_sketch_plane,
+            to_sketch: group.to_sketch,
             curves,
+            vertices: Vec::new(),
             cuts: vec![Vec::new(); n_curves],
             spans: Vec::new(),
             darts_at: Vec::new(),
@@ -617,11 +926,9 @@ impl<'a> ProfileEngine<'a> {
         self.assemble()
     }
 
-    /// Endpoints and analytic intersections become cut parameters per curve. Closed
-    /// curves carry their seam as one vertex (`t0 + period` maps back to `t0`); an
-    /// uncut closed curve gets a synthetic midpoint cut so its full-circle face is a
-    /// normal orbit. Intersections are closed-form solvers (line–line, line–conic,
-    /// conic–conic); NURBS-family pairs have no analytic solver (item 72).
+    /// Endpoints and intersections become cut parameters per curve. Closed curves carry
+    /// their seam as one vertex (`t0 + period` maps back to `t0`); an uncut closed curve
+    /// gets a synthetic midpoint cut so its full-circle face is a normal orbit.
     fn collect_cuts(&mut self) {
         for (i, c) in self.curves.iter().enumerate() {
             self.cuts[i].push(c.t0);
@@ -678,7 +985,7 @@ impl<'a> ProfileEngine<'a> {
     fn build_spans(&mut self) {
         // One slot per distinct vertex position: a slot is shared across curves when
         // their curve points coincide within the merge tolerance, so orbits connect
-        // at corners and at analytic intersections (item 69).
+        // at corners and at intersections.
         let mut slots: Vec<Point3> = Vec::new();
         for (i, cuts) in self.cuts.clone().into_iter().enumerate() {
             for w in cuts.windows(2) {
@@ -697,11 +1004,12 @@ impl<'a> ProfileEngine<'a> {
                 });
             }
         }
+        self.vertices = slots;
     }
 
     /// The vertex slot of curve `i` at parameter `t`: seam parameters fold onto one
     /// slot, and an existing slot whose point coincides within the merge tolerance is
-    /// reused (item 69).
+    /// reused.
     fn vertex_slot(&self, slots: &mut Vec<Point3>, curve: usize, t: f64) -> usize {
         let c = &self.curves[curve];
         let mapped = match c.period {
@@ -904,8 +1212,8 @@ impl<'a> ProfileEngine<'a> {
     }
 
     /// The representative point of face `i`: the midpoint of the orbit's first
-    /// half-edge pushed perpendicular to the boundary toward the enclosed region
-    /// (item 75). The inward side is the left of travel for the (normalised,
+    /// half-edge pushed perpendicular to the boundary toward the enclosed region.
+    /// The inward side is the left of travel for the (normalised,
     /// counter-clockwise) orbit.
     fn face_representative(&self, i: usize) -> (f64, f64) {
         let orbit = &self.faces[i];
@@ -1017,8 +1325,8 @@ impl<'a> ProfileEngine<'a> {
 
     /// Assemble faces into profiles: every face becomes a profile; its own orbit is
     /// the outer loop, its direct children's orbits are the void loops (inner-first,
-    /// §22.4). Enumeration: minimum outer-loop entity id, area tie-break, discovery
-    /// order (item 67).
+    /// §22.4), each started on its starting coedge. Enumeration: minimum outer-loop entity
+    /// id, area tie-break, discovery order.
     fn assemble(self) -> Vec<Profile> {
         let n = self.faces.len();
         let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -1032,11 +1340,11 @@ impl<'a> ProfileEngine<'a> {
             let mut loops = Vec::new();
             for &child in &children[face] {
                 // Clone: the child's orbit is also the child's own outer loop.
-                let darts = self.faces[child].clone();
+                let darts = self.started(&self.faces[child]);
                 loops.push(self.build_loop(darts, false, loops.len(), profiles.len()));
             }
             // The void loops come first and the outer loop last (§22.4).
-            let outer_darts = self.faces[face].clone();
+            let outer_darts = self.started(&self.faces[face]);
             loops.push(self.build_loop(outer_darts, true, loops.len(), profiles.len()));
             for (index, loop_) in loops.iter_mut().enumerate() {
                 loop_.index = index;
@@ -1044,21 +1352,19 @@ impl<'a> ProfileEngine<'a> {
                     curve.parent_loop = index;
                 }
             }
-            let (area, perimeter, coarse_perimeter, centroid) =
-                self.profile_properties(face, &children[face]);
+            let (area, perimeters, centroid) = self.profile_properties(face, &children[face]);
             profiles.push(Profile {
                 loops,
                 sketch: self.sketch.id(),
-                area: AreaProperties {
-                    area,
-                    perimeter,
-                    centroid,
-                },
-                coarse_perimeter,
+                area,
+                centroid,
+                perimeters,
+                plane: self.plane,
+                on_sketch_plane: self.on_sketch_plane,
             });
         }
-        // Enumeration order (item 67): minimum outer-loop entity id, then area
-        // (tie-break), then discovery order (stable).
+        // Enumeration order: minimum outer-loop entity id, then area (tie-break), then
+        // discovery order (stable).
         let key = |p: &Profile| -> (usize, f64) {
             let min_id = p
                 .outer_loop()
@@ -1067,7 +1373,7 @@ impl<'a> ProfileEngine<'a> {
                 .map(ProfileCurve::sketch_entity)
                 .min()
                 .unwrap_or(usize::MAX);
-            (min_id, p.area.area)
+            (min_id, p.area)
         };
         profiles.sort_by(|a, b| {
             let (ida, ar) = key(a);
@@ -1076,6 +1382,58 @@ impl<'a> ProfileEngine<'a> {
                 .then_with(|| ar.partial_cmp(&br).unwrap_or(std::cmp::Ordering::Equal))
         });
         profiles
+    }
+
+    /// The tail vertex of a dart.
+    fn dart_tail(&self, dart: Dart) -> usize {
+        let span = &self.spans[dart.span];
+        if dart.forward {
+            span.start_vertex
+        } else {
+            span.end_vertex
+        }
+    }
+
+    /// The vertex slot at a point, if one lies within the merge tolerance.
+    fn vertex_at(&self, p: Point3) -> Option<usize> {
+        self.vertices
+            .iter()
+            .position(|v| v.distance_to(p) <= MERGE_TOL_CM)
+    }
+
+    /// The orbit rotated to its starting coedge: the one leaving the start point of the
+    /// most recently created open curve of the loop whose start lies on the loop (else
+    /// whose end lies on it, leaving that end); without an open curve end on the loop,
+    /// the one leaving the seam of the earliest-created closed curve whose seam lies on
+    /// the loop. Otherwise the orbit keeps its order.
+    fn started(&self, orbit: &[Dart]) -> Vec<Dart> {
+        let tails: Vec<usize> = orbit.iter().map(|&d| self.dart_tail(d)).collect();
+        let mut on_loop: Vec<usize> = orbit.iter().map(|d| self.spans[d.span].curve).collect();
+        on_loop.sort_unstable_by_key(|&c| self.curves[c].entity);
+        on_loop.dedup();
+        let point_vertex = |c: usize, t: f64| {
+            let p = self.curves[c].curve.point_at(t).ok()?;
+            self.vertex_at(p).filter(|v| tails.contains(v))
+        };
+        let open = || {
+            on_loop
+                .iter()
+                .rev()
+                .filter(|&&c| self.curves[c].period.is_none())
+        };
+        let start = open()
+            .find_map(|&c| point_vertex(c, self.curves[c].t0))
+            .or_else(|| open().find_map(|&c| point_vertex(c, self.curves[c].t1)))
+            .or_else(|| {
+                on_loop
+                    .iter()
+                    .filter(|&&c| self.curves[c].period.is_some())
+                    .find_map(|&c| point_vertex(c, self.curves[c].t0))
+            });
+        let at = start
+            .and_then(|v| tails.iter().position(|&t| t == v))
+            .unwrap_or(0);
+        orbit[at..].iter().chain(&orbit[..at]).copied().collect()
     }
 
     /// Build a [`ProfileLoop`] from a dart orbit. Consecutive darts on one source
@@ -1145,7 +1503,7 @@ impl<'a> ProfileEngine<'a> {
     }
 
     /// A [`ProfileCurve`] for a merged run of spans on one source curve. The geometry
-    /// is the source entity's untrimmed curve (divergence: the span range is reported,
+    /// is the source entity's untrimmed curve (the span range is reported,
     /// the geometry is not re-trimmed).
     fn run_curve(
         &self,
@@ -1167,10 +1525,10 @@ impl<'a> ProfileEngine<'a> {
         }
     }
 
-    /// Profile area, perimeter and centroid: face moments minus children moments.
-    /// Green's theorem on the doubled moments: `A = area2 / 2`, `x̄ = M2x / area2`,
-    /// `ȳ = M2y / area2` (the doubling cancels).
-    fn profile_properties(&self, face: usize, children: &[usize]) -> (f64, f64, f64, Point3) {
+    /// Profile area, per-tier perimeters and centroid (sketch space): face moments minus
+    /// children moments. Green's theorem on the doubled moments: `A = area2 / 2`,
+    /// `x̄ = M2x / area2`, `ȳ = M2y / area2` (the doubling cancels).
+    fn profile_properties(&self, face: usize, children: &[usize]) -> (f64, [f64; 4], Point3) {
         let orbit = &self.faces[face];
         let (mut area2, mut mx2, mut my2) = self.orbit_moments(orbit);
         for &child in children {
@@ -1179,25 +1537,23 @@ impl<'a> ProfileEngine<'a> {
             mx2 -= cmx2;
             my2 -= cmy2;
         }
-        let perimeter: f64 = orbit
-            .iter()
-            .chain(children.iter().flat_map(|&c| self.faces[c].iter()))
-            .map(|&d| self.span_length(d))
-            .sum();
-        let coarse_perimeter: f64 = orbit
-            .iter()
-            .chain(children.iter().flat_map(|&c| self.faces[c].iter()))
-            .map(|&d| self.span_polyline_length(d))
-            .sum();
+        let mut perimeters = [0.0; 4];
+        for accuracy in CalculationAccuracy::ALL {
+            perimeters[accuracy.index()] = orbit
+                .iter()
+                .chain(children.iter().flat_map(|&c| self.faces[c].iter()))
+                .map(|&d| self.span_length(d, accuracy))
+                .sum();
+        }
         let area = (area2 / 2.0).abs();
-        let centroid = if area2.abs() > 1e-14 {
+        let local = if area2.abs() > 0.0 {
             let cx = mx2 / area2;
             let cy = my2 / area2;
             self.frame.origin + self.frame.u * cx + self.frame.v * cy
         } else {
             self.frame.origin
         };
-        (area, perimeter, coarse_perimeter, centroid)
+        (area, perimeters, self.to_sketch.transform_point(local))
     }
 
     /// Signed area and first moments (M2x = ∮x²y′ dt, M2y = −∮y²x′ dt) of one orbit.
@@ -1213,7 +1569,7 @@ impl<'a> ProfileEngine<'a> {
     }
 
     /// Doubled Green's area of one span: the exact polynomial form on lines and the
-    /// circle family, Simpson on NURBS.
+    /// circle family, adaptive Gauss–Legendre elsewhere.
     fn span_area2(&self, dart: Dart) -> f64 {
         let span = &self.spans[dart.span];
         let curve = &self.curves[span.curve];
@@ -1234,7 +1590,7 @@ impl<'a> ProfileEngine<'a> {
             }
             Curve3D::Circle(circle) => self.circle_span_moments(circle, a, b).0,
             Curve3D::Ellipse(circle) => self.circle_span_moments(circle, a, b).0,
-            other => simpson(a, b, |t| {
+            other => integrate(other, a, b, &|t| {
                 let (Ok(d), Ok(p)) = (other.evaluate(t, 1), other.point_at(t)) else {
                     return 0.0;
                 };
@@ -1245,7 +1601,7 @@ impl<'a> ProfileEngine<'a> {
     }
 
     /// Doubled area and first moments of one span: exact polynomial forms on lines
-    /// and the circle family, Simpson on NURBS.
+    /// and the circle family, adaptive Gauss–Legendre elsewhere.
     fn span_moments(&self, dart: Dart) -> (f64, f64, f64) {
         let span = &self.spans[dart.span];
         let curve = &self.curves[span.curve];
@@ -1273,21 +1629,21 @@ impl<'a> ProfileEngine<'a> {
             Curve3D::Circle(circle) => self.circle_span_moments(circle, a, b),
             Curve3D::Ellipse(circle) => self.circle_span_moments(circle, a, b),
             other => {
-                let area = simpson(a, b, |t| {
+                let area = integrate(other, a, b, &|t| {
                     let (Ok(d), Ok(p)) = (other.evaluate(t, 1), other.point_at(t)) else {
                         return 0.0;
                     };
                     let (x, y) = self.frame.project(p);
                     x * d.d1.dot(self.frame.v) - y * d.d1.dot(self.frame.u)
                 });
-                let mx = simpson(a, b, |t| {
+                let mx = integrate(other, a, b, &|t| {
                     let (Ok(d), Ok(p)) = (other.evaluate(t, 1), other.point_at(t)) else {
                         return 0.0;
                     };
                     let (x, _) = self.frame.project(p);
                     x * x * d.d1.dot(self.frame.v)
                 });
-                let my = simpson(a, b, |t| {
+                let my = integrate(other, a, b, &|t| {
                     let (Ok(d), Ok(p)) = (other.evaluate(t, 1), other.point_at(t)) else {
                         return 0.0;
                     };
@@ -1312,72 +1668,65 @@ impl<'a> ProfileEngine<'a> {
         )
     }
 
-    /// Length of one span (`length_between`: exact on lines and the circle family,
-    /// adaptive Gauss–Legendre elsewhere).
-    fn span_length(&self, dart: Dart) -> f64 {
-        let span = &self.spans[dart.span];
-        let curve = &self.curves[span.curve];
-        let (a, b) = if dart.forward {
-            (span.start, span.end)
-        } else {
-            (span.end, span.start)
-        };
-        curve
-            .curve
-            .length_between(a.min(b), a.max(b))
-            .unwrap_or_default()
-    }
-
-    /// The length of one span measured along its tessellation: a polyline whose chords
-    /// stay within [`MERGE_TOL_CM`] of the curve (the lower accuracy tiers, item 74).
-    /// Lines are exact.
-    fn span_polyline_length(&self, dart: Dart) -> f64 {
+    /// Length of one span at an accuracy tier. Lines and circular arcs are exact at every
+    /// tier; other curves are integrated precisely at High and VeryHigh and measured
+    /// along their tessellation at Low and Medium.
+    fn span_length(&self, dart: Dart, accuracy: CalculationAccuracy) -> f64 {
         let span = &self.spans[dart.span];
         let curve = &self.curves[span.curve].curve;
         let (a, b) = (span.start.min(span.end), span.start.max(span.end));
-        if let Curve3D::Line(_) = curve {
-            return curve.length_between(a, b).unwrap_or_default();
-        }
-        let point = |t: f64| curve.point_at(t).ok();
-        // Start from a few chords so a bulge between two samples is not missed, then
-        // split each chord until its midpoint lies within the tolerance of the chord.
-        const START: usize = 4;
-        const MAX_DEPTH: u32 = 24;
-        fn chord(
-            point: &dyn Fn(f64) -> Option<Point3>,
-            t0: f64,
-            p0: Point3,
-            t1: f64,
-            p1: Point3,
-            depth: u32,
-        ) -> f64 {
-            let tm = 0.5 * (t0 + t1);
-            let Some(pm) = point(tm) else {
-                return p0.distance_to(p1);
-            };
-            let d = p1 - p0;
-            let len = d.length();
-            let height = if len > 0.0 {
-                (pm - p0).cross(d).length() / len
-            } else {
-                pm.distance_to(p0)
-            };
-            if height <= MERGE_TOL_CM || depth >= MAX_DEPTH {
-                return len;
+        match (curve, accuracy) {
+            (Curve3D::Line(_) | Curve3D::Arc(_) | Curve3D::Circle(_), _)
+            | (_, CalculationAccuracy::High | CalculationAccuracy::VeryHigh) => {
+                curve.length_between(a, b).unwrap_or_default()
             }
-            chord(point, t0, p0, tm, pm, depth + 1) + chord(point, tm, pm, t1, p1, depth + 1)
+            _ => tessellated_length(curve, a, b, accuracy.relative_accuracy()),
         }
-        let mut total = 0.0;
-        for i in 0..START {
-            let t0 = a + (b - a) * (i as f64 / START as f64);
-            let t1 = a + (b - a) * ((i + 1) as f64 / START as f64);
-            let (Some(p0), Some(p1)) = (point(t0), point(t1)) else {
-                return curve.length_between(a, b).unwrap_or_default();
-            };
-            total += chord(&point, t0, p0, t1, p1, 0);
-        }
-        total
     }
+}
+
+/// The length of `curve` over `[a, b]` along a polyline whose chords stay within
+/// [`COARSE_CHORD_HEIGHT_CM`] of the curve and within `relative` times their own length.
+fn tessellated_length(curve: &Curve3D, a: f64, b: f64, relative: f64) -> f64 {
+    let point = |t: f64| curve.point_at(t).ok();
+    // Start from a few chords so a bulge between two samples is not missed, then
+    // split each chord until its midpoint lies within the tolerance of the chord.
+    const START: usize = 4;
+    const MAX_DEPTH: u32 = 24;
+    fn chord(
+        point: &dyn Fn(f64) -> Option<Point3>,
+        relative: f64,
+        (t0, p0): (f64, Point3),
+        (t1, p1): (f64, Point3),
+        depth: u32,
+    ) -> f64 {
+        let tm = 0.5 * (t0 + t1);
+        let Some(pm) = point(tm) else {
+            return p0.distance_to(p1);
+        };
+        let d = p1 - p0;
+        let len = d.length();
+        let height = if len > 0.0 {
+            (pm - p0).cross(d).length() / len
+        } else {
+            pm.distance_to(p0)
+        };
+        if height <= COARSE_CHORD_HEIGHT_CM.min(relative * len) || depth >= MAX_DEPTH {
+            return len;
+        }
+        chord(point, relative, (t0, p0), (tm, pm), depth + 1)
+            + chord(point, relative, (tm, pm), (t1, p1), depth + 1)
+    }
+    let mut total = 0.0;
+    for i in 0..START {
+        let t0 = a + (b - a) * (i as f64 / START as f64);
+        let t1 = a + (b - a) * ((i + 1) as f64 / START as f64);
+        let (Some(p0), Some(p1)) = (point(t0), point(t1)) else {
+            return curve.length_between(a, b).unwrap_or_default();
+        };
+        total += chord(&point, relative, (t0, p0), (t1, p1), 0);
+    }
+    total
 }
 
 impl Frame {
@@ -1517,8 +1866,8 @@ fn monomial_integral(
 
 // ────────────────────────────── intersections ──────────────────────────────
 
-/// Map a sketch-space curve to its `Curve3D` form, or `None` when the variant has no
-/// direct `Curve3D` form (registered absence, item 70: FittedSpline).
+/// Map a sketch curve to its `Curve3D` form: a fitted spline becomes the cubic through
+/// its fit points; `None` for a definition the kernel refuses.
 fn curve_to_curve3d(geometry: &CurveGeometry) -> Option<Curve3D> {
     match geometry {
         CurveGeometry::Line(line) => cw_geom::Line3D::create_proper(line.start(), line.end())
@@ -1566,7 +1915,9 @@ fn curve_to_curve3d(geometry: &CurveGeometry) -> Option<Curve3D> {
             .ok()
             .map(Curve3D::Nurbs),
         },
-        CurveGeometry::FittedSpline { .. } => None,
+        CurveGeometry::FittedSpline { fit_points, .. } => {
+            crate::spline_fit::interpolate(fit_points).map(Curve3D::Nurbs)
+        }
     }
 }
 
@@ -1585,9 +1936,9 @@ fn geometry_type_of(geometry: &CurveGeometry) -> Curve3DType {
     }
 }
 
-/// Analytic intersection parameters between two boundary curves, as
-/// `(parameter on a, parameter on b)` pairs. Returns empty when the pair has no
-/// analytic solver (NURBS family: item 72).
+/// Intersection parameters between two boundary curves, as `(parameter on a,
+/// parameter on b)` pairs: closed forms for line, circle and ellipse pairs, the numeric
+/// search for every other pair.
 fn intersection_parameters(a: &Curve3D, b: &Curve3D) -> Vec<(f64, f64)> {
     match (a, b) {
         (Curve3D::Line(l1), Curve3D::Line(l2)) => line_line(l1, l2),
@@ -1604,8 +1955,174 @@ fn intersection_parameters(a: &Curve3D, b: &Curve3D) -> Vec<(f64, f64)> {
             conic1 @ (Curve3D::Circle(_) | Curve3D::Ellipse(_)),
             conic2 @ (Curve3D::Circle(_) | Curve3D::Ellipse(_)),
         ) => conic_conic(conic1, conic2),
-        _ => Vec::new(),
+        _ => numeric_intersections(a, b),
     }
+}
+
+/// The plane point of a curve at `t` and its tangent there (local X-Y).
+fn plane_eval(c: &Curve3D, t: f64) -> Option<((f64, f64), (f64, f64))> {
+    let d = c.evaluate(t, 1).ok()?;
+    Some(((d.point.x, d.point.y), (d.d1.x, d.d1.y)))
+}
+
+/// The sample parameters of a curve for the numeric intersection search: one chord for a
+/// line, 128 for the circle family, 32 per knot span (64 to 1024) for a NURBS curve.
+fn search_parameters(c: &Curve3D) -> Vec<f64> {
+    let r = c.parameter_range();
+    let n = match c {
+        Curve3D::Line(_) => 1,
+        Curve3D::Nurbs(nurbs) => {
+            let mut knots = nurbs.knots().to_vec();
+            knots.dedup();
+            (32 * knots.len().saturating_sub(1)).clamp(64, 1024)
+        }
+        _ => 128,
+    };
+    (0..=n)
+        .map(|i| r.start + (r.end - r.start) * (i as f64 / n as f64))
+        .collect()
+}
+
+/// The closest approach of two plane segments: (distance, fraction on the first,
+/// fraction on the second).
+fn segment_approach(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    q0: (f64, f64),
+    q1: (f64, f64),
+) -> (f64, f64, f64) {
+    let d1 = (p1.0 - p0.0, p1.1 - p0.1);
+    let d2 = (q1.0 - q0.0, q1.1 - q0.1);
+    let r = (p0.0 - q0.0, p0.1 - q0.1);
+    let denom = d1.0 * d2.1 - d1.1 * d2.0;
+    if denom.abs() > 1e-300 {
+        let u = (d2.0 * r.1 - d2.1 * r.0) / denom;
+        let v = (d1.0 * r.1 - d1.1 * r.0) / denom;
+        if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
+            return (0.0, u, v);
+        }
+    }
+    let project = |a: (f64, f64), b0: (f64, f64), d: (f64, f64)| {
+        let len2 = d.0 * d.0 + d.1 * d.1;
+        let t = if len2 > 0.0 {
+            (((a.0 - b0.0) * d.0 + (a.1 - b0.1) * d.1) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let x = (b0.0 + d.0 * t - a.0, b0.1 + d.1 * t - a.1);
+        (x.0.hypot(x.1), t)
+    };
+    let cands = [
+        {
+            let (dist, v) = project(p0, q0, d2);
+            (dist, 0.0, v)
+        },
+        {
+            let (dist, v) = project(p1, q0, d2);
+            (dist, 1.0, v)
+        },
+        {
+            let (dist, u) = project(q0, p0, d1);
+            (dist, u, 0.0)
+        },
+        {
+            let (dist, u) = project(q1, p0, d1);
+            (dist, u, 1.0)
+        },
+    ];
+    cands
+        .into_iter()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap_or((f64::INFINITY, 0.0, 0.0))
+}
+
+/// Keep a parameter inside a curve's range; a periodic curve wraps instead.
+fn settle(c: &Curve3D, t: f64) -> f64 {
+    let r = c.parameter_range();
+    match c.period() {
+        Some(period) => r.start + (t - r.start).rem_euclid(period),
+        None => t.clamp(r.start, r.end),
+    }
+}
+
+/// Refine a crossing of `a` and `b` from `(s, t)` by damped Newton steps on
+/// `a(s) − b(t) = 0`; `Some` when the two points end within [`MERGE_TOL_CM`].
+fn refine_crossing(a: &Curve3D, b: &Curve3D, mut s: f64, mut t: f64) -> Option<(f64, f64)> {
+    for _ in 0..100 {
+        let ((pa, da), (pb, db)) = (plane_eval(a, s)?, plane_eval(b, t)?);
+        let r = (pa.0 - pb.0, pa.1 - pb.1);
+        if r.0.hypot(r.1) <= 1e-14 * (1.0 + pa.0.abs() + pa.1.abs()) {
+            break;
+        }
+        // J = [da, −db]; solve (JᵀJ + λI)δ = −Jᵀr (Levenberg–Marquardt, which also
+        // converges on tangent touches).
+        let j11 = da.0 * da.0 + da.1 * da.1;
+        let j22 = db.0 * db.0 + db.1 * db.1;
+        let j12 = -(da.0 * db.0 + da.1 * db.1);
+        let g1 = da.0 * r.0 + da.1 * r.1;
+        let g2 = -(db.0 * r.0 + db.1 * r.1);
+        let lambda = 1e-12 * (j11 + j22).max(1e-300);
+        let (a11, a22) = (j11 + lambda, j22 + lambda);
+        let det = a11 * a22 - j12 * j12;
+        if det.abs() <= 1e-300 {
+            break;
+        }
+        let ds = -(a22 * g1 - j12 * g2) / det;
+        let dt = -(a11 * g2 - j12 * g1) / det;
+        s = settle(a, s + ds);
+        t = settle(b, t + dt);
+        if ds.abs() <= 1e-15 * (1.0 + s.abs()) && dt.abs() <= 1e-15 * (1.0 + t.abs()) {
+            break;
+        }
+    }
+    let (pa, pb) = (a.point_at(s).ok()?, b.point_at(t).ok()?);
+    ((pa.x - pb.x).hypot(pa.y - pb.y) <= MERGE_TOL_CM).then_some((s, t))
+}
+
+/// The crossings of two curves found numerically: both curves are sampled as chords,
+/// every pair of chords that comes close seeds a Newton refinement, and the refined
+/// crossings are kept once each.
+fn numeric_intersections(a: &Curve3D, b: &Curve3D) -> Vec<(f64, f64)> {
+    let sample = |c: &Curve3D| -> Vec<(f64, (f64, f64))> {
+        search_parameters(c)
+            .into_iter()
+            .filter_map(|t| c.point_at(t).ok().map(|p| (t, (p.x, p.y))))
+            .collect()
+    };
+    let (sa, sb) = (sample(a), sample(b));
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for wa in sa.windows(2) {
+        let (p0, p1) = (wa[0].1, wa[1].1);
+        let la = (p1.0 - p0.0).hypot(p1.1 - p0.1);
+        for wb in sb.windows(2) {
+            let (q0, q1) = (wb[0].1, wb[1].1);
+            let lb = (q1.0 - q0.0).hypot(q1.1 - q0.1);
+            let margin = 0.25 * la.max(lb) + MERGE_TOL_CM;
+            if p0.0.min(p1.0) > q0.0.max(q1.0) + margin
+                || q0.0.min(q1.0) > p0.0.max(p1.0) + margin
+                || p0.1.min(p1.1) > q0.1.max(q1.1) + margin
+                || q0.1.min(q1.1) > p0.1.max(p1.1) + margin
+            {
+                continue;
+            }
+            let (dist, u, v) = segment_approach(p0, p1, q0, q1);
+            if dist > margin {
+                continue;
+            }
+            let s0 = wa[0].0 + (wa[1].0 - wa[0].0) * u;
+            let t0 = wb[0].0 + (wb[1].0 - wb[0].0) * v;
+            let Some((s, t)) = refine_crossing(a, b, s0, t0) else {
+                continue;
+            };
+            let seen = out.iter().any(|&(s1, t1)| {
+                (s1 - s).abs() <= 1e-9 * (1.0 + s.abs()) && (t1 - t).abs() <= 1e-9 * (1.0 + t.abs())
+            });
+            if !seen {
+                out.push((s, t));
+            }
+        }
+    }
+    out
 }
 
 /// Line–line intersection: solve the 2×2 system in the sketch plane; parameters are
@@ -1969,8 +2486,7 @@ fn loops_bbox(loop_: &ProfileLoop) -> cw_math::BoundingBox3 {
     bb
 }
 
-/// Bounding box of one span: exact at endpoints, sampled over the span (documented
-/// approximate; item 75).
+/// Bounding box of one span: exact at endpoints, sampled over the span.
 fn span_bbox(curve: &ProfileCurve) -> cw_math::BoundingBox3 {
     let mut bb = cw_math::BoundingBox3::EMPTY;
     let Some(c3d) = curve_to_curve3d(curve.geometry()) else {
@@ -2000,6 +2516,7 @@ fn span_bbox(curve: &ProfileCurve) -> cw_math::BoundingBox3 {
 mod tests {
     use super::*;
     use crate::entity::{CurveKind, SketchLine};
+    use crate::error::SketchError;
     use crate::sketch::{Sketch, SketchCurveConstructionState, SketchLineCenterlineState};
     use cw_geom::{Circle3D, Ellipse3D};
     use cw_math::Matrix4;
@@ -2152,9 +2669,8 @@ mod tests {
 
     /// §22.5: an ellipse with radii 3, 2 has area 6π at every accuracy tier; the
     /// perimeter is the precise value at the upper tiers (fixture 15.865439589197788)
-    /// and reads short at the lower tiers (fixture 15.86518922775601). The lower tiers'
-    /// tessellation is the crate's own (item 74), so it is held to the spread between
-    /// the fixture's two tiers rather than to the lower fixture value exactly.
+    /// and reads short at the lower tiers, within the spread to the lower fixture
+    /// (15.86518922775601).
     #[test]
     fn ellipse_area_and_perimeter() {
         let mut s = sketch();
@@ -2378,151 +2894,356 @@ mod tests {
         }
     }
 
-    /// Item 67 pin: the enumeration rule (minimum outer-loop entity id primary, area
-    /// tie-break) is the engine's reading of §22.4/§22.5; Fusion's actual tie-break
-    /// behaviour is unknown. Two disjoint circles enumerate by creation, not by area.
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn enumeration_order_unconfirmed() {
-        let mut s = sketch();
-        let big = push_circle(&mut s, Point3::ORIGIN, 2.0);
-        let small = push_circle(&mut s, Point3::new(10.0, 0.0, 0.0), 1.0);
-        let profiles = s.profiles();
-        let first: Vec<EntityId> = profiles
+    /// Outer-loop curve ids of every profile, in enumeration order.
+    fn areas(s: &Sketch, accuracy: CalculationAccuracy) -> Vec<f64> {
+        s.profiles()
             .iter()
-            .map(|p| {
-                p.outer_loop()
-                    .profile_curves()
-                    .iter()
-                    .next()
-                    .expect("curve")
-                    .sketch_entity()
-            })
+            .map(|p| p.area_properties(accuracy).area())
+            .collect()
+    }
+
+    fn close(got: &[f64], want: &[f64], tol: f64) -> bool {
+        got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() <= tol)
+    }
+
+    /// The loop's curve ids in order.
+    fn loop_ids(l: &ProfileLoop) -> Vec<EntityId> {
+        l.profile_curves()
+            .iter()
+            .map(ProfileCurve::sketch_entity)
+            .collect()
+    }
+
+    /// No sort beyond the measured rule: concentric circles of radii 2, 1, 3 list 3π, π,
+    /// 5π; deleting the first and adding radius 4 lists the faces bounded outside by 1, 3
+    /// and 4; two overlapping circles list the lens before the two crescents.
+    #[test]
+    fn enumeration_follows_the_earliest_boundary_curve() {
+        let mut s = sketch();
+        let first = push_circle(&mut s, Point3::ORIGIN, 2.0);
+        push_circle(&mut s, Point3::ORIGIN, 1.0);
+        push_circle(&mut s, Point3::ORIGIN, 3.0);
+        let low = CalculationAccuracy::Low;
+        assert!(close(&areas(&s, low), &[3.0 * PI, PI, 5.0 * PI], 1e-9));
+        assert!(s.delete_entity(first));
+        push_circle(&mut s, Point3::ORIGIN, 4.0);
+        assert!(close(&areas(&s, low), &[PI, 8.0 * PI, 7.0 * PI], 1e-9));
+        let mut s = sketch();
+        push_circle(&mut s, Point3::new(1.0, 1.0, 0.0), 2.0);
+        push_circle(&mut s, Point3::new(3.0, 3.0, 0.0), 2.0);
+        let lens = 2.0 * PI - 4.0;
+        let crescent = 2.0 * PI + 4.0;
+        assert!(close(&areas(&s, low), &[lens, crescent, crescent], 1e-6));
+        // An index at or past the count is a code-3 failure.
+        let profiles = s.profiles();
+        let err = profiles.item(3).expect_err("out of range");
+        assert_eq!(err, SketchError::BadIndex);
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+    }
+
+    /// Each loop starts on the coedge leaving the start point of the most recently
+    /// created open curve on it, or the earliest closed curve's seam; inner loops come
+    /// before the outer one.
+    #[test]
+    fn loops_start_at_the_newest_curve_start() {
+        use crate::sketch::PointArg;
+        let raw = |x: f64, y: f64| PointArg::Raw(Point3::new(x, y, 0.0));
+        let mut s = sketch();
+        // A(1,1) to D(5,4): lines AB, BD, DE, EA.
+        let r = s
+            .add_two_point_rectangle(raw(1.0, 1.0), raw(5.0, 4.0))
+            .expect("rectangle");
+        let (ab, bd, de, ea) = (r[0], r[1], r[2], r[3]);
+        let profiles = s.profiles();
+        let outer = profiles.item(0).expect("profile").outer_loop();
+        assert_eq!(loop_ids(outer), vec![ea, ab, bd, de]);
+        // D to A: lines DE, EA, AB, BD.
+        let mut s = sketch();
+        let r = s
+            .add_two_point_rectangle(raw(5.0, 4.0), raw(1.0, 1.0))
+            .expect("rectangle");
+        let (de, ea, ab, bd) = (r[0], r[1], r[2], r[3]);
+        let profiles = s.profiles();
+        let outer = profiles.item(0).expect("profile").outer_loop();
+        assert_eq!(loop_ids(outer), vec![bd, de, ea, ab]);
+        // An annulus: the inner loop, then the outer loop.
+        let mut s = sketch();
+        let inner = push_circle(&mut s, Point3::ORIGIN, 1.0);
+        let outer = push_circle(&mut s, Point3::ORIGIN, 2.0);
+        let profiles = s.profiles();
+        let annulus = profiles.item(1).expect("annulus");
+        let loops: Vec<(bool, Vec<EntityId>)> = annulus
+            .profile_loops()
+            .iter()
+            .map(|l| (l.is_outer(), loop_ids(l)))
             .collect();
-        assert_eq!(first, vec![big, small]);
-    }
-
-    /// Item 68 pin (U-72): the orbit's starting curve within a loop is unpinned —
-    /// the engine starts at the first seed dart; Fusion's starting point is
-    /// unknown. The §22.1 fixture starts the rectangle orbit at EA; the engine
-    /// starts at AB.
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn orbit_starting_curve_unconfirmed() {
+        assert_eq!(loops, vec![(false, vec![inner]), (true, vec![outer])]);
+        // Lens and crescents all start at (3, 1), the first circle's seam.
         let mut s = sketch();
-        let lines = rectangle(&mut s);
+        let c1 = push_circle(&mut s, Point3::new(1.0, 1.0, 0.0), 2.0);
+        let c2 = push_circle(&mut s, Point3::new(3.0, 3.0, 0.0), 2.0);
         let profiles = s.profiles();
-        let start = profiles
-            .item(0)
-            .expect("rectangle")
-            .outer_loop()
-            .profile_curves()
-            .iter()
-            .next()
-            .expect("curve")
-            .sketch_entity();
-        assert_eq!(start, lines[0]);
+        let orders: Vec<Vec<EntityId>> =
+            profiles.iter().map(|p| loop_ids(p.outer_loop())).collect();
+        assert_eq!(orders, vec![vec![c1, c2], vec![c2, c1], vec![c2, c1]]);
+        for p in profiles.iter() {
+            let first = p.outer_loop().profile_curves().item(0).expect("curve");
+            let c3 = curve_to_curve3d(first.geometry()).expect("curve");
+            let start = c3
+                .evaluate(first.start_parameter(), 0)
+                .expect("point")
+                .point;
+            let end = c3.evaluate(first.end_parameter(), 0).expect("point").point;
+            let at = Point3::new(3.0, 1.0, 0.0);
+            assert!(
+                start.distance_to(at) < 1e-9 || end.distance_to(at) < 1e-9,
+                "{start:?} {end:?}"
+            );
+        }
     }
 
-    /// Item 69 pin: the merge tolerance (1e-4 cm) is Fusion's absolute merge
-    /// tolerance as recorded in the spec; its exact application in the profile
-    /// engine is unknown. A triangle whose last corner misses by half the tolerance
-    /// closes; one that misses by twice the tolerance does not.
+    /// Curve ends join when they are within 1e-6 cm of each other, not further.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn merge_tolerance_unconfirmed() {
-        for (gap, closes) in [(MERGE_TOL_CM / 2.0, true), (MERGE_TOL_CM * 2.0, false)] {
+    fn ends_join_within_the_merge_tolerance() {
+        for (gap, count) in [(5e-7, 1), (5e-5, 0)] {
             let mut s = sketch();
-            let (a, b, c) = (
+            let (a, b, c, d) = (
                 Point3::new(0.0, 0.0, 0.0),
-                Point3::new(4.0, 0.0, 0.0),
-                Point3::new(0.0, 3.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(1.0, 1.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
             );
             push_line(&mut s, a, b);
             push_line(&mut s, b, c);
-            push_line(&mut s, c, Point3::new(gap, 0.0, 0.0));
-            assert_eq!(s.profiles().count() == 1, closes, "gap {gap}");
+            push_line(&mut s, c, d);
+            push_line(&mut s, d, Point3::new(0.0, gap, 0.0));
+            let got = areas(&s, CalculationAccuracy::High);
+            assert_eq!(got.len(), count, "gap {gap}");
+            if count == 1 {
+                assert!((got[0] - 1.0).abs() < 1e-6, "{got:?}");
+            }
         }
+        // A tiny square still forms a profile.
+        let mut s = sketch();
+        let e = 1e-5;
+        let corners = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(e, 0.0, 0.0),
+            Point3::new(e, e, 0.0),
+            Point3::new(0.0, e, 0.0),
+        ];
+        for i in 0..4 {
+            push_line(&mut s, corners[i], corners[(i + 1) % 4]);
+        }
+        let got = areas(&s, CalculationAccuracy::High);
+        assert_eq!(got.len(), 1);
+        assert!((got[0] - 1e-10).abs() < 1e-20, "{got:?}");
     }
 
-    /// Item 71 pin: reference curves participate in the boundary set (spec letter);
-    /// Fusion's actual behaviour is unknown.
+    /// Green's integral of the doubled area over a whole curve.
+    fn curve_area(c: &Curve3D) -> f64 {
+        let r = c.parameter_range();
+        integrate(c, r.start, r.end, &|t| {
+            let d = c.evaluate(t, 1).expect("eval");
+            d.point.x * d.d1.y - d.point.y * d.d1.x
+        })
+        .abs()
+            / 2.0
+    }
+
+    /// A closed fitted spline bounds a profile, and a line across it splits it in two.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn reference_curve_participation_unconfirmed() {
+    fn fitted_splines_bound_profiles() {
+        use crate::creators::SplinePointArg;
         let mut s = sketch();
-        let id = push_circle(&mut s, Point3::ORIGIN, 1.0);
+        let pts = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+            Point3::new(2.0, 2.0, 0.0),
+            Point3::new(0.0, 2.0, 0.0),
+            Point3::new(0.0, 0.0, 0.0),
+        ];
+        let args: Vec<SplinePointArg<'_>> = pts.iter().map(|p| SplinePointArg::Raw(*p)).collect();
+        s.add_fitted_spline(&args).expect("spline");
+        let want = curve_area(&Curve3D::Nurbs(
+            crate::spline_fit::interpolate(&pts).expect("interpolant"),
+        ));
+        let got = areas(&s, CalculationAccuracy::High);
+        assert_eq!(got.len(), 1);
+        assert!((got[0] - want).abs() < 1e-6, "{got:?} vs {want}");
+        push_line(
+            &mut s,
+            Point3::new(1.0, -1.0, 0.0),
+            Point3::new(1.0, 3.0, 0.0),
+        );
+        let got = areas(&s, CalculationAccuracy::High);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!((got[0] + got[1] - want).abs() < 1e-6, "{got:?} vs {want}");
+    }
+
+    /// Reference curves bound profiles; construction curves do not.
+    #[test]
+    fn reference_curves_bound_profiles() {
+        let mut s = sketch();
+        let lines = rectangle(&mut s);
         if let Some(crate::entity::SketchEntity::Curve(c)) =
-            s.entities.iter_mut().find(|e| e.id() == id)
+            s.entities.iter_mut().find(|e| e.id() == lines[0])
         {
             c.is_reference = true;
         }
-        assert_eq!(s.profiles().count(), 1);
+        let got = areas(&s, CalculationAccuracy::High);
+        assert!(close(&got, &[12.0], 1e-9), "{got:?}");
+        s.set_construction_state(&[lines[0]], SketchCurveConstructionState::Construction);
+        assert_eq!(s.profiles().count(), 0);
     }
 
-    /// Item 72 pin: analytic intersections cover the line/conic families only; the
-    /// NURBS family has no analytic solver (registered absence). Fusion's exact
-    /// intersection behaviour for splines is unknown. A spline crossing a circle does
-    /// not split it: the circle stays one whole-disk profile.
+    /// Splines cross other curves like any curve: a spline bulging below the diagonal of
+    /// a right triangle splits it, and a line crossing the spline adds a region.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn analytic_intersection_limitation_unconfirmed() {
+    fn spline_crossings_split_regions() {
         let mut s = sketch();
-        push_circle(&mut s, Point3::ORIGIN, 1.0);
+        push_line(
+            &mut s,
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+        );
+        push_line(
+            &mut s,
+            Point3::new(4.0, 0.0, 0.0),
+            Point3::new(4.0, 2.0, 0.0),
+        );
+        push_line(
+            &mut s,
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(4.0, 2.0, 0.0),
+        );
+        let spline = CurveGeometry::ControlPointSpline {
+            degree: 3,
+            control_points: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(2.0, 0.2, 0.0),
+                Point3::new(3.0, 0.5, 0.0),
+                Point3::new(4.0, 2.0, 0.0),
+            ],
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        };
+        let curve = curve_to_curve3d(&spline).expect("spline");
+        s.push_curve(CurveKind::ControlPointSpline, spline, vec![]);
+        let before = areas(&s, CalculationAccuracy::High);
+        // The triangle (area 4) is split into the lens between the spline and the
+        // diagonal and the part below the spline.
+        assert_eq!(before.len(), 2, "{before:?}");
+        assert!(
+            (before.iter().sum::<f64>() - 4.0).abs() < 1e-9,
+            "{before:?}"
+        );
+        // The region under the spline, closed by the bottom and right edges.
+        let below = area_under(&curve);
+        assert!(
+            before.iter().any(|a| (a - below).abs() < 1e-9),
+            "{before:?} vs {below}"
+        );
+        push_line(
+            &mut s,
+            Point3::new(0.0, 0.5, 0.0),
+            Point3::new(4.0, 0.5, 0.0),
+        );
+        let after = areas(&s, CalculationAccuracy::High);
+        assert!(after.len() > before.len(), "{after:?}");
+    }
+
+    /// The area between a curve running left to right and the x axis: ∫ y dx.
+    fn area_under(c: &Curve3D) -> f64 {
+        let r = c.parameter_range();
+        integrate(c, r.start, r.end, &|t| {
+            let d = c.evaluate(t, 1).expect("eval");
+            d.point.y * d.d1.x
+        })
+        .abs()
+    }
+
+    /// Curves off the sketch plane form profiles in their own plane.
+    #[test]
+    fn off_plane_curves_form_profiles_in_their_plane() {
+        let mut s = sketch();
+        push_circle(&mut s, Point3::new(0.0, 0.0, 5.0), 1.0);
+        let profiles = s.profiles();
+        assert_eq!(profiles.count(), 1);
+        let p = profiles.item(0).expect("profile");
+        assert!(!p.is_on_sketch_plane());
+        assert!((p.plane().normal().z.abs() - 1.0).abs() < 1e-12);
+        assert!((p.plane().origin().z - 5.0).abs() < 1e-12);
+        let props = p.area_properties(CalculationAccuracy::High);
+        assert!((props.area() - PI).abs() < 1e-9);
+        assert!(props.centroid().distance_to(Point3::new(0.0, 0.0, 5.0)) < 1e-9);
+        // A circle in the plane x = 3, alongside an in-plane square.
+        let mut s = sketch();
+        rectangle(&mut s);
         s.push_curve(
-            CurveKind::ControlPointSpline,
-            CurveGeometry::ControlPointSpline {
-                degree: 2,
-                control_points: vec![
-                    Point3::new(-2.0, -0.2, 0.0),
-                    Point3::new(0.0, 0.4, 0.0),
-                    Point3::new(2.0, -0.2, 0.0),
-                ],
-                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-            },
+            CurveKind::Circle,
+            CurveGeometry::Circle(
+                Circle3D::create_by_center(Point3::new(3.0, 0.0, 0.0), Vector3::X, 1.0)
+                    .expect("circle"),
+            ),
             vec![],
         );
         let profiles = s.profiles();
-        assert_eq!(profiles.count(), 1);
-        let area = profiles
-            .item(0)
-            .expect("disk")
-            .area_properties(CalculationAccuracy::High)
-            .area();
-        assert!((area - PI).abs() < 1e-9, "{area}");
-    }
-
-    /// Item 74 pin: the lower accuracy tiers measure the perimeter along a polyline
-    /// whose chords stay within the merge tolerance of the curve. A chord of height h on
-    /// radius r loses about h/(3r) of its length, so a unit circle reads short by at
-    /// most 2π·h/3.
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn coarse_perimeter_tessellation_unconfirmed() {
+        assert_eq!(profiles.count(), 2);
+        let square = profiles.item(0).expect("square");
+        assert!(square.is_on_sketch_plane());
+        let p = profiles.item(1).expect("circle");
+        assert!(!p.is_on_sketch_plane());
+        assert!((p.plane().normal().x.abs() - 1.0).abs() < 1e-12);
+        assert!((p.plane().origin().x - 3.0).abs() < 1e-12);
+        let props = p.area_properties(CalculationAccuracy::Low);
+        assert!((props.area() - PI).abs() < 1e-9);
+        assert!((props.perimeter() - TAU).abs() < 1e-12);
+        // Two coplanar lines off the sketch plane with a third closing them.
         let mut s = sketch();
-        push_circle(&mut s, Point3::ORIGIN, 1.0);
-        let profiles = s.profiles();
-        let profile = profiles.item(0).expect("disk");
-        let precise = profile
-            .area_properties(CalculationAccuracy::High)
-            .perimeter();
-        let coarse = profile
-            .area_properties(CalculationAccuracy::Low)
-            .perimeter();
-        assert!((precise - TAU).abs() < 1e-12);
-        assert!(coarse < precise);
-        assert!(precise - coarse <= TAU * MERGE_TOL_CM / 3.0 * 1.01);
+        let z = 2.0;
+        push_line(&mut s, Point3::new(0.0, 0.0, z), Point3::new(2.0, 0.0, z));
+        push_line(&mut s, Point3::new(2.0, 0.0, z), Point3::new(0.0, 2.0, z));
+        push_line(&mut s, Point3::new(0.0, 2.0, z), Point3::new(0.0, 0.0, z));
+        let got = areas(&s, CalculationAccuracy::High);
+        assert!(close(&got, &[2.0], 1e-9), "{got:?}");
     }
 
-    /// Item 75 pin: the merge tolerance, representative-point offset and Simpson
-    /// panel count are engine-side choices.
+    /// The accuracy tier: the area is exact at every tier and the accuracy is reported
+    /// back; the ellipse perimeter is within each tier's relative accuracy, circles are
+    /// exact everywhere.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn engine_side_constants_unconfirmed() {
-        assert_eq!(MERGE_TOL_CM, 1e-4);
-        assert_eq!(REP_OFFSET, 1e-8);
-        assert_eq!(NURBS_SIMPSON_PANELS, 1024);
-        assert_eq!(WINDING_SAMPLES_PER_EDGE, 15);
+    fn accuracy_tiers() {
+        let precise = 15.865439589197788;
+        let mut s = sketch();
+        push_ellipse(&mut s, Point3::new(3.0, 3.0, 0.0), 3.0, 2.0);
+        let profiles = s.profiles();
+        let profile = profiles.item(0).expect("ellipse");
+        for accuracy in CalculationAccuracy::ALL {
+            let props = profile.area_properties(accuracy);
+            assert_eq!(props.accuracy(), accuracy);
+            assert!((props.area() - 6.0 * PI).abs() < 1e-12);
+            let p = props.perimeter();
+            assert!(
+                (p - precise).abs() <= accuracy.relative_accuracy() * precise,
+                "{accuracy:?}: {p}"
+            );
+            match accuracy {
+                CalculationAccuracy::High | CalculationAccuracy::VeryHigh => {
+                    assert!((p - precise).abs() < 1e-9, "{accuracy:?}: {p}");
+                }
+                CalculationAccuracy::Low | CalculationAccuracy::Medium => {
+                    assert!((p - 15.86518922775601).abs() < 2.5e-4, "{accuracy:?}: {p}");
+                }
+            }
+        }
+        let mut s = sketch();
+        push_circle(&mut s, Point3::ORIGIN, 2.0);
+        let profiles = s.profiles();
+        let profile = profiles.item(0).expect("circle");
+        for accuracy in CalculationAccuracy::ALL {
+            let p = profile.area_properties(accuracy).perimeter();
+            assert!((p - 4.0 * PI).abs() < 1e-12, "{accuracy:?}: {p}");
+        }
     }
 
     /// The ellipse perimeter is a numerical length integral; at the upper accuracy tier
@@ -2538,5 +3259,27 @@ mod tests {
             .area_properties(CalculationAccuracy::High)
             .perimeter();
         assert!((p - 15.865439589197788).abs() < 1e-9, "{p}");
+    }
+
+    /// Arcs cross lines: a half disk cut by a chord splits in two.
+    #[test]
+    fn arcs_cross_lines() {
+        let mut s = sketch();
+        let arc = cw_geom::Arc3D::create_by_center(Point3::ORIGIN, Z, Vector3::X, 1.0, 0.0, PI)
+            .expect("arc");
+        s.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), vec![]);
+        push_line(
+            &mut s,
+            Point3::new(-1.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+        );
+        push_line(
+            &mut s,
+            Point3::new(-2.0, 0.5, 0.0),
+            Point3::new(2.0, 0.5, 0.0),
+        );
+        let got = areas(&s, CalculationAccuracy::High);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!((got.iter().sum::<f64>() - PI / 2.0).abs() < 1e-9, "{got:?}");
     }
 }
