@@ -681,6 +681,7 @@ impl Drawing {
     fn layout_part(
         &mut self,
         prefs: &ComponentPreferences,
+        kind: AutoDimensionModelType,
         components: Option<Vec<String>>,
         used: &mut bool,
     ) -> DrawingResult<()> {
