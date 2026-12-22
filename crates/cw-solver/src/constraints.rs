@@ -4,21 +4,22 @@
 //! differences), which keeps the equation set exact and the code small; Newton convergence is
 //! unaffected because the fixed point is the exact residual zero.
 //!
-//! Creators modelled: distance pt-pt (and signed), distance pt-ln, angle vec-vec, equal
-//! radii, mate (point coincidence), perpendicular, parallel, tangency cir-cir (external and
-//! internal), point-on-line, symmetry pt-pt about ln. The remaining 2D creators (gear,
+//! Constraints modelled: point-point distance (unsigned and signed), point-line distance,
+//! the angle between two directions, equal radii, coincident points, perpendicular and
+//! parallel lines, tangent circles (external and internal), a point on a line, and two points
+//! mirrored about a line. The remaining 2D creators (gear,
 //! patterns, curvature continuity, offset, variable curves) and the whole 3D set are
 //! registered UNCERTAIN U-CRT-1 — they need the BRep/external-geometry handles this crate
 //! does not model yet.
 
 use crate::rigid::RigidBody;
-use crate::system::VcssError;
+use crate::system::SolverError;
 
 /// Which bodies a constraint touches (the constraint handle's body pair).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GeomPair {
-    pub geom1: Option<usize>,
-    pub geom2: Option<usize>,
+pub struct BodyPair {
+    pub body_a: Option<usize>,
+    pub body_b: Option<usize>,
 }
 
 /// A local offset in a body frame, or a direction (offset ignored for derivatives).
@@ -47,8 +48,8 @@ impl Local {
 pub enum Constraint2D {
     /// Point-point distance over `(body1, local1, body2, local2, value)` — unsigned; the signed form adds
     /// the direction the measurement follows.
-    DistPtPt {
-        geom: GeomPair,
+    PointPointDistance {
+        geom: BodyPair,
         local1: Local,
         local2: Local,
         value: f64,
@@ -57,8 +58,8 @@ pub enum Constraint2D {
     },
     /// Point-line distance over
     /// `(body, local, line_body1, line_local1, line_body2, line_local2, value)`.
-    DistPtLn {
-        geom: GeomPair,
+    PointLineDistance {
+        geom: BodyPair,
         point: Local,
         point_body: usize,
         line1: Local,
@@ -69,8 +70,8 @@ pub enum Constraint2D {
     },
     /// Angle between two directions over `(body1, dir1, body2, dir2, value)` — signed
     /// angle in (-π, π].
-    AngleVecVec {
-        geom: GeomPair,
+    DirectionAngle {
+        geom: BodyPair,
         dir1: Local,
         dir2: Local,
         value: f64,
@@ -79,38 +80,38 @@ pub enum Constraint2D {
     /// equality is NOT covered: an ellipse carries two radii and the crate has no
     /// ellipse geometry (UNCERTAIN U-CRT-1). Radii are static here; the
     /// variable-radius handles are UNCERTAIN U-CRT-1.
-    EqualRadii { geom: GeomPair },
+    EqualRadii { geom: BodyPair },
     /// Mate (coincidence) of a point of body1 with a point of body2 — two residual rows.
-    MatePtPt {
-        geom: GeomPair,
+    CoincidentPoints {
+        geom: BodyPair,
         local1: Local,
         local2: Local,
     },
     /// Line-line perpendicularity — directions perpendicular.
     Perpendicular {
-        geom: GeomPair,
+        geom: BodyPair,
         dir1: Local,
         dir2: Local,
     },
     /// Line-line parallelism — directions parallel.
     Parallel {
-        geom: GeomPair,
+        geom: BodyPair,
         dir1: Local,
         dir2: Local,
     },
     /// Tangency of two circles: external (`value` = r1 + r2 sense) or internal.
-    TangencyCirCir { geom: GeomPair, internal: bool },
+    TangentCircles { geom: BodyPair, internal: bool },
     /// A point of body1 lies on the line through two points of body2.
     PointOnLine {
-        geom: GeomPair,
+        geom: BodyPair,
         point: Local,
         line1: Local,
         line2: Local,
     },
     /// Symmetry: the midpoint of the two points lies on the line and the segment is
     /// perpendicular to it — two residual rows.
-    SymmetryPtPtLn {
-        geom: GeomPair,
+    MirroredPoints {
+        geom: BodyPair,
         local1: Local,
         local2: Local,
         line1: Local,
@@ -123,31 +124,31 @@ pub enum Constraint2D {
 impl Constraint2D {
     /// The bodies this constraint touches.
     #[must_use]
-    pub fn geom(&self) -> GeomPair {
+    pub fn geom(&self) -> BodyPair {
         match self {
-            Self::DistPtPt { geom, .. }
-            | Self::DistPtLn { geom, .. }
-            | Self::AngleVecVec { geom, .. }
+            Self::PointPointDistance { geom, .. }
+            | Self::PointLineDistance { geom, .. }
+            | Self::DirectionAngle { geom, .. }
             | Self::EqualRadii { geom }
-            | Self::MatePtPt { geom, .. }
+            | Self::CoincidentPoints { geom, .. }
             | Self::Perpendicular { geom, .. }
             | Self::Parallel { geom, .. }
-            | Self::TangencyCirCir { geom, .. }
+            | Self::TangentCircles { geom, .. }
             | Self::PointOnLine { geom, .. }
-            | Self::SymmetryPtPtLn { geom, .. } => *geom,
+            | Self::MirroredPoints { geom, .. } => *geom,
         }
     }
 
     /// Whether the geometry-pair operands the constraint evaluates against are present.
-    /// `DistPtLn` evaluates its explicit body fields (always present); every other variant
+    /// `PointLineDistance` evaluates its explicit body fields (always present); every other variant
     /// evaluates its `geom` pair, so both entries must be set.
     #[must_use]
     pub fn pair_operands_present(&self) -> bool {
         match self {
-            Self::DistPtLn { .. } => true,
+            Self::PointLineDistance { .. } => true,
             other => {
                 let g = other.geom();
-                g.geom1.is_some() && g.geom2.is_some()
+                g.body_a.is_some() && g.body_b.is_some()
             }
         }
     }
@@ -156,17 +157,17 @@ impl Constraint2D {
     #[must_use]
     pub fn rows(&self) -> usize {
         match self {
-            Self::MatePtPt { .. } | Self::SymmetryPtPtLn { .. } => 2,
+            Self::CoincidentPoints { .. } | Self::MirroredPoints { .. } => 2,
             _ => 1,
         }
     }
 
     /// Whether the residual row at `row` of this constraint is an angular row (compared
-    /// against the angular tolerance rather than the linear one). Only `AngleVecVec`
+    /// against the angular tolerance rather than the linear one). Only `DirectionAngle`
     /// carries angular rows.
     #[must_use]
     pub fn row_is_angular(&self, row: usize) -> bool {
-        matches!(self, Self::AngleVecVec { .. }) && row == 0
+        matches!(self, Self::DirectionAngle { .. }) && row == 0
     }
 
     /// Variant name of this constraint, used in transcript records (F8: journal records
@@ -174,16 +175,16 @@ impl Constraint2D {
     #[must_use]
     pub fn kind_name(&self) -> &'static str {
         match self {
-            Self::DistPtPt { .. } => "DistPtPt",
-            Self::DistPtLn { .. } => "DistPtLn",
-            Self::AngleVecVec { .. } => "AngleVecVec",
+            Self::PointPointDistance { .. } => "PointPointDistance",
+            Self::PointLineDistance { .. } => "PointLineDistance",
+            Self::DirectionAngle { .. } => "DirectionAngle",
             Self::EqualRadii { .. } => "EqualRadii",
-            Self::MatePtPt { .. } => "MatePtPt",
+            Self::CoincidentPoints { .. } => "CoincidentPoints",
             Self::Perpendicular { .. } => "Perpendicular",
             Self::Parallel { .. } => "Parallel",
-            Self::TangencyCirCir { .. } => "TangencyCirCir",
+            Self::TangentCircles { .. } => "TangentCircles",
             Self::PointOnLine { .. } => "PointOnLine",
-            Self::SymmetryPtPtLn { .. } => "SymmetryPtPtLn",
+            Self::MirroredPoints { .. } => "MirroredPoints",
         }
     }
 
@@ -194,7 +195,7 @@ impl Constraint2D {
     pub fn bodies(&self) -> Vec<usize> {
         let mut out = Vec::new();
         match self {
-            Self::DistPtLn {
+            Self::PointLineDistance {
                 point_body,
                 line1_body,
                 line2_body,
@@ -204,21 +205,21 @@ impl Constraint2D {
                 out.push(*line1_body);
                 out.push(*line2_body);
             }
-            Self::SymmetryPtPtLn {
+            Self::MirroredPoints {
                 geom,
                 line1_body,
                 line2_body,
                 ..
             } => {
-                out.extend(geom.geom1);
-                out.extend(geom.geom2);
+                out.extend(geom.body_a);
+                out.extend(geom.body_b);
                 out.push(*line1_body);
                 out.push(*line2_body);
             }
             other => {
                 let g = other.geom();
-                out.extend(g.geom1);
-                out.extend(g.geom2);
+                out.extend(g.body_a);
+                out.extend(g.body_b);
             }
         }
         out
@@ -230,7 +231,7 @@ impl Constraint2D {
     /// Unchecked fast path: `row_offset` must not overflow `rows()` and the pose closure
     /// must answer every body index in [`Self::bodies`] (the contract insertion validation
     /// and deletion remapping enforce). Public callers that cannot guarantee that should
-    /// use [`Self::try_residuals`], which reports violations as [`VcssError::InvalidHandle`]
+    /// use [`Self::try_residuals`], which reports violations as [`SolverError::InvalidHandle`]
     /// instead of panicking.
     pub fn residuals<F>(&self, row_offset: usize, pose: F, out: &mut Vec<f64>)
     where
@@ -264,7 +265,7 @@ impl Constraint2D {
             (dx, dy)
         };
         match self {
-            Self::DistPtPt {
+            Self::PointPointDistance {
                 geom,
                 local1,
                 local2,
@@ -272,17 +273,17 @@ impl Constraint2D {
                 signed,
                 dir: d,
             } => {
-                let (p1x, p1y) = pt(geom.geom1.unwrap(), *local1);
-                let (p2x, p2y) = pt(geom.geom2.unwrap(), *local2);
+                let (p1x, p1y) = pt(geom.body_a.unwrap(), *local1);
+                let (p2x, p2y) = pt(geom.body_b.unwrap(), *local2);
                 let r = if *signed {
-                    let (dx, dy) = dir(geom.geom1.unwrap(), *d);
+                    let (dx, dy) = dir(geom.body_a.unwrap(), *d);
                     (p2x - p1x) * dx + (p2y - p1y) * dy - *value
                 } else {
                     ((p2x - p1x).powi(2) + (p2y - p1y).powi(2)).sqrt() - *value
                 };
                 out[row_offset] = r;
             }
-            Self::DistPtLn {
+            Self::PointLineDistance {
                 point_body,
                 point,
                 line1_body,
@@ -304,14 +305,14 @@ impl Constraint2D {
                 };
                 out[row_offset] = r;
             }
-            Self::AngleVecVec {
+            Self::DirectionAngle {
                 geom,
                 dir1,
                 dir2,
                 value,
             } => {
-                let (d1x, d1y) = dir(geom.geom1.unwrap(), *dir1);
-                let (d2x, d2y) = dir(geom.geom2.unwrap(), *dir2);
+                let (d1x, d1y) = dir(geom.body_a.unwrap(), *dir1);
+                let (d2x, d2y) = dir(geom.body_b.unwrap(), *dir2);
                 let cross = d1x * d2y - d1y * d2x;
                 let dot = d1x * d2x + d1y * d2y;
                 // F10: wrap the difference into [-π, π) — orientations a full turn apart
@@ -323,37 +324,37 @@ impl Constraint2D {
                     (a + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI;
             }
             Self::EqualRadii { geom } => {
-                let (_, _, _, r1) = pose(geom.geom1.unwrap());
-                let (_, _, _, r2) = pose(geom.geom2.unwrap());
+                let (_, _, _, r1) = pose(geom.body_a.unwrap());
+                let (_, _, _, r2) = pose(geom.body_b.unwrap());
                 out[row_offset] = r1 - r2;
             }
-            Self::MatePtPt {
+            Self::CoincidentPoints {
                 geom,
                 local1,
                 local2,
             } => {
-                let (p1x, p1y) = pt(geom.geom1.unwrap(), *local1);
-                let (p2x, p2y) = pt(geom.geom2.unwrap(), *local2);
+                let (p1x, p1y) = pt(geom.body_a.unwrap(), *local1);
+                let (p2x, p2y) = pt(geom.body_b.unwrap(), *local2);
                 out[row_offset] = p2x - p1x;
                 out[row_offset + 1] = p2y - p1y;
             }
             Self::Perpendicular {
                 geom, dir1, dir2, ..
             } => {
-                let (d1x, d1y) = dir(geom.geom1.unwrap(), *dir1);
-                let (d2x, d2y) = dir(geom.geom2.unwrap(), *dir2);
+                let (d1x, d1y) = dir(geom.body_a.unwrap(), *dir1);
+                let (d2x, d2y) = dir(geom.body_b.unwrap(), *dir2);
                 out[row_offset] = d1x * d2x + d1y * d2y;
             }
             Self::Parallel {
                 geom, dir1, dir2, ..
             } => {
-                let (d1x, d1y) = dir(geom.geom1.unwrap(), *dir1);
-                let (d2x, d2y) = dir(geom.geom2.unwrap(), *dir2);
+                let (d1x, d1y) = dir(geom.body_a.unwrap(), *dir1);
+                let (d2x, d2y) = dir(geom.body_b.unwrap(), *dir2);
                 out[row_offset] = d1x * d2y - d1y * d2x;
             }
-            Self::TangencyCirCir { geom, internal } => {
-                let (c1x, c1y, _, r1) = pose(geom.geom1.unwrap());
-                let (c2x, c2y, _, r2) = pose(geom.geom2.unwrap());
+            Self::TangentCircles { geom, internal } => {
+                let (c1x, c1y, _, r1) = pose(geom.body_a.unwrap());
+                let (c2x, c2y, _, r2) = pose(geom.body_b.unwrap());
                 let dist = (c2x - c1x).hypot(c2y - c1y);
                 let target = if *internal { (r1 - r2).abs() } else { r1 + r2 };
                 out[row_offset] = dist - target;
@@ -364,9 +365,9 @@ impl Constraint2D {
                 line1,
                 line2,
             } => {
-                let (px, py) = pt(geom.geom1.unwrap(), *point);
-                let (l1x, l1y) = pt(geom.geom2.unwrap(), *line1);
-                let (l2x, l2y) = pt(geom.geom2.unwrap(), *line2);
+                let (px, py) = pt(geom.body_a.unwrap(), *point);
+                let (l1x, l1y) = pt(geom.body_b.unwrap(), *line1);
+                let (l2x, l2y) = pt(geom.body_b.unwrap(), *line2);
                 let (dx, dy) = (l2x - l1x, l2y - l1y);
                 let len = dx.hypot(dy);
                 out[row_offset] = if len > 0.0 {
@@ -375,7 +376,7 @@ impl Constraint2D {
                     (px - l1x).hypot(py - l1y)
                 };
             }
-            Self::SymmetryPtPtLn {
+            Self::MirroredPoints {
                 geom,
                 local1,
                 local2,
@@ -384,8 +385,8 @@ impl Constraint2D {
                 line2,
                 line2_body,
             } => {
-                let (p1x, p1y) = pt(geom.geom1.unwrap(), *local1);
-                let (p2x, p2y) = pt(geom.geom2.unwrap(), *local2);
+                let (p1x, p1y) = pt(geom.body_a.unwrap(), *local1);
+                let (p2x, p2y) = pt(geom.body_b.unwrap(), *local2);
                 let (l1x, l1y) = pt(*line1_body, *line1);
                 let (l2x, l2y) = pt(*line2_body, *line2);
                 let mx = (p1x + p2x) / 2.0;
@@ -407,27 +408,27 @@ impl Constraint2D {
 
     /// P1: the safe public evaluator — the same rows as [`Self::residuals`], but an
     /// invalid operand index (the pose closure answers `None`) or a `row_offset` whose
-    /// end overflows is reported as [`VcssError::InvalidHandle`] instead of panicking
+    /// end overflows is reported as [`SolverError::InvalidHandle`] instead of panicking
     /// on slice indexing / resize. Valid input produces exactly the unchecked rows.
     pub fn try_residuals<F>(
         &self,
         row_offset: usize,
         pose: F,
         out: &mut Vec<f64>,
-    ) -> Result<(), VcssError>
+    ) -> Result<(), SolverError>
     where
         F: Fn(usize) -> Option<(f64, f64, f64, f64)>,
     {
         // Reject an offset that cannot address this constraint's rows before resizing.
         row_offset
             .checked_add(self.rows())
-            .ok_or(VcssError::InvalidHandle)?;
+            .ok_or(SolverError::InvalidHandle)?;
         // Pre-validate every body index the evaluation will pass to the pose closure:
         // `bodies()` covers the geom pair plus the per-variant body fields, which is
         // exactly the set `residuals` dereferences.
         for &b in &self.bodies() {
             if pose(b).is_none() {
-                return Err(VcssError::InvalidHandle);
+                return Err(SolverError::InvalidHandle);
             }
         }
         // The wrap is total: the indices it will be called with are the pre-validated
@@ -477,11 +478,11 @@ mod tests {
     }
 
     #[test]
-    fn dist_ptpt_residual() {
-        let c = Constraint2D::DistPtPt {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
+    fn point_distance_residual() {
+        let c = Constraint2D::PointPointDistance {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
@@ -495,13 +496,13 @@ mod tests {
     }
 
     #[test]
-    fn angle_vecvec_residual_signed() {
+    fn direction_angle_residual_signed() {
         let mut bs = bodies();
         bs[1].angle = std::f64::consts::FRAC_PI_2;
-        let c = Constraint2D::AngleVecVec {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
+        let c = Constraint2D::DirectionAngle {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
             },
             dir1: Local::dir(1.0, 0.0),
             dir2: Local::dir(1.0, 0.0),
@@ -513,16 +514,16 @@ mod tests {
     }
 
     #[test]
-    fn angle_vecvec_residual_wraps_across_the_branch_cut() {
+    fn direction_angle_residual_wraps_across_the_branch_cut() {
         // F10: orientations a full turn apart are the same angle; the residual must
         // take the short way across the branch cut ([-π, π) representative), not
         // report the ~2π detour.
         let mut bs = bodies();
         bs[1].angle = 3.0 * std::f64::consts::FRAC_PI_4; // d2 at +3π/4
-        let c = Constraint2D::AngleVecVec {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
+        let c = Constraint2D::DirectionAngle {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
             },
             dir1: Local::dir(1.0, 0.0),
             dir2: Local::dir(1.0, 0.0),
@@ -539,11 +540,11 @@ mod tests {
     }
 
     #[test]
-    fn mate_has_two_rows() {
-        let c = Constraint2D::MatePtPt {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
+    fn coincident_points_have_two_rows() {
+        let c = Constraint2D::CoincidentPoints {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
@@ -557,24 +558,24 @@ mod tests {
     }
 
     #[test]
-    fn tangency_internal_and_external() {
+    fn tangent_circles_internal_and_external() {
         let mut bs = bodies();
         bs[1] = RigidBody::new(1, 3.0, 0.0, 0.0);
         let rs = vec![1.0, 2.0];
-        let ext = Constraint2D::TangencyCirCir {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
+        let ext = Constraint2D::TangentCircles {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
             },
             internal: false,
         };
         let mut out = Vec::new();
         ext.residuals(0, pose_fn(&bs, &rs), &mut out);
         assert!((out[0] - 0.0).abs() < 1e-12); // 3 = 1 + 2
-        let int = Constraint2D::TangencyCirCir {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
+        let int = Constraint2D::TangentCircles {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
             },
             internal: true,
         };
@@ -583,7 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn symmetry_rows() {
+    fn mirrored_points_rows() {
         // True mirror images about the x axis: p1 = (-1, 1), p2 = (-1, -1). A mirror about
         // the x axis maps (x, y) -> (x, -y), so both the midpoint on the line and the
         // segment perpendicular to it must hold.
@@ -593,10 +594,10 @@ mod tests {
             RigidBody::new(2, 0.0, 0.0, 0.0),
         ];
         // Line: the X axis (two points at y=0 on body 2).
-        let c = Constraint2D::SymmetryPtPtLn {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
+        let c = Constraint2D::MirroredPoints {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
@@ -612,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn symmetry_non_mirror_points_leave_a_nonzero_residual() {
+    fn mirrored_points_off_the_line_leave_a_nonzero_residual() {
         // (-1, 0) and (1, 0) are NOT mirror images about the x axis (the mirror of
         // (-1, 0) is (-1, 0) itself). The midpoint still lies on the x axis, but the
         // segment is parallel to the line, so row 1 is the segment's projection on the
@@ -622,10 +623,10 @@ mod tests {
             RigidBody::new(1, 1.0, 0.0, 0.0),
             RigidBody::new(2, 0.0, 0.0, 0.0),
         ];
-        let c = Constraint2D::SymmetryPtPtLn {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
+        let c = Constraint2D::MirroredPoints {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
@@ -645,10 +646,10 @@ mod tests {
         // F6: a directly constructed constraint with a missing geometry operand degrades
         // to NaN rows (a failed solve) instead of panicking on an unwrap.
         let bs = bodies();
-        let c = Constraint2D::DistPtPt {
-            geom: GeomPair {
-                geom1: None,
-                geom2: Some(1),
+        let c = Constraint2D::PointPointDistance {
+            geom: BodyPair {
+                body_a: None,
+                body_b: Some(1),
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
@@ -661,10 +662,10 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert!(out[0].is_nan());
         // A two-row variant poisons both rows.
-        let m = Constraint2D::MatePtPt {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: None,
+        let m = Constraint2D::CoincidentPoints {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: None,
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
@@ -679,10 +680,10 @@ mod tests {
     #[test]
     fn try_residuals_rejects_out_of_range_operand() {
         let bs = bodies();
-        let c = Constraint2D::DistPtPt {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(5),
+        let c = Constraint2D::PointPointDistance {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(5),
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
@@ -694,19 +695,19 @@ mod tests {
         let err = c
             .try_residuals(0, pose_fn_checked(&bs, &radii()), &mut out)
             .unwrap_err();
-        assert_eq!(err, VcssError::InvalidHandle);
+        assert_eq!(err, SolverError::InvalidHandle);
         // The failed evaluation leaves `out` untouched.
         assert_eq!(out, vec![7.0]);
     }
 
     #[test]
     fn try_residuals_rejects_out_of_range_explicit_body() {
-        // DistPtLn carries its body indices in explicit fields, not the geom pair.
+        // PointLineDistance carries its body indices in explicit fields, not the geom pair.
         let bs = bodies();
-        let c = Constraint2D::DistPtLn {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
+        let c = Constraint2D::PointLineDistance {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
             },
             point: Local::pt(0.0, 0.0),
             point_body: 7,
@@ -720,17 +721,17 @@ mod tests {
         assert_eq!(
             c.try_residuals(0, pose_fn_checked(&bs, &radii()), &mut out)
                 .unwrap_err(),
-            VcssError::InvalidHandle
+            SolverError::InvalidHandle
         );
     }
 
     #[test]
     fn try_residuals_rejects_overflowing_row_offset() {
         let bs = bodies();
-        let c = Constraint2D::DistPtPt {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
+        let c = Constraint2D::PointPointDistance {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
@@ -743,12 +744,12 @@ mod tests {
         assert_eq!(
             c.try_residuals(usize::MAX, pose_fn_checked(&bs, &radii()), &mut out)
                 .unwrap_err(),
-            VcssError::InvalidHandle
+            SolverError::InvalidHandle
         );
-        let m = Constraint2D::MatePtPt {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
+        let m = Constraint2D::CoincidentPoints {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
@@ -756,17 +757,17 @@ mod tests {
         assert_eq!(
             m.try_residuals(usize::MAX - 1, pose_fn_checked(&bs, &radii()), &mut out)
                 .unwrap_err(),
-            VcssError::InvalidHandle
+            SolverError::InvalidHandle
         );
     }
 
     #[test]
     fn try_residuals_matches_unchecked_on_valid_input() {
         let bs = bodies();
-        let c = Constraint2D::DistPtPt {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
+        let c = Constraint2D::PointPointDistance {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
@@ -789,10 +790,10 @@ mod tests {
         // The F6 NaN path survives the safe evaluator: a missing operand is a valid
         // (poisoned) evaluation, not an invalid index.
         let bs = bodies();
-        let c = Constraint2D::DistPtPt {
-            geom: GeomPair {
-                geom1: None,
-                geom2: Some(1),
+        let c = Constraint2D::PointPointDistance {
+            geom: BodyPair {
+                body_a: None,
+                body_b: Some(1),
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
