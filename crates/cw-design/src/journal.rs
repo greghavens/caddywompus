@@ -238,6 +238,10 @@ pub enum Op {
         /// The new component's colour.
         #[serde(default)]
         color: Option<Color>,
+        /// Whether the new occurrence is grounded to its parent (the
+        /// first-component preference, decided when the request was made).
+        #[serde(default)]
+        ground_to_parent: bool,
     },
     /// Rename a component (a name used by another component is made unique).
     SetComponentName(u64, String),
