@@ -326,7 +326,7 @@ impl UnitsFormatter {
     }
 
     /// [`format_number`](Self::format_number) into a caller buffer. Returns the number of bytes
-    /// written, or `None` (the native -1) when `buf` is shorter than the rendering plus one.
+    /// written, or `None` (the reference -1) when `buf` is shorter than the rendering plus one.
     #[must_use]
     pub fn format_number_bounded(&self, value: f64, flags: u32, buf: &mut [u8]) -> Option<usize> {
         let mut w = SliceWriter { buf, len: 0 };
@@ -404,7 +404,7 @@ impl UnitsFormatter {
     /// degree-minute-second, bearings) render the value in their layout. In this crate, on
     /// the parse side a bare number parses to a value (recorded parse statuses and values),
     /// and a failing parse-symbol check makes the parser fail; the
-    /// display-side fallback to the global name is not decoded (UNCERTAIN.md item 17).
+    /// display-side fallback to the global name is not established (UNCERTAIN.md item 17).
     ///
     /// # Errors
     /// [`ErrorCode::NotFound`] for an unknown unit; [`ErrorCode::ParseFailure`] when the
@@ -529,7 +529,7 @@ impl UnitsFormatter {
     /// unit's dimension tag, and converted into
     /// the unit. A bare number is accepted as an SI value when the target tag is all zero;
     /// otherwise it takes the target group's default unit. The parse statuses and values are
-    /// recorded in the registry.
+    /// recorded reference observations.
     ///
     /// # Errors
     /// [`ErrorCode::ParseFailure`] for any failure (including an unknown target unit).
@@ -553,8 +553,7 @@ impl UnitsFormatter {
             .map_err(|_| ErrorCode::ParseFailure)
     }
 
-    /// The symbol parser. Returns the SI value, or a parse failure code (code
-    /// meanings in the registry).
+    /// The symbol parser. Returns the SI value, or a parse failure code.
     fn parse_core(&self, text: &str, tag: &DimTag, group: Option<GroupId>) -> Result<f64, i32> {
         let mut toks = [Tok::Space; MAX_TOKENS];
         let n = self.tokenize(text.trim(), tag, &mut toks)?;
