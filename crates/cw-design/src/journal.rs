@@ -395,6 +395,8 @@ pub enum Op {
     Construction(crate::construction::record::ConstructionOp),
     /// An analysis operation.
     Analysis(crate::analyses::AnalysisOp),
+    /// A contact-set operation.
+    Contact(crate::assemblies::contact::ContactOp),
 }
 
 /// Serializes an `f32` as its bit pattern.
