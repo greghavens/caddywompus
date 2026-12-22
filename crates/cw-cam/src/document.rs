@@ -248,6 +248,25 @@ impl OperationInput {
         self.tool = None;
         self.tool_preset_id = None;
     }
+
+    /// The tool (`OperationInput.tool`), `None` when none is set.
+    #[must_use]
+    pub fn tool(&self) -> Option<&Tool> {
+        self.tool.as_ref()
+    }
+
+    /// The selected preset id of the tool (`OperationInput.toolPreset`).
+    #[must_use]
+    pub fn tool_preset_id(&self) -> Option<&str> {
+        self.tool_preset_id.as_deref()
+    }
+
+    /// The reference tool (`OperationInput.referenceTool`); always `None` for a strategy
+    /// without reference-tool support.
+    #[must_use]
+    pub fn reference_tool(&self) -> Option<&Tool> {
+        self.reference_tool.as_ref()
+    }
 }
 
 /// Input of a new NC program (`NCProgramInput`).
@@ -1172,12 +1191,11 @@ impl CamDocument {
     /// Code 3 when `id` is not an operation.
     pub fn set_tool(&mut self, id: ObjectId, tool: Tool) -> CamResult<()> {
         self.require_operation(id)?;
-        self.remember_tool(&tool);
-        let protected = self.is_effectively_protected(id);
-        let o = self.object_mut(id)?;
-        if protected {
+        if self.is_effectively_protected(id) {
             return Err(bad("the operation is protected"));
         }
+        self.remember_tool(&tool);
+        let o = self.object_mut(id)?;
         apply_tool_parameters(&mut o.parameters, &tool, None);
         o.tool_preset_id = tool.default_preset().map(|p| p.id.clone());
         o.tool = Some(tool);
@@ -2496,6 +2514,35 @@ mod tests {
             doc.machining_time(&[], 1.0, 1.0, 1.0).unwrap_err().code,
             ErrorCode::BadApiCall
         );
+    }
+
+    #[test]
+    fn refused_tool_assignment_leaves_the_library_alone() {
+        let (mut doc, model, s) = doc_with_box();
+        let f = op(&mut doc, s, "face", &model);
+        doc.set_protected(f, true).unwrap();
+        let t = Tool::new("t1", ToolType::FlatEndMill);
+        assert_eq!(
+            doc.set_tool(f, t.clone()).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
+        assert_eq!(doc.tool_library.count(), 0);
+        assert!(doc.object(f).unwrap().tool.is_none());
+
+        let mut input = doc.create_operation_input("adaptive2d").unwrap();
+        assert!(input.tool().is_none() && input.reference_tool().is_none());
+        input.set_tool(t.clone());
+        input.set_reference_tool(t).unwrap();
+        assert_eq!(input.tool().unwrap().guid, "t1");
+        assert_eq!(
+            input.tool_preset_id(),
+            input
+                .tool()
+                .unwrap()
+                .default_preset()
+                .map(|p| p.id.as_str())
+        );
+        assert_eq!(input.reference_tool().unwrap().guid, "t1");
     }
 
     #[test]
