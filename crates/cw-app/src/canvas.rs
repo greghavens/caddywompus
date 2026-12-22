@@ -333,23 +333,57 @@ pub const SKETCH_RING: [&str; 8] = [
     "CircleCenterRadius",
 ];
 
-/// The context list with nothing selected: groups of (text, command, argument).
-pub const IDLE_CONTEXT: [&[(&str, &str, &str)]; 5] = [
-    &[
-        ("Pan", "PanCommand", ""),
-        ("Zoom", "ZoomCommand", ""),
-        ("Constrained Orbit", "OrbitCommand", "constrained"),
-        ("Set Orbit Center", "SetOrbitCenterCommand", ""),
-        ("Reset Orbit Center", "ResetOrbitCenterCommand", ""),
-    ],
-    &[("Paste", "PasteCommand", "")],
-    &[
-        ("Show All Components", "ShowAllComponentsCommand", ""),
-        ("Show All Bodies", "ShowAllBodiesCommand", ""),
-    ],
-    &[("Unisolate All", "UnisolateAllCommand", "")],
-    &[("Change Active Units", "ChangeActiveUnitsCommand", "")],
+/// The Design workspace canvas context list in order: command ids, `-` between groups.
+const CONTEXT_LIST: &str = include_str!("../data/context-list.txt");
+
+/// The context-list commands that apply with nothing selected.
+const IDLE_CONTEXT_IDS: [&str; 10] = [
+    "PanCommand",
+    "ZoomCommand",
+    "ConstrainedOrbitCommand",
+    "SetOrbitCenterCommand",
+    "ResetOrbitCenterCommand",
+    "PasteCommand",
+    "ShowAllComponentsCmd",
+    "ShowAllBodiesCmd",
+    "UnisolateAllCmd",
+    "FusionChangeActiveUnitsCommand",
 ];
+
+/// The context-list commands added while something is selected.
+const SELECTION_CONTEXT_IDS: [&str; 2] = ["FusionDeleteCommand", "VisibilityToggleCmd"];
+
+/// The canvas context list's groups: the applicable commands in the list's order, split
+/// where the list has separators, empty groups dropped.
+#[must_use]
+pub fn context_groups(has_selection: bool) -> Vec<Vec<&'static str>> {
+    let applies = |id: &str| {
+        IDLE_CONTEXT_IDS.contains(&id) || (has_selection && SELECTION_CONTEXT_IDS.contains(&id))
+    };
+    let mut groups: Vec<Vec<&'static str>> = vec![Vec::new()];
+    let mut seen = std::collections::BTreeSet::new();
+    for line in CONTEXT_LIST.lines().filter(|l| !l.starts_with('#')) {
+        if line == "-" {
+            if groups.last().is_some_and(|g| !g.is_empty()) {
+                groups.push(Vec::new());
+            }
+        } else if applies(line) && seen.insert(line) {
+            if let Some(g) = groups.last_mut() {
+                g.push(line);
+            }
+        }
+    }
+    groups.retain(|g| !g.is_empty());
+    groups
+}
+
+/// The command and argument a context-list id runs.
+fn context_command(id: &str) -> (&str, &str) {
+    match id {
+        "ConstrainedOrbitCommand" => ("OrbitCommand", "constrained"),
+        other => (other, ""),
+    }
+}
 
 /// The eye direction for a view cube part: the face normal plus the offsets of an edge
 /// or corner, in the scene's axes.
@@ -1803,12 +1837,7 @@ impl Shell {
                     .documents
                     .active()
                     .is_some_and(|d| d.selection.count() > 0);
-                let mut groups: Vec<Vec<(&str, &str, &str)>> =
-                    IDLE_CONTEXT.iter().map(|g| g.to_vec()).collect();
-                if has_selection {
-                    groups[1].push(("Delete", "FusionDeleteCommand", ""));
-                    groups[2].insert(0, ("Show/Hide", "ShowHideCommand", ""));
-                }
+                let groups = context_groups(has_selection);
                 let mut y = list_at.y;
                 let width = 200.0;
                 let rows: usize = groups.iter().map(Vec::len).sum();
@@ -1832,11 +1861,13 @@ impl Shell {
                         );
                         y += 9.0;
                     }
-                    for (text, cmd, arg) in g {
+                    for id in g {
+                        let text = crate::labels::menu_label(id);
+                        let (cmd, arg) = context_command(id);
                         let row = Rect::from_min_size(pos2(frame.left(), y), vec2(width, 24.0));
                         let r = ui.interact(
                             row,
-                            ui.scope_id().with(("ctx", *cmd, *text)),
+                            ui.scope_id().with(("ctx", *id)),
                             Sense::click(),
                         );
                         if r.hovered() {
@@ -1845,12 +1876,12 @@ impl Shell {
                         ui.painter().text(
                             pos2(row.left() + 28.0, row.center().y),
                             Align2::LEFT_CENTER,
-                            *text,
+                            text,
                             font.clone(),
                             pal.text,
                         );
                         if r.clicked() {
-                            acts.push(Act::Run((*cmd).to_owned(), (*arg).to_owned()));
+                            acts.push(Act::Run(cmd.to_owned(), arg.to_owned()));
                             close = true;
                         }
                         y += 24.0;
