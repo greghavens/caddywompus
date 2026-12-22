@@ -333,9 +333,11 @@ impl std::error::Error for SheetMetalError {}
 /// rule-value expression text and the bound-failure messages use (§4.3, §22.1). `1e-6` formats
 /// as `1e-06`, `0.001` as `0.001`, `12.34567891` as `12.3457`, `2.5` as `2.5`.
 ///
-/// Emulates C++: with the decimal exponent `p` of the magnitude, fixed notation is used for
-/// `-4 <= p < 6` (with `5 - p` decimals, trailing zeros stripped) and scientific notation
-/// otherwise (mantissa with 5 decimals stripped, exponent with at least two digits and a sign).
+/// Emulates C++ `%g`: the decimal exponent `x` is taken from the value **after** rounding to
+/// six significant digits (so `999999.9` has `x = 6` and `9.999995e-5` has `x = -4`); fixed
+/// notation is used for `-4 <= x < 6` (with `5 - x` decimals, trailing zeros stripped) and
+/// scientific notation otherwise (mantissa with 5 decimals stripped, exponent with at least
+/// two digits and a sign).
 #[must_use]
 pub fn fmt6(value: f64) -> String {
     if value.is_nan() {
@@ -348,18 +350,16 @@ pub fn fmt6(value: f64) -> String {
         // C++ keeps the sign of a negative zero.
         return if value.is_sign_negative() { "-0" } else { "0" }.to_owned();
     }
-    let abs = value.abs();
-    let exp10 = abs.log10().floor() as i32;
+    // The exponent of the six-significant-digit rounding decides the notation.
+    let sci = format!("{:.*e}", 5, value);
+    let (mantissa, exponent) = sci.split_once('e').expect("scientific format has an 'e'");
+    let exp10: i32 = exponent.parse().expect("scientific exponent parses");
     if !(-4..6).contains(&exp10) {
         // Scientific notation: 5 decimals on the mantissa, stripped; exponent at least two
         // digits, always signed.
-        let mut sci = format!("{:.*e}", 5, value);
-        let (mantissa, exponent) = sci.split_once('e').expect("scientific format has an 'e'");
         let mantissa = strip_trailing_zeros(mantissa);
-        let exp_value: i32 = exponent.parse().expect("scientific exponent parses");
-        let sign = if exp_value < 0 { '-' } else { '+' };
-        sci = format!("{mantissa}e{sign}{:02}", abs_of(exp_value));
-        return sci;
+        let sign = if exp10 < 0 { '-' } else { '+' };
+        return format!("{mantissa}e{sign}{:02}", abs_of(exp10));
     }
     let decimals = (5 - exp10).max(0) as usize;
     strip_trailing_zeros(&format!("{:.*}", decimals, value))
@@ -438,5 +438,21 @@ mod tests {
         assert_eq!(fmt6(12.34567891), "12.3457");
         assert_eq!(fmt6(0.001), "0.001");
         assert_eq!(fmt6(1e-6), "1e-06");
+    }
+
+    #[test]
+    fn fmt6_picks_the_notation_after_rounding() {
+        // Both sides of the 1e6 boundary: a value that rounds up to 1e6 at six significant
+        // digits is printed in scientific notation, like C++ `%g`.
+        assert_eq!(fmt6(999_999.4), "999999");
+        assert_eq!(fmt6(999_999.9), "1e+06");
+        assert_eq!(fmt6(1_000_000.0), "1e+06");
+        assert_eq!(fmt6(-999_999.9), "-1e+06");
+        // Both sides of the 1e-4 boundary: a value just below 1e-4 that rounds up to it is
+        // printed in fixed notation.
+        assert_eq!(fmt6(1e-4), "0.0001");
+        assert_eq!(fmt6(9.999_995e-5), "0.0001");
+        assert_eq!(fmt6(9.999_94e-5), "9.99994e-05");
+        assert_eq!(fmt6(1.234_567e-4), "0.000123457");
     }
 }
