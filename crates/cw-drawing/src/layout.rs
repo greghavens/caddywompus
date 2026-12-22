@@ -858,7 +858,8 @@ mod tests {
         // A small view over the title block moves to the middle of the sheet's frame.
         let (mut d, s) = block_drawing(2.0, 1.0, 1.0);
         let v = base(&mut d, s, (300.0, 40.0), 1.0, ViewOrientationTypes::Front);
-        assert!(!d.sheet_views_fit(s, target).unwrap());
+        // Fitting means the group can be nested, wherever it is now.
+        assert!(d.sheet_views_fit(s, target).unwrap());
         assert!(d.nest_sheet_views(s, target).unwrap());
         assert!(close(d.view(v).unwrap().center_mm(), Point2::new(215.0, 148.5)));
         // A 300 x 200 view centred on the frame would reach into the title block: it is
