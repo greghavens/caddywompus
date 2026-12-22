@@ -4,15 +4,16 @@
 //! surface (§16 tables): [`FlatPattern`] (`flatBody`, `bendLinesBody`,
 //! `extentLinesBody`, `topFace`, `bottomFace`, `sideFaces`, `foldedBody`,
 //! `getBendInfo`), [`FlatPatternProduct`] (`flatPattern`, `deleteMe`) and
-//! [`create_flat_pattern`] (`Component.createFlatPattern(stationaryFace)`,
-//! §16.4 — one flat pattern per component; the `FlatPatternComponent`
+//! [`ComponentFlatPattern`] (`Component.createFlatPattern(stationaryFace)` and
+//! `Component.flatPattern`, §16.4 — one flat pattern per component, held in
+//! the component's state; the `FlatPatternComponent`
 //! rejection is [`create_flat_pattern_on_flat_pattern_component`]).
 //!
 //! Failure messages:
 //!
-//! - [`create_flat_pattern`]: a null stationary face (code 3), a flat pattern
-//!   that already exists for the component (code 3), a face whose body is not
-//!   sheet metal (code 3), a side face (code 3) — in that order; the geometric
+//! - [`ComponentFlatPattern::create_flat_pattern`]: a null stationary face
+//!   (code 3), a flat pattern that already exists for the component (code 3),
+//!   a face whose body is not sheet metal (code 3), a side face (code 3) — in that order; the geometric
 //!   checks are unmodeled (UNCERTAIN SM-47). The operation text is "create
 //!   flat pattern"; the internal resolutions fail with internal-validation
 //!   errors (code 2).
@@ -20,8 +21,9 @@
 //!   rejection ([`create_flat_pattern_on_flat_pattern_component`]).
 //! - [`FlatPattern::get_bend_info`]: a null edge (code 3, unrepresentable
 //!   here), no bends in the flat pattern (code 3 — the center-lines body is
-//!   null), an edge not from the bend-lines body (code 3), and
-//!   internal-validation failures (code 2). The bool result is whether the
+//!   null), an edge not from the bend-lines body (code 3; the edge carries its
+//!   body, [`BendLineEdge`], so an edge of another body with the same id is
+//!   refused), and internal-validation failures (code 2). The bool result is whether the
 //!   edge carries a stored bend tag (geometric, unmodeled); the out-params
 //!   `isBendUp` and `bendAngle` (radians) are written by that read (U-75:
 //!   their contents after a false return are unmeasured).
@@ -75,11 +77,14 @@
 //! flat pattern, immediate component flat-pattern access raises code 2. The
 //! multi-bend/both-directions fixtures are still due (SM-1, SM-47).
 
+use std::rc::Rc;
+
 use cw_brep::BRepBody;
 use cw_topology::{EdgeId, FaceId};
 
 use crate::error::SheetMetalError;
 use crate::rules;
+use crate::value::api;
 
 /// The null-stationary-face message of `createFlatPattern`.
 const INVALID_ARGUMENT_STATIONARY_FACE_MSG: &str = "Invalid argument stationaryFace";
@@ -128,6 +133,31 @@ const BRANCH_PI: f64 = 3.141592653589793;
 // §16.1 FlatPattern
 // ---------------------------------------------------------------------------
 
+/// An edge of a flat pattern's `bendLinesBody` (§16.1): the edge id together
+/// with the body it belongs to, so `getBendInfo` can tell an edge of its own
+/// bend-lines body from an edge of another body that happens to carry the same
+/// numeric id. The flat pattern hands these out ([`FlatPattern::record_bend_line`],
+/// [`FlatPattern::add_bend_line_edge`], [`FlatPattern::bend_line_edges`]).
+#[derive(Clone, Debug)]
+pub struct BendLineEdge {
+    body: Rc<()>,
+    edge: EdgeId,
+}
+
+impl BendLineEdge {
+    /// The edge id within its body.
+    #[must_use]
+    pub const fn edge(&self) -> EdgeId {
+        self.edge
+    }
+}
+
+impl PartialEq for BendLineEdge {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.body, &other.body) && self.edge == other.edge
+    }
+}
+
 /// A flat pattern (§16.1, derives from `Feature`).
 ///
 /// The getters return the stored handles; the reference getters resolve them
@@ -150,6 +180,9 @@ pub struct FlatPattern {
     flat_body: Option<BRepBody>,
     /// `bendLinesBody`: a wire body of the bend lines (§16.1).
     bend_lines_body: Option<BRepBody>,
+    /// The identity of `bendLinesBody`: every [`BendLineEdge`] of this pattern
+    /// carries it.
+    bend_lines_identity: Rc<()>,
     /// `extentLinesBody`: a wire body of the bend extent lines (§16.1).
     extent_lines_body: Option<BRepBody>,
     /// `topFace` / `bottomFace`: the "top" face of the flat body (§16.1).
@@ -173,6 +206,7 @@ impl FlatPattern {
             name: name.to_owned(),
             flat_body: None,
             bend_lines_body: None,
+            bend_lines_identity: Rc::new(()),
             extent_lines_body: None,
             top_face: None,
             bottom_face: None,
@@ -199,6 +233,15 @@ impl FlatPattern {
     #[must_use]
     pub const fn bend_lines_body(&self) -> Option<&BRepBody> {
         self.bend_lines_body.as_ref()
+    }
+
+    /// The edges of `bendLinesBody`, each carrying the body's identity.
+    #[must_use]
+    pub fn bend_line_edges(&self) -> Vec<BendLineEdge> {
+        self.bend_line_edges
+            .iter()
+            .map(|&edge| self.bend_line_edge(edge))
+            .collect()
     }
 
     /// `extentLinesBody` getter (§16.1): a wire body of the bend extent
@@ -241,44 +284,71 @@ impl FlatPattern {
     /// direction; `bendAngle` is in **radians**. Returns `None` (the raw
     /// `false`) when the edge carries no bend tag — what the out-params hold
     /// after that return is unmeasured (U-75); `Some((is_bend_up,
-    /// angle_radians))` when it carries one.
+    /// angle_radians))` when it carries one. An edge of another body — another
+    /// flat pattern's bend lines included — fails the ownership check even
+    /// when its numeric id matches one of this body's edges.
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the no-bends or edge-ownership
     /// message (in that order; the null-edge and code-2 failures are at the
     /// module doc).
-    pub fn get_bend_info(&self, edge: EdgeId) -> Result<Option<(bool, f64)>, SheetMetalError> {
-        flat_pattern_get_bend_info(
-            self.bend_lines_body.is_some(),
-            &self.bend_line_edges,
-            &self.bend_lines,
+    pub fn get_bend_info(
+        &self,
+        edge: &BendLineEdge,
+    ) -> Result<Option<(bool, f64)>, SheetMetalError> {
+        api(|| {
+            if self.bend_lines_body.is_some() && !Rc::ptr_eq(&edge.body, &self.bend_lines_identity)
+            {
+                return Err(SheetMetalError::BadApi(
+                    BEND_EDGE_MUST_BE_FROM_BEND_LINES_BODY_MSG,
+                ));
+            }
+            flat_pattern_get_bend_info(
+                self.bend_lines_body.is_some(),
+                &self.bend_line_edges,
+                &self.bend_lines,
+                edge.edge,
+            )
+        })
+    }
+
+    fn bend_line_edge(&self, edge: EdgeId) -> BendLineEdge {
+        BendLineEdge {
+            body: Rc::clone(&self.bend_lines_identity),
             edge,
-        )
+        }
     }
 
     /// Stands in for the compute-time write of a tagged bend line (the
     /// reference path reads the tag stored on the bend-center edge); the
     /// write itself is geometric and unmodeled (UNCERTAIN SM-47). Recording a bend line
     /// implies the compute produced the bend-lines body, so the placeholder
-    /// body is materialized here.
-    pub fn record_bend_line(&mut self, edge: EdgeId, is_bend_up: bool, angle_radians: f64) {
+    /// body is materialized here. Returns the recorded edge of the body.
+    pub fn record_bend_line(
+        &mut self,
+        edge: EdgeId,
+        is_bend_up: bool,
+        angle_radians: f64,
+    ) -> BendLineEdge {
         if self.bend_lines_body.is_none() {
             self.bend_lines_body = Some(BRepBody::new_empty());
         }
         self.bend_line_edges.push(edge);
         self.bend_lines.push((edge, is_bend_up, angle_radians));
+        self.bend_line_edge(edge)
     }
 
     /// Stands in for the compute-time record of a bend-lines-body edge that
     /// carries no bend tag — `getBendInfo` then returns `None` for it (the
     /// expected false return, §16.1). Unmodeled geometry (UNCERTAIN SM-47);
     /// as in [`FlatPattern::record_bend_line`], the placeholder bend-lines
-    /// body is materialized.
-    pub fn add_bend_line_edge(&mut self, edge: EdgeId) {
+    /// body is materialized. Returns the recorded edge of the body.
+    pub fn add_bend_line_edge(&mut self, edge: EdgeId) -> BendLineEdge {
         if self.bend_lines_body.is_none() {
             self.bend_lines_body = Some(BRepBody::new_empty());
         }
         self.bend_line_edges.push(edge);
+        self.bend_line_edge(edge)
     }
 }
 
@@ -286,23 +356,75 @@ impl FlatPattern {
 // §16.4 creation
 // ---------------------------------------------------------------------------
 
-/// `Component.createFlatPattern(stationaryFace)` (§16.4).
-///
-/// `stationaryFace` must be a planar face on the top or bottom of a
-/// sheet-metal body owned by this component; it cannot be an edge face, and
-/// that face is placed on the flat pattern's XY plane. The call fails if the
-/// component already has a flat pattern — there is one flat pattern per
-/// component (`existing` models the component's current flat pattern, the
-/// `flatPattern` getter the refusal message points at). The order is
-/// null → already-exists → sheet-metal body → side face;
-/// the last two are geometric and unmodeled (UNCERTAIN SM-47).
-///
-/// # Errors
-/// [`SheetMetalError::BadApi`] with the null-face or already-exists literal.
-pub fn create_flat_pattern(
+/// A component's flat-pattern state (§16.4): the component's one flat pattern,
+/// if it has one. `Component.createFlatPattern` and `Component.flatPattern`
+/// read and write this state, so the one-per-component rule holds whatever the
+/// caller passes.
+#[derive(Clone, Debug, Default)]
+pub struct ComponentFlatPattern {
+    flat_pattern: Option<FlatPattern>,
+}
+
+impl ComponentFlatPattern {
+    /// A component with no flat pattern.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `Component.flatPattern`: the component's flat pattern, null when it has
+    /// none.
+    #[must_use]
+    pub const fn flat_pattern(&self) -> Option<&FlatPattern> {
+        self.flat_pattern.as_ref()
+    }
+
+    /// The component's flat pattern for the compute stand-ins
+    /// ([`FlatPattern::record_bend_line`], [`FlatPattern::add_bend_line_edge`]).
+    pub const fn flat_pattern_mut(&mut self) -> Option<&mut FlatPattern> {
+        self.flat_pattern.as_mut()
+    }
+
+    /// `Component.createFlatPattern(stationaryFace)` (§16.4).
+    ///
+    /// `stationaryFace` must be a planar face on the top or bottom of a
+    /// sheet-metal body owned by this component; it cannot be an edge face,
+    /// and that face is placed on the flat pattern's XY plane. The call fails
+    /// if the component already has a flat pattern — there is one flat
+    /// pattern per component (the `flatPattern` getter the refusal message
+    /// points at). The order is null → already-exists → sheet-metal body →
+    /// side face; the last two are geometric and unmodeled (UNCERTAIN SM-47).
+    /// A failed call changes nothing.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] with the null-face or already-exists literal.
+    pub fn create_flat_pattern(
+        &mut self,
+        stationary_face: Option<FaceId>,
+    ) -> Result<&mut FlatPattern, SheetMetalError> {
+        api(|| create_flat_pattern(stationary_face, self.flat_pattern.as_ref()))?;
+        Ok(self
+            .flat_pattern
+            .insert(FlatPattern::new(DEFAULT_FLAT_PATTERN_NAME)))
+    }
+
+    /// Deletes the component's flat pattern (`FlatPattern.deleteMe`, U-49);
+    /// returns false when there is none. A new flat pattern can then be
+    /// created.
+    pub fn delete_flat_pattern(&mut self) -> bool {
+        self.flat_pattern.take().is_some()
+    }
+}
+
+/// The checks of `Component.createFlatPattern(stationaryFace)` (§16.4) against
+/// the component's current flat pattern `existing`, in order: null →
+/// already-exists → sheet-metal body → side face; the last two are geometric
+/// and unmodeled (UNCERTAIN SM-47). [`ComponentFlatPattern::create_flat_pattern`]
+/// runs them against the component's state.
+fn create_flat_pattern(
     stationary_face: Option<FaceId>,
     existing: Option<&FlatPattern>,
-) -> Result<FlatPattern, SheetMetalError> {
+) -> Result<(), SheetMetalError> {
     if stationary_face.is_none() {
         return Err(SheetMetalError::BadApi(
             INVALID_ARGUMENT_STATIONARY_FACE_MSG,
@@ -313,7 +435,7 @@ pub fn create_flat_pattern(
     }
     // The geometric checks (the face's body must be sheet metal, the face
     // must not be a side face) are unmodeled (UNCERTAIN SM-47).
-    Ok(FlatPattern::new(DEFAULT_FLAT_PATTERN_NAME))
+    Ok(())
 }
 
 /// `FlatPatternComponent`'s `createFlatPattern` override (§16.3): the call is
@@ -539,5 +661,92 @@ pub fn convert_to_k_factor(
         (allowance / bend_angle - inner_radius) / thickness
     } else {
         rules::DEFAULT_K_FACTOR
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests: the component's one-pattern state and the body-qualified bend edges
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cw_features::{FeatureErrorCode, clear_last_error, get_last_error};
+
+    #[test]
+    fn the_component_holds_one_flat_pattern() {
+        let mut component = ComponentFlatPattern::new();
+        assert!(component.flat_pattern().is_none());
+        let err = component
+            .create_flat_pattern(None)
+            .expect_err("null stationary face");
+        assert_eq!(err.message(), INVALID_ARGUMENT_STATIONARY_FACE_MSG);
+        assert!(component.flat_pattern().is_none());
+
+        let pattern = component.create_flat_pattern(Some(FaceId::new(1))).unwrap();
+        assert_eq!(pattern.name(), DEFAULT_FLAT_PATTERN_NAME);
+        let err = component
+            .create_flat_pattern(Some(FaceId::new(2)))
+            .expect_err("second flat pattern");
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), FLAT_PATTERN_ALREADY_EXISTS_MSG);
+        assert!(component.flat_pattern().is_some());
+
+        // After deleting it, the component can create one again.
+        assert!(component.delete_flat_pattern());
+        assert!(!component.delete_flat_pattern());
+        assert!(component.create_flat_pattern(Some(FaceId::new(2))).is_ok());
+    }
+
+    #[test]
+    fn get_bend_info_refuses_an_edge_of_another_body_with_the_same_id() {
+        let mut first = ComponentFlatPattern::new();
+        let mut second = ComponentFlatPattern::new();
+        let own = first
+            .create_flat_pattern(Some(FaceId::new(1)))
+            .unwrap()
+            .record_bend_line(EdgeId::new(3), true, 1.0);
+        let foreign = second
+            .create_flat_pattern(Some(FaceId::new(1)))
+            .unwrap()
+            .record_bend_line(EdgeId::new(3), false, 2.0);
+        assert_eq!(own.edge(), foreign.edge());
+        assert_ne!(own, foreign);
+
+        let pattern = first.flat_pattern().unwrap();
+        assert_eq!(pattern.get_bend_info(&own).unwrap(), Some((true, 1.0)));
+        clear_last_error();
+        let err = pattern
+            .get_bend_info(&foreign)
+            .expect_err("edge of another body");
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), BEND_EDGE_MUST_BE_FROM_BEND_LINES_BODY_MSG);
+        assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(
+            get_last_error().message(),
+            BEND_EDGE_MUST_BE_FROM_BEND_LINES_BODY_MSG
+        );
+        assert_eq!(pattern.bend_line_edges(), vec![own]);
+    }
+
+    #[test]
+    fn get_bend_info_without_bend_lines_reports_no_bends() {
+        let mut first = ComponentFlatPattern::new();
+        let mut second = ComponentFlatPattern::new();
+        first.create_flat_pattern(Some(FaceId::new(1))).unwrap();
+        let foreign = second
+            .create_flat_pattern(Some(FaceId::new(1)))
+            .unwrap()
+            .add_bend_line_edge(EdgeId::new(1));
+        let err = first
+            .flat_pattern()
+            .unwrap()
+            .get_bend_info(&foreign)
+            .expect_err("no bend lines");
+        assert_eq!(err.message(), NO_BENDS_FOUND_MSG);
+        assert_eq!(
+            second.flat_pattern().unwrap().get_bend_info(&foreign),
+            Ok(None)
+        );
     }
 }
