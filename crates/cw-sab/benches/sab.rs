@@ -8,7 +8,7 @@ use std::hint::black_box;
 use std::path::{Path, PathBuf};
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use cw_sab::{Header, Item, SabFile, Token, Tokenizer, Writer};
+use cw_sab::{Header, Item, Restore, SabFile, Token, Tokenizer, Writer};
 
 /// A synthetic stream of about 1.5 MB.
 fn synthetic() -> Vec<u8> {
@@ -127,7 +127,7 @@ fn largest_sample() -> Option<Vec<u8>> {
 }
 
 fn bench_stream(c: &mut Criterion, name: &str, data: &[u8]) {
-    let file = SabFile::parse(data).unwrap();
+    let file = SabFile::parse(data, Restore::FUSION_HISTORY).unwrap();
     let mut g = c.benchmark_group(name);
     g.throughput(Throughput::Bytes(data.len() as u64));
 
@@ -152,7 +152,7 @@ fn bench_stream(c: &mut Criterion, name: &str, data: &[u8]) {
         });
     });
     g.bench_function("parse", |b| {
-        b.iter(|| SabFile::parse(black_box(data)).unwrap())
+        b.iter(|| SabFile::parse(black_box(data), Restore::FUSION_HISTORY).unwrap())
     });
     g.bench_function("records", |b| {
         b.iter(|| {
