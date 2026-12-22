@@ -1308,6 +1308,31 @@ impl Drawing {
         self.insert_view(sheet, view, "flat pattern view creation")
     }
 
+    /// Removes a view with every view that depends on it, and their dimensions and center
+    /// marks (automatic creation drops repeated projections this way).
+    pub(crate) fn remove_view_chain(&mut self, id: ViewId) -> DrawingResult<()> {
+        let sheet = self.view_sheet(id)?;
+        let mut ids = vec![id];
+        let mut i = 0;
+        while i < ids.len() {
+            let parent = ids[i];
+            ids.extend(
+                self.sheet(sheet)?
+                    .content
+                    .views
+                    .iter()
+                    .filter(|v| v.parent == Some(parent))
+                    .map(|v| v.id),
+            );
+            i += 1;
+        }
+        let content = &mut self.sheet_mut(sheet)?.content;
+        content.views.retain(|v| !ids.contains(&v.id));
+        content.dimensions.retain(|d| !ids.contains(&d.view));
+        content.center_marks.retain(|m| !ids.contains(&m.curve.view));
+        Ok(())
+    }
+
     /// The root of a view's chain (the view itself when it has no parent).
     pub(crate) fn root_of<'a>(&'a self, view: &'a View) -> &'a View {
         let mut root = view;
