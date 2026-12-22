@@ -37,6 +37,8 @@ pub enum SketchPointRef {
     End(usize),
     /// The centre point of a circle or arc.
     Center(usize),
+    /// The sketch origin point (the projected model origin).
+    Origin,
 }
 
 /// A geometric constraint between sketch curves and points.
@@ -221,6 +223,15 @@ impl SketchGeometry {
         let (index, slot) = match point {
             SketchPointRef::Start(i) | SketchPointRef::Center(i) => (i, 0),
             SketchPointRef::End(i) => (i, 1),
+            SketchPointRef::Origin => {
+                // The projected origin is the sketch's first entity.
+                return self
+                    .sketch
+                    .iter()
+                    .next()
+                    .map(SketchEntity::id)
+                    .ok_or_else(|| DesignError::internal("a sketch without its origin point"));
+            }
         };
         let id = self.curve_id(index)?;
         match self.sketch.entity_by_id(id) {
