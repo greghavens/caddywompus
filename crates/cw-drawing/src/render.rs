@@ -870,6 +870,7 @@ impl Drawing {
         let vs = &self.settings.view_settings;
         let visible = p.stroke(&vs.visible_outer_line);
         let hidden = p.stroke(&vs.hidden_line);
+        let hidden_narrow = p.stroke(&vs.hidden_line_narrow);
         let tangent = p.stroke(&vs.tangent_edge);
         let center = p.stroke(&vs.center_line_and_mark);
         let th = p.text_height();
@@ -882,7 +883,7 @@ impl Drawing {
                 }
                 let (layer, stroke) = match (c.visible, c.tangent) {
                     (false, false) => (layers::HIDDEN, &hidden),
-                    (false, true) => (layers::HIDDEN_NARROW, &hidden),
+                    (false, true) => (layers::HIDDEN_NARROW, &hidden_narrow),
                     (true, true) => (layers::VISIBLE_NARROW, &tangent),
                     (true, false) => (layers::VISIBLE, &visible),
                 };
