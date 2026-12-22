@@ -38,7 +38,7 @@ pub enum ErrorCode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GeomError {
     /// An argument was rejected. The payload is the complete message naming the offending
-    /// argument, for example `"invalid argument for radius"` or `"invalid argument for axisVector"`.
+    /// argument, for example `"argument radius is invalid"` or `"argument axisVector is invalid"`.
     /// Code [`ErrorCode::BadApiCallError`].
     InvalidArgument(&'static str),
     /// A vector argument of a plane has zero length. Code [`ErrorCode::BadApiCallError`].
@@ -94,7 +94,7 @@ impl fmt::Display for GeomError {
             }
             GeomError::CollinearPoints => f.write_str("the points are coincident or collinear"),
             GeomError::InternalValidation(condition) => {
-                write!(f, "InternalValidationError : {condition}")
+                write!(f, "internal validation failed: {condition}")
             }
             GeomError::NullCollectionItem => f.write_str("the input is null"),
             GeomError::Nurbs(e) => e.fmt(f),
@@ -131,15 +131,15 @@ mod tests {
 
     #[test]
     fn codes_and_messages() {
-        let e = GeomError::InvalidArgument("invalid argument for axisVector");
+        let e = GeomError::InvalidArgument("argument axisVector is invalid");
         assert_eq!(e.code(), ErrorCode::BadApiCallError);
         assert_eq!(e.code() as i32, 3);
-        assert_eq!(e.to_string(), "invalid argument for axisVector");
-        let e = GeomError::InternalValidation("radius must be >= 0");
+        assert_eq!(e.to_string(), "argument axisVector is invalid");
+        let e = GeomError::InternalValidation("radius must not be negative");
         assert_eq!(e.code() as i32, 2);
         assert_eq!(
             e.to_string(),
-            "InternalValidationError : radius must be >= 0"
+            "internal validation failed: radius must not be negative"
         );
         assert_eq!(GeomError::NullCollectionItem.code() as i32, 3);
         assert_eq!(
