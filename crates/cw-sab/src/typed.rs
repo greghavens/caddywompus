@@ -373,13 +373,11 @@ impl<'a> TypedReader<'a> {
     /// Drops the active text block when only whitespace is left in it; returns whether text
     /// is still pending.
     fn settle_text(&mut self) -> bool {
-        match &mut self.text {
-            Some(text) if !text.is_blank() => true,
-            _ => {
-                self.text = None;
-                false
-            }
+        if self.text.as_mut().is_some_and(|text| !text.is_blank()) {
+            return true;
         }
+        self.text = None;
+        false
     }
 
     /// Opens the text block whose tag has just been consumed (tag at `at`).
