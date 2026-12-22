@@ -63,6 +63,7 @@ pub struct GraphNodePin {
     name: &'static str,
     value_type: PinValueType,
     kind: PinKind,
+    default: f64,
     is_input: bool,
     index: usize,
 }
@@ -80,6 +81,7 @@ impl GraphNodePin {
             name: decl.name,
             value_type: decl.value_type,
             kind: decl.kind,
+            default: decl.default,
             is_input,
             index,
         }
@@ -107,6 +109,12 @@ impl GraphNodePin {
     #[must_use]
     pub fn kind(&self) -> PinKind {
         self.kind
+    }
+
+    /// The value an unconnected optional input reads (0 unless the registry declares one).
+    #[must_use]
+    pub fn default_value(&self) -> f64 {
+        self.default
     }
 
     /// `isInput`.
@@ -189,6 +197,8 @@ impl GraphNode {
                 value: decl.default_value(),
             });
         }
+        // Channel nodes have no `name` property: their name is always empty.
+        let name = if is_channel_type(desc.name) { "" } else { name };
         Self {
             id,
             name: name.to_owned(),
@@ -830,10 +840,12 @@ impl Graph {
 /// Whether a node is a channel node (an instance of one of the three hidden channel node
 /// types — the built-in output nodes and any node added with a channel type).
 fn is_channel_node(node: &GraphNode) -> bool {
-    matches!(
-        node.node_type.as_str(),
-        "ScalarChannel" | "VectorChannel" | "ColorChannel"
-    )
+    is_channel_type(&node.node_type)
+}
+
+/// Whether a node type is one of the three hidden channel node types.
+fn is_channel_type(node_type: &str) -> bool {
+    matches!(node_type, "ScalarChannel" | "VectorChannel" | "ColorChannel")
 }
 
 #[cfg(test)]
