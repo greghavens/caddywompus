@@ -4604,51 +4604,163 @@ mod tests {
     #[test]
     fn move_partial_motion_under_constraints_unconfirmed() {
         // U-24 (item 45): §22.3 measured a successful partial motion with a fixed line —
-        // Fusion's solver enforces the constraints during the move. The crate records
-        // the geometry edit without solving (the constraint creators' record-without-
-        // moving divergence): every usable entry moves in full.
+        // Fusion's solver lets the free geometry move as far as the constraints allow. The
+        // crate carries attached curves along with a move and refuses the whole move when
+        // a fixed curve would have to follow, changing nothing.
+        let mut s = sketch();
+        let ab = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
+            .expect("AB");
+        let b = point_refs_of(&s, ab)[1];
+        let b_handle = PointArg::Handle(SketchPointHandle::new(s.id(), b, point_at(&s, b)));
+        let bc = s
+            .add_line_by_two_points(Some(b_handle), Some(raw(2.0, 2.0)))
+            .expect("BC");
+        if let Some(i) = s.entity_index(bc)
+            && let SketchEntity::Curve(c) = &mut s.entities[i]
+        {
+            c.is_fixed = true;
+        }
+        let err = s
+            .move_entities(&[SketchEntityArg::Entity(ab)], &translation_by(0.0, -1.0))
+            .unwrap_err();
+        assert_eq!(err, SketchError::EditInput("blocked_by_fixed"));
+        assert_eq!(curve_line(&s, ab).end(), Point3::new(2.0, 0.0, 0.0));
+        assert_eq!(point_at(&s, b), Point3::new(2.0, 0.0, 0.0));
     }
 
     #[ignore = "needs differential confirmation"]
     #[test]
     fn text_placement_composition_unconfirmed() {
         // Item 40: the crate composes the transform in front of the stored placement
-        // (new = transform · placement) and moves a placement plane's origin as a point
-        // and its normal as a vector. Fusion's composition order is not recorded.
+        // (new = transform · placement). Fusion's composition order is not recorded. A
+        // legacy text placed at (2, 0) and turned +90° about the origin sits at (0, 2).
+        let mut s = sketch();
+        let input = crate::text::SketchTextInput::create_input("t", 1.0, Point3::new(2.0, 0.0, 0.0))
+            .expect("input");
+        let text = s.add_text(input).expect("text");
+        s.move_entities(&[SketchEntityArg::Entity(text)], &rotation_z_90())
+            .expect("move");
+        let Some(SketchEntity::Text(t)) = s.entity_by_id(text) else {
+            panic!("text")
+        };
+        let placed = t.matrix.expect("legacy placement").transform_point(Point3::ORIGIN);
+        assert!(placed.distance_to(Point3::new(0.0, 2.0, 0.0)) < 1e-12);
     }
 
     #[ignore = "needs differential confirmation"]
     #[test]
     fn scale_check_order_and_strings_unconfirmed() {
-        // Item 41: the §6.5-specific rejections use the crate's own messages;
-        // the recorded check order is by check kind, while the crate checks per entry
-        // within one pass (a mixed bad collection reports the first entry's failure).
+        // Item 41: the recorded check order is by check kind, while the crate checks per
+        // entry within one pass, so a mixed bad collection reports the first entry's
+        // failure and changes nothing.
+        let mut s = sketch();
+        let input =
+            crate::text::SketchTextInput::create_input("t", 1.0, Point3::ORIGIN).expect("input");
+        let text = s.add_text(input).expect("text");
+        let fixed = s.add_raw_point(Point3::new(5.0, 0.0, 0.0));
+        if let Some(i) = s.entity_index(fixed)
+            && let SketchEntity::Point(p) = &mut s.entities[i]
+        {
+            p.set_is_fixed(true);
+        }
+        let zero = Point3::ORIGIN;
+        assert_eq!(
+            s.scale_entities(&[fixed, text], Some(zero), 2.0).unwrap_err(),
+            SketchError::EditInput("fixed_entry")
+        );
+        assert_eq!(
+            s.scale_entities(&[text, fixed], Some(zero), 2.0).unwrap_err(),
+            SketchError::EditInput("text_entry")
+        );
+        assert_eq!(point_at(&s, fixed), Point3::new(5.0, 0.0, 0.0));
     }
 
     #[ignore = "needs differential confirmation"]
     #[test]
     fn fixed_spline_weights_unchanged_unconfirmed() {
         // Item 42: a move/copy transforms a fixed spline's control and fit points but
-        // keeps the stored weights unchanged; Fusion's treatment of a rational
-        // spline's weights under a move is not recorded.
+        // keeps the stored weights unchanged; Fusion's treatment of a rational spline's
+        // weights under a move is not recorded.
+        let mut s = sketch();
+        let weights = vec![1.0, 0.5, 2.0];
+        let id = s.push_curve(
+            CurveKind::FixedSpline,
+            CurveGeometry::FixedSpline {
+                degree: 2,
+                control_points: vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(1.0, 1.0, 0.0),
+                    Point3::new(2.0, 0.0, 0.0),
+                ],
+                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                weights: Some(weights.clone()),
+                fit_points: Vec::new(),
+            },
+            Vec::new(),
+        );
+        s.move_entities(&[SketchEntityArg::Entity(id)], &translation_by(3.0, 0.0))
+            .expect("move");
+        match curve_of(&s, id).geometry() {
+            CurveGeometry::FixedSpline {
+                control_points,
+                weights: stored,
+                ..
+            } => {
+                assert_eq!(control_points[1], Point3::new(4.0, 1.0, 0.0));
+                assert_eq!(stored.as_ref(), Some(&weights));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[ignore = "needs differential confirmation"]
     #[test]
     fn copy_constraint_validity_under_transform_unconfirmed() {
-        // Item 43: §6.5 copies constraints among the copied entities "when they remain
-        // valid under the transform" (a horizontal dimension is dropped if the transform
-        // rotates). Every geometric-constraint kind the crate carries is
-        // similarity-invariant, so none is dropped here; dimensions are §10 and not
-        // represented yet. Copies keep the originals' flags.
+        // Item 43: §6.5 copies constraints among the copied entities when they remain
+        // valid under the transform. A quarter turn keeps a parallel pair parallel but
+        // turns a horizontal line vertical, so the crate copies the parallel constraint and
+        // drops the horizontal one. Which constraint kinds Fusion re-validates is not
+        // recorded.
+        let mut s = sketch();
+        let a = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
+        let b = line_at(&mut s, 0.0, 1.0, 2.0, 1.0);
+        s.add_parallel(Some(a), Some(b)).expect("parallel");
+        s.add_horizontal(Some(a)).expect("horizontal");
+        let copies = s
+            .copy_entities(
+                &[SketchEntityArg::Entity(a), SketchEntityArg::Entity(b)],
+                &rotation_z_90(),
+                None,
+            )
+            .expect("copy");
+        let copied: Vec<&GeometricConstraint> = s
+            .constraints()
+            .iter()
+            .filter(|c| c.entities().iter().all(|e| copies.contains(e)))
+            .collect();
+        assert_eq!(copied.len(), 1);
+        assert!(matches!(copied[0], GeometricConstraint::Parallel { .. }));
     }
 
     #[ignore = "needs differential confirmation"]
     #[test]
     fn find_connected_curves_chain_order_unconfirmed() {
         // Item 44: the result follows the connection order (recorded); the crate's order
-        // for a chain with two continuations at the input (input first, then the start
-        // endpoint's direction, then the end endpoint's) is not separately recorded.
+        // for a chain with continuations at both ends of the input (input first, then the
+        // start endpoint's direction, then the end endpoint's) is not separately recorded.
+        let mut s = sketch();
+        let middle = line_at(&mut s, 1.0, 0.0, 2.0, 0.0);
+        let refs = point_refs_of(&s, middle);
+        let handle =
+            |s: &Sketch, id| PointArg::Handle(SketchPointHandle::new(s.id(), id, point_at(s, id)));
+        let before = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(handle(&s, refs[0])))
+            .expect("before");
+        let after = s
+            .add_line_by_two_points(Some(handle(&s, refs[1])), Some(raw(3.0, 0.0)))
+            .expect("after");
+        assert_eq!(s.find_connected_curves(middle), vec![middle, before, after]);
     }
 
     #[ignore = "needs differential confirmation"]
@@ -4657,6 +4769,14 @@ mod tests {
         // Item 46: Fusion's typed collection passes only the matching entity family, so
         // non-curve entries cannot reach setConstructionState/setCenterlineState; the
         // crate's id-based collection skips them instead of failing.
+        let mut s = sketch();
+        let p = s.add_raw_point(Point3::new(1.0, 1.0, 0.0));
+        let line = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
+        s.set_construction_state(&[p, line], SketchCurveConstructionState::Construction);
+        s.set_centerline_state(&[p, line], SketchLineCenterlineState::Centerline);
+        assert!(curve_of(&s, line).is_construction());
+        assert!(curve_of(&s, line).is_centerline());
+        assert!(matches!(s.entity_by_id(p), Some(SketchEntity::Point(_))));
     }
 
     fn point_at(s: &Sketch, id: EntityId) -> Point3 {
