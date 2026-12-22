@@ -170,10 +170,51 @@ impl BodyBuilder {
     /// # Errors
     /// Code 2 when the result fails structural validity.
     pub(crate) fn finish(self) -> Result<Topology, FeatureError> {
-        if !validity::check(&self.topo).is_empty() {
+        // A sphere, a torus or a surface of revolution closed in both
+        // directions closes on itself: a face covering all of it
+        // has no boundary and so no loops, and a shell of such faces is
+        // closed without edges.
+        let whole = |face: &cw_topology::Face| {
+            face.loops.is_empty()
+                && matches!(
+                    face.surface,
+                    Surface::Sphere(_) | Surface::Torus(_) | Surface::Nurbs(_)
+                )
+        };
+        let parts = self.topo.parts();
+        let problems: Vec<_> = validity::check(&self.topo)
+            .into_iter()
+            .filter(|p| match p {
+                cw_topology::TopologyError::FaceWithoutLoops { index } => {
+                    !parts.faces.get(*index as usize).is_some_and(whole)
+                }
+                cw_topology::TopologyError::ClosedShellWithBoundary { index } => {
+                    !parts.shells.get(*index as usize).is_some_and(|shell| {
+                        !shell.faces.is_empty()
+                            && shell
+                                .faces
+                                .iter()
+                                .all(|f| parts.faces.get(f.index() as usize).is_some_and(whole))
+                    })
+                }
+                _ => true,
+            })
+            .collect();
+        if !problems.is_empty() {
             return Err(failed("the built body failed structural validity"));
         }
         Ok(self.topo)
+    }
+
+    /// A face without loops: a whole sphere, torus or doubly closed surface.
+    pub(crate) fn closed_face(
+        &mut self,
+        shell: ShellId,
+        surface: Surface,
+    ) -> Result<FaceId, FeatureError> {
+        self.topo
+            .add_face(surface, shell)
+            .map_err(|_| failed("a built face failed"))
     }
 
     /// The topology without the checks (for diagnostics in tests).
