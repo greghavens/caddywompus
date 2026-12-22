@@ -204,7 +204,7 @@ fn magic_strings() {
     assert_eq!(Magic::Legacy.bytes(), *LEGACY_MAGIC);
     // Only the prefix is compared: any last byte is accepted, and the bytes other than the
     // four digits leave the format to detection, like the legacy magic.
-    for last in [b'6', b'7', b'0', b' ', b'X'] {
+    for last in *b"670 X" {
         let mut bytes = *b"ASM BinaryFile0";
         bytes[14] = last;
         assert_eq!(Magic::parse(&bytes), Some(Magic::Asm(last)));
