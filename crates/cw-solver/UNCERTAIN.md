@@ -119,7 +119,7 @@ wrapper's default). The crate models the equal-cons replay as taking the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
 flag, the disturbance tolerance and the restore field. The crate models both
 replays as taking the restore value from the transcript's restore record, so the
-equal variant uses the recorded flag. What the reference solver does internally
+equal variant uses the recorded flag. What the reference solver does
 with these inputs — which constraint set the redundancy check covers, what the
 option selects, what the equal-cons variant does with the restore flag — is not
 visible from the replay behaviour.
