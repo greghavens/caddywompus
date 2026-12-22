@@ -2,7 +2,7 @@
 
 use std::f64::consts::{PI, TAU};
 
-use cw_math::eval::{EvalError, Singularities, SurfaceDerivatives, SurfaceEvaluator, check_uv};
+use cw_math::eval::{EvalError, Singularities, SurfaceDerivatives, SurfaceEvaluator};
 use cw_math::{Interval, Matrix4, Point2, Point3, Vector3};
 
 use crate::conventions::{
@@ -171,7 +171,6 @@ impl SurfaceEvaluator for Sphere {
     }
 
     fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError> {
-        check_uv(angle_range(), Self::v_interval(), Some(TAU), None, uv)?;
         let f = &self.frame;
         let r = self.radius;
         let (e, ep) = radial(f, uv.x);
@@ -213,7 +212,6 @@ impl SurfaceEvaluator for Sphere {
 
     /// The outward unit normal, also at the poles.
     fn normal_at_parameter(&self, uv: Point2) -> Result<Vector3, EvalError> {
-        check_uv(angle_range(), Self::v_interval(), Some(TAU), None, uv)?;
         let (e, _) = radial(&self.frame, uv.x);
         let (sv, cv) = uv.y.sin_cos();
         Ok(e * cv + self.frame.z * sv)
@@ -231,7 +229,7 @@ impl SurfaceEvaluator for Sphere {
 /// `S(u, v) = origin + (R + r·cos v)·(cos u·X + sin u·Y) + r·sin v·Z`: `u` is the angle around
 /// the axis and `v` the angle around the tube (0 on the outer equator), both in `[0, 2π]` and
 /// periodic, with the seams along `X` and on the outer equator. The normal points out of the
-/// tube where `R + r·cos v > 0`.
+/// tube everywhere (the unit direction from the tube's centre circle).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Torus {
     frame: Frame,
@@ -463,7 +461,6 @@ impl SurfaceEvaluator for Torus {
     }
 
     fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError> {
-        check_uv(angle_range(), angle_range(), Some(TAU), Some(TAU), uv)?;
         let f = &self.frame;
         let (big, r) = (self.major_radius, self.minor_radius);
         let (e, ep) = radial(f, uv.x);
@@ -510,16 +507,12 @@ impl SurfaceEvaluator for Torus {
         Ok(Point2::new(wrap(u), wrap(v)))
     }
 
-    /// Unit normal `∂S/∂u × ∂S/∂v`, in closed form.
+    /// The unit radial direction from the tube's centre circle, `cos v·(cos u·X + sin u·Y) +
+    /// sin v·Z`, at any parameter and never an error (also where the tube meets the axis).
     fn normal_at_parameter(&self, uv: Point2) -> Result<Vector3, EvalError> {
-        check_uv(angle_range(), angle_range(), Some(TAU), Some(TAU), uv)?;
         let (e, _) = radial(&self.frame, uv.x);
         let (sv, cv) = uv.y.sin_cos();
-        let rho = self.major_radius + self.minor_radius * cv;
-        if rho == 0.0 {
-            return Err(EvalError::Degenerate);
-        }
-        Ok((e * cv + self.frame.z * sv) * rho.signum())
+        Ok(e * cv + self.frame.z * sv)
     }
 }
 
@@ -554,8 +547,17 @@ mod tests {
         assert!((n - d.du.cross(d.dv).normalized()).length() < 1e-15);
         let uv = s.parameter_at_point(Point3::new(1.0, -5.0, 5.0)).unwrap();
         assert!((uv.x - 1.5 * PI).abs() < 1e-15 && (uv.y - PI / 4.0).abs() < 1e-15);
-        let k = s.curvature(Point2::new(0.5, 0.2)).unwrap();
-        assert!((k.max_curvature - 0.5).abs() < 1e-14 && (k.min_curvature - 0.5).abs() < 1e-14);
+        // The geometry curvature formula (not the textbook principal curvatures): on a sphere
+        // of radius 2 at (0.3, 0.4) both outputs are 0.5893770529054876, with the tangent along
+        // the u direction.
+        let k = s.curvature(Point2::new(0.3, 0.4)).unwrap();
+        assert!((k.max_curvature - 0.589_377_052_905_487_6).abs() < 1e-12);
+        assert!((k.min_curvature - 0.589_377_052_905_487_6).abs() < 1e-12);
+        assert!(
+            (k.max_tangent - Vector3::new(0.955_336_489_125_606, 0.295_520_206_661_339_5, 0.0))
+                .length()
+                < 1e-12
+        );
         assert_eq!(s.singularities_v().as_slice(), &[-FRAC_PI_2, FRAC_PI_2]);
         assert_eq!(
             Sphere::create(Point3::ORIGIN, 0.0).unwrap_err(),
@@ -585,7 +587,11 @@ mod tests {
         assert!((uv.x - 1.5 * PI).abs() < 1e-15 && (uv.y - FRAC_PI_2).abs() < 1e-15);
         assert!((t.distance_to(Point3::new(0.0, 0.0, 0.0)) - 2.0).abs() < 1e-15);
         let k = t.curvature(Point2::new(0.0, 0.0)).unwrap();
-        assert!((k.max_curvature - 1.0).abs() < 1e-14 && (k.min_curvature - 0.25).abs() < 1e-14);
+        // The geometry curvature formula on the outer equator: (Su, Suu, Sv, Svv, Suv) =
+        // (4Y, −4X, Z, −X, 0) with normal X give k1 = 0 < k2 = 1/16, so both outputs are
+        // 1/16 with the tangent along Suu.
+        assert_eq!((k.max_curvature, k.min_curvature), (0.0625, 0.0625));
+        assert!((k.max_tangent - Vector3::X).length() < 1e-15);
         assert_eq!(
             Torus::create(Point3::ORIGIN, Vector3::ZERO, 3.0, 1.0).unwrap_err(),
             GeomError::InvalidArgument("argument axisVector is invalid")
