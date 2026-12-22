@@ -61,7 +61,7 @@ impl Curve2D {
     /// any matrix that keeps it valid).
     ///
     /// # Errors
-    /// As the variant's `transform_by` (`invalid argument for matrix` for a NURBS curve);
+    /// As the variant's `transform_by` (`argument matrix is invalid` for a NURBS curve);
     /// unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix3) -> Result<(), GeomError> {
         match self {
