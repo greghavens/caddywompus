@@ -858,128 +858,261 @@ pub(crate) fn subdivide(cage: &mut Cage, faces: &[u32], plan: &SubdividePlan) ->
 // Soft modification (§6.3)
 // ---------------------------------------------------------------------------
 
-/// The falloff of soft modification at the normalised distance `t` in
-/// [0, 1]: `(1 − t)^(2^weight)`, so weight 0 is linear, positive weights
-/// fall off faster and negative weights slower.
-fn falloff(t: f64, weight: f64) -> f64 {
-    (1.0 - t.clamp(0.0, 1.0)).powf(2f64.powf(weight))
+/// The soft-modification curve at the normalised distance `t` in [0, 1]: a
+/// smooth cubic falloff, 1 at `t = 0`, 0.25 at `t = 0.5` and 0 at `t = 1`.
+/// With `s = 2t`: for `t < 0.5`, `u = 1 − s` and
+/// `f = 1.5 · (2u³/3 + 2u²s + us² + s³/6)`; otherwise `f = 1.5 · (2 − s)³ / 6`.
+fn soft_curve(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    let s = 2.0 * t;
+    if t < 0.5 {
+        let u = 1.0 - s;
+        1.5 * (2.0 * u.powi(3) / 3.0 + 2.0 * u * u * s + u * s * s + s.powi(3) / 6.0)
+    } else {
+        1.5 * (2.0 - s).powi(3) / 6.0
+    }
 }
 
-/// The vertices around a vertex that share a face with it.
-fn face_neighbours(cage: &Cage, vertex: u32) -> Vec<u32> {
-    let mut out = Vec::new();
-    for face in cage.raw_vertex_faces(vertex) {
-        for &v in cage.raw_face(face).expect("live").raw_vertices() {
-            if v != vertex && !out.contains(&v) {
-                out.push(v);
+/// The factor of a vertex at distance `d` from the selection in a region of
+/// size `size`: the curve at `d / size` (1 when `|d| ≤ 1e-6`), then the
+/// weight. A weight with `|w| ≥ 1e-6` changes a factor that is not within
+/// 1e-6 of 1: a negative weight scales it by `1 + w`, a positive weight
+/// moves it towards 1 by `w · (1 − f)`.
+fn soft_factor(d: f64, size: f64, weight: f64) -> f64 {
+    let f = if d.abs() <= 1e-6 || size <= 0.0 {
+        1.0
+    } else {
+        soft_curve(d / size)
+    };
+    if weight.abs() < 1e-6 || (f - 1.0).abs() <= 1e-6 {
+        f
+    } else if weight < 0.0 {
+        f * (1.0 + weight)
+    } else {
+        f + weight * (1.0 - f)
+    }
+}
+
+/// The shortest distance from the selection to every vertex along cage
+/// edges, each edge weighted by its straight-line length, up to `limit`.
+fn edge_path_distances(cage: &Cage, selected: &[u32], limit: f64) -> HashMap<u32, f64> {
+    let mut best: HashMap<u32, f64> = selected.iter().map(|&v| (v, 0.0)).collect();
+    let mut open: Vec<(f64, u32)> = selected.iter().map(|&v| (0.0, v)).collect();
+    while let Some(at) = open
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1.0.total_cmp(&b.1.0))
+        .map(|(i, _)| i)
+    {
+        let (d, v) = open.swap_remove(at);
+        if best.get(&v).is_some_and(|&known| known < d) {
+            continue;
+        }
+        let p = cage.position_of(v);
+        for next in cage.raw_neighbours(v) {
+            let nd = d + p.distance_to(cage.position_of(next));
+            if nd > limit {
+                continue;
+            }
+            if best.get(&next).is_none_or(|&known| nd < known) {
+                best.insert(next, nd);
+                open.push((nd, next));
             }
         }
     }
-    out
+    best
+}
+
+/// The straight-line distance from `p` to the nearest selected vertex.
+fn nearest_selected(cage: &Cage, selected: &[u32], p: Point3) -> f64 {
+    selected
+        .iter()
+        .map(|&s| p.distance_to(cage.position_of(s)))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The factors of a region measured by straight-line distance to the
+/// selection: the region's largest distance is the falloff size.
+fn region_factors(
+    cage: &Cage,
+    selected: &[u32],
+    region: impl IntoIterator<Item = u32>,
+    weight: f64,
+) -> HashMap<u32, f64> {
+    let distances: HashMap<u32, f64> = region
+        .into_iter()
+        .map(|v| (v, nearest_selected(cage, selected, cage.position_of(v))))
+        .collect();
+    let size = distances.values().copied().fold(0.0, f64::max);
+    distances
+        .into_iter()
+        .map(|(v, d)| (v, soft_factor(d, size, weight)))
+        .collect()
 }
 
 /// The soft-modification factor of every affected vertex (§6.3): 1 on the
-/// selection, falling off to 0 at the edge of the region.
+/// selection, falling to 0 at the edge of the region along the cubic curve
+/// of [`soft_curve`], then adjusted by the weight ([`soft_factor`]). A
+/// vertex reached from several selected vertices keeps the larger factor.
 ///
-/// * `Distance`: vertices closer than the distance to the selection, at the
-///   normalised distance.
-/// * `FaceCount`: vertices up to `face_count` face rings away, at
-///   `ring / (face_count + 1)`.
-/// * `RectangularFaceCount`: vertices up to `length` steps along the
-///   selection's first edge direction and `width` steps across it, at the
-///   larger of the two normalised step counts.
+/// * `Distance`: the distance is the shortest path along cage edges (each
+///   edge weighted by its length) and the region size is the given
+///   distance; vertices farther away get no factor and do not move.
+/// * `FaceCount`: the region grows from the selection by one ring of faces
+///   per count; a vertex's distance is the straight-line distance to the
+///   nearest selected vertex and the region size is the largest such
+///   distance in the region.
+/// * `RectangularFaceCount`: as `FaceCount`, but the region grows by the
+///   length count along the selection's first edge direction and by the
+///   width count across it.
 pub(crate) fn soft_weights(
     cage: &Cage,
     selected: &[u32],
     mode: SoftModification,
     weight: f64,
 ) -> HashMap<u32, f64> {
-    let mut out: HashMap<u32, f64> = selected.iter().map(|&v| (v, 1.0)).collect();
-    match mode {
-        SoftModification::Distance { distance } => {
-            for v in cage.live_vertex_indices() {
-                if out.contains_key(&v) {
-                    continue;
-                }
-                let p = cage.position_of(v);
-                let nearest = selected
-                    .iter()
-                    .map(|&s| p.distance_to(cage.position_of(s)))
-                    .fold(f64::INFINITY, f64::min);
-                if nearest < distance {
-                    out.insert(v, falloff(nearest / distance, weight));
-                }
-            }
-        }
+    let mut out = match mode {
+        SoftModification::Distance { distance } => edge_path_distances(cage, selected, distance)
+            .into_iter()
+            .map(|(v, d)| (v, soft_factor(d, distance, weight)))
+            .collect(),
         SoftModification::FaceCount { face_count } => {
-            let mut ring: HashMap<u32, u32> = selected.iter().map(|&v| (v, 0)).collect();
-            let mut queue: VecDeque<u32> = selected.iter().copied().collect();
-            while let Some(v) = queue.pop_front() {
-                let r = ring[&v];
-                if r >= face_count {
-                    continue;
-                }
-                for next in face_neighbours(cage, v) {
-                    if let std::collections::hash_map::Entry::Vacant(e) = ring.entry(next) {
-                        e.insert(r + 1);
-                        queue.push_back(next);
+            let mut faces: HashSet<u32> = HashSet::new();
+            let mut frontier: HashSet<u32> = selected.iter().copied().collect();
+            let mut region: HashSet<u32> = frontier.clone();
+            for _ in 0..face_count {
+                let mut next = HashSet::new();
+                for &v in &frontier {
+                    for face in cage.raw_vertex_faces(v) {
+                        if faces.insert(face) {
+                            for &corner in cage.raw_face(face).expect("live").raw_vertices() {
+                                if region.insert(corner) {
+                                    next.insert(corner);
+                                }
+                            }
+                        }
                     }
                 }
+                frontier = next;
             }
-            for (v, r) in ring {
-                if r > 0 {
-                    out.insert(v, falloff(f64::from(r) / f64::from(face_count + 1), weight));
-                }
-            }
+            region_factors(cage, selected, region, weight)
         }
         SoftModification::RectangularFaceCount { length, width } => {
-            let Some(&first) = selected.first() else {
-                return out;
-            };
-            let incident = cage.raw_vertex(first).expect("live").edges();
-            let Some(first_edge) = incident.first() else {
-                return out;
-            };
-            let e = cage.raw_edge(first_edge.index()).expect("live");
-            let u = (cage.position_of(e.other(first)) - cage.position_of(first))
-                .normalized_with(cw_math::Tolerance::GLOBAL);
-            let mut steps: HashMap<u32, (u32, u32)> =
-                selected.iter().map(|&v| (v, (0, 0))).collect();
-            let mut queue: VecDeque<u32> = selected.iter().copied().collect();
-            while let Some(v) = queue.pop_front() {
-                let (du, dv) = steps[&v];
-                for next in cage.raw_neighbours(v) {
-                    if steps.contains_key(&next) {
-                        continue;
-                    }
-                    let direction = cage.position_of(next) - cage.position_of(v);
-                    let along = direction.dot(u).abs();
-                    let across = (direction - u * direction.dot(u)).length();
-                    let step = if along >= across {
-                        (du + 1, dv)
-                    } else {
-                        (du, dv + 1)
-                    };
-                    if step.0 <= length && step.1 <= width {
-                        steps.insert(next, step);
-                        queue.push_back(next);
-                    }
-                }
-            }
-            for (v, (du, dv)) in steps {
-                if du + dv > 0 {
-                    let t = (f64::from(du) / f64::from(length + 1))
-                        .max(f64::from(dv) / f64::from(width + 1));
-                    out.insert(v, falloff(t, weight));
-                }
-            }
+            let region = rectangular_region(cage, selected, length, width);
+            region_factors(cage, selected, region, weight)
         }
+    };
+    for &v in selected {
+        out.insert(v, 1.0);
     }
     out
 }
 
-/// The positions after a soft move: each affected vertex moves by its factor
-/// of the full move `M·p − p`.
+/// The vertices of the rectangular region: up to `length` steps along the
+/// direction of the first selected vertex's first edge and `width` steps
+/// across it.
+fn rectangular_region(cage: &Cage, selected: &[u32], length: u32, width: u32) -> Vec<u32> {
+    let mut steps: HashMap<u32, (u32, u32)> = selected.iter().map(|&v| (v, (0, 0))).collect();
+    let Some(&first) = selected.first() else {
+        return Vec::new();
+    };
+    let incident = cage.raw_vertex(first).expect("live").edges();
+    let Some(first_edge) = incident.first() else {
+        return selected.to_vec();
+    };
+    let e = cage.raw_edge(first_edge.index()).expect("live");
+    let u = (cage.position_of(e.other(first)) - cage.position_of(first))
+        .normalized_with(cw_math::Tolerance::GLOBAL);
+    let mut queue: VecDeque<u32> = selected.iter().copied().collect();
+    while let Some(v) = queue.pop_front() {
+        let (du, dv) = steps[&v];
+        for next in cage.raw_neighbours(v) {
+            if steps.contains_key(&next) {
+                continue;
+            }
+            let direction = cage.position_of(next) - cage.position_of(v);
+            let along = direction.dot(u).abs();
+            let across = (direction - u * direction.dot(u)).length();
+            let step = if along >= across {
+                (du + 1, dv)
+            } else {
+                (du, dv + 1)
+            };
+            if step.0 <= length && step.1 <= width {
+                steps.insert(next, step);
+                queue.push_back(next);
+            }
+        }
+    }
+    steps.into_keys().collect()
+}
+
+/// The rotation angle and unit axis of a rotation matrix (`rows` holds its
+/// 3 × 3 rows); a zero angle gives the Z axis.
+fn axis_angle(r: [[f64; 3]; 3]) -> (f64, Vector3) {
+    let cos = ((r[0][0] + r[1][1] + r[2][2] - 1.0) / 2.0).clamp(-1.0, 1.0);
+    let angle = cos.acos();
+    let axis = Vector3::new(r[2][1] - r[1][2], r[0][2] - r[2][0], r[1][0] - r[0][1]);
+    if axis.length() > 1e-12 {
+        return (angle, axis * (1.0 / axis.length()));
+    }
+    if angle < 1e-12 {
+        return (0.0, Vector3::Z);
+    }
+    // A half turn: the axis is the column of (R + I) / 2 with the largest
+    // diagonal entry.
+    let k = (0..3)
+        .max_by(|&a, &b| r[a][a].total_cmp(&r[b][b]))
+        .expect("three entries");
+    let column = Vector3::new(
+        (r[0][k] + if k == 0 { 1.0 } else { 0.0 }) / 2.0,
+        (r[1][k] + if k == 1 { 1.0 } else { 0.0 }) / 2.0,
+        (r[2][k] + if k == 2 { 1.0 } else { 0.0 }) / 2.0,
+    );
+    (angle, column * (1.0 / column.length()))
+}
+
+/// The matrix applied to a vertex with factor `f`: the full matrix when
+/// `f ≥ 0.999999`; otherwise the translation, the rotation angle (about the
+/// same axis) and each axis scale's change (`scale − 1`) are all scaled by
+/// `f`. The matrix is read as translation · rotation · axis scales.
+fn scaled_transform(matrix: &Matrix4, f: f64) -> Matrix4 {
+    if f >= 0.999_999 {
+        return *matrix;
+    }
+    let cell = |r: usize, c: usize| matrix.get_cell(r, c).expect("in range");
+    let columns: [Vector3; 3] =
+        std::array::from_fn(|c| Vector3::new(cell(0, c), cell(1, c), cell(2, c)));
+    let scales: [f64; 3] = std::array::from_fn(|c| columns[c].length());
+    let mut rotation = [[0.0; 3]; 3];
+    for c in 0..3 {
+        let unit = if scales[c] > 1e-300 {
+            columns[c] * (1.0 / scales[c])
+        } else {
+            Vector3::new(
+                f64::from(u8::from(c == 0)),
+                f64::from(u8::from(c == 1)),
+                f64::from(u8::from(c == 2)),
+            )
+        };
+        rotation[0][c] = unit.x;
+        rotation[1][c] = unit.y;
+        rotation[2][c] = unit.z;
+    }
+    let (angle, axis) = axis_angle(rotation);
+    let partial_rotation = Matrix4::rotation_about_unit_axis(angle * f, axis);
+    let mut scale = Matrix4::IDENTITY;
+    for (c, s) in scales.iter().enumerate() {
+        scale.set_cell(c, c, 1.0 + f * (s - 1.0)).expect("in range");
+    }
+    let mut out = scale;
+    out.transform_by(&partial_rotation);
+    out.transform_by(&Matrix4::from_translation(matrix.translation() * f));
+    out
+}
+
+/// The positions after a soft move: each affected vertex is mapped by the
+/// matrix scaled by its factor ([`scaled_transform`]).
 pub(crate) fn soft_moves(
     cage: &Cage,
     weights: &HashMap<u32, f64>,
@@ -989,7 +1122,7 @@ pub(crate) fn soft_moves(
         .iter()
         .map(|(&v, &w)| {
             let p = cage.position_of(v);
-            (v, p + (matrix.transform_point(p) - p) * w)
+            (v, scaled_transform(matrix, w).transform_point(p))
         })
         .collect()
 }
@@ -1307,24 +1440,60 @@ mod tests {
 
     #[test]
     fn soft_weights_fall_off_with_distance() {
+        // The curve: 1, 0.25 and 0 at t = 0, 0.5 and 1, smooth in between.
+        assert_eq!(soft_curve(0.0), 1.0);
+        assert!((soft_curve(0.5) - 0.25).abs() < 1e-15);
+        assert_eq!(soft_curve(1.0), 0.0);
+        assert!((soft_curve(0.75) - 0.031_25).abs() < 1e-15);
+        assert!((soft_curve(0.5 - 1e-9) - 0.25).abs() < 1e-8);
         let (cage, v) = grid(4, 1);
+        // Distance mode: shortest edge paths, size = the distance.
         let weights = soft_weights(
             &cage,
             &[v[0][0]],
-            SoftModification::Distance { distance: 2.5 },
+            SoftModification::Distance { distance: 2.0 },
             0.0,
         );
         assert_eq!(weights[&v[0][0]], 1.0);
-        assert!((weights[&v[0][1]] - 0.6).abs() < 1e-12);
+        assert!((weights[&v[0][1]] - 0.25).abs() < 1e-15);
+        assert!((weights[&v[1][0]] - 0.25).abs() < 1e-15);
+        // The diagonal neighbour is two edges away: at the region's edge.
+        assert_eq!(weights[&v[1][1]], 0.0);
+        assert_eq!(weights[&v[0][2]], 0.0);
         assert!(!weights.contains_key(&v[0][3]));
+        // Weights: a negative weight scales, a positive one pulls towards 1.
+        let weighted = |w: f64| {
+            soft_weights(
+                &cage,
+                &[v[0][0]],
+                SoftModification::Distance { distance: 2.0 },
+                w,
+            )
+        };
+        assert!((weighted(-0.5)[&v[0][1]] - 0.125).abs() < 1e-15);
+        assert!((weighted(0.5)[&v[0][1]] - 0.625).abs() < 1e-15);
+        assert_eq!(weighted(0.5)[&v[0][0]], 1.0);
+        assert_eq!(weighted(1e-7)[&v[0][1]], 0.25);
+        // Face-count mode: one ring of faces, straight-line distances, size
+        // = the largest distance in the region.
         let rings = soft_weights(
             &cage,
             &[v[0][0]],
             SoftModification::FaceCount { face_count: 1 },
             0.0,
         );
-        assert!((rings[&v[1][1]] - 0.5).abs() < 1e-12);
+        assert_eq!(rings.len(), 4);
+        assert_eq!(rings[&v[1][1]], 0.0);
+        assert!((rings[&v[0][1]] - soft_curve(1.0 / 2f64.sqrt())).abs() < 1e-15);
         assert!(!rings.contains_key(&v[0][2]));
+        let rings = soft_weights(
+            &cage,
+            &[v[0][0]],
+            SoftModification::FaceCount { face_count: 2 },
+            0.0,
+        );
+        assert!(rings.contains_key(&v[0][2]));
+        assert!((rings[&v[0][1]] - soft_curve(1.0 / 5f64.sqrt())).abs() < 1e-15);
         let rect = soft_weights(
             &cage,
             &[v[0][0]],
@@ -1336,6 +1505,26 @@ mod tests {
         );
         assert!(rect.contains_key(&v[0][2]));
         assert!(!rect.contains_key(&v[0][3]));
+    }
+
+    #[test]
+    fn soft_moves_scale_translation_rotation_and_scale_by_the_factor() {
+        let point = Point3::new(1.0, 0.0, 0.0);
+        let half = |m: &Matrix4| scaled_transform(m, 0.5).transform_point(point);
+        let near = |a: Point3, b: Point3| a.distance_to(b) < 1e-12;
+        let shift = Matrix4::from_translation(Vector3::new(0.0, 0.0, 2.0));
+        assert!(near(half(&shift), Point3::new(1.0, 0.0, 1.0)));
+        let quarter = Matrix4::rotation_about_unit_axis(std::f64::consts::FRAC_PI_2, Vector3::Z);
+        let eighth = std::f64::consts::FRAC_PI_4;
+        assert!(near(
+            half(&quarter),
+            Point3::new(eighth.cos(), eighth.sin(), 0.0)
+        ));
+        let mut scale = Matrix4::IDENTITY;
+        scale.set_cell(0, 0, 3.0).unwrap();
+        assert!(near(half(&scale), Point3::new(2.0, 0.0, 0.0)));
+        // A factor of (nearly) 1 is the full matrix.
+        assert_eq!(scaled_transform(&quarter, 0.999_999_5), quarter);
     }
 
     #[derive(Debug)]
