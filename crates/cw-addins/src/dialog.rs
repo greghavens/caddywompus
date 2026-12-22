@@ -440,12 +440,12 @@ mod tests {
         let b = fixture.add_program("Bravo", "script", Script::default());
         fixture.manager.run_script(&a);
         fixture.manager.set_visible(&b, false).unwrap();
-        let rows = rows(&fixture.manager);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].entry, a);
-        assert!(rows[0].is_running);
-        assert!(!rows[0].can_unlink);
-        assert!(!rows[0].can_reset_permissions);
+        let listed = rows(&fixture.manager);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].entry, a);
+        assert!(listed[0].is_running);
+        assert!(!listed[0].can_unlink);
+        assert!(!listed[0].can_reset_permissions);
         let scripts_only = DialogFilters {
             scripts: true,
             ..DialogFilters::default()
@@ -465,14 +465,14 @@ mod tests {
             &root,
             "Panel",
             r#"{"product": "Fusion", "type": "addin", "author": "Ann",
-                "version": "1.2", "supportedOS": "mac", "description": {"": "Hi"}}"#,
+                "version": "1.2", "supportedOS": "windows", "description": {"": "Hi"}}"#,
             Script::default(),
         );
         fixture.scan(&root, LocationType::USER);
         let details = details(&fixture.manager, &entry).unwrap();
         assert_eq!(details.author, "Ann");
         assert_eq!(details.version, "1.2");
-        assert_eq!(details.supported_os, Some("Mac"));
+        assert_eq!(details.supported_os, Some("Windows"));
         assert_eq!(details.language, "Python");
         assert_eq!(details.description, "Hi");
         assert_eq!(details.full_path, entry.as_str());
