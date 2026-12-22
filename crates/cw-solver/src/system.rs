@@ -647,9 +647,8 @@ impl VcssSystem {
     /// `minMovementSolve`: solve with minimal body movement. Replay shape: reads the
     /// replay inputs (an additional option, the redundancy check, the disturbance tolerance
     /// and the restore flag), invokes the min-movement solve slot and **returns true
-    /// without checking solve status** (native replay lifecycle — temporary collection
-    /// construction, slot invocation and destruction — and the slot call's extra argument:
-    /// value and position: registry §11). The assembly-side wrapper passes option 0,
+    /// without checking solve status** (native replay lifecycle and the slot call's
+    /// argument shape: value and position: registry §11). The assembly-side wrapper passes option 0,
     /// redundancy check on, disturbance tolerance 0.0002 and restore on.
     ///
     /// Model: bodies whose displacement stays within `disturbance_tolerance` keep their
@@ -671,8 +670,8 @@ impl VcssSystem {
     /// private registry §11): the third
     /// field is the replay's "additional option" slot — the option argument of the
     /// min-movement slot call. The crate models that slot as disturbed constraint handles;
-    /// the verified assembly-side path passes the option as 0, and the record omits one
-    /// further argument of the slot call (value and position: registry §11). What
+    /// the verified assembly-side path passes the option as 0, and the slot call's argument
+    /// shape (value and position: registry §11). What
     /// the option slot selects is internal to VCS.
     #[allow(clippy::too_many_arguments)]
     pub fn min_movement_solve_with(
@@ -751,8 +750,8 @@ impl VcssSystem {
         // P-F9: the begin record's argument order — handle collection, excluded-body
         // collection, the additional-option slot (modelled as disturbed constraint
         // handles), redundancy check, disturbance tolerance, restore flag (native read
-        // sequence: registry §11). The record omits one further argument of the slot
-        // call (value and position: registry §11).
+        // sequence: registry §11). The slot call's argument shape (value and position:
+        // registry §11).
         let mut args: Vec<JournalArg> =
             Vec::with_capacity(new_cons.len() + excluded_bodies.len() + disturbed_cons.len() + 3);
         args.extend(new_cons.iter().map(|&h| JournalArg::Handle(h)));
@@ -3390,7 +3389,7 @@ mod tests {
     /// (modelled as the disturbed handles), redundancy flag, tolerance, restore flag
     /// (native read sequence: registry §11).
     #[test]
-    fn min_movement_begin_record_arguments_follow_the_reference_order() {
+    fn min_movement_begin_record_arguments_follow_the_journal_order() {
         let mut s = two_bodies();
         s.activate_transcripting(true);
         assert!(s.min_movement_solve_with(&[0], &[1], true, &[0], 0.0002, false));

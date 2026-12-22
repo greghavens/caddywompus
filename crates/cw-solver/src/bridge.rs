@@ -26,8 +26,8 @@ use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, Vc
 ///   after every exit, success or failure (UNCERTAIN U-SOL-1/U-SOL-5 for the rollback and
 ///   graph effects).
 /// - `solveWithMultiCons`: `(1,0,0)` on entry, `(1,1,0)` when the solve proper starts,
-///   `(1,0,1)` written on distinct paths — not only under the
-///   internal offset gate (write-site count, branch placement and gate naming: registry §11;
+///   `(1,0,1)` written on distinct paths (write-site count, gate
+///   relationship and placement: registry §11;
 ///   UNCERTAIN U-SOL-5); no abort or graph-clear site — failures
 ///   reach the same `(0,0,0)` epilogue.
 ///
@@ -246,11 +246,10 @@ impl SketchConstraintSolver {
     /// The constraint overload of the solve path: its own verified sequence is
     /// `(1,0,0)` entry → `(1,1,0)` entered → solve → `(0,0,0)` epilogue (entered-transition
     /// write placement: registry §11).
-    /// Unlike the single-constraint path there is no abort or graph-clear site:
-    /// the reference's abort sites (phase re-set `(1,0,0)`, abort with false,
-    /// sketch-graph clear) sit outside this entry (count and placement:
-    /// registry §11), and every exit
-    /// of this entry — success or failure — ends at the `(0,0,0)` epilogue with
+    /// Unlike the single-constraint path there is no abort or graph-clear site
+    /// (the reference's abort sites — phase re-set `(1,0,0)`, abort with false,
+    /// sketch-graph clear — and their count and placement: registry §11), and
+    /// every exit of this entry — success or failure — ends at the `(0,0,0)` epilogue with
     /// the outcome returned. The entry takes the constraint set it operates on
     /// (verified signature: a vector of constraint pointers plus a status object);
     /// the crate models the set as handles and fails closed on an unknown id —
@@ -479,8 +478,8 @@ impl VCSInterface {
     }
 
     /// The min-movement solve slot: option 0, redundancy check on, disturbance
-    /// tolerance 0.0002 and restore on, plus one further slot-call argument the journal
-    /// record omits (value and position: registry §11). The slot's own return is true without
+    /// tolerance 0.0002 and restore on, plus the slot call's argument shape (value and
+    /// position: registry §11). The slot's own return is true without
     /// checking solve status; the wrapper returns false only when the system is null.
     pub fn min_movement_solve(&mut self) -> bool {
         // The assembly-side wrapper's verified arguments (F9).
@@ -652,8 +651,8 @@ mod tests {
     #[test]
     fn constraint_overload_has_its_own_entered_transition() {
         // F5: the multi-constraint path has its own verified sequence — entry, entered,
-        // epilogue — with no abort boundary: the reference's abort sites sit outside
-        // this entry (placement: registry §11), and every exit of this
+        // epilogue — with no abort boundary: the reference's abort-site placement sits
+        // in registry §11, and every exit of this
         // entry ends at the epilogue.
         let mut s = solver_with_distance(10.0);
         assert!(s.solve_with_multi_cons(&[]));

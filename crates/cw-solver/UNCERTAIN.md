@@ -15,8 +15,8 @@ table stops at U-SOL-4. U-TOL and U-CRT are crate-local registries.
 
 ## U-SOL-1 — Solve order, local aborts, rollback
 
-**Resolved (2026-12-21) — abort boundary:** the failure branches of the
-one-constraint `solve` overload pass the same abort sequence:
+**Resolved (2026-12-21) — abort boundary:** a failed
+one-constraint `solve` passes the abort sequence:
 status re-set `(1,0,0)`, transaction
 aborted with false, sketch graph
 cleared (native call names, abort-site count and source lines: registry §11), and the epilogue ends `(0,0,0)`.
@@ -93,9 +93,9 @@ function names, the read mechanism and the field offset: registry §11) and on t
 journaling convention; the wire format / binary serialization of the typed
 records remains unverified (P-F8).
 **Checked 2026-12-21 — status enum (revised on review):** the status
-formatter is a dispatch over the status enum, with a fixed
+formatter maps the status enum to strings, with a fixed
 fallback string for unrecognized values (the dispatch mechanism, the exact
-case count, native case labels, numeric ranges, the unenumerated case and
+case count, native case labels, numeric ranges, the fallback case and
 the fallback string: registry §11). The
 same type is the return type of the
 constraint-handle status getter AND the argument
@@ -136,8 +136,8 @@ classes.
 review):** both replays are verified —
 the min-movement replay reads the constraint handles,
 excluded bodies, the additional-option slot, the redundancy-check flag, the
-disturbance tolerance and the restore flag (default on), and invokes the
-min-movement slot (slot dispatch, extra argument and ABI position: registry §11); the equal-cons replay reads the two
+disturbance tolerance and the restore flag (default on), and invokes
+its slot (slot dispatch, argument shape and ABI position: registry §11); the equal-cons replay reads the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
 flag, the disturbance tolerance and the restore field, and its slot receives the RECORDED restore value (native replay names and slot offsets:
 registry §11). Both replays initialise restore from
@@ -158,7 +158,7 @@ constraint handles, redundancy-check flag, disturbance tolerance, restore
 flag) and the begin journal record writes them in that order. The third field is the
 replay's "additional option" slot — the option argument of the min-movement
 slot call; the crate models it as disturbed constraint handles. The verified
-assembly-side path passes the option as 0, and the record omits one further argument of the slot call (its value and position in the call:
+assembly-side path passes the option as 0, and the slot call's argument shape (its value and position in the call:
 registry §11); what the option
 slot selects is internal to VCS. The disturbance band snaps back bodies that
 moved less than the tolerance only while the result still satisfies the active
@@ -179,7 +179,7 @@ equal-cons slot does with the recorded flag is unverified.
 
 **Resolved (2026-12-21), refined on review:** `(1,0,1)` is written on
 DISTINCT paths — the exclusive-gate reading was too strong.
-`solveWithMultiCons` writes `(1,0,1)` directly at multiple sites
+`solveWithMultiCons` writes `(1,0,1)` directly
 (write-site count and source lines, the full branch predicates, the gate check
 and write placement: registry §11). `solveWithOffsets` enters offset
 processing through either entry family and reaches the triple (the entry
@@ -204,19 +204,17 @@ crate convention; further binary version-string evidence: registry §11.
 
 ## U-TOL-1 — Tolerance defaults
 
-**Resolved (2026-12-21):** the literal initials of the library's tolerances are read
-off its tolerance template (template storage, field identity and slot
-offsets: registry §11): the linear tolerance starts at `1e-5`, the angular
-tolerance at `1e-4`. The `linTol` / `angTol` getters return the current
+**Resolved (2026-12-21):** the linear tolerance starts at `1e-5`, the angular
+tolerance at `1e-4` (storage template, field identity and slot
+offsets: registry §11). The `linTol` / `angTol` getters return the current
 tolerance values and `setTol` updates them (shared-field identity, getter read
 order and `setTol` write
 order: registry §11) — confirmed by the
 set-tolerance replay's transcript field order (native read order: registry
-§11). The `VCSMathTol` constructor reads the tolerances
-(constructor read timing: registry §11). The template's internal
-writer path is verified (mechanism and provenance: registry §11).
+§11). The constructor's tolerance read and the internal writer path:
+registry §11 (read timing, mechanism and provenance).
 **Modelled:** `lin = 1e-5`, `ang = 1e-4` (corrected from the earlier kernel-typical
-1e-7 pair, which the template evidence contradicts).
+1e-7 pair, which the verified defaults contradict).
 **Pins:** `pin_default_tolerances` (active).
 
 ## U-CRT-1 — Unmodelled creator inventory

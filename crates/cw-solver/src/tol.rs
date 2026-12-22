@@ -2,8 +2,8 @@
 //!
 //! Exports verified: `setTol`, `linTol`, `angTol`, `isEqual`, `isMultipleOf`, `angle0`,
 //! `angle90`, `angle0Or180`. The tolerance values themselves are settable; the defaults are
-//! verified (U-TOL-1, resolved): the library's tolerance template initialises the linear
-//! tolerance to `1e-5` and the angular tolerance to `1e-4` (storage and provenance:
+//! verified (U-TOL-1, resolved): the linear
+//! tolerance starts at `1e-5` and the angular tolerance at `1e-4` (storage and provenance:
 //! registry §11; see `UNCERTAIN.md`).
 
 /// Linear tolerance (distance comparisons).
@@ -15,11 +15,8 @@ pub struct VcsMathTol {
 
 impl Default for VcsMathTol {
     fn default() -> Self {
-        // U-TOL-1 (resolved): the library's tolerance template initialises the linear
-        // tolerance (read by `linTol`) to 1e-5 and the angular tolerance (read by
-        // `angTol`) to 1e-4; the template's internal writer path is verified
-        // (template/getter addresses, slot offsets and write-path mechanism: private
-        // registry §11).
+        // U-TOL-1 (resolved): the linear tolerance starts at 1e-5 and the angular
+        // tolerance at 1e-4 (default storage and provenance: private registry §11).
         Self {
             lin: 1e-5,
             ang: 1e-4,
@@ -60,8 +57,7 @@ impl VcsMathTol {
     ///
     /// Verified boundary (`VCSMathTol::isMultipleOf`): the predicate is true exactly when the
     /// distance to the nearest multiple of `step` is strictly inside `tol` — exactly `tol`
-    /// away is not a multiple. The native computation structure (modulo reduction and
-    /// two-end tests): private registry §11. The verified kernel selects the angular
+    /// away is not a multiple. The native computation structure: private registry §11. The verified kernel selects the angular
     /// tolerance for a flagged call; this entry uses the linear one.
     #[must_use]
     pub fn is_multiple_of(&self, value: f64, step: f64) -> bool {
@@ -83,8 +79,7 @@ impl VcsMathTol {
     ///
     /// Verified boundary (`VCSMathTol::angle90`): the predicate is true when the distance
     /// to the nearest multiple of π/2 is strictly inside `ang` (0 and π ARE multiples of
-    /// π/2). The native computation structure (modulo reduction and two-end tests):
-    /// private registry §11.
+    /// π/2). The native computation structure: private registry §11.
     #[must_use]
     pub fn angle90(&self, angle: f64) -> bool {
         self.angle_near_multiple(angle, std::f64::consts::FRAC_PI_2)
@@ -98,7 +93,7 @@ impl VcsMathTol {
 
     /// Verified shape shared by `angle0`/`angle0Or180`/`angle90`: true when the
     /// distance to the nearer end of the period is strictly inside `ang`. The native
-    /// computation structure (`fmod` reduction and two-end tests): private registry §11.
+    /// computation structure: private registry §11.
     fn angle_near_multiple(&self, angle: f64, period: f64) -> bool {
         let f = angle % period;
         f.abs() < self.ang || (f.abs() - period).abs() < self.ang
