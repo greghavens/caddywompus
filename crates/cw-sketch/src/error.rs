@@ -243,6 +243,11 @@ impl SketchError {
                 // ("invalid argument basePoint").
                 "curves" => "invalid argument curves",
                 "basePoint" => "invalid argument basePoint",
+                // The §9.2 text input's height rejection (createInput/createInput2:
+                // height ≤ 0 fails code 3). The code-3 rejection is recorded; the
+                // verbatim string is not (UNCERTAIN item 51 — it follows the dominant
+                // "invalid argument <name>" spelling).
+                "height" => "invalid argument height",
                 // The empty name is the center/start/sweep arc creator's null-argument
                 // string: the body gives no argument-specific text (X14:42456/:42462).
                 // The ellipse creator (X14:80935–81260) logs the same bare string for
@@ -311,6 +316,11 @@ impl SketchError {
                 // sketch" X13:67603) are unrepresentable through the crate's value-based
                 // curve inputs and are quoted in the `add_offset` doc comment instead.
                 "base_point_not_on_curve" => "basePoint not on a curve",
+                // The §9.2 setAsMultiLine point rejections (null/invalid corner or
+                // diagonal, off the X-Y plane, or axis-aligned with the other point:
+                // code 3). The code-3 rejection is recorded; the verbatim string is not
+                // (UNCERTAIN item 52 — it follows the crate's sentence-case pattern).
+                "invalid_text_box_point" => "Text box corner or diagonal point is invalid",
                 // The §6.3–6.4 helper failures. The strings follow the crate's
                 // sentence-case pattern; none is recorded from a decompiled body (the
                 // §6.4 rows carry no [X] checks — items 35–38).
@@ -380,6 +390,11 @@ impl SketchError {
                 "!orderedCurveList.empty()" => {
                     "InternalValidationError : !orderedCurveList.empty()"
                 }
+                // The §9.1 add's missing-definition check: a createInput2/createInput3
+                // input without a setAs* definition fails code 2 (§22.2 verified this
+                // for createInput3). The condition string is the crate's reading; the
+                // native's is not recorded (UNCERTAIN item 54).
+                "sketchTextDefinition" => "InternalValidationError : sketchTextDefinition",
                 // The line creators' conversion conditions (verified verbatim at
                 // X14:105164/:105196 for the midpoint creator, :105718/:105742 for the
                 // two-point creator).

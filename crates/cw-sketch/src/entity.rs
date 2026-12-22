@@ -837,6 +837,12 @@ mod tests {
     /// column of the upper 3×4 block must have its sum of squared cell differences ≤ `1e-12`
     /// squared, so a perturbation exactly at the tolerance still counts as the identity while
     /// a larger one does not. Multi-line text tests plane coplanarity instead.
+    ///
+    /// STEP 5 made text constructible through the public API (`Sketch::add_text`); the
+    /// constructible identity case is pinned in `text::add_text_legacy_is_2d_at_origin`.
+    /// The perturbed-matrix arms below stay struct-literal: the public creators compose only
+    /// exact translation/rotation/mirror matrices, so a perturbed placement matrix is a
+    /// kernel-arithmetic case the public API cannot express (item 2's note).
     #[test]
     fn legacy_text_is2d_matrix_tolerance() {
         let mut at_tolerance = Matrix4::IDENTITY;

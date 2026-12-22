@@ -19,6 +19,7 @@ pub mod patterns;
 pub mod sketch;
 #[cfg(test)]
 pub mod support;
+pub mod text;
 
 pub use collections::{
     GeometricConstraints, SketchArcs, SketchCircles, SketchConicCurves, SketchControlPointSplines,
@@ -37,3 +38,7 @@ pub use patterns::{
     ValueInput,
 };
 pub use sketch::{MirrorInput, MirrorLineArg, PointArg, Sketch, SketchPointHandle};
+pub use text::{
+    DEFAULT_FONT_NAME, DEFAULT_INPUT_HEIGHT_CM, HorizontalAlignments, SketchTextInput,
+    TextDefinition, VerticalAlignments,
+};

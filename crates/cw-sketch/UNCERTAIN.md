@@ -30,8 +30,11 @@ that state what to compare against Fusion.
    instead test plane coplanarity with the sketch X-Y plane. The crate now mirrors the
    comparison (`entity::IS_2D_MATRIX_TOLERANCE`, `matrix_is_identity`); the previous
    exact-equality reading is refuted and its ignored pin replaced by the active regression
-   `legacy_text_is2d_matrix_tolerance` in `entity.rs` (the public API cannot construct text
-   entities).
+   `legacy_text_is2d_matrix_tolerance` in `entity.rs`. STEP 5 added the public text
+   constructors (`SketchTextInput` + `Sketch::add_text`); the constructible identity case is
+   pinned by `text::add_text_legacy_is_2d_at_origin`, and the perturbed-matrix arms stay
+   struct-literal because the public creators compose only exact translation/rotation/mirror
+   matrices — a perturbed placement matrix is not API-constructible (item 2's note, updated).
 3. **U-39 — which point the midpoint constraint constrains. RESOLVED (verified).** The
    branch condition (X14:105403) keys on the midPoint input's SketchPoint backing: raw input
    → `SKs::AddMidPointRequest` makes a point at the line's middle and constrains it to the new
@@ -525,3 +528,37 @@ that state what to compare against Fusion.
     comments. The per-entry foreign/non-curve arms of the retired `addOffset` are
     unrepresentable through value-based inputs (the §12.1 precedent). Pinned by
     `retired_offset_null_empty_conflation` (ignored, `offsets.rs`).
+
+51. **The §9 text inputs' rejection message strings.** §9.2 records the code-3 rejections
+    (createInput/createInput2: null text or `height ≤ 0`; the angle setter outside
+    `[0, 2π]`) but not their verbatim messages; the crate uses the dominant
+    "invalid argument <name>" spelling (`"invalid argument height"`, `"invalid argument
+    angle"`). Pinned by `text_rejection_message_strings_unconfirmed` (ignored, `text.rs`).
+
+52. **`setAsMultiLine`'s point-rejection string and alignment tolerance.** §9.2 records
+    code 3 for a null/invalid corner or diagonal, an alignment outside its enum, or a
+    diagonal axis-aligned with the corner; the verbatim message and the alignment tolerance
+    are not recorded. The crate uses a sentence-case `InvalidGeometry` message and an
+    `f64::EPSILON` axis-alignment test. Pinned by
+    `multi_line_point_rejection_message_unconfirmed` (ignored, `text.rs`).
+
+53. **The legacy text placement matrix's composition.** §9.1/§9.2 record the retired
+    position (X-Y, z forced 0), the angle (0 ≤ angle ≤ 2π) and the two flips; the matrix
+    composition order (translate ∘ rotate ∘ mirror) and the flips' effect are the crate's
+    reading. Only the identity case (defaults at the origin) is pinned by the active
+    `text::add_text_legacy_is_2d_at_origin`. Pinned by
+    `legacy_matrix_composition_unconfirmed` (ignored, `text.rs`).
+
+54. **The `createInput2` without-definition behaviour.** §22.2 verified code 2 for a
+    `createInput3` input without a `setAs*` definition; §9.1 also requires a definition for
+    `createInput2`, and the crate models both identically (code 2,
+    `InternalValidation("sketchTextDefinition")`), but the `createInput2` arm and the
+    native's condition string are not recorded. Pinned by
+    `create_input2_without_definition_code_2_unconfirmed` (ignored, `text.rs`).
+
+55. **Path text's `is2D` and path association.** §9.3 records `is2D` only for the legacy
+    identity test and the plane-coplanarity test; the crate's `PathText` entity has no path
+    field and an unset plane, so its `is2D` reads false, and the native's path-text
+    `is2D` behaviour is not recorded. The path itself is kept on the `TextDefinition`
+    (the entity has no path field — absence registered with the §6.4 BRep precedent).
+    Pinned by `path_text_is2d_unrecorded` (ignored, `text.rs`).
