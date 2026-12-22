@@ -1605,9 +1605,10 @@ impl Sketch {
             }
             let held: &[EntityId] = match c.kind {
                 CurveKind::Line | CurveKind::FixedSpline => &[],
-                CurveKind::Arc | CurveKind::Circle | CurveKind::Ellipse | CurveKind::EllipticalArc => {
-                    &c.point_refs[..c.point_refs.len().min(1)]
-                }
+                CurveKind::Arc
+                | CurveKind::Circle
+                | CurveKind::Ellipse
+                | CurveKind::EllipticalArc => &c.point_refs[..c.point_refs.len().min(1)],
                 CurveKind::Conic | CurveKind::FittedSpline | CurveKind::ControlPointSpline => {
                     &c.point_refs
                 }
@@ -1722,8 +1723,7 @@ fn mirror_entity(
                     let reflected: Vec<Point3> =
                         control_points.iter().map(|p| reflect(*p)).collect();
                     CurveGeometry::Conic {
-                        nurbs: conic_nurbs(reflected[0], reflected[1], reflected[2], *rho)
-                            .map_err(|_| degenerate.clone())?,
+                        nurbs: conic_nurbs(reflected[0], reflected[1], reflected[2], *rho),
                         rho: *rho,
                         control_points: reflected,
                     }
@@ -1954,30 +1954,90 @@ fn reflection_matrix(axis_point: Point3, n: Vector3) -> Matrix4 {
 /// start, apex and end points, weights are `1, ρ/(1−ρ), 1`, degree 2, and the clamped knot
 /// vector repeats each end three times over `[0, L]`. `L` is the length of the polyline
 /// through the shoulder point `M = (1−ρ)·m + ρ·apex`, `m` the midpoint of start and end:
-/// `L = |start − M| + |M − end|`.
+/// `L = |start − M| + |M − end|`. A ρ within 1e-10 of ½ is taken as exactly ½.
 ///
-/// Fails when the parts cannot make a usable curve: a ρ inside (0, 1) can still give a
-/// middle weight that is not a normal positive number (ρ = 1e-310 makes it about 1e-310),
-/// and a transformed defining point can overflow to infinity. The NURBS constructor checks
-/// neither, so they are refused here. Callers build the curve before they change the
-/// sketch, so the failure leaves it untouched.
+/// A span whose ends move at very different speeds is then split: while the slower end's
+/// speed is under a tenth of the faster's (or the weights at its ends differ more than
+/// tenfold), a knot goes in at `(s_a·u_a + s_b·u_b)/(s_a + s_b)`, `s` the square root of an
+/// end's speed times its weight, and the first half is checked again. The shape is
+/// unchanged.
+///
+/// `None` — the curve is not built — when ρ lies outside [1e-11, 1 − 1e-11], when the three
+/// points are collinear (`|(apex − start) × (end − start)| < 1e-10`), or when the parts
+/// are not finite.
 pub(crate) fn conic_nurbs(
     start: Point3,
     apex: Point3,
     end: Point3,
     rho: f64,
-) -> Result<NurbsCurve3, cw_geom::NurbsError> {
+) -> Option<NurbsCurve3> {
+    if !(1e-11..=1.0 - 1e-11).contains(&rho) {
+        return None;
+    }
+    if (apex - start).cross(end - start).length() < 1e-10 {
+        return None;
+    }
+    let rho = if (rho - 0.5).abs() <= 1e-10 { 0.5 } else { rho };
     let w_mid = rho / (1.0 - rho);
     let mid = start + (end - start) * 0.5;
     let shoulder = mid + (apex - mid) * rho;
     let length = start.distance_to(shoulder) + shoulder.distance_to(end);
-    NurbsCurve3::create_rational(
+    let mut curve = NurbsCurve3::create_rational(
         &[start, apex, end],
         2,
         &[0.0, 0.0, 0.0, length, length, length],
         &[1.0, w_mid, 1.0],
         false,
     )
+    .ok()?;
+    split_uneven_spans(&mut curve)?;
+    Some(curve)
+}
+
+/// The knot insertions of [`conic_nurbs`].
+fn split_uneven_spans(curve: &mut NurbsCurve3) -> Option<()> {
+    const MAX_INSERTIONS: usize = 64;
+    let speed = |c: &NurbsCurve3, u: f64| {
+        let d = c.eval_mapped(u, 1)[1];
+        Vector3::new(d[0], d[1], d[2]).length()
+    };
+    let weight = |c: &NurbsCurve3, u: f64| {
+        let (Some(w), p) = (c.weights(), c.degree()) else {
+            return 1.0;
+        };
+        let knots = c.knots();
+        let n = c.control_point_count();
+        let span = cw_nurbs::basis::find_span(p, knots, n, u);
+        let mut basis = vec![0.0; p + 1];
+        cw_nurbs::basis::basis_functions(p, knots, span, u, &mut basis);
+        basis
+            .iter()
+            .enumerate()
+            .map(|(j, b)| b * w[span - p + j])
+            .sum::<f64>()
+    };
+    let mut inserted = 0;
+    let mut i = 0;
+    loop {
+        let mut knots: Vec<f64> = curve.knots().to_vec();
+        knots.dedup();
+        if i + 1 >= knots.len() {
+            return Some(());
+        }
+        let (u0, u1) = (knots[i], knots[i + 1]);
+        let (va, vb) = (speed(curve, u0), speed(curve, u1));
+        let (wa, wb) = (weight(curve, u0), weight(curve, u1));
+        let uneven = va.min(vb) < 0.1 * va.max(vb) || wa.max(wb) > 10.0 * wa.min(wb);
+        if uneven && inserted < MAX_INSERTIONS {
+            let (sa, sb) = (va.sqrt() * wa, vb.sqrt() * wb);
+            if sa + sb > 0.0 {
+                curve.insert_knot((sa * u0 + sb * u1) / (sa + sb), 1).ok()?;
+                inserted += 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
 }
 
 /// True when every coordinate of `p` is finite.
@@ -2320,8 +2380,7 @@ pub(crate) fn transform_curve(
                 .iter()
                 .map(|p| m.transform_point(*p))
                 .collect();
-            let nurbs = conic_nurbs(moved[0], moved[1], moved[2], *rho)
-                .map_err(|_| SketchError::EditInput("degenerate_transform"))?;
+            let nurbs = conic_nurbs(moved[0], moved[1], moved[2], *rho);
             Ok(CurveGeometry::Conic {
                 nurbs,
                 rho: *rho,
@@ -2569,7 +2628,8 @@ mod tests {
         s.set_is_fixed(spline, true).expect("fix");
         let refs = point_refs_of(&s, spline);
         assert!(refs.iter().all(|p| fixed(&s, *p)));
-        s.set_is_fixed(refs[1], false).expect("unfix a control point");
+        s.set_is_fixed(refs[1], false)
+            .expect("unfix a control point");
         assert!(fixed(&s, refs[1]));
         s.set_is_fixed(spline, false).expect("unfix");
         assert!(refs.iter().all(|p| !fixed(&s, *p)));
@@ -4365,11 +4425,17 @@ mod tests {
         assert_eq!(head_conditions.len(), 1);
         assert_eq!(head_conditions[0].index, 1);
         let h = head_conditions[0].tangent * 0.124_171;
-        assert!((h - Vector3::new(0.099_371, 0.051_132, 0.0)).length() < 1e-5, "{h:?}");
+        assert!(
+            (h - Vector3::new(0.099_371, 0.051_132, 0.0)).length() < 1e-5,
+            "{h:?}"
+        );
         assert_eq!(tail_conditions.len(), 1);
         assert_eq!(tail_conditions[0].index, 0);
         let h = tail_conditions[0].tangent * 0.316_228;
-        assert!((h - Vector3::new(0.302_209, 0.155_504, 0.0)).length() < 1e-5, "{h:?}");
+        assert!(
+            (h - Vector3::new(0.302_209, 0.155_504, 0.0)).length() < 1e-5,
+            "{h:?}"
+        );
     }
 
     use cw_geom::{Ellipse3D, EllipticalArc3D};
@@ -4408,7 +4474,7 @@ mod tests {
         s.push_curve(
             CurveKind::Conic,
             CurveGeometry::Conic {
-                nurbs: conic_nurbs(pts[0], pts[1], pts[2], 0.5).expect("valid conic"),
+                nurbs: Some(conic_nurbs(pts[0], pts[1], pts[2], 0.5).expect("valid conic")),
                 rho: 0.5,
                 control_points: pts.to_vec(),
             },
@@ -4494,10 +4560,10 @@ mod tests {
         let CurveGeometry::Conic {
             control_points,
             rho,
-            nurbs,
+            nurbs: Some(nurbs),
         } = curve_geometry(&s, conic)
         else {
-            panic!("conic");
+            panic!("built conic");
         };
         assert_eq!(rho, 0.5);
         assert_eq!(control_points[0], Point3::new(0.0, 0.0, 0.0));
@@ -4668,10 +4734,11 @@ mod tests {
         let mut s = sketch();
         let conic = push_conic(&mut s);
         let CurveGeometry::Conic {
-            nurbs: original, ..
+            nurbs: Some(original),
+            ..
         } = curve_geometry(&s, conic)
         else {
-            panic!("conic")
+            panic!("built conic")
         };
         s.add_line_by_two_points(Some(raw(3.0, -4.0)), Some(raw(3.0, 4.0)))
             .unwrap();
@@ -4680,12 +4747,12 @@ mod tests {
         assert!(s.entity_by_id(conic).is_none());
         assert_eq!(curve_of(&s, out[0]).kind(), CurveKind::Conic);
         let CurveGeometry::Conic {
-            nurbs,
+            nurbs: Some(nurbs),
             rho,
             control_points,
         } = curve_geometry(&s, out[0])
         else {
-            panic!("conic")
+            panic!("built conic")
         };
         assert!(rho > 0.0 && rho < 1.0);
         assert_eq!(control_points[0], Point3::new(1.0, 1.0, 0.0));
@@ -4892,7 +4959,7 @@ mod tests {
         assert_eq!(out.len(), 4);
         match &curve_of(&s, out[0]).curve {
             CurveGeometry::Conic {
-                nurbs,
+                nurbs: Some(nurbs),
                 rho,
                 control_points,
             } => {
@@ -5897,19 +5964,103 @@ mod tests {
     /// A conic whose rho is inside (0, 1) but whose NURBS weight the kernel refuses is
     /// reported, not a panic; so is a transform that sends a conic out of range.
     #[test]
-    fn conic_construction_failures_are_errors() {
+    fn conic_with_an_extreme_rho_or_collinear_points_is_created_unbuilt() {
         let mut s = sketch();
-        let before = s.entity_count();
-        let err = s
+        let unbuilt = |s: &Sketch, id| {
+            matches!(
+                curve_geometry(s, id),
+                CurveGeometry::Conic { nurbs: None, .. }
+            )
+        };
+        for rho in [1e-310, 1e-12, 1.0 - 1e-12] {
+            let id = s
+                .add_conic(
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(4.0, 0.0, 0.0),
+                    Point3::new(2.0, 2.0, 0.0),
+                    rho,
+                )
+                .expect("created");
+            assert!(unbuilt(&s, id), "rho {rho}");
+        }
+        let id = s
+            .add_conic(
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(4.0, 0.0, 0.0),
+                Point3::new(2.0, 0.0, 0.0),
+                0.5,
+            )
+            .expect("created");
+        assert!(unbuilt(&s, id));
+        // Just inside the kernel's range the curve is built.
+        let id = s
             .add_conic(
                 Point3::new(0.0, 0.0, 0.0),
                 Point3::new(4.0, 0.0, 0.0),
                 Point3::new(2.0, 2.0, 0.0),
-                1e-310,
+                1e-10,
             )
-            .expect_err("tiny rho");
-        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
-        assert_eq!(s.entity_count(), before);
+            .expect("created");
+        assert!(!unbuilt(&s, id));
+    }
+
+    #[test]
+    fn a_conic_span_moving_at_uneven_speeds_gets_a_knot() {
+        // Start (0,0), apex (0.1,0.3), end (4,0), ρ = 0.5: the apex is under a tenth as far
+        // from the start as from the end, so one knot goes in, nearer the faster end.
+        let (a, t, b) = (
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.1, 0.3, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+        );
+        let n = conic_nurbs(a, t, b, 0.5).expect("conic");
+        let l = 4.014_471_269_328_208;
+        let knots = n.knots();
+        assert_eq!(knots.len(), 7);
+        for (k, want) in knots
+            .iter()
+            .zip([0.0, 0.0, 0.0, 3.125_724_812_146_979_4, l, l, l])
+        {
+            assert!((k - want).abs() < 1e-12, "{knots:?}");
+        }
+        let want = [
+            a,
+            Point3::new(0.077_861_431_865_971_39, 0.233_584_295_597_914_16, 0.0),
+            Point3::new(3.136_595_842_772_884, 0.066_415_704_402_085_84, 0.0),
+            b,
+        ];
+        for (p, w) in n.control_points().iter().zip(want) {
+            assert!(p.distance_to(w) < 1e-12, "{p:?} vs {w:?}");
+        }
+        assert!(
+            n.weights()
+                .is_none_or(|w| w.iter().all(|x| (x - 1.0).abs() < 1e-12))
+        );
+        // The shape is the unsplit conic's (a parabola here).
+        let plain = NurbsCurve3::create_rational(
+            &[a, t, b],
+            2,
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            &[1.0, 1.0, 1.0],
+            false,
+        )
+        .expect("plain");
+        for i in 0..=16 {
+            let u = l * f64::from(i) / 16.0;
+            let d = n.eval_mapped(u, 0)[0];
+            let p = Point3::new(d[0], d[1], d[2]);
+            let q = plain.eval_mapped(plain.closest_parameter(p), 0)[0];
+            assert!(p.distance_to(Point3::new(q[0], q[1], q[2])) < 1e-9);
+        }
+        // An even conic gets none, and a ρ within 1e-10 of ½ is ½.
+        let even = conic_nurbs(a, Point3::new(2.0, 2.0, 0.0), b, 0.5 + 5e-11).expect("conic");
+        assert_eq!(even.knots().len(), 6);
+        assert_eq!(even.weights(), Some([1.0, 1.0, 1.0].as_slice()));
+    }
+
+    #[test]
+    fn scaling_a_conic_past_the_float_range_fails() {
+        let mut s = sketch();
         let conic = s
             .add_conic(
                 Point3::new(0.0, 0.0, 0.0),
