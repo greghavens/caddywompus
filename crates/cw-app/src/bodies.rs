@@ -198,7 +198,7 @@ fn triangulate(loops: &[Vec<[f64; 2]>]) -> Option<Vec<[usize; 3]>> {
         }
     }
     let idx = earcutr::earcut(&coords, &holes, 2).ok()?;
-    Some(idx.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
+    Some(idx.as_chunks::<3>().0.to_vec())
 }
 
 /// Whether a polyline closes on itself.
