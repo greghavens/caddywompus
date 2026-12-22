@@ -86,6 +86,9 @@ pub mod sweep;
 pub mod thicken;
 pub mod thread;
 pub mod thread_add;
+pub mod trim;
+pub mod unstitch;
+pub mod untrim;
 
 pub use assembly::{OccurrenceId, ProxyHandle, ProxyResult};
 pub use base_feature::{BaseFeature, BaseFeatureFeatures, BaseFeatureState, add_base_feature};
@@ -225,4 +228,14 @@ pub use sweep::{
 };
 pub use thicken::{
     ThickenFeature, ThickenFeatureInput, ThickenFeatures, ThickenState, ThickenTypes, add_thicken,
+};
+pub use trim::{
+    TrimBRepCells, TrimFeature, TrimFeatureInput, TrimFeatures, TrimRequest, TrimState, TrimTool,
+    add_trim,
+};
+pub use unstitch::{
+    UnstitchEntity, UnstitchFeature, UnstitchFeatures, UnstitchState, add_unstitch,
+};
+pub use untrim::{
+    UntrimFeature, UntrimFeatureInput, UntrimFeatures, UntrimLoopTypes, UntrimState, add_untrim,
 };

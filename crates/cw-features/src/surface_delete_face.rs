@@ -414,9 +414,10 @@ mod tests {
     #[test]
     fn class_index_and_identity() {
         // SurfaceDeleteFace takes index 34 (the hole the Thicken arm skipped
-        // over); COUNT stays 36. class_type is the settled §1.10 string.
+        // over); COUNT is now 39 (the Trim/Unstitch/Untrim additions).
+        // class_type is the settled §1.10 string.
         assert_eq!(FeatureClass::SurfaceDeleteFace.index(), 34);
-        assert_eq!(FeatureClass::COUNT, 36);
+        assert_eq!(FeatureClass::COUNT, 39);
         assert_eq!(
             FeatureClass::SurfaceDeleteFace.class_type(),
             "adsk::fusion::SurfaceDeleteFaceFeature"

@@ -5135,3 +5135,243 @@ fn custom_parameter_model_parameter_inheritance_deferred() {
             .is_visible()
     );
 }
+
+/// CF-184: the provisional default-name key (`FeatureTrim` / "Trim", Revolve
+/// precedent) — the instantiated name is "Trim1" and `itemByName` finds it.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn trim_default_name_key_provisional() {
+    let mut comp = Component::new();
+    let mut input = cw_features::trim::TrimFeatures::create_input(
+        cw_features::trim::TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)),
+    );
+    input.b_rep_cells().set_selected(0, true).unwrap();
+    let id = cw_features::trim::TrimFeatures::add(&mut comp, &mut input).unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "Trim1");
+    assert!(
+        cw_features::trim::TrimFeatures::new(&comp)
+            .item_by_name("Trim1")
+            .is_some()
+    );
+    assert!(
+        cw_features::trim::TrimFeatures::new(&comp)
+            .item_by_name("Trim2")
+            .is_none()
+    );
+}
+
+/// CF-185: the candidate-cell placeholder — `createInput` computes one cell
+/// bounded by the tool, unselected; a tool change re-runs the computation and
+/// resets the selection.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn trim_candidate_cell_placeholder() {
+    let tool = cw_features::trim::TrimTool::BRepFace(cw_topology::FaceId::new(7));
+    let mut input = cw_features::trim::TrimFeatures::create_input(tool);
+    assert_eq!(input.request(), cw_features::trim::TrimRequest::Open);
+    let mut cells = input.b_rep_cells();
+    assert_eq!(cells.count(), 1);
+    let cell = cells.item(0).unwrap();
+    assert_eq!(cell.source_tools(), &[tool][..]);
+    assert!(!cell.is_selected());
+    // A tool change re-runs the computation: fresh unselected cells.
+    cells.set_selected(0, true).unwrap();
+    let new_tool = cw_features::trim::TrimTool::ConstructionPlane(cw_features::PlaneId::new(2));
+    input.set_trim_tool(Some(new_tool)).unwrap();
+    let mut cells = input.b_rep_cells();
+    assert_eq!(cells.count(), 1);
+    assert!(!cells.item(0).unwrap().is_selected());
+}
+
+/// CF-186: `applyCellChanges` with nothing pending commits and returns true
+/// (not a throw — the boundary-fill CF-61 analog has no trim counterpart).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn trim_apply_cell_changes_nothing_pending() {
+    let mut comp = Component::new();
+    let mut input = cw_features::trim::TrimFeatures::create_input(
+        cw_features::trim::TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)),
+    );
+    input.b_rep_cells().set_selected(0, true).unwrap();
+    let id = cw_features::trim::TrimFeatures::add(&mut comp, &mut input).unwrap();
+    // No selection edits since the commit: nothing pending.
+    assert!(!comp.trim_state(id).unwrap().selections_pending());
+    comp.roll_to(id).unwrap();
+    assert!(cw_features::trim::TrimFeature::apply_cell_changes(&mut comp, id).unwrap());
+    assert!(!comp.trim_state(id).unwrap().selections_pending());
+}
+
+/// CF-187: `cancel()` discards the open transaction — the return is true even
+/// without a live transaction, the cell readback reports zero cells afterwards,
+/// and a selection edit on the discarded preview fails with code 3.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn trim_cancel_transaction_aftermath() {
+    let mut input = cw_features::trim::TrimFeatures::create_input(
+        cw_features::trim::TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)),
+    );
+    assert!(input.cancel());
+    assert_eq!(input.request(), cw_features::trim::TrimRequest::None);
+    assert!(input.cells().is_none());
+    assert_eq!(input.b_rep_cells().count(), 0);
+    // A second cancel still returns true (§22.1: two successive cancels).
+    assert!(input.cancel());
+    // Editing the discarded preview fails with code 3 (no live preview).
+    let err = input.b_rep_cells().set_selected(0, true).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+/// CF-188: the chain expansion is plain adjacency — a kernel property; the
+/// model stores the faces as given and the flag reads back.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn unstitch_chain_expansion_plain_adjacency() {
+    let mut comp = Component::new();
+    let faces = vec![
+        cw_features::unstitch::UnstitchEntity::Face(cw_topology::FaceId::new(1)),
+        cw_features::unstitch::UnstitchEntity::Face(cw_topology::FaceId::new(2)),
+    ];
+    let id = cw_features::unstitch::add_unstitch(&mut comp, faces.clone(), true).unwrap();
+    let feature = cw_features::unstitch::UnstitchFeatures::new(&comp)
+        .item(0)
+        .unwrap();
+    assert_eq!(feature.id(), id);
+    // The faces stay as given — the expansion is the compute layer's.
+    assert_eq!(feature.input_faces(), Some(&faces[..]));
+    assert_eq!(feature.is_chain_selection(), Some(true));
+}
+
+/// CF-189: the provisional default-name key (`FeatureUntrim` / "Untrim",
+/// Revolve precedent) — the instantiated name is "Untrim1".
+#[test]
+#[ignore = "needs differential confirmation"]
+fn untrim_default_name_key_provisional() {
+    let mut comp = Component::new();
+    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
+        vec![cw_topology::FaceId::new(1)],
+        cw_features::untrim::UntrimLoopTypes::AllLoops,
+        None,
+    );
+    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "Untrim1");
+    assert!(
+        cw_features::untrim::UntrimFeatures::new(&comp)
+            .item_by_name("Untrim1")
+            .is_some()
+    );
+}
+
+/// CF-190: the feature-side `extensionDistance` ModelParameter is unmodelled
+/// (§24.6 silent); the state stores the value the input carried at creation,
+/// and the factory default is null.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn untrim_extension_distance_model_parameter_unmodelled() {
+    let mut comp = Component::new();
+    // The factory default is null.
+    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
+        vec![cw_topology::FaceId::new(1)],
+        cw_features::untrim::UntrimLoopTypes::AllLoops,
+        None,
+    );
+    assert_eq!(input.extension_distance(), None);
+    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
+    assert_eq!(comp.untrim_state(id).unwrap().extension_distance(), None);
+    // The value the input carries lands in the state for the compute layer;
+    // no ModelParameter is allocated for the family (no §24.6 role).
+    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
+        vec![cw_topology::FaceId::new(2)],
+        cw_features::untrim::UntrimLoopTypes::ExternalLoops,
+        Some(ValueInput::Real(0.25)),
+    );
+    let id2 = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
+    assert_eq!(
+        comp.untrim_state(id2).unwrap().extension_distance(),
+        Some(&ValueInput::Real(0.25))
+    );
+}
+
+/// CF-191: the `checkTargetBaseFeature` call of `180596770` is not modelled
+/// at `add` — an untrim with no target and no BaseFeature in the component
+/// is created without a check.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn untrim_target_base_feature_vtable_gap() {
+    let mut comp = Component::new();
+    // No BaseFeature exists and no target is set: add still succeeds.
+    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
+        vec![cw_topology::FaceId::new(1)],
+        cw_features::untrim::UntrimLoopTypes::AllLoops,
+        None,
+    );
+    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
+    assert_eq!(comp.feature(id).unwrap().class(), FeatureClass::Untrim);
+}
+
+/// CF-192: the surface constraints (surface bodies, free-boundary loops,
+/// extension-application rules) are kernel properties — the model accepts
+/// the inputs as given, including an empty face list.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn untrim_surface_constraints_kernel() {
+    let mut comp = Component::new();
+    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
+        vec![],
+        cw_features::untrim::UntrimLoopTypes::AllLoops,
+        None,
+    );
+    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
+    assert_eq!(
+        cw_features::untrim::UntrimFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .faces_to_untrim(),
+        Some(&[][..])
+    );
+    assert!(comp.untrim_state(id).is_some());
+}
+
+/// CF-193: the faces-to-loop-edges reduction (§21.2, "reduced ... at
+/// creation") is left to the compute layer — the state keeps the faces as
+/// given and `loopsToUntrim` stays null for a face-based definition.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn untrim_faces_to_loops_reduction_at_creation() {
+    let mut comp = Component::new();
+    let faces = vec![cw_topology::FaceId::new(1), cw_topology::FaceId::new(2)];
+    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
+        faces.clone(),
+        cw_features::untrim::UntrimLoopTypes::ExternalLoops,
+        None,
+    );
+    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
+    let state = comp.untrim_state(id).unwrap();
+    assert_eq!(state.faces(), Some(&faces[..]));
+    assert_eq!(state.loops(), None);
+    assert_eq!(
+        state.untrim_loop_type(),
+        cw_features::untrim::UntrimLoopTypes::ExternalLoops
+    );
+}
+
+/// CF-194: the provisional default-name key (`FeatureUnstitch` / "Unstitch",
+/// Revolve precedent) — the instantiated name is "Unstitch1".
+#[test]
+#[ignore = "needs differential confirmation"]
+fn unstitch_default_name_key_provisional() {
+    let mut comp = Component::new();
+    let id = cw_features::unstitch::add_unstitch(
+        &mut comp,
+        vec![cw_features::unstitch::UnstitchEntity::Face(
+            cw_topology::FaceId::new(1),
+        )],
+        false,
+    )
+    .unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "Unstitch1");
+    assert!(
+        cw_features::unstitch::UnstitchFeatures::new(&comp)
+            .item_by_name("Unstitch1")
+            .is_some()
+    );
+}

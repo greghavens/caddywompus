@@ -69,11 +69,13 @@ pub enum BoundaryFillTool {
 ///
 /// For **boundary fill**, a cell marked selected is **retained** and
 /// participates in the result; for **trim** (which reuses the same class,
-/// M-Z §17.1), a selected cell is **removed**.
+/// M-Z §17.1), a selected cell is **removed**. The type parameter is the
+/// tool type that bounds the cell: the boundary-fill tools by default, the
+/// trim tools (`crate::trim::TrimTool`) for the trim family.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BRepCell {
+pub struct BRepCell<T = BoundaryFillTool> {
     /// `sourceTools` (§15.3): the tools that bound the cell.
-    source_tools: Vec<BoundaryFillTool>,
+    source_tools: Vec<T>,
     /// `isSelected` (get/set).
     selected: bool,
     /// `cellBody` (§15.3): a transient body for the cell. Pending the compute
@@ -81,8 +83,8 @@ pub struct BRepCell {
     cell_body: Option<BodyId>,
 }
 
-impl BRepCell {
-    pub(crate) fn new(source_tools: Vec<BoundaryFillTool>) -> Self {
+impl<T> BRepCell<T> {
+    pub(crate) fn new(source_tools: Vec<T>) -> Self {
         Self {
             source_tools,
             selected: false,
@@ -103,7 +105,7 @@ impl BRepCell {
 
     /// `sourceTools` (get, §15.3): the tools that bound the cell.
     #[must_use]
-    pub fn source_tools(&self) -> &[BoundaryFillTool] {
+    pub fn source_tools(&self) -> &[T] {
         &self.source_tools
     }
 

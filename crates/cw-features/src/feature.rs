@@ -78,6 +78,9 @@ pub enum FeatureClass {
     Stitch,
     SurfaceDeleteFace,
     Thicken,
+    Trim,
+    Unstitch,
+    Untrim,
 }
 
 impl FeatureClass {
@@ -124,11 +127,14 @@ impl FeatureClass {
             // over (the per-class counter array is contiguous again).
             Self::SurfaceDeleteFace => 34,
             Self::Thicken => 35,
+            Self::Trim => 36,
+            Self::Unstitch => 37,
+            Self::Untrim => 38,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 36;
+    pub const COUNT: usize = 39;
 
     /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -171,6 +177,9 @@ impl FeatureClass {
             Self::Stitch => "adsk::fusion::StitchFeature",
             Self::SurfaceDeleteFace => "adsk::fusion::SurfaceDeleteFaceFeature",
             Self::Thicken => "adsk::fusion::ThickenFeature",
+            Self::Trim => "adsk::fusion::TrimFeature",
+            Self::Unstitch => "adsk::fusion::UnstitchFeature",
+            Self::Untrim => "adsk::fusion::UntrimFeature",
         }
     }
 
@@ -268,6 +277,15 @@ impl FeatureClass {
             // `UNCERTAIN.md`); the key below follows the Revolve precedent
             // (provisional).
             Self::Thicken => "FeatureThicken",
+            // Trim's key is not in the §23.3 table either (capture item,
+            // `UNCERTAIN.md`); the key below follows the Revolve precedent
+            // (provisional).
+            Self::Trim => "FeatureTrim",
+            // Unstitch's and Untrim's keys are not in the §23.3 table either
+            // (capture item, `UNCERTAIN.md`); the keys below follow the Revolve
+            // precedent (provisional).
+            Self::Unstitch => "FeatureUnstitch",
+            Self::Untrim => "FeatureUntrim",
         }
     }
 
@@ -334,6 +352,13 @@ impl FeatureClass {
             // Provisional display string for Thicken (same reason as the key
             // above; `UNCERTAIN.md`).
             Self::Thicken => "Thicken",
+            // Provisional display string for Trim (same reason as the key
+            // above; `UNCERTAIN.md`).
+            Self::Trim => "Trim",
+            // Provisional display strings for Unstitch and Untrim (same reason
+            // as the keys above; `UNCERTAIN.md`).
+            Self::Unstitch => "Unstitch",
+            Self::Untrim => "Untrim",
         }
     }
 

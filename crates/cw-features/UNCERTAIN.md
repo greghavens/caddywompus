@@ -1806,3 +1806,105 @@ hiding from `ModelParameters` are not modelled.
 **Needs:** differential confirmation of the owned parameter's identity,
 naming and visibility hiding.
 **Pin:** `custom_parameter_model_parameter_inheritance_deferred`.
+
+### CF-184 — Trim default-name key is provisional
+§17.1 documents no default-name key for the trim family. The model follows
+the Revolve precedent: key `FeatureTrim`, display name "Trim". The
+instantiated timeline names carry the per-class running number ("Trim1",
+"Trim2", ...). Open question: the real key may differ (a surface-specific
+key, or no registered key at all).
+**Needs:** differential confirmation of the trim family's default-name key.
+**Pin:** `trim_default_name_key_provisional`.
+
+### CF-185 — Trim candidate-cell geometry is a placeholder
+§17.1/§21.2: the trim candidate cells are computed from the trim tool when
+the transaction opens (`createInput`); the cell computation routine
+`180581f10` and the compute layer's `SMI_TRIM_SHEET` request (§21.2) own
+the real geometry. At this layer the cells are a placeholder — the tool
+yields one cell bounded by that tool, unselected (§22.1: cells start
+unselected). The CF-59 boundary-fill shape applies.
+**Needs:** differential confirmation of the cell geometry generation.
+**Pin:** `trim_candidate_cell_placeholder`.
+
+### CF-186 — Trim applyCellChanges nothing-pending commits and returns true
+§21.1d lists `applyCellChanges` (`18057f970`) as gated; §24.7 is silent on
+the nothing-pending case. The boundary-fill analog is a settled throw
+(A-L CF-61), but no trim counterpart is documented; the model commits and
+returns true when nothing is pending.
+**Needs:** differential confirmation of the applyCellChanges
+nothing-pending behavior.
+**Pin:** `trim_apply_cell_changes_nothing_pending`.
+
+### CF-187 — Trim cancel/transaction aftermath
+§17.1: `cancel()` discards the open transaction and its provisional cells;
+the model's cancel returns true even without a live transaction (§22.1:
+two successive cancels return true) and the cell readback reports zero
+cells afterwards. Open questions: whether the input stays usable after a
+cancel (the transaction is aborted, not committed) and what the cell
+readback reports on a cancelled input.
+**Needs:** differential confirmation of the cancel aftermath.
+**Pin:** `trim_cancel_transaction_aftermath`.
+
+### CF-188 — Unstitch chain expansion is plain adjacency
+§17.2: with `isChainSelection` true, the selected faces expand to their
+chains. The expansion is a kernel property (plain edge adjacency); the
+model stores the faces as given and leaves the expansion to the compute
+layer.
+**Needs:** differential confirmation of the chain expansion rule.
+**Pin:** `unstitch_chain_expansion_plain_adjacency`.
+
+### CF-189 — Untrim default-name key is provisional
+§17.3 documents no default-name key for the untrim family. The model
+follows the Revolve precedent: key `FeatureUntrim`, display name "Untrim".
+The instantiated timeline names carry the per-class running number
+("Untrim1", ...). Open question: the real key may differ.
+**Needs:** differential confirmation of the untrim family's default-name
+key.
+**Pin:** `untrim_default_name_key_provisional`.
+
+### CF-190 — Untrim extensionDistance ModelParameter unmodelled
+§17.3: the feature-side `extensionDistance` (vtable slot 94) is a
+ModelParameter; §17.3 states it is null when only internal loops were
+removed — a compute outcome. §24.6 is silent (no untrim row), so no role
+is settled and the ModelParameter is not modelled; the state stores the
+value the input carried at creation for the compute layer. Open questions:
+the parameter's identity/name and the null-when-internal-only rule.
+**Needs:** differential confirmation of the extensionDistance parameter.
+**Pin:** `untrim_extension_distance_model_parameter_unmodelled`.
+
+### CF-191 — Untrim targetBaseFeature vtable gap
+Untrim **is** in the line-138 `checkTargetBaseFeature` family list (§1.4)
+and the creation helper `180596770` calls the check first, but the §21.1c
+vtable (25..31) and §17.3 list no `targetBaseFeature` property. The model
+stores the field with **no public accessor**; the check is not modelled at
+`add` (the stitch store-only precedent, CF-20). Open question: whether the
+property exists under another name or the vtable listing is incomplete.
+**Needs:** differential confirmation of the targetBaseFeature surface.
+**Pin:** `untrim_target_base_feature_vtable_gap`.
+
+### CF-192 — Untrim surface constraints are kernel properties
+§17.3: faces and loops must belong to surface bodies (`isSolid == false`);
+a loop is removable only if it is a free boundary; the extension applies
+to All or External for face input, and for loop input outer-alone and
+mixed use it while inner-alone ignores it geometrically but retained the
+supplied parameter in the measured case. These are kernel properties — the
+model stores the inputs as given.
+**Needs:** differential confirmation of the constraint enforcement sites.
+**Pin:** `untrim_surface_constraints_kernel`.
+
+### CF-193 — Untrim faces-to-loops reduction at creation
+§21.2: the persisted `DcSurfaceUntrimFeature` stores `edgeDataRefs` —
+"loops are stored as edge references, so face-based inputs are reduced to
+their loop edges at creation". The model keeps the definition as given
+(faces) and leaves the reduction to the compute layer.
+**Needs:** differential confirmation of the reduction timing and shape.
+**Pin:** `untrim_faces_to_loops_reduction_at_creation`.
+
+### CF-194 — Unstitch default-name key is provisional
+§17.2 documents no default-name key for the unstitch family. The model
+follows the Revolve precedent: key `FeatureUnstitch`, display name
+"Unstitch". The instantiated timeline names carry the per-class running
+number ("Unstitch1", ...). Open question: the real key may differ.
+**Needs:** differential confirmation of the unstitch family's
+default-name key.
+**Pin:** `unstitch_default_name_key_provisional`.

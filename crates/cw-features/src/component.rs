@@ -65,6 +65,9 @@ use crate::surface_delete_face::SurfaceDeleteFaceState;
 use crate::sweep::SweepState;
 use crate::thicken::ThickenState;
 use crate::thread::ThreadState;
+use crate::trim::TrimState;
+use crate::unstitch::UnstitchState;
+use crate::untrim::UntrimState;
 
 /// Process-wide component id allocator (finding 2): component ids are unique across
 /// components, so every owner-qualified handle names exactly one component. Ids start
@@ -322,6 +325,18 @@ pub struct Component {
     /// definition id, so a renamed definition keeps its series. Wide (u64) and
     /// checked on increment (finding 14).
     custom_name_counters: HashMap<String, u64>,
+    /// The stored trim state (M-Z §17.1), indexed by [`FeatureId`]; `None`
+    /// for features that are not trims or that have been deleted. Stored on
+    /// parametric designs only (§6.3 state pattern).
+    trim_states: Vec<Option<TrimState>>,
+    /// The stored unstitch state (M-Z §17.2), indexed by [`FeatureId`];
+    /// `None` for features that are not unstitches or that have been
+    /// deleted. Stored on parametric designs only (§6.3 state pattern).
+    unstitch_states: Vec<Option<UnstitchState>>,
+    /// The stored untrim state (M-Z §17.3), indexed by [`FeatureId`]; `None`
+    /// for features that are not untrims or that have been deleted. Stored
+    /// on parametric designs only (§6.3 state pattern).
+    untrim_states: Vec<Option<UntrimState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -384,6 +399,9 @@ impl Component {
             custom_states: Vec::new(),
             custom_name_counters: HashMap::new(),
             thread_states: Vec::new(),
+            trim_states: Vec::new(),
+            unstitch_states: Vec::new(),
+            untrim_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
         }
@@ -1941,6 +1959,119 @@ impl Component {
         self.thread_states[idx] = Some(state);
     }
 
+    /// The stored trim state of a live trim feature (M-Z §17.1), when it has
+    /// one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn trim_state(&self, id: FeatureId) -> Option<&TrimState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.trim_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored trim state of a live trim feature. Foreign
+    /// handles resolve to nothing here (finding 2).
+    pub fn trim_state_mut(&mut self, id: FeatureId) -> Option<&mut TrimState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.trim_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the trim state of a trim feature (the trim `add` path allocates
+    /// the state; the table is parallel to the feature arena, `None` for
+    /// non-trims). A foreign handle stores nothing here (finding 2).
+    pub fn set_trim_state(&mut self, id: FeatureId, state: TrimState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.trim_states.len() <= idx {
+            self.trim_states.resize(idx + 1, None);
+        }
+        self.trim_states[idx] = Some(state);
+    }
+
+    /// The stored unstitch state of a live unstitch feature (M-Z §17.2), when
+    /// it has one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn unstitch_state(&self, id: FeatureId) -> Option<&UnstitchState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.unstitch_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored unstitch state of a live unstitch feature.
+    /// Foreign handles resolve to nothing here (finding 2).
+    pub fn unstitch_state_mut(&mut self, id: FeatureId) -> Option<&mut UnstitchState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.unstitch_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the unstitch state of an unstitch feature (the unstitch `add`
+    /// path allocates the state; the table is parallel to the feature arena,
+    /// `None` for non-unstitches). A foreign handle stores nothing here
+    /// (finding 2).
+    pub fn set_unstitch_state(&mut self, id: FeatureId, state: UnstitchState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.unstitch_states.len() <= idx {
+            self.unstitch_states.resize(idx + 1, None);
+        }
+        self.unstitch_states[idx] = Some(state);
+    }
+
+    /// The stored untrim state of a live untrim feature (M-Z §17.3), when it
+    /// has one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn untrim_state(&self, id: FeatureId) -> Option<&UntrimState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.untrim_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored untrim state of a live untrim feature.
+    /// Foreign handles resolve to nothing here (finding 2).
+    pub fn untrim_state_mut(&mut self, id: FeatureId) -> Option<&mut UntrimState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.untrim_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the untrim state of an untrim feature (the untrim `add` path
+    /// allocates the state; the table is parallel to the feature arena,
+    /// `None` for non-untrims). A foreign handle stores nothing here
+    /// (finding 2).
+    pub fn set_untrim_state(&mut self, id: FeatureId, state: UntrimState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.untrim_states.len() <= idx {
+            self.untrim_states.resize(idx + 1, None);
+        }
+        self.untrim_states[idx] = Some(state);
+    }
+
     /// The settled compute result of a live extrude feature, when the compute layer has
     /// run for it. Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -2282,6 +2413,18 @@ impl Component {
         }
         // The custom table loses the feature with it too (A-L §22).
         if let Some(slot) = self.custom_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The trim table loses the feature with it too (M-Z §17.1).
+        if let Some(slot) = self.trim_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The unstitch table loses the feature with it too (M-Z §17.2).
+        if let Some(slot) = self.unstitch_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The untrim table loses the feature with it too (M-Z §17.3).
+        if let Some(slot) = self.untrim_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

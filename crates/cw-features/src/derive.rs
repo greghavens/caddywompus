@@ -993,12 +993,13 @@ mod tests {
 
     #[test]
     fn class_identity_and_default_name() {
-        // Derive keeps its settled index 22; COUNT stays 36. class_type is
-        // the settled §1.10 string; §1.3 lists DeriveFeature among the
-        // proxyable classes. The timeline name comes from the class default
-        // (§23.3 house pattern; the naming source is unsettled — CF-169).
+        // Derive keeps its settled index 22; COUNT is now 39 (the
+        // Trim/Unstitch/Untrim additions). class_type is the settled §1.10
+        // string; §1.3 lists DeriveFeature among the proxyable classes. The
+        // timeline name comes from the class default (§23.3 house pattern;
+        // the naming source is unsettled — CF-169).
         assert_eq!(FeatureClass::Derive.index(), 22);
-        assert_eq!(FeatureClass::COUNT, 36);
+        assert_eq!(FeatureClass::COUNT, 39);
         assert_eq!(
             FeatureClass::Derive.class_type(),
             "adsk::fusion::DeriveFeature"
