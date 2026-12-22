@@ -446,6 +446,7 @@ impl Drawing {
         self.render_views(sheet, &painter, &mut pic)?;
         self.render_sketches(sheet, &painter, &mut pic)?;
         self.render_texts(sheet, &painter, &mut pic)?;
+        self.render_dimensions(sheet, &painter, &mut pic)?;
         Ok(pic)
     }
 
@@ -472,6 +473,26 @@ impl Drawing {
             .collect();
         if !shapes.is_empty() {
             pic.layer(layers::SKETCH).extend(shapes);
+        }
+        Ok(())
+    }
+
+    fn render_dimensions(
+        &self,
+        sheet: SheetId,
+        p: &Painter<'_>,
+        pic: &mut SheetPicture,
+    ) -> DrawingResult<()> {
+        let style = crate::dimension::DimensionStyle::of(self.standard());
+        let out: Vec<Primitive> = self
+            .sheet(sheet)?
+            .content
+            .dimensions
+            .iter()
+            .flat_map(|d| crate::dimension::dimension_shapes(self, d, &style, p))
+            .collect();
+        if !out.is_empty() {
+            pic.layer(layers::DIMENSIONS).extend(out);
         }
         Ok(())
     }
