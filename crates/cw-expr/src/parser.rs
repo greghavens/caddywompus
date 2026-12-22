@@ -1,40 +1,94 @@
 //! Recursive-descent parser.
 //!
-//! Grammar, lowest precedence first (see [`crate::policy`] for the unconfirmed choices):
+//! Grammar, lowest precedence first:
 //!
 //! ```text
 //! expr     := and ('or' and)*
-//! and      := cmp ('and' cmp)*
-//! cmp      := add (('>' | '<' | '>=' | '<=' | '==' | '<>') add)*
+//! and      := eq ('and' eq)*
+//! eq       := rel (('==' | '<>') rel)*
+//! rel      := add (('<' | '>' | '<=' | '>=') add)*
 //! add      := mul (('+' | '-') mul)*
 //! mul      := pow (('*' | '/' | '%') pow)*
-//! pow      := unary ('^' unary)*               left-associative
-//! unary    := ('-' | '+') unary | primary
-//! primary  := quantity | constant | 'true' | 'false' | text | name
+//! pow      := unary ['^' pow]            right-associative (legacy: unary ('^' unary)*)
+//! unary    := ('-' | '+') unary | primary  (legacy: no unary plus)
+//! primary  := number [unit] | constant | 'true' | 'false' | text | name | unit
 //!           | function '(' [expr (';' expr)*] ')' | '(' expr ')'
-//! quantity := number [unit] (number unit)*      side-by-side quantities add
-//! unit     := (unit-name | '"' | '°' | '$' | '%') ['^' ['-' | '+'] digits]
+//! unit     := factor (('*' | '/' | ) factor)*     stops at the first thing that is not a unit
+//! factor   := (unit-name | '(' unit ')') ['^' whole-number]
 //! ```
+//!
+//! Every function takes a fixed number of arguments. After the expression, one leftover token
+//! is a syntax error at that token; two or more leave no result and no error
+//! ([`ErrorKind::NoResult`]).
 
-use cw_units::{UnitFactor, resolve_name};
+use cw_units::{ComplexUnit, SimpleUnit, UnitFactor, resolve_name};
 
-use crate::ast::{Ast, BinOp, Node, NodeId, NodeKind, NumericDetails};
+use crate::ast::{Ast, BinOp, Node, NodeId, NodeKind, NumberForm};
 use crate::error::{ErrorKind, ExprError};
 use crate::functions::{Constant, Function};
-use crate::lexer::{Tok, Token, char_index, tokenize};
+use crate::lexer::{LexOptions, SpecialUnit, Tok, Token, tokenize, utf16_index};
 use crate::policy;
 
-/// Parses expression text into a syntax tree.
+/// Options of a parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParseOptions {
+    /// The expression-language version (see [`policy::CURRENT_VERSION`]).
+    pub version: u32,
+    /// Lengths are displayed as fractions: a lone `N/D` is one number.
+    pub fractional_lengths: bool,
+}
+
+impl Default for ParseOptions {
+    fn default() -> Self {
+        Self {
+            version: policy::CURRENT_VERSION,
+            fractional_lengths: false,
+        }
+    }
+}
+
+/// What a name lookup during the parse found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lookup {
+    /// The name is a parameter (it hides a constant, boolean or unit of the same name).
+    Parameter,
+    /// The name is not a parameter.
+    NotParameter,
+    /// No parameter table is consulted: names that are not built in stay names.
+    Unchecked,
+}
+
+/// Parses expression text into a syntax tree with the current version, without consulting a
+/// parameter table.
 ///
 /// # Errors
-/// [`ErrorKind::ExpressionIsEmpty`] for blank text, [`ErrorKind::AbruptTermination`] when the
-/// text ends inside a construct, [`ErrorKind::IncompleteExpression`] for an operator without an
-/// operand and [`ErrorKind::FailedToParse`] for any other syntax error.
+/// [`ErrorKind::ExpressionIsEmpty`] for blank text, [`ErrorKind::FailedToParse`] and
+/// [`ErrorKind::IncompleteExpression`] at an index for syntax errors,
+/// [`ErrorKind::NoResult`] when more than one token is left over.
 pub fn parse(src: &str) -> Result<Ast, ExprError> {
+    parse_with(src, &ParseOptions::default(), &mut |_| Ok(Lookup::Unchecked))
+}
+
+/// Parses expression text, looking names up as they are met: a name that is not a parameter,
+/// function, constant, boolean or unit fails at once with [`ErrorKind::InvalidVariable`], so
+/// a name error found early hides syntax errors later in the text.
+///
+/// # Errors
+/// As [`parse`], and the errors `lookup` returns.
+pub fn parse_with(
+    src: &str,
+    opts: &ParseOptions,
+    lookup: &mut dyn FnMut(&str) -> Result<Lookup, ExprError>,
+) -> Result<Ast, ExprError> {
     if src.trim().is_empty() {
         return Err(ExprError::new(ErrorKind::ExpressionIsEmpty));
     }
-    let toks = tokenize(src)?;
+    let toks = tokenize(
+        src,
+        LexOptions {
+            fractional_lengths: opts.fractional_lengths,
+        },
+    );
     let mut p = Parser {
         src,
         toks,
@@ -42,13 +96,24 @@ pub fn parse(src: &str) -> Result<Ast, ExprError> {
         nodes: Vec::new(),
         heights: Vec::new(),
         args: Vec::new(),
-        open: 0,
         depth: 0,
+        legacy: policy::uses_legacy_parser(opts.version),
+        lends: policy::parameter_lends_unit(opts.version),
+        lookup,
     };
-    let root = p.expr()?;
-    if p.peek() != &Tok::End {
-        return Err(p.unexpected());
-    }
+    let root = match p.expr() {
+        Ok(r) => r,
+        Err(Fail::Hard(e)) => return Err(e),
+        // A legacy parse whose first operand fails reports the second token.
+        Err(Fail::Silent) => {
+            let at = p.toks.get(1).map_or(src.len(), |t| t.start as usize);
+            return Err(ExprError::at(
+                ErrorKind::FailedToParse,
+                utf16_index(src, at),
+            ));
+        }
+    };
+    p.leftover()?;
     Ok(Ast {
         source: src.into(),
         nodes: p.nodes,
@@ -57,7 +122,22 @@ pub fn parse(src: &str) -> Result<Ast, ExprError> {
     })
 }
 
-struct Parser<'a> {
+/// A failed parse step: a reported error, or (legacy parser) a failed operand that records
+/// no error.
+enum Fail {
+    Hard(ExprError),
+    Silent,
+}
+
+impl From<ExprError> for Fail {
+    fn from(e: ExprError) -> Self {
+        Fail::Hard(e)
+    }
+}
+
+type PResult<T> = Result<T, Fail>;
+
+struct Parser<'a, 'l> {
     src: &'a str,
     toks: Vec<Token>,
     i: usize,
@@ -65,12 +145,21 @@ struct Parser<'a> {
     /// Height of each node's subtree (1 for a leaf).
     heights: Vec<u32>,
     args: Vec<NodeId>,
-    /// Number of open parentheses / calls.
-    open: u32,
     depth: u32,
+    legacy: bool,
+    lends: bool,
+    lookup: &'l mut dyn FnMut(&str) -> Result<Lookup, ExprError>,
 }
 
-impl Parser<'_> {
+/// A parser position to return to.
+#[derive(Clone, Copy)]
+struct Mark {
+    i: usize,
+    nodes: usize,
+    args: usize,
+}
+
+impl Parser<'_, '_> {
     #[inline]
     fn peek(&self) -> &Tok {
         &self.toks[self.i].tok
@@ -94,36 +183,77 @@ impl Parser<'_> {
         t
     }
 
-    fn err_here(&self, kind: ErrorKind) -> ExprError {
-        ExprError::at(kind, char_index(self.src, self.tok().start as usize))
-    }
-
-    /// The error for a token that cannot appear here.
-    fn unexpected(&self) -> ExprError {
-        match self.peek() {
-            Tok::End if self.open > 0 => self.err_here(ErrorKind::AbruptTermination),
-            _ => self.err_here(ErrorKind::FailedToParse),
+    fn mark(&self) -> Mark {
+        Mark {
+            i: self.i,
+            nodes: self.nodes.len(),
+            args: self.args.len(),
         }
     }
 
-    /// The error for a missing operand: an operator without its operand is an incomplete
-    /// expression, also when a closing delimiter follows the operator (`(1 +)`, `max(1 +; 2)`).
-    fn missing_operand(&self) -> ExprError {
-        let after_operator = self.i > 0 && is_operator(&self.toks[self.i - 1].tok);
-        match self.peek() {
-            Tok::End if self.open > 0 => self.err_here(ErrorKind::AbruptTermination),
-            t if *t == Tok::End || is_operator(t) => self.err_here(ErrorKind::IncompleteExpression),
-            Tok::RParen | Tok::Semi | Tok::Comma | Tok::RBrace if after_operator => {
-                self.err_here(ErrorKind::IncompleteExpression)
+    fn reset(&mut self, m: Mark) {
+        self.i = m.i;
+        self.nodes.truncate(m.nodes);
+        self.heights.truncate(m.nodes);
+        self.args.truncate(m.args);
+    }
+
+    fn index_of(&self, byte: u32) -> usize {
+        utf16_index(self.src, byte as usize)
+    }
+
+    /// A syntax error at the current token.
+    fn hard_here(&self) -> ExprError {
+        ExprError::at(ErrorKind::FailedToParse, self.index_of(self.tok().start))
+    }
+
+    /// The failure of a syntax error at the current token: an error, or for the legacy parser
+    /// a failure without error.
+    fn fail_here(&self) -> Fail {
+        if self.legacy {
+            Fail::Silent
+        } else {
+            Fail::Hard(self.hard_here())
+        }
+    }
+
+    fn expect(&mut self, t: &Tok) -> PResult<Token> {
+        if self.peek() == t {
+            Ok(self.bump())
+        } else {
+            Err(self.fail_here())
+        }
+    }
+
+    /// The rule for what follows a complete expression.
+    fn leftover(&self) -> Result<(), ExprError> {
+        let t = self.tok();
+        match &t.tok {
+            Tok::End => Ok(()),
+            Tok::Unknown => Err(self.hard_here()),
+            tok if *self.peek_at(1) == Tok::End => {
+                let flagged = *tok == Tok::LParen
+                    || (self.legacy && (is_operator(tok) || self.is_function_name(t)));
+                let kind = if flagged {
+                    ErrorKind::IncompleteExpression
+                } else {
+                    ErrorKind::FailedToParse
+                };
+                Err(ExprError::at(kind, self.index_of(t.start)))
             }
-            _ => self.err_here(ErrorKind::FailedToParse),
+            _ => Err(ExprError::new(ErrorKind::NoResult)),
         }
+    }
+
+    fn is_function_name(&self, t: &Token) -> bool {
+        t.tok == Tok::Name
+            && Function::from_name(&self.src[t.start as usize..t.end as usize]).is_some()
     }
 
     /// Adds a node. Fails when the tree would get deeper than [`policy::MAX_TREE_DEPTH`], so
     /// that the recursive passes over the tree (type inference, code generation, formatting)
     /// cannot exhaust the stack on long operator chains such as `1+1+...+1`.
-    fn push(&mut self, kind: NodeKind, start: u32, end: u32) -> Result<NodeId, ExprError> {
+    fn push(&mut self, kind: NodeKind, start: u32, end: u32) -> PResult<NodeId> {
         let d = |p: &Self, id: NodeId| p.heights[id as usize];
         let height = 1 + match &kind {
             NodeKind::Neg(a) | NodeKind::Paren(a) => d(self, *a),
@@ -137,10 +267,10 @@ impl Parser<'_> {
             _ => 0,
         };
         if height > policy::MAX_TREE_DEPTH {
-            return Err(ExprError::at(
+            return Err(Fail::Hard(ExprError::at(
                 ErrorKind::FailedToParse,
-                char_index(self.src, start as usize),
-            ));
+                self.index_of(start),
+            )));
         }
         self.nodes.push(Node { kind, start, end });
         self.heights.push(height);
@@ -152,123 +282,105 @@ impl Parser<'_> {
         (n.start, n.end)
     }
 
-    fn binary(
-        &mut self,
-        op: BinOp,
-        lhs: NodeId,
-        rhs: NodeId,
-        juxtaposed: bool,
-    ) -> Result<NodeId, ExprError> {
+    fn binary(&mut self, op: BinOp, lhs: NodeId, rhs: NodeId) -> PResult<NodeId> {
         let (s, _) = self.span(lhs);
         let (_, e) = self.span(rhs);
-        self.push(
-            NodeKind::Binary {
-                op,
-                lhs,
-                rhs,
-                juxtaposed,
-            },
-            s,
-            e,
-        )
+        self.push(NodeKind::Binary { op, lhs, rhs }, s, e)
     }
 
-    fn enter(&mut self) -> Result<(), ExprError> {
+    fn enter(&mut self) -> PResult<()> {
         self.depth += 1;
         if self.depth > policy::MAX_NESTING {
-            return Err(self.err_here(ErrorKind::FailedToParse));
+            return Err(Fail::Hard(self.hard_here()));
         }
         Ok(())
     }
 
-    fn expr(&mut self) -> Result<NodeId, ExprError> {
+    /// A left-associative chain of one precedence level. In the legacy parser a failed right
+    /// operand ends the chain at the last good operand.
+    fn chain(
+        &mut self,
+        next: fn(&mut Self) -> PResult<NodeId>,
+        op_of: fn(&Tok) -> Option<BinOp>,
+    ) -> PResult<NodeId> {
+        let mut lhs = next(self)?;
+        while let Some(op) = op_of(self.peek()) {
+            let m = self.mark();
+            self.bump();
+            match next(self) {
+                Ok(rhs) => lhs = self.binary(op, lhs, rhs)?,
+                Err(Fail::Silent) => {
+                    self.reset(m);
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn expr(&mut self) -> PResult<NodeId> {
         self.enter()?;
-        let mut lhs = self.and()?;
-        while self.peek() == &Tok::Or {
-            self.bump();
-            let rhs = self.and()?;
-            lhs = self.binary(BinOp::Or, lhs, rhs, false)?;
-        }
+        let r = self.chain(Self::and, |t| (*t == Tok::Or).then_some(BinOp::Or));
         self.depth -= 1;
-        Ok(lhs)
+        r
     }
 
-    fn and(&mut self) -> Result<NodeId, ExprError> {
-        let mut lhs = self.cmp()?;
-        while self.peek() == &Tok::And {
-            self.bump();
-            let rhs = self.cmp()?;
-            lhs = self.binary(BinOp::And, lhs, rhs, false)?;
+    fn and(&mut self) -> PResult<NodeId> {
+        self.chain(Self::eq, |t| (*t == Tok::And).then_some(BinOp::And))
+    }
+
+    fn eq(&mut self) -> PResult<NodeId> {
+        self.chain(Self::rel, |t| match t {
+            Tok::EqEq => Some(BinOp::Eq),
+            Tok::Ne => Some(BinOp::Ne),
+            _ => None,
+        })
+    }
+
+    fn rel(&mut self) -> PResult<NodeId> {
+        self.chain(Self::add, |t| match t {
+            Tok::Gt => Some(BinOp::Gt),
+            Tok::Lt => Some(BinOp::Lt),
+            Tok::Ge => Some(BinOp::Ge),
+            Tok::Le => Some(BinOp::Le),
+            _ => None,
+        })
+    }
+
+    fn add(&mut self) -> PResult<NodeId> {
+        self.chain(Self::mul, |t| match t {
+            Tok::Plus => Some(BinOp::Add),
+            Tok::Minus => Some(BinOp::Sub),
+            _ => None,
+        })
+    }
+
+    fn mul(&mut self) -> PResult<NodeId> {
+        self.chain(Self::pow, |t| match t {
+            Tok::Star => Some(BinOp::Mul),
+            Tok::Slash => Some(BinOp::Div),
+            Tok::Modulo => Some(BinOp::Mod),
+            _ => None,
+        })
+    }
+
+    fn pow(&mut self) -> PResult<NodeId> {
+        if self.legacy {
+            return self.chain(Self::unary, |t| (*t == Tok::Caret).then_some(BinOp::Pow));
         }
-        Ok(lhs)
-    }
-
-    fn cmp(&mut self) -> Result<NodeId, ExprError> {
-        let mut lhs = self.add()?;
-        loop {
-            let op = match self.peek() {
-                Tok::Gt => BinOp::Gt,
-                Tok::Lt => BinOp::Lt,
-                Tok::Ge => BinOp::Ge,
-                Tok::Le => BinOp::Le,
-                Tok::EqEq => BinOp::Eq,
-                Tok::Ne => BinOp::Ne,
-                _ => return Ok(lhs),
-            };
-            self.bump();
-            let rhs = self.add()?;
-            lhs = self.binary(op, lhs, rhs, false)?;
+        let base = self.unary()?;
+        if self.peek() != &Tok::Caret {
+            return Ok(base);
         }
+        self.bump();
+        self.enter()?;
+        let exp = self.pow()?;
+        self.depth -= 1;
+        self.binary(BinOp::Pow, base, exp)
     }
 
-    fn add(&mut self) -> Result<NodeId, ExprError> {
-        let mut lhs = self.mul()?;
-        loop {
-            let op = match self.peek() {
-                Tok::Plus => BinOp::Add,
-                Tok::Minus => BinOp::Sub,
-                _ => return Ok(lhs),
-            };
-            self.bump();
-            let rhs = self.mul()?;
-            lhs = self.binary(op, lhs, rhs, false)?;
-        }
-    }
-
-    fn mul(&mut self) -> Result<NodeId, ExprError> {
-        let mut lhs = self.pow()?;
-        loop {
-            let op = match self.peek() {
-                Tok::Star => BinOp::Mul,
-                Tok::Slash => BinOp::Div,
-                Tok::Modulo => BinOp::Mod,
-                _ => return Ok(lhs),
-            };
-            self.bump();
-            let rhs = self.pow()?;
-            lhs = self.binary(op, lhs, rhs, false)?;
-        }
-    }
-
-    fn pow(&mut self) -> Result<NodeId, ExprError> {
-        let mut base = if policy::UNARY_MINUS_ABOVE_POWER {
-            self.unary()?
-        } else {
-            self.primary()?
-        };
-        // Fusion's `^` is left-associative (recorded in the private registry), so `2^3^2`
-        // is `(2^3)^2`.
-        while self.peek() == &Tok::Caret {
-            self.bump();
-            self.enter()?;
-            let exp = self.unary()?;
-            self.depth -= 1;
-            base = self.binary(BinOp::Pow, base, exp, false)?;
-        }
-        Ok(base)
-    }
-
-    fn unary(&mut self) -> Result<NodeId, ExprError> {
+    fn unary(&mut self) -> PResult<NodeId> {
         match self.peek() {
             Tok::Minus => {
                 let t = self.bump();
@@ -277,25 +389,20 @@ impl Parser<'_> {
                 self.depth -= 1;
                 self.negate(inner, t.start)
             }
-            Tok::Plus if policy::UNARY_PLUS_ACCEPTED => {
+            Tok::Plus if !self.legacy => {
                 self.bump();
                 self.enter()?;
                 let r = self.unary();
                 self.depth -= 1;
                 r
             }
-            _ => {
-                if policy::UNARY_MINUS_ABOVE_POWER {
-                    self.primary()
-                } else {
-                    self.pow()
-                }
-            }
+            _ => self.primary(),
         }
     }
 
-    /// Unary minus; folded into a number literal written right after it.
-    fn negate(&mut self, inner: NodeId, start: u32) -> Result<NodeId, ExprError> {
+    /// Unary minus; folded into a number literal written right after it (`-20 C` is minus
+    /// twenty degrees Celsius).
+    fn negate(&mut self, inner: NodeId, start: u32) -> PResult<NodeId> {
         let end = self.nodes[inner as usize].end;
         if let NodeKind::Number { negative, .. } = &mut self.nodes[inner as usize].kind {
             *negative = !*negative;
@@ -305,76 +412,76 @@ impl Parser<'_> {
         self.push(NodeKind::Neg(inner), start, end)
     }
 
-    fn primary(&mut self) -> Result<NodeId, ExprError> {
+    fn primary(&mut self) -> PResult<NodeId> {
         let t = self.tok().clone();
         match t.tok {
-            Tok::Num(_) => self.quantity(),
+            Tok::Num { .. } => self.number(),
             Tok::Text(s) => {
                 self.bump();
                 self.push(NodeKind::Text(s), t.start, t.end)
             }
             Tok::LParen => {
                 self.bump();
-                self.open += 1;
                 let inner = self.expr()?;
-                if self.peek() != &Tok::RParen {
-                    return Err(self.unexpected());
-                }
-                let close = self.bump();
-                self.open -= 1;
+                let close = self.expect(&Tok::RParen)?;
                 self.push(NodeKind::Paren(inner), t.start, close.end)
             }
-            Tok::Name => {
-                let name = &self.src[t.start as usize..t.end as usize];
-                if self.peek_at(1) == &Tok::LParen
-                    && let Some(f) = Function::from_name(name)
-                {
-                    return self.call(f);
-                }
-                self.bump();
-                let kind = match name {
-                    "true" => NodeKind::Bool(true),
-                    "false" => NodeKind::Bool(false),
-                    _ => match Constant::from_name(name) {
-                        Some(c) => NodeKind::Constant(c),
-                        None => NodeKind::Name,
-                    },
-                };
-                self.push(kind, t.start, t.end)
-            }
-            _ => Err(self.missing_operand()),
+            Tok::Name => self.name(),
+            _ => Err(self.fail_here()),
         }
     }
 
-    fn call(&mut self, func: Function) -> Result<NodeId, ExprError> {
+    fn name(&mut self) -> PResult<NodeId> {
+        let t = self.tok().clone();
+        let name = &self.src[t.start as usize..t.end as usize];
+        if let Some(f) = Function::from_name(name) {
+            return self.call(f);
+        }
+        let found = (self.lookup)(name)?;
+        if found == Lookup::Parameter {
+            self.bump();
+            return self.push(NodeKind::Name, t.start, t.end);
+        }
+        let kind = if let Some(c) = Constant::from_name(name) {
+            NodeKind::Constant(c)
+        } else if name == "true" || name == "false" {
+            NodeKind::Bool(name == "true")
+        } else if unit_name(name).is_some() {
+            let (u, end) = self.unit()?.ok_or_else(|| Fail::Hard(self.hard_here()))?;
+            return self.push(NodeKind::Unit(u), t.start, end);
+        } else if found == Lookup::Unchecked {
+            NodeKind::Name
+        } else {
+            return Err(Fail::Hard(ExprError::named(
+                ErrorKind::InvalidVariable,
+                name,
+            )));
+        };
+        self.bump();
+        self.push(kind, t.start, t.end)
+    }
+
+    fn call(&mut self, func: Function) -> PResult<NodeId> {
         let name_tok = self.bump();
-        self.bump(); // `(`
-        self.open += 1;
-        let mut list: Vec<NodeId> = Vec::new();
-        if self.peek() != &Tok::RParen {
-            loop {
+        self.expect(&Tok::LParen)?;
+        self.enter()?;
+        let (n, _) = func.arity();
+        let mut list: Vec<NodeId> = Vec::with_capacity(n);
+        let close = if n == 0 {
+            self.expect(&Tok::RParen)?
+        } else {
+            let mut close = None;
+            for k in 0..n {
                 list.push(self.expr()?);
-                match self.peek() {
-                    Tok::Semi => {
-                        self.bump();
-                    }
-                    Tok::Comma if policy::COMMA_ACCEPTED => {
-                        self.bump();
-                    }
-                    Tok::RParen => break,
-                    _ => return Err(self.unexpected()),
+                if k + 1 < n {
+                    self.expect(&Tok::Semi)?;
+                } else {
+                    close = Some(self.expect(&Tok::RParen)?);
                 }
             }
-        }
-        let close = self.bump();
-        self.open -= 1;
-        let (min, max) = func.arity();
-        if list.len() < min || max.is_some_and(|m| list.len() > m) {
-            return Err(ExprError::at(
-                ErrorKind::FailedToParse,
-                char_index(self.src, name_tok.start as usize),
-            ));
-        }
+            close.unwrap_or_else(|| self.tok().clone())
+        };
+        self.depth -= 1;
         let first = self.args.len() as u32;
         let count = list.len() as u32;
         self.args.extend_from_slice(&list);
@@ -385,69 +492,41 @@ impl Parser<'_> {
         )
     }
 
-    /// A number with an optional unit, followed by further side-by-side quantities.
-    fn quantity(&mut self) -> Result<NodeId, ExprError> {
-        let mut lhs = self.number()?;
-        let has_unit = |p: &Self, id: NodeId| {
-            matches!(
-                p.nodes[id as usize].kind,
-                NodeKind::Number { unit: Some(_), .. }
-            )
-        };
-        // The last quantity of the chain decides whether another one may follow
-        // (`1 ft 2 in 3 in`).
-        let mut last = lhs;
-        while policy::JUXTAPOSED_QUANTITIES_ADD
-            && has_unit(self, last)
-            && matches!(self.peek(), Tok::Num(_))
-        {
-            let rhs = self.number()?;
-            if !has_unit(self, rhs) {
-                let n = &self.nodes[rhs as usize];
-                return Err(ExprError::at(
-                    ErrorKind::FailedToParse,
-                    char_index(self.src, n.end as usize),
-                ));
-            }
-            lhs = self.binary(BinOp::Add, lhs, rhs, true)?;
-            last = rhs;
-        }
-        Ok(lhs)
-    }
-
-    fn number(&mut self) -> Result<NodeId, ExprError> {
+    /// A number literal with the unit written after it.
+    fn number(&mut self) -> PResult<NodeId> {
         let t = self.bump();
-        let Tok::Num(value) = t.tok else {
-            return Err(self.unexpected());
+        let Tok::Num {
+            value,
+            details,
+            unit: special,
+        } = t.tok
+        else {
+            return Err(self.fail_here());
         };
-        let text = &self.src[t.start as usize..t.end as usize];
-        let details = numeric_details(text);
         let mut end = t.end;
-        let mut unit = None;
-        match self.peek().clone() {
-            Tok::UnitSym(f) => {
-                end = self.bump().end;
-                unit = Some(f);
-            }
-            Tok::Name => {
+        let mut unit = special.map(|s| {
+            ComplexUnit::simple(match s {
+                SpecialUnit::Inch => SimpleUnit::Inch,
+                SpecialUnit::Foot => SimpleUnit::Foot,
+                SpecialUnit::Degree => SimpleUnit::Degree,
+            })
+        });
+        let mut lent_unit = None;
+        if unit.is_none() {
+            if let Some((u, e)) = self.unit()? {
+                unit = Some(u);
+                end = e;
+            } else if *self.peek() == Tok::Name {
+                // A name right after a number that is not a unit.
                 let nt = self.tok().clone();
-                let name = &self.src[nt.start as usize..nt.end as usize];
-                let is_call =
-                    self.peek_at(1) == &Tok::LParen && Function::from_name(name).is_some();
-                if !is_call && let Some(f) = resolve_name(name) {
+                if self.lends && matches!(details.form, NumberForm::Decimal { .. }) {
                     self.bump();
+                    lent_unit = Some((nt.start, nt.end));
                     end = nt.end;
-                    unit = Some(f);
+                } else {
+                    return Err(Fail::Hard(self.hard_here()));
                 }
             }
-            _ => {}
-        }
-        if let Some(f) = &mut unit
-            && self.peek() == &Tok::Caret
-            && let Some((power, e)) = self.unit_power()
-        {
-            f.power = power;
-            end = e;
         }
         self.push(
             NodeKind::Number {
@@ -455,52 +534,111 @@ impl Parser<'_> {
                 negative: false,
                 unit,
                 details,
+                lent_unit,
             },
             t.start,
             end,
         )
     }
 
-    /// `^` followed by an optionally signed whole number binds to the unit before it
-    /// (`10 mm^2` is ten square millimetres). Consumes the tokens only when they match.
-    fn unit_power(&mut self) -> Option<(i8, u32)> {
-        let mut k = 1;
-        let neg = match self.peek_at(k) {
-            Tok::Minus => {
-                k += 1;
-                true
-            }
-            Tok::Plus => {
-                k += 1;
-                false
-            }
-            _ => false,
+    /// A unit expression at the current token, with the byte offset after it; `None` (and
+    /// nothing consumed) when no unit starts here.
+    fn unit(&mut self) -> PResult<Option<(ComplexUnit, u32)>> {
+        let Some(mut u) = self.unit_factor()? else {
+            return Ok(None);
         };
-        let tok = &self.toks[(self.i + k).min(self.toks.len() - 1)];
-        let Tok::Num(_) = tok.tok else {
-            return None;
+        let mut end = self.toks[self.i - 1].end;
+        loop {
+            let m = self.mark();
+            let divide = match self.peek() {
+                Tok::Star => Some(false),
+                Tok::Slash => Some(true),
+                _ => None,
+            };
+            if divide.is_some() {
+                self.bump();
+            }
+            let at = self.tok().start;
+            let Some(f) = self.unit_factor()? else {
+                self.reset(m);
+                break;
+            };
+            let combined = if divide == Some(true) {
+                u.divide_by(&f)
+            } else {
+                u.multiply_by(&f)
+            };
+            if combined.is_err() {
+                return Err(Fail::Hard(ExprError::at(
+                    ErrorKind::FailedToParse,
+                    self.index_of(at),
+                )));
+            }
+            end = self.toks[self.i - 1].end;
+        }
+        Ok(Some((u, end)))
+    }
+
+    /// One unit factor: a unit name or a parenthesised unit expression, with an optional
+    /// power `^n` (n a whole number from 1).
+    fn unit_factor(&mut self) -> PResult<Option<ComplexUnit>> {
+        let t = self.tok().clone();
+        let mut u = match t.tok {
+            Tok::Name => {
+                let Some(f) = unit_name(&self.src[t.start as usize..t.end as usize]) else {
+                    return Ok(None);
+                };
+                self.bump();
+                factor_unit(f)
+            }
+            Tok::LParen => {
+                let m = self.mark();
+                self.bump();
+                match self.unit()? {
+                    Some((u, _)) if *self.peek() == Tok::RParen => {
+                        self.bump();
+                        u
+                    }
+                    _ => {
+                        self.reset(m);
+                        return Ok(None);
+                    }
+                }
+            }
+            _ => return Ok(None),
         };
-        let digits = &self.src[tok.start as usize..tok.end as usize];
-        if !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
+        if *self.peek() == Tok::Caret {
+            match self.peek_at(1) {
+                // A `^` at the end is the power operator (its operand is missing).
+                Tok::End => {}
+                Tok::Num {
+                    value,
+                    details:
+                        crate::ast::NumericDetails {
+                            form: NumberForm::Decimal { .. },
+                            ..
+                        },
+                    unit: None,
+                } if value.fract() == 0.0 && (1.0..=127.0).contains(value) => {
+                    let n = *value as i32;
+                    let caret = self.tok().start;
+                    self.bump();
+                    self.bump();
+                    if u.powi(n).is_err() {
+                        return Err(Fail::Hard(ExprError::at(
+                            ErrorKind::FailedToParse,
+                            self.index_of(caret),
+                        )));
+                    }
+                }
+                _ => return Err(Fail::Hard(self.hard_here())),
+            }
         }
-        let v: i8 = digits.parse().ok()?;
-        if v == 0 {
-            return None;
-        }
-        let end = tok.end;
-        // A unit power followed by a unit (`m^2 s`) is not a unit power.
-        if matches!(self.peek_at(k + 1), Tok::UnitSym(_)) {
-            return None;
-        }
-        for _ in 0..=k {
-            self.bump();
-        }
-        Some((if neg { -v } else { v }, end))
+        Ok(Some(u))
     }
 }
 
-/// Whether a token is a unary or binary operator.
+/// Whether a token is an operator.
 fn is_operator(t: &Tok) -> bool {
     matches!(
         t,
@@ -521,15 +659,26 @@ fn is_operator(t: &Tok) -> bool {
     )
 }
 
-fn numeric_details(text: &str) -> NumericDetails {
-    let lower = text.find(['e', 'E']);
-    let mantissa = &text[..lower.unwrap_or(text.len())];
-    let precision = mantissa
-        .find('.')
-        .map_or(0, |d| (mantissa.len() - d - 1).min(u8::MAX as usize) as u8);
-    NumericDetails {
-        precision,
-        scientific: lower.is_some(),
+fn factor_unit(f: UnitFactor) -> ComplexUnit {
+    let mut u = ComplexUnit::UNITLESS;
+    // A single factor always fits.
+    let _ = u.push(f);
+    u
+}
+
+/// The unit factor a name spells, if the name is a unit (`°` is the degree, `$` the dollar).
+#[must_use]
+pub fn unit_name(name: &str) -> Option<UnitFactor> {
+    let simple = |unit| UnitFactor {
+        unit,
+        prefix: None,
+        power: 1,
+        spelling: cw_units::Spelling::Alternative,
+    };
+    match name {
+        "°" => Some(simple(SimpleUnit::Degree)),
+        "$" => Some(simple(SimpleUnit::Dollar)),
+        _ => resolve_name(name),
     }
 }
 
@@ -537,10 +686,10 @@ fn numeric_details(text: &str) -> NumericDetails {
 ///
 /// # Errors
 /// [`ErrorKind::FailedToParse`] when the text does not start with a name and `=`; the errors of
-/// [`parse`] for the expression. Error positions are character indexes in the whole equation
-/// text; node positions in the returned tree are relative to the expression part.
+/// [`parse`] for the expression. Error positions are indexes in the whole equation text; node
+/// positions in the returned tree are relative to the expression part.
 pub fn parse_equation(src: &str) -> Result<(core::ops::Range<usize>, Ast), ExprError> {
-    let toks = tokenize(src)?;
+    let toks = tokenize(src, LexOptions::default());
     match (toks.first(), toks.get(1)) {
         (
             Some(Token {
@@ -554,19 +703,15 @@ pub fn parse_equation(src: &str) -> Result<(core::ops::Range<usize>, Ast), ExprE
                 ..
             }),
         ) => {
-            let offset = char_index(src, *eq_end as usize);
+            let offset = utf16_index(src, *eq_end as usize);
             let ast = parse(&src[*eq_end as usize..]).map_err(|mut e| {
-                e.position += offset;
+                if e.kind.is_positional() {
+                    e.position += offset;
+                }
                 e
             })?;
             Ok((*start as usize..*end as usize, ast))
         }
         _ => Err(ExprError::at(ErrorKind::FailedToParse, 0)),
     }
-}
-
-/// The unit factor of a resolved standalone unit name, if the name is a unit.
-#[inline]
-pub(crate) fn unit_name(name: &str) -> Option<UnitFactor> {
-    resolve_name(name)
 }

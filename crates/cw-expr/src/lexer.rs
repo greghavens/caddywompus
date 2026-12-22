@@ -3,8 +3,8 @@
 //! At every position (after blanks) the operators are tried first: `<= <> < >= > == = % ( ) * +
 //! - / ; ^`, and the lowercase words `and` / `or` when a blank, `(` or the end of the text
 //! follows. Otherwise the longest of these wins, the earlier one on a tie: a decimal number, a
-//! whole number with a fraction (`1 1/2"`), the feet-and-inches form (`1' 2"`), the
-//! degrees-minutes-seconds form (`30° 15'`), a name, a single-quoted text. When nothing matches,
+//! whole number with a fraction (`1 1/2"`), the feet-and-inches form (`1' 2"`), whole inches
+//! (`5"`), the degrees-minutes-seconds form (`30° 15'`), a name, a single-quoted text. When nothing matches,
 //! the rest of the text is one unknown token.
 
 use crate::ast::{NumberForm, NumericDetails};
@@ -267,7 +267,7 @@ fn scan_feet_inches(s: &str) -> Option<(usize, Tok)> {
             Tok::Num {
                 value,
                 details: NumericDetails {
-                    precision: if n == 0 { 0 } else { fraction_precision(d) },
+                    precision: if n == 0 { 8 } else { fraction_precision(d) },
                     form: NumberForm::FeetInches {
                         feet,
                         inches: inches.map(|(i, _, _)| i),
@@ -323,8 +323,32 @@ fn scan_feet_inches(s: &str) -> Option<(usize, Tok)> {
     }
 }
 
-/// The degrees-minutes-seconds form: `D` then `deg`, `degree` or `°`, then `M'`, optionally
-/// `S"`.
+/// The inches-only form: whole inches closed by `"` (`5"`).
+fn scan_inches_only(s: &str) -> Option<(usize, Tok)> {
+    let b = s.as_bytes();
+    let i_end = digits(b, 0);
+    if i_end == 0 {
+        return None;
+    }
+    let close = blanks(s, i_end);
+    if b.get(close) != Some(&b'"') {
+        return None;
+    }
+    Some((
+        close + 1,
+        Tok::Num {
+            value: parse_digits(&s[..i_end])? as f64,
+            details: NumericDetails {
+                precision: 8,
+                form: NumberForm::Inches,
+            },
+            unit: Some(SpecialUnit::Inch),
+        },
+    ))
+}
+
+/// The degrees-minutes-seconds form: whole degrees, then `degree`, `deg` or `°`, then whole
+/// minutes and `'`, optionally seconds (decimals allowed) closed by `"`.
 fn scan_dms(s: &str) -> Option<(usize, Tok)> {
     let b = s.as_bytes();
     let d_end = digits(b, 0);
@@ -348,26 +372,30 @@ fn scan_dms(s: &str) -> Option<(usize, Tok)> {
     let degrees = parse_digits(&s[..d_end])?;
     let minutes = parse_digits(&s[m_start..m_end])?;
     let mut seconds = None;
+    let mut precision = 1u16;
     let s_start = blanks(s, end);
-    let s_end = digits(b, s_start);
-    if s_end > s_start {
-        let close = blanks(s, s_end);
+    if let Some((n, v, details)) = scan_decimal(&s[s_start..])
+        && matches!(details.form, NumberForm::Decimal { exponent: None })
+    {
+        let close = blanks(s, s_start + n);
         if b.get(close) == Some(&b'"') {
-            seconds = parse_digits(&s[s_start..s_end]);
+            seconds = Some((v, details.precision));
+            precision = 2 + details.precision;
             end = close + 1;
         }
     }
-    let value = degrees as f64 + minutes as f64 / 60.0 + seconds.unwrap_or(0) as f64 / 3600.0;
+    let value =
+        degrees as f64 + minutes as f64 / 60.0 + seconds.map_or(0.0, |(v, _)| v) / 3600.0;
     Some((
         end,
         Tok::Num {
             value,
             details: NumericDetails {
-                precision: 0,
+                precision,
                 form: NumberForm::DegreesMinutesSeconds {
                     degrees,
                     minutes,
-                    seconds,
+                    seconds: seconds.map(|(v, _)| v),
                 },
             },
             unit: Some(SpecialUnit::Degree),
@@ -476,6 +504,7 @@ fn scan_longest(s: &str, opts: LexOptions) -> Option<(Tok, usize)> {
     }));
     offer(scan_whole_fraction(s, opts));
     offer(scan_feet_inches(s));
+    offer(scan_inches_only(s));
     offer(scan_dms(s));
     let n = scan_name(s);
     offer((n > 0).then_some((n, Tok::Name)));

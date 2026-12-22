@@ -73,7 +73,7 @@ impl BinOp {
 }
 
 /// How a number literal was written, kept so that rebuilt text keeps the typed style.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NumberForm {
     /// Decimal digits with an optional exponent (`1.5e3` has exponent 3).
     Decimal {
@@ -101,14 +101,16 @@ pub enum NumberForm {
         /// Denominator of the inch fraction.
         denominator: u64,
     },
-    /// Degrees, minutes and optionally seconds (`30° 15' 10"`).
+    /// Whole inches closed by `"` (`5"`).
+    Inches,
+    /// Degrees, minutes and optionally seconds (`30° 15' 10.5"`).
     DegreesMinutesSeconds {
         /// Degrees.
         degrees: u64,
         /// Minutes.
         minutes: u64,
-        /// Seconds, if written.
-        seconds: Option<u64>,
+        /// Seconds, if written (their typed decimals are the literal's precision minus 2).
+        seconds: Option<f64>,
     },
 }
 
@@ -119,7 +121,7 @@ impl Default for NumberForm {
 }
 
 /// Display hints of a number literal, kept so that re-formatting keeps the typed style.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct NumericDetails {
     /// Digits typed after the decimal mark (for a fraction, the decimals of one over its
     /// denominator).
