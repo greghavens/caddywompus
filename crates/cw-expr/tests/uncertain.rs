@@ -34,7 +34,7 @@ fn unary_plus_is_rejected() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native number tokenizer accepts ',' as a decimal separator beside '.', so 1,5 reads as 1.5 where cw rejects both comma forms; max(1, 2) fails to parse on both sides"]
 fn comma_is_rejected() {
     // "max(1, 2)" fails to parse at the comma, in every locale.
     assert_eq!(kind("max(1, 2)", ""), ErrorKind::FailedToParse);
@@ -46,9 +46,11 @@ fn comma_is_rejected() {
 fn percent_sign_versus_modulo() {
     // "50%" with units "%" is 50 percent; "7 % 3" is 1; "50% + 1" is 51 percent.
     // Native: `%` is unconditionally the modulo operator — `50%` tokenizes as
-    // [NUM(50), eModulo, eEnd] and fails to parse (a binary operator with no right
-    // operand); `7 % 3` matches cw. The cw percent-unit reading diverges in the three
-    // `%`-unit assertions (item 4).
+    // [NUM(50), eModulo, eEnd]: the multiply level returns the left value when the
+    // right-operand parse fails and the post-parse check reports FailedToParse with the
+    // operator flag; `50% + 1` leaves the check silent but the driver still discards the
+    // node (no value, no error); `7 % 3` matches cw. The cw percent-unit reading
+    // diverges in the three `%`-unit assertions (item 4).
     close(ev("50%", "%").unwrap(), 0.5);
     assert_eq!(ev("7 % 3", "").unwrap(), 1.0);
     close(ev("50% + 1", "%").unwrap(), 0.51);
@@ -58,7 +60,7 @@ fn percent_sign_versus_modulo() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native text is single-quoted and a bare double-quote matches no tokenizer candidate — it fails to tokenize or falls to a flag-gated single-char fallback, it does not start text; the single-quote-text and inch-adjacency halves match"]
 fn double_quote_versus_text() {
     // `5"` is five inches — confirmed; the inch sign counts only directly after a number.
     // Fusion text is single-quoted and a bare `"` matches no tokenizer candidate there (a
@@ -71,20 +73,20 @@ fn double_quote_versus_text() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: no juxtaposition rule in the native grammar; the operator trailing check fires only on exactly two real tokens, so the leftover `2 in` is silently ignored and 1 ft 2 in evaluates to 1 ft"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: no juxtaposition rule in the native grammar; the driver discards the parse node when leftover tokens remain, so 1 ft 2 in yields no value"]
 fn side_by_side_quantities() {
     // "1 ft 2 in" is 14 in; "1 ft 2" fails to parse.
     // Native: the atom consumes `1 ft` through the unit chain, the tower levels accept
-    // only operands and operators (no juxtaposition rule), and the post-check flags
-    // nothing at three or more real tokens — `1 ft 2 in` evaluates to 1 ft (12 in),
-    // trailing input silently ignored. `1 ft 2` also succeeds (1 ft), where cw reports
-    // FailedToParse; both assertions diverge (item 6).
+    // only operands and operators (no juxtaposition rule), and the driver's leftover
+    // gate discards the node — `1 ft 2 in` yields no value there. `1 ft 2` reports
+    // FailedToParse at the trailing `2` (matches cw); only the first assertion
+    // diverges (item 6).
     close(ev("1 ft 2 in", "in").unwrap(), 14.0 * 2.54);
     assert_eq!(kind("1 ft 2", "in"), ErrorKind::FailedToParse);
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native escape handling exists only inside single-quoted strings; curly-brace literal text has no escapes — a brace always ends the literal — so cw's backslash-brace unescaping is a port convenience"]
 fn escape_character() {
     // A text parameter with expression 'it\'s' has the value it's; in curly-brace text \{
     // is a literal brace.
