@@ -355,11 +355,9 @@ mod tests {
     /// clips to, the throw behaviour and the call pattern.
     /// U-52/U-52b (item 8): the callback shape is settled; frame, clipping, throw
     /// behaviour and scheduling stand open. Settled (2026-12-21):
-    /// `NaVF::CustomCallbackSDF` (details
-    /// recorded in the registry) carries a box
-    /// callback `()→SDFBBox` plus an SDF callback `(double,double,double)→double`.
-    /// `AvkRefSDFCustom`'s get/set accessors (the accessor names
-    /// recorded in the registry). Callbacks receive bare
+    /// a registered custom SDF carries a box callback `()→SDFBBox` plus an SDF callback
+    /// `(double,double,double)→double`, and the node reference reads and writes that
+    /// callback pair. Callbacks receive bare
     /// (x, y, z) triples; the coordinate frame, box clipping, throw behaviour and call
     /// count/order/batching/threading are kernel-side and runtime-only. The crate
     /// forwards the callback value unchanged and tolerates concurrent calls. Compare
