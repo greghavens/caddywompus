@@ -65,7 +65,7 @@ impl Curve3D {
     /// any matrix that keeps it valid).
     ///
     /// # Errors
-    /// As the variant's `transform_by` (`invalid argument for matrix` for a NURBS curve);
+    /// As the variant's `transform_by` (`argument matrix is invalid` for a NURBS curve);
     /// unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         match self {
@@ -84,12 +84,12 @@ impl Curve3D {
     /// curve is copied).
     ///
     /// # Errors
-    /// `invalid argument for curve` for an [`InfiniteLine3D`], which has no NURBS form (Fusion's
+    /// `argument curve is invalid` for an [`InfiniteLine3D`], which has no NURBS form (Fusion's
     /// `InfiniteLine3D` has no `asNurbsCurve`); otherwise as the variant's `as_nurbs_curve`.
     pub fn as_nurbs_curve(&self) -> Result<NurbsCurve3, GeomError> {
         match self {
             Curve3D::Line(c) => c.as_nurbs_curve(),
-            Curve3D::InfiniteLine(_) => invalid("invalid argument for curve"),
+            Curve3D::InfiniteLine(_) => invalid("argument curve is invalid"),
             Curve3D::Arc(c) => c.as_nurbs_curve(),
             Curve3D::Circle(c) => c.as_nurbs_curve(),
             Curve3D::Ellipse(c) => c.as_nurbs_curve(),
