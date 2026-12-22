@@ -191,7 +191,7 @@ impl RipFeatureInput {
     /// `setByFace(face)` (§9.2): the face rip removes the whole sheet-metal
     /// face.
     ///
-    /// Verified order: a null face throws "Invalid face argument" (code 3); the
+    /// Order: a null face throws "Invalid face argument" (code 3); the
     /// internal face/body resolutions throw code-2 internal-validation errors
     /// (unrepresentable here); a face that is not a sheet-metal top face throws
     /// "Input face is not a sheet metal top face." (code 3) — geometric, not
@@ -207,7 +207,7 @@ impl RipFeatureInput {
     /// `setAlongEdge(edge, gapDistance)` (§9.2): rips along the edge with the
     /// given gap width (a length).
     ///
-    /// Verified order: a null edge throws "Invalid edge argument" (code 3), a
+    /// Order: a null edge throws "Invalid edge argument" (code 3), a
     /// null gap throws "Invalid gapDistance argument" (code 3); the edge must
     /// have exactly two faces and lie between two sheet-metal top faces
     /// (geometric literals "Invalid edge" / "Input edge is not a between two
@@ -234,7 +234,7 @@ impl RipFeatureInput {
     /// end vertex (the snap happens at compute; the stored value is not
     /// clamped — UNCERTAIN SM-34).
     ///
-    /// Verified order: a null point one throws "Invalid pointOneEntity
+    /// Order: a null point one throws "Invalid pointOneEntity
     /// argument" (code 3), a null gap throws "Invalid gapDistance argument"
     /// (code 3), then the entity-type checks ("Invalid pointOneEntity type" /
     /// "Invalid pointTwoEntity type", code 3). Fusion has **no** dedicated null
@@ -1052,7 +1052,7 @@ mod tests {
     #[test]
     fn feature_redefine_residue_and_resolver_preference() {
         // §9.3 redefine applies the same residue semantics; the resolver
-        // reading prefers the edge slot when both are set (18073fde0).
+        // reading prefers the edge slot when both are set.
         let mut features = RipFeatures::new();
         let mut feature = features.add(vertex_vertex_input()).unwrap();
         assert!(
