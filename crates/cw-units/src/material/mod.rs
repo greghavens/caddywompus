@@ -73,9 +73,15 @@ pub enum SymText {
     /// Plain en-US symbol text.
     Text(&'static str),
     /// The en-US text carries a descriptive qualifier in words; only the catalog key is known.
-    /// The key is used as the default display and parse text.
+    /// The key is used as the default display and parse text. The decoded reference displays
+    /// the en-US translation of the catalog key loaded from the install-time symbol catalogue
+    /// (an eS-prefixed key carries the same text); this port does not load that catalogue and
+    /// shows the key itself — a documented scope divergence (UNCERTAIN.md item 16).
     Key(&'static str),
     /// The catalog has no en-US text for this key; the key is used as display and parse text.
+    /// Four catalog keys have no en-US text at all (mil_SwedenNorway, degree kind 2, torr
+    /// kind 2, kOmega_OneChar); the reference's display for those four is unconfirmed, so the
+    /// key stands here (UNCERTAIN.md item 16).
     Untranslated(&'static str),
     /// A formatting pattern (feet-inch, degree-minute-second); `x` marks a number slot.
     Pattern(&'static str),

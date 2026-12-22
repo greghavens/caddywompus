@@ -238,7 +238,11 @@ pub(crate) struct NumberStyle<'a> {
 }
 
 /// Rewrites raw `printf` text (`[+-]digits[.digits][(e|E)[+-]digits]`, or an infinity / NaN
-/// word) with the style's signs, separators, grouping and native digits.
+/// word) with the style's signs, separators, grouping and native digits. The decoded defaults
+/// (precision 2, positive sign not included in the exponent, two-digit exponents allowed)
+/// fully determine the asserted case: `12345.678` in the Exponential format renders
+/// `1.23E04`. The remaining sign and exponent edge cases are not decoded (UNCERTAIN.md item 18,
+/// resolved for the asserted case).
 pub(crate) fn post_process<W: core::fmt::Write>(
     out: &mut W,
     raw: &str,

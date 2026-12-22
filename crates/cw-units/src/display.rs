@@ -71,7 +71,9 @@ pub struct DisplaySettings {
 }
 
 impl Default for DisplaySettings {
-    /// The default preferences (see `UNCERTAIN.md`: not confirmed against the reference).
+    /// The default preferences. The field list and the 0..9 precision range are confirmed
+    /// against the decoded reference, but no default values are recorded anywhere, so these
+    /// values are the port's choice (UNCERTAIN.md item 9).
     fn default() -> Self {
         Self {
             general_precision: 3,
@@ -108,9 +110,12 @@ pub const INTERNAL_VALUE_PRECISION: u32 = 7;
 pub const INTERNAL_VALUE_BARE_DIGITS: usize = 17;
 
 /// Whether an explicit `precision` argument of `formatValue` also replaces the angular
-/// precision. The call replaces the *general* precision of a copy of the display settings, and
-/// angle values are shown with the angular precision, so an explicit precision does not reach
-/// angle values. See `UNCERTAIN.md`.
+/// precision. The call replaces only the general, trailing-minimum and minimum fields of a copy
+/// of the display settings, and angle values are shown with the angular precision, so an
+/// explicit precision does not reach angle values (recorded proof: formatting pi/4 degrees with
+/// general precision 4 and angular precision 1 gives `45.0 deg`, not `45.000 deg`). Resolved
+/// (UNCERTAIN.md item 13). Precision is clamped to [`MAX_PRECISION`], minimum precision to
+/// [`MAX_MINIMUM_PRECISION`], and -1 means "use the preference".
 pub const EXPLICIT_PRECISION_APPLIES_TO_ANGLES: bool = false;
 
 /// Per-call options of [`format_value`]. -1 and `None` mean "use the preference"; precisions
@@ -447,7 +452,11 @@ fn resolve_precision(
     }
 }
 
-/// Whether a value is shown in scientific notation under the settings.
+/// Whether a value is shown in scientific notation under the settings. The threshold fields
+/// (more whole digits than the "above" setting, or a value below `10^-below`) are confirmed
+/// against the decoded reference, but the units-manager scientific layout was never recorded —
+/// it is a different engine from the decoded number formatter — so the `E+06` rendering below
+/// is the port's choice (UNCERTAIN.md item 11).
 #[must_use]
 pub fn uses_scientific(v: f64, settings: &DisplaySettings) -> bool {
     if !settings.scientific_notation || v == 0.0 || !v.is_finite() {
