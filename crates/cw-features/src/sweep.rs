@@ -231,6 +231,16 @@ pub enum SweepProfile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ConstructionAxisId(pub(crate) crate::component::ComponentId, pub(crate) u64);
 
+impl ConstructionAxisId {
+    /// Builds an axis id from its raw index, owned by no particular
+    /// component (the same raw-constructor shape as [`crate::PlaneId::new`]).
+    #[inline]
+    #[must_use]
+    pub const fn new(index: u64) -> Self {
+        Self(crate::component::ComponentId::NULL, index)
+    }
+}
+
 /// The axis entities `solidAlignedAxis` / `solidTwistAxis` accept (§12.1):
 /// a sketch line, a linear edge, a construction axis, or — for the twist axis
 /// only — an axis-defining face.
