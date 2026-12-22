@@ -895,7 +895,6 @@ fn hole_loop_added_first() {
             def.create_vertex_definition(to),
             Curve3D::Line(Line3D::create(from, to).expect("valid segment")),
         )
-        .expect("valid edge")
     };
     let lump = def.lump_definitions().add();
     let shell = lump.shell_definitions().add();
@@ -971,7 +970,6 @@ fn mergeable_edges_not_merged() {
             def.create_vertex_definition(to),
             Curve3D::Line(Line3D::create(from, to).expect("valid segment")),
         )
-        .expect("valid edge")
     };
     let lump = def.lump_definitions().add();
     let shell = lump.shell_definitions().add();
@@ -1035,15 +1033,13 @@ fn full_healing_no_effect() {
     // X 0 and 1 — the mismatch healing would repair.
     let v0 = def.create_vertex_definition(Point3::ORIGIN);
     let v2 = def.create_vertex_definition(Point3::new(2.0, 0.0, 0.0));
-    let bad_edge = def
-        .create_edge_definition_by_curve(
-            v0,
-            v2,
-            Curve3D::Line(
-                Line3D::create(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)).expect("valid segment"),
-            ),
-        )
-        .expect("the mismatched edge is accepted at creation");
+    let bad_edge = def.create_edge_definition_by_curve(
+        v0,
+        v2,
+        Curve3D::Line(
+            Line3D::create(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)).expect("valid segment"),
+        ),
+    );
     loop_def.b_rep_co_edge_definitions().add(bad_edge, false);
 
     assert!(def.set_do_full_healing(true));
@@ -1080,7 +1076,6 @@ fn wire_definition_unused() {
             def.create_vertex_definition(to),
             Curve3D::Line(Line3D::create(from, to).expect("valid segment")),
         )
-        .expect("valid edge")
     };
     let lump = def.lump_definitions().add();
     let shell = lump.shell_definitions().add();
@@ -1100,18 +1095,14 @@ fn wire_definition_unused() {
         loop_def.b_rep_co_edge_definitions().add(edge(a, b), false);
     }
     // A wire definition whose edge sits far from the loops.
-    let wire_edge = shell
-        .wire_definition()
-        .wire_edge_definitions()
-        .add(
-            def.create_vertex_definition(Point3::new(10.0, 0.0, 0.0)),
-            def.create_vertex_definition(Point3::new(20.0, 0.0, 0.0)),
-            Curve3D::Line(
-                Line3D::create(Point3::new(10.0, 0.0, 0.0), Point3::new(20.0, 0.0, 0.0))
-                    .expect("valid segment"),
-            ),
-        )
-        .expect("valid wire edge");
+    let wire_edge = shell.wire_definition().wire_edge_definitions().add(
+        def.create_vertex_definition(Point3::new(10.0, 0.0, 0.0)),
+        def.create_vertex_definition(Point3::new(20.0, 0.0, 0.0)),
+        Curve3D::Line(
+            Line3D::create(Point3::new(10.0, 0.0, 0.0), Point3::new(20.0, 0.0, 0.0))
+                .expect("valid segment"),
+        ),
+    );
     assert_eq!(wire_edge.associative_id(), -1);
 
     let body = def.create_body().expect("the build succeeds");
@@ -1158,16 +1149,13 @@ fn associative_id_default_negative() {
     {
         let def = BRepBodyDefinition::create();
         let v = def.create_vertex_definition(Point3::ORIGIN);
-        let edge = def
-            .create_edge_definition_by_curve(
-                v.clone(),
-                v.clone(),
-                Curve3D::Line(
-                    Line3D::create(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))
-                        .expect("valid segment"),
-                ),
-            )
-            .expect("valid edge");
+        let edge = def.create_edge_definition_by_curve(
+            v.clone(),
+            v.clone(),
+            Curve3D::Line(
+                Line3D::create(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)).expect("valid segment"),
+            ),
+        );
         assert_eq!(edge.associative_id(), -1);
         let shell = def.lump_definitions().add().shell_definitions().add();
         let face = shell.face_definitions().add(
@@ -1238,9 +1226,7 @@ fn extent_samples_vertices_only() {
         .expect("the circle evaluates")
         .point;
     let seam_vertex = def.create_vertex_definition(seam);
-    let edge = def
-        .create_edge_definition_by_curve(seam_vertex.clone(), seam_vertex, circle)
-        .expect("valid closed edge");
+    let edge = def.create_edge_definition_by_curve(seam_vertex.clone(), seam_vertex, circle);
     let lump = def.lump_definitions().add();
     let shell = lump.shell_definitions().add();
     let face = shell.face_definitions().add(
@@ -1290,16 +1276,13 @@ fn edge_consistency_epsilon() {
         let loop_def = face.loop_definitions().add();
         let v0 = def.create_vertex_definition(Point3::ORIGIN);
         let v1 = def.create_vertex_definition(Point3::new(1.0 + offset, 0.0, 0.0));
-        let edge = def
-            .create_edge_definition_by_curve(
-                v0,
-                v1,
-                Curve3D::Line(
-                    Line3D::create(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))
-                        .expect("valid segment"),
-                ),
-            )
-            .expect("the mismatched edge is accepted at creation");
+        let edge = def.create_edge_definition_by_curve(
+            v0,
+            v1,
+            Curve3D::Line(
+                Line3D::create(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)).expect("valid segment"),
+            ),
+        );
         loop_def.b_rep_co_edge_definitions().add(edge, false);
         (def.create_body(), def.outcome_info())
     };
@@ -1345,9 +1328,7 @@ fn failed_set_leaves_no_partial_state() {
         Line3D::create(Point3::new(1.0, 2.0, 3.0), Point3::new(4.0, 5.0, 6.0))
             .expect("valid segment"),
     );
-    let edge = def
-        .create_edge_definition_by_curve(v0.clone(), v1.clone(), good.clone())
-        .expect("valid edge");
+    let edge = def.create_edge_definition_by_curve(v0.clone(), v1.clone(), good.clone());
     edge.set_associative_id(42);
     edge.set_is_mergeable(false);
     let bad = Curve3D::InfiniteLine(
@@ -1370,8 +1351,7 @@ fn failed_set_leaves_no_partial_state() {
         .add()
         .wire_definition()
         .wire_edge_definitions()
-        .add(v0.clone(), v1.clone(), good.clone())
-        .expect("valid wire edge");
+        .add(v0.clone(), v1.clone(), good.clone());
     assert!(!wire_edge.set_model_space_curve(bad));
     assert_eq!(wire_edge.model_space_curve(), good);
     // The other setters never fail (§7.2): they store unconditionally.
