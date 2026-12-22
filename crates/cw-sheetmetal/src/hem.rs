@@ -40,7 +40,9 @@ use crate::overrides::{
     BendRadiusOverride, BendReliefOverride, ThreeBendCornerOverride, TwoBendCornerOverride,
 };
 use crate::rules::{RuleBinding, SheetMetalRule};
-use crate::timeline::{BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, Timeline, TimelineObject};
+use crate::timeline::{
+    BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, NameClass, Timeline, TimelineObject,
+};
 use crate::value::{self, api};
 
 /// §1.10/§8: the null-edge message of the hem setters (shared message; attribution
@@ -581,7 +583,6 @@ struct HemRecord {
 #[derive(Debug, Default)]
 struct HemShared {
     records: Vec<Rc<RefCell<HemRecord>>>,
-    count: u32,
     active_rule: RuleBinding,
 }
 
@@ -1353,8 +1354,8 @@ impl ComputeStep for HemStep {
 /// `add`.
 ///
 /// The collection lists features in creation order; `itemByName` is an exact match
-/// (§6.1 pattern). The naming follows the flange convention (first plain, nth is
-/// `Hem{n}`); no measurement exists for hem names (UNCERTAIN SM-28). Fusion's `item`
+/// (§6.1 pattern). Hems take their number from the design's flange counter, which
+/// flanges and lofted flanges share (`Hem{n}`). Fusion's `item`
 /// also fails when the timeline entry at an index is not a hem
 /// (code 3), and `itemByName` fails
 /// when the named timeline entry is not a hem — the collection's timeline holds only
@@ -1485,12 +1486,7 @@ impl HemFeatures {
             });
             let timeline = self.timeline.add_step(step.clone())?;
             let mut shared = self.shared.borrow_mut();
-            shared.count += 1;
-            let name = if shared.count <= 1 {
-                "Hem".to_owned()
-            } else {
-                format!("Hem{}", shared.count)
-            };
+            let name = format!("Hem{}", self.timeline.take_name_number(NameClass::Flange));
             let record = Rc::new(RefCell::new(HemRecord {
                 id: HemId::new(shared.records.len() as u32),
                 name,
@@ -2013,11 +2009,11 @@ mod tests {
 
     #[test]
     fn collection_naming_and_lookup() {
-        // Modeled naming (UNCERTAIN SM-28): first plain, nth is Hem{n}; itemByName
+        // Naming: Hem{n} from the shared flange counter; itemByName
         // exact.
         let mut features = plate_features();
         let first = features.add(flat_input()).unwrap();
-        assert_eq!(first.name(), "Hem");
+        assert_eq!(first.name(), "Hem2");
         let mut second_input = features.create_hem_feature_input();
         assert!(
             second_input
@@ -2032,10 +2028,10 @@ mod tests {
                 .unwrap()
         );
         let second = features.add(second_input).unwrap();
-        assert_eq!(second.name(), "Hem2");
+        assert_eq!(second.name(), "Hem3");
         assert_eq!(features.count(), 2);
         assert!(features.item_by_name("hem").is_none());
-        assert!(features.item_by_name("Hem2").is_some());
+        assert!(features.item_by_name("Hem3").is_some());
         assert!(features.item(5).is_none());
         assert_eq!(first.id().index(), 0);
         assert_eq!(second.id().index(), 1);
@@ -2452,7 +2448,7 @@ mod tests {
             features.item(0).unwrap().definition_type(),
             HemFeatureDefinitionTypes::Open
         );
-        let by_name = features.item_by_name("Hem").unwrap();
+        let by_name = features.item_by_name("Hem2").unwrap();
         by_name.definition().set_is_flipped(true).unwrap();
         assert!(feature.definition().is_flipped());
     }
