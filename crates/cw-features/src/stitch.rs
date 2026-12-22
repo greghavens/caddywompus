@@ -394,6 +394,8 @@ fn create_stitch(
     comp: &mut Component,
     input: &StitchFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
+    // §3.5: a surface an active Remove has removed is absent (code 3).
+    comp.check_body_inputs(input.stitch_surfaces())?;
     // The request executes: the provisional role parameter is allocated in the
     // fixed source order. A direct design gets no timeline node (§3.1).
     let id = if comp.is_parametric_component() {
@@ -519,6 +521,7 @@ impl<'a> StitchFeature<'a> {
             return Err(FeatureError::NullArgument("stitchSurfaces"));
         };
         comp.rollback_state(feature).check()?;
+        comp.check_body_inputs(&surfaces)?;
         if let Some(s) = comp.stitch_state_mut(feature) {
             s.set_stitch_surfaces(surfaces);
         }
@@ -783,5 +786,35 @@ mod tests {
             .to_owned();
         assert!(StitchFeatures::new(&comp).item_by_name(&name).is_some());
         assert!(StitchFeatures::new(&comp).item_by_name("nope").is_none());
+    }
+
+    #[test]
+    fn a_surface_a_remove_has_removed_is_refused() {
+        // §3.5: a removed body is absent from the end of its Remove onward:
+        // add and the gated setter refuse it (code 3); rolled back before the
+        // Remove it is a stitch surface again.
+        let mut comp = Component::new();
+        let gone = BodyId::new(9);
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(gone)),
+        )
+        .unwrap();
+        let input = StitchFeatures::create_input(
+            vec![BodyId::new(0), gone],
+            tolerance(),
+            FeatureOperations::default(),
+        );
+        let err = add_stitch(&mut comp, &input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        let ok = StitchFeatures::create_input(bodies(), tolerance(), FeatureOperations::default());
+        let id = add_stitch(&mut comp, &ok).unwrap();
+        comp.roll_to(id).unwrap();
+        let err = StitchFeature::set_stitch_surfaces(&mut comp, id, Some(vec![gone])).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        comp.roll_to(remove).unwrap();
+        assert!(add_stitch(&mut comp, &input).is_ok());
     }
 }
