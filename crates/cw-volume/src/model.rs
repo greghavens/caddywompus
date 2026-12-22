@@ -1,8 +1,10 @@
 //! `model`: `VolFieldModel` — the document model of one volumetric model.
 //!
-//! The model belongs to one component and holds a **primary graph** and a **cell graph**;
-//! both always exist. It carries the model type (`getModelType`), the feature owner and
-//! timeline-marker position the edit preconditions read, the light bulb and the effective
+//! A model is created by a `VolumetricModelFeature` (see [`crate::feature`]); it belongs to
+//! that feature's component and holds a **primary graph** and a **cell graph**; both always
+//! exist. The model type (`getModelType`) is derived from the primary graph; the level-set
+//! terms are stored and follow it after each edit. The model carries the custom-feature
+//! association and the design whose marker the edit preconditions read, the light bulb and the effective
 //! visibility, the boundary body handle, the [`ReferenceStore`] reference store behind
 //! `registerCustomSDFCallback`/`unregisterCustomSDFCallback`, the host's geometry resolver,
 //! and the registry of the document's occurrence transforms.
@@ -24,7 +26,8 @@
 //! the volume bounds; it never creates or connects a node (see
 //! [`VolFieldModel::set_boundary_body`]).
 //!
-//! `createSampler` returns a fresh sampler with no points (rank 0) over this model — see
+//! `createSampler` returns the sampler a client still holds, otherwise a fresh one with no
+//! points (rank 0) over this model — see
 //! [`sampler`](crate::sampler) for the point set and the evaluation methods.
 
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -32,7 +35,8 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use cw_math::{BoundingBox3, Matrix4};
 
 use crate::error::VolumeError;
-use crate::graph::{Graph, ModelId, NodeId, fresh_model_id};
+use crate::feature::{Design, FeatureId};
+use crate::graph::{Graph, LevelSetTerms, ModelId, NodeId, fresh_model_id};
 use crate::properties::{GeometryKind, GeometrySlot, NodePropertyValue};
 use crate::refstore::{
     CustomSDFCallbackEventHandler, GeometryResolver, ReferenceEnv, ReferenceStore,
@@ -91,11 +95,11 @@ pub struct VolFieldModel {
     id: ModelId,
     deleted: bool,
     sampler: Weak<Mutex<VolumetricSampler>>,
-    model_type: VolFieldModelType,
+    terms: Arc<LevelSetTerms>,
     primary: Graph,
     cell: Graph,
-    owner: FeatureOwner,
-    marker: TimelineMarkerState,
+    design: Design,
+    custom_feature: Option<FeatureId>,
     light_bulb_on: bool,
     boundary_body: Option<String>,
     bounds: Option<BoundingBox3>,
@@ -108,7 +112,7 @@ pub struct VolFieldModel {
 impl std::fmt::Debug for VolFieldModel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VolFieldModel")
-            .field("model_type", &self.model_type)
+            .field("terms", &self.terms.get())
             .field("primary", &self.primary)
             .field("cell", &self.cell)
             .field("boundary_body", &self.boundary_body)
@@ -119,23 +123,27 @@ impl std::fmt::Debug for VolFieldModel {
 }
 
 impl VolFieldModel {
-    /// A fresh model of the given type. Both graphs exist with their built-in output
-    /// nodes. The crate's defaults: the light bulb is on, no boundary body, no parent
-    /// component, no registered occurrences, and the model belongs to a
-    /// `VolumetricCustomFeature` with the timeline marker immediately after it (the
-    /// editable state).
-    #[must_use]
-    pub fn new(model_type: VolFieldModelType) -> Self {
+    /// The model a `VolumetricModelFeature` creates in a component: both graphs with only
+    /// their channel nodes, no custom-feature association, the light bulb on. The feature's
+    /// compute fills it.
+    pub(crate) fn for_feature(design: &Design, component: &str) -> Self {
+        let mut model = Self::bare(design.clone());
+        model.parent_component = Some(component.to_owned());
+        model
+    }
+
+    fn bare(design: Design) -> Self {
         let id = fresh_model_id();
+        let terms = Arc::new(LevelSetTerms::default());
         Self {
             id,
             deleted: false,
             sampler: Weak::new(),
-            model_type,
-            primary: Graph::for_model(id, GraphTypes::Primary),
-            cell: Graph::for_model(id, GraphTypes::Cell),
-            owner: FeatureOwner::VolumetricCustomFeature,
-            marker: TimelineMarkerState::ImmediatelyAfterCustomFeature,
+            primary: Graph::for_model(id, GraphTypes::Primary, Arc::clone(&terms)),
+            cell: Graph::for_model(id, GraphTypes::Cell, Arc::clone(&terms)),
+            terms,
+            design,
+            custom_feature: None,
             light_bulb_on: true,
             boundary_body: None,
             bounds: None,
@@ -146,9 +154,52 @@ impl VolFieldModel {
         }
     }
 
+    /// A model with only its channel nodes and the level-set terms of the given type, in a
+    /// design of its own whose one custom feature it is associated with, the marker
+    /// immediately after it (the editable state).
+    #[cfg(test)]
+    pub(crate) fn new(model_type: VolFieldModelType) -> Self {
+        let design = Design::new();
+        let feature = design.add_feature();
+        let mut model = Self::bare(design);
+        model.custom_feature = Some(feature);
+        let (lattice, texture) = match model_type {
+            VolFieldModelType::Empty => (false, false),
+            VolFieldModelType::Lattice => (true, false),
+            VolFieldModelType::Textured => (false, true),
+            VolFieldModelType::TexturedLattice => (true, true),
+        };
+        model.terms.set(lattice, texture);
+        model
+    }
+
+    /// The stored level-set terms (lattice, texture) `evaluateLevelSet` combines.
+    #[must_use]
+    pub fn level_set_terms(&self) -> (bool, bool) {
+        self.terms.get()
+    }
+
+    /// Sets the stored level-set terms (the model feature's compute).
+    pub(crate) fn set_level_set_terms(&mut self, lattice: bool, texture: bool) {
+        self.terms.set(lattice, texture);
+    }
+
+    /// One graph, for the model feature's compute (no liveness check).
+    pub(crate) fn graph_internal(&mut self, graph_type: GraphTypes) -> &mut Graph {
+        match graph_type {
+            GraphTypes::Primary => &mut self.primary,
+            GraphTypes::Cell => &mut self.cell,
+        }
+    }
+
+    /// Associates the model with a custom feature (reading the model through that feature).
+    pub(crate) fn associate_custom_feature(&mut self, feature: FeatureId) {
+        self.custom_feature = Some(feature);
+    }
+
     /// Wraps the model for sharing with its API objects and samplers.
     #[must_use]
-    pub fn shared(self) -> SharedModel {
+    pub(crate) fn shared(self) -> SharedModel {
         Arc::new(RwLock::new(self))
     }
 
@@ -181,10 +232,11 @@ impl VolFieldModel {
         }
     }
 
-    /// `getModelType`.
+    /// `getModelType`: derived from the primary graph on every call (see
+    /// [`Graph::derived_model_type`]), so it follows every connect, disconnect and delete.
     pub fn model_type(&self) -> Result<VolFieldModelType, VolumeError> {
         self.live()?;
-        Ok(self.model_type)
+        Ok(self.primary.derived_model_type())
     }
 
     /// `getGraph(graphType)`: the primary or cell graph. Both always exist.
@@ -228,36 +280,68 @@ impl VolFieldModel {
         }
     }
 
-    /// The feature the model belongs to: a `VolumetricCustomFeature` (editable through the
-    /// API) or a `VolumetricModelFeature` (never editable).
+    /// The feature the model object is associated with: a `VolumetricCustomFeature` once the
+    /// model was read through one (editable), otherwise only its `VolumetricModelFeature`
+    /// (never editable).
     #[must_use]
     pub fn owner(&self) -> FeatureOwner {
-        self.owner
+        if self.custom_feature.is_some() {
+            FeatureOwner::VolumetricCustomFeature
+        } else {
+            FeatureOwner::VolumetricModelFeature
+        }
     }
 
-    /// Sets the feature owner (the host keeps this in sync with the document).
-    pub fn set_owner(&mut self, owner: FeatureOwner) {
-        self.owner = owner;
+    /// Test scaffold: associates the model with a custom feature of its design (adding one
+    /// when it has none), or drops the association.
+    #[cfg(test)]
+    pub(crate) fn set_owner(&mut self, owner: FeatureOwner) {
+        match owner {
+            FeatureOwner::VolumetricModelFeature => self.custom_feature = None,
+            FeatureOwner::VolumetricCustomFeature => {
+                if self.custom_feature.is_none() {
+                    self.custom_feature = Some(self.design.add_feature());
+                }
+            }
+        }
     }
 
-    /// Where the timeline marker sits relative to the owning feature.
+    /// Where the design's timeline marker sits relative to the associated custom feature.
     #[must_use]
     pub fn marker(&self) -> TimelineMarkerState {
-        self.marker
+        match self.custom_feature {
+            Some(f) if self.design.is_marker_immediately_after(f) => {
+                TimelineMarkerState::ImmediatelyAfterCustomFeature
+            }
+            _ => TimelineMarkerState::Elsewhere,
+        }
     }
 
-    /// Sets the timeline-marker position (the host keeps this in sync).
-    pub fn set_marker(&mut self, marker: TimelineMarkerState) {
-        self.marker = marker;
+    /// Test scaffold: moves the design's marker immediately after the associated custom
+    /// feature, or to the start of the timeline.
+    #[cfg(test)]
+    pub(crate) fn set_marker(&mut self, marker: TimelineMarkerState) {
+        match (marker, self.custom_feature) {
+            (TimelineMarkerState::ImmediatelyAfterCustomFeature, Some(f)) => {
+                self.design.set_marker_after(f);
+            }
+            _ => self.design.set_marker(0),
+        }
     }
 
-    /// The edit-precondition inputs bundled: the model's owner and marker. Every gated
-    /// operation the host runs on this model takes the result.
+    /// The design the model was created in.
+    #[must_use]
+    pub fn design(&self) -> &Design {
+        &self.design
+    }
+
+    /// The edit-precondition inputs bundled: the model's feature association and where the
+    /// marker sits. Every gated operation the host runs on this model takes the result.
     #[must_use]
     pub fn edit_context(&self) -> EditContext {
         EditContext {
-            owner: self.owner,
-            marker: self.marker,
+            owner: self.owner(),
+            marker: self.marker(),
         }
     }
 
@@ -307,7 +391,10 @@ impl VolFieldModel {
     /// - connected, with no such node: every node directly feeding the channel is deleted with
     ///   all its connectors (nodes further upstream stay), which leaves the channel
     ///   unconnected.
-    pub fn set_boundary_body(&mut self, body: Option<&BoundaryBody>) -> Result<(), VolumeError> {
+    pub(crate) fn set_boundary_body(
+        &mut self,
+        body: Option<&BoundaryBody>,
+    ) -> Result<(), VolumeError> {
         let Some(body) = body else {
             return Err(VolumeError::Internal("no boundary body"));
         };
@@ -396,7 +483,8 @@ impl VolFieldModel {
     }
 
     /// Sets the parent-component handle (null clears it).
-    pub fn set_parent_component(&mut self, handle: Option<&str>) {
+    #[cfg(test)]
+    pub(crate) fn set_parent_component(&mut self, handle: Option<&str>) {
         self.parent_component = handle.map(str::to_owned);
     }
 
@@ -442,7 +530,7 @@ impl VolFieldModel {
             GraphTypes::Primary => &self.primary,
             GraphTypes::Cell => &self.cell,
         };
-        graph.can_evaluate_graph(self.model_type, &self.reference_env())
+        graph.can_evaluate_graph(self.primary.derived_model_type(), &self.reference_env())
     }
 
     /// The structural source of the boundary SDF channel: the node whose output feeds the
@@ -596,13 +684,15 @@ mod tests {
     #[test]
     fn both_graphs_always_exist() {
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
-        assert_eq!(model.model_type().unwrap(), VolFieldModelType::Lattice);
-        // Both graphs exist with their built-in output nodes (six primary, two cell).
+        // Neither density channel is fed: the derived type is 0 whatever the stored terms.
+        assert_eq!(model.model_type().unwrap(), VolFieldModelType::Empty);
+        assert_eq!(model.level_set_terms(), (true, false));
+        // Both graphs exist with their channel nodes (eight primary, three cell).
         assert_eq!(
             model.get_graph(GraphTypes::Primary).unwrap().node_count(),
-            6
+            8
         );
-        assert_eq!(model.get_graph(GraphTypes::Cell).unwrap().node_count(), 2);
+        assert_eq!(model.get_graph(GraphTypes::Cell).unwrap().node_count(), 3);
         assert!(
             model
                 .get_graph(GraphTypes::Primary)
@@ -747,7 +837,7 @@ mod tests {
         );
         assert_eq!(
             model.get_graph(GraphTypes::Primary).unwrap().node_count(),
-            6
+            8
         );
     }
 
@@ -857,13 +947,20 @@ mod tests {
         let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
         // The fresh model is in the editable state.
         assert_eq!(model.edit_context(), EditContext::editable());
-        // The host keeps the owner and marker in sync; the gate reads them.
+        // The owner and marker follow the custom-feature association and the design's marker.
         model.set_marker(TimelineMarkerState::Elsewhere);
         assert_eq!(model.edit_context(), EditContext::blocked());
         model.set_marker(TimelineMarkerState::ImmediatelyAfterCustomFeature);
+        assert_eq!(model.edit_context(), EditContext::editable());
+        // Without a custom feature the marker cannot sit after it; the feature check fails
+        // first.
         model.set_owner(FeatureOwner::VolumetricModelFeature);
-        assert_eq!(model.edit_context(), EditContext::model_feature());
         assert!(!model.owner().is_editable_owner());
+        assert_eq!(model.marker(), TimelineMarkerState::Elsewhere);
+        assert_eq!(
+            model.edit_context().check().unwrap_err(),
+            VolumeError::NoCustomFeature
+        );
     }
 
     #[test]
