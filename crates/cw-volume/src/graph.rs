@@ -1227,8 +1227,13 @@ mod tests {
 
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
-    /// U-56: what makes a node's own properties unusable in `node_has_good_inputs`
-    /// (outcome 22) is per node type and open. The crate treats every stored property
+    /// U-56 (item 6): the gate mechanism is settled; the per-node rules stand open.
+    /// Settled (2026-12-21, decompiled): `node_has_good_inputs` (0x1802_910f0) →
+    /// FUN_180291970 → FUN_180289f30 (0x1802_89f30): the last fetches the node's
+    /// property object through vtable 0x10, then its usability bool through vtable 0x50;
+    /// false throws code 0x16 = 22, an input UUID absent from the graph throws code
+    /// 0x18 = 24. The dumped bodies do not enumerate each node type's rule, and the
+    /// outcome-22 message literal is not pinned. The crate treats every stored property
     /// value as usable, so `has_valid_properties` is always true and outcome 22 never
     /// fires from the property check. Compare against Fusion: a node whose properties are
     /// unusable (e.g. an empty or malformed property value) must fail the walk with the

@@ -1120,6 +1120,14 @@ mod tests {
         assert_eq!(nearest.evaluate(0.5), 7.0);
     }
 
+    /// U-63 (item 10): settled (2026-12-21, decompiled): `BeamNetworkData` stores the
+    /// segments as a flat `vector<int>` (`segments()` 0x1801_d9950, object offset 0x18)
+    /// and the radii as a `vector<double>` (`radii()` 0x1801_d9970, offset 0x30);
+    /// `operator_bool` (0x1801_d9940) is only a null check. No explicit odd-length
+    /// rejection appears in the dumped constructors or accessors, and a flat index
+    /// vector is consistent with left-to-right pair reading where a trailing odd index
+    /// is left unpaired; the pair iteration lives in the SDF consumer, outside the
+    /// dumped accessors. See UNCERTAIN.md item 10.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_odd_beams() {

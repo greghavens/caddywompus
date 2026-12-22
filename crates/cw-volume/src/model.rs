@@ -595,12 +595,19 @@ mod tests {
         // at evaluation time.
     }
 
-    /// Item 16: what fills `boundary_sdf` when nothing is connected to the BoundarySDF
-    /// output node. Settled in the crate: evaluation fails with code 3 (no synthesis from
-    /// the boundary body, which would need the geometry crates). Open: whether Fusion fills
-    /// it from the boundary body's own SDF. Compare against Fusion with a boundary body and
-    /// an unconnected BoundarySDF output node: evaluate the level set and check whether the
-    /// body's SDF fills the channel.
+    /// Item 16 (structural half): what fills `boundary_sdf` when nothing is connected to
+    /// the BoundarySDF output node. Settled in the crate: evaluation fails with code 3
+    /// (no synthesis from the boundary body, which would need the geometry crates).
+    /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): Fusion does wire a
+    /// geometry reference into the channel — `setBoundaryBodyDesc` (0x1800_621c0/
+    /// 0x1800_66ab0) stores the boundary body as a `GeomRefDesc`, then FUN_18003aed0
+    /// validates the reference, checks the `boundary_sdf` channel descriptor, sets the
+    /// object path and connects it via `FieldGraph::get_channel`; the body is also fed as
+    /// an AvkRef by `updateBoundaryBodyAvkRef` (0x1800_e0d50). Open: the three callers of
+    /// FUN_18003aed0 are model-update helpers whose exact trigger is untraced, and the
+    /// body's own SDF is computed in the geometry kernel. Compare against Fusion with a
+    /// boundary body and an unconnected BoundarySDF output node: evaluate the level set
+    /// and check whether the body's SDF fills the channel.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_boundary_sdf_source() {

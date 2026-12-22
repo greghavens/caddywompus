@@ -1282,10 +1282,14 @@ mod tests {
 
     /// Item 16 (evaluation half): what `evaluateLevelSet` does when nothing is connected to
     /// the BoundarySDF output node. Settled in the crate: the evaluation fails with code 3
-    /// (no synthesis from the boundary body, which would need the geometry crates). Open:
-    /// whether Fusion fills boundary_sdf from the boundary body's own SDF. Compare against
-    /// Fusion with a boundary body and an unconnected BoundarySDF output node: evaluate the
-    /// level set and check whether the body's SDF fills the channel.
+    /// (no synthesis from the boundary body, which would need the geometry crates).
+    /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): the level-set builder
+    /// (0x1801_c9460) reads the `boundary_sdf` channel, and Fusion wires a geometry
+    /// reference into that channel (`setBoundaryBodyDesc` → FUN_18003aed0 → channel
+    /// connect). Open: whether Fusion fills it from the boundary body's own SDF when the
+    /// output node is unconnected. Compare against Fusion with a boundary body and an
+    /// unconnected BoundarySDF output node: evaluate the level set and check whether the
+    /// body's SDF fills the channel.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_boundary_sdf_source_evaluation() {
