@@ -1461,9 +1461,11 @@ mod tests {
                 })
                 .collect()
         };
-        let mut m = EdgeSymbolInput::default();
-        m.base = base(&d, c, 3);
-        m.is_majority = true;
+        let m = EdgeSymbolInput {
+            base: base(&d, c, 3),
+            is_majority: true,
+            ..Default::default()
+        };
         let id = d.add_edge_symbol(s, Some(&m)).unwrap();
         let sym = d.symbol(id).unwrap();
         assert_eq!(sym.edge_definition(), Some(3));
@@ -1475,8 +1477,10 @@ mod tests {
         assert_eq!(leader[1], Point2::new(160.0 - h, 190.0 - h));
         // Nothing to list: the brackets hold one plain frame.
         assert_eq!(arcs(&d), 2);
-        let mut a = EdgeSymbolInput::default();
-        a.base = base(&d, c, 1);
+        let mut a = EdgeSymbolInput {
+            base: base(&d, c, 1),
+            ..Default::default()
+        };
         a.set_upper_limit("0.3").unwrap();
         let first = d.add_edge_symbol(s, Some(&a)).unwrap();
         assert_eq!(d.symbol(first).unwrap().edge_definition(), Some(0));
