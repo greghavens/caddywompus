@@ -166,7 +166,7 @@ root is built by the texture-library-path getter: `%ALLUSERSPROFILE%` + `Common`
 joined with `assetlibrary_base.fbm`; the base member defaults to the literal
 `assetlibrary_base.adsklib` (the native member storage and defaulting are recorded in
 the private registry). The physical-material schema folder is `PhysicalMaterial.fbm/schema_files`;
-the pairing is fixed: the folder resolves only for the material library GUID
+the pairing is fixed: the folder resolves for the material library GUID
 `D121259-C03E-4A1D-92D8-59A22B4807AD` (the registration mechanics and the
 folder's derivation rule are recorded in the private
 registry).
@@ -338,11 +338,11 @@ load the old pair read-only, create the export pair, copy-and-override for
 every definition whose identifier is in the filter set, commit both (the native operation
 order is recorded in the private registry) — but they run only
 after a gate that precedes any platform action. The
-gate succeeds only when all of its checks pass — history read+parse, manager init,
-content-root build, filter-file read (`<base>/<tag>/ReducedLibraryContent.xml`, where
-`<tag>` is the history's current tag) and the stat checks on both Mats folders (the
-check order is recorded in the private registry) — and the platform actions run only
-when all of them succeed; both
+gate succeeds only when all of its checks pass — the check set and its native
+order are recorded in the private registry — and the platform actions run only
+when all of them succeed; the filter set is read from the current tag's
+`ReducedLibraryContent.xml` (`<base>/<tag>/ReducedLibraryContent.xml`, where
+`<tag>` is the history's current tag), and both
 Mats folders of the current tag (`assetlibrary_base.fbm/1/Mats` and `assetlibrary_base.fbm/Mats`)
 are REQUIRED. Any
 gate failure produces a silent exit with status 1 before any platform action, with no
@@ -425,8 +425,9 @@ each copied into an in-memory VFS (the copy helper throws a read-failure excepti
 truncation). The `schema` children of both VFSes are enumerated into a name map (an
 ordered tree); two hardcoded schema-name literals (both inline) are checked (the
 selector roles and the check order are recorded in the private registry). The scratch
-collection goes unread (the branch condition, the discard timing, the per-asset
-branch and the scratch-collection structure are recorded in the private registry). Finally
+collection goes unread when that collection is built (the branch condition, the discard
+timing, the per-asset branch and the scratch-collection structure are recorded in the
+private registry). Finally
 both `/slib/resource` and `/user` trees are copied between the two config directories by
 two physical file-copy calls — the physical
 cache migration the usage string conditions on "the schema set is the same".
