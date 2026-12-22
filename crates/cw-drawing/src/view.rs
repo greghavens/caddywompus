@@ -25,12 +25,13 @@ use crate::projection::{
 };
 use crate::settings::{CenterLineOptions, CenterMarkOptions};
 
-/// The scales an automatic scale snaps to on ISO sheets.
+/// The scales an automatic scale snaps to on the A0..A4 sheets.
 pub const ISO_SCALES: [f64; 13] = [
     0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0,
 ];
 
-/// The extra scales offered on ANSI sheets (A..E).
+/// The extra scales offered on every other sheet (A..E and custom sizes), whatever the
+/// drawing standard.
 pub const ANSI_EXTRA_SCALES: [f64; 8] = [
     1.0 / 40.0,
     1.0 / 30.0,
@@ -43,8 +44,8 @@ pub const ANSI_EXTRA_SCALES: [f64; 8] = [
 ];
 
 /// The sheet reach `R` of the automatic scale: a model whose bounding-box diagonal is `R`
-/// centimetres is drawn at 1:1. Portrait and landscape differ; a custom sheet uses its
-/// shorter side.
+/// centimetres is drawn at 1:1. Portrait and landscape differ; a custom sheet takes its
+/// shorter side in whole millimetres converted to inches.
 #[must_use]
 pub fn auto_scale_reach(
     size: SheetSizes,
@@ -57,16 +58,13 @@ pub fn auto_scale_reach(
         SheetSizes::A2Iso => (16.54, 17.65),
         SheetSizes::A3Iso => (11.69, 11.5),
         SheetSizes::A4Iso => (9.0, 7.15),
-        SheetSizes::AAsme => (9.83, 6.65),
+        SheetSizes::AAsme => (9.8298, 6.65),
         SheetSizes::BAsme => (11.0, 9.28),
         SheetSizes::CAsme => (17.0, 16.51),
         SheetSizes::DAsme => (22.0, 23.5),
         SheetSizes::EAsme => (34.0, 37.46),
         SheetSizes::Custom => {
-            // Scaled like an A3 landscape sheet by the shorter side.
-            let short = paper_mm.0.min(paper_mm.1);
-            let r = short * 11.5 / 297.0;
-            return r;
+            return paper_mm.0.min(paper_mm.1).trunc() * CUSTOM_REACH_PER_MM;
         }
     };
     if orientation == SheetOrientationTypes::Portrait {
@@ -76,13 +74,51 @@ pub fn auto_scale_reach(
     }
 }
 
+/// The reach (per whole millimetre of the shorter side) of a custom sheet.
+pub const CUSTOM_REACH_PER_MM: f64 = 0.039_370_1;
+
+/// What a base view shows, as far as the automatic scale is concerned: the reach is
+/// multiplied by [`AutoScaleSource::reach_factor`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoScaleSource {
+    /// A design (factor 1).
+    Design,
+    /// A sheet-metal flat pattern (factor 2).
+    FlatPattern,
+    /// An animation storyboard (factor 2.5).
+    Animation,
+}
+
+impl AutoScaleSource {
+    /// The reach multiplier.
+    #[must_use]
+    pub fn reach_factor(self) -> f64 {
+        match self {
+            Self::Design => 1.0,
+            Self::FlatPattern => 2.0,
+            Self::Animation => 2.5,
+        }
+    }
+}
+
+/// Whether a sheet size snaps automatic scales to the longer list ([`ANSI_EXTRA_SCALES`]
+/// added): every size but A0..A4.
+#[must_use]
+pub fn auto_scale_uses_ansi_list(size: SheetSizes) -> bool {
+    !matches!(
+        size,
+        SheetSizes::A0Iso | SheetSizes::A1Iso | SheetSizes::A2Iso | SheetSizes::A3Iso | SheetSizes::A4Iso
+    )
+}
+
 /// The automatic scale for a model whose bounding-box diagonal is `diag_cm`, with the sheet
 /// reach `reach` ([`auto_scale_reach`]): the raw ratio `reach / diag` is rounded (below 1 up
-/// to the next hundredth, from 1 down to a whole number) and snapped to the largest offered
-/// scale not above it; a ratio below every offered scale is kept.
+/// to the next hundredth, from 1 down to a whole number, only between 0.007 and 130) and
+/// snapped to the largest offered scale not above it. A ratio below every offered scale is
+/// kept, rounded to six decimals. A zero reach or an empty model gives 1:1.
 #[must_use]
 pub fn auto_scale(diag_cm: f64, reach: f64, ansi: bool) -> f64 {
-    if diag_cm <= 0.0 || !diag_cm.is_finite() {
+    if diag_cm <= 0.0 || !diag_cm.is_finite() || reach <= 0.0 || !reach.is_finite() {
         return 1.0;
     }
     let mut s = reach / diag_cm;
@@ -103,7 +139,7 @@ pub fn auto_scale(diag_cm: f64, reach: f64, ansi: bool) -> f64 {
         .fold(None, |best: Option<f64>, c| {
             Some(best.map_or(c, |b| b.max(c)))
         })
-        .unwrap_or(s)
+        .unwrap_or_else(|| (s * 1e6).round() / 1e6)
 }
 
 /// A reference to one view curve: the view and the curve's handle.
@@ -787,8 +823,9 @@ pub const PROJECTION_BOX_MARGIN_MM: f64 = 3.25;
 
 /// The side of a box a projected view goes to, `(sx, sy)` with each -1, 0 or 1. Outside the
 /// box (edges count as inside), the point's position gives one of eight directions. Inside,
-/// the box's diagonals split it into four triangles and the triangle holding the point gives
-/// top, bottom, left or right; the exact centre gives none.
+/// the box's diagonals split it: above both diagonals is top, above only the rising one is
+/// left, above only the falling one is right, otherwise bottom (so a point on a diagonal
+/// falls to the side below it); the exact centre gives none.
 fn projection_side(p: Point2, lo: Point2, hi: Point2) -> Option<(i32, i32)> {
     let sx = if p.x > hi.x {
         1
@@ -808,17 +845,18 @@ fn projection_side(p: Point2, lo: Point2, hi: Point2) -> Option<(i32, i32)> {
         return Some((sx, sy));
     }
     let c = lo.midpoint(hi);
-    let (w, h) = ((hi.x - lo.x).max(1e-12), (hi.y - lo.y).max(1e-12));
-    // Normalised offsets: the diagonals are |u| = |v|.
-    let u = (p.x - c.x) / w;
-    let v = (p.y - c.y) / h;
-    if u == 0.0 && v == 0.0 {
+    let k = (hi.y - lo.y) / (hi.x - lo.x).max(1e-12);
+    let (dx, dy) = (p.x - c.x, p.y - c.y);
+    if dx == 0.0 && dy == 0.0 {
         return None;
     }
-    Some(if u.abs() > v.abs() {
-        (if u > 0.0 { 1 } else { -1 }, 0)
-    } else {
-        (0, if v > 0.0 { 1 } else { -1 })
+    let over_rising = dy > k * dx;
+    let over_falling = dy > -k * dx;
+    Some(match (over_rising, over_falling) {
+        (true, true) => (0, 1),
+        (true, false) => (-1, 0),
+        (false, true) => (1, 0),
+        (false, false) => (0, -1),
     })
 }
 
@@ -1386,14 +1424,13 @@ impl Drawing {
             s
         } else {
             let diag = bodies_extent(&bodies).map_or(0.0, |(a, b)| a.distance_to(b));
-            let mut reach = auto_scale_reach(size, orientation, paper);
-            if view.kind == ViewTypes::FlatPattern {
-                reach *= 2.0;
-            }
-            let ansi = size.is_asme()
-                || (size == SheetSizes::Custom
-                    && self.standard() == crate::enums::DrawingStandardTypes::Asme);
-            auto_scale(diag, reach, ansi)
+            let source = if view.kind == ViewTypes::FlatPattern {
+                AutoScaleSource::FlatPattern
+            } else {
+                AutoScaleSource::Design
+            };
+            let reach = auto_scale_reach(size, orientation, paper) * source.reach_factor();
+            auto_scale(diag, reach, auto_scale_uses_ansi_list(size))
         };
         // Stable handles: reuse the handle of the same source piece.
         let mut previous: HashMap<PieceKey, u64> = HashMap::new();
@@ -1983,8 +2020,35 @@ mod tests {
         assert_eq!(auto_scale(1.0, 11.5, false), 10.0);
         assert_eq!(auto_scale(1.0, 9.28, true), 8.0);
         assert_eq!(auto_scale(3.0, 9.28, true), 2.0);
-        assert!((auto_scale(10_000.0, 11.5, false) - 0.00115).abs() < 1e-12);
+        assert_eq!(auto_scale(10_000.0, 11.5, false), 0.00115);
+        assert_eq!(auto_scale(30_000.0, 11.5, false), 0.000383);
         assert_eq!(auto_scale(0.0, 11.5, false), 1.0);
+        assert_eq!(auto_scale(10.0, 0.0, false), 1.0);
+        assert_eq!(auto_scale(0.05, 11.5, false), 100.0);
+        // A 0.2625 ratio rounds up to 0.27 and snaps to 1:4 on the longer list.
+        assert_eq!(auto_scale(30.0, 7.875, true), 0.25);
+        assert_eq!(auto_scale(30.0, 7.875, false), 0.2);
+        assert_eq!(
+            auto_scale_reach(
+                SheetSizes::Custom,
+                SheetOrientationTypes::Landscape,
+                (300.0, 200.7)
+            ),
+            200.0 * CUSTOM_REACH_PER_MM
+        );
+        assert_eq!(
+            auto_scale_reach(
+                SheetSizes::AAsme,
+                SheetOrientationTypes::Portrait,
+                (215.9, 279.4)
+            ),
+            9.8298
+        );
+        assert!(auto_scale_uses_ansi_list(SheetSizes::Custom));
+        assert!(auto_scale_uses_ansi_list(SheetSizes::BAsme));
+        assert!(!auto_scale_uses_ansi_list(SheetSizes::A4Iso));
+        assert_eq!(AutoScaleSource::Animation.reach_factor(), 2.5);
+        assert_eq!(AutoScaleSource::FlatPattern.reach_factor(), 2.0);
         assert_eq!(
             auto_scale_reach(
                 SheetSizes::A3Iso,
@@ -2119,7 +2183,8 @@ mod tests {
                 O::Front,
                 0.1,
             ),
-            // Custom 200 x 150 mm: reach 150 * 11.5 / 297 = 5.81; / 12.33 = 0.47 -> 0.48 -> 1:5.
+            // Custom 200 x 150 mm: reach 150 * 0.0393701 = 5.906; / 12.33 = 0.479 -> 0.48 ->
+            // custom sheets take the longer list, which offers 1:4.
             (
                 iso_mm,
                 (10.0, 6.0, 4.0),
@@ -2130,7 +2195,7 @@ mod tests {
                     d.set_sheet_custom_size(s, &c).unwrap();
                 }),
                 O::Front,
-                0.2,
+                0.25,
             ),
         ];
         for (i, ((std, units), (l, w, h), sheet, o, expected)) in cases.into_iter().enumerate() {
@@ -2202,6 +2267,24 @@ mod tests {
                 Point2::new(153.25, 153.25)
             ),
             Some((1, 1))
+        );
+        // A point on a diagonal of the box falls to the side below that diagonal.
+        let (lo, hi) = (Point2::new(0.0, 0.0), Point2::new(20.0, 10.0));
+        assert_eq!(
+            projection_side(Point2::new(14.0, 7.0), lo, hi),
+            Some((1, 0))
+        );
+        assert_eq!(
+            projection_side(Point2::new(6.0, 7.0), lo, hi),
+            Some((-1, 0))
+        );
+        assert_eq!(
+            projection_side(Point2::new(6.0, 3.0), lo, hi),
+            Some((0, -1))
+        );
+        assert_eq!(
+            projection_side(Point2::new(10.0, 9.0), lo, hi),
+            Some((0, 1))
         );
         // Diagonal: an isometric view.
         input.placement_point = Some(DrawingPoint::create(Point2::new(250.0, 250.0)));
