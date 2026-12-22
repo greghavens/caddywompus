@@ -117,6 +117,18 @@ pub enum ConfigOp {
         /// Fresh row ids.
         ids: Vec<String>,
     },
+    /// Creates a built-in theme table with its `Theme 1` row and its theme column at
+    /// the end of the top table.
+    AddBuiltin {
+        /// The table kind.
+        kind: TableKind,
+        /// The first row's id.
+        row: String,
+        /// The theme column's id.
+        column: String,
+    },
+    /// Deletes a built-in theme table's columns and its theme column.
+    ClearBuiltin(TableKind),
     /// A joint snap operation.
     Snap(super::snaps::SnapOp),
     /// Deletes a custom theme table, deleting its columns or moving them back.
@@ -495,6 +507,38 @@ impl State {
                     .map_err(|_| DesignError::internal("the theme table could not be made"))?;
             }
             ConfigOp::Snap(s) => self.apply_snap(s)?,
+            ConfigOp::AddBuiltin { kind, row, column } => {
+                let (id, name) = kind
+                    .builtin()
+                    .ok_or_else(|| DesignError::internal("not a built-in table"))?;
+                if self.configs.table(id).is_some() || self.configs.top().is_none() {
+                    return Err(DesignError::internal("the built-in table cannot be made"));
+                }
+                let mut table = Table::new(id, name, *kind);
+                table.rows.push(Row {
+                    id: row.clone(),
+                    name: format!("{} 1", super::table::THEME_ROW_BASE),
+                    test: false,
+                });
+                self.configs.tables.push(table);
+                let top = &mut self.configs.tables[0];
+                let rows = top.rows.len();
+                top.columns.push(Column {
+                    id: column.clone(),
+                    title: None,
+                    target: Target::Theme(id.to_owned()),
+                    cells: vec![Cell::Row(row.clone()); rows],
+                    snaps: Vec::new(),
+                    replaces: Vec::new(),
+                });
+            }
+            ConfigOp::ClearBuiltin(kind) => {
+                let (id, _) = kind
+                    .builtin()
+                    .ok_or_else(|| DesignError::internal("not a built-in table"))?;
+                let t = self.config_table_index(id)?;
+                self.configs.remove_theme(t, false);
+            }
             ConfigOp::RenameTheme(id, name) => {
                 let t = self.config_table_index(id)?;
                 self.configs.tables[t].name.clone_from(name);
