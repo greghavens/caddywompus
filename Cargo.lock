@@ -2126,6 +2126,7 @@ dependencies = [
 name = "cw-features"
 version = "0.1.0"
 dependencies = [
+ "cw-brep",
  "cw-expr",
  "cw-geom",
  "cw-math",
