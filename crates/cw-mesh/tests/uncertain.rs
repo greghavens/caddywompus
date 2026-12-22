@@ -231,8 +231,8 @@ fn tmf_build_items_and_components_pinned() {
     assert_eq!(bodies.len(), 3, "leaf first, then the two component bodies");
     assert_eq!(bodies[0].name(), "leaf");
 
-    // A reference to a missing object fails the whole import: the native walk
-    // throws and nothing catches it (settled 2026-12-21).
+    // A reference to a missing object fails the whole import (the native
+    // walk's throw disposition — settled 2026-12-21, registry C3).
     let missing = COMPONENT_MODEL.replace(
         r#"<build><item objectid="2"/></build>"#,
         r#"<build><item objectid="99"/></build>"#,
@@ -296,7 +296,9 @@ fn obj_groups_in_file_order() {
 // ---------------------------------------------------------------------------
 // UNCERTAIN 5 (disposition alignment): a face whose normal reference is out
 // of range is skipped whole while parsing continues — the settled native
-// disposition (registry E1). Driven through MeshBodies::add: the malformed
+// disposition (registry E1). Covers the ordinary out-of-range index and the
+// minimum `i64` normal index (the bounds check must skip it, not overflow).
+// Driven through MeshBodies::add: the malformed
 // face alongside a valid one changes the triangle count (the pre-fix crate
 // kept the malformed face; this test pins the aligned behavior).
 // ---------------------------------------------------------------------------
@@ -308,7 +310,9 @@ fn obj_out_of_range_normal_index_skips_face() {
     std::fs::write(
         &file,
         "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nvn 0 0 1\n\
-         f 1/1/1 2/1/1 3/1/1\nf 1/1/2 2/1/1 3/1/1\n",
+         f 1/1/1 2/1/1 3/1/1\n\
+         f 1/1/2 2/1/1 3/1/1\n\
+         f 1/1/-9223372036854775808 2/1/1 3/1/1\n",
     )
     .unwrap();
     let mut bodies = MeshBodies::new();
@@ -317,7 +321,9 @@ fn obj_out_of_range_normal_index_skips_face() {
         .expect("the valid face carries the body");
     assert_eq!(produced.len(), 1);
     // The first face is valid; the second references normal index 2, out of
-    // range (one vn collected) — that face is skipped, leaving one triangle.
+    // range (one vn collected), and the third references the minimum i64
+    // normal index — negating that index would overflow a checked build, so
+    // the overflow-safe check skips it too. One triangle remains.
     assert_eq!(produced[0].mesh().triangle_count(), 1);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -325,9 +331,9 @@ fn obj_out_of_range_normal_index_skips_face() {
 // ---------------------------------------------------------------------------
 // UNCERTAIN 6: addByTriangleMeshData malformed inputs accepted (register 77)
 // — active regression since 2026-12-22: confirmed from the decompiled chain
-// (the XLayer converter does no multiple-of-3 or finiteness check; the mesh
-// kernel's triangle count is floor(indexCount/3), so a trailing partial triple
-// is never read; coordinates pass through verbatim, non-finite included).
+// (the converter does no multiple-of-3 or finiteness check; the triangle
+// count is floor(indexCount/3), so a trailing partial triple is never read;
+// coordinates pass through verbatim, non-finite included).
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -367,9 +373,9 @@ fn add_by_triangle_mesh_data_accepts_malformed_inputs() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 7: calculator default tolerance unset; calculate is a gap
-// (register 44). Settled 2026-12-22 from the decompiled bodies: the
-// constructor never writes the tolerance slot and the allocator does not
-// zero-fill, so the native default is indeterminate and the crate's `None`
+// (register 44). Settled 2026-12-22 from the decompiled bodies
+// (registry D7): the native default is indeterminate — neither written nor
+// zero-filled — and the crate's `None`
 // ("never set") is the faithful encoding; `calculate` fails with code 2 on
 // the no-face path, matching the native contract. The faceting kernel is
 // not reproduced in this lane, so the pin stands ignored as a
@@ -420,9 +426,9 @@ fn polygon_mesh_normals_are_per_node() {
 // UNCERTAIN 9: ungrouped temp ids stored as given (register 47) — settled
 // 2026-12-22 from the native mesh-comparison library (not decompiled;
 // registry D11). Face-group ids are 1-based with 0 for "no group"
-// (native workers assign from 1; the ML-segmentation clear path writes 0).
-// The per-triangle record area is zero-initialized when chunks are created,
-// so ungrouped triangles read 0. Internal group-id validity scans accept only
+// (the native assignment/clear paths land in registry D11).
+// The per-triangle record area is zero-initialized, so ungrouped triangles
+// read 0. Internal group-id validity scans accept only
 // 1 <= id <= 0x7ffffffe (signed `0 < v && v != 0x7fffffff`); the per-triangle
 // getter passes values through verbatim, and the setter stores whatever it
 // is given (0, negative values included).
@@ -451,8 +457,8 @@ fn ungrouped_temp_ids_stored_as_given() {
 // origins inset along the normal as a self-hit guard, values are unsigned
 // min ray-hit distances propagated to hit faces' vertices; no-hit vertices
 // keep FLT_MAX ("infinitely thick"), never 0. The API array is the
-// per-vertex value vector copied verbatim; the X-layer's 1.0 float feeds
-// coloring/defect thresholds only. The crate stores as given.
+// per-vertex value vector copied verbatim; the call's 1.0 float feeds
+// coloring/defect thresholds only (registry D4). The crate stores as given.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -469,12 +475,13 @@ fn wall_thickness_round_trips() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 11: convex hull (register 49) — resolved 2026-12-22. The kernel
-// is the public GeometricTools `ConvexHull3<float>` port (single-threaded;
-// provenance established against the public upstream source — registry cw-mesh
-// r1 fix relocation A1-A17). The wrapper widens each vertex f32→f64, applies
-// the caller's transform, narrows back to f32, and fails with code 2 when
-// there are no vertices. Degenerate hulls (dimension below 3) are discarded
-// with code 2. Vertices emit in ascending sparse-id order widened to `double`;
+// is the public GeometricTools `ConvexHull3<float>` port (single-threaded —
+// the thread-count argument at the call site is 0, registry A1; provenance
+// established against the public upstream source — registry cw-mesh r1 fix
+// relocation A1-A17). The wrapper widens each vertex f32→f64, applies the
+// caller's transform, narrows back to f32, and fails with code 2 when there
+// are no vertices. Degenerate hulls (dimension below 3) are discarded with
+// code 2. Vertices emit in ascending sparse-id order widened to `double`;
 // triangles remap through a compact old-id→new-index table.
 // ---------------------------------------------------------------------------
 

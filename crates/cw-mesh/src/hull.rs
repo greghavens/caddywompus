@@ -1,9 +1,8 @@
 //! The 3-D convex-hull kernel (§9.5 `convexHull`).
 //!
 //! Port of the public GeometricTools hull kernel `ConvexHull3<float>`
-//! (Eberly, Boost license), invoked single-threaded — the native call site
-//! passes the public kernel's `lgNumThreads = 0` (registry cw-mesh r1 fix
-//! relocation A1) — with the same lexicographic sort + duplicate collapse,
+//! (Eberly, Boost license), invoked single-threaded (the native call-site
+//! threading setting: registry A1) — with the same lexicographic sort +
 //! dimension detection (Hull0/1/2/3), the planar-hull projection through the
 //! 2-D divide-and-conquer hull (`ConvexHull2`) and incremental
 //! visible-triangle insertion. Provenance established against the public
@@ -27,10 +26,9 @@
 //! sequential ids in hull-mesh triangle-map iteration order; the X-layer
 //! consumer then emits vertices in ascending sparse-id order (widened to
 //! `double`) and triangles in hull-mesh triangle-storage order, remapped
-//! through a compact table. The native triangle order is the MSVC
-//! `unordered_map` bucket order over rotation-canonicalized triangle keys
-//! (implementation-defined, deterministic in the shipped binary; registry
-//! A4); this
+//! through a compact table. The native triangle order is the triangle-map
+//! bucket order over rotation-canonicalized triangle keys
+//! (implementation-defined; registry A4); this
 //! port orders triangles by ascending rotation-canonicalized key — the
 //! same key structure, a deterministic stand-in for the bucket order.
 //! Winding (counterclockwise viewed from outside) survives the key
@@ -69,8 +67,8 @@ pub struct ConvexHull {
 ///
 /// Empty input has no hull; the caller guards it (native asserts non-empty;
 /// registry A3). Duplicate points collapse to the lowest input index (stable
-/// sort + unique; the native binary's unstable sort leaves the survivor among
-/// equals implementation-defined — registry A3).
+/// sort + unique; the native sort leaves the survivor among equals
+/// implementation-defined — registry A3).
 #[must_use]
 pub fn convex_hull_3(points: &[[f32; 3]]) -> ConvexHull {
     if points.is_empty() {
@@ -308,8 +306,8 @@ fn hull3(points: &[[f32; 3]], sorted: &[u32], hull: &[u32], start: usize, mesh: 
     let mut h0 = sorted[start];
     for &h1 in &sorted[(start + 1)..] {
         // Seed: the first adjacent live triangle of h0 visible to h1.
-        // Native iterates an unordered_set (implementation-dependent
-        // seed); the visible component is seed-independent, and the
+        // The native seed choice is implementation-dependent (registry
+        // A9); the visible component is seed-independent, and the
         // terminator order does not affect the final triangle set
         // (registry A6).
         let mut seed = NO_ADJ;
@@ -332,9 +330,8 @@ fn hull3(points: &[[f32; 3]], sorted: &[u32], hull: &[u32], start: usize, mesh: 
         }
         if seed == NO_ADJ {
             // Native asserts a non-empty visible set here; in release the
-            // empty set simply skips the removal/insertion step (the
-            // native then dereferences an end() iterator — undefined
-            // behavior; registry A7; the port degrades gracefully).
+            // empty set simply skips the removal/insertion step (registry
+            // A7; the port degrades gracefully).
             h0 = h1;
             continue;
         }
@@ -661,15 +658,14 @@ struct Mesh {
     tri_at: HashMap<[u32; 3], usize>,
     edge_at: HashMap<[u32; 2], usize>,
     /// Per input index: adjacent triangle indices in insertion order (the
-    /// native vertex adjacency set — unordered_set, registry A9; scanned
-    /// with a dead-triangle filter).
+    /// native vertex adjacency set — registry A9; scanned with a
+    /// dead-triangle filter).
     v_tris: Vec<Vec<usize>>,
 }
 
 /// Rotation-canonicalized triangle key: the minimum vertex first, cyclic
-/// order preserved (the native triangle-map key structure — winding
-/// preserved, identity = rotation class; public `TriangleKey<true>`,
-/// registry A10).
+/// order preserved (winding survives the rotation; identity = rotation
+/// class — public `TriangleKey<true>`, registry A10).
 fn tri_key(v: &[u32; 3]) -> [u32; 3] {
     let (a, b, c) = (v[0], v[1], v[2]);
     if a <= b && a <= c {
@@ -694,8 +690,7 @@ impl Mesh {
 
     /// Insert `<v0,v1,v2>`; false when the triangle already exists or the
     /// mesh would become non-manifold (native: null return + `LogErrors`
-    /// diagnostic, continuing on a non-manifold edge — registry A11; hull
-    /// inputs never trigger it).
+    /// diagnostic — registry A11; hull inputs never trigger it).
     fn insert(&mut self, v0: u32, v1: u32, v2: u32) -> bool {
         let key = tri_key(&[v0, v1, v2]);
         if self.tri_at.contains_key(&key) {

@@ -13,10 +13,11 @@
 //! - a mesh object with **no triangles adds nothing**;
 //! - a components object is expanded through a recursive helper that carries
 //!   the accumulated transform; at each mesh leaf the same unit scale is
-//!   applied (forward mode);
+//!   applied (registry C5);
 //! - the `units` argument of `MeshBodies.add` is **not used** on this path;
-//! - a reference to a missing object (build item or component) throws in the
-//!   native walk, which has no catch — the whole import fails (code 2 here).
+//! - a reference to a missing object (build item or component) fails the
+//!   whole import (the native exception disposition — registry C3; code 2
+//!   here).
 //!
 //! Unit table (settled [N]): unit 0 (micrometre) ×0.1 mm, 1
 //! (millimetre) ×1 mm, 2 (centimetre) ×10 mm, 3 (inch) ×25.4 mm, 4 (foot)
@@ -27,16 +28,17 @@
 //! 0.1. **The micrometre entry is 0.1 mm, not 0.001 mm**, so micrometre files
 //! come in 100 times too large [N; confirm with a fixture].
 //!
-//! Composition (settled 2026-12-21): a component child composes as
-//! `accumulated * child-local`, and the unit scale is composed onto each mesh
-//! leaf's transform with the scale on the left — so build-item translations
-//! are scaled with the unit. Scaling the composed coordinates here is the
-//! equivalent. Repeated instances of one resource each contribute their own
-//! body; a cyclic component reference has no native counterpart (the native
-//! walk would exhaust the stack), so the depth guard below is a deliberate
-//! robustness divergence. The settled native walk internals (Lib3MF
-//! model/reader, build-item iterator, missing-object exception with no catch)
-//! are recorded in the registry (cw-mesh r1 fix relocation C1-C6).
+//! Composition (settled 2026-12-21; registry C4/C6): a component child
+//! composes as `accumulated * child-local`, and the unit scale is composed
+//! onto each mesh leaf's transform with the scale on the left — so
+//! build-item translations are scaled with the unit. Scaling the composed
+//! coordinates here is the equivalent. Repeated instances of one resource
+//! each contribute their own body; a cyclic component reference has no
+//! native counterpart (the native walk would exhaust the stack — registry
+//! C5), so the depth guard below is a deliberate robustness divergence. The
+//! settled native walk internals (Lib3MF model/reader, build-item iterator,
+//! missing-object exception with no catch) are recorded in the registry
+//! (cw-mesh r1 fix relocation C1-C6).
 
 use cw_zip::ZipArchive;
 use xml::attribute::OwnedAttribute;
@@ -113,9 +115,8 @@ pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
     let mut bodies = Vec::new();
     for item in &doc.build {
         let Some(object) = doc.object(item.object_id) else {
-            // Settled (2026-12-21): the native walk throws a Lib3MF exception
-            // when a build item's object lookup is null, and nothing in the
-            // walk catches it — the whole import fails (registry C3).
+            // Settled (2026-12-21): the native walk fails the whole import
+            // when a build item's object lookup is null (registry C3).
             return Err(MeshError::internal(format!(
                 "3mf: build item references missing object {}",
                 item.object_id
@@ -335,9 +336,8 @@ fn parse_transform(text: &str) -> Option<cw_math::Matrix4> {
 }
 
 /// Composes two transforms: `parent` after `local` (the local transform applies
-/// first, then the parent places the result). Settled (2026-12-21): this is the
-/// native order — the accumulated chain is the left operand, the child's local
-/// transform the right one (registry C4).
+/// first, then the parent places the result). Settled (2026-12-21): this is
+/// the native order (registry C4).
 fn compose(parent: &cw_math::Matrix4, local: &cw_math::Matrix4) -> cw_math::Matrix4 {
     let mut out = cw_math::Matrix4::IDENTITY;
     for r in 0..4 {
@@ -666,8 +666,8 @@ mod tests {
     }
 
     /// Settled (2026-12-21): a reference to a missing object — from a build
-    /// item or from a component — throws in the native walk, which has no
-    /// catch, so the whole import fails with code 2 (registry C3).
+    /// item or from a component — fails the whole import with code 2 (the
+    /// native exception disposition — registry C3).
     #[test]
     fn missing_object_reference_fails_import() {
         let model = r#"<?xml version="1.0" encoding="UTF-8"?>

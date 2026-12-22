@@ -478,8 +478,9 @@ impl MeshSelection {
 pub struct PlaneCutPlane;
 
 /// The local entitlement inputs of the §8.4 Convert method gate. The native
-/// local entitlement cache holds two 2-byte flag pairs (pair A and pair B,
-/// read as "known and restricted" [I]; the native offsets land in registry
+/// local entitlement cache holds two flag pairs (pair A and pair B,
+/// read as "known and restricted" [I]; the storage layout and the native
+/// offsets land in registry
 /// D1) and the feature-pack switch for the organic mesh pack (the native
 /// feature-pack identifier lands in registry D1). The cache is filled from
 /// Autodesk's servers (out of scope); the host keeps these local inputs so

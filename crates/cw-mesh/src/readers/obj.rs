@@ -63,11 +63,10 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
                 }
             }
             "vt" => {
-                // Texture coordinates: the form is accepted, but the imported
-                // geometry's texture array is fed only by the document
-                // texture-image store (empty on a fresh import), so the file's
-                // vt lines never reach the geometry; the pairs are parsed for
-                // validation and dropped (UNCERTAIN.md item 13, resolved).
+                // Texture coordinates: the form is accepted, but on a fresh
+                // import the file's vt lines never reach the geometry (the
+                // texture-array feed — UNCERTAIN.md item 13); the pairs are
+                // parsed for validation and dropped (item 13, resolved).
                 let v: Vec<f32> = tokens.filter_map(|t| t.parse().ok()).collect();
                 let _ = !v.is_empty();
             }
@@ -144,11 +143,13 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
 /// Parses one `f`/`l`/`p` statement: `v`, `v/vt`, `v/vt/vn` or `v//vn` forms;
 /// three or more references become a face (three a triangle, four a quad, more
 /// an n-gon); a reference with too few parts is skipped (the whole face then
-/// fails). Texture and normal references are validated but not stored (which
-/// node they belong to is UNCERTAIN-80). A normal reference that fails
-/// validation — a non-numeric token or an out-of-range index against the
-/// collected `vn` list — fails the whole face while parsing continues (the
-/// settled native disposition: the offending face is skipped, registry E1).
+/// fails). Texture references are parsed and discarded, never validated and
+/// never stored — the geometry carries no texture coordinates on this path
+/// (UNCERTAIN-80), so a malformed texture reference does not fail the face.
+/// A normal reference that fails validation — a non-numeric token or an
+/// out-of-range index against the collected `vn` list — fails the whole face
+/// while parsing continues (the settled native disposition: the offending
+/// face is skipped, registry E1).
 fn parse_face<'a, I>(
     tokens: &mut std::iter::Peekable<I>,
     positions: &[[f32; 3]],
@@ -174,11 +175,14 @@ where
 
 /// One `f`/`l`/`p` reference: a positive index counts from the start, a
 /// negative index from the end (1-based lists); out-of-range references fail.
+/// The negative branch compares `index >= -count`: `-count` cannot overflow
+/// for count ≥ 0, whereas negating `index` would overflow at `i64::MIN` in
+/// checked builds (the face must be skipped, not panic).
 fn resolve(index: i64, count: usize) -> Option<usize> {
     let count = count as i64;
     if index > 0 && index <= count {
         Some((index - 1) as usize)
-    } else if index < 0 && (-index) <= count {
+    } else if index < 0 && index >= -count {
         Some((count + index) as usize)
     } else {
         None
