@@ -3,8 +3,8 @@
 //! - the sketch-side [`SketchConstraintSolver`]: the solve protocol with the status triple,
 //!   the phase transitions and the abort behaviour observed in the bridge replay;
 //! - the assembly-side [`VCSInterface`]: one system per assembly solve, null-system guards
-//!   and the min-movement solve call shape (option 0, redundancy check on, reserved
-//!   argument 0, disturbance tolerance 0.0002, restore on).
+//!   and the min-movement solve call shape (option 0, redundancy check on, a reserved
+//!   ABI argument, disturbance tolerance 0.0002, restore on).
 //!
 //! Convergence details behind the solve status triple are internal to the solver library;
 //! the observable phase transitions and return values are modelled here and the unknowns
@@ -18,14 +18,15 @@ use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, Vc
 /// Verified transition sequences (one status bit per triple position; native
 /// bit values: private registry §11):
 ///
-/// - single-constraint `solve`: `(1,0,0)` on entry; the offset branch sets `(1,0,1)` and,
-///   when legacy offsets exist, `(1,1,0)` before the main solve; a failed main solve passes
+/// - single-constraint `solve`: `(1,0,0)` on entry; the offset branch sets `(1,0,1)`, and
+///   `(1,1,0)` is set before the main solve (offset-branch and gate conditions:
+///   registry §11); a failed main solve passes
 ///   an abort boundary that re-sets `(1,0,0)`, aborts the transaction and clears the sketch
 ///   graph. The epilogue then always resets `(0,0,0)` — the final observable phase is CLEAN
 ///   after every exit, success or failure (UNCERTAIN U-SOL-1/U-SOL-5 for the rollback and
 ///   graph effects).
 /// - `solveWithMultiCons`: `(1,0,0)` on entry, `(1,1,0)` when the solve proper starts,
-///   `(1,0,1)` written at two branches of the entry's own body — not only under the
+///   `(1,0,1)` written at multiple branches of the entry's own body — not only under the
 ///   internal offset gate (write-site count and gate naming: registry §11;
 ///   UNCERTAIN U-SOL-5); no abort or graph-clear site — failures
 ///   reach the same `(0,0,0)` epilogue.
@@ -246,8 +247,8 @@ impl SketchConstraintSolver {
     /// `(1,0,0)` entry → `(1,1,0)` entered → solve → `(0,0,0)` epilogue, and the
     /// entered transition is set inside this entry's body (attribution verified).
     /// Unlike the single-constraint path there is no abort or graph-clear site:
-    /// the reference's two abort sites (phase re-set `(1,0,0)`, abort with false,
-    /// sketch-graph clear) sit in the one-constraint overload (placement:
+    /// the reference's abort sites (phase re-set `(1,0,0)`, abort with false,
+    /// sketch-graph clear) sit outside this entry (count and placement:
     /// registry §11), and every exit
     /// of this entry — success or failure — ends at the `(0,0,0)` epilogue with
     /// the outcome returned. The entry takes the constraint set it operates on
@@ -478,8 +479,8 @@ impl VCSInterface {
     }
 
     /// The min-movement solve slot: option 0, redundancy check on, disturbance
-    /// tolerance 0.0002 and restore on, plus a reserved ABI zero (position:
-    /// registry §11). The slot's own return is true without
+    /// tolerance 0.0002 and restore on, plus a reserved ABI argument (value and
+    /// position: registry §11). The slot's own return is true without
     /// checking solve status; the wrapper returns false only when the system is null.
     pub fn min_movement_solve(&mut self) -> bool {
         // The assembly-side wrapper's verified arguments (F9).
@@ -651,8 +652,8 @@ mod tests {
     #[test]
     fn constraint_overload_has_its_own_entered_transition() {
         // F5: the multi-constraint path has its own verified sequence — entry, entered,
-        // epilogue — with no abort boundary: the reference's abort sites sit in the
-        // one-constraint overload (placement: registry §11), and every exit of this
+        // epilogue — with no abort boundary: the reference's abort sites sit outside
+        // this entry (placement: registry §11), and every exit of this
         // entry ends at the epilogue.
         let mut s = solver_with_distance(10.0);
         assert!(s.solve_with_multi_cons(&[]));

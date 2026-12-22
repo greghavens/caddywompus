@@ -1,5 +1,5 @@
 //! The DOF-carrying body of the constraint system and its state (native type
-//! spellings: private registry §11; member list verified against the export table).
+//! spellings and member correspondence: private registry §11).
 
 /// Degrees-of-freedom mode of a body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,8 +16,8 @@ pub enum DofMode {
 
 /// The state triple of a rigid body: `n_dof` total, `n_rdof` rotational, `n_tdof`
 /// translational, plus the fixed flags (`is_d_fixed`, `is_o_fixed`, `fixed`) and the
-/// incremental-only flag (`inc_only`) — crate field names for the verified native
-/// member list (native spellings: private registry §11).
+/// incremental-only flag (`inc_only`) — crate field names
+/// (native member correspondence and spellings: private registry §11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RigidBodyState {
     pub n_dof: usize,

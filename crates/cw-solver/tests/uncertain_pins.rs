@@ -227,7 +227,7 @@ fn pin_light_status_analysis_is_projected_motion() {
 /// U-SOL-3: the constraint status enum carries the four observable states; a
 /// fresh constraint is Unsolved, and a successful solve marks every satisfied
 /// constraint Met. Checked 2026-12-21 (revised on review): the native status
-/// formatter is a case dispatch over the same status enum that the
+/// formatter is a dispatch over the same status enum that the
 /// constraint-handle status getter returns and that
 /// the transcript-manager status logger accepts — one shared enum, not two
 /// candidates (the dispatch mechanism, the exact case count and labels:
@@ -346,8 +346,8 @@ fn pin_error_code_mapping() {
 /// restores the pre-solve poses on failure, and the equal-constraint variant
 /// delegates with restore on. Checked 2026-12-21 (refined on review): the
 /// replay shapes are verified — the first replay reads its six inputs and
-/// calls the min-movement slot with a reserved zero argument (ABI position:
-/// registry §11); the equal-cons replay forwards the transcript's recorded
+/// invokes the min-movement slot (the slot call's reserved argument: value
+/// and ABI position — registry §11); the equal-cons replay forwards the transcript's recorded
 /// restore value to its slot (it does not
 /// force restore on internally; init/overwrite order and native slot offsets:
 /// registry §11);
@@ -365,9 +365,10 @@ fn pin_min_movement_replay_shape() {
 }
 
 /// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
-/// written on DISTINCT paths — `solveWithMultiCons` has two direct writes
-/// (write-site source lines, branch predicates and the second write's
-/// placement relative to the scan: registry §11),
+/// written on DISTINCT paths — `solveWithMultiCons` has direct writes at
+/// multiple sites (write-site count and source lines, the full branch
+/// predicates and their collection-state tie, and the second write's
+/// placement relative to the internal scan: registry §11),
 /// and `solveWithOffsets` enters offset processing through either entry
 /// family (the entry predicates, source lines and the binding/write
 /// ordering: registry §11).
@@ -421,7 +422,7 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
 
 /// U-SOL-8 (resolved): the version number defaults to the crate's own package
 /// version (`env!("CARGO_PKG_VERSION")`); the native build-string literal is
-/// in registry §11. The binary's second version-like string: registry §11 — so
+/// in registry §11. Further binary version-string evidence: registry §11 — so
 /// the override value is just an arbitrary crate-owned string. The host-settable round
 /// trip stays a crate convention: the export table carries no version setter.
 #[test]
@@ -434,7 +435,8 @@ fn pin_version_string_roundtrip() {
 }
 
 /// U-TOL-1 (resolved): the modelled tolerance defaults are the library's verified
-/// thread-local initials — linear `1e-5`, angular `1e-4` (see `UNCERTAIN.md`).
+/// tolerance-template initials — linear `1e-5`, angular `1e-4` (template
+/// storage and provenance: registry §11; see `UNCERTAIN.md`).
 /// P-F12: the pin drives the defaults THROUGH the residual decisions — the
 /// boundary at the default tolerance (inclusive `abs() <= tol`) and the
 /// per-row-kind selection (angular rows against `angTol`, the rest against

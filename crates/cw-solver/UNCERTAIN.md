@@ -15,11 +15,11 @@ table stops at U-SOL-4. U-TOL and U-CRT are crate-local registries.
 
 ## U-SOL-1 — Solve order, local aborts, rollback
 
-**Resolved (2026-12-21) — abort boundary:** both failure branches of the
+**Resolved (2026-12-21) — abort boundary:** the failure branches of the
 one-constraint `solve` overload pass the same abort sequence:
 status re-set `(1,0,0)` (native status-update call), transaction
 aborted with false (transaction-manager abort), sketch graph
-cleared (native call names and source lines: registry §11), and the epilogue ends `(0,0,0)`.
+cleared (native call names, abort-site count and source lines: registry §11), and the epilogue ends `(0,0,0)`.
 Pose rollback lives at the sketch-document layer (the document transaction
 manager's abort);
 the crate keeps bodies at the VCS layer, so "bodies stay in place, derived
@@ -84,16 +84,16 @@ rank-wise reading stays open (Unknown above).
 ## U-SOL-3 — Status, preference and encoding enums
 
 **Resolved (2026-12-21) — transcript record shape:** the VCS replay bodies read
-the transcript's structured records (record-read dispatch: registry §11) — call
+the transcript's structured records (record-read mechanism: registry §11) — call
 name plus the complete argument list.
 Confirmed on the DOF replays (`removeRotationFreedom`, `removeTranslationFreedom`, `restoreDOF`,
 `setDOFMode`; the records read named arguments — body handle,
-grounded body, constraint handles via a DOF transcript field; native replay
-function names and the field offset: registry §11) and on the min-movement replays. The record shape (name + arguments) is the crate's
+grounded body, constraint handles; native replay
+function names, the read mechanism and the field offset: registry §11) and on the min-movement replays. The record shape (name + arguments) is the crate's
 journaling convention; the wire format / binary serialization of the typed
 records remains unverified (P-F8).
 **Checked 2026-12-21 — status enum (revised on review):** the status
-formatter is a case dispatch over the status enum, with a fixed
+formatter is a dispatch over the status enum, with a fixed
 fallback string for values without a case (the dispatch mechanism, the exact
 case count, native case labels, numeric ranges, the unenumerated case and
 the fallback string: registry §11). The
@@ -136,16 +136,15 @@ classes.
 review):** both replays are verified —
 the min-movement replay reads the constraint handles,
 excluded bodies, the additional-option slot, the redundancy-check flag, the
-disturbance tolerance and the restore flag (default on), and calls the
-min-movement slot with a reserved zero argument (ABI position: registry §11); the equal-cons replay reads the two
+disturbance tolerance and the restore flag (default on), and invokes the
+min-movement slot (slot dispatch, reserved argument and ABI position: registry §11); the equal-cons replay reads the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
-flag, the disturbance tolerance and the restore field, and calls its slot
-with the RECORDED restore value (native replay names and slot offsets:
+flag, the disturbance tolerance and the restore field, and its slot receives the RECORDED restore value (native replay names and slot offsets:
 registry §11). Both replays initialise restore from
 the transcript's restore record (init/overwrite order: registry §11), so the
 equal variant forwards the recorded flag and does NOT
-force restore on internally. The read order matches the record shape the
-crate journals (native read sequence: registry §11). What the slot calls do internally — which constraint set the
+force restore on internally. The replay read order and its correspondence to
+the journal record shape: registry §11. What the slot calls do internally — which constraint set the
 redundancy check covers, what the option slot selects, what the equal-cons slot
 does with the restore flag — is not visible from the replay bodies.
 **Unknown:** the exact solve order of joints versus assembly constraints, which
@@ -160,9 +159,9 @@ constraint handles, redundancy-check flag, disturbance tolerance, restore
 flag) and the begin journal record writes them. The third field is the
 replay's "additional option" slot — the option argument of the min-movement
 slot call; the crate models it as disturbed constraint handles. The verified
-assembly-side path passes the option as 0, and the slot call carries
-a reserved zero argument (an ABI constant, not a replay input, so the
-record omits it; its position in the call: registry §11); what the option
+assembly-side path passes the option as 0, and the record omits the slot call's
+reserved argument (an ABI constant, not a replay input; its value and position in the call:
+registry §11); what the option
 slot selects is internal to VCS. The disturbance band snaps back bodies that
 moved less than the tolerance only while the result still satisfies the active
 constraint set (otherwise the Newton pose is kept); with restore on, a failed
@@ -182,11 +181,9 @@ equal-cons slot does with the recorded flag is unverified.
 
 **Resolved (2026-12-21), refined on review:** `(1,0,1)` is written on
 DISTINCT paths — the exclusive-gate reading was too strong.
-`solveWithMultiCons` writes `(1,0,1)` directly at TWO sites of its own body —
-one branch per state of an internal collection (write-site source lines, the
-full branch predicates including
-the legacy-offset check, and the second write's placement relative to the
-offset-constraint-type scan: registry §11). `solveWithOffsets` enters offset
+`solveWithMultiCons` writes `(1,0,1)` directly at multiple sites of its own body
+(write-site count and source lines, the full branch predicates and their collection-state tie,
+the gate check, and the second write's placement relative to the internal scan: registry §11). `solveWithOffsets` enters offset
 processing through either entry family and reaches the triple (the entry
 predicates, source lines and the
 binding/write ordering: registry §11). The crate has no offsets and no
@@ -204,20 +201,20 @@ success or failure, and records its local transition sequence separately.
 returning a fixed build string (native literal: registry §11) — the crate's
 default is its own package version (`env!("CARGO_PKG_VERSION")`). The export
 table carries no version setter, so the host-settable round trip stays a
-crate convention; the binary's second version-like string: registry §11.
+crate convention; further binary version-string evidence: registry §11.
 **Pins:** `pin_version_string_roundtrip` (active).
 
 ## U-TOL-1 — Tolerance defaults
 
-**Resolved (2026-12-21):** the literal initials of the thread-local tolerances are read
-off the library's TLS template block (TLS-directory field identity and slot
-offsets: registry §11): the linear slot starts at `1e-5`, the angular slot
-at `1e-4`. The `linTol` / `angTol` getters read those
-two slots and `setTol` writes them (getter read order and `setTol` write
+**Resolved (2026-12-21):** the literal initials of the library's tolerances are read
+off its tolerance template (template storage, field identity and slot
+offsets: registry §11): the linear tolerance starts at `1e-5`, the angular
+tolerance at `1e-4`. The `linTol` / `angTol` getters and `setTol` access those
+fields (getter read order and `setTol` write
 order: registry §11) — confirmed by the
-set-tolerance replay transcript field order (reads `angTol` then
-`linTol`). The `VCSMathTol` constructor reads the two getters at
-construction time (access order: registry §11). The template's internal
+set-tolerance replay's transcript field order (native read order: registry
+§11). The `VCSMathTol` constructor reads the tolerances at
+construction time (getter access order: registry §11). The template's internal
 writer path is verified (mechanism and provenance: registry §11).
 **Modelled:** `lin = 1e-5`, `ang = 1e-4` (corrected from the earlier kernel-typical
 1e-7 pair, which the template evidence contradicts).
