@@ -1854,9 +1854,11 @@ mod tests {
             [0.0, 0.0, 0.0, 1.0],
         ]);
         assert!(manager.get_related_entities(&[face], r, Some(&flat)).is_err());
-        // Grow returns the input plus its neighbours, not just the input.
+        // Grow returns the input plus the faces across its edges (a corner
+        // face of the 2 × 2 grid has two), not just the input.
         let grown = manager.get_related_entities(&[face], r, None).unwrap();
-        assert_eq!(grown.len(), 4);
+        assert_eq!(grown.len(), 3);
+        assert_eq!(grown[0], face);
         // Invert returns the complement.
         let inverted = manager
             .get_related_entities(&[face], RelationshipType::Invert, None)
