@@ -2,10 +2,17 @@
 
 /// Implements [`CurveEvaluator`](cw_math::eval::CurveEvaluator) for a type with inherent
 /// methods `conic(&self) -> Conic<P>`, `param_range(&self) -> Interval`,
-/// `is_full(&self) -> bool` (a full, periodic curve) and `circle_radius(&self) -> Option<f64>`
-/// (the radius when the curve is circular, enabling closed-form lengths and strokes).
+/// `is_full(&self) -> bool` (a full, periodic curve), `circle_radius(&self) -> Option<f64>`
+/// (the radius when the curve is circular, enabling the closed-form lengths) and the method
+/// named by the fourth argument, which returns the major radius (the radius of a circle).
+///
+/// Every parameter is checked with the angle rule
+/// ([`angle_parameter_check`](cw_math::eval::angle_parameter_check)) and evaluated where it
+/// is; strokes come from the fixed-step conic sampler
+/// ([`conic_strokes`](cw_math::eval::numeric::conic_strokes)); circular curves use the
+/// closed-form length and parameter-at-length, other conics the shared integrator.
 macro_rules! conic_evaluator {
-    ($T:ty, $P:ty, $V:ty) => {
+    ($T:ty, $P:ty, $V:ty, $major_radius:ident) => {
         impl $T {
             /// The curve as a NURBS curve (Fusion's `asNurbsCurve`): an exact rational
             /// quadratic with the same start, end and direction (see
@@ -42,21 +49,38 @@ macro_rules! conic_evaluator {
                 t: f64,
                 order: usize,
             ) -> Result<cw_math::eval::CurveDerivatives<$P, $V>, cw_math::eval::EvalError> {
-                cw_math::eval::check_parameter(self.param_range(), self.period(), t)?;
                 Ok(self.conic().eval(t, order))
             }
 
-            /// As the default, but with the conic (and its second axis) built once per batch.
+            /// The angle rule: the parameter is wrapped by whole turns into the range, and a
+            /// parameter that lands in the gap of an arc is accepted only when its point lies
+            /// within the equal-point tolerance of the arc's start or end point.
+            fn validate_parameter(&self, t: f64) -> Result<(), cw_math::eval::EvalError> {
+                let r = self.param_range();
+                let c = self.conic();
+                cw_math::eval::angle_parameter_check(
+                    t,
+                    r.start,
+                    r.end,
+                    || c.point(t),
+                    c.point(r.start),
+                    c.point(r.end),
+                )
+            }
+
+            /// As the default, but with the conic built once per batch.
             fn points_at(
                 &self,
                 params: &[f64],
                 out: &mut [$P],
             ) -> Result<(), cw_math::eval::EvalError> {
-                let (c, r, p) = (self.conic(), self.param_range(), self.period());
-                cw_math::eval::run_batch(params, out, |t| {
-                    cw_math::eval::check_parameter(r, p, t)?;
-                    Ok(c.point(t))
-                })
+                let c = self.conic();
+                cw_math::eval::run_batch(
+                    params,
+                    out,
+                    |t| self.validate_parameter(t),
+                    |t| Ok(c.point(t)),
+                )
             }
 
             /// As the default, but with the conic built once per batch.
@@ -65,11 +89,13 @@ macro_rules! conic_evaluator {
                 params: &[f64],
                 out: &mut [$V],
             ) -> Result<(), cw_math::eval::EvalError> {
-                let (c, r, p) = (self.conic(), self.param_range(), self.period());
-                cw_math::eval::run_batch(params, out, |t| {
-                    cw_math::eval::check_parameter(r, p, t)?;
-                    Ok(c.eval(t, 1).d1)
-                })
+                let c = self.conic();
+                cw_math::eval::run_batch(
+                    params,
+                    out,
+                    |t| self.validate_parameter(t),
+                    |t| Ok(c.eval(t, 1).d1),
+                )
             }
 
             /// Parameter of the closest point: for a full curve in `[0, 2π)`, for an arc
@@ -88,75 +114,71 @@ macro_rules! conic_evaluator {
                 }
             }
 
-            fn length_between(&self, from: f64, to: f64) -> Result<f64, cw_math::eval::EvalError> {
+            /// A circular curve measures the counter-clockwise arc from `from` to `to`
+            /// ([`circular_length`](cw_math::eval::numeric::circular_length), never
+            /// negative); another conic integrates its speed (signed).
+            fn raw_length_between(
+                &self,
+                from: f64,
+                to: f64,
+            ) -> Result<f64, cw_math::eval::EvalError> {
                 match self.circle_radius() {
                     Some(radius) => {
-                        let (r, p) = (self.param_range(), self.period());
-                        cw_math::eval::check_parameter(r, p, from)?;
-                        cw_math::eval::check_parameter(r, p, to)?;
-                        Ok((to - from).abs() * radius)
+                        let c = self.conic();
+                        Ok(cw_math::eval::numeric::circular_length(
+                            c.center,
+                            radius,
+                            c.point(from),
+                            c.point(to),
+                            from,
+                            to,
+                            |a, b| <$V as crate::conic::ConicTurn>::turn(a, b, c.a, c.b),
+                        ))
                     }
                     None => cw_math::eval::numeric::arc_length(self, from, to),
                 }
             }
 
-            fn parameter_at_length(
+            /// A circular curve uses the closed form
+            /// ([`circular_parameter_at_length`](cw_math::eval::numeric::circular_parameter_at_length));
+            /// another conic the shared search.
+            fn raw_parameter_at_length(
                 &self,
                 from: f64,
                 length: f64,
             ) -> Result<f64, cw_math::eval::EvalError> {
                 match self.circle_radius() {
                     Some(radius) => {
-                        if !length.is_finite() {
-                            return Err(cw_math::eval::EvalError::NonFinite);
-                        }
-                        let (r, p) = (self.param_range(), self.period());
-                        cw_math::eval::check_parameter(r, p, from)?;
-                        let t = from + length / radius;
-                        cw_math::eval::check_parameter(r, p, t)?;
-                        Ok(if p.is_some() { t } else { r.clamp(t) })
+                        let r = self.param_range();
+                        cw_math::eval::numeric::circular_parameter_at_length(
+                            from, length, radius, r.start, r.end,
+                        )
                     }
                     None => cw_math::eval::numeric::parameter_at_length(self, from, length),
                 }
             }
 
-            fn strokes(
+            /// The fixed-step conic sampler.
+            fn raw_strokes(
                 &self,
                 from: f64,
                 to: f64,
                 tolerance: f64,
                 out: &mut Vec<$P>,
             ) -> Result<(), cw_math::eval::EvalError> {
-                match self.circle_radius() {
-                    Some(radius) => {
-                        if tolerance.is_nan() || tolerance <= 0.0 {
-                            return Err(cw_math::eval::EvalError::InvalidTolerance);
-                        }
-                        let (r, p) = (self.param_range(), self.period());
-                        cw_math::eval::check_parameter(r, p, from)?;
-                        cw_math::eval::check_parameter(r, p, to)?;
-                        out.clear();
-                        let c = self.conic();
-                        if from == to {
-                            out.push(c.point(from));
-                            return Ok(());
-                        }
-                        // A span or tolerance needing more chords than the stroke limit is
-                        // rejected rather than allocated.
-                        let n = crate::conic::circle_stroke_steps(radius, to - from, tolerance)
-                            .ok_or(cw_math::eval::EvalError::InvalidTolerance)?;
-                        out.reserve(n + 1);
-                        let step = (to - from) / n as f64;
-                        for i in 0..n {
-                            out.push(c.point(from + step * i as f64));
-                        }
-                        out.push(c.point(to));
-                        Ok(())
-                    }
-                    None => {
-                        cw_math::eval::numeric::adaptive_strokes(self, from, to, tolerance, out)
-                    }
-                }
+                let c = self.conic();
+                cw_math::eval::numeric::conic_strokes(
+                    c.center,
+                    c.a,
+                    c.b,
+                    self.$major_radius(),
+                    0.0,
+                    from,
+                    to,
+                    tolerance,
+                    out,
+                );
+                Ok(())
             }
         }
     };
