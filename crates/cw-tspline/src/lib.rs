@@ -1,13 +1,18 @@
 //! cw-tspline — T-Spline (form) bodies, creation and editing.
 //!
-//! This crate models the `adsk::fusion` T-Spline layer of the reference
-//! implementation: `TSplineBody`, the `TSplineBodies` creation collection
-//! with its six shape inputs, the `TSplineManager` editing API with its
-//! Form inputs, and the TSM line-oriented ASCII format of the T-Spline
-//! kernel (module `tsm`).
+//! This crate models the T-Spline layer of the product API: `TSplineBody`,
+//! the `TSplineBodies` creation collection with its six shape inputs, the
+//! `TSplineManager` editing API with its Form inputs, and the TSM
+//! line-oriented ASCII format (module `tsm`).
+//!
+//! The control frame ([`Cage`]) is the single geometric model of a body: the
+//! TSM text is written from it and read back into it, the smooth geometry is
+//! evaluated from it ([`limit`]), and every edit — body and entity
+//! transforms, the manager's mutators, crease and grip changes — works on it
+//! inside an undoable transaction.
 //!
 //! Conventions (§2 of the area spec): lengths are centimetres, angles are
-//! radians; setters return `bool`; failures carry a Fusion error code —
+//! radians; setters return `bool`; failures carry an error code —
 //! **3** ([`GenericErrorCode::BadApiCallError`](error::GenericErrorCode))
 //! for caller mistakes and **2**
 //! ([`GenericErrorCode::InternalValidationError`](error::GenericErrorCode))
@@ -17,24 +22,36 @@
 pub mod body;
 pub mod cage;
 pub mod creation;
+pub mod design;
 pub mod enums;
 pub mod error;
+pub mod limit;
 pub mod manager;
+pub mod ops;
+pub mod relations;
+pub mod symmetry;
 pub mod tsm;
 
-pub use body::{FormFeatureHandle, TsplineBody};
+pub use body::{DerivedBRep, FormFeatureHandle, TsplineBody};
 pub use cage::{
     Cage, CageBox, CageEdge, CageEdgeId, CageFace, CageFaceId, CageGrip, CageGripId, CageVertex,
     CageVertexId,
 };
 pub use creation::{
-    BodiesOwner, BoxInput, CylinderInput, FaceCorner, PlaneInput, QuadballInput, ShapeInput,
+    BoxInput, CylinderInput, KERNEL_REFUSAL_TEXT, PlaneInput, QuadballInput, ShapeInput,
     ShapeInputBase, SphereInput, TorusInput, TsplineBodies,
 };
+pub use design::{BodiesContext, BodiesOwner, Design, OccurrenceId};
 pub use enums::{DisplayMode, FormEdgeInsertionSide, FormInsertionMode, RelationshipType};
 pub use error::{GenericErrorCode, TsplineError};
 pub use manager::{
-    EditFormInput, Entity, FormSubdivideInput, InsertPointLocation, MUTATOR_NAMES, Manager,
+    EditFormInput, Entity, EntityTarget, FaceCorner, FormAddFaceInput, FormInsertEdgeInput,
+    FormInsertPointInput, FormSubdivideInput, InsertPointLocation, MUTATOR_NAMES, Manager,
     ManagerOwner, SoftModification,
 };
-pub use tsm::{CapType, TsmError, TsmSurface, VertexDirection, read_tsm, write_tsm};
+pub use ops::{SnapKind, SnapTarget};
+pub use symmetry::Symmetry;
+pub use tsm::{
+    CapType, TsmError, TsmSurface, VertexDirection, decode_cage, encode_cage, read_tsm,
+    read_tsm_file, read_tsm_stream, write_tsm,
+};
