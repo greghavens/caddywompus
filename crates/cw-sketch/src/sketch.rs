@@ -397,6 +397,12 @@ impl Sketch {
                 offset.dimension = None;
             }
         }
+        // Path text follows its path curve: deleting the curve deletes the text with it.
+        while let Some(text) = self.entities.iter().position(
+            |e| matches!(e, SketchEntity::Text(t) if t.format.path() == Some(id)),
+        ) {
+            self.remove_entity_at(text);
+        }
     }
 
     /// Remove the offset record at `index` and its offset-curves dimension; later offset
@@ -1703,6 +1709,7 @@ fn mirror_entity(
                 is_fixed: false,
                 is_reference: false,
                 is_visible: true,
+                format: t.format.clone(),
             }),
             Vec::new(),
         ),
@@ -2023,6 +2030,17 @@ pub(crate) fn transform_entity(e: &SketchEntity, m: &Matrix4) -> Result<SketchEn
                     *plane = TextPlane::new(origin, normal);
                 }
                 _ => {}
+            }
+            // The multi-line box moves with the text; path text follows its own curve.
+            if let Some(crate::text::TextLayout::MultiLine {
+                corner, diagonal, ..
+            }) = &mut t2.format.layout
+            {
+                *corner = m.transform_point(*corner);
+                *diagonal = m.transform_point(*diagonal);
+                if !all_finite(*corner) || !all_finite(*diagonal) {
+                    return Err(SketchError::EditInput("degenerate_transform"));
+                }
             }
             Ok(SketchEntity::Text(t2))
         }
@@ -2954,6 +2972,7 @@ mod tests {
             is_fixed: false,
             is_reference: false,
             is_visible: true,
+            format: Default::default(),
         }));
         let text_id = s.entity(s.entity_count() - 1).unwrap().id();
         assert_eq!(
@@ -4270,6 +4289,7 @@ mod tests {
             is_fixed: false,
             is_reference: false,
             is_visible: true,
+            format: Default::default(),
         }));
         // Null and foreign entries are filtered; the usable entries move.
         s.move_entities(
@@ -4480,6 +4500,7 @@ mod tests {
             is_fixed: false,
             is_reference: false,
             is_visible: true,
+            format: Default::default(),
         }));
         let zero = Point3::new(0.0, 0.0, 0.0);
         assert_eq!(
