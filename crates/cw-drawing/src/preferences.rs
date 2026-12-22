@@ -124,6 +124,128 @@ pub struct AutoDimensionPreferences {
     /// Tidy-up step 3: nest the view chains side by side in the drawing area.
     #[serde(default = "on")]
     pub is_auto_nest_views_enabled: bool,
+    /// Automatic creation breaks long uniform views of the sheet before dimensioning.
+    #[serde(default)]
+    pub is_auto_break_enabled: bool,
+}
+
+/// Where automatic creation nests the group of a sheet's views in the sheet's free space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum NestTargetTypes {
+    /// Centred both ways.
+    #[default]
+    MiddleCenter,
+    /// Against the upper-left corner.
+    UpperLeft,
+    /// Against the top edge, centred across.
+    UpperCenter,
+    /// Against the upper-right corner.
+    UpperRight,
+    /// Against the lower-left corner.
+    LowerLeft,
+    /// Against the bottom edge, centred across.
+    LowerCenter,
+    /// Against the lower-right corner.
+    LowerRight,
+}
+
+/// The diagonal zone of a component sheet's isometric view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum IsometricCornerTypes {
+    /// Above and right of the base view (preference value 0).
+    #[default]
+    TopRight,
+    /// Above and left (1).
+    TopLeft,
+    /// Below and left (2).
+    BottomLeft,
+    /// Below and right (3).
+    BottomRight,
+}
+
+impl IsometricCornerTypes {
+    /// The corner of a preference value (0..=3).
+    #[must_use]
+    pub fn from_raw(raw: i32) -> Option<Self> {
+        Some(match raw {
+            0 => Self::TopRight,
+            1 => Self::TopLeft,
+            2 => Self::BottomLeft,
+            3 => Self::BottomRight,
+            _ => return None,
+        })
+    }
+
+    /// The side signs `(sx, sy)` of the corner.
+    #[must_use]
+    pub fn signs(self) -> (i32, i32) {
+        match self {
+            Self::TopRight => (1, 1),
+            Self::TopLeft => (-1, 1),
+            Self::BottomLeft => (-1, -1),
+            Self::BottomRight => (1, -1),
+        }
+    }
+}
+
+/// Bit of [`ViewLayoutPreferences`] projection sets: the view above the base view.
+pub const KEEP_TOP: u8 = 1;
+/// Bit of a projection set: the view left of the base view.
+pub const KEEP_LEFT: u8 = 2;
+/// Bit of a projection set: the view below the base view.
+pub const KEEP_BOTTOM: u8 = 4;
+/// Bit of a projection set: the view right of the base view.
+pub const KEEP_RIGHT: u8 = 8;
+
+/// How automatic creation lays out the views of a generated sheet: which member of a pair of
+/// repeating projected views stays (per measurement system), where the isometric view of a
+/// component sheet goes, and where the views are nested.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ViewLayoutPreferences {
+    /// Projected views preferred by deduplication on metric drawings: a bit field of
+    /// [`KEEP_TOP`], [`KEEP_LEFT`], [`KEEP_BOTTOM`] and [`KEEP_RIGHT`] (default 9: top and
+    /// right).
+    pub metric_kept_projections: u8,
+    /// The same on imperial drawings (default 6: left and bottom).
+    pub imperial_kept_projections: u8,
+    /// The isometric view's corner on metric drawings.
+    pub metric_isometric_corner: IsometricCornerTypes,
+    /// The isometric view's corner on imperial drawings.
+    pub imperial_isometric_corner: IsometricCornerTypes,
+    /// Where the views are nested.
+    pub nest_target: NestTargetTypes,
+}
+
+impl Default for ViewLayoutPreferences {
+    fn default() -> Self {
+        Self {
+            metric_kept_projections: KEEP_TOP | KEEP_RIGHT,
+            imperial_kept_projections: KEEP_LEFT | KEEP_BOTTOM,
+            metric_isometric_corner: IsometricCornerTypes::TopRight,
+            imperial_isometric_corner: IsometricCornerTypes::TopRight,
+            nest_target: NestTargetTypes::MiddleCenter,
+        }
+    }
+}
+
+impl ViewLayoutPreferences {
+    /// The preferred projections of a document unit (inches are imperial).
+    #[must_use]
+    pub fn kept_projections(&self, units: crate::enums::DrawingUnitTypes) -> u8 {
+        match units {
+            crate::enums::DrawingUnitTypes::Inch => self.imperial_kept_projections,
+            crate::enums::DrawingUnitTypes::Millimeter => self.metric_kept_projections,
+        }
+    }
+
+    /// The isometric corner of a document unit.
+    #[must_use]
+    pub fn isometric_corner(&self, units: crate::enums::DrawingUnitTypes) -> IsometricCornerTypes {
+        match units {
+            crate::enums::DrawingUnitTypes::Inch => self.imperial_isometric_corner,
+            crate::enums::DrawingUnitTypes::Millimeter => self.metric_isometric_corner,
+        }
+    }
 }
 
 impl Default for AutoDimensionPreferences {
