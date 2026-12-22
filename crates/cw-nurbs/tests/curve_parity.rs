@@ -38,7 +38,7 @@ fn construction_checks_run_in_order() {
     );
     // No upper degree, no degree-versus-count rule, no knot order or multiplicity rule and
     // no weight or coordinate value checks.
-    let k = cw_nurbs::basis::clamped_uniform_knots(30, 3);
+    let k: Vec<f64> = (0..34).map(|i| if i < 17 { 0.0 } else { 1.0 }).collect();
     assert!(NurbsCurve3::create_non_rational(&pts, 30, &k, false).is_ok());
     assert!(NurbsCurve3::create_non_rational(&pts, 2, &[3.0, 2.0, 1.0, 0.0, -1.0, -2.0], false).is_ok());
     assert!(
