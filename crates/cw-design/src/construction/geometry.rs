@@ -955,7 +955,7 @@ impl SurfaceGeometry {
         }
     }
 
-    fn nurbs(&self) -> Option<NurbsSurface> {
+    pub(crate) fn nurbs(&self) -> Option<NurbsSurface> {
         let Self::Nurbs {
             degree_u,
             degree_v,
