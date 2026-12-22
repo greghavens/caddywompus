@@ -645,13 +645,14 @@ impl VcssSystem {
     }
 
     /// `minMovementSolve`: solve with minimal body movement. Replay shape: reconstructs the
-    /// constraint handle and excluded-body collection, reads an additional option,
-    /// redundancy check, disturbance tolerance and restore flag, invokes the min-movement
-    /// solve slot with a reserved zero argument (ABI position: registry §11), destroys the
-    /// temporary collection and **returns true without checking solve status**. The
-    /// assembly-side wrapper passes option 0, redundancy check on, reserved argument 0,
-    /// disturbance tolerance 0.0002 and restore on (the ordinary solve uses a different
-    /// slot).
+    /// constraint handle and excluded-body collection, reads the replay inputs (an
+    /// additional option, the redundancy check, the disturbance tolerance and the restore
+    /// flag) and invokes the min-movement solve slot — the slot call additionally inserts
+    /// a reserved zero argument (an ABI constant, not a replay input; its position in the
+    /// call: registry §11) — then destroys the temporary collection and **returns true
+    /// without checking solve status**. The assembly-side wrapper passes option 0,
+    /// redundancy check on, disturbance tolerance 0.0002 and restore on (the ordinary
+    /// solve uses a different slot).
     ///
     /// Model: bodies whose displacement stays within `disturbance_tolerance` keep their
     /// original pose (the disturbance band); with `restore`, a failed solve rolls every body
