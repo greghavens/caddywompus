@@ -693,7 +693,10 @@ fn coil_class_has_no_initial_parameter_roles() {
             .collect()
     };
     let mut comp = Component::new();
-    let coil = add_coil(&mut comp, CoilFeatureTypes::RevolutionsAndHeightCoilFeatureType);
+    let coil = add_coil(
+        &mut comp,
+        CoilFeatureTypes::RevolutionsAndHeightCoilFeatureType,
+    );
     assert_eq!(
         roles(&comp, coil),
         [
@@ -706,15 +709,27 @@ fn coil_class_has_no_initial_parameter_roles() {
     );
     let spiral = add_coil(&mut comp, CoilFeatureTypes::SpiralCoilFeatureType);
     let spiral_roles: Vec<&str> = roles(&comp, spiral).into_iter().map(|r| r.1).collect();
-    assert_eq!(spiral_roles, ["Diameter", "SectionSize", "Revolutions", "Pitch"]);
+    assert_eq!(
+        spiral_roles,
+        ["Diameter", "SectionSize", "Revolutions", "Pitch"]
+    );
     let pitch = add_coil(&mut comp, CoilFeatureTypes::HeightAndPitchCoilFeatureType);
     let pitch_roles: Vec<&str> = roles(&comp, pitch).into_iter().map(|r| r.1).collect();
-    assert_eq!(pitch_roles, ["Diameter", "SectionSize", "TaperAngle", "Height", "Pitch"]);
+    assert_eq!(
+        pitch_roles,
+        ["Diameter", "SectionSize", "TaperAngle", "Height", "Pitch"]
+    );
     let b = comp.add_feature(FeatureClass::Box);
     let box_roles: Vec<&str> = roles(&comp, b).into_iter().map(|r| r.1).collect();
     assert_eq!(
         box_roles,
-        ["DistanceX", "DistanceY", "DistanceZ", "OffsetDistanceX", "OffsetDistanceY"]
+        [
+            "DistanceX",
+            "DistanceY",
+            "DistanceZ",
+            "OffsetDistanceX",
+            "OffsetDistanceY"
+        ]
     );
 }
 
