@@ -4,7 +4,8 @@ use std::marker::PhantomData;
 
 use cw_math::{Interval, Point2, Point3};
 
-use crate::basis::{MAX_ORDER, curve_span_parameter, find_span};
+use crate::basis::{MAX_ORDER, curve_span_parameter};
+use crate::power::SpanPoly;
 use crate::error::{NurbsError, invalid};
 use crate::point::{ControlPoint, Homogeneous, blend_pair, dehomogenize, homogeneous_points};
 use crate::spline::Spline;
@@ -47,7 +48,40 @@ pub struct NurbsCurve<P: ControlPoint> {
     ev_divide: bool,
     /// The reported parameter range when a trim set it apart from the knots.
     range: Option<Interval>,
+    /// The curve's own evaluator (see [`eval_at`](Self::eval_at)).
+    own: OwnState,
     _point: PhantomData<P>,
+}
+
+/// State of a curve's own evaluator: its cached span and whether plain points are still
+/// evaluated by de Boor's algorithm inside the range.
+#[derive(Debug, Default)]
+struct OwnEval {
+    poly: SpanPoly,
+    power_mode: bool,
+}
+
+/// The curve's own evaluator behind a lock. A copy of a curve starts with a fresh one, and
+/// it takes no part in comparisons.
+#[derive(Debug, Default)]
+struct OwnState(std::sync::Mutex<OwnEval>);
+
+impl OwnState {
+    fn lock(&self) -> std::sync::MutexGuard<'_, OwnEval> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Clone for OwnState {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for OwnState {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// A 2D NURBS curve (Fusion's `NurbsCurve2D`).
@@ -317,6 +351,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
             ev_hw,
             ev_divide,
             range: None,
+            own: OwnState::default(),
             _point: PhantomData,
         }
     }
@@ -580,46 +615,67 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
     }
 
-    /// The evaluation span for a parameter already wrapped (see [`wrap`](Self::wrap)).
-    #[inline]
-    pub(crate) fn span_at(&self, t: f64) -> usize {
-        let s = curve_span_parameter(self.degree, &self.ev_knots, t);
-        find_span(self.degree, &self.ev_knots, self.ev_count(), s)
-    }
-
-    /// Cartesian derivatives `[C, C', C'', C''']` (up to `order`) at `t`: a periodic curve
-    /// wraps `t` into its range; the span is chosen as described on
-    /// [`curve_span_parameter`](crate::basis::curve_span_parameter) and its polynomial is
-    /// evaluated at `t` itself (so parameters outside a non-periodic range extrapolate).
-    #[inline]
+    /// Cartesian point and derivatives `[C, C′, C″, C‴]` (up to `order`) at `t` through the
+    /// curve's own evaluator. A periodic curve wraps `t` into its range; the span is chosen as
+    /// described on [`curve_span_parameter`](crate::basis::curve_span_parameter) and its
+    /// polynomial evaluated at `t` itself (so parameters outside a non-periodic range
+    /// extrapolate).
+    ///
+    /// A plain point (`order` 0) at a parameter that selects its own span is computed by de
+    /// Boor's algorithm and divided by its weight, until
+    /// [`closest_parameter`](Self::closest_parameter) has switched the curve to its power
+    /// form; other points and every derivative come from the span's power expansion (see
+    /// [`SpanPoly`]), which is kept between calls.
     pub(crate) fn eval_at(&self, t: f64, order: usize) -> [[f64; 3]; 4] {
         let t = self.wrap(t);
-        self.eval_span_unchecked(self.span_at(t), t, order)
+        let mut st = self.own.lock();
+        if order == 0 {
+            let s = curve_span_parameter(self.degree, &self.ev_knots, t);
+            let point = if !st.power_mode && s == t {
+                st.poly.de_boor(self, t)
+            } else {
+                st.poly.own_derivatives(self, t, 0)[0]
+            };
+            return [point, [0.0; 3], [0.0; 3], [0.0; 3]];
+        }
+        st.poly.own_derivatives(self, t, order)
     }
 
-    /// Cartesian derivatives of the polynomial piece of evaluation span `span` at `t`.
-    #[inline]
-    pub(crate) fn eval_span_unchecked(&self, span: usize, t: f64, order: usize) -> [[f64; 3]; 4] {
-        let h = crate::eval::curve_hders(self.degree, &self.ev_knots, &self.ev_hw, span, t, order);
-        crate::eval::rational_curve_ders(&h, order, self.ev_divide)
+    /// Replaces the definition with `next` in place: the evaluator's cached span is dropped
+    /// but its mode is kept.
+    fn replace_keeping_mode(&mut self, next: Self) {
+        let mode = self.own.lock().power_mode;
+        *self = next;
+        self.own.lock().power_mode = mode;
     }
 
-    /// Fusion's on-curve parameter test: `t` is accepted when it lies in the parameter range
-    /// (a NaN parameter is accepted too) or when the point at `t` coincides within
-    /// [`POINT_TOLERANCE`] with the start or the end point.
+    /// Switches the curve's own evaluator to the power form for plain points as well,
+    /// dropping its cached span when it was not in that mode yet.
+    pub(crate) fn use_power_form(&self) {
+        let mut st = self.own.lock();
+        if !st.power_mode {
+            st.power_mode = true;
+            st.poly = SpanPoly::default();
+        }
+    }
+
+    /// Fusion's on-curve parameter test: the start and end points are evaluated, then `t` is
+    /// accepted when it lies in the parameter range (a NaN parameter is accepted too) or when
+    /// the point at `t` coincides within [`POINT_TOLERANCE`] with the start or the end point.
     #[must_use]
     pub fn accepts_parameter(&self, t: f64) -> bool {
         let r = self.parameter_range();
+        let start = self.eval_at(r.start, 0)[0];
+        let end = self.eval_at(r.end, 0)[0];
         if !(t < r.start || t > r.end) {
             return true;
         }
         let q = self.eval_at(t, 0)[0];
-        let near = |u: f64| {
-            let c = self.eval_at(u, 0)[0];
-            let d2: f64 = (0..3).map(|i| (c[i] - q[i]) * (c[i] - q[i])).sum();
-            d2 <= POINT_TOLERANCE * POINT_TOLERANCE
+        let near = |c: [f64; 3]| {
+            let (dx, dy, dz) = (c[0] - q[0], c[1] - q[1], c[2] - q[2]);
+            dy * dy + dx * dx + dz * dz <= POINT_TOLERANCE * POINT_TOLERANCE
         };
-        near(r.start) || near(r.end)
+        near(start) || near(end)
     }
 
     // ----- Bézier decomposition -----
@@ -686,7 +742,8 @@ impl<P: ControlPoint> NurbsCurve<P> {
     pub fn reverse(&mut self) {
         if !self.periodic {
             let s = reversed_spline(&self.to_spline());
-            *self = Self::from_stored(self.degree, s.knots, s.cps, self.rational, false);
+            let next = Self::from_stored(self.degree, s.knots, s.cps, self.rational, false);
+            self.replace_keeping_mode(next);
             return;
         }
         let p = self.degree;
@@ -694,7 +751,8 @@ impl<P: ControlPoint> NurbsCurve<P> {
         let closed = reversed_spline(&open).closed_periodic();
         let closed = Self::from_stored(p, closed.knots, closed.cps, self.rational, true);
         let u = closed.knots[0];
-        *self = closed.junction_removed(u);
+        let next = closed.junction_removed(u);
+        self.replace_keeping_mode(next);
     }
 
     /// Removes one copy of the knot `u` where the curve is continuous there.
@@ -778,7 +836,8 @@ impl<P: ControlPoint> NurbsCurve<P> {
                 }
             })
             .collect();
-        *self = Self::from_stored(self.degree, self.knots.clone(), hw, rational, self.periodic);
+        let next = Self::from_stored(self.degree, self.knots.clone(), hw, rational, self.periodic);
+        self.replace_keeping_mode(next);
     }
 
     /// Fusion's `extract`: the part of the curve from `start_param` to `end_param`.
@@ -934,14 +993,17 @@ impl<P: ControlPoint> NurbsCurve<P> {
         (lo, hi)
     }
 
-    /// The points at the start and the end of the parameter range.
+    /// The points at the start and the end of the parameter range. Each is queried like a
+    /// point on the curve, whose parameter test evaluates the start and then the end point:
+    /// the start point is the first of those four evaluations, the end point the last.
     #[must_use]
     pub fn end_points(&self) -> (P, P) {
         let r = self.parameter_range();
-        (
-            P::from_xyz(self.eval_at(r.start, 0)[0]),
-            P::from_xyz(self.eval_at(r.end, 0)[0]),
-        )
+        let start = self.eval_at(r.start, 0)[0];
+        let _ = self.eval_at(r.end, 0);
+        let _ = self.eval_at(r.start, 0);
+        let end = self.eval_at(r.end, 0)[0];
+        (P::from_xyz(start), P::from_xyz(end))
     }
 }
 
