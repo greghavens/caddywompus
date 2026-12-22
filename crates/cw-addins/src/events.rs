@@ -83,12 +83,18 @@ impl ActiveScriptStack {
         self.stack.borrow().clone()
     }
 
-    /// Runs `body` with `id` pushed, popping it afterwards.
+    /// Runs `body` with `id` pushed, popping it afterwards (also when `body` panics, so a
+    /// failing handler never leaves its owner active).
     pub fn with<R>(&self, id: &str, tag: &str, body: impl FnOnce() -> R) -> R {
+        struct PopOnExit<'a>(&'a ActiveScriptStack);
+        impl Drop for PopOnExit<'_> {
+            fn drop(&mut self) {
+                self.0.pop();
+            }
+        }
         self.push(id, tag);
-        let result = body();
-        self.pop();
-        result
+        let _pop = PopOnExit(self);
+        body()
     }
 }
 
@@ -502,9 +508,17 @@ impl CustomEvents {
     /// by handlers during this turn wait for the next one. Returns how many tasks reached a
     /// live event.
     pub fn process_idle(&self) -> usize {
+        struct EndDelivery<'a>(&'a Cell<bool>);
+        impl Drop for EndDelivery<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
         if self.delivering.replace(true) {
             return 0;
         }
+        // The guard ends the delivery on every exit, a panicking handler included.
+        let _end = EndDelivery(&self.delivering);
         let mut delivered = 0;
         for task in self.sender.drain() {
             let state = self
@@ -525,7 +539,6 @@ impl CustomEvents {
             });
             delivered += 1;
         }
-        self.delivering.set(false);
         delivered
     }
 }
@@ -760,5 +773,38 @@ mod tests {
         assert_eq!(events.sender().pending(), 3);
         assert_eq!(events.process_idle(), 3);
         assert_eq!(*log.borrow(), ["h:0:", "h:1:", "h:2:"]);
+    }
+
+    struct Panicking;
+
+    impl EventHandler<CustomEventArgs> for Panicking {
+        fn notify(&self, _args: &CustomEventArgs) {
+            panic!("handler failed");
+        }
+    }
+
+    #[test]
+    fn a_panicking_handler_leaves_no_active_program_and_no_stuck_delivery() {
+        let hub = EventHub::new();
+        let events = CustomEvents::new(hub.clone());
+        let event = events.register("p").unwrap();
+        let handler: Rc<dyn EventHandler<CustomEventArgs>> = Rc::new(Panicking);
+        hub.active_scripts()
+            .with("/p/A/A.py", "run", || event.add(&handler));
+        events.fire("p", "x").unwrap();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            events.process_idle();
+        }));
+        assert!(outcome.is_err());
+        // The owner pushed for the call was popped while unwinding.
+        assert_eq!(hub.active_scripts().active(), None);
+        // The next idle turn delivers again instead of returning at once.
+        event.remove(&handler);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let counted = counter("h", &log, &hub);
+        event.add(&counted);
+        events.fire("p", "y").unwrap();
+        assert_eq!(events.process_idle(), 1);
+        assert_eq!(*log.borrow(), ["h:y:"]);
     }
 }
