@@ -439,7 +439,7 @@ impl FeatureClass {
     }
 
     /// The parameter roles this class creates at `add`, in the fixed source order the
-    /// `Dc*::make` routines use (§24.6) — the order `d1`, `d2`, ... are allocated in.
+    /// modeling classes use (§24.6) — the order `d1`, `d2`, ... are allocated in.
     /// Which roles exist depends on the feature's options; the base (non-variant) lists
     /// are the ones the settled fixtures confirm. Conditional roles (thin-wall thicknesses,
     /// counterbore/countersink/plane-and-offsets hole parameters) are allocated on demand
@@ -786,7 +786,7 @@ impl Feature {
     }
 }
 
-/// The unique-name helper `IRenameTarget::getUniqueName` reaches (§3.1, U-NM2): try the
+/// The unique-name helper the rename path reaches (§3.1, U-NM2): try the
 /// name followed by a space and a parenthesised counter starting at 1, for counters 1 to
 /// 8,192; a name of 1,020 UTF-16 code units or more only raises an internal bug alert and
 /// is not rejected; when formatting fails or all 8,192 counters are taken it falls back to
