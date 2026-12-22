@@ -11,8 +11,8 @@
 //!
 //! The facet setters take a nullable `ValueInput`. On the input they check only for null
 //! and store type and value, ignoring the forming type (U-35, §7.2); on the feature they
-//! throw the verified "Invalid … argument" literals (§7.3) and delegate through the
-//! input's setters (`180b08d20` …). A facet number given as a real is truncated to an
+//! fail with their "Invalid … argument" messages (§7.3) and delegate through the
+//! input's setters. A facet number given as a real is truncated to an
 //! integer before the kernel sees it; the kernel does not range-check it (0 and 1001
 //! both compute, §22.1).
 //!
@@ -69,7 +69,7 @@ impl LoftedFlangeId {
 }
 
 /// §7.1/§7.2 the profiles pair check the kernel runs on the two resolved profiles: the
-/// pair must be two open or two closed; a mixed pair is rejected with the verified
+/// pair must be two open or two closed; a mixed pair is rejected with the mixed-pair
 /// literal. `start_closed`/`end_closed` come from the profile geometry (a `Circle`
 /// profile is closed; an open polygon is open; §7.1). Returns the literal for a mixed
 /// pair, `None` for a matching pair.
@@ -81,13 +81,13 @@ pub fn lofted_pair_check(start_closed: bool, end_closed: bool) -> Option<&'stati
     (start_closed != end_closed).then_some(PROFILES_MIXED_MSG)
 }
 
-/// §7.1 U-33: `Na::LoftedFlangeComputeUtil::createSmiDevLoftBody` proceeds only when it
+/// §7.1 U-33: the lofted-flange body build proceeds only when it
 /// receives **exactly two** profile bodies; any other count — or a profile body that
 /// yields no wire — adds [`failure::LOFT_MIN_PROFILES_NOT_MEET`] and the feature fails
 /// to compute. Three or more profiles can never produce a lofted flange, whatever the
 /// API setters accept. The two-circle case computes (§22.1).
 ///
-/// The same kernel function shifts the loft's thickness offset by half the thickness
+/// The same build step shifts the loft's thickness offset by half the thickness
 /// when the thickness location is the centered value — compute behaviour, not modeled.
 #[must_use]
 pub fn loft_min_profiles_check(profile_body_count: usize) -> Option<&'static str> {
@@ -95,7 +95,7 @@ pub fn loft_min_profiles_check(profile_body_count: usize) -> Option<&'static str
 }
 
 /// The facet-control value the request carries: a facet number given as a real is
-/// **truncated** to an integer before NaFusion10 sees it (§7.2, `LoftedFlangeRequest::setFacetNumber`).
+/// **truncated** to an integer when the request is built (§7.2).
 /// The kernel does not range-check the count, so the documented 1..1000 range is not
 /// enforced at set time (0 and 1001 both compute, §22.1). An expression is stored
 /// untruncated — whether the kernel truncates after evaluating it is unverified
@@ -107,10 +107,10 @@ fn facet_number_value(value: ValueInput) -> ValueInput {
     }
 }
 
-/// The profiles-setter checks (§7.2), in the verified order: null array → wrong count →
+/// The profiles-setter checks (§7.2), in this order: null array → wrong count →
 /// null elements. A null array or a wrong count is rejected before anything changes;
 /// otherwise the stored list is cleared and refilled entry by entry, so a null entry
-/// leaves the already-refilled prefix stored (§1.10, `1807353a0`). The
+/// leaves the already-refilled prefix stored (§1.10). The
 /// matching-pair check needs profile geometry and lives in [`lofted_pair_check`].
 fn profiles_set_check(
     target: &mut Vec<ProfileId>,
@@ -215,7 +215,7 @@ impl LoftedFlangeFeatureInput {
     }
 
     /// `setProfiles` (§7.2): the null array, the wrong count and the null entries are
-    /// rejected with the verified literals, in that order; a null array or a wrong
+    /// rejected with their messages, in that order; a null array or a wrong
     /// count leaves the stored list unchanged, a null entry leaves the refilled
     /// prefix stored (§1.10). The matching-pair check needs profile geometry and is
     /// [`lofted_pair_check`]. A null array, a one-entry array and an array with a
@@ -235,7 +235,7 @@ impl LoftedFlangeFeatureInput {
     }
 
     /// `setOrientation` (§7.2). The enum cannot represent out-of-range values; no
-    /// literal is verified for them (UNCERTAIN SM-24 covers the flange family).
+    /// message is confirmed for them (UNCERTAIN SM-24 covers the flange family).
     pub const fn set_orientation(&mut self, orientation: FlangeOrientations) -> bool {
         self.orientation = orientation;
         true
@@ -247,7 +247,7 @@ impl LoftedFlangeFeatureInput {
         self.forming_type
     }
 
-    /// `setFormingType` (§7.2): no range check is verified.
+    /// `setFormingType` (§7.2): no range check is known.
     pub const fn set_forming_type(&mut self, forming_type: LoftedFlangeFormingTypes) -> bool {
         self.forming_type = forming_type;
         true
@@ -449,8 +449,8 @@ impl LoftedFlangeFeature {
     }
 
     /// `setFacetControlByChordTolerance(chordTolerance)` (§7.3): roll-back edit; a null
-    /// argument throws the verified literal (code 3). The call delegates through the
-    /// input's setter (`180b08d20` …); the DieForm residue of U-69 is registered in
+    /// argument fails with its message (code 3). The call delegates through the
+    /// input's setter; the DieForm residue of U-69 is registered in
     /// UNCERTAIN SM-27.
     pub fn set_facet_control_by_chord_tolerance(
         &mut self,
@@ -574,7 +574,7 @@ impl LoftedFlangeFeatures {
         LoftedFlangeFeatureInput::new(profile_start, profile_end)
     }
 
-    /// `add(input)` (§7.1): the U-35 facet gate is the only verified executor check —
+    /// `add(input)` (§7.1): the U-35 facet gate is the only known add-time check —
     /// `BadApiCallError` "Facet control must be set before executing" (code 3) while
     /// the facet control is still the default ChordTolerance with no value. Join/Cut/
     /// Intersect operations succeed (§22.1, unlike base/contour). The geometry failures
@@ -728,7 +728,7 @@ mod tests {
 
     #[test]
     fn profiles_setter_check_order() {
-        // §7.2/§1.10: null array → wrong count → null entries, verified literals.
+        // §7.2/§1.10: null array → wrong count → null entries, with their messages.
         // A null array or a wrong count is rejected before anything changes; the
         // stored list is otherwise cleared and refilled entry by entry, so a null
         // entry leaves the refilled prefix stored.
@@ -782,7 +782,7 @@ mod tests {
 
     #[test]
     fn feature_facet_setters_carry_the_null_literals() {
-        // §7.3: the feature-side setters throw the verified literals on null.
+        // §7.3: the feature-side setters fail with their messages on null.
         type FacetSetter =
             fn(&mut LoftedFlangeFeature, Option<ValueInput>) -> Result<bool, SheetMetalError>;
         let mut features = LoftedFlangeFeatures::new();
