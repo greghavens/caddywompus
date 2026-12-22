@@ -1,0 +1,881 @@
+use std::f64::consts::FRAC_PI_4;
+
+use cw_expr::NoVariables;
+use cw_features::ValueInput;
+use cw_math::{Matrix4, Point3, Vector3};
+use cw_units::{UnitContext, UnitSystem};
+
+use super::*;
+use crate::enums::{ArrangePriority, ArrangeRotationType, ArrangeSolverType, FeatureHealthState};
+use crate::host::{AssemblyView, BoundingBlock, EntityRef, OccurrencePath, StaticAssembly, StaticOccurrence};
+
+const XY: EntityRef = EntityRef::ConstructionPlane(1);
+const RAISED: EntityRef = EntityRef::ConstructionPlane(2);
+const RECT_PROFILE: EntityRef = EntityRef::Profile(1);
+const TRIANGLE_PROFILE: EntityRef = EntityRef::Profile(2);
+const FLAT_FACE: EntityRef = EntityRef::Face(50);
+const ROUND_FACE: EntityRef = EntityRef::Face(60);
+const EDGE: EntityRef = EntityRef::Edge(70);
+
+/// A design with boxes for parts, two construction planes, two profiles, two faces and one
+/// edge. Copies are added below the root.
+struct TestHost {
+    assembly: StaticAssembly,
+    volumes: Vec<(OccurrencePath, f64)>,
+    next_id: u64,
+    created: Vec<OccurrencePath>,
+    removed: Vec<OccurrencePath>,
+    moved: Vec<(OccurrencePath, Matrix4)>,
+}
+
+impl TestHost {
+    fn new() -> Self {
+        Self {
+            assembly: StaticAssembly::new("Root"),
+            volumes: Vec::new(),
+            next_id: 1000,
+            created: Vec::new(),
+            removed: Vec::new(),
+            moved: Vec::new(),
+        }
+    }
+
+    /// A part: a box of the given size with its minimum corner at `at`; `None` size for a
+    /// part without bodies.
+    fn part(&mut self, id: u64, name: &str, at: Point3, size: Option<[f64; 3]>) -> OccurrencePath {
+        let block = size.map(|s| {
+            BoundingBlock::axis_aligned(at, Point3::new(at.x + s[0], at.y + s[1], at.z + s[2]))
+        });
+        let path = self
+            .assembly
+            .add(
+                &OccurrencePath::root(),
+                id,
+                StaticOccurrence {
+                    name: name.to_owned(),
+                    transform: Matrix4::IDENTITY,
+                    visible: true,
+                    block,
+                },
+            )
+            .expect("new id");
+        if let Some(s) = size {
+            self.volumes.push((path.clone(), s[0] * s[1] * s[2]));
+        }
+        path
+    }
+
+    fn first_part(&self) -> OccurrencePath {
+        OccurrencePath::root().child(1)
+    }
+}
+
+impl AssemblyView for TestHost {
+    fn resolves(&self, path: &OccurrencePath) -> bool {
+        self.assembly.resolves(path)
+    }
+    fn children(&self, path: &OccurrencePath) -> Vec<OccurrencePath> {
+        self.assembly.children(path)
+    }
+    fn display_name(&self, path: &OccurrencePath) -> String {
+        self.assembly.display_name(path)
+    }
+    fn original_transform(&self, path: &OccurrencePath) -> Matrix4 {
+        self.assembly.original_transform(path)
+    }
+    fn original_visibility(&self, path: &OccurrencePath) -> bool {
+        self.assembly.original_visibility(path)
+    }
+    fn bounding_block(&self, path: &OccurrencePath) -> Option<BoundingBlock> {
+        self.assembly.bounding_block(path)
+    }
+}
+
+fn rect_loop(l: f64, w: f64) -> Vec<Vec<(Vector3, bool)>> {
+    let x = Vector3::new(l, 0.0, 0.0);
+    let y = Vector3::new(0.0, w, 0.0);
+    vec![vec![(x, true), (y, true), (-x, true), (-y, true)]]
+}
+
+impl ArrangeHost for TestHost {
+    fn is_construction_plane(&self, entity: &EntityRef) -> bool {
+        *entity == XY || *entity == RAISED
+    }
+    fn plane_frame(&self, entity: &EntityRef) -> Option<Matrix4> {
+        match entity {
+            e if *e == XY => Some(Matrix4::IDENTITY),
+            e if *e == RAISED => Some(Matrix4::from_translation(Vector3::new(0.0, 0.0, 10.0))),
+            _ => None,
+        }
+    }
+    fn is_profile(&self, entity: &EntityRef) -> bool {
+        *entity == RECT_PROFILE || *entity == TRIANGLE_PROFILE
+    }
+    fn is_planar_face(&self, entity: &EntityRef) -> bool {
+        *entity == FLAT_FACE
+    }
+    fn is_face(&self, entity: &EntityRef) -> bool {
+        *entity == FLAT_FACE || *entity == ROUND_FACE
+    }
+    fn is_edge(&self, entity: &EntityRef) -> bool {
+        *entity == EDGE
+    }
+    fn owning_occurrence(&self, entity: &EntityRef) -> Option<OccurrencePath> {
+        match entity {
+            EntityRef::Occurrence(p) => Some(p.clone()),
+            EntityRef::Face(_) => Some(self.first_part()),
+            _ => None,
+        }
+    }
+    fn edge_direction(&self, edge: &EntityRef) -> Option<Vector3> {
+        (*edge == EDGE).then(|| Vector3::new(1.0, 1.0, 0.0))
+    }
+    fn part_orientation(&self, part: &EntityRef, face_up: bool) -> Option<(Vector3, Vector3)> {
+        let path = self.owning_occurrence(part)?;
+        self.assembly.bounding_block(&path)?;
+        let up = if face_up { 1.0 } else { -1.0 };
+        Some((Vector3::new(0.0, 0.0, up), Vector3::new(1.0, 0.0, 0.0)))
+    }
+    fn part_box(&self, path: &OccurrencePath) -> Option<BoundingBlock> {
+        self.assembly.bounding_block(path)
+    }
+    fn part_volume(&self, path: &OccurrencePath) -> f64 {
+        self.volumes
+            .iter()
+            .find(|(p, _)| p == path)
+            .map_or(0.0, |(_, v)| *v)
+    }
+    fn part_layout(&self, part: &EntityRef, _face_up: bool) -> Option<(f64, f64, Matrix4)> {
+        let path = self.owning_occurrence(part)?;
+        let b = self.assembly.bounding_block(&path)?;
+        Some((
+            b.edges[0].x,
+            b.edges[1].y,
+            Matrix4::from_translation(Vector3::new(-b.base.x, -b.base.y, -b.base.z)),
+        ))
+    }
+    fn envelope_region(&self, entity: &EntityRef) -> Option<(f64, f64, Matrix4)> {
+        match entity {
+            e if *e == RECT_PROFILE => Some((20.0, 10.0, Matrix4::IDENTITY)),
+            e if *e == TRIANGLE_PROFILE => Some((10.0, 10.0, Matrix4::IDENTITY)),
+            e if *e == FLAT_FACE => Some((5.0, 5.0, Matrix4::IDENTITY)),
+            _ => None,
+        }
+    }
+    fn envelope_loops(&self, entity: &EntityRef) -> Option<Vec<Vec<(Vector3, bool)>>> {
+        match entity {
+            e if *e == RECT_PROFILE => Some(rect_loop(20.0, 10.0)),
+            e if *e == FLAT_FACE => Some(rect_loop(5.0, 5.0)),
+            e if *e == TRIANGLE_PROFILE => {
+                let a = Vector3::new(10.0, 0.0, 0.0);
+                let b = Vector3::new(-10.0, 10.0, 0.0);
+                let c = Vector3::new(0.0, -10.0, 0.0);
+                Some(vec![vec![(a, true), (b, true), (c, true)]])
+            }
+            _ => None,
+        }
+    }
+    fn create_copy(&mut self, source: &OccurrencePath, transform: &Matrix4) -> OccurrencePath {
+        self.next_id += 1;
+        let name = format!("{} copy", self.assembly.display_name(source));
+        let path = self
+            .assembly
+            .add(
+                &OccurrencePath::root(),
+                self.next_id,
+                StaticOccurrence {
+                    name,
+                    transform: *transform,
+                    visible: true,
+                    block: None,
+                },
+            )
+            .expect("fresh id");
+        self.created.push(path.clone());
+        path
+    }
+    fn remove_copy(&mut self, path: &OccurrencePath) {
+        self.removed.push(path.clone());
+    }
+    fn set_transform(&mut self, path: &OccurrencePath, transform: &Matrix4) {
+        self.moved.push((path.clone(), *transform));
+        if let Some(o) = self.assembly.get_mut(path) {
+            o.transform = *transform;
+        }
+    }
+}
+
+fn ctx() -> UnitContext {
+    UnitContext::for_system(UnitSystem::CentimeterGram)
+}
+
+fn code<T: std::fmt::Debug>(r: ApiResult<T>) -> i32 {
+    r.expect_err("expected a failure").code_value()
+}
+
+fn occ(p: &OccurrencePath) -> EntityRef {
+    EntityRef::Occurrence(p.clone())
+}
+
+fn real(v: f64) -> ValueInput {
+    ValueInput::Real(v)
+}
+
+/// Adds a feature with the local engines.
+fn add(
+    features: &mut ArrangeFeatures,
+    input: &ArrangeFeatureInput,
+    host: &mut TestHost,
+    names: &mut CountingNames,
+) -> ApiResult<usize> {
+    features.add(
+        input,
+        host,
+        names,
+        &ctx(),
+        &NoVariables,
+        &mut GreedyBoxPacker,
+        &mut ShelfSheetPacker,
+    )
+}
+
+fn three_d_input(host: &mut TestHost, parts: &[OccurrencePath]) -> ArrangeFeatureInput {
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, false);
+    for p in parts {
+        input.add_component(host, &occ(p)).expect("component");
+    }
+    input
+        .set_3d_envelope(host, &XY, real(10.0), real(5.0), real(10.0))
+        .expect("envelope");
+    input
+}
+
+#[test]
+fn definition_defaults_and_2d_member_rules() {
+    let input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, false);
+    let d = input.definition();
+    assert!(d.is_create_copies());
+    assert_eq!(d.global_rotation().unwrap(), ArrangeRotationType::AllRotations);
+    assert_eq!(d.global_quantity().unwrap(), &real(1.0));
+    assert!(d.is_global_direction_face_up().unwrap());
+    assert!(d.is_part_in_part_allowed().unwrap());
+    assert_eq!(d.grain_direction().unwrap(), &real(0.0));
+
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, false);
+    let d = input.definition_mut();
+    assert_eq!(code(d.set_global_quantity(Some(real(3.0)))), 3);
+    assert_eq!(code(d.set_grain_direction(Some(real(1.0)))), 3);
+    d.set_global_rotation(ArrangeRotationType::NoRotation).unwrap();
+
+    let mut advanced = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, true);
+    let d = advanced.definition_mut();
+    assert_eq!(code(d.set_global_quantity(None)), 3);
+    d.set_global_quantity(Some(ValueInput::Expression("4".to_owned()))).unwrap();
+    d.set_grain_direction(Some(real(0.5))).unwrap();
+
+    let mut three = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, true);
+    assert_eq!(code(three.definition().global_rotation()), 3);
+    assert_eq!(code(three.definition_mut().set_is_part_in_part_allowed(false)), 3);
+}
+
+#[test]
+fn envelope_setters_follow_the_solver_and_replace_each_other() {
+    let host = TestHost::new();
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, false);
+    assert_eq!(code(input.set_3d_envelope(&host, &XY, real(1.0), real(1.0), real(1.0))), 3);
+    assert_eq!(code(input.set_plane_envelope(&host, &EntityRef::ConstructionPlane(9), real(1.0), real(1.0))), 3);
+    let first = input.set_plane_envelope(&host, &XY, real(30.0), real(20.0)).unwrap();
+    {
+        let e = input.envelope(first).unwrap();
+        assert!(!e.is_partial_arrange_allowed());
+        assert_eq!(e.frame_width(), &real(0.0));
+        assert_eq!(e.object_spacing(), &real(0.0));
+        assert_eq!(e.placement_clearance(), &real(0.0));
+        assert!(!e.is_flipped().unwrap());
+        assert_eq!(e.quantity().unwrap(), &real(-1.0));
+        assert_eq!(e.envelope_spacing().unwrap(), &real(0.0));
+        assert_eq!(e.origin_x_offset().unwrap(), &real(0.0));
+        assert_eq!(code(e.height()), 3);
+        assert_eq!(code(e.profiles_or_faces()), 3);
+    }
+    // A failed replacement keeps the earlier envelope input valid.
+    assert_eq!(code(input.set_profile_or_face_envelope(&host, &[])), 3);
+    assert!(input.is_envelope_valid(first));
+    let second = input.set_profile_or_face_envelope(&host, &[RECT_PROFILE]).unwrap();
+    assert!(!input.is_envelope_valid(first));
+    assert_eq!(code(input.envelope(first)), 4);
+    assert!(input.is_envelope_valid(second));
+    assert_eq!(code(input.set_profile_or_face_envelope(&host, &[RECT_PROFILE, FLAT_FACE])), 3);
+    assert_eq!(code(input.set_profile_or_face_envelope(&host, &[ROUND_FACE])), 3);
+    assert_eq!(code(input.set_profile_or_face_envelope(&host, &[EDGE])), 3);
+
+    let mut three = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, false);
+    assert_eq!(code(three.set_plane_envelope(&host, &XY, real(1.0), real(1.0))), 3);
+    assert_eq!(code(three.set_profile_or_face_envelope(&host, &[RECT_PROFILE])), 3);
+    let h = three.set_3d_envelope(&host, &XY, real(1.0), real(2.0), real(3.0)).unwrap();
+    let e = three.envelope_mut(h).unwrap();
+    assert_eq!(code(e.is_flipped()), 3);
+    assert_eq!(code(e.set_is_flipped(true)), 3);
+    assert_eq!(e.ceiling_clearance().unwrap(), &real(0.0));
+    assert_eq!(code(e.set_length(None)), 3);
+    e.set_length(Some(real(7.0))).unwrap();
+    assert_eq!(e.length().unwrap(), &real(7.0));
+    assert_eq!(code(e.quantity()), 3);
+    assert_eq!(code(e.set_plane(&host, Some(EntityRef::Profile(1)))), 3);
+    e.set_plane(&host, Some(RAISED)).unwrap();
+    assert_eq!(e.plane().unwrap(), &RAISED);
+}
+
+#[test]
+fn sheet_quantity_and_spacing_need_the_entitlement() {
+    let host = TestHost::new();
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, false);
+    let h = input.set_plane_envelope(&host, &XY, real(30.0), real(20.0)).unwrap();
+    let e = input.envelope_mut(h).unwrap();
+    assert_eq!(code(e.set_quantity(Some(real(2.0)))), 3);
+    e.set_quantity(Some(real(1.0))).unwrap();
+    e.set_quantity(Some(real(0.0))).unwrap();
+    e.set_quantity(Some(ValueInput::Expression("3".to_owned()))).unwrap();
+    assert_eq!(code(e.set_quantity(None)), 3);
+    assert_eq!(code(e.set_envelope_spacing(Some(real(1.0)))), 3);
+    let mut advanced = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    let h = advanced.set_plane_envelope(&host, &XY, real(30.0), real(20.0)).unwrap();
+    let e = advanced.envelope_mut(h).unwrap();
+    e.set_quantity(Some(real(5.0))).unwrap();
+    e.set_envelope_spacing(Some(real(2.0))).unwrap();
+    assert_eq!(code(e.set_envelope_spacing(None)), 3);
+}
+
+#[test]
+fn components_add_and_setter_rules() {
+    let mut host = TestHost::new();
+    let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([4.0, 4.0, 2.0]));
+    let bare = host.part(2, "Bare", Point3::new(0.0, 0.0, 0.0), None);
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, false);
+    assert_eq!(code(input.add_component(&host, &EDGE)), 3);
+    assert_eq!(code(input.add_component(&host, &ROUND_FACE)), 3);
+    assert_eq!(code(input.add_component(&host, &occ(&bare))), 3);
+    let i = input.add_component(&host, &occ(&a)).unwrap();
+    assert_eq!(code(input.add_component(&host, &FLAT_FACE)), 3);
+    let c = input.arrange_components().item(i).unwrap();
+    assert_eq!(c.occurrence(), &a);
+    assert_eq!(c.quantity(), -1);
+    assert_eq!(c.rotation_type(), ArrangeRotationType::Global);
+    assert_eq!(c.priority(), ArrangePriority::Medium);
+    assert!(!c.is_filler());
+    assert_eq!(c.rotation(), 0.0);
+    assert_eq!(c.up_direction(), Vector3::new(0.0, 0.0, 1.0));
+    assert_eq!(code(input.arrange_components().item(5)), 3);
+
+    let mut c = input.component_mut(i).unwrap();
+    assert_eq!(code(c.set_quantity(3)), 3);
+    c.set_is_direction_flipped(true);
+    assert_eq!(c.get().up_direction(), Vector3::new(0.0, 0.0, -1.0));
+    c.set_is_direction_flipped(false);
+    c.set_is_filler(true).unwrap();
+    c.set_priority(ArrangePriority::VeryHigh).unwrap();
+    c.set_rotation(1.0).unwrap();
+    assert_eq!(code(c.set_rotation_using_edge(&host, None)), 3);
+    assert_eq!(code(c.set_rotation_using_edge(&host, Some(&FLAT_FACE))), 3);
+    c.set_rotation_using_edge(&host, Some(&EDGE)).unwrap();
+    assert!((c.get().rotation() - FRAC_PI_4).abs() < 1e-15);
+
+    // Move mode refuses a quantity and fillers even with the entitlement.
+    let mut adv = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    let i = adv.add_component(&host, &occ(&a)).unwrap();
+    let mut c = adv.component_mut(i).unwrap();
+    assert_eq!(code(c.set_quantity(-2)), 3);
+    c.set_quantity(-1).unwrap();
+    c.set_quantity(0).unwrap();
+    c.set_quantity(4).unwrap();
+    adv.set_is_create_copies(false);
+    let mut c = adv.component_mut(i).unwrap();
+    assert_eq!(code(c.set_quantity(2)), 3);
+    assert_eq!(code(c.set_is_filler(true)), 3);
+
+    let mut rect = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, true);
+    let i = rect.add_component(&host, &occ(&a)).unwrap();
+    let mut c = rect.component_mut(i).unwrap();
+    assert_eq!(code(c.set_rotation(1.0)), 3);
+    assert_eq!(code(c.set_is_filler(true)), 3);
+    assert_eq!(code(c.set_rotation_using_edge(&host, Some(&EDGE))), 3);
+    c.set_priority(ArrangePriority::Low).unwrap();
+
+    let mut three = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, true);
+    // A face names its occurrence; the orientation is kept.
+    let i = three.add_component(&host, &ROUND_FACE).unwrap();
+    assert_eq!(three.arrange_components().item(i).unwrap().occurrence(), &a);
+    let mut c = three.component_mut(i).unwrap();
+    assert_eq!(code(c.set_priority(ArrangePriority::High)), 3);
+    assert_eq!(code(c.set_rotation(1.0)), 3);
+    three.delete_component(i).unwrap();
+    assert_eq!(three.arrange_components().count(), 0);
+    assert_eq!(code(three.delete_component(0)), 3);
+}
+
+#[test]
+fn add_creates_parameters_in_order_and_refuses_bad_inputs() {
+    let mut host = TestHost::new();
+    let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([4.0, 4.0, 2.0]));
+    let mut features = ArrangeFeatures::default();
+    let mut names = CountingNames::default();
+
+    let empty = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, false);
+    assert_eq!(code(add(&mut features, &empty, &mut host, &mut names)), 3);
+    let mut no_parts = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, false);
+    no_parts.set_3d_envelope(&host, &XY, real(1.0), real(1.0), real(1.0)).unwrap();
+    assert_eq!(code(add(&mut features, &no_parts, &mut host, &mut names)), 3);
+
+    let mut bad = three_d_input(&mut host, std::slice::from_ref(&a));
+    let h = bad.current_envelope().unwrap().handle();
+    bad.envelope_mut(h)
+        .unwrap()
+        .set_height(Some(ValueInput::Expression("2 kg".to_owned())))
+        .unwrap();
+    assert_eq!(code(add(&mut features, &bad, &mut host, &mut names)), 3);
+    // Nothing was allocated by the refused add.
+    assert_eq!(names.next_name(), "d1");
+
+    let input = three_d_input(&mut host, std::slice::from_ref(&a));
+    let index = add(&mut features, &input, &mut host, &mut names).unwrap();
+    let f = features.item(index).unwrap();
+    assert_eq!(f.name(), "Arrange1");
+    let roles: Vec<_> = f.parameters().iter().map(|p| (p.name.as_str(), p.role)).collect();
+    use ArrangeParamRole as R;
+    assert_eq!(
+        roles,
+        vec![
+            ("d2", R::Length),
+            ("d3", R::Width),
+            ("d4", R::Height),
+            ("d5", R::OriginXOffset),
+            ("d6", R::OriginYOffset),
+            ("d7", R::CeilingClearance),
+            ("d8", R::FrameWidth),
+            ("d9", R::ObjectSpacing),
+            ("d10", R::PlacementClearance),
+        ]
+    );
+    assert_eq!(f.parameter(R::Length).unwrap().expression, "10");
+    assert!(f.parameter(R::GlobalQuantity).is_none());
+    assert_eq!(features.count(), 1);
+    assert_eq!(code(features.item(1)), 3);
+    assert_eq!(code(features.item_by_name("")), 3);
+    assert!(features.item_by_name("Arrange9").unwrap().is_none());
+    assert!(features.item_by_name("Arrange1").unwrap().is_some());
+}
+
+#[test]
+fn two_d_parameters_and_count_domains() {
+    let mut host = TestHost::new();
+    let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([4.0, 4.0, 2.0]));
+    let mut features = ArrangeFeatures::default();
+    let mut names = CountingNames::default();
+
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    input.add_component(&host, &occ(&a)).unwrap();
+    input.set_plane_envelope(&host, &XY, real(30.0), real(20.0)).unwrap();
+    input.definition_mut().set_grain_direction(Some(real(0.5))).unwrap();
+    let i = add(&mut features, &input, &mut host, &mut names).unwrap();
+    let f = features.item(i).unwrap();
+    use ArrangeParamRole as R;
+    let roles: Vec<_> = f.parameters().iter().map(|p| p.role).collect();
+    assert_eq!(
+        roles,
+        vec![
+            R::GlobalQuantity,
+            R::GrainDirection,
+            R::Length,
+            R::Width,
+            R::OriginXOffset,
+            R::OriginYOffset,
+            R::Quantity,
+            R::EnvelopeSpacing,
+            R::FrameWidth,
+            R::ObjectSpacing,
+            R::PlacementClearance,
+        ]
+    );
+    let grain = f.parameter(R::GrainDirection).unwrap();
+    assert_eq!(grain.expression, "0.5 rad");
+    assert!((evaluate_role(R::GrainDirection, &grain.expression, &ctx(), &NoVariables).unwrap() - 0.5).abs() < 1e-15);
+    // A string grain direction is read in degrees.
+    assert!((evaluate_role(R::GrainDirection, "90", &ctx(), &NoVariables).unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+
+    // The rectangular solver has no grain parameter.
+    let mut rect = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, true);
+    rect.add_component(&host, &occ(&a)).unwrap();
+    rect.set_plane_envelope(&host, &XY, real(30.0), real(20.0)).unwrap();
+    let i = add(&mut features, &rect, &mut host, &mut names).unwrap();
+    assert!(features.item(i).unwrap().parameter(R::GrainDirection).is_none());
+
+    // Count domains.
+    for bad in [0.0, 1.5, -1.0] {
+        rect.definition_mut().set_global_quantity(Some(real(bad))).unwrap();
+        assert_eq!(code(add(&mut features, &rect, &mut host, &mut names)), 3, "global {bad}");
+    }
+    rect.definition_mut().set_global_quantity(Some(real(2.0))).unwrap();
+    let h = rect.current_envelope().unwrap().handle();
+    for bad in [0.0, -2.0, 2.5] {
+        rect.envelope_mut(h).unwrap().set_quantity(Some(real(bad))).unwrap();
+        assert_eq!(code(add(&mut features, &rect, &mut host, &mut names)), 3, "sheets {bad}");
+    }
+    rect.envelope_mut(h).unwrap().set_quantity(Some(real(2.0))).unwrap();
+    add(&mut features, &rect, &mut host, &mut names).unwrap();
+}
+
+#[test]
+fn three_d_solve_places_copies_and_reports() {
+    let mut host = TestHost::new();
+    let a = host.part(1, "A", Point3::new(1.0, 1.0, 1.0), Some([4.0, 4.0, 2.0]));
+    let b = host.part(2, "B", Point3::new(0.0, 0.0, 0.0), Some([4.0, 4.0, 2.0]));
+    let mut features = ArrangeFeatures::default();
+    let mut names = CountingNames::default();
+    let mut input = three_d_input(&mut host, &[a.clone(), b.clone()]);
+    let h = input.current_envelope().unwrap().handle();
+    input.envelope_mut(h).unwrap().set_object_spacing(Some(real(1.0))).unwrap();
+    let i = add(&mut features, &input, &mut host, &mut names).unwrap();
+    let f = features.item(i).unwrap();
+    assert_eq!(f.health_state(), FeatureHealthState::HealthyFeatureHealthState);
+    let results = f.result_envelopes();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].name, "Envelope 1");
+    let ArrangeResultKind::Box3D { bounding_box } = &results[0].kind else { panic!("3D") };
+    assert_eq!(bounding_box.base, Point3::new(0.0, 0.0, 0.0));
+    assert_eq!(bounding_box.edges[2], Vector3::new(0.0, 0.0, 10.0));
+    let occ_results = &results[0].occurrences;
+    assert_eq!(occ_results.len(), 2);
+    // A moves from (1,1,1) to the region origin; B sits 5 cm along X (4 cm + 1 cm spacing).
+    assert_eq!(occ_results[0].component, 0);
+    assert_eq!(occ_results[0].transform.translation(), Vector3::new(-1.0, -1.0, -1.0));
+    assert_eq!(occ_results[1].transform.translation(), Vector3::new(5.0, 0.0, 0.0));
+    assert_eq!(host.created.len(), 2);
+    assert_eq!(occ_results[0].occurrence, host.created[0]);
+    let stats = f.arrange_statistics().unwrap();
+    assert!(stats.contains("\"PartNumber\": 2"));
+    assert!(stats.contains("\"BuildHeight\": 2"));
+    assert!(stats.contains("\"Volume\": 64"));
+    assert!(stats.contains("\"NumberOfUnarranged\": 0"));
+}
+
+#[test]
+fn three_d_overfill_missing_bodies_and_partial_rules() {
+    let mut host = TestHost::new();
+    let big = host.part(1, "Big", Point3::new(0.0, 0.0, 0.0), Some([9.0, 4.0, 9.0]));
+    let other = host.part(2, "Other", Point3::new(0.0, 0.0, 0.0), Some([9.0, 4.0, 9.0]));
+    let empty = host.part(3, "Empty", Point3::new(0.0, 0.0, 0.0), None);
+    let mut features = ArrangeFeatures::default();
+    let mut names = CountingNames::default();
+
+    let input = three_d_input(&mut host, &[big.clone(), other.clone(), empty.clone()]);
+    let i = add(&mut features, &input, &mut host, &mut names).unwrap();
+    let f = features.item_mut(i).unwrap();
+    let keys_seen: Vec<_> = f.messages().iter().map(|m| (m.key, m.severity)).collect();
+    assert!(keys_seen.contains(&(keys::BODY_MISSING_3D, Severity::Warning)));
+    assert!(keys_seen.contains(&(keys::NOT_ENOUGH_ROOM_3D, Severity::Error)));
+    assert_eq!(f.health_state(), FeatureHealthState::ErrorFeatureHealthState);
+    // The partial placement is kept.
+    assert_eq!(f.result_envelopes()[0].occurrences.len(), 1);
+    assert_eq!(code(f.unused_components()), 3);
+    f.set_rolled_back(true);
+    let unused: Vec<_> = f.unused_components().unwrap().iter().map(|c| c.occurrence().clone()).collect();
+    assert_eq!(unused, vec![other.clone(), empty.clone()]);
+
+    // Nothing fits and partial is allowed: one message per item, naming it.
+    let mut tiny = three_d_input(&mut host, &[big.clone(), other.clone()]);
+    let h = tiny.current_envelope().unwrap().handle();
+    let e = tiny.envelope_mut(h).unwrap();
+    e.set_is_partial_arrange_allowed(true);
+    e.set_length(Some(real(1.0))).unwrap();
+    let i = add(&mut features, &tiny, &mut host, &mut names).unwrap();
+    let f = features.item(i).unwrap();
+    let named: Vec<_> = f
+        .messages()
+        .iter()
+        .filter(|m| m.key == keys::ITEM_DOES_NOT_FIT_3D)
+        .map(|m| m.detail.clone().unwrap())
+        .collect();
+    assert_eq!(named, vec!["Big".to_owned(), "Other".to_owned()]);
+    assert!(f.arrange_statistics().unwrap().contains("\"PartNumber\": 0"));
+}
+
+#[test]
+fn three_d_move_mode_and_envelope_placement() {
+    let mut host = TestHost::new();
+    let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([2.0, 2.0, 2.0]));
+    let mut features = ArrangeFeatures::default();
+    let mut names = CountingNames::default();
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, false);
+    input.add_component(&host, &occ(&a)).unwrap();
+    let h = input.set_3d_envelope(&host, &RAISED, real(10.0), real(10.0), real(10.0)).unwrap();
+    let e = input.envelope_mut(h).unwrap();
+    e.set_origin_x_offset(Some(real(3.0))).unwrap();
+    e.set_frame_width(Some(real(1.0))).unwrap();
+    e.set_placement_clearance(Some(real(0.5))).unwrap();
+    input.set_is_create_copies(false);
+    let i = add(&mut features, &input, &mut host, &mut names).unwrap();
+    let f = features.item(i).unwrap();
+    assert!(host.created.is_empty());
+    assert_eq!(host.moved.len(), 1);
+    let r = &f.result_envelopes()[0].occurrences[0];
+    assert_eq!(r.occurrence, a);
+    // Region starts at (1, 1, 0.5) in the envelope; the envelope sits at x + 3, z + 10.
+    assert_eq!(r.transform.translation(), Vector3::new(4.0, 1.0, 10.5));
+}
+
+fn rect_input(host: &mut TestHost, part: &OccurrencePath, copies: f64, sheets: f64) -> ArrangeFeatureInput {
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, true);
+    input.add_component(host, &occ(part)).unwrap();
+    input.definition_mut().set_global_quantity(Some(real(copies))).unwrap();
+    let h = input.set_plane_envelope(host, &XY, real(10.0), real(5.0)).unwrap();
+    let e = input.envelope_mut(h).unwrap();
+    e.set_quantity(Some(real(sheets))).unwrap();
+    e.set_envelope_spacing(Some(real(2.0))).unwrap();
+    input
+}
+
+#[test]
+fn two_d_plane_sheets_results_and_statistics() {
+    let mut host = TestHost::new();
+    let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([4.0, 4.0, 1.0]));
+    let mut features = ArrangeFeatures::default();
+    let mut names = CountingNames::default();
+    let input = rect_input(&mut host, &a, 3.0, -1.0);
+    let i = add(&mut features, &input, &mut host, &mut names).unwrap();
+    let f = features.item(i).unwrap();
+    assert_eq!(f.health_state(), FeatureHealthState::HealthyFeatureHealthState);
+    let results = f.result_envelopes();
+    // Two 4×4 squares fit a 10×5 sheet; the third opens a second sheet 12 cm further on.
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].occurrences.len(), 2);
+    assert_eq!(results[1].occurrences.len(), 1);
+    let ArrangeResultKind::Plane { bounding_box } = results[1].kind else { panic!("plane") };
+    assert_eq!(bounding_box, Rect2 { x: 12.0, y: 0.0, length: 10.0, width: 5.0 });
+    assert_eq!(results[0].occurrences[1].transform.translation(), Vector3::new(4.0, 0.0, 0.0));
+    assert_eq!(results[1].occurrences[0].transform.translation(), Vector3::new(12.0, 0.0, 0.0));
+    let stats = f.arrange_statistics().unwrap();
+    assert!(stats.contains("\"type\": \"2D Rectangular\""));
+    assert!(stats.contains("\"name\": \"Arrange1\""));
+    assert!(stats.contains("\"value\": 3\n"));
+
+    // One sheet only: the third copy is left over; without partial arrange that is an error.
+    let input = rect_input(&mut host, &a, 3.0, 1.0);
+    let i = add(&mut features, &input, &mut host, &mut names).unwrap();
+    let f = features.item_mut(i).unwrap();
+    assert_eq!(f.result_envelopes().len(), 1);
+    assert!(f.messages().iter().any(|m| m.key == keys::NO_ROOM));
+    f.set_rolled_back(true);
+    assert_eq!(f.unused_components().unwrap().len(), 1);
+
+    let mut partial = rect_input(&mut host, &a, 3.0, 1.0);
+    let h = partial.current_envelope().unwrap().handle();
+    partial.envelope_mut(h).unwrap().set_is_partial_arrange_allowed(true);
+    let i = add(&mut features, &partial, &mut host, &mut names).unwrap();
+    assert_eq!(features.item(i).unwrap().health_state(), FeatureHealthState::HealthyFeatureHealthState);
+}
+
+#[test]
+fn two_d_flip_and_profile_envelopes() {
+    let mut host = TestHost::new();
+    let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([4.0, 4.0, 1.0]));
+    let mut features = ArrangeFeatures::default();
+    let mut names = CountingNames::default();
+    let mut input = rect_input(&mut host, &a, 1.0, -1.0);
+    let h = input.current_envelope().unwrap().handle();
+    let e = input.envelope_mut(h).unwrap();
+    e.set_is_flipped(true).unwrap();
+    e.set_placement_clearance(Some(real(1.0))).unwrap();
+    let i = add(&mut features, &input, &mut host, &mut names).unwrap();
+    let t = features.item(i).unwrap().result_envelopes()[0].occurrences[0].transform;
+    // Lifted 1 cm, on the other side of the plane.
+    assert_eq!(t.translation(), Vector3::new(0.0, 0.0, -1.0));
+
+    let mut profile = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, true);
+    profile.add_component(&host, &occ(&a)).unwrap();
+    profile.set_profile_or_face_envelope(&host, &[TRIANGLE_PROFILE, RECT_PROFILE]).unwrap();
+    let i = add(&mut features, &profile, &mut host, &mut names).unwrap();
+    let f = features.item(i).unwrap();
+    assert!(f.messages().iter().any(|m| m.key == keys::ENVELOPE_INVALID_RECTANGULAR));
+    assert!(f.result_envelopes().is_empty());
+    assert_eq!(code(f.arrange_statistics()), 2);
+
+    // The true-shape solver does not require rectangles.
+    let mut shape = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    shape.add_component(&host, &occ(&a)).unwrap();
+    shape.set_profile_or_face_envelope(&host, &[RECT_PROFILE]).unwrap();
+    let i = add(&mut features, &shape, &mut host, &mut names).unwrap();
+    let f = features.item(i).unwrap();
+    assert_eq!(f.result_envelopes().len(), 1);
+    assert_eq!(
+        f.result_envelopes()[0].kind,
+        ArrangeResultKind::ProfileOrFace { profile_or_face: RECT_PROFILE }
+    );
+}
+
+#[test]
+fn true_shape_rotation_turns_the_part() {
+    let mut host = TestHost::new();
+    let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([4.0, 2.0, 1.0]));
+    let mut features = ArrangeFeatures::default();
+    let mut names = CountingNames::default();
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, false);
+    let c = input.add_component(&host, &occ(&a)).unwrap();
+    input.component_mut(c).unwrap().set_rotation(std::f64::consts::FRAC_PI_2).unwrap();
+    input
+        .definition_mut()
+        .set_global_rotation(ArrangeRotationType::NoRotation)
+        .unwrap();
+    input.set_plane_envelope(&host, &XY, real(10.0), real(10.0)).unwrap();
+    let i = add(&mut features, &input, &mut host, &mut names).unwrap();
+    let t = features.item(i).unwrap().result_envelopes()[0].occurrences[0].transform;
+    // Turned a quarter turn: the 4×2 footprint now spans 2 along X and 4 along Y, with its
+    // minimum corner at the sheet origin.
+    let corner = t.transform_point(Point3::new(4.0, 2.0, 0.0));
+    assert!((corner.x - 0.0).abs() < 1e-12 && (corner.y - 4.0).abs() < 1e-12, "{corner:?}");
+    let origin = t.transform_point(Point3::new(0.0, 0.0, 0.0));
+    assert!((origin.x - 2.0).abs() < 1e-12 && origin.y.abs() < 1e-12, "{origin:?}");
+}
+
+#[test]
+fn rollback_gating_editing_and_recompute() {
+    let mut host = TestHost::new();
+    let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([4.0, 4.0, 1.0]));
+    let b = host.part(2, "B", Point3::new(0.0, 0.0, 0.0), Some([4.0, 4.0, 1.0]));
+    let mut features = ArrangeFeatures::default();
+    let mut names = CountingNames::default();
+    let input = rect_input(&mut host, &a, 1.0, -1.0);
+    let i = add(&mut features, &input, &mut host, &mut names).unwrap();
+    let f = features.item_mut(i).unwrap();
+    assert_eq!(code(f.definition_2d()), 3);
+    assert_eq!(code(f.arrange_components()), 3);
+    assert_eq!(code(f.envelope_definition()), 3);
+    assert_eq!(code(f.is_partial_arrange_allowed()), 3);
+    assert_eq!(code(f.add_component(&host, &occ(&b))), 3);
+    assert_eq!(f.result_envelopes().len(), 1);
+    f.set_rolled_back(true);
+    assert_eq!(f.envelope_definition().unwrap(), &EnvelopeSpec::Plane { plane: XY });
+    assert!(!f.is_recompute_pending());
+    f.add_component(&host, &occ(&b)).unwrap();
+    assert!(f.is_recompute_pending());
+    assert_eq!(code(f.set_global_rotation(ArrangeRotationType::Global)), 3);
+    f.set_global_rotation(ArrangeRotationType::NoRotation).unwrap();
+    assert_eq!(code(f.set_plane(&host, &RECT_PROFILE)), 3);
+    assert_eq!(code(f.set_profiles_and_faces(&host, &[RECT_PROFILE])), 3);
+
+    // Parameter edits need no rollback and are checked.
+    f.set_rolled_back(false);
+    use ArrangeParamRole as R;
+    assert_eq!(code(f.set_parameter_expression(R::Height, "1", &ctx(), &NoVariables)), 3);
+    assert_eq!(code(f.set_parameter_expression(R::Length, "3 kg", &ctx(), &NoVariables)), 3);
+    assert_eq!(code(f.set_parameter_expression(R::Quantity, "0", &ctx(), &NoVariables)), 3);
+    f.set_parameter_expression(R::Length, "200 mm", &ctx(), &NoVariables).unwrap();
+    assert_eq!(f.parameter(R::Length).unwrap().expression, "200 mm");
+
+    let first_copy = host.created[0].clone();
+    f.compute(&mut host, &ctx(), &NoVariables, &mut GreedyBoxPacker, &mut ShelfSheetPacker);
+    assert!(!f.is_recompute_pending());
+    assert_eq!(host.removed, vec![first_copy]);
+    // Both parts now sit on one 20 cm sheet.
+    assert_eq!(f.result_envelopes().len(), 1);
+    assert_eq!(f.result_envelopes()[0].occurrences.len(), 2);
+    f.set_result_envelope_name(0, "Sheet A").unwrap();
+    assert_eq!(f.result_envelopes()[0].name, "Sheet A");
+    assert_eq!(code(f.set_result_envelope_name(4, "x")), 3);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_arrange_input_defaults() {
+    // U-ARR-4, U-ARR-9: defaults of the partial flag, clearances, spacings and priority.
+    let host = TestHost::new();
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    let h = input.set_plane_envelope(&host, &XY, real(1.0), real(1.0)).unwrap();
+    let e = input.envelope(h).unwrap();
+    assert!(!e.is_partial_arrange_allowed());
+    assert_eq!(e.frame_width(), &real(0.0));
+    assert_eq!(e.object_spacing(), &real(0.0));
+    assert_eq!(e.placement_clearance(), &real(0.0));
+    assert_eq!(e.envelope_spacing().unwrap(), &real(0.0));
+    assert_eq!(input::DEFAULT_PRIORITY, ArrangePriority::Medium);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_arrange_refusals() {
+    // U-ARR-1 (envelope/solver mismatch at the setter), U-ARR-2 (add with no envelope or no
+    // component), U-ARR-3 (global rotation type refused), U-ARR-6 (non-planar face), U-ARR-7
+    // (same occurrence twice), U-ARR-18 (count domains at add).
+    let mut host = TestHost::new();
+    let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([1.0, 1.0, 1.0]));
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    assert_eq!(code(input.set_3d_envelope(&host, &XY, real(1.0), real(1.0), real(1.0))), 3);
+    assert_eq!(code(input.definition_mut().set_global_rotation(ArrangeRotationType::Global)), 3);
+    assert_eq!(code(input.add_component(&host, &ROUND_FACE)), 3);
+    input.add_component(&host, &occ(&a)).unwrap();
+    assert_eq!(code(input.add_component(&host, &occ(&a))), 3);
+    let mut features = ArrangeFeatures::default();
+    let mut names = CountingNames::default();
+    assert_eq!(code(add(&mut features, &input, &mut host, &mut names)), 3);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_arrange_parameter_order_and_names() {
+    // U-ARR-11 (allocation order) and U-RND-ARR-NAME (feature and envelope names).
+    let mut host = TestHost::new();
+    let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([1.0, 1.0, 1.0]));
+    let mut features = ArrangeFeatures::default();
+    let mut names = CountingNames::default();
+    let input = three_d_input(&mut host, &[a]);
+    add(&mut features, &input, &mut host, &mut names).unwrap();
+    let i = add(&mut features, &input, &mut host, &mut names).unwrap();
+    let f = features.item(i).unwrap();
+    assert_eq!(f.name(), "Arrange2");
+    assert_eq!(f.parameters()[0].name, "d10");
+    assert_eq!(f.parameters()[0].role, ArrangeParamRole::Length);
+    assert_eq!(f.result_envelopes()[0].name, "Envelope 1");
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_arrange_local_placements() {
+    // U-ARR-13, U-ARR-16, U-ARR-19: the local engines' placements and the result order.
+    let mut host = TestHost::new();
+    let parts: Vec<_> = (1..=3)
+        .map(|i| host.part(i, "P", Point3::new(0.0, 0.0, 0.0), Some([3.0, 3.0, 3.0])))
+        .collect();
+    let mut features = ArrangeFeatures::default();
+    let mut names = CountingNames::default();
+    let input = three_d_input(&mut host, &parts);
+    let i = add(&mut features, &input, &mut host, &mut names).unwrap();
+    let got: Vec<_> = features.item(i).unwrap().result_envelopes()[0]
+        .occurrences
+        .iter()
+        .map(|r| (r.component, r.transform.translation()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (0, Vector3::new(0.0, 0.0, 0.0)),
+            (1, Vector3::new(3.0, 0.0, 0.0)),
+            (2, Vector3::new(6.0, 0.0, 0.0)),
+        ]
+    );
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_arrange_statistics_shape() {
+    // U-ARR-10: area unit, per-envelope keys, the 3D flat layout and the number switch
+    // points of the writer.
+    let doc = statistics_3d(&report::Stats3D {
+        part_number: 1,
+        build_height: 1.0,
+        volume: 1.0,
+        envelope_mm: [10.0, 10.0, 10.0],
+        total_items: 1,
+    });
+    assert!(doc.starts_with("{\n    \"BuildHeight\": 1,\n"));
+    assert_eq!(format_number(1e17), "1e+17");
+    assert_eq!(format_number(0.00001), "1e-05");
+}
