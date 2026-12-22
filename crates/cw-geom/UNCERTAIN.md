@@ -23,7 +23,7 @@ needed and remove the `#[ignore]`.
 5. **Arc angles are stored and returned as given** (not normalised to `[0, 2π)`), also for
    clockwise 2D arcs. Where: the `Arc2D`/`Arc3D`/elliptical-arc constructors. Test:
    `arc_angles_round_trip`.
-6. **Cone half-angles are accepted without validation and stored normalised** (Fusion accepts
+6. **Cone half-angles are accepted without validation and stored normalised** (cw-geom accepts
    any value, including `0`, angles beyond `π/2` and NaN). Recorded readbacks: factory `0 → 0`,
    `−1 → −1`, `2 → π−2`, `±π/2 → ±π/2`; setter `−1 → +1`, `0 → 0`, `2 → π−2`. Current choice:
    every angle reflects onto `[−π/2, π/2]` by the triangle wave of period `2π` (beyond the

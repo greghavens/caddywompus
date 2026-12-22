@@ -173,8 +173,8 @@ fn oblique_torus_planes_that_miss_or_touch() {
 fn tiny_plane_directions_still_make_a_plane() {
     let p = Plane::create_using_directions(p3(0.0, 0.0, 1.0), Vector3::X * 1e-8, Vector3::Y * 1e-8)
         .unwrap();
-    // The getter keeps the guarded normalisation — scaled only above the equal-vector
-    // tolerance, unchanged below it (native decision: registry) ...
+    // cw-geom's getter keeps the guarded normalisation — scaled only above the equal-vector
+    // tolerance, unchanged below it (registry) ...
     assert_eq!(p.normal(), Vector3::new(0.0, 0.0, 1e-8 * 1e-8));
     // ... while the geometry uses a unit normal.
     assert_eq!(p.unit_normal(), Vector3::Z);
@@ -548,7 +548,7 @@ fn trapped_section_component_is_found() {
     // The section is the circle: check the fitted curve against it densely. The fit error
     // is measured against the section itself (projection onto the section), and spans in
     // the danger zone are re-checked at their quarter points, so the claimed geometric
-    // tolerance holds everywhere on the curve, not only at span midpoints.
+    // tolerance holds at the 401 samples checked here, not only at span midpoints.
     let mut worst: f64 = 0.0;
     for k in 0..=400 {
         let t = k as f64 / 400.0;

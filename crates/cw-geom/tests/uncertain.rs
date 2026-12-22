@@ -374,15 +374,14 @@ fn circle_parameter_origin() {
         c(-Vector3::Z).point_at(0.0).unwrap(),
         p3(-1.0, 0.0, 0.0)
     ));
-    // (0.01, 0.01, 1) normalised selects cw-geom's (z, 0, −x) branch of the rule (the
-    // threshold comparison and both branch recipes: registry §14 M4).
+    // (0.01, 0.01, 1) normalised selects cw-geom's (z, 0, −x) branch of the rule (registry
+    // §14 M4).
     let n = v3(0.01, 0.01, 1.0).normalized();
     let expect = v3(n.z, 0.0, -n.x).normalized();
     assert!(near3(c(n).point_at(0.0).unwrap(), Point3::ORIGIN + expect));
     // The check that separates the two readings of the rule: the same direction given with
     // length 2. cw-geom's raw-components rule selects (−y, x, 0) = +Y as given; the
-    // normalise-first reading would select (z, 0, −x) ≈ +X, so +Y wins (branch thresholds:
-    // registry §14 M4).
+    // normalise-first reading would select (z, 0, −x) ≈ +X, so +Y wins (registry §14 M4).
     let scaled = c(v3(0.02, 0.0, 2.0)).point_at(0.0).unwrap();
     assert!(near3(scaled, p3(0.0, 1.0, 0.0)), "{scaled:?}");
     let t =

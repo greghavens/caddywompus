@@ -13,10 +13,11 @@ use crate::util::{check_affine4, finite_p3, finite3, normalized_guarded3, unit_s
 ///
 /// Stored as a point and two in-plane vectors `u`, `v`.
 /// [`create`](Self::create) derives them from the normal (`u` is the arbitrary perpendicular of
-/// the normal, `v = normal × u`, both normalised, so `(u, v, normal)` is right-handed);
+/// the normal, `v = normal × u`, both through guarded normalisation, so `(u, v, normal)` is a
+/// right-handed unit frame whenever the normal is above the equal-vector tolerance);
 /// [`create_using_directions`](Self::create_using_directions) stores them as given. The
 /// getters normalise on the way out through cw-geom's guarded normalisation (skipped at or
-/// below the equal-vector tolerance; the native decision is recorded in the registry):
+/// below the equal-vector tolerance; registry):
 /// `normal = unit(u × v)`, `uDirection = unit(u)`, `vDirection = unit(normal × u)`.
 ///
 /// Evaluator: `S(s, t) = origin + s·U + t·V` with the unit directions (see
@@ -64,9 +65,12 @@ impl Frame3 {
 /// applies guarded normalisation first — the normal is kept as is at or below the equal-vector
 /// tolerance, otherwise scaled to unit length, so scaled normals above the tolerance give the
 /// same frame — and only then chooses the world axis: `w` is the one least parallel to it, the
-/// minimiser of `|n · axis|`, ties going to the higher index (Z > Y > X); then `u = unit(w × n)`
-/// and `v = n × u`, so `u × v = n` (right-handed). Confirmed by the differential harness for all
-/// six axis normals and a tilted normal.
+/// minimiser of `|n · axis|`, ties going to the higher index (Z > Y > X); then `u` is the
+/// guarded normalisation of `w × n` and `v` is the guarded normalisation of `n × u`, so
+/// `u × v = n` (right-handed) whenever the normal is above the tolerance; for a sub-tolerance
+/// normal both cross products are at or below the tolerance and stay unnormalised, so the
+/// identity does not hold. Confirmed by the differential harness for all six axis normals and
+/// a tilted normal.
 #[inline]
 fn axes_from_normal(normal: Vector3) -> (Vector3, Vector3) {
     let n = normalized_guarded3(normal);
@@ -208,8 +212,8 @@ impl Plane {
     }
 
     /// Replaces the normal. The origin is kept and U, V are recomputed from the new normal as
-    /// in [`create`](Self::create), discarding the old U. A zero normal is accepted (the
-    /// setter does not check the length; native decision: registry): it stores zero U and V,
+    /// in [`create`](Self::create), discarding the old U. A zero normal is accepted (cw-geom's
+    /// setter does not check the length; registry): it stores zero U and V,
     /// and every direction then reads back as the zero vector.
     ///
     /// # Errors
@@ -304,8 +308,8 @@ impl Plane {
     /// the global tolerance.
     ///
     /// The direction is `normal × other normal` (unnormalised); the origin is the point of
-    /// the line closest to this plane's origin (the second plane met by the in-plane line of
-    /// this plane through its origin perpendicular to the intersection).
+    /// the line closest to this plane's origin (the in-plane line construction is recorded in
+    /// the registry).
     #[must_use]
     pub fn intersect_with_plane(&self, plane: &Plane) -> Option<InfiniteLine3D> {
         let n1 = self.unit_normal();

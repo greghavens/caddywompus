@@ -524,7 +524,7 @@ fn surface_setters() {
     close(c.v_range().start, -1.0, 1e-15);
     assert_eq!(c.v_range().end, f64::INFINITY);
     close3(c.apex(), p3(0.0, 0.0, -1.0));
-    // Half-angle validation was removed (Fusion accepts any value), so no setter rejection to pin.
+    // Half-angle validation was removed (cw-geom accepts any value), so no setter rejection to pin.
     c.set_radius(2.0).unwrap();
     assert_eq!(c.get_data(), (Point3::ORIGIN, Vector3::Z, 2.0, FRAC_PI_4));
     let mut e =

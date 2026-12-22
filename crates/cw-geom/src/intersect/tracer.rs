@@ -260,8 +260,9 @@ fn hermite_fit(points: &[Point3], closed: bool) -> Option<NurbsCurve3> {
 /// # Errors
 /// [`GeomError::InternalValidation`] when the parameter range is unbounded (the tracer
 /// needs a finite box), a surface evaluation fails, an open chain ends away from the
-/// patch boundary (an incomplete trace), or the final fit sits further than
-/// [`TRACER_FIT_TOLERANCE`] from the true section; [`GeomError::Nurbs`] when a fit
+/// patch boundary (an incomplete trace), or the maximum sampled deviation of the final fit
+/// from the true section exceeds [`TRACER_FIT_TOLERANCE`] (samples: span midpoints plus the
+/// conditional quarter-point re-checks); [`GeomError::Nurbs`] when a fit
 /// produces an invalid curve.
 pub(crate) fn trace_section<E: SurfaceEvaluator>(
     surface: &E,

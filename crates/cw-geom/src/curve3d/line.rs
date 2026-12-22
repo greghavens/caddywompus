@@ -72,8 +72,8 @@ impl Line3D {
 
 /// An unbounded 3D line (Fusion's `InfiniteLine3D`).
 ///
-/// Parameterisation: `C(t) = origin + t·direction` with the direction stored as given (not
-/// normalised), so `t` measures distance in units of the direction's length. The
+/// Parameterisation: `C(t) = origin + t·direction` with cw-geom storing the direction as given
+/// (not normalised), so `t` measures distance in units of the direction's length. The
 /// [`direction`](Self::direction) getter returns the unit vector. The parameter range is
 /// unbounded: [`CurveEvaluator::parameter_extents`] is `None` and both end points are `None`.
 #[derive(Clone, Copy, Debug, PartialEq)]
