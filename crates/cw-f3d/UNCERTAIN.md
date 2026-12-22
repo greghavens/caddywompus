@@ -30,10 +30,9 @@ below keep the corpus observations, project-owned choices, differential checks a
    to be the segment name followed by that constant; a separate per-sub-asset counter that
    always happens to be 1 cannot be ruled out. Isolated in
    `manifest::segment_folder`; test `segment_folder_naming`.
-   **Checked (2026-12-21, decompiled):** the segment unique-name path counts the segments already
-   carrying a user name and appends a counter through a two-word format (user name plus an
-   integer pair; the exact format strings are in the registry); a dotted variant also exists.
-   Every 2707 sample stores every segment in a folder whose suffix is the constant `1` whatever
+   **Checked (2026-12-21, decompiled):** the segment unique-name path's counter construction
+   and exact format strings are in the registry (H2). Every 2707 sample stores every segment
+   in a folder whose suffix is the constant `1` whatever
    its index — which a per-segment counter that is always 1 (each segment name unique) also
    explains — but no dumped body settles counter-versus-constant; the pin stands. Needs a
    document that actually saves a second segment.
@@ -78,13 +77,12 @@ below keep the corpus observations, project-owned choices, differential checks a
 7. **Unknown container versions.** Every sample has container version `3-2-0-0`; documents
    with any other value are accepted and the value is written back unchanged. Isolated in
    `manifest::container_version_supported`; test `unknown_container_versions_are_accepted`.
-   **Checked (2026-12-21, decompiled):** the container version `3-2-0-0` is not a literal in the
-   data-model strings, and the only version gate in the meta-stream load path compares a
-   software-version word — aborting with the migration-unsupported diagnostic below and the
-   newer-version diagnostic above (both verbatim in the registry) — a different field from the
-   manifest container-version string. No dumped body settles whether an unknown container
-   version is accepted; the pin stands. Needs a document saved with a non-`3-2-0-0` container
-   version.
+   **Checked (2026-12-21, decompiled):** the container version `3-2-0-0` is not a literal in
+   the data-model strings; the meta-stream load path's only version gate — its comparisons,
+   abort branches and verbatim diagnostics — is in the registry (H2), and it gates a different
+   field from the manifest container-version string. No dumped body settles whether an unknown
+   container version is accepted; the pin stands. Needs a document saved with a non-`3-2-0-0`
+   container version.
 8. **Member order after edits.** The order of members inside one sub-asset differs between
    similar samples and follows no visible rule. Saving keeps the opened archive's order; once
    members are added or removed, the archive is regrouped in Fusion's order (folders, top-level
@@ -132,12 +130,10 @@ below keep the corpus observations, project-owned choices, differential checks a
      stream. A nonzero count is read into `MetaHeader::uuids` and written back unchanged, with
      no consistency rule. Whether Fusion ever writes such a list and what the UUIDs mean is not
      known. Isolated in `MetaStream::parse` and `MetaHeader::uuids`; test `meta_2707_uuid_list`.
-     **Checked (2026-12-21, decompiled):** the meta-stream save path writes a UUID count word —
-     a pointer difference shifted right by 4 (the exact arithmetic is in the registry) —
-     followed by that many UUIDs through a wide-string writer, so a count-then-list layout
-     exists in the owning code; the examined load body shows no matching UUID-list read (bodies
-     in the registry). The count is zero in every known stream, so whether Fusion ever writes a
-     non-empty header UUID list, and what the UUIDs mean, is not confirmed; the pin stands.
+     **Checked (2026-12-21, decompiled):** the save path's UUID count arithmetic and the
+     examined load path's matching-read analysis are in the registry (H2). The count is zero
+     in every known stream, so whether Fusion ever writes a non-empty header UUID list, and
+     what the UUIDs mean, is not confirmed; the pin stands.
 14. **The compression cut-off of the 2707 grammar.** The corpus stores its members of 2 and
      4 bytes uncompressed and zstd-compresses everything from 60 bytes up; no member is
      between 5 and 59 bytes uncompressed, so the cut-off between Stored and zstd is only
