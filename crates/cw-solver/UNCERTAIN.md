@@ -111,48 +111,27 @@ classes.
 
 ## U-SOL-4 — Assembly-side least-motion rule
 
-**Checked 2026-12-21 — replay shape (stands; restore mechanism refined on
-review):** both crate replay entries take the modelled input lists below —
-the crate models the least-motion replay as taking the constraint handles,
-excluded bodies, the additional-option input, the redundancy-check flag, the
-disturbance tolerance and the restore flag (restore-on is the crate convenience
-wrapper's default). The crate models the equal-cons replay as taking the two
-constraint-handle groups plus the excluded bodies, the option, the redundancy
-flag, the disturbance tolerance and the restore field. The crate models both
-replays as taking the restore value from the transcript's restore record, so the
-equal variant uses the recorded flag. What the reference solver does
-with these inputs — which constraint set the redundancy check covers, what the
-option selects, what the equal-cons variant does with the restore flag — is not
-visible from the replay behaviour.
-**Unknown:** the exact solve order of joints versus assembly constraints, which
-constraint set the redundancy check covers for the equal-cons variant,
-what the equal-cons variant does internally with the recorded restore flag, the
-internal effect of the handle/body lists beyond the disturbance band, and what
-the additional-option input (modelled as the disturbed
-constraint handles) selects.
-**Modelled:** the least-motion replay carries all six Rust inputs
-(`new_cons`, `excluded_bodies`, `check_redundancy`, `disturbed_cons`,
-`disturbance_tolerance`, `restore`;
-new constraint handles, excluded bodies, redundancy-check
-flag, disturbed constraint handles, disturbance tolerance, restore
-flag) and the begin journal record writes them in the order new constraint
-handles, excluded bodies, disturbed constraint handles, redundancy-check
-flag, disturbance tolerance, restore flag (the journal write order). The option
-input is the crate's model of the additional-option input; the crate models it
-as disturbed constraint handles. The crate models the assembly-side path as
-passing the option as 0; what the option selects is not confirmed. The
-disturbance band snaps back bodies that moved less than the tolerance only while
-the result still satisfies the active constraint set (otherwise the Newton pose
-is kept); with restore on, a failed solve rolls every body back to its
-pre-solve pose; changes are reported from the committed pose.
-The replay always returns true. The crate models the equal-constraint
-convenience wrapper (`least_motion_solve_equal`) as delegating to the
-same replay shape with restore on — that delegation is the crate's model, and
-the forced restore (and the 0.0002 tolerance the crate's assembly-side wrapper
-passes) are the wrapper's defaults, NOT verified properties of the equal
-variant: the replay itself takes the restore flag and tolerance as inputs (the
-crate models the restore value as taken from the transcript's restore record),
-and what the equal-cons variant does with the recorded flag is unverified.
+**Modelled:** both least-motion entries (`least_motion_solve_with` and
+`least_motion_solve_equal_with`) take six inputs: `new_cons`, `excluded_bodies`,
+`check_redundancy`, `disturbed_cons`, `disturbance_tolerance` and `restore`. The
+begin journal record writes them in the order new constraint handles, excluded
+bodies, disturbed constraint handles, redundancy-check flag, disturbance
+tolerance, restore flag. The disturbance band snaps back bodies that moved less
+than the tolerance (excluded bodies are left alone) only while the result still
+satisfies the active constraint set (otherwise the Newton pose is kept); with
+restore on, a failed solve rolls every body back to its pre-solve pose; changes
+are reported from the committed pose. Both entries always return true. The new
+and disturbed constraint handles only shape the journal record in this crate.
+The convenience wrappers (`least_motion_solve`, `least_motion_solve_equal`) pass
+no new, excluded or disturbed constraints, redundancy check on and restore on;
+the assembly bridge passes a tolerance of 0.0002. Those are crate defaults, not
+verified properties of Fusion's solve.
+**Open checks:** the solve order of joints versus assembly constraints; which
+constraint set the redundancy check covers, including for the equal-constraint
+variant; whether new or disturbed constraints change which bodies move; what the
+equal-constraint variant does with the restore flag. Each can be checked in
+Fusion by driving an assembly with a known over- or under-constrained joint set
+and comparing the resulting occurrence poses with this crate's.
 **Pins:** `pin_least_motion_run_shape`
 
 ## U-SOL-5 — Offset phase
