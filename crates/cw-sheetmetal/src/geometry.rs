@@ -935,6 +935,134 @@ pub(crate) fn fold_panel(
     Ok(())
 }
 
+/// One bend line of a fold, in model space.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FoldLine {
+    pub(crate) start: Point3,
+    pub(crate) end: Point3,
+    /// The signed bend angle: positive bends toward the stationary face's outward normal.
+    pub(crate) angle: f64,
+    pub(crate) position: FoldLinePosition,
+}
+
+/// A line that misses the stationary face, or a face the fold cannot use.
+const FOLD_LINE_OFF_FACE: &str = failure::FOLD_GENERIC_FEATURE_FAILURE;
+
+/// The point that decides which side of each line stays put: the centre of the
+/// stationary panel's bounding box, moved onto the panel when it falls outside.
+fn reference_point(panel: &Panel) -> P2 {
+    let points: Vec<P2> = panel.loops[0]
+        .iter()
+        .flat_map(|seg| (0..=8).map(move |k| seg.at(f64::from(k) / 8.0)))
+        .collect();
+    let (mut lo, mut hi) = (points[0], points[0]);
+    for q in &points {
+        lo = P2::new(lo.x.min(q.x), lo.y.min(q.y));
+        hi = P2::new(hi.x.max(q.x), hi.y.max(q.y));
+    }
+    let centre = lo.add(hi).scale(0.5);
+    if panel.contains(centre) {
+        return centre;
+    }
+    // The nearest point of the outline.
+    panel.loops[0]
+        .iter()
+        .map(|seg| seg.nearest(centre))
+        .fold(None::<P2>, |best, q| match best {
+            Some(b) if b.sub(centre).len() <= q.sub(centre).len() => Some(b),
+            _ => Some(q),
+        })
+        .unwrap_or(centre)
+}
+
+/// Folds `body` along `lines` (§12): the stationary face `face` stays where it is; for
+/// each line, the side away from the face's reference point turns about a bend of the
+/// rule's radius and K factor, whose zone sits on the line as `position` says.
+pub(crate) fn fold(
+    body: &mut SheetBody,
+    face: FaceRef,
+    lines: &[FoldLine],
+    bend: BendValues,
+) -> Result<(), SheetMetalError> {
+    body.build().map_err(|e| SheetMetalError::Compute(e.0))?;
+    let (root, w) = flat_face_piece(body, face)
+        .map_err(|_| SheetMetalError::Compute(failure::FOLD_INVALID_STATIONARY_FACE))?;
+    let Piece::Panel(panel) = &body.pieces[root] else {
+        return Err(SheetMetalError::Compute(
+            failure::FOLD_INVALID_STATIONARY_FACE,
+        ));
+    };
+    let reference = reference_point(panel);
+    body.reroot(root)
+        .map_err(|e| SheetMetalError::Compute(e.0))?;
+    let to_flat = body.frame.inverse();
+    // The outward normal of the face along the flat w axis: +1 on the opposite side.
+    let n_w = if w > 0.0 { 1.0 } else { -1.0 };
+    // The panels the lines may split: the stationary panel and the parts the fold cuts
+    // from it.
+    let mut candidates = vec![root];
+    for line in lines {
+        let a = to_flat.apply([line.start.x, line.start.y, line.start.z]);
+        let b = to_flat.apply([line.end.x, line.end.y, line.end.z]);
+        let (p, q) = (P2::new(a[0], a[1]), P2::new(b[0], b[1]));
+        if (a[2] - w).abs() > 1e-6 || (b[2] - w).abs() > 1e-6 || q.sub(p).len() <= EPS {
+            return Err(SheetMetalError::Compute(FOLD_LINE_OFF_FACE));
+        }
+        let d = q.sub(p).unit();
+        // The side the line moves toward: n × d, turned to point away from the
+        // reference point.
+        let mut moving = if n_w > 0.0 { d.left() } else { d.right() };
+        let along = reference.sub(p).dot(d).clamp(0.0, q.sub(p).len());
+        let nearest = p.add(d.scale(along));
+        if nearest.sub(reference).dot(moving) < 0.0 {
+            moving = moving.scale(-1.0);
+        }
+        let stationary_left = moving.dot(d.right()) > 0.0;
+        let piece = candidates
+            .iter()
+            .copied()
+            .find(|&i| match &body.pieces[i] {
+                Piece::Panel(panel) => line_crosses(&panel.loops[0], p, d),
+                Piece::Zone(_) => false,
+            })
+            .ok_or(SheetMetalError::Compute(FOLD_LINE_OFF_FACE))?;
+        let before = body.pieces.len();
+        fold_panel(
+            body,
+            piece,
+            p,
+            d,
+            stationary_left,
+            line.position,
+            n_w * line.angle,
+            bend,
+        )?;
+        // The moving panel is the last piece added.
+        if body.pieces.len() > before {
+            candidates.push(body.pieces.len() - 1);
+        }
+    }
+    body.reroot(root)
+        .map_err(|e| SheetMetalError::Compute(e.0))?;
+    body.invalidate();
+    Ok(())
+}
+
+/// Whether the line through `p` along `d` passes through the inside of the outline.
+fn line_crosses(segs: &[Seg], p: P2, d: P2) -> bool {
+    let tol = EPS * 10.0;
+    let mut pos = false;
+    let mut neg = false;
+    for seg in segs {
+        for k in 0..=8 {
+            let v = d.cross(seg.at(f64::from(k) / 8.0).sub(p));
+            pos |= v > tol;
+            neg |= v < -tol;
+        }
+    }
+    pos && neg
+}
+
 // ---------------------------------------------------------------------------
 // Unfold and refold
 // ---------------------------------------------------------------------------
