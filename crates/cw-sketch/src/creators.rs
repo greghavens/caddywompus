@@ -193,8 +193,9 @@ impl Sketch {
     // ------------------------------------------------------------------
 
     /// §8.2.1 `addTwoPointRectangle(Base pointOne, Base pointTwo)`: the rectangle on the
-    /// X/Y-projected corners. Zero projection → code 3 `InvalidArgument("")` (the
-    /// projection guard is unverified — the arms are registered).
+    /// X/Y-projected corners: pointOne, its x neighbour, pointTwo, its y neighbour. A corner
+    /// level with pointOne in x or y (within the point tolerance) fails with code 3
+    /// (`InvalidArgument("")`).
     pub fn add_two_point_rectangle(
         &mut self,
         point_one: PointArg,
@@ -221,8 +222,10 @@ impl Sketch {
 
     /// §8.2.2 `addThreePointRectangle(Base pointOne, Base pointTwo, Point3D pointThree)`:
     /// pointOne and pointTwo are the base edge (shared), pointThree is a raw Point3D that sets
-    /// the height (the perpendicular distance from the edge line, on either side — the side
-    /// mapping is registered).
+    /// the height (the perpendicular distance from the edge line, on pointThree's side). The
+    /// lines run pointOne → pointTwo → the corner across from pointTwo → the corner across
+    /// from pointOne → pointOne, counter-clockwise when pointThree is left of the base and
+    /// clockwise when it is right. A pointThree on the base line fails with code 3.
     pub fn add_three_point_rectangle(
         &mut self,
         point_one: PointArg,
@@ -256,7 +259,9 @@ impl Sketch {
     }
 
     /// §8.2.3 `addCenterPointRectangle(Point3D centerPoint, Base cornerPoint)`: the centre is a
-    /// raw Point3D, the corner point-like (the foreign style is Rectangle — code 2).
+    /// raw Point3D, the corner point-like (the foreign style is Rectangle — code 2). The lines
+    /// run from the given corner to its x neighbour, the opposite corner and its y neighbour;
+    /// a corner level with the centre in x or y fails with code 3.
     pub fn add_center_point_rectangle(
         &mut self,
         center_point: Point3,
@@ -271,17 +276,25 @@ impl Sketch {
             corner_point,
             ForeignStyle::Internal,
         )?;
-        let dx = corner.x - center_point.x;
-        let dy = corner.y - center_point.y;
+        // The opposite corner mirrors the given one through the centre; the other two sit
+        // along x and along y from the given corner. A neighbour on the given corner (the
+        // corner level with the centre in x or y) is refused.
+        let opposite = Point3::new(
+            2.0 * center_point.x - corner.x,
+            2.0 * center_point.y - corner.y,
+            2.0 * center_point.z - corner.z,
+        );
+        let dx = opposite.x - corner.x;
+        let dy = opposite.y - corner.y;
         if !is_finite(dx) || !is_finite(dy) || dx.abs() <= GEOMETRY_TOL || dy.abs() <= GEOMETRY_TOL
         {
             return Err(SketchError::InvalidArgument("cornerPoint"));
         }
         let corners = [
-            Point3::new(center_point.x - dx, center_point.y - dy, center_point.z),
-            Point3::new(center_point.x + dx, center_point.y - dy, center_point.z),
-            Point3::new(center_point.x + dx, center_point.y + dy, center_point.z),
-            Point3::new(center_point.x - dx, center_point.y + dy, center_point.z),
+            corner,
+            Point3::new(corner.x + dx, corner.y, corner.z),
+            opposite,
+            Point3::new(corner.x, corner.y + dy, corner.z),
         ];
         Ok(self.push_rectangle(&corners))
     }
@@ -2348,6 +2361,67 @@ mod tests {
         let k = conditions[1].curvature.expect("arc curvature");
         assert!((k - Vector3::new(-0.5, 0.0, 0.0)).length() < 1e-12, "{k:?}");
         assert!(crate::spline_fit::fitted_spline_curve(c.geometry()).is_some());
+    }
+
+    fn rectangle_corners(s: &Sketch, lines: &[EntityId]) -> Vec<Point3> {
+        lines
+            .iter()
+            .map(|id| match s.entity_by_id(*id) {
+                Some(SketchEntity::Curve(c)) => match c.geometry() {
+                    CurveGeometry::Line(l) => l.start(),
+                    _ => panic!("line"),
+                },
+                _ => panic!("curve"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rectangles_run_from_their_first_corner_and_refuse_flat_input() {
+        let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let mut s = sketch();
+        let lines = s
+            .add_two_point_rectangle(raw(1.0, 1.0), raw(5.0, 4.0))
+            .expect("two-point");
+        assert_eq!(
+            rectangle_corners(&s, &lines),
+            vec![p(1.0, 1.0), p(5.0, 1.0), p(5.0, 4.0), p(1.0, 4.0)]
+        );
+        // The centre-point rectangle starts at the given corner.
+        let lines = s
+            .add_center_point_rectangle(p(3.0, 2.0), raw(5.0, 4.0))
+            .expect("centre-point");
+        assert_eq!(
+            rectangle_corners(&s, &lines),
+            vec![p(5.0, 4.0), p(1.0, 4.0), p(1.0, 0.0), p(5.0, 0.0)]
+        );
+        // The three-point rectangle keeps its order on either side of the base.
+        for (third, far) in [(p(3.0, 2.0), 2.0), (p(3.0, -2.0), -2.0)] {
+            let lines = s
+                .add_three_point_rectangle(raw(0.0, 0.0), raw(4.0, 0.0), third)
+                .expect("three-point");
+            assert_eq!(
+                rectangle_corners(&s, &lines),
+                vec![p(0.0, 0.0), p(4.0, 0.0), p(4.0, far), p(0.0, far)]
+            );
+        }
+        // Flat input: code 3 and nothing added.
+        let before = s.entity_count();
+        for err in [
+            s.add_two_point_rectangle(raw(1.0, 1.0), raw(1.0, 4.0))
+                .unwrap_err(),
+            s.add_two_point_rectangle(raw(1.0, 1.0), raw(5.0, 1.0))
+                .unwrap_err(),
+            s.add_center_point_rectangle(p(3.0, 2.0), raw(3.0, 4.0))
+                .unwrap_err(),
+            s.add_center_point_rectangle(p(3.0, 2.0), raw(5.0, 2.0))
+                .unwrap_err(),
+            s.add_three_point_rectangle(raw(0.0, 0.0), raw(4.0, 0.0), p(7.0, 0.0))
+                .unwrap_err(),
+        ] {
+            assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        }
+        assert_eq!(s.entity_count(), before);
     }
 
     #[test]
