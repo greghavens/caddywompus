@@ -846,11 +846,12 @@ impl Consumer for UsdConsumer {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "model".into());
         let layer = build_stage(u, &items, &stem, self.unit(u));
-        let stage = write_usda(&layer);
         let bytes = match format_for(&self.path)? {
             UsdFormat::Usdz => {
-                let root = format!("{stem}.usda");
-                let mut members: Vec<(String, Vec<u8>)> = vec![(root, stage.into_bytes())];
+                // The root layer of a package is binary.
+                let root = format!("{stem}.usdc");
+                let mut members: Vec<(String, Vec<u8>)> =
+                    vec![(root, super::usdc::write_usdc(&layer))];
                 // The texture files of the styles in use travel inside the package.
                 let mut seen = Vec::new();
                 for it in &items {
@@ -873,13 +874,8 @@ impl Consumer for UsdConsumer {
                     .collect();
                 package_usdz(&refs)
             }
-            UsdFormat::Usda | UsdFormat::Usd => stage.into_bytes(),
-            UsdFormat::Usdc => {
-                return Err(TranslatorError::unsupported(
-                    "the binary USD crate layout is not written",
-                )
-                .with_message_id(USD_EXPORT_ERROR));
-            }
+            UsdFormat::Usda => write_usda(&layer).into_bytes(),
+            UsdFormat::Usdc | UsdFormat::Usd => super::usdc::write_usdc(&layer),
         };
         std::fs::write(&self.path, bytes).map_err(|e| {
             TranslatorError::io(&self.path, &e, true).with_message_id(USD_EXPORT_ERROR)
@@ -1056,14 +1052,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cw-usd-b-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.usdz");
-        run(u, &path);
+        run(u.clone(), &path);
         let pkg = std::fs::read(&path).unwrap();
         let z = cw_zip::ZipArchive::new(&pkg).unwrap();
         let first = &z.entries()[0];
-        assert_eq!(first.name(), Some("a.usda"));
+        assert_eq!(first.name(), Some("a.usdc"));
         let raw = z.raw_data(first).unwrap();
         assert_eq!((raw.as_ptr() as usize - pkg.as_ptr() as usize) % 64, 0);
-        let s = String::from_utf8(z.read(first).unwrap().into_owned()).unwrap();
+        assert!(raw.starts_with(b"PXR-USDC\0\x08\0"));
+        let text = dir.join("a.usda");
+        run(u, &text);
+        let s = std::fs::read_to_string(&text).unwrap();
         assert!(s.contains("upAxis = \"Y\"") && s.contains("metersPerUnit = 0.01"));
         assert!(s.contains(
             "def Xform \"MeshInstance\"\n    (\n        prepend references = [</MeshPrimDef>]"

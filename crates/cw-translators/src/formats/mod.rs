@@ -7,6 +7,7 @@ pub mod sat;
 pub mod stl;
 pub mod tmf;
 pub mod usd;
+pub mod usdc;
 
 /// The name and version this crate writes where a file records the program that wrote it.
 pub const TOOLKIT: &str = concat!("caddywompus translators ", env!("CARGO_PKG_VERSION"));
