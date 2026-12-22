@@ -32,8 +32,8 @@
 //!
 //! [`validity::check`] runs every structural check and collects all problems
 //! as [`TopologyError`] values, each carrying the kernel error identifier it
-//! maps to where one exists (`INCONSISTENT_COEDGES`, `NONMANIFOLD_EDGE`,
-//! `SPUR_AT_BOTH_ENDS`, the import outcome codes 33/41/43, and others).
+//! maps to where one exists (`inconsistent-coedges`, `nonmanifold-edge`,
+//! `spur-at-both-ends`, the import outcome codes 33/41/43, and others).
 //! [`repair`] holds the in-place fixes (loop reversal, co-edge flipping).
 //! Behaviour choices not yet confirmed against Fusion are listed in the
 //! crate's `UNCERTAIN.md`.

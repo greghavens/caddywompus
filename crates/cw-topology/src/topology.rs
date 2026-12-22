@@ -424,8 +424,8 @@ impl Topology {
 
     /// True when the body is manifold: every edge is used by at most two
     /// co-edges, and every vertex's fan is one cycle or one path on the
-    /// directed edge-end occurrences (the aggregate result the kernel calls
-    /// `IS_NONMANIFOLD`). The use-count guard also covers an over-used edge
+    /// directed edge-end occurrences (the kernel's aggregate non-manifold
+    /// query result). The use-count guard also covers an over-used edge
     /// whose end vertices are dangling, which the per-vertex fan pass never
     /// queries.
     #[must_use]
