@@ -3328,7 +3328,8 @@ mod r2004 {
         h[0x14..0x18].copy_from_slice(&4u32.to_le_bytes());
         h[0x24..0x28].copy_from_slice(&1u32.to_le_bytes());
         h[0x28..0x2c].copy_from_slice(&page_map_id.to_le_bytes());
-        h[0x2c..0x34].copy_from_slice(&second.to_le_bytes());
+        // The end of the last page, counted like the page map address from 0x100.
+        h[0x2c..0x34].copy_from_slice(&(second - 0x100).to_le_bytes());
         h[0x34..0x3c].copy_from_slice(&second.to_le_bytes());
         h[0x40..0x44].copy_from_slice(&(pages.len() as u32).to_le_bytes());
         h[0x44..0x48].copy_from_slice(&0x20u32.to_le_bytes());
