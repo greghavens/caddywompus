@@ -65,7 +65,6 @@
 // - `resultFeatures` is null for EVERY parametric pattern (M-Z §22 item 4: only
 //   direct-modeling patterns return a collection).
 
-use cw_expr::{NoVariables, evaluate_expression};
 use cw_topology::{BodyId, EdgeId, FaceId};
 use cw_units::{UnitContext, UnitSystem};
 
@@ -957,16 +956,16 @@ pub fn add_circular_pattern(
     }
 }
 
-/// Evaluates an add-time expression through the shared units evaluator (finding 10):
-/// cw-expr/cw-units in the centimeter-gram system with no variables — the same path
-/// [`crate::parameter::ModelParameter::value`] takes. A bare number reads in `units`
-/// (the §24.6 role unit: "" for the unitless `countU` count, "rad" for the angle
-/// `TotalAngle`); a dimension that does not match the role, or any parse or evaluation
-/// failure, fails code 6.
-fn eval_expression_value(text: &str, units: &str) -> Result<f64, FeatureError> {
+/// Evaluates an add-time expression through the shared units evaluator (finding 10)
+/// in the centimeter-gram system, with the component's parameters as the variable
+/// scope: the expression may reference a parameter by name (`d1 * 2`), the same
+/// resolution a stored parameter gets ([`crate::parameter::ParameterRegistry::value`]).
+/// A bare number reads in `units` (the §24.6 role unit: "" for the unitless `countU`
+/// count, "rad" for the angle `TotalAngle`); an unknown name, a dimension that does
+/// not match the role, or any parse or evaluation failure, fails code 6.
+fn eval_expression_value(comp: &Component, text: &str, units: &str) -> Result<f64, FeatureError> {
     let context = UnitContext::for_system(UnitSystem::CentimeterGram);
-    evaluate_expression(text, units, &context, &NoVariables)
-        .map_err(|e| FeatureError::Expression(e.to_string()))
+    comp.params().evaluate(text, units, &context)
 }
 
 fn create_circular_pattern(
@@ -991,7 +990,7 @@ fn create_circular_pattern(
             // evaluator (the `countU` role is unitless) and read to an integer
             // through the same settled cast as the real path — the exact rounding
             // stays the CF-82 open item. An invalid expression still fails code 6.
-            eval_expression_value(text, "")? as i64
+            eval_expression_value(comp, text, "")? as i64
         }
         None => DEFAULT_QUANTITY,
     };
@@ -1001,7 +1000,7 @@ fn create_circular_pattern(
             // Finding 10: evaluated through the shared units evaluator in the role's
             // unit — `TotalAngle` is an angle, so a bare number is radians and a
             // "30 deg" expression converts. An invalid expression still fails code 6.
-            eval_expression_value(text, "rad")?
+            eval_expression_value(comp, text, "rad")?
         }
         None => DEFAULT_TOTAL_ANGLE,
     };
@@ -1398,6 +1397,71 @@ mod tests {
             .unwrap();
         let err = add_circular_pattern(&mut comp, &input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+    }
+
+    #[test]
+    fn expressions_resolve_named_component_parameters() {
+        // Finding 9: a quantity or angle expression that references a valid
+        // component parameter by name evaluates through the component's
+        // parameter scope (it used to be refused by a resolver with no
+        // variables). An unknown name, or a parameter of the wrong dimension,
+        // still fails code 6.
+        let ctx = UnitContext::for_system(UnitSystem::CentimeterGram);
+        let mut comp = Component::new();
+        let input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
+        let first = add_circular_pattern(&mut comp, &input).unwrap();
+        let params = comp.feature(first).unwrap().parameters().to_vec();
+        let name_of = |comp: &Component, role: &str| {
+            params
+                .iter()
+                .map(|p| comp.param(*p).unwrap())
+                .find(|p| p.role() == role)
+                .unwrap()
+                .name()
+                .to_owned()
+        };
+        let count_name = name_of(&comp, "countU");
+        let angle_name = name_of(&comp, "TotalAngle");
+        let count_id = params[CIRCULAR_PATTERN_ROLES
+            .iter()
+            .position(|r| *r == "countU")
+            .unwrap()];
+        let angle_id = params[CIRCULAR_PATTERN_ROLES
+            .iter()
+            .position(|r| *r == "TotalAngle")
+            .unwrap()];
+        comp.set_parameter_expression(count_id, "5", &ctx).unwrap();
+        comp.set_parameter_expression(angle_id, "60 deg", &ctx)
+            .unwrap();
+
+        let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
+        input
+            .set_quantity(ValueInput::Expression(format!("{count_name} + 1")))
+            .unwrap();
+        input
+            .set_total_angle(ValueInput::Expression(format!("{angle_name} / 2")))
+            .unwrap();
+        let id = add_circular_pattern(&mut comp, &input).unwrap();
+        let state = comp.circular_pattern_state(id).unwrap();
+        assert_eq!(state.quantity(), 6);
+        assert!((state.total_angle() - std::f64::consts::FRAC_PI_6).abs() < 1e-12);
+
+        // An unknown name: code 6, and no further feature.
+        let before = CircularPatternFeatures::new(&comp).count();
+        let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
+        input
+            .set_quantity(ValueInput::Expression("no_such_param + 1".to_owned()))
+            .unwrap();
+        let err = add_circular_pattern(&mut comp, &input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+        // An angle parameter is not a unitless count: code 6.
+        let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
+        input
+            .set_quantity(ValueInput::Expression(angle_name.clone()))
+            .unwrap();
+        let err = add_circular_pattern(&mut comp, &input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+        assert_eq!(CircularPatternFeatures::new(&comp).count(), before);
     }
 
     #[test]
