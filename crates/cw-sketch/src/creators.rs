@@ -23,6 +23,11 @@ const GEOMETRY_TOL: f64 = Tolerance::GLOBAL.equal_point;
 const ANGLE_TOL: f64 = 1e-5;
 const FILLET_MIN_RADIUS: f64 = 1e-6;
 
+/// The largest polygon edge count the crate accepts. The reference records no upper bound
+/// (U-38); the crate refuses larger counts (code 3) so a huge count cannot exhaust memory
+/// before any geometry is created.
+pub const MAX_POLYGON_EDGES: u32 = 10_000;
+
 /// The spline-degree input set (§8.9): `ControlPointsDegreeSet` accepts three or five.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SplineDegrees {
@@ -573,8 +578,8 @@ impl Sketch {
 
     /// §8.2.5 polygons. The scribed polygon takes a centre, an edge count, a starting angle, a
     /// radius and the inscribed flag; the edge polygon snaps the two edge points exactly and
-    /// walks the rest around the computed centre (U-40: no centre is supplied, so the centre is
-    /// the vertex average).
+    /// walks the rest around the computed centre. An edge count above
+    /// [`MAX_POLYGON_EDGES`] is refused (code 3) before anything is allocated.
     pub fn add_polygon(&mut self, input: PolygonInput<'_>) -> Result<Vec<EntityId>, SketchError> {
         match input {
             PolygonInput::Scribed {
@@ -590,6 +595,9 @@ impl Sketch {
                 if edge_count < 3 {
                     return Err(SketchError::InvalidParameter("edgeCount"));
                 }
+                if edge_count > MAX_POLYGON_EDGES {
+                    return Err(SketchError::InvalidArgument("edgeCount"));
+                }
                 if radius <= 0.0 {
                     return Err(SketchError::InvalidParameter("radius"));
                 }
@@ -602,9 +610,13 @@ impl Sketch {
                 if center.z.abs() > GEOMETRY_TOL {
                     return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
                 }
-                let vertices =
-                    self.scribed_polygon_vertices(center, edge_count, angle, radius, is_inscribed);
-                self.push_polygon(&vertices)
+                let vertices = scribed_polygon_vertices(center, edge_count, angle, radius, is_inscribed);
+                // §8.2.5: a SketchPoint centre stays the polygon's centre.
+                let centre_arg = match center_point {
+                    PointArg::Handle(h) => PointArg::Handle(h),
+                    PointArg::Raw(_) => PointArg::Raw(center),
+                };
+                self.push_polygon(&vertices, centre_arg)
             }
             PolygonInput::Edge {
                 point_one,
@@ -614,6 +626,9 @@ impl Sketch {
             } => {
                 if edge_count < 3 {
                     return Err(SketchError::InvalidParameter("edgeCount"));
+                }
+                if edge_count > MAX_POLYGON_EDGES {
+                    return Err(SketchError::InvalidArgument("edgeCount"));
                 }
                 let (p1, _) = self.resolve_owned(
                     "pointOne",
@@ -635,83 +650,22 @@ impl Sketch {
                 if !is_finite(side_len) || side_len <= GEOMETRY_TOL {
                     return Err(SketchError::InvalidParameter("centerPoint"));
                 }
-                let vertices = self.edge_polygon_vertices(p1, p2, is_right, edge_count);
-                self.push_polygon(&vertices)
+                let (vertices, centre) = edge_polygon_vertices(p1, p2, is_right, edge_count);
+                self.push_polygon(&vertices, PointArg::Raw(centre))
             }
             PolygonInput::Other(_) => Err(SketchError::InvalidParameter("centerPoint")),
         }
     }
 
-    /// The scribed polygon's vertices: on the circumscribed circle of `radius`, the first
-    /// vertex at `angle` from the reference, walking the polygon counter-clockwise (or
-    /// clockwise when inscribed).
-    fn scribed_polygon_vertices(
-        &self,
-        center: Point3,
-        edge_count: u32,
-        angle: f64,
-        radius: f64,
-        is_inscribed: bool,
-    ) -> Vec<Point3> {
-        let dir = Vector3::X;
-        let step = std::f64::consts::TAU / edge_count as f64;
-        let mut vertices = Vec::with_capacity(edge_count as usize);
-        for i in 0..edge_count {
-            let a = if is_inscribed {
-                angle - i as f64 * step
-            } else {
-                angle + i as f64 * step
-            };
-            vertices.push(radial_point(center, dir, radius, a));
-        }
-        vertices
-    }
-
-    /// The edge polygon's vertices: the two edge points snapped exactly, the rest walked around
-    /// the computed centre (the circumcentre of the regular polygon on the edge).
-    fn edge_polygon_vertices(
-        &self,
-        p1: Point3,
-        p2: Point3,
-        is_right: bool,
-        edge_count: u32,
-    ) -> Vec<Point3> {
-        let n = edge_count as f64;
-        let side = p2 - p1;
-        let side_len = side.length();
-        let mid = Point3::new(
-            (p1.x + p2.x) * 0.5,
-            (p1.y + p2.y) * 0.5,
-            (p1.z + p2.z) * 0.5,
-        );
-        let side_dir = side.normalized();
-        let perp = in_plane_perp(side_dir, Vector3::Z);
-        // The apothem: r * cos(π/n), with r = side / (2 sin(π/n)).
-        let r = side_len / (2.0 * (std::f64::consts::PI / n).sin());
-        let centre = mid + perp * (r * (std::f64::consts::PI / n).cos());
-        let dir = Vector3::X;
-        let first_angle = angle_of(centre, dir, p1);
-        let second_angle = angle_of(centre, dir, p2);
-        let step = if is_right {
-            // Walking clockwise: the angle decreases.
-            -((first_angle - second_angle).rem_euclid(std::f64::consts::TAU))
-        } else {
-            (second_angle - first_angle).rem_euclid(std::f64::consts::TAU)
-        };
-        let mut vertices = Vec::with_capacity(edge_count as usize);
-        vertices.push(p1);
-        vertices.push(p2);
-        for i in 2..edge_count as usize {
-            let a = first_angle + step * i as f64;
-            vertices.push(radial_point(centre, dir, r, a));
-        }
-        vertices
-    }
-
-    /// Pushes the polygon's `n` shared-corner lines and its Polygon constraint (the centre is
-    /// the vertex average, U-40). Returns the line ids; an identical Polygon constraint is
-    /// already present → the verified code-3 duplicate error (item 14).
-    fn push_polygon(&mut self, vertices: &[Point3]) -> Result<Vec<EntityId>, SketchError> {
+    /// Pushes the polygon's `n` shared-corner lines and its Polygon constraint around
+    /// `centre` (a handle keeps the caller's SketchPoint; a raw centre gets a fresh point).
+    /// Returns the line ids; an identical Polygon constraint is already present → the
+    /// verified code-3 duplicate error (item 14).
+    fn push_polygon(
+        &mut self,
+        vertices: &[Point3],
+        centre: PointArg,
+    ) -> Result<Vec<EntityId>, SketchError> {
         // Item 14 (checked 2026-12-21): Fusion refuses a second polygon constraint on the
         // same polygon points with code 3 and leaves nothing behind. It matches the existing
         // constraint by object identity of the polygon's points; the crate's fresh entities
@@ -737,14 +691,7 @@ impl Sketch {
             );
             lines.push(id);
         }
-        // The centre is the vertex average (no centre entity is created for the edge polygon;
-        // the scribed polygon's centre point is the reference's centre input — the average is
-        // the U-40 fallback).
-        let n = vertices.len() as f64;
-        let cx: f64 = vertices.iter().map(|v| v.x).sum::<f64>() / n;
-        let cy: f64 = vertices.iter().map(|v| v.y).sum::<f64>() / n;
-        let cz: f64 = vertices.iter().map(|v| v.z).sum::<f64>() / n;
-        let centre = self.add_raw_point(Point3::new(cx, cy, cz));
+        let centre = centre_id(self, centre);
         let constraint = crate::constraints::GeometricConstraint::Polygon {
             vertices: lines.clone(),
             center: centre,
@@ -769,7 +716,7 @@ impl Sketch {
             lines.len() == n
                 && lines.iter().enumerate().all(|(i, line_id)| {
                     let Some(crate::entity::SketchEntity::Curve(line)) =
-                        self.entities.get(*line_id)
+                        self.entity_by_id(*line_id)
                     else {
                         return false;
                     };
@@ -1704,6 +1651,70 @@ fn fillet_arc(
     )
     .map_err(|_| SketchError::InvalidGeometry("fillet_failed"))?;
     Ok((arc, corner, t1, t2))
+}
+
+/// The scribed polygon's vertices, walked counter-clockwise (§22.1: the returned lines
+/// advance counter-clockwise). Inscribed: the vertices lie on the circle of `radius` and
+/// `angle` places the first vertex. Circumscribed: the edges touch that circle, so the
+/// vertices lie at `radius / cos(π/n)` and `angle` places the first edge's midpoint (§8.2.5).
+fn scribed_polygon_vertices(
+    center: Point3,
+    edge_count: u32,
+    angle: f64,
+    radius: f64,
+    is_inscribed: bool,
+) -> Vec<Point3> {
+    let n = f64::from(edge_count);
+    let step = std::f64::consts::TAU / n;
+    let (vertex_radius, first) = if is_inscribed {
+        (radius, angle)
+    } else {
+        (radius / (std::f64::consts::PI / n).cos(), angle - step / 2.0)
+    };
+    (0..edge_count)
+        .map(|i| radial_point(center, Vector3::X, vertex_radius, first + f64::from(i) * step))
+        .collect()
+}
+
+/// The edge polygon's vertices and centre: the two edge points snapped exactly, the rest
+/// walked around the centre of the regular polygon on that edge.
+fn edge_polygon_vertices(
+    p1: Point3,
+    p2: Point3,
+    is_right: bool,
+    edge_count: u32,
+) -> (Vec<Point3>, Point3) {
+    let n = f64::from(edge_count);
+    let side = p2 - p1;
+    let side_len = side.length();
+    let mid = Point3::new(
+        (p1.x + p2.x) * 0.5,
+        (p1.y + p2.y) * 0.5,
+        (p1.z + p2.z) * 0.5,
+    );
+    let side_dir = side.normalized();
+    let perp = in_plane_perp(side_dir, Vector3::Z);
+    // The circumradius r = side / (2 sin(π/n)); the centre sits at the apothem r·cos(π/n).
+    let r = side_len / (2.0 * (std::f64::consts::PI / n).sin());
+    let toward = if is_right { -perp } else { perp };
+    let centre = mid + toward * (r * (std::f64::consts::PI / n).cos());
+    let dir = Vector3::X;
+    let first_angle = angle_of(centre, dir, p1);
+    let second_angle = angle_of(centre, dir, p2);
+    let step = if is_right {
+        // Walking clockwise: the angle decreases.
+        -((first_angle - second_angle).rem_euclid(std::f64::consts::TAU))
+    } else {
+        (second_angle - first_angle).rem_euclid(std::f64::consts::TAU)
+    };
+    let mut vertices = Vec::with_capacity(edge_count as usize);
+    vertices.push(p1);
+    vertices.push(p2);
+    for i in 2..edge_count as usize {
+        let a = first_angle + step * i as f64;
+        vertices.push(radial_point(centre, dir, r, a));
+    }
+    (vertices, centre)
 }
 
 /// The intersection of the two 3D lines (in-plane), or None when they are parallel.
