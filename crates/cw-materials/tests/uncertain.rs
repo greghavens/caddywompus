@@ -9,6 +9,7 @@
 mod common;
 
 use cw_materials::{document, migrator, spd, xmlcars};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -339,11 +340,12 @@ fn only_two_verbatim_log_lines_are_known() {
     );
 }
 
-/// U-AL-14 (migrator side): the worker's exit code never changes the migrator's own exit
-/// code. `migratelib` exits 0 whenever the history was read, whatever `cmenginebuilder.exe`
-/// returned.
+/// U-AL-14 (resolved, migrator side): the worker's exit code never changes the migrator's
+/// own exit code. `migratelib` exits 0 whenever the history was read, whatever
+/// `cmenginebuilder.exe` returned. The worker side (conflict handling after dispatch) is
+/// documented in UNCERTAIN.md §U-AL-14; this test is the regression guard for the
+/// migrator-side contract.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn worker_exit_code_never_changes_migrator_exit() {
     let mut env = ProbeEnv::new();
     env.existing
@@ -507,4 +509,194 @@ fn binary_content_location_environment_dependent() {
         common::SAMPLE_DIR_VAR,
         paths
     );
+}
+
+/// U-AL-5 (library identity, OPEN): the schema and identity of the `ProteinLibrary`
+/// library are runtime state, not observable from the shipped artifacts. Current best
+/// understanding, asserted below so a differential run can refute it: the writer side
+/// spells the target library literally `ProteinLibrary` (NaSPDTranslator string
+/// 1802c7a20, ProteinToSPD writer path, labelled "Protein Library parameter" /
+/// "External Protein Library parameter" / "Found in Fusion Mat Lib/external, Not shown
+/// in spdc"); every cross-library link in prism_library.spdc carries that prefix
+/// (945/945 — the active fixture test pins the full profile); no shipped file
+/// self-identifies as ProteinLibrary — the literal occurs only inside link-typed values
+/// (zero element names, attribute keys, attribute values or other texts in either
+/// sample), the prologue root `<spdfile version="0.1">` stores no library name and the
+/// crate's `Library` has no name field; all 344 protein_implementation links are
+/// self-references whose target set equals the `Protein-…` MaterialAsset names in prism
+/// exactly, and none of those names exists in library.spdc; 596/601 cross
+/// surface_normal/opaque_albedo targets name `library.spdc` UnifiedBitmap assets, but
+/// that overlap does not establish identity (5 targets name nothing shipped, 0/601 name
+/// any prism asset); and `GetLibraryByIdentifier` (NsTypes10, FUN_180099e10)
+/// thin-delegates to a runtime vtable, so identity lives in runtime state. If a future
+/// sample ships the ProteinLibrary library, or a differential run observes the identity
+/// mechanism, this pin fails and the writer can carry the resolved schema.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn protein_library_identity_requires_runtime_observation() {
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut found_prism = false;
+    let mut found_library = false;
+    let mut prism_lib: Option<cw_materials::model::Library> = None;
+    let mut library_lib: Option<cw_materials::model::Library> = None;
+    for path in &paths {
+        let base = path.file_name().unwrap().to_string_lossy().into_owned();
+        let where_ = short(&root, path);
+        let bytes = fs::read(path).unwrap();
+        let file = spd::read(&bytes).unwrap();
+        let segment = file
+            .segments
+            .iter()
+            .find(|s| s.name == "__spd_index__.xml")
+            .unwrap_or_else(|| panic!("{where_}: no library segment"));
+        let doc = document::parse(&segment.payload).expect("library segment parses");
+
+        // The literal occurs only inside link-typed values: no sample self-identifies as
+        // ProteinLibrary through an element name, attribute key or attribute value, and
+        // no non-link text carries it.
+        let mut literal_positions = (0usize, 0usize, 0usize, 0usize, 0usize);
+        fn walk(el: &document::Element, counts: &mut (usize, usize, usize, usize, usize)) {
+            if el.name.contains("ProteinLibrary") {
+                counts.0 += 1;
+            }
+            for (key, value) in &el.attrs {
+                if key.contains("ProteinLibrary") {
+                    counts.1 += 1;
+                }
+                if value.contains("ProteinLibrary") {
+                    counts.2 += 1;
+                }
+            }
+            if el.text.contains("ProteinLibrary") {
+                if el.attr("type") == Some("link") {
+                    counts.3 += 1;
+                } else {
+                    counts.4 += 1;
+                }
+            }
+            for child in &el.children {
+                walk(child, counts);
+            }
+        }
+        for el in doc.spd.iter().chain(doc.metaspd.iter()) {
+            walk(el, &mut literal_positions);
+        }
+        let (el_names, attr_keys, attr_values, link_texts, other_texts) = literal_positions;
+        assert_eq!(
+            (el_names, attr_keys, attr_values, other_texts),
+            (0, 0, 0, 0),
+            "{where_}: the literal occurs outside link-typed values"
+        );
+
+        let (library, diags) = doc.to_library();
+        match base.as_str() {
+            "prism_library.spdc" => {
+                found_prism = true;
+                // Every cross-library link names ProteinLibrary, and the literal count
+                // matches the cross-library link count exactly.
+                assert!(
+                    diags.iter().all(|d| matches!(
+                        d,
+                        document::Diagnostic::CrossLibraryLink { library, .. }
+                            if library == "ProteinLibrary"
+                    )),
+                    "{where_}: cross-library link libraries: {diags:?}"
+                );
+                assert_eq!(link_texts, 945, "{where_}: ProteinLibrary link values");
+                // All 344 protein_implementation links are self-references; the target
+                // set equals the Protein-… asset-name set exactly; none of those names
+                // exists in library.spdc.
+                let mut protein_assets: HashSet<&str> = HashSet::new();
+                let mut targets: HashSet<&str> = HashSet::new();
+                for asset in library.assets() {
+                    if asset.class != "MaterialAsset" || !asset.name.starts_with("Protein-") {
+                        continue;
+                    }
+                    protein_assets.insert(asset.name.as_str());
+                    let (_, target) = asset
+                        .all_of("protein_implementation")
+                        .next()
+                        .and_then(|p| p.link_target())
+                        .expect("protein_implementation is a link");
+                    assert_eq!(
+                        target,
+                        asset.name.as_str(),
+                        "{where_}: {asset.name}: self-reference"
+                    );
+                    targets.insert(target);
+                }
+                assert_eq!(protein_assets.len(), 344, "{where_}: Protein-… assets");
+                assert_eq!(targets, protein_assets, "{where_}: target set");
+                prism_lib = Some(library);
+            }
+            "library.spdc" => {
+                found_library = true;
+                // The complementary profile: no cross-library link at all, and the
+                // literal never occurs.
+                assert!(diags.is_empty(), "{where_}: link diagnostics: {diags:?}");
+                assert_eq!(link_texts, 0, "{where_}: ProteinLibrary link values");
+                let names: HashSet<&str> =
+                    library.assets().iter().map(|a| a.name.as_str()).collect();
+                assert!(
+                    !names.iter().any(|n| n.starts_with("Protein-")),
+                    "{where_}: Protein-… names in library.spdc"
+                );
+                library_lib = Some(library);
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        found_prism,
+        "{} is set but prism_library.spdc is not among the samples: {:?}",
+        common::SAMPLE_DIR_VAR,
+        paths
+    );
+    assert!(
+        found_library,
+        "{} is set but library.spdc is not among the samples: {:?}",
+        common::SAMPLE_DIR_VAR,
+        paths
+    );
+    // The 596/601 overlap between the cross texture targets and library.spdc's
+    // UnifiedBitmap names — evidence for the writer path, NOT an identity: 5 targets
+    // name nothing shipped, and 0/601 name any prism asset.
+    let prism_lib = prism_lib.expect("prism_library.spdc parsed");
+    let library_lib = library_lib.expect("library.spdc parsed");
+    let bitmap_names: HashSet<&str> = library_lib
+        .assets()
+        .iter()
+        .filter(|a| a.class == "UnifiedBitmap")
+        .map(|a| a.name.as_str())
+        .collect();
+    let prism_names: HashSet<&str> =
+        prism_lib.assets().iter().map(|a| a.name.as_str()).collect();
+    let mut hits = 0usize;
+    let mut total = 0usize;
+    let mut in_prism = 0usize;
+    for asset in prism_lib.assets() {
+        for property in &asset.properties {
+            if property.id != "surface_normal" && property.id != "opaque_albedo" {
+                continue;
+            }
+            let Some((library_part, target)) = property.link_target() else {
+                continue;
+            };
+            if library_part != "ProteinLibrary" {
+                continue;
+            }
+            total += 1;
+            if prism_names.contains(target) {
+                in_prism += 1;
+            }
+            if bitmap_names.contains(target) {
+                hits += 1;
+            }
+        }
+    }
+    assert_eq!(total, 601, "prism_library.spdc: cross texture targets");
+    assert_eq!(hits, 596, "prism_library.spdc: targets naming library.spdc bitmaps");
+    assert_eq!(in_prism, 0, "prism_library.spdc: targets naming a prism asset");
 }

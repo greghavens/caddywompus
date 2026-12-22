@@ -195,10 +195,44 @@ material library content root (`%ALLUSERSPROFILE%\Common\Material Library\5.0.0\
 in the prefix — the content package is installed or downloaded separately, so the location
 is environment-dependent. Ignored pin: `binary_content_location_environment_dependent`.
 
-## U-AL-5 — ProteinLibrary schema (§5)
+## U-AL-5 — ProteinLibrary schema (§5) — link contract RESOLVED; identity OPEN
 
-Not observed in any shipped sample; the prism/physical library contents beyond
-`prism_library.spdc` are unverified.
+Resolved 2026-12-22 (observable link contract). The §2.1 grammar holds at scale in
+`prism_library.spdc`: 2,208 link values split 1,263 local + 945 cross-library; every
+local target resolves (69 multi-targeted names carrying 184 duplicate references);
+every cross-library link names `ProteinLibrary`, by property: `protein_implementation`
+344, `surface_normal` 326, `opaque_albedo` 275. The 741 MaterialAssets split 397/344:
+the 397 four-property records (`swatch`/`UUID`/`category`/`type`) carry no
+`protein_implementation`, the 344 carry `protein_implementation` and none of the four,
+with no third shape. All 344 `protein_implementation` links are self-references: each
+owner is a MaterialAsset named `Protein-…` (341 `Protein-<Cat>-<NNN>` plus the
+category-only `Protein-Hardwood`/`Protein-Stone`/`Protein-MasonryCMU`, which also carry
+`prism_implementation`), the target part equals the owner's own name, and the 344
+target names equal the 344 `Protein-…` asset names exactly — none of them exists in
+`library.spdc`. The 601 cross `surface_normal`/`opaque_albedo` targets overlap the
+`library.spdc` UnifiedBitmap names: 596 hit (323/326 + 273/275), 5 miss
+(`Hardwood_hardwood_color` twice, `Stone_stone_color`, `Stone_stone_pattern_map`,
+`MasonryCMU_masonrycmu_pattern_map` — present in no shipped sample), and 0/601 name
+any prism asset. `library.spdc` carries the complementary profile: zero cross-library
+links, all 3,447 local links resolve, targeting UnifiedBitmap 2,959 / BumpMap 399 /
+Noise 77 / Tile 12. The crate mirrors this: `to_library()` yields 945 informational
+`CrossLibraryLink` diagnostics and 0 `UnresolvedLink` for prism and none for
+`library.spdc`; the literal `ProteinLibrary` occurs only inside link-typed values —
+never an element name, attribute key or attribute value — in either sample. The writer
+side spells the target library literally `ProteinLibrary` (NaSPDTranslator string
+1802c7a20, ProteinToSPD writer path, labelled "Protein Library parameter" / "External
+Protein Library parameter" / "Found in Fusion Mat Lib/external, Not shown in spdc").
+The active fixture regression
+`protein_library_link_contract_matches_documented_facts` pins all of it.
+
+Open, and where: the identity and schema of `ProteinLibrary` itself. No shipped file
+self-identifies as ProteinLibrary (the prologue root `<spdfile version="0.1">` stores
+no library name and the crate's `Library` has no name field), the 596/601 name
+overlap with `library.spdc` bitmaps does not establish identity (5 targets name
+nothing shipped), and `GetLibraryByIdentifier` (NsTypes10, FUN_180099e10)
+thin-delegates to a runtime vtable — the library's identity is runtime state,
+unanswerable from the binaries. Ignored pin:
+`protein_library_identity_requires_runtime_observation`.
 
 ## U-AL-6 — shader mode 4 (§6)
 
@@ -353,13 +387,59 @@ exists in this crate yet, so there is nothing to pin until one does.
 process (Fusion itself, the migrator, the worker) changes the two attributes is unconfirmed.
 Pin: `local_material_records_reader_ignores_status`.
 
-## U-AL-14 — worker conflict handling after dispatch (§9.4)
+## U-AL-14 — worker conflict handling after dispatch (§9.4) — RESOLVED
 
-The migrator side is settled: `cmenginebuilder.exe` is started with exactly three arguments,
-waited on for up to 1,800,000 ms, and its exit code never changes the migrator's own exit
-code. What the worker does on divergent schemas (tracing `cmenginebuilder.exe` at
-0x14004d790 / 0x140050640) is unconfirmed.
-Pin: `worker_exit_code_never_changes_migrator_exit`.
+Resolved 2026-12-22 by a full decode of both migrator payloads in cmenginebuilder.exe:
+`migratelib` (`FUN_140050640`, lines 52272–53118), `migratecache` (`FUN_14004d790`, lines
+50185–52267) and the merge writer `FUN_140051720` (lines 53118–54132). The worker has no
+divergent-record conflict resolution: divergence is handled by hard failure or silent name
+gating, never by comparing or merging versions.
+
+`migratelib`: the old library's `AssetData/AssetTableOfContents.bin` is read through a
+ZipFs/AdpFs stack (InMemory magic "library "); if it cannot be opened the whole operation
+throws `AdpFsErr` (hardcoded source `commands.cpp` line 381 via `_CxxThrowException`) and
+the dispatcher's fixed failure path returns 1 (§9.2). The per-record loop reads five fields
+per record (two length-prefixed strings — truncation throws `read_failed` via
+`FUN_140045750` — two int32, one string) into a name-keyed red-black map; duplicate names
+inside the source TOC are skipped. A config scan (library list at config+0x110, entry name
+at +0x50) matches the opened library name, keeping the last matching entry's +0x20 field.
+The write phase reads `<dir>/data` into an InMemory VFS built from that field (the archive
+copy is `FUN_14004ca80`), opens `<dir>/data.temp` for writing, and the writer walks that
+tree — the second merge source is the empty string at this call site (lines 52731–52740) —
+recursing into directories (type 3). For each entry named exactly `asset` it looks the name
+up in the source TOC map: miss → the entry is silently skipped; hit → it is emitted as
+`[length][name][content]` blocks. No content comparison, no newer-wins, no merge of
+divergent versions — name presence is the only gate. The merged output replaces the
+destination wholesale: copy `/data.temp` over `/data` (overwrite), then remove `/data.temp`.
+
+`migratecache`: the dispatcher passes the current config (argv[2]) then the old one
+(argv[3]); the current `/data` is opened read-write (flag 2), the old `/data` read-only,
+each copied into an InMemory VFS (`FUN_14004ca80` throws `read_failed` on truncation). The
+`schema` children of both VFSes are enumerated into a name map (red-black tree); the
+hardcoded name `UnifiedBitmapSchema` is checked and, if absent, `BumpMapSchema` (both
+inline literals, lines 50907 and 50938). If neither is present, a per-asset branch (lines
+51044–51220) creates a VFS entry per child under a six-character literal prefix
+(`DAT_14046c5d8`), reads a length-prefixed string from it, looks the string up in the
+schema map and collects non-matching assets into a scratch tree that is destroyed unread at
+function end (`FUN_140046710` is a recursive red-black destroy, lines 44092–44112). Finally
+both `/slib/resource` and `/user` trees are copied between the two config directories by
+two `xirang::fs::copy(LocalFs, LocalFs, false)` calls (lines 52111–52173) — the physical
+cache migration the usage string conditions on "the schema set is the same".
+
+Decompiler artifacts (do not change the observable contract): which `/data` the writer
+reads versus writes, and what the matched config entry's +0x20 field points at, are lost
+stack-slot assignments at the call site (line 52740); the two short literals at
+`DAT_14046c5d8` (six chars) and `DAT_14046c610` (one char) are below the strings.txt
+length floor and the extracted PE section is `.text` only (`DAT_14046c610` is never
+appended on the migratelib path — its argument there is the empty string); the second
+`create` call inside the neither-bitmap-schema branch is not fully resolved; migratecache
+throw paths are assumed to return 1 via the dispatcher's fixed failure line (§9.2) but
+were not traced per-throw.
+
+The migrator side is unchanged: exactly three arguments, a wait of up to 1,800,000 ms, and
+the child's exit code never changes the migrator's own exit code. The pin
+`worker_exit_code_never_changes_migrator_exit` is activated as a regression test for that
+settled behaviour.
 
 ## U-AL-32 — empty-sample member list and fourth stream (§7.4) — RESOLVED
 
