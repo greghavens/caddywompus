@@ -881,11 +881,12 @@ impl<'a> SabFile<'a> {
         index
     }
 
-    /// Re-encodes the stream token by token, then appends the ignored tail. For a parsed
-    /// stream the result equals [`SabFile::data`].
+    /// Copies the header bytes as read (a header may take values from a text block, which the
+    /// writer does not produce), re-encodes the items token by token, then appends the ignored
+    /// tail. For a parsed stream the result equals [`SabFile::data`].
     pub fn to_vec(&self) -> Result<Vec<u8>> {
         let mut w = Writer::with_buffer(Vec::with_capacity(self.data.len()), self.format());
-        w.header(&self.header)?;
+        w.raw(&self.data[..self.body_start]);
         for token in self.tokens() {
             w.token(&token?)?;
         }
