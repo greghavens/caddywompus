@@ -538,6 +538,12 @@ pub struct ConfigStore {
     pub prepared: std::collections::BTreeMap<(String, Option<String>), crate::journal::ComponentTree>,
     /// The configuration row each referenced component of a configured design shows.
     pub reference_rows: std::collections::BTreeMap<u64, String>,
+    /// The configuration rules, in order, in their descriptor JSON.
+    pub rules: Vec<String>,
+    /// The last number used for minted rule and block ids.
+    pub rules_counter: u64,
+    /// The statuses of the last rule run.
+    pub statuses: Vec<super::rules::engine::RuleStatus>,
 }
 
 impl ConfigStore {
