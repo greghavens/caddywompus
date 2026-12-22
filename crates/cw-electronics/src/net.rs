@@ -2973,35 +2973,52 @@ fn search_route(
     to: &[Cell],
     second_pass: bool,
 ) -> Option<Vec<Cell>> {
-    search_route_landing(grid, from, to, &[], &[], second_pass)
+    search_route_landing(grid, from, to, &[], &[], None, None, second_pass)
 }
 
-/// [`search_route`] with the two extra landing sets of the original: `dead_ends`
-/// (cells of connections already routed in this batch: a step may end there but the
-/// search does not go on from them) and `own_wires` (cells of the existing wires of
-/// the routed pins' nets: a step may end there and go on).
+/// The step direction from `a` to `b` when they share a row or column.
+fn step_direction(a: Cell, b: Cell) -> Option<usize> {
+    let d = ((b.0 - a.0).signum(), (b.1 - a.1).signum());
+    if a == b || (d.0 != 0 && d.1 != 0) {
+        return None;
+    }
+    PIN_ROUTE_STEPS.iter().position(|s| *s == d)
+}
+
+/// States per node: entered in one of the four directions (0–3), not entered
+/// (4), or entered from a point off the node's row and column (5), after which
+/// every step turns.
+const STATE_SLOTS: usize = 6;
+
+/// [`search_route`] with the extra inputs of the original:
+///
+/// * `dead_ends`: cells of connections already routed in this batch; a step may
+///   end there but the search does not go on from them;
+/// * `own_wires`: cells of the existing wires of the routed pins' nets; a step may
+///   end there and go on;
+/// * `pre_start`: a point before the start (the start pin's tip). When given and
+///   different from the single start cell, the search enters the start from it:
+///   the start costs its distance from that point in length weights more, and the
+///   first step turns unless it continues the same direction;
+/// * `post_goal`: a point after the goal (the goal pin's tip). When given and not
+///   itself a goal, the search ends there instead: every goal cell gets one extra
+///   step to it (its distance in length weights, plus a turn unless it continues
+///   the direction the goal was entered in); the point is reached only that way,
+///   costs nothing to enter, the heuristic measures the distance to it, and it is
+///   left off the returned path.
+#[allow(clippy::too_many_arguments)]
 fn search_route_landing(
     grid: &RouteGrid,
     from: &[Cell],
     to: &[Cell],
     dead_ends: &[Cell],
     own_wires: &[Cell],
+    pre_start: Option<Cell>,
+    post_goal: Option<Cell>,
     second_pass: bool,
 ) -> Option<Vec<Cell>> {
     let n = grid.flags.len();
     let (step_cost, turn_cost) = route_weights(n);
-    let mut goal = vec![false; n];
-    for c in to {
-        if let Some(i) = grid.index(*c) {
-            goal[i] = true;
-        }
-    }
-    let mut start = vec![false; n];
-    for c in from {
-        if let Some(i) = grid.index(*c) {
-            start[i] = true;
-        }
-    }
     let mark = |cells: &[Cell]| {
         let mut v = vec![false; n];
         for c in cells {
@@ -3011,9 +3028,20 @@ fn search_route_landing(
         }
         v
     };
+    let goal = mark(to);
+    let start = mark(from);
     let dead = mark(dead_ends);
     let own = mark(own_wires);
-    let h = grid.distances(&goal);
+    let post = post_goal.filter(|q| !to.contains(q));
+    let h = match post {
+        Some(q) => (0..n)
+            .map(|j| {
+                let c = grid.cell(j);
+                (c.0 - q.0).abs() + (c.1 - q.1).abs()
+            })
+            .collect(),
+        None => grid.distances(&goal),
+    };
     let at = |j: usize| -> StepAt {
         if start[j] || goal[j] || dead[j] || own[j] {
             return StepAt::Land;
@@ -3038,15 +3066,31 @@ fn search_route_landing(
         }
         c
     };
+    let manhattan = |a: Cell, b: Cell| i128::from((a.0 - b.0).abs() + (a.1 - b.1).abs());
+    // Whether leaving a node entered in `incoming` towards `next` turns.
+    let turns = |incoming: usize, d: Option<usize>| match incoming {
+        4 => false,
+        5 => true,
+        _ => d != Some(incoming),
+    };
     let estimate = |j: usize| i128::from(h[j]) * step_cost;
-    let mut best: Vec<Option<i128>> = vec![None; n * 5];
-    let mut parent: Vec<usize> = vec![usize::MAX; n * 5];
+    // The extra final state: the post-goal point reached by its explicit edge.
+    let finish = n * STATE_SLOTS;
+    let mut best: Vec<Option<i128>> = vec![None; finish + 1];
+    let mut parent: Vec<usize> = vec![usize::MAX; finish + 1];
     let mut heap = StdHeap::default();
     for c in from {
         let Some(i) = grid.index(*c) else { continue };
-        let s = i * 5 + 4;
+        let (slot, extra) = match pre_start.filter(|p| from.len() == 1 && p != c) {
+            Some(p) => (
+                step_direction(p, *c).unwrap_or(5),
+                manhattan(p, *c) * step_cost,
+            ),
+            None => (4, 0),
+        };
+        let s = i * STATE_SLOTS + slot;
         if best[s].is_none() {
-            let g = node_cost(i);
+            let g = node_cost(i) + extra;
             best[s] = Some(g);
             heap.push(SearchNode {
                 f: g + estimate(i),
@@ -3055,29 +3099,51 @@ fn search_route_landing(
             });
         }
     }
+    let unwind = |mut s: usize, parent: &Vec<usize>| -> Vec<Cell> {
+        let mut stops = Vec::new();
+        while s != usize::MAX {
+            stops.push(grid.cell(s / STATE_SLOTS));
+            s = parent[s];
+        }
+        stops.reverse();
+        let mut cells = vec![stops[0]];
+        for w in stops.windows(2) {
+            let (dx, dy) = ((w[1].0 - w[0].0).signum(), (w[1].1 - w[0].1).signum());
+            let mut c = w[0];
+            while c != w[1] {
+                c = (c.0 + dx, c.1 + dy);
+                cells.push(c);
+            }
+        }
+        cells
+    };
     while let Some(node) = heap.pop() {
         if best[node.state].is_some_and(|b| b < node.g) {
             continue;
         }
-        let (i, incoming) = (node.state / 5, node.state % 5);
-        if goal[i] {
-            let mut stops = Vec::new();
-            let mut s = node.state;
-            while s != usize::MAX {
-                stops.push(grid.cell(s / 5));
-                s = parent[s];
-            }
-            stops.reverse();
-            let mut cells = vec![stops[0]];
-            for w in stops.windows(2) {
-                let (dx, dy) = ((w[1].0 - w[0].0).signum(), (w[1].1 - w[0].1).signum());
-                let mut c = w[0];
-                while c != w[1] {
-                    c = (c.0 + dx, c.1 + dy);
-                    cells.push(c);
+        if node.state == finish {
+            return Some(unwind(parent[finish], &parent));
+        }
+        let (i, incoming) = (node.state / STATE_SLOTS, node.state % STATE_SLOTS);
+        match post {
+            None if goal[i] => return Some(unwind(node.state, &parent)),
+            Some(q) if goal[i] => {
+                let c = grid.cell(i);
+                let mut g = node.g + manhattan(c, q) * step_cost;
+                if turns(incoming, step_direction(c, q)) {
+                    g += turn_cost;
+                }
+                if best[finish].is_none_or(|b| g < b) {
+                    best[finish] = Some(g);
+                    parent[finish] = node.state;
+                    heap.push(SearchNode {
+                        f: g,
+                        g,
+                        state: finish,
+                    });
                 }
             }
-            return Some(cells);
+            _ => {}
         }
         if dead[i] && !start[i] {
             continue;
@@ -3105,10 +3171,10 @@ fn search_route_landing(
             let Some(j) = landed else { continue };
             let mut g =
                 node.g + i128::from(k) * step_cost + crossed * PIN_ROUTE_CROSS_COST + node_cost(j);
-            if incoming < 4 && incoming != d {
+            if turns(incoming, Some(d)) {
                 g += turn_cost;
             }
-            let s = j * 5 + d;
+            let s = j * STATE_SLOTS + d;
             if best[s].is_none_or(|b| g < b) {
                 best[s] = Some(g);
                 parent[s] = node.state;
@@ -3590,12 +3656,40 @@ impl Schematic {
                 .filter(|m| batch.contains(m))
                 .collect()
         };
+        // Cells on net wires of the sheet (bus wires free their cells).
+        let mut bus_cells: Vec<Cell> = Vec::new();
+        let mut net_wire_cells: Vec<Cell> = Vec::new();
+        for seg in self.segments.iter().filter(|s| s.sheet == sheet) {
+            let cells = seg
+                .wires
+                .iter()
+                .filter_map(|w| self.wire(*w))
+                .flat_map(|w| wire_cells(w.start, w.end));
+            match seg.owner {
+                SegmentOwner::Bus(_) => bus_cells.extend(cells),
+                SegmentOwner::Net(_) => net_wire_cells.extend(cells),
+            }
+        }
+        net_wire_cells.retain(|c| !bus_cells.contains(c));
+        let on_wire = |c: Cell| net_wire_cells.contains(&c);
+        // A pin's terminal cell is its escape, or its tip when the escape is outside
+        // the grid, on another pin, or on a net wire the tip is not on.
+        let terminal = |m: usize| -> Cell {
+            let e = cell_of(escape(m));
+            let t = cell_of(set.tips[m]);
+            if !grid.bounds.contains(e) || grid.has(e, CELL_BLOCKED) || (on_wire(e) && !on_wire(t))
+            {
+                t
+            } else {
+                e
+            }
+        };
         let targets: Vec<Vec<Cell>> = set
             .groups
             .iter()
             .enumerate()
             .map(|(g, _)| {
-                let mut t: Vec<Cell> = members(g).iter().map(|m| cell_of(escape(*m))).collect();
+                let mut t: Vec<Cell> = members(g).iter().map(|m| terminal(*m)).collect();
                 t.extend(set.net_cells[g].iter().copied());
                 t.retain(|c| grid.bounds.contains(*c));
                 t
@@ -3619,11 +3713,12 @@ impl Schematic {
                 .min_by_key(|m| set.rank(*m))
                 .unwrap_or(set.groups[g].1[0])
         };
-        // A connection starts on the pin's escape, or, when the pin's net already has
-        // wires, on the wire cell nearest that escape (the first of equals in column,
-        // then row order).
+        let has_wires = |g: usize| set.net_cells[g].iter().any(|c| grid.bounds.contains(*c));
+        // A connection starts on the pin's terminal cell, or, when the pin's net
+        // already has wires, on the wire cell nearest the pin's tip (the first of
+        // equals in column, then row order).
         let start_cell = |g: usize| -> Cell {
-            let e = cell_of(escape(lead(g)));
+            let tip = cell_of(set.tips[lead(g)]);
             let mut cells: Vec<Cell> = set.net_cells[g]
                 .iter()
                 .copied()
@@ -3633,14 +3728,17 @@ impl Schematic {
             cells.dedup();
             cells
                 .into_iter()
-                .min_by_key(|c| (c.0 - e.0).abs() + (c.1 - e.1).abs())
-                .unwrap_or(e)
+                .min_by_key(|c| (c.0 - tip.0).abs() + (c.1 - tip.1).abs())
+                .unwrap_or_else(|| terminal(lead(g)))
         };
+        // The point before the start and after the goal: the pin's tip, for a pin
+        // whose net has no wires yet.
+        let tip_sentinel =
+            |g: usize| -> Option<Cell> { (!has_wires(g)).then(|| cell_of(set.tips[lead(g)])) };
         // The first connection joins the two batch pins whose escapes are closest
         // (Manhattan; the first such pair in batch order). It runs from one pin to
         // the other's escape and net wires; when only one of the two has net wires,
         // that one is the goal, otherwise the later pin is.
-        let has_wires = |g: usize| set.net_cells[g].iter().any(|c| grid.bounds.contains(*c));
         let mut pair = (set.group_of(batch[0]), set.group_of(batch[1]));
         let mut best = i64::MAX;
         for (x, i) in batch.iter().enumerate() {
@@ -3665,9 +3763,9 @@ impl Schematic {
         let mut stubbed: Vec<usize> = Vec::new();
         let mut lines = Vec::new();
         let mut joins = Vec::new();
-        let mut next = Some((first, targets[second].clone(), second));
+        let mut next = Some((first, targets[second].clone(), second, tip_sentinel(second)));
         loop {
-            let (g, goals, joined) = match next.take() {
+            let (g, goals, joined, post_goal) = match next.take() {
                 Some(x) => x,
                 None => {
                     if pending.is_empty() {
@@ -3685,18 +3783,27 @@ impl Schematic {
                             "no pin left to route has a terminal inside the grid",
                         ));
                     };
-                    (g, tree.clone(), g)
+                    (g, tree.clone(), g, None)
                 }
             };
             pending.retain(|x| *x != g && *x != joined);
             let from = [start_cell(g)];
-            let path = search_route_landing(&grid, &from, &goals, &dead_ends, &own_wires, false)
-                .or_else(|| {
-                    search_route_landing(&grid, &from, &goals, &dead_ends, &own_wires, true)
-                })
-                .ok_or_else(|| {
-                    EcadError::caller_kind("net.no_route", "no path connects the pins")
-                })?;
+            let pre_start = tip_sentinel(g);
+            let search = |second_pass: bool| {
+                search_route_landing(
+                    &grid,
+                    &from,
+                    &goals,
+                    &dead_ends,
+                    &own_wires,
+                    pre_start,
+                    post_goal,
+                    second_pass,
+                )
+            };
+            let path = search(false).or_else(|| search(true)).ok_or_else(|| {
+                EcadError::caller_kind("net.no_route", "no path connects the pins")
+            })?;
             let stub_at = |c: Cell, stubbed: &Vec<usize>| {
                 batch
                     .iter()
@@ -5579,6 +5686,61 @@ mod tests {
     }
 
     #[test]
+    fn the_point_before_the_start_makes_a_straight_first_step_cheaper() {
+        let grid = open_grid();
+        let goals = [(3, 0), (0, 3)];
+        let run = |pre| {
+            search_route_landing(&grid, &[(0, 0)], &goals, &[], &[], pre, None, false).unwrap()
+        };
+        // Entered from (-1, 0) the start continues along +x; from (0, -1) along +y.
+        assert_eq!(*run(Some((-1, 0))).last().unwrap(), (3, 0));
+        assert_eq!(*run(Some((0, -1))).last().unwrap(), (0, 3));
+        // The point before the start is not part of the path.
+        assert_eq!(run(Some((-1, 0)))[0], (0, 0));
+        // Equal to the start it is ignored.
+        assert_eq!(
+            run(Some((0, 0))),
+            search_route_landing(&grid, &[(0, 0)], &goals, &[], &[], None, None, false).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_point_after_the_goal_picks_the_goal_it_continues_through() {
+        let grid = open_grid();
+        // Goals (3, 3) and (5, 0) are both ends of a path from (0, 0); the point
+        // after them is (6, 0): through (5, 0) it is one straight step on, through
+        // (3, 3) six cells and a turn away.
+        let goals = [(3, 3), (5, 0)];
+        let path = search_route_landing(
+            &grid,
+            &[(0, 0)],
+            &goals,
+            &[],
+            &[],
+            None,
+            Some((6, 0)),
+            false,
+        )
+        .unwrap();
+        assert_eq!(*path.last().unwrap(), (5, 0));
+        assert!(!path.contains(&(6, 0)));
+        assert_eq!(turns(&path), 0);
+        // A point after the goal that is itself a goal is ignored.
+        let same = search_route_landing(
+            &grid,
+            &[(0, 0)],
+            &[(4, 0)],
+            &[],
+            &[],
+            None,
+            Some((4, 0)),
+            false,
+        )
+        .unwrap();
+        assert_eq!(*same.last().unwrap(), (4, 0));
+    }
+
+    #[test]
     fn routed_cells_end_steps_and_own_net_wires_carry_them() {
         // A wall of blocked nodes at x = 2 except at (2, 0).
         let mut grid = open_grid();
@@ -5588,17 +5750,42 @@ mod tests {
             }
         }
         // Through the gap a path exists.
-        assert!(search_route_landing(&grid, &[(0, 0)], &[(4, 0)], &[], &[], false).is_some());
+        assert!(
+            search_route_landing(&grid, &[(0, 0)], &[(4, 0)], &[], &[], None, None, false)
+                .is_some()
+        );
         // When the gap is a routed cell, a step may end there but nothing goes on.
-        assert!(search_route_landing(&grid, &[(0, 0)], &[(4, 0)], &[(2, 0)], &[], false).is_none());
+        assert!(
+            search_route_landing(
+                &grid,
+                &[(0, 0)],
+                &[(4, 0)],
+                &[(2, 0)],
+                &[],
+                None,
+                None,
+                false
+            )
+            .is_none()
+        );
         // A cell of the pins' own net wires takes the step and the search goes on.
-        let path =
-            search_route_landing(&grid, &[(0, 0)], &[(4, 0)], &[], &[(2, 0)], false).unwrap();
+        let path = search_route_landing(
+            &grid,
+            &[(0, 0)],
+            &[(4, 0)],
+            &[],
+            &[(2, 0)],
+            None,
+            None,
+            false,
+        )
+        .unwrap();
         assert!(path.contains(&(2, 0)));
         // A goal on a foreign wire node is a landing point, not a jump.
         let mut wire = open_grid();
         wire.mark((1, 0), CELL_FOREIGN_WIRE);
-        let path = search_route_landing(&wire, &[(0, 0)], &[(1, 0)], &[], &[], false).unwrap();
+        let path =
+            search_route_landing(&wire, &[(0, 0)], &[(1, 0)], &[], &[], None, None, false).unwrap();
         assert_eq!(
             path,
             [(0, 0), (1, 0)],
@@ -5918,12 +6105,14 @@ mod tests {
     }
 
     #[test]
-    fn the_final_check_refuses_a_vertex_on_another_net_unless_a_bus_passes() {
+    fn an_escape_on_a_foreign_wire_falls_back_to_the_tip() {
         let (mut sch, s) = sch1();
         let r1 = place(&mut sch, s, "R", 0, 0);
         let r2 = place(&mut sch, s, "R", 10 * IN, 0);
         let (a, b) = (pin_of(&sch, r1, "2"), pin_of(&sch, r2, "1"));
-        // A foreign wire through pin a's escape point (3, 0) for every attempt.
+        // A foreign wire through pin a's escape point (3, 0) for every attempt, not
+        // through its tip: the connection starts on the tip instead, so no vertex
+        // lands on the foreign wire and the foreign net stays apart.
         path(
             &mut sch,
             s,
@@ -5932,15 +6121,15 @@ mod tests {
             FAIL,
         )
         .unwrap();
-        let mut bussed = sch.clone();
-        let before = sch.clone();
-        let e = sch.add_by_pins(s, &[a, b], "", None, FAIL).unwrap_err();
-        assert_eq!(e.kind(), Some("net.no_route"));
-        assert_eq!(sch, before, "nothing created");
-        bussed
-            .insert_bus(s, "D[0..1]", &[(p(3 * IN, -IN), p(3 * IN, IN))])
-            .unwrap();
-        assert!(bussed.add_by_pins(s, &[a, b], "", None, FAIL).is_ok());
+        let f = sch.net_by_name("F").unwrap().id;
+        let r = sch.add_by_pins(s, &[a, b], "", None, FAIL).unwrap();
+        assert_ne!(r.net, f);
+        assert_eq!(sch.pin_net(a), Some(r.net));
+        assert_eq!(sch.pin_net(b), Some(r.net));
+        for w in &r.wires {
+            let w = sch.wire(*w).unwrap();
+            assert!(w.start != p(3 * IN, 0) && w.end != p(3 * IN, 0));
+        }
     }
 
     #[test]
