@@ -8,23 +8,28 @@
 //! - 3×3 matrices (2D homogeneous) are row-major; `n` of them are `9n` f64s.
 //! - A point transform multiplies by the reciprocal of the homogeneous coordinate `w`, always
 //!   (no guard for `w = 0`); a vector transform uses the linear part only.
-//! - Determinants are the full 3×3 and 4×4 determinants, and inversion is the cofactor
-//!   inverse; a matrix is singular when `|det| <= 1e-12` or the determinant is not finite.
+//! - Determinants are the full 3×3 and 4×4 determinants.
+//! - Inversion never fails and follows `cw-math`: the 3×3 cofactor inverse, and for 4×4 the
+//!   affine closed form (bottom row within 1e-10 of `(0, 0, 0, 1)`) or Gauss-Jordan elimination
+//!   with partial pivoting. A singular matrix gives infinite or NaN cells.
 //!
-//! The transforms, products and vector kernels mirror `cw-math` cell for cell, so the CPU
-//! reference and `cw-math` agree bit-for-bit on the same inputs. The determinant and inverse
-//! kernels are this crate's own batch linear algebra: `cw-math`'s matrix types report the
-//! upper-left block determinant and always invert, so a batch that needs a singularity guard
-//! uses these kernels. Loops are written for autovectorization; batches at or above
-//! [`SERIAL_MAX`] elements split across rayon workers.
+//! The transforms, products, vector kernels and inverses mirror `cw-math` cell for cell, so the
+//! CPU reference and `cw-math` agree bit-for-bit on the same inputs. The determinant kernels
+//! are this crate's own: `cw-math`'s matrix types report the upper-left block determinant.
+//! Loops are written for autovectorization; batches at or above [`SERIAL_MAX`] elements split
+//! across rayon workers.
 
 use rayon::prelude::*;
 
 use crate::error::ComputeError;
 
-/// Determinant magnitude at or below which a matrix counts as singular in [`inverse3`] and
-/// [`inverse4`].
-pub const SINGULAR_DETERMINANT_TOLERANCE: f64 = 1e-12;
+/// Magnitude within which each bottom-row cell of a 4×4 matrix must match `(0, 0, 0, 1)` for
+/// [`inverse4`] to take the affine closed form, mirroring `cw_math::matrix4`.
+pub const AFFINE_BOTTOM_ROW_TOLERANCE: f64 = 1e-10;
+
+/// Pivot-column magnitude at or below which [`inverse4`]'s Gauss-Jordan elimination leaves a
+/// row alone, mirroring `cw_math::matrix4`.
+pub const ELIMINATION_SKIP_TOLERANCE: f64 = 1e-10;
 
 /// Vector length at or below which [`normalize`] leaves a vector unchanged, mirroring
 /// `cw_math::Tolerance::GLOBAL.equal_vector`.
@@ -32,12 +37,6 @@ pub const ZERO_LENGTH_TOLERANCE: f64 = 1e-12;
 
 /// Batch sizes below this run serially (rayon dispatch overhead dominates below it).
 const SERIAL_MAX: usize = 4096;
-
-/// True when a determinant makes a matrix non-invertible: `|det| <= 1e-12`, NaN or infinite.
-#[inline]
-fn is_singular(det: f64) -> bool {
-    !det.is_finite() || det.abs() <= SINGULAR_DETERMINANT_TOLERANCE
-}
 
 /// Interior-mutability wrapper letting the rayon branch call the `FnMut` work closure through
 /// a shared reference: `rayon::for_each` requires an `Fn` closure, and a plain `&mut` capture
@@ -443,99 +442,167 @@ pub fn determinant4(mats: &[f64], dst: &mut [f64]) {
     });
 }
 
-/// Cofactor inverse of `n` 3×3 matrices (row-major) into `dst`.
+/// Inverse of `n` 3×3 matrices (row-major) into `dst`, cell for cell as `cw-math`'s
+/// `Matrix3::inverse`: the cofactor inverse with `r = 1 / ((a·m00 − b·m01) + c·m02)`.
 ///
-/// Returns the indices of the singular matrices (`|det| <= 1e-12` or non-finite); the `dst`
-/// cells of singular matrices are left untouched.
+/// It never fails: a singular matrix writes infinite or NaN cells.
 ///
 /// # Panics
 /// When `mats` is not a multiple of 9 long or `dst` differs in length.
-pub fn inverse3(mats: &[f64], dst: &mut [f64]) -> Vec<usize> {
+pub fn inverse3(mats: &[f64], dst: &mut [f64]) {
     assert_eq!(mats.len() % 9, 0, "inverse3: mats not a multiple of 9");
     assert_eq!(dst.len(), mats.len(), "inverse3: dst length differs");
     let n = mats.len() / 9;
-    let mut flags = vec![false; n];
     parallel_for(n, |i| {
-        let a = &mats[9 * i..9 * i + 9];
-        let c = &mut dst[9 * i..9 * i + 9];
-        let c00 = a[4] * a[8] - a[5] * a[7];
-        let c01 = a[5] * a[6] - a[3] * a[8];
-        let c02 = a[3] * a[7] - a[4] * a[6];
-        let det = a[0] * c00 + a[1] * c01 + a[2] * c02;
-        if is_singular(det) {
-            flags[i] = true;
-            return;
-        }
-        let k = 1.0 / det;
-        c[0] = c00 * k;
-        c[1] = (a[2] * a[7] - a[1] * a[8]) * k;
-        c[2] = (a[1] * a[5] - a[2] * a[4]) * k;
-        c[3] = c01 * k;
-        c[4] = (a[0] * a[8] - a[2] * a[6]) * k;
-        c[5] = (a[2] * a[3] - a[0] * a[5]) * k;
-        c[6] = c02 * k;
-        c[7] = (a[1] * a[6] - a[0] * a[7]) * k;
-        c[8] = (a[0] * a[4] - a[1] * a[3]) * k;
+        let [m00, m01, m02, m10, m11, m12, m20, m21, m22]: [f64; 9] =
+            mats[9 * i..9 * i + 9].try_into().expect("nine cells");
+        let a = m11 * m22 - m12 * m21;
+        let b = m10 * m22 - m20 * m12;
+        let c = m10 * m21 - m20 * m11;
+        let r = 1.0 / ((a * m00 - b * m01) + c * m02);
+        dst[9 * i..9 * i + 9].copy_from_slice(&[
+            r * a,
+            (-(m01 * m22 - m02 * m21)) * r,
+            (m01 * m12 - m02 * m11) * r,
+            (-b) * r,
+            (m00 * m22 - m02 * m20) * r,
+            (-(m00 * m12 - m02 * m10)) * r,
+            r * c,
+            (-(m00 * m21 - m01 * m20)) * r,
+            (m00 * m11 - m01 * m10) * r,
+        ]);
     });
-    (0..n).filter(|&i| flags[i]).collect()
 }
 
-/// Cofactor inverse of `n` 4×4 matrices (row-major) into `dst`, using the same sub-determinant
-/// expansion as [`determinant4`].
+/// Inverse of `n` 4×4 matrices (row-major) into `dst`, cell for cell as `cw-math`'s
+/// `Matrix4::inverse`:
 ///
-/// Returns the indices of the singular matrices (`|det| <= 1e-12` or non-finite); the `dst`
-/// cells of singular matrices are left untouched.
+/// - a matrix whose bottom row is within [`AFFINE_BOTTOM_ROW_TOLERANCE`] of `(0, 0, 0, 1)`
+///   takes the affine closed form (3×3 cofactors, `r = 1 / det`, exact `(0, 0, 0, 1)` bottom
+///   row);
+/// - any other matrix takes Gauss-Jordan elimination with partial pivoting (a strictly larger
+///   magnitude or a NaN takes the pivot; rows whose pivot-column entry is at most
+///   [`ELIMINATION_SKIP_TOLERANCE`] in magnitude are not eliminated).
+///
+/// It never fails: a singular matrix writes infinite or NaN cells.
 ///
 /// # Panics
 /// When `mats` is not a multiple of 16 long or `dst` differs in length.
-pub fn inverse4(mats: &[f64], dst: &mut [f64]) -> Vec<usize> {
+pub fn inverse4(mats: &[f64], dst: &mut [f64]) {
     assert_eq!(mats.len() % 16, 0, "inverse4: mats not a multiple of 16");
     assert_eq!(dst.len(), mats.len(), "inverse4: dst length differs");
     let n = mats.len() / 16;
-    let mut flags = vec![false; n];
     parallel_for(n, |i| {
-        let a = &mats[16 * i..16 * i + 16];
-        let c = &mut dst[16 * i..16 * i + 16];
-        let s = [
-            a[0] * a[5] - a[4] * a[1],
-            a[0] * a[6] - a[4] * a[2],
-            a[0] * a[7] - a[4] * a[3],
-            a[1] * a[6] - a[5] * a[2],
-            a[1] * a[7] - a[5] * a[3],
-            a[2] * a[7] - a[6] * a[3],
-        ];
-        let t = [
-            a[8] * a[13] - a[12] * a[9],
-            a[8] * a[14] - a[12] * a[10],
-            a[8] * a[15] - a[12] * a[11],
-            a[9] * a[14] - a[13] * a[10],
-            a[9] * a[15] - a[13] * a[11],
-            a[10] * a[15] - a[14] * a[11],
-        ];
-        let det = s[0] * t[5] - s[1] * t[4] + s[2] * t[3] + s[3] * t[2] - s[4] * t[1] + s[5] * t[0];
-        if is_singular(det) {
-            flags[i] = true;
-            return;
-        }
-        let k = 1.0 / det;
-        c[0] = (a[5] * t[5] - a[6] * t[4] + a[7] * t[3]) * k;
-        c[1] = (-a[1] * t[5] + a[2] * t[4] - a[3] * t[3]) * k;
-        c[2] = (a[13] * s[5] - a[14] * s[4] + a[15] * s[3]) * k;
-        c[3] = (-a[9] * s[5] + a[10] * s[4] - a[11] * s[3]) * k;
-        c[4] = (-a[4] * t[5] + a[6] * t[2] - a[7] * t[1]) * k;
-        c[5] = (a[0] * t[5] - a[2] * t[2] + a[3] * t[1]) * k;
-        c[6] = (-a[12] * s[5] + a[14] * s[2] - a[15] * s[1]) * k;
-        c[7] = (a[8] * s[5] - a[10] * s[2] + a[11] * s[1]) * k;
-        c[8] = (a[4] * t[4] - a[5] * t[2] + a[7] * t[0]) * k;
-        c[9] = (-a[0] * t[4] + a[1] * t[2] - a[3] * t[0]) * k;
-        c[10] = (a[12] * s[4] - a[13] * s[2] + a[15] * s[0]) * k;
-        c[11] = (-a[8] * s[4] + a[9] * s[2] - a[11] * s[0]) * k;
-        c[12] = (-a[4] * t[3] + a[5] * t[1] - a[6] * t[0]) * k;
-        c[13] = (a[0] * t[3] - a[1] * t[1] + a[2] * t[0]) * k;
-        c[14] = (-a[12] * s[3] + a[13] * s[1] - a[14] * s[0]) * k;
-        c[15] = (a[8] * s[3] - a[9] * s[1] + a[10] * s[0]) * k;
+        let m: [f64; 16] = mats[16 * i..16 * i + 16].try_into().expect("sixteen cells");
+        let out = if affine_bottom_row(&m) {
+            affine_inverse4(&m)
+        } else {
+            gauss_jordan_inverse4(&m)
+        };
+        dst[16 * i..16 * i + 16].copy_from_slice(&out);
     });
-    (0..n).filter(|&i| flags[i]).collect()
+}
+
+/// True when the bottom row is within [`AFFINE_BOTTOM_ROW_TOLERANCE`] of `(0, 0, 0, 1)`
+/// (a NaN cell fails the test).
+fn affine_bottom_row(m: &[f64; 16]) -> bool {
+    m[12].abs() <= AFFINE_BOTTOM_ROW_TOLERANCE
+        && m[13].abs() <= AFFINE_BOTTOM_ROW_TOLERANCE
+        && m[14].abs() <= AFFINE_BOTTOM_ROW_TOLERANCE
+        && (1.0 - m[15]).abs() <= AFFINE_BOTTOM_ROW_TOLERANCE
+}
+
+/// The affine closed-form inverse (bottom row treated as exactly `(0, 0, 0, 1)`).
+fn affine_inverse4(m: &[f64; 16]) -> [f64; 16] {
+    let [
+        m00,
+        m01,
+        m02,
+        m03,
+        m10,
+        m11,
+        m12,
+        m13,
+        m20,
+        m21,
+        m22,
+        m23,
+        ..,
+    ] = *m;
+    let a = m11 * m22 - m21 * m12;
+    let b = m01 * m22 - m21 * m02;
+    let c = m01 * m12 - m11 * m02;
+    let d = m10 * m22 - m20 * m12;
+    let e = m00 * m22 - m20 * m02;
+    let f = m00 * m12 - m10 * m02;
+    let g = m10 * m21 - m11 * m20;
+    let h = m00 * m21 - m20 * m01;
+    let k = m00 * m11 - m10 * m01;
+    let r = 1.0 / ((a * m00 - b * m10) + c * m20);
+    [
+        r * a,
+        (-b) * r,
+        r * c,
+        ((b * m13 - a * m03) - c * m23) * r,
+        (-d) * r,
+        r * e,
+        (-f) * r,
+        ((d * m03 - e * m13) + f * m23) * r,
+        r * g,
+        (-h) * r,
+        r * k,
+        ((h * m13 - g * m03) - k * m23) * r,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    ]
+}
+
+/// Gauss-Jordan elimination with partial pivoting, starting from the identity.
+// The pivot test is negated so that a NaN magnitude takes the pivot.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+fn gauss_jordan_inverse4(m: &[f64; 16]) -> [f64; 16] {
+    let mut a = *m;
+    let mut r = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    for k in 0..4 {
+        let mut p = k;
+        for i in k + 1..4 {
+            if !(a[4 * i + k].abs() <= a[4 * p + k].abs()) {
+                p = i;
+            }
+        }
+        if p != k {
+            for j in 0..4 {
+                a.swap(4 * k + j, 4 * p + j);
+                r.swap(4 * k + j, 4 * p + j);
+            }
+        }
+        let d = 1.0 / a[4 * k + k];
+        for j in k + 1..4 {
+            a[4 * k + j] *= d;
+        }
+        for j in 0..4 {
+            r[4 * k + j] *= d;
+        }
+        for i in 0..4 {
+            if i == k {
+                continue;
+            }
+            let f = a[4 * i + k];
+            if f.abs() > ELIMINATION_SKIP_TOLERANCE {
+                for j in k + 1..4 {
+                    a[4 * i + j] -= a[4 * k + j] * f;
+                }
+                for j in 0..4 {
+                    r[4 * i + j] -= f * r[4 * k + j];
+                }
+            }
+        }
+    }
+    r
 }
 
 /// The result of [`min_distance`]: the smallest distance and the index of the pair achieving
