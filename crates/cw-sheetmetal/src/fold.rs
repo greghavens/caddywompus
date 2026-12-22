@@ -10,54 +10,39 @@
 //! [`FoldBendLineDefinitions`] / [`FoldBendLineDefinition`] (the bend-line
 //! collection and its entries).
 //!
-//! Verified literals (FusionXLayer10, `strings.txt`):
+//! Failure messages (code 3 unless noted):
 //!
-//! - [`FoldFeatures::create_fold_feature_input`]: "Invalid stationaryFace argument"
-//!   (`18071d...`, line `0x50`) — code 3;
-//! - the input's `stationaryFace` setter (`18071c9e0`): "Invalid stationaryFace
-//!   argument" (`0x62`), "Invalid component context for this fold input." (line
-//!   99 — internal code), "Invalid stationaryFace object." (`0x66`), "The
-//!   stationary face is not associated with a valid body." (`0x6f`), "The
-//!   stationary face must be on a sheet metal body." (`0x71`), "The stationary
-//!   face for a fold must be planar." (`0x75`) — the geometric half (body type,
-//!   planarity) is unmodeled (UNCERTAIN SM-43);
-//! - [`FoldBendLineDefinitions::add`] (`1807158a0`): "Invalid bendLine argument"
-//!   (line `0x42`) checked first, then "Invalid bendAngle argument" (`0x43`) —
-//!   code 3; **no angle range check in the API** (U-43);
-//! - [`FoldFeatures::add`] (`18071d940`): "Invalid argument input" (`0x68`) and
-//!   "Input must be created using createInput()" (`0x6b`) — the typed model
-//!   cannot hold a null or wrong-type input;
-//! - the fold request builder (`18071af80`), in order: "Sheet metal operations
-//!   unsupported in direct modeling mode" (`0x1ec`, unmodeled standalone),
-//!   "Stationary face must be set" (`0x1ee`), "At least one bend line must be
-//!   defined" (`0x1f0`), then per line "Invalid bend line definition" (`0x20a`),
-//!   "Invalid bend line definition type" (`0x20c`), "Invalid bend line" (`0x211`)
-//!   and "Invalid bend angle" (`0x21b`) — the per-line checks are unrepresentable
-//!   in the typed model (a line is always well-formed once added);
-//! - [`FoldBendLineDefinition::set_bend_angle_value`] (`180712b60`): "Invalid
-//!   bend angle argument" (line `0x10b`) — note the spaced wording, different
-//!   from the collection add's "Invalid bendAngle argument"; the feature path
-//!   also carries "The feature cannot be edited" (`0x10f`, the roll-back guard)
-//!   and the InternalValidationError strings `editInputWithThisDef(input, def)`
-//!   / `def->bendAngleValue_raw(value)` (code 2, the edit pattern of §1.10);
-//! - [`FoldBendLineDefinition::delete_me`] (`1807134a0`): input path —
-//!   "deleteMe is only supported for temporary (input) bend line definitions"
-//!   (line `0x16d`) when the definition is not attached; feature path — "The
-//!   feature cannot be edited" (`0x152`, roll-back) and "Bend line not found in
-//!   feature" (`0x155`), then the edit goes through the builder, so deleting the
-//!   **last** line of an existing fold fails with the builder's "At least one
-//!   bend line must be defined" and leaves the fold unchanged (§1.10).
+//! - [`FoldFeatures::create_fold_feature_input`]: a null stationary face;
+//! - the input's `stationaryFace` setter: a null face, an invalid component
+//!   context (internal), an invalid face object, a face with no valid body, a
+//!   face not on a sheet-metal body, a non-planar face — the geometric half (body
+//!   type, planarity) is unmodeled (UNCERTAIN SM-43);
+//! - [`FoldBendLineDefinitions::add`]: a null line checked first, then a null
+//!   angle; **no angle range check in the API** (U-43);
+//! - [`FoldFeatures::add`]: a null input and an input not made by `createInput`
+//!   — the typed model cannot hold a null or wrong-type input;
+//! - the fold request, in order: the direct-modeling refusal (unmodeled
+//!   standalone), no stationary face, no bend lines, then per line an invalid
+//!   definition, definition type, line or angle — the per-line checks are
+//!   unrepresentable in the typed model (a line is always well-formed once added);
+//! - [`FoldBendLineDefinition::set_bend_angle_value`]: a null angle (its message
+//!   differs from the collection add's); the feature path also has the roll-back
+//!   guard and internal-validation failures (code 2, the edit pattern of §1.10);
+//! - [`FoldBendLineDefinition::delete_me`]: input path — the definition is no
+//!   longer attached to an input; feature path — the roll-back guard and a line
+//!   not found in the feature, then the edit goes through the fold request, so
+//!   deleting the **last** line of an existing fold fails with the request's
+//!   no-bend-lines message and leaves the fold unchanged (§1.10).
 //!
-//! §12.6 compute-time input validation (`Na::SheetMetalFoldComputeUtil::validateInputs`,
-//! `181106960`) runs before the fold geometry is built; on the first failure it
-//! adds one ID to the compute status and stops. The modelable steps are the free
-//! functions [`fold_validate_inputs`], [`fold_angle_check`] and
-//! [`fold_compute_version`]; steps 1–3 (the stationary-face reference path leaf
-//! type, the sheet-metal body type, the unfold engine's stationary-face test)
-//! and the geometry itself need real bodies and are unmodeled (UNCERTAIN SM-43).
-//! The current angle rule's floor is the kernel's per-thread absolute positional
-//! tolerance `resabs` (`Ns::ASMInterface::getResabs`), default **1e-6**
-//! (geometry-kernel §tolerances); the model takes it as a parameter.
+//! §12.6 compute-time input validation runs before the fold geometry is built;
+//! on the first failure it adds one ID to the compute status and stops. The
+//! modelable steps are the free functions [`fold_validate_inputs`],
+//! [`fold_angle_check`] and [`fold_compute_version`]; steps 1–3 (the
+//! stationary-face reference, the sheet-metal body type, the unfold stationary-face
+//! test) and the geometry itself need real bodies and are unmodeled (UNCERTAIN
+//! SM-43). The current angle rule's floor is the kernel's per-thread absolute
+//! positional tolerance `resabs`, default **1e-6** (geometry-kernel
+//! §tolerances); the model takes it as a parameter.
 //!
 //! Naming by the flange/hem convention (first plain `Fold`, nth `Fold{n}`) —
 //! unmeasured for folds (UNCERTAIN SM-42). The standard feature members
@@ -72,37 +57,35 @@ use crate::enums::{BendReliefShapes, FoldBendLinePositionTypes, TwoBendReliefSha
 use crate::error::{SheetMetalError, failure};
 use crate::overrides::{BendRadiusOverride, BendReliefOverride, TwoBendCornerOverride};
 
-/// `18071d...` line `0x50` / `18071c9e0` line `0x62`: the null-stationary-face
-/// literal (createInput and the input's setter).
+/// The null-stationary-face message (createInput and the input's setter).
 const INVALID_STATIONARY_FACE_ARG_MSG: &str = "Invalid stationaryFace argument";
-/// `18071af80` line `0x1ee`: the builder's missing-stationary-face literal.
+/// The fold request's missing-stationary-face message.
 #[allow(dead_code)]
 const STATIONARY_FACE_MUST_BE_SET_MSG: &str = "Stationary face must be set";
-/// `18071af80` line `0x1f0`: the builder's zero-bend-lines literal (also
-/// surfaces from the feature-side `deleteMe` of the last line, §1.10).
+/// The fold request's zero-bend-lines message (also surfaces from the
+/// feature-side `deleteMe` of the last line, §1.10).
 const AT_LEAST_ONE_BEND_LINE_MSG: &str = "At least one bend line must be defined";
-/// `1807158a0` line `0x42`: the collection add's null-line literal.
+/// The collection add's null-line message.
 const INVALID_BEND_LINE_ARG_MSG: &str = "Invalid bendLine argument";
-/// `1807158a0` line `0x43`: the collection add's null-angle literal.
+/// The collection add's null-angle message.
 const INVALID_BEND_ANGLE_ARG_MSG: &str = "Invalid bendAngle argument";
-/// `180712b60` line `0x10b`: the `bendAngleValue` setter's null literal —
-/// the spaced wording differs from the collection add's.
+/// The `bendAngleValue` setter's null message — worded differently from the
+/// collection add's.
 #[allow(dead_code)]
 const INVALID_BEND_ANGLE_VALUE_ARG_MSG: &str = "Invalid bend angle argument";
-/// `1807134a0` line `0x16d`: the input-path deleteMe's not-attached literal.
+/// The input-path deleteMe's not-attached message.
 const DELETE_NOT_ATTACHED_MSG: &str =
     "deleteMe is only supported for temporary (input) bend line definitions";
-/// `18071d940` line `0x68`: the collection add's null-input literal. The typed
-/// API passes the input by value, so the null path is unrepresentable.
+/// The collection add's null-input message. The typed API passes the input by
+/// value, so the null path is unrepresentable.
 #[allow(dead_code)]
 const INVALID_ARGUMENT_INPUT_MSG: &str = "Invalid argument input";
-/// `18071d940` line `0x6b`: the collection add's wrong-type literal. The typed
-/// model cannot hold a wrong-type input.
+/// The collection add's wrong-type message. The typed model cannot hold a
+/// wrong-type input.
 #[allow(dead_code)]
 const INPUT_NOT_FROM_CREATE_MSG: &str = "Input must be created using createInput()";
-/// `18071af80` lines `0x20a`/`0x20c`/`0x211`/`0x21b`: the builder's per-line
-/// literals — unrepresentable in the typed model (a line is well-formed once
-/// added). Kept as the record of the verified strings.
+/// The fold request's per-line messages — unrepresentable in the typed model (a
+/// line is well-formed once added).
 #[allow(dead_code)]
 const INVALID_BEND_LINE_DEFINITION_MSG: &str = "Invalid bend line definition";
 #[allow(dead_code)]
@@ -112,14 +95,14 @@ const INVALID_BEND_LINE_MSG: &str = "Invalid bend line";
 #[allow(dead_code)]
 const INVALID_BEND_ANGLE_MSG: &str = "Invalid bend angle";
 /// §12.6 step 6: the fold radius floor (cm) — `r <= 0.001 && r != 0.001` fails
-/// (so 0.001 itself passes; NaN passes both comparisons, `181106960`).
+/// (so 0.001 itself passes; NaN passes both comparisons).
 const FOLD_MIN_RADIUS_CM: f64 = 0.001;
 /// §12.6 step 7: the relief width/depth floor (cm) for Straight and Round.
 const FOLD_RELIEF_MIN_CM: f64 = 1e-5;
 /// §12.6 step 8: the corner-relief size floor (cm) for Round and Square.
 const FOLD_CORNER_RELIEF_MIN_CM: f64 = 1e-5;
 /// §12.6 step 4: the kernel's per-thread absolute positional tolerance
-/// (`Ns::ASMInterface::getResabs`), default 1e-6 (geometry-kernel §tolerances).
+/// (`resabs`), default 1e-6 (geometry-kernel §tolerances).
 /// The current angle rule passes only `resabs <= |a|`.
 pub const DEFAULT_RESABS: f64 = 1e-6;
 
@@ -175,9 +158,9 @@ impl FoldSketchLineId {
 ///
 /// `temporary` is true while the definition belongs to an input (§1.6); the
 /// created feature's definitions are not temporary. `serial` uniquely
-/// identifies the definition within its collection — the raw API hands out
-/// shared references to the collection's entries (`1807134a0` reads the owner
-/// at offsets `0x50`/`0x58`), so a handle always addresses its own entry;
+/// identifies the definition within its collection — the reference API hands
+/// out shared references to the collection's entries, so a handle always
+/// addresses its own entry;
 /// `delete_me` resolves the entry by serial, which stays correct after
 /// earlier entries were removed.
 #[derive(Clone, Debug)]
@@ -210,7 +193,7 @@ impl FoldBendLineDefinition {
         }
     }
 
-    /// `bendLine` (§12.4): read-only. The raw getter throws when no curve path
+    /// `bendLine` (§12.4): read-only. The getter fails when no curve path
     /// can be resolved (§1.10) — geometric and unmodeled (UNCERTAIN SM-43).
     #[must_use]
     pub const fn bend_line(&self) -> FoldSketchLineId {
@@ -229,18 +212,18 @@ impl FoldBendLineDefinition {
         &self.angle
     }
 
-    /// `bendAngleValue` (§12.4): get — **null on a feature** (the raw getter
+    /// `bendAngleValue` (§12.4): get — **null on a feature** (the getter
     /// returns null there); the stored input on an input definition.
     #[must_use]
     pub fn bend_angle_value(&self) -> Option<&ValueInput> {
         self.temporary.then_some(()).and(Some(&self.angle))
     }
 
-    /// `bendAngleValue` (§12.4): set — works in both contexts. The raw setter
-    /// (`180712b60`) null-checks the value ("Invalid bend angle argument",
-    /// line `0x10b`); the typed `ValueInput` cannot be null, so that check is
-    /// unrepresentable. On a feature it needs the roll-back ("The feature
-    /// cannot be edited", `0x10f`) and edits through a rebuilt input; the
+    /// `bendAngleValue` (§12.4): set — works in both contexts. The setter
+    /// null-checks the value ("Invalid bend angle argument"); the typed
+    /// `ValueInput` cannot be null, so that check is unrepresentable. On a
+    /// feature it needs the roll-back ("The feature cannot be edited") and
+    /// edits through a rebuilt input; the
     /// standalone model applies it immediately.
     ///
     /// # Errors
@@ -258,8 +241,8 @@ impl FoldBendLineDefinition {
         self.position
     }
 
-    /// `linePosition` (§12.4): set — needs the roll-back on a feature
-    /// (`180712b60`-era edit pattern); applied immediately here.
+    /// `linePosition` (§12.4): set — needs the roll-back on a feature (the
+    /// same edit pattern as `bendAngleValue`); applied immediately here.
     pub const fn set_line_position(&mut self, position: FoldBendLinePositionTypes) -> bool {
         self.position = position;
         true
@@ -286,21 +269,20 @@ impl FoldBendLineDefinition {
 
     /// `deleteMe` (§12.4): removes the line from its collection.
     ///
-    /// The raw member (`1807134a0`) has two paths:
+    /// The member has two paths:
     ///
     /// - **Input path** (temporary): the definition detaches and is removed from
     ///   the input's collection; when it is not attached to any input the call
-    ///   throws "deleteMe is only supported for temporary (input) bend line
-    ///   definitions" (line `0x16d`, code 3).
-    /// - **Feature path**: `canBeEdited` (the roll-back guard, "The feature
-    ///   cannot be edited", `0x152` — unmodeled standalone), then the line is
-    ///   found in the feature ("Bend line not found in feature", `0x155`, when
-    ///   absent — the caller passes the feature's own collection here, so it is
-    ///   always found), then a rebuilt temporary line is deleted through the
-    ///   fold request builder — which refuses zero bend lines, so deleting the
-    ///   **last** line of an existing fold fails with code 3
-    ///   ("At least one bend line must be defined", `18071af80` line `0x1f0`)
-    ///   and leaves the fold unchanged (§1.10).
+    ///   fails with "deleteMe is only supported for temporary (input) bend line
+    ///   definitions" (code 3).
+    /// - **Feature path**: the roll-back guard ("The feature cannot be edited"
+    ///   — unmodeled standalone), then the line is found in the feature ("Bend
+    ///   line not found in feature" when absent — the caller passes the
+    ///   feature's own collection here, so it is always found), then a rebuilt
+    ///   temporary line is deleted through the fold request — which refuses
+    ///   zero bend lines, so deleting the **last** line of an existing fold
+    ///   fails with code 3 ("At least one bend line must be defined") and
+    ///   leaves the fold unchanged (§1.10).
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the not-attached literal (the handle
@@ -366,9 +348,9 @@ impl FoldBendLineDefinitions {
     /// `add(bendLine, bendAngle, linePosition, allowBendRelief)` (§12.3):
     /// appends the line and returns the attached definition.
     ///
-    /// The raw member (`1807158a0`) checks the line first ("Invalid bendLine
-    /// argument", line `0x42`) and then the angle ("Invalid bendAngle
-    /// argument", `0x43`) — code 3; **there is no angle range check in the API**
+    /// The member checks the line first ("Invalid bendLine argument") and then
+    /// the angle ("Invalid bendAngle argument") — code 3; **there is no angle
+    /// range check in the API**
     /// (U-43; the range is checked only at compute, §12.6 step 4). The
     /// `bendLine` must sit on a sheet-metal face the fold can use, otherwise the
     /// compute reports `BEND_LINE_OUTSIDE_FACE_ERROR` — geometric and unmodeled
@@ -417,8 +399,8 @@ impl FoldBendLineDefinitions {
 
 /// §12.2: the fold input.
 ///
-/// `isUseCornerRelief` defaults to **true** (constructor `180719da0`, U-42
-/// resolved): when true, corner relief is applied where two or more bend lines
+/// `isUseCornerRelief` defaults to **true** (U-42 resolved): when true, corner
+/// relief is applied where two or more bend lines
 /// meet, from the override or else the rule. There is **no** three-bend override
 /// on a fold (§12.2).
 #[derive(Clone, Debug)]
@@ -452,15 +434,10 @@ impl FoldFeatureInput {
     }
 
     /// `stationaryFace` (§12.2): set — after changing it, the bend lines must
-    /// still be valid (geometric; unmodeled, UNCERTAIN SM-43). The raw setter
-    /// (`18071c9e0`) checks the face first ("Invalid stationaryFace argument",
-    /// line `0x62`), then the component context ("Invalid component context for
-    /// this fold input.", line 99), then the object identity ("Invalid
-    /// stationaryFace object.", `0x66`), then the body association ("The
-    /// stationary face is not associated with a valid body.", `0x6f`), the sheet
-    /// metal body type ("The stationary face must be on a sheet metal body.",
-    /// `0x71`) and planarity ("The stationary face for a fold must be planar.",
-    /// `0x75`) — all code 3; the geometric half is unmodeled, so an arbitrary
+    /// still be valid (geometric; unmodeled, UNCERTAIN SM-43). The setter
+    /// checks the face first (null), then the component context, then the
+    /// object identity, then the body association, the sheet-metal body type
+    /// and planarity — all code 3; the geometric half is unmodeled, so an arbitrary
     /// face id passes.
     ///
     /// # Errors
@@ -681,8 +658,8 @@ impl FoldFeatures {
     /// `createInput(stationaryFace)` (§12.1): the factory — the face that does
     /// not move during the fold. Each bend line has to be on that face, or on
     /// another sheet-metal face joined to it (geometric; unmodeled, UNCERTAIN
-    /// SM-43). The raw factory rejects a null stationary face ("Invalid
-    /// stationaryFace argument", line `0x50`, code 3).
+    /// SM-43). The factory rejects a null stationary face ("Invalid
+    /// stationaryFace argument", code 3).
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the null-face literal.
@@ -698,14 +675,12 @@ impl FoldFeatures {
 
     /// `add(input)` (§12.1): creates the fold feature.
     ///
-    /// The request builder (`18071af80`) throws in this order: a direct-modeling
-    /// environment ("Sheet metal operations unsupported in direct modeling
-    /// mode", `0x1ec` — unmodeled standalone), a missing stationary face ("Sta-
-    /// tionary face must be set", `0x1ee` — unreachable here, the factory
-    /// requires one), **zero bend lines** ("At least one bend line must be
-    /// defined", `0x1f0`), then per line a missing definition, a definition of
-    /// the wrong type, a null sketch line and a null angle (`0x20a`/`0x20c`/
-    /// `0x211`/`0x21b` — unrepresentable in the typed model). So `add` with an
+    /// The fold request fails in this order: a direct-modeling environment
+    /// (unmodeled standalone), a missing stationary face (unreachable here, the
+    /// factory requires one), **zero bend lines** ("At least one bend line must
+    /// be defined"), then per line a missing definition, a definition of the
+    /// wrong type, a null sketch line and a null angle (unrepresentable in the
+    /// typed model). So `add` with an
     /// empty `bendLines` fails with code 3 (§1.10).
     ///
     /// The feature then copies the input: the stationary face, the bend lines
@@ -848,8 +823,7 @@ impl Default for FoldComputeValues {
     }
 }
 
-/// §12.6 step 4: the fold compute version derived from the feature's birthday
-/// (`Na::DesignCapture::DcSheetMetalFoldFeature::computeVersion`, `180ae5d30`):
+/// §12.6 step 4: the fold compute version derived from the feature's birthday:
 /// below 91 gives 1, below 94 gives 2, up to and including 99 gives 3, and 100
 /// or later gives 4. Only folds whose birthday is below 100 use the legacy
 /// angle rule.
@@ -870,9 +844,9 @@ pub const fn fold_compute_version(birthday: u32) -> u32 {
 /// identifier, or `None` when the angle passes.
 ///
 /// **Current rule** (`legacy` false — the feature object absent or version
-/// greater than 3, `181106960`): first fails when `a <= −π` or `a >= π`; then
+/// greater than 3): first fails when `a <= −π` or `a >= π`; then
 /// passes only when `resabs < |a|` or `resabs == |a|` — i.e. `|a| >= resabs`
-/// (`Ns::ASMInterface::getResabs`, default 1e-6). So 0 and ±180° fail, and NaN
+/// (the kernel tolerance, default 1e-6). So 0 and ±180° fail, and NaN
 /// fails (it passes the first comparison but not the second).
 ///
 /// **Legacy rule** (`legacy` true — version 3 or less): fails when `a <= 0` or
@@ -897,16 +871,16 @@ pub fn fold_angle_check(angle: f64, legacy: bool, resabs: f64) -> Option<&'stati
     }
 }
 
-/// §12.6 `Na::SheetMetalFoldComputeUtil::validateInputs` (`181106960`): the
-/// modelable steps, in order. Returns the first failing failure identifier, or
+/// §12.6 the fold compute's input validation: the modelable steps, in order.
+/// Returns the first failing failure identifier, or
 /// `None` when all pass.
 ///
 /// The steps this function does **not** model:
 ///
 /// - Step 0 (no feature data at all → `FOLD_GENERIC_FEATURE_FAILURE`) — the
 ///   standalone caller always supplies the values;
-/// - Steps 1–3 (the stationary-face reference path leaf client type, the
-///   sheet-metal body type, the unfold engine's stationary-face test) and the
+/// - Steps 1–3 (the stationary-face reference, the
+///   sheet-metal body type, the unfold stationary-face test) and the
 ///   geometry — they need real bodies (UNCERTAIN SM-43);
 /// - The compute failures that need the geometry
 ///   (`FOLD_LOST_STATIONARY_FACE`, `FOLD_INVALID_BEND_LINE`,
@@ -918,8 +892,8 @@ pub fn fold_angle_check(angle: f64, legacy: bool, resabs: f64) -> Option<&'stati
 /// The modeled steps: 4 (per-line angles, [`fold_angle_check`]), 5 (K factor in
 /// [0, 1] — both bounds pass; NaN passes both comparisons), 6 (radius ≥ 0.001 cm
 /// — NaN passes), 7 (for the first line that allows relief: Straight/Round need
-/// width ≥ 1e-5 and depth ≥ 1e-5, then Round needs depth ≥ width/2 —
-/// `SheetMetalUtil::validateRoundBendReliefInputs`, `181d6fc00`; Tear skips
+/// width ≥ 1e-5 and depth ≥ 1e-5, then Round needs depth ≥ width/2 (the
+/// shared round-relief check); Tear skips
 /// everything) and 8 (`isUseCornerRelief` with Round/Square two-bend shape needs
 /// size ≥ 1e-5).
 #[must_use]
@@ -1013,7 +987,7 @@ mod tests {
 
     #[test]
     fn create_input_null_stationary_face() {
-        // §12.1: the raw factory rejects a null stationary face (line 0x50).
+        // §12.1: the factory rejects a null stationary face.
         let features = FoldFeatures::new();
         let err = features.create_fold_feature_input(None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
@@ -1041,7 +1015,7 @@ mod tests {
 
     #[test]
     fn stationary_face_setter_null_literal() {
-        // §12.2: the setter's null-face literal (line 0x62).
+        // §12.2: the setter's null-face message.
         let features = FoldFeatures::new();
         let mut input = features.create_fold_feature_input(Some(face(1))).unwrap();
         let err = input.set_stationary_face(None).unwrap_err();
@@ -1052,7 +1026,7 @@ mod tests {
 
     #[test]
     fn bend_line_add_null_literals() {
-        // §12.3: the line first, then the angle (1807158a0 lines 0x42/0x43).
+        // §12.3: the line first, then the angle.
         let features = FoldFeatures::new();
         let mut input = features.create_fold_feature_input(Some(face(1))).unwrap();
         let err = input
@@ -1091,8 +1065,8 @@ mod tests {
 
     #[test]
     fn add_zero_bend_lines_fails() {
-        // §12.1/§1.10: add with an empty bendLines fails with code 3 (builder
-        // 0x1f0) and leaves the collection unchanged.
+        // §12.1/§1.10: add with an empty bendLines fails with code 3 and
+        // leaves the collection unchanged.
         let mut features = FoldFeatures::new();
         let input = features.create_fold_feature_input(Some(face(1))).unwrap();
         let err = features.add(input).unwrap_err();
@@ -1185,7 +1159,7 @@ mod tests {
     #[test]
     fn delete_me_input_side() {
         // §12.4: the input path removes the line; a second deleteMe throws the
-        // not-attached literal (line 0x16d).
+        // not-attached message.
         let features = FoldFeatures::new();
         let mut input = features.create_fold_feature_input(Some(face(1))).unwrap();
         let mut first = input
