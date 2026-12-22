@@ -30,13 +30,16 @@ use crate::enums::{PerspectiveLensLengthTypes, TangentEdgeDisplayTypes, ViewOrie
 use crate::geometry2d::{ViewGeometry, fit_chain};
 
 /// An orthonormal view frame: `x` to the right, `y` up, `z` toward the viewer.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ViewFrame {
     /// Screen right.
+    #[serde(with = "crate::serde_util::v3")]
     pub x: Vector3,
     /// Screen up.
+    #[serde(with = "crate::serde_util::v3")]
     pub y: Vector3,
     /// Toward the viewer (the line of sight is `-z`).
+    #[serde(with = "crate::serde_util::v3")]
     pub z: Vector3,
 }
 
@@ -238,7 +241,7 @@ impl Projector {
 }
 
 /// Hidden-line options of one view.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HlrOptions {
     /// Whether hidden pieces are kept (as hidden curves).
     pub hidden: bool,
@@ -256,13 +259,14 @@ impl Default for HlrOptions {
 }
 
 /// What a projected curve comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CurveOrigin {
     /// An edge of a body (body index into the input, edge id).
     Edge {
         /// Body index.
         body: usize,
         /// Edge id.
+        #[serde(with = "crate::serde_util::edge_id")]
         edge: EdgeId,
     },
     /// The silhouette of a face.
@@ -270,12 +274,13 @@ pub enum CurveOrigin {
         /// Body index.
         body: usize,
         /// Face id.
+        #[serde(with = "crate::serde_util::face_id")]
         face: FaceId,
     },
 }
 
 /// One projected curve piece.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectedCurve {
     /// The shape in view coordinates (model centimetres).
     pub geometry: ViewGeometry,
@@ -1146,7 +1151,7 @@ fn project_edge_piece(
 // Edge classification
 // ---------------------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum EdgeKind {
     Sharp,
     Tangent,
@@ -1566,6 +1571,44 @@ pub fn project_bodies(
             }
         }
     }
+    drop_covered_hidden(&mut out, 1e-6 * scene.diag);
+    out
+}
+
+/// Removes hidden curves lying entirely on visible curves (an edge behind a coincident
+/// visible edge is not drawn twice).
+fn drop_covered_hidden(curves: &mut Vec<ProjectedCurve>, tol: f64) {
+    let visible: Vec<&ViewGeometry> = curves
+        .iter()
+        .filter(|c| c.visible)
+        .map(|c| &c.geometry)
+        .collect();
+    let covered: Vec<bool> = curves
+        .iter()
+        .map(|c| {
+            !c.visible
+                && probe_points(&c.geometry)
+                    .iter()
+                    .all(|p| visible.iter().any(|v| v.distance_to(*p) <= tol))
+        })
+        .collect();
+    let mut i = 0;
+    curves.retain(|_| {
+        i += 1;
+        !covered[i - 1]
+    });
+}
+
+/// Points spread along a curve, including the interior of straight segments.
+fn probe_points(g: &ViewGeometry) -> Vec<Point2> {
+    let pts = g.samples(24);
+    let mut out = Vec::new();
+    for w in pts.windows(2) {
+        for k in 0..8 {
+            out.push(w[0] + (w[1] - w[0]) * (f64::from(k) / 8.0));
+        }
+    }
+    out.extend(pts.last().copied());
     out
 }
 
