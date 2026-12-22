@@ -301,6 +301,64 @@ impl Shape {
     }
 }
 
+/// A point of the carrier of `g` (the infinite line of a line, the full circle of an arc,
+/// the full ellipse of an elliptical arc, the curve itself otherwise) nearest `p`; `None`
+/// when the curve has no parametric form.
+pub(crate) fn nearest_on_carrier(g: &CurveGeometry, p: Point3) -> Option<Point3> {
+    let shape = match Shape::of(g)? {
+        Shape::Line(l) => {
+            let d = l.direction();
+            let len2 = d.dot(d);
+            if len2 == 0.0 {
+                return Some(l.start());
+            }
+            return Some(l.start() + d * ((p - l.start()).dot(d) / len2));
+        }
+        Shape::Arc(a) => {
+            Shape::Circle(Circle3D::create_by_center(a.center(), a.normal(), a.radius()).ok()?)
+        }
+        Shape::EllipticalArc(e) => Shape::Ellipse(
+            Ellipse3D::create(
+                e.center(),
+                e.normal(),
+                e.major_axis(),
+                e.major_radius(),
+                e.minor_radius(),
+            )
+            .ok()?,
+        ),
+        other => other,
+    };
+    let (mut t, best) = shape
+        .samples()
+        .into_iter()
+        .min_by(|a, b| a.1.distance_to(p).total_cmp(&b.1.distance_to(p)))?;
+    // Newton steps on (P(t) − p)·P'(t) = 0 with a central-difference second derivative.
+    for _ in 0..NEWTON_STEPS {
+        let (q, d1) = shape.eval(t);
+        let h = 1e-6 * (shape.domain().1 - shape.domain().0).max(1.0);
+        let d2 =
+            (shape.eval(shape.settle(t + h)).1 - shape.eval(shape.settle(t - h)).1) / (2.0 * h);
+        let f = (q - p).dot(d1);
+        let df = d1.dot(d1) + (q - p).dot(d2);
+        if df.abs() <= f64::MIN_POSITIVE {
+            break;
+        }
+        let next = shape.settle(t - f / df);
+        if (next - t).abs() <= 1e-15 {
+            t = next;
+            break;
+        }
+        t = next;
+    }
+    let q = shape.point(t);
+    Some(if q.distance_to(p) <= best.distance_to(p) {
+        q
+    } else {
+        best
+    })
+}
+
 /// The crossing parameters of two segments in the sketch X-Y plane, slightly widened so a
 /// crossing on a shared sample is not lost between neighbours.
 fn segment_crossing(a0: Point3, a1: Point3, b0: Point3, b1: Point3) -> Option<(f64, f64)> {
