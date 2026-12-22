@@ -88,6 +88,22 @@ impl Design {
 
     // =================================================================== components
 
+    /// The root component's persistent id.
+    pub(crate) fn root_id(&self) -> String {
+        self.state
+            .components
+            .get(&ROOT)
+            .map(|c| c.id.clone())
+            .unwrap_or_default()
+    }
+
+    /// Sets the root component's persistent id.
+    pub(crate) fn set_root_id(&mut self, id: String) {
+        if let Some(c) = self.state.components.get_mut(&ROOT) {
+            c.id = id;
+        }
+    }
+
     /// The root component's handle.
     #[must_use]
     pub fn root_component_key(&self) -> ComponentKey {
@@ -860,6 +876,7 @@ impl Design {
         });
         design.commit("paste", false, seed_ops)?;
         design.state.root_name = self.state.component_name(c);
+        design.set_root_id(self.state.components[&c].id.clone());
         Ok(design)
     }
 

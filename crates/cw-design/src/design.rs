@@ -129,7 +129,7 @@ impl Design {
 
     fn from_seed(seed: Seed) -> Self {
         let uid = next_design_uid();
-        Self {
+        let mut design = Self {
             state: State::new(uid, &seed),
             seed,
             journal: Vec::new(),
@@ -138,7 +138,9 @@ impl Design {
             catalog: Box::new(DefaultCatalog),
             events: EventBus::default(),
             lazy_colors: std::cell::RefCell::default(),
-        }
+        };
+        design.set_root_id(crate::document::random_guid());
+        design
     }
 
     /// Rebuilds a design from its seed and history (the loader's path).
@@ -235,6 +237,7 @@ impl Design {
     fn rebuild(&mut self) -> DesignResult<()> {
         let mut state = State::new(self.state.uid, &self.seed);
         state.root_name.clone_from(&self.state.root_name);
+        let root_id = self.root_id();
         let mut sink = Vec::new();
         for t in &self.journal {
             for op in &t.ops {
@@ -252,6 +255,7 @@ impl Design {
             sink.clear();
         }
         self.state = state;
+        self.set_root_id(root_id);
         Ok(())
     }
 

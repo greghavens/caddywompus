@@ -1108,7 +1108,11 @@ impl Design {
     fn export_design(&self, geometry: &ExportGeometry) -> DesignResult<Self> {
         match geometry {
             ExportGeometry::Component(c) if c.index != ROOT => self.extract_component(*c),
-            _ => Self::from_history(*self.seed(), self.history().to_vec()),
+            _ => {
+                let mut design = Self::from_history(*self.seed(), self.history().to_vec())?;
+                design.set_root_id(self.root_id());
+                Ok(design)
+            }
         }
     }
 

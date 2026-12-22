@@ -80,6 +80,9 @@ struct Meta {
     format: String,
     version: u32,
     seed: Seed,
+    /// The root component's persistent id.
+    #[serde(default)]
+    root_id: Option<String>,
 }
 
 /// One timeline node of a [`Snapshot`].
@@ -230,6 +233,7 @@ fn encode(design: &Design) -> DesignResult<Payload> {
         format: FORMAT_TAG.into(),
         version: FORMAT_VERSION,
         seed: *design.seed(),
+        root_id: Some(design.root_id()),
     };
     Ok(Payload {
         meta: to_json(&meta)?,
@@ -254,7 +258,10 @@ fn decode(meta: &[u8], journal: &[u8], state: &[u8]) -> DesignResult<Design> {
         serde_json::from_slice(journal).map_err(|e| json_error("design history", &e))?;
     let stored: Snapshot =
         serde_json::from_slice(state).map_err(|e| json_error("design snapshot", &e))?;
-    let design = Design::from_history(meta.seed, journal)?;
+    let mut design = Design::from_history(meta.seed, journal)?;
+    if let Some(id) = meta.root_id {
+        design.set_root_id(id);
+    }
     let rebuilt = Snapshot::of(&design);
     if rebuilt != stored {
         return Err(DesignError::internal(
@@ -552,6 +559,7 @@ pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
             format: FORMAT_TAG.into(),
             version: FORMAT_VERSION,
             seed: *design.seed(),
+            root_id: Some(design.root_id()),
         },
         journal: design.history().to_vec(),
         state: Snapshot::of(design),

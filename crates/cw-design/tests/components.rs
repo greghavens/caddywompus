@@ -1102,3 +1102,24 @@ fn the_component_tree_survives_save_and_reload() {
     assert_eq!(d.browser_group_name(groups[0]).unwrap(), "Kit");
     assert!(!d.browser_group_light_bulb(groups[0]).unwrap());
 }
+
+#[test]
+fn each_design_has_its_own_root_id_kept_by_its_file() {
+    let a = Design::new_parametric();
+    let b = Design::new_parametric();
+    let ida = a.component_id(a.root_component_key()).unwrap();
+    assert!(is_uuid(&ida));
+    assert_ne!(ida, b.component_id(b.root_component_key()).unwrap());
+    let dir = scratch_dir("root-id");
+    let mut doc = Document::new(a);
+    let root = doc.design().root_component_key();
+    doc.design_mut().add_new_component(root, IDENTITY).unwrap();
+    // Undo rebuilds the design and keeps the id.
+    doc.design_mut().undo().unwrap();
+    assert_eq!(doc.design().component_id(root).unwrap(), ida);
+    doc.save_as(&dir.join("r.c3d"), "v").unwrap();
+    drop(doc);
+    let back = Document::open(&dir.join("r.c3d")).unwrap();
+    let root = back.design().root_component_key();
+    assert_eq!(back.design().component_id(root).unwrap(), ida);
+}

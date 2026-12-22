@@ -4,8 +4,8 @@ mod common;
 
 use common::{feature, scratch_dir};
 use cw_design::export::{
-    ExportFormat, ExportGeometry, ExportRequest, ExportTranslator, ExportWritten,
-    MeshRefinement, MeshTolerance,
+    ExportFormat, ExportGeometry, ExportRequest, ExportTranslator, ExportWritten, MeshRefinement,
+    MeshTolerance,
 };
 use cw_design::types::{IDENTITY, translation};
 use cw_design::{Design, DesignResult, Document, Entity, OccurrencePath};
@@ -32,7 +32,12 @@ impl ExportTranslator for Recorder {
         self.bodies = request
             .bodies
             .iter()
-            .map(|b| (b.is_visible(), Some([b.transform[3], b.transform[7], b.transform[11]])))
+            .map(|b| {
+                (
+                    b.is_visible(),
+                    Some([b.transform[3], b.transform[7], b.transform[11]]),
+                )
+            })
             .collect();
         Ok(Some(ExportWritten {
             files: vec![request.path.clone()],
@@ -46,7 +51,9 @@ fn assembly() -> (Design, OccurrencePath, OccurrencePath) {
     let mut d = Design::new_parametric();
     feature(&mut d, FeatureClass::Box, &[]);
     let root = d.root_component_key();
-    let a = d.add_new_component(root, translation(5.0, 0.0, 0.0)).unwrap();
+    let a = d
+        .add_new_component(root, translation(5.0, 0.0, 0.0))
+        .unwrap();
     d.activate_occurrence(a).unwrap();
     feature(&mut d, FeatureClass::Box, &[]);
     d.activate_root_component().unwrap();
@@ -135,7 +142,9 @@ fn design_files_of_a_component_hold_that_component_alone() {
     );
     // The whole design as an archive.
     let archive = dir.join("all.f3d").to_string_lossy().into_owned();
-    let mut f = d.create_fusion_archive_export_options(&archive, None).unwrap();
+    let mut f = d
+        .create_fusion_archive_export_options(&archive, None)
+        .unwrap();
     assert!(d.execute_export(&mut f).unwrap());
     let back = Document::import_f3d(&dir.join("all.f3d")).unwrap();
     assert_eq!(back.design().all_components().len(), 2);
@@ -158,9 +167,13 @@ fn mesh_options_compute_tolerances_from_the_geometry() {
     assert!(m.surface_deviation > 0.0);
     assert_eq!(m.is_binary_format, Some(true));
     // A manual tolerance makes the refinement custom.
-    stl.set_tolerance(MeshTolerance::NormalDeviation, 7.0).unwrap();
+    stl.set_tolerance(MeshTolerance::NormalDeviation, 7.0)
+        .unwrap();
     assert_eq!(stl.mesh().unwrap().mesh_refinement, MeshRefinement::Custom);
-    assert_eq!(code(stl.set_tolerance(MeshTolerance::SurfaceDeviation, -1.0)), 3);
+    assert_eq!(
+        code(stl.set_tolerance(MeshTolerance::SurfaceDeviation, -1.0)),
+        3
+    );
     // A preset recomputes them; custom keeps them and reports false.
     assert!(d.set_mesh_refinement(&mut stl, 0).unwrap());
     assert_eq!(stl.mesh().unwrap().normal_deviation, 10.0);
@@ -182,10 +195,7 @@ fn mesh_options_compute_tolerances_from_the_geometry() {
     obj.set_one_file_per_body(true).unwrap();
     assert!(!obj.mesh().unwrap().send_to_print_utility);
     // Sketches are not mesh geometry.
-    assert_eq!(
-        code(d.set_export_geometry(&mut obj, None)),
-        3
-    );
+    assert_eq!(code(d.set_export_geometry(&mut obj, None)), 3);
 }
 
 #[test]
