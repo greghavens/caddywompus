@@ -106,9 +106,11 @@ fn error_codes_are_settled() {
     );
 }
 
-/// Item 2: null and empty names are code 3; a failed rename request is code
-/// 2. Model choices: whitespace-only and duplicate names are accepted, and
-/// the derived body follows the name in the same undo step.
+/// Rename rules: null and empty names are code 3 and a failed rename request
+/// is code 2. A whitespace-only name is kept exactly; a name another body
+/// carries is stored with the smallest free " (k)" suffix; the derived body
+/// takes a user-set name at the feature's next compute; undo restores the
+/// earlier name.
 #[test]
 fn rename_rules() {
     let mut collection = collection();
@@ -123,6 +125,7 @@ fn rename_rules() {
         assert!(!ok);
         assert_eq!(error.unwrap().code(), GenericErrorCode::BadApiCallError);
         assert!(body.set_name(Some("  ")).0);
+        assert_eq!(body.name(), "  ");
         body.set_rename_request(Err("the request failed".to_string()));
         let (ok, error) = body.set_name(Some("X"));
         assert!(!ok);
@@ -136,16 +139,15 @@ fn rename_rules() {
     }
     assert!(collection.bodies_mut()[1].set_name(Some("Dup")).0);
     assert!(collection.bodies_mut()[0].set_name(Some("Dup")).0);
-    assert_eq!(collection.bodies()[0].b_rep_body().unwrap().name(), "Dup");
-    assert_eq!(
-        collection.item_by_name("Dup").unwrap().serial(),
-        collection.item(0).unwrap().serial()
-    );
+    assert_eq!(collection.item(0).unwrap().name(), "Dup (1)");
+    assert_eq!(collection.item(1).unwrap().name(), "Dup");
+    // The derived body follows only when the feature computes.
+    assert_eq!(collection.bodies()[0].b_rep_body().unwrap().name(), "  ");
+    collection.bodies_mut()[0].set_b_rep_body(Some(cw_brep::BRepBody::new_empty()));
+    assert_eq!(collection.bodies()[0].b_rep_body().unwrap().name(), "Dup (1)");
     assert!(collection.undo());
     assert_eq!(collection.item(0).unwrap().name(), "  ");
-    assert_eq!(collection.bodies()[0].b_rep_body().unwrap().name(), "  ");
 }
-
 /// Items 3 and 5: face lists hold ids of their own cage, the box faces are
 /// wound outward, and ids are cage-scoped: one body's ids never resolve on
 /// another body.
@@ -210,7 +212,7 @@ fn collection_and_cage_index_order() {
         create_box(&mut collection);
     }
     assert_eq!(collection.count(), 3);
-    for (i, name) in ["T-Spline1", "T-Spline2", "T-Spline3"].iter().enumerate() {
+    for (i, name) in ["Body1", "Body2", "Body3"].iter().enumerate() {
         assert_eq!(collection.item(i).unwrap().name(), *name);
     }
     assert_eq!(code(collection.item(3)), GenericErrorCode::BadApiCallError);
