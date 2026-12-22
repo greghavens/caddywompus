@@ -91,10 +91,13 @@ fn angle_about(n: Vector3, from: Vector3, to: Vector3) -> f64 {
 /// its successor in its loop bound a sector: the angle anticlockwise about
 /// the face normal from the successor's direction to the reversed incoming
 /// direction. A successor using the same edge as a different incoming
-/// co-edge doubles back. A sector within a degree of a straight turn back
-/// (a cusp) is not used. The test fails when one incoming co-edge's sector
-/// reaches into another's by more than a degree, or when the sectors add up
-/// to more than a full turn plus a degree.
+/// co-edge doubles back. A measurement within a degree of a straight turn
+/// back (the departure running back along the arrival) is unusable: an own
+/// sector so measured is left out, and so is another co-edge's departure.
+/// Vertices on the closing seam of a direction that is closed but not
+/// periodic are not tested. The test fails when one incoming co-edge's
+/// sector reaches into another's by more than a degree, or when the usable
+/// sectors add up to more than a full turn plus a degree.
 fn sector_test(
     topo: &Topology,
     face: &Face,
@@ -126,6 +129,9 @@ fn sector_test(
         let Some(p) = topo.vertex(vertex).map(|v| v.point) else {
             continue;
         };
+        if on_non_periodic_seam(&face.surface, p) {
+            continue;
+        }
         let Some(n) = face_normal(face, p) else {
             continue;
         };
@@ -148,9 +154,8 @@ fn sector_test(
                 continue;
             };
             let sector = angle_about(n, out_i, back_i);
-            let turn = PI - sector;
-            if (turn.abs() - PI).abs() < ONE_DEGREE {
-                continue; // a cusp: the sector is unusable
+            if turns_back(sector) {
+                continue;
             }
             total += sector;
             for (j, ray) in rays.iter().enumerate() {
@@ -161,6 +166,9 @@ fn sector_test(
                     continue;
                 };
                 let reach = angle_about(n, *out_j, back_i);
+                if turns_back(reach) {
+                    continue;
+                }
                 if reach < sector - ONE_DEGREE {
                     return Some(FaceLoopProblem::SectorOverlap);
                 }
@@ -171,6 +179,33 @@ fn sector_test(
         }
     }
     None
+}
+
+/// Whether a sector measured from the reversed arrival direction is within
+/// a degree of zero or of a full turn: the departure runs back along the
+/// arrival, so the measurement is unusable.
+fn turns_back(sector: f64) -> bool {
+    sector < ONE_DEGREE || sector > TAU - ONE_DEGREE
+}
+
+/// Whether `p` lies on the closing seam of a surface direction that is
+/// closed but not periodic, within the resolution.
+fn on_non_periodic_seam(surface: &Surface, p: Point3) -> bool {
+    let Ok(uv) = surface.parameter_at_point(p) else {
+        return false;
+    };
+    let (ur, vr) = (surface.u_range(), surface.v_range());
+    let at = |q: Point2| {
+        surface
+            .point_at(q)
+            .is_ok_and(|x| x.distance_to(p) <= RESOLUTION)
+    };
+    (surface.is_closed_in_u()
+        && surface.period_u().is_none()
+        && (at(Point2::new(ur.start, uv.y)) || at(Point2::new(ur.end, uv.y))))
+        || (surface.is_closed_in_v()
+            && surface.period_v().is_none()
+            && (at(Point2::new(uv.x, vr.start)) || at(Point2::new(uv.x, vr.end))))
 }
 
 /// Every (co-edge, successor) pair of a loop.
