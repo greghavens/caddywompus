@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn removals_on_a_fixed_body_stay_fixed() {
-        // F10: removals accumulate but never give DOF back — once Fixed, stays Fixed.
+        // Removals accumulate but never give DOF back — once Fixed, stays Fixed.
         let mut b = RigidBody::new(0, 0.0, 0.0, 0.0);
         b.lock_rotation();
         b.lock_translation();
