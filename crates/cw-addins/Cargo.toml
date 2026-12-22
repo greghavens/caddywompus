@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 cw-features = { path = "../cw-features" }
 serde_json = "1.0.157"
+xml-rs = "0.8.29"
 
 [lints]
 workspace = true

@@ -1467,6 +1467,7 @@ dependencies = [
  "cw-features",
  "serde_json",
  "tempfile",
+ "xml-rs",
 ]
 
 [[package]]
