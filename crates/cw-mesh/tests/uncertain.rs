@@ -819,9 +819,9 @@ fn timeline_names_are_generated() {
     input
         .set_maximum_deviation(Some(ValueInput::new(0.1)))
         .unwrap();
-    let feature = reduce.add(Some(input)).unwrap().unwrap();
+    let index = reduce.add(Some(input)).unwrap().unwrap().index();
     assert_eq!(
-        reduce.timeline().name(feature.index()),
+        reduce.timeline().name(index),
         Some("MeshReduce1".to_string())
     );
 
@@ -830,13 +830,18 @@ fn timeline_names_are_generated() {
     let input = remove
         .create_input(vec![triangle_body(), triangle_body()])
         .unwrap();
-    let features = remove.add(Some(input)).unwrap();
+    let indices: Vec<usize> = remove
+        .add(Some(input))
+        .unwrap()
+        .iter()
+        .map(|feature| feature.index())
+        .collect();
     assert_eq!(
-        remove.timeline().name(features[0].index()),
+        remove.timeline().name(indices[0]),
         Some("MeshRemove1".to_string())
     );
     assert_eq!(
-        remove.timeline().name(features[1].index()),
+        remove.timeline().name(indices[1]),
         Some("MeshRemove2".to_string())
     );
 
@@ -845,9 +850,9 @@ fn timeline_names_are_generated() {
     let input = tessellate
         .create_input(vec![cw_brep::BRepBody::new_empty()])
         .unwrap();
-    let feature = tessellate.add(Some(input)).unwrap().unwrap();
+    let index = tessellate.add(Some(input)).unwrap().unwrap().index();
     assert_eq!(
-        tessellate.timeline().name(feature.index()),
+        tessellate.timeline().name(index),
         Some("Tessellate1".to_string())
     );
 }
