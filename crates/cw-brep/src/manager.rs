@@ -1475,7 +1475,7 @@ mod tests {
                 .filter(|&&c| body.topology().coedge(c).is_some_and(|co| co.edge == e))
                 .count();
             assert_eq!(uses, 2, "each end edge is shared by side and disk");
-            match &edge.curve {
+            match edge.curve.as_ref().expect("the edge has a curve") {
                 Curve3D::Circle(c) => {
                     assert_eq!(c.radius(), 1.0);
                 }
@@ -1747,7 +1747,7 @@ mod tests {
                 .filter(|&&c| body.topology().coedge(c).is_some_and(|co| co.edge == e))
                 .count();
             assert_eq!(uses, 2, "each end edge is shared by side and disk");
-            match &edge.curve {
+            match edge.curve.as_ref().expect("the edge has a curve") {
                 Curve3D::Ellipse(el) => {
                     assert!(el.major_radius() > el.minor_radius());
                 }
@@ -1798,10 +1798,12 @@ mod tests {
             .edges()
             .iter()
             .filter_map(|e| body.edge(*e))
-            .find_map(|edge| match &edge.curve {
-                Curve3D::Ellipse(el) if el.get_data().0.z == 2.0 => Some(el),
-                _ => None,
-            })
+            .find_map(
+                |edge| match edge.curve.as_ref().expect("the edge has a curve") {
+                    Curve3D::Ellipse(el) if el.get_data().0.z == 2.0 => Some(el),
+                    _ => None,
+                },
+            )
             .expect("the top ellipse edge");
         assert_eq!(top.major_radius(), 4.0);
         assert_eq!(top.minor_radius(), 2.0, "minor2 = 4 · (1 / 2)");
@@ -2072,9 +2074,15 @@ mod tests {
         ));
         // The far end of the edge is the recorded point (0,1,.25).
         use cw_math::eval::CurveEvaluator;
-        let range = edge.curve.parameter_range();
+        let range = edge
+            .curve
+            .as_ref()
+            .expect("the edge has a curve")
+            .parameter_range();
         let end = edge
             .curve
+            .as_ref()
+            .expect("the edge has a curve")
             .evaluate(range.end, 0)
             .expect("the curve evaluates at its end")
             .point;
@@ -2193,7 +2201,7 @@ mod tests {
         assert_eq!(section.edges().len(), 1);
         assert_eq!(section.vertices().len(), 1);
         let edge = section.edge(section.edges()[0]).expect("the edge resolves");
-        assert!(matches!(edge.curve, Curve3D::Circle(_)));
+        assert!(matches!(edge.curve, Some(Curve3D::Circle(_))));
         assert!(edge.is_closed());
         let r = 0.75f64.sqrt();
         let bb = section.bounding_box();
@@ -2218,7 +2226,7 @@ mod tests {
             .coedge(loop_rec.coedges[0])
             .expect("the coedge resolves");
         let edge = body.edge(coedge.edge).expect("the edge resolves");
-        match &edge.curve {
+        match edge.curve.as_ref().expect("the edge has a curve") {
             Curve3D::Circle(c) => c.radius(),
             other => panic!("the loop edge is not a circle: {other:?}"),
         }
@@ -2780,13 +2788,25 @@ mod tests {
         let mut pairs = Vec::new();
         for id in body.edges() {
             let edge = body.edge(id).expect("the edge resolves");
-            let range = edge.curve.parameter_range();
+            let range = edge
+                .curve
+                .as_ref()
+                .expect("the edge has a curve")
+                .parameter_range();
             let start = edge
                 .curve
+                .as_ref()
+                .expect("the edge has a curve")
                 .evaluate(range.start, 0)
                 .expect("evaluates")
                 .point;
-            let end = edge.curve.evaluate(range.end, 0).expect("evaluates").point;
+            let end = edge
+                .curve
+                .as_ref()
+                .expect("the edge has a curve")
+                .evaluate(range.end, 0)
+                .expect("evaluates")
+                .point;
             pairs.push((start, end));
         }
         pairs
@@ -2873,7 +2893,7 @@ mod tests {
             .expect("the silhouette builds");
         assert_eq!(out.edges().len(), 1);
         let edge = out.edge(out.edges()[0]).expect("the edge resolves");
-        let Curve3D::Circle(circle) = edge.curve else {
+        let Some(Curve3D::Circle(circle)) = edge.curve else {
             panic!("the sphere silhouette is a circle");
         };
         assert!((circle.radius() - 2.0).abs() < 1e-12);
