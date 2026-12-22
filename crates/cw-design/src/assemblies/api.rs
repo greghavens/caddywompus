@@ -12,7 +12,6 @@ use super::store::{AssemblyKind, SideSpec};
 use crate::components::ROOT;
 use crate::construction::ConstructionEntity;
 use crate::construction::definition::{RefSpec, SlotUnit};
-use crate::construction::record::real_literal;
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::journal::Op;
@@ -158,14 +157,89 @@ fn gone() -> DesignError {
     DesignError::deleted("the object no longer exists")
 }
 
-/// The expression a value input gives a parameter: a real in internal units, an
-/// expression as typed; unset is 0.
-fn expression_of(v: Option<&ValueInput>, unit: SlotUnit) -> DesignResult<String> {
-    match v {
-        None => Ok(real_literal(0.0, unit)),
-        Some(ValueInput::Real(x)) => Ok(real_literal(*x, unit)),
-        Some(ValueInput::Expression(e)) => Ok(e.clone()),
-        Some(ValueInput::Boolean(_)) => Err(bad("a value must be a real or an expression")),
+/// A number with at most `decimals` decimals and no trailing zeros.
+fn trimmed(v: f64, decimals: usize) -> String {
+    let mut t = format!("{v:.decimals$}");
+    if t.contains('.') {
+        while t.ends_with('0') {
+            t.pop();
+        }
+        if t.ends_with('.') {
+            t.pop();
+        }
+    }
+    if t == "-0" { "0".to_owned() } else { t }
+}
+
+impl Design {
+    /// The expression a value input gives an assembly parameter. A real (internal units;
+    /// 0 when unset) is written in the design's length unit with at most seven decimals,
+    /// or in degrees with one decimal (the angular display precision), trailing zeros
+    /// hidden; a string is kept as written. Either text is then standardized.
+    fn expression_of(&self, v: Option<&ValueInput>, unit: SlotUnit) -> DesignResult<String> {
+        self.expression_with(v, unit, 1)
+    }
+
+    /// The length factor of the design's display length unit (cm per unit).
+    fn length_factor(&self) -> (String, f64) {
+        let display = crate::state::role_display_unit("AlongDistance", &self.state.units.context());
+        let factor = cw_expr::evaluate_expression(
+            &format!("1 {display}"),
+            "cm",
+            &self.state.units.context(),
+            self.state.params.table(),
+        )
+        .ok()
+        .filter(|f| *f != 0.0)
+        .unwrap_or(1.0);
+        (display, factor)
+    }
+
+    /// A drive value as the command passes it on: a rotation rounded to the angular
+    /// display precision (one decimal of a degree), a slide to seven decimals of the
+    /// display length unit.
+    fn rounded_drive(&self, value: f64, rotation: bool) -> f64 {
+        if rotation {
+            trimmed(value.to_degrees(), 1).parse::<f64>().map_or(value, f64::to_radians)
+        } else {
+            let (_, factor) = self.length_factor();
+            trimmed(value / factor, 7).parse::<f64>().map_or(value, |x| x * factor)
+        }
+    }
+
+    /// As [`Design::expression_of`] with `angle_decimals` decimals of a degree (motion
+    /// link values keep the general precision of seven).
+    fn expression_with(&self, v: Option<&ValueInput>, unit: SlotUnit, angle_decimals: usize) -> DesignResult<String> {
+        let display = match unit {
+            SlotUnit::Length => crate::state::role_display_unit("AlongDistance", &self.state.units.context()),
+            SlotUnit::Angle => "deg".to_owned(),
+            SlotUnit::Unitless => String::new(),
+        };
+        let text = match v {
+            None | Some(ValueInput::Real(_)) => {
+                let x = match v {
+                    Some(ValueInput::Real(x)) => *x,
+                    _ => 0.0,
+                };
+                match unit {
+                    SlotUnit::Angle => format!("{} deg", trimmed(x.to_degrees(), angle_decimals)),
+                    SlotUnit::Unitless => trimmed(x, 7),
+                    SlotUnit::Length => {
+                        let (_, factor) = self.length_factor();
+                        format!("{} {display}", trimmed(x / factor, 7))
+                    }
+                }
+            }
+            Some(ValueInput::Expression(e)) => {
+                if e.is_empty() {
+                    return Err(bad("the expression is empty"));
+                }
+                e.clone()
+            }
+            Some(ValueInput::Boolean(_)) => return Err(bad("a value must be a real or an expression")),
+        };
+        cw_expr::standardize_expression(&text, &display, &self.state.units.context(), self.state.params.table())
+            .map_err(|e| bad(&e.to_string()))
     }
 }
 
@@ -360,12 +434,12 @@ impl Design {
             if self.state.spec_local_frame(&geometry).is_none() {
                 return Err(bad("the joint origin could not be created"));
             }
-            let len = |v: &Option<ValueInput>| expression_of(v.as_ref(), SlotUnit::Length);
+            let len = |v: &Option<ValueInput>| self.expression_of(v.as_ref(), SlotUnit::Length);
             let expressions = [
                 len(&input.offset_x)?,
                 len(&input.offset_y)?,
                 len(&input.offset_z)?,
-                expression_of(input.angle.as_ref(), SlotUnit::Angle)?,
+                self.expression_of(input.angle.as_ref(), SlotUnit::Angle)?,
             ];
             let orient_value = |v: &Option<ValueInput>| -> DesignResult<f64> {
                 match v {
@@ -761,7 +835,7 @@ impl Design {
                 (&input.offset_y, SlotUnit::Length),
                 (&input.offset, SlotUnit::Length),
             ] {
-                expressions.push(expression_of(v.as_ref(), unit)?);
+                expressions.push(self.expression_of(v.as_ref(), unit)?);
             }
             let index = self.state.next_index;
             self.commit(
@@ -1272,11 +1346,13 @@ impl Design {
         })
     }
 
-    /// Sets a degree-of-freedom value: the Drive Joints command. A locked joint does
-    /// nothing; a drive the assembly cannot follow changes nothing. Both return true.
+    /// Sets a degree-of-freedom value: the Drive Joints command. The value is passed on
+    /// rounded to the display precision (a tenth of a degree for a rotation). A drive the
+    /// assembly cannot follow changes nothing and returns true.
     ///
     /// # Errors
-    /// Code 4 for a deleted joint; code 3 for a degree of freedom the motion lacks.
+    /// Code 4 for a deleted joint; code 3 for a degree of freedom the motion lacks; code 2
+    /// for a locked joint (the drive request refuses it and nothing moves).
     pub fn set_joint_value(&mut self, k: &AssemblyKey, dof: usize, value: f64) -> DesignResult<bool> {
         api(|| {
             let j = self.joint(k)?;
@@ -1284,8 +1360,10 @@ impl Design {
                 return Err(bad("the motion has no such value"));
             }
             if j.locked {
-                return Ok(true);
+                return Err(DesignError::internal("a locked degree of freedom cannot be driven"));
             }
+            let rotation = j.motion.dofs().get(dof) == Some(&crate::assemblies::motion::DofKind::Rotation);
+            let value = self.rounded_drive(value, rotation);
             let i = k.index;
             self.commit(
                 "Drive Joints",
@@ -1743,8 +1821,8 @@ impl Design {
                 .transpose()?;
             self.check_link(j1, j2, input.motion_one, input.motion_two, None)?;
             let values = [
-                expression_of(Some(&input.value_one), link_unit(input.motion_one))?,
-                expression_of(Some(&input.value_two), link_unit(input.motion_two))?,
+                self.expression_with(Some(&input.value_one), link_unit(input.motion_one), 7)?,
+                self.expression_with(Some(&input.value_two), link_unit(input.motion_two), 7)?,
             ];
             let index = self.state.next_index;
             self.commit(
