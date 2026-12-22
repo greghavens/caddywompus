@@ -15,9 +15,11 @@
 //! [`F3dDocument`] opens an archive lazily (each part is inflated and parsed on first access,
 //! Stored members and record bodies are borrowed rather than copied), exposes every part through
 //! typed accessors, checks the format's invariants ([`F3dDocument::check`]) and saves the
-//! document back. Saving an unedited document reproduces the original archive byte for byte;
-//! [`SaveOptions::reencode`] re-encodes every part from its parsed form and recompresses every
-//! member, which also reproduces Fusion's archives exactly.
+//! document back. A save is stamped as Fusion stamps it (the current UTC time,
+//! [`SaveStamp::Now`]); with the opened archive's stamp ([`SaveStamp::Kept`]) saving an unedited
+//! document reproduces the original archive byte for byte, and so does
+//! [`SaveOptions::reencode`], which re-encodes every part from its parsed form and recompresses
+//! every member.
 //!
 //! The `.c3d` native container mapping lives in [`c3d`]: [`to_c3d`] writes a document as a
 //! section container, [`from_c3d`] rebuilds it, and the round trip is byte-identical.
@@ -25,7 +27,7 @@
 //! ```
 //! use cw_f3d::{
 //!     Design, F3dDocument, Manifest, MetaHeader, ModuleVersions, Properties, RecordData,
-//!     SaveOptions, Segment, SubAssetManifest, TypeEntry,
+//!     SaveOptions, SaveStamp, Segment, SubAssetManifest, TypeEntry,
 //! };
 //! use std::borrow::Cow;
 //!
@@ -71,14 +73,18 @@
 //! let design = Design::build(MetaHeader::design(0x0800_FACE), types, &records, 1).unwrap();
 //! doc.set_design(folder, "Design1", design);
 //! assert!(doc.check().is_empty());
-//! let bytes = doc.save(&SaveOptions::default()).unwrap();
+//! let options = SaveOptions {
+//!     stamp: SaveStamp::Kept,
+//!     ..SaveOptions::default()
+//! };
+//! let bytes = doc.save(&options).unwrap();
 //!
 //! // Open it again.
 //! let doc = F3dDocument::open(&bytes).unwrap();
 //! let active = doc.active_sub_asset().unwrap();
 //! let design = active.design().unwrap();
 //! assert_eq!(design.root("AssetSettings").unwrap().id(), 0);
-//! assert_eq!(doc.save(&SaveOptions::default()).unwrap(), bytes);
+//! assert_eq!(doc.save(&options).unwrap(), bytes);
 //! ```
 
 #![warn(missing_docs)]
@@ -99,7 +105,9 @@ pub use blob::{BlobKind, BlobName, BlobReference};
 pub use c3d::{from_c3d, to_c3d};
 pub use codec::{ModuleVersion, ModuleVersions, NarrowString, WideString};
 pub use design::{BaseSection, Design, Issue, Record, RecordData, RecordHeader, Rule, SectionData};
-pub use document::{BlobPart, DocumentIssue, DocumentRule, F3dDocument, SaveOptions, SubAsset};
+pub use document::{
+    BlobPart, DocumentIssue, DocumentRule, F3dDocument, SaveOptions, SaveStamp, SubAsset,
+};
 pub use error::{F3dError, Result};
 pub use manifest::{Dependency, Manifest, Segment, SubAssetExtended, SubAssetManifest};
 pub use meta::{
