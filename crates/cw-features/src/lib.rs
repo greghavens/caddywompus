@@ -48,6 +48,8 @@ pub mod collections;
 pub mod combine;
 pub mod component;
 pub mod compute;
+pub mod copy_paste;
+pub mod delete_face;
 pub mod draft;
 pub mod emboss;
 pub mod error;
@@ -102,6 +104,11 @@ pub use combine::{
     CombineFeature, CombineFeatureInput, CombineFeatures, CombineState, add_combine,
 };
 pub use component::{Component, ComponentId, TimelineNode};
+pub use copy_paste::{
+    CopyPasteBodies, CopyPasteBody, CopyPasteState, CutPasteBodies, CutPasteBody, CutPasteState,
+    add_copy_paste_bodies, add_cut_paste_bodies,
+};
+pub use delete_face::{DeleteFaceFeature, DeleteFaceFeatures, DeleteFaceState, add_delete_face};
 pub use draft::{
     DraftFeature, DraftFeatureInput, DraftFeatureTypes, DraftFeatures, DraftPartingCurve,
     DraftPlane, DraftRequestSides, DraftState, FixedPlaneAngleModes, MovingPartingLineDirections,

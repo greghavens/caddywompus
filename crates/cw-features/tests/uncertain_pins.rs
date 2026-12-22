@@ -4421,3 +4421,156 @@ fn surface_delete_face_add_empty_faces() {
         Some(&[][..])
     );
 }
+
+/// CF-159: §23.3 settles the key as `FeatureCopyPasteBodies`, but the
+/// alternate `FeatureCopyPaste` belongs to `DcPasteInstance::make` — which
+/// of the two modeling classes names the API feature's timeline node is not
+/// settled. The model names the feature from the `*Bodies` class.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn paste_timeline_name_source() {
+    use cw_features::{
+        Component, CopyPasteBodies, CutPasteBodies, add_copy_paste_bodies, add_cut_paste_bodies,
+    };
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    add_copy_paste_bodies(&mut comp, vec![BodyId::new(0)]).unwrap();
+    add_cut_paste_bodies(&mut comp, vec![BodyId::new(1)]).unwrap();
+    let copy = CopyPasteBodies::new(&comp).item(0).unwrap();
+    let cut = CutPasteBodies::new(&comp).item(0).unwrap();
+    // The model's provisional names: the display string plus the running
+    // number. Which Dc class actually owns the timeline name is the open
+    // question.
+    assert_eq!(copy.feature().unwrap().name(), "Paste Bodies1");
+    assert_eq!(cut.feature().unwrap().name(), "Cut Bodies1");
+}
+
+/// CF-160: §19 states no empty-list rule for either paste family; the model
+/// accepts an empty source list at `add`.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn paste_add_empty_source_bodies() {
+    use cw_features::{
+        Component, CopyPasteBodies, CutPasteBodies, add_copy_paste_bodies, add_cut_paste_bodies,
+    };
+
+    let mut comp = Component::new();
+    add_copy_paste_bodies(&mut comp, Vec::new()).unwrap();
+    add_cut_paste_bodies(&mut comp, Vec::new()).unwrap();
+    // The copy readback is ungated (§1.6): the empty list reads directly.
+    assert_eq!(
+        CopyPasteBodies::new(&comp)
+            .item(0)
+            .unwrap()
+            .source_body()
+            .unwrap(),
+        &[][..]
+    );
+    // The cut readback is gated (§1.6/§24.7): roll back first.
+    let id = CutPasteBodies::new(&comp).item(0).unwrap().id();
+    comp.roll_to(id).unwrap();
+    assert_eq!(
+        CutPasteBodies::new(&comp)
+            .item(0)
+            .unwrap()
+            .source_body()
+            .unwrap(),
+        &[][..]
+    );
+}
+
+/// CF-161: §20 states no empty-list rule for the family; the model accepts
+/// an empty face list at `add` (the surface delete face precedent, CF-158).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn delete_face_add_empty_faces() {
+    use cw_features::{Component, DeleteFaceFeatures, add_delete_face};
+
+    let mut comp = Component::new();
+    add_delete_face(&mut comp, Vec::new()).unwrap();
+    let id = DeleteFaceFeatures::new(&comp).item(0).unwrap().id();
+    // The getter is gated (§1.6): roll back first.
+    comp.roll_to(id).unwrap();
+    assert_eq!(
+        DeleteFaceFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .deleted_faces()
+            .unwrap(),
+        &[][..]
+    );
+}
+
+/// CF-162: §20 states that `add` returns null when healing fails and that
+/// the setter can fail if the result cannot be healed. Healing is geometry:
+/// the API-layer model always succeeds at both paths.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn delete_face_heal_failure_unmodelled() {
+    use cw_features::{Component, DeleteFaceFeature, DeleteFaceFeatures, add_delete_face};
+    use cw_topology::FaceId;
+
+    let mut comp = Component::new();
+    // Any face list — including one a heal could plausibly fail on — is
+    // accepted by the model.
+    add_delete_face(&mut comp, vec![FaceId::new(0), FaceId::new(1)]).unwrap();
+    let id = DeleteFaceFeatures::new(&comp).item(0).unwrap().id();
+    comp.roll_to(id).unwrap();
+    // The setter succeeds whenever the gate passes; whether a failed heal
+    // keeps the old face set is unsettled (CF-162).
+    DeleteFaceFeature::set_deleted_faces(&mut comp, id, vec![FaceId::new(5)]).unwrap();
+    assert_eq!(
+        DeleteFaceFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .deleted_faces()
+            .unwrap(),
+        &[FaceId::new(5)][..]
+    );
+}
+
+/// CF-163: §1.6's gated-getter list includes `CutPasteBody.sourceBody` but
+/// not `CopyPasteBody.sourceBody`, and §24.7 agrees. The model gates the cut
+/// readback and leaves the copy readback ungated.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn paste_source_body_gate_asymmetry() {
+    use cw_features::{
+        Component, CopyPasteBodies, CutPasteBodies, add_copy_paste_bodies, add_cut_paste_bodies,
+    };
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    add_copy_paste_bodies(&mut comp, vec![BodyId::new(0)]).unwrap();
+    let cut_id = { add_cut_paste_bodies(&mut comp, vec![BodyId::new(1)]).unwrap() };
+
+    // The marker sits at the end — neither feature is rolled back.
+    // The copy read succeeds ungated.
+    assert_eq!(
+        CopyPasteBodies::new(&comp)
+            .item(0)
+            .unwrap()
+            .source_body()
+            .unwrap(),
+        &[BodyId::new(0)][..]
+    );
+    // The cut read fails with code 3.
+    let err = CutPasteBodies::new(&comp)
+        .item(0)
+        .unwrap()
+        .source_body()
+        .unwrap_err();
+    assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
+
+    // After rollTo the cut read succeeds.
+    comp.roll_to(cut_id).unwrap();
+    assert_eq!(
+        CutPasteBodies::new(&comp)
+            .item(0)
+            .unwrap()
+            .source_body()
+            .unwrap(),
+        &[BodyId::new(1)][..]
+    );
+}

@@ -34,6 +34,8 @@ use crate::chamfer::ChamferState;
 use crate::circular_pattern::CircularPatternState;
 use crate::combine::CombineState;
 use crate::compute::Computed;
+use crate::copy_paste::{CopyPasteState, CutPasteState};
+use crate::delete_face::DeleteFaceState;
 use crate::draft::DraftState;
 use crate::emboss::EmbossState;
 use crate::error::{FeatureError, call_member};
@@ -254,6 +256,18 @@ pub struct Component {
     /// or that have been deleted. Stored on parametric designs only (§6.3
     /// state pattern).
     surface_delete_face_states: Vec<Option<SurfaceDeleteFaceState>>,
+    /// The stored delete face state (A-L §20), indexed by [`FeatureId`];
+    /// `None` for features that are not delete faces or that have been
+    /// deleted. Stored on parametric designs only (§6.3 state pattern).
+    delete_face_states: Vec<Option<DeleteFaceState>>,
+    /// The stored copy/paste body state (A-L §19), indexed by [`FeatureId`];
+    /// `None` for features that are not copy/paste bodies or that have been
+    /// deleted. Stored on parametric designs only (§6.3 state pattern).
+    copy_paste_states: Vec<Option<CopyPasteState>>,
+    /// The stored cut/paste body state (A-L §19), indexed by [`FeatureId`];
+    /// `None` for features that are not cut/paste bodies or that have been
+    /// deleted. Stored on parametric designs only (§6.3 state pattern).
+    cut_paste_states: Vec<Option<CutPasteState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -306,6 +320,9 @@ impl Component {
             stitch_states: Vec::new(),
             thicken_states: Vec::new(),
             surface_delete_face_states: Vec::new(),
+            delete_face_states: Vec::new(),
+            copy_paste_states: Vec::new(),
+            cut_paste_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1518,6 +1535,122 @@ impl Component {
         self.surface_delete_face_states[idx] = Some(state);
     }
 
+    /// The stored delete face state of a live delete face feature (A-L §20),
+    /// when it has one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn delete_face_state(&self, id: FeatureId) -> Option<&DeleteFaceState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.delete_face_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored delete face state of a live delete face
+    /// feature. Foreign handles resolve to nothing here (finding 2).
+    pub fn delete_face_state_mut(&mut self, id: FeatureId) -> Option<&mut DeleteFaceState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.delete_face_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the delete face state of a delete face feature (the family
+    /// `add` path allocates the state; the table is parallel to the feature
+    /// arena, `None` for non-members). A foreign handle stores nothing here
+    /// (finding 2).
+    pub fn set_delete_face_state(&mut self, id: FeatureId, state: DeleteFaceState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.delete_face_states.len() <= idx {
+            self.delete_face_states.resize(idx + 1, None);
+        }
+        self.delete_face_states[idx] = Some(state);
+    }
+
+    /// The stored copy/paste body state of a live copy/paste body feature
+    /// (A-L §19), when it has one. Foreign handles resolve to nothing here
+    /// (finding 2).
+    #[must_use]
+    pub fn copy_paste_state(&self, id: FeatureId) -> Option<&CopyPasteState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.copy_paste_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored copy/paste body state of a live copy/paste
+    /// body feature. Foreign handles resolve to nothing here (finding 2).
+    pub fn copy_paste_state_mut(&mut self, id: FeatureId) -> Option<&mut CopyPasteState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.copy_paste_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the copy/paste body state of a copy/paste body feature (the
+    /// family `add` path allocates the state; the table is parallel to the
+    /// feature arena, `None` for non-members). A foreign handle stores
+    /// nothing here (finding 2).
+    pub fn set_copy_paste_state(&mut self, id: FeatureId, state: CopyPasteState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.copy_paste_states.len() <= idx {
+            self.copy_paste_states.resize(idx + 1, None);
+        }
+        self.copy_paste_states[idx] = Some(state);
+    }
+
+    /// The stored cut/paste body state of a live cut/paste body feature
+    /// (A-L §19), when it has one. Foreign handles resolve to nothing here
+    /// (finding 2).
+    #[must_use]
+    pub fn cut_paste_state(&self, id: FeatureId) -> Option<&CutPasteState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.cut_paste_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored cut/paste body state of a live cut/paste
+    /// body feature. Foreign handles resolve to nothing here (finding 2).
+    pub fn cut_paste_state_mut(&mut self, id: FeatureId) -> Option<&mut CutPasteState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.cut_paste_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the cut/paste body state of a cut/paste body feature (the
+    /// family `add` path allocates the state; the table is parallel to the
+    /// feature arena, `None` for non-members). A foreign handle stores
+    /// nothing here (finding 2).
+    pub fn set_cut_paste_state(&mut self, id: FeatureId, state: CutPasteState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.cut_paste_states.len() <= idx {
+            self.cut_paste_states.resize(idx + 1, None);
+        }
+        self.cut_paste_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1852,6 +1985,18 @@ impl Component {
         // The surface delete face table loses the feature with it too
         // (M-Z §11.2).
         if let Some(slot) = self.surface_delete_face_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The delete face table loses the feature with it too (A-L §20).
+        if let Some(slot) = self.delete_face_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The copy/paste table loses the feature with it too (A-L §19).
+        if let Some(slot) = self.copy_paste_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The cut/paste table loses the feature with it too (A-L §19).
+        if let Some(slot) = self.cut_paste_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

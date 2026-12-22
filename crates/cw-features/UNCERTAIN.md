@@ -1546,3 +1546,50 @@ face list at `add`.
 face list.
 **Pin:** `surface_delete_face_add_empty_faces`.
 
+### CF-159 — Paste timeline name source
+§23.3 settles the copy/paste key as `FeatureCopyPasteBodies` (U-NM1: the
+`DcPasteBodies` constructor reads it) and the alternate `FeatureCopyPaste`
+belongs to `DcPasteInstance::make`; the crate models one feature per paste
+family and uses the settled `*Bodies` keys. Which of the two modeling
+classes actually names the API feature's timeline node is not settled by
+the map. The model names the feature from the `*Bodies` class (provisional
+display strings under CF-10).
+**Needs:** differential confirmation of the timeline name of a pasted or
+cut feature, and which modeling class owns it.
+**Pin:** `paste_timeline_name_source`.
+
+### CF-160 — Empty source-body list at paste add
+§19 states no empty-list rule for either paste family. The model accepts an
+empty source list at `add`.
+**Needs:** differential confirmation of a paste/cut feature created with an
+empty source list.
+**Pin:** `paste_add_empty_source_bodies`.
+
+### CF-161 — DeleteFace empty face list at add
+§20 states no empty-list rule for the family. The model accepts an empty
+face list at `add` (the surface delete face precedent, CF-158).
+**Needs:** differential confirmation of a delete face feature with an empty
+face list.
+**Pin:** `delete_face_add_empty_faces`.
+
+### CF-162 — DeleteFace heal-failure contracts unmodelled at the API layer
+§20 states that `add` returns null when healing fails and that setting
+`deletedFaces` can fail if the result cannot be healed (health key
+`DELETE_FACES_FAILED_TO_FILL_GAP`, §24.5). Healing is geometry: the
+API-layer model always succeeds at `add` and at the setter whenever the
+roll-back gate passes. Whether a failed setter keeps the old face set is
+also unsettled.
+**Needs:** differential confirmation of the failed-heal `add` and setter
+contracts, and of the stored face set after a failed setter.
+**Pin:** `delete_face_heal_failure_unmodelled`.
+
+### CF-163 — Paste sourceBody gate asymmetry
+§1.6's gated-getter list includes `CutPasteBody.sourceBody` (its own
+message) but not `CopyPasteBody.sourceBody`, and §24.7 agrees: only
+`CutPasteBody.sourceBody when the feature is not rolled back` is listed.
+The model therefore gates the cut readback and leaves the copy readback
+ungated. §19's [RB] mark on `sourceBody` is a doc artifact; the
+throw-site lists take precedence.
+**Needs:** differential confirmation that the copy read succeeds while the
+feature is not rolled back and the cut read fails with code 3.
+**Pin:** `paste_source_body_gate_asymmetry`.
