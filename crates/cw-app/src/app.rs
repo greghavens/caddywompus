@@ -485,7 +485,12 @@ mod tests {
         let qat = layout.toolbar("QAT").unwrap();
         assert_eq!(qat.controls.item(0).unwrap().id(), "ShowFusionHomeCmd");
         let right = layout.toolbar("QATRight").unwrap();
-        assert!(right.controls.item_by_id("UserDisplayNameCommand").is_some());
+        assert!(
+            right
+                .controls
+                .item_by_id("UserDisplayNameCommand")
+                .is_some()
+        );
     }
 
     #[test]
