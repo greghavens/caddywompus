@@ -537,10 +537,10 @@ pub fn build_cylinder_or_cone(
         .add_face(side_surface, shell)
         .or_internal("the shell exists")?;
     let side_bottom_loop = topo.add_loop(side).or_internal("the face exists")?;
-    topo.add_coedge(edge_bottom, side_bottom_loop, true)
+    topo.add_coedge(edge_bottom, side_bottom_loop, false)
         .or_internal("the edge and loop exist")?;
     let side_top_loop = topo.add_loop(side).or_internal("the face exists")?;
-    topo.add_coedge(edge_top, side_top_loop, true)
+    topo.add_coedge(edge_top, side_top_loop, false)
         .or_internal("the edge and loop exist")?;
 
     let bottom = topo
@@ -552,14 +552,14 @@ pub fn build_cylinder_or_cone(
     let bottom_loop = topo.add_loop(bottom).or_internal("the face exists")?;
     // The cap co-edge runs backwards along the shared circle: two faces of a
     // closed shell cross an edge in opposite directions.
-    topo.add_coedge(edge_bottom, bottom_loop, false)
+    topo.add_coedge(edge_bottom, bottom_loop, true)
         .or_internal("the edge and loop exist")?;
     if !pointed {
         let top = topo
             .add_face(Surface::Plane(Plane::create(point_two, normal_top)?), shell)
             .or_internal("the shell exists")?;
         let top_loop = topo.add_loop(top).or_internal("the face exists")?;
-        topo.add_coedge(edge_top, top_loop, false)
+        topo.add_coedge(edge_top, top_loop, true)
             .or_internal("the edge and loop exist")?;
     }
 
@@ -711,10 +711,10 @@ pub fn build_elliptical_cylinder_or_cone(
         .add_face(side_surface, shell)
         .or_internal("the shell exists")?;
     let side_bottom_loop = topo.add_loop(side).or_internal("the face exists")?;
-    topo.add_coedge(edge_bottom, side_bottom_loop, true)
+    topo.add_coedge(edge_bottom, side_bottom_loop, false)
         .or_internal("the edge and loop exist")?;
     let side_top_loop = topo.add_loop(side).or_internal("the face exists")?;
-    topo.add_coedge(edge_top, side_top_loop, true)
+    topo.add_coedge(edge_top, side_top_loop, false)
         .or_internal("the edge and loop exist")?;
 
     let bottom = topo
@@ -724,14 +724,14 @@ pub fn build_elliptical_cylinder_or_cone(
         )
         .or_internal("the shell exists")?;
     let bottom_loop = topo.add_loop(bottom).or_internal("the face exists")?;
-    topo.add_coedge(edge_bottom, bottom_loop, false)
+    topo.add_coedge(edge_bottom, bottom_loop, true)
         .or_internal("the edge and loop exist")?;
     if !pointed {
         let top = topo
             .add_face(Surface::Plane(Plane::create(point_two, normal_top)?), shell)
             .or_internal("the shell exists")?;
         let top_loop = topo.add_loop(top).or_internal("the face exists")?;
-        topo.add_coedge(edge_top, top_loop, false)
+        topo.add_coedge(edge_top, top_loop, true)
             .or_internal("the edge and loop exist")?;
     }
 
