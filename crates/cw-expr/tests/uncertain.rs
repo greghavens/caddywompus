@@ -28,8 +28,8 @@ fn precedence_of_unary_minus_and_power() {
 
 #[test]
 fn unary_plus_is_rejected() {
-    // Fusion's atom level has no unary-plus case (recorded at registry r2 item 2), so a
-    // leading "+" is a syntax error there (plain FailedToParse, no operator flag); cw
+    // Fusion has no unary-plus dispatch case (recorded at registry r2 item 2), so a
+    // leading "+" is a syntax error there; cw
     // reports IncompleteExpression — the rejection matches, the kind diverges (UNCERTAIN.md
     // item 2).
     assert_eq!(kind("+2", ""), ErrorKind::IncompleteExpression);
@@ -50,10 +50,9 @@ fn percent_sign_versus_modulo() {
     // "50%" with units "%" is 50 percent; "7 % 3" is 1; "50% + 1" is 51 percent.
     // Native: `%` is unconditionally the modulo operator — `50%` tokenizes as the number,
     // the modulo token and the end token (the token spellings are recorded in the private
-    // registry): the failed right-operand parse resolves `50%` to no value (the multiply
-    // level's left-value return and the post-parse check's failed-parse classification are
-    // recorded in the private registry); `50% + 1` is likewise no value with no error (the
-    // post-parse check stays silent there); `7 % 3` matches cw. The cw percent-unit reading
+    // registry): `50%` resolves to no value (the multiply level and the post-parse check
+    // are recorded in the private registry); `50% + 1` is likewise no value with no error;
+    // `7 % 3` matches cw. The cw percent-unit reading
     // diverges in the three `%`-unit assertions (item 4).
     close(ev("50%", "%").unwrap(), 0.5);
     assert_eq!(ev("7 % 3", "").unwrap(), 1.0);
@@ -190,7 +189,7 @@ fn modulo_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native max/min fold compares the first two children's values (the raw-value comparison and the result construction are recorded in the private registry), so a multi-argument max/min is dimensionless and only a single argument copies through with its unit; cw returns the first dimensioned argument's unit, so max(1; 2 in; 3 mm) carries in in cw and no unit in Fusion"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native max/min fold reduces its arguments (the raw-value comparison and the result construction are recorded in the private registry), so a multi-argument max/min is dimensionless and only a single argument copies through with its unit; cw returns the first dimensioned argument's unit, so max(1; 2 in; 3 mm) carries in in cw and no unit in Fusion"]
 fn max_min_arity_and_unit() {
     // "max(4)" is 4; the result unit is the first dimensioned argument's.
     assert_eq!(ev("max(4)", "").unwrap(), 4.0);
@@ -260,7 +259,7 @@ fn result_code_values() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: standardization runs its full sequence — a per-node reconstruction walk followed by a caller-string conversion (the full execution sequence — the validation stages, the parse-context build, the walk's precision configuration, the caller-string conversion and the unparseable-units-string, failed-parse and failed-evaluation diagnostics — is recorded in the private registry); the exact output strings for the pin's standardizer assertions are not decoded from the tree and stay differential targets (the equation-constructor assertion is separate)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: standardization runs its full sequence (the full execution sequence — its stages and diagnostics — is recorded in the private registry); the exact output strings for the pin's standardizer assertions are not decoded from the tree and stay differential targets (the equation-constructor assertion is separate)"]
 fn standardized_layout() {
     // The standardization entry's outputs, mm document.
     let s = |e: &str, units: &str| standardize_expression(e, units, &mm(), &NoVariables).unwrap();
@@ -291,7 +290,7 @@ fn parameter_bare_number_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: the native value setter exists (a read/write double property, gated read-only and numeric-type-only — both gate diagnostics are recorded in the private registry) and standardizes the value — a bare number formats at the standard fixed precision, a unit-bearing value converts into the parameter's unit — then the text replaces the parameter's expression (the standardizer route, the reparse, the unparseable-result diagnostic and the full validation order and write path are recorded in the private registry); the written text is standardized, not shortest-round-trip, so cw's shortest-read-back shape is a divergence candidate; the exact unit interpretation and the precise strings for the pin's values are not decoded and stay differential targets"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: the native value setter exists (a read/write double property, gated read-only and numeric-type-only — both gate diagnostics are recorded in the private registry) and a successful write standardizes the value — a bare number formats at the standard fixed precision, a unit-bearing value converts into the parameter's unit — the resulting text replacing the parameter's expression (the write path and its diagnostics are recorded in the private registry); the written text is standardized, not shortest-round-trip, so cw's shortest-read-back shape is a divergence candidate; the exact unit interpretation and the precise strings for the pin's values are not decoded and stay differential targets"]
 fn value_setter_expression_text() {
     // Parameter.value = 2.54 on an "in" parameter: expression "1 in"; on mm "25.4 mm".
     let mut t = ParameterTable::new(mm());
@@ -356,11 +355,10 @@ fn variable_exponent_of_a_length() {
 fn temperatures_are_absolute() {
     // "-20 C" is 253.15 K; "20 C + 5 C" adds absolute temperatures (571.3 K).
     // RESOLVED (item 26): a temperature literal is internalized at parse time (the
-    // internalization, the plus value hook's numeric branch and the unary-minus in-place
-    // mirror's construction are recorded at registry r2 item 26), so a binary plus
+    // internalization, the plus value hook's numeric branch and the unary-minus mirror's
+    // construction are recorded at registry r2 item 26), so a binary plus
     // raw-adds the internalized values (293.15 + 278.15 = 571.3 K); a unary minus before a
-    // numeric atom mirrors the value in place and reuses the same node when the unit
-    // is a simple unit with a nonzero offset, so "-20 C" is 253.15 K with no wrapper. The
+    // numeric atom reflects the value around the unit's offset, so "-20 C" is 253.15 K. The
     // implicit offset unit over a whole bare sub-expression is cw policy and stays outside
     // this pin.
     close(ev("-20 C", "K").unwrap(), 253.15);
