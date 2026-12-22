@@ -31,7 +31,9 @@
 //! edits inside the handler (CF-224) and the child-health contribution
 //! (CF-225). The compute-time dispatch (§22.9: the UI-thread rule,
 //! `API_ERROR_PARALLEL` on a worker thread, `API_DEFINITION_MISSING` on the
-//! UI thread and the internal status value 2) is `dispatch_custom_compute`.
+//! UI thread and the internal status value 2) is `dispatch_custom_compute`,
+//! reached through the timeline evaluation (`compute_custom_timeline`),
+//! which enforces the UI-thread rule at the compute boundary.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -214,6 +216,33 @@ impl CustomFeatureEvent {
 }
 
 // ---------------------------------------------------------------------------
+// The UI-thread identity (§22.9)
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    /// §22.9 UI-thread identity: the thread the host's timeline compute runs
+    /// on. A thread is the UI thread only when the host marks it
+    /// ([`mark_ui_thread`]); every other thread — including a spawned worker
+    /// — is a parallel (worker) compute context.
+    static UI_THREAD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// §22.9: marks the calling thread as the UI thread — the host's
+/// timeline-compute boundary. The custom compute event fires only on this
+/// thread; a compute from any other thread is a parallel (worker) compute
+/// and reports `API_ERROR_PARALLEL`.
+pub fn mark_ui_thread() {
+    UI_THREAD.with(|flag| flag.set(true));
+}
+
+/// §22.9: whether the calling thread is marked as the UI thread
+/// ([`mark_ui_thread`]). `false` marks a parallel (worker) compute context.
+#[must_use]
+pub fn is_ui_thread() -> bool {
+    UI_THREAD.with(|flag| flag.get())
+}
+
+// ---------------------------------------------------------------------------
 // The compute-time dispatch (§22.9)
 // ---------------------------------------------------------------------------
 
@@ -240,10 +269,20 @@ impl CustomFeatureEvent {
 /// derived [`Feature::health_state`], not this compute status (§24.5).
 ///
 /// # Errors
-/// Code 2 when the id resolves to no custom feature in this component (the
-/// compute-layer convention: compute of a feature without its state, as
-/// `Component::compute_extrude`/`compute_hole`).
+/// The `API_ERROR_PARALLEL` request failure when the calling thread is not
+/// the UI thread (§22.9: the worker reports the parallel-compute error
+/// instead of running the handler), then code 2 when the id resolves to no
+/// custom feature in this component (the compute-layer convention: compute
+/// of a feature without its state, as `Component::compute_extrude`/
+/// `compute_hole`).
 pub fn dispatch_custom_compute(comp: &mut Component, id: FeatureId) -> Result<u8, FeatureError> {
+    // §22.9 UI-thread rule: the event fires on the UI thread only — a
+    // compute from any other thread is a parallel (worker) compute and
+    // reports API_ERROR_PARALLEL without running a handler.
+    if !is_ui_thread() {
+        return Err(FeatureError::RequestFailed("API_ERROR_PARALLEL"));
+    }
+
     let definition_id = comp
         .custom_state(id)
         .map(|state| state.definition_id.clone())
@@ -300,6 +339,49 @@ pub fn dispatch_custom_compute(comp: &mut Component, id: FeatureId) -> Result<u8
         f.compute_health = compute_status_to_health(status);
     }
     Ok(status)
+}
+
+/// §22.9 timeline evaluation — the timeline-compute pass that dispatches the
+/// custom compute event for every custom feature whose recompute flag is set:
+/// the dependency and group edits invalidate the timeline representations
+/// (§22.5/§22.6, `mark_recompute`) and the timeline evaluation recomputes
+/// them, in timeline order ([`Component::timeline_ordered_feature_ids`]).
+/// Each dispatched feature runs the §22.9 dispatch (definition check,
+/// handlers in add order, §24.5 health conversion) and its flag clears with
+/// the compute.
+///
+/// The UI-thread rule is enforced at this boundary: a thread that is not the
+/// UI thread ([`mark_ui_thread`]) is a parallel (worker) compute — the pass
+/// reports `API_ERROR_PARALLEL` (§22.9) without dispatching a handler or
+/// consuming a flag.
+///
+/// Returns the dispatched feature ids in timeline order. A feature without
+/// custom state carries no compute event: the pass leaves it (and its
+/// recompute flag) untouched.
+///
+/// # Errors
+/// The `API_ERROR_PARALLEL` request failure when the calling thread is not
+/// the UI thread.
+pub fn compute_custom_timeline(comp: &mut Component) -> Result<Vec<FeatureId>, FeatureError> {
+    if !is_ui_thread() {
+        return Err(FeatureError::RequestFailed("API_ERROR_PARALLEL"));
+    }
+    let mut dispatched = Vec::new();
+    for id in comp.timeline_ordered_feature_ids() {
+        let pending = comp.custom_state(id).is_some()
+            && comp.feature(id).is_some_and(Feature::recompute_pending);
+        if !pending {
+            continue;
+        }
+        // The dispatch cannot fail here: the custom state exists and the
+        // thread is the UI one.
+        dispatch_custom_compute(comp, id)?;
+        if let Some(f) = comp.feature_mut(id) {
+            f.recompute_pending = false;
+        }
+        dispatched.push(id);
+    }
+    Ok(dispatched)
 }
 
 // ---------------------------------------------------------------------------
@@ -2686,6 +2768,8 @@ mod tests {
         d.custom_feature_compute().add(third);
 
         let (mut comp, id) = feature_with_specs("acme.DispatchOrder1");
+        // §22.9: the dispatch runs on the UI thread (the host marks it).
+        mark_ui_thread();
         let status = dispatch_custom_compute(&mut comp, id).unwrap();
 
         // The first two handlers saw the initial status 0; the third saw the
@@ -2719,6 +2803,7 @@ mod tests {
         d.custom_feature_compute().add(error);
 
         let (mut comp, id) = feature_with_specs("acme.DispatchError1");
+        mark_ui_thread();
         let status = dispatch_custom_compute(&mut comp, id).unwrap();
         assert_eq!(status, COMPUTE_STATUS_ERROR);
         assert_eq!(
@@ -2739,6 +2824,7 @@ mod tests {
         d.custom_feature_compute().add(warn);
 
         let (mut comp, id) = feature_with_specs("acme.DispatchError2");
+        mark_ui_thread();
         let status = dispatch_custom_compute(&mut comp, id).unwrap();
         assert_eq!(status, COMPUTE_STATUS_ERROR);
         assert_eq!(
@@ -2758,6 +2844,7 @@ mod tests {
         d.custom_feature_compute().add(handler);
 
         let (mut comp, id) = feature_with_specs("acme.DispatchOk1");
+        mark_ui_thread();
         let status = dispatch_custom_compute(&mut comp, id).unwrap();
         assert_eq!(status, COMPUTE_STATUS_OK);
         assert_eq!(
@@ -2775,6 +2862,7 @@ mod tests {
         // missing definition lands on Warning, never Error.
         let (mut comp, id) = feature_with_specs("acme.DispatchMissing1");
         comp.custom_state_mut(id).unwrap().definition_id = "acme.NoSuchDefinition".to_string();
+        mark_ui_thread();
         let status = dispatch_custom_compute(&mut comp, id).unwrap();
         assert_eq!(status, COMPUTE_STATUS_WARNING);
         assert_eq!(
@@ -2795,6 +2883,7 @@ mod tests {
 
         let (mut comp, id) = feature_with_specs("acme.DispatchUnhealthy1");
         comp.feature_mut(id).unwrap().compute_health = FeatureHealthState::ErrorFeatureHealthState;
+        mark_ui_thread();
 
         let status = dispatch_custom_compute(&mut comp, id).unwrap();
         assert_eq!(status, COMPUTE_STATUS_ERROR);
@@ -2818,10 +2907,138 @@ mod tests {
         // resolves to no custom state here.
         let (_other, foreign_id) = feature_with_specs("acme.DispatchForeign2");
         let (mut comp, id) = feature_with_specs("acme.DispatchForeign1");
+        mark_ui_thread();
         let err = dispatch_custom_compute(&mut comp, foreign_id).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
         // The component's own feature dispatches.
         assert!(dispatch_custom_compute(&mut comp, id).is_ok());
+    }
+
+    #[test]
+    fn timeline_evaluation_dispatches_pending_events_and_consumes_the_flag() {
+        // §22.9/§22.6: the dependency edit marks the recompute and the
+        // timeline evaluation dispatches the custom compute event for the
+        // stale features in timeline order; the flag clears with the
+        // compute, so a second evaluation dispatches nothing.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let handler = RecordingHandler::new(log.clone(), DispatchAction::None);
+        let d = def("acme.TimelineEval1", "Eval");
+        d.custom_feature_compute().add(handler);
+
+        let mut comp = Component::new();
+        let first = add_custom(&mut comp, Some(&CustomFeatures::create_input(d.clone()))).unwrap();
+        let second = add_custom(&mut comp, Some(&CustomFeatures::create_input(d))).unwrap();
+
+        // No edit yet: no flag, nothing to dispatch.
+        assert!(!comp.feature(first).unwrap().recompute_pending());
+        assert!(!comp.feature(second).unwrap().recompute_pending());
+
+        // The dependency edit marks the recompute (§22.6) — on the first
+        // feature only.
+        CustomFeatureDependencies::add(
+            &mut comp,
+            first,
+            Some("dep2"),
+            Some(CustomDependencyEntity::BRepBody(BodyId::new(2))),
+        )
+        .unwrap();
+        assert!(comp.feature(first).unwrap().recompute_pending());
+        assert!(!comp.feature(second).unwrap().recompute_pending());
+
+        mark_ui_thread();
+        let dispatched = compute_custom_timeline(&mut comp).unwrap();
+        assert_eq!(dispatched, vec![first]);
+        assert!(!comp.feature(first).unwrap().recompute_pending());
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![(first.index(), COMPUTE_STATUS_OK)]
+        );
+
+        // The flags cleared: a second evaluation dispatches nothing.
+        assert!(compute_custom_timeline(&mut comp).unwrap().is_empty());
+
+        // Both features now carry the flag (a dependency edit marks too) and
+        // the evaluation dispatches them in timeline order.
+        CustomFeatureDependencies::add(
+            &mut comp,
+            first,
+            Some("dep1"),
+            Some(CustomDependencyEntity::BRepBody(BodyId::new(1))),
+        )
+        .unwrap();
+        CustomFeatureDependencies::add(
+            &mut comp,
+            second,
+            Some("dep1"),
+            Some(CustomDependencyEntity::BRepBody(BodyId::new(1))),
+        )
+        .unwrap();
+        assert!(comp.feature(first).unwrap().recompute_pending());
+        assert!(comp.feature(second).unwrap().recompute_pending());
+        let dispatched = compute_custom_timeline(&mut comp).unwrap();
+        assert_eq!(dispatched, vec![first, second]);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                (first.index(), COMPUTE_STATUS_OK),
+                (first.index(), COMPUTE_STATUS_OK),
+                (second.index(), COMPUTE_STATUS_OK)
+            ]
+        );
+    }
+
+    #[test]
+    fn worker_thread_compute_reports_the_parallel_error() {
+        // §22.9 UI-thread rule: a compute from a worker (parallel) thread
+        // reports API_ERROR_PARALLEL instead of running the add-in
+        // callback; no handler runs and no flag is consumed.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let handler = RecordingHandler::new(log.clone(), DispatchAction::None);
+        let d = def("acme.TimelineWorker1", "Worker");
+        d.custom_feature_compute().add(handler);
+
+        let mut comp = Component::new();
+        let id = add_custom(&mut comp, Some(&CustomFeatures::create_input(d))).unwrap();
+        CustomFeatureDependencies::add(
+            &mut comp,
+            id,
+            Some("dep1"),
+            Some(CustomDependencyEntity::BRepBody(BodyId::new(1))),
+        )
+        .unwrap();
+        assert!(comp.feature(id).unwrap().recompute_pending());
+
+        // A spawned thread is not the UI thread: both compute entry points
+        // report the parallel error.
+        let worker = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                let path_err = compute_custom_timeline(&mut comp).unwrap_err();
+                let dispatch_err = dispatch_custom_compute(&mut comp, id).unwrap_err();
+                (path_err, dispatch_err)
+            });
+            handle.join().unwrap()
+        });
+        let (path_err, dispatch_err) = worker;
+        assert!(matches!(
+            path_err,
+            FeatureError::RequestFailed("API_ERROR_PARALLEL")
+        ));
+        assert_eq!(path_err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(matches!(
+            dispatch_err,
+            FeatureError::RequestFailed("API_ERROR_PARALLEL")
+        ));
+        assert!(
+            log.lock().unwrap().is_empty(),
+            "no handler runs on a worker"
+        );
+        assert!(comp.feature(id).unwrap().recompute_pending());
+
+        // The marked UI thread computes the same component.
+        mark_ui_thread();
+        let dispatched = compute_custom_timeline(&mut comp).unwrap();
+        assert_eq!(dispatched, vec![id]);
+        assert_eq!(*log.lock().unwrap(), vec![(id.index(), COMPUTE_STATUS_OK)]);
     }
 
     #[test]

@@ -6407,9 +6407,10 @@ fn direct_edit_families_have_no_compute() {
 }
 
 /// CF-223: whether the `customFeatureCompute` event also fires on document
-/// open is unsettled (U-CU2). The crate models the event only through the
-/// explicit `dispatch_custom_compute` hook: creating the component, adding
-/// the custom feature and registering the handler fire nothing by themselves.
+/// open is unsettled (U-CU2). The crate models the event through the explicit
+/// `dispatch_custom_compute` hook and the timeline-evaluation pass
+/// (`compute_custom_timeline`): creating the component, adding the custom
+/// feature and registering the handler fire nothing by themselves.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn custom_compute_event_document_open_unsettled() {
@@ -6417,7 +6418,7 @@ fn custom_compute_event_document_open_unsettled() {
 
     use cw_features::{
         Component, CustomFeatureDefinition, CustomFeatureEventArgs, CustomFeatureEventHandler,
-        CustomFeatures, add_custom, dispatch_custom_compute,
+        CustomFeatures, add_custom, dispatch_custom_compute, mark_ui_thread,
     };
 
     #[derive(Debug)]
@@ -6441,10 +6442,12 @@ fn custom_compute_event_document_open_unsettled() {
     let input = CustomFeatures::create_input(definition);
     let id = add_custom(&mut comp, Some(&input)).unwrap();
 
-    // Nothing fired: the model's only dispatch path is the explicit hook.
+    // Nothing fired: the model's dispatch paths (the explicit hook and the
+    // timeline pass) fire nothing by themselves.
     assert!(log.lock().unwrap().is_empty());
     // An explicit dispatch is the modelled fire (§22.9); the document-open
     // question stays open.
+    mark_ui_thread();
     assert!(dispatch_custom_compute(&mut comp, id).is_ok());
     assert_eq!(log.lock().unwrap().len(), 1);
 }
@@ -6462,7 +6465,7 @@ fn custom_compute_handler_edits_unsettled() {
 
     use cw_features::{
         Component, CustomFeatureDefinition, CustomFeatureEventArgs, CustomFeatureEventHandler,
-        CustomFeatures, add_custom, dispatch_custom_compute,
+        CustomFeatures, add_custom, dispatch_custom_compute, mark_ui_thread,
     };
 
     #[derive(Debug)]
@@ -6489,6 +6492,7 @@ fn custom_compute_handler_edits_unsettled() {
     let id = add_custom(&mut comp, Some(&input)).unwrap();
 
     let before: Vec<u64> = comp.iter_creation_order().map(|f| f.id().index()).collect();
+    mark_ui_thread();
     assert!(dispatch_custom_compute(&mut comp, id).is_ok());
     let after: Vec<u64> = comp.iter_creation_order().map(|f| f.id().index()).collect();
 
@@ -6515,6 +6519,7 @@ fn custom_compute_child_health_unsettled() {
         COMPUTE_STATUS_ERROR, COMPUTE_STATUS_WARNING, Component, CustomDependencyEntity,
         CustomFeatureDefinition, CustomFeatureEventArgs, CustomFeatureEventHandler, CustomFeatures,
         FeatureHealthState, add_custom, compute_status_to_health, dispatch_custom_compute,
+        mark_ui_thread,
     };
     use cw_topology::BodyId;
 
@@ -6563,6 +6568,7 @@ fn custom_compute_child_health_unsettled() {
 
     // Warning-only handler → health 1; error-only handler → health 2 —
     // whatever the dependency says (the child contribution stays unmodelled).
+    mark_ui_thread();
     assert_eq!(
         dispatch_custom_compute(&mut comp, warn_id).unwrap(),
         COMPUTE_STATUS_WARNING
