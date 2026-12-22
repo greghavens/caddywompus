@@ -199,9 +199,10 @@ impl Design {
                         .map(|v| format!("{}", u.from_internal(v)))
                         .unwrap_or_default(),
                 };
+                let unit = store.unit_text(key.index).unwrap_or_default();
                 let fields = [
                     p.name(),
-                    p.unit_text(),
+                    unit.as_str(),
                     p.expression(),
                     value.as_str(),
                     p.comment(),
