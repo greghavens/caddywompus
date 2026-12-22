@@ -919,15 +919,14 @@ impl Sketch {
                         ids.push(id);
                     }
                     c.point_refs = ids;
-                } else if source_points.contains(&source.id()) {
-                    if let Some(i) = instance.points.iter().position(|(s, _)| *s == source.id())
-                        && let Some(id) = point_ids[i]
-                    {
-                        // Already created for an earlier curve: the copy is that point.
-                        created_entities.push(id);
-                        direct_points.push((source.id(), id));
-                        continue;
-                    }
+                } else if source_points.contains(&source.id())
+                    && let Some(i) = instance.points.iter().position(|(s, _)| *s == source.id())
+                    && let Some(id) = point_ids[i]
+                {
+                    // Already created for an earlier curve: the copy is that point.
+                    created_entities.push(id);
+                    direct_points.push((source.id(), id));
+                    continue;
                 }
                 let id = self.alloc();
                 copy.set_id(id);
