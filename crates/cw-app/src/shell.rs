@@ -1115,6 +1115,13 @@ fn construction_category(k: &cw_design::construction::ConstructionKey) -> &'stat
 
 impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+}
+
+impl Shell {
+    /// Draws one frame of the window and handles its input.
+    pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.apply_theme(&ctx);
         self.handle_close_request(&ctx);
@@ -1161,6 +1168,30 @@ mod tests {
         fn save_path(&mut self, _: &str) -> Option<PathBuf> {
             None
         }
+    }
+
+    #[test]
+    fn frames_draw_every_part_of_the_window() {
+        let mut s = Shell::new(Application::start(None));
+        let doc = s.app.documents.active_mut().unwrap();
+        doc.design_mut().add_sketch(None).unwrap();
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+            ..Default::default()
+        };
+        let mut shapes = 0;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(input(), |ui| s.draw(ui));
+            out.textures_delta.clear();
+            shapes = out.shapes.len();
+        }
+        assert!(shapes > 50, "{shapes} shapes");
+        // The viewport saw a real size.
+        assert!(s.rect.width > 100.0 && s.rect.height > 100.0);
+        s.show_preferences = true;
+        ctx.run_ui(input(), |ui| s.draw(ui)).textures_delta.clear();
+        assert!(s.show_preferences);
     }
 
     #[test]
