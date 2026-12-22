@@ -263,7 +263,6 @@ impl SketchError {
                 "first_curve_not_open" => "firstCurve is closed; an open curve is required",
                 "second_curve_not_open" => "secondCurve is closed; an open curve is required",
                 "fit_points_length" => "at least two fit points are required",
-                "control_points_length" => "at least two control points are required",
                 // The polygon duplicate-constraint failure (item 14): the same polygon
                 // constraint is already present.
                 "polygon_duplicate_constraint" => {
@@ -423,6 +422,8 @@ impl SketchError {
                 // The §10.2 ellipse-radius creators' elliptical-arc rejection (§22.1: radii
                 // 3,1 spanning 0…2 raise code 2 in both creators — UNCERTAIN item 56).
                 "ellipse_required" => "internal check failed: an ellipse is required",
+                // A control-point spline request with too few points to compute a curve.
+                "spline_not_computed" => "internal check failed: the spline could not be computed",
                 _ => "internal check failed",
             },
             Self::Deleted => "the object has been deleted",
