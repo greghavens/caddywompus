@@ -1,30 +1,27 @@
 //! `cw-volume`: the volumetric model of the Fusion API surface — the `adsk::volume` implicit-field
-//! node graph, the AVK node library, and the sampler that evaluates fields over the volume bounded
+//! node graph, the node library, and the sampler that evaluates fields over the volume bounded
 //! by a boundary body.
 //!
 //! The volumetric modelling API is an evaluated **node graph** that defines implicit fields: a
 //! boundary SDF, lattice density, colour, and lattice/texture coordinate systems. These fields are
 //! sampled over the volume bounded by a boundary body.
 //!
-//! Source of truth: the volumetric sections of the feature map (derived from the analysis of
-//! the volumetric layer and the AVK core graph library). Where the original's behaviour
-//! is not settled, the crate registers it in `UNCERTAIN.md` with an ignored pin test.
+//! Where Fusion's behaviour is not yet confirmed, the crate lists its choice in `UNCERTAIN.md`
+//! with a pin test.
 //!
 //! Layout:
 //!
 //! - [`error`]: the (code, message) pairs of the failing branches.
-//! - [`types`]: the `adsk::volume` enumerations, the AVK pin value-type mapping, colours and
+//! - [`types`]: the `adsk::volume` enumerations, the pin value-type mapping, colours and
 //!   field values.
-//! - [`registry`]: the `avksdk` node-description registry (53 nodes, hashed name lookup
-//!   recorded in the registry, exact and case-sensitive) and the nine hidden ids filtered from
-//!   `allPossibleNodeTypes`.
-//! - [`formula`]: the `avk::Formula` expression engine of the `Function*` node properties.
+//! - [`registry`]: the node-description registry (53 nodes, looked up by exact,
+//!   case-sensitive name) and the nine hidden ids filtered from `allPossibleNodeTypes`.
+//! - [`formula`]: the expression engine of the `Function*` node properties.
 //! - [`timeline`]: the host feature/timeline model and the shared edit-precondition helper.
 //! - [`requests`]: the undoable document requests and the request log.
 //! - [`properties`]: the node-property model, control-point maps and the geometry/reference
 //!   property setters.
-//! - [`eval`]: the node evaluators (the `avkmodel::AVK*` classes): settled maths exact, open
-//!   maths flagged and pinned.
+//! - [`eval`]: the node evaluators: settled maths exact, open maths flagged and pinned.
 //! - [`evaluator`]: the graph evaluator — pin resolution at a sample position, dispatching over
 //!   the registry node types.
 //! - [`graph`]: `Graph`, `GraphNodes`, `GraphNode`, `GraphNodePin`, `GraphConnector` and the
