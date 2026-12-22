@@ -414,7 +414,7 @@ fn same_signature(a: &DimensionKind, b: &DimensionKind) -> bool {
 /// The perpendicular distance from `p` to the infinite line through `line` (the §10.2
 /// reading: the distance is measured perpendicular to `line`). `dir` must be non-degenerate
 /// (the callers reject zero-length lines first).
-fn point_line_distance(p: Point3, line: &crate::entity::SketchLine) -> f64 {
+pub(crate) fn point_line_distance(p: Point3, line: &crate::entity::SketchLine) -> f64 {
     let dir = line.direction();
     (p - line.start()).cross(dir).length() / dir.length()
 }
@@ -426,7 +426,7 @@ fn directions_parallel(d1: cw_math::Vector3, d2: cw_math::Vector3) -> bool {
 }
 
 /// The circle/arc radius for the value computations (the kind gates guarantee the variant).
-fn circle_family_radius(curve: &crate::entity::SketchCurve) -> f64 {
+pub(crate) fn circle_family_radius(curve: &crate::entity::SketchCurve) -> f64 {
     match curve.geometry() {
         CurveGeometry::Circle(c) => c.radius(),
         CurveGeometry::Arc(a) => a.radius(),
