@@ -2926,9 +2926,10 @@ const LOFT_MAX_FACETS: usize = 512;
 /// The facet count one circular section of radius `r` asks for (§7.2): a fixed count as
 /// given (0 counts as the full-turn facet angle), otherwise the count whose facets stay
 /// within the chord tolerance, the facet length or the facet angle. A negative count, or a
-/// tolerance, length or angle that is not positive, does not build.
+/// tolerance, length or angle that is not above zero, fails with
+/// [`failure::LOFT_FACET_VALUE_NOT_POSITIVE`].
 fn section_facets(facets: LoftFacets, r: f64) -> Result<usize, SheetMetalError> {
-    let fail = || SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT);
+    let fail = || SheetMetalError::Compute(failure::LOFT_FACET_VALUE_NOT_POSITIVE);
     let theta = match facets {
         LoftFacets::Count(k) if k < 0 => return Err(fail()),
         LoftFacets::Count(0) => TAU,
@@ -2949,7 +2950,7 @@ fn section_facets(facets: LoftFacets, r: f64) -> Result<usize, SheetMetalError> 
         _ => return Err(fail()),
     };
     if theta.is_nan() || theta < 1e-11 {
-        return Err(fail());
+        return Err(SheetMetalError::Compute(failure::LOFT_OUTLINE_NOT_BUILT));
     }
     Ok(((TAU - 1e-11) / theta).floor() as usize + 1)
 }
@@ -4113,6 +4114,38 @@ mod loft_tests {
         let faces = body.faces().len();
         assert!(faces >= 64 && faces.is_multiple_of(8), "{faces}");
         assert!(body.volume() > 0.0);
+    }
+
+    #[test]
+    fn facet_values_must_be_positive() {
+        let refused = SheetMetalError::Compute(failure::LOFT_FACET_VALUE_NOT_POSITIVE);
+        for facets in [
+            LoftFacets::Count(-1),
+            LoftFacets::Count(-2),
+            LoftFacets::ChordTolerance(0.0),
+            LoftFacets::ChordTolerance(-0.1),
+            LoftFacets::FacetDistance(0.0),
+            LoftFacets::FacetAngle(-0.5),
+        ] {
+            let err = lofted_flange(
+                key(),
+                &circle(0.0, 2.0),
+                &circle(5.0, 1.0),
+                &spec(false, facets),
+            )
+            .unwrap_err();
+            assert_eq!(err, refused, "{facets:?}");
+        }
+        // A positive tolerance builds.
+        assert!(
+            lofted_flange(
+                key(),
+                &circle(0.0, 2.0),
+                &circle(5.0, 1.0),
+                &spec(false, LoftFacets::ChordTolerance(0.05))
+            )
+            .is_ok()
+        );
     }
 
     #[test]
