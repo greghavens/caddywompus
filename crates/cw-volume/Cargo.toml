@@ -1,6 +1,6 @@
 [package]
 name = "cw-volume"
-description = "Volumetric model (adsk::volume): implicit-field node graph, node library, sampling."
+description = "Volumetric model: implicit-field node graph, node library, sampling."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
