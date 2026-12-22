@@ -681,7 +681,8 @@ impl TransformReferenceProperty {
 }
 
 /// The operator names the `op` property of the `BinaryOperator*` nodes accepts, matched
-/// exactly; any other name is refused when set (code 3) and the old value stays.
+/// exactly; setting any other name succeeds with no error but stores nothing, so the old
+/// value stays.
 pub const BINARY_OPERATOR_OPS: [&str; 5] = ["add", "subtract", "multiply", "minimum", "maximum"];
 
 /// One property instance of a node: the non-localised name, the localised
@@ -762,9 +763,9 @@ impl NodeProperties {
     }
 
     /// The gated `value` setter: the edit preconditions first (code 3); a value of another
-    /// kind than the stored one is refused with code 2; an `op` name outside
-    /// [`BINARY_OPERATOR_OPS`] is refused with code 3. A refused value leaves the old one in
-    /// place. A name the node does not have is accepted and stores nothing.
+    /// kind than the stored one is refused with code 2, leaving the old value in place. An `op`
+    /// name outside [`BINARY_OPERATOR_OPS`] succeeds with no error and stores nothing. A name
+    /// the node does not have is accepted and stores nothing.
     pub fn set_value(
         &mut self,
         name: &str,
@@ -784,7 +785,7 @@ impl NodeProperties {
             && let NodePropertyValue::Str(op) = &value
             && !BINARY_OPERATOR_OPS.contains(&op.as_str())
         {
-            return Err(VolumeError::InvalidParameter("op"));
+            return Ok(());
         }
         prop.value = value;
         Ok(())
@@ -1239,11 +1240,15 @@ mod tests {
                 .set_value("op", NodePropertyValue::Str(op.to_owned()), &ctx())
                 .unwrap();
         }
-        for bad in ["blend", "Add", "min", "+"] {
-            let err = props
+        // An unknown operator name succeeds with no error and changes nothing.
+        for bad in ["blend", "Add", "min", "+", "divide"] {
+            props
                 .set_value("op", NodePropertyValue::Str(bad.to_owned()), &ctx())
-                .unwrap_err();
-            assert_eq!(err.code(), crate::error::VolumeErrorCode::BadApiCallError);
+                .unwrap();
+            assert_eq!(
+                props.item_by_name("op").unwrap().value,
+                NodePropertyValue::Str("add".to_owned())
+            );
         }
         // A value of another kind is code 2.
         let err = props
