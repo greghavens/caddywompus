@@ -704,7 +704,7 @@ impl Drawing {
             )?
         };
         let dims = prefs.auto_dimension_preferences;
-        self.finish_layout_sheet(sheet, Some(base), &dims)
+        self.finish_layout_sheet(sheet, Some(base), &dims, kind)
     }
 
     fn layout_flat_pattern(&mut self, used: &mut bool) -> DrawingResult<()> {
