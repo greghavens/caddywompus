@@ -1056,7 +1056,7 @@ impl Board {
         let bounds = pts
             .iter()
             .fold(None, |acc: Option<(i32, i32, i32, i32)>, q| {
-                let (x, y) = (round_half_away(q.0) as i32, round_half_away(q.1) as i32);
+                let (x, y) = (round_half_away(q.0), round_half_away(q.1));
                 Some(acc.map_or((x, y, x, y), |b| {
                     (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y))
                 }))
