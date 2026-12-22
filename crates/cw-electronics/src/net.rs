@@ -5009,13 +5009,29 @@ mod tests {
         // Two goals at the same distance on either side: −X is tried first.
         let either = search_route(&grid, &[(0, 0)], &[(2, 0), (-2, 0)], false).unwrap();
         assert_eq!(either, [(0, 0), (-1, 0), (-2, 0)]);
-        // A small penalty next to a body steers between equal (length, turns).
-        let mut near = open_grid();
-        let i = near.index((0, 2)).unwrap();
+        // Two ways into the same state with equal (length, turns) through a
+        // corridor: the one with fewer near-body penalties is kept, whichever
+        // arrived first.
+        let corridor = || {
+            let mut g = open_grid();
+            for x in -20..=40 {
+                for y in -20..=40 {
+                    let open = (x == 0 && (-2..=2).contains(&y)) || (y == 0 && (0..=4).contains(&x));
+                    if !open {
+                        g.set_kind((x, y), CELL_BLOCKED);
+                    }
+                }
+            }
+            g
+        };
+        let plain = search_route(&corridor(), &[(0, 2), (0, -2)], &[(4, 0)], false).unwrap();
+        let first = plain[0];
+        let mut near = corridor();
+        let i = near.index((0, first.1.signum())).unwrap();
         near.near[i] = true;
-        let path = search_route(&near, &[(0, 0)], &[(3, 3)], false).unwrap();
-        assert!(!path.contains(&(0, 2)));
-        assert_eq!(path.len(), 7);
+        let path = search_route(&near, &[(0, 2), (0, -2)], &[(4, 0)], false).unwrap();
+        assert_eq!(path[0], (0, -first.1), "{plain:?} then {path:?}");
+        assert_eq!(path.len(), plain.len());
         // Never straight back, never along a foreign wire, crossing allowed.
         let mut runs = open_grid();
         runs.mark_run(&[(1, 0), (2, 0), (3, 0)]);
