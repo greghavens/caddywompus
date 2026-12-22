@@ -1,0 +1,635 @@
+//! The design document: local persistence in the native `.c3d` container and export to
+//! and import from `.f3d` archives (design-structure.md §4.1; the container is specified
+//! in `DESIGN_C3D`).
+//!
+//! A design is stored as three container sections:
+//!
+//! * `design/meta`: the format tag, the format version and the seed of the history;
+//! * `design/journal`: the committed transactions, oldest first;
+//! * `design/state`: a structural snapshot of the design after the history ([`Snapshot`]).
+//!
+//! Loading replays the history from the seed and compares the result with the stored
+//! snapshot; a mismatch means the file and this build disagree about what the history
+//! produces, and the load fails with code 2 rather than open a different design. Every
+//! save is one commit of the container, so earlier versions stay readable
+//! ([`Document::open_version`]).
+//!
+//! An `.f3d` export is a well-formed archive (document manifest, properties, the active
+//! sub-asset with its manifest and a design segment) whose design segment holds one
+//! record naming a blob part; the blob part carries the same three sections as one JSON
+//! object. Import reads that part back. Whether the reference application can open such
+//! an archive is an open question (`UNCERTAIN.md`).
+
+use std::borrow::Cow;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use cw_c3d::Container;
+use cw_f3d::{
+    BlobName, Design as F3dDesign, F3dDocument, Manifest, MetaHeader, ModuleVersions, Properties,
+    RecordData, SaveOptions, Segment, SubAssetManifest, TypeEntry,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::design::Design;
+use crate::error::{DesignError, DesignResult, api};
+use crate::events::DesignEvent;
+use crate::journal::{Seed, Transaction};
+use crate::types::{DesignIntent, DesignType, EntryKind, HealthState};
+
+/// The section of the format tag, version and seed.
+pub const META_SECTION: &str = "design/meta";
+/// The section of the history.
+pub const JOURNAL_SECTION: &str = "design/journal";
+/// The section of the structural snapshot.
+pub const STATE_SECTION: &str = "design/state";
+/// The format tag.
+pub const FORMAT_TAG: &str = "caddywompus-design";
+/// The format version this build writes and reads.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// The active sub-asset folder of an export.
+const ACTIVE_FOLDER: &str = "FusionAssetName[Active]";
+/// The blob folder of the design payload in an export.
+const PAYLOAD_FOLDER: &str = "CaddywompusDesign.BlobParts";
+/// The blob file-name prefix and extension of the design payload.
+const PAYLOAD_PREFIX: &str = "CWDESIGN";
+const PAYLOAD_EXTENSION: &str = "json";
+/// The record type of the payload reference (an identifier of this format).
+const PAYLOAD_TYPE_ID: &str = "4F1C9A62-7B3E-4D85-A0C2-6E19B7D3F508";
+/// The record type of the asset settings root.
+const SETTINGS_TYPE_ID: &str = "98542EB9-A4F2-4137-A808-DBB5B3CD6159";
+/// The build stamp written into exports.
+const EXPORT_BUILD_STAMP: u32 = 0x0800_0001;
+
+/// The `design/meta` section.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Meta {
+    format: String,
+    version: u32,
+    seed: Seed,
+}
+
+/// One timeline node of a [`Snapshot`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotEntry {
+    /// The node's kind as text.
+    pub kind: String,
+    /// Its name.
+    pub name: String,
+    /// Whether it is suppressed.
+    pub suppressed: bool,
+    /// Whether the marker rolls it back.
+    pub rolled_back: bool,
+    /// Its health.
+    pub health: String,
+}
+
+/// One parameter of a [`Snapshot`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotParameter {
+    /// The name.
+    pub name: String,
+    /// The unit text.
+    pub unit: String,
+    /// The expression.
+    pub expression: String,
+    /// The comment.
+    pub comment: String,
+    /// The favourite flag.
+    pub favorite: bool,
+    /// The role of a model parameter.
+    pub role: Option<String>,
+}
+
+/// The structural summary of a design: what a reload must reproduce.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// Direct or parametric.
+    pub design_type: DesignType,
+    /// The design intent.
+    pub intent: DesignIntent,
+    /// The unit system (API value).
+    pub unit_system: i32,
+    /// The distance display unit (API value).
+    pub distance_units: i32,
+    /// The mass display unit (API value).
+    pub mass_units: i32,
+    /// The timeline nodes in timeline order.
+    pub entries: Vec<SnapshotEntry>,
+    /// The marker position in timeline items.
+    pub marker_position: usize,
+    /// The parameters in creation order.
+    pub parameters: Vec<SnapshotParameter>,
+    /// The occurrence names.
+    pub occurrences: Vec<String>,
+}
+
+fn kind_text(kind: EntryKind) -> String {
+    match kind {
+        EntryKind::Feature(c) => format!("Feature:{}", c.default_name()),
+        EntryKind::Sketch => "Sketch".into(),
+        EntryKind::Occurrence => "Occurrence".into(),
+        EntryKind::Snapshot => "Snapshot".into(),
+        EntryKind::Group => "Group".into(),
+    }
+}
+
+fn health_text(h: HealthState) -> String {
+    format!("{h:?}")
+}
+
+impl Snapshot {
+    /// The snapshot of a design.
+    #[must_use]
+    pub fn of(design: &Design) -> Self {
+        let entries = design
+            .entries()
+            .into_iter()
+            .map(|k| SnapshotEntry {
+                kind: design.entry_kind(k).map(kind_text).unwrap_or_default(),
+                name: design.entry_name(k).unwrap_or_default(),
+                suppressed: design.is_suppressed(k).unwrap_or(false),
+                rolled_back: design.is_rolled_back(k).unwrap_or(false),
+                health: design
+                    .health_state(k)
+                    .map(health_text)
+                    .unwrap_or_default(),
+            })
+            .collect();
+        let parameters = design
+            .all_parameters()
+            .into_iter()
+            .map(|p| SnapshotParameter {
+                name: design.parameter_name(p).unwrap_or_default(),
+                unit: design.parameter_unit(p).unwrap_or_default(),
+                expression: design.parameter_expression(p).unwrap_or_default(),
+                comment: design.parameter_comment(p).unwrap_or_default(),
+                favorite: design.parameter_is_favorite(p).unwrap_or(false),
+                role: design.parameter_role(p).unwrap_or(None),
+            })
+            .collect();
+        Self {
+            design_type: design.design_type(),
+            intent: design.design_intent(),
+            unit_system: design.unit_system().api_value(),
+            distance_units: design.distance_display_units() as i32,
+            mass_units: design.mass_display_units() as i32,
+            entries,
+            marker_position: design.marker_position().unwrap_or(0),
+            parameters,
+            occurrences: design
+                .occurrences()
+                .into_iter()
+                .map(|o| design.occurrence_name(o).unwrap_or_default())
+                .collect(),
+        }
+    }
+}
+
+/// The three sections of a stored design.
+#[derive(Debug)]
+struct Payload {
+    meta: Vec<u8>,
+    journal: Vec<u8>,
+    state: Vec<u8>,
+}
+
+/// The JSON object of an export's blob part.
+#[derive(Serialize, Deserialize)]
+struct ExportPayload {
+    meta: Meta,
+    journal: Vec<Transaction>,
+    state: Snapshot,
+}
+
+fn json_error(what: &str, e: &serde_json::Error) -> DesignError {
+    DesignError::internal(format!("the {what} cannot be read: {e}"))
+}
+
+fn to_json<T: Serialize>(value: &T) -> DesignResult<Vec<u8>> {
+    serde_json::to_vec(value)
+        .map_err(|e| DesignError::internal(format!("cannot encode the design: {e}")))
+}
+
+fn encode(design: &Design) -> DesignResult<Payload> {
+    let meta = Meta {
+        format: FORMAT_TAG.into(),
+        version: FORMAT_VERSION,
+        seed: *design.seed(),
+    };
+    Ok(Payload {
+        meta: to_json(&meta)?,
+        journal: to_json(&design.history())?,
+        state: to_json(&Snapshot::of(design))?,
+    })
+}
+
+/// Rebuilds a design from its sections and checks it against the stored snapshot.
+fn decode(meta: &[u8], journal: &[u8], state: &[u8]) -> DesignResult<Design> {
+    let meta: Meta = serde_json::from_slice(meta).map_err(|e| json_error("design header", &e))?;
+    if meta.format != FORMAT_TAG {
+        return Err(DesignError::internal("the file does not hold a design"));
+    }
+    if meta.version != FORMAT_VERSION {
+        return Err(DesignError::internal(format!(
+            "design format version {} is not supported",
+            meta.version
+        )));
+    }
+    let journal: Vec<Transaction> =
+        serde_json::from_slice(journal).map_err(|e| json_error("design history", &e))?;
+    let stored: Snapshot =
+        serde_json::from_slice(state).map_err(|e| json_error("design snapshot", &e))?;
+    let design = Design::from_history(meta.seed, journal)?;
+    let rebuilt = Snapshot::of(&design);
+    if rebuilt != stored {
+        return Err(DesignError::internal(
+            "the design history does not reproduce the stored design",
+        ));
+    }
+    Ok(design)
+}
+
+fn c3d_error(what: &str, e: &cw_c3d::Error) -> DesignError {
+    DesignError::bad_call(format!("{what}: {e}"))
+}
+
+/// A design with its file.
+pub struct Document {
+    design: Design,
+    path: Option<PathBuf>,
+    container: Option<Container>,
+    saved_history: Option<Vec<Transaction>>,
+}
+
+impl std::fmt::Debug for Document {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Document")
+            .field("path", &self.path)
+            .field("design", &self.design)
+            .field("dirty", &self.is_dirty())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Document {
+    /// A new, unsaved document around a design.
+    #[must_use]
+    pub const fn new(design: Design) -> Self {
+        Self {
+            design,
+            path: None,
+            container: None,
+            saved_history: None,
+        }
+    }
+
+    /// The design.
+    #[must_use]
+    pub const fn design(&self) -> &Design {
+        &self.design
+    }
+
+    /// The design, for editing.
+    pub const fn design_mut(&mut self) -> &mut Design {
+        &mut self.design
+    }
+
+    /// The file the document is saved in.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Whether the design changed since it was last saved or opened (an unsaved document
+    /// is dirty once it has any history).
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        match &self.saved_history {
+            Some(h) => h.as_slice() != self.design.history(),
+            None => !self.design.history().is_empty(),
+        }
+    }
+
+    /// Opens the latest version of a design file. The file stays locked while the
+    /// document is open.
+    ///
+    /// # Errors
+    /// Code 3 when the file cannot be opened; code 2 when it does not hold a design this
+    /// build reproduces.
+    pub fn open(path: &Path) -> DesignResult<Self> {
+        api(|| {
+            let container = Container::open(path).map_err(|e| c3d_error("cannot open the file", &e))?;
+            let head = container
+                .head()
+                .cloned()
+                .ok_or_else(|| DesignError::internal("the file holds no saved design"))?;
+            Self::load(container, &head, path)
+        })
+    }
+
+    /// Opens version `ordinal` (1-based, oldest first) of a design file. Saving the
+    /// document appends a new version after the latest one.
+    ///
+    /// # Errors
+    /// As [`Document::open`]; code 3 for a version the file does not hold.
+    pub fn open_version(path: &Path, ordinal: usize) -> DesignResult<Self> {
+        api(|| {
+            let container = Container::open(path).map_err(|e| c3d_error("cannot open the file", &e))?;
+            let commit = container
+                .commit_at(ordinal)
+                .map_err(|e| c3d_error("no such version", &e))?;
+            Self::load(container, &commit, path)
+        })
+    }
+
+    fn load(container: Container, commit: &cw_c3d::Commit, path: &Path) -> DesignResult<Self> {
+        let read = |id: &str| {
+            container
+                .read_section(commit, id)
+                .map_err(|e| DesignError::internal(format!("cannot read {id}: {e}")))
+        };
+        let mut design = decode(&read(META_SECTION)?, &read(JOURNAL_SECTION)?, &read(STATE_SECTION)?)?;
+        design.deliver(&[DesignEvent::DocumentOpened]);
+        let saved = Some(design.history().to_vec());
+        Ok(Self {
+            design,
+            path: Some(path.to_path_buf()),
+            container: Some(container),
+            saved_history: saved,
+        })
+    }
+
+    /// The saved versions of the document's file: `(ordinal, save message)`, oldest first.
+    ///
+    /// # Errors
+    /// Code 3 when the document has no file.
+    pub fn versions(&self) -> DesignResult<Vec<(usize, String)>> {
+        api(|| {
+            let c = self
+                .container
+                .as_ref()
+                .ok_or_else(|| DesignError::bad_call("the document has not been saved"))?;
+            Ok(c.versions()
+                .map_err(|e| c3d_error("cannot list the versions", &e))?
+                .into_iter()
+                .map(|v| (v.ordinal, v.message))
+                .collect())
+        })
+    }
+
+    /// Saves the design as a new version of its file.
+    ///
+    /// # Errors
+    /// Code 3 when the document has no file or the save fails.
+    pub fn save(&mut self, message: &str) -> DesignResult<usize> {
+        api(|| {
+            if self.container.is_none() {
+                return Err(DesignError::bad_call("the document has no file; use save as"));
+            }
+            self.write(message)
+        })
+    }
+
+    /// Saves the design into a new file, which the document then uses.
+    ///
+    /// # Errors
+    /// Code 3 when the file exists or cannot be created.
+    pub fn save_as(&mut self, path: &Path, message: &str) -> DesignResult<usize> {
+        api(|| {
+            let container =
+                Container::create(path).map_err(|e| c3d_error("cannot create the file", &e))?;
+            self.container = Some(container);
+            self.path = Some(path.to_path_buf());
+            self.write(message)
+        })
+    }
+
+    fn write(&mut self, message: &str) -> DesignResult<usize> {
+        let payload = encode(&self.design)?;
+        let c = self
+            .container
+            .as_mut()
+            .ok_or_else(|| DesignError::bad_call("the document has no file"))?;
+        let fail = |e: cw_c3d::Error| c3d_error("cannot save", &e);
+        c.set_section(META_SECTION, &payload.meta).map_err(fail)?;
+        c.set_section(JOURNAL_SECTION, &payload.journal).map_err(fail)?;
+        c.set_section(STATE_SECTION, &payload.state).map_err(fail)?;
+        let commit = c.save(message).map_err(fail)?;
+        let version = c.versions().map_or(commit.ordinal, |v| v.len());
+        self.saved_history = Some(self.design.history().to_vec());
+        self.design
+            .deliver(&[DesignEvent::DocumentSaved { version }]);
+        Ok(version)
+    }
+
+    /// Writes the design as an `.f3d` archive.
+    ///
+    /// # Errors
+    /// Code 3 when the file cannot be written; code 2 when the archive would be malformed.
+    pub fn export_f3d(&self, path: &Path) -> DesignResult<bool> {
+        api(|| {
+            let bytes = export_f3d_bytes(&self.design)?;
+            std::fs::write(path, bytes)
+                .map_err(|e| DesignError::bad_call(format!("cannot write the file: {e}")))?;
+            Ok(true)
+        })
+    }
+
+    /// Reads a design from an `.f3d` archive this crate exported. The document is new
+    /// and unsaved.
+    ///
+    /// # Errors
+    /// Code 3 when the file cannot be read or holds no design payload; code 2 when the
+    /// payload does not reproduce its design.
+    pub fn import_f3d(path: &Path) -> DesignResult<Self> {
+        api(|| {
+            let bytes = std::fs::read(path)
+                .map_err(|e| DesignError::bad_call(format!("cannot read the file: {e}")))?;
+            let design = import_f3d_bytes(&bytes)?;
+            Ok(Self::new(design))
+        })
+    }
+}
+
+/// A random GUID in the 8-4-4-4-12 layout (version 4, variant bits set).
+fn random_guid() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut bytes = [0u8; 16];
+    for (k, half) in bytes.chunks_exact_mut(8).enumerate() {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+        h.write_usize(k);
+        if let Ok(t) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            h.write_u128(t.as_nanos());
+        }
+        half.copy_from_slice(&h.finish().to_le_bytes());
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+/// A length-prefixed UTF-16 string as records store blob names.
+fn wide(text: &str) -> Vec<u8> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut out = Vec::with_capacity(4 + 2 * units.len());
+    out.extend_from_slice(&u32::try_from(units.len()).unwrap_or(u32::MAX).to_le_bytes());
+    for u in units {
+        out.extend_from_slice(&u.to_le_bytes());
+    }
+    out
+}
+
+/// The `.f3d` archive bytes of a design.
+///
+/// # Errors
+/// Code 2 when the archive would be malformed.
+pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
+    let payload = ExportPayload {
+        meta: Meta {
+            format: FORMAT_TAG.into(),
+            version: FORMAT_VERSION,
+            seed: *design.seed(),
+        },
+        journal: design.history().to_vec(),
+        state: Snapshot::of(design),
+    };
+    let json = serde_json::to_vec(&payload)
+        .map_err(|e| DesignError::internal(format!("cannot encode the design: {e}")))?;
+    let asset_id = random_guid();
+    let blob_name = BlobName::format(PAYLOAD_PREFIX, &random_guid(), PAYLOAD_EXTENSION);
+    let mut doc = F3dDocument::new();
+    let manifest = Manifest::new_design(
+        random_guid().as_str().into(),
+        random_guid().as_str().into(),
+        EXPORT_BUILD_STAMP,
+        ModuleVersions::default(),
+        asset_id.as_str().into(),
+        vec!["FusionAssetName".into()],
+    );
+    doc.set_manifest(manifest);
+    doc.set_properties(Properties::default());
+    doc.set_sub_asset_manifest(
+        ACTIVE_FOLDER,
+        SubAssetManifest {
+            name: "FusionAssetName".into(),
+            asset_id: asset_id.as_str().into(),
+            version_id: random_guid().as_str().into(),
+            asset_type: "FusionAssetType".into(),
+            format_constant: 14,
+            modules: ModuleVersions::default(),
+            base_asset_type: "Neutron3DAssetType".into(),
+            flag: 0,
+            sub_type: Default::default(),
+            dependencies: Vec::new(),
+            counter: 1,
+            extended: None,
+            counter2: None,
+            segments: vec![Segment::design()],
+        },
+    );
+    let types = vec![
+        TypeEntry {
+            id: SETTINGS_TYPE_ID.into(),
+            ..TypeEntry::default()
+        },
+        TypeEntry {
+            id: PAYLOAD_TYPE_ID.into(),
+            ..TypeEntry::default()
+        },
+    ];
+    let body = wide(&blob_name);
+    let records = [
+        RecordData {
+            type_index: 0,
+            id: 0,
+            root_name: Cow::Borrowed(b"AssetSettings"),
+            body: Cow::Borrowed(&[0]),
+            section: None,
+        },
+        RecordData {
+            type_index: 1,
+            id: 1,
+            root_name: Cow::Borrowed(b"CaddywompusDesign"),
+            body: Cow::Owned(body),
+            section: None,
+        },
+    ];
+    let segment = F3dDesign::build(MetaHeader::design(EXPORT_BUILD_STAMP), types, &records, 2)
+        .map_err(|e| DesignError::internal(format!("cannot build the design segment: {e}")))?;
+    doc.set_design(ACTIVE_FOLDER, "Design1", segment);
+    doc.set_member(&format!("{ACTIVE_FOLDER}/{PAYLOAD_FOLDER}/{blob_name}"), json)
+        .map_err(|e| DesignError::internal(format!("cannot store the design payload: {e}")))?;
+    let issues = doc.check();
+    if let Some(issue) = issues.first() {
+        return Err(DesignError::internal(format!("the archive is malformed: {issue}")));
+    }
+    doc.save(&SaveOptions::default())
+        .map_err(|e| DesignError::internal(format!("cannot write the archive: {e}")))
+}
+
+/// Reads a design from `.f3d` archive bytes this crate exported.
+///
+/// # Errors
+/// Code 3 when the bytes are not an archive with a design payload; code 2 when the
+/// payload does not reproduce its design.
+pub fn import_f3d_bytes(bytes: &[u8]) -> DesignResult<Design> {
+    let doc = F3dDocument::open(bytes)
+        .map_err(|e| DesignError::bad_call(format!("not a design archive: {e}")))?;
+    let active = doc
+        .active_sub_asset()
+        .ok_or_else(|| DesignError::bad_call("the archive has no active design"))?;
+    let segment = active
+        .design()
+        .map_err(|e| DesignError::bad_call(format!("the design segment cannot be read: {e}")))?;
+    let name = segment
+        .blob_references()
+        .into_iter()
+        .map(|r| r.name)
+        .find(|n| BlobName::parse(n).is_some_and(|b| b.prefix == PAYLOAD_PREFIX))
+        .ok_or_else(|| DesignError::bad_call("the archive holds no caddywompus design"))?;
+    let part = active
+        .blob(&name)
+        .ok_or_else(|| DesignError::bad_call("the design payload is missing"))?;
+    let data = active
+        .blob_data(&part)
+        .map_err(|e| DesignError::bad_call(format!("the design payload cannot be read: {e}")))?;
+    let payload: ExportPayload =
+        serde_json::from_slice(data).map_err(|e| json_error("design payload", &e))?;
+    let meta = serde_json::to_vec(&payload.meta).map_err(|e| json_error("design header", &e))?;
+    let journal =
+        serde_json::to_vec(&payload.journal).map_err(|e| json_error("design history", &e))?;
+    let state = serde_json::to_vec(&payload.state).map_err(|e| json_error("design snapshot", &e))?;
+    decode(&meta, &journal, &state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guids_have_the_layout_and_differ() {
+        let a = random_guid();
+        let b = random_guid();
+        assert!(cw_f3d::blob::is_guid(a.as_bytes()), "{a}");
+        assert_ne!(a, b);
+        assert_eq!(&a[14..15], "4");
+    }
+
+    #[test]
+    fn wide_strings_are_length_prefixed() {
+        assert_eq!(wide("ab"), vec![2, 0, 0, 0, b'a', 0, b'b', 0]);
+    }
+}
