@@ -304,13 +304,15 @@ fn definition_defaults_and_2d_member_rules() {
 }
 
 #[test]
-fn envelope_setters_follow_the_solver_and_replace_each_other() {
+fn envelope_setters_fill_their_own_slot_and_every_input_stays_valid() {
     let host = TestHost::new();
     let mut input = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, false);
-    assert_eq!(
-        code(input.set_3d_envelope(&host, &XY, real(1.0), real(1.0), real(1.0))),
-        3
-    );
+    // The solver type is not checked: a 2D input accepts a 3D envelope and ignores it.
+    let ignored = input
+        .set_3d_envelope(&host, &XY, real(1.0), real(1.0), real(1.0))
+        .unwrap();
+    assert!(input.current_envelope().is_none());
+    assert!(input.is_envelope_valid(ignored));
     assert_eq!(
         code(input.set_plane_envelope(
             &host,
@@ -326,54 +328,65 @@ fn envelope_setters_follow_the_solver_and_replace_each_other() {
     {
         let e = input.envelope(first).unwrap();
         assert!(!e.is_partial_arrange_allowed());
-        assert_eq!(e.frame_width(), &real(0.0));
-        assert_eq!(e.object_spacing(), &real(0.0));
-        assert_eq!(e.placement_clearance(), &real(0.0));
+        // Unset values read back as null.
+        assert_eq!(e.frame_width(), None);
+        assert_eq!(e.object_spacing(), None);
+        assert_eq!(e.placement_clearance(), None);
         assert!(!e.is_flipped().unwrap());
-        assert_eq!(e.quantity().unwrap(), &real(-1.0));
-        assert_eq!(e.envelope_spacing().unwrap(), &real(0.0));
-        assert_eq!(e.origin_x_offset().unwrap(), &real(0.0));
+        assert_eq!(e.quantity().unwrap(), None);
+        assert_eq!(e.envelope_spacing().unwrap(), None);
+        assert_eq!(e.origin_x_offset().unwrap(), None);
+        assert_eq!(e.length().unwrap(), Some(&real(30.0)));
         assert_eq!(code(e.height()), 3);
         assert_eq!(code(e.profiles_or_faces()), 3);
     }
-    // A failed replacement keeps the earlier envelope input valid.
-    assert_eq!(code(input.set_profile_or_face_envelope(&host, &[])), 3);
+    assert_eq!(code(input.set_profile_or_face_envelope(&[])), 3);
+    // More than one entry needs the entitlement; the entries themselves are checked by
+    // compute, so a curved face or an edge is accepted here.
+    assert_eq!(
+        code(input.set_profile_or_face_envelope(&[RECT_PROFILE, FLAT_FACE])),
+        3
+    );
+    input.set_profile_or_face_envelope(&[ROUND_FACE]).unwrap();
+    input.set_profile_or_face_envelope(&[EDGE]).unwrap();
+    let second = input.set_profile_or_face_envelope(&[RECT_PROFILE]).unwrap();
+    // Every envelope input stays valid, and a plane envelope wins over a profile envelope.
     assert!(input.is_envelope_valid(first));
-    let second = input
-        .set_profile_or_face_envelope(&host, &[RECT_PROFILE])
-        .unwrap();
-    assert!(!input.is_envelope_valid(first));
-    assert_eq!(code(input.envelope(first)), 4);
     assert!(input.is_envelope_valid(second));
-    assert_eq!(
-        code(input.set_profile_or_face_envelope(&host, &[RECT_PROFILE, FLAT_FACE])),
-        3
-    );
-    assert_eq!(
-        code(input.set_profile_or_face_envelope(&host, &[ROUND_FACE])),
-        3
-    );
-    assert_eq!(code(input.set_profile_or_face_envelope(&host, &[EDGE])), 3);
+    assert_eq!(input.current_envelope().unwrap().handle(), first);
+    input.envelope(first).unwrap();
+    // A handle this input never returned (another input has issued more of them).
+    let mut other = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, false);
+    let unknown = (0..6)
+        .map(|_| other.set_profile_or_face_envelope(&[RECT_PROFILE]).unwrap())
+        .last()
+        .unwrap();
+    assert!(!input.is_envelope_valid(unknown));
+    assert_eq!(code(input.envelope(unknown)), 3);
+    let mut profile_only = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    let p = profile_only
+        .set_profile_or_face_envelope(&[RECT_PROFILE, FLAT_FACE])
+        .unwrap();
+    assert_eq!(profile_only.current_envelope().unwrap().handle(), p);
 
     let mut three = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, false);
-    assert_eq!(
-        code(three.set_plane_envelope(&host, &XY, real(1.0), real(1.0))),
-        3
-    );
-    assert_eq!(
-        code(three.set_profile_or_face_envelope(&host, &[RECT_PROFILE])),
-        3
-    );
+    three
+        .set_plane_envelope(&host, &XY, real(1.0), real(1.0))
+        .unwrap();
+    three.set_profile_or_face_envelope(&[RECT_PROFILE]).unwrap();
+    assert!(three.current_envelope().is_none());
     let h = three
         .set_3d_envelope(&host, &XY, real(1.0), real(2.0), real(3.0))
         .unwrap();
+    assert_eq!(three.current_envelope().unwrap().handle(), h);
     let e = three.envelope_mut(h).unwrap();
     assert_eq!(code(e.is_flipped()), 3);
     assert_eq!(code(e.set_is_flipped(true)), 3);
-    assert_eq!(e.ceiling_clearance().unwrap(), &real(0.0));
+    assert_eq!(e.ceiling_clearance().unwrap(), None);
     assert_eq!(code(e.set_length(None)), 3);
-    e.set_length(Some(real(7.0))).unwrap();
-    assert_eq!(e.length().unwrap(), &real(7.0));
+    // Any value is stored; ranges are checked by compute.
+    e.set_length(Some(real(-7.0))).unwrap();
+    assert_eq!(e.length().unwrap(), Some(&real(-7.0)));
     assert_eq!(code(e.quantity()), 3);
     assert_eq!(code(e.set_plane(&host, Some(EntityRef::Profile(1)))), 3);
     e.set_plane(&host, Some(RAISED)).unwrap();
