@@ -1107,6 +1107,7 @@ pub(crate) mod tests {
         pub(crate) fail_stop: bool,
         pub(crate) stay_loaded: bool,
         pub(crate) stop_result: Option<bool>,
+        pub(crate) terminate_in_run: bool,
     }
 
     pub(crate) struct TestModule {
@@ -1128,6 +1129,9 @@ pub(crate) mod tests {
             ));
             if self.script.stay_loaded {
                 runtime.set_auto_terminate(false);
+            }
+            if self.script.terminate_in_run {
+                runtime.request_terminate();
             }
             if self.script.fail_run {
                 return Err(ProgramFailure::new("raised in run"));
@@ -1471,6 +1475,25 @@ pub(crate) mod tests {
         fixture.manager.process_idle();
         assert!(!fixture.manager.is_running(&addin));
         assert_eq!(fixture.log().last().unwrap(), "stop Panel closing=false");
+    }
+
+    #[test]
+    fn an_add_in_terminating_inside_run_runs_until_the_next_idle_turn() {
+        let mut fixture = Fixture::new();
+        let addin = fixture.add_program(
+            "Quitter",
+            "addin",
+            Script {
+                terminate_in_run: true,
+                ..Script::default()
+            },
+        );
+        assert!(fixture.manager.run_script(&addin));
+        assert!(fixture.manager.is_running(&addin));
+        assert_eq!(fixture.log().last().unwrap(), "run Quitter startup=false");
+        fixture.manager.process_idle();
+        assert!(!fixture.manager.is_running(&addin));
+        assert_eq!(fixture.log().last().unwrap(), "stop Quitter closing=false");
     }
 
     #[test]
