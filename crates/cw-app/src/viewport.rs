@@ -71,6 +71,12 @@ fn view_height(camera: &Camera) -> f64 {
 }
 
 /// Model units per pixel at the target's depth.
+#[must_use]
+pub fn pixel_size(camera: &Camera, rect: ViewRect) -> f64 {
+    scale(camera, rect)
+}
+
+/// Model units per pixel at the target's depth.
 fn scale(camera: &Camera, rect: ViewRect) -> f64 {
     view_height(camera) / rect.height.max(1.0)
 }
