@@ -5084,17 +5084,18 @@ fn custom_surface_request_failures_unmodelled() {
     .unwrap();
 
     // The modelled behaviour: the dependency mutators report success (the
-    // recompute effect is the flag, not a failure).
+    // recompute effect is the flag, not a failure). Finding 12 moved the
+    // mutators to stable-id resolution; the id is unchanged.
     assert!(
         CustomFeatureDependency::set_entity(
             &mut comp,
             id,
-            0,
+            "dep1",
             Some(CustomDependencyEntity::Sketch(2))
         )
         .unwrap()
     );
-    assert!(CustomFeatureDependency::delete_me(&mut comp, id, 0));
+    assert!(CustomFeatureDependency::delete_me(&mut comp, id, "dep1"));
     assert!(comp.feature(id).unwrap().recompute_pending());
 
     // The ungated regrouping member reports success too.

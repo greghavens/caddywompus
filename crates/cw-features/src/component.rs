@@ -2999,6 +2999,10 @@ impl Component {
 
     /// The roll-back state of a feature (§1.6 gate input):
     ///
+    /// - the handle names no feature in the collection →
+    ///   [`RollBackState::Missing`] (finding 12: a dead or foreign handle is
+    ///   **not** a direct feature — the mutation gate fails with code 3
+    ///   instead of reading `Direct`);
     /// - no timeline object (direct design) → [`RollBackState::Direct`];
     /// - timeline object, marker **immediately before** it, not suppressed →
     ///   [`RollBackState::RolledBack`];
@@ -3012,7 +3016,9 @@ impl Component {
     #[must_use]
     pub fn rollback_state(&self, id: FeatureId) -> RollBackState {
         let Some(f) = self.feature(id) else {
-            return RollBackState::Direct;
+            // Finding 12: a missing handle is not a direct feature — the
+            // mutation gate must fail instead of reading Direct.
+            return RollBackState::Missing;
         };
         let Some(slot) = f.timeline_slot else {
             return RollBackState::Direct;
@@ -3796,7 +3802,8 @@ mod tests {
         assert!(c2.feature_mut(f1).is_none());
         assert!(!c2.is_live(f1));
         assert_eq!(c2.name(f1), None);
-        assert_eq!(c2.rollback_state(f1), RollBackState::Direct);
+        // Finding 12: a foreign (missing) handle reads Missing, not Direct.
+        assert_eq!(c2.rollback_state(f1), RollBackState::Missing);
         assert!(c2.extrude_state(f1).is_none());
         assert!(c2.computed(f1).is_none());
         assert!(c2.delete_me(f1).is_err());

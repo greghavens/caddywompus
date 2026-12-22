@@ -1226,22 +1226,33 @@ impl<'a> CustomFeatureDependencies<'a> {
     /// `item(index)` (§22.6): index out of range → code 3. §24.7 and the
     /// sub-collection index rule settle the throw (`CustomFeatureDependencies`
     /// checks with its own message, all code 3); the header's "null when out
-    /// of range" is the documented deviation.
+    /// of range" is the documented deviation. The view carries the resolved
+    /// stable id (finding 12), so later deletions do not shift it.
     pub fn item(&self, index: usize) -> Result<CustomFeatureDependency<'a>, FeatureError> {
-        if index >= self.count() {
+        let stored = self.dep_ids();
+        let Some((dep_id, _)) = stored.get(index) else {
             return Err(FeatureError::BadIndex);
-        }
-        Ok(CustomFeatureDependency::new(self.comp, self.feature, index))
+        };
+        Ok(CustomFeatureDependency::new(
+            self.comp,
+            self.feature,
+            dep_id.clone(),
+        ))
     }
 
     /// `itemById(id)` (§22.6): an unknown id → code 3 (§24.7 lists the
     /// "unknown id" throw site); the header's "null if not found" is the
-    /// documented deviation.
+    /// documented deviation. The view carries the id directly — no stored
+    /// position to shift (finding 12).
     pub fn item_by_id(&self, id: &str) -> Result<CustomFeatureDependency<'a>, FeatureError> {
-        let Some(index) = self.dep_ids().iter().position(|(dep_id, _)| dep_id == id) else {
+        if !self.dep_ids().iter().any(|(dep_id, _)| dep_id == id) {
             return Err(FeatureError::InvalidArgument("id"));
-        };
-        Ok(CustomFeatureDependency::new(self.comp, self.feature, index))
+        }
+        Ok(CustomFeatureDependency::new(
+            self.comp,
+            self.feature,
+            id.to_owned(),
+        ))
     }
 
     /// `add(id, entity) -> CustomFeatureDependency` (§22.6): records the
@@ -1269,20 +1280,18 @@ impl<'a> CustomFeatureDependencies<'a> {
         let Some(entity) = entity else {
             return Err(FeatureError::NullArgument("entity"));
         };
-        let index = match comp.custom_state_mut(feature) {
-            Some(state) => {
-                if state.dependencies.iter().any(|(dep_id, _)| dep_id == id) {
-                    return Err(FeatureError::InvalidArgument("id"));
-                }
-                state.dependencies.push((id.to_owned(), entity));
-                state.dependencies.len() - 1
+        if let Some(state) = comp.custom_state_mut(feature) {
+            if state.dependencies.iter().any(|(dep_id, _)| dep_id == id) {
+                return Err(FeatureError::InvalidArgument("id"));
             }
-            // Direct: accepted, stores nothing (§6.3).
-            None => 0,
-        };
+            state.dependencies.push((id.to_owned(), entity));
+        }
+        // Direct: accepted, stores nothing (§6.3).
         // A dependency change triggers a recompute (§22.6).
         mark_recompute(comp, feature);
-        Ok(CustomFeatureDependency::new(comp, feature, index))
+        // The view carries the stable id (finding 12), not the stored
+        // position — a later deletion never shifts this view.
+        Ok(CustomFeatureDependency::new(comp, feature, id.to_owned()))
     }
 
     /// `deleteAll() -> bool` (§22.6): removes every dependency; the change
@@ -1300,21 +1309,24 @@ impl<'a> CustomFeatureDependencies<'a> {
 
 /// The `CustomFeatureDependency` (§22.6): one dependency of the custom
 /// feature — the id and entity pair. Its lifetime equals the custom
-/// feature's. The reads go through to the stored state, so a dependency
-/// deleted from the collection reads `None`.
-#[derive(Clone, Copy, Debug)]
+/// feature's. The view carries the dependency's stable id (the unique §22.4
+/// id), so a retained view keeps naming its own dependency when earlier
+/// deletions shift the stored positions (finding 12: edits resolve by
+/// stable identity, never by vector position). The reads go through to the
+/// stored state, so a dependency deleted from the collection reads `None`.
+#[derive(Clone, Debug)]
 pub struct CustomFeatureDependency<'a> {
     comp: &'a Component,
     feature: FeatureId,
-    index: usize,
+    dep_id: String,
 }
 
 impl<'a> CustomFeatureDependency<'a> {
-    pub(crate) const fn new(comp: &'a Component, feature: FeatureId, index: usize) -> Self {
+    pub(crate) fn new(comp: &'a Component, feature: FeatureId, dep_id: String) -> Self {
         Self {
             comp,
             feature,
-            index,
+            dep_id,
         }
     }
 
@@ -1331,15 +1343,19 @@ impl<'a> CustomFeatureDependency<'a> {
     }
 
     fn stored(&self) -> Option<&(String, CustomDependencyEntity)> {
-        self.comp
-            .custom_state(self.feature)
-            .and_then(|state| state.dependencies().get(self.index))
+        self.comp.custom_state(self.feature).and_then(|state| {
+            state
+                .dependencies()
+                .iter()
+                .find(|(dep_id, _)| dep_id == &self.dep_id)
+        })
     }
 
     /// `entity` set (§22.6): replaces the stored entity; the change triggers
     /// a recompute (§22.6). Not gated — §24.7 lists only the null-entity site
-    /// for the dependency members. A stale index leaves the collection
-    /// unchanged and reports false. On a direct feature the call is accepted
+    /// for the dependency members. The edit resolves by the dependency's
+    /// stable id (finding 12): an unknown id leaves the collection unchanged
+    /// and reports false. On a direct feature the call is accepted
     /// and stores nothing (§6.3).
     ///
     /// # Errors
@@ -1347,19 +1363,19 @@ impl<'a> CustomFeatureDependency<'a> {
     pub fn set_entity(
         comp: &mut Component,
         feature: FeatureId,
-        index: usize,
+        dep_id: &str,
         entity: Option<CustomDependencyEntity>,
     ) -> Result<bool, FeatureError> {
         let Some(entity) = entity else {
             return Err(FeatureError::NullArgument("entity"));
         };
         let changed = match comp.custom_state_mut(feature) {
-            Some(state) => match state.dependencies.get_mut(index) {
-                Some(slot) => {
-                    slot.1 = entity;
+            Some(state) => match state.dependencies.iter().position(|(id, _)| id == dep_id) {
+                Some(pos) => {
+                    state.dependencies[pos].1 = entity;
                     true
                 }
-                // Stale: nothing to change.
+                // Unknown id: nothing to change.
                 None => false,
             },
             // Direct: accepted, stores nothing (§6.3).
@@ -1372,19 +1388,20 @@ impl<'a> CustomFeatureDependency<'a> {
     }
 
     /// `deleteMe() -> bool` (§22.6): removes the dependency; the change
-    /// triggers a recompute (§22.6). A stale index has nothing to delete and
-    /// reports false. On a direct feature the call is accepted and stores
-    /// nothing (§6.3). No failure site is listed (§24.7).
-    pub fn delete_me(comp: &mut Component, feature: FeatureId, index: usize) -> bool {
+    /// triggers a recompute (§22.6). The removal resolves by the stable id
+    /// (finding 12): an unknown id has nothing to delete and reports false —
+    /// deleting one dependency never shifts another edit onto a different
+    /// one. On a direct feature the call is accepted and stores nothing
+    /// (§6.3). No failure site is listed (§24.7).
+    pub fn delete_me(comp: &mut Component, feature: FeatureId, dep_id: &str) -> bool {
         let deleted = match comp.custom_state_mut(feature) {
-            Some(state) => {
-                if index < state.dependencies.len() {
-                    state.dependencies.remove(index);
+            Some(state) => match state.dependencies.iter().position(|(id, _)| id == dep_id) {
+                Some(pos) => {
+                    state.dependencies.remove(pos);
                     true
-                } else {
-                    false
                 }
-            }
+                None => false,
+            },
             // Direct: accepted, stores nothing (§6.3).
             None => true,
         };
@@ -2283,17 +2300,18 @@ mod tests {
     fn dependency_set_entity_and_delete_me() {
         // §22.6: the entity setter replaces the stored entity (null fails code
         // 3) and deleteMe removes the dependency; both trigger a recompute.
+        // Finding 12: the edits resolve by the dependency's stable id.
         let (mut comp, id) = feature_with_specs("acme.GearTest28");
-        let err = CustomFeatureDependency::set_entity(&mut comp, id, 0, None).unwrap_err();
+        let err = CustomFeatureDependency::set_entity(&mut comp, id, "dep1", None).unwrap_err();
         assert!(matches!(err, FeatureError::NullArgument("entity")));
         let face = CustomDependencyEntity::BRepFace(FaceId::new(3));
-        assert!(CustomFeatureDependency::set_entity(&mut comp, id, 0, Some(face)).unwrap());
+        assert!(CustomFeatureDependency::set_entity(&mut comp, id, "dep1", Some(face)).unwrap());
         let deps = CustomFeatures::new(&comp).item(0).unwrap().dependencies();
         assert_eq!(deps.item(0).unwrap().entity(), Some(face));
         assert!(comp.feature(id).unwrap().recompute_pending());
-        // deleteMe removes it; a stale index has nothing to delete.
-        assert!(CustomFeatureDependency::delete_me(&mut comp, id, 0));
-        assert!(!CustomFeatureDependency::delete_me(&mut comp, id, 0));
+        // deleteMe removes it; an unknown id has nothing to delete.
+        assert!(CustomFeatureDependency::delete_me(&mut comp, id, "dep1"));
+        assert!(!CustomFeatureDependency::delete_me(&mut comp, id, "dep1"));
         assert!(matches!(
             CustomFeatures::new(&comp)
                 .item(0)
@@ -2302,6 +2320,78 @@ mod tests {
                 .item(0),
             Err(FeatureError::BadIndex)
         ));
+    }
+
+    #[test]
+    fn dependency_edits_resolve_by_stable_identity() {
+        // Finding 12: deleting one dependency must not shift a retained view
+        // or a later edit onto another dependency — the view carries the
+        // stable id and the mutators resolve by it, never by vector position.
+        let mut comp = Component::new();
+        let d = def("acme.GearTest37", "Gear");
+        let mut input = CustomFeatures::create_input(d);
+        for dep_id in ["dep1", "dep2", "dep3"] {
+            input
+                .add_dependency(
+                    Some(dep_id),
+                    Some(CustomDependencyEntity::BRepBody(BodyId::new(1))),
+                )
+                .unwrap();
+        }
+        let id = add_custom(&mut comp, Some(&input)).unwrap();
+        // dep3 gets a distinguishable entity; the dep2 view is retained.
+        assert!(
+            CustomFeatureDependency::set_entity(
+                &mut comp,
+                id,
+                "dep3",
+                Some(CustomDependencyEntity::BRepFace(FaceId::new(9)))
+            )
+            .unwrap()
+        );
+        let dep2 = CustomFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .dependencies()
+            .item(1)
+            .unwrap();
+        // The retained view reads its own dependency (the borrow ends with
+        // this read, so the deletion below can take the mutable borrow).
+        assert_eq!(dep2.id(), Some("dep2"));
+        assert_eq!(
+            dep2.entity(),
+            Some(CustomDependencyEntity::BRepBody(BodyId::new(1)))
+        );
+        // Delete dep1: the stored positions shift under a positional view.
+        assert!(CustomFeatureDependency::delete_me(&mut comp, id, "dep1"));
+        let deps = CustomFeatures::new(&comp).item(0).unwrap().dependencies();
+        assert_eq!(deps.count(), 2);
+        // The stored order shifted: position 0 now holds dep2.
+        assert_eq!(deps.item(0).unwrap().id(), Some("dep2"));
+        // Id resolution does not shift: dep2 keeps its own entity, dep3 its own.
+        assert_eq!(
+            deps.item_by_id("dep2").unwrap().entity(),
+            Some(CustomDependencyEntity::BRepBody(BodyId::new(1)))
+        );
+        assert_eq!(
+            deps.item_by_id("dep3").unwrap().entity(),
+            Some(CustomDependencyEntity::BRepFace(FaceId::new(9)))
+        );
+        // The edits resolve by id: dep2 and dep3 still resolve; dep1 is gone.
+        assert!(
+            CustomFeatureDependency::set_entity(
+                &mut comp,
+                id,
+                "dep2",
+                Some(CustomDependencyEntity::BRepFace(FaceId::new(8)))
+            )
+            .unwrap()
+        );
+        assert!(!CustomFeatureDependency::delete_me(&mut comp, id, "dep1"));
+        assert!(CustomFeatureDependency::delete_me(&mut comp, id, "dep3"));
+        let deps = CustomFeatures::new(&comp).item(0).unwrap().dependencies();
+        assert_eq!(deps.count(), 1);
+        assert_eq!(deps.item(0).unwrap().id(), Some("dep2"));
     }
 
     #[test]

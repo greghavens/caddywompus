@@ -1525,8 +1525,27 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
     // house pattern for feature-side mutators (the web §20 precedent). §19.3
     // settles the six RW members as "need rollTo"; the argument checks run
     // before the gate (§1.6 precedent; the `18005af10` order is settled: the
-    // null/type check records code 2 before the gate's code 3).
+    // null/type check records code 2 before the gate's code 3). Finding 12:
+    // the feature existence and class are validated before the mutation too —
+    // a missing handle fails the shared gate (RollBackState::Missing, code 3)
+    // and a handle of another class fails require_to_mesh_feature (code 3),
+    // so no setter reports success without updating anything.
     // -----------------------------------------------------------------------
+
+    /// Finding 12: the §19.3 setters mutate only a to-mesh feature. A handle
+    /// that names another feature fails the mutation with code 3 instead of
+    /// the state lookup reading null and the setter reporting success without
+    /// updating anything.
+    fn require_to_mesh_feature(comp: &Component, feature: FeatureId) -> Result<(), FeatureError> {
+        if comp
+            .feature(feature)
+            .is_some_and(|f| f.class() == FeatureClass::VolumetricModelToMesh)
+        {
+            Ok(())
+        } else {
+            Err(FeatureError::InvalidArgument("feature"))
+        }
+    }
 
     /// `volumetricModel` (set, §19.3 RW) (`18005af10`): a null or wrongly
     /// typed value fails with code **2** first; then the roll-back gate (code
@@ -1547,6 +1566,7 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
             return Err(FeatureError::InternalValidation("volumetricModel"));
         };
         comp.rollback_state(feature).check()?;
+        Self::require_to_mesh_feature(comp, feature)?;
         if model_owner(model).is_none_or(|owner| owner != comp.id()) {
             return Err(FeatureError::InternalValidation(
                 "the volumetric model lies outside the collection's component",
@@ -1576,6 +1596,7 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
     ) -> Result<(), FeatureError> {
         let refinement = VolumetricMeshRefinementTypes::from_api_value(value)?;
         comp.rollback_state(feature).check()?;
+        Self::require_to_mesh_feature(comp, feature)?;
         if let Some(s) = comp.volumetric_model_to_mesh_state_mut(feature) {
             s.set_refinement_type(refinement);
         }
@@ -1596,6 +1617,7 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
     ) -> Result<(), FeatureError> {
         let approach = VolumetricMeshingApproachTypes::from_api_value(value)?;
         comp.rollback_state(feature).check()?;
+        Self::require_to_mesh_feature(comp, feature)?;
         if let Some(s) = comp.volumetric_model_to_mesh_state_mut(feature) {
             s.set_meshing_approach(approach);
         }
@@ -1613,6 +1635,7 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
         removed: bool,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        Self::require_to_mesh_feature(comp, feature)?;
         if let Some(s) = comp.volumetric_model_to_mesh_state_mut(feature) {
             s.set_is_volumetric_model_removed(removed);
         }
@@ -1630,6 +1653,7 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
         removed: bool,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        Self::require_to_mesh_feature(comp, feature)?;
         if let Some(s) = comp.volumetric_model_to_mesh_state_mut(feature) {
             s.set_is_small_shells_removed(removed);
         }
@@ -1647,6 +1671,7 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
         suspended: bool,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        Self::require_to_mesh_feature(comp, feature)?;
         if let Some(s) = comp.volumetric_model_to_mesh_state_mut(feature) {
             s.set_is_compute_suspended(suspended);
         }
@@ -2166,6 +2191,56 @@ mod tests {
         VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, id, Some(own)).unwrap();
         let view = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
         assert_eq!(view.volumetric_model(), Some(Some(own)));
+    }
+
+    #[test]
+    fn to_mesh_setters_validate_feature_existence_and_class() {
+        // Finding 12: a missing handle fails the shared gate (the lookup
+        // reads Missing, not Direct) and a handle of another class fails the
+        // class check — neither setter reports success without updating
+        // anything.
+        let mut comp = Component::new();
+        let model = fresh_model(&comp);
+        let id = add_volumetric_model_to_mesh(
+            &mut comp,
+            &VolumetricModelToMeshFeatures::create_input(model),
+        )
+        .unwrap();
+
+        // A foreign handle (missing in this collection): the gate fails with
+        // code 3 before any mutation.
+        let mut other = Component::new();
+        let foreign = other.add_feature(FeatureClass::Box);
+        let own = fresh_model(&comp);
+        let err = VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, foreign, Some(own))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        // A handle of another class, rolled back so the gate passes: the
+        // class check fails with code 3.
+        let other_class = comp.add_feature(FeatureClass::Box);
+        comp.roll_to(other_class).unwrap();
+        let candidate = fresh_model(&comp);
+        let err = VolumetricModelToMeshFeature::set_volumetric_model(
+            &mut comp,
+            other_class,
+            Some(candidate),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        // The to-mesh feature's own state is untouched by both failures.
+        let view = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(view.volumetric_model(), Some(Some(model)));
+
+        // Contrast: rolled back, the same setter on the real to-mesh feature
+        // succeeds — the rejections above were class-specific, not gate-wide.
+        comp.roll_to(id).unwrap();
+        let replacement = fresh_model(&comp);
+        VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, id, Some(replacement))
+            .unwrap();
+        let view = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(view.volumetric_model(), Some(Some(replacement)));
     }
 
     #[test]

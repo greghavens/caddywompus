@@ -6,6 +6,8 @@
 //!
 //! - the feature has no timeline object (a direct-design feature, edited directly) or the
 //!   timeline marker is not immediately before the feature → code 3, model unchanged;
+//! - the handle names no feature in the collection (finding 12: a dead or foreign handle
+//!   is **not** a direct feature) → code 3, model unchanged;
 //! - the feature is rolled back **but suppressed** → code 3 whose message asks to unsuppress
 //!   it first;
 //! - rolled back and not suppressed → the edit proceeds.
@@ -40,6 +42,11 @@ pub enum RollBackState {
     /// The feature has no timeline object: it is edited directly (direct design). Code 3
     /// with the same "not rolled back" message.
     Direct,
+    /// The handle names no feature in the collection — a dead or foreign handle. Finding 12:
+    /// a missing handle is **not** a direct feature; the shared lookup reads it as this
+    /// distinct state so the gated setters fail with code 3 instead of reporting success
+    /// without updating anything.
+    Missing,
 }
 
 impl RollBackState {
@@ -52,6 +59,7 @@ impl RollBackState {
             Self::PastMarker | Self::NotRolledBack | Self::Direct => {
                 Err(FeatureError::NotRolledBack)
             }
+            Self::Missing => Err(FeatureError::InvalidArgument("feature")),
         }
     }
 }
@@ -99,5 +107,15 @@ mod tests {
         let err = RollBackState::RolledBackSuppressed.check().unwrap_err();
         assert_eq!(err, FeatureError::Suppressed);
         assert!(err.message().contains("unsuppress"));
+    }
+
+    #[test]
+    fn a_missing_handle_is_not_a_direct_feature() {
+        // Finding 12: the shared lookup reads a dead or foreign handle as
+        // Missing, not Direct — the gate fails with code 3 instead of letting
+        // a setter report success without updating anything.
+        let err = RollBackState::Missing.check().unwrap_err();
+        assert_eq!(err, FeatureError::InvalidArgument("feature"));
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
     }
 }
