@@ -218,8 +218,7 @@ impl BoundingBox3 {
     /// Inclusive, exact containment test.
     ///
     /// Confirmed-divergent (UNCERTAIN.md item 16): the recorded reference 3D test is
-    /// boundary-inclusive and admits points slightly beyond the exact bounds (details in the
-    /// review registry); cw-math's exact rule corresponds to tolerance 0.
+    /// boundary-inclusive and admits points slightly beyond the exact bounds; cw-math's exact rule corresponds to tolerance 0.
     #[inline]
     #[must_use]
     pub fn contains(&self, p: Point3) -> bool {
