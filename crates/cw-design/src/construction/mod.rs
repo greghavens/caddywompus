@@ -9,6 +9,7 @@
 
 pub mod entity;
 pub mod geometry;
+pub mod messages;
 
 pub use entity::{
     ConstructionEntity, ConstructionKey, ConstructionKind, EdgeRef, FaceRef, OriginItem,
