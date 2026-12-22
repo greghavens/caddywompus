@@ -314,10 +314,7 @@ pub(crate) type FaceLoops = (FaceId, Vec<Vec<Point3>>);
 /// # Errors
 /// Code 2 when a face is not planar with straight edges or the body has no
 /// volume.
-pub(crate) fn outward_faces(
-    topo: &Topology,
-    body: BodyId,
-) -> Result<Vec<FaceLoops>, FeatureError> {
+pub(crate) fn outward_faces(topo: &Topology, body: BodyId) -> Result<Vec<FaceLoops>, FeatureError> {
     let volume = signed_volume(topo)?;
     if volume.abs() <= POINT_TOL {
         return Err(FeatureError::InternalValidation(
@@ -680,7 +677,12 @@ impl Builder {
 /// from `a` to `b` is counter-clockwise, clockwise otherwise (the arc is
 /// always stored counter-clockwise about its own axis, so the axis is flipped
 /// for a clockwise turn).
-fn arc_curve(center: Point3, a: Point3, b: Point3, normal: Vector3) -> Result<Curve3D, FeatureError> {
+fn arc_curve(
+    center: Point3,
+    a: Point3,
+    b: Point3,
+    normal: Vector3,
+) -> Result<Curve3D, FeatureError> {
     let ra = a - center;
     let rb = b - center;
     let radius = ra.length();
