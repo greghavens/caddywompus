@@ -74,10 +74,8 @@ pub fn is_valid_expression<S: VariableResolver + VariableValues + ?Sized>(
     evaluate_expression(expression, units, context, scope).is_ok()
 }
 
-/// The canonical text of an expression (the units-manager standardization entry): spacing
-/// normalized, unit
-/// names written as abbreviations, numbers re-printed with 7 decimals and trailing zeros
-/// hidden, and the implicit unit appended to bare numbers.
+/// The rebuilt text of an expression (the units-manager standardization entry; see
+/// [`Expression::write_standardized_with`]), with the default display settings.
 ///
 /// # Errors
 /// [`ErrorKind::ExpressionIsEmpty`] for empty text (the API reports
@@ -94,7 +92,7 @@ pub fn standardize_expression<S: VariableResolver + VariableValues + ?Sized>(
     }
     let e = compile_for(expression, units, context, scope)?;
     // An expression that does not evaluate fails, text expressions included.
-    e.evaluate_value(scope, &cw_units::DisplaySettings::default())?;
+    e.evaluate_value(scope)?;
     Ok(e.standardized())
 }
 
