@@ -7,10 +7,10 @@ use std::path::Path;
 use super::apply::ConfigOp;
 use super::rules::engine::{Aspect, AspectValue, RowData, RuleStatus, StatusSeverity, run_row};
 use super::rules::manager::{
-    ColumnCatalog, ColumnRole, ModifyInput, RulesFatal, RulesIssue, RulesResult, RulesWorkspace,
+    ColumnCatalog, ColumnLeaf, ModifyInput, RulesFatal, RulesIssue, RulesResult, RulesWorkspace,
 };
 use super::rules::model::Rule;
-use super::table::{Cell, ConfigStore, Target};
+use super::table::{Cell, Target};
 use crate::assembly::open_design_file;
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
@@ -42,25 +42,46 @@ impl RuleStatusesResult {
     }
 }
 
-/// What a set block may do with a column of a target kind: feature-aspect and property
-/// columns can only be read.
-fn role_of(target: &Target) -> ColumnRole {
-    match target {
-        Target::Property(..) | Target::Aspect(..) => ColumnRole::ReadOnly,
-        _ => ColumnRole::Settable,
-    }
-}
-
 /// The top-table columns, for the rule validator.
-struct Catalog<'a>(&'a ConfigStore);
+struct Catalog<'a>(&'a Design);
 
 impl ColumnCatalog for Catalog<'_> {
-    fn column_role(&self, column_id: &str) -> Option<ColumnRole> {
-        let top = self.0.top()?;
-        top.columns
-            .iter()
-            .find(|c| c.id == column_id)
-            .map(|c| role_of(&c.target))
+    fn column_leaf(&self, column_id: &str) -> Option<ColumnLeaf> {
+        let d = self.0;
+        let col = d.configs().top()?.columns.iter().find(|c| c.id == column_id)?;
+        let first = col.cells.first();
+        let options = d.rule_options(col).map(|o| {
+            o.into_iter()
+                .filter_map(|v| match v {
+                    AspectValue::Text(t) => Some(t),
+                    _ => None,
+                })
+                .collect()
+        });
+        if let Some(options) = options {
+            return Some(ColumnLeaf::Dropdown(options));
+        }
+        match (&col.target, first) {
+            (Target::Parameter(i), _) => Some(
+                if d.params().param(*i).is_some_and(crate::params::is_text) {
+                    ColumnLeaf::Text
+                } else {
+                    ColumnLeaf::Number
+                },
+            ),
+            (Target::Suppress(_) | Target::Visibility(_), _) | (Target::Aspect(..), Some(Cell::Bool(_))) => {
+                Some(ColumnLeaf::Boolean)
+            }
+            (Target::Aspect(..), Some(Cell::Text(_))) => Some(ColumnLeaf::Text),
+            _ => None,
+        }
+    }
+
+    fn has_column(&self, column_id: &str) -> bool {
+        self.0
+            .configs()
+            .top()
+            .is_some_and(|t| t.columns.iter().any(|c| c.id == column_id))
     }
 }
 
@@ -190,7 +211,7 @@ impl Design {
             let before = self.rules_workspace();
             let mut ws = before.clone();
             let result = ws
-                .modify(input, &Catalog(self.configs()))
+                .modify(input, &Catalog(self))
                 .map_err(|e| fatal(&e))?;
             self.store_rules(&before, &ws)?;
             Ok(result)
@@ -210,7 +231,7 @@ impl Design {
             let before = self.rules_workspace();
             let mut ws = before.clone();
             let r = ws
-                .add_rule(name, &Catalog(self.configs()))
+                .add_rule(name, &Catalog(self))
                 .map_err(|e| fatal(&e))?;
             self.store_rules(&before, &ws)?;
             Ok(r)
@@ -307,7 +328,7 @@ impl Design {
     }
 
     /// The option keys of an option column (`None` for other columns).
-    fn rule_options(&self, column: &super::table::Column) -> Option<Vec<AspectValue>> {
+    pub(crate) fn rule_options(&self, column: &super::table::Column) -> Option<Vec<AspectValue>> {
         let text = |v: Vec<String>| v.into_iter().map(AspectValue::Text).collect();
         match &column.target {
             Target::Theme(t) => self
