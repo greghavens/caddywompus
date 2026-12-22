@@ -56,11 +56,8 @@
 //   carry — the model gates them (CF-71). The other readers
 //   (`isSplittingToolExtended`, `splitType`, `directionEntity`) carry no gate
 //   mark and read through as plain Option values.
-// - l.138: the shared target-base-feature check runs at
-//   `add`: the target must be a BaseFeature (code 3 otherwise) and must be
-//   active/in-edit (code 3 otherwise). The edit state itself is not modelled
-//   at this layer (the extrude_add.rs precedent): a live base-feature target
-//   is accepted.
+// - the shared target-base-feature check runs at `add`: the target must be a
+//   base feature (code 3), still exist (code 2) and be in edit mode (code 3).
 //
 // Settled behavioural facts the model implements (all cited above):
 //
@@ -648,25 +645,17 @@ pub fn add_split_body(
     }
 }
 
-/// The creation checks and the feature creation (§10.2): the l.138 target
-/// check (code 3 when the target is not a base feature; the edit state itself
-/// is not modelled at this layer, the extrude_add.rs precedent), the null-tool
+/// The creation checks and the feature creation (§10.2): the target
+/// check ([`Component::check_target_base_feature`]), the null-tool
 /// check, the shared classifier with the allow-several flag false, then the
 /// state on parametric designs only. Neither class creates ModelParameters.
 fn create_split_body(
     comp: &mut Component,
     input: &mut SplitBodyFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // The target base feature (l.138): code 3 when it is not a base feature.
+    // The target base feature: a base feature in edit mode.
     if let Some(target) = input.target_base_feature {
-        let ok = comp
-            .feature(target)
-            .is_some_and(|f| f.class() == FeatureClass::BaseFeature);
-        if !ok {
-            return Err(FeatureError::InvalidArgument(
-                "targetBaseFeature is not a base feature in edit state",
-            ));
-        }
+        comp.check_target_base_feature(target)?;
     }
 
     // The tool: the input setter and createInput only null-check, so a null
@@ -1217,9 +1206,8 @@ pub fn add_split_face(
     }
 }
 
-/// The creation checks and the feature creation (§10.3): the l.138 target
-/// check (code 3 when the target is not a base feature; the edit state itself
-/// is not modelled at this layer), the null-tool check, the shared classifier
+/// The creation checks and the feature creation (§10.3): the target
+/// check ([`Component::check_target_base_feature`]), the null-tool check, the shared classifier
 /// with the allow-several flag true (each collection item classified in turn),
 /// then the state on parametric designs only. Neither class creates
 /// ModelParameters.
@@ -1227,16 +1215,9 @@ fn create_split_face(
     comp: &mut Component,
     input: &mut SplitFaceFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // The target base feature (l.138): code 3 when it is not a base feature.
+    // The target base feature: a base feature in edit mode.
     if let Some(target) = input.target_base_feature {
-        let ok = comp
-            .feature(target)
-            .is_some_and(|f| f.class() == FeatureClass::BaseFeature);
-        if !ok {
-            return Err(FeatureError::InvalidArgument(
-                "targetBaseFeature is not a base feature in edit state",
-            ));
-        }
+        comp.check_target_base_feature(target)?;
     }
 
     // The tool: the input layer null-checks only, so a null tool reaches here
@@ -1488,15 +1469,16 @@ mod tests {
 
     #[test]
     fn add_split_body_target_check() {
-        // l.138: the target must be a base feature (code 3 otherwise).
+        // The target must be a base feature (code 3 otherwise).
         let mut comp = Component::new();
         let not_base = comp.add_feature(FeatureClass::Extrude);
         let mut input = body_input();
         input.set_target_base_feature(Some(not_base));
         let err = add_split_body(&mut comp, &mut input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        // A live base feature is accepted (the edit state is not modelled).
-        let base = comp.add_feature(FeatureClass::BaseFeature);
+        // A live base feature in edit mode is accepted.
+        let base = crate::base_feature::BaseFeatureFeatures::add(&mut comp).unwrap();
+        crate::base_feature::BaseFeature::start_edit(&mut comp, base);
         let mut input = body_input();
         input.set_target_base_feature(Some(base));
         add_split_body(&mut comp, &mut input).unwrap();
