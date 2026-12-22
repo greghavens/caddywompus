@@ -22,7 +22,7 @@
 
 use crate::error::VolumeError;
 use crate::evaluator;
-use crate::graph::GraphNode;
+use crate::graph::{GraphNode, PinRef};
 use crate::model::VolFieldModel;
 use crate::types::{
     Color, FieldValue, GraphOutputNodeTypes, GraphTypes, Point3D, Vector3D, VolFieldModelType,
@@ -416,15 +416,16 @@ impl<'a> VolumetricSampler<'a> {
         } else {
             node.input_pins()
         };
-        let index = index as usize;
+        let index = usize::try_from(index).map_err(|_| VolumeError::PinIndexOutOfRange)?;
         if index >= pins.len() {
             return Err(VolumeError::PinIndexOutOfRange);
         }
         let pin_type = pins[index].value_type();
         let pin = pins[index].pin_ref(node.graph_type());
+        let env = self.model.reference_env();
         let mut samples = Vec::with_capacity(self.points.len());
         for &point in &self.points {
-            let value = evaluator::evaluate_pin(graph, pin, point.as_vector())?;
+            let value = evaluator::evaluate_pin(graph, pin, point.as_vector(), &env)?;
             if value.value_type() != pin_type {
                 return Err(VolumeError::EvaluatorCannotBeBuilt);
             }
@@ -436,144 +437,158 @@ impl<'a> VolumetricSampler<'a> {
         Ok(samples)
     }
 
-    /// The value flowing into a channel (output) node's input pin: the channel's value. A
-    /// missing output node or input pin is the code-2 evaluator-creation failure; an
-    /// evaluation failure (an unconnected required channel, say) propagates as code 3.
-    fn channel_value(
+    /// The pin a channel reads: the input pin of the channel's output node. A channel whose
+    /// output node is missing or whose input is unconnected cannot be resolved (code 1).
+    fn channel_pin(
         &self,
         graph_type: GraphTypes,
         output: GraphOutputNodeTypes,
+    ) -> Result<PinRef, VolumeError> {
+        let graph = self.model.get_graph(graph_type);
+        let pin = graph
+            .output_node(output)
+            .and_then(|node| node.input_pins().first())
+            .map(|input| input.pin_ref(graph_type))
+            .ok_or(VolumeError::Unexpected("the channel node is missing"))?;
+        if graph.pin_connectors(pin).is_empty() {
+            return Err(VolumeError::Unexpected("the channel is not connected"));
+        }
+        Ok(pin)
+    }
+
+    /// The value of a resolved channel pin at `position`.
+    fn channel_at(
+        &self,
+        graph_type: GraphTypes,
+        pin: PinRef,
         position: Vector3D,
     ) -> Result<FieldValue, VolumeError> {
         let graph = self.model.get_graph(graph_type);
-        let node = graph
-            .output_node(output)
-            .ok_or(VolumeError::Internal("channel output node missing"))?;
-        let input = node
-            .input_pins()
-            .first()
-            .ok_or(VolumeError::Internal("channel node has no input pin"))?;
-        evaluator::evaluate_pin(graph, input.pin_ref(graph_type), position)
+        evaluator::evaluate_pin(graph, pin, position, &self.model.reference_env())
     }
 
-    /// Evaluates a scalar channel over the sample points.
-    fn evaluate_scalar_channel(
+    /// A scalar channel value at `position`.
+    fn scalar_at(
+        &self,
+        graph_type: GraphTypes,
+        pin: PinRef,
+        position: Vector3D,
+    ) -> Result<f64, VolumeError> {
+        self.channel_at(graph_type, pin, position)?
+            .as_scalar()
+            .ok_or(VolumeError::EvaluatorCannotBeBuilt)
+    }
+
+    /// Evaluates one primary-graph channel over the sample points.
+    fn evaluate_channel(
         &self,
         output: GraphOutputNodeTypes,
     ) -> Result<Vec<VolumetricSample>, VolumeError> {
+        let pin = self.channel_pin(GraphTypes::Primary, output)?;
         let mut samples = Vec::with_capacity(self.points.len());
         for &point in &self.points {
-            let value = self
-                .channel_value(GraphTypes::Primary, output, point.as_vector())?
-                .as_scalar()
-                .ok_or(VolumeError::EvaluatorCannotBeBuilt)?;
+            let value = self.channel_at(GraphTypes::Primary, pin, point.as_vector())?;
+            if value.value_type() != output.value_type() {
+                return Err(VolumeError::EvaluatorCannotBeBuilt);
+            }
             samples.push(VolumetricSample {
                 point,
-                value: SampleValue::Scalar(value),
+                value: sample_value(value),
             });
         }
         Ok(samples)
     }
 
     /// `evaluateDensity`: one scalar sample per point holding the **raw, unscaled** lattice
-    /// density channel — the value that decides the level set. An evaluation failure is
-    /// code 3.
+    /// density channel.
     pub fn evaluate_density(&self) -> Result<Vec<VolumetricSample>, VolumeError> {
-        self.evaluate_scalar_channel(GraphOutputNodeTypes::LatticeDensity)
+        self.evaluate_channel(GraphOutputNodeTypes::LatticeDensity)
     }
 
-    /// `evaluateColor`: one colour sample per point from the colour channel; an evaluation
-    /// failure is code 3.
+    /// `evaluateColor`: one colour sample per point from the colour channel.
     pub fn evaluate_color(&self) -> Result<Vec<VolumetricSample>, VolumeError> {
-        let mut samples = Vec::with_capacity(self.points.len());
-        for &point in &self.points {
-            let value = self
-                .channel_value(
-                    GraphTypes::Primary,
-                    GraphOutputNodeTypes::Color,
-                    point.as_vector(),
-                )?
-                .as_color()
-                .ok_or(VolumeError::EvaluatorCannotBeBuilt)?;
-            samples.push(VolumetricSample {
-                point,
-                value: SampleValue::Color(value),
-            });
-        }
-        Ok(samples)
+        self.evaluate_channel(GraphOutputNodeTypes::Color)
     }
 
-    /// `evaluateLevelSet`: one scalar sample per point holding the sampled signed level-set
-    /// values, from the portable formula: with a lattice,
-    /// `max(1 − clamp(lattice_density, 0, 1) − clamp(lattice_cellshape, 0, 1), B)`; with a
-    /// texture, `B = boundary_sdf + voltex_cellshape × voltex_density` (the product first),
-    /// otherwise `B = boundary_sdf`; with neither lattice nor texture, `B` itself
-    /// (unreachable for the three model types). Graph-evaluation failure is code 3,
-    /// evaluator-creation failure code 2. Whether Fusion's samples equal this formula is not
-    /// confirmed (`UNCERTAIN.md` item 7).
+    /// `evaluateLevelSet`: one scalar sample per point holding the signed level-set value.
+    ///
+    /// The model type enables the terms: a lattice model (type 1) the lattice term, a
+    /// textured model (type 2) the texture term, a textured lattice model (type 3) both. At a
+    /// sample point `p`, starting from `v = boundary_sdf(p)`:
+    ///
+    /// - texture term: `q = fract(voltex_cellmapping(p))` per component (`x − floor(x)`), the
+    ///   cell shape `s = voltex_cellshape` evaluated in the cell graph at `q`, and
+    ///   `v = v + voltex_density(p)·s`;
+    /// - lattice term: `q = fract(lattice_cellmapping(p))`, `s = lattice_cellshape(q)`,
+    ///   `d = lattice_density(p)`, `L = (1 − C(s)) − C(d)` with `C` clamping to `[0, 1]` and
+    ///   sending NaN to 1, then `v = L` unless `L ≤ v` (a tie keeps `v`, a NaN `L` gives NaN
+    ///   and a NaN `v` gives `L`).
+    ///
+    /// The result is `v` with no further clamp. A channel the enabled terms read that is not
+    /// connected, or whose output node is missing, cannot be resolved: code 1.
     pub fn evaluate_level_set(&self) -> Result<Vec<VolumetricSample>, VolumeError> {
+        use GraphOutputNodeTypes as O;
+        use GraphTypes::{Cell, Primary};
+        let model_type = self.model.model_type();
         let lattice = matches!(
-            self.model.model_type(),
+            model_type,
             VolFieldModelType::Lattice | VolFieldModelType::TexturedLattice
         );
         let texture = matches!(
-            self.model.model_type(),
+            model_type,
             VolFieldModelType::Textured | VolFieldModelType::TexturedLattice
         );
+        let boundary = self.channel_pin(Primary, O::BoundarySdf)?;
+        let term = |enabled: bool, density, mapping, shape| -> Result<_, VolumeError> {
+            if !enabled {
+                return Ok(None);
+            }
+            Ok(Some((
+                self.channel_pin(Primary, density)?,
+                self.channel_pin(Primary, mapping)?,
+                self.channel_pin(Cell, shape)?,
+            )))
+        };
+        let texture_pins = term(texture, O::TextureDensity, O::TextureCoordinates, O::CellTextureShape)?;
+        let lattice_pins = term(lattice, O::LatticeDensity, O::LatticeCoordinates, O::CellLatticeShape)?;
+        // The cell shape at the fractional part of the cell mapping.
+        let cell_shape = |mapping: PinRef, shape: PinRef, p: Vector3D| -> Result<f64, VolumeError> {
+            let m = self
+                .channel_at(Primary, mapping, p)?
+                .as_vector()
+                .ok_or(VolumeError::EvaluatorCannotBeBuilt)?;
+            let q = Vector3D::new(m.x - m.x.floor(), m.y - m.y.floor(), m.z - m.z.floor());
+            self.scalar_at(Cell, shape, q)
+        };
+        let clamp = |x: f64| {
+            if !(x >= 0.0) {
+                0.0
+            } else if !(x <= 1.0) {
+                1.0
+            } else {
+                x
+            }
+        };
         let mut samples = Vec::with_capacity(self.points.len());
         for &point in &self.points {
-            let position = point.as_vector();
-            let mut boundary = self
-                .channel_value(
-                    GraphTypes::Primary,
-                    GraphOutputNodeTypes::BoundarySdf,
-                    position,
-                )?
-                .as_scalar()
-                .ok_or(VolumeError::EvaluatorCannotBeBuilt)?;
-            if texture {
-                let density = self
-                    .channel_value(
-                        GraphTypes::Primary,
-                        GraphOutputNodeTypes::TextureDensity,
-                        position,
-                    )?
-                    .as_scalar()
-                    .ok_or(VolumeError::EvaluatorCannotBeBuilt)?;
-                let shape = self
-                    .channel_value(
-                        GraphTypes::Cell,
-                        GraphOutputNodeTypes::CellTextureShape,
-                        position,
-                    )?
-                    .as_scalar()
-                    .ok_or(VolumeError::EvaluatorCannotBeBuilt)?;
-                boundary += shape * density;
+            let p = point.as_vector();
+            let mut v = self.scalar_at(Primary, boundary, p)?;
+            if let Some((density, mapping, shape)) = texture_pins {
+                let s = cell_shape(mapping, shape, p)?;
+                let d = self.scalar_at(Primary, density, p)?;
+                v += d * s;
             }
-            let mut level = boundary;
-            if lattice {
-                let density = self
-                    .channel_value(
-                        GraphTypes::Primary,
-                        GraphOutputNodeTypes::LatticeDensity,
-                        position,
-                    )?
-                    .as_scalar()
-                    .ok_or(VolumeError::EvaluatorCannotBeBuilt)?;
-                let shape = self
-                    .channel_value(
-                        GraphTypes::Cell,
-                        GraphOutputNodeTypes::CellLatticeShape,
-                        position,
-                    )?
-                    .as_scalar()
-                    .ok_or(VolumeError::EvaluatorCannotBeBuilt)?;
-                let lattice_value = 1.0 - density.clamp(0.0, 1.0) - shape.clamp(0.0, 1.0);
-                level = lattice_value.max(boundary);
+            if let Some((density, mapping, shape)) = lattice_pins {
+                let s = cell_shape(mapping, shape, p)?;
+                let d = self.scalar_at(Primary, density, p)?;
+                let l = (1.0 - clamp(s)) - clamp(d);
+                if !(l <= v) {
+                    v = l;
+                }
             }
             samples.push(VolumetricSample {
                 point,
-                value: SampleValue::Scalar(level),
+                value: SampleValue::Scalar(v),
             });
         }
         Ok(samples)
