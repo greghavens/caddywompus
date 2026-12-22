@@ -590,6 +590,10 @@ pub(crate) const FEATURE_CLASSES: [FeatureClass; FeatureClass::COUNT] = [
     FeatureClass::Remove,
     FeatureClass::Sphere,
     FeatureClass::Torus,
+    FeatureClass::RuledSurface,
+    FeatureClass::Scale,
+    FeatureClass::Rib,
+    FeatureClass::Shell,
 ];
 
 /// The class persisted under `index`, when the index names one.
