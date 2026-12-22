@@ -19,9 +19,7 @@ use cw_math::{BoundingBox3, Matrix4, OrientedBoundingBox3, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, LoopId, LumpId, ShellId, Topology, VertexId};
 
 use crate::body::BRepBody;
-use crate::conventions::{
-    KERNEL_POINT_TOL, POINT_EQUALITY_TOL, VECTOR_EQUALITY_TOL, points_equal,
-};
+use crate::conventions::{KERNEL_POINT_TOL, POINT_EQUALITY_TOL, VECTOR_EQUALITY_TOL, points_equal};
 use crate::error::BRepError;
 
 /// The squared point-equality tolerance: two points are equal when their
@@ -325,8 +323,7 @@ fn add_box_sheet(
     let shell = topo
         .add_shell(lump, false)
         .expect("the lump was just added");
-    let plane =
-        Plane::create(obb.center_point(), -obb.height_direction()).expect("a unit normal");
+    let plane = Plane::create(obb.center_point(), -obb.height_direction()).expect("a unit normal");
     let face = topo
         .add_face(Surface::Plane(plane), shell)
         .expect("the shell exists");
