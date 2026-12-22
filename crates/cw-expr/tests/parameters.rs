@@ -4,7 +4,7 @@ mod common;
 
 use common::{close, mm};
 use cw_expr::{
-    CYCLIC_PARAMETER_REFERENCE_ERROR, CompileOptions, ErrorKind, Expected, Expression,
+    CompileOptions, ErrorKind, Expected, Expression,
     ParameterEdit, ParameterError, ParameterTable, ParameterUnit, Variable, VariableKind,
     VariableResolver, is_valid_parameter_name,
 };
@@ -23,11 +23,11 @@ fn expr_err(r: Result<impl core::fmt::Debug, ParameterError>) -> ErrorKind {
 
 #[test]
 fn names() {
-    for ok in ["d1", "width", "_x", "Länge", "a_b_2"] {
+    for ok in ["d1", "width", "_x", "Länge", "a_b_2", "true", "false", "xor"] {
         assert!(is_valid_parameter_name(ok), "{ok}");
     }
     for bad in [
-        "", "1d", "a b", "a-b", "a.b", "and", "or", "true", "false", "PI", "E", "Gravity", "sin",
+        "", "1d", "a b", "a-b", "a.b", "and", "or", "not", "PI", "E", "Gravity", "sin",
         "max", "mm", "in", "ft", "deg", "km", "min", "s",
     ] {
         assert!(!is_valid_parameter_name(bad), "{bad}");
@@ -47,9 +47,9 @@ fn references_and_values() {
     // A bare number in a parameter takes the parameter's unit.
     let a = t.add("a", "2", "in", "").unwrap();
     close(t.value(a).unwrap(), 5.08);
-    // A bare number added to a parameter takes the parameter's unit.
+    // A bare number added to a length keeps its own default unit, the parameter's (mm).
     let b = t.add("b", "a + 1", "mm", "").unwrap();
-    close(t.value(b).unwrap(), 7.62);
+    close(t.value(b).unwrap(), 5.18);
 }
 
 #[test]
@@ -83,7 +83,8 @@ fn self_reference_and_cycles() {
         ErrorKind::SameVariableUsed
     );
     let err = t.set_expression(a, "b * 2").unwrap_err();
-    assert_eq!(err.api_code(), CYCLIC_PARAMETER_REFERENCE_ERROR);
+    // The setter reports a cycle as a bad API call like any other refusal.
+    assert_eq!(err.api_code(), 3);
     match err {
         ParameterError::Expression(e) => {
             assert_eq!(e.kind, ErrorKind::CyclicDependentVariable);
@@ -138,9 +139,9 @@ fn batch_edits_are_all_or_nothing() {
     ])
     .unwrap();
     close(t.value(a).unwrap(), 1.1);
-    // An edit that makes a dependent fail is refused.
-    let c = t.add("c", "1 mm / (a - 1.1 cm)", "", "");
-    assert_eq!(expr_err(c), ErrorKind::NonFiniteResult);
+    // A new parameter with a unit must evaluate.
+    let c = t.add("c", "1 mm / (a - 1.1 cm)", "mm", "");
+    assert_eq!(expr_err(c), ErrorKind::DivisionByZero);
 }
 
 #[test]
@@ -171,7 +172,8 @@ fn unit_errors_in_parameters() {
         ParameterError::Expression(e) => e,
         other => panic!("{other:?}"),
     };
-    assert_eq!((e.position, e.name.as_deref()), (4, Some("zz")));
+    // A name error carries the name and no position.
+    assert_eq!((e.position, e.name.as_deref()), (0, Some("zz")));
 }
 
 #[test]
@@ -193,11 +195,11 @@ fn text_parameters() {
     let w = t.add("w", "10", "mm", "").unwrap();
     let s = t.add("label", "'W = ' + w", "Text", "").unwrap();
     assert_eq!(t.get(s).unwrap().unit(), ParameterUnit::Text);
-    assert_eq!(t.text_value(s).unwrap(), "W = 10.000 mm");
+    assert_eq!(t.text_value(s).unwrap(), "W = 10 mm");
     assert_eq!(t.value(s).unwrap_err(), ParameterError::NotNumeric);
     assert_eq!(t.text_value(w).unwrap_err(), ParameterError::NotText);
     t.set_expression(w, "12").unwrap();
-    assert_eq!(t.text_value(s).unwrap(), "W = 12.000 mm");
+    assert_eq!(t.text_value(s).unwrap(), "W = 12 mm");
     t.set_text_value(s, "it's").unwrap();
     assert_eq!(t.get(s).unwrap().expression(), "'it\\'s'");
     assert_eq!(t.text_value(s).unwrap(), "it's");
@@ -328,61 +330,59 @@ fn compiled_variables_and_values() {
 }
 
 #[test]
-fn variable_exponent_guard() {
+fn variable_exponent_follows_its_value() {
     let mut t = table();
     let n = t.add("n", "2", "", "").unwrap();
     let a = t.add("a", "(3 mm)^n", "mm^2", "").unwrap();
     close(t.value(a).unwrap(), 0.09);
-    // Changing the exponent changes the unit: refused because the unit no longer fits.
-    assert_eq!(expr_err(t.set_expression(n, "3")), ErrorKind::UnitMismatch);
-    // A compiled expression evaluated with other values reports the stale unit.
-    let e = Expression::compile("(3 mm)^n", &CompileOptions::default(), &t).unwrap();
-    let mut vals = t.values().to_vec();
-    vals[n as usize] = 3.0;
+    // The unit was judged when the text was compiled; a new exponent is evaluated as it is.
+    t.set_expression(n, "3").unwrap();
+    close(t.value(a).unwrap(), 0.027);
+    assert!(t.get(a).unwrap().error().is_none());
+    // Compiling the text again judges the unit with the new value: it no longer fits.
     assert_eq!(
-        e.evaluate(&vals).unwrap_err().kind,
-        ErrorKind::UnitsDontEval
-    );
-    assert_eq!(
-        e.evaluate_tree(&vals).unwrap_err().kind,
-        ErrorKind::UnitsDontEval
+        expr_err(t.add("b", "(3 mm)^n", "mm^2", "")),
+        ErrorKind::UnitMismatch
     );
 }
 
 #[test]
-fn creation_reads_bare_numbers_in_the_unit_and_edits_in_the_document_unit() {
-    // mm document. Creating "5" in inches stores the standardized `5 in` (12.7 cm).
+fn bare_numbers_are_read_in_the_parameter_unit() {
+    // mm document. Creating "5" in inches stores the rebuilt `5 in` (12.7 cm).
     let mut t = table();
     let w = t.add("width", "5", "in", "").unwrap();
     assert_eq!(t.get(w).unwrap().expression(), "5 in");
     close(t.value(w).unwrap(), 12.7);
     let h = t.add("h", "2 * 3 + width", "in", "").unwrap();
-    assert_eq!(t.get(h).unwrap().expression(), "2 in * 3 + width");
+    assert_eq!(t.get(h).unwrap().expression(), "( 2 * 3 ) * 1 in + width");
     close(t.value(h).unwrap(), 6.0 * 2.54 + 12.7);
-    // Editing reads a bare number in the document's length unit: 5 mm.
+    // Editing a user parameter reads a bare number in its own unit too.
     t.set_expression(w, "5").unwrap();
-    assert_eq!(t.get(w).unwrap().expression(), "5");
-    close(t.value(w).unwrap(), 0.5);
-    close(t.value(h).unwrap(), 6.0 * 2.54 + 0.5);
+    assert_eq!(t.get(w).unwrap().expression(), "5 in");
+    close(t.value(w).unwrap(), 12.7);
     // Explicit units still win.
-    t.set_expression(w, "1 in").unwrap();
-    close(t.value(w).unwrap(), 2.54);
-    // Angles edit in the document's angle unit (degrees), unitless parameters stay unitless.
+    t.set_expression(w, "1 mm").unwrap();
+    close(t.value(w).unwrap(), 0.1);
+    assert_eq!(t.get(w).unwrap().expression(), "1 mm");
     let a = t.add("a", "1", "rad", "").unwrap();
-    close(t.value(a).unwrap(), 1.0);
-    t.set_expression(a, "90").unwrap();
-    close(t.value(a).unwrap(), core::f64::consts::FRAC_PI_2);
+    t.set_expression(a, "2").unwrap();
+    close(t.value(a).unwrap(), 2.0);
     let n = t.add("n", "3", "", "").unwrap();
     t.set_expression(n, "4").unwrap();
     assert_eq!(t.value(n).unwrap(), 4.0);
-    // An area edits in the square of the document's length unit.
-    let s = t.add("area", "1", "cm^2", "").unwrap();
-    t.set_expression(s, "100").unwrap();
-    close(t.value(s).unwrap(), 1.0);
+    // A model parameter reads a bare number in the document's unit of the same kind.
+    let m = t
+        .add_with_kind(cw_expr::ParameterKind::Model, "d1", "1", "in", "")
+        .unwrap();
+    close(t.value(m).unwrap(), 0.1);
+    let g = t
+        .add_with_kind(cw_expr::ParameterKind::Model, "d2", "90", "rad", "")
+        .unwrap();
+    close(t.value(g).unwrap(), core::f64::consts::FRAC_PI_2);
     // A later full recompute keeps each expression's meaning.
     assert_eq!(t.recompute_all(), 0);
-    close(t.value(w).unwrap(), 2.54);
-    close(t.value(a).unwrap(), core::f64::consts::FRAC_PI_2);
+    close(t.value(w).unwrap(), 0.1);
+    close(t.value(m).unwrap(), 0.1);
 }
 
 #[test]
@@ -415,9 +415,9 @@ fn repeated_edits_of_one_parameter_apply_in_order() {
     let mut t = table();
     let w = t.add("w", "1", "mm", "").unwrap();
     let d = t.add("d", "w * 2", "mm", "").unwrap();
-    // An invalid edit is not hidden by a later edit of the same parameter.
+    // A refused edit is not hidden by a later edit of the same parameter.
     let e = t.modify(&[
-        (w, ParameterEdit::Expression("1 / 0".into())),
+        (w, ParameterEdit::Expression("1 kg".into())),
         (w, ParameterEdit::Expression("2".into())),
     ]);
     assert!(e.is_err());
@@ -429,7 +429,7 @@ fn repeated_edits_of_one_parameter_apply_in_order() {
             (w, ParameterEdit::Expression("3".into())),
         ])
         .unwrap_err();
-    assert_eq!(e.api_code(), CYCLIC_PARAMETER_REFERENCE_ERROR);
+    assert_eq!(expr_err(Err::<(), _>(e)), ErrorKind::CyclicDependentVariable);
     assert_eq!(t.get(w).unwrap().expression(), "1 mm");
     close(t.value(d).unwrap(), 0.2);
     // Valid repeated edits: the last one stays, and the others in the batch apply too.
@@ -449,53 +449,51 @@ fn batches_with_text_parameters() {
     let label = t.add("label", "'a'", "Text", "").unwrap();
     let k = t.add("k", "if(label == 'b'; 2; 1)", "", "").unwrap();
     let full = t.add("full", "label + '-' + k", "Text", "").unwrap();
-    assert_eq!(t.text_value(full).unwrap(), "a-1.000");
+    assert_eq!(t.text_value(full).unwrap(), "a-1");
     t.modify(&[(label, ParameterEdit::TextValue("b".into()))])
         .unwrap();
     assert_eq!(t.value(k).unwrap(), 2.0);
-    assert_eq!(t.text_value(full).unwrap(), "b-2.000");
-    // A failing batch leaves the text values as they were.
+    assert_eq!(t.text_value(full).unwrap(), "b-2");
+    // A refused batch leaves the text values as they were.
     let e = t.modify(&[
         (label, ParameterEdit::TextValue("a".into())),
-        (
-            k,
-            ParameterEdit::Expression("if(label == 'a'; 1 / 0; 1)".into()),
-        ),
+        (k, ParameterEdit::Expression("if(label == 'a'; 1 mm; 1)".into())),
     ]);
     assert!(e.is_err());
     assert_eq!(t.text_value(label).unwrap(), "b");
-    assert_eq!(t.text_value(full).unwrap(), "b-2.000");
+    assert_eq!(t.text_value(full).unwrap(), "b-2");
 }
 
 #[test]
-fn failing_dependents_can_keep_their_previous_values() {
+fn failing_parameters_keep_their_previous_values() {
     let mut t = table();
     let p = t.add("p", "2", "", "").unwrap();
     let q = t.add("q", "10 mm / p", "mm", "").unwrap();
     let r = t.add("r", "q * 2", "mm", "").unwrap();
     close(t.value(q).unwrap(), 0.5);
-    // The plain batch refuses an edit that leaves a dependent without a finite value.
-    assert!(
-        t.modify(&[(p, ParameterEdit::Expression("0".into()))])
-            .is_err()
-    );
-    close(t.value(p).unwrap(), 2.0);
-    // The keeping batch applies it; the dependents keep their values and expressions.
-    t.modify_keeping_failed_dependents(&[(p, ParameterEdit::Expression("0".into()))])
+    // An edit that leaves a dependent without a value is accepted; the dependents keep their
+    // values and expressions.
+    t.modify(&[(p, ParameterEdit::Expression("0".into()))])
         .unwrap();
     assert_eq!(t.value(p).unwrap(), 0.0);
     close(t.value(q).unwrap(), 0.5);
     close(t.value(r).unwrap(), 1.0);
     assert_eq!(t.get(q).unwrap().expression(), "10 mm / p");
+    assert!(t.get(q).unwrap().error().is_some());
     // A valid value brings them back.
     t.modify_keeping_failed_dependents(&[(p, ParameterEdit::Expression("4".into()))])
         .unwrap();
     close(t.value(q).unwrap(), 0.25);
     close(t.value(r).unwrap(), 0.5);
-    // The edited parameter itself must still evaluate.
-    assert!(
-        t.modify_keeping_failed_dependents(&[(p, ParameterEdit::Expression("1 / 0".into()))])
-            .is_err()
-    );
+    assert!(t.get(q).unwrap().error().is_none());
+    // The edited parameter itself may fail to evaluate: it keeps its value, in error, with
+    // its new text.
+    t.modify(&[(p, ParameterEdit::Expression("1 / 0".into()))])
+        .unwrap();
     assert_eq!(t.value(p).unwrap(), 4.0);
+    assert_eq!(t.get(p).unwrap().expression(), "1 / 0");
+    assert_eq!(
+        t.get(p).unwrap().error().unwrap().kind,
+        ErrorKind::DivisionByZero
+    );
 }

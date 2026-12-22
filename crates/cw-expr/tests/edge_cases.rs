@@ -9,7 +9,6 @@ use cw_expr::{
     Constant, ErrorKind, NoVariables, ParameterEdit, ParameterError, ParameterTable, parse,
     set_random_seed, standardize_error_code, standardize_expression,
 };
-use cw_units::DisplaySettings;
 
 /// Runs `f` on a thread with a 2 MiB stack (the default for spawned threads and tests).
 fn on_small_stack(f: impl FnOnce() + Send + 'static) {

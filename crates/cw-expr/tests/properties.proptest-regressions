@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 81cf0169069122472b23a95ee68c7b7b789123966400398d68cb655148640782 # shrinks to lit = "a", name = "or"
+cc 259b5ae48ad2aa41d7eeaf6c7a0941a8b9d2531817c793fd24d12721846e354d # shrinks to src = "(if(0 mm == 0 or not(0 mm < 0); 0 mm; 0) / 0 mm)"
