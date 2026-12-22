@@ -412,10 +412,10 @@ fn k_inverse4(m: &[f64], out: &mut [f64], n: usize, one: f64) {
                         let f = a[4 * i2 + k];
                         if f64::abs(f) > 1e-10 {
                             for j in k + 1..4usize {
-                                a[4 * i2 + j] = a[4 * i2 + j] - mul(a[4 * k + j], f, one);
+                                a[4 * i2 + j] -= mul(a[4 * k + j], f, one);
                             }
                             for j in 0..4usize {
-                                r[4 * i2 + j] = r[4 * i2 + j] - mul(f, r[4 * k + j], one);
+                                r[4 * i2 + j] -= mul(f, r[4 * k + j], one);
                             }
                         }
                     }
