@@ -166,32 +166,73 @@ fn reorder_changes_the_compute_order_within_dependencies() {
 }
 
 #[test]
-fn the_default_compute_refuses_non_finite_parameters_and_reports_bodies() {
+fn the_default_compute_reports_bodies_by_class_and_held_bodies() {
     let mut d = Design::new_parametric();
     let a = feature(&mut d, FeatureClass::Box, &[]);
     let component = cw_features::Component::new();
-    let bad = [("AlongDistance".to_owned(), f64::NAN)];
+    let values = [("AlongDistance".to_owned(), 1.0)];
     let input = ComputeInput {
         entry: a,
         kind: cw_design::EntryKind::Feature(FeatureClass::Extrude),
         name: "Extrude1",
-        parameters: &bad,
+        parameters: &values,
         component: &component,
         feature: None,
+        held_bodies: 0,
     };
-    let out = DefaultComputer.compute(&input);
-    assert_eq!(out.bodies, 0);
-    assert_eq!(out.statuses[0].identifier, "PARAMETER_VALUE_NOT_FINITE");
-    let good = [("AlongDistance".to_owned(), 1.0)];
+    let bodies = |class| {
+        DefaultComputer
+            .compute(&ComputeInput {
+                kind: cw_design::EntryKind::Feature(class),
+                ..input
+            })
+            .bodies
+    };
+    for class in [
+        FeatureClass::Box,
+        FeatureClass::Cylinder,
+        FeatureClass::Sphere,
+        FeatureClass::Torus,
+        FeatureClass::Coil,
+        FeatureClass::Extrude,
+        FeatureClass::Revolve,
+        FeatureClass::Sweep,
+        FeatureClass::Loft,
+        FeatureClass::Pipe,
+        FeatureClass::Form,
+        FeatureClass::Thicken,
+        FeatureClass::BoundaryFill,
+        FeatureClass::Patch,
+        FeatureClass::Offset,
+        FeatureClass::CopyPasteBodies,
+    ] {
+        assert_eq!(bodies(class), 1, "{class:?}");
+    }
+    for class in [
+        FeatureClass::Fillet,
+        FeatureClass::Hole,
+        FeatureClass::Chamfer,
+        FeatureClass::Draft,
+        FeatureClass::Thread,
+        FeatureClass::OffsetFaces,
+        FeatureClass::ReplaceFace,
+        FeatureClass::DeleteFace,
+        FeatureClass::ReverseNormal,
+        FeatureClass::BaseFeature,
+    ] {
+        assert_eq!(bodies(class), 0, "{class:?}");
+    }
+    // A base feature reports the bodies it holds; no status either way.
     let out = DefaultComputer.compute(&ComputeInput {
-        parameters: &good,
+        kind: cw_design::EntryKind::Feature(FeatureClass::BaseFeature),
+        held_bodies: 3,
         ..input
     });
+    assert_eq!(out.bodies, 3);
     assert!(out.statuses.is_empty());
-    assert_eq!(out.bodies, 1);
+    // A non-feature entry adds no body.
     let out = DefaultComputer.compute(&ComputeInput {
-        parameters: &good,
-        kind: cw_design::EntryKind::Feature(FeatureClass::Fillet),
+        kind: cw_design::EntryKind::Sketch,
         ..input
     });
     assert_eq!(out.bodies, 0);
