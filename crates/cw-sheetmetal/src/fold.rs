@@ -13,46 +13,33 @@
 //! Failure messages (code 3 unless noted):
 //!
 //! - [`FoldFeatures::create_fold_feature_input`]: a null stationary face;
-//! - the input's `stationaryFace` setter: a null face, an invalid component
-//!   context (internal), an invalid face object, a face with no valid body, a
-//!   face not on a sheet-metal body, a non-planar face — the geometric half (body
-//!   type, planarity) is unmodeled (UNCERTAIN SM-43);
+//! - the input's `stationaryFace` setter: a null face, a face that is not on a
+//!   sheet-metal body of the design, a face that is not planar;
 //! - [`FoldBendLineDefinitions::add`]: a null line checked first, then a null
-//!   angle; **no angle range check in the API** (U-43);
-//! - [`FoldFeatures::add`]: a null input and an input not made by `createInput`
-//!   — the typed model cannot hold a null or wrong-type input;
-//! - the fold request, in order: the direct-modeling refusal (unmodeled
-//!   standalone), no stationary face, no bend lines, then per line an invalid
-//!   definition, definition type, line or angle — the first three are
-//!   unrepresentable in the typed model (a line is always well-formed once added);
-//!   the angle fails when it does not evaluate as an angle;
+//!   angle; the API does not range-check the angle;
+//! - [`FoldFeatures::add`]: no stationary face, no bend lines, then per line an angle
+//!   that does not evaluate as an angle;
 //! - [`FoldBendLineDefinition::set_bend_angle_value`]: a null angle (its message
-//!   differs from the collection add's); the feature path also has the roll-back
-//!   guard and internal-validation failures (code 2, the edit pattern of §1.10);
+//!   differs from the collection add's); on a feature also the roll-back guard;
 //! - [`FoldBendLineDefinition::delete_me`]: input path — the definition is no
 //!   longer attached to an input; feature path — the roll-back guard and a line
-//!   not found in the feature, then the edit goes through the fold request, so
-//!   deleting the **last** line of an existing fold fails with the request's
-//!   no-bend-lines message and leaves the fold unchanged (§1.10).
+//!   not found in the feature, then the edit is checked like `add`, so deleting
+//!   the **last** line of an existing fold fails with the no-bend-lines message
+//!   and leaves the fold unchanged (§1.10).
 //!
-//! §12.6 compute-time input validation runs before the fold geometry is built;
-//! on the first failure it adds one ID to the compute status and stops. `add` and
-//! every feature edit run it over the evaluated angles and the effective values (the
-//! collection's active rule, or the fail-safe rule, with the active overrides applied)
-//! and fail with the identifier (code 3). The
-//! modelable steps are the free functions [`fold_validate_inputs`],
-//! [`fold_angle_check`] and [`fold_compute_version`]; steps 1–3 (the
-//! stationary-face reference, the sheet-metal body type, the unfold stationary-face
-//! test) and the geometry itself need real bodies and are unmodeled (UNCERTAIN
-//! SM-43). The current angle rule's floor is the kernel's per-thread absolute
-//! positional tolerance `resabs`, default **1e-6** (geometry-kernel
-//! §tolerances); the model takes it as a parameter.
+//! §12.6 compute-time input validation runs before the fold geometry is built; the
+//! first failure stops it. `add` and every feature edit run it over the evaluated
+//! angles and the effective values (the collection's active rule, or the fail-safe
+//! rule, with the active overrides applied) and fail with the identifier (code 3).
+//! The checks are the free functions [`fold_validate_inputs`], [`fold_angle_check`]
+//! and [`fold_compute_version`]. The geometry then checks that the stationary face is
+//! a flat face of a sheet-metal body and that each line lies on it and crosses it.
+//! The current angle rule's floor is the kernel's absolute positional tolerance
+//! `resabs`, default **1e-6**; the model takes it as a parameter.
 //!
 //! Folds are numbered on the design's fold counter from 1 (`Fold1`, `Fold2`, ...).
-//! The standard feature members
-//! (`nativeObject`, `createForAssemblyContext`) are not modeled, mirroring the
-//! crate's other feature types. Fusion's ModelParameters are not modeled (U-4,
-//! U-30): the `bendAngle` ModelParameter getter of §12.4 is unmodeled.
+//! The standard feature members (`nativeObject`, `createForAssemblyContext`) are not
+//! part of this crate's feature types.
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -79,6 +66,25 @@ use crate::value::{self, api};
 const INVALID_STATIONARY_FACE_ARG_MSG: &str = "a fold needs a stationary face";
 /// The fold request's missing-stationary-face message.
 const STATIONARY_FACE_MUST_BE_SET_MSG: &str = "the fold has no stationary face";
+/// A stationary face that is not a face of a sheet-metal body of the design.
+const STATIONARY_FACE_NO_BODY_MSG: &str =
+    "the stationary face is not on a sheet-metal body of this design";
+/// A stationary face that is not flat.
+const STATIONARY_FACE_NOT_PLANAR_MSG: &str = "the stationary face must be flat";
+
+/// The stationary-face checks after the null check (§12.2): the face must be on a
+/// sheet-metal body of the design at the marker, and planar.
+fn check_stationary_face(timeline: &Timeline, face: FaceRef) -> Result<(), SheetMetalError> {
+    timeline.with_bodies(|bodies| {
+        let body = bodies
+            .body_of_face(face)
+            .ok_or(SheetMetalError::BadApi(STATIONARY_FACE_NO_BODY_MSG))?;
+        match body.face_surface(face) {
+            Some(cw_geom::Surface::Plane(_)) => Ok(()),
+            _ => Err(SheetMetalError::BadApi(STATIONARY_FACE_NOT_PLANAR_MSG)),
+        }
+    })
+}
 /// The fold request's zero-bend-lines message (also surfaces from the
 /// feature-side `deleteMe` of the last line, §1.10).
 const AT_LEAST_ONE_BEND_LINE_MSG: &str = "a fold needs at least one bend line";
@@ -293,8 +299,8 @@ impl FoldBendLineDefinition {
         })
     }
 
-    /// `bendLine` (§12.4): read-only. The getter fails when no curve path
-    /// can be resolved (§1.10) — geometric and unmodeled (UNCERTAIN SM-43).
+    /// `bendLine` (§12.4): read-only. A line is stored as its two end points, so it
+    /// always resolves.
     ///
     /// # Errors
     /// [`SheetMetalError::Deleted`] when the line was removed.
@@ -446,12 +452,10 @@ impl FoldBendLineDefinitions {
     ///
     /// The member checks the line first (`INVALID_BEND_LINE_ARG_MSG`) and then
     /// the angle (`INVALID_BEND_ANGLE_ARG_MSG`) — code 3; **there is no angle
-    /// range check in the API**
-    /// (U-43; the range is checked at compute, §12.6 step 4, which runs at the fold's
-    /// `add`). The `bendLine` must sit on a sheet-metal face the fold can use, otherwise
-    /// the compute reports `FOLD_LINE_OFF_FACE` — geometric and unmodeled
-    /// (UNCERTAIN SM-43). On a feature's collection the addition is an edit (roll-back,
-    /// validated before it is written).
+    /// range check in the API** (the range is checked at compute, §12.6 step 4, which
+    /// runs at the fold's `add`). The `bendLine` must lie on the stationary face and
+    /// cross it, otherwise the compute reports `FOLD_LINE_OFF_FACE`. On a feature's
+    /// collection the addition is an edit (roll-back, validated before it is written).
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the first failing null literal, or a feature
@@ -487,12 +491,13 @@ impl FoldBendLineDefinitions {
 
 /// §12.2: the fold input.
 ///
-/// `isUseCornerRelief` defaults to **true** (U-42 resolved): when true, corner
-/// relief is applied where two or more bend lines
-/// meet, from the override or else the rule. There is **no** three-bend override
-/// on a fold (§12.2).
+/// `isUseCornerRelief` defaults to **true**: when true, corner relief is applied where
+/// two or more bend lines meet, from the override or else the rule. There is **no**
+/// three-bend override on a fold (§12.2).
 #[derive(Clone, Debug)]
 pub struct FoldFeatureInput {
+    /// The design the input checks its stationary face against.
+    timeline: Timeline,
     stationary_face: Option<FaceRef>,
     bend_lines: Rc<RefCell<LinesState>>,
     is_use_corner_relief: bool,
@@ -503,8 +508,9 @@ pub struct FoldFeatureInput {
 
 impl FoldFeatureInput {
     /// Builds the input from the factory (the stationary face required).
-    fn new(stationary_face: FaceRef) -> Self {
+    fn new(timeline: Timeline, stationary_face: FaceRef) -> Self {
         Self {
+            timeline,
             stationary_face: Some(stationary_face),
             bend_lines: Rc::default(),
             is_use_corner_relief: true,
@@ -521,20 +527,19 @@ impl FoldFeatureInput {
         self.stationary_face
     }
 
-    /// `stationaryFace` (§12.2): set — after changing it, the bend lines must
-    /// still be valid (geometric; unmodeled, UNCERTAIN SM-43). The setter
-    /// checks the face first (null), then the component context, then the
-    /// object identity, then the body association, the sheet-metal body type
-    /// and planarity — all code 3; the geometric half is unmodeled, so an arbitrary
-    /// face id passes.
+    /// `stationaryFace` (§12.2): set. The checks run in order, all code 3: a null face,
+    /// a face that is not on a sheet-metal body of the design, a face that is not
+    /// planar. A refused face leaves the stored one. Whether the bend lines still lie
+    /// on the face is checked when the fold computes.
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] with the null-face literal.
+    /// [`SheetMetalError::BadApi`] with the first failing check's message.
     pub fn set_stationary_face(&mut self, face: Option<FaceRef>) -> Result<bool, SheetMetalError> {
         api(|| {
             let Some(face) = face else {
                 return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
             };
+            check_stationary_face(&self.timeline, face)?;
             self.stationary_face = Some(face);
             Ok(true)
         })
@@ -549,7 +554,7 @@ impl FoldFeatureInput {
         }
     }
 
-    /// `isUseCornerRelief` (§12.2): get — default true (U-42 resolved).
+    /// `isUseCornerRelief` (§12.2): get — default true.
     #[must_use]
     pub const fn is_use_corner_relief(&self) -> bool {
         self.is_use_corner_relief
@@ -802,17 +807,19 @@ impl FoldFeature {
         self.record.borrow().state.stationary_face
     }
 
-    /// `stationaryFace` (§12.5): set — the roll-back edit; the same validation as the
-    /// input's setter (UNCERTAIN SM-43 for the geometric half).
+    /// `stationaryFace` (§12.5): set — the roll-back edit, then the input setter's checks
+    /// against the bodies at the marker (just before the fold).
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] (code 3) for the roll-back gate or the null face.
+    /// [`SheetMetalError::BadApi`] (code 3) for the roll-back gate or a refused face.
     pub fn set_stationary_face(&self, face: Option<FaceRef>) -> Result<bool, SheetMetalError> {
         api(|| {
+            let timeline = self.record.borrow().timeline.timeline();
             self.edit(|state| {
                 let Some(face) = face else {
                     return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
                 };
+                check_stationary_face(&timeline, face)?;
                 state.stationary_face = Some(face);
                 Ok(true)
             })
@@ -977,11 +984,9 @@ impl FoldFeatures {
         self.item(index)
     }
 
-    /// `createInput(stationaryFace)` (§12.1): the factory — the face that does
-    /// not move during the fold. Each bend line has to be on that face, or on
-    /// another sheet-metal face joined to it (geometric; unmodeled, UNCERTAIN
-    /// SM-43). The factory rejects a null stationary face ("Invalid
-    /// stationaryFace argument", code 3).
+    /// `createInput(stationaryFace)` (§12.1): the factory — the face that does not move
+    /// during the fold; the bend lines have to lie on it. The factory refuses only a null
+    /// face (code 3); the face itself is checked when the fold computes.
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the null-face literal.
@@ -993,28 +998,29 @@ impl FoldFeatures {
             let Some(stationary_face) = stationary_face else {
                 return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
             };
-            Ok(FoldFeatureInput::new(stationary_face))
+            Ok(FoldFeatureInput::new(
+                self.timeline.clone(),
+                stationary_face,
+            ))
         })
     }
 
     /// `add(input)` (§12.1): creates the fold feature.
     ///
-    /// The fold request fails in this order: a direct-modeling environment
-    /// (unmodeled standalone), a missing stationary face (unreachable here, the
-    /// factory requires one), **zero bend lines** ("At least one bend line must
-    /// be defined"), then per line a missing definition, a definition of the
-    /// wrong type, a null sketch line (unrepresentable in the typed model) and an
-    /// angle that does not evaluate (`INVALID_BEND_ANGLE_MSG`). The compute validation of
-    /// §12.6 then runs over the evaluated angles and the effective rule/override values,
-    /// so a fold at angle 0 fails with `FOLD_ANGLE_OUT_OF_RANGE` (code 3).
+    /// The checks run in this order: a missing stationary face (unreachable here, the
+    /// factory requires one), **zero bend lines**, then per line an angle that does not
+    /// evaluate (`INVALID_BEND_ANGLE_MSG`). The compute validation of §12.6 then runs
+    /// over the evaluated angles and the effective rule/override values, so a fold at
+    /// angle 0 fails with `FOLD_ANGLE_OUT_OF_RANGE` (code 3), and the fold is built: a
+    /// stationary face that is not a flat face of a sheet body, or a line that does
+    /// not lie on it and cross it, fails the add.
     ///
     /// The feature then copies the input: the stationary face, the bend lines
     /// (not temporary any more), the corner-relief flag and the three overrides
     /// (feature-side copies, §1.6), and goes into the timeline at the marker.
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] with the first failing literal or compute identifier
-    /// (the geometric refusals are unmodeled, UNCERTAIN SM-43).
+    /// [`SheetMetalError::BadApi`] with the first failing message or compute identifier.
     pub fn add(&mut self, input: FoldFeatureInput) -> Result<FoldFeature, SheetMetalError> {
         api(|| {
             let state = FoldState {
@@ -1104,7 +1110,7 @@ impl Default for FoldComputeValues {
             relief_width: 0.0,
             relief_depth: 0.0,
             relief_allowed: false,
-            // The input default (U-42 resolved).
+            // The input default.
             is_use_corner_relief: true,
             two_bend_shape: TwoBendReliefShapes::Tear,
             two_bend_size: 0.0,
@@ -1166,19 +1172,9 @@ pub fn fold_angle_check(angle: f64, legacy: bool, resabs: f64) -> Option<&'stati
 /// Returns the first failing failure identifier, or
 /// `None` when all pass.
 ///
-/// The steps this function does **not** model:
-///
-/// - Step 0 (no feature data at all → `FOLD_NO_FEATURE_DATA`) — the
-///   standalone caller always supplies the values;
-/// - Steps 1–3 (the stationary-face reference, the
-///   sheet-metal body type, the unfold stationary-face test) and the
-///   geometry — they need real bodies (UNCERTAIN SM-43);
-/// - The compute failures that need the geometry
-///   (`FOLD_LOST_STATIONARY_FACE`, `FOLD_LINE_UNUSABLE`,
-///   `FOLD_REMNANT_TOO_SMALL`, `FOLD_SPLIT_BODY`,
-///   `FOLD_RELIEF_NOT_BUILT`, `FOLD_BODY_SELF_INTERSECTS`,
-///   `FOLD_LINE_OFF_FACE`) and the corner-relief tool body failures
-///   (`FOLD_CORNER_RELIEF_OUTLINE_NOT_BUILT`, `FOLD_CORNER_RELIEF_NOT_BUILT`).
+/// The checks on the body itself (the stationary face is a flat face of a sheet body,
+/// each line lies on it and crosses it) run when the fold is built, after this
+/// function passes.
 ///
 /// The modeled steps: 4 (per-line angles, [`fold_angle_check`]), 5 (K factor in
 /// [0, 1] — both bounds pass; NaN passes both comparisons), 6 (radius ≥ 0.001 cm
@@ -1247,6 +1243,7 @@ pub fn fold_validate_inputs(values: &FoldComputeValues) -> Option<&'static str> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::body::FaceKind;
     use cw_features::FeatureErrorCode;
 
     fn real(value: f64) -> ValueInput {
@@ -1302,13 +1299,13 @@ mod tests {
         let err = features.create_fold_feature_input(None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), INVALID_STATIONARY_FACE_ARG_MSG);
-        // A face passes (the geometric checks are unmodeled).
+        // The factory checks only for null; the face is checked when the fold computes.
         assert!(features.create_fold_feature_input(Some(face(3))).is_ok());
     }
 
     #[test]
     fn input_defaults() {
-        // §12.2: isUseCornerRelief defaults true (U-42 resolved); the three
+        // §12.2: isUseCornerRelief defaults true; the three
         // overrides are temporary and inactive; the bend lines are empty.
         let features = plate_folds();
         let input = features.create_fold_feature_input(Some(face(1))).unwrap();
@@ -1335,6 +1332,28 @@ mod tests {
     }
 
     #[test]
+    fn stationary_face_setter_checks_the_body_then_the_planarity() {
+        // §12.2: a face of no body of the design, then a curved face, are refused and the
+        // stored face is kept; a flat face of the sheet is taken.
+        let timeline = crate::testing::flanged_plate();
+        let features = FoldFeatures::with_timeline(&timeline);
+        let top = crate::testing::top_face(&timeline);
+        let mut input = features.create_fold_feature_input(Some(top)).unwrap();
+        let err = input
+            .set_stationary_face(Some(crate::testing::loose_face(7)))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), STATIONARY_FACE_NO_BODY_MSG);
+        let curved = crate::testing::faces_of(&timeline, FaceKind::BendInner)[0];
+        let err = input.set_stationary_face(Some(curved)).unwrap_err();
+        assert_eq!(err.message(), STATIONARY_FACE_NOT_PLANAR_MSG);
+        assert_eq!(input.stationary_face(), Some(top));
+        let bottom = crate::testing::largest(&timeline, FaceKind::Opposite);
+        assert!(input.set_stationary_face(Some(bottom)).unwrap());
+        assert_eq!(input.stationary_face(), Some(bottom));
+    }
+
+    #[test]
     fn bend_line_add_null_literals() {
         // §12.3: the line first, then the angle.
         let features = plate_folds();
@@ -1355,7 +1374,7 @@ mod tests {
             .add(Some(line(1)), None, FoldBendLinePositionTypes::Start, true)
             .unwrap_err();
         assert_eq!(err.message(), INVALID_BEND_ANGLE_ARG_MSG);
-        // No angle range check in the API (U-43): any angle stores.
+        // No angle range check in the API: any angle stores.
         input
             .bend_lines()
             .add(
@@ -1525,7 +1544,7 @@ mod tests {
         let input = one_line_input(&features);
         let stored = input.bend_lines().item(0).unwrap().bend_angle_value();
         assert_eq!(stored, Some(real(-std::f64::consts::FRAC_PI_2)));
-        // The setter (typed model: no null path — U-43-adjacent literal).
+        // The setter (it takes a value, so there is no null path).
         let def = input.bend_lines().item(0).unwrap();
         assert!(def.set_bend_angle_value(real(1.0)).unwrap());
         assert_eq!(def.bend_angle_value(), Some(real(1.0)));
