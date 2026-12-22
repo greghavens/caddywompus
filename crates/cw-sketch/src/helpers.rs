@@ -303,7 +303,10 @@ mod tests {
         // A sketch placed 10 cm along model +X: sketch (1,0,0) is model (11,0,0).
         let s = sketch_at(Matrix4::from_translation(Vector3::new(10.0, 0.0, 0.0)));
         let model = s.sketch_to_model_space(Point3::new(1.0, 0.0, 0.0));
-        assert!(model.distance_to(Point3::new(11.0, 0.0, 0.0)) < 1e-12, "{model:?}");
+        assert!(
+            model.distance_to(Point3::new(11.0, 0.0, 0.0)) < 1e-12,
+            "{model:?}"
+        );
         let back = s.model_to_sketch_space(model).expect("invertible");
         assert!(back.distance_to(Point3::new(1.0, 0.0, 0.0)) < 1e-12);
     }
@@ -555,10 +558,7 @@ mod tests {
         );
         let ids = s.project2(&[line, p], true).expect("project");
         assert_eq!(ids.len(), 2);
-        assert!(matches!(
-            curve_of(&s, ids[0]).curve,
-            CurveGeometry::Line(_)
-        ));
+        assert!(matches!(curve_of(&s, ids[0]).curve, CurveGeometry::Line(_)));
         assert_eq!(point_of(&s, ids[1]).geometry(), Point3::new(3.0, 1.0, 0.0));
     }
 
@@ -569,8 +569,8 @@ mod tests {
         // SketchText input to project2/include is unrecorded. The crate rejects it, code 3,
         // creating nothing.
         let mut s = sketch_at(Matrix4::IDENTITY);
-        let input = crate::text::SketchTextInput::create_input("t", 1.0, Point3::ORIGIN)
-            .expect("input");
+        let input =
+            crate::text::SketchTextInput::create_input("t", 1.0, Point3::ORIGIN).expect("input");
         let text = s.add_text(input).expect("text");
         let count = s.entity_count();
         for err in [
@@ -626,7 +626,11 @@ mod tests {
             Point3::new(1.0, 0.0, 0.0),
         );
         let count = s.entity_count();
-        assert!(s.intersect_with_sketch_plane(&[line]).expect("intersect").is_empty());
+        assert!(
+            s.intersect_with_sketch_plane(&[line])
+                .expect("intersect")
+                .is_empty()
+        );
         assert_eq!(s.entity_count(), count);
     }
 }
