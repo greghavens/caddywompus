@@ -6,7 +6,9 @@ mod common;
 use std::io::{Cursor, Read};
 use std::sync::OnceLock;
 
-use cw_zip::{ArchiveBuilder, DosDateTime, Inflater, SeekArchive, WriterOptions, ZipArchive};
+use cw_zip::{
+    ArchiveBuilder, Clock, DosDateTime, Inflater, SeekArchive, WriterOptions, ZipArchive,
+};
 use proptest::prelude::*;
 
 /// A small archive shaped like a design archive, so the test has seeds without the samples.
@@ -23,7 +25,7 @@ fn generated() -> Vec<u8> {
         .unwrap();
     b.add_folder("S[Active]/Images.BlobParts/").unwrap();
     let options = WriterOptions {
-        modified: DosDateTime::new(2026, 1, 2, 3, 4, 6).unwrap(),
+        clock: Clock::Fixed(DosDateTime::new(2026, 1, 2, 3, 4, 6).unwrap()),
         ..WriterOptions::default()
     };
     b.to_vec(options).unwrap()
