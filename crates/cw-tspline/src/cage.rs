@@ -1,37 +1,50 @@
+
 //! The control frame (cage) of a T-Spline body (§4): faces, edges, vertices and
 //! grips.
 //!
 //! The cage is the API-visible topology: `TSplineBody.faces/edges/vertices/grips`
 //! walk it, `boundingBox` bounds it (not the limit surface, §4.1), and `move` and
 //! `transform` act on its vertices (§4.7). Grips are the editable control points:
-//! every cage vertex carries its position grip, and tangency handles may hang off
-//! a vertex (§4.4, §4.5).
+//! every cage vertex carries its position grip, and extra grips may hang off a
+//! vertex (§4.4, §4.5).
 //!
 //! **Identity.** Every cage has a process-wide unique identity (`uid`), and every
 //! entity id carries the uid of its cage plus a slot index. An id therefore only
 //! resolves on the cage that issued it: an id from another body, or from a cage
 //! that replaced this one, does not resolve. Storage is slot based: a removed
 //! entity leaves a free slot that is never reused, so a stale id never resolves to
-//! a different entity (the TSM slot tables keep free slots the same way, §5.4).
-//! A cloned cage gets a fresh uid, so handles taken from one copy are foreign to
-//! the other.
+//! a different entity. A cloned cage gets a fresh uid, so handles taken from one
+//! copy are foreign to the other.
+//!
+//! **Record numbers.** Separately from the slot, every face, edge, vertex, grip
+//! and link carries the number the TSM description lists it under (§5.4). These
+//! numbers follow the kernel's allocation: a new entity takes the lowest free
+//! number of its table, otherwise the next one past the end; removing an entity
+//! frees its number, and free numbers at the end of a table are dropped, so the
+//! table never ends in a gap. A free number inside a table is written as a bare
+//! record and keeps the later numbers in place.
+//!
+//! **Links.** Each edge has two links (half-edges): the first leaves its start
+//! vertex, the second its end vertex. The link that runs along a face loop
+//! belongs to that face; a link no face uses runs along the open border. The
+//! edge's start is the origin of its first link, and a face's loop starts at the
+//! origin of its first link. The TSM `l` records are derived from this.
 //!
 //! **Geometry.** A vertex's position and its position grip's position are one
 //! value: every mutation goes through [`Cage::set_vertex_position`] or
-//! [`Cage::set_grip_position`], which keep them equal. Tangency handles move with
+//! [`Cage::set_grip_position`], which keep them equal. Extra grips move with
 //! their vertex.
 //!
 //! **Topology.** A face stores its boundary as an ordered vertex loop and the
 //! parallel edge loop (edge `i` joins vertex `i` to vertex `i + 1`). A vertex that
 //! sits on a straight side of a face because an edit stopped there is a
 //! T-junction of that face; it is listed in the face loop and recorded as a
-//! T-junction, and [`CageFace::side_count`] does not count it (UNCERTAIN-07).
-//! Every builder validates its whole input before it writes any storage or
-//! adjacency.
+//! T-junction, and [`CageFace::side_count`] does not count it. Every builder
+//! validates its whole input before it writes any storage or adjacency.
 //!
 //! Ordering: the collections iterate live slots in index order. That order is
-//! stable while the body is unchanged; whether it matches the reference
-//! collection order is UNCERTAIN-09.
+//! stable while the body is unchanged. The reference orders its collections by
+//! object identity, which no caller can rely on; compare by geometry.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -100,24 +113,46 @@ cage_id!(
     CageGripId
 );
 
+/// The four directions around a vertex in which extra grips are laid out
+/// (§5.4 grip layout), counter-clockwise about the surface normal: `+v`,
+/// `−u`, `−v`, `+u`.
+pub const GRIP_DIRECTIONS: [VertexDirection; 4] = [
+    VertexDirection::North,
+    VertexDirection::West,
+    VertexDirection::South,
+    VertexDirection::East,
+];
+
 /// A cage vertex (§4.4): the control point and its grips.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CageVertex {
     id: CageVertexId,
+    /// The TSM record number (see the module docs).
+    record: u32,
     /// The cage (control point) position, `geometry` (§4.4). Equal to the
     /// position of the vertex's position grip.
     position: Point3,
-    /// The grips owned by this vertex: its position grip first, then any
-    /// tangency handles (§4.4).
+    /// The grips owned by this vertex: its position grip first, then the
+    /// extra grips in layout order (§4.4).
     grips: Vec<u32>,
+    /// The extra grip rows along each of [`GRIP_DIRECTIONS`]. Sector `k`
+    /// (from direction `k` to direction `k + 1`, wrapping) holds
+    /// `c[k] · (c[k + 1] + 1)` grips; the extra grips are listed sector by
+    /// sector.
+    grip_rows: [u32; 4],
     /// The incident edges, in the order they were attached.
     edges: Vec<u32>,
-    /// Whether the vertex refuses edits (the immobilized refusals of §6). The
-    /// kernel state that sets it is not traced.
+    /// Whether the vertex is frozen against edits (the immobilized refusals
+    /// of §6).
     is_immobilized: bool,
-    /// The direction field the TSM `v` record carries (§5.4); its meaning is
-    /// UNCERTAIN-13 and the crate only preserves it.
+    /// The link that orients the vertex's parameter directions, by record
+    /// number, and the direction that link runs in.
+    orientation: Option<u32>,
     direction: VertexDirection,
+    /// The vertex's crease mark (a sharp vertex).
+    is_sharp: bool,
+    /// The poke-point numbers the vertex carries, ascending.
+    poke_points: Vec<i32>,
 }
 
 impl CageVertex {
@@ -127,19 +162,32 @@ impl CageVertex {
         self.id
     }
 
+    /// The number the TSM description lists the vertex under.
+    #[must_use]
+    pub const fn record(&self) -> u32 {
+        self.record
+    }
+
     /// The cage position (`geometry`).
     #[must_use]
     pub const fn position(&self) -> Point3 {
         self.position
     }
 
-    /// The grip ids owned by this vertex, position grip first (§4.4).
+    /// The grip ids owned by this vertex, position grip first, then the
+    /// extra grips in layout order (§4.4).
     #[must_use]
     pub fn grips(&self) -> Vec<CageGripId> {
         self.grips
             .iter()
             .map(|&g| CageGripId::new(self.id.cage, g))
             .collect()
+    }
+
+    /// The extra grip rows along each of [`GRIP_DIRECTIONS`].
+    #[must_use]
+    pub const fn grip_rows(&self) -> [u32; 4] {
+        self.grip_rows
     }
 
     /// The incident edges (§4.4 `edges`).
@@ -157,10 +205,28 @@ impl CageVertex {
         self.is_immobilized
     }
 
-    /// The preserved TSM direction field (§5.4; meaning UNCERTAIN-13).
+    /// The direction the vertex's orienting link runs in.
     #[must_use]
     pub const fn direction(&self) -> VertexDirection {
         self.direction
+    }
+
+    /// The record number of the vertex's orienting link, if it has one.
+    #[must_use]
+    pub const fn orientation(&self) -> Option<u32> {
+        self.orientation
+    }
+
+    /// Whether the vertex carries a crease mark.
+    #[must_use]
+    pub const fn is_sharp(&self) -> bool {
+        self.is_sharp
+    }
+
+    /// The poke-point numbers of the vertex, ascending.
+    #[must_use]
+    pub fn poke_points(&self) -> &[i32] {
+        &self.poke_points
     }
 }
 
@@ -168,16 +234,21 @@ impl CageVertex {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CageGrip {
     id: CageGripId,
+    /// The TSM record number.
+    record: u32,
     /// The vertex the grip belongs to (`parentVertex`, §4.5).
     vertex: u32,
     /// The grip position in the cage (`geometry`, §4.5).
     position: Point3,
-    /// True if the grip is a tangency handle (§4.5 `isTangency`).
+    /// True for every grip that is not its vertex's position grip (§4.5
+    /// `isTangency`).
     is_tangency: bool,
     /// Whether the grip is linked to adjacent grips (§4.5 `isLinked`).
     is_linked: bool,
-    /// The fourth real of the TSM `g` record (§5.4), read as a weight and
-    /// preserved; its meaning is UNCERTAIN-13.
+    /// Whether the grip is frozen against edits.
+    is_frozen: bool,
+    /// The weight of the control point (the fourth real of the TSM `g`
+    /// record). Every primitive writes 1.
     weight: f64,
 }
 
@@ -186,6 +257,12 @@ impl CageGrip {
     #[must_use]
     pub const fn id(&self) -> CageGripId {
         self.id
+    }
+
+    /// The number the TSM description lists the grip under.
+    #[must_use]
+    pub const fn record(&self) -> u32 {
+        self.record
     }
 
     /// The owning vertex (`parentVertex`).
@@ -200,20 +277,26 @@ impl CageGrip {
         self.position
     }
 
-    /// True if the grip is a tangency handle.
+    /// True for an extra grip (not the vertex's position grip).
     #[must_use]
     pub const fn is_tangency(&self) -> bool {
         self.is_tangency
     }
 
-    /// Whether the grip is linked to adjacent grips. A fresh grip is linked
-    /// (the reference initial state is open).
+    /// Whether the grip is linked to adjacent grips. A fresh grip is not
+    /// linked.
     #[must_use]
     pub const fn is_linked(&self) -> bool {
         self.is_linked
     }
 
-    /// The preserved weight of the TSM `g` record (UNCERTAIN-13).
+    /// Whether the grip is frozen against edits.
+    #[must_use]
+    pub const fn is_frozen(&self) -> bool {
+        self.is_frozen
+    }
+
+    /// The weight of the control point.
     #[must_use]
     pub const fn weight(&self) -> f64 {
         self.weight
@@ -224,20 +307,28 @@ impl CageGrip {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CageEdge {
     id: CageEdgeId,
+    /// The TSM record number.
+    record: u32,
     /// The vertex at the low parameter end (`startVertex`).
     start: u32,
     /// The vertex at the high parameter end (`endVertex`).
     end: u32,
+    /// The record numbers of the edge's two links: the first leaves `start`,
+    /// the second leaves `end`.
+    links: [u32; 2],
     /// The adjacent cage faces: one on a boundary, two in the interior (§4.3).
     faces: Vec<u32>,
     /// The crease flag (`isCreased`, §4.3).
     is_creased: bool,
-    /// Whether the edge refuses edits (§6 refusal state).
+    /// Whether the edge is frozen against edits (§6 refusal state).
     is_immobilized: bool,
-    /// The knot interval of the edge: the TSM `e` record's real (§5.4,
-    /// meaning UNCERTAIN-13). Fresh edges carry 1; splitting an edge divides
-    /// its interval between the pieces.
+    /// The knot interval of the edge (the TSM `e` record's real). Fresh
+    /// primitive edges carry 1 (the plane carries `1/n`); splitting an edge
+    /// divides its interval between the pieces.
     knot_interval: f64,
+    /// The end condition of a clamped border edge (the TSM `ec` record):
+    /// `Some(0.0)` on a clamped border, `None` elsewhere.
+    end_condition: Option<f64>,
 }
 
 impl CageEdge {
@@ -245,6 +336,12 @@ impl CageEdge {
     #[must_use]
     pub const fn id(&self) -> CageEdgeId {
         self.id
+    }
+
+    /// The number the TSM description lists the edge under.
+    #[must_use]
+    pub const fn record(&self) -> u32 {
+        self.record
     }
 
     /// The vertex at the low parameter end.
@@ -257,6 +354,13 @@ impl CageEdge {
     #[must_use]
     pub const fn end(&self) -> CageVertexId {
         CageVertexId::new(self.id.cage, self.end)
+    }
+
+    /// The record numbers of the two links: the one leaving the start vertex,
+    /// then the one leaving the end vertex.
+    #[must_use]
+    pub const fn links(&self) -> [u32; 2] {
+        self.links
     }
 
     /// The adjacent cage faces (§4.3).
@@ -280,10 +384,16 @@ impl CageEdge {
         self.is_immobilized
     }
 
-    /// The knot interval (UNCERTAIN-13).
+    /// The knot interval.
     #[must_use]
     pub const fn knot_interval(&self) -> f64 {
         self.knot_interval
+    }
+
+    /// The end condition of a clamped border edge, if any.
+    #[must_use]
+    pub const fn end_condition(&self) -> Option<f64> {
+        self.end_condition
     }
 
     /// The other endpoint, given one of the two.
@@ -300,14 +410,18 @@ impl CageEdge {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CageFace {
     id: CageFaceId,
+    /// The TSM record number.
+    record: u32,
     /// The boundary vertex loop.
     vertices: Vec<u32>,
     /// The boundary edge loop: edge `i` joins vertex `i` to vertex `i + 1`.
     edges: Vec<u32>,
     /// The loop vertices that are T-junctions of this face.
     t_junctions: Vec<u32>,
-    /// Whether the face refuses edits (§6 refusal state).
+    /// Whether the face is frozen against edits (§6 refusal state).
     is_immobilized: bool,
+    /// The face flags of the TSM `f` record (bit 0: hidden).
+    flags: i32,
 }
 
 impl CageFace {
@@ -317,7 +431,14 @@ impl CageFace {
         self.id
     }
 
-    /// The edges bounding the cage face, in loop order (UNCERTAIN-06).
+    /// The number the TSM description lists the face under.
+    #[must_use]
+    pub const fn record(&self) -> u32 {
+        self.record
+    }
+
+    /// The edges bounding the cage face, in loop order: edge `i` joins
+    /// vertex `i` to vertex `i + 1`.
     #[must_use]
     pub fn edges(&self) -> Vec<CageEdgeId> {
         self.edges
@@ -326,8 +447,9 @@ impl CageFace {
             .collect()
     }
 
-    /// The boundary vertices, in loop order (UNCERTAIN-06). T-junction vertices
-    /// are part of the loop.
+    /// The boundary vertices, in loop order, counter-clockwise about the
+    /// face normal, starting at the origin of the face's first link.
+    /// T-junction vertices are part of the loop.
     #[must_use]
     pub fn vertices(&self) -> Vec<CageVertexId> {
         self.vertices
@@ -346,8 +468,7 @@ impl CageFace {
     }
 
     /// The number of sides: 3 for a triangle, 4 for a quad, n for an n-gon
-    /// (§4.2 `sideCount`). T-junction vertices do not start a side; whether
-    /// the reference counts them is UNCERTAIN-07.
+    /// (§4.2 `sideCount`). T-junction vertices do not start a side.
     #[must_use]
     pub fn side_count(&self) -> usize {
         self.vertices.len() - self.t_junctions.len()
@@ -357,6 +478,12 @@ impl CageFace {
     #[must_use]
     pub const fn is_immobilized(&self) -> bool {
         self.is_immobilized
+    }
+
+    /// The face flags of the TSM `f` record (bit 0: hidden).
+    #[must_use]
+    pub const fn flags(&self) -> i32 {
+        self.flags
     }
 
     pub(crate) fn raw_vertices(&self) -> &[u32] {
@@ -381,6 +508,69 @@ impl CageFace {
     }
 }
 
+/// A pool of record numbers (see the module docs): the lowest free number
+/// is taken first, and free numbers at the end of the table are dropped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RecordPool {
+    free: std::collections::BTreeSet<u32>,
+    len: u32,
+}
+
+impl RecordPool {
+    /// Takes the lowest free number, or the next one past the end.
+    pub(crate) fn take(&mut self) -> u32 {
+        if let Some(&n) = self.free.iter().next() {
+            self.free.remove(&n);
+            n
+        } else {
+            self.len += 1;
+            self.len - 1
+        }
+    }
+
+    /// Marks a given number used (builders and the TSM reader number their
+    /// records themselves). Numbers skipped over become free.
+    pub(crate) fn claim(&mut self, n: u32) {
+        if n >= self.len {
+            self.free.extend(self.len..n);
+            self.len = n + 1;
+        } else {
+            self.free.remove(&n);
+        }
+    }
+
+    /// Frees a number; free numbers at the end are dropped.
+    pub(crate) fn release(&mut self, n: u32) {
+        self.free.insert(n);
+        while self.len > 0 && self.free.remove(&(self.len - 1)) {
+            self.len -= 1;
+        }
+    }
+
+    /// Extends the table to at least `n` numbers; the added ones are free.
+    pub(crate) fn claim_len(&mut self, n: u32) {
+        if n > self.len {
+            self.free.extend(self.len..n);
+            self.len = n;
+        }
+    }
+
+    /// The table length: one past the highest number in use.
+    pub(crate) const fn len(&self) -> u32 {
+        self.len
+    }
+}
+
+/// The record pools of a cage, one per TSM table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Records {
+    pub faces: RecordPool,
+    pub edges: RecordPool,
+    pub vertices: RecordPool,
+    pub links: RecordPool,
+    pub grips: RecordPool,
+}
+
 /// The control frame of a T-Spline body (§4): the four entity collections.
 #[derive(Debug)]
 pub struct Cage {
@@ -389,6 +579,11 @@ pub struct Cage {
     edges: Vec<Option<CageEdge>>,
     vertices: Vec<Option<CageVertex>>,
     grips: Vec<Option<CageGrip>>,
+    records: Records,
+    /// Whether the cage carries crease records (set by the first crease edit
+    /// or read from a description); once present they are written even
+    /// when nothing is creased.
+    crease_records: bool,
 }
 
 impl Default for Cage {
@@ -412,6 +607,7 @@ impl PartialEq for Cage {
         let a = self.clone_with_uid(0);
         let b = other.clone_with_uid(0);
         a.faces == b.faces && a.edges == b.edges && a.vertices == b.vertices && a.grips == b.grips
+            && a.crease_records == b.crease_records
     }
 }
 
@@ -434,6 +630,8 @@ impl Cage {
             edges: Vec::new(),
             vertices: Vec::new(),
             grips: Vec::new(),
+            records: Records::default(),
+            crease_records: false,
         }
     }
 
@@ -492,6 +690,8 @@ impl Cage {
                     })
                 })
                 .collect(),
+            records: self.records.clone(),
+            crease_records: self.crease_records,
         }
     }
 
@@ -714,22 +914,44 @@ impl Cage {
         Ok(CageFaceId::new(self.uid, self.push_face_loop(&raw)))
     }
 
-    /// Adds a tangency grip to a live vertex (§4.4/§4.5) and returns its id. A
-    /// vertex that does not resolve or a non-finite position is refused
-    /// (code 3) before the grip table grows.
+    /// Adds an extra grip to a live vertex (§4.4/§4.5) and returns its id: one
+    /// more grip row along `direction` (one of [`GRIP_DIRECTIONS`]). The
+    /// layout keeps each sector a full grid, so a row can only be added along
+    /// a direction whose two neighbouring directions carry no rows yet. A
+    /// vertex that does not resolve, any other direction, a blocked direction
+    /// or a non-finite position is refused (code 3) before the grip table
+    /// grows.
     pub fn add_tangency_grip(
         &mut self,
         vertex: CageVertexId,
+        direction: VertexDirection,
         position: Point3,
     ) -> Result<CageGripId, TsplineError> {
-        if self.vertex(vertex).is_none() {
+        let Some(v) = self.vertex(vertex) else {
             return Err(invalid("the parent vertex does not resolve on this cage"));
+        };
+        let Some(k) = GRIP_DIRECTIONS.iter().position(|d| *d == direction) else {
+            return Err(invalid("a grip row runs north, west, south or east"));
+        };
+        let rows = v.grip_rows;
+        if rows[(k + 1) % 4] != 0 || rows[(k + 3) % 4] != 0 {
+            return Err(invalid(
+                "a grip row needs both neighbouring directions free of rows",
+            ));
         }
         if !is_finite_point(position) {
             return Err(invalid("a grip position must be finite"));
         }
+        // Sector k holds rows[k] grips (no rows beside it); the new grip ends
+        // it. Sectors before k come first in the list.
+        let before: usize = (0..k)
+            .map(|s| (rows[s] * (rows[(s + 1) % 4] + 1)) as usize)
+            .sum();
+        let at = 1 + before + rows[k] as usize;
         let index = self.push_grip(vertex.index, position, true);
-        self.vertex_mut(vertex.index).grips.push(index);
+        let v = self.vertex_mut(vertex.index);
+        v.grips.insert(at, index);
+        v.grip_rows[k] += 1;
         Ok(CageGripId::new(self.uid, index))
     }
 
@@ -747,12 +969,18 @@ impl Cage {
         }
         for i in 0..raw.len() {
             let (a, b) = (raw[i], raw[(i + 1) % raw.len()]);
-            if let Some(edge) = self.find_edge(a, b)
-                && self.raw_edge(edge).expect("live").faces.len() >= 2
-            {
-                return Err(invalid(
-                    "a face side would join an edge that already borders two faces",
-                ));
+            if let Some(edge) = self.find_edge(a, b) {
+                let faces = &self.raw_edge(edge).expect("live").faces;
+                if faces.len() >= 2 {
+                    return Err(invalid(
+                        "a face side would join an edge that already borders two faces",
+                    ));
+                }
+                if faces.iter().any(|&f| self.face_walks(f, a, b)) {
+                    return Err(invalid(
+                        "a face side would run the same way as the face beside it",
+                    ));
+                }
             }
         }
         Ok(())
@@ -762,43 +990,78 @@ impl Cage {
     // Raw storage (callers validate first)
     // ------------------------------------------------------------------
 
+    /// Adds a vertex with its position grip and returns the vertex slot.
     pub(crate) fn push_vertex(&mut self, position: Point3) -> u32 {
+        let grip = self.push_grip(u32::MAX, position, false);
+        self.push_vertex_on(vec![grip], [0; 4])
+    }
+
+    /// Adds a vertex owning grips made beforehand with
+    /// [`Self::push_loose_grip`]: the position grip first, then the extra
+    /// grips in layout order for the given rows. The vertex takes the
+    /// position grip's position.
+    pub(crate) fn push_vertex_on(&mut self, grips: Vec<u32>, grip_rows: [u32; 4]) -> u32 {
         let index = self.vertices.len() as u32;
-        let grip = self.push_grip(index, position, false);
+        let record = self.records.vertices.take();
+        let position = self.raw_grip(grips[0]).expect("a live grip").position;
+        for (i, &grip) in grips.iter().enumerate() {
+            let g = self.grip_mut(grip);
+            g.vertex = index;
+            g.is_tangency = i > 0;
+        }
         self.vertices.push(Some(CageVertex {
             id: CageVertexId::new(self.uid, index),
+            record,
             position,
-            grips: vec![grip],
+            grips,
+            grip_rows,
             edges: Vec::new(),
             is_immobilized: false,
+            orientation: None,
             direction: VertexDirection::Invalid,
+            is_sharp: false,
+            poke_points: Vec::new(),
         }));
         index
     }
 
+    /// Adds a grip that a vertex made later will own.
+    pub(crate) fn push_loose_grip(&mut self, position: Point3) -> u32 {
+        self.push_grip(u32::MAX, position, false)
+    }
+
     fn push_grip(&mut self, vertex: u32, position: Point3, is_tangency: bool) -> u32 {
         let index = self.grips.len() as u32;
+        let record = self.records.grips.take();
         self.grips.push(Some(CageGrip {
             id: CageGripId::new(self.uid, index),
+            record,
             vertex,
             position,
             is_tangency,
-            is_linked: true,
+            is_linked: false,
+            is_frozen: false,
             weight: 1.0,
         }));
         index
     }
 
+    /// Adds an edge with two new links and returns its slot.
     pub(crate) fn push_edge(&mut self, start: u32, end: u32) -> u32 {
         let index = self.edges.len() as u32;
+        let record = self.records.edges.take();
+        let links = [self.records.links.take(), self.records.links.take()];
         self.edges.push(Some(CageEdge {
             id: CageEdgeId::new(self.uid, index),
+            record,
             start,
             end,
+            links,
             faces: Vec::new(),
             is_creased: false,
             is_immobilized: false,
             knot_interval: 1.0,
+            end_condition: None,
         }));
         self.vertex_mut(start).edges.push(index);
         self.vertex_mut(end).edges.push(index);
@@ -817,27 +1080,117 @@ impl Cage {
             };
             edges.push(edge);
         }
+        self.push_face_on(raw.to_vec(), edges)
+    }
+
+    /// Adds a face over a loop of existing edges (edge `i` joins vertex `i`
+    /// to vertex `i + 1`).
+    pub(crate) fn push_face_on(&mut self, vertices: Vec<u32>, edges: Vec<u32>) -> u32 {
         let index = self.faces.len() as u32;
+        let record = self.records.faces.take();
         for &edge in &edges {
             self.edge_mut(edge).faces.push(index);
         }
         self.faces.push(Some(CageFace {
             id: CageFaceId::new(self.uid, index),
-            vertices: raw.to_vec(),
+            record,
+            vertices,
             edges,
             t_junctions: Vec::new(),
             is_immobilized: false,
+            flags: 0,
         }));
         index
     }
 
-    /// Restores the raw slots read from a TSM description (§5.4): the caller
-    /// has validated every cross reference.
+    /// Renumbers the records of a freshly built cage: a builder that numbers
+    /// its tables itself passes the number of every live entity, by slot.
+    /// Links are given per edge. Every pool is rebuilt from the result.
+    pub(crate) fn renumber(
+        &mut self,
+        faces: &[u32],
+        edges: &[(u32, [u32; 2])],
+        vertices: &[u32],
+        grips: &[u32],
+    ) {
+        for (face, &record) in self.faces.iter_mut().flatten().zip(faces) {
+            face.record = record;
+        }
+        for (edge, &(record, links)) in self.edges.iter_mut().flatten().zip(edges) {
+            edge.record = record;
+            edge.links = links;
+        }
+        for (vertex, &record) in self.vertices.iter_mut().flatten().zip(vertices) {
+            vertex.record = record;
+        }
+        for (grip, &record) in self.grips.iter_mut().flatten().zip(grips) {
+            grip.record = record;
+        }
+        self.rebuild_records();
+    }
+
+    /// Rebuilds the record pools from the records the live entities carry.
+    fn rebuild_records(&mut self) {
+        let mut records = Records::default();
+        for f in self.faces.iter().flatten() {
+            records.faces.claim(f.record);
+        }
+        for e in self.edges.iter().flatten() {
+            records.edges.claim(e.record);
+            records.links.claim(e.links[0]);
+            records.links.claim(e.links[1]);
+        }
+        for v in self.vertices.iter().flatten() {
+            records.vertices.claim(v.record);
+        }
+        for g in self.grips.iter().flatten() {
+            records.grips.claim(g.record);
+        }
+        self.records = records;
+    }
+
+    /// Whether the cage carries crease records.
+    pub(crate) const fn has_crease_records(&self) -> bool {
+        self.crease_records
+    }
+
+    /// The TSM table lengths: faces, edges, vertices, links, grips.
+    pub(crate) const fn record_lengths(&self) -> [u32; 5] {
+        [
+            self.records.faces.len(),
+            self.records.edges.len(),
+            self.records.vertices.len(),
+            self.records.links.len(),
+            self.records.grips.len(),
+        ]
+    }
+
+    /// Sets a vertex's orienting link (by record number) and its direction.
+    pub(crate) fn set_orientation(&mut self, vertex: u32, link: Option<u32>, dir: VertexDirection) {
+        let v = self.vertex_mut(vertex);
+        v.orientation = link;
+        v.direction = dir;
+    }
+
+    /// Sets the end condition of an edge (`Some(0.0)` on a clamped border).
+    pub(crate) fn set_end_condition(&mut self, edge: u32, value: Option<f64>) {
+        self.edge_mut(edge).end_condition = value;
+    }
+
+    /// Sets the knot interval of an edge.
+    pub(crate) fn set_knot_interval(&mut self, edge: u32, value: f64) {
+        self.edge_mut(edge).knot_interval = value;
+    }
+
+    /// Restores the tables read from a TSM description (§5.4). Each table is
+    /// positional: slot `n` is record `n`, and a `None` slot is a free
+    /// record. The caller has validated every cross reference.
     pub(crate) fn from_raw_parts(
         faces: Vec<Option<RawFace>>,
         edges: Vec<Option<RawEdge>>,
         vertices: Vec<Option<RawVertex>>,
         grips: Vec<Option<RawGrip>>,
+        crease_records: bool,
     ) -> Self {
         let uid = next_cage_uid();
         let mut cage = Self {
@@ -846,36 +1199,48 @@ impl Cage {
             edges: Vec::with_capacity(edges.len()),
             vertices: Vec::with_capacity(vertices.len()),
             grips: Vec::with_capacity(grips.len()),
+            records: Records::default(),
+            crease_records,
         };
         for (index, slot) in vertices.into_iter().enumerate() {
             cage.vertices.push(slot.map(|v| CageVertex {
                 id: CageVertexId::new(uid, index as u32),
+                record: index as u32,
                 position: v.position,
                 grips: v.grips,
+                grip_rows: v.grip_rows,
                 edges: Vec::new(),
                 is_immobilized: v.is_immobilized,
+                orientation: v.orientation,
                 direction: v.direction,
+                is_sharp: v.is_sharp,
+                poke_points: v.poke_points,
             }));
         }
         for (index, slot) in grips.into_iter().enumerate() {
             cage.grips.push(slot.map(|g| CageGrip {
                 id: CageGripId::new(uid, index as u32),
+                record: index as u32,
                 vertex: g.vertex,
                 position: g.position,
                 is_tangency: g.is_tangency,
                 is_linked: g.is_linked,
+                is_frozen: g.is_frozen,
                 weight: g.weight,
             }));
         }
         for (index, slot) in edges.into_iter().enumerate() {
             let edge = slot.map(|e| CageEdge {
                 id: CageEdgeId::new(uid, index as u32),
+                record: index as u32,
                 start: e.start,
                 end: e.end,
+                links: e.links,
                 faces: Vec::new(),
                 is_creased: e.is_creased,
                 is_immobilized: e.is_immobilized,
                 knot_interval: e.knot_interval,
+                end_condition: e.end_condition,
             });
             if let Some(e) = &edge {
                 let (s, t) = (e.start, e.end);
@@ -894,18 +1259,25 @@ impl Cage {
                     }
                     cage.faces.push(Some(CageFace {
                         id: CageFaceId::new(uid, index as u32),
+                        record: index as u32,
                         vertices: f.vertices,
                         edges: f.edges,
                         t_junctions: f.t_junctions,
                         is_immobilized: f.is_immobilized,
+                        flags: f.flags,
                     }));
                 }
                 None => cage.faces.push(None),
             }
         }
+        cage.rebuild_records();
+        // A read table may end in free records; they stay in the table.
+        cage.records.faces.claim_len(cage.faces.len() as u32);
+        cage.records.edges.claim_len(cage.edges.len() as u32);
+        cage.records.vertices.claim_len(cage.vertices.len() as u32);
+        cage.records.grips.claim_len(cage.grips.len() as u32);
         cage
     }
-
     // ------------------------------------------------------------------
     // Adjacency queries
     // ------------------------------------------------------------------
@@ -1023,7 +1395,10 @@ impl Cage {
         self.grip_mut(grip).is_linked = value;
     }
 
+    /// Sets the crease flag of an edge. The first crease edit gives the cage
+    /// its crease records.
     pub(crate) fn set_edge_creased(&mut self, edge: u32, value: bool) {
+        self.crease_records = true;
         self.edge_mut(edge).is_creased = value;
     }
 
@@ -1066,9 +1441,11 @@ impl Cage {
     /// runs from its start to the new vertex; the new edge runs from the new
     /// vertex to the old end. Every face that uses the edge gets the vertex
     /// in its loop. The crease and immobilized flags carry over, and the knot
-    /// interval divides in proportion.
+    /// interval divides in proportion. The original edge keeps both of its
+    /// links (its second link now leaves the new vertex); the new edge gets
+    /// two new links.
     pub(crate) fn split_edge(&mut self, edge: u32, t: f64) -> (u32, u32) {
-        let (start, end, creased, immobilized, interval, faces) = {
+        let (start, end, creased, immobilized, interval, faces, end_condition) = {
             let e = self.raw_edge(edge).expect("live edge");
             (
                 e.start,
@@ -1077,6 +1454,7 @@ impl Cage {
                 e.is_immobilized,
                 e.knot_interval,
                 e.faces.clone(),
+                e.end_condition,
             )
         };
         let a = self.position_of(start);
@@ -1097,6 +1475,7 @@ impl Cage {
             e.is_creased = creased;
             e.is_immobilized = immobilized;
             e.knot_interval = interval * (1.0 - t);
+            e.end_condition = end_condition;
         }
         for face in faces {
             let f = self.face_mut(face);
@@ -1128,13 +1507,14 @@ impl Cage {
     /// `b`; the new face takes the part from `b` back to `a`. Returns the new
     /// edge and the new face.
     pub(crate) fn split_face(&mut self, face: u32, a: u32, b: u32) -> (u32, u32) {
-        let (vertices, edges, t_junctions, immobilized) = {
+        let (vertices, edges, t_junctions, immobilized, flags) = {
             let f = self.raw_face(face).expect("live face");
             (
                 f.vertices.clone(),
                 f.edges.clone(),
                 f.t_junctions.clone(),
                 f.is_immobilized,
+                f.flags,
             )
         };
         let n = vertices.len();
@@ -1164,6 +1544,7 @@ impl Cage {
         second_vertices.push(a);
         second_edges.push(new_edge);
         let new_face = self.faces.len() as u32;
+        let record = self.records.faces.take();
         // Re-home the edges of part two on the new face.
         for &edge in &second_edges[..second_edges.len() - 1] {
             let e = self.edge_mut(edge);
@@ -1193,10 +1574,12 @@ impl Cage {
         }
         self.faces.push(Some(CageFace {
             id: CageFaceId::new(self.uid, new_face),
+            record,
             vertices: second_vertices,
             edges: second_edges,
             t_junctions: second_t,
             is_immobilized: immobilized,
+            flags,
         }));
         (new_edge, new_face)
     }
@@ -1207,16 +1590,21 @@ impl Cage {
         for edge in edges {
             self.edge_mut(edge).faces.retain(|&f| f != face);
         }
+        let record = self.raw_face(face).expect("live face").record;
+        self.records.faces.release(record);
         self.faces[face as usize] = None;
     }
 
     /// Removes an edge that borders no face, detaching it from its vertices.
     pub(crate) fn remove_edge(&mut self, edge: u32) {
-        let (start, end) = {
+        let (start, end, record, links) = {
             let e = self.raw_edge(edge).expect("live edge");
             debug_assert!(e.faces.is_empty(), "only a faceless edge is removed");
-            (e.start, e.end)
+            (e.start, e.end, e.record, e.links)
         };
+        self.records.edges.release(record);
+        self.records.links.release(links[0]);
+        self.records.links.release(links[1]);
         self.vertex_mut(start).edges.retain(|&x| x != edge);
         self.vertex_mut(end).edges.retain(|&x| x != edge);
         self.edges[edge as usize] = None;
@@ -1349,6 +1737,7 @@ pub(crate) struct RawFace {
     pub edges: Vec<u32>,
     pub t_junctions: Vec<u32>,
     pub is_immobilized: bool,
+    pub flags: i32,
 }
 
 /// The raw edge record a TSM description restores.
@@ -1356,9 +1745,11 @@ pub(crate) struct RawFace {
 pub(crate) struct RawEdge {
     pub start: u32,
     pub end: u32,
+    pub links: [u32; 2],
     pub is_creased: bool,
     pub is_immobilized: bool,
     pub knot_interval: f64,
+    pub end_condition: Option<f64>,
 }
 
 /// The raw vertex record a TSM description restores.
@@ -1366,8 +1757,12 @@ pub(crate) struct RawEdge {
 pub(crate) struct RawVertex {
     pub position: Point3,
     pub grips: Vec<u32>,
+    pub grip_rows: [u32; 4],
     pub is_immobilized: bool,
     pub direction: VertexDirection,
+    pub orientation: Option<u32>,
+    pub is_sharp: bool,
+    pub poke_points: Vec<i32>,
 }
 
 /// The raw grip record a TSM description restores.
@@ -1377,6 +1772,7 @@ pub(crate) struct RawGrip {
     pub position: Point3,
     pub is_tangency: bool,
     pub is_linked: bool,
+    pub is_frozen: bool,
     pub weight: f64,
 }
 
