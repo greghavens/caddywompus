@@ -8,8 +8,8 @@
 //!
 //! Dual accessors (§1.6): `xxxValue` (ValueInput) is valid only in the input context and the
 //! feature-side `xxx` only in the feature context — on the wrong side the getter reads null
-//! and the `xxxValue` setter throws BadApiCallError (U-5; the six message literals below are
-//! the verified throw sites). Override values add two conditions (§1.6, §5.3–5.5): the
+//! and the `xxxValue` setter fails with BadApiCallError (U-5; one message per setter, below).
+//! Override values add two conditions (§1.6, §5.3–5.5): the
 //! getters read null unless `isOverridden` is true **and** the current shape is one that uses
 //! the value.
 //!
@@ -18,13 +18,11 @@
 //! (which owns a parameter registry) does the wrapping.
 //!
 //! §5.6 support matrix (Y/NS/null/—) is wired by the owning layers (flanges, hems, folds,
-//! join, corner closure). The NS literals verified in the string table, for those layers:
-//! - base flange: `"Base flanges do not support sheet metal rule overrides"`.
-//! - hem bend radius on Rolled/Rope/Teardrop: `"The bend-radius override is not supported on
-//!   curl-type hems (Rolled, Rope, Teardrop); those hems use their own radius parameter to
-//!   define the curl"`.
-//! - hem corner reliefs: `"Corner relief overrides are not supported on hem features; corner
-//!   relief is not meaningful for hem geometry"`.
+//! join, corner closure). The not-supported (NS) cases fail with code 3:
+//! - base flange: no rule overrides at all;
+//! - hem bend radius on Rolled/Rope/Teardrop: those hems define their curl with their own
+//!   radius parameter;
+//! - hem corner reliefs: corner relief does not apply to hem geometry.
 
 use cw_features::{FeatureErrorCode, ValueInput, log_error};
 
@@ -34,7 +32,7 @@ use crate::enums::{
 };
 use crate::error::SheetMetalError;
 
-/// The verified U-5 throw messages of the six `*Value` setters on a feature's override
+/// The U-5 failure messages of the six `*Value` setters on a feature's override
 /// (BadApiCallError, code 3).
 const BEND_RADIUS_VALUE_MSG: &str =
     "bendRadiusValue can only be set on temporary (input) overrides";
@@ -49,7 +47,7 @@ const RADIUS_VALUE_MSG: &str = "radiusValue can only be set on temporary (input)
 const CORNER_UNDEFINED_MSG: &str =
     "corner relief override is not available when the corner closure type is undefined";
 
-/// Logs a failure the way the XLayer catch handlers do.
+/// Records a failure in the last-error record (message and code).
 fn log(err: &SheetMetalError) {
     log_error(err.message(), err.code());
 }
@@ -126,7 +124,7 @@ impl BendRadiusOverride {
     }
 
     /// `bendRadiusValue` setter (§1.6, U-5): input context only; on a feature it throws
-    /// BadApiCallError with the verified literal. Setting stores the value; whether it also
+    /// BadApiCallError ([`BEND_RADIUS_VALUE_MSG`]). Setting stores the value; whether it also
     /// activates the override is unsettled (UNCERTAIN.md) — modelled as storing without
     /// activating.
     pub fn set_bend_radius_value(&mut self, radius: ValueInput) -> Result<bool, SheetMetalError> {
@@ -606,12 +604,12 @@ impl ThreeBendCornerOverride {
 /// The U-23 / §5.6 corner-closure gate of `CornerClosureFeature(Input)`'s corner-relief
 /// override accessors: the two-bend accessor is non-null only when `closureType` is
 /// `TwoBend`, the three-bend accessor only when it is `ThreeBend`; the getters of the
-/// Undefined (0) type fail with code 3 **before** retrieving any override (the raw getters
+/// Undefined (0) type fail with code 3 **before** retrieving any override (the getters
 /// compare the kind to 1 and 2 first). Missing corner data is a separate internal failure
 /// (code 2) this signature cannot reach.
 ///
 /// # Errors
-/// [`SheetMetalError::BadApi`] with [`CORNER_UNDEFINED_MSG`] (literal unverified,
+/// [`SheetMetalError::BadApi`] with [`CORNER_UNDEFINED_MSG`] (message text unconfirmed,
 /// UNCERTAIN.md) when `closure_type` is Undefined.
 pub fn corner_override_access(
     closure_type: CornerClosureTypes,
@@ -676,7 +674,7 @@ mod tests {
         // The feature-side getter reads the value; the input-side getter is null.
         assert_eq!(feature.bend_radius(), Some(&ValueInput::Real(0.5)));
         assert!(feature.bend_radius_value().is_none());
-        // The *Value setter throws the verified literal (code 3).
+        // The *Value setter fails with its message (code 3).
         let err = feature
             .set_bend_radius_value(ValueInput::Real(0.1))
             .expect_err("feature context");
@@ -736,7 +734,7 @@ mod tests {
             Some(ValueInput::Real(0.05)),
             None
         ));
-        // The *Value setters on a feature throw their verified literals.
+        // The *Value setters on a feature fail with their messages.
         let mut feat2 = BendReliefOverride::feature();
         feat2.set_override(
             BendReliefShapes::Straight,
@@ -859,7 +857,7 @@ mod tests {
         let mut other = ThreeBendCornerOverride::input();
         assert!(other.set_override(ThreeBendReliefShapes::NoReplacement, None));
         assert!(other.set_override(ThreeBendReliefShapes::Intersection, None));
-        // The *Value setters on a feature throw their verified literal.
+        // The *Value setter on a feature fails with its message.
         let mut feature = ThreeBendCornerOverride::feature();
         feature.set_override(
             ThreeBendReliefShapes::RoundWithRadius,
