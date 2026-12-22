@@ -35,6 +35,13 @@ and each has a test in `tests/uncertain.rs` marked
    `policy::percent_sign_is_unit`; test `percent_sign_versus_modulo`.
 5. **Double quote versus text.** `"` after a number is the inch; anywhere else it starts quoted
    text. `policy::double_quote_is_inch`; test `double_quote_versus_text`.
+   RESOLVED WITH DIVERGENCE: Fusion text is single-quoted. The quoted-text scanner's opening
+   character is the string-table entry for `'` (the same entry an exported single-quote symbol
+   reads), it closes only with that same character, and a backslash escapes inside it. `"` is
+   the inch only when it directly follows a number. A bare `"` matches no tokenizer candidate,
+   so it fails to tokenize (or falls to a flag-gated single-character fallback) — it does not
+   start text. The `'`-text half and the `5"`-inch half of the pin are confirmed; cw's
+   bare-`"`-starts-text reading (lexer) diverges. The pin stands (ignored).
 6. **Quantities side by side** (`1 ft 2 in`) add; each one after the first needs its own unit.
    `policy::JUXTAPOSED_QUANTITIES_ADD`; test `side_by_side_quantities`.
 7. **Escape character** is the backslash, inside quoted text (`\'`, `\"`, `\\`) and in
@@ -53,6 +60,18 @@ and each has a test in `tests/uncertain.rs` marked
    (Unicode letters allowed); keywords, function names, constants and every unit spelling,
    prefixed ones included (`mm`, `min`, `s`), are refused. `policy::is_name_start`,
    `policy::is_name_continue`, `params::is_valid_parameter_name`; test `parameter_name_rules`.
+   RESOLVED: the validator tokenizes the candidate name and requires the token chain
+   [start, name, end] with no unit match — otherwise the name is refused (result 2, which also
+   catches unit spellings and the word operators `and`/`or`); a function-name match refuses
+   with its own code, a numeric-constant match with another, and an existing parameter with a
+   third. The name scanner itself rejects a first character that is punctuation, whitespace or
+   a digit, and a continuation character that is punctuation or whitespace — digits are allowed
+   after the first character — where "punctuation" is `iswpunct` minus a lazily built whitelist
+   of unit-notation characters (`°`, `$`, `µ`, `"`, `.`, and `_`), each whitelist entry gated
+   by a caller flag; the name scanner's flags enable the `_` entry. So `_x1` is a valid name
+   and every assertion of the pin is confirmed; the test is active. One untested divergence
+   remains: the native whitelist would also admit `°$µ"` inside a name, while cw allows only
+   letters, digits and `_`.
 9. **Number literals.** `.5`, `5.`, exponents (`1e3`, `1E-3`); an `E` not followed by digits
    starts a unit (`1Em` is one exametre). Lexer `scan_number`; test `number_literal_forms`.
 10. **A unit power binds to the unit**: `10 mm^2` is ten square millimetres; `^` followed by an
@@ -82,9 +101,24 @@ and each has a test in `tests/uncertain.rs` marked
     and the inverse hyperbolic functions as inverse trigonometric (they return angles).
     `policy::trig_default_angle_unit`, `Function::is_trig`, `Function::is_inverse_trig`; test
     `trigonometric_argument_unit`.
+    RESOLVED WITH DIVERGENCE: the function evaluator calls the C runtime directly on the raw
+    evaluated argument value — no degree/radian conversion, no unit coercion and no
+    document-angle-unit lookup happens anywhere in function evaluation (the angle unit exists
+    only in the units system). So Fusion evaluates `sin(30)` in radians (≈ -0.988) even in a
+    degree document, while cw converts a dimensionless argument to the document angle unit
+    first (`sin(30)` = 0.5 here) — the argument-value half diverges. The classification also
+    diverges: cw treats the hyperbolic functions as angle-taking trigonometric and the inverse
+    hyperbolic as angle-returning, which native does not. The native domain checks
+    (acos/asin/atanh on [-1, 1], acosh ≥ 1) have no cw counterpart worth pinning. The pin stays
+    ignored.
 14. **Inverse trigonometric result unit** is radians (affects only display and the unit a
     bare sibling takes). `policy::inverse_trig_result_unit`; test
     `inverse_trigonometric_result_unit`.
+    RESOLVED WITH DIVERGENCE (framing only): the value half is confirmed — asin/acos/atan yield
+    the raw radians value with no unit metadata attached, so `asin(1) + 1` is π/2 + 1 in both
+    implementations. But "returns an angle" is a cw construct: native function results carry no
+    unit at all, and the inverse hyperbolic functions are not angle-returning there. The pin
+    stays ignored.
 15. **`log` is base 10.** `policy::LOG_BASE`; test `log_base`.
     RESOLVED: the function dispatch maps `log` to the base-10 logarithm and
     `ln` to the natural logarithm. The test is active.

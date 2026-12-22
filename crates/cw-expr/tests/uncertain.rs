@@ -56,7 +56,9 @@ fn percent_sign_versus_modulo() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn double_quote_versus_text() {
-    // `5"` is five inches; a leading `"` starts text.
+    // `5"` is five inches — confirmed; the inch sign counts only directly after a number.
+    // Fusion text is single-quoted and a bare `"` matches no tokenizer candidate there (a
+    // tokenize failure, not text) — cw's bare-`"`-starts-text half diverges (item 5).
     close(ev("5\"", "in").unwrap(), 12.7);
     assert_eq!(
         compile_any("\"abc\"").result_type(),
@@ -83,9 +85,11 @@ fn escape_character() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn parameter_name_rules() {
-    // Try creating user parameters with these names.
+    // Fusion validates names by tokenizing them: the name scanner rejects a leading
+    // punctuation/whitespace/digit and `_` is whitelisted for names, so `_x1` is valid; `mm`
+    // is refused as a unit spelling and `min` as a function name (item 8). The native
+    // whitelist would also admit `°$µ"` inside names; cw does not — untested here.
     assert!(cw_expr::is_valid_parameter_name("Länge"));
     assert!(cw_expr::is_valid_parameter_name("_x1"));
     assert!(!cw_expr::is_valid_parameter_name("1x"));
@@ -106,7 +110,10 @@ fn number_literal_forms() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn trigonometric_argument_unit() {
-    // "sin(30)" in a degree document is 0.5; hyperbolic functions also read degrees.
+    // cw reads a dimensionless argument in the document angle unit; Fusion's function
+    // evaluator calls the CRT on the raw value with no conversion, so `sin(30)` is 0.5 here
+    // but sin(30 rad) ≈ -0.988 there, and the hyperbolic functions are not angle-taking in
+    // Fusion (item 13). The values asserted are cw's confirmed behavior.
     close(ev("sin(30)", "").unwrap(), (30.0 * DEG).sin());
     close(ev("sinh(30)", "").unwrap(), (30.0 * DEG).sinh());
     assert_eq!(policy::trig_default_angle_unit(&mm()), u("deg"));
@@ -115,8 +122,10 @@ fn trigonometric_argument_unit() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn inverse_trigonometric_result_unit() {
-    // "asin(1) + 1" : the 1 is read in radians here (asin returns rad); in degrees it would
-    // be pi/2 + pi/180. Inverse hyperbolic functions also return angles.
+    // The value half is confirmed: asin yields the raw radians value in Fusion too, so
+    // "asin(1) + 1" is pi/2 + 1 in both. The framing diverges: native function results carry
+    // no unit at all (the "returns rad" model is cw's) and the inverse hyperbolic functions
+    // are not angle-returning in Fusion (item 14).
     close(
         ev("asin(1) + 1", "deg").unwrap(),
         core::f64::consts::FRAC_PI_2 + 1.0,
