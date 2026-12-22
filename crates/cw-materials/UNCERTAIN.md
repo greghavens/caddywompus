@@ -128,8 +128,8 @@ then the unit (unit only when non-empty); otherwise it contributes a placeholder
 single character `#`. There is **no separator** between the name, the values and the
 units — the only token in the key is the `#` missing-property marker. The value itself
 is **not** spelled in the nlohmann shortest round-trip form; the native formatting
-mechanics are recorded in the private registry (the reference implementation's sign handling is
-incomplete there).
+mechanics are recorded in the private registry (the sign handling is not fully determined
+there).
 
 The port's key is a local change-detection fingerprint (it is not yet compared against a
 native ChangeKey), so three deliberate divergences are documented rather than changed:
