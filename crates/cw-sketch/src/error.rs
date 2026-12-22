@@ -183,6 +183,7 @@ impl SketchError {
                 // The offset members' null curves array and null offset.
                 "curves" => "required argument curves was not supplied",
                 "offset" => "required argument offset was not supplied",
+                "entity" => "required argument entity was not supplied",
                 _ => "a required argument was not supplied",
             },
             Self::NotOnSketch(name) => match *name {
@@ -321,13 +322,9 @@ impl SketchError {
                 "shared_point_glyph_stale" => {
                     "the glyph's point is no longer shared by both of its curves"
                 }
-                // The §6.3–6.4 helper failures.
-                "project_unsupported_entity" => "this entity kind cannot be projected",
-                "project_curve_not_in_plane" => {
-                    "the curve to project does not lie in the sketch plane"
-                }
-                "intersect_unsupported_curve" => {
-                    "this curve kind cannot be intersected with the sketch plane"
+                // A projected spline or conic that crosses itself.
+                "project_self_intersecting" => {
+                    "projecting this curve would create a degenerate segment"
                 }
                 // The §10 dimension creators' and setters' sketch-side failures.
                 "dimension_over_constrained" => {
@@ -462,6 +459,7 @@ impl SketchError {
             },
             Self::InternalValidation(cond) => match *cond {
                 "state_entry" => "internal check failed: an entry is not a curve of this sketch",
+                "project_nothing" => "internal check failed: the projection produced no geometry",
                 // The retired Sketch.offset's internal checks: an entry that is
                 // not a curve of this sketch, a line along the sketch normal.
                 "offset_entry" => "internal check failed: an entry is not a curve of this sketch",

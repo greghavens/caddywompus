@@ -1,23 +1,35 @@
-//! §6.3–6.5 helpers: the coordinate transforms and the projection/inclusion/intersection
-//! helpers. The editing helpers (`move`/`copy`/`scale`, the bulk state setters and the
-//! retired offset) follow in later commits of this lane.
+//! The coordinate transforms and the projection, inclusion and intersection helpers.
 //!
-//! §6.4's `projectCutEdges`, `projectToSurface` and the BRep/construction-entity arms of
-//! `intersectWithSketchPlane` need the B-Rep and construction-plane models, which are
-//! outside this crate's scope; their absence is registered in `UNCERTAIN.md` (item 39).
+//! `project`, `project2`, `include` and `intersectWithSketchPlane` share one pipeline: every
+//! input becomes geometry, and the results are created in two passes, so the returned ids
+//! are always every standalone point first (in input order), then every curve (in input
+//! order). A text yields no geometry and is skipped. The points a projected curve needs (its
+//! defining points) are not returned: an existing point with the same flags at the same
+//! location is reused, otherwise a new one is made, so two projected lines meeting at a corner
+//! share one point.
+//!
+//! `projectCutEdges`, `projectToSurface` and the B-Rep and construction-geometry inputs
+//! belong with the crate that owns B-Rep and construction geometry.
+
+use cw_geom::{Arc3D, Circle3D, Ellipse3D, EllipticalArc3D};
+use cw_math::{Point3, Vector3};
 
 use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntity, SketchLine};
 use crate::error::SketchError;
-use crate::sketch::Sketch;
-use cw_math::{Point3, Tolerance};
+use crate::sketch::{Sketch, conic_nurbs};
+use crate::solve::features;
+use crate::spline_fit::interpolate;
+use crate::trim::Shape;
 
-/// One entity a projection batch will create: the shape and the link choice the working
-/// assumption applies (item 35).
-struct PlannedEntity {
-    is_linked: bool,
-    shape: PlannedShape,
-}
+/// The distance below which a projected curve collapses to a point, points coincide and a
+/// point lies on the sketch plane (cm).
+const PROJECT_TOL: f64 = 1e-6;
 
+/// Segments sampled per curve to measure it, to look for self-crossings and to find plane
+/// crossings.
+const SAMPLES: usize = 256;
+
+/// One entity a projection batch will create.
 enum PlannedShape {
     Point(Point3),
     Curve(CurveKind, CurveGeometry),
@@ -31,13 +43,403 @@ enum ProjectionMode {
     InPlace,
 }
 
+fn flat(p: Point3) -> Point3 {
+    Point3::new(p.x, p.y, 0.0)
+}
+
+fn flat_vec(v: Vector3) -> Vector3 {
+    Vector3::new(v.x, v.y, 0.0)
+}
+
+fn projection_failed() -> SketchError {
+    SketchError::InvalidGeometry("project_self_intersecting")
+}
+
+/// The flattening of the planar conic `c + cos θ·p + sin θ·q`, over `range` (start and end
+/// angle) or whole. A circle stays a circle when `circle` and its projection is round; a
+/// conic seen edge-on becomes the line its points cover. Results run counter-clockwise
+/// about the sketch normal.
+fn flatten_conic(
+    center: Point3,
+    p: Vector3,
+    q: Vector3,
+    range: Option<(f64, f64)>,
+    circle: bool,
+) -> Result<PlannedShape, SketchError> {
+    let (c, p, q) = (flat(center), flat_vec(p), flat_vec(q));
+    let at = |t: f64| c + p * t.cos() + q * t.sin();
+    let counter_clockwise = p.x * q.y - p.y * q.x > 0.0;
+    // The principal axes of the conjugate semi-diameters p and q.
+    let t0 = 0.5 * (2.0 * p.dot(q)).atan2(p.dot(p) - q.dot(q));
+    let mut major = p * t0.cos() + q * t0.sin();
+    let mut minor = q * t0.cos() - p * t0.sin();
+    if minor.length() > major.length() {
+        std::mem::swap(&mut major, &mut minor);
+    }
+    let (a, b) = (major.length(), minor.length());
+    if a < PROJECT_TOL {
+        return Ok(PlannedShape::Point(at(range.map_or(0.0, |r| r.0))));
+    }
+    let m = major * (1.0 / a);
+    if b < PROJECT_TOL {
+        // Edge-on: the points cover a stretch of the major axis.
+        let s = |t: f64| (at(t) - c).dot(m);
+        let (lo, hi) = match range {
+            None => (-a, a),
+            Some((t0, t1)) => {
+                let phi = (q.dot(m)).atan2(p.dot(m));
+                let mut values = vec![s(t0), s(t1)];
+                for k in -2..=2 {
+                    for base in [phi, phi + std::f64::consts::PI] {
+                        let t = base + f64::from(k) * std::f64::consts::TAU;
+                        if t > t0 && t < t1 {
+                            values.push(s(t));
+                        }
+                    }
+                }
+                let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+                let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                if s(t0) > s(t1) { (hi, lo) } else { (lo, hi) }
+            }
+        };
+        if (hi - lo).abs() < PROJECT_TOL {
+            return Ok(PlannedShape::Point(c + m * lo));
+        }
+        return Ok(PlannedShape::Curve(
+            CurveKind::Line,
+            CurveGeometry::Line(SketchLine::new(c + m * lo, c + m * hi)),
+        ));
+    }
+    let bad = |_| projection_failed();
+    if circle && (a - b).abs() <= 1e-12 * a.max(1.0) {
+        return Ok(match range {
+            None => PlannedShape::Curve(
+                CurveKind::Circle,
+                CurveGeometry::Circle(Circle3D::create_by_center(c, Vector3::Z, a).map_err(bad)?),
+            ),
+            Some((t0, t1)) => {
+                let angle = |t: f64| {
+                    let d = at(t) - c;
+                    d.y.atan2(d.x)
+                };
+                let (s, e) = if counter_clockwise {
+                    (angle(t0), angle(t1))
+                } else {
+                    (angle(t1), angle(t0))
+                };
+                PlannedShape::Curve(
+                    CurveKind::Arc,
+                    CurveGeometry::Arc(
+                        Arc3D::create_by_center(c, Vector3::Z, Vector3::X, a, s, e).map_err(bad)?,
+                    ),
+                )
+            }
+        });
+    }
+    let n = Vector3::Z.cross(m);
+    let eccentric = |t: f64| {
+        let d = at(t) - c;
+        (d.dot(n) / b).atan2(d.dot(m) / a)
+    };
+    Ok(match range {
+        None => PlannedShape::Curve(
+            CurveKind::Ellipse,
+            CurveGeometry::Ellipse(Ellipse3D::create(c, Vector3::Z, m, a, b).map_err(bad)?),
+        ),
+        Some((t0, t1)) => {
+            let (s, e) = if counter_clockwise {
+                (eccentric(t0), eccentric(t1))
+            } else {
+                (eccentric(t1), eccentric(t0))
+            };
+            PlannedShape::Curve(
+                CurveKind::EllipticalArc,
+                CurveGeometry::EllipticalArc(
+                    EllipticalArc3D::create(c, Vector3::Z, m, a, b, s, e).map_err(bad)?,
+                ),
+            )
+        }
+    })
+}
+
+/// The orthogonal projection of `curve` onto the sketch plane: points and control points
+/// dropped onto it, circles and ellipses re-derived (a tilted circle becomes an ellipse, an
+/// edge-on one a line), a curve shorter than the tolerance a point at its projected start.
+/// A projected spline or conic that crosses itself fails with code 3.
+fn flatten_curve(curve: &SketchCurve) -> Result<PlannedShape, SketchError> {
+    let shape = match &curve.curve {
+        CurveGeometry::Line(l) => {
+            let (s, e) = (flat(l.start()), flat(l.end()));
+            if s.distance_to(e) < PROJECT_TOL {
+                return Ok(PlannedShape::Point(s));
+            }
+            PlannedShape::Curve(CurveKind::Line, CurveGeometry::Line(SketchLine::new(s, e)))
+        }
+        CurveGeometry::Circle(c) => {
+            let u = c.reference_vector();
+            let v = c.normal().cross(u);
+            flatten_conic(c.center(), u * c.radius(), v * c.radius(), None, true)?
+        }
+        CurveGeometry::Arc(a) => {
+            let u = a.reference_vector();
+            let v = a.normal().cross(u);
+            let range = (a.start_angle(), a.start_angle() + a.sweep());
+            flatten_conic(
+                a.center(),
+                u * a.radius(),
+                v * a.radius(),
+                Some(range),
+                true,
+            )?
+        }
+        CurveGeometry::Ellipse(e) => {
+            let m = e.major_axis();
+            let n = e.normal().cross(m);
+            flatten_conic(
+                e.center(),
+                m * e.major_radius(),
+                n * e.minor_radius(),
+                None,
+                false,
+            )?
+        }
+        CurveGeometry::EllipticalArc(e) => {
+            let m = e.major_axis();
+            let n = e.normal().cross(m);
+            let range = (e.start_angle(), e.start_angle() + e.sweep());
+            flatten_conic(
+                e.center(),
+                m * e.major_radius(),
+                n * e.minor_radius(),
+                Some(range),
+                false,
+            )?
+        }
+        CurveGeometry::Conic {
+            rho,
+            control_points,
+            ..
+        } => {
+            let pts: Vec<Point3> = control_points.iter().copied().map(flat).collect();
+            let nurbs =
+                conic_nurbs(pts[0], pts[1], pts[2], *rho).map_err(|_| projection_failed())?;
+            PlannedShape::Curve(
+                CurveKind::Conic,
+                CurveGeometry::Conic {
+                    nurbs,
+                    rho: *rho,
+                    control_points: pts,
+                },
+            )
+        }
+        CurveGeometry::ControlPointSpline {
+            degree,
+            control_points,
+            knots,
+        } => PlannedShape::Curve(
+            CurveKind::ControlPointSpline,
+            CurveGeometry::ControlPointSpline {
+                degree: *degree,
+                control_points: control_points.iter().copied().map(flat).collect(),
+                knots: knots.clone(),
+            },
+        ),
+        CurveGeometry::FittedSpline { degree, fit_points } => {
+            if fit_points.iter().all(|p| p.z == 0.0) {
+                PlannedShape::Curve(
+                    CurveKind::FittedSpline,
+                    CurveGeometry::FittedSpline {
+                        degree: *degree,
+                        fit_points: fit_points.clone(),
+                    },
+                )
+            } else {
+                // The projection of the interpolant: its control points dropped onto the
+                // plane (re-interpolating flattened fit points would change the curve).
+                let n = interpolate(fit_points).ok_or_else(projection_failed)?;
+                PlannedShape::Curve(
+                    CurveKind::ControlPointSpline,
+                    CurveGeometry::ControlPointSpline {
+                        degree: u32::try_from(n.degree()).map_err(|_| projection_failed())?,
+                        control_points: n.control_points().iter().copied().map(flat).collect(),
+                        knots: n.knots().to_vec(),
+                    },
+                )
+            }
+        }
+        CurveGeometry::FixedSpline {
+            degree,
+            control_points,
+            knots,
+            weights,
+            fit_points,
+        } => PlannedShape::Curve(
+            CurveKind::FixedSpline,
+            CurveGeometry::FixedSpline {
+                degree: *degree,
+                control_points: control_points.iter().copied().map(flat).collect(),
+                knots: knots.clone(),
+                weights: weights.clone(),
+                fit_points: fit_points.iter().copied().map(flat).collect(),
+            },
+        ),
+    };
+    let PlannedShape::Curve(kind, geometry) = shape else {
+        return Ok(shape);
+    };
+    let Some(form) = Shape::of(&geometry) else {
+        return Err(projection_failed());
+    };
+    let (lo, hi) = form.domain();
+    let samples: Vec<Point3> = (0..=SAMPLES)
+        .map(|i| form.point(lo + (hi - lo) * (i as f64 / SAMPLES as f64)))
+        .collect();
+    let length: f64 = samples.windows(2).map(|w| w[0].distance_to(w[1])).sum();
+    if length < PROJECT_TOL {
+        return Ok(PlannedShape::Point(samples[0]));
+    }
+    let spline_like = matches!(
+        kind,
+        CurveKind::Conic
+            | CurveKind::ControlPointSpline
+            | CurveKind::FittedSpline
+            | CurveKind::FixedSpline
+    );
+    if spline_like && crosses_itself(&samples, form.closed()) {
+        return Err(projection_failed());
+    }
+    Ok(PlannedShape::Curve(kind, geometry))
+}
+
+/// True when two non-adjacent segments of the polyline through `points` cross in the
+/// sketch plane (the first and last segments are adjacent on a closed curve).
+fn crosses_itself(points: &[Point3], closed: bool) -> bool {
+    let n = points.len().saturating_sub(1);
+    for i in 0..n {
+        for j in i + 2..n {
+            if closed && i == 0 && j == n - 1 {
+                continue;
+            }
+            let (p0, p1, q0, q1) = (points[i], points[i + 1], points[j], points[j + 1]);
+            let (rx, ry) = (p1.x - p0.x, p1.y - p0.y);
+            let (sx, sy) = (q1.x - q0.x, q1.y - q0.y);
+            let den = rx * sy - ry * sx;
+            if den == 0.0 {
+                continue;
+            }
+            let (qx, qy) = (q0.x - p0.x, q0.y - p0.y);
+            let a = (qx * sy - qy * sx) / den;
+            let b = (qx * ry - qy * rx) / den;
+            if a > 0.0 && a < 1.0 && b > 0.0 && b < 1.0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The points where `curve` meets the sketch plane. A curve lying in the plane meets it
+/// along its whole length: an open curve contributes its two ends, a closed one its start.
+fn plane_crossings(curve: &SketchCurve) -> Vec<Point3> {
+    if let CurveGeometry::Line(l) = &curve.curve {
+        let (s, e) = (l.start(), l.end());
+        let dz = e.z - s.z;
+        if dz.abs() <= PROJECT_TOL * 1e-3 {
+            return if s.z.abs() <= PROJECT_TOL {
+                vec![flat(s), flat(e)]
+            } else {
+                Vec::new()
+            };
+        }
+        let t = -s.z / dz;
+        if !(-PROJECT_TOL..=1.0 + PROJECT_TOL).contains(&t) {
+            return Vec::new();
+        }
+        return vec![flat(s + (e - s) * t)];
+    }
+    let Some(form) = Shape::of(&curve.curve) else {
+        return Vec::new();
+    };
+    let (lo, hi) = form.domain();
+    let closed = form.closed();
+    let samples: Vec<(f64, Point3)> = (0..=SAMPLES)
+        .map(|i| {
+            let t = lo + (hi - lo) * (i as f64 / SAMPLES as f64);
+            (t, form.point(t))
+        })
+        .collect();
+    if samples.iter().all(|(_, p)| p.z.abs() <= PROJECT_TOL) {
+        let start = flat(samples[0].1);
+        return if closed {
+            vec![start]
+        } else {
+            vec![start, flat(samples[SAMPLES].1)]
+        };
+    }
+    let z = |t: f64| form.point(t).z;
+    let mut out: Vec<Point3> = Vec::new();
+    let push = |p: Point3, out: &mut Vec<Point3>| {
+        let p = flat(p);
+        if !out.iter().any(|q| q.distance_to(p) <= PROJECT_TOL) {
+            out.push(p);
+        }
+    };
+    for w in samples.windows(2) {
+        let ((t0, p0), (t1, p1)) = (w[0], w[1]);
+        if p0.z == 0.0 {
+            push(p0, &mut out);
+        }
+        if (p0.z < 0.0) != (p1.z < 0.0) && p1.z != 0.0 && p0.z != 0.0 {
+            let (mut a, mut b) = (t0, t1);
+            for _ in 0..200 {
+                let m = 0.5 * (a + b);
+                if (z(a) < 0.0) == (z(m) < 0.0) {
+                    a = m;
+                } else {
+                    b = m;
+                }
+            }
+            push(form.point(0.5 * (a + b)), &mut out);
+        }
+    }
+    if samples[SAMPLES].1.z == 0.0 {
+        push(samples[SAMPLES].1, &mut out);
+    }
+    // A curve that only touches the plane: a sampled minimum of |z| refined by golden
+    // section, kept when it reaches the plane.
+    for i in 1..SAMPLES {
+        let (zp, zc, zn) = (
+            samples[i - 1].1.z.abs(),
+            samples[i].1.z.abs(),
+            samples[i + 1].1.z.abs(),
+        );
+        if zc <= zp && zc <= zn && zc > 0.0 {
+            let (mut a, mut b) = (samples[i - 1].0, samples[i + 1].0);
+            for _ in 0..200 {
+                let m1 = b - (b - a) * 0.618_033_988_749_895;
+                let m2 = a + (b - a) * 0.618_033_988_749_895;
+                if z(m1).abs() < z(m2).abs() {
+                    b = m2;
+                } else {
+                    a = m1;
+                }
+            }
+            let t = 0.5 * (a + b);
+            if z(t).abs() <= PROJECT_TOL * 1e-3 {
+                push(form.point(t), &mut out);
+            }
+        }
+    }
+    out
+}
+
 impl Sketch {
     // ------------------------------------------------------------------
-    // §6.3 Coordinate helpers
+    // Coordinate helpers
     // ------------------------------------------------------------------
 
-    /// §6.3 `sketchToModelSpace(Point3D sketchCoordinate)`: a sketch-space point in model
-    /// space. The crate's placement maps sketch space to model space (the same mapping as
+    /// `sketchToModelSpace(Point3D sketchCoordinate)`: a sketch-space point in model space.
+    /// The crate's placement maps sketch space to model space (the same mapping as
     /// [`Sketch::world_point`]): a sketch placed 10 cm along model +X maps sketch (1, 0, 0)
     /// to model (11, 0, 0).
     #[must_use]
@@ -45,38 +447,40 @@ impl Sketch {
         self.placement().transform_point(p)
     }
 
-    /// §6.3 `modelToSketchSpace(Point3D modelCoordinate)`: a model-space point in sketch
-    /// space, through the placement's inverse. Matrix inversion never fails, so neither does
-    /// this; a singular placement yields non-finite coordinates.
+    /// `modelToSketchSpace(Point3D modelCoordinate)`: a model-space point in sketch space,
+    /// through the placement's inverse. Matrix inversion never fails, so neither does this;
+    /// a singular placement yields non-finite coordinates.
     #[must_use]
     pub fn model_to_sketch_space(&self, p: Point3) -> Point3 {
         self.placement().inverse().transform_point(p)
     }
 
     // ------------------------------------------------------------------
-    // §6.4 Projection, inclusion, intersection
+    // Projection, inclusion, intersection
     // ------------------------------------------------------------------
 
-    /// §6.4 `project` (retired → `project2`): projects onto the sketch X-Y plane, the
-    /// result always linked. The crate accepts the sketch-side inputs (§6.4 lists sketch
-    /// curves and points; the BRep/construction-entity inputs are registered absent,
-    /// item 39).
+    /// `project(entity)` (retired in favour of `project2`): projects onto the sketch X-Y
+    /// plane with linked results. An empty input stands for the null entity and fails with
+    /// code 3; an input that yields nothing (a text) gives an empty result.
     pub fn project(&mut self, entities: &[EntityId]) -> Result<Vec<EntityId>, SketchError> {
-        self.project2(entities, true)
+        if entities.is_empty() {
+            return Err(SketchError::InvalidParameter("entity"));
+        }
+        let plan = self.plan_projection(entities, ProjectionMode::Flatten)?;
+        Ok(self.commit_projection(plan, true))
     }
 
-    /// §6.4 `project2(vector<Base> entities, bool isLinked)`: projects the sketch-side
-    /// inputs onto the sketch X-Y plane. Points flatten to z = 0; lines project their two
-    /// endpoints; every other curve variant must already be in the sketch plane (its
-    /// `is2d` test) and is copied unchanged — §6.4 records no flattening behaviour for
-    /// tilted splines/circles, and the crate's rejection is registered, item 37. The
-    /// result flags follow the `is_linked` boolean — U-21 resolved (§22.1): both
-    /// `isReference` and `isLinked` are false on project2 with linking disabled, and
-    /// both carry the working assumption's linked flags when enabled (item 35).
-    /// Validation is whole-batch and atomic: every entry is resolved and planned before
-    /// any entity is created, so a bad entry leaves the sketch untouched. An empty input
-    /// raises code 3 (§22.3: an empty project2 fails code 3; U-3 partial). The
-    /// mixed-batch behaviour is U-22.
+    /// `project2(entities, isLinked)`: projects the inputs orthogonally onto the sketch X-Y
+    /// plane. Points drop onto the plane; lines project their ends; a tilted circle or arc
+    /// becomes an ellipse or elliptical arc, one seen edge-on a line; ellipses stay
+    /// ellipses; splines and conics drop their control points onto the plane; results run
+    /// counter-clockwise about the sketch normal; a curve shorter than 1e-6 cm after
+    /// projection becomes a point at its projected start. Linked results carry `isReference`
+    /// and `isLinked`; unlinked ones carry neither.
+    ///
+    /// Failures: an empty input array or an entry this sketch does not hold → code 3; a
+    /// projected spline or conic that crosses itself → code 3; inputs that yield nothing at
+    /// all (only texts) → code 2. Every entry is planned before anything is created.
     pub fn project2(
         &mut self,
         entities: &[EntityId],
@@ -85,165 +489,135 @@ impl Sketch {
         if entities.is_empty() {
             return Err(SketchError::InvalidParameter("entities"));
         }
-        let plan = self.plan_projection(entities, ProjectionMode::Flatten, is_linked)?;
-        Ok(self.commit_projection(&plan))
+        let plan = self.plan_projection(entities, ProjectionMode::Flatten)?;
+        if plan.is_empty() {
+            return Err(SketchError::InternalValidation("project_nothing"));
+        }
+        Ok(self.commit_projection(plan, is_linked))
     }
 
-    /// §6.4 `include(Base entity)`: copies the sketch-side geometry into the sketch **in
-    /// place, in 3D, without projecting** — every variant is copied unchanged, planar or
-    /// not. The working assumption applies (`is_reference` and `is_projected` true —
-    /// `isReference` is true for projected and included geometry, §7); an empty batch
-    /// is unrecorded and the crate accepts it as empty. Item 35 registers the values.
+    /// `include(entity)`: copies the inputs into the sketch in place, in 3D, without
+    /// projecting, with linked results. An empty input stands for the null entity and fails
+    /// with code 3; an input that yields nothing (a text) gives an empty result.
     pub fn include(&mut self, entities: &[EntityId]) -> Result<Vec<EntityId>, SketchError> {
-        let plan = self.plan_projection(entities, ProjectionMode::InPlace, true)?;
-        Ok(self.commit_projection(&plan))
+        if entities.is_empty() {
+            return Err(SketchError::InvalidParameter("entity"));
+        }
+        let plan = self.plan_projection(entities, ProjectionMode::InPlace)?;
+        Ok(self.commit_projection(plan, true))
     }
 
-    /// §6.4 `intersectWithSketchPlane(vector<Base> entities)`: creates the intersection
-    /// geometry of the inputs with the sketch plane. The crate models the `SketchCurve`
-    /// arm (the BRep and construction-entity arms are registered absent, item 39): a line
-    /// not parallel to the plane contributes its plane crossing as a new linked point; a
-    /// line parallel to the plane contributes nothing (an in-plane line lies in the
-    /// plane — the crate records no new geometry for it; the choice is registered,
-    /// item 38); every other curve kind is rejected (item 38). An empty result is
-    /// legitimate (§6.4: an empty array is a valid result).
+    /// `intersectWithSketchPlane(entities)`: a new linked point at every place an input meets
+    /// the sketch plane. Every curve kind takes part: a curve crossing or touching the plane
+    /// gives each crossing (duplicates within 1e-6 cm removed), a curve lying in the plane
+    /// its two ends (a closed one its start), a curve off the plane and parallel to it
+    /// nothing. A point gives a point when it lies on the plane. Texts are skipped. An empty
+    /// result is valid; an entry this sketch does not hold fails with code 3.
     pub fn intersect_with_sketch_plane(
         &mut self,
         entities: &[EntityId],
     ) -> Result<Vec<EntityId>, SketchError> {
         let mut crossings: Vec<Point3> = Vec::new();
         for &id in entities {
-            let curve = match self.entity_by_id(id) {
-                Some(SketchEntity::Curve(c)) => c,
-                // §6.4 lists SketchCurve among the accepted inputs; the crate rejects
-                // the other entity kinds (item 38's family).
-                Some(_) => return Err(SketchError::InvalidGeometry("intersect_unsupported_curve")),
+            match self.entity_by_id(id) {
                 None => return Err(SketchError::NotOnSketch("entities")),
-            };
-            let CurveGeometry::Line(l) = &curve.curve else {
-                return Err(SketchError::InvalidGeometry("intersect_unsupported_curve"));
-            };
-            let direction = l.end() - l.start();
-            if direction.z.abs() <= Tolerance::GLOBAL.equal_vector {
-                // Parallel to the plane: an in-plane line lies in it (nothing recorded,
-                // item 38); an off-plane parallel line never meets it.
-                continue;
+                Some(SketchEntity::Point(p)) => {
+                    if p.geometry().z.abs() <= PROJECT_TOL {
+                        crossings.push(flat(p.geometry()));
+                    }
+                }
+                Some(SketchEntity::Curve(c)) => crossings.extend(plane_crossings(c)),
+                Some(SketchEntity::Text(_)) => {}
             }
-            let t = -l.start().z / direction.z;
-            let crossing = l.start() + direction * t;
-            crossings.push(Point3::new(crossing.x, crossing.y, 0.0));
         }
-        let mut ids = Vec::with_capacity(crossings.len());
-        for point in crossings {
-            let id = self.alloc();
-            self.entities
-                .push(SketchEntity::Point(crate::entity::SketchPoint {
-                    id,
-                    name: None,
-                    point,
-                    is_fixed: false,
-                    // The working assumption's linked flags extend to the intersection
-                    // geometry (item 35's family; unverified).
-                    is_reference: true,
-                    is_visible: true,
-                    is_projected: true,
-                }));
-            ids.push(id);
-        }
-        Ok(ids)
+        let plan = crossings.into_iter().map(PlannedShape::Point).collect();
+        Ok(self.commit_projection(plan, true))
     }
 
-    /// Resolves and validates a projection batch into its plan. Whole-batch: the first
-    /// bad entry fails before any entity is created.
+    /// Resolves a projection batch into its plan, in input order, before anything is
+    /// created: the first bad entry fails the whole batch.
     fn plan_projection(
         &self,
         entities: &[EntityId],
         mode: ProjectionMode,
-        is_linked: bool,
-    ) -> Result<Vec<PlannedEntity>, SketchError> {
+    ) -> Result<Vec<PlannedShape>, SketchError> {
         let mut plan = Vec::with_capacity(entities.len());
         for &id in entities {
             match self.entity_by_id(id) {
                 None => return Err(SketchError::NotOnSketch("entities")),
-                Some(SketchEntity::Point(p)) => {
-                    let point = match mode {
-                        ProjectionMode::Flatten => Point3::new(p.geometry().x, p.geometry().y, 0.0),
-                        ProjectionMode::InPlace => p.geometry(),
-                    };
-                    plan.push(PlannedEntity {
-                        is_linked,
-                        shape: PlannedShape::Point(point),
-                    });
-                }
-                Some(SketchEntity::Curve(c)) => {
-                    let geometry = match mode {
-                        ProjectionMode::InPlace => c.curve.clone(),
-                        ProjectionMode::Flatten => match &c.curve {
-                            CurveGeometry::Line(l) => CurveGeometry::Line(SketchLine::new(
-                                Point3::new(l.start().x, l.start().y, 0.0),
-                                Point3::new(l.end().x, l.end().y, 0.0),
-                            )),
-                            // Every other variant must already lie in the sketch plane;
-                            // tilted geometry is rejected rather than approximated
-                            // (item 37).
-                            _ if c.is2d() => c.curve.clone(),
-                            _ => {
-                                return Err(SketchError::InvalidGeometry(
-                                    "project_curve_not_in_plane",
-                                ));
-                            }
-                        },
-                    };
-                    plan.push(PlannedEntity {
-                        is_linked,
-                        shape: PlannedShape::Curve(c.kind, geometry),
-                    });
-                }
-                // §6.4 lists sketch curves and points among the sketch-side inputs; the
-                // crate rejects the other kinds (whether Fusion accepts SketchText is
-                // U-21, item 36).
-                Some(SketchEntity::Text(_)) => {
-                    return Err(SketchError::InvalidGeometry("project_unsupported_entity"));
-                }
+                Some(SketchEntity::Point(p)) => plan.push(PlannedShape::Point(match mode {
+                    ProjectionMode::Flatten => flat(p.geometry()),
+                    ProjectionMode::InPlace => p.geometry(),
+                })),
+                Some(SketchEntity::Curve(c)) => plan.push(match mode {
+                    ProjectionMode::InPlace => PlannedShape::Curve(c.kind, c.curve.clone()),
+                    ProjectionMode::Flatten => flatten_curve(c)?,
+                }),
+                Some(SketchEntity::Text(_)) => {}
             }
         }
         Ok(plan)
     }
 
-    /// Creates the planned entities: fresh visibility/name/point-reference state, the
-    /// link choice's flags (item 35).
-    fn commit_projection(&mut self, plan: &[PlannedEntity]) -> Vec<EntityId> {
-        let mut ids = Vec::with_capacity(plan.len());
-        for planned in plan {
-            let id = self.alloc();
-            match &planned.shape {
-                PlannedShape::Point(point) => {
-                    self.entities
-                        .push(SketchEntity::Point(crate::entity::SketchPoint {
-                            id,
-                            name: None,
-                            point: *point,
-                            is_fixed: false,
-                            is_reference: planned.is_linked,
-                            is_visible: true,
-                            is_projected: planned.is_linked,
-                        }));
-                }
-                PlannedShape::Curve(kind, geometry) => {
-                    let mut curve = SketchCurve::fresh(id, *kind, geometry.clone(), Vec::new());
-                    curve.is_reference = planned.is_linked;
-                    curve.is_projected = planned.is_linked;
-                    self.entities.push(SketchEntity::Curve(curve));
-                }
+    /// A point with the result flags `linked` at `p`: an existing one there, or a new one.
+    fn projected_point_at(&mut self, p: Point3, linked: bool) -> EntityId {
+        let existing = self.iter().find_map(|e| match e {
+            SketchEntity::Point(q)
+                if q.is_projected == linked
+                    && q.is_reference == linked
+                    && q.point.distance_to(p) <= PROJECT_TOL =>
+            {
+                Some(q.id)
             }
+            _ => None,
+        });
+        existing.unwrap_or_else(|| self.new_projected_point(p, linked))
+    }
+
+    fn new_projected_point(&mut self, p: Point3, linked: bool) -> EntityId {
+        let id = self.alloc();
+        self.entities
+            .push(SketchEntity::Point(crate::entity::SketchPoint {
+                id,
+                name: None,
+                point: p,
+                is_fixed: false,
+                is_reference: linked,
+                is_visible: true,
+                is_projected: linked,
+            }));
+        id
+    }
+
+    /// Creates the planned entities with the link choice's flags: the standalone points
+    /// first, then the curves, each curve with its defining points found or made.
+    fn commit_projection(&mut self, plan: Vec<PlannedShape>, linked: bool) -> Vec<EntityId> {
+        let mut ids = Vec::with_capacity(plan.len());
+        let mut curves = Vec::new();
+        for planned in plan {
+            match planned {
+                PlannedShape::Point(p) => ids.push(self.new_projected_point(p, linked)),
+                PlannedShape::Curve(kind, geometry) => curves.push((kind, geometry)),
+            }
+        }
+        for (kind, geometry) in curves {
+            let refs = features(&geometry)
+                .into_iter()
+                .map(|f| self.projected_point_at(f, linked))
+                .collect();
+            let id = self.alloc();
+            let mut curve = SketchCurve::fresh(id, kind, geometry, refs);
+            curve.is_reference = linked;
+            curve.is_projected = linked;
+            self.entities.push(SketchEntity::Curve(curve));
             ids.push(id);
         }
         ids
     }
 }
 
-/// Test-only hook: stores a prepared curve directly (the projection tests need a
-/// non-planar curve the validated creators would reject).
+/// Test-only hook: stores a prepared curve directly (the projection tests need curves out
+/// of the sketch plane, which the validated creators reject).
 impl Sketch {
     #[cfg(test)]
     pub(crate) fn push_curve_for_test(&mut self, curve: SketchCurve) -> EntityId {
