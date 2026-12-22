@@ -1383,6 +1383,44 @@ mod tests {
     }
 
     #[test]
+    fn dimension_styles_of_the_standards() {
+        let iso = DimensionStyle::of(DrawingStandardTypes::Iso);
+        assert_eq!(
+            (
+                iso.baseline_spacing,
+                iso.extension_offset,
+                iso.extension_beyond,
+                iso.text_height,
+                iso.arrow,
+                iso.text_gap,
+                iso.scale
+            ),
+            (10.0, 2.0, 2.0, 3.5, 3.5, 1.5, 1.0)
+        );
+        assert!(iso.text_above);
+        assert_eq!((iso.decimals, iso.angular_decimals), (2, 2));
+        assert_eq!(iso.tolerance_text_scale, 0.714);
+        assert_eq!(iso.alternate_unit_factor, 0.039_370_1);
+        let asme = DimensionStyle::of(DrawingStandardTypes::Asme);
+        let inch = |mm: f64| mm / 25.4;
+        for (mm, inches) in [
+            (asme.baseline_spacing, 0.5),
+            (asme.extension_offset, 0.05),
+            (asme.extension_beyond, 0.1),
+            (asme.text_height, 0.12),
+            (asme.arrow, 0.12),
+            (asme.text_gap, 0.06),
+        ] {
+            assert!((inch(mm) - inches).abs() < 1e-12);
+        }
+        assert!(!asme.text_above);
+        assert_eq!((asme.decimals, asme.angular_decimals), (4, 2));
+        assert_eq!(asme.tolerance_text_scale, 1.0);
+        assert_eq!(asme.alternate_unit_factor, 25.4);
+        assert_eq!(asme.scale, 1.0);
+    }
+
+    #[test]
     fn horizontal_or_vertical_follows_the_placement() {
         let p1 = Point2::new(0.0, 0.0);
         let p2 = Point2::new(10.0, 5.0);
