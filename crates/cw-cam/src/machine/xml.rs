@@ -8,8 +8,8 @@ use crate::xml::{self, Element};
 
 /// The machine namespace.
 pub const NAMESPACE: &str = "http://www.hsmworks.com/xml/2009/machine";
-/// Inheritance depth limit (UNCERTAIN.md item 24).
-pub const MAX_INHERIT_DEPTH: usize = 16;
+/// Deepest allowed chain of inherited files (64 nested inherits load; a 65th fails).
+pub const MAX_INHERIT_DEPTH: usize = 64;
 
 /// A load failure with its reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,36 +69,135 @@ pub struct LegacyMachine {
     pub work_offsets: Option<u32>,
 }
 
-/// Splits a value into its number and unit suffix.
+/// The quantity a value is read as, which fixes its default unit and the suffixes allowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Q {
+    /// Length, to mm (default mm).
+    Length,
+    /// Angle, to radians (default degrees).
+    Angle,
+    /// Linear feed, to mm/min (default mm/min).
+    LinearFeed,
+    /// Angular feed, to rad/min (default deg/min).
+    AngularFeed,
+    /// A plain number with one of these suffixes (taken as written).
+    Plain(&'static [&'static str]),
+}
+
+fn length_factor(u: &str) -> Option<f64> {
+    Some(match u {
+        "nm" => 1e-6,
+        "um" => 0.001,
+        "mm" => 1.0,
+        "cm" => 10.0,
+        "m" => 1000.0,
+        "in" => 25.4,
+        "yd" => 914.4,
+        "mil" | "thou" => 0.0254,
+        "ft" => 304.8,
+        _ => return None,
+    })
+}
+
+fn angle_factor(u: &str) -> Option<f64> {
+    Some(match u {
+        "rad" => 1.0,
+        "deg" => std::f64::consts::PI / 180.0,
+        // As the original: gradians are scaled by 0.9 without a conversion to radians.
+        "grad" => 0.9,
+        "rpm" => std::f64::consts::TAU,
+        _ => return None,
+    })
+}
+
+/// Time units in minutes.
+fn time_factor(u: &str) -> Option<f64> {
+    Some(match u {
+        "s" => 1.0 / 60.0,
+        "min" => 1.0,
+        "h" => 60.0,
+        _ => return None,
+    })
+}
+
+/// Splits a value into its number and the unit word that follows it without a space; a space
+/// ends the value, which then takes the default unit.
 fn split_unit(s: &str) -> (&str, &str) {
-    let s = s.trim();
+    let s = s.trim_start();
     let end = s
         .char_indices()
         .find(|(i, c)| {
             !(c.is_ascii_digit()
                 || *c == '.'
                 || ((*c == '-' || *c == '+') && (*i == 0 || matches!(s.as_bytes()[i - 1], b'e' | b'E')))
-                || ((*c == 'e' || *c == 'E') && *i > 0))
+                || ((*c == 'e' || *c == 'E')
+                    && *i > 0
+                    && s[i + 1..].starts_with(|d: char| d.is_ascii_digit() || d == '-' || d == '+')))
         })
         .map_or(s.len(), |(i, _)| i);
-    (&s[..end], s[end..].trim())
+    let rest = &s[end..];
+    let unit_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    (&s[..end], &rest[..unit_end])
 }
 
-/// Parses a number with an optional suffix from `allowed` (empty suffix always allowed);
-/// lengths in `in` are converted to mm.
-fn number(s: &str, allowed: &[&str], what: &str) -> R<f64> {
+/// Parses a number with an optional unit suffix into the internal unit of `q`.
+fn quantity(s: &str, q: Q, what: &str) -> R<f64> {
     let (num, unit) = split_unit(s);
     let v: f64 = num
         .parse()
         .map_err(|_| MachineXmlError(format!("invalid {what}")))?;
-    if !unit.is_empty() && !allowed.contains(&unit) {
-        return err(format!("invalid {what}"));
-    }
-    Ok(match unit {
-        "in" => v * 25.4,
-        "in/min" => v * 25.4,
-        _ => v,
+    let bad = || MachineXmlError(format!("invalid unit '{unit}' of {what}"));
+    let feed = |lin: bool| -> R<f64> {
+        let (num_u, den_u) = unit.split_once('/').ok_or_else(bad)?;
+        let n = if lin { length_factor(num_u) } else { angle_factor(num_u) }.ok_or_else(bad)?;
+        let d = time_factor(den_u).ok_or_else(bad)?;
+        Ok(n / d)
+    };
+    Ok(match q {
+        Q::Length if unit.is_empty() => v,
+        Q::Length => v * length_factor(unit).ok_or_else(bad)?,
+        Q::Angle if unit.is_empty() => v.to_radians(),
+        Q::Angle => v * angle_factor(unit).ok_or_else(bad)?,
+        Q::LinearFeed if unit.is_empty() => v,
+        Q::LinearFeed => v * feed(true)?,
+        Q::AngularFeed if unit.is_empty() => v.to_radians(),
+        Q::AngularFeed if unit == "rpm" => v * std::f64::consts::TAU,
+        Q::AngularFeed => v * feed(false)?,
+        Q::Plain(allowed) if unit.is_empty() || allowed.contains(&unit) => v,
+        Q::Plain(_) => return Err(bad()),
     })
+}
+
+/// A value of an attribute read as one of the legacy suffix sets (lengths to mm, feeds to
+/// mm/min); kept for attributes whose quantity is fixed.
+fn number(s: &str, allowed: &[&str], what: &str) -> R<f64> {
+    if allowed.iter().any(|u| *u == "mm/min") {
+        quantity(s, Q::LinearFeed, what)
+    } else if allowed.iter().any(|u| *u == "mm") {
+        quantity(s, Q::Length, what)
+    } else {
+        let (num, unit) = split_unit(s);
+        let v: f64 = num
+            .parse()
+            .map_err(|_| MachineXmlError(format!("invalid {what}")))?;
+        if !unit.is_empty() && !allowed.contains(&unit) {
+            return err(format!("invalid {what}"));
+        }
+        Ok(v)
+    }
+}
+
+fn non_negative_q(e: &Element, key: &str, q: Q, what: &str) -> R<Option<f64>> {
+    match e.get(key) {
+        None => Ok(None),
+        Some(s) => {
+            let v = quantity(s, q, what)?;
+            if v < 0.0 {
+                return err(format!("negative {what}"));
+            }
+            Ok(Some(v))
+        }
+    }
 }
 
 fn non_negative(e: &Element, key: &str, allowed: &[&str], what: &str) -> R<Option<f64>> {
@@ -123,7 +222,7 @@ fn yes_no(e: &Element, key: &str, what: &str) -> R<Option<bool>> {
     }
 }
 
-fn numbers(s: &str, n: usize, what: &str) -> R<Vec<f64>> {
+fn numbers(s: &str, n: usize, q: Q, what: &str) -> R<Vec<f64>> {
     let parts: Vec<&str> = s.split_whitespace().collect();
     if parts.len() > n {
         return err(format!("too many components in {what}"));
@@ -131,10 +230,7 @@ fn numbers(s: &str, n: usize, what: &str) -> R<Vec<f64>> {
     if parts.len() < n {
         return err(format!("invalid {what}"));
     }
-    parts
-        .iter()
-        .map(|p| number(p, &["mm", "in", "deg"], what))
-        .collect()
+    parts.iter().map(|p| quantity(p, q, what)).collect()
 }
 
 const LENGTH: &[&str] = &["mm", "in"];
@@ -160,7 +256,7 @@ fn read_axis(e: &Element) -> R<AxisSpec> {
     };
     let vector = match e.get("axis") {
         Some(s) => {
-            let v = numbers(s, 3, &format!("axis vector of axis {id}"))?;
+            let v = numbers(s, 3, Q::Plain(&[]), &format!("axis vector of axis {id}"))?;
             [v[0], v[1], v[2]]
         }
         None => match idc {
@@ -171,7 +267,7 @@ fn read_axis(e: &Element) -> R<AxisSpec> {
     };
     let offset = match e.get("offset") {
         Some(s) => {
-            let v = numbers(s, 3, &format!("offset vector of axis {id}"))?;
+            let v = numbers(s, 3, Q::Length, &format!("offset vector of axis {id}"))?;
             [v[0], v[1], v[2]]
         }
         None => [0.0; 3],
@@ -195,33 +291,36 @@ fn read_axis(e: &Element) -> R<AxisSpec> {
         Some(_) => return err(format!("invalid link of axis {id}")),
     };
     let rotary = actuator == Actuator::Rotational;
-    let to_internal = |v: f64| if rotary { v.to_radians() } else { v };
+    // Positions of a rotary axis are angles (default degrees, stored in radians), of a linear
+    // axis lengths (default mm); feeds of a rotary axis default to degrees per minute.
+    let pos = if rotary { Q::Angle } else { Q::Length };
+    let feed = if rotary { Q::AngularFeed } else { Q::LinearFeed };
     let range = match e.get("range") {
         Some(s) => {
-            let v = numbers(s, 2, &format!("range of axis {id}"))?;
+            let v = numbers(s, 2, pos, &format!("range of axis {id}"))?;
             if v[0] > v[1] {
                 return err(format!("invalid range of axis {id}"));
             }
-            Some(Range::new(to_internal(v[0]), to_internal(v[1]), actuator))
+            Some(Range::new(v[0], v[1], actuator))
         }
         None => None,
     };
     let mut axis = Axis::new(actuator, table, vector, offset, coordinate, range);
     axis.name = e.get("name").unwrap_or(id).to_string();
-    if let Some(r) = non_negative(e, "resolution", &["mm", "in", "deg"], &format!("resolution of axis {id}"))? {
-        axis.resolution = to_internal(r);
+    if let Some(r) = non_negative_q(e, "resolution", pos, &format!("resolution of axis {id}"))? {
+        axis.resolution = r;
     }
-    if let Some(f) = non_negative(e, "maximumFeed", FEED, &format!("maximum feed of axis {id}"))? {
+    if let Some(f) = non_negative_q(e, "maximumFeed", feed, &format!("maximum feed of axis {id}"))? {
         axis.maximum_feed = f;
     }
-    if let Some(f) = non_negative(e, "rapidFeed", FEED, &format!("rapid feed of axis {id}"))? {
+    if let Some(f) = non_negative_q(e, "rapidFeed", feed, &format!("rapid feed of axis {id}"))? {
         axis.rapid_feed = f;
     }
     if let Some(h) = e.get("homePosition") {
-        axis.home = Some(to_internal(number(h, &["mm", "in", "deg"], &format!("home position of axis {id}"))?));
+        axis.home = Some(quantity(h, pos, &format!("home position of axis {id}"))?);
     }
     if let Some(d) = e.get("displacement") {
-        number(d, LENGTH, &format!("displacement of axis {id}"))?;
+        quantity(d, Q::Length, &format!("displacement of axis {id}"))?;
     }
     axis.preference = match e.get("preference") {
         None | Some("dont care") | Some("none") => Preference::None,
@@ -254,32 +353,52 @@ fn dominant(d: [f64; 3]) -> i32 {
     -1
 }
 
-/// Reads a legacy machine document; `resolve` returns the text of an inherited configuration
-/// by name.
+/// Reads a legacy machine document from text. Inheritance applies only to files loaded from
+/// a path, so an `inherit` attribute is ignored here.
 ///
 /// # Errors
 /// The first load failure.
-pub fn read_machine_xml(
-    text: &str,
-    resolve: &dyn Fn(&str) -> Option<String>,
-) -> R<LegacyMachine> {
-    read_depth(text, resolve, 0)
+pub fn read_machine_xml(text: &str) -> R<LegacyMachine> {
+    read_depth(text, None, 0)
 }
 
-fn read_depth(text: &str, resolve: &dyn Fn(&str) -> Option<String>, depth: usize) -> R<LegacyMachine> {
+/// Reads a legacy machine file; an `inherit` attribute names a file relative to the folder
+/// of the file that inherits it.
+///
+/// # Errors
+/// The first load failure.
+pub fn read_machine_file(path: &std::path::Path) -> R<LegacyMachine> {
+    fn load(path: &std::path::Path, depth: usize) -> R<LegacyMachine> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|_| MachineXmlError(format!("file not found: {}", path.display())))?;
+        let dir = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        let parent = |name: &str, d: usize| load(&dir.join(name), d);
+        read_depth(&text, Some(&parent), depth)
+    }
+    load(path, 0)
+}
+
+/// Reads with an inheritance resolver: `resolve(name, depth)` loads the inherited
+/// configuration at the given nesting depth.
+type Inherit<'a> = Option<&'a dyn Fn(&str, usize) -> R<LegacyMachine>>;
+
+fn read_depth(text: &str, inherit: Inherit<'_>, depth: usize) -> R<LegacyMachine> {
+    if depth > MAX_INHERIT_DEPTH {
+        return err("machine configuration inheritance is nested too deeply");
+    }
     let root = xml::parse(text).map_err(|e| MachineXmlError(format!("invalid XML: {e}")))?;
     if root.name != "machine" || root.namespace.as_deref().is_some_and(|n| n != NAMESPACE) {
         return err("the document is not a machine configuration");
     }
-    let mut m = match root.get("inherit") {
-        Some(base) => {
-            if depth >= MAX_INHERIT_DEPTH {
-                return err("machine configuration inheritance is nested too deeply");
-            }
-            let t = resolve(base).ok_or_else(|| MachineXmlError(format!("file not found: {base}")))?;
-            read_depth(&t, resolve, depth + 1)?
+    let mut m = match (root.get("inherit"), inherit) {
+        (Some(base), Some(load)) => {
+            let mut m = load(base, depth + 1)?;
+            // Axes are never inherited.
+            m.configuration.linear = [None, None, None];
+            m.configuration.rotary = [None, None, None];
+            m
         }
-        None => LegacyMachine {
+        _ => LegacyMachine {
             configuration: MachineConfiguration::default(),
             uuid: None,
             version: String::new(),
@@ -291,18 +410,23 @@ fn read_depth(text: &str, resolve: &dyn Fn(&str) -> Option<String>, depth: usize
             work_offsets: None,
         },
     };
+    // The version is checked only when present.
     match root.get("version") {
-        Some(v) if v.parse::<f64>().is_ok_and(|x| (1.0..2.0).contains(&x)) => {
-            m.version = v.to_string();
-        }
+        Some("1.0") => m.version = "1.0".to_string(),
         Some(v) => return err(format!("unsupported machine configuration version '{v}'")),
-        None if root.get("inherit").is_some() => {}
-        None => return err("the machine configuration has no version"),
+        None => {}
     }
     if let Some(u) = root.get("uuid") {
         m.uuid = Some(u.to_string());
     }
     apply(&root, &mut m)?;
+    // A milling machine (not turning, additive or inspection) needs X, Y and Z.
+    let caps = &m.capabilities;
+    if !(caps.turning || caps.additive || caps.inspection)
+        && m.configuration.linear.iter().any(Option::is_none)
+    {
+        return err("too few axes");
+    }
     Ok(m)
 }
 
@@ -393,7 +517,7 @@ fn apply(root: &Element, m: &mut LegacyMachine) -> R<()> {
             c.shortest_angular_rotation = v;
         }
         if let Some(w) = e.get("wcs") {
-            numbers(w, 3, "simulation WCS")?;
+            numbers(w, 3, Q::Length, "simulation WCS")?;
         }
     }
     if let Some(e) = root.find("coolant") {
@@ -417,7 +541,7 @@ fn apply(root: &Element, m: &mut LegacyMachine) -> R<()> {
     }
     if let Some(e) = root.find("spindle") {
         if let Some(a) = e.get("axis") {
-            let v = numbers(a, 3, "spindle axis")?;
+            let v = numbers(a, 3, Q::Plain(&[]), "spindle axis")?;
             if v.iter().all(|x| *x == 0.0) {
                 return err("invalid spindle axis");
             }
@@ -442,7 +566,12 @@ fn apply(root: &Element, m: &mut LegacyMachine) -> R<()> {
             "tolerance",
             "linearizationTolerance",
         ] {
-            non_negative(e, key, &["mm", "in", "deg", "mm/min", "in/min", "deg/min"], &format!("multi-axis {key}"))?;
+            non_negative_q(
+                e,
+                key,
+                Q::Plain(&["mm", "in", "deg", "mm/min", "in/min", "deg/min"]),
+                &format!("multi-axis {key}"),
+            )?;
         }
         if let Some(m) = e.get("method") {
             if !["off", "linearize linear", "linearize rotary"].contains(&m) {
@@ -458,7 +587,7 @@ fn apply(root: &Element, m: &mut LegacyMachine) -> R<()> {
         yes_no(e, "virtualToolTip", "multi-axis virtual tool tip")?;
         yes_no(e, "reconfigure", "reconfigure")?;
         if let Some(s) = e.get("stockExpansion") {
-            numbers(s, 3, "stock expansion")?;
+            numbers(s, 3, Q::Length, "stock expansion")?;
         }
     }
     let axes: Vec<&Element> = root.find_all("axis").collect();
@@ -479,9 +608,6 @@ fn apply(root: &Element, m: &mut LegacyMachine) -> R<()> {
         }
         if seen.contains('W') && !seen.contains('V') {
             return err("axis W is defined without axis V");
-        }
-        if !specs.iter().any(|s| s.axis.actuator == Actuator::Linear) {
-            return err("too few axes");
         }
         for (i, a) in specs.iter().enumerate() {
             if a.axis.coordinate >= 0
@@ -529,13 +655,9 @@ mod tests {
   <post><postProcessor>generic.cps</postProcessor></post>
 </machine>"#;
 
-    fn none(_: &str) -> Option<String> {
-        None
-    }
-
     #[test]
     fn reads_a_machine() {
-        let m = read_machine_xml(BASE, &none).unwrap();
+        let m = read_machine_xml(BASE).unwrap();
         let c = &m.configuration;
         assert_eq!(c.vendor, "Acme");
         assert_eq!(c.number_of_tools, 24);
@@ -555,16 +677,26 @@ mod tests {
 
     fn fails(from: &str, to: &str, needle: &str) {
         assert!(BASE.contains(from), "{from}");
-        let e = read_machine_xml(&BASE.replace(from, to), &none).unwrap_err();
+        let e = read_machine_xml(&BASE.replace(from, to)).unwrap_err();
         assert!(e.0.contains(needle), "{} lacks {needle}", e.0);
     }
 
     #[test]
     fn validation() {
-        fails("version=\"1.0\" uuid", "uuid", "no version");
+        // A missing version is accepted; a present one must be exactly 1.0.
+        assert!(read_machine_xml(&BASE.replace("version=\"1.0\" uuid", "uuid")).is_ok());
         fails("version=\"1.0\" uuid", "version=\"7\" uuid", "unsupported");
+        fails("version=\"1.0\" uuid", "version=\"1\" uuid", "unsupported");
+        fails("version=\"1.0\" uuid", "version=\"1.00\" uuid", "unsupported");
+        // A milling machine needs X, Y and Z; a lathe does not.
+        fails("<axis id=\"Y\"", "<axiz id=\"Y\"", "too few axes");
+        let lathe_caps = BASE
+            .replace("turning=\"no\"", "turning=\"yes\"")
+            .replace("<axis id=\"Y\"", "<axiz id=\"Y\"");
+        assert!(read_machine_xml(&lathe_caps).is_ok());
+        fails("range=\"-300 300\"", "range=\"-300furlong 300\"", "invalid unit");
         let lathe = BASE.replace("<machine xmlns", "<lathe xmlns").replace("</machine>", "</lathe>");
-        assert!(read_machine_xml(&lathe, &none).unwrap_err().0.contains("not a machine"));
+        assert!(read_machine_xml(&lathe).unwrap_err().0.contains("not a machine"));
         fails("id=\"V\"", "id=\"W\"", "W is defined without axis V");
         fails("id=\"U\"", "id=\"V\"", "defined twice");
         fails("coordinate=\"1\"", "coordinate=\"0\"", "more than one axis");
@@ -583,16 +715,75 @@ mod tests {
     }
 
     #[test]
+    fn unit_suffixes() {
+        let l = |s: &str| quantity(s, Q::Length, "x").unwrap();
+        assert_eq!(l("2"), 2.0);
+        assert_eq!(l("2in"), 50.8);
+        assert_eq!(l("1yd"), 914.4);
+        assert_eq!(l("1ft"), 304.8);
+        assert_eq!(l("3thou"), 3.0 * 0.0254);
+        assert_eq!(l("5um"), 0.005);
+        // A space ends the value: the default unit applies.
+        assert_eq!(l("2 in"), 2.0);
+        let a = |s: &str| quantity(s, Q::Angle, "x").unwrap();
+        assert!((a("90") - std::f64::consts::FRAC_PI_2).abs() < 1e-15);
+        assert_eq!(a("1rad"), 1.0);
+        assert_eq!(a("10grad"), 9.0);
+        let f = |s: &str| quantity(s, Q::LinearFeed, "x").unwrap();
+        assert_eq!(f("100mm/s"), 6000.0);
+        assert_eq!(f("1in/min"), 25.4);
+        assert_eq!(f("1m/h"), 1000.0 / 60.0);
+        let g = |s: &str| quantity(s, Q::AngularFeed, "x").unwrap();
+        assert!((g("180") - std::f64::consts::PI).abs() < 1e-12);
+        assert!((g("1rpm") - std::f64::consts::TAU).abs() < 1e-12);
+        assert!((g("1deg/s") - 60f64.to_radians()).abs() < 1e-12);
+        assert!(quantity("1mm/fortnight", Q::LinearFeed, "x").is_err());
+        assert!(quantity("1deg", Q::Length, "x").is_err());
+    }
+
+    #[test]
+    fn rotary_values_in_degrees() {
+        let m = read_machine_xml(&BASE.replace(
+            "preference=\"negative\"/>",
+            "preference=\"negative\" resolution=\"0.001\" homePosition=\"90\" maximumFeed=\"3600\"/>",
+        ))
+        .unwrap();
+        let u = m.configuration.rotary[0].as_ref().unwrap();
+        assert!((u.resolution - 0.001f64.to_radians()).abs() < 1e-15);
+        assert!((u.home.unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!((u.maximum_feed - 20.0 * std::f64::consts::PI).abs() < 1e-9);
+    }
+
+    #[test]
     fn inheritance() {
-        let child = r#"<machine xmlns="http://www.hsmworks.com/xml/2009/machine" inherit="base"><model>Derived</model></machine>"#;
-        let resolve = |n: &str| (n == "base").then(|| BASE.to_string());
-        let m = read_machine_xml(child, &resolve).unwrap();
+        let dir = std::env::temp_dir().join(format!("cw-cam-machine-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("base.machine"), BASE).unwrap();
+        let child = r#"<machine xmlns="http://www.hsmworks.com/xml/2009/machine" inherit="../base.machine"><model>Derived</model>
+  <axis id="X" axis="1 0 0"/><axis id="Y" axis="0 1 0"/><axis id="Z" axis="0 0 1"/></machine>"#;
+        std::fs::write(dir.join("sub").join("child.machine"), child).unwrap();
+        let m = read_machine_file(&dir.join("sub").join("child.machine")).unwrap();
         assert_eq!(m.configuration.model, "Derived");
         assert_eq!(m.configuration.vendor, "Acme");
-        assert!(m.configuration.rotary[1].is_some());
-        let looped = r#"<machine xmlns="http://www.hsmworks.com/xml/2009/machine" inherit="self"/>"#;
-        let selfish = |_: &str| Some(looped.to_string());
-        assert!(read_machine_xml(looped, &selfish).unwrap_err().0.contains("too deeply"));
-        assert!(read_machine_xml(child, &none).unwrap_err().0.contains("not found"));
+        // Axes are not inherited.
+        assert!(m.configuration.rotary.iter().all(Option::is_none));
+        // From text, inheritance does not apply.
+        assert_eq!(read_machine_xml(child).unwrap().configuration.vendor, "");
+        // 64 nested inherits load; one more fails.
+        let link = |next: &str| {
+            format!(
+                r#"<machine xmlns="http://www.hsmworks.com/xml/2009/machine" inherit="{next}"><axis id="X"/><axis id="Y"/><axis id="Z"/></machine>"#
+            )
+        };
+        for depth in 0..65 {
+            std::fs::write(dir.join(format!("c{depth}.machine")), link(&format!("c{}.machine", depth + 1)))
+                .unwrap();
+        }
+        std::fs::write(dir.join("c65.machine"), BASE).unwrap();
+        let e = read_machine_file(&dir.join("c0.machine")).unwrap_err();
+        assert!(e.0.contains("too deeply"), "{}", e.0);
+        assert!(read_machine_file(&dir.join("c1.machine")).is_ok());
+        assert!(read_machine_file(&dir.join("missing.machine")).unwrap_err().0.contains("not found"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
