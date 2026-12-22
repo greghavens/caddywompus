@@ -276,7 +276,7 @@ mod tests {
         let s = parse_schema(
             r#"[
               {"name": "angle", "type": "float", "default": 0.785398163, "minumum": 0,
-               "maximum": 3.14159265359, "measurement": "angle", "category": "Infill"},
+               "maximum": 2.5, "measurement": "angle", "category": "Infill"},
               {"name": "pattern", "type": "string", "default": "Rectilinear",
                "enumerations": ["Rectilinear", "Honeycomb"], "display": false},
               {"name": "bounds", "type": "float", "is_list": true, "list_min_length": 6,
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(s[0].entry_type, EntryType::Float);
         // The misspelt lower-bound key is not read as a minimum.
         assert_eq!(s[0].minimum, None);
-        assert_eq!(s[0].maximum, Some(3.141_592_653_59));
+        assert_eq!(s[0].maximum, Some(2.5));
         assert_eq!(s[0].category, vec!["Infill"]);
         assert_eq!(s[1].enumerations, vec!["Rectilinear", "Honeycomb"]);
         assert_eq!(s[1].display, Some(false));
