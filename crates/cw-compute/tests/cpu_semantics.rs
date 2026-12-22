@@ -73,9 +73,38 @@ fn cells_close(a: &[f64], b: &[f64], tol: Tolerance) -> bool {
             .all(|(x, y)| (x - y).abs() <= tol.equal_vector)
 }
 
-/// The singular rule of the inverse kernels: `|det| <= 1e-12`, NaN or infinite.
-fn is_singular(det: f64) -> bool {
-    !det.is_finite() || det.abs() <= cpu::SINGULAR_DETERMINANT_TOLERANCE
+/// Cell-wise bit equality (any two NaNs count as equal).
+fn same_bits(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()))
+}
+
+/// `cw-math`'s inverse of each 3×3 matrix of a batch, flattened row-major.
+fn cw_math_inverse3(mats: &[f64]) -> Vec<f64> {
+    mats.chunks_exact(9)
+        .flat_map(|c| {
+            to_matrix3(c.try_into().expect("nine cells"))
+                .inverse()
+                .m
+                .into_iter()
+                .flatten()
+        })
+        .collect()
+}
+
+/// `cw-math`'s inverse of each 4×4 matrix of a batch, flattened row-major.
+fn cw_math_inverse4(mats: &[f64]) -> Vec<f64> {
+    mats.chunks_exact(16)
+        .flat_map(|c| {
+            to_matrix4(c.try_into().expect("sixteen cells"))
+                .inverse()
+                .m
+                .into_iter()
+                .flatten()
+        })
+        .collect()
 }
 
 /// Full 3×3 determinant by expansion along the first column, with the sum of the magnitudes
@@ -337,45 +366,47 @@ proptest! {
         }
     }
 
-    /// `cpu::inverse3` reports exactly the matrices whose determinant is singular (and leaves
-    /// them untouched); the others come back as inverses.
+    /// `cpu::inverse3` is `Matrix3::inverse` bit for bit, and a well-conditioned matrix times
+    /// its inverse is the identity.
     #[test]
-    fn inverse3_inverts_or_reports_singular(mats in cells(9 * 4)) {
+    fn inverse3_matches_cw_math(mats in cells(9 * 4)) {
         let n = mats.len() / 9;
+        let mut got = vec![f64::NAN; mats.len()];
+        cpu::inverse3(&mats, &mut got);
+        prop_assert!(same_bits(&got, &cw_math_inverse3(&mats)));
         let mut det = vec![0.0f64; n];
         cpu::determinant3(&mats, &mut det);
-        let expect_singular: Vec<usize> = (0..n).filter(|&i| is_singular(det[i])).collect();
-        let mut got = vec![f64::NAN; mats.len()];
-        let singular = cpu::inverse3(&mats, &mut got);
-        prop_assert_eq!(&singular, &expect_singular);
         for i in 0..n {
             let m = &mats[9 * i..9 * i + 9];
-            let inv = &got[9 * i..9 * i + 9];
-            if expect_singular.contains(&i) {
-                prop_assert!(inv.iter().all(|x| x.is_nan()));
-            } else if well_conditioned(det[i], m, 3) {
-                prop_assert!(product_is_identity(m, inv, 3));
+            if well_conditioned(det[i], m, 3) {
+                prop_assert!(product_is_identity(m, &got[9 * i..9 * i + 9], 3));
             }
         }
     }
 
-    /// `cpu::inverse4` follows the same contract as `inverse3`.
+    /// `cpu::inverse4` is `Matrix4::inverse` bit for bit on both of its paths: general bottom
+    /// rows (Gauss-Jordan) and bottom rows within 1e-10 of `(0, 0, 0, 1)` (affine closed
+    /// form); a well-conditioned matrix times its inverse is the identity.
     #[test]
-    fn inverse4_inverts_or_reports_singular(mats in cells(16 * 3)) {
-        let n = mats.len() / 16;
+    fn inverse4_matches_cw_math(
+        mats in cells(16 * 3),
+        nudge in prop::collection::vec(-1.0e-10f64..=1.0e-10, 4),
+    ) {
+        let mut batch = mats.clone();
+        // Matrix 1: exact affine bottom row; matrix 2: affine within the tolerance.
+        batch[28..32].copy_from_slice(&[0.0, 0.0, 0.0, 1.0]);
+        batch[44..48].copy_from_slice(&[nudge[0], nudge[1], nudge[2], 1.0 + nudge[3]]);
+        let n = batch.len() / 16;
+        let mut got = vec![f64::NAN; batch.len()];
+        cpu::inverse4(&batch, &mut got);
+        prop_assert!(same_bits(&got, &cw_math_inverse4(&batch)));
+        prop_assert_eq!(&got[28..32], &[0.0, 0.0, 0.0, 1.0]);
         let mut det = vec![0.0f64; n];
-        cpu::determinant4(&mats, &mut det);
-        let expect_singular: Vec<usize> = (0..n).filter(|&i| is_singular(det[i])).collect();
-        let mut got = vec![f64::NAN; mats.len()];
-        let singular = cpu::inverse4(&mats, &mut got);
-        prop_assert_eq!(&singular, &expect_singular);
-        for i in 0..n {
-            let m = &mats[16 * i..16 * i + 16];
-            let inv = &got[16 * i..16 * i + 16];
-            if expect_singular.contains(&i) {
-                prop_assert!(inv.iter().all(|x| x.is_nan()));
-            } else if well_conditioned(det[i], m, 4) {
-                prop_assert!(product_is_identity(m, inv, 4));
+        cpu::determinant4(&batch, &mut det);
+        for i in [0usize, 1] {
+            let m = &batch[16 * i..16 * i + 16];
+            if well_conditioned(det[i], m, 4) {
+                prop_assert!(product_is_identity(m, &got[16 * i..16 * i + 16], 4));
             }
         }
     }
@@ -405,51 +436,61 @@ proptest! {
     }
 }
 
-/// Singular determinants (zero, tiny, or non-finite) are reported by `inverse3`/`inverse4`,
-/// and the singular matrices are left untouched.
+/// Inversion never fails: singular matrices give non-finite cells (matching `cw-math` bit for
+/// bit), and a tiny but non-zero determinant is inverted, not refused.
 #[test]
-fn singular_matrices_reported_and_left_untouched() {
-    // 3×3 batch: zero matrix (det 0), rank-1 diagonal (det 0), identity with a[8] = 1e-12
-    // (det exactly at the tolerance boundary → singular, |det| <= 1e-12).
-    let mut mats3 = vec![0.0f64; 9];
-    mats3[4] = 1.0;
-    mats3[8] = 1.0;
-    let rank1 = vec![1.0f64; 9]; // identical rows → det 0
-    let mut boundary = vec![0.0f64; 9];
-    boundary[0] = 1.0;
-    boundary[4] = 1.0;
-    boundary[8] = 1e-12;
-    let mats3 = [mats3, rank1, boundary].concat();
-    let mut dst3 = vec![f64::NAN; mats3.len()];
-    let s3 = cpu::inverse3(&mats3, &mut dst3);
-    assert_eq!(s3, vec![0, 1, 2]);
-    assert!(dst3.iter().all(|x| x.is_nan()));
+fn singular_matrices_give_non_finite_cells() {
+    // 3×3 batch: zero matrix, rank-1 (identical rows), and identity with a[8] = 1e-12.
+    let zero = vec![0.0f64; 9];
+    let rank1 = vec![1.0f64; 9];
+    let mut tiny = vec![0.0f64; 9];
+    tiny[0] = 1.0;
+    tiny[4] = 1.0;
+    tiny[8] = 1e-12;
+    let mats3 = [zero, rank1, tiny].concat();
+    let mut dst3 = vec![0.0f64; mats3.len()];
+    cpu::inverse3(&mats3, &mut dst3);
+    assert!(same_bits(&dst3, &cw_math_inverse3(&mats3)));
+    assert!(dst3[0..9].iter().all(|x| !x.is_finite()), "zero matrix");
+    assert!(dst3[9..18].iter().any(|x| !x.is_finite()), "rank-1 matrix");
+    assert_eq!(dst3[18..27], [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1e12]);
 
-    // The same three cases as 4×4 diagonal batches: det = diag product.
-    let mut m4 = vec![0.0f64; 3 * 16];
-    for i in 0..3 {
-        m4[16 * i] = 1.0;
-        m4[16 * i + 5] = 1.0;
-        m4[16 * i + 10] = 1.0;
-        m4[16 * i + 15] = if i == 2 { 1e-12 } else { 0.5 };
+    // 4×4: a singular affine matrix (zero linear part), a singular general matrix (zero
+    // bottom row), a NaN cell, and a general diagonal with a tiny entry.
+    let mut m4 = vec![0.0f64; 4 * 16];
+    m4[15] = 1.0;
+    m4[16] = 1.0;
+    m4[21] = 1.0;
+    m4[26] = 1.0;
+    for k in 0..4 {
+        m4[32 + 5 * k] = 1.0;
+        m4[48 + 5 * k] = 2.0;
     }
-    // i = 0, 1: det 0.5, invertible; i = 2: det 1e-12, singular.
-    let mut dst4 = vec![f64::NAN; m4.len()];
-    let s4 = cpu::inverse4(&m4, &mut dst4);
-    assert_eq!(s4, vec![2]);
-    assert!(dst4[0..16].iter().all(|x| x.is_finite()));
-    assert!(dst4[16..32].iter().all(|x| x.is_finite()));
-    assert!(dst4[32..48].iter().all(|x| x.is_nan()));
-    for i in [0usize, 1] {
-        let det = cpu_determinant4_one(&m4[16 * i..16 * i + 16]);
-        assert!(!is_singular(det));
-    }
-}
-
-fn cpu_determinant4_one(cells: &[f64]) -> f64 {
-    let mut dst = [0.0f64; 1];
-    cpu::determinant4(cells, &mut dst);
-    dst[0]
+    m4[33] = f64::NAN;
+    m4[63] = 1e-12;
+    let mut dst4 = vec![0.0f64; m4.len()];
+    cpu::inverse4(&m4, &mut dst4);
+    assert!(same_bits(&dst4, &cw_math_inverse4(&m4)));
+    assert!(
+        dst4[0..12].iter().all(|x| !x.is_finite()),
+        "singular affine"
+    );
+    assert_eq!(
+        dst4[12..16],
+        [0.0, 0.0, 0.0, 1.0],
+        "affine bottom row is exact"
+    );
+    assert!(
+        dst4[16..32].iter().any(|x| !x.is_finite()),
+        "singular general"
+    );
+    assert!(dst4[32..48].iter().any(|x| x.is_nan()), "NaN cell");
+    let mut diag = [0.0f64; 16];
+    diag[0] = 0.5;
+    diag[5] = 0.5;
+    diag[10] = 0.5;
+    diag[15] = 1e12;
+    assert_eq!(dst4[48..64], diag, "tiny determinant is inverted");
 }
 
 /// `min_distance` tie-break: equal distances resolve to the smaller index.
@@ -599,23 +640,11 @@ fn large_batches_agree_with_small_batches() {
     );
     assert_eq!(dst[3 * mid..3 * mid + 3], m2[..]);
 
-    // inverse4 over the same batch size: every reported singular index must have a singular
-    // determinant, and every other matrix a finite inverse.
+    // inverse4 over the same batch size (the rayon path): every matrix matches cw-math bit
+    // for bit.
     let mut dst_inv = vec![f64::NAN; 16 * N];
-    let singular = cpu::inverse4(&mats, &mut dst_inv);
-    for i in 0..N {
-        let det = cpu_determinant4_one(&mats[16 * i..16 * i + 16]);
-        if singular.contains(&i) {
-            assert!(
-                is_singular(det),
-                "matrix {i} reported singular but invertible"
-            );
-            assert!(dst_inv[16 * i..16 * i + 16].iter().all(|x| x.is_nan()));
-        } else {
-            assert!(!is_singular(det), "matrix {i} is singular but was inverted");
-            assert!(dst_inv[16 * i..16 * i + 16].iter().all(|x| x.is_finite()));
-        }
-    }
+    cpu::inverse4(&mats, &mut dst_inv);
+    assert!(same_bits(&dst_inv, &cw_math_inverse4(&mats)));
 }
 
 /// `gemm` matches a naive triple loop, including above the serial cutoff.
