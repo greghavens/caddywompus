@@ -283,14 +283,11 @@ impl FeatureClass {
             Self::Derive => "ExternalDeriveFeatureName_Short",
             // Revolve's key is not in the §23.3 table (capture item, `UNCERTAIN.md`).
             Self::Revolve => "FeatureRevolve",
-            // Sweep's and Pipe's keys are not in the §23.3 table either; the keys
-            // below follow the Revolve precedent (provisional, `UNCERTAIN.md`).
             Self::Sweep => "FeatureSweep",
             Self::Pipe => "FeaturePipe",
-            // SplitBody's and SplitFace's keys are not in the §23.3 table either;
-            // the keys below follow the Revolve precedent (provisional,
-            // `UNCERTAIN.md`).
-            Self::SplitBody => "FeatureSplitBody",
+            // A split body and a split face each have their own key and running
+            // number.
+            Self::SplitBody => "FeatureSplit",
             Self::SplitFace => "FeatureSplitFace",
             // Mirror's key is not in the §23.3 table (capture item, `UNCERTAIN.md`);
             // the key below follows the Revolve precedent (provisional).
@@ -398,9 +395,7 @@ impl FeatureClass {
             Self::Derive => "Derive",
             Self::Sweep => "Sweep",
             Self::Pipe => "Pipe",
-            // Provisional display strings for the Split classes (same reason as the
-            // keys above; `UNCERTAIN.md`).
-            Self::SplitBody => "Split Body",
+            Self::SplitBody => "Split",
             Self::SplitFace => "SplitFace",
             // Provisional display string for Mirror (same reason as the key above;
             // `UNCERTAIN.md`).
