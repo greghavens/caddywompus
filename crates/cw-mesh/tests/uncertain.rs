@@ -244,7 +244,7 @@ fn tmf_build_items_and_components_pinned() {
 #[test]
 fn tmf_micron_unit_is_100x_too_large() {
     // Fusion's unit table maps micron to x0.1 mm, so 1000 um becomes
-    // 10 cm instead of 0.1 cm: the quirk is reproduced here [N]. Active
+    // 10 cm instead of 0.1 cm: the quirk is reproduced here. Active
     // regression since 2026-12-21: the table is confirmed — every non-exact entry is an
     // f32-widened constant and the crate's table is bit-identical.
     let dir = scratch_dir("tmf_micron");
@@ -860,7 +860,7 @@ fn model_parameter_names_assumed_outside_reduce() {
     input.set_proportion(Some(ValueInput::new(0.5))).unwrap();
     input.set_facecount(Some(ValueInput::new(1000.0))).unwrap();
     let feature = reduce.add(Some(input)).unwrap().unwrap();
-    // Reduce's names are settled [N] (§8.7).
+    // Reduce's names are settled (§8.7).
     assert_eq!(feature.maximum_deviation().unwrap().name(), "maxdev");
     assert_eq!(feature.proportion().unwrap().name(), "proportion");
     assert_eq!(feature.facecount().unwrap().name(), "facecount");
