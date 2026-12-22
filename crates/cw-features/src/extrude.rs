@@ -2294,10 +2294,17 @@ mod tests {
         let draft_id = add_draft(&mut comp, &draft).unwrap();
         // The selections are recorded as opaque handles; the refusal is
         // selection-independent (no extrude state exists either way).
-        let emboss = EmbossFeatures::create_input(vec![], vec![face], ValueInput::Real(0.2));
+        let emboss_profile = comp.add_profile(square_profile());
+        let emboss = EmbossFeatures::create_input(
+            &comp,
+            vec![emboss_profile],
+            vec![face],
+            ValueInput::Real(0.2),
+        )
+        .unwrap();
         let emboss_id = add_emboss(&mut comp, &emboss).unwrap();
         let extend = ExtendFeatures::create_input(
-            vec![],
+            vec![cw_topology::EdgeId::new(0)],
             ValueInput::Real(0.5),
             SurfaceExtendTypes::NaturalSurfaceExtendType,
         );
