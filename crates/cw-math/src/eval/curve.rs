@@ -1,6 +1,6 @@
 //! The curve evaluator trait.
 
-use crate::eval::{EvalError, check_batch, numeric, run_batch};
+use crate::eval::{EvalError, bounded_curve_parameter_check, check_batch, numeric, run_batch};
 use crate::interval::Interval;
 use crate::point::{EuclideanPoint, Point2, Point3};
 use crate::tolerance::Tolerance;
@@ -39,31 +39,31 @@ impl<P: EuclideanPoint<Vector = V>, V: EuclideanVector> CurveDerivatives<P, V> {
 
 /// Curvature of a curve from its first two derivatives, for any dimension.
 ///
-/// Returns `(direction, curvature)`: `curvature = |C' × C''| / |C'|³ >= 0` and `direction` is
-/// the unit vector toward the centre of curvature (the component of `C''` perpendicular to
-/// `C'`, normalised), or the zero vector where the curve is straight.
-///
-/// Fusion's curvature output conventions match (`UNCERTAIN.md` item 19): the direction is
-/// the unit perpendicular toward the centre and zero on straight pieces; every provided
-/// curvature method goes through this function.
-///
-/// # Errors
-/// [`EvalError::Degenerate`] when `d1` is exactly zero.
+/// Returns `(direction, curvature)`. The curvature vector `v` is
+/// [`EuclideanVector::curvature_vector`] (`((d1 × d2) × d1) / |d1|⁴` in 3D, the matching
+/// plane formula in 2D), and the curvature is `|v| = |d1 × d2| / |d1|³`, never negative. The
+/// direction is `v` itself when `v` is zero-length (squared length at most `1e-24`), so a
+/// straight piece gives the zero vector; otherwise it is `v` normalised under the global
+/// vector tolerance, which leaves a curvature at or below `1e-12` with an unnormalised
+/// direction whose length is the curvature. A zero `d1` gives NaN for both and is not an
+/// error.
 #[inline]
-pub fn curve_curvature<V: EuclideanVector>(d1: V, d2: V) -> Result<(V, f64), EvalError> {
-    let s2 = d1.length_squared();
-    if s2 == 0.0 || !s2.is_finite() {
-        return Err(EvalError::Degenerate);
-    }
-    let perp = d2 - d1 * (d2.dot(d1) / s2);
-    let plen = perp.length();
-    let kappa = plen / s2;
-    let dir = if plen > 0.0 {
-        perp * (1.0 / plen)
+#[must_use]
+pub fn curve_curvature<V: EuclideanVector>(d1: V, d2: V) -> (V, f64) {
+    let v = V::curvature_vector(d1, d2);
+    let k = v.length();
+    let s2 = v.length_squared();
+    let dir = if s2 <= 1e-24 {
+        v
     } else {
-        V::ZERO
+        let len = s2.sqrt();
+        if len > Tolerance::GLOBAL.equal_vector {
+            v * (1.0 / len)
+        } else {
+            v
+        }
     };
-    Ok((dir, kappa))
+    (dir, k)
 }
 
 /// Start and end point of a curve, each `None` when that end is unbounded (see
@@ -82,8 +82,11 @@ pub type EndPoints<P> = (Option<P>, Option<P>);
 /// Required: [`parameter_range`](Self::parameter_range), [`evaluate`](Self::evaluate) and
 /// [`parameter_at_point`](Self::parameter_at_point). Override [`period`](Self::period) for
 /// periodic curves and [`is_closed`](Self::is_closed) when closure is known exactly. Override
-/// any provided method that has a closed form (for example `length_between` for lines and
-/// arcs) or a faster batch path (for example span caching in NURBS batch evaluation).
+/// [`validate_parameter`](Self::validate_parameter) for line segments, infinite lines and
+/// conics, and the computation hooks [`raw_length_between`](Self::raw_length_between),
+/// [`raw_parameter_at_length`](Self::raw_parameter_at_length) and
+/// [`raw_strokes`](Self::raw_strokes) where a closed form exists (lines, circles, conics).
+/// Batch methods can be overridden for a faster path.
 ///
 /// Parameterisation conventions to match Fusion (the geometry crates own these): a line
 /// segment runs over `[0, 1]` (not arc length); circles and arcs use the angle in radians;
@@ -91,13 +94,14 @@ pub type EndPoints<P> = (Option<P>, Option<P>);
 ///
 /// # Conventions of the provided methods
 ///
-/// - Parameters outside the range: implementations validate with
-///   [`check_parameter`](crate::eval::check_parameter) in `evaluate`, and every provided method
-///   inherits that.
-/// - Tangents are unit vectors; curvature directions are unit vectors toward the centre of
-///   curvature (zero for straight pieces), see [`curve_curvature`].
-/// - Batch methods require every output slice to have the input's length, write element `i`
-///   for input `i`, and fail as a whole on the first failing element.
+/// - Every single-parameter method first runs
+///   [`validate_parameter`](Self::validate_parameter) on its parameter(s), then evaluates at
+///   the given parameter: an accepted parameter outside the range gives the extrapolated
+///   value, and a NaN parameter gives NaN results.
+/// - The tangent is the first derivative as evaluated (not normalised, zero where the curve
+///   stops). Curvature follows [`curve_curvature`].
+/// - Batch methods follow [`run_batch`]: an empty input fails, output slices must match the
+///   input's length, and every element is validated before anything is written.
 pub trait CurveEvaluator {
     /// Point type ([`Point2`] or [`Point3`]).
     type Point: EuclideanPoint<Vector = Self::Vector>;
@@ -110,12 +114,12 @@ pub trait CurveEvaluator {
     /// `(−∞, +∞)`). For a periodic curve this is one principal period.
     fn parameter_range(&self) -> Interval;
 
-    /// Point and derivatives up to `order` (0 to 3) at parameter `t`.
+    /// Point and derivatives up to `order` (0 to 3) at parameter `t`, computed at `t` as given
+    /// (no validation, no clamping): outside the range the curve's own formula is
+    /// extrapolated, and a NaN parameter gives NaN values.
     ///
     /// # Errors
-    /// Out-of-range or non-finite parameters (see
-    /// [`check_parameter`](crate::eval::check_parameter)), or any implementation-specific
-    /// failure.
+    /// Implementation-specific failures only.
     fn evaluate(
         &self,
         t: f64,
@@ -176,7 +180,7 @@ pub trait CurveEvaluator {
         let r = self.parameter_range();
         let at = |t: f64| -> Result<Option<Self::Point>, EvalError> {
             if t.is_finite() {
-                self.point_at(t).map(Some)
+                self.evaluate(t, 0).map(|d| Some(d.point))
             } else {
                 Ok(None)
             }
@@ -184,98 +188,158 @@ pub trait CurveEvaluator {
         Ok((at(r.start)?, at(r.end)?))
     }
 
+    // ----- validation -----
+
+    /// Whether `t` may be evaluated. The provided version is the rule for bounded curves
+    /// such as NURBS ([`bounded_curve_parameter_check`]); line segments
+    /// ([`segment_parameter_valid`](crate::eval::segment_parameter_valid)), infinite lines
+    /// (every parameter) and conics
+    /// ([`angle_parameter_check`](crate::eval::angle_parameter_check)) override it.
+    ///
+    /// # Errors
+    /// [`EvalError::ParameterOutOfRange`] for a rejected parameter, or the overriding rule's
+    /// errors.
+    #[inline]
+    fn validate_parameter(&self, t: f64) -> Result<(), EvalError> {
+        bounded_curve_parameter_check(self, t)
+    }
+
     // ----- single evaluation -----
 
     /// Point at `t`.
     ///
     /// # Errors
-    /// As [`evaluate`](Self::evaluate).
+    /// As [`validate_parameter`](Self::validate_parameter) and [`evaluate`](Self::evaluate).
     #[inline]
     fn point_at(&self, t: f64) -> Result<Self::Point, EvalError> {
+        self.validate_parameter(t)?;
         Ok(self.evaluate(t, 0)?.point)
     }
 
     /// First derivative at `t`.
     ///
     /// # Errors
-    /// As [`evaluate`](Self::evaluate).
+    /// As [`point_at`](Self::point_at).
     #[inline]
     fn first_derivative(&self, t: f64) -> Result<Self::Vector, EvalError> {
+        self.validate_parameter(t)?;
         Ok(self.evaluate(t, 1)?.d1)
     }
 
     /// Second derivative at `t`.
     ///
     /// # Errors
-    /// As [`evaluate`](Self::evaluate).
+    /// As [`point_at`](Self::point_at).
     #[inline]
     fn second_derivative(&self, t: f64) -> Result<Self::Vector, EvalError> {
+        self.validate_parameter(t)?;
         Ok(self.evaluate(t, 2)?.d2)
     }
 
     /// Third derivative at `t`.
     ///
     /// # Errors
-    /// As [`evaluate`](Self::evaluate).
+    /// As [`point_at`](Self::point_at).
     #[inline]
     fn third_derivative(&self, t: f64) -> Result<Self::Vector, EvalError> {
+        self.validate_parameter(t)?;
         Ok(self.evaluate(t, 3)?.d3)
     }
 
-    /// Unit tangent at `t`.
+    /// Tangent at `t`: the first derivative exactly as evaluated, not normalised. Where the
+    /// first derivative vanishes the tangent is the zero vector (not an error).
     ///
     /// # Errors
-    /// [`EvalError::Degenerate`] where the first derivative is exactly zero, or as
-    /// [`evaluate`](Self::evaluate).
+    /// As [`point_at`](Self::point_at).
     #[inline]
     fn tangent(&self, t: f64) -> Result<Self::Vector, EvalError> {
-        let d1 = self.first_derivative(t)?;
-        let len = d1.length();
-        if len == 0.0 || !len.is_finite() {
-            return Err(EvalError::Degenerate);
-        }
-        Ok(d1 * (1.0 / len))
+        self.first_derivative(t)
     }
 
     /// Curvature at `t` as `(direction, curvature)` (see [`curve_curvature`]).
     ///
     /// # Errors
-    /// As [`curve_curvature`] and [`evaluate`](Self::evaluate).
+    /// As [`point_at`](Self::point_at).
     #[inline]
     fn curvature(&self, t: f64) -> Result<(Self::Vector, f64), EvalError> {
+        self.validate_parameter(t)?;
         let d = self.evaluate(t, 2)?;
-        curve_curvature(d.d1, d.d2)
+        Ok(curve_curvature(d.d1, d.d2))
     }
 
     // ----- length -----
 
-    /// Arc length between two parameters, always non-negative (the order of the arguments
-    /// does not matter). The provided version integrates `|C'|` numerically
-    /// ([`numeric::arc_length`]).
+    /// Arc length from `from` to `to`, after validating both parameters. The value comes from
+    /// [`raw_length_between`](Self::raw_length_between): signed for general curves
+    /// (negative when `to < from`), unsigned for lines and circular arcs.
     ///
     /// # Errors
-    /// Non-finite parameters, or as [`evaluate`](Self::evaluate).
+    /// As [`validate_parameter`](Self::validate_parameter) for either parameter, or as
+    /// [`evaluate`](Self::evaluate).
     fn length_between(&self, from: f64, to: f64) -> Result<f64, EvalError> {
+        self.validate_parameter(from)?;
+        self.validate_parameter(to)?;
+        self.raw_length_between(from, to)
+    }
+
+    /// The length computation behind [`length_between`](Self::length_between), without
+    /// validation. Provided version: the signed adaptive integral of the speed
+    /// ([`numeric::arc_length`]). Lines and circular arcs override it with their closed
+    /// forms ([`numeric::line_length`], [`numeric::circular_length`]).
+    ///
+    /// # Errors
+    /// Evaluation failures.
+    fn raw_length_between(&self, from: f64, to: f64) -> Result<f64, EvalError> {
         numeric::arc_length(self, from, to)
     }
 
-    /// Parameter reached by travelling `length` along the curve from `from`; a negative length
-    /// travels toward smaller parameters. Provided version: [`numeric::parameter_at_length`].
+    /// Parameter reached by travelling `length` along the curve from `from` (a negative
+    /// length travels toward smaller parameters). Only `from` is validated; `length` flows
+    /// through as given.
+    ///
+    /// A 2D curve first clamps against its bounded ends: when the length from `from` to the
+    /// upper end ([`raw_length_between`](Self::raw_length_between)) is less than `length`
+    /// the upper end is returned, otherwise when `length` is less than the length from
+    /// `from` to the lower end the lower end is returned. Every other case, and every 3D
+    /// curve, uses [`raw_parameter_at_length`](Self::raw_parameter_at_length), which never
+    /// fails on an overrun.
     ///
     /// # Errors
-    /// [`EvalError::ParameterOutOfRange`] when the length runs past a bounded end of a
-    /// non-periodic curve, or as [`evaluate`](Self::evaluate).
+    /// As [`validate_parameter`](Self::validate_parameter) for `from`, or evaluation
+    /// failures.
     fn parameter_at_length(&self, from: f64, length: f64) -> Result<f64, EvalError> {
+        self.validate_parameter(from)?;
+        if Self::Vector::DIMENSION == 2 {
+            let r = self.parameter_range();
+            if r.end.is_finite() && self.raw_length_between(from, r.end)? < length {
+                return Ok(r.end);
+            }
+            if r.start.is_finite() && length < self.raw_length_between(from, r.start)? {
+                return Ok(r.start);
+            }
+        }
+        self.raw_parameter_at_length(from, length)
+    }
+
+    /// The search behind [`parameter_at_length`](Self::parameter_at_length), without
+    /// validation or the 2D clamp. Provided version: [`numeric::parameter_at_length`]. Lines
+    /// and circular arcs override it with [`numeric::line_parameter_at_length`] and
+    /// [`numeric::circular_parameter_at_length`].
+    ///
+    /// # Errors
+    /// Evaluation failures.
+    fn raw_parameter_at_length(&self, from: f64, length: f64) -> Result<f64, EvalError> {
         numeric::parameter_at_length(self, from, length)
     }
 
-    /// Polyline approximation between two parameters with chord deviation at most `tolerance`
-    /// (cm), written into `out` (cleared first) and including both end points. Provided
-    /// version: [`numeric::adaptive_strokes`].
+    /// Polyline approximation from `from` to `to` with chord deviation `tolerance` (cm),
+    /// written into `out` (cleared first). Checks, in order: `from` and `to` with
+    /// [`validate_parameter`](Self::validate_parameter), then `tolerance <= 0` (a NaN
+    /// tolerance passes); then [`raw_strokes`](Self::raw_strokes) produces the points.
     ///
     /// # Errors
-    /// [`EvalError::InvalidTolerance`] for a tolerance that is not strictly positive, or as
-    /// [`evaluate`](Self::evaluate).
+    /// As [`validate_parameter`](Self::validate_parameter),
+    /// [`EvalError::InvalidTolerance`] for `tolerance <= 0`, or evaluation failures.
     fn strokes(
         &self,
         from: f64,
@@ -283,7 +347,28 @@ pub trait CurveEvaluator {
         tolerance: f64,
         out: &mut Vec<Self::Point>,
     ) -> Result<(), EvalError> {
-        numeric::adaptive_strokes(self, from, to, tolerance, out)
+        self.validate_parameter(from)?;
+        self.validate_parameter(to)?;
+        if tolerance <= 0.0 {
+            return Err(EvalError::InvalidTolerance);
+        }
+        self.raw_strokes(from, to, tolerance, out)
+    }
+
+    /// The point generation behind [`strokes`](Self::strokes), without validation. Provided
+    /// version: midpoint subdivision ([`numeric::subdivision_strokes`]). Circles, arcs and
+    /// ellipses override it with the fixed-step sampler ([`numeric::conic_strokes`]).
+    ///
+    /// # Errors
+    /// Evaluation failures.
+    fn raw_strokes(
+        &self,
+        from: f64,
+        to: f64,
+        tolerance: f64,
+        out: &mut Vec<Self::Point>,
+    ) -> Result<(), EvalError> {
+        numeric::subdivision_strokes(self, from, to, tolerance, out)
     }
 
     // ----- batch evaluation -----
@@ -291,51 +376,71 @@ pub trait CurveEvaluator {
     /// Points at `params`, written to `out`.
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`], or the first element failure.
+    /// As [`run_batch`] with [`validate_parameter`](Self::validate_parameter).
     fn points_at(&self, params: &[f64], out: &mut [Self::Point]) -> Result<(), EvalError> {
-        run_batch(params, out, |t| self.point_at(t))
+        run_batch(
+            params,
+            out,
+            |t| self.validate_parameter(t),
+            |t| Ok(self.evaluate(t, 0)?.point),
+        )
     }
 
     /// First derivatives at `params`, written to `out`.
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`], or the first element failure.
+    /// As [`points_at`](Self::points_at).
     fn first_derivatives(&self, params: &[f64], out: &mut [Self::Vector]) -> Result<(), EvalError> {
-        run_batch(params, out, |t| self.first_derivative(t))
+        run_batch(
+            params,
+            out,
+            |t| self.validate_parameter(t),
+            |t| Ok(self.evaluate(t, 1)?.d1),
+        )
     }
 
     /// Second derivatives at `params`, written to `out`.
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`], or the first element failure.
+    /// As [`points_at`](Self::points_at).
     fn second_derivatives(
         &self,
         params: &[f64],
         out: &mut [Self::Vector],
     ) -> Result<(), EvalError> {
-        run_batch(params, out, |t| self.second_derivative(t))
+        run_batch(
+            params,
+            out,
+            |t| self.validate_parameter(t),
+            |t| Ok(self.evaluate(t, 2)?.d2),
+        )
     }
 
     /// Third derivatives at `params`, written to `out`.
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`], or the first element failure.
+    /// As [`points_at`](Self::points_at).
     fn third_derivatives(&self, params: &[f64], out: &mut [Self::Vector]) -> Result<(), EvalError> {
-        run_batch(params, out, |t| self.third_derivative(t))
+        run_batch(
+            params,
+            out,
+            |t| self.validate_parameter(t),
+            |t| Ok(self.evaluate(t, 3)?.d3),
+        )
     }
 
-    /// Unit tangents at `params`, written to `out`.
+    /// Tangents (first derivatives as evaluated) at `params`, written to `out`.
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`], or the first element failure.
+    /// As [`points_at`](Self::points_at).
     fn tangents(&self, params: &[f64], out: &mut [Self::Vector]) -> Result<(), EvalError> {
-        run_batch(params, out, |t| self.tangent(t))
+        self.first_derivatives(params, out)
     }
 
     /// Curvatures at `params`: directions to `directions`, magnitudes to `curvatures`.
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`] (either output), or the first element failure.
+    /// As [`points_at`](Self::points_at) (either output's length is checked).
     fn curvatures(
         &self,
         params: &[f64],
@@ -344,12 +449,16 @@ pub trait CurveEvaluator {
     ) -> Result<(), EvalError> {
         check_batch(params.len(), directions.len())?;
         check_batch(params.len(), curvatures.len())?;
+        for &t in params {
+            self.validate_parameter(t)?;
+        }
         for ((&t, d), k) in params
             .iter()
             .zip(directions.iter_mut())
             .zip(curvatures.iter_mut())
         {
-            (*d, *k) = self.curvature(t)?;
+            let e = self.evaluate(t, 2)?;
+            (*d, *k) = curve_curvature(e.d1, e.d2);
         }
         Ok(())
     }
@@ -358,13 +467,13 @@ pub trait CurveEvaluator {
     /// [`parameter_at_point`](Self::parameter_at_point)).
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`], or the first element failure.
+    /// As [`check_batch`], or the first element failure.
     fn parameters_at_points(
         &self,
         points: &[Self::Point],
         out: &mut [f64],
     ) -> Result<(), EvalError> {
-        run_batch(points, out, |p| self.parameter_at_point(p))
+        run_batch(points, out, |_| Ok(()), |p| self.parameter_at_point(p))
     }
 }
 
