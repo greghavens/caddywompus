@@ -4,7 +4,7 @@
 //!
 //! - **Corners**: constructing from two corners orders them per axis with exact comparisons
 //!   (see [`order_axis`]); a NaN on an axis collapses that axis onto the first corner's value.
-//!   The maximum is stored the way Fusion reads it back: as `min + (max − min)`, which can
+//!   The maximum is stored and read back as `min + (max − min)`, which can
 //!   differ from the given maximum by an ulp (see [`stored_max`]).
 //! - **Corner setters**: [`set_max_point`](BoundingBox3::set_max_point) keeps the minimum on an
 //!   axis only when it is at most the new maximum; otherwise that axis collapses onto the new
