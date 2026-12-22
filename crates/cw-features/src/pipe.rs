@@ -42,15 +42,14 @@
 //   counted zero; the model exposes empty collections); `participantBodies`
 //   RW (needs rollTo).
 // - §21.1d (gating): exactly six PipeFeature members run the rollTo gate —
-//   `isHollow` 1804cd490, `operation` 1804cd9a0, `participantBodies`
-//   1804cde60, `path` 1804ce2e0, `sectionType` 1804cf0e0 and
-//   `setThickness` 1804cf5f0. The preamble states a member of the area that
+//   `isHollow`, `operation`, `participantBodies`, `path`, `sectionType` and
+//   `setThickness`. The preamble states a member of the area that
 //   is not listed runs no roll-back check, and ModelParameter edits are not
 //   gated: the four numeric members are read-only ModelParameter handles here.
-// - §21.2: DcPipeFeature extends DcProfileBasedFeature; the pipe request is
-//   `ParametricPipeRequest` on the sweep request base (the compute layer's
-//   business, scope item 6).
-// - l.138: the shared `checkTargetBaseFeature` helper (180403160) runs at
+// - §21.2: the pipe feature is a profile-based feature; the pipe request is
+//   built on the sweep request base (the compute layer's business, scope
+//   item 6).
+// - l.138: the shared target-base-feature check runs at
 //   `add`: the target must be a BaseFeature (code 3 otherwise) and must be
 //   active/in-edit (code 3 otherwise). The edit state itself is not modelled
 //   at this layer (the extrude_add.rs precedent): a live base-feature target
@@ -62,9 +61,9 @@
 //    measures a square side or an equilateral triangle altitude (§22.1); a
 //    circular pipe needs one radius, square/triangular one side length (§10.2).
 // 2. The input's `sectionType` setter rejects values outside the enum with code
-//    3 (1804d3fc0); the feature's gated setter runs the gate first, then the
-//    enum range (the §21.1d raw implementations).
-// 3. The input's `sectionThickness` setter rejects null with code 3 (1804d3dd0);
+//    3; the feature's gated setter runs the gate first, then the
+//    enum range (the §21.1d order).
+// 3. The input's `sectionThickness` setter rejects null with code 3;
 //    any non-null value (no range check at set time) is stored and sets
 //    isHollow = true.
 // 4. The distance bounds (§7.5's stated contracts) are enforced at set time
@@ -111,7 +110,7 @@ use cw_topology::{BodyId, FaceId};
 #[repr(i32)]
 pub enum PipeSectionTypes {
     /// Circular (the default: the constructor zero-inits the field the getter
-    /// reads, 1804d0120/1804d40c0 — confirmed by a pin test, CF-62).
+    /// reads — confirmed by a pin test, CF-62).
     #[default]
     Circular = 0,
     /// Square.
@@ -225,7 +224,7 @@ impl PipeFeatureInput {
         self.section_type = section_type;
     }
 
-    /// `sectionType` from the raw API integer (the setter 1804d3fc0): a
+    /// `sectionType` from the raw API integer (the input setter): a
     /// value outside the enum fails with code 3.
     pub fn set_section_type_raw(&mut self, section_type: i32) -> Result<(), FeatureError> {
         match PipeSectionTypes::from_api_value(section_type) {
@@ -268,7 +267,7 @@ impl PipeFeatureInput {
     /// before. False → clears the flag only (the stored thickness stays).
     pub fn set_is_hollow(&mut self, hollow: bool) {
         if hollow {
-            // The decompiled setter (1804d3020) calls the thickness setter
+            // The reference setter calls the thickness setter
             // with 0.1 after setting the flag.
             self.section_thickness = ValueInput::Real(0.1);
             self.is_hollow = true;
@@ -659,7 +658,7 @@ impl<'a> PipeFeature<'a> {
 // ---------------------------------------------------------------------------
 
 impl<'a> PipeFeature<'a> {
-    /// `operation(value)` (§7.1): gated (the throw-site list, §21.1d).
+    /// `operation(value)` (§7.1): gated (the failure-site list, §21.1d).
     pub fn set_operation(
         comp: &mut Component,
         feature: FeatureId,
@@ -1034,7 +1033,7 @@ mod tests {
 
     #[test]
     fn section_type_setter_rejects_out_of_enum() {
-        // §7.1: the input setter (1804d3fc0) rejects values outside the enum
+        // §7.1: the input setter rejects values outside the enum
         // with code 3.
         let mut i = PipeFeatureInput::new();
         i.set_section_type_raw(2).unwrap();
