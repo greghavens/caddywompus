@@ -1199,8 +1199,8 @@ fn arrange_input_defaults() {
     assert_eq!(input::DEFAULT_CLEARANCE, 0.0);
     assert_eq!(input::DEFAULT_SHEET_QUANTITY, 1.0);
     assert_eq!(input::DEFAULT_PRIORITY, ArrangePriority::Medium);
-    assert_eq!(priority_weight(ArrangePriority::VeryHigh), 100);
-    assert_eq!(priority_weight(ArrangePriority::VeryLow), 900);
+    assert_eq!(feature::priority_weight(ArrangePriority::VeryHigh), 100);
+    assert_eq!(feature::priority_weight(ArrangePriority::VeryLow), 900);
 }
 
 #[test]
