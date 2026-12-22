@@ -7,19 +7,21 @@
 //! * a **marker** opening or closing the modelling-history section
 //!   (`Begin-of-ASM-History-Data`, `End-of-ASM-History-Section`), which is a type name alone,
 //!   with no fields and no end-of-record token;
-//! * the **end marker** `End-of-ASM-data`, also a bare name, which must be the last thing in
-//!   the stream.
+//! * the **end marker** `End-of-ASM-data`, also a bare name, which ends the stream. A header
+//!   with a record count instead ends the stream once that many entity records are read.
 //!
-//! Records outside the history section form one index space (counting from 0 at the first
-//! record, `asmheader`); pointer tokens in them are indexes into it. Records inside the history
-//! section are numbered in a space of their own — the crate's interpretation of the recovered
-//! corpus (see [`HISTORY_HAS_OWN_INDEX_SPACE`]).
+//! Entity records (those outside the history section) form one index space, counting from 0
+//! at the first record, `asmheader`; the records after the history section continue the
+//! numbering of those before it. The history section holds only `history_stream` and
+//! `delta_state` records, each kind numbered from 0 in a space of its own. Pointers in entity
+//! records refer to entity records; the fields of the history records point into the space
+//! their position names (see [`Section`]).
 
 use std::fmt;
 
 use crate::error::{ErrorKind, Result, SabError};
-use crate::format::{Format, Magic};
-use crate::header::Header;
+use crate::format::Format;
+use crate::header::{ASM_MARKER_MIN_FULL_VERSION, Header};
 use crate::read::{Tokenizer, int_value};
 use crate::token::{Token, tag};
 use crate::write::Writer;
@@ -33,24 +35,31 @@ pub const BEGIN_HISTORY_MARKER: [&[u8]; 5] = [b"Begin", b"of", b"ASM", b"History
 /// The parts of the marker that closes the history section (`End-of-ASM-History-Section`).
 pub const END_HISTORY_MARKER: [&[u8]; 5] = [b"End", b"of", b"ASM", b"History", b"Section"];
 
-/// Whether records inside the history section are numbered from 0 in an index space of their
-/// own, with the records after the section continuing the numbering of those before it — the
-/// crate's interpretation of the recovered samples (UNCERTAIN item 5).
-///
-/// In the recovered samples, pointers in records outside the section stay below the number of
-/// records outside it, and the largest pointer value in each member with history — wherever
-/// it occurs — is exactly that number minus one.
-pub const HISTORY_HAS_OWN_INDEX_SPACE: bool = true;
+/// The type name of the history records that own a history.
+pub const HISTORY_STREAM: &str = "history_stream";
 
-/// The word that names the product in the markers of a stream with `magic`: `ASM` for the
-/// current magics and `ACIS` for the legacy one.
-///
-/// Only the current magics occur in the recovered corpus. This helper keys the word off the
-/// magic; what the kernel keys the word off is not confirmed (UNCERTAIN item 2).
-pub const fn marker_word(magic: Magic) -> &'static [u8] {
-    match magic {
-        Magic::Asm(_) => b"ASM",
-        Magic::Legacy => b"ACIS",
+/// The type name of the history records that hold one modelling step.
+pub const DELTA_STATE: &str = "delta_state";
+
+/// The type name of the entity record a `history_stream` record points to.
+pub const HISTORY_ATTRIB: &str = "history-attrib";
+
+/// From this full version on, `history_stream` records carry a fourth integer, and
+/// `delta_state` records no longer name their bulletin boards and bulletins.
+pub const NAMED_BULLETINS_MAX_FULL_VERSION: i64 = 69_999;
+
+/// The entity array the kernel starts with when the header has no record count; it doubles
+/// whenever it fills.
+pub const INITIAL_ENTITY_CAPACITY: usize = 128;
+
+/// The word that names the product in the markers of a stream with full version
+/// `full_version`: `ASM` from [`ASM_MARKER_MIN_FULL_VERSION`] on, `ACIS` before. The reader
+/// recognises only that word; the other one reads as an ordinary type name.
+pub const fn marker_word(full_version: i64) -> &'static [u8] {
+    if full_version >= ASM_MARKER_MIN_FULL_VERSION {
+        b"ASM"
+    } else {
+        b"ACIS"
     }
 }
 
@@ -64,9 +73,8 @@ pub enum Marker {
 }
 
 impl Marker {
-    /// The parts of this marker's name in a stream with `magic`.
-    pub const fn parts(self, magic: Magic) -> [&'static [u8]; 5] {
-        let word = marker_word(magic);
+    /// The parts of this marker's name with the product `word` ([`marker_word`]).
+    pub const fn parts(self, word: &[u8]) -> [&[u8]; 5] {
         match self {
             Self::BeginHistory => [b"Begin", b"of", word, b"History", b"Data"],
             Self::EndHistory => [b"End", b"of", word, b"History", b"Section"],
@@ -74,18 +82,20 @@ impl Marker {
     }
 }
 
-/// The parts of the end marker's name in a stream with `magic`.
-pub const fn end_marker_parts(magic: Magic) -> [&'static [u8]; 4] {
-    [b"End", b"of", marker_word(magic), b"data"]
+/// The parts of the end marker's name with the product `word` ([`marker_word`]).
+pub const fn end_marker_parts(word: &[u8]) -> [&[u8]; 4] {
+    [b"End", b"of", word, b"data"]
 }
 
 /// Which index space a record belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
-    /// Model entities (everything outside the history section).
+    /// Model entities (every record outside the history section).
     Entities,
-    /// Modelling-history records (between the history markers).
-    History,
+    /// `history_stream` records in the history section.
+    HistoryStreams,
+    /// `delta_state` records in the history section.
+    DeltaStates,
 }
 
 /// The type name of a record: the bytes of its sub-identifier and identifier tokens.
@@ -218,8 +228,16 @@ pub enum Item<'a> {
     Record(Record<'a>),
     /// A history section marker, with its byte offset.
     Marker(Marker, usize),
-    /// The end marker, with its byte offset. It is always the last item.
+    /// A bare name inside the history section that is neither a history record nor the
+    /// section's end marker (the end marker's or a begin marker's name, for example), with its
+    /// byte offset. The kernel reads and skips it; a name must follow it.
+    Skipped(TypeName<'a>, usize),
+    /// The end marker, with its byte offset. It is the last item, and nothing may follow it.
     End(usize),
+    /// Reading stops at this byte offset and everything from it on is ignored: the header's
+    /// record count has been reached, or a second begin-history marker follows the history
+    /// section. It is the last item.
+    Stop(usize),
 }
 
 /// The encoded form of a bare name (sub-identifiers then an identifier).
@@ -238,7 +256,7 @@ fn encoded_name<const N: usize>(parts: [&[u8]; N], out: &mut [u8]) -> usize {
     n
 }
 
-/// The encoded names of the three markers of one magic, for fast comparison.
+/// The encoded names of the three markers of one product word, for fast comparison.
 #[derive(Clone, Copy)]
 struct MarkerNames {
     buf: [u8; 96],
@@ -248,11 +266,11 @@ struct MarkerNames {
 }
 
 impl MarkerNames {
-    fn new(magic: Magic) -> Self {
+    fn new(word: &[u8]) -> Self {
         let mut buf = [0; 96];
-        let a = encoded_name(end_marker_parts(magic), &mut buf);
-        let b = a + encoded_name(Marker::BeginHistory.parts(magic), &mut buf[a..]);
-        let c = b + encoded_name(Marker::EndHistory.parts(magic), &mut buf[b..]);
+        let a = encoded_name(end_marker_parts(word), &mut buf);
+        let b = a + encoded_name(Marker::BeginHistory.parts(word), &mut buf[a..]);
+        let c = b + encoded_name(Marker::EndHistory.parts(word), &mut buf[b..]);
         Self {
             buf,
             end: (0, a),
@@ -272,33 +290,91 @@ impl fmt::Debug for MarkerNames {
     }
 }
 
+/// The encoded name of a single-part type name.
+fn single_name(name: &[u8]) -> Option<&[u8]> {
+    match name {
+        [tag::IDENT, len, rest @ ..] if usize::from(*len) == rest.len() => Some(rest),
+        _ => None,
+    }
+}
+
+/// Where the reader is in the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Entity records before the history section.
+    Before,
+    /// Inside the history section.
+    History,
+    /// Entity records after the history section.
+    After,
+}
+
+/// The largest value seen among some pointers, with its offset.
+#[derive(Debug, Clone, Copy)]
+struct MaxPointer(i64, usize);
+
+impl MaxPointer {
+    const NONE: Self = Self(-1, 0);
+
+    fn see(&mut self, p: i64, at: usize) {
+        if p > self.0 {
+            *self = Self(p, at);
+        }
+    }
+
+    /// Fails when the largest pointer is not below `bound`.
+    fn check(self, bound: usize) -> Result<()> {
+        if usize::try_from(self.0).is_ok_and(|p| p >= bound) {
+            return Err(SabError::new(ErrorKind::PointerOutOfRange(self.0), self.1));
+        }
+        Ok(())
+    }
+}
+
 /// Iterator over the [`Item`]s of a stream. Yields an error once and then ends.
+///
+/// It applies the kernel's rules while reading: entity pointers before the history section
+/// must stay below the number of records before it (checked at the begin marker), history
+/// records must follow their layouts, and reading stops at the header's record count. The
+/// checks that need the whole stream are made by [`SabFile::parse`].
 #[derive(Debug, Clone)]
 pub struct Items<'a> {
     t: Tokenizer<'a>,
     markers: MarkerNames,
-    section: Section,
+    full_version: i64,
+    /// The header's record count, or 0.
+    limit: usize,
+    phase: Phase,
     next_entity: usize,
-    next_history: usize,
-    /// The largest pointer value in an entity record so far, with its offset.
-    max_pointer: (i64, usize),
-    /// The smallest pointer value in an entity record so far, with its offset.
-    min_pointer: (i64, usize),
+    next_stream: usize,
+    next_delta: usize,
+    /// Largest pointer in the entity records before the history section.
+    before_max: MaxPointer,
+    /// Largest pointer in the entity records after it, and in bulletins.
+    after_max: MaxPointer,
+    /// The entity pointer of every `history_stream` record, with its offset.
+    stream_entities: Vec<(i64, usize)>,
+    has_history_section: bool,
     done: bool,
 }
 
 impl<'a> Items<'a> {
-    /// Items of the stream `data` (header included), starting at byte `start` (the end of the
+    /// Items of the stream `data` with `header`, starting at byte `start` (the end of the
     /// header).
-    pub fn new(data: &'a [u8], start: usize, magic: Magic, format: Format) -> Self {
+    pub fn new(data: &'a [u8], start: usize, header: &Header<'_>) -> Self {
         Self {
-            t: Tokenizer::at(data, start, format),
-            markers: MarkerNames::new(magic),
-            section: Section::Entities,
+            t: Tokenizer::at(data, start, header.format()),
+            markers: MarkerNames::new(header.marker_word()),
+            full_version: header.full_version(),
+            limit: usize::try_from(header.record_count).unwrap_or(0),
+            phase: Phase::Before,
             next_entity: 0,
-            next_history: 0,
-            max_pointer: (-1, 0),
-            min_pointer: (-1, 0),
+            next_stream: 0,
+            next_delta: 0,
+            before_max: MaxPointer::NONE,
+            after_max: MaxPointer::NONE,
+            stream_entities: Vec::new(),
+            has_history_section: false,
             done: false,
         }
     }
@@ -308,7 +384,12 @@ impl<'a> Items<'a> {
         self.t.offset()
     }
 
-    fn next_item(&mut self) -> Result<Item<'a>> {
+    fn misplaced(what: &'static str, at: usize) -> SabError {
+        SabError::new(ErrorKind::Misplaced(what), at)
+    }
+
+    /// Reads a type name; returns its bytes.
+    fn name(&mut self) -> Result<&'a [u8]> {
         let data = self.t.data();
         let start = self.t.offset();
         loop {
@@ -323,85 +404,249 @@ impl<'a> Items<'a> {
             }
             self.t.skip_token()?;
         }
-        let name = &data[start..self.t.offset()];
-        if name.first() == Some(&tag::SUB_IDENT) {
-            let in_history = self.section == Section::History;
-            let misplaced = |what| Err(SabError::new(ErrorKind::Misplaced(what), start));
-            if name == self.markers.get(self.markers.end) {
-                self.done = true;
-                if in_history {
-                    return misplaced("end marker inside the history section");
-                }
-                if !self.t.is_empty() {
-                    return Err(SabError::new(ErrorKind::TrailingData, self.t.offset()));
-                }
-                return Ok(Item::End(start));
+        Ok(&data[start..self.t.offset()])
+    }
+
+    /// The next field token of a history record, with its offset.
+    fn field(&mut self) -> Result<(Token<'a>, usize)> {
+        let at = self.t.offset();
+        match self.t.next_token()? {
+            Some(token) => Ok((token, at)),
+            None => Err(SabError::new(ErrorKind::UnexpectedEof, at)),
+        }
+    }
+
+    fn int(&mut self) -> Result<i64> {
+        match self.field()? {
+            (Token::Int(v), _) => Ok(v),
+            (_, at) => Err(Self::misplaced(
+                "history record field is not an integer",
+                at,
+            )),
+        }
+    }
+
+    fn pointer(&mut self) -> Result<(i64, usize)> {
+        match self.field()? {
+            (Token::Pointer(p), at) => Ok((p, at)),
+            (_, at) => Err(Self::misplaced("history record field is not a pointer", at)),
+        }
+    }
+
+    fn ident(&mut self, name: &[u8]) -> Result<()> {
+        match self.field()? {
+            (Token::Ident(n), _) if n == name => Ok(()),
+            (_, at) => Err(Self::misplaced("history record lacks a bulletin name", at)),
+        }
+    }
+
+    /// Whether this stream's history records use the layout from version 7.0 on.
+    const fn modern(&self) -> bool {
+        self.full_version > NAMED_BULLETINS_MAX_FULL_VERSION
+    }
+
+    /// The fields of a `history_stream` record: three integers (four from version 7.0 on),
+    /// three pointers to `delta_state` records, a pointer to a history attribute, the end.
+    fn history_stream(&mut self) -> Result<()> {
+        for _ in 0..if self.modern() { 4 } else { 3 } {
+            self.int()?;
+        }
+        for _ in 0..3 {
+            self.pointer()?;
+        }
+        let entity = self.pointer()?;
+        self.stream_entities.push(entity);
+        self.end_of_record()
+    }
+
+    /// The fields of `delta_state` record `index`: three integers, four pointers to
+    /// `delta_state` records, a pointer to a `history_stream` record, a logical with the
+    /// state's name after it when true, the bulletin boards, a counted list of pointers to
+    /// `delta_state` records, the end.
+    fn delta_state(&mut self, index: usize) -> Result<()> {
+        for _ in 0..3 {
+            self.int()?;
+        }
+        for _ in 0..5 {
+            self.pointer()?;
+        }
+        let named = match self.field()? {
+            (Token::Bool(b), _) => b,
+            (Token::Int(v), _) => v != 0,
+            (_, at) => return Err(Self::misplaced("history record field is not a logical", at)),
+        };
+        if named && !matches!(self.field()?, (Token::Str(_), _)) {
+            let at = self.t.offset();
+            return Err(Self::misplaced("delta state name is not a string", at));
+        }
+        // Bulletin boards: each opened by a non-zero integer, the list closed by 0.
+        while self.int()? != 0 {
+            if !self.modern() {
+                self.ident(b"bulletin_board")?;
             }
-            if name == self.markers.get(self.markers.begin_history) {
-                if in_history {
-                    return misplaced("history section opened inside the history section");
-                }
-                self.section = Section::History;
-                return Ok(Item::Marker(Marker::BeginHistory, start));
+            let (owner, at) = self.pointer()?;
+            if usize::try_from(owner) != Ok(index) {
+                return Err(Self::misplaced(
+                    "bulletin board belongs to another delta state",
+                    at,
+                ));
             }
-            if name == self.markers.get(self.markers.end_history) {
-                if !in_history {
-                    return misplaced("history section closed outside the history section");
+            match self.field()? {
+                (Token::Int(_) | Token::Enum(_), _) => {}
+                (_, at) => {
+                    return Err(Self::misplaced("bulletin board type is not an integer", at));
                 }
-                self.section = Section::Entities;
-                return Ok(Item::Marker(Marker::EndHistory, start));
+            }
+            while self.int()? != 0 {
+                if !self.modern() {
+                    self.ident(b"bulletin")?;
+                }
+                for _ in 0..2 {
+                    let (p, at) = self.pointer()?;
+                    self.after_max.see(p, at);
+                }
             }
         }
+        // A count then that many pointers; a negative count reads pointers until a token
+        // that is not one.
+        let mut n = self.int()?;
+        while n != 0 {
+            self.pointer()?;
+            n -= 1;
+        }
+        self.end_of_record()
+    }
+
+    fn end_of_record(&mut self) -> Result<()> {
+        match self.field()? {
+            (Token::EndRecord, _) => Ok(()),
+            (_, at) => Err(Self::misplaced("history record has extra fields", at)),
+        }
+    }
+
+    fn record(&mut self, section: Section, start: usize, name_len: usize) -> Item<'a> {
+        let counter = match section {
+            Section::Entities => &mut self.next_entity,
+            Section::HistoryStreams => &mut self.next_stream,
+            Section::DeltaStates => &mut self.next_delta,
+        };
+        let index = *counter;
+        *counter += 1;
+        Item::Record(Record {
+            section,
+            index,
+            offset: start,
+            bytes: &self.t.data()[start..self.t.offset()],
+            name_len,
+            format: self.t.format(),
+        })
+    }
+
+    fn next_item(&mut self) -> Result<Item<'a>> {
+        let start = self.t.offset();
+        if self.phase != Phase::History && self.limit > 0 && self.next_entity == self.limit {
+            self.done = true;
+            return Ok(Item::Stop(start));
+        }
+        let name = self.name()?;
         let name_len = name.len();
+        if self.phase == Phase::History {
+            if name == self.markers.get(self.markers.end_history) {
+                self.phase = Phase::After;
+                return Ok(Item::Marker(Marker::EndHistory, start));
+            }
+            let section = match single_name(name) {
+                Some(n) if n == HISTORY_STREAM.as_bytes() => Section::HistoryStreams,
+                Some(n) if n == DELTA_STATE.as_bytes() => Section::DeltaStates,
+                _ => {
+                    // Any other name is skipped, and a name must follow it.
+                    return match self.t.peek_tag() {
+                        Some(tag::SUB_IDENT | tag::IDENT) => {
+                            Ok(Item::Skipped(TypeName { bytes: name }, start))
+                        }
+                        None => Err(SabError::new(ErrorKind::UnexpectedEof, self.t.offset())),
+                        Some(_) => Err(Self::misplaced(
+                            "unknown record in the history section",
+                            self.t.offset(),
+                        )),
+                    };
+                }
+            };
+            match section {
+                Section::HistoryStreams => self.history_stream()?,
+                _ => self.delta_state(self.next_delta)?,
+            }
+            return Ok(self.record(section, start, name_len));
+        }
+        if name == self.markers.get(self.markers.end) {
+            if self.limit > 0 {
+                return Err(Self::misplaced(
+                    "end marker in a stream with a record count",
+                    start,
+                ));
+            }
+            self.done = true;
+            if !self.t.is_empty() {
+                return Err(SabError::new(ErrorKind::TrailingData, self.t.offset()));
+            }
+            return Ok(Item::End(start));
+        }
+        if name == self.markers.get(self.markers.begin_history) {
+            if self.phase == Phase::After {
+                // A second section is never read: reading stops at its marker.
+                self.done = true;
+                return Ok(Item::Stop(start));
+            }
+            // The records before the section are resolved here.
+            self.before_max.check(self.next_entity)?;
+            self.phase = Phase::History;
+            self.has_history_section = true;
+            return Ok(Item::Marker(Marker::BeginHistory, start));
+        }
+        if name == self.markers.get(self.markers.end_history) {
+            return Err(Self::misplaced(
+                "history section closed outside the history section",
+                start,
+            ));
+        }
+        if single_name(name)
+            .is_some_and(|n| n == HISTORY_STREAM.as_bytes() || n == DELTA_STATE.as_bytes())
+        {
+            return Err(Self::misplaced(
+                "history record outside the history section",
+                start,
+            ));
+        }
         // Subtype blocks nest inside one record; entity pointers are checked against the
-        // final record count once the whole stream has been read.
-        let entities = self.section == Section::Entities;
+        // record count once the stream has been read.
+        let data = self.t.data();
         let mut depth = 0u32;
         loop {
             let at = self.t.offset();
             match self.t.skip_token()? {
                 Some(tag::END_RECORD) if depth == 0 => break,
                 Some(tag::END_RECORD) => {
-                    return Err(SabError::new(
-                        ErrorKind::Misplaced("record ends inside a subtype block"),
-                        at,
-                    ));
+                    return Err(Self::misplaced("record ends inside a subtype block", at));
                 }
                 Some(tag::SUBTYPE_OPEN) => depth += 1,
                 Some(tag::SUBTYPE_CLOSE) => {
-                    depth = depth.checked_sub(1).ok_or(SabError::new(
-                        ErrorKind::Misplaced("subtype block closed but not open"),
-                        at,
-                    ))?;
+                    depth = depth
+                        .checked_sub(1)
+                        .ok_or(Self::misplaced("subtype block closed but not open", at))?;
                 }
-                Some(tag::POINTER) if entities => {
+                Some(tag::POINTER) => {
                     let p = int_value(&data[at + 1..self.t.offset()], self.t.format());
-                    if p > self.max_pointer.0 {
-                        self.max_pointer = (p, at);
-                    }
-                    if p < self.min_pointer.0 {
-                        self.min_pointer = (p, at);
+                    if self.phase == Phase::Before {
+                        self.before_max.see(p, at);
+                    } else {
+                        self.after_max.see(p, at);
                     }
                 }
                 Some(_) => {}
                 None => return Err(SabError::new(ErrorKind::UnexpectedEof, self.t.offset())),
             }
         }
-        let counter = if self.section == Section::History && HISTORY_HAS_OWN_INDEX_SPACE {
-            &mut self.next_history
-        } else {
-            &mut self.next_entity
-        };
-        let index = *counter;
-        *counter += 1;
-        Ok(Item::Record(Record {
-            section: self.section,
-            index,
-            offset: start,
-            bytes: &data[start..self.t.offset()],
-            name_len,
-            format: self.t.format(),
-        }))
+        Ok(self.record(Section::Entities, start, name_len))
     }
 }
 
@@ -422,60 +667,107 @@ impl<'a> Iterator for Items<'a> {
 
 impl std::iter::FusedIterator for Items<'_> {}
 
-/// A whole stream, checked against the grammar: header, items, end marker, nothing after it.
+/// The size of the kernel's entity array once `entities` records are read: the header's
+/// record count when it has one, otherwise the smallest [`INITIAL_ENTITY_CAPACITY`] × 2^k
+/// above `entities`.
+fn entity_capacity(record_count: usize, entities: usize) -> usize {
+    if record_count > 0 {
+        return record_count;
+    }
+    let mut capacity = INITIAL_ENTITY_CAPACITY;
+    while capacity <= entities {
+        capacity = capacity.saturating_mul(2);
+    }
+    capacity
+}
+
+/// How the items of a stream end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamEnd {
+    /// The end marker, at this byte offset.
+    Marker(usize),
+    /// Reading stopped at this byte offset ([`Item::Stop`]); the bytes from it on are ignored.
+    Stop(usize),
+}
+
+/// A whole stream, checked as the kernel reads it: header, items, and the end marker with
+/// nothing after it (or the stop at the header's record count).
 ///
-/// Parsing walks every token once (without allocating) and records the counts; the items and
-/// tokens can then be iterated again without errors from the stream structure.
+/// Parsing walks every token once and records the counts; the items and tokens can then be
+/// iterated again without errors from the stream structure.
 #[derive(Debug, Clone, Copy)]
 pub struct SabFile<'a> {
     data: &'a [u8],
     header: Header<'a>,
     body_start: usize,
-    end_offset: usize,
+    end: StreamEnd,
     entity_records: usize,
-    history_records: usize,
+    history_streams: usize,
+    delta_states: usize,
     has_history_section: bool,
 }
 
 impl<'a> SabFile<'a> {
-    /// Parses and checks the stream in `data`: the header, then records, history markers and
-    /// the end marker, with nothing after it. Subtype blocks must open and close inside one
-    /// record, history markers must alternate (and the end marker must be outside the history
-    /// section), and every pointer in an entity record must be -1 or the index of an entity
-    /// record.
+    /// Parses and checks the stream in `data` as the kernel reads it: the header, then
+    /// records, history markers and the end marker, with nothing after it. Subtype blocks
+    /// must open and close inside one record and history records must follow their layouts.
+    /// A negative pointer is null. Pointers in entity records before the history section must
+    /// be below the number of those records; other entity pointers (in later entity records
+    /// and in bulletins) below the number of entity records. A `history_stream` record's
+    /// entity pointer must name a history attribute, or lie past the last record but inside
+    /// the kernel's entity array (it is then null).
     pub fn parse(data: &'a [u8]) -> Result<Self> {
         let (header, body_start) = Header::parse(data)?;
-        let format = header.format();
-        let mut items = Items::new(data, body_start, header.magic, format);
-        let mut has_history_section = false;
-        let mut end_offset = None;
+        let mut items = Items::new(data, body_start, &header);
+        let mut end = None;
         for item in &mut items {
             match item? {
-                Item::Record(_) => {}
-                Item::Marker(Marker::BeginHistory, _) => has_history_section = true,
-                Item::Marker(Marker::EndHistory, _) => {}
-                Item::End(offset) => end_offset = Some(offset),
+                Item::End(offset) => end = Some(StreamEnd::Marker(offset)),
+                Item::Stop(offset) => end = Some(StreamEnd::Stop(offset)),
+                Item::Record(_) | Item::Marker(..) | Item::Skipped(..) => {}
             }
         }
-        let end_offset = end_offset.ok_or(SabError::new(ErrorKind::UnexpectedEof, data.len()))?;
-        // Pointers in entity records are -1 (null) or the index of an entity record.
-        let (max, max_at) = items.max_pointer;
-        if usize::try_from(max).is_ok_and(|max| max >= items.next_entity) {
-            return Err(SabError::new(ErrorKind::PointerOutOfRange(max), max_at));
-        }
-        let (min, min_at) = items.min_pointer;
-        if min < -1 {
-            return Err(SabError::new(ErrorKind::PointerOutOfRange(min), min_at));
-        }
-        Ok(Self {
+        let end = end.ok_or(SabError::new(ErrorKind::UnexpectedEof, data.len()))?;
+        let entities = items.next_entity;
+        items.before_max.check(entities)?;
+        items.after_max.check(entities)?;
+        let file = Self {
             data,
             header,
             body_start,
-            end_offset,
-            entity_records: items.next_entity,
-            history_records: items.next_history,
-            has_history_section,
-        })
+            end,
+            entity_records: entities,
+            history_streams: items.next_stream,
+            delta_states: items.next_delta,
+            has_history_section: items.has_history_section,
+        };
+        let capacity = entity_capacity(items.limit, entities);
+        let mut targets = Vec::new();
+        for &(p, at) in &items.stream_entities {
+            let Ok(index) = usize::try_from(p) else {
+                continue;
+            };
+            if index >= capacity {
+                return Err(SabError::new(ErrorKind::PointerOutOfRange(p), at));
+            }
+            if index < entities {
+                targets.push((index, at));
+            }
+        }
+        if !targets.is_empty() {
+            let index = file.index();
+            for (i, at) in targets {
+                if !is_history_attrib(index.entities[i].type_name()) {
+                    return Err(SabError::new(
+                        ErrorKind::Misplaced(
+                            "history stream points to a record that is not a history attribute",
+                        ),
+                        at,
+                    ));
+                }
+            }
+        }
+        Ok(file)
     }
 
     /// The whole stream.
@@ -489,7 +781,7 @@ impl<'a> SabFile<'a> {
     }
 
     /// Integer width and byte order.
-    pub fn format(&self) -> Format {
+    pub const fn format(&self) -> Format {
         self.header.format()
     }
 
@@ -498,35 +790,70 @@ impl<'a> SabFile<'a> {
         self.body_start
     }
 
-    /// Byte offset of the end marker.
-    pub const fn end_marker_offset(&self) -> usize {
-        self.end_offset
+    /// How the items end.
+    pub const fn end(&self) -> StreamEnd {
+        self.end
     }
 
-    /// Number of records outside the history section.
+    /// Byte offset of the end marker, if the stream ends with one.
+    pub const fn end_marker_offset(&self) -> Option<usize> {
+        match self.end {
+            StreamEnd::Marker(offset) => Some(offset),
+            StreamEnd::Stop(_) => None,
+        }
+    }
+
+    /// Byte offset where the items read end: the end of the data, or the stop.
+    pub const fn body_end(&self) -> usize {
+        match self.end {
+            StreamEnd::Marker(_) => self.data.len(),
+            StreamEnd::Stop(offset) => offset,
+        }
+    }
+
+    /// The bytes the kernel ignores after a stop (empty for a stream with an end marker).
+    pub fn ignored_tail(&self) -> &'a [u8] {
+        &self.data[self.body_end()..]
+    }
+
+    /// Number of entity records (outside the history section).
     pub const fn entity_record_count(&self) -> usize {
         self.entity_records
     }
 
-    /// Number of records inside the history section.
-    pub const fn history_record_count(&self) -> usize {
-        self.history_records
+    /// Number of `history_stream` records.
+    pub const fn history_stream_count(&self) -> usize {
+        self.history_streams
     }
 
-    /// Whether the stream has a history section (normally matches
+    /// Number of `delta_state` records.
+    pub const fn delta_state_count(&self) -> usize {
+        self.delta_states
+    }
+
+    /// Number of records inside the history section.
+    pub const fn history_record_count(&self) -> usize {
+        self.history_streams + self.delta_states
+    }
+
+    /// Whether the stream has a history section that was read (normally matches
     /// [`Header::has_history`]).
     pub const fn has_history_section(&self) -> bool {
         self.has_history_section
     }
 
-    /// Every token after the header, the end marker's included.
+    /// Every token after the header up to [`SabFile::body_end`], the end marker's included.
     pub fn tokens(&self) -> Tokenizer<'a> {
-        Tokenizer::at(self.data, self.body_start, self.format())
+        Tokenizer::at(
+            &self.data[..self.body_end()],
+            self.body_start,
+            self.format(),
+        )
     }
 
     /// Every item after the header.
     pub fn items(&self) -> Items<'a> {
-        Items::new(self.data, self.body_start, self.header.magic, self.format())
+        Items::new(self.data, self.body_start, &self.header)
     }
 
     /// Every record, in stream order (markers skipped).
@@ -538,50 +865,73 @@ impl<'a> SabFile<'a> {
         })
     }
 
-    /// Byte offsets of every record, per index space, for lookup by pointer value.
+    /// Every record, per index space, for lookup by pointer value.
     pub fn index(&self) -> RecordIndex<'a> {
-        let mut entities = Vec::with_capacity(self.entity_records);
-        let mut history = Vec::with_capacity(self.history_records);
+        let mut index = RecordIndex {
+            entities: Vec::with_capacity(self.entity_records),
+            history_streams: Vec::with_capacity(self.history_streams),
+            delta_states: Vec::with_capacity(self.delta_states),
+        };
         for r in self.records() {
             match r.section {
-                Section::History if HISTORY_HAS_OWN_INDEX_SPACE => history.push(r),
-                _ => entities.push(r),
+                Section::Entities => index.entities.push(r),
+                Section::HistoryStreams => index.history_streams.push(r),
+                Section::DeltaStates => index.delta_states.push(r),
             }
         }
-        RecordIndex { entities, history }
+        index
     }
 
-    /// Re-encodes the stream token by token. For a parsed stream the result equals
-    /// [`SabFile::data`].
+    /// Re-encodes the stream token by token, then appends the ignored tail. For a parsed
+    /// stream the result equals [`SabFile::data`].
     pub fn to_vec(&self) -> Result<Vec<u8>> {
         let mut w = Writer::with_buffer(Vec::with_capacity(self.data.len()), self.format());
         w.header(&self.header)?;
         for token in self.tokens() {
             w.token(&token?)?;
         }
+        w.raw(self.ignored_tail());
         Ok(w.into_inner())
     }
+}
+
+/// Whether a record of type `name` is a history attribute: its name ends with the parts
+/// `history` and `attrib` (any further leading parts name a derived type).
+fn is_history_attrib(name: TypeName<'_>) -> bool {
+    let (derived, base) = name
+        .parts()
+        .fold((None, None), |(_, last), part| (last, Some(part)));
+    base == Some(b"attrib") && derived == Some(b"history")
 }
 
 /// Records grouped by index space, so that pointer values can be resolved.
 #[derive(Debug, Clone, Default)]
 pub struct RecordIndex<'a> {
-    /// Records outside the history section, by index.
+    /// Entity records (outside the history section), by index.
     pub entities: Vec<Record<'a>>,
-    /// Records inside the history section, by index.
-    pub history: Vec<Record<'a>>,
+    /// `history_stream` records, by index.
+    pub history_streams: Vec<Record<'a>>,
+    /// `delta_state` records, by index.
+    pub delta_states: Vec<Record<'a>>,
 }
 
 impl<'a> RecordIndex<'a> {
-    /// The entity record a pointer value refers to; `None` for -1 (null) or out of range.
+    /// The entity record a pointer value refers to; `None` for a negative (null) or out of
+    /// range value.
     pub fn entity(&self, pointer: i64) -> Option<&Record<'a>> {
         self.entities.get(usize::try_from(pointer).ok()?)
     }
 
-    /// The history record a pointer value refers to, looked up in the crate's history index;
-    /// `None` for -1 (null) or out of range.
-    pub fn history(&self, pointer: i64) -> Option<&Record<'a>> {
-        self.history.get(usize::try_from(pointer).ok()?)
+    /// The `history_stream` record a pointer value refers to; `None` for a negative (null) or
+    /// out of range value (which the kernel also reads as null).
+    pub fn history_stream(&self, pointer: i64) -> Option<&Record<'a>> {
+        self.history_streams.get(usize::try_from(pointer).ok()?)
+    }
+
+    /// The `delta_state` record a pointer value refers to; `None` for a negative (null) or
+    /// out of range value (which the kernel also reads as null).
+    pub fn delta_state(&self, pointer: i64) -> Option<&Record<'a>> {
+        self.delta_states.get(usize::try_from(pointer).ok()?)
     }
 }
 
@@ -619,14 +969,15 @@ impl Writer {
         self.token(&Token::EndRecord)
     }
 
-    /// Writes a history section marker for a stream with `magic`.
-    pub fn marker(&mut self, marker: Marker, magic: Magic) -> Result<()> {
-        self.type_name(marker.parts(magic))
+    /// Writes a history section marker with the product `word` ([`Header::marker_word`]).
+    pub fn marker(&mut self, marker: Marker, word: &[u8]) -> Result<()> {
+        self.type_name(marker.parts(word))
     }
 
-    /// Writes an item as it was read: a record's bytes are copied unchanged. The record must
+    /// Writes an item as it was read: a record's or skipped name's bytes are copied
+    /// unchanged; a stop writes nothing (the ignored tail is the caller's). The record must
     /// come from a stream of this writer's format.
-    pub fn item(&mut self, item: &Item<'_>, magic: Magic) -> Result<()> {
+    pub fn item(&mut self, item: &Item<'_>, word: &[u8]) -> Result<()> {
         match item {
             Item::Record(r) if r.format() != self.format() => Err(SabError::new(
                 ErrorKind::Misplaced("record of another integer width or byte order"),
@@ -636,8 +987,13 @@ impl Writer {
                 self.raw(r.bytes());
                 Ok(())
             }
-            Item::Marker(m, _) => self.marker(*m, magic),
-            Item::End(_) => self.end_marker(magic),
+            Item::Skipped(name, _) => {
+                self.raw(name.bytes());
+                Ok(())
+            }
+            Item::Marker(m, _) => self.marker(*m, word),
+            Item::End(_) => self.end_marker(word),
+            Item::Stop(_) => Ok(()),
         }
     }
 }

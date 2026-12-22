@@ -71,9 +71,7 @@ impl Writer {
     /// fix that one. The block of strings and doubles is written only when the header carries
     /// it ([`Header::has_block`]).
     pub fn header(&mut self, header: &Header<'_>) -> Result<()> {
-        if header.format != self.format
-            || header.magic.format().is_some_and(|f| f != self.format)
-        {
+        if header.format != self.format || header.magic.format().is_some_and(|f| f != self.format) {
             return Err(self.error(ErrorKind::BadMagic));
         }
         let start = self.out.len();

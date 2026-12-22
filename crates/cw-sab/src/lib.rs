@@ -50,6 +50,6 @@ pub use error::{ErrorKind, Result, SabError};
 pub use format::{Endian, Format, Magic};
 pub use header::{HISTORY_FLAG, Header};
 pub use read::Tokenizer;
-pub use record::{Item, Items, Marker, Record, RecordIndex, SabFile, Section, TypeName};
+pub use record::{Item, Items, Marker, Record, RecordIndex, SabFile, Section, StreamEnd, TypeName};
 pub use token::{Str, StrForm, Token};
 pub use write::{Writer, encode_token};

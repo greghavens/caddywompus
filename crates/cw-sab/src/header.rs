@@ -246,7 +246,12 @@ pub const fn full_version(version: i64, flags: i64) -> i64 {
 }
 
 /// The kernel's check of the four header integers.
-fn check_header_ints(version: i64, records: i64, entities: i64, flags: i64) -> Result<(), &'static str> {
+fn check_header_ints(
+    version: i64,
+    records: i64,
+    entities: i64,
+    flags: i64,
+) -> Result<(), &'static str> {
     if !(1..=MAX_HEADER_VERSION).contains(&version) {
         return Err("version out of range");
     }
@@ -336,14 +341,16 @@ fn detect(data: &[u8]) -> Result<HeaderInts> {
             if hi == 0 { i64::from(lo) } else { -1 }
         });
         let format = Format::new(8, if big { Endian::Big } else { Endian::Little });
-        Ok(check_header_ints(v[0], v[1], v[2], v[3]).is_ok().then(|| HeaderInts {
-            format: format.unwrap_or(Format::LE8),
-            version: v[0],
-            records: v[1],
-            entities: v[2],
-            flags: v[3],
-            end: at + 32,
-        }))
+        Ok(check_header_ints(v[0], v[1], v[2], v[3])
+            .is_ok()
+            .then(|| HeaderInts {
+                format: format.unwrap_or(Format::LE8),
+                version: v[0],
+                records: v[1],
+                entities: v[2],
+                flags: v[3],
+                end: at + 32,
+            }))
     };
     let mut p8le = p8le;
     if p8le && p4le {
