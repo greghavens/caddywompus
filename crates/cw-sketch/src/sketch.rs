@@ -1274,7 +1274,8 @@ impl Sketch {
     /// A transform that only translates drags the selection: the entities tied to it by
     /// coincident, midpoint and concentric constraints follow, and geometry held by a fixed
     /// point or curve moves only as far as that allows (a dragged line with a held end
-    /// stretches from it; another curve with a held point stays). Any other transform first
+    /// stretches from it; another curve with a held point stays), and an unselected line or
+    /// arc sharing a moved end point follows it (`edit_plan` rules). Any other transform first
     /// removes the horizontal and vertical constraints and the horizontal and vertical linear
     /// dimensions on the moved geometry, then transforms it.
     ///
@@ -5995,7 +5996,9 @@ mod tests {
             .expect("blocked drag");
         assert_eq!(curve_line(&s, line).start(), Point3::ORIGIN);
         assert_eq!(curve_line(&s, line).end(), Point3::new(2.0, 0.0, 0.0));
-        // An unselected arc on the dragged line's end cannot follow it: nothing moves.
+        // An unselected arc on the dragged line's end follows it: the line moves, the arc
+        // keeps its centre, takes the moved end's distance as its radius and moves its other
+        // end out along its own radius line.
         let mut t = sketch();
         let ab = t
             .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
@@ -6009,11 +6012,24 @@ mod tests {
                 std::f64::consts::FRAC_PI_2,
             )
             .expect("arc");
+        let arc_end = point_refs_of(&t, arc)[2];
         t.move_entities(&[SketchEntityArg::Entity(ab)], &translation_by(0.0, 1.0))
-            .expect("blocked drag");
-        assert_eq!(curve_line(&t, ab).end(), Point3::new(2.0, 0.0, 0.0));
-        assert_eq!(point_at(&t, b), Point3::new(2.0, 0.0, 0.0));
+            .expect("drag");
+        assert_eq!(curve_line(&t, ab).start(), Point3::new(0.0, 1.0, 0.0));
+        assert_eq!(curve_line(&t, ab).end(), Point3::new(2.0, 1.0, 0.0));
+        assert_eq!(point_at(&t, b), Point3::new(2.0, 1.0, 0.0));
         assert!(point_refs_of(&t, arc).contains(&b));
+        match curve_geometry(&t, arc) {
+            CurveGeometry::Arc(a) => {
+                assert!(a.center().distance_to(Point3::new(3.0, 0.0, 0.0)) <= 1e-12);
+                assert!((a.radius() - std::f64::consts::SQRT_2).abs() <= 1e-12);
+                assert!(a.start_point().distance_to(Point3::new(2.0, 1.0, 0.0)) <= 1e-12);
+                let far = Point3::new(3.0, -std::f64::consts::SQRT_2, 0.0);
+                assert!(a.end_point().distance_to(far) <= 1e-12);
+                assert!(point_at(&t, arc_end).distance_to(far) <= 1e-12);
+            }
+            other => panic!("not an arc: {other:?}"),
+        }
         // Along the line it can stretch.
         s.move_entities(&[SketchEntityArg::Entity(line)], &translation_by(1.0, 0.0))
             .expect("drag");
