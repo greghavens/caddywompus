@@ -817,13 +817,12 @@ impl Feature {
     }
 }
 
-/// The unique-name helper the rename path reaches (§3.1, U-NM2): try the
-/// name followed by a space and a parenthesised counter starting at 1, for counters 1 to
-/// 8,192; a name of 1,020 UTF-16 code units or more only raises an internal bug alert and
-/// is not rejected; when formatting fails or all 8,192 counters are taken it falls back to
-/// a name built from a random UUID. The counter path is what the wine fixture confirmed
-/// (the first duplicate gets the suffix ` (1)`); the UUID fallback is modelled with an
-/// opaque suffix (capture item, `UNCERTAIN.md`).
+/// The unique-name helper the rename path reaches (§3.1): a free name is returned
+/// unchanged; otherwise the name followed by a space and a parenthesised counter, for
+/// counters 1 to 8,192, and the first free one wins (the first duplicate gets ` (1)`).
+/// When every counter is taken, or a candidate would not fit the 1,023-unit name buffer,
+/// the name is followed by a space and a parenthesised random version-4 UUID (36
+/// lowercase hex characters, hyphenated 8-4-4-4-12).
 #[must_use]
 pub fn unique_name(base: &str, taken: &std::collections::HashSet<String>) -> String {
     if !taken.contains(base) {
@@ -831,23 +830,54 @@ pub fn unique_name(base: &str, taken: &std::collections::HashSet<String>) -> Str
     }
     for counter in 1..=8_192u32 {
         let candidate = format!("{base} ({counter})");
+        if candidate.encode_utf16().count() > NAME_BUFFER_UNITS {
+            break;
+        }
         if !taken.contains(&candidate) {
             return candidate;
         }
     }
-    // The 8,192-counter fallback: the original builds a name from a random UUID (the
-    // shape stays in CF-11). The candidate is checked against `taken` (finding 15):
-    // if it is already occupied, the number advances and the candidate regenerates —
-    // the fallback can never return an occupied name. Terminates because `taken` is
-    // finite: every occupied candidate carries a distinct number.
-    let mut number = taken.len();
+    // A fresh UUID collides with a taken name only by chance; drawing again keeps the
+    // result free.
     loop {
-        let candidate = format!("{base} ({number}uuid)");
+        let candidate = format!("{base} ({})", random_uuid_v4());
         if !taken.contains(&candidate) {
             return candidate;
         }
-        number += 1;
     }
+}
+
+/// The name buffer size the counter candidates must fit, in UTF-16 units.
+const NAME_BUFFER_UNITS: usize = 1_023;
+
+/// A random version-4 UUID in its lowercase hyphenated text form.
+fn random_uuid_v4() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    // Each `RandomState` is seeded from the system's random source; two draws give the
+    // 128 bits.
+    let draw = || {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        hasher.finish()
+    };
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&draw().to_le_bytes());
+    bytes[8..].copy_from_slice(&draw().to_le_bytes());
+    bytes[6] = (bytes[6] & 0x0f) | 0x40; // version 4
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 4122 variant
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 #[cfg(test)]
@@ -1006,26 +1036,21 @@ mod tests {
     }
 
     #[test]
-    fn the_exhausted_name_fallback_never_returns_an_occupied_name() {
-        // Finding 15: base + all 8,192 numbered candidates, plus the fallback-shaped
-        // string "{base} (8194uuid)" as the 8,194th entry — the fallback candidate
-        // computed from taken.len() is exactly that occupied string. The fallback must
-        // advance past it instead of returning it.
+    fn the_exhausted_name_fallback_is_a_fresh_uuid() {
         let mut taken = HashSet::new();
         taken.insert("Extrude1".to_owned());
         for i in 1..=8_192u32 {
             taken.insert(format!("Extrude1 ({i})"));
         }
-        taken.insert("Extrude1 (8194uuid)".to_owned());
-        assert_eq!(taken.len(), 8_194);
         let name = unique_name("Extrude1", &taken);
-        assert!(
-            !taken.contains(&name),
-            "the fallback returned an occupied name"
-        );
-        // The format stays in CF-11; uniqueness is asserted independently here.
-        assert!(name.starts_with("Extrude1 ("));
-        assert!(name.ends_with("uuid)"));
+        assert!(!taken.contains(&name));
+        assert!(name.starts_with("Extrude1 (") && name.ends_with(')'));
+        // A counter candidate that would overflow the name buffer falls back too.
+        let long = "x".repeat(1_020);
+        let mut long_taken = HashSet::new();
+        long_taken.insert(long.clone());
+        let fallback = unique_name(&long, &long_taken);
+        assert_eq!(fallback.len(), long.len() + 39);
     }
 
     #[test]
