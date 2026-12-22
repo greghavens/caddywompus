@@ -3547,14 +3547,14 @@ fn finish(topo: Topology) -> BRepBody {
 // silhouette curves (§8 createSilhouetteCurves) and the projected body outline
 // (§8 createProjectedBodyOutline)
 
-/// The kernel silhouette tolerance `resabs`: `smi_silhouette_curves` returns outcome
+/// The kernel silhouette tolerance `resabs`: the kernel silhouette routine returns outcome
 /// 58000 when the two positions are within it of each other (the squared separation
 /// against resabs², inclusive). A view direction of length L with
 /// `1e-12 < L ≤ resabs` passes the API check and fails here (§8, §17 #30).
 const SILHOUETTE_KERNEL_MIN_LENGTH: f64 = 1e-6;
 
-/// `smi_silhouette_curves(face, transf, position, position, false, returnCoincident,
-/// curves)`: the parallel-view silhouette of one face, as untrimmed curves. The
+/// The kernel silhouette routine (face, transform, view position, returnCoincident):
+/// the parallel-view silhouette of one face, as untrimmed curves. The
 /// checks run in the recorded order — the face first (a face without a kernel face
 /// has no representation at this layer: every face carries its surface), then the
 /// kernel resabs stage (the API's gTol stage is the manager's). The sign of the
@@ -3584,8 +3584,8 @@ pub fn silhouette_curves(
 
 /// The silhouette computation on a unit view direction, without the kernel checks:
 /// the outline path calls it directly (the kernel's resabs stage belongs to
-/// `smi_silhouette_curves`, which the outline's `getBodyApproximateOutline` does not
-/// go through).
+/// the kernel silhouette routine; the outline's retrieval operation does not go
+/// through it).
 fn silhouette_curves_inner(
     body: &BRepBody,
     face_id: FaceId,
