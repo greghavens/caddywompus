@@ -1460,18 +1460,29 @@ mod tests {
             input
                 .bend_radius_override_mut()
                 .set_override(Some(real(0.4)))
+                .unwrap()
         );
-        assert!(input.bend_relief_override_mut().set_override(
-            BendReliefShapes::Straight,
-            Some(real(0.2)),
-            Some(real(0.1)),
-            Some(real(0.05))
-        ));
-        assert!(input.two_bend_corner_override_mut().set_override(
-            TwoBendReliefShapes::Square,
-            Some(real(0.7)),
-            crate::enums::TwoBendCornerOverridePlacements::Intersection
-        ));
+        assert!(
+            input
+                .bend_relief_override_mut()
+                .set_override(
+                    BendReliefShapes::Straight,
+                    Some(real(0.2)),
+                    Some(real(0.1)),
+                    Some(real(0.05))
+                )
+                .unwrap()
+        );
+        assert!(
+            input
+                .two_bend_corner_override_mut()
+                .set_override(
+                    TwoBendReliefShapes::Square,
+                    Some(real(0.7)),
+                    crate::enums::TwoBendCornerOverridePlacements::Intersection
+                )
+                .unwrap()
+        );
         input.set_is_use_corner_relief(false);
         let feature = features.add(input).unwrap();
         assert_eq!(feature.name(), "Fold1");
@@ -1483,7 +1494,7 @@ mod tests {
         assert!(feature.bend_radius_override().is_overridden());
         assert_eq!(
             feature.bend_radius_override().bend_radius(),
-            Some(&real(0.4))
+            Some(real(0.4))
         );
         assert!(feature.bend_relief_override().is_overridden());
         assert_eq!(
@@ -1820,7 +1831,8 @@ mod tests {
         let mut input = one_line_input(&features);
         input
             .bend_radius_override_mut()
-            .set_override(Some(real(0.0005)));
+            .set_override(Some(real(0.0005)))
+            .unwrap();
         assert_eq!(
             features.add(input).unwrap_err().message(),
             failure::FOLD_RADIUS_TOO_SMALL
