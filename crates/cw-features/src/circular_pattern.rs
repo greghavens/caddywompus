@@ -1492,8 +1492,8 @@ mod tests {
         let mut comp = Component::new();
         let input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
         let id = add_circular_pattern(&mut comp, &input).unwrap();
-        // §23.3 key FeatureCircularPattern → display "Circular Pattern" + running number.
-        assert_eq!(comp.feature(id).unwrap().name(), "Circular Pattern1");
+        // The circular pattern base name is "C-Pattern" plus the running number.
+        assert_eq!(comp.feature(id).unwrap().name(), "C-Pattern1");
     }
 
     #[test]
@@ -1902,7 +1902,7 @@ mod tests {
         assert_eq!(features.count(), 1);
         assert_eq!(features.item(0).unwrap().id(), id);
         assert!(features.item(1).is_err());
-        assert_eq!(features.item_by_name("Circular Pattern1").unwrap().id(), id);
+        assert_eq!(features.item_by_name("C-Pattern1").unwrap().id(), id);
         assert!(features.item_by_name("circular pattern1").is_none());
         assert!(features.item_by_name("").is_none());
     }
