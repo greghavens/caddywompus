@@ -1,0 +1,410 @@
+//! A design package opened from an archive, as Fusion's package layer rebuilds it: a folder
+//! tree holding every file's data, which it saves again breadth first.
+//!
+//! Opening reads every entry in index order (local header order):
+//!
+//! * An entry is a folder when its attributes say so — hosts 0, 6, 11 and 15 by the DOS
+//!   directory bit, host 3 by the Unix mode bit `0x4000` alone, hosts 7 and 20 by the DOS bit
+//!   too — or when its decoded name ends in `/` or `\` and either its compressed size or its
+//!   whole external attribute field is 0. Other hosts go by the name alone.
+//! * Names are decoded ([`crate::names`]), `/` becomes `\`, and the name stops at its first
+//!   NUL (after the folder test, which sees the whole name).
+//! * Every file is read and checked; one bad file fails the whole open. A file whose method is
+//!   not read keeps its declared size, as zeros. Folder entries are never read.
+//!
+//! The tree is then built from two lists in index order, folders and files:
+//!
+//! 1. The folders, by full name, are sorted once with `std::sort` as the Microsoft C++ library
+//!    implements it, comparing names case-insensitively ([`CaseFolding`]).
+//! 2. Each file joins the first folder whose name does not sort below its folder part (the name
+//!    up to and including its last `\`), equal or not; when every folder sorts below it, a new
+//!    folder with that name is added and the folders are sorted again. A file without `\` joins
+//!    the root. Inside a folder a file is known by the rest of its name; a later file whose name
+//!    matches an earlier one's case-insensitively is dropped.
+//! 3. The folders, from the last in sorted order to the first, join their parents: a folder
+//!    with no `\` before its last character joins the root, the others the first folder among
+//!    the ones sorted before them whose name does not sort below their parent part. A folder's
+//!    name loses its last character (taken to be the trailing slash). When no earlier folder
+//!    qualifies, the folder is lost with everything in it. A folder whose name matches a
+//!    sibling's case-insensitively is lost with everything in it too.
+//!
+//! Sibling folders therefore come out in descending order of their full names, and files in
+//! archive order. A folder part of 260 or more UTF-16 units, and a folder name of fewer than
+//! two, make Fusion stop the process; [`Package::open`] refuses such archives.
+
+use std::borrow::Cow;
+use std::collections::{HashSet, VecDeque};
+
+use crate::codepages::CodePages;
+use crate::error::{Result, ZipError};
+use crate::msvc_sort;
+use crate::read::{Entry, ZipArchive};
+
+/// Folder parts (up to and including the last `\`) of this many UTF-16 units or more stop the
+/// process.
+pub const MAX_FOLDER_PART: usize = 260;
+
+const BACKSLASH: u16 = b'\\' as u16;
+const SLASH: u16 = b'/' as u16;
+const DOS_DIRECTORY: u32 = 0x10;
+const UNIX_DIRECTORY_BIT: u32 = 0x4000;
+
+/// How names are compared without regard to case.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CaseFolding {
+    /// The C runtime's default ("C") locale: only `A`–`Z` fold, to lower case.
+    #[default]
+    Ascii,
+}
+
+impl CaseFolding {
+    /// One UTF-16 unit as the wide case-insensitive comparison folds it.
+    fn wide(self, unit: u16) -> u16 {
+        match self {
+            Self::Ascii => ascii_lower(unit),
+        }
+    }
+
+    /// One UTF-16 unit as the narrow `tolower` folds it for a folder's file lookup.
+    fn narrow(self, unit: u16) -> u16 {
+        match self {
+            Self::Ascii => ascii_lower(unit),
+        }
+    }
+
+    /// True when `a` sorts before `b`.
+    fn less(self, a: &[u16], b: &[u16]) -> bool {
+        a.iter()
+            .map(|&u| self.wide(u))
+            .lt(b.iter().map(|&u| self.wide(u)))
+    }
+
+    fn equal(self, a: &[u16], b: &[u16]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| self.wide(x) == self.wide(y))
+    }
+}
+
+const fn ascii_lower(unit: u16) -> u16 {
+    if unit >= b'A' as u16 && unit <= b'Z' as u16 {
+        unit + 32
+    } else {
+        unit
+    }
+}
+
+/// Settings of the system a package is opened on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpenOptions {
+    /// The system ANSI and OEM code pages names are decoded with.
+    pub pages: CodePages,
+    /// How names are compared without regard to case.
+    pub case: CaseFolding,
+}
+
+/// A file's contents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileData<'a> {
+    /// The member's checked data.
+    Bytes(Cow<'a, [u8]>),
+    /// A member whose method is not read: its declared size, as zeros.
+    Zeros(u64),
+}
+
+impl FileData<'_> {
+    /// Length in bytes.
+    #[must_use]
+    pub fn len(&self) -> u64 {
+        match self {
+            Self::Bytes(b) => b.len() as u64,
+            Self::Zeros(n) => *n,
+        }
+    }
+
+    /// True when the data is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// A folder of a package.
+#[derive(Clone, Debug)]
+pub struct Folder {
+    /// Full name while the tree is built; its own name afterwards.
+    name: Vec<u16>,
+    folders: Vec<usize>,
+    files: Vec<usize>,
+    keys: HashSet<Vec<u16>>,
+}
+
+impl Folder {
+    fn new(name: Vec<u16>) -> Self {
+        Self {
+            name,
+            folders: Vec::new(),
+            files: Vec::new(),
+            keys: HashSet::new(),
+        }
+    }
+
+    /// The folder's name (empty for the root).
+    #[must_use]
+    pub fn name(&self) -> String {
+        String::from_utf16_lossy(&self.name)
+    }
+
+    /// The folder's own name as UTF-16 units.
+    #[must_use]
+    pub fn name_units(&self) -> &[u16] {
+        &self.name
+    }
+
+    /// Child folders, as indices for [`Package::folder`], in order.
+    #[must_use]
+    pub fn folders(&self) -> &[usize] {
+        &self.folders
+    }
+
+    /// Files, as indices for [`Package::file`], in order.
+    #[must_use]
+    pub fn files(&self) -> &[usize] {
+        &self.files
+    }
+}
+
+/// A file of a package.
+#[derive(Clone, Debug)]
+pub struct PackageFile<'a> {
+    name: Vec<u16>,
+    data: FileData<'a>,
+}
+
+impl<'a> PackageFile<'a> {
+    /// The file's name inside its folder.
+    #[must_use]
+    pub fn name(&self) -> String {
+        String::from_utf16_lossy(&self.name)
+    }
+
+    /// The file's name as UTF-16 units.
+    #[must_use]
+    pub fn name_units(&self) -> &[u16] {
+        &self.name
+    }
+
+    /// The file's contents.
+    #[must_use]
+    pub const fn data(&self) -> &FileData<'a> {
+        &self.data
+    }
+}
+
+/// One member of a package in save order.
+#[derive(Clone, Debug)]
+pub struct PackageMember<'p, 'a> {
+    /// Path from the root as UTF-16 units, folders joined with `\`; a folder's path ends
+    /// with `\`.
+    pub path: Vec<u16>,
+    /// The file, or `None` for a folder.
+    pub file: Option<&'p PackageFile<'a>>,
+}
+
+/// A package opened from an archive (see the module docs).
+#[derive(Clone, Debug)]
+pub struct Package<'a> {
+    folders: Vec<Folder>,
+    files: Vec<PackageFile<'a>>,
+}
+
+impl<'a> Package<'a> {
+    /// Index of the root folder.
+    pub const ROOT: usize = 0;
+
+    /// Open the package in `archive` on an English-language system.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open_with`].
+    pub fn open(archive: &ZipArchive<'a>) -> Result<Self> {
+        Self::open_with(archive, OpenOptions::default())
+    }
+
+    /// Open the package in `archive` on a system with `options`.
+    ///
+    /// # Errors
+    ///
+    /// Any error reading a file other than [`ZipError::UnsupportedMethod`], and
+    /// [`ZipError::PackageRefused`] for the names Fusion stops on.
+    pub fn open_with(archive: &ZipArchive<'a>, options: OpenOptions) -> Result<Self> {
+        let case = options.case;
+        let mut package = Self {
+            folders: vec![Folder::new(Vec::new())],
+            files: Vec::new(),
+        };
+        let mut sorted = Vec::new();
+        let mut files = Vec::new();
+        for entry in archive.entries() {
+            let mut name: Vec<u16> = entry
+                .decoded_name_with(options.pages)
+                .encode_utf16()
+                .map(|u| if u == SLASH { BACKSLASH } else { u })
+                .collect();
+            let folder = is_folder(entry, &name);
+            if let Some(nul) = name.iter().position(|&u| u == 0) {
+                name.truncate(nul);
+            }
+            if folder {
+                sorted.push(package.folders.len());
+                package.folders.push(Folder::new(name));
+            } else {
+                files.push((name, read(archive, entry)?));
+            }
+        }
+        let mut less =
+            |a: &usize, b: &usize| case.less(&package.folders[*a].name, &package.folders[*b].name);
+        msvc_sort::sort(&mut sorted, &mut less);
+
+        for (name, data) in files {
+            let Some(k) = name.iter().rposition(|&u| u == BACKSLASH) else {
+                package.add_file(Self::ROOT, name, data, case);
+                continue;
+            };
+            check_folder_part(k)?;
+            let key = &name[..=k];
+            let at = sorted.partition_point(|&f| case.less(&package.folders[f].name, key));
+            let folder = if at == sorted.len() {
+                let id = package.folders.len();
+                package.folders.push(Folder::new(key.to_vec()));
+                sorted.push(id);
+                let mut less = |a: &usize, b: &usize| {
+                    case.less(&package.folders[*a].name, &package.folders[*b].name)
+                };
+                msvc_sort::sort(&mut sorted, &mut less);
+                id
+            } else {
+                sorted[at]
+            };
+            package.add_file(folder, name[k + 1..].to_vec(), data, case);
+        }
+
+        for i in (0..sorted.len()).rev() {
+            let id = sorted[i];
+            let full = &package.folders[id].name;
+            let len = full.len();
+            if len < 2 {
+                return Err(ZipError::PackageRefused(
+                    "folder name shorter than two characters",
+                ));
+            }
+            let parent = match full[..len - 1].iter().rposition(|&u| u == BACKSLASH) {
+                None => Some((Self::ROOT, 0)),
+                Some(k) => {
+                    check_folder_part(k)?;
+                    let key = &full[..=k];
+                    let at =
+                        sorted[..i].partition_point(|&f| case.less(&package.folders[f].name, key));
+                    // A parent created here is never attached: the folder is lost.
+                    (at < i).then(|| (sorted[at], k + 1))
+                }
+            };
+            let Some((parent, start)) = parent else {
+                continue;
+            };
+            let leaf = full[start..len - 1].to_vec();
+            let taken = package.folders[parent]
+                .folders
+                .iter()
+                .any(|&c| case.equal(&package.folders[c].name, &leaf));
+            if !taken {
+                package.folders[id].name = leaf;
+                package.folders[parent].folders.push(id);
+            }
+        }
+        Ok(package)
+    }
+
+    fn add_file(&mut self, folder: usize, name: Vec<u16>, data: FileData<'a>, case: CaseFolding) {
+        let key: Vec<u16> = name.iter().map(|&u| case.narrow(u)).collect();
+        if self.folders[folder].keys.insert(key) {
+            self.folders[folder].files.push(self.files.len());
+            self.files.push(PackageFile { name, data });
+        }
+    }
+
+    /// The folder at `index` ([`Self::ROOT`] for the root).
+    #[must_use]
+    pub fn folder(&self, index: usize) -> &Folder {
+        &self.folders[index]
+    }
+
+    /// The file at `index`.
+    #[must_use]
+    pub fn file(&self, index: usize) -> &PackageFile<'a> {
+        &self.files[index]
+    }
+
+    /// Every folder (the root excluded) and file reachable from the root, in the order a save
+    /// writes them: the folders breadth first, then the files of each folder in the same order.
+    #[must_use]
+    pub fn members(&self) -> Vec<PackageMember<'_, 'a>> {
+        let mut levels = vec![(Self::ROOT, Vec::new())];
+        let mut queue = VecDeque::from([(Self::ROOT, Vec::<u16>::new())]);
+        let mut out = Vec::new();
+        while let Some((id, path)) = queue.pop_front() {
+            for &child in &self.folders[id].folders {
+                let mut p = path.clone();
+                p.extend_from_slice(&self.folders[child].name);
+                p.push(BACKSLASH);
+                out.push(PackageMember {
+                    path: p.clone(),
+                    file: None,
+                });
+                levels.push((child, p.clone()));
+                queue.push_back((child, p));
+            }
+        }
+        for (id, path) in levels {
+            for &f in &self.folders[id].files {
+                let file = &self.files[f];
+                let mut p = path.clone();
+                p.extend_from_slice(&file.name);
+                out.push(PackageMember {
+                    path: p,
+                    file: Some(file),
+                });
+            }
+        }
+        out
+    }
+}
+
+fn check_folder_part(separator: usize) -> Result<()> {
+    if separator + 1 >= MAX_FOLDER_PART {
+        Err(ZipError::PackageRefused(
+            "folder part of 260 or more characters",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// True when the reader takes `entry`, whose decoded name is `name`, for a folder.
+fn is_folder(entry: &Entry<'_>, name: &[u16]) -> bool {
+    let attributes = entry.external_attributes();
+    let by_name = matches!(name.last(), Some(&(SLASH | BACKSLASH)));
+    let by_attributes = match entry.host_system() {
+        0 | 6 | 7 | 11 | 15 | 20 => attributes & DOS_DIRECTORY != 0,
+        3 => (attributes >> 16) & UNIX_DIRECTORY_BIT != 0,
+        _ => return by_name,
+    };
+    by_attributes || (by_name && (entry.compressed_size() == 0 || attributes == 0))
+}
+
+fn read<'a>(archive: &ZipArchive<'a>, entry: &Entry<'_>) -> Result<FileData<'a>> {
+    match archive.read(entry) {
+        Ok(data) => Ok(FileData::Bytes(data)),
+        Err(ZipError::UnsupportedMethod(_)) => Ok(FileData::Zeros(entry.size())),
+        Err(e) => Err(e),
+    }
+}
