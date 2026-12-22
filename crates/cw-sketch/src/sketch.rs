@@ -2287,11 +2287,17 @@ fn transform_entity(e: &SketchEntity, m: &Matrix4) -> Result<SketchEntity, Sketc
         SketchEntity::Point(p) => {
             let mut q = p.clone();
             q.point = m.transform_point(p.point);
+            if !all_finite(q.point) {
+                return Err(SketchError::EditInput("degenerate_transform"));
+            }
             Ok(SketchEntity::Point(q))
         }
         SketchEntity::Curve(c) => {
             let mut c2 = c.clone();
             c2.curve = transform_curve(&c2.curve, m)?;
+            if !geometry_is_finite(&c2.curve) {
+                return Err(SketchError::EditInput("degenerate_transform"));
+            }
             Ok(SketchEntity::Curve(c2))
         }
         SketchEntity::Text(t) => {
@@ -2315,7 +2321,7 @@ fn transform_entity(e: &SketchEntity, m: &Matrix4) -> Result<SketchEntity, Sketc
 /// The curve geometry transform of [`transform_entity`]. `transform_by` fails only on a
 /// degenerate result (overflow or a non-finite/invalid radius); the failure fails the whole
 /// §6.5 call atomically (`degenerate_transform`).
-fn transform_curve(g: &CurveGeometry, m: &Matrix4) -> Result<CurveGeometry, SketchError> {
+pub(crate) fn transform_curve(g: &CurveGeometry, m: &Matrix4) -> Result<CurveGeometry, SketchError> {
     match g {
         CurveGeometry::Line(l) => {
             // Sketch lines have no transform_by; rebuild from the transformed endpoints.
