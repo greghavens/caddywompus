@@ -11,6 +11,7 @@
 //! - [`selection`]: curve selections, machine/avoid groups, arrange and scratch selections.
 //! - [`params`]: CAM parameters and their typed values in internal units.
 //! - [`strategy`]: the strategy catalogue and its classification.
+//! - [`tool`]: tools, presets and JSON tool libraries.
 //! - [`enums`]: the public CAM enumerations with their integer values.
 //!
 //! Units follow the CAM conventions: lengths in centimetres, angles in radians, except where a
@@ -24,5 +25,6 @@ pub mod model;
 pub mod params;
 pub mod selection;
 pub mod strategy;
+pub mod tool;
 
 pub use error::{CamError, CamResult, ErrorCode};
