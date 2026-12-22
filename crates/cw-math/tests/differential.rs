@@ -118,9 +118,10 @@ fn matrix_singular_threshold() {
 
 #[test]
 fn non_orthogonal_coordinate_systems() {
-    // Confirmed-divergent: Fusion builds M = M_to · inverse(M_from) with the general inverse and
-    // does not orthogonalise; it fails only on zero-length axes — a coplanar-but-nonzero frame
-    // yields non-finite cells there, while cw-math returns SingularMatrix. Item 10.
+    // Confirmed-divergent: Fusion builds M = M_to · inverse(M_from) and does not orthogonalise;
+    // it fails only on zero-length axes — a coplanar-but-nonzero frame yields non-finite cells
+    // there, while cw-math returns SingularMatrix (inverse choice in the review registry).
+    // Item 10.
     let m = Matrix4::from_coordinate_system(
         Point3::ORIGIN,
         Vector3::X,
@@ -230,8 +231,9 @@ fn bounding_box_corner_order() {
 #[test]
 fn bounding_box_3d_boundaries() {
     // Confirmed-divergent: contains is boundary-inclusive but Fusion applies an outer tolerance
-    // (value not recoverable); cw-math's exact rule = tol 0. intersects is the negated
-    // disjoint test. Item 16.
+    // (value not recoverable); cw-math's exact rule = tol 0. intersects is backed by an
+    // internal disjointness check (function-level identification in the review registry).
+    // Item 16.
     let b = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
     assert!(b.contains(Point3::new(1.0, 1.0, 1.0)));
     assert!(!b.contains(Point3::new(1.0 + 1e-12, 0.0, 0.0)));
