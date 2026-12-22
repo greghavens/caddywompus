@@ -13,8 +13,7 @@ libz-sys = { version = "1.1.33", default-features = false, features = ["static",
 # libzstd 1.5.7, built from source by zstd-sys (no system zstd needed). The sample zstd
 # members recompress byte-exactly with this version's streaming output; libzstd 1.6.0 diverges
 # on some members, so the zstd/zstd-safe/zstd-sys versions are pinned in Cargo.lock. `zstdmt`
-# compiles in
-# libzstd's multi-threaded pipeline, which the byte-exact recompression needs (see
+# compiles in libzstd's multi-threaded pipeline, which the byte-exact recompression needs (see
 # ZstdDeflater).
 zstd = { version = "0.14.4", features = ["zstdmt"] }
 
