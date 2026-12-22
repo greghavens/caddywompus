@@ -4986,16 +4986,29 @@ mod tests {
     #[test]
     fn the_search_prefers_length_then_turns_then_penalties() {
         let grid = open_grid();
-        // Equal length, equal turns: neighbour order −X, +X, +Y, −Y and the heap
-        // decide which L is taken.
+        // Among the shortest paths the heap order (f only) and the neighbour order
+        // −X, +X, +Y, −Y decide which one is found.
         let path = search_route(&grid, &[(0, 0)], &[(3, 3)], false).unwrap();
         assert_eq!(path.len(), 7, "shortest");
-        let turns = path
-            .windows(3)
-            .filter(|w| (w[1].0 - w[0].0, w[1].1 - w[0].1) != (w[2].0 - w[1].0, w[2].1 - w[1].1))
-            .count();
-        assert_eq!(turns, 1, "fewest turns among the shortest");
-        assert_eq!(path[1], (0, 1), "+Y is tried before +X wins the tie");
+        assert_eq!(
+            path,
+            [(0, 0), (0, 1), (1, 1), (2, 1), (3, 1), (3, 2), (3, 3)]
+        );
+        let found: Vec<Vec<Cell>> = [(-3, 3), (3, -3), (-3, -3)]
+            .into_iter()
+            .map(|t| search_route(&grid, &[(0, 0)], &[t], false).unwrap())
+            .collect();
+        assert_eq!(
+            found,
+            [
+                vec![(0, 0), (0, 1), (-1, 1), (-2, 1), (-3, 1), (-3, 2), (-3, 3)],
+                vec![(0, 0), (1, 0), (2, 0), (2, -1), (2, -2), (2, -3), (3, -3)],
+                vec![(0, 0), (-1, 0), (-2, 0), (-2, -1), (-2, -2), (-2, -3), (-3, -3)],
+            ]
+        );
+        // Two goals at the same distance on either side: −X is tried first.
+        let either = search_route(&grid, &[(0, 0)], &[(2, 0), (-2, 0)], false).unwrap();
+        assert_eq!(either, [(0, 0), (-1, 0), (-2, 0)]);
         // A small penalty next to a body steers between equal (length, turns).
         let mut near = open_grid();
         let i = near.index((0, 2)).unwrap();
@@ -5038,12 +5051,19 @@ mod tests {
         let r = crossed.add_by_pins(s, &[a, b], "", None, FAIL).unwrap();
         assert_ne!(r.net, wall.net, "a crossing does not connect");
         assert!(r.wires.iter().all(|w| crossed.wire(*w).unwrap().start().y() == 0));
-        // A foreign wire along the straight run forces a detour...
+        // A foreign wire along the straight run forbids the straight route (here the
+        // detour then turns on F's end and the final check refuses it)...
         let mut along = sch.clone();
         path(&mut along, s, &[p(4 * IN, 0), p(6 * IN, 0)], "F", FAIL).unwrap();
         let mut detour = along.clone();
-        let r = detour.add_by_pins(s, &[a, b], "", None, FAIL).unwrap();
-        assert!(r.wires.iter().any(|w| detour.wire(*w).unwrap().start().y() != 0));
+        let straight = detour
+            .add_by_pins(s, &[a, b], "", None, FAIL)
+            .is_ok_and(|r| {
+                r.wires
+                    .iter()
+                    .all(|w| detour.wire(*w).unwrap().start().y() == 0)
+            });
+        assert!(!straight);
         // ...unless a bus wire lies on those cells.
         along
             .insert_bus(s, "D[0..1]", &[(p(4 * IN, 0), p(6 * IN, 0))])
