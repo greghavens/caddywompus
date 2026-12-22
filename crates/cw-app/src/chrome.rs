@@ -1061,7 +1061,10 @@ impl Shell {
             .map(|t| t.id.clone())
             .collect();
         // A sketch being edited brings its contextual tab forward once.
-        let sketch_tab = self.sketch.as_ref().map(|s| crate::shell::timeline_entity_id(s.sketch));
+        let sketch_tab = self
+            .sketch
+            .as_ref()
+            .map(|s| crate::shell::timeline_entity_id(s.sketch));
         if sketch_tab != self.sketch_tab_for {
             self.sketch_tab_for.clone_from(&sketch_tab);
             if sketch_tab.is_some() && tabs.iter().any(|t| t == "SketchTab") {
