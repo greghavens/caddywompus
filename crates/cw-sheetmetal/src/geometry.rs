@@ -2668,3 +2668,225 @@ mod tests {
         assert!((body.volume() - std::f64::consts::PI * 4.0 * 0.25).abs() < 1e-12);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Corner classification
+// ---------------------------------------------------------------------------
+
+/// Why a corner could not be classified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CornerClassifyError {
+    /// An edge does not resolve to a body of the design.
+    Unresolved,
+    /// An edge is not on a flat face of the sheet, or its face has no partner on the
+    /// other side of the sheet: the corner cannot be analysed.
+    NoFacePair,
+}
+
+/// The flat face an outline edge lies on and the flat face across the sheet from it, or
+/// `None` when the edge lies on a bend wall (such an edge forms no corner).
+fn corner_face_pair(
+    body: &SheetBody,
+    edge: EdgeRef,
+) -> Result<Option<(FaceRef, FaceRef)>, CornerClassifyError> {
+    let faces = body.edge_faces(edge);
+    if faces.iter().any(|&f| {
+        matches!(
+            body.face_kind(f),
+            Some(FaceKind::BendInner | FaceKind::BendOuter)
+        )
+    }) {
+        return Ok(None);
+    }
+    let flat = faces
+        .iter()
+        .copied()
+        .find(|&f| {
+            matches!(
+                body.face_kind(f),
+                Some(FaceKind::Reference | FaceKind::Opposite)
+            )
+        })
+        .ok_or(CornerClassifyError::NoFacePair)?;
+    let kind = body
+        .face_kind(flat)
+        .ok_or(CornerClassifyError::NoFacePair)?;
+    let other_kind = if kind == FaceKind::Reference {
+        FaceKind::Opposite
+    } else {
+        FaceKind::Reference
+    };
+    let pieces = &body
+        .face_info(flat)
+        .ok_or(CornerClassifyError::NoFacePair)?
+        .pieces;
+    let across = body
+        .faces()
+        .into_iter()
+        .find(|&f| {
+            body.face_kind(f) == Some(other_kind)
+                && body
+                    .face_info(f)
+                    .is_some_and(|info| info.pieces.iter().any(|p| pieces.contains(p)))
+        })
+        .ok_or(CornerClassifyError::NoFacePair)?;
+    Ok(Some((flat, across)))
+}
+
+/// The faces of `body` joined to `face` through smooth (tangent) edges, as a shortest
+/// path from `from` to `to`; `None` when `to` cannot be reached that way.
+fn smooth_path(body: &SheetBody, from: FaceRef, to: FaceRef) -> Option<Vec<FaceRef>> {
+    let faces = body.faces();
+    let mut links: Vec<Vec<usize>> = vec![Vec::new(); faces.len()];
+    for edge in body.edges() {
+        if body.edge_kind(edge) != Some(EdgeKind::Tangent) {
+            continue;
+        }
+        let pair = body.edge_faces(edge);
+        if let [a, b] = pair[..] {
+            let (a, b) = (a.face.index() as usize, b.face.index() as usize);
+            links[a].push(b);
+            links[b].push(a);
+        }
+    }
+    let start = from.face.index() as usize;
+    let goal = to.face.index() as usize;
+    let mut previous = vec![usize::MAX; faces.len()];
+    let mut seen = vec![false; faces.len()];
+    let mut queue = std::collections::VecDeque::from([start]);
+    seen[start] = true;
+    while let Some(at) = queue.pop_front() {
+        if at == goal {
+            let mut path = vec![faces[at]];
+            let mut step = at;
+            while step != start {
+                step = previous[step];
+                path.push(faces[step]);
+            }
+            path.reverse();
+            return Some(path);
+        }
+        for &next in &links[at] {
+            if !seen[next] {
+                seen[next] = true;
+                previous[next] = at;
+                queue.push_back(next);
+            }
+        }
+    }
+    None
+}
+
+/// Whether two directions are parallel within the kernel resolution.
+fn parallel(a: Vector3, b: Vector3) -> bool {
+    let (a, b) = (a.normalized(), b.normalized());
+    a.cross(b).length() < cw_math::tolerance::kernel::resabs()
+}
+
+/// The axis of a bend wall.
+fn bend_axis(body: &SheetBody, face: FaceRef) -> Option<Vector3> {
+    match body.face_surface(face)? {
+        cw_geom::Surface::Cylinder(cylinder) => Some(cylinder.axis()),
+        _ => None,
+    }
+}
+
+/// The direction of an edge, start to end.
+fn edge_direction(body: &SheetBody, edge: EdgeRef) -> Option<Vector3> {
+    let (a, b) = body.edge_ends(edge)?;
+    Some(b - a)
+}
+
+/// Whether a face path alternates flat, bend, flat, … with `bends` bends, and the bend
+/// axes it crosses.
+fn path_axes(body: &SheetBody, path: &[FaceRef], bends: usize) -> Option<Vec<Vector3>> {
+    if path.len() != 2 * bends + 1 {
+        return None;
+    }
+    let mut axes = Vec::with_capacity(bends);
+    for (i, &face) in path.iter().enumerate() {
+        let kind = body.face_kind(face)?;
+        let flat = matches!(kind, FaceKind::Reference | FaceKind::Opposite);
+        if (i % 2 == 0) != flat {
+            return None;
+        }
+        if !flat {
+            axes.push(bend_axis(body, face)?);
+        }
+    }
+    Some(axes)
+}
+
+/// Classifies the corner a corner closure's two edges form (§10.3): two flanges bent off
+/// one face about lines that are not parallel form a two-bend corner; three bends about
+/// pairwise non-parallel lines, with the two faces between them not parallel, form a
+/// three-bend corner; anything else is Undefined. The faces on each side of the sheet
+/// are followed separately, from the dominant edge's face to the submissive edge's face
+/// through bend walls only.
+pub(crate) fn classify_corner(
+    bodies: &crate::timeline::BodySet,
+    dominant: EdgeRef,
+    submissive: EdgeRef,
+) -> Result<crate::enums::CornerClosureTypes, CornerClassifyError> {
+    use crate::enums::CornerClosureTypes;
+    let body = bodies
+        .body_of_edge(dominant)
+        .ok_or(CornerClassifyError::Unresolved)?;
+    if bodies.body_of_edge(submissive).is_none() {
+        return Err(CornerClassifyError::Unresolved);
+    }
+    let Some((dominant_top, dominant_bottom)) = corner_face_pair(body, dominant)? else {
+        return Ok(CornerClosureTypes::Undefined);
+    };
+    if submissive.body() != dominant.body() {
+        return Ok(CornerClosureTypes::Undefined);
+    }
+    let Some((mut submissive_top, mut submissive_bottom)) = corner_face_pair(body, submissive)?
+    else {
+        return Ok(CornerClosureTypes::Undefined);
+    };
+    // Match the submissive sides to the dominant ones.
+    if smooth_path(body, dominant_top, submissive_bottom).is_some()
+        || smooth_path(body, dominant_bottom, submissive_top).is_some()
+    {
+        std::mem::swap(&mut submissive_top, &mut submissive_bottom);
+    }
+    let (Some(top), Some(bottom)) = (
+        smooth_path(body, dominant_top, submissive_top),
+        smooth_path(body, dominant_bottom, submissive_bottom),
+    ) else {
+        return Ok(CornerClosureTypes::Undefined);
+    };
+    let (Some(d_dir), Some(s_dir)) = (
+        edge_direction(body, dominant),
+        edge_direction(body, submissive),
+    ) else {
+        return Err(CornerClassifyError::NoFacePair);
+    };
+    let two_bend = |path: &[FaceRef]| {
+        path_axes(body, path, 2).is_some_and(|axes| {
+            !parallel(axes[0], axes[1]) && !parallel(axes[0], d_dir) && !parallel(axes[1], s_dir)
+        })
+    };
+    if two_bend(&top) && two_bend(&bottom) {
+        return Ok(CornerClosureTypes::TwoBend);
+    }
+    let three_bend = |path: &[FaceRef]| {
+        path_axes(body, path, 3).is_some_and(|axes| {
+            let normals = (body.face_normal(path[2]), body.face_normal(path[4]));
+            !parallel(axes[0], axes[1])
+                && !parallel(axes[1], axes[2])
+                && !parallel(axes[0], axes[2])
+                && !parallel(axes[0], d_dir)
+                && !parallel(axes[2], s_dir)
+                && match normals {
+                    (Some(a), Some(b)) => !parallel(a, b),
+                    _ => false,
+                }
+        })
+    };
+    if three_bend(&top) && three_bend(&bottom) {
+        return Ok(CornerClosureTypes::ThreeBend);
+    }
+    Ok(CornerClosureTypes::Undefined)
+}
