@@ -5,7 +5,7 @@
 //! executable statement of what must be compared against Fusion (under Wine)
 //! when the register rows are resolved; questions settled from decompiled
 //! evidence become active regression tests (2026-12-21 wave: items 2, 3 and 4;
-//! 2026-12-22: items 6, 8, 9, 10, 11 and 12). Run the remaining pins with
+//! 2026-12-22: items 5, 6, 8, 9, 10, 11 and 12). Run the remaining pins with
 //! `cargo test -p cw-mesh -- --ignored`.
 
 use std::path::PathBuf;
@@ -254,11 +254,14 @@ fn tmf_micron_unit_is_100x_too_large() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 5: OBJ groups in file order (register 83).
+// UNCERTAIN 5: OBJ groups in file order (register 83) — active regression
+// since 2026-12-22: confirmed from the decompiled atf_obj_producer parse+emit
+// body (one body per o/g group in file order; malformed input is lenient —
+// bad faces skipped, no geometry is code 2). The unnamed-group default name
+// is a recorded divergence: the crate keeps "MeshBody".
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn obj_groups_in_file_order() {
     let dir = scratch_dir("obj_groups");
     let file = dir.join("groups.obj");

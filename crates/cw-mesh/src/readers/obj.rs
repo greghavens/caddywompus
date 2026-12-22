@@ -115,6 +115,12 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
         for face in faces {
             mesh.add_face(face);
         }
+        // Named groups keep their `o`/`g` name verbatim; an unnamed group falls
+        // back to this fixed default. The native names an unnamed group with a
+        // "Mesh."-prefixed string whose exact derivation is not cleanly
+        // recoverable from the decompiled parse+emit body, so this
+        // filename-agnostic constant is a recorded divergence (UNCERTAIN.md
+        // item 5).
         let mut body = MeshBody::new(if name.is_empty() {
             "MeshBody".to_string()
         } else {

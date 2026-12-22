@@ -64,13 +64,24 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    and is treated as millimetres, not rejected. Compare: a real fixture under
    Wine (optional runtime differential). Isolated in `readers::tmf`; test
    `tmf_micron_unit_is_100x_too_large` (active regression).
-5. **OBJ group order and malformed files** (register 83; `atf_obj_producer`
-   decompiled, not analysed). The crate produces one body per `o`/`g` group in
-   file order (an empty group name becomes "MeshBody"), with file-global
-   vertex lists and 1-based/negative face references. Open: the native group
-   order, and the handling of malformed statements and partial failure.
-   Compare: a multi-group fixture and malformed files under Wine. Isolated in
-   `readers::obj`; test `obj_groups_in_file_order`.
+5. **OBJ group order and malformed files** (register 83) — **resolved
+   2026-12-22**. Confirmed from the decompiled `atf_obj_producer` parse+emit
+   body (the private registry holds the addresses): the importer drives the
+   producer over the file and emits one polygon mesh per part/leaf in parse
+   order, and the consumer records append in that order, so bodies come out
+   one per `o`/`g` group in file order — as the crate does, with file-global
+   vertex lists and 1-based/negative face references. Malformed input is
+   handled leniently: an out-of-range vertex/normal index or a non-float
+   token is reported as an event and the offending face/token is skipped
+   while parsing continues; the whole file fails only when no geometry
+   results or the file cannot be opened, matching the crate's bad-face skip
+   and no-geometry code 2. The throw sites in the output-mesh accessors are
+   internal-misuse guards, not parse-path failures. Divergence: an unnamed
+   group is named "MeshBody" here, while the native default is a "Mesh."-
+   prefixed string whose exact derivation is not cleanly recoverable; the
+   filename-agnostic reader keeps the constant. Compare: a multi-group
+   fixture and malformed files under Wine. Isolated in `readers::obj`; test
+   `obj_groups_in_file_order` (active regression).
 
 ## `addByTriangleMeshData` (§7.1)
 
