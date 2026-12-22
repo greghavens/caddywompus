@@ -3146,7 +3146,7 @@ fn reverse_curve(curve: &Curve3D) -> Result<Curve3D, BRepError> {
         }
         Curve3D::Nurbs(nc) => {
             let mut r = nc.clone();
-            r.reverse().map_err(|_| failed())?;
+            r.reverse();
             Curve3D::Nurbs(r)
         }
         _ => return Err(failed()),
@@ -3890,9 +3890,9 @@ fn compatible_pair(
     let mut a = unit_nurbs(a)?;
     let mut b = unit_nurbs(b)?;
     if a.degree() < b.degree() {
-        a.elevate_degree(b.degree() - a.degree()).map_err(failed)?;
+        a.elevate_degree(b.degree() - a.degree());
     } else if b.degree() < a.degree() {
-        b.elevate_degree(a.degree() - b.degree()).map_err(failed)?;
+        b.elevate_degree(a.degree() - b.degree());
     }
     for _ in 0..2 {
         let (ka, kb) = (interior_knots(&a), interior_knots(&b));
@@ -3941,8 +3941,8 @@ fn ruled_patch(a: &Curve3D, b: &Curve3D, seam: bool) -> Result<Surface, BRepErro
     let (na, nb) = compatible_pair(a, b)?;
     let degree = na.degree();
     let m = na.control_point_count();
-    let wa = na.weights().map_or_else(|| vec![1.0; m], <[f64]>::to_vec);
-    let wb = nb.weights().map_or_else(|| vec![1.0; m], <[f64]>::to_vec);
+    let wa = na.weights().unwrap_or_else(|| vec![1.0; m]);
+    let wb = nb.weights().unwrap_or_else(|| vec![1.0; m]);
     let rational = na.is_rational() || nb.is_rational();
     let (rows, knots, properties): (Vec<usize>, Vec<f64>, _) = if seam {
         // One period of knots: the seam at multiplicity `degree`, then the
