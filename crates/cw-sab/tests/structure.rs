@@ -8,7 +8,8 @@ use common::history::{
 };
 use cw_sab::header::version_for_kernel;
 use cw_sab::{
-    ErrorKind, Format, Header, Item, Magic, Marker, SabFile, Section, StreamEnd, Token, Writer,
+    ErrorKind, Format, Header, Item, Magic, Marker, Problems, Restore, SabFile, Section, StreamEnd,
+    Token, Writer,
 };
 
 const KERNEL: &str = "ASM 227.3.1.65535 NT";
@@ -112,7 +113,7 @@ fn new_body_matches_hand_written_bytes() {
     hand_end(&mut expected);
     assert_eq!(ours, expected);
 
-    let file = SabFile::parse(&ours).unwrap();
+    let file = SabFile::parse(&ours, Restore::FUSION_HISTORY).unwrap();
     assert_eq!(file.entity_record_count(), 2);
     assert!(!file.has_history_section());
 }
@@ -179,7 +180,7 @@ fn new_history_body_matches_hand_written_bytes() {
     hand_end(&mut expected);
     assert_eq!(ours, expected);
 
-    let file = SabFile::parse(&ours).unwrap();
+    let file = SabFile::parse(&ours, Restore::FUSION_HISTORY).unwrap();
     assert!(file.has_history_section() && file.header().has_history());
     assert_eq!(
         (
@@ -216,7 +217,7 @@ fn history_records_before_version_seven_name_their_boards_and_bulletins() {
     write_history_section(&mut w, h.marker_word(), 1, 0, 1, false);
     w.end_marker(h.marker_word()).unwrap();
     let old = w.into_inner();
-    let file = SabFile::parse(&old).unwrap();
+    let file = SabFile::parse(&old, Restore::FUSION_HISTORY).unwrap();
     assert_eq!(file.history_record_count(), 2);
     let fields: Vec<_> = file.index().history_stream(0).unwrap().fields().collect();
     assert_eq!(fields.len(), 7);
@@ -227,20 +228,16 @@ fn history_records_before_version_seven_name_their_boards_and_bulletins() {
     write_history_attrib(&mut w, 0);
     write_history_section(&mut w, h.marker_word(), 1, 0, 1, true);
     w.end_marker(h.marker_word()).unwrap();
-    assert!(matches!(
-        parse_error(&w.into_inner()).0,
-        ErrorKind::Misplaced(_)
-    ));
+    // The fourth integer of the modern layout is read where the first pointer belongs.
+    assert_eq!(parse_error(&w.into_inner()).0, ErrorKind::MissingInteger);
     let modern = header(true, 1);
     let mut w = Writer::for_header(&modern).unwrap();
     write_asmheader(&mut w);
     write_history_attrib(&mut w, 0);
     write_history_section(&mut w, modern.marker_word(), 1, 0, 1, false);
     w.end_marker(modern.marker_word()).unwrap();
-    assert!(matches!(
-        parse_error(&w.into_inner()).0,
-        ErrorKind::Misplaced(_)
-    ));
+    // A pointer is read where the modern layout's fourth integer belongs.
+    assert_eq!(parse_error(&w.into_inner()).0, ErrorKind::MissingInteger);
 }
 
 /// A stream with history: `asmheader`, a history attribute, `extra` more entity records
@@ -276,13 +273,13 @@ fn entity_pointers_before_the_history_section_stay_below_it() {
     assert_eq!(kind, ErrorKind::PointerOutOfRange(3));
     assert_eq!(bad[offset], 0x0c);
     let ok = history_stream_with(|w| body(w, 2), |_, _| {}, |w| body(w, 3));
-    let file = SabFile::parse(&ok).unwrap();
+    let file = SabFile::parse(&ok, Restore::FUSION_HISTORY).unwrap();
     assert_eq!(file.entity_record_count(), 4);
     let bad = history_stream_with(|_| {}, |_, _| {}, |w| body(w, 3));
     assert_eq!(parse_error(&bad).0, ErrorKind::PointerOutOfRange(3));
     // Any negative pointer is null.
     let ok = history_stream_with(|w| body(w, -7), |_, _| {}, |w| body(w, i64::from(i32::MIN)));
-    SabFile::parse(&ok).unwrap();
+    SabFile::parse(&ok, Restore::FUSION_HISTORY).unwrap();
 }
 
 #[test]
@@ -301,57 +298,98 @@ fn history_records_are_checked_against_their_layouts() {
             |_| {},
         )
     };
-    SabFile::parse(&stream(history_stream_fields(1, true))).unwrap();
-    SabFile::parse(&delta(delta_state_fields(0, 0, 1, true))).unwrap();
+    SabFile::parse(
+        &stream(history_stream_fields(1, true)),
+        Restore::FUSION_HISTORY,
+    )
+    .unwrap();
+    SabFile::parse(
+        &delta(delta_state_fields(0, 0, 1, true)),
+        Restore::FUSION_HISTORY,
+    )
+    .unwrap();
 
-    // A field of the wrong kind, a missing field or an extra one.
+    // A field of the wrong kind or a missing field: the typed read's mismatch.
     let mut f = history_stream_fields(1, true);
     f[0] = Token::Double(1.0);
-    assert!(matches!(parse_error(&stream(f)).0, ErrorKind::Misplaced(_)));
+    assert_eq!(parse_error(&stream(f)).0, ErrorKind::MissingInteger);
     let mut f = history_stream_fields(1, true);
     f.pop();
-    assert!(matches!(parse_error(&stream(f)).0, ErrorKind::Misplaced(_)));
+    assert_eq!(parse_error(&stream(f)).0, ErrorKind::MissingInteger);
+    // An extra field is the one token that ends the record; the end-of-record token after
+    // it is then no name.
     let mut f = history_stream_fields(1, true);
     f.push(Token::Int(0));
-    assert!(matches!(parse_error(&stream(f)).0, ErrorKind::Misplaced(_)));
+    let bad = stream(f);
+    let (kind, offset) = parse_error(&bad);
+    assert_eq!((kind, bad[offset]), (ErrorKind::MissingTypeName, 0x11));
+    // Any one token ends a history record.
+    let mut tail = history_stream_with(
+        |_| {},
+        |w, _| {
+            w.type_name([&b"history_stream"[..]]).unwrap();
+            w.tokens(history_stream_fields(1, true)).unwrap();
+            w.token(&Token::Str("AB".into())).unwrap();
+        },
+        |_| {},
+    );
+    let file = SabFile::parse(&tail, Restore::FUSION_HISTORY).unwrap();
+    let r = file.index().history_stream(0).copied().unwrap();
+    assert_eq!(r.end_bytes(), b"\x07\x02AB");
+    assert_eq!(r.fields().count(), 8);
+    assert_eq!(file.to_vec().unwrap(), tail);
+    // Data that ends inside that token.
+    let at = tail.windows(4).position(|w| w == b"\x07\x02AB").unwrap();
+    tail.truncate(at + 3);
+    assert_eq!(parse_error(&tail).0, ErrorKind::UnexpectedEof);
 
     // Delta and stream pointers out of range read as null.
     let mut f = delta_state_fields(0, 0, 1, true);
     f[3] = Token::Pointer(40);
     f[7] = Token::Pointer(9);
-    SabFile::parse(&delta(f)).unwrap();
+    SabFile::parse(&delta(f), Restore::FUSION_HISTORY).unwrap();
     // A logical may be written as an integer; without a name no string follows.
     let mut f = delta_state_fields(0, 0, 1, true);
     f[8] = Token::Int(0);
     f.remove(9);
-    SabFile::parse(&delta(f)).unwrap();
+    SabFile::parse(&delta(f), Restore::FUSION_HISTORY).unwrap();
     // Continuation integers: any non-zero value continues; the board type may be an
     // enumeration.
     let mut f = delta_state_fields(0, 0, 1, true);
     f[10] = Token::Int(-4);
     f[12] = Token::Enum(3);
     f[13] = Token::Int(9);
-    SabFile::parse(&delta(f)).unwrap();
-    // A board belongs to the state that holds it.
+    SabFile::parse(&delta(f), Restore::FUSION_HISTORY).unwrap();
+    // A board belongs to the state that holds it: a problem.
     let mut f = delta_state_fields(0, 0, 1, true);
     f[11] = Token::Pointer(1);
     let bad = delta(f);
-    let (kind, offset) = parse_error(&bad);
-    assert!(matches!(kind, ErrorKind::Misplaced(_)));
+    SabFile::parse(&bad, Restore::FUSION_HISTORY).unwrap();
+    let (kind, offset) = parse_error_with(&bad, STOPPING);
+    assert_eq!(kind.restore_code(), Some(75015));
     assert_eq!(bad[offset], 0x0c);
+    // A board state outside the four the kernel defines: a problem.
+    let mut f = delta_state_fields(0, 0, 1, true);
+    f[12] = Token::Enum(4);
+    let bad = delta(f);
+    SabFile::parse(&bad, Restore::FUSION_HISTORY).unwrap();
+    assert_eq!(
+        parse_error_with(&bad, STOPPING).0,
+        ErrorKind::Inconsistent("undefined bulletin board state")
+    );
     // Bulletin pointers name entity records.
     let f = delta_state_fields(0, 0, 2, true);
     assert_eq!(parse_error(&delta(f)).0, ErrorKind::PointerOutOfRange(2));
-    // A negative list count reads pointers until the record ends: an error.
+    // A negative list count reads pointers until one is missing: the integer mismatch.
     let mut f = delta_state_fields(0, 0, 1, true);
     let n = f.len() - 2;
     f[n] = Token::Int(-1);
-    assert!(matches!(parse_error(&delta(f)).0, ErrorKind::Misplaced(_)));
+    assert_eq!(parse_error(&delta(f)).0, ErrorKind::MissingInteger);
     // Two listed deltas.
     let mut f = delta_state_fields(0, 0, 1, true);
     f[n] = Token::Int(2);
     f.push(Token::Pointer(-1));
-    SabFile::parse(&delta(f)).unwrap();
+    SabFile::parse(&delta(f), Restore::FUSION_HISTORY).unwrap();
 }
 
 #[test]
@@ -366,16 +404,17 @@ fn a_history_stream_points_to_a_history_attribute() {
             |_| {},
         )
     };
-    SabFile::parse(&stream(1)).unwrap();
-    SabFile::parse(&stream(-1)).unwrap();
+    SabFile::parse(&stream(1), Restore::FUSION_HISTORY).unwrap();
+    SabFile::parse(&stream(-1), Restore::FUSION_HISTORY).unwrap();
     // Record 0 is the `asmheader`, not a history attribute.
     let bad = stream(0);
     let (kind, offset) = parse_error(&bad);
-    assert!(matches!(kind, ErrorKind::Misplaced(_)));
+    assert_eq!(kind, ErrorKind::WrongEntityType(0));
+    assert_eq!(kind.restore_code(), Some(65000));
     assert_eq!(bad[offset], 0x0c);
     // Past the two records but inside the kernel's 128-entry array: null.
-    SabFile::parse(&stream(2)).unwrap();
-    SabFile::parse(&stream(127)).unwrap();
+    SabFile::parse(&stream(2), Restore::FUSION_HISTORY).unwrap();
+    SabFile::parse(&stream(127), Restore::FUSION_HISTORY).unwrap();
     assert_eq!(
         parse_error(&stream(128)).0,
         ErrorKind::PointerOutOfRange(128)
@@ -399,7 +438,7 @@ fn the_history_entity_array_doubles_as_records_are_read() {
             |_| {},
         )
     };
-    SabFile::parse(&bytes(255)).unwrap();
+    SabFile::parse(&bytes(255), Restore::FUSION_HISTORY).unwrap();
     assert_eq!(
         parse_error(&bytes(256)).0,
         ErrorKind::PointerOutOfRange(256)
@@ -419,7 +458,7 @@ fn other_names_in_the_history_section_are_skipped() {
         },
         |_| {},
     );
-    let file = SabFile::parse(&bytes).unwrap();
+    let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
     let skipped: Vec<String> = file
         .items()
         .filter_map(|i| match i.unwrap() {
@@ -434,15 +473,14 @@ fn other_names_in_the_history_section_are_skipped() {
     assert_eq!(file.history_record_count(), 1);
     assert_eq!(file.to_vec().unwrap(), bytes);
 
-    // A skipped name must be followed by another name.
+    // A skipped name is read alone: the next name read meets the field after it.
     let bad = history_stream_with(
         |_| {},
         |w, _| w.record([&b"bulletin"[..]], [Token::Int(1)]).unwrap(),
         |_| {},
     );
     let (kind, offset) = parse_error(&bad);
-    assert!(matches!(kind, ErrorKind::Misplaced(_)));
-    assert_eq!(bad[offset], 0x04);
+    assert_eq!((kind, bad[offset]), (ErrorKind::MissingTypeName, 0x04));
 }
 
 /// A stream with an `asmheader`, then `body` records with the given fields, then whatever
@@ -467,9 +505,19 @@ fn stream(format: Format, bodies: &[&[Token<'_>]], tail: impl FnOnce(&mut Writer
 }
 
 fn parse_error(bytes: &[u8]) -> (ErrorKind, usize) {
-    let e = SabFile::parse(bytes).unwrap_err();
+    parse_error_with(bytes, Restore::FUSION_HISTORY)
+}
+
+fn parse_error_with(bytes: &[u8], restore: Restore) -> (ErrorKind, usize) {
+    let e = SabFile::parse(bytes, restore).unwrap_err();
     (e.kind, e.offset)
 }
+
+/// A restore with history that stops on problems.
+const STOPPING: Restore = Restore {
+    history: true,
+    problems: Problems::Stop,
+};
 
 #[test]
 fn subtype_tokens_need_not_balance() {
@@ -485,12 +533,12 @@ fn subtype_tokens_need_not_balance() {
         ]],
         |_| {},
     );
-    SabFile::parse(&ok).unwrap();
+    SabFile::parse(&ok, Restore::FUSION_HISTORY).unwrap();
 
     // The kernel does not check that subtype tokens balance: a close without an open is
     // read like any other token.
     let unmatched = stream(Format::LE4, &[&[Token::SubtypeClose]], |_| {});
-    let file = SabFile::parse(&unmatched).unwrap();
+    let file = SabFile::parse(&unmatched, Restore::FUSION_HISTORY).unwrap();
     assert_eq!(file.to_vec().unwrap(), unmatched);
 
     // A subtype opens with its name, read like a record's name: anything else is the
@@ -506,7 +554,7 @@ fn subtype_tokens_need_not_balance() {
         &[&[Token::SubtypeOpen, Token::Ident(b"exactcur"), Token::Int(1)]],
         |_| {},
     );
-    SabFile::parse(&open).unwrap();
+    SabFile::parse(&open, Restore::FUSION_HISTORY).unwrap();
     // A byte that is no token tag ends a record, like the end-of-record token.
     let mut odd = stream(Format::LE4, &[&[Token::Int(7)]], |_| {});
     let end = odd
@@ -515,7 +563,7 @@ fn subtype_tokens_need_not_balance() {
         .unwrap()
         + 5;
     odd[end] = 0x42;
-    let file = SabFile::parse(&odd).unwrap();
+    let file = SabFile::parse(&odd, Restore::FUSION_HISTORY).unwrap();
     let body = file.records().nth(1).unwrap();
     assert_eq!(body.bytes().last(), Some(&0x42));
     assert_eq!(file.to_vec().unwrap(), odd);
@@ -543,7 +591,14 @@ fn history_markers_and_records_keep_their_places() {
         if i == 0 {
             assert_eq!(kind, ErrorKind::UnexpectedEof);
         } else {
-            assert!(matches!(kind, ErrorKind::Misplaced(_)), "{i}: {kind:?}");
+            // Outside the section these are records of unknown types: stopping, that is the
+            // error; carrying on, the pointer every entity starts with is missing.
+            assert_eq!(kind, ErrorKind::MissingInteger, "{i}");
+            assert_eq!(
+                parse_error_with(&bad, STOPPING).0,
+                ErrorKind::UnknownEntityType,
+                "{i}"
+            );
         }
     }
     // A second section is never read: reading stops at its marker and the rest is ignored.
@@ -554,7 +609,7 @@ fn history_markers_and_records_keep_their_places() {
         }
         w.raw(b"\xff\xff anything");
     });
-    let file = SabFile::parse(&two).unwrap();
+    let file = SabFile::parse(&two, Restore::FUSION_HISTORY).unwrap();
     let second = file.end_marker_offset();
     assert_eq!(second, None);
     let StreamEnd::Stop(at) = file.end() else {
@@ -586,14 +641,14 @@ fn a_record_count_ends_the_stream() {
     };
     // Two records before the section, the section, one after: the count is 3.
     let bytes = counted(3, true, 1);
-    let file = SabFile::parse(&bytes).unwrap();
+    let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
     assert_eq!(file.entity_record_count(), 3);
     assert_eq!(file.history_record_count(), 2);
     assert_eq!(file.ignored_tail(), b"ignored");
     assert_eq!(file.to_vec().unwrap(), bytes);
     // Reached at the begin marker: the section is not read.
     let at_marker = counted(2, true, 0);
-    let file = SabFile::parse(&at_marker).unwrap();
+    let file = SabFile::parse(&at_marker, Restore::FUSION_HISTORY).unwrap();
     assert!(!file.has_history_section());
     assert_eq!(file.history_record_count(), 0);
     // The array is exactly the count: a history stream pointing past it fails.
@@ -621,10 +676,14 @@ fn a_record_count_ends_the_stream() {
     let mut w = Writer::for_header(&h).unwrap();
     write_asmheader(&mut w);
     w.end_marker(h.marker_word()).unwrap();
-    assert!(matches!(
-        parse_error(&w.into_inner()).0,
-        ErrorKind::Misplaced(_)
-    ));
+    // Its name is then of an unknown type: stopping, that is the error; carrying on, the
+    // pointer every entity starts with is missing.
+    let bad = w.into_inner();
+    assert_eq!(parse_error(&bad).0, ErrorKind::UnexpectedEof);
+    assert_eq!(
+        parse_error_with(&bad, STOPPING).0,
+        ErrorKind::UnknownEntityType
+    );
     // Data that ends before the count is reached.
     let short = counted(9, false, 1);
     assert_eq!(parse_error(&short).0, ErrorKind::MissingTypeName);
@@ -642,7 +701,7 @@ fn entity_pointers_must_name_an_entity_record() {
             ],
             |_| {},
         );
-        SabFile::parse(&ok).unwrap();
+        SabFile::parse(&ok, Restore::FUSION_HISTORY).unwrap();
 
         let bad = stream(
             format,
@@ -655,11 +714,11 @@ fn entity_pointers_must_name_an_entity_record() {
 
         // Every negative pointer is null.
         let ok = stream(format, &[&[Token::Pointer(-2)]], |_| {});
-        SabFile::parse(&ok).unwrap();
+        SabFile::parse(&ok, Restore::FUSION_HISTORY).unwrap();
     }
     // Integers and enumerations are not pointers.
     let ok = stream(Format::LE4, &[&[Token::Int(99), Token::Enum(-5)]], |_| {});
-    SabFile::parse(&ok).unwrap();
+    SabFile::parse(&ok, Restore::FUSION_HISTORY).unwrap();
 }
 
 #[test]
@@ -686,7 +745,7 @@ fn failed_records_and_names_write_nothing() {
 #[test]
 fn copied_records_must_match_the_writer_format() {
     let wide = stream(Format::LE8, &[&[Token::Pointer(0)]], |_| {});
-    let file = SabFile::parse(&wide).unwrap();
+    let file = SabFile::parse(&wide, Restore::FUSION_HISTORY).unwrap();
     let mut narrow = Writer::new(Format::LE4);
     let mut big = Writer::new(Format::new(8, cw_sab::Endian::Big).unwrap());
     let mut same = Writer::new(Format::LE8);
@@ -757,4 +816,243 @@ fn new_headers_take_their_version_from_the_kernel() {
     }
     let h = Header::fusion("ASM 226.3.0.65535 OSX", "", 1, true).unwrap();
     assert_eq!((h.version, h.units, h.flags), (22600, 30.0, 5));
+}
+
+#[test]
+fn records_of_unknown_types_stop_the_restore_or_are_read_past() {
+    // Records: 0 `asmheader`, 1 of an unknown type (its pointers are never resolved), 2 a
+    // body pointing at it.
+    let bytes = stream(Format::LE4, &[], |w| {
+        w.record(
+            [&b"mystery"[..]],
+            [Token::Pointer(99), Token::Int(5), Token::Pointer(77)],
+        )
+        .unwrap();
+        body(w, 1);
+    });
+    let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
+    assert_eq!(file.entity_record_count(), 3);
+    let discarded: Vec<_> = file
+        .items()
+        .filter_map(|i| match i.unwrap() {
+            Item::Discarded(r) => Some((r.section, r.index, r.is_restored())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(discarded, [(Section::Entities, 1, false)]);
+    let index = file.index();
+    assert!(index.entity(1).is_none());
+    assert!(index.entity(2).unwrap().type_name().is("body"));
+    assert_eq!(file.records().count(), 2);
+    assert_eq!(file.to_vec().unwrap(), bytes);
+    // Stopping on problems, the unknown type is the error, at its name.
+    let (kind, offset) = parse_error_with(&bytes, STOPPING);
+    assert_eq!(kind, ErrorKind::UnknownEntityType);
+    assert_eq!(kind.restore_code(), Some(65010));
+    assert_eq!(&bytes[offset..offset + 9], b"\x0d\x07mystery");
+    // Read past, it must still start with the pointer and integer every entity starts with.
+    let bad = stream(Format::LE4, &[], |w| {
+        w.record([&b"mystery"[..]], [Token::Int(5)]).unwrap();
+    });
+    assert_eq!(parse_error(&bad).0, ErrorKind::MissingInteger);
+    // Only the last part names the base type: unknown leading parts are no problem.
+    let derived = stream(Format::LE4, &[], |w| {
+        w.record([&b"mystery"[..], b"body"], [Token::Pointer(-1)])
+            .unwrap();
+    });
+    let file = SabFile::parse(&derived, STOPPING).unwrap();
+    assert_eq!(file.records().count(), 2);
+}
+
+#[test]
+fn without_history_the_section_and_what_follows_it_are_read_past() {
+    let bytes = history_stream_with(
+        |_| {},
+        |w, _| {
+            w.record([&b"history_stream"[..]], history_stream_fields(1, true))
+                .unwrap();
+            w.record([&b"delta_state"[..]], delta_state_fields(0, 0, 1, true))
+                .unwrap();
+        },
+        // Never resolved without history.
+        |w| body(w, 99),
+    );
+    let file = SabFile::parse(&bytes, Restore::FUSION_BODY).unwrap();
+    assert!(file.has_history_section());
+    assert_eq!(file.entity_record_count(), 2);
+    assert_eq!(file.history_record_count(), 0);
+    let unread: Vec<String> = file
+        .items()
+        .filter_map(|i| match i.unwrap() {
+            Item::Discarded(r) if r.section == Section::Unread => Some(r.type_name().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unread, ["history_stream", "delta_state", "body"]);
+    assert_eq!(file.to_vec().unwrap(), bytes);
+    // With history the record after the section is resolved.
+    assert_eq!(parse_error(&bytes).0, ErrorKind::PointerOutOfRange(99));
+
+    // The records before the section are resolved before anything after its marker is read.
+    let bad = history_stream_with(|w| body(w, 5), |w, _| w.raw(b"\x0d\x01x\x04\x01"), |_| {});
+    assert_eq!(
+        parse_error_with(&bad, Restore::FUSION_BODY).0,
+        ErrorKind::PointerOutOfRange(5)
+    );
+    // A begin marker in the section has no fields of its own: reading past it takes the
+    // next record's tokens with it.
+    let swallowed = history_stream_with(
+        |_| {},
+        |w, word| {
+            w.marker(Marker::BeginHistory, word).unwrap();
+            w.record([&b"history_stream"[..]], history_stream_fields(1, true))
+                .unwrap();
+        },
+        |_| {},
+    );
+    let file = SabFile::parse(&swallowed, Restore::FUSION_BODY).unwrap();
+    let unread: Vec<String> = file
+        .items()
+        .filter_map(|i| match i.unwrap() {
+            Item::Discarded(r) => Some(r.type_name().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unread, ["Begin-of-ASM-History-Data"]);
+}
+
+/// The fields of `delta_state` record `index` (see `delta_state_fields`) heading a ring of
+/// partners when `ring`, with first link `first` and third link `third`.
+fn delta_fields(index: i64, ring: bool, first: i64, third: i64) -> Vec<Token<'static>> {
+    let mut f = delta_state_fields(index, -1, 1, true);
+    f[1] = Token::Int(i64::from(ring));
+    f[3] = Token::Pointer(first);
+    f[5] = Token::Pointer(third);
+    f
+}
+
+fn deltas(fields: Vec<Vec<Token<'static>>>) -> Vec<u8> {
+    history_stream_with(
+        |_| {},
+        move |w, _| {
+            w.record([&b"history_stream"[..]], history_stream_fields(1, true))
+                .unwrap();
+            for f in fields {
+                w.record([&b"delta_state"[..]], f).unwrap();
+            }
+        },
+        |_| {},
+    )
+}
+
+#[test]
+fn rings_of_partner_states_close() {
+    // A state whose third link is itself, and two states linking each other with the same
+    // (null) first link.
+    SabFile::parse(&deltas(vec![delta_fields(0, true, -1, 0)]), STOPPING).unwrap();
+    SabFile::parse(
+        &deltas(vec![
+            delta_fields(0, true, -1, 1),
+            delta_fields(1, false, -1, 0),
+        ]),
+        STOPPING,
+    )
+    .unwrap();
+    // A third link to nothing, a partner with another first link, a partner met twice: the
+    // history is broken whatever the restore does with problems.
+    for bad in [
+        deltas(vec![delta_fields(0, true, -1, -1)]),
+        deltas(vec![
+            delta_fields(0, true, -1, 1),
+            delta_fields(1, false, 0, 0),
+        ]),
+        deltas(vec![
+            delta_fields(0, true, -1, 1),
+            delta_fields(1, false, -1, 1),
+        ]),
+    ] {
+        let kind = parse_error(&bad).0;
+        assert_eq!(kind, ErrorKind::BrokenHistory);
+        assert_eq!(kind.restore_code(), Some(81004));
+    }
+}
+
+#[test]
+fn bulletins_link_entities_of_one_type_and_one_history() {
+    let section = |old: i64, new: i64, second_stream: Option<i64>| {
+        history_stream_with(
+            |_| {},
+            move |w, _| {
+                for _ in 0..2 {
+                    w.record([&b"history_stream"[..]], history_stream_fields(1, true))
+                        .unwrap();
+                }
+                w.record([&b"delta_state"[..]], delta_state_fields(0, old, new, true))
+                    .unwrap();
+                if let Some(stream) = second_stream {
+                    let mut f = delta_state_fields(1, -1, new, true);
+                    f[7] = Token::Pointer(stream);
+                    w.record([&b"delta_state"[..]], f).unwrap();
+                }
+            },
+            |_| {},
+        )
+    };
+    // One entity changed into itself: one type, one history.
+    SabFile::parse(&section(1, 1, Some(0)), STOPPING).unwrap();
+    // Old and new entities of different types: a problem.
+    let mixed = section(0, 1, None);
+    SabFile::parse(&mixed, Restore::FUSION_HISTORY).unwrap();
+    assert_eq!(
+        parse_error_with(&mixed, STOPPING).0,
+        ErrorKind::Inconsistent("bulletin links entities of different types")
+    );
+    // An entity in bulletins of two history streams (or of one and of none): a problem.
+    for other in [1, -1] {
+        let two = section(-1, 1, Some(other));
+        SabFile::parse(&two, Restore::FUSION_HISTORY).unwrap();
+        assert_eq!(
+            parse_error_with(&two, STOPPING).0,
+            ErrorKind::Inconsistent("entity in the bulletins of two histories")
+        );
+    }
+}
+
+#[test]
+fn a_file_is_restored_stream_after_stream() {
+    let one = stream(Format::LE4, &[&[Token::Pointer(-1)]], |_| {});
+    let mut two = one.clone();
+    two.extend_from_slice(&one);
+    let files = SabFile::parse_all(&two, Restore::FUSION_BODY).unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].ignored_tail(), &one[..]);
+    // Each stream numbers its records from 0.
+    assert!(
+        files[1]
+            .index()
+            .entity(0)
+            .unwrap()
+            .type_name()
+            .is("asmheader")
+    );
+    // Bytes after a stream that are no stream end the list.
+    let mut tail = one.clone();
+    tail.extend_from_slice(b"no stream");
+    assert_eq!(
+        SabFile::parse_all(&tail, Restore::FUSION_BODY)
+            .unwrap()
+            .len(),
+        1
+    );
+    // A second stream that fails is dropped.
+    let mut broken = one.clone();
+    broken.extend_from_slice(&one[..one.len() - 3]);
+    assert_eq!(
+        SabFile::parse_all(&broken, Restore::FUSION_BODY)
+            .unwrap()
+            .len(),
+        1
+    );
+    // The first must succeed.
+    assert!(SabFile::parse_all(b"no stream", Restore::FUSION_BODY).is_err());
 }
