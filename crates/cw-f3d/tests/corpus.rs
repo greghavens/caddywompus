@@ -26,7 +26,7 @@ use cw_f3d::meta::{
 };
 use cw_f3d::preview::{
     BIG_PREVIEW, BIG_PREVIEW_SIZE, IDAT_CHUNK_SIZE, ImageHeader, PREVIEW_EXIF, PREVIEW_OFFSETS,
-    PREVIEW_SIZE, PREVIEWS_FOLDER, PreviewPatterns, PreviewSize, SMALL_PREVIEW,
+    PREVIEW_SIZE, PREVIEWS_FOLDER, PreviewPatterns, PreviewSize, SMALL_PREVIEW, encode_rgba8,
 };
 use cw_f3d::schema::{TAG_BASE, base_section_type};
 use cw_f3d::{Design, F3dDocument, Png, SaveOptions, Segment};
@@ -646,6 +646,16 @@ fn check_preview(png: &[u8], size: u32, with_pair: bool) -> Result<(), String> {
     let pixels = parsed.decode_rgba8().map_err(|e| e.to_string())?;
     if pixels.len() != size as usize * size as usize * 4 {
         return Err(format!("{} x {size} pixel count", size));
+    }
+    // The encoder reproduces the image data 2707 stores from the pixels: the same row filters
+    // (smallest sum of absolute signed bytes, ties to the earlier filter) and compression.
+    // Older builds encoded their previews differently, so only the 2707 layout is compared.
+    if with_pair {
+        let ours = encode_rgba8(size, size, &pixels).map_err(|e| e.to_string())?;
+        let ours = Png::parse(&ours).map_err(|e| e.to_string())?;
+        if ours.image_data() != parsed.image_data() {
+            return Err("re-encoded image data differs".into());
+        }
     }
     Ok(())
 }
