@@ -45,12 +45,12 @@
 //! features are created together in a group); `UnfoldFeature.refoldFeature`
 //! is the pairing as usually reported (*often* grouped) and null when there is
 //! no refold. The internal grouping mode does not establish the timeline group
-//! name a user sees (UNCERTAIN SM-44). Compute failures (`UNFOLD_ERROR`,
-//! `UNFOLD_COLLISION`, `UNFOLD_FEATURE_BENDFACE_REF_LOST`,
-//! `UNFOLD_FEATURE_NO_STATIONARY_FACE`, `UNFOLD_NO_BENDS_FOR_STATIONARAY`,
+//! name a user sees (UNCERTAIN SM-44). Compute failures (`UNFOLD_NOT_SOLVED`,
+//! `UNFOLD_SELF_OVERLAP`, `UNFOLD_BEND_FACE_LOST`,
+//! `UNFOLD_STATIONARY_FACE_LOST`, `UNFOLD_NO_BENDS_AT_FACE`,
 //! `NoStationaryEntity`, `RefoldComputeError`) and the refold's refusals
-//! (`REFOLD_NO_VALID_INPUT`, `REFOLD_NO_BODY_INPUT`,
-//! `REFOLD_NO_TARGET_COMPONENT`) are compute-status entries, not API
+//! (`REFOLD_INPUT_UNUSABLE`, `REFOLD_BODY_MISSING`,
+//! `REFOLD_COMPONENT_MISSING`) are compute-status entries, not API
 //! exceptions; the modelable steps are the free functions
 //! [`unfold_split_candidates`], [`unfold_effective_bend_faces`],
 //! [`refold_unfold_birthday`] and [`refold_validate_inputs`].
@@ -344,7 +344,7 @@ impl ComputeStep for UnfoldStep {
                 let record = record.borrow();
                 (
                     record.stationary_face.ok_or(SheetMetalError::Compute(
-                        failure::UNFOLD_FEATURE_NO_STATIONARY_FACE,
+                        failure::UNFOLD_STATIONARY_FACE_LOST,
                     ))?,
                     record.bend_faces.clone(),
                     record.is_unfold_all_bends,
@@ -355,10 +355,10 @@ impl ComputeStep for UnfoldStep {
         let mut body = bodies
             .take_copy(stationary.body())
             .ok_or(SheetMetalError::Compute(
-                failure::UNFOLD_FEATURE_NO_STATIONARY_FACE,
+                failure::UNFOLD_STATIONARY_FACE_LOST,
             ))?;
         let (piece, _) = geometry::flat_face_piece(&body, stationary)
-            .map_err(|_| SheetMetalError::Compute(failure::UNFOLD_FEATURE_NO_STATIONARY_FACE))?;
+            .map_err(|_| SheetMetalError::Compute(failure::UNFOLD_STATIONARY_FACE_LOST))?;
         let bent = geometry::bent_bends(&body);
         let bends: Vec<u32> = if all {
             bent
@@ -367,9 +367,7 @@ impl ComputeStep for UnfoldStep {
             let mut chosen = Vec::new();
             for face in faces {
                 if body.face_kind(face).is_none() {
-                    return Err(SheetMetalError::Compute(
-                        failure::UNFOLD_FEATURE_BENDFACE_REF_LOST,
-                    ));
+                    return Err(SheetMetalError::Compute(failure::UNFOLD_BEND_FACE_LOST));
                 }
                 if let Ok(found) = geometry::bends_of_faces(&body, &[face]) {
                     for bend in found {
@@ -382,9 +380,7 @@ impl ComputeStep for UnfoldStep {
             chosen
         };
         if bends.is_empty() {
-            return Err(SheetMetalError::Compute(
-                failure::UNFOLD_NO_BENDS_FOR_STATIONARAY,
-            ));
+            return Err(SheetMetalError::Compute(failure::UNFOLD_NO_BENDS_AT_FACE));
         }
         geometry::set_bends_flat(&mut body, piece, &bends, true)?;
         let key = body.key();
@@ -767,17 +763,17 @@ impl ComputeStep for RefoldStep {
         let unfold = self
             .unfold
             .upgrade()
-            .ok_or(SheetMetalError::Compute(failure::REFOLD_NO_VALID_INPUT))?;
+            .ok_or(SheetMetalError::Compute(failure::REFOLD_INPUT_UNUSABLE))?;
         let unfolded = unfold
             .borrow()
             .unfolded
             .clone()
-            .ok_or(SheetMetalError::Compute(failure::REFOLD_NO_BODY_INPUT))?;
+            .ok_or(SheetMetalError::Compute(failure::REFOLD_BODY_MISSING))?;
         let mut body = bodies
             .take_copy(unfolded.body)
-            .ok_or(SheetMetalError::Compute(failure::REFOLD_NO_BODY_INPUT))?;
+            .ok_or(SheetMetalError::Compute(failure::REFOLD_BODY_MISSING))?;
         if unfolded.stationary >= body.pieces.len() {
-            return Err(SheetMetalError::Compute(failure::REFOLD_NO_BODY_INPUT));
+            return Err(SheetMetalError::Compute(failure::REFOLD_BODY_MISSING));
         }
         geometry::set_bends_flat(&mut body, unfolded.stationary, &unfolded.bends, false)?;
         bodies.replace(body)
@@ -897,7 +893,7 @@ impl RefoldFeatures {
     /// the two features, so the unfold's `refoldFeature` reports it.
     ///
     /// Refusals, in order, all code 3 and before anything changes: an input with no unfold
-    /// ([`failure::REFOLD_NO_VALID_INPUT`]), an unfold of another component's timeline, an
+    /// ([`failure::REFOLD_INPUT_UNUSABLE`]), an unfold of another component's timeline, an
     /// unfold that already has its refold, then the compute.
     ///
     /// # Errors
@@ -906,7 +902,7 @@ impl RefoldFeatures {
     pub fn add(&mut self, input: RefoldFeatureInput) -> Result<RefoldFeature, SheetMetalError> {
         api(|| {
             let Some(unfold) = input.unfold else {
-                return Err(SheetMetalError::BadApi(failure::REFOLD_NO_VALID_INPUT));
+                return Err(SheetMetalError::BadApi(failure::REFOLD_INPUT_UNUSABLE));
             };
             {
                 let unfold_record = unfold.record.borrow();
@@ -1043,7 +1039,7 @@ mod tests {
         let mut input = unfolds.create_input(Some(top_face(&timeline))).unwrap();
         input.set_is_unfold_all_bends(true);
         let err = unfolds.add(input).unwrap_err();
-        assert_eq!(err.message(), failure::UNFOLD_NO_BENDS_FOR_STATIONARAY);
+        assert_eq!(err.message(), failure::UNFOLD_NO_BENDS_AT_FACE);
         assert_eq!(unfolds.count(), 0);
         assert_eq!(timeline.count(), 1);
     }
@@ -1079,7 +1075,7 @@ mod tests {
         let err = refolds
             .add(RefoldFeatureInput::new())
             .expect_err("no unfold");
-        assert_eq!(err.message(), failure::REFOLD_NO_VALID_INPUT);
+        assert_eq!(err.message(), failure::REFOLD_INPUT_UNUSABLE);
         let err = refolds.create_input(None).unwrap_err();
         assert_eq!(err.message(), NO_UNFOLD_MSG);
     }
