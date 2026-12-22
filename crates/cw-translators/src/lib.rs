@@ -12,6 +12,7 @@
 pub mod atf;
 pub mod error;
 pub mod ext;
+pub mod formats;
 pub mod neutron;
 pub mod options;
 pub mod tess;
