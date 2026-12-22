@@ -43,6 +43,71 @@ fn closev(a: Vector3, b: Vector3) {
     assert!((a - b).length() < 1e-12, "{a:?} != {b:?}");
 }
 
+// ----- recorded circle cases -----
+
+#[test]
+fn recorded_circle_radius_readback() {
+    // Recorded: both circle factories return a circle for radius 0 and for radius −1, reading
+    // back 0 and +1; radius assignments −1, 0, 2 in sequence read back 1, 0, 2.
+    let o2 = Point2::ORIGIN;
+    let o3 = Point3::ORIGIN;
+    assert_eq!(Circle2D::create_by_center(o2, 0.0).unwrap().radius(), 0.0);
+    assert_eq!(Circle2D::create_by_center(o2, -1.0).unwrap().radius(), 1.0);
+    assert_eq!(
+        Circle3D::create_by_center(o3, Vector3::Z, 0.0).unwrap().radius(),
+        0.0
+    );
+    assert_eq!(
+        Circle3D::create_by_center(o3, Vector3::Z, -1.0)
+            .unwrap()
+            .radius(),
+        1.0
+    );
+    let mut c2 = Circle2D::create_by_center(o2, 2.0).unwrap();
+    let mut c3 = Circle3D::create_by_center(o3, Vector3::Z, 2.0).unwrap();
+    for (input, expected) in [(-1.0, 1.0), (0.0, 0.0), (2.0, 2.0)] {
+        c2.set_radius(input).unwrap();
+        c3.set_radius(input).unwrap();
+        assert_eq!(c2.radius(), expected);
+        assert_eq!(c3.radius(), expected);
+    }
+    // `set` follows the factory.
+    c2.set(o2, -3.0).unwrap();
+    assert_eq!(c2.get_data(), (o2, 3.0));
+    c3.set(o3, Vector3::Z, -3.0).unwrap();
+    assert_eq!(c3.radius(), 3.0);
+    // The negative-radius circle is the circle of the absolute radius.
+    let c = Circle2D::create_by_center(o2, -1.0).unwrap();
+    assert!(c.point_at(0.0).unwrap().distance_to(p2(1.0, 0.0)) < 1e-15);
+    // A zero-radius circle evaluates to its centre and has zero length.
+    let z = Circle3D::create_by_center(p3(1.0, 2.0, 3.0), Vector3::Z, 0.0).unwrap();
+    close3(z.point_at(1.0).unwrap(), p3(1.0, 2.0, 3.0));
+    assert_eq!(z.length_between(0.0, TAU).unwrap(), 0.0);
+}
+
+#[test]
+fn recorded_collinear_three_point_circles_and_arcs() {
+    // Recorded: for both arc and circle three-point factories in 2D and 3D, the X triples
+    // (0, 1, 2) and (0, 0, 1), other coordinates zero, give centre 0.5·X and radius 0.5.
+    for xs in [[0.0, 1.0, 2.0], [0.0, 0.0, 1.0]] {
+        let [a, b, c] = xs.map(|x| p2(x, 0.0));
+        let circle = Circle2D::create_by_three_points(a, b, c).unwrap();
+        assert!(circle.center().distance_to(p2(0.5, 0.0)) < 1e-15, "{xs:?}");
+        assert_eq!(circle.radius(), 0.5);
+        let arc = Arc2D::create_by_three_points(a, b, c).unwrap();
+        assert!(arc.center().distance_to(p2(0.5, 0.0)) < 1e-15, "{xs:?}");
+        assert_eq!(arc.radius(), 0.5);
+
+        let [a, b, c] = xs.map(|x| p3(x, 0.0, 0.0));
+        let circle = Circle3D::create_by_three_points(a, b, c).unwrap();
+        close3(circle.center(), p3(0.5, 0.0, 0.0));
+        assert_eq!(circle.radius(), 0.5);
+        let arc = Arc3D::create_by_three_points(a, b, c).unwrap();
+        close3(arc.center(), p3(0.5, 0.0, 0.0));
+        assert_eq!(arc.radius(), 0.5);
+    }
+}
+
 // ----- factory messages and codes -----
 
 #[test]
@@ -78,7 +143,7 @@ fn curve_factory_messages() {
         bad("argument center is invalid")
     );
     assert_eq!(
-        Arc2D::create_by_three_points(o2, p2(1.0, 1.0), p2(2.0, 2.0)).unwrap_err(),
+        Arc2D::create_by_three_points(o2, o2, o2).unwrap_err(),
         bad(
             "arguments fit neither (startPoint, point, endPoint) nor (center, radius, startAngle, endAngle, isClockwise)"
         )
@@ -87,7 +152,7 @@ fn curve_factory_messages() {
         Arc3D::create_by_center(o3, Vector3::Z, v3(1.0, 0.0, 1.0), 1.0, 0.0, 1.0).unwrap_err(),
         bad("argument referenceVector is invalid")
     );
-    let three = Arc3D::create_by_three_points(o3, o3, p3(1.0, 0.0, 0.0)).unwrap_err();
+    let three = Arc3D::create_by_three_points(o3, o3, o3).unwrap_err();
     assert_eq!(
         three,
         bad(
@@ -102,8 +167,8 @@ fn curve_factory_messages() {
     assert!(a.set_axes(Vector3::X, Vector3::X).is_err());
     a.set_axes(Vector3::X, Vector3::Y).unwrap();
     close3(a.start_point(), p3(0.0, 1.0, 0.0));
-    assert!(Circle3D::create_by_three_points(o3, p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)).is_err());
-    assert!(Circle2D::create_by_three_points(o2, o2, p2(1.0, 0.0)).is_err());
+    assert!(Circle3D::create_by_three_points(o3, o3, o3).is_err());
+    assert!(Circle2D::create_by_three_points(o2, o2, o2).is_err());
     for e in [three, bad("x")] {
         assert_eq!(e.code(), ErrorCode::BadApiCallError);
     }
