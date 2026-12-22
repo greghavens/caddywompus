@@ -17,11 +17,11 @@ pub const EXTENSION: &str = ".f3d";
 pub const DOCUMENT_TYPE_NAME: &str = "Fusion Document";
 /// Document type description written by an English-language Fusion.
 pub const DOCUMENT_TYPE_DESCRIPTION: &str = "A Fusion Document";
-/// The constant stored after the build stamp of the document manifest and after the asset
-/// type of every sub-asset manifest (its meaning is not known).
+/// The manifest revision of the older documents, stored after the build stamp of the document
+/// manifest and after the asset type of every sub-asset manifest.
 pub const FORMAT_CONSTANT: u32 = 14;
-/// The format constant of the documents written by Fusion build 2707 and later. The constant
-/// selects the manifest grammar: two words follow it in the document manifest and a second
+/// The manifest revision of the documents written by Fusion build 2707, the highest it reads (a
+/// higher one is [`F3dError::NewerSchema`]). The revision selects the manifest grammar: two words follow it in the document manifest and a second
 /// word follows the sub-asset manifest's counter (see [`Manifest::format_words`] and
 /// [`SubAssetManifest::counter2`]).
 pub const FORMAT_CONSTANT_2707: u32 = 20;
@@ -150,6 +150,11 @@ impl Manifest {
         let format_words = match format_constant {
             FORMAT_CONSTANT => None,
             FORMAT_CONSTANT_2707 => Some([r.u32()?, r.u32()?]),
+            other if other > FORMAT_CONSTANT_2707 => {
+                return Err(F3dError::NewerSchema(format!(
+                    "{TOP} revision {other} is above {FORMAT_CONSTANT_2707}"
+                )));
+            }
             other => {
                 return Err(F3dError::invalid(
                     TOP,
@@ -464,6 +469,11 @@ impl SubAssetManifest {
         let asset_type = r.narrow()?;
         let sub_at = r.pos();
         let format_constant = r.u32()?;
+        if format_constant > FORMAT_CONSTANT_2707 {
+            return Err(F3dError::NewerSchema(format!(
+                "{SUB} revision {format_constant} is above {FORMAT_CONSTANT_2707}"
+            )));
+        }
         if format_constant != FORMAT_CONSTANT && format_constant != FORMAT_CONSTANT_2707 {
             return Err(F3dError::invalid(
                 SUB,
