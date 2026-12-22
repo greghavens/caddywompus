@@ -40,6 +40,7 @@
 pub use cw_brep::BRepBody;
 pub use cw_features::{FeatureClass, FeatureId, ValueInput};
 
+pub mod body;
 pub mod corner;
 pub mod enums;
 pub mod error;
