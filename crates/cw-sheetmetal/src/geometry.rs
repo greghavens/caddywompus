@@ -111,7 +111,7 @@ pub(crate) fn contour_flange_body(
     thickness: f64,
     bend: BendValues,
 ) -> Result<SheetBody, SheetMetalError> {
-    let fail = || SheetMetalError::Compute(failure::SM_COMPUTE_FLANGE_PROFILE);
+    let fail = || SheetMetalError::Compute(failure::FLANGE_PROFILE_REJECTED);
     let ProfileShape::Polygon {
         points,
         closed: false,
@@ -809,9 +809,9 @@ fn hem_shape(
         HemFeatureDefinitionTypes::Flat | HemFeatureDefinitionTypes::Open => {
             // A half turn of inner radius gap/2, then the return leg.
             let id = if hem.kind == HemFeatureDefinitionTypes::Flat {
-                failure::SM_HEM_FLAT_INVALID_INPUTS
+                failure::HEM_FLAT_VALUES_REJECTED
             } else {
-                failure::SM_HEM_OPEN_INVALID_INPUTS
+                failure::HEM_OPEN_VALUES_REJECTED
             };
             let inner = hem.gap / 2.0;
             if inner <= 0.0 {
@@ -840,7 +840,7 @@ fn hem_shape(
             // A curl of inner radius R past the half turn by φ, a reverse bend of φ
             // (inner radius R) that levels the leg at height `gap` over the face, then
             // the leg back to `length` from the curl's outer face.
-            let id = failure::SM_HEM_ROPE_INVALID_INPUTS;
+            let id = failure::HEM_ROPE_VALUES_REJECTED;
             let cos_phi = (t + hem.gap) / (t + 2.0 * r);
             if !(0.0..=1.0).contains(&cos_phi) {
                 return Err(fail(id));
@@ -864,7 +864,7 @@ fn hem_shape(
             // A curl of inner radius R past the half turn by α, then a straight leg
             // tangent to it whose tip stops `gap` over the face; α makes the hem
             // `length` long to the far corner of the tip.
-            let id = failure::SM_HEM_TEARDROP_INVALID_INPUTS;
+            let id = failure::HEM_TEARDROP_VALUES_REJECTED;
             let alpha = teardrop_angle(r, hem.gap, hem.length, t).ok_or(fail(id))?;
             let run = r / (alpha / 2.0).tan() - hem.gap / alpha.sin();
             let run = if run < EPS { t / 2.0 } else { run };
@@ -884,7 +884,7 @@ fn hem_shape(
             // straight of gap + T between them; the return runs to `length` from the
             // first fold's outer face, then a half turn brings the last leg back under it
             // to `setback` short of the first fold's inner face.
-            let id = failure::SM_HEM_DOUBLE_INVALID_INPUTS;
+            let id = failure::HEM_DOUBLE_VALUES_REJECTED;
             let g = hem.gap;
             let inner = g / 2.0;
             if inner <= 0.0 {
@@ -918,7 +918,7 @@ fn hem_shape(
             ))
         }
         HemFeatureDefinitionTypes::Undefined => {
-            Err(SheetMetalError::Compute(failure::SM_COMPUTE_FLANGE_PROFILE))
+            Err(SheetMetalError::Compute(failure::FLANGE_PROFILE_REJECTED))
         }
     }
 }
@@ -997,7 +997,7 @@ fn split_outline(segs: &[Seg], p: P2, d: P2) -> Result<(Vec<Seg>, Vec<Seg>), She
     let mut points = Vec::with_capacity(segs.len());
     for seg in segs {
         let Seg::Line { a, .. } = *seg else {
-            return Err(SheetMetalError::Compute(failure::FOLD_INVALID_BEND_LINE));
+            return Err(SheetMetalError::Compute(failure::FOLD_LINE_UNUSABLE));
         };
         points.push(a);
     }
@@ -1041,7 +1041,7 @@ fn split_outline(segs: &[Seg], p: P2, d: P2) -> Result<(Vec<Seg>, Vec<Seg>), She
         return Err(SheetMetalError::Compute(if crossings.is_empty() {
             LINE_MISSES_FACE_MSG
         } else {
-            failure::FOLD_UNEXPECTED_SPLIT_DETECTED
+            failure::FOLD_SPLIT_BODY
         }));
     }
     let m = walk.len();
@@ -1135,7 +1135,7 @@ pub(crate) fn fold_panel(
     body.reroot(piece)
         .map_err(|e| SheetMetalError::Compute(e.0))?;
     let Piece::Panel(panel) = body.pieces[piece].clone() else {
-        return Err(SheetMetalError::Compute(failure::FOLD_INVALID_BEND_LINE));
+        return Err(SheetMetalError::Compute(failure::FOLD_LINE_UNUSABLE));
     };
     // Holes must stay clear of the bend.
     let width = bend.allowance(angle, t);
@@ -1160,7 +1160,7 @@ pub(crate) fn fold_panel(
         if stationary_left { (l2, r2) } else { (r2, l2) }
     };
     let (start, length) = strip_rectangle(&strip, ps, d)
-        .ok_or(SheetMetalError::Compute(failure::FOLD_INVALID_BEND_LINE))?;
+        .ok_or(SheetMetalError::Compute(failure::FOLD_LINE_UNUSABLE))?;
     // Holes go with the side they lie on; one that reaches into the bend fails.
     let mut stationary_panel = Panel::new(stationary);
     let mut moving_panel = Panel::new(moving_part);
@@ -1177,7 +1177,7 @@ pub(crate) fn fold_panel(
         } else if lo >= c_m {
             moving_panel.loops.push(hole.clone());
         } else {
-            return Err(SheetMetalError::Compute(failure::FOLD_INVALID_BEND_LINE));
+            return Err(SheetMetalError::Compute(failure::FOLD_LINE_UNUSABLE));
         }
     }
     body.pieces[piece] = Piece::Panel(stationary_panel);
@@ -1198,7 +1198,7 @@ pub(crate) struct FoldLine {
 }
 
 /// A line that misses the stationary face, or a face the fold cannot use.
-const FOLD_LINE_OFF_FACE: &str = failure::FOLD_GENERIC_FEATURE_FAILURE;
+const FOLD_LINE_OFF_FACE: &str = failure::FOLD_NO_FEATURE_DATA;
 
 /// The point that decides which side of each line stays put: the centre of the
 /// stationary panel's bounding box, moved onto the panel when it falls outside.
@@ -1238,10 +1238,10 @@ pub(crate) fn fold(
 ) -> Result<(), SheetMetalError> {
     body.build().map_err(|e| SheetMetalError::Compute(e.0))?;
     let (root, w) = flat_face_piece(body, face)
-        .map_err(|_| SheetMetalError::Compute(failure::FOLD_INVALID_STATIONARY_FACE))?;
+        .map_err(|_| SheetMetalError::Compute(failure::FOLD_STATIONARY_FACE_UNUSABLE))?;
     let Piece::Panel(panel) = &body.pieces[root] else {
         return Err(SheetMetalError::Compute(
-            failure::FOLD_INVALID_STATIONARY_FACE,
+            failure::FOLD_STATIONARY_FACE_UNUSABLE,
         ));
     };
     let reference = reference_point(panel);
@@ -1409,7 +1409,7 @@ fn move_edge_to_line(
     dir: P2,
 ) -> Result<(P2, P2), SheetMetalError> {
     let tol = EPS * 10.0;
-    let eliminated = || SheetMetalError::Compute(failure::SM_BEND_GEOMETRY_ELIMINATES_PLATE);
+    let eliminated = || SheetMetalError::Compute(failure::JOIN_BEND_CONSUMES_PLATE);
     let Piece::Panel(panel) = &mut body.pieces[edge.piece] else {
         return Err(SheetMetalError::Compute(EDGE_NOT_OUTLINE_MSG));
     };
@@ -1608,7 +1608,9 @@ pub(crate) fn join_by_bend(
     let (lo2, hi2) = minmax(along_axis(&two, a2, 0.0), along_axis(&two, b2, 0.0));
     let (lo, hi) = (lo1.max(lo2), hi1.min(hi2));
     if hi - lo <= EPS * 10.0 {
-        return Err(SheetMetalError::Compute(failure::SM_WIDTH_EXTENTS_INVALID));
+        return Err(SheetMetalError::Compute(
+            failure::FLANGE_WIDTH_EXTENTS_CLASH,
+        ));
     }
     // The bend start line on the first sheet, from `lo` to `hi` along the axis.
     let base = a1.add(dir1.scale(lo - along_axis(&one, a1, 0.0)));
@@ -1639,9 +1641,7 @@ pub(crate) fn join_by_bend(
     let flip = g.z[2] < 0.0;
     let offset = if flip { t } else { 0.0 };
     if g.z[2].abs() < 1.0 - 1e-6 || (g.o[2] - offset).abs() > 1e-6 {
-        return Err(SheetMetalError::Compute(
-            failure::SM_BEND_JUNCTION_INTERSECTION_FAILED,
-        ));
+        return Err(SheetMetalError::Compute(failure::JOIN_MERGE_FAILED));
     }
     let map = FlatMap {
         m: [[g.x[0], g.y[0]], [g.x[1], g.y[1]]],
@@ -1742,7 +1742,7 @@ pub(crate) fn rip_face(
         .map_err(|e| SheetMetalError::Compute(e.0))?;
     let info = body
         .face_info(face)
-        .ok_or(SheetMetalError::Compute(failure::RIP_MISSING_INPUTS))?;
+        .ok_or(SheetMetalError::Compute(failure::RIP_REFERENCE_LOST))?;
     let remove: Vec<usize> = match info.kind {
         FaceKind::Reference | FaceKind::Opposite => info.pieces.clone(),
         FaceKind::BendInner | FaceKind::BendOuter => {
@@ -1787,7 +1787,7 @@ pub(crate) fn rip_along_edge(
     gap: f64,
     new_key: impl FnMut() -> BodyKey,
 ) -> Result<RipParts, SheetMetalError> {
-    let not_tangent = || SheetMetalError::Compute(failure::RIP_NOT_TANGENT_CONTINUOUS);
+    let not_tangent = || SheetMetalError::Compute(failure::RIP_EDGE_CHAIN_KINKED);
     let frames = body
         .piece_frames()
         .map_err(|e| SheetMetalError::Compute(e.0))?;
@@ -1964,10 +1964,10 @@ pub(crate) fn rip_between_points(
         }
     }
     let (face_pieces, p, q) = found.ok_or(SheetMetalError::Compute(
-        failure::RIP_BETWEEN_POINTS_NO_SHARED_FACE,
+        failure::RIP_POINTS_ON_DIFFERENT_FACES,
     ))?;
     if q.sub(p).len() <= EPS * 10.0 {
-        return Err(SheetMetalError::Compute(failure::RIP_UNABLE_TO_CREATE_PATH));
+        return Err(SheetMetalError::Compute(failure::RIP_CUT_NOT_BUILT));
     }
     let d = q.sub(p).unit();
     let mut pieces = Vec::new();
