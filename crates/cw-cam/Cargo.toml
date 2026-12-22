@@ -12,6 +12,8 @@ cw-math = { path = "../cw-math" }
 cw-brep = { path = "../cw-brep" }
 # Tool libraries and `.mch` machine definitions are JSON (already in the workspace lock graph).
 serde_json = "1.0.157"
+# Legacy machine files, templates and the CAM document are XML.
+xml-rs = "0.8.29"
 
 [lints]
 workspace = true

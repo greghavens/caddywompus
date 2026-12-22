@@ -14,6 +14,7 @@
 //! - [`tool`]: tools, presets and JSON tool libraries.
 //! - [`sim`]: the machine-simulation stream format, reader and writer.
 //! - [`machine`]: post kinematics, machine definition files, overtravel and the solver.
+//! - [`xml`]: the XML element tree shared by machine files, templates and documents.
 //! - [`enums`]: the public CAM enumerations with their integer values.
 //!
 //! Units follow the CAM conventions: lengths in centimetres, angles in radians, except where a
@@ -28,6 +29,7 @@ pub mod model;
 pub mod params;
 pub mod selection;
 pub mod sim;
+pub mod xml;
 pub mod strategy;
 pub mod tool;
 

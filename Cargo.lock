@@ -1469,6 +1469,7 @@ dependencies = [
  "cw-brep",
  "cw-math",
  "serde_json",
+ "xml-rs",
 ]
 
 [[package]]
