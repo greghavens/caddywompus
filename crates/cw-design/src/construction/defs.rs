@@ -228,7 +228,15 @@ impl Design {
                     };
                     fixed_definition(origin_shape(item))
                 }
-                Some(i) => self.record(i)?.definition.clone(),
+                Some(i) => {
+                    let r = self.record(i)?;
+                    // In a parametric design the entities of a coordinate system belong to
+                    // its feature, which is not a plane, axis or point definition.
+                    if r.ucs.is_some_and(|u| self.state.construction.ucs.records.get(&u).is_some_and(|s| s.parametric)) {
+                        return Err(DesignError::internal("the entity belongs to a user coordinate system feature"));
+                    }
+                    r.definition.clone()
+                }
             };
             Ok(ConstructionDefinition {
                 class: DefinitionClass::of(&def),
