@@ -1531,6 +1531,27 @@ mod tests {
         (d, s)
     }
 
+    #[test]
+    fn a_table_box_hangs_from_its_anchor_corner() {
+        let (mut d, s) = plain();
+        let mut input = d.create_custom_table_input();
+        input.row_count = 2;
+        input.column_count = 3;
+        let t = d.add_custom_table(s, Some(&input)).unwrap();
+        let th = Painter::new(&d).text_height();
+        let (lo, hi) = d.table_box_mm(t).unwrap().unwrap();
+        // Top-right corner on the anchor; three empty columns of four text heights plus
+        // padding; two rows two text heights tall.
+        assert_eq!(hi, d.table(t).unwrap().anchor_mm());
+        assert!(((hi.x - lo.x) - 3.0 * (4.0 * th + 2.0 * CELL_PAD_MM)).abs() < 1e-9);
+        assert!(((hi.y - lo.y) - 2.0 * ROW_PITCH * th).abs() < 1e-9);
+        d.place_table_corner(t, TableLocationTypes::BottomLeft, Point2::new(30.0, 20.0))
+            .unwrap();
+        let (lo2, hi2) = d.table_box_mm(t).unwrap().unwrap();
+        assert_eq!(lo2, Point2::new(30.0, 20.0));
+        assert!(((hi2.x - lo2.x) - (hi.x - lo.x)).abs() < 1e-9);
+    }
+
     fn with_view(model: StaticModel) -> (Drawing, SheetId, ViewId) {
         let (mut d, s) = plain();
         d.set_model_reference(model.into_ref(), None);
