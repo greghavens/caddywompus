@@ -1404,26 +1404,47 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn dimension_creator_message_strings_unconfirmed() {
-        // Item 56: the code-3/2 rejections are recorded (§10.1 failure modes, §22.1); the
-        // crate words the messages itself.
-        assert_eq!(
-            SketchError::InvalidGeometry("dimension_over_constrained").message(),
-            "Dimension would over-constrain the sketch"
-        );
-        assert_eq!(
-            SketchError::InvalidGeometry("degenerate_dimension_curve").message(),
-            "Dimension curve geometry is degenerate"
-        );
-        assert_eq!(
-            SketchError::InvalidArgument("dimensionValue").message(),
-            "dimensionValue has an unacceptable value"
-        );
-        assert_eq!(
-            SketchError::InternalValidation("ellipse_required").message(),
-            "internal check failed: an ellipse is required"
-        );
+    fn dimension_creator_rejections_report_their_codes_and_add_nothing() {
+        // Item 56: the creators' code-3/code-2 rejections are recorded (§10.1 failure modes,
+        // §22.1); each leaves the dimension store as it was.
+        let mut s = sketch();
+        let a = push_point(&mut s, ORIGIN);
+        let b = push_point(&mut s, Point3::new(1.0, 0.0, 0.0));
+        let degenerate = push_line(&mut s, ORIGIN, ORIGIN);
+        let line = push_line(&mut s, ORIGIN, Point3::new(1.0, 0.0, 0.0));
+        let arc = push_elliptical_arc(&mut s, 3.0, 2.0);
+        s.add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, true)
+            .expect("first driving dimension");
+        let stored = s.dimensions().len();
+        let twin = s
+            .add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, true)
+            .expect_err("driving twin");
+        assert!(matches!(
+            twin,
+            SketchError::InvalidGeometry("dimension_over_constrained")
+        ));
+        assert_eq!(twin.code(), SketchErrorCode::BadApiCallError);
+        let zero = s
+            .add_offset_dimension(degenerate, a, ORIGIN, true)
+            .expect_err("zero-length line");
+        assert!(matches!(
+            zero,
+            SketchError::InvalidGeometry("degenerate_dimension_curve")
+        ));
+        assert_eq!(zero.code(), SketchErrorCode::BadApiCallError);
+        let not_a_line = s
+            .add_angular_dimension(a, line, ORIGIN, true)
+            .expect_err("point as line");
+        assert_eq!(not_a_line.code(), SketchErrorCode::BadApiCallError);
+        let elliptical = s
+            .add_ellipse_major_radius_dimension(arc, ORIGIN, true)
+            .expect_err("elliptical arc");
+        assert!(matches!(
+            elliptical,
+            SketchError::InternalValidation("ellipse_required")
+        ));
+        assert_eq!(elliptical.code(), SketchErrorCode::InternalValidationError);
+        assert_eq!(s.dimensions().len(), stored);
     }
 
     #[test]
@@ -1523,22 +1544,26 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn driven_toggle_and_value_messages_unconfirmed() {
-        // Item 62: the driven value set's failure is code 3 with the crate's message; the
-        // set_is_driving(true) duplicate re-check is the crate's solver-free reading.
+    fn a_driven_value_set_fails_code_3_and_changes_nothing() {
+        // Item 62: setting the value of a driven dimension is a code-3 failure; the stored
+        // value and the geometry stay as they were.
         let mut s = sketch();
         let a = push_point(&mut s, ORIGIN);
         let b = push_point(&mut s, Point3::new(1.0, 0.0, 0.0));
         let driven = s
             .add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, false)
             .expect("driven");
-        assert_eq!(
-            s.set_dimension_value(driven.id(), 2.0)
-                .expect_err("driven")
-                .message(),
-            "dimensionValue has an unacceptable value"
-        );
+        let err = s
+            .set_dimension_value(driven.id(), 2.0)
+            .expect_err("driven");
+        assert!(matches!(err, SketchError::InvalidArgument("dimensionValue")));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(dimension_of(&s, driven.id()).value(), 1.0);
+        assert!(!dimension_of(&s, driven.id()).is_driving());
+        match s.entity_by_id(b) {
+            Some(SE::Point(p)) => assert_eq!(p.geometry(), Point3::new(1.0, 0.0, 0.0)),
+            _ => panic!("point b"),
+        }
     }
 
     #[test]
