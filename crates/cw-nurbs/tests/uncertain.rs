@@ -22,9 +22,10 @@ fn line_pts() -> [Point3; 3] {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn knot_count_must_be_exact() {
-    // Fusion: createNonRational with 3 points, degree 2 and 5, 6 and 7 knots.
+    // Confirmed: Fusion refuses a non-periodic count mismatch (knots != N + 1 + degree) with
+    // "invalid argument controlPoints"; this crate refuses it with "knots". 3 points, degree 2
+    // need 6 knots; 5 and 7 are refused, 6 accepted.
     let k7 = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
     assert_eq!(
         NurbsCurve3::create_non_rational(&line_pts(), 2, &k7, false).unwrap_err(),
@@ -38,10 +39,10 @@ fn knot_count_must_be_exact() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn knot_multiplicity_limit_is_degree_plus_one() {
-    // Fusion: a degree-1 curve with an interior knot of multiplicity 2 (accepted here) and 3
-    // (rejected), and a decreasing knot vector (rejected).
+    // Confirmed: Fusion enforces NO multiplicity, monotonicity or gap rule at construction —
+    // an interior knot of multiplicity 3 at degree 1, decreasing knots and subnormal gaps are
+    // all accepted there. This crate guards them (the basis recurrence divides by the gaps).
     let pts = [
         p3(0.0, 0.0, 0.0),
         p3(1.0, 0.0, 0.0),
@@ -57,7 +58,7 @@ fn knot_multiplicity_limit_is_degree_plus_one() {
         BAD_KNOTS
     );
     assert_eq!(policy::max_knot_multiplicity(3), 4);
-    // Fusion: knots 1e-310 apart (a subnormal gap) are rejected here.
+    // Knots 1e-310 apart (a subnormal gap) are refused here, accepted by Fusion.
     assert_eq!(
         NurbsCurve3::create_non_rational(&pts[..2], 1, &[0.0, 0.0, 1e-310, 1e-310], false)
             .unwrap_err(),
@@ -66,9 +67,10 @@ fn knot_multiplicity_limit_is_degree_plus_one() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn degree_range() {
-    // Fusion: degree 0, 1 and the largest accepted degree.
+    // Confirmed: Fusion refuses only degree < 1 ("invalid argument degree"); there is no upper
+    // bound and no degree-vs-point-count check. This crate keeps MAX_DEGREE = 25 and the
+    // degree-below-N rule as local policy.
     assert_eq!(policy::MIN_DEGREE, 1);
     assert_eq!(MAX_DEGREE, 25);
     let n = 27;
@@ -83,9 +85,10 @@ fn degree_range() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn non_positive_weights_are_rejected() {
-    // Fusion: createRational with a zero and a negative weight.
+    // Confirmed: Fusion never inspects weight VALUES at construction (only count == N and
+    // type); zero, negative, NaN, infinite and extreme-ratio weights are accepted there.
+    // This crate keeps the finiteness/positivity/ratio guards as local policy.
     let k = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     for w in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert_eq!(
@@ -93,7 +96,7 @@ fn non_positive_weights_are_rejected() {
             NurbsError::InvalidArgument("weights")
         );
     }
-    // Fusion: weights 1e-160 and 1e160 (ratio above 1e300) are rejected here.
+    // Weights 1e-160 and 1e160 (ratio above 1e300) are refused here, accepted by Fusion.
     assert_eq!(
         NurbsCurve3::create_rational(&line_pts(), 2, &k, &[1e-160, 1.0, 1e160], false).unwrap_err(),
         NurbsError::InvalidArgument("weights")
@@ -101,9 +104,10 @@ fn non_positive_weights_are_rejected() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn non_finite_control_points_are_rejected() {
-    // Fusion: createNonRational with a NaN coordinate.
+    // Confirmed: Fusion checks only that the array exists and every element is a non-null
+    // Point3D; coordinates are copied verbatim (NaN/inf accepted, no minimum count). This
+    // crate keeps the finiteness and N >= 2 guards as local policy.
     let pts = [p3(0.0, 0.0, 0.0), p3(f64::INFINITY, 0.0, 0.0)];
     assert_eq!(
         NurbsCurve3::create_non_rational(&pts, 1, &[0.0, 0.0, 1.0, 1.0], false).unwrap_err(),

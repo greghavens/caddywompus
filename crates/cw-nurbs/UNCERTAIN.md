@@ -8,25 +8,60 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
 
 ## Validation
 
-1. **Knot count must be exactly `N + degree + 1`.** Fusion documents "at least" that many;
-   more or fewer knots are rejected with `invalid argument knots`. Where:
-   `knot_count_accepted`. Test: `knot_count_must_be_exact`.
+1. **Knot count must be exactly `N + degree + 1`** for a non-periodic curve; Fusion refuses
+    a mismatch with `invalid argument controlPoints` (the error names the control-point
+    side, not the knots). A periodic curve instead requires exactly `N` knots (`invalid
+    argument knots`) — see item 7. This crate refuses any mismatch with
+    `invalid argument knots`. Where: `knot_count_accepted`. Test:
+    `knot_count_must_be_exact`.
+    **Checked (2026-12-21, decompiled):** the API factory validates the count after reading
+    all arguments: non-periodic requires `knotCount == pointCount + 1 + degree`, periodic
+    requires `knotCount == pointCount`, each refusal throwing the string above (source-line
+    order: degree check first, then the periodic count, then the non-periodic count). The
+    kernel constructor and its definition-data setter never re-check the count and never
+    fail; they accept both a `N + 1` and a `degree + N + 1` knot layout (routed by an
+    end-multiplicity guard: fully clamped ends copy directly, anything else is converted
+    from the long format).
 2. **Knot multiplicity is at most `degree + 1`** (interior and ends); knots must never
-   decrease and the parameter range `[knots[degree], knots[N]]` must not be empty. Distinct
-   knots must differ by at least the smallest normal number and the whole knot span must be
-   finite (narrower gaps cannot be evaluated without overflow). Editing results (insertion,
-   refinement, extraction, splitting, elevation, merge) are checked with the same rules and
-   refused when they break them. Where: `max_knot_multiplicity`, `knot_gap_is_valid`,
-   `basis::knot_vector_is_valid`. Test: `knot_multiplicity_limit_is_degree_plus_one`.
+    decrease and the parameter range `[knots[degree], knots[N]]` must not be empty. Distinct
+    knots must differ by at least the smallest normal number and the whole knot span must be
+    finite (narrower gaps cannot be evaluated without overflow). Editing results (insertion,
+    refinement, extraction, splitting, elevation, merge) are checked with the same rules and
+    refused when they break them. Where: `max_knot_multiplicity`, `knot_gap_is_valid`,
+    `basis::knot_vector_is_valid`. Test: `knot_multiplicity_limit_is_degree_plus_one`.
+    **Checked (2026-12-21, decompiled):** Fusion enforces NONE of these at construction.
+    The API factory only checks the knot count (item 1); the knots are appended one by one
+    into a knot vector built with the global knot tolerance, with no monotonicity,
+    multiplicity or gap check, and the kernel definition-data setter never refuses. An
+    over-multiplicity or decreasing knot vector is accepted and only misbehaves at
+    evaluation. This crate keeps the guards above as local policy (the basis recurrence
+    divides by the gaps, so subnormal widths overflow), stricter than Fusion.
 3. **Degree range 1 to 25**, and the degree must be below the control-point count
-   (`invalid argument degree`). Where: `MIN_DEGREE`, `MAX_DEGREE`. Test: `degree_range`.
+    (`invalid argument degree`). Where: `MIN_DEGREE`, `MAX_DEGREE`. Test: `degree_range`.
+    **Checked (2026-12-21, decompiled):** Fusion refuses only `degree < 1`
+    (`invalid argument degree`). No upper bound and no degree-versus-point-count check
+    exists in the API factory or the kernel construction chain — degrees above 25 and
+    degree ≥ N are accepted (with the correct knot count). This crate keeps `MAX_DEGREE`
+    (25, sizing the basis buffers) and the degree-below-N rule as local policy.
 4. **Weights must be finite and strictly positive**, and the largest at most `1e300` times
-   the smallest (`invalid argument weights`). Weights are kept as given; evaluation rescales
-   extreme weights (largest outside `[2^-256, 2^256]`) by an exact power of two, which does
-   not change the geometry. Where: `weight_is_valid`, `MAX_WEIGHT_RATIO`,
-   `weights_are_valid`, `weight_scale`. Test: `non_positive_weights_are_rejected`.
+    the smallest (`invalid argument weights`). Weights are kept as given; evaluation rescales
+    extreme weights (largest outside `[2^-256, 2^256]`) by an exact power of two, which does
+    not change the geometry. Where: `weight_is_valid`, `MAX_WEIGHT_RATIO`,
+    `weights_are_valid`, `weight_scale`. Test: `non_positive_weights_are_rejected`.
+    **Checked (2026-12-21, decompiled):** Fusion never inspects weight VALUES at
+    construction — the only weight checks are "the optional weights array, if given, is a
+    non-null double array" and "its length equals the control-point count"
+    (`invalid argument weights`). Zero, negative, non-finite and extreme-ratio weights are
+    all accepted. This crate keeps the finiteness/positivity/ratio guards as local policy
+    (evaluation rescaling would otherwise produce non-finite homogeneous points).
 5. **Non-finite control-point coordinates are rejected** (`invalid argument controlPoints`),
-   as are fewer than two control points. Test: `non_finite_control_points_are_rejected`.
+    as are fewer than two control points. Test: `non_finite_control_points_are_rejected`.
+    **Checked (2026-12-21, decompiled):** Fusion checks only that the control-point array
+    exists, is a base array, and every element is a non-null `Point3D` (a null array or
+    element throws `invalid argument controlPoints`; a wrong-typed element throws an
+    internal-validation error). Coordinates are copied verbatim — NaN/inf pass, and there
+    is no minimum point count. This crate keeps the finiteness and `N ≥ 2` guards as local
+    policy.
 6. **Non-rational data**: `getData` returns empty weights for a non-rational curve; `set`
    with `isRational = false` ignores the weights argument; a curve created with weights is
    rational even when all weights are equal. Where:
