@@ -8,3 +8,11 @@
 //!
 //! Open questions are registered in `UNCERTAIN.md`, each with an ignored pin test
 //! (`#[ignore = "needs differential confirmation"]`).
+
+pub mod error;
+pub mod health;
+pub mod journal;
+pub(crate) mod params;
+pub mod preferences;
+pub mod types;
+pub mod units;
