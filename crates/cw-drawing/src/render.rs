@@ -478,6 +478,7 @@ impl Drawing {
         let painter = Painter::new(self);
         self.render_border(sheet, &painter, &mut pic)?;
         self.render_title_block(sheet, &painter, &mut pic)?;
+        self.render_images(sheet, &mut pic)?;
         self.render_views(sheet, &painter, &mut pic)?;
         self.render_sketches(sheet, &painter, &mut pic)?;
         self.render_texts(sheet, &painter, &mut pic)?;
