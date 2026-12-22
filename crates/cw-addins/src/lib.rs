@@ -11,5 +11,6 @@
 pub mod context;
 pub mod enums;
 pub mod error;
+pub mod events;
 
 pub use error::{AddinError, AddinResult, ErrorCode, last_error};
