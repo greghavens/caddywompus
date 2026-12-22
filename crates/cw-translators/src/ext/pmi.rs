@@ -1,5 +1,5 @@
 //! `atf_pmi3da_extension_data` (§5.3): semantic PMI (a registry of PMI objects keyed by
-//! id), the STEP writer's validation rules and its generated entity names.
+//! id) and the STEP writer's validation rules.
 
 use std::collections::BTreeMap;
 
@@ -625,65 +625,22 @@ pub fn validate_for_step(data: &SemanticExtensionData) -> Vec<PmiIssue> {
     out
 }
 
-/// Keeps one active view per component: when several are active, all but the first are
-/// reset (which one survives is this crate's reading, `UNCERTAIN.md`). Returns true when
-/// a reset happened (the writer logs a warning).
-pub fn normalize_active_views(active: &mut [bool]) -> bool {
+/// Keeps one active view per component: the first view marked active, in processing
+/// order, stays active and every later active view is written inactive. Returns the
+/// indices of the views that were demoted; the writer logs one exception event for each.
+pub fn normalize_active_views(active: &mut [bool]) -> Vec<usize> {
     let mut seen = false;
-    let mut reset = false;
-    for a in active.iter_mut() {
+    let mut demoted = Vec::new();
+    for (i, a) in active.iter_mut().enumerate() {
         if *a {
             if seen {
                 *a = false;
-                reset = true;
+                demoted.push(i);
             }
             seen = true;
         }
     }
-    reset
-}
-
-/// The STEP writer's generated names: `DatumSystem.%u`, `ShapeAspect.%u` and
-/// `ShapeAspectRelationship.%u`, each from its own sequential counter. The first value
-/// is not recorded; this crate starts at 1 (`UNCERTAIN.md`).
-#[derive(Clone, Debug)]
-pub struct StepPmiNamer {
-    datum_system: u32,
-    shape_aspect: u32,
-    relationship: u32,
-}
-
-impl Default for StepPmiNamer {
-    fn default() -> Self {
-        Self {
-            datum_system: 1,
-            shape_aspect: 1,
-            relationship: 1,
-        }
-    }
-}
-
-impl StepPmiNamer {
-    /// The next `DatumSystem.%u`.
-    pub fn datum_system(&mut self) -> String {
-        let n = self.datum_system;
-        self.datum_system += 1;
-        format!("DatumSystem.{n}")
-    }
-
-    /// The next `ShapeAspect.%u`.
-    pub fn shape_aspect(&mut self) -> String {
-        let n = self.shape_aspect;
-        self.shape_aspect += 1;
-        format!("ShapeAspect.{n}")
-    }
-
-    /// The next `ShapeAspectRelationship.%u`.
-    pub fn shape_aspect_relationship(&mut self) -> String {
-        let n = self.relationship;
-        self.relationship += 1;
-        format!("ShapeAspectRelationship.{n}")
-    }
+    demoted
 }
 
 /// Parses a PMI id set from a list of strings, rejecting duplicates.
@@ -811,14 +768,9 @@ mod tests {
     #[test]
     fn views_names_and_literals() {
         let mut v = [false, true, true, true];
-        assert!(normalize_active_views(&mut v));
+        assert_eq!(normalize_active_views(&mut v), vec![2, 3]);
         assert_eq!(v, [false, true, false, false]);
-        assert!(!normalize_active_views(&mut v));
-        let mut n = StepPmiNamer::default();
-        assert_eq!(n.datum_system(), "DatumSystem.1");
-        assert_eq!(n.datum_system(), "DatumSystem.2");
-        assert_eq!(n.shape_aspect(), "ShapeAspect.1");
-        assert_eq!(n.shape_aspect_relationship(), "ShapeAspectRelationship.1");
+        assert!(normalize_active_views(&mut v).is_empty());
         assert_eq!(
             ToleranceCharacteristic::ALL
                 .iter()
