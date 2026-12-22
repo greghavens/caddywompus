@@ -23,11 +23,11 @@ pub mod profiles;
 pub mod shared_point;
 pub mod sketch;
 mod solve;
-mod trim;
 pub mod spun_profile;
 #[cfg(test)]
 pub mod support;
 pub mod text;
+mod trim;
 
 pub use auto_constrain::{
     AutoConstrainInput, AutoConstrainResult, DEFAULT_ENTITIES_ALLOWED, MAX_DIMENSION_STRATEGY,
@@ -53,8 +53,7 @@ pub use lists::{
 pub use offsets::{OffsetConstraint, OffsetConstraintInput};
 pub use patterns::{
     MAX_PATTERN_AXIS_COUNT, MAX_PATTERN_COPIES, PatternDistanceType, RectangularPatternConstraint,
-    RectangularPatternConstraintInput,
-    ValueInput,
+    RectangularPatternConstraintInput, ValueInput,
 };
 pub use profiles::{
     AreaProperties, CalculationAccuracy, Plane3, Profile, ProfileCurve, ProfileCurves, ProfileId,
