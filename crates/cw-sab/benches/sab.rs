@@ -188,7 +188,7 @@ fn bench_stream(c: &mut Criterion, name: &str, data: &[u8]) {
             w.header(file.header()).unwrap();
             for item in file.items() {
                 match item.unwrap() {
-                    Item::Record(r) => w
+                    Item::Record(r) | Item::Discarded(r) => w
                         .record(r.type_name().parts(), r.fields().map(Result::unwrap))
                         .unwrap(),
                     Item::Marker(m, _) => w.marker(m, word).unwrap(),
