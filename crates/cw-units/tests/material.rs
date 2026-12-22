@@ -663,7 +663,7 @@ fn kind_one_symbol_display_matches_fusion() {
     // In this crate, on the parse side, a bare number parses to a value (recorded parse
     // statuses and values), and a failing parse-symbol check makes the parser fail.
     // The display fallback to the global name for units whose catalog starts at kind 2 is not
-    // decoded. Format a metre value with no default symbol set; this port shows the global name
+    // established. Format a metre value with no default symbol set; this port shows the global name
     // for the kind-1 symbol. Compare with the reference formatter's output in a harness.
     let f = UnitsFormatter::default();
     let mut s = String::new();
@@ -687,8 +687,8 @@ fn carbon_per_energy_tags_match_fusion() {
 fn number_post_processing_matches_fusion() {
     // The asserted case follows from the formatter's fixed defaults
     // (precision 2, positive sign not included in the exponent, two-digit exponents): the
-    // Exponential format renders "1.23E04" (recorded in the registry). The remaining sign and exponent
-    // edge cases stay an open question in the decoded reference.
+    // Exponential format renders "1.23E04". The remaining sign and exponent
+    // edge cases stay an open question in the reference.
     let mut f = UnitsFormatter::default();
     f.set_numeric_format(NumberFormat::Exponential);
     assert_eq!(fmt(&f, 12345.678), "1.23E04");
@@ -712,9 +712,8 @@ fn parse_edge_cases_match_fusion() {
 #[ignore = "needs differential confirmation"]
 fn missing_symbol_text_display() {
     // Four catalog keys have no en-US text (degree_sym kind 2 of 0x8002, torr_sym kind 2 of
-    // 0x21015, mil_sweden_norway kind 3 of 0x2036 and k_omega_one_char kind 3 of 0x26002;
-    // the native key names are recorded in the registry). The reference's display for these four
-    // is open; the lookup and alias convention are in the registry. This port displays and parses
+    // 0x21015, mil_sweden_norway kind 3 of 0x2036 and k_omega_one_char kind 3 of 0x26002).
+    // The reference's display for these four is open. This port displays and parses
     // a crate-owned identifier for each. Record the reference's formatting and parsing of these
     // units in a harness.
     let f = UnitsFormatter::default();
