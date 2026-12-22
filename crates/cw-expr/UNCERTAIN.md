@@ -386,9 +386,9 @@ and each has a test in `tests/uncertain.rs` marked
     admits boolean operands and concatenates `true` or `false` — the boolean half of the
     documented contract diverges. The numeric half delegates to the unit library: the number
     is formatted in the node's cached unit with the standard display settings — a runtime
-    singleton the expression tree does not carry — and the text-concatenation path forces the
-    settings' minimum-precision field to zero before formatting (the settings-field override
-    is recorded at registry r2 item 27), so the pin's
+    singleton the expression tree does not carry — and the text-concatenation path overrides one
+    of the settings' precision fields before formatting (the overridden field and its value
+    are recorded in the private registry), so the pin's
     forced-decimals expectation (`w = 10.000 mm`) is cw's default-settings behavior, not
     statically confirmable against the reference. Pin stays ignored (asserts cw's side).
 28. **Text comparisons.** `==` and `<>` compare texts; ordering comparisons on text do not
@@ -425,13 +425,13 @@ and each has a test in `tests/uncertain.rs` marked
     `policy::binary_operator_spacing`, `policy::STANDARD_ARG_SEPARATOR`,
     `policy::STANDARD_PRECISION`, `policy::EQUATION_SEPARATOR`; test `standardized_layout`.
     RESOLVED IN PART, PIN STANDS: standardization is not text post-processing of the input.
-    The units-manager entry validates the expression (non-null, non-empty), converts and
-    parses the units string into an expected-unit parse context when one is given, parses the
-    expression in that context, evaluates the parse tree, then rebuilds canonical text by
-    walking the node tree with general precision 7 and trailing zeroes hidden, and converts
-    the result back to the caller's string type (the full execution sequence, including the
-    unparseable-units-string, failed-parse and failed-evaluation diagnostics, is recorded at
-    registry r2 item 30). The one-space operators, the argument separator,
+    The units-manager entry runs its standardization sequence — validate the expression,
+    build the expected-unit parse context when one is given, parse in that context, evaluate
+    the parse tree, rebuild canonical text by walking the node tree, and convert back to the
+    caller's string type (the full execution sequence — the validation checks, the
+    units-string conversion, the rebuild walk's precision configuration and the
+    unparseable-units-string, failed-parse and failed-evaluation diagnostics — is recorded in
+    the private registry). The one-space operators, the argument separator,
     the implicit-unit placement on the first factor of a product, the equation separator and
     the re-reading parentheses are emitted by that per-node reconstruction walk, so the
     layout contract matches the mechanism; the exact strings the walk emits for the pin's six
@@ -449,15 +449,16 @@ and each has a test in `tests/uncertain.rs` marked
     no document default (a speed is built from the length and time defaults, a percentage or
     currency keeps the parameter's own unit). `policy::edited_bare_number_unit`; test
     `parameter_bare_number_unit`. RESOLVED IN PART, PIN STANDS: the creation path is decoded —
-    the user-parameters add entry validates the name's validity first (an invalid name is
-    rejected before any work), then standardizes the value input through the units-manager
-    standardizer (real and string inputs alike), with the fit check applied only when
+    the user-parameters add entry validates the name first (an invalid name is
+    rejected before any work), then routes the value input through the units-manager
+    standardizer (real and string inputs alike; the routing's entry points are recorded in
+    the private registry), with the fit check applied only when
     an expected unit exists; on the parameter side the stored expression is parsed with a unit
     context whose expected unit depends on the parameter's user-defined and user-default-unit
     flags; a null expected unit (no document unit of that type) leaves a bare number unitless
     (the full creation sequence — the value-input standardizer entry, the empty-units
     sentinel routing, the expected-unit resolver and the default-length-unit lookup — is
-    recorded at registry r2 item 31). Addresses and member spellings: registry §9. The exact
+    recorded in the private registry). Addresses and member spellings: registry §9. The exact
     strings the pin's assertions read back are not decoded from the parse tree, so the pin
     stays a differential target. Remaining open differential checks: the reported open
     question is which case the public string call reaches (empty-units creation with a string
@@ -470,14 +471,15 @@ and each has a test in `tests/uncertain.rs` marked
     RESOLVED IN PART, PIN STANDS 2026-12-22 (corrects the earlier "not located" finding): the
     native value setter exists — the parameter value is a read/write property taking a double,
     and the write is gated read-only-first, then numeric-type-only (a non-numeric parameter
-    rejects the write; both gate diagnostics are recorded at registry r2 item 32). The value is
-    turned into a real (numeric) value input and routed through the units-manager standardizer
-    (the same standardization path the creation side uses): a bare number is formatted at
-    general precision 7 with trailing zeroes hidden, a unit-bearing value is converted into the
+    rejects the write; both gate diagnostics are recorded in the private registry). The value is
+    turned into a numeric value input and routed through the units-manager standardizer
+    (the same standardization path the creation side uses; the value-input conversion and the
+    standardizer's entry points are recorded in the private registry): a bare number is formatted
+    at the standard fixed precision, a unit-bearing value is converted into the
     parameter's unit, and the resulting text is re-parsed as an expression (an unparseable
-    result is rejected with the diagnostic recorded at registry r2 item 32) and applied as an
-    expression edit (the full validation order and write path are recorded at registry r2 item
-    32). So the written text comes from the fixed-precision standardization scheme, NOT from a
+    result is rejected with the diagnostic recorded in the private registry) and applied as an
+    expression edit (the full validation order and write path are recorded in the private
+    registry). So the written text comes from the fixed-precision standardization scheme, NOT from a
     shortest-round-trip formatter. cw's shape (shortest read-back text, space, canonical unit)
     coincides with native for the pin's simple values but diverges in general — native truncates
     at 7 significant digits while cw keeps full round-trip precision — so the pin is a

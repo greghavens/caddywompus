@@ -259,7 +259,7 @@ fn result_code_values() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: standardization is parse + evaluate + a per-node reconstruction walk configured with general precision 7 and trailing zeroes hidden (the full execution sequence, including the unparseable-units-string, failed-parse and failed-evaluation diagnostics, is recorded at registry r2 item 30); the walk's exact output strings for the pin's expressions are not decoded from the tree and stay differential targets"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: standardization is parse + evaluate + a per-node reconstruction walk (the full execution sequence — the validation stages, the parse-context build, the walk's precision configuration and the unparseable-units-string, failed-parse and failed-evaluation diagnostics — is recorded in the private registry); the walk's exact output strings for the pin's expressions are not decoded from the tree and stay differential targets"]
 fn standardized_layout() {
     // The standardization entry's outputs, mm document.
     let s = |e: &str, units: &str| standardize_expression(e, units, &mm(), &NoVariables).unwrap();
@@ -290,7 +290,7 @@ fn parameter_bare_number_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: the native value setter exists (a read/write double property, gated read-only then numeric-type-only — both gate diagnostics are recorded at registry r2 item 32) and routes the value through the units-manager standardizer — a bare number formats at general precision 7 with trailing zeroes hidden, a unit-bearing value converts into the parameter's unit — then the text is re-parsed as an expression (an unparseable result is rejected with the diagnostic recorded at the same registry item) and applied as an expression edit (the full validation order and write path are recorded at registry r2 item 32); the written text is standardized, not shortest-round-trip, so cw's shortest-read-back shape is a divergence candidate; the exact unit interpretation and the precise strings for the pin's values are not decoded and stay differential targets"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: the native value setter exists (a read/write double property, gated read-only then numeric-type-only — both gate diagnostics are recorded in the private registry) and routes the value through the units-manager standardizer — a bare number formats at the standard fixed precision, a unit-bearing value converts into the parameter's unit — then the text is re-parsed as an expression (an unparseable result is rejected with the diagnostic recorded in the private registry) and applied as an expression edit (the full validation order and write path are recorded in the private registry); the written text is standardized, not shortest-round-trip, so cw's shortest-read-back shape is a divergence candidate; the exact unit interpretation and the precise strings for the pin's values are not decoded and stay differential targets"]
 fn value_setter_expression_text() {
     // Parameter.value = 2.54 on an "in" parameter: expression "1 in"; on mm "25.4 mm".
     let mut t = ParameterTable::new(mm());
