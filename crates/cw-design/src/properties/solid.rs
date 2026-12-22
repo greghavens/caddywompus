@@ -374,6 +374,21 @@ pub struct BodySolid {
 }
 
 impl BodySolid {
+    /// The size box of the solid (`None` when it has no vertex).
+    #[must_use]
+    pub fn extent(&self) -> Option<crate::recompute::BodyExtent> {
+        let mut points = self.pieces.iter().flat_map(|p| p.faces.iter().flatten());
+        let first = *points.next()?;
+        let (mut min, mut max) = (first, first);
+        for p in points {
+            for k in 0..3 {
+                min[k] = min[k].min(p[k]);
+                max[k] = max[k].max(p[k]);
+            }
+        }
+        Some(crate::recompute::BodyExtent { min, max })
+    }
+
     /// A solid of one piece.
     #[must_use]
     pub fn single(piece: ConvexPiece) -> Self {
