@@ -7,14 +7,13 @@
 //! collection (design vs library, name uniqueness, the library default preference). A
 //! [`SheetMetalRuleValue`] is a handle to one value of a rule plus the value's kind.
 //!
-//! C++ commits every successful rule setter as "copy the rule, change the copy, commit through
-//! one rule-update request" and re-reads the result; the observable effect is the changed rule,
-//! so this model writes in place after all checks pass (and bumps an internal change counter
-//! in place of the `updateGuid` refresh, which has no API member).
+//! Fusion commits every successful rule setter as one rule-update request on a changed copy
+//! of the rule; the observable effect is the changed rule, so this model writes in place after
+//! all checks pass (and bumps an internal change counter in place of the change-identity
+//! refresh, which has no API member).
 //!
-//! `addByCopyFromALP` is not modelled: its checks run on a `core::ALPLibraryItem`, a type of
-//! the owning design layer (`cw-f3d`), which this crate does not depend on (§4.1 marks the
-//! member hidden).
+//! `addByCopyFromALP` is not modelled: its checks run on a library item of the owning design
+//! layer (`cw-f3d`), which this crate does not depend on (§4.1 marks the member hidden).
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -29,7 +28,7 @@ use crate::enums::{
 };
 use crate::error::{SheetMetalError, fmt6};
 
-/// The internal value-kind bits of §4.3 (the switch of `FUN_18075c480`).
+/// The internal value-kind bits of §4.3 (the shared value-set routine selects on them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RuleValueKind {
     /// Thickness (0x2).
@@ -96,7 +95,7 @@ fn bound_of(kind: RuleValueKind) -> (&'static str, f64) {
     }
 }
 
-/// The per-kind bound check of §4.3 step 3, as the decompiled switch on the kind bit. Every
+/// The per-kind bound check of §4.3 step 3, selected by the kind bit. Every
 /// test fails when the value is **at or below** the bound, except the bend radius, which also
 /// accepts values within 1e-6 of 0.001 (so 0.001 cm itself is accepted).
 fn check_bound(kind_bits: u32, value: f64) -> Result<(), SheetMetalError> {
@@ -124,7 +123,7 @@ fn check_bound(kind_bits: u32, value: f64) -> Result<(), SheetMetalError> {
     }
 }
 
-/// The default K factor (`LinearUnfoldMethodData::kDefaultKFactor`, §4.2): the `kFactor`
+/// The default K factor of the linear unfold method (§4.2): the `kFactor`
 /// getter returns it when the rule has no unfold-method record.
 pub const DEFAULT_K_FACTOR: f64 = 0.44;
 /// The spline factor stored with a newly created linear unfold method (§4.2).
@@ -144,15 +143,15 @@ pub struct UnfoldMethod {
     pub spline_factor: f64,
 }
 
-/// Fallback report for the refresh's evaluation-failure branch. The settled body of
-/// `updateSMRuleParametersForThicknessChangeWithChecks` carries one dynamic report per
-/// dependent parameter — `"<name> %1% < %2% min"` at the first bound violation — and no
-/// literal for an evaluation failure; every stored expression is evaluatable by construction
+/// Fallback report for the refresh's evaluation-failure branch. The thickness refresh
+/// reports one message per dependent parameter — `"<name> <value> < <min> min"` at the first
+/// bound violation — and has no message for an evaluation failure; every stored expression is
+/// evaluatable by construction
 /// (set-time checks evaluate every write), so this branch is unreachable through the public
 /// API (UNCERTAIN.md SM-11, settled 2026-12-21).
 const THICKNESS_REFRESH_REPORT: &str = "dependent rule parameters failed to update";
 
-/// The dependent-parameter check order of `updateSMRuleParametersForThicknessChangeWithChecks`:
+/// The dependent-parameter check order of the thickness refresh:
 /// miter gap, bend radius, relief depth, relief width, remnant, then the two corner-relief
 /// sizes. The first violation short-circuits and its message becomes the report.
 const REFRESH_CHECK_ORDER: [RuleValueKind; 7] = [
@@ -185,8 +184,8 @@ struct RuleData {
     unfold_method: Option<UnfoldMethod>,
     /// Design rules: true once some component uses the rule (§4.2 `isUsed`, `deleteMe`).
     in_use: bool,
-    /// Bumped by every successful rule setter in place of the `updateGuid` change-GUID
-    /// refresh (§4.2); no API member exposes it.
+    /// Bumped by every successful rule setter in place of the change-identity refresh
+    /// (§4.2); no API member exposes it.
     change_version: u64,
 }
 
@@ -256,7 +255,7 @@ fn unit_context() -> UnitContext {
 
 /// Evaluates one value expression against an explicit thickness, in cm. The set-time checks
 /// and the thickness refresh keep every stored expression evaluatable, so a failure here is
-/// an internal inconsistency; the condition literal is unverified (see UNCERTAIN.md).
+/// an internal inconsistency; the condition text is unconfirmed (see UNCERTAIN.md).
 fn eval_with(text: &str, units: &str, thickness: f64) -> Result<f64, SheetMetalError> {
     let scope = RuleScope { thickness };
     // `evaluate_expression` returns the value in internal units (cm); bare numbers read in
@@ -286,8 +285,8 @@ fn evaluate_with(
     eval_with(&rule.values[kind.index()], &rule.units, thickness)
 }
 
-/// The shared value-set routine `FUN_18075c480` (§4.3), used by the `expression` setter and
-/// the `value` setter alike.
+/// The shared value-set routine (§4.3), used by the `expression` setter and the `value`
+/// setter alike.
 fn set_rule_value(
     rule: &SheetMetalRule,
     kind: RuleValueKind,
@@ -322,10 +321,10 @@ fn set_rule_value(
     // 3. The per-kind lower bound on the evaluated value in cm.
     check_bound(kind.bits(), thickness)?;
 
-    // 4. The thickness refresh (§4.3 thickness row): `updateSMRuleParametersForThicknessChangeWithChecks`
-    //    re-evaluates every dependent expression against the new thickness and re-checks each
-    //    evaluated value against its bound, short-circuiting at the first violation. The report
-    //    is that parameter's `"<name> %1% < %2% min"` message; a non-empty report fails the set
+    // 4. The thickness refresh (§4.3 thickness row) re-evaluates every dependent expression
+    //    against the new thickness and re-checks each evaluated value against its bound,
+    //    short-circuiting at the first violation. The report is that parameter's
+    //    `"<name> <value> < <min> min"` message; a non-empty report fails the set
     //    with `"Thickness set failed: " + report`. The refresh bounds are strict (`value < min`
     //    fails), unlike the at-or-below set-time check, and the bend radius additionally
     //    rejects values within 1e-6 of its 0.001 bound. On success the re-evaluated values are
@@ -354,8 +353,8 @@ fn set_rule_value(
         }
     }
 
-    // 5. The whole-rule Round relief check (§4.3 step 5, validateRoundBendReliefInputs): the
-    //    decompiled switch runs it for every kind after the kind-specific work — for a
+    // 5. The whole-rule Round relief check (§4.3 step 5) runs for every kind after the
+    //    kind-specific work — for a
     //    thickness set, after the refresh above. With the new value in the rule, a Round relief
     //    needs depth >= 0.5 * width (equality allowed), whichever value is being set. For a
     //    thickness set, the dependent values are evaluated against the **new** thickness (the
@@ -387,8 +386,7 @@ fn set_rule_value(
     Ok(())
 }
 
-/// Logs a failure the way the XLayer catch handlers do (`Xl::Utils::logError`): the
-/// thread-local last-error record takes the message and code.
+/// Records a failure: the thread-local last-error record takes the message and code.
 fn log(err: &SheetMetalError) {
     log_error(err.message(), err.code());
 }
@@ -408,9 +406,8 @@ struct CollectionShared {
     /// The design's name for the `parentDesign` getter; `None` for the library (§4.2).
     design_name: Option<String>,
     rules: Vec<Rc<RefCell<RuleData>>>,
-    /// The library default: a single preference string holding the rule **name** (§4.2,
-    /// `SheetMetalPrefRulesMgr::getActiveRuleName`). Per user profile in Fusion; one slot
-    /// per library instance in this model.
+    /// The library default: a single preference string holding the rule **name** (§4.2).
+    /// Per user profile in Fusion; one slot per library instance in this model.
     active_rule_name: Option<String>,
 }
 
@@ -585,7 +582,7 @@ pub struct SheetMetalRule {
 }
 
 impl SheetMetalRule {
-    /// The fail-safe rule (§4.4 `getFailSafeExampleRule`): equals ADSKRule1 — the same name
+    /// The fail-safe rule (§4.4): equals ADSKRule1 — the same name
     /// and GUID, Steel, thickness `2.50 mm`, Straight relief, and so on. Built when the
     /// library cannot supply a rule; detached from any collection here.
     #[must_use]
@@ -613,8 +610,8 @@ impl SheetMetalRule {
     /// owning collection, itself included (`"Invalid name, rule already exists"`, code 3;
     /// the duplicate check is a pure name lookup with no self-exclusion — UNCERTAIN.md
     /// SM-14). An empty rename fails with code 3 and preserves the name (§22.1); its exact
-    /// message is not in the dumped string table, so it is modelled with the null-check
-    /// literal and pinned (UNCERTAIN.md SM-12). Renaming a rule never moves the library
+    /// message is unconfirmed, so it is modelled with the null-name message and pinned
+    /// (UNCERTAIN.md SM-12). Renaming a rule never moves the library
     /// default preference: it is stored by **name**, so after renaming the rule the
     /// preference still names the old name and `defaultRule` reads None (UNCERTAIN.md
     /// SM-13, settled 2026-12-21).
@@ -631,8 +628,7 @@ impl SheetMetalRule {
         }
         // The duplicate check is the collection's name lookup (`itemByName`): a pure name
         // match with no self-exclusion, so renaming a rule to its own name fails
-        // (UNCERTAIN.md SM-14, settled 2026-12-21). The check runs before the write, as in
-        // the decompiled order.
+        // (UNCERTAIN.md SM-14, settled 2026-12-21). The check runs before the write.
         let duplicate = shared
             .borrow()
             .rules
@@ -757,7 +753,7 @@ impl SheetMetalRule {
         Ok(())
     }
 
-    /// The internal K setter (`SheetMetalRule::kFactor` setter): **no** range
+    /// The internal K setter: **no** range
     /// check; used by the compute layer, which enforces the range itself (§12.6,
     /// `FOLD_INVALID_K_FACTOR`). Unused until the fold layer (§12) lands.
     #[allow(dead_code)]
@@ -1085,7 +1081,7 @@ impl SheetMetalRuleValue {
     }
 
     /// `expression` setter (§4.3, §1.10): runs the shared set-time routine
-    /// `FUN_18075c480` (existence, evaluation, per-kind bound, thickness refresh, whole-rule
+    /// (existence, evaluation, per-kind bound, thickness refresh, whole-rule
     /// Round check, one rule-update request). A failure logs its message and code to the
     /// thread's last-error record.
     pub fn set_expression(&self, text: &str) -> Result<(), SheetMetalError> {
@@ -1101,18 +1097,17 @@ impl SheetMetalRuleValue {
     }
 
     /// `value` setter (§4.3): replaces the expression with a constant **in cm** — the number
-    /// written through `boost::format` with the pattern `%1% ` (stream default float, six
-    /// significant digits) followed by `cm`. Measured (§22.1): `0.1234567891234` reads back
+    /// in the default float formatting (six significant digits, [`fmt6`]), a space, then
+    /// `cm`. Measured (§22.1): `0.1234567891234` reads back
     /// `0.123457 cm` and `0.123457`; `12.34567891` reads back `12.3457 cm`.
     pub fn set_value(&self, value: f64) -> Result<(), SheetMetalError> {
         set_rule_value(&self.rule, self.kind, &format!("{} cm", fmt6(value))).inspect_err(log)
     }
 }
 
-/// The six built-in library rules (§4.4, `SheetMetalADSKRules.xml`, schema version 2), in
-/// file order. The display names are the LOCID keys here: the localized texts are not in
-/// the dumped resources (§4.4: "The Rust library must read it from those resources at run
-/// time").
+/// The six built-in library rules (§4.4, schema version 2), in library order. The display
+/// names are the rule keys here; the localized display texts are resolved at run time by the
+/// host and are not part of this crate.
 const BUILT_IN_NAMES: [&str; 6] = [
     "ADSKRule1",
     "ADSKRule2",
@@ -1253,7 +1248,7 @@ mod tests {
     }
 
     #[test]
-    fn bound_failures_carry_the_verbatim_messages() {
+    fn bound_failures_carry_their_messages() {
         let library = SheetMetalRules::library();
         let rule = library.item(0).expect("ADSKRule1");
         let err = rule.bend_radius().set_value(0.0).expect_err("below min");
