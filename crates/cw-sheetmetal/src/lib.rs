@@ -47,6 +47,7 @@ pub mod error;
 pub mod flanges;
 pub mod flatpattern;
 pub mod fold;
+mod geometry;
 pub mod hem;
 pub mod join;
 pub mod lofted;
