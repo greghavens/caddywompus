@@ -1440,15 +1440,12 @@ fn coordinate_system_provisional_member_set() {
     assert_eq!(err.message(), "a validation failure for `origin`");
 }
 
-/// Handle lifetime after manager operations (register item 16): which
-/// temporary-body operations invalidate existing handles, and collection
-/// order after reopen, are open (§17 #21, #52); the recorded probe is that
-/// disjoint intersection invalidates both handles. The crate's temporary
-/// bodies are owned values with no handle channel: every operation leaves
-/// the caller's objects in a defined state, pinned here per operation
-/// family. Compare against Fusion: handle reads after each operation.
+/// Handle lifetime after manager operations: a face, edge or body handle stays
+/// valid exactly as long as its entity exists. Copies, imprints and every create
+/// method leave their inputs untouched; `transform` moves the body in place;
+/// `deleteFaces` invalidates only the deleted faces, the survivors keeping their
+/// handles; a boolean leaves the tool untouched.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn handle_lifetime() {
     use cw_brep::BRepEntity;
     use cw_math::Matrix4;
@@ -1486,20 +1483,28 @@ fn handle_lifetime() {
     // deleteFaces: in place — the survivors resolve in the same body.
     let mut d = box_at(Point3::ORIGIN);
     let doomed = d.faces()[0];
+    let x_face = d.faces()[5];
     assert!(mgr.delete_faces(&mut d, &[doomed]).expect("the deletion"));
     assert_eq!(d.faces().len(), 5);
+    assert!(d.face(doomed).is_none());
     for id in d.edges() {
         assert!(d.edge(id).is_some());
     }
+    // The +length face keeps its handle across the deletion.
+    let cw_geom::Surface::Plane(plane) = &d.face(x_face).expect("the +X face survives").surface
+    else {
+        panic!("the box face is planar");
+    };
+    assert!(plane.unit_normal().is_equal_to(Vector3::X));
+    assert!((plane.origin().x - 1.0).abs() < 1e-12);
 
-    // booleanOperation: the target moves in place, the tool is untouched.
-    // The offset shares no face plane with the target (coplanar overlaps are
-    // the M1 engine's registered refusal, item 26).
+    // booleanOperation (type 0, a difference): the target changes in place, the
+    // tool is untouched.
     let mut target = box_at(Point3::ORIGIN);
     let tool = box_at(Point3::new(1.0, 1.0, 1.0));
     assert!(
         mgr.boolean_operation(Some(&mut target), Some(&tool), 0)
-            .expect("the union")
+            .expect("the difference")
     );
     assert_eq!(tool.faces().len(), 6);
 
@@ -1520,15 +1525,9 @@ fn handle_lifetime() {
     }
 }
 
-/// Undo-label counts (register item 20): whether each manager call would
-/// emit one undo label is open (§17 #34, #64); the label table (§15.3)
-/// belongs to the document layer and this crate has no transaction channel.
-/// Pinned: manager operations are deterministic functions of their inputs —
-/// the same call on equal inputs gives equal results, and no document or
-/// undo state exists between calls to observe. Compare against Fusion: the
-/// undo history around each operation.
+/// No undo state: every manager call runs outside any document and leaves no
+/// state behind, so the same call on equal inputs gives equal results.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn undo_labels() {
     let mgr = TemporaryBRepManager::get();
     let box_at = |center: Point3| {
