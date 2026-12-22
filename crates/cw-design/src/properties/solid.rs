@@ -157,7 +157,8 @@ impl ConvexPiece {
                 .faces
                 .iter()
                 .map(|f| {
-                    let mut g: Vec<[f64; 3]> = f.iter().map(|p| matrix::apply_point(m, *p)).collect();
+                    let mut g: Vec<[f64; 3]> =
+                        f.iter().map(|p| matrix::apply_point(m, *p)).collect();
                     if flip {
                         g.reverse();
                     }
@@ -216,7 +217,11 @@ impl ConvexPiece {
             [0.0; 3]
         };
         let second = InertiaTensor::from_parts(
-            [xx[1][1] + xx[2][2], xx[0][0] + xx[2][2], xx[0][0] + xx[1][1]],
+            [
+                xx[1][1] + xx[2][2],
+                xx[0][0] + xx[2][2],
+                xx[0][0] + xx[1][1],
+            ],
             [-xx[0][1], -xx[0][2], -xx[1][2]],
         );
         SolidMoments {
@@ -267,7 +272,8 @@ impl ConvexPiece {
         // The cap: the cut points ordered about the plane normal, when they span an area
         // that is not already a face lying on the plane.
         let on_plane = faces.iter().any(|f| {
-            f.iter().all(|p| plane.distance(*p).abs() <= PLANE_TOLERANCE)
+            f.iter()
+                .all(|p| plane.distance(*p).abs() <= PLANE_TOLERANCE)
                 && dot(area_vector(f), plane.normal) > 0.0
         });
         if !on_plane && let Some(cap) = convex_polygon_on_plane(&cut_points, plane.normal) {
@@ -291,9 +297,7 @@ impl ConvexPiece {
 /// Removes consecutive duplicate points (and a closing duplicate).
 fn dedup_polygon(poly: &mut Vec<[f64; 3]>) {
     poly.dedup_by(|a, b| norm(sub(*a, *b)) <= PLANE_TOLERANCE);
-    while poly.len() > 1
-        && norm(sub(poly[0], poly[poly.len() - 1])) <= PLANE_TOLERANCE
-    {
+    while poly.len() > 1 && norm(sub(poly[0], poly[poly.len() - 1])) <= PLANE_TOLERANCE {
         poly.pop();
     }
 }
@@ -516,8 +520,15 @@ mod tests {
 
     #[test]
     fn a_prism_matches_the_box_it_sweeps() {
-        let base = [[1.0, 2.0, 0.0], [3.0, 2.0, 0.0], [3.0, 4.0, 0.0], [1.0, 4.0, 0.0]];
-        let p = ConvexPiece::prism(&base, [0.0, 0.0, 4.0]).unwrap().moments();
+        let base = [
+            [1.0, 2.0, 0.0],
+            [3.0, 2.0, 0.0],
+            [3.0, 4.0, 0.0],
+            [1.0, 4.0, 0.0],
+        ];
+        let p = ConvexPiece::prism(&base, [0.0, 0.0, 4.0])
+            .unwrap()
+            .moments();
         let b = ConvexPiece::cuboid([1.0, 2.0, 0.0], [3.0, 4.0, 4.0]).moments();
         assert!(near(p.volume, b.volume) && near(p.area, b.area));
         for (x, y) in p.second.stored().iter().zip(b.second.stored()) {
