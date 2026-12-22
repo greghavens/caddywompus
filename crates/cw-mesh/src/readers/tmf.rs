@@ -166,7 +166,13 @@ pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
             .as_deref()
             .and_then(parse_transform)
             .unwrap_or_else(cw_math::Matrix4::default);
-        emit_leaves(object, &item_transform, cm_per_unit, &doc.objects, &mut bodies);
+        emit_leaves(
+            object,
+            &item_transform,
+            cm_per_unit,
+            &doc.objects,
+            &mut bodies,
+        );
     }
     Ok(bodies)
 }
@@ -782,10 +788,7 @@ mod tests {
     #[test]
     fn mesh_object_without_type_attribute_is_a_mesh() {
         for type_attr in ["", r#" type="model""#] {
-            let model = model_with(
-                &triangle_object("1", type_attr),
-                r#"<item objectid="1"/>"#,
-            );
+            let model = model_with(&triangle_object("1", type_attr), r#"<item objectid="1"/>"#);
             let bodies = read(&make_3mf(&model)).expect("read");
             assert_eq!(bodies.len(), 1, "type attribute {type_attr:?}");
             assert_eq!(bodies[0].mesh().triangle_count(), 1);
