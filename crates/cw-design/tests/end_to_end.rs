@@ -147,7 +147,7 @@ fn undo_and_redo_walk_the_history_and_survive_a_reload() {
 
     assert!(design.undo().unwrap());
     let d1 = param(&design, "d1");
-    assert_eq!(design.parameter_expression(d1).unwrap(), "10");
+    assert_eq!(design.parameter_expression(d1).unwrap(), "10 mm");
     assert!(design.undo().unwrap());
     assert_eq!(item_names(&design), ["Extrude1"]);
     assert!(design.redo().unwrap());
