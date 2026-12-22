@@ -1469,7 +1469,7 @@ mod tests {
         let target = NestTargetTypes::MiddleCenter;
         // A3: 512 cells of 420/512 mm along the paper, 362 up it.
         let (mut d, s) = block_drawing(2.0, 1.0, 1.0);
-        let grid = d.nest_grid(s, &[]).unwrap();
+        let grid = d.nest_grid(s, &[]).unwrap().unwrap();
         assert_eq!((grid.nx, grid.ny), (512, 362));
         assert!((grid.cell - 420.0 / 512.0).abs() < 1e-12);
         // A small view over the title block moves to the middle of the paper, to within a
@@ -1510,7 +1510,7 @@ mod tests {
         let (mut d, s) = block_drawing(side_cm, side_cm, 1.0);
         empty_sheet(&mut d, s);
         base(&mut d, s, (200.0, 100.0), 1.0, ViewOrientationTypes::Front);
-        let grid = d.nest_grid(s, &[]).unwrap();
+        let grid = d.nest_grid(s, &[]).unwrap().unwrap();
         let (lo, hi) = group_box(&d, s);
         assert_eq!(grid.span(&(lo, hi)), (10, 10));
         assert!(d.nest_sheet_views(s, NestTargetTypes::UpperLeft).unwrap());
@@ -1533,7 +1533,7 @@ mod tests {
         input.text_style.set_height(40.0).unwrap();
         input.placement_point = Some(DrawingPoint::create(Point2::new(60.0, 200.0)));
         d.add_text(s, &input).unwrap();
-        let grid = d.nest_grid(s, &[]).unwrap();
+        let grid = d.nest_grid(s, &[]).unwrap().unwrap();
         let items = d.render_sheet_items(s).unwrap();
         let Some(crate::render::Primitive::Text {
             position,
@@ -1638,7 +1638,7 @@ mod tests {
         d.auto_dimension(s, Some(&input)).unwrap();
         assert!(d.dimension_count(s).unwrap() > 0);
         let (lo, hi) = d.view(v).unwrap().extent_mm().unwrap();
-        let grid = d.nest_grid(s, &[]).unwrap();
+        let grid = d.nest_grid(s, &[]).unwrap().unwrap();
         let outside_used = (0..grid.ny).any(|j| {
             (0..grid.nx).any(|i| {
                 let p = grid.corner(i, j);
