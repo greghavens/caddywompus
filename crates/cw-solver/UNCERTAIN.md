@@ -19,8 +19,8 @@ table stops at U-SOL-4. U-TOL and U-CRT are crate-local registries.
 one-constraint `solve` aborts the transaction and clears the sketch graph with the
 status re-set `(1,0,0)` (native call names, abort-site count and source lines:
 registry §11); every exit ends `(0,0,0)`.
-Pose rollback lives at the sketch-document layer (the document-layer
-abort);
+Pose rollback is outside the solver (the document-layer abort — native
+placement: registry §11);
 the crate keeps bodies at the VCS layer, so "bodies stay in place, derived
 statuses reset" is the VCS-level observable the model records.
 **Unresolved — multi-cons set effect:** `solveWithMultiCons` is
@@ -31,7 +31,7 @@ with the VCS solving-failed error code (native symbols
 and source lines: registry §11). What a non-empty
 constraint set does to the solved subset at the VCS level is still
 unverified (the reference's set handling: registry §11).
-**Modelled (verified transition shapes):** the single-constraint path enters
+**Modelled (recorded transition shapes):** the single-constraint path enters
 `(1,0,0)`; a failure aborts the transaction and clears the sketch graph with the
 status re-set `(1,0,0)` (modelled as: all derived constraint statuses reset
 to `Unsolved`; abort-site actions, count and placement: registry §11) — every

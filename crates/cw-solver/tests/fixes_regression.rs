@@ -109,14 +109,14 @@ fn f5_single_cons_failure_passes_abort_boundary_then_epilogue() {
     assert!(!s.is_constraint_met());
     assert_eq!(s.failed_constraints().len(), 1);
     assert_eq!(s.system().handle(hid).unwrap().status, ConStatus::Unsolved);
-    // Bodies and constraints stay in place: the pose rollback lives at the
-    // document layer (the document-layer abort, U-SOL-1), and this
+    // Bodies and constraints stay in place: the pose rollback is outside the solver
+    // (the document-layer abort — native placement: registry §11, U-SOL-1), and this
     // crate keeps bodies at the VCS layer.
     assert!(s.system().body(0).is_some());
     assert!(s.system().body(1).is_some());
 }
 
-/// F5: the constraint overload has its own verified sequence — entry → entered
+/// F5: the constraint overload has its own recorded sequence — entry → entered
 /// → CLEAN — with no abort-boundary re-set: the reference's abort-site
 /// presence, placement and count sit in registry §11, and every exit of this
 /// entry ends at CLEAN.
@@ -142,9 +142,10 @@ fn f5_multi_cons_paths_have_no_abort_boundary() {
     assert!(!bad.error_message().is_empty());
 }
 
-/// F5: the verified constraint set runs the solve like the empty set, and fails
-/// closed on an unknown handle: the entry returns false with a
-/// recorded error naming the missing handle; no solve runs.
+/// F5: the verified constraint set runs the solve like the empty set, and the
+/// crate's handle-validation convention fails closed on an unknown handle: the
+/// entry returns false with a recorded error naming the missing handle; no
+/// solve runs.
 #[test]
 fn f5_multi_cons_set_fails_closed_on_unknown_handles() {
     let (mut ok, h) = satisfied_solver_with_handle();

@@ -96,8 +96,8 @@ fn two_body_solver_with_handle(value: f64) -> (SketchConstraintSolver, cw_solver
 
 /// U-SOL-1 (resolved): a failed single-constraint solve aborts the transaction and
 /// clears the sketch graph with the phase re-set (1,0,0) (abort-site actions,
-/// count and placement: registry §11); the final observable phase is CLEAN. Pose rollback lives at the
-/// sketch-document layer (the document-layer abort); the model keeps the bodies
+/// count and placement: registry §11); the final observable phase is CLEAN. Pose rollback is outside
+/// the solver (the document-layer abort — native placement: registry §11); the model keeps the bodies
 /// at the VCS layer (no pose rollback) and resets the derived constraint
 /// statuses.
 #[test]
@@ -118,7 +118,7 @@ fn pin_abort_resets_phase_and_keeps_system() {
 }
 
 /// U-SOL-1: the multi-cons entry takes a verified constraint set (a vector of
-/// constraint pointers plus a status object in the reference). Verified
+/// constraint pointers plus a status object in the reference). Recorded
 /// transitions: `(1,0,0)` → `(1,1,0)` → `(0,0,0)`; the abort-site presence for
 /// this entry: registry §11 —
 /// failure is reported via the status object with the
@@ -260,7 +260,8 @@ fn pin_status_enum_observable_states() {
 
     // Observed transition 2: a failed solve records the unsatisfied constraint
     // Conflict at the system level (an unsatisfiable distance on a fixed
-    // system; the bridge's verified abort boundary resets it afterwards).
+    // system; the crate's recorded abort outcome resets it — the abort boundary's
+    // placement and ordering: registry §11).
     let mut bad = VcssSystem::new();
     let mut g0 = RigidBody::new(0, 0.0, 0.0, 0.0);
     g0.set_grounded(true);

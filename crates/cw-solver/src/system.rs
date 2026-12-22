@@ -509,7 +509,8 @@ impl VcssSystem {
             self.track_changes(&before);
         }
         // F7: the solve outcome is observable through the handle statuses. On failure
-        // the bridge's verified abort boundary resets them again afterwards.
+        // the crate's recorded abort outcome resets them (the abort boundary's
+        // placement and ordering: registry §11).
         self.update_handle_statuses();
         result
     }
@@ -565,7 +566,7 @@ impl VcssSystem {
     }
 
     /// `lightSolve`: incremental solve over the changed bodies since `initializeLightSolve`.
-    /// Fails with `InvalidHandle` when not armed (the bridge checks the armed state).
+    /// Fails with `InvalidHandle` when not armed (the crate checks the armed state).
     pub fn light_solve(&mut self) -> Result<SolveReport, VcssError> {
         self.journal("lightSolve", Vec::new(), "lightSolve".to_string());
         if !self.light_solve_armed {
@@ -1243,8 +1244,8 @@ impl VcssSystem {
     }
 
     /// `hybridDrag` with `preHybridDrag`/`postHybridDrag` hooks: the pre-hook runs, the drag
-    /// solve runs, the post-hook runs. Hooks are closures supplied by the caller (the bridge
-    /// uses them for dimension-scene updates).
+    /// solve runs, the post-hook runs. Hooks are closures supplied by the caller (the native
+    /// bridge integration — dimension-scene updates: private registry).
     pub fn hybrid_drag(
         &mut self,
         body: usize,
@@ -3826,7 +3827,8 @@ mod tests {
         assert_eq!(s.handle(h.id).unwrap().status, ConStatus::Met);
 
         // A failed solve records the unsatisfied constraint as Conflict at the system
-        // level (the bridge's verified abort boundary resets statuses afterwards).
+        // level (the crate's recorded abort outcome resets statuses — the abort boundary's
+        // placement and ordering: registry §11).
         let mut bad = two_bodies();
         let hb = bad.add_constraint(f7_dist(-5.0)).unwrap();
         assert!(bad.solve().is_err());

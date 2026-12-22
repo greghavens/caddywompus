@@ -15,7 +15,7 @@ use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, Vc
 
 /// The sketch solve status triple: `(started, entered, offset)`.
 ///
-/// Verified transition sequences (one status bit per triple position; native
+/// Recorded transition sequences (one status bit per triple position; native
 /// bit values: private registry §11):
 ///
 /// - single-constraint `solve`: `(1,0,0)` on entry; `(1,1,0)` for the entered transition
@@ -25,7 +25,9 @@ use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, Vc
 ///   the transaction and clears the sketch graph with the status re-set `(1,0,0)`
 ///   (abort-site actions, count and placement: registry §11). Every exit
 ///   ends at `(0,0,0)` — the final observable phase is CLEAN, success or failure
-///   (UNCERTAIN U-SOL-1/U-SOL-5 for the rollback and graph effects).
+///   (UNCERTAIN U-SOL-1/U-SOL-5 for the rollback and graph effects). This is
+///   the native recorded sequence; the crate's single-constraint trace records
+///   no entered step (`solve_transitions`: `(1,0,0)` entry, `(0,0,0)` terminus).
 /// - `solveWithMultiCons`: `(1,0,0)` on entry, `(1,1,0)` for the entered transition (write
 ///   timing relative to the native solve: registry §11),
 ///   `(1,0,1)` reachable on offset paths (write-site count, gate
@@ -142,8 +144,8 @@ impl SolveErrorCode {
 pub struct SketchConstraintSolver {
     system: VcssSystem,
     phase: SolvePhase,
-    /// The phase transitions observed during the last solve path, in order (the verified
-    /// local sequence; the final phase is `phase` itself).
+    /// The phase transitions observed during the last solve path, in order (the crate's
+    /// recorded local sequence; the final phase is `phase` itself).
     transitions: Vec<SolvePhase>,
     error_code: SolveErrorCode,
     error_message: String,
@@ -217,8 +219,8 @@ impl SketchConstraintSolver {
     /// On failure the status is re-set `(1,0,0)`, the transaction aborts and the sketch
     /// graph clears (modelled here as: derived constraint statuses reset; abort-site
     /// actions and placement: registry §11); every exit ends at `(0,0,0)` and returns the
-    /// outcome. The transaction rollback of the moved poses lives at the document layer
-    /// (the native call path: registry §11) — not inside the solver library, and the
+    /// outcome. The transaction rollback of the moved poses is outside the solver library
+    /// (the native call path and rollback placement: registry §11), and the
     /// multi-constraint entry reports failure through its status object (its abort-site
     /// presence: registry §11; UNCERTAIN U-SOL-1).
     pub fn solve(&mut self) -> bool {
@@ -232,9 +234,10 @@ impl SketchConstraintSolver {
                 true
             }
             Err(e) => {
-                // Abort boundary (verified): status re-set to (1,0,0), transaction aborted,
-                // sketch graph cleared. The crate has no graph; the observable derived state
-                // is the constraint status, which is reset here.
+                // Crate abort outcome: status re-set to (1,0,0), transaction aborted,
+                // sketch graph cleared (modelled here; abort-site actions, count and
+                // placement: registry §11). The crate has no graph; the observable derived
+                // state is the constraint status, which is reset here.
                 self.set_phase(SolvePhase::ENTRY);
                 self.reset_handle_statuses();
                 // Crate outcome: every exit of this path ends at (0,0,0).
@@ -246,7 +249,7 @@ impl SketchConstraintSolver {
         }
     }
 
-    /// The constraint overload of the solve path: its own verified sequence is
+    /// The constraint overload of the solve path: its own recorded sequence is
     /// `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)` (write placement of the entered
     /// transition relative to the native solve: registry §11).
     /// Unlike the single-constraint path there is no abort-boundary re-set on this path
@@ -656,7 +659,7 @@ mod tests {
 
     #[test]
     fn constraint_overload_has_its_own_entered_transition() {
-        // F5: the multi-constraint path has its own verified phase sequence — entry,
+        // F5: the multi-constraint path has its own recorded phase sequence — entry,
         // entered, then the (0,0,0) terminus — with no abort-boundary re-set
         // (the reference's abort sites — presence, actions, count and placement:
         // registry §11), and every exit of this entry ends at the (0,0,0) phase.
@@ -678,8 +681,8 @@ mod tests {
         );
         assert_ne!(bad.error_code(), 0);
 
-        // The verified constraint set fails closed on an unknown handle, before
-        // the solve, with the recorded error naming it.
+        // The crate's handle-validation convention fails closed on an unknown
+        // handle, before the solve, with the recorded error naming it.
         let mut set = solver_with_distance(10.0);
         assert!(!set.solve_with_multi_cons(&[99]));
         assert_eq!(
