@@ -298,51 +298,47 @@ fn header_errors() {
     let bytes = Writer::for_header(&sample_header(false))
         .unwrap()
         .into_inner();
-    assert_eq!(
-        Header::parse(b"ASM Binary").unwrap_err().kind,
-        ErrorKind::UnexpectedEof
-    );
-    assert_eq!(
-        Header::parse(b"NOT A BODY FILE AT ALL").unwrap_err().kind,
-        ErrorKind::BadMagic
-    );
-    for cut in [MAGIC_LEN + 2, 31, 40, bytes.len() - 1] {
+    // Data that ends inside the magic or the header integers fails the header itself; the
+    // restore reports its general failure code.
+    for cut in [&b"ASM Binary"[..], &bytes[..MAGIC_LEN + 2]] {
+        let e = Header::parse(cut).unwrap_err();
+        assert!(matches!(e.kind, ErrorKind::BadHeader(_)), "{e}");
+        assert_eq!(e.kind.restore_code(), Some(58000));
+    }
+    let e = Header::parse(b"NOT A BODY FILE AT ALL").unwrap_err();
+    assert_eq!((e.kind, e.kind.restore_code()), (ErrorKind::BadMagic, Some(58000)));
+    // The block after the integers is read token by token: running out there is a token read
+    // running out.
+    for cut in [31, 40, bytes.len() - 1] {
         assert_eq!(
             Header::parse(&bytes[..cut]).unwrap_err().kind,
             ErrorKind::UnexpectedEof,
             "cut at {cut}"
         );
     }
+    // A header string read meets another tag: the integer mismatch.
     let mut wrong = bytes.clone();
     wrong[31] = tag::DOUBLE;
     let e = Header::parse(&wrong).unwrap_err();
-    assert_eq!(
-        e.kind,
-        ErrorKind::BadHeaderToken {
-            field: "product id",
-            tag: tag::DOUBLE
-        }
-    );
-    assert_eq!(e.offset, 31);
+    assert_eq!((e.kind, e.offset), (ErrorKind::MissingInteger, 31));
+    assert_eq!(e.kind.restore_code(), Some(75005));
+    // A header double read meets another tag: the real mismatch.
     let mut wrong = bytes;
     let n = wrong.len();
     wrong[n - 9] = tag::INT;
-    assert!(matches!(
-        Header::parse(&wrong).unwrap_err().kind,
-        ErrorKind::BadHeaderToken {
-            field: "resnor",
-            ..
-        }
-    ));
+    let e = Header::parse(&wrong).unwrap_err();
+    assert_eq!((e.kind, e.offset), (ErrorKind::MissingReal, n - 9));
+    assert_eq!(e.kind.restore_code(), Some(75007));
 }
 
 #[test]
 fn tokenizer_errors_point_at_the_token() {
     let f = Format::LE4;
+    // A byte that is no token tag is a token of its own.
     let mut t = Tokenizer::new(&[0x0a, 0x99, 0x0b], f);
     assert_eq!(t.next(), Some(Ok(Token::Bool(true))));
-    let e = t.next().unwrap().unwrap_err();
-    assert_eq!((e.kind, e.offset), (ErrorKind::UnknownTag(0x99), 1));
+    assert_eq!(t.next(), Some(Ok(Token::Unknown(0x99))));
+    assert_eq!(t.next(), Some(Ok(Token::Bool(false))));
     assert_eq!(t.next(), None);
 
     for bad in [
@@ -375,18 +371,37 @@ fn tokenizer_errors_point_at_the_token() {
     }
     for t in [0x00, 0x18, 0x20, 0xff] {
         assert_eq!(
-            Tokenizer::new(&[t], f).next_token().unwrap_err().kind,
-            ErrorKind::UnknownTag(t)
+            Tokenizer::new(&[t], f).next_token(),
+            Ok(Some(Token::Unknown(t)))
         );
+        assert!(tag::ends_record(t));
     }
-    // Lengths are signed: a negative 2-byte or stream-width length is an error.
-    for (bad, len) in [
-        (&[0x08, 0x00, 0x80][..], -32_768),
-        (&[0x09, 0xff, 0xff, 0xff, 0xff][..], -1),
-        (&[0x12, 0xfe, 0xff, 0xff, 0xff][..], -2),
+    // A string token read whole bounds its length plus one: -1 passes that bound and fails
+    // as an over-long identifier, -2 and below and 1,000,000,000 and above are inconsistent.
+    for (bad, kind, code) in [
+        (&[0x08, 0x00, 0x80][..], ErrorKind::Inconsistent("negative string length"), 75015),
+        (&[0x08, 0xfe, 0xff][..], ErrorKind::Inconsistent("negative string length"), 75015),
+        (&[0x08, 0xff, 0xff][..], ErrorKind::IdentifierTooLong, 75001),
+        (&[0x09, 0xff, 0xff, 0xff, 0xff][..], ErrorKind::IdentifierTooLong, 75001),
+        (&[0x09, 0x00, 0x00, 0x00, 0x80][..], ErrorKind::Inconsistent("negative string length"), 75015),
+        (&[0x09, 0x00, 0xca, 0x9a, 0x3b][..], ErrorKind::Inconsistent("string length too large"), 75015),
     ] {
         let e = Tokenizer::new(bad, f).next_token().unwrap_err();
-        assert_eq!((e.kind, e.offset), (ErrorKind::NegativeLength(len), 1));
+        assert_eq!((e.kind, e.offset), (kind, 1), "{bad:02x?}");
+        assert_eq!(e.kind.restore_code(), Some(code));
+    }
+    // 999,999,999 passes the bound: the data then runs out.
+    let e = Tokenizer::new(&[0x09, 0xff, 0xc9, 0x9a, 0x3b], f).next_token().unwrap_err();
+    assert_eq!(e.kind, ErrorKind::UnexpectedEof);
+    // A text block bounds the length itself: negative is inconsistent, 1,000,000,000 passes.
+    for (bad, kind) in [
+        (&[0x12, 0xff, 0xff, 0xff, 0xff][..], ErrorKind::Inconsistent("negative text block length")),
+        (&[0x12, 0xfe, 0xff, 0xff, 0xff][..], ErrorKind::Inconsistent("negative text block length")),
+        (&[0x12, 0x01, 0xca, 0x9a, 0x3b][..], ErrorKind::Inconsistent("text block length too large")),
+        (&[0x12, 0x00, 0xca, 0x9a, 0x3b][..], ErrorKind::UnexpectedEof),
+    ] {
+        let e = Tokenizer::new(bad, f).next_token().unwrap_err();
+        assert_eq!(e.kind, kind, "{bad:02x?}");
     }
     // A text block is not a string: its bytes are kept as a text block.
     assert_eq!(
@@ -704,11 +719,11 @@ fn stream_structure_errors() {
     );
     // An error inside a record's fields.
     let mut bad = bytes[..file.body_offset()].to_vec();
-    bad.extend_from_slice(&[tag::IDENT, 1, b'x', 0x42, tag::END_RECORD]);
+    bad.extend_from_slice(&[tag::IDENT, 1, b'x', tag::INT, 1]);
     let e = SabFile::parse(&bad).unwrap_err();
     assert_eq!(
         (e.kind, e.offset),
-        (ErrorKind::UnknownTag(0x42), file.body_offset() + 3)
+        (ErrorKind::UnexpectedEof, file.body_offset() + 3)
     );
     // The items iterator stops after its first error.
     let mut items = cw_sab::Items::new(&bad, file.body_offset(), file.header());
