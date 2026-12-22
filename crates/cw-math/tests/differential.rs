@@ -56,8 +56,9 @@ fn matrix_transform_by_order() {
 
 #[test]
 fn matrix_array_layout() {
-    // Confirmed: row-major layout with the translation at cells 3/7/11 for Matrix4 (details
-    // in the review registry); the Matrix3 translation at cells 2/5 is cw-math's own layout.
+    // Confirmed for Matrix4 only: row-major layout with the translation at cells 3/7/11
+    // (details in the review registry). The Matrix3 translation at cells 2/5 is cw-math's own
+    // layout, kept as a local regression here — not part of the reference confirmation.
     // Item 6.
     let m = Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0)).as_array();
     assert_eq!((m[3], m[7], m[11]), (1.0, 2.0, 3.0));

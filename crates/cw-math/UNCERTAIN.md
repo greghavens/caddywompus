@@ -65,8 +65,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 6. **Array layout**: row-major, column vectors, translation in the last column. Where:
    `as_array` / `from_array`. Test: `matrix_array_layout`.
-   CONFIRMED. The reference array export emits row-major order (details in the review registry);
-   translation occupies cells 3/7/11.
+   CONFIRMED for `Matrix4`: the reference array export emits row-major order with the
+   translation at cells 3/7/11 (details in the review registry). The `Matrix3` translation at
+   cells 2/5 is not part of the reference statement — it is cw-math's own layout, kept as a
+   local regression in `matrix_array_layout`.
 
 7. **`get_cell`/`set_cell` out of range** fail with an index error. Test:
    `matrix_cell_out_of_range`.
@@ -258,7 +260,7 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     no iso curve and cw-math returns the untrimmed curve. Model kept; test un-pinned as its
     regression.
 
-24. **Parameter anomaly array** for a non-periodic direction has length 1 (`[0]`). Where:
+24. **Parameter anomaly array** for a non-periodic direction has length 1 (`[0]`) in cw-math. Where:
     `NOT_PERIODIC_ARRAY_LEN`. Test: `param_anomaly_array_length`.
     CONFIRMED-DIVERGENT. The reference parameter-anomaly export ALWAYS emits fixed 2-element
     arrays: the U and V periodicity arrays are `[period, start]` with sizes always 2; a

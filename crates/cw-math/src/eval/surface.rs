@@ -59,16 +59,17 @@ pub struct Periodicity {
     pub start: f64,
 }
 
-/// Length of Fusion's periodicity array for a non-periodic direction (`[0]` when 1,
+/// Length of the periodicity array for a non-periodic direction (`[0]` when 1,
 /// `[0, 0]` when 2). Confirmed-divergent (UNCERTAIN.md item 24): Fusion's parameter-anomaly
 /// export always emits size-2 arrays and uses `[0, 0]` for non-periodic directions; cw-math keeps the
 /// length-1 convention. This constant is the single place that decides it.
 pub const NOT_PERIODIC_ARRAY_LEN: usize = 1;
 
 impl Periodicity {
-    /// Fusion's periodicity array for an optional periodicity: `[period, start]` when
+    /// cw-math's periodicity output for an optional periodicity: `[period, start]` when
     /// periodic, otherwise `[0]` (see [`NOT_PERIODIC_ARRAY_LEN`]). Returned as a fixed buffer
-    /// and the number of valid entries.
+    /// and the number of valid entries. For Fusion's own output — always size-2 arrays — see
+    /// UNCERTAIN.md item 24.
     #[inline]
     #[must_use]
     pub fn to_fusion_array(p: Option<Periodicity>) -> ([f64; 2], usize) {
@@ -397,8 +398,10 @@ pub trait SurfaceEvaluator {
         fusion_parametric_range(self.u_range(), self.v_range())
     }
 
-    /// Fusion's face-membership test for a geometry evaluator: `uv` lies inside the U and V
-    /// ranges (inclusive). Face evaluators override this with a trimmed-face test.
+    /// cw-math's default face-membership rule for a geometry evaluator: `uv` lies inside the U
+    /// and V ranges (inclusive). In this trait, face evaluators override the provided version
+    /// with a trimmed-face test; Fusion's face evaluators report trimmed-face membership
+    /// results.
     #[inline]
     fn is_parameter_on_face(&self, uv: Point2) -> bool {
         self.u_range().contains(uv.x) && self.v_range().contains(uv.y)
