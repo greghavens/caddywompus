@@ -8,6 +8,7 @@
 //! `Script`, `ScriptInput`, `APIPreferences`) together with the object, error and collection
 //! conventions every language binding shares.
 
+pub mod context;
 pub mod enums;
 pub mod error;
 
