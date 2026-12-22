@@ -335,7 +335,12 @@ fn writer_checks_names() {
     assert_eq!(w.len(), 3);
     assert!(w.bytes_written() > 0);
     let bytes = w.finish().unwrap();
-    assert!(ZipArchive::new(&bytes).unwrap().by_name("dir/other.dat").is_some());
+    assert!(
+        ZipArchive::new(&bytes)
+            .unwrap()
+            .by_name("dir/other.dat")
+            .is_some()
+    );
 }
 
 #[test]
