@@ -5613,8 +5613,13 @@ mod tests {
             assert_eq!(names(&objs, v, plot), ["Normal"]);
             entry(&objs, v, plot, "Normal", ty::PLACEHOLDER);
             let scales = entry(&objs, v, nod, "ACAD_SCALELIST", ty::DICTIONARY);
-            assert_eq!(names(&objs, v, scales), ["A0"]);
-            entry(&objs, v, scales, "A0", ty::SCALE);
+            let keys: Vec<String> = (0..default_scales(sample().measurement != 0).len())
+                .map(|i| format!("A{i}"))
+                .collect();
+            assert_eq!(names(&objs, v, scales), keys);
+            for k in &keys {
+                entry(&objs, v, scales, k, ty::SCALE);
+            }
             let tables = entry(&objs, v, nod, "ACAD_TABLESTYLE", ty::DICTIONARY);
             assert_eq!(names(&objs, v, tables), ["Standard"]);
             entry(&objs, v, tables, "Standard", ty::TABLESTYLE);
