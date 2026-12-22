@@ -263,7 +263,7 @@ impl Circle3D {
     }
 }
 
-conic_evaluator!(Circle3D, Point3, Vector3);
+conic_evaluator!(Circle3D, Point3, Vector3, radius);
 
 /// A 3D circular arc (Fusion's `Arc3D`).
 ///
@@ -602,7 +602,7 @@ impl Arc3D {
     }
 }
 
-conic_evaluator!(Arc3D, Point3, Vector3);
+conic_evaluator!(Arc3D, Point3, Vector3, radius);
 
 #[cfg(test)]
 mod tests {
@@ -719,8 +719,7 @@ mod tests {
         assert!(close(a.point_at(0.5).unwrap(), m.transform_point(before)));
         // Mirroring across the arc's own plane leaves the arc and its normal unchanged.
         assert_eq!(a.normal(), Vector3::Z);
-        let rot = Matrix4::rotation(0.7, Vector3::new(1.0, 2.0, 3.0), Point3::new(1.0, 0.0, 0.0))
-            .unwrap();
+        let rot = Matrix4::rotation(0.7, Vector3::new(1.0, 2.0, 3.0), Point3::new(1.0, 0.0, 0.0));
         let mut c = Circle3D::create_by_center(
             Point3::new(1.0, 2.0, 3.0),
             Vector3::new(1.0, 1.0, 0.0),
