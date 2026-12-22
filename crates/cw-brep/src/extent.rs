@@ -268,28 +268,28 @@ fn coord(v: Vector3, axis: usize) -> f64 {
 }
 
 /// One loop of a face mapped into the parameter plane, unwrapped across the periods.
-struct ParamLoop {
-    points: Vec<Point2>,
+pub(crate) struct ParamLoop {
+    pub(crate) points: Vec<Point2>,
     /// The net change of u and of v around the loop: about ±period for a loop that wraps
     /// a periodic direction, about zero for a loop that closes in the plane.
-    wrap_u: f64,
-    wrap_v: f64,
+    pub(crate) wrap_u: f64,
+    pub(crate) wrap_v: f64,
 }
 
 /// A face's trimmed region in its surface's parameter plane: the material lies on the
 /// left of every co-edge as seen from the face normal.
-struct FaceRegion<'a> {
+pub(crate) struct FaceRegion<'a> {
     surface: &'a Surface,
-    loops: Vec<ParamLoop>,
+    pub(crate) loops: Vec<ParamLoop>,
     period_u: Option<f64>,
     period_v: Option<f64>,
     /// +1 when the parameter plane's orientation (`S_u × S_v`) agrees with the face
     /// normal, −1 when it is opposite.
-    orientation: f64,
+    pub(crate) orientation: f64,
 }
 
 impl<'a> FaceRegion<'a> {
-    fn new(topo: &'a Topology, face_id: FaceId, reversed: bool) -> Option<Self> {
+    pub(crate) fn new(topo: &'a Topology, face_id: FaceId, reversed: bool) -> Option<Self> {
         let face = topo.face(face_id)?;
         let surface = &face.surface;
         let period_u = surface.period_u();
@@ -376,7 +376,7 @@ impl<'a> FaceRegion<'a> {
     }
 
     /// True when `p` (a point on the surface) lies on the material side of every loop.
-    fn contains(&self, p: Point3) -> bool {
+    pub(crate) fn contains(&self, p: Point3) -> bool {
         let Ok(q) = self.surface.parameter_at_point(p) else {
             return false;
         };
@@ -416,7 +416,7 @@ impl<'a> FaceRegion<'a> {
     }
 }
 
-fn finite_mid(a: f64, b: f64) -> f64 {
+pub(crate) fn finite_mid(a: f64, b: f64) -> f64 {
     match (a.is_finite(), b.is_finite()) {
         (true, true) => 0.5 * (a + b),
         (true, false) => a,
@@ -426,7 +426,7 @@ fn finite_mid(a: f64, b: f64) -> f64 {
 }
 
 /// `value` moved by whole periods to lie nearest `reference`.
-fn unwrap_near(value: f64, reference: f64, period: Option<f64>) -> f64 {
+pub(crate) fn unwrap_near(value: f64, reference: f64, period: Option<f64>) -> f64 {
     match period {
         Some(p) if p > 0.0 => value + ((reference - value) / p).round() * p,
         _ => value,
