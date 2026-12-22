@@ -558,7 +558,7 @@ const PMI_STANDARDS: [(&str, &str); 3] = [
 const NOTE_SIZES: [(i32, &str); 4] = [(0, "Small"), (1, "Medium"), (2, "Large"), (3, "Custom")];
 
 fn pmi_page(ui: &mut Ui, p: &mut Preferences) -> bool {
-    let unit = p.default_units.length_unit();
+    let unit = p.default_units.distance_display_units();
     let one = unit.unit().to_internal(1.0);
     let m = &mut p.pmi;
     let mut c = false;
