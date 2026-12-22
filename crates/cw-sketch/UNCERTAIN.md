@@ -712,3 +712,27 @@ that state what to compare against Fusion.
     ellipse; the computed true value is 15.865439589290744 and the active test tolerates
     5e-5 against it. Pinned by `ellipse_perimeter_approximation_unconfirmed`
     (ignored, `profiles.rs`).
+
+77. **The spun-profile constructor-gate messages.** §16.1 records that
+    `createSpunProfileInput` fails code 3 with a null result for an empty entities
+    array, an array whose entries are all null (null entries drop silently), a null
+    axis, and a BRepEdge axis whose geometry is not linear — but not the verbatim
+    strings; the crate follows the dominant spellings ("invalid argument entities",
+    "Invalid parameter axis", "invalid argument axis"). Pinned by
+    `constructor_gate_messages_unconfirmed` (ignored, `spun_profile.rs`).
+
+78. **The tolerance setter's formatted-limit message.** §16.2 records that a tolerance
+    below 1e-6 cm fails code 3 with a message embedding the formatted limit, but not
+    the verbatim spelling or format; the crate's message is the dominant
+    "invalid argument tolerance" without the limit. Pinned by
+    `tolerance_message_unconfirmed` (ignored, `spun_profile.rs`).
+
+79. **Absence register: §16.3's spun-profile compute arm.** `createSpunProfile`
+    computes the silhouette through `Na::SpunProfileComputeUtil` (transient curves,
+    the progenitor map) and inserts it through the projection machinery
+    (`createProjectRequest`, associativity per U-78); it needs the B-Rep model
+    (BRepBody/BRepFace entities, BRepEdge axes) which cw-sketch does not carry, so
+    the arm is registered absent rather than imported (the item-39 precedent). The
+    perpendicular-axis rule and `readyToCompute` belong to the absent arm. No
+    differential pin: the API is absent from the crate's scope, not an unconfirmed
+    convention.

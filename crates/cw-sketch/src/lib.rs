@@ -19,6 +19,7 @@ pub mod offsets;
 pub mod patterns;
 pub mod profiles;
 pub mod sketch;
+pub mod spun_profile;
 #[cfg(test)]
 pub mod support;
 pub mod text;
@@ -45,6 +46,10 @@ pub use profiles::{
     ProfileLoop, ProfileLoopId, ProfileLoops, Profiles,
 };
 pub use sketch::{MirrorInput, MirrorLineArg, PointArg, Sketch, SketchPointHandle};
+pub use spun_profile::{
+    DEFAULT_SPUN_TOLERANCE_CM, MIN_SPUN_TOLERANCE_CM, SpunProfileAxisArg, SpunProfileEntityArg,
+    SpunProfileInput,
+};
 pub use text::{
     DEFAULT_FONT_NAME, DEFAULT_INPUT_HEIGHT_CM, HorizontalAlignments, SketchTextInput,
     TextDefinition, VerticalAlignments,

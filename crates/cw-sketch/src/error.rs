@@ -170,6 +170,10 @@ impl SketchError {
                 // (UNCERTAIN item 34: the verbatim strings are unconfirmed).
                 "curves" => "Invalid parameter curves",
                 "offset" => "Invalid parameter offset",
+                // The §16.1 spun-profile axis setter's null rejection (the constructor
+                // runs the setters). The code-3 rejection is verified; the message
+                // follows the same interpolation pattern (UNCERTAIN item 77).
+                "axis" => "Invalid parameter axis",
                 _ => "Invalid parameter",
             },
             Self::NotOnSketch(name) => match *name {
@@ -243,6 +247,13 @@ impl SketchError {
                 // ("invalid argument basePoint").
                 "curves" => "invalid argument curves",
                 "basePoint" => "invalid argument basePoint",
+                // The §16.1/§16.2 spun-profile setter rejections (an empty or all-null
+                // entities array; a non-linear BRepEdge axis; a tolerance below 1e-6 cm).
+                // The code-3 rejections are verified; the message strings follow the
+                // dominant "invalid argument <name>" spelling (UNCERTAIN items 77-78).
+                "entities" => "invalid argument entities",
+                "axis" => "invalid argument axis",
+                "tolerance" => "invalid argument tolerance",
                 // The §9.2 text input's height rejection (createInput/createInput2:
                 // height ≤ 0 fails code 3). The code-3 rejection is recorded; the
                 // verbatim string is not (UNCERTAIN item 51 — it follows the dominant
