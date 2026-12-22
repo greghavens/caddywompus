@@ -610,7 +610,8 @@ impl Sketch {
                 if center.z.abs() > GEOMETRY_TOL {
                     return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
                 }
-                let vertices = scribed_polygon_vertices(center, edge_count, angle, radius, is_inscribed);
+                let vertices =
+                    scribed_polygon_vertices(center, edge_count, angle, radius, is_inscribed);
                 // §8.2.5: a SketchPoint centre stays the polygon's centre.
                 let centre_arg = match center_point {
                     PointArg::Handle(h) => PointArg::Handle(h),
@@ -775,7 +776,12 @@ impl Sketch {
         let p1 = self.commit_line_trim(trim1);
         let p2 = self.commit_line_trim(trim2);
         let centre = self.add_raw_point(arc.center());
-        let arc_id = push(self, CurveKind::Arc, CurveGeometry::Arc(arc), vec![centre, p1, p2]);
+        let arc_id = push(
+            self,
+            CurveKind::Arc,
+            CurveGeometry::Arc(arc),
+            vec![centre, p1, p2],
+        );
         // One tangency constraint per trimmed input. Fusion ties the fillet to each input
         // with a point-on-curve constraint and the result is recorded as two tangencies;
         // the crate models the pair at curve level.
@@ -1351,9 +1357,11 @@ impl Sketch {
         }
         SplineDegrees::try_from(spline_degree)
             .map_err(|_| SketchError::InvalidArgument("degree"))?;
-        let resolved = self.resolve_spline_points(points, || {
-            SketchError::InvalidParameter("control_points_entry")
-        }, || SketchError::InvalidParameter("control_points_entry"))?;
+        let resolved = self.resolve_spline_points(
+            points,
+            || SketchError::InvalidParameter("control_points_entry"),
+            || SketchError::InvalidParameter("control_points_entry"),
+        )?;
         if resolved.len() < 2 {
             return Err(SketchError::InternalValidation("spline_not_computed"));
         }
@@ -1709,10 +1717,20 @@ fn scribed_polygon_vertices(
     let (vertex_radius, first) = if is_inscribed {
         (radius, angle)
     } else {
-        (radius / (std::f64::consts::PI / n).cos(), angle - step / 2.0)
+        (
+            radius / (std::f64::consts::PI / n).cos(),
+            angle - step / 2.0,
+        )
     };
     (0..edge_count)
-        .map(|i| radial_point(center, Vector3::X, vertex_radius, first + f64::from(i) * step))
+        .map(|i| {
+            radial_point(
+                center,
+                Vector3::X,
+                vertex_radius,
+                first + f64::from(i) * step,
+            )
+        })
         .collect()
 }
 
@@ -1778,9 +1796,12 @@ fn blend_end(
             let m = ea.major_axis();
             let minor = ea.normal().cross(m).normalized();
             let at = |t: f64| {
-                ea.center() + m * (ea.major_radius() * t.cos()) + minor * (ea.minor_radius() * t.sin())
+                ea.center()
+                    + m * (ea.major_radius() * t.cos())
+                    + minor * (ea.minor_radius() * t.sin())
             };
-            let d = |t: f64| m * (-ea.major_radius() * t.sin()) + minor * (ea.minor_radius() * t.cos());
+            let d =
+                |t: f64| m * (-ea.major_radius() * t.sin()) + minor * (ea.minor_radius() * t.cos());
             let t0 = ea.start_angle();
             let t1 = t0 + ea.sweep();
             (at(t0), at(t1), -d(t0), d(t1))
@@ -2008,7 +2029,10 @@ mod tests {
         let handle = SketchPointHandle::new(s.id(), p, Point3::new(1.0, 1.0, 0.0));
         let spline = s
             .add_control_point_spline(
-                &[SplinePointArg::Handle(&handle), SplinePointArg::Raw(Point3::new(3.0, 0.0, 0.0))],
+                &[
+                    SplinePointArg::Handle(&handle),
+                    SplinePointArg::Raw(Point3::new(3.0, 0.0, 0.0)),
+                ],
                 3,
             )
             .expect("spline by id");
@@ -2053,7 +2077,13 @@ mod tests {
         let c = s.add_raw_point(Point3::new(2.0, 2.0, 0.0));
         let handle = SketchPointHandle::new(s.id(), c, Point3::new(2.0, 2.0, 0.0));
         let lines = s
-            .add_polygon(PolygonInput::scribed(PointArg::Handle(handle), 6, 0.0, 1.0, true))
+            .add_polygon(PolygonInput::scribed(
+                PointArg::Handle(handle),
+                6,
+                0.0,
+                1.0,
+                true,
+            ))
             .expect("polygon");
         let polygon = s.constraints().iter().find_map(|k| match k {
             crate::constraints::GeometricConstraint::Polygon { vertices, center } => {
@@ -2094,7 +2124,11 @@ mod tests {
     fn ellipse_minor_radius_comes_from_the_point() {
         let mut s = sketch();
         let e = s
-            .add_ellipse(raw(0.0, 0.0), Point3::new(3.0, 0.0, 0.0), Point3::new(0.0, 2.0, 0.0))
+            .add_ellipse(
+                raw(0.0, 0.0),
+                Point3::new(3.0, 0.0, 0.0),
+                Point3::new(0.0, 2.0, 0.0),
+            )
             .expect("ellipse 3,2");
         let (axis, a, b) = ellipse_report(&s, e);
         assert!((axis - Vector3::X).length() < 1e-12);
@@ -2160,7 +2194,10 @@ mod tests {
         let before = s.entity_count();
         // Empty: code 3 before the degree is looked at.
         let err = s.add_control_point_spline(&[], 4).expect_err("empty");
-        assert!(matches!(err, SketchError::InvalidParameter("controlPoints")));
+        assert!(matches!(
+            err,
+            SketchError::InvalidParameter("controlPoints")
+        ));
         // One point: nothing can be computed, the internal code 2.
         let err = s
             .add_control_point_spline(&[SplinePointArg::Raw(Point3::ORIGIN)], 3)
@@ -2207,7 +2244,11 @@ mod tests {
             )
             .expect("two points");
         if let Some(SketchEntity::Curve(c)) = s.entity_by_id(id)
-            && let CurveGeometry::ControlPointSpline { knots, control_points, degree } = &c.curve
+            && let CurveGeometry::ControlPointSpline {
+                knots,
+                control_points,
+                degree,
+            } = &c.curve
         {
             assert_eq!(knots.len(), control_points.len() + *degree as usize + 1);
         } else {
