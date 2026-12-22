@@ -20,8 +20,8 @@ use cw_math::{
 #[test]
 fn global_tolerance_is_never_changed() {
     // Confirmed: the reference equal-point tolerance is 1e-10 and the equal-vector tolerance
-    // is 1e-12; point equality is sum-of-squares <= the equal-point tolerance squared (ctor
-    // and accessor evidence in the review registry). Item 1.
+    // is 1e-12; point equality is sum-of-squares <= the equal-point tolerance squared (details
+    // in the review registry). Item 1.
     assert!(Point3::ORIGIN.is_equal_to(Point3::new(0.9e-10, 0.0, 0.0)));
     assert!(!Point3::ORIGIN.is_equal_to(Point3::new(1.1e-10, 0.0, 0.0)));
     assert!(Vector3::ZERO.is_equal_to(Vector3::new(0.9e-12, 0.0, 0.0)));
@@ -56,8 +56,8 @@ fn matrix_transform_by_order() {
 
 #[test]
 fn matrix_array_layout() {
-    // Confirmed: row-major layout, translation last (byte-offset formula in the review
-    // registry). Item 6.
+    // Confirmed: row-major layout, translation last (details in the review registry).
+    // Item 6.
     let m = Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0)).as_array();
     assert_eq!((m[3], m[7], m[11]), (1.0, 2.0, 3.0));
     let n = Matrix3::from_translation(Vector2::new(1.0, 2.0)).as_array();
@@ -121,7 +121,7 @@ fn matrix_singular_threshold() {
 fn non_orthogonal_coordinate_systems() {
     // Confirmed-divergent: Fusion builds M = M_to · inverse(M_from) and does not orthogonalise;
     // it fails only on zero-length axes — a coplanar-but-nonzero frame yields non-finite cells
-    // there, while cw-math returns SingularMatrix (inverse choice in the review registry).
+    // there, while cw-math returns SingularMatrix (details in the review registry).
     // Item 10.
     let m = Matrix4::from_coordinate_system(
         Point3::ORIGIN,
@@ -161,8 +161,8 @@ fn matrix2d_rotate_to_sign() {
 
 #[test]
 fn rotation_with_zero_axis() {
-    // Divergent: Fusion's set-to-rotation has no zero-axis check and yields the exact identity;
-    // the InvalidArgument("axis") rejection is stricter. Item 12.
+    // Divergent: Fusion yields the exact identity rotation for a zero axis (details in the
+    // review registry); the InvalidArgument("axis") rejection is stricter. Item 12.
     assert_eq!(
         Matrix4::rotation(1.0, Vector3::ZERO, Point3::ORIGIN),
         Err(MathError::InvalidArgument("axis"))
@@ -171,9 +171,8 @@ fn rotation_with_zero_axis() {
 
 #[test]
 fn rotate_to_fallback_uses_unnormalised_from() {
-    // Mechanism confirmed: antiparallel falls back to a perpendicular axis (the reference
-    // fallback details are recorded in the review registry); Fusion's exact
-    // perpendicular axis is not recoverable. Item 13.
+    // Mechanism confirmed: antiparallel falls back to a perpendicular axis (details in the
+    // review registry); Fusion's exact perpendicular axis is not recoverable. Item 13.
     let from = Vector3::new(0.01, 0.0, 0.1);
     let m = Matrix4::rotate_to(from, -from, None).unwrap();
     let axis = Vector3::new(0.1, 0.0, -0.01).normalized();
@@ -232,8 +231,8 @@ fn bounding_box_corner_order() {
 #[test]
 fn bounding_box_3d_boundaries() {
     // Confirmed-divergent: contains is boundary-inclusive but Fusion applies an outer tolerance
-    // (value not recoverable); cw-math's exact rule = tol 0. The internal check behind the
-    // reference intersects is identified in the review registry. Item 16.
+    // (details in the review registry); cw-math's exact rule = tol 0. The reference intersects
+    // check is identified in the review registry. Item 16.
     let b = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
     assert!(b.contains(Point3::new(1.0, 1.0, 1.0)));
     assert!(!b.contains(Point3::new(1.0 + 1e-12, 0.0, 0.0)));
@@ -250,7 +249,7 @@ fn bounding_box_3d_boundaries() {
 #[test]
 fn oriented_box_rules() {
     // Confirmed-divergent: all acceptance rules match the reference constructor, with two
-    // differences — the reference stores both directions normalised (storage point in the
+    // differences — the reference stores both directions normalised (details in the
     // review registry; cw-math also squares the width up, which can affect containment), and it
     // accepts positive infinite dimensions while cw-math rejects every non-finite size. Item 17.
     let c = Point3::ORIGIN;
@@ -294,9 +293,9 @@ fn projective_point_transform() {
 
 #[test]
 fn evaluator_out_of_range_fails() {
-    // Confirmed-divergent: single-point and batch evaluations throw on the first failing element;
-    // cw-math's run_batch stops at that element, and the reference publishes no output on
-    // failure, while cw-math keeps the earlier successful
+    // Confirmed-divergent: cw-math's single-point and batch evaluations throw on the first
+    // failing element, with run_batch stopping at that element, while the reference publishes
+    // no output on failure and cw-math keeps the earlier successful
     // writes in the caller's slice (partial-write contract, pinned below). Empty batch succeeds.
     // Item 18.
     let seg = Segment3 {
@@ -379,7 +378,7 @@ fn strokes_point_counts() {
 
 #[test]
 fn surface_curvature_sign() {
-    // Confirmed-divergent (mechanism): the reference core's sign sourcing is recorded in the
+    // Confirmed-divergent (mechanism): the reference core's details are recorded in the
     // review registry; exact sphere/umbilic parity is OPEN
     // pending a reference fixture. These sphere assertions are local regressions of cw-math's
     // own convention: the +1/r value AND the umbilic max-tangent fallback (a sphere is umbilic
@@ -417,7 +416,7 @@ fn iso_curve_flag_and_support() {
 #[ignore = "UNCERTAIN.md item 26: generic degenerate-partials rule not recoverable"]
 fn surface_normal_degeneracy_rule() {
     // PINNED: no generic du x dv tolerance rule observed; the relative-1e-12 rule is a cw-math
-    // design choice (evaluation source and delegation path in the review registry). Item 26.
+    // design choice (details in the review registry). Item 26.
     assert_eq!(SURFACE_NORMAL_RELATIVE_TOLERANCE, 1e-12);
     let s = Sphere {
         center: Point3::ORIGIN,
@@ -450,7 +449,7 @@ fn param_anomaly_array_length() {
 fn area_on_geometry_evaluator() {
     // Confirmed: the reference area export ALWAYS throws that area is only valid when the
     // evaluator is associated with a face — same contract as cw-math's Err(NotSupported).
-    // (Verbatim reference wording: review registry.) Item 25.
+    // (Details in the review registry.) Item 25.
     let s = Sphere {
         center: Point3::ORIGIN,
         radius: 1.0,

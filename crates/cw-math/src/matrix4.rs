@@ -506,8 +506,8 @@ impl Matrix4 {
     ///
     /// # Errors
     /// `InvalidArgument("axis")` when `axis` is zero-length under the global tolerance.
-    /// Confirmed-divergent (UNCERTAIN.md item 12): Fusion has no zero-axis check and yields the
-    /// exact identity rotation; this rejection is stricter.
+    /// Confirmed-divergent (UNCERTAIN.md item 12): Fusion yields the exact identity rotation
+    /// (details in the review registry); this rejection is stricter.
     pub fn rotation(angle: f64, axis: Vector3, origin: Point3) -> Result<Matrix4, MathError> {
         let k = axis
             .try_normalized()

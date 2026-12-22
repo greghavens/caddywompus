@@ -212,8 +212,8 @@ impl BoundingBox3 {
     /// Inclusive, exact containment test.
     ///
     /// Confirmed-divergent (UNCERTAIN.md item 16): Fusion's 3D test is boundary-inclusive like
-    /// the 2D one but applies an outer tolerance whose value is not recoverable; cw-math's exact
-    /// rule corresponds to tolerance 0.
+    /// the 2D one but applies an outer tolerance (details in the review registry); cw-math's
+    /// exact rule corresponds to tolerance 0.
     #[inline]
     #[must_use]
     pub fn contains(&self, p: Point3) -> bool {

@@ -174,9 +174,10 @@ macro_rules! vector_common {
 
             /// Normalises in place under the global tolerance.
             ///
-            /// Matches Fusion's `normalize`: the vector is scaled by `1 / length` only when its
-            /// length is strictly greater than the equal-vector tolerance (`1e-12`); a zero or
-            /// near-zero vector is left unchanged. This never fails.
+            /// The guarded normalisation is cw-math's (UNCERTAIN.md item 4): the vector is
+            /// scaled by `1 / length` only when its length is strictly greater than the
+            /// equal-vector tolerance (`1e-12`); a zero or near-zero vector is left unchanged.
+            /// This never fails.
             #[inline]
             pub fn normalize(&mut self) {
                 *self = self.normalized_with(Tolerance::GLOBAL);
@@ -530,8 +531,7 @@ impl Vector3 {
     /// axis of an anti-parallel rotate-to).
     ///
     /// Applied to the components as given (not normalised, and the result is not
-    /// normalised); the exact branch recipe and the reference-attribution note that went with
-    /// it live in the review registry.
+    /// normalised); details in the review registry.
     #[inline]
     #[must_use]
     pub fn arbitrary_perpendicular(self) -> Vector3 {

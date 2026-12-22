@@ -109,9 +109,8 @@ pub const PARAMETER_RANGE_RELATIVE_SLACK: f64 = 1e-10;
 
 /// Whether evaluating outside the parameter range fails (`true`) or extrapolates (`false`).
 ///
-/// Confirmed against Fusion (UNCERTAIN.md item 18): out-of-range parameters throw (the range
-/// checks in the reference evaluations), never extrapolate. [`check_parameter`] and [`check_uv`]
-/// honour this.
+/// Confirmed against Fusion (UNCERTAIN.md item 18): out-of-range parameters throw (details in
+/// the review registry), never extrapolate. [`check_parameter`] and [`check_uv`] honour this.
 pub const OUT_OF_RANGE_FAILS: bool = true;
 
 /// Validates a curve parameter against a parameter range.
@@ -190,8 +189,8 @@ pub fn check_batch(input_len: usize, output_len: usize) -> Result<(), EvalError>
 /// Confirmed against Fusion (UNCERTAIN.md item 18): the reference batch fails as a whole on the
 /// first invalid element and publishes no output at all in that case — cw-math keeps the
 /// earlier successful writes (divergence recorded, sentinel-output regression pins it). Scope
-/// note: the reference range check is on the curve evaluation path (call path and test identity
-/// in the review registry) — it establishes fail-not-extrapolate but not cw-math's relative
+/// note: the reference range check is on the curve evaluation path (details in the review
+/// registry) — it establishes fail-not-extrapolate but not cw-math's relative
 /// `1e-10` slack (a cw-math design choice).
 ///
 /// # Errors

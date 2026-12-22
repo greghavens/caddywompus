@@ -24,7 +24,7 @@ pub fn is_valid_obb_size(value: f64) -> bool {
 /// Confirmed against Fusion (UNCERTAIN.md item 17): Fusion rejects non-perpendicular widths
 /// under the equal-vector tolerance (|dot| <= 1e-12) rather than orthogonalising; cw-math's
 /// threshold matches. Storage difference: the reference stores both directions normalised
-/// (storage point in the review registry); cw-math additionally squares the accepted width up
+/// (details in the review registry); cw-math additionally squares the accepted width up
 /// to the length direction, which can affect containment as well as direction read-back. This
 /// function is the single place that decides the rule.
 #[inline]
@@ -221,11 +221,11 @@ impl OrientedBoundingBox3 {
         }
     }
 
-    /// Containment test: the offset from the centre, projected on each direction, is at most
-    /// half the matching size (inclusive, no tolerance).
+    /// Containment test: cw-math's rule is that the offset from the centre, projected on each
+    /// direction, is at most half the matching size (inclusive, no tolerance).
     ///
-    /// Confirmed against Fusion (UNCERTAIN.md item 17): the 3-plane test is strict and
-    /// boundary-inclusive with no tolerance (|signed distance| <= size/2).
+    /// Confirmed against Fusion (UNCERTAIN.md item 17): the reference test is strict and
+    /// boundary-inclusive with no tolerance (details in the review registry).
     #[inline]
     #[must_use]
     pub fn contains(&self, p: Point3) -> bool {

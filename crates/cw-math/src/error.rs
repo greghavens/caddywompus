@@ -8,8 +8,8 @@ use std::fmt;
 /// layer can map them to Fusion's error codes and messages:
 ///
 /// - [`MathError::InvalidArgument`] corresponds to Fusion's argument-validation failure — a
-///   message naming the offending argument, reported with Fusion's generic error code (the
-///   reference message template lives in the review registry).
+///   message naming the offending argument, reported with Fusion's generic error code (details
+///   in the review registry).
 /// - [`MathError::ZeroLengthParallelTest`] and [`MathError::ZeroLengthPerpendicularTest`]
 ///   correspond to the class-specific failure Fusion reports when a zero-length vector is
 ///   tested for parallelism or perpendicularity.
