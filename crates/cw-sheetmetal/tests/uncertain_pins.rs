@@ -337,7 +337,7 @@ fn flange_to_object_extent_questions() {
     // is at add.
     let mut two = face_input.clone();
     let _ = two.add_full_length_edge(EdgeId::new(1));
-    let mut two_features = features.clone();
+    let mut two_features = FlangeFeatures::new();
     let err = two_features.add(FlangeFeatureInput::Edge(two)).unwrap_err();
     assert_eq!(
         err.message(),
@@ -373,6 +373,8 @@ fn change_flange_type_renames() {
     let base_input = features
         .create_base_flange_input(&component, vec![profile])
         .unwrap();
+    // changeFlangeType edits an existing feature: roll back to it first (§1.4).
+    assert!(edge.timeline_object().roll_to(true));
     assert!(
         features
             .change_flange_type(edge.id(), FlangeFeatureInput::Base(base_input))
