@@ -162,13 +162,18 @@ pub const UNITLESS_ROLES: &[&str] = &[
     "TangencyWeight",
     "Start Weight",
     "End Weight",
-    "MidParams",
+    "scaleFactor",
+    "xScaleFactor",
+    "yScaleFactor",
+    "zScaleFactor",
 ];
 
 /// The expected unit string of a role: `cm` for lengths, `rad` for angles, `""` for
-/// unitless counts, weights and positions. Read off the §24.6 role list; a variable-radius
-/// fillet's `MidParams` is the mid point's position along the edge, a number between 0
-/// and 1, so it is unitless.
+/// unitless counts and weights. Read off the §24.6 role list; roles the section does not
+/// pin down (`MidParams`) are registered in `UNCERTAIN.md`. The sketch-driven families
+/// (M-Z §9) have no §24.6 row: their provisional roles take the persisted field names
+/// (§21.3), whose kinds are plain — the revolve, ruled-surface and rib/web draft angles
+/// are angles, the four scale factors are unitless.
 #[must_use]
 pub fn role_units(role: &str) -> &'static str {
     match role {
@@ -183,9 +188,14 @@ pub fn role_units(role: &str) -> &'static str {
         | "End TakeOff Angle"
         | "Angle1"
         | "Angle2"
-        | "TotalAngle" => "rad",
-        // Unitless counts and weights.
-        "countU" | "countV" | "TangencyWeight" | "Start Weight" | "End Weight" | "MidParams" => "",
+        | "TotalAngle"
+        | "rAlongAngle"
+        | "rAgainstAngle"
+        | "rAngle"
+        | "rDraftAngle" => "rad",
+        // Unitless counts, weights and scale factors.
+        "countU" | "countV" | "TangencyWeight" | "Start Weight" | "End Weight" => "",
+        "scaleFactor" | "xScaleFactor" | "yScaleFactor" | "zScaleFactor" => "",
         // Everything else in the §24.6 list is a length (cm internally), including the
         // chamfer labels that contain a space exactly as §24.6 shows them.
         _ => "cm",
@@ -649,6 +659,37 @@ mod tests {
         assert_eq!(role_units("Distance 1"), "cm");
         assert_eq!(role_units("Rotate Angle"), "rad");
         assert_eq!(role_units("Distance"), "cm");
+    }
+
+    #[test]
+    fn sketch_driven_roles_carry_their_kinds() {
+        // Angles read a bare number in radians.
+        for role in ["rAlongAngle", "rAgainstAngle", "rAngle", "rDraftAngle"] {
+            assert_eq!(role_units(role), "rad", "{role}");
+        }
+        // The scale factors are unitless.
+        for role in ["scaleFactor", "xScaleFactor", "yScaleFactor", "zScaleFactor"] {
+            assert_eq!(role_units(role), "", "{role}");
+            assert!(UNITLESS_ROLES.contains(&role));
+        }
+        // Lengths stay centimetres.
+        for role in [
+            "rDistance",
+            "rThickness",
+            "rDepth",
+            "rFilletRadius",
+            "rParamInnerThickness",
+            "rParamOuterThickness",
+        ] {
+            assert_eq!(role_units(role), "cm", "{role}");
+        }
+        // A bare number in an angle role reads in radians, in a factor role
+        // as a plain number.
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
+        let angle = reg.allocate("rAlongAngle", "1.5");
+        assert!((reg.value(angle, &ctx()).unwrap() - 1.5).abs() < 1e-12);
+        let factor = reg.allocate("scaleFactor", "2");
+        assert!((reg.value(factor, &ctx()).unwrap() - 2.0).abs() < 1e-12);
     }
 
     #[test]
