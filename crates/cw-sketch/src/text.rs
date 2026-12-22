@@ -662,7 +662,9 @@ impl Sketch {
                     Vector3::Z,
                 )),
             ),
-            Some(TextDefinition::FitOnPath { path, .. } | TextDefinition::AlongPath { path, .. }) => {
+            Some(
+                TextDefinition::FitOnPath { path, .. } | TextDefinition::AlongPath { path, .. },
+            ) => {
                 // Path text lies in the plane of its (live) path curve.
                 let plane = match self.entity_by_id(path.id()) {
                     Some(SketchEntity::Curve(c)) => path_plane(c.geometry()),
@@ -1098,7 +1100,9 @@ mod tests {
             assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
         }
         assert_eq!(input.angle(), 0.25);
-        input.set_angle(std::f64::consts::TAU).expect("2π is accepted");
+        input
+            .set_angle(std::f64::consts::TAU)
+            .expect("2π is accepted");
         assert_eq!(
             input.set_height(0.0).expect_err("height"),
             SketchError::InvalidInput("height")
@@ -1186,8 +1190,7 @@ mod tests {
             let Some(SE::Curve(c)) = s.entity_by_id(path).cloned() else {
                 panic!("curve");
             };
-            let mut input =
-                SketchTextInput::create_input3("t", ValueInput::Real(1.0)).expect("in");
+            let mut input = SketchTextInput::create_input3("t", ValueInput::Real(1.0)).expect("in");
             input.set_as_along_path(c, true, HorizontalAlignments::Left, 0.0);
             let id = s.add_text(input).expect("add");
             assert_eq!(text_of(&s, id).is2d(), flat, "z = {z}");
