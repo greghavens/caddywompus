@@ -12,8 +12,8 @@
 //!   CF-188 precedent); `UNCERTAIN.md` CF-197.
 //! - `isExtended` (extra property vs Rib): extends the profile past the ends
 //!   of the curves to the nearest faces of the target body. **Default true** on
-//!   the input (§20, §21.1a constructor `1805a3710`); RW on the feature, the
-//!   setter needs the roll-to (§21.1d `1805a1e70`).
+//!   the input (§20, §21.1a constructor); RW on the feature, the
+//!   setter needs the roll-to (§21.1d).
 //! - `isFlipped` selects which of the two sides of the profile (measured
 //!   against the sketch-plane normal) the web grows toward; false is the
 //!   default side (§20). **No `draftPullDirection` and no
@@ -27,45 +27,45 @@
 //!   creationOccurrence, nativeObject, createForAssemblyContext.
 //! - `RibWebExtentTypes` (enum table line 233): `ToNextRibWebExtentType=0`,
 //!   `DistanceRibWebExtentType=1`.
-//! - The §21.1a constructor (`1805a3710`) sets isSymmetric true, isFlipped
+//! - The §21.1a constructor sets isSymmetric true, isFlipped
 //!   false, isExtended true and depth/draft/fillet 0. The draft and fillet
 //!   "0" is modelled as **unset** (`None`): the §22.1 getters treat an
 //!   essentially-zero value as null, so unset and 0 read back the same.
 //!   `UNCERTAIN.md` CF-199.
 //! - **Zero-to-null draft/fillet getters** (§22.1 line 2130): the draft-angle
 //!   and fillet-radius getters test the stored numeric value on every read; a
-//!   missing value or |value| < 1e-8 (`NsBaseCore10` `essentiallyZero`
-//!   `180269c20`) returns null; a nonzero value without a usable wrapper
+//!   missing value or |value| < 1e-8 (the essentially-zero test) returns
+//!   null; a nonzero value without a usable wrapper
 //!   raises code 2. The code-2 wrapper path is unreachable in the model (an
 //!   expression draft reads back as its stored value); `UNCERTAIN.md` CF-199.
 //!   The reuse of `circular_pattern::essentially_zero` (|v| < 1e-8, exactly
 //!   1e-8 is **not** zero) is the shared threshold.
 //! - Feature-side gates (§21.1d line 1860): **exactly seven** `WebFeature`
-//!   members — `curves` `1805a0e90`, `isExtended` `1805a1e70`, `isFlipped`
-//!   `1805a21a0`, `isSymmetric` `1805a2550`, `isThicknessFromTop` `1805a2890`,
-//!   `setDistanceExtent` `1805a2ec0`, `setToNextExtent` `1805a3190`. There are
+//!   members — `curves`, `isExtended`, `isFlipped`,
+//!   `isSymmetric`, `isThicknessFromTop`,
+//!   `setDistanceExtent`, `setToNextExtent`. There are
 //!   **no** gated `WebFeatureInput` members (§21.1d lists feature-side only),
 //!   so the input setters run ungated. The feature `thickness` / `depth` /
-//!   `draftAngle` / `filletRadius` / `extentType` are single read-only slots
+//!   `draftAngle` / `filletRadius` / `extentType` are single read-only members
 //!   (§25): `thickness` resolves to its `ModelParameter` (editing it needs no
 //!   roll-back, §24.6).
 //! - The family allocates **four provisional role parameters** (§21.3 lines
-//!   1883-1884: the persisted `DcWebFeature` derives from `DcRibFeature` whose
+//!   1883-1884: the persisted web feature derives from the rib feature, whose
 //!   fields include `rThickness`, `rDepth`, `rDraftAngle`, `rFilletRadius`;
 //!   §24.6 has no Web row — the roles follow the thicken `rThickness`/CF-151
 //!   precedent): `UNCERTAIN.md` CF-196.
 //! - `targetBaseFeature` (§25 input RW, feature table silent): stored with a
-//!   public input getter/setter; the `checkTargetBaseFeature` step (line 138,
+//!   public input getter/setter; the target-base-feature check (line 138,
 //!   Web **is** in that family list) is not modelled at `add` (the stitch
-//!   store-only precedent, CF-20). The `WebFeatureInput` vtable has a 47/48
-//!   gap exactly where `targetBaseFeature` belongs (≙ the RibFeatureInput 49/50
-//!   gap): it is **not** a vtable member in either family, so it is modelled as
+//!   store-only precedent, CF-20). The `WebFeatureInput` member listing has a
+//!   gap exactly where `targetBaseFeature` belongs (as the RibFeatureInput
+//!   listing does): it is **not** a listed member in either family, so it is modelled as
 //!   a plain stored field; `UNCERTAIN.md` CF-198 (the CF-191 precedent).
 //! - Web is **proxyable** automatically: `FeatureClass::is_proxyable` excludes
 //!   only Box/Cylinder/Coil/CopyPasteBodies/CutPasteBodies/Form, and §25 lists
 //!   `nativeObject`/`createForAssemblyContext` on WebFeature — no code change.
 //! - Line 1968: Revolve, Rib, RuledSurface and Web have a direct branch (the
-//!   helper calls the non-parametric request's make: `WebRequest`). The direct
+//!   helper builds the non-parametric request). The direct
 //!   design gets no timeline node and no stored state (§6.3).
 //! - The default-name key is not in the §23.3 table: the model follows the
 //!   Revolve precedent (`FeatureWeb` / display "Web"); `UNCERTAIN.md` CF-195.
@@ -126,7 +126,7 @@ impl RibWebExtentTypes {
 // ---------------------------------------------------------------------------
 
 /// The provisional role parameters the web family allocates, in the §24.6
-/// source order: the persisted `DcWebFeature` (derived from `DcRibFeature`,
+/// source order: the persisted web feature (derived from the rib feature,
 /// §21.3 lines 1883-1884) carries `rThickness`, `rDepth`, `rDraftAngle` and
 /// `rFilletRadius`. §24.6 has no Web row, so the roles follow the thicken
 /// `rThickness`/CF-151 precedent (capture item, `UNCERTAIN.md` CF-196).
@@ -168,7 +168,7 @@ impl Default for WebFeatureInput {
 impl WebFeatureInput {
     /// A fresh input: isSymmetric **true**, isFlipped **false**, isExtended
     /// **true**, isThicknessFromTop **false**, extent **ToNext**, no depth /
-    /// draft / fillet (the §21.1a constructor `1805a3710` sets depth/draft/
+    /// draft / fillet (the §21.1a constructor sets depth/draft/
     /// fillet 0, modelled as unset — CF-199), no target body, no target base
     /// feature, no creation occurrence.
     #[must_use]
@@ -359,7 +359,7 @@ impl WebFeatureInput {
     }
 
     /// `targetBaseFeature` (set, §20): stores the reference; null is the
-    /// default read-back. The `checkTargetBaseFeature` step (line 138) is not
+    /// default read-back. The target-base-feature check (line 138) is not
     /// modelled at `add` (CF-20 precedent).
     pub const fn set_target_base_feature(&mut self, feature: Option<FeatureId>) -> bool {
         self.target_base_feature = feature;
@@ -807,7 +807,7 @@ impl<'a> WebFeature<'a> {
 
     /// `draftAngle` (get, §20): the §22.1 line-2130 zero-to-null rule — null
     /// while unset or when the stored value is essentially zero (|v| < 1e-8,
-    /// `essentiallyZero` `180269c20`); otherwise the stored value. The code-2
+    /// `essentiallyZero`); otherwise the stored value. The code-2
     /// "no usable wrapper" path is unreachable in the model (CF-199). Null for
     /// a direct feature (§6.3).
     #[must_use]
@@ -839,10 +839,10 @@ impl<'a> WebFeature<'a> {
     // -----------------------------------------------------------------------
     // The gated setters (§20): associated functions over the component, the
     // house pattern for feature-side setters (thicken §11.3 precedent).
-    // §21.1d gates exactly seven members: `curves` (`1805a0e90`), `isExtended`
-    // (`1805a1e70`), `isFlipped` (`1805a21a0`), `isSymmetric` (`1805a2550`),
-    // `isThicknessFromTop` (`1805a2890`), `setDistanceExtent` (`1805a2ec0`) and
-    // `setToNextExtent` (`1805a3190`). The argument checks run before the gate
+    // §21.1d gates exactly seven members: `curves`, `isExtended`,
+    // `isFlipped`, `isSymmetric`,
+    // `isThicknessFromTop`, `setDistanceExtent` and
+    // `setToNextExtent`. The argument checks run before the gate
     // (§1.6 precedent).
     // -----------------------------------------------------------------------
 
@@ -1017,7 +1017,7 @@ mod tests {
 
     #[test]
     fn web_input_defaults() {
-        // §21.1a constructor `1805a3710`: isSymmetric true, isFlipped false,
+        // §21.1a constructor: isSymmetric true, isFlipped false,
         // isExtended true; depth/draft/fillet unset (CF-199); extent ToNext.
         let input = WebFeatureInput::new();
         assert!(input.is_symmetric());
