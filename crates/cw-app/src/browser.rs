@@ -26,6 +26,9 @@ pub const FOLDER_ORDER: [ComponentFolder; 4] = [
     ComponentFolder::Construction,
 ];
 
+/// The named views every design has, in browser order.
+pub const DEFAULT_NAMED_VIEWS: [&str; 4] = ["TOP", "FRONT", "RIGHT", "HOME"];
+
 /// The origin items in the order the Origin folder lists them.
 pub const ORIGIN_ORDER: [OriginItem; 7] = [
     OriginItem::Point,
