@@ -761,7 +761,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         let g = s.multiplicity_at(i);
         if g > p + 1 {
             for _ in 0..g - p - 1 {
-                if i < p + 1 || i - p - 1 >= s.cps.len() {
+                if i < p + 1 || i - p > s.cps.len() {
                     break;
                 }
                 s.knots.remove(i);
