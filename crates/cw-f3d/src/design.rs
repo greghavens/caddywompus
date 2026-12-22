@@ -32,7 +32,8 @@ const BULK: &str = "BulkStream.dat";
 pub struct RecordHeader<'d> {
     /// The tag's digits as stored.
     pub tag_text: &'d [u8],
-    /// The tag's value.
+    /// The tag's value; 0 for an empty tag, which names no type (Fusion skips such an
+    /// object; [`Design::check`] reports it).
     pub tag: u32,
     /// Object id.
     pub id: u64,
@@ -47,8 +48,8 @@ impl<'d> RecordHeader<'d> {
     ///
     /// # Errors
     ///
-    /// [`F3dError::Truncated`], or [`F3dError::Invalid`] for a tag that is not a decimal number
-    /// that fits in 32 bits.
+    /// [`F3dError::Truncated`], or [`F3dError::Invalid`] for a non-empty tag that is not a
+    /// decimal number that fits in 32 bits (Fusion reports such a file as corrupt).
     pub fn parse(data: &'d [u8], offset: usize) -> Result<Self> {
         let mut r = Reader::at(data, offset, BULK);
         let tag_text = r.narrow_bytes()?;
@@ -87,7 +88,10 @@ impl<'d> RecordHeader<'d> {
 }
 
 fn parse_tag(text: &[u8]) -> Option<u32> {
-    if text.is_empty() || !text.iter().all(u8::is_ascii_digit) {
+    if text.is_empty() {
+        return Some(0);
+    }
+    if !text.iter().all(u8::is_ascii_digit) {
         return None;
     }
     std::str::from_utf8(text).ok()?.parse().ok()
@@ -891,6 +895,30 @@ fn frame_records(meta: &MetaStream, bulk: &[u8]) -> Result<Vec<Frame>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An empty tag reads as 0, naming no type, and is not the writer's spelling; a non-empty
+    /// tag that is not decimal is refused.
+    #[test]
+    fn record_tags() {
+        let header = |tag: &[u8]| {
+            let mut out = Vec::new();
+            out.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(&7u64.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out
+        };
+        let empty = header(b"");
+        let h = RecordHeader::parse(&empty, 0).unwrap();
+        assert_eq!((h.tag, h.id, h.type_index()), (0, 7, None));
+        assert!(!h.tag_is_canonical());
+        let ok = header(b"385");
+        let h = RecordHeader::parse(&ok, 0).unwrap();
+        assert_eq!((h.tag, h.type_index()), (385, Some(129)));
+        assert!(h.tag_is_canonical());
+        assert!(RecordHeader::parse(&header(b"38x"), 0).is_err());
+        assert!(RecordHeader::parse(&header(b"99999999999"), 0).is_err());
+    }
 
     fn types() -> Vec<TypeEntry> {
         let t = |id: &str, parent: &str, module: &str| TypeEntry {
