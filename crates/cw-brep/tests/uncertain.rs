@@ -142,17 +142,16 @@ fn create_cylinder_or_cone_sub_tolerance_separation() {
     }
 }
 
-/// Wire self-intersection semantics (register item 24): §8 records that
-/// `createWireFromCurves` fails self-intersecting input when the flag is false,
-/// but not what counts as a self-intersection or which error is raised. The
-/// crate treats a shared endpoint as a legitimate junction (chains succeed),
-/// every other contact — including a positive-length collinear overlap — as an
-/// intersection, raised as code 3. Compare against Fusion: T-junctions,
-/// endpoint-sharing chains, overlaps, and tangencies.
+/// `createWireFromCurves` self-intersection rule: a contact counts unless it lies
+/// within the kernel point tolerance of an end of both curves, and a positive-length
+/// overlap always counts; failures are the kernel's code 3 (no parameter named). Ends
+/// within the tolerance join at one vertex and branches are legal. Degenerate curves
+/// make no edge: all degenerate is code 3, some degenerate is code 2. An empty list
+/// fails validation on `curves`.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn wire_self_intersection_semantics() {
-    use cw_geom::{Curve3D, Line3D};
+    use cw_brep::error::GenericErrorCode;
+    use cw_geom::{Arc3D, Circle3D, Curve3D, Line3D};
     let mgr = TemporaryBRepManager::get();
     let line = |from: (f64, f64, f64), to: (f64, f64, f64)| {
         Curve3D::Line(
@@ -163,38 +162,104 @@ fn wire_self_intersection_semantics() {
             .expect("valid segment"),
         )
     };
-    // A chain sharing an endpoint is a junction, not a self-intersection.
+    let kernel_failure = |curves: &[Curve3D]| {
+        let err = mgr
+            .create_wire_from_curves(curves, false)
+            .expect_err("the wire intersects itself");
+        assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
+        assert!(!err.message().starts_with("a validation failure"));
+        mgr.create_wire_from_curves(curves, true)
+            .expect("the flag admits the intersection");
+    };
+
+    // A chain sharing an endpoint is a junction; the ends share a vertex.
     let chain = [
         line((0.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
         line((1.0, 0.0, 0.0), (2.0, 0.0, 0.0)),
     ];
-    mgr.create_wire_from_curves(&chain, false)
-        .expect("the crate accepts the endpoint-sharing chain");
-    // A T-junction — contact at one curve's endpoint, the other's middle — is a
-    // self-intersection.
-    let t_junction = [
+    let (body, _) = mgr
+        .create_wire_from_curves(&chain, false)
+        .expect("the endpoint-sharing chain builds");
+    assert_eq!(body.vertices().len(), 3);
+    // Ends 5e-7 apart still join (within the kernel point tolerance).
+    let near = [
+        line((0.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
+        line((1.0, 5e-7, 0.0), (1.0, 1.0, 0.0)),
+    ];
+    let (body, _) = mgr
+        .create_wire_from_curves(&near, false)
+        .expect("the near-touching chain builds");
+    assert_eq!(body.vertices().len(), 3);
+    // A Y junction: three edges from one point is a legal branch.
+    let branch = [
+        line((0.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
+        line((0.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+        line((0.0, 0.0, 0.0), (-1.0, -1.0, 0.0)),
+    ];
+    let (body, _) = mgr
+        .create_wire_from_curves(&branch, false)
+        .expect("the branch builds");
+    assert_eq!(body.edges().len(), 3);
+    assert_eq!(body.vertices().len(), 4);
+
+    // A T-junction, a collinear overlap, a crossing.
+    kernel_failure(&[
         line((0.0, 0.0, 0.0), (2.0, 0.0, 0.0)),
         line((1.0, -1.0, 0.0), (1.0, 0.0, 0.0)),
-    ];
-    let err = mgr
-        .create_wire_from_curves(&t_junction, false)
-        .expect_err("the crate rejects the T-junction");
-    assert_eq!(
-        err.code(),
-        cw_brep::error::GenericErrorCode::BadApiCallError
-    );
-    // A positive-length collinear overlap is an intersection.
-    let overlap = [
+    ]);
+    kernel_failure(&[
         line((0.0, 0.0, 0.0), (2.0, 0.0, 0.0)),
         line((1.0, 0.0, 0.0), (3.0, 0.0, 0.0)),
-    ];
-    let err = mgr
-        .create_wire_from_curves(&overlap, false)
-        .expect_err("the crate rejects the overlap");
-    assert_eq!(
-        err.code(),
-        cw_brep::error::GenericErrorCode::BadApiCallError
+    ]);
+    kernel_failure(&[
+        line((0.0, 0.0, 0.0), (2.0, 0.0, 0.0)),
+        line((1.0, -1.0, 0.0), (1.0, 1.0, 0.0)),
+    ]);
+    // A tangency: the segment y = 1 touches the unit circle at (0, 1).
+    let circle = Curve3D::Circle(
+        Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0).expect("a valid circle"),
     );
+    kernel_failure(&[line((-1.0, 1.0, 0.0), (1.0, 1.0, 0.0)), circle.clone()]);
+    // A tangency between two curved curves: two unit circles touching at (1, 0).
+    let other = Curve3D::Circle(
+        Circle3D::create_by_center(Point3::new(2.0, 0.0, 0.0), Vector3::Z, 1.0)
+            .expect("a valid circle"),
+    );
+    kernel_failure(&[circle.clone(), other]);
+    // Two arcs of one circle overlapping on a quarter turn.
+    let arc = |a: f64, b: f64| {
+        Curve3D::Arc(
+            Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, 1.0, a, b)
+                .expect("a valid arc"),
+        )
+    };
+    kernel_failure(&[arc(0.0, 3.0), arc(1.5, 4.5)]);
+    // Two arcs of one circle meeting end to end: a junction.
+    mgr.create_wire_from_curves(&[arc(0.0, 2.0), arc(2.0, 4.0)], false)
+        .expect("arcs joined end to end build");
+    // A single circle is not checked.
+    mgr.create_wire_from_curves(&[circle], false)
+        .expect("a single circle builds");
+
+    // Degenerate curves: some → code 2, all → code 3; the empty list fails on
+    // `curves`.
+    let stub = || {
+        cw_nurbs::convert::line_segment(Point3::ORIGIN, Point3::ORIGIN)
+            .map(Curve3D::Nurbs)
+            .expect("a zero-length NURBS segment")
+    };
+    let err = mgr
+        .create_wire_from_curves(&[line((0.0, 0.0, 0.0), (1.0, 0.0, 0.0)), stub()], false)
+        .expect_err("a degenerate curve among valid ones");
+    assert_eq!(err.code(), GenericErrorCode::InternalValidationError);
+    let err = mgr
+        .create_wire_from_curves(&[stub()], false)
+        .expect_err("only degenerate curves");
+    assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
+    let err = mgr
+        .create_wire_from_curves(&[], false)
+        .expect_err("the empty list");
+    assert_eq!(err.message(), "a validation failure for `curves`");
 }
 
 /// `createHelixWire` conventions: the parameter is the angle in radians, the edge
