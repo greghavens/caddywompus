@@ -236,7 +236,7 @@ fn sorted_insert_mid(
         ValueInput::Real(v) => *v,
         ValueInput::Expression(_) => {
             record_feature_error(&FeatureError::ClassSpecificError(
-                "ValueInput is not a real (realValue_raw)",
+                "the fillet position is an expression where a plain number is needed",
             ));
             -1.0
         }
