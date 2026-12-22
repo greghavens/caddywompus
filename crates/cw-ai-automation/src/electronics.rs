@@ -833,6 +833,9 @@ impl ElectronicsBackend for DocumentBackend {
                     b.elements()
                         .iter()
                         .map(|e| {
+                            let cell = b
+                                .element_cell(e.id())
+                                .unwrap_or_else(|| ("?".to_owned(), "?".to_owned()));
                             row([
                                 ("object_id", id(e.id().value())),
                                 ("name", text(e.name())),
@@ -846,6 +849,8 @@ impl ElectronicsBackend for DocumentBackend {
                                 ("populate", Cell::Bool(e.populate())),
                                 ("locked", Cell::Bool(e.locked())),
                                 ("editable", Cell::Bool(b.element_editable(e.id()))),
+                                ("column", text(cell.0)),
+                                ("row", text(cell.1)),
                             ])
                         })
                         .collect()
