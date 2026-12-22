@@ -316,15 +316,15 @@ impl GraphNode {
     /// Every other node type is always usable.
     #[must_use]
     pub fn has_valid_properties(&self, env: &ReferenceEnv<'_>) -> bool {
-        let scalar = |name| match self.prop(name) {
+        let scalar = |name: &str| match self.prop(name) {
             Some(NodePropertyValue::Scalar(v)) => Some(*v),
             _ => None,
         };
-        let vector = |name| match self.prop(name) {
+        let vector = |name: &str| match self.prop(name) {
             Some(NodePropertyValue::Vector(v)) => Some(*v),
             _ => None,
         };
-        let string = |name| match self.prop(name) {
+        let string = |name: &str| match self.prop(name) {
             Some(NodePropertyValue::Str(v)) => Some(v.as_str()),
             _ => None,
         };
@@ -333,7 +333,7 @@ impl GraphNode {
                 .iter()
                 .all(|n| string(n).is_some_and(formula::compiles))
         };
-        let geometry = |name, need| match self.prop(name) {
+        let geometry = |name: &str, need: GeometryNeed| match self.prop(name) {
             Some(NodePropertyValue::Geometry(g)) => match g.slot() {
                 GeometrySlot::Empty => false,
                 GeometrySlot::CustomCallback { id } => {
