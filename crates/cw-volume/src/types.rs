@@ -109,7 +109,7 @@ pub enum GraphTypes {
     Cell = 1,
 }
 
-/// The type of a volumetric model (`NaVF::VolFieldModel::getModelType`).
+/// The type of a volumetric model (`VolFieldModel::getModelType`).
 ///
 /// The feature map settles the lattice (type 1) and textured (type 2) models, and the
 /// reference `canEvaluateGraph` branch checks `TexturedLattice` (type 3, whose
