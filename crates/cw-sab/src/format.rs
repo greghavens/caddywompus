@@ -18,14 +18,16 @@ pub enum Endian {
     Big,
 }
 
-/// The magic string at the start of a stream, which fixes its integer width and byte order.
+/// The magic string at the start of a stream. The digits `4`, `5`, `8` and `9` fix the integer
+/// width and byte order; the other magics leave them to be detected from the header integers
+/// (see [`crate::Header::parse`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Magic {
-    /// `ASM BinaryFile` followed by one of the digits `4`, `5`, `8` or `9`. Clearing bit 0 of
-    /// the digit gives the width in bytes of integer, pointer and enumeration tokens; bit 0
-    /// set means big-endian.
+    /// `ASM BinaryFile` followed by any byte. For the digits `4`, `5`, `8` and `9`, clearing
+    /// bit 0 of the digit gives the width in bytes of integer, pointer and enumeration tokens
+    /// and bit 0 set means big-endian; any other byte reads like the legacy magic.
     Asm(u8),
-    /// The legacy `ACIS BinaryFile`, without a width digit (see [`LEGACY_FORMAT`]).
+    /// The legacy `ACIS BinaryFile`, without a width digit.
     Legacy,
 }
 
@@ -68,25 +70,22 @@ impl Format {
     }
 }
 
-/// The format the legacy magic reads as: 4-byte little-endian integers, even though the magic
-/// states neither width nor byte order. No recovered sample uses this magic (UNCERTAIN item 2).
-pub const LEGACY_FORMAT: Format = Format::LE4;
-
 impl Magic {
     /// `ASM BinaryFile4`: 4-byte little-endian integers (the usual form).
     pub const ASM4: Self = Self::Asm(b'4');
     /// `ASM BinaryFile8`: 8-byte little-endian integers.
     pub const ASM8: Self = Self::Asm(b'8');
 
-    /// Recognise the first [`MAGIC_LEN`] bytes of a stream.
+    /// Recognise the first [`MAGIC_LEN`] bytes of a stream: the legacy magic, or
+    /// [`MAGIC_PREFIX`] followed by any byte (only the prefix is compared, as the kernel does).
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         let bytes: &[u8; MAGIC_LEN] = bytes.get(..MAGIC_LEN)?.try_into().ok()?;
         if bytes == LEGACY_MAGIC {
             return Some(Self::Legacy);
         }
-        let digit = bytes[MAGIC_LEN - 1];
-        (bytes.starts_with(MAGIC_PREFIX) && matches!(digit, b'4' | b'5' | b'8' | b'9'))
-            .then_some(Self::Asm(digit))
+        bytes
+            .starts_with(MAGIC_PREFIX)
+            .then_some(Self::Asm(bytes[MAGIC_LEN - 1]))
     }
 
     /// The current magic for a format: `ASM BinaryFile` plus the matching digit.
@@ -99,8 +98,8 @@ impl Magic {
         })
     }
 
-    /// The 15 bytes of the magic string. An `Asm` digit other than `4`, `5`, `8`, `9` is
-    /// written as given; [`Magic::format`] rejects it.
+    /// The 15 bytes of the magic string. An `Asm` byte other than `4`, `5`, `8`, `9` is
+    /// written as given.
     pub fn bytes(self) -> [u8; MAGIC_LEN] {
         match self {
             Self::Legacy => *LEGACY_MAGIC,
@@ -113,11 +112,10 @@ impl Magic {
         }
     }
 
-    /// The integer width and byte order this magic stands for, or `None` for an `Asm` digit
-    /// other than `4`, `5`, `8`, `9`.
+    /// The integer width and byte order this magic fixes, or `None` for the legacy magic and an
+    /// `Asm` byte other than `4`, `5`, `8`, `9`, whose format is detected from the header.
     pub fn format(self) -> Option<Format> {
         match self {
-            Self::Legacy => Some(LEGACY_FORMAT),
             Self::Asm(digit @ (b'4' | b'5' | b'8' | b'9')) => {
                 let digit = digit - b'0';
                 Some(Format {
@@ -129,7 +127,7 @@ impl Magic {
                     },
                 })
             }
-            Self::Asm(_) => None,
+            Self::Legacy | Self::Asm(_) => None,
         }
     }
 }
