@@ -5,9 +5,9 @@ use std::marker::PhantomData;
 use cw_math::{Interval, Point2, Point3};
 
 use crate::basis::{MAX_ORDER, curve_span_parameter};
-use crate::power::SpanPoly;
 use crate::error::{NurbsError, invalid};
 use crate::point::{ControlPoint, Homogeneous, blend_pair, dehomogenize, homogeneous_points};
+use crate::power::SpanPoly;
 use crate::spline::Spline;
 
 /// Point tolerance (cm): two points closer than this are the same point (closure, the
@@ -68,7 +68,9 @@ struct OwnState(std::sync::Mutex<OwnEval>);
 
 impl OwnState {
     fn lock(&self) -> std::sync::MutexGuard<'_, OwnEval> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -254,7 +256,13 @@ impl<P: ControlPoint> NurbsCurve<P> {
         is_periodic: bool,
     ) -> Result<Self, NurbsError> {
         validate(control_points.len(), degree, knots, None, is_periodic)?;
-        Ok(Self::build(control_points, None, degree, knots, is_periodic))
+        Ok(Self::build(
+            control_points,
+            None,
+            degree,
+            knots,
+            is_periodic,
+        ))
     }
 
     /// Fusion's `createRational`: as [`create_non_rational`](Self::create_non_rational) plus
@@ -486,10 +494,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         let hd2 = (h0[1] - h1[1]) * (h0[1] - h1[1])
             + (h0[0] - h1[0]) * (h0[0] - h1[0])
             + (h0[2] - h1[2]) * (h0[2] - h1[2]);
-        r.is_bounded()
-            && start_mult >= order
-            && (self.periodic || end_mult >= order)
-            && hd2 <= tol2
+        r.is_bounded() && start_mult >= order && (self.periodic || end_mult >= order) && hd2 <= tol2
     }
 
     /// Control points: each stored weighted point divided by its weight (so a rational
@@ -499,12 +504,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
     #[must_use]
     pub fn control_points(&self) -> Vec<P> {
         (0..self.hw.len())
-            .map(|i| {
-                P::from_xyz(dehomogenize(
-                    self.hw[self.reported_index(i)],
-                    self.rational,
-                ))
-            })
+            .map(|i| P::from_xyz(dehomogenize(self.hw[self.reported_index(i)], self.rational)))
             .collect()
     }
 
@@ -768,14 +768,22 @@ impl<P: ControlPoint> NurbsCurve<P> {
                 i -= 1;
             }
         }
-        let cur = Self::from_stored(p, s.knots.clone(), s.cps.clone(), self.rational, self.periodic);
+        let cur = Self::from_stored(
+            p,
+            s.knots.clone(),
+            s.cps.clone(),
+            self.rational,
+            self.periodic,
+        );
         if g < p + 1 {
             return cur;
         }
         let u = cur.wrap(u);
         let left = cur.eval_at(step_off(u, -1.0), 0)[0];
         let right = cur.eval_at(step_off(u, 1.0), 0)[0];
-        let d2: f64 = (0..3).map(|k| (left[k] - right[k]) * (left[k] - right[k])).sum();
+        let d2: f64 = (0..3)
+            .map(|k| (left[k] - right[k]) * (left[k] - right[k]))
+            .sum();
         if !(d2 <= POINT_TOLERANCE * POINT_TOLERANCE) {
             return cur;
         }
