@@ -1048,19 +1048,6 @@ impl Cage {
         }
     }
 
-    /// Applies a matrix to the given vertices (and all their grips).
-    pub(crate) fn transform_vertices(&mut self, vertices: &[u32], matrix: &Matrix4) {
-        for &vertex in vertices {
-            let grips = self.raw_vertex(vertex).expect("live").grips.clone();
-            let v = self.vertex_mut(vertex);
-            v.position = matrix.transform_point(v.position);
-            for grip in grips {
-                let g = self.grip_mut(grip);
-                g.position = matrix.transform_point(g.position);
-            }
-        }
-    }
-
     /// Whether every vertex and grip position is finite.
     #[must_use]
     pub fn is_finite(&self) -> bool {
@@ -1233,19 +1220,6 @@ impl Cage {
         self.edges[edge as usize] = None;
     }
 
-    /// Removes a vertex that has no edge, with its grips.
-    pub(crate) fn remove_vertex(&mut self, vertex: u32) {
-        let grips = {
-            let v = self.raw_vertex(vertex).expect("live vertex");
-            debug_assert!(v.edges.is_empty(), "only an isolated vertex is removed");
-            v.grips.clone()
-        };
-        for grip in grips {
-            self.grips[grip as usize] = None;
-        }
-        self.vertices[vertex as usize] = None;
-    }
-
     /// Replaces the T-junction marks of a face (each must be a loop vertex).
     pub(crate) fn set_t_junctions(&mut self, face: u32, t_junctions: Vec<u32>) {
         let f = self.face_mut(face);
@@ -1259,16 +1233,6 @@ impl Cage {
         if f.vertices.contains(&vertex) && !f.t_junctions.contains(&vertex) {
             f.t_junctions.push(vertex);
         }
-    }
-
-    /// Clears a T-junction mark (the vertex became a real corner).
-    pub(crate) fn clear_t_junction(&mut self, face: u32, vertex: u32) {
-        self.face_mut(face).t_junctions.retain(|&v| v != vertex);
-    }
-
-    /// Sets the knot interval of an edge.
-    pub(crate) fn set_knot_interval(&mut self, edge: u32, interval: f64) {
-        self.edge_mut(edge).knot_interval = interval;
     }
 
     // ------------------------------------------------------------------
