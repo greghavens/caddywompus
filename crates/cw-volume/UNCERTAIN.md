@@ -227,10 +227,8 @@ the volumetric feature map (section 12) where an item exists there.
     its evaluation formula is not recorded. The crate uses the signed plane distance
     `dot(p − origin, normal/|normal|)`. Isolated in `eval::sdf`; test `uncertain_plane_sdf`.
     **Resolved (2026-12-21):** the evaluator is a plain dot product with no
-    normalization anywhere: `d = (p.x − origin.x)·normal.x + (p.y − origin.y)·normal.y + (p.z − origin.z)·normal.z`
-    (the closure construction and the lambda `operator()` are recorded in the registry).
-    No division by |normal| exists in any of the internal stages (the constructor, binder and
-    evaluator stages recorded in the registry), so a non-unit normal is stored and used as-is. The crate normalizes, so it
+    normalization anywhere: `d = (p.x − origin.x)·normal.x + (p.y − origin.y)·normal.y + (p.z − origin.z)·normal.z`.
+    A non-unit normal is stored and used as-is. The crate normalizes, so it
     matches the original only for unit normals: for a non-unit normal the original returns the
     raw dot product (e.g. normal (0,2,0) gives 10 where the crate gives 5) and for a
     zero-length normal the original returns 0 where the crate returns NaN. The pin's test values
