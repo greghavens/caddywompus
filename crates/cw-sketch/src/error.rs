@@ -411,24 +411,28 @@ impl SketchError {
                 _ => "the edit input is not usable",
             },
             Self::AutoConstrainInput(cond) => match *cond {
-                // The §17.2 setter rejections (code 3 — UNCERTAIN item 80).
-                "datumPoint" => "datumPoint has an unacceptable value",
-                "dimensionStrategy" => "dimensionStrategy has an unacceptable value",
+                // The input setters.
+                "datum_point" => {
+                    "the datum point is not usable or is not a point of the input's sketch"
+                }
+                "api_unavailable" => "this member cannot be used at present",
+                "dimensionStrategy" => "the dimension strategy value is out of range",
                 "interLoopDimensionStrategy" => {
-                    "interLoopDimensionStrategy has an unacceptable value"
+                    "the inter-loop dimension strategy value is out of range"
                 }
                 "symmetricDimensionStrategy" => {
-                    "symmetricDimensionStrategy has an unacceptable value"
+                    "the symmetric dimension strategy value is out of range"
                 }
                 "linearDiameterDimensionPreference" => {
-                    "linearDiameterDimensionPreference has an unacceptable value"
+                    "the linear diameter dimension preference value is out of range"
                 }
-                "resultOption" => "resultOption has an unacceptable value",
-                // The §17.3 validator gates (code 3 with a null result — UNCERTAIN item 81).
-                "empty_sketch" => "sketch must contain points or at least two curves",
-                "entity_limit" => "sketch has too many points and curves",
-                "datum_point" => "datumPoint is not a point of this sketch",
-                "strategy_requires_option2" => "dimension strategies require Option2",
+                "resultOption" => "the result option value is out of range",
+                // The input validator.
+                "empty_sketch" => "auto-constrain cannot run on an empty sketch",
+                "entity_limit" => "the sketch has too many entities for auto-constrain",
+                "recipe_requires_option2" => {
+                    "dimensionStrategy, interLoopDimensionStrategy, symmetricDimensionStrategy and linearDiameterDimensionPreference work only with Option2: reset them to their defaults or choose Option2"
+                }
                 _ => "an argument has an unacceptable value",
             },
             Self::InvalidExpression => "the expression cannot be evaluated",
