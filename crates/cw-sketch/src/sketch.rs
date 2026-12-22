@@ -376,6 +376,44 @@ impl Sketch {
                 c.point_refs.retain(|r| *r != id);
             }
         }
+        // Pattern and offset records hold live references: the deleted id leaves them, and a
+        // record left with nothing to relate is retired (an offset together with its
+        // dimension, renumbering the later offset dimensions).
+        self.patterns.retain_mut(|p| !p.forget(id));
+        let mut index = 0;
+        while index < self.offsets.len() {
+            if self.offsets[index].forget(id) {
+                self.retire_offset(index);
+            } else {
+                index += 1;
+            }
+        }
+        // A dimension removed above may have been an offset's own dimension: null the link
+        // (§13.2's null arm).
+        for offset in &mut self.offsets {
+            if let Some(dim) = offset.dimension
+                && !self.dimensions.iter().any(|d| d.id() == dim)
+            {
+                offset.dimension = None;
+            }
+        }
+    }
+
+    /// Remove the offset record at `index` and its offset-curves dimension; later offset
+    /// dimensions point one index lower afterwards.
+    fn retire_offset(&mut self, index: usize) {
+        use crate::dimensions::DimensionKind;
+        self.offsets.remove(index);
+        self.dimensions.retain(|d| {
+            !matches!(d.kind, DimensionKind::OffsetCurves { offset_constraint } if offset_constraint == index)
+        });
+        for d in &mut self.dimensions {
+            if let DimensionKind::OffsetCurves { offset_constraint } = &mut d.kind
+                && *offset_constraint > index
+            {
+                *offset_constraint -= 1;
+            }
+        }
     }
 
     /// The curve collection (§8.1): all curves of every type; points and text are excluded,
