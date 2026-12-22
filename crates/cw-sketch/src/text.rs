@@ -1209,12 +1209,14 @@ mod tests {
         ));
         assert!(!path_plane(&vertical).is_coplanar_with_sketch_plane());
         let flat_spline = CurveGeometry::FittedSpline {
-            degree: 3,
+            degree: 5,
             fit_points: vec![
                 Point3::ORIGIN,
                 Point3::new(1.0, 1.0, 0.0),
                 Point3::new(2.0, 0.0, 0.0),
             ],
+            conditions: Vec::new(),
+            curve: None,
         };
         assert!(path_plane(&flat_spline).is_coplanar_with_sketch_plane());
     }
