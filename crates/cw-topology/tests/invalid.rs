@@ -1052,8 +1052,8 @@ fn closed_curve_with_distinct_end_ids_is_rejected() {
     );
 }
 
-/// A uniform periodic cubic NURBS curve: the wrapped encoding (the last
-/// three control points repeat the first three) makes it closed —
+/// A uniform periodic cubic NURBS curve: five control points and five knots,
+/// the last point repeating the first, make it closed with period 4 —
 /// `is_closed` holds by period, and the range ends evaluate to one point.
 fn periodic_nurbs_curve() -> NurbsCurve3 {
     let base = [
@@ -1062,8 +1062,8 @@ fn periodic_nurbs_curve() -> NurbsCurve3 {
         p3(-1.0, 0.0, 0.0),
         p3(0.0, -1.0, -0.5),
     ];
-    let pts: Vec<_> = (0..7).map(|i| base[i % 4]).collect();
-    let knots: Vec<f64> = (0..11).map(f64::from).collect();
+    let pts: Vec<_> = (0..5).map(|i| base[i % 4]).collect();
+    let knots: Vec<f64> = (0..5).map(f64::from).collect();
     NurbsCurve3::create_non_rational(&pts, 3, &knots, true).unwrap()
 }
 
