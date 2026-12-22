@@ -17,6 +17,7 @@
 //! - [`xml`]: the XML element tree shared by machine files, templates and documents.
 //! - [`toolpath`]: toolpath data, simplified generators and machining time.
 //! - [`nci`]: the Compact NCI intermediate stream writer and reader.
+//! - [`post`]: post engine command line, option parser, exit codes and properties.
 //! - [`enums`]: the public CAM enumerations with their integer values.
 //!
 //! Units follow the CAM conventions: lengths in centimetres, angles in radians, except where a
@@ -30,6 +31,7 @@ pub mod machine;
 pub mod model;
 pub mod nci;
 pub mod params;
+pub mod post;
 pub mod selection;
 pub mod sim;
 pub mod xml;
