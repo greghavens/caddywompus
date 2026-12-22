@@ -1,0 +1,789 @@
+//! Records to bodies: the walk from each `body` record through its lumps, shells, faces,
+//! loops and coedges to the exchange form, with the geometry rebuilt as kernel curves
+//! and surfaces.
+
+use std::collections::HashMap;
+
+use cw_geom::{
+    Circle3D, Cone, Curve3D, Cylinder, Ellipse3D, EllipticalCone, EllipticalCylinder,
+    InfiniteLine3D, Line3D, NurbsCurve3, NurbsSurface, NurbsSurfaceProperties, Plane, Sphere,
+    Surface, Torus,
+};
+use cw_math::eval::SurfaceEvaluator;
+use cw_math::{Point3, Vector3};
+
+use super::form::{XBody, XCoedge, XEdge, XFace, XShell};
+use super::geometry::trim_curve;
+use crate::acis::layout::{self, Version};
+use crate::acis::model::{Cursor, Decoded, RawRecord, Tok, bad};
+use crate::acis::{AcisError, Result};
+
+/// A placement applied to everything a body holds: its transform record and the file's
+/// unit, as `p ↦ ((p·A)·s + t)·u`.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    rows: [[f64; 3]; 3],
+    t: [f64; 3],
+    s: f64,
+    u: f64,
+}
+
+impl Place {
+    fn point(&self, p: [f64; 3]) -> Point3 {
+        let mut q = [0.0; 3];
+        for (k, qk) in q.iter_mut().enumerate() {
+            *qk = (p[0] * self.rows[0][k] + p[1] * self.rows[1][k] + p[2] * self.rows[2][k])
+                * self.s
+                + self.t[k];
+            *qk *= self.u;
+        }
+        Point3::new(q[0], q[1], q[2])
+    }
+
+    fn dir(&self, d: [f64; 3]) -> Vector3 {
+        let mut q = [0.0; 3];
+        for (k, qk) in q.iter_mut().enumerate() {
+            *qk = d[0] * self.rows[0][k] + d[1] * self.rows[1][k] + d[2] * self.rows[2][k];
+        }
+        Vector3::new(q[0], q[1], q[2])
+    }
+
+    fn length(&self, l: f64) -> f64 {
+        l * self.s * self.u
+    }
+
+    /// Whether the placement mirrors (loops then run the other way round).
+    fn mirrors(&self) -> bool {
+        let r = self.rows;
+        let det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+            - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+            + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
+        det * self.s < 0.0
+    }
+}
+
+/// A refusal: the record type that cannot be read and why.
+pub fn refused(record: &str, why: &str) -> AcisError {
+    AcisError::Unsupported(format!("ACIS record {record}: {why}"))
+}
+
+/// The file's records with the lookups the walk needs.
+#[derive(Debug)]
+pub struct Reader<'a> {
+    d: &'a Decoded,
+    v: Version,
+    /// Every subtype block that is not a reference, in file order: (record, token index
+    /// of the block's first token after the opening brace).
+    subtypes: Vec<(usize, usize)>,
+}
+
+/// The surface of a face as read: the kernel surface and the normal the record defines
+/// at a point.
+struct FaceSurface {
+    surface: Surface,
+    /// The record's own normal direction at a point near it.
+    normal: Box<dyn Fn(Point3) -> Option<Vector3>>,
+}
+
+impl<'a> Reader<'a> {
+    /// A reader over decoded records.
+    #[must_use]
+    pub fn new(d: &'a Decoded) -> Self {
+        let mut subtypes = Vec::new();
+        for (ri, r) in d.records.iter().enumerate() {
+            for (ti, t) in r.toks.iter().enumerate() {
+                if matches!(t, Tok::Open) {
+                    let is_ref = matches!(r.toks.get(ti + 1),
+                        Some(Tok::Ident(n) | Tok::Word(n)) if n == "ref");
+                    if !is_ref {
+                        subtypes.push((ri, ti + 1));
+                    }
+                }
+            }
+        }
+        Self {
+            d,
+            v: Version::from_header(d.header.version),
+            subtypes,
+        }
+    }
+
+    fn rec(&self, p: i64) -> Result<&'a RawRecord> {
+        usize::try_from(p)
+            .ok()
+            .and_then(|i| self.d.records.get(i))
+            .ok_or_else(|| bad(format!("pointer ${p} out of range")))
+    }
+
+    /// A cursor after the common head of an entity record (attribute pointer, the
+    /// integer that follows it, and the pattern pointer from 7.0 on).
+    fn entity(&self, p: i64, kind: &str) -> Result<(&'a RawRecord, Cursor<'a>)> {
+        let r = self.rec(p)?;
+        let base = r.name.rsplit('-').next().unwrap_or_default();
+        if base != kind {
+            return Err(bad(format!("${p} is a {} record, not a {kind}", r.name)));
+        }
+        let mut c = Cursor::new(&r.toks, &r.name);
+        c.ptr()?;
+        if self.v.has_entity_id() {
+            c.int()?;
+        }
+        // Transforms carry no pattern pointer.
+        if self.v.has_pattern() && kind != "transform" {
+            c.ptr()?;
+        }
+        Ok((r, c))
+    }
+
+    /// Indexes of the `body` records.
+    #[must_use]
+    pub fn bodies(&self) -> Vec<i64> {
+        (0..self.d.records.len())
+            .filter(|&i| self.d.records[i].name == "body")
+            .map(|i| i as i64)
+            .collect()
+    }
+
+    fn place(&self, transform: i64) -> Result<Place> {
+        let u = self.d.header.units / 10.0;
+        let mut p = Place {
+            rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            t: [0.0; 3],
+            s: 1.0,
+            u: if u.is_finite() && u > 0.0 { u } else { 0.1 },
+        };
+        if transform >= 0 {
+            let (_, mut c) = self.entity(transform, "transform")?;
+            p.rows = [c.vec3()?, c.vec3()?, c.vec3()?];
+            p.t = c.vec3()?;
+            p.s = c.real()?;
+        }
+        Ok(p)
+    }
+
+    /// The exchange form of the body record at `p`.
+    ///
+    /// # Errors
+    /// A malformed record, or geometry this reader refuses.
+    pub fn body(&self, p: i64) -> Result<XBody> {
+        let (_, mut c) = self.entity(p, "body")?;
+        let mut lump = c.ptr()?;
+        let _wire = c.ptr()?;
+        let place = self.place(c.ptr()?)?;
+        let mut b = Build {
+            rd: self,
+            place,
+            x: XBody::default(),
+            vertices: HashMap::new(),
+            edges: HashMap::new(),
+        };
+        let mut guard = 0usize;
+        while lump >= 0 {
+            guard += 1;
+            if guard > self.d.records.len() {
+                return Err(bad("lump list loops"));
+            }
+            let (_, mut lc) = self.entity(lump, "lump")?;
+            let next = lc.ptr()?;
+            let mut shell = lc.ptr()?;
+            let mut shells = Vec::new();
+            while shell >= 0 {
+                guard += 1;
+                if guard > self.d.records.len() {
+                    return Err(bad("shell list loops"));
+                }
+                let (_, mut sc) = self.entity(shell, "shell")?;
+                let next_shell = sc.ptr()?;
+                let subshell = sc.ptr()?;
+                let face = sc.ptr()?;
+                let mut faces = Vec::new();
+                b.faces(face, &mut faces)?;
+                b.subshell_faces(subshell, &mut faces, 0)?;
+                if !faces.is_empty() {
+                    let closed = closed(&faces, &b.x);
+                    shells.push(XShell { faces, closed });
+                }
+                shell = next_shell;
+            }
+            if !shells.is_empty() {
+                b.x.lumps.push(shells);
+            }
+            lump = next;
+        }
+        Ok(b.x)
+    }
+
+    /// The tokens of the subtype block starting at the cursor (after the opening brace
+    /// has been read), following a reference to an earlier block.
+    fn block(&self, c: &mut Cursor<'a>, what: &str) -> Result<Cursor<'a>> {
+        let first = c.peek();
+        if matches!(first, Some(Tok::Ident(n) | Tok::Word(n)) if n == "ref") {
+            c.skip();
+            let n = c.int()?;
+            c.close_block()?;
+            let &(ri, ti) = usize::try_from(n)
+                .ok()
+                .and_then(|i| self.subtypes.get(i))
+                .ok_or_else(|| bad(format!("{what}: subtype reference {n} out of range")))?;
+            let r = &self.d.records[ri];
+            let mut sub = Cursor::new(&r.toks, &r.name);
+            for _ in 0..ti {
+                sub.skip();
+            }
+            return Ok(sub);
+        }
+        let sub = c.clone();
+        c.close_block()?;
+        Ok(sub)
+    }
+}
+
+/// Whether every edge of a set of faces is used twice, once each way (a closed shell).
+fn closed(faces: &[XFace], x: &XBody) -> bool {
+    let mut uses: HashMap<usize, (u32, u32)> = HashMap::new();
+    for c in faces.iter().flat_map(|f| f.loops.iter().flatten()) {
+        let e = uses.entry(c.edge).or_default();
+        if c.forward {
+            e.0 += 1;
+        } else {
+            e.1 += 1;
+        }
+    }
+    !faces.is_empty()
+        && uses
+            .iter()
+            .all(|(k, &(f, r))| x.edges[*k].degenerate || (f == 1 && r == 1))
+}
+
+struct Build<'r, 'a> {
+    rd: &'r Reader<'a>,
+    place: Place,
+    x: XBody,
+    vertices: HashMap<i64, usize>,
+    /// The exchange edge of an edge record and whether it runs the record's way.
+    edges: HashMap<i64, (usize, bool)>,
+}
+
+impl Build<'_, '_> {
+    fn subshell_faces(&mut self, p: i64, out: &mut Vec<XFace>, depth: usize) -> Result<()> {
+        if p < 0 {
+            return Ok(());
+        }
+        if depth > 64 {
+            return Err(bad("subshells nest too deep"));
+        }
+        let (_, mut c) = self.rd.entity(p, "subshell")?;
+        let _parent = c.ptr()?;
+        let next = c.ptr()?;
+        let child = c.ptr()?;
+        let face = c.ptr()?;
+        self.faces(face, out)?;
+        self.subshell_faces(child, out, depth + 1)?;
+        self.subshell_faces(next, out, depth + 1)
+    }
+
+    fn faces(&mut self, mut face: i64, out: &mut Vec<XFace>) -> Result<()> {
+        let mut guard = 0usize;
+        while face >= 0 {
+            guard += 1;
+            if guard > self.rd.d.records.len() {
+                return Err(bad("face list loops"));
+            }
+            let (next, f) = self.face(face)?;
+            out.push(f);
+            face = next;
+        }
+        Ok(())
+    }
+
+    fn face(&mut self, p: i64) -> Result<(i64, XFace)> {
+        let (_, mut c) = self.rd.entity(p, "face")?;
+        let next = c.ptr()?;
+        let mut lp = c.ptr()?;
+        let _shell = c.ptr()?;
+        let _subshell = c.ptr()?;
+        let surface = c.ptr()?;
+        let reversed = c.logical("forward", "reversed")?;
+        let fs = self.surface(surface)?;
+        let mut loops = Vec::new();
+        let mut guard = 0usize;
+        while lp >= 0 {
+            guard += 1;
+            if guard > self.rd.d.records.len() {
+                return Err(bad("loop list loops"));
+            }
+            let (_, mut lc) = self.rd.entity(lp, "loop")?;
+            let next_loop = lc.ptr()?;
+            let first = lc.ptr()?;
+            let mut cs = Vec::new();
+            let mut ce = first;
+            loop {
+                if cs.len() > self.rd.d.records.len() {
+                    return Err(bad("coedge ring does not close"));
+                }
+                let (_, mut cc) = self.rd.entity(ce, "coedge")?;
+                let next_ce = cc.ptr()?;
+                let _prev = cc.ptr()?;
+                let _partner = cc.ptr()?;
+                let edge = cc.ptr()?;
+                let co_reversed = cc.logical("forward", "reversed")?;
+                let (ei, along) = self.edge(edge)?;
+                cs.push(XCoedge {
+                    edge: ei,
+                    forward: along != co_reversed,
+                });
+                if next_ce < 0 || next_ce == first {
+                    break;
+                }
+                ce = next_ce;
+            }
+            if self.place.mirrors() {
+                cs.reverse();
+                for c in &mut cs {
+                    c.forward = !c.forward;
+                }
+            }
+            loops.push(cs);
+            lp = next_loop;
+        }
+        // The face's material normal is the record surface's normal, reversed with the
+        // face; the kernel surface may face the other way.
+        let probe = loops
+            .iter()
+            .flatten()
+            .find(|c| !self.x.edges[c.edge].degenerate)
+            .map(|c| self.x.vertices[self.x.edges[c.edge].start])
+            .or_else(|| whole_surface_point(&fs.surface));
+        let flip =
+            probe.is_some_and(
+                |q| match ((fs.normal)(q), fs.surface.normal_at_point(q).ok()) {
+                    (Some(a), Some(b)) => a.dot(b) < 0.0,
+                    _ => false,
+                },
+            );
+        Ok((
+            next,
+            XFace {
+                surface: fs.surface,
+                same_sense: reversed == flip,
+                loops,
+            },
+        ))
+    }
+
+    fn vertex(&mut self, p: i64) -> Result<usize> {
+        if let Some(&i) = self.vertices.get(&p) {
+            return Ok(i);
+        }
+        let (_, mut c) = self.rd.entity(p, "vertex")?;
+        let _edge = c.ptr()?;
+        // From ASM 218 on an integer follows the edge pointer.
+        while c.is_int() {
+            c.int()?;
+        }
+        let point = c.ptr()?;
+        let (_, mut pc) = self.rd.entity(point, "point")?;
+        let q = self.place.point(pc.vec3()?);
+        self.x.vertices.push(q);
+        let i = self.x.vertices.len() - 1;
+        self.vertices.insert(p, i);
+        Ok(i)
+    }
+
+    /// The exchange edge of an edge record and whether the exchange edge runs from the
+    /// record's start vertex to its end vertex.
+    fn edge(&mut self, p: i64) -> Result<(usize, bool)> {
+        if let Some(&e) = self.edges.get(&p) {
+            return Ok(e);
+        }
+        let (_, mut c) = self.rd.entity(p, "edge")?;
+        let sv = c.ptr()?;
+        if self.rd.v.has_edge_params() {
+            c.real()?;
+        }
+        let ev = c.ptr()?;
+        if self.rd.v.has_edge_params() {
+            c.real()?;
+        }
+        let _coedge = c.ptr()?;
+        let curve = c.ptr()?;
+        let reversed = c.logical("forward", "reversed")?;
+        let (s, e) = (self.vertex(sv)?, self.vertex(ev)?);
+        let out = if curve < 0 {
+            let q = self.x.vertices[s];
+            let stand_in = Line3D::create(q, q + Vector3::new(1.0, 0.0, 0.0))
+                .map_err(|e| bad(format!("pole edge: {e}")))?;
+            self.x.edges.push(XEdge {
+                curve: Curve3D::Line(stand_in),
+                start: s,
+                end: e,
+                degenerate: true,
+            });
+            (self.x.edges.len() - 1, true)
+        } else {
+            let (curve, exact) = self.curve(curve)?;
+            // The exchange edge runs along its curve.
+            let (a, b) = if reversed { (e, s) } else { (s, e) };
+            let (p0, p1) = (self.x.vertices[a], self.x.vertices[b]);
+            let mut trimmed = trim_curve(&curve, p0, p1, a == b)?;
+            if !exact {
+                snap_ends(&mut trimmed, p0, p1)?;
+            }
+            self.x.edges.push(XEdge {
+                curve: trimmed,
+                start: a,
+                end: b,
+                degenerate: false,
+            });
+            (self.x.edges.len() - 1, !reversed)
+        };
+        self.edges.insert(p, out);
+        Ok(out)
+    }
+
+    /// The kernel curve of a curve record and whether it is exact (not a fitted
+    /// approximation of a procedural curve).
+    fn curve(&self, p: i64) -> Result<(Curve3D, bool)> {
+        let r = self.rd.rec(p)?;
+        let geom = |e: cw_geom::GeomError| bad(format!("{}: {e}", r.name));
+        let (_, mut c) = self.rd.entity(p, "curve")?;
+        let pl = self.place;
+        match r.name.as_str() {
+            "straight-curve" => {
+                let o = pl.point(c.vec3()?);
+                let d = pl.dir(c.vec3()?);
+                Ok((
+                    Curve3D::InfiniteLine(InfiniteLine3D::create(o, d).map_err(geom)?),
+                    true,
+                ))
+            }
+            "ellipse-curve" => {
+                let center = pl.point(c.vec3()?);
+                let normal = pl.dir(c.vec3()?).normalized();
+                let major = pl.dir(c.vec3()?);
+                let ratio = c.real()?;
+                let a = pl.length(major.length());
+                let curve = if (ratio - 1.0).abs() <= 1e-12 {
+                    Curve3D::Circle(Circle3D::create_by_center(center, normal, a).map_err(geom)?)
+                } else if ratio < 1.0 {
+                    Curve3D::Ellipse(
+                        Ellipse3D::create(center, normal, major.normalized(), a, a * ratio)
+                            .map_err(geom)?,
+                    )
+                } else {
+                    // The longer axis is the minor one turned a quarter about the normal.
+                    let y = normal.cross(major.normalized());
+                    Curve3D::Ellipse(
+                        Ellipse3D::create(center, normal, y, a * ratio, a).map_err(geom)?,
+                    )
+                };
+                Ok((curve, true))
+            }
+            "intcurve-curve" => {
+                let reversed = c.logical("forward", "reversed")?;
+                c.open()?;
+                let mut sub = self.rd.block(&mut c, &r.name)?;
+                let (mut n, exact) = self.spline_curve(&mut sub, &r.name)?;
+                if reversed {
+                    n.reverse().map_err(|e| bad(format!("{}: {e}", r.name)))?;
+                }
+                Ok((Curve3D::Nurbs(n), exact))
+            }
+            other => Err(refused(other, "this curve kind is not supported")),
+        }
+    }
+
+    /// The fitted or exact B-spline of an interpolated-curve block, placed.
+    fn spline_curve(&self, sub: &mut Cursor<'_>, what: &str) -> Result<(NurbsCurve3, bool)> {
+        let class = sub.ident()?.to_string();
+        let exact = layout::EXACT_CURVE_CLASSES.contains(&class.as_str());
+        if !find_bs3(sub) {
+            return Err(refused(
+                what,
+                &format!("subtype {class} stores no full B-spline approximation"),
+            ));
+        }
+        let n = bs3_curve(&layout::read_bs3_curve(sub)?)?;
+        Ok((self.place_curve(&n)?, exact))
+    }
+
+    fn place_curve(&self, n: &NurbsCurve3) -> Result<NurbsCurve3> {
+        let pts: Vec<Point3> = n
+            .control_points()
+            .iter()
+            .map(|p| self.place.point([p.x, p.y, p.z]))
+            .collect();
+        let r = match n.weights() {
+            Some(w) => NurbsCurve3::create_rational(&pts, n.degree(), n.knots(), w, false),
+            None => NurbsCurve3::create_non_rational(&pts, n.degree(), n.knots(), false),
+        };
+        r.map_err(|e| bad(format!("B-spline curve: {e}")))
+    }
+
+    /// The kernel surface of a surface record.
+    fn surface(&self, p: i64) -> Result<FaceSurface> {
+        let r = self.rd.rec(p)?;
+        let geom = |e: cw_geom::GeomError| bad(format!("{}: {e}", r.name));
+        let (_, mut c) = self.rd.entity(p, "surface")?;
+        let pl = self.place;
+        match r.name.as_str() {
+            "plane-surface" => {
+                let o = pl.point(c.vec3()?);
+                let n = pl.dir(c.vec3()?).normalized();
+                let mut u = pl.dir(c.vec3()?);
+                u = u - n * u.dot(n);
+                if u.length() < 1e-12 {
+                    u = any_perpendicular(n);
+                }
+                let u = u.normalized();
+                let v = n.cross(u);
+                let s = Plane::create_using_directions(o, u, v).map_err(geom)?;
+                Ok(FaceSurface {
+                    surface: Surface::Plane(s),
+                    normal: Box::new(move |_| Some(n)),
+                })
+            }
+            "cone-surface" => {
+                let center = pl.point(c.vec3()?);
+                let axis = pl.dir(c.vec3()?).normalized();
+                let major = pl.dir(c.vec3()?);
+                let ratio = c.real()?;
+                c.logical("I", "F")?.then(|| c.real()).transpose()?;
+                c.logical("I", "F")?.then(|| c.real()).transpose()?;
+                let sine = c.real()?;
+                let cosine = c.real()?;
+                let a = pl.length(major.length());
+                let x = major.normalized();
+                let cone = super::geometry::ConeSense::new(sine, cosine);
+                let surface = if sine.abs() <= 1e-15 {
+                    if (ratio - 1.0).abs() <= 1e-12 {
+                        Surface::Cylinder(Cylinder::create(center, axis, a).map_err(geom)?)
+                    } else {
+                        let (dir, big, small) = major_minor(axis, x, a, ratio);
+                        Surface::EllipticalCylinder(
+                            EllipticalCylinder::create(center, axis, dir, big, small)
+                                .map_err(geom)?,
+                        )
+                    }
+                } else {
+                    let (kaxis, half) = cone.kernel_axis_and_half_angle(axis);
+                    if (ratio - 1.0).abs() <= 1e-12 {
+                        Surface::Cone(Cone::create(center, kaxis, a, half).map_err(geom)?)
+                    } else {
+                        let (dir, big, small) = major_minor(axis, x, a, ratio);
+                        Surface::EllipticalCone(
+                            EllipticalCone::create(center, kaxis, dir, big, small, half)
+                                .map_err(geom)?,
+                        )
+                    }
+                };
+                Ok(FaceSurface {
+                    surface,
+                    normal: Box::new(move |q| cone.normal(center, axis, q)),
+                })
+            }
+            "sphere-surface" => {
+                let center = pl.point(c.vec3()?);
+                let radius = c.real()?;
+                let s = Sphere::create(center, pl.length(radius.abs())).map_err(geom)?;
+                let sign = if radius < 0.0 { -1.0 } else { 1.0 };
+                Ok(FaceSurface {
+                    surface: Surface::Sphere(s),
+                    normal: Box::new(move |q| {
+                        let d = q - center;
+                        (d.length() > 0.0).then(|| d.normalized() * sign)
+                    }),
+                })
+            }
+            "torus-surface" => {
+                let center = pl.point(c.vec3()?);
+                let axis = pl.dir(c.vec3()?).normalized();
+                let big = c.real()?;
+                let small = c.real()?;
+                let s = Torus::create(center, axis, pl.length(big.abs()), pl.length(small.abs()))
+                    .map_err(geom)?;
+                let big_l = pl.length(big.abs());
+                let sign = if small < 0.0 { -1.0 } else { 1.0 };
+                Ok(FaceSurface {
+                    surface: Surface::Torus(s),
+                    normal: Box::new(move |q| {
+                        let d = q - center;
+                        let radial = d - axis * d.dot(axis);
+                        let ring = if radial.length() > 0.0 {
+                            center + radial.normalized() * big_l
+                        } else {
+                            center
+                        };
+                        let n = q - ring;
+                        (n.length() > 0.0).then(|| n.normalized() * sign)
+                    }),
+                })
+            }
+            "spline-surface" => {
+                let reversed = c.logical("forward", "reversed")?;
+                c.open()?;
+                let mut sub = self.rd.block(&mut c, &r.name)?;
+                let class = sub.ident()?.to_string();
+                if !find_bs3(&mut sub) {
+                    return Err(refused(
+                        &r.name,
+                        &format!("subtype {class} stores no full B-spline approximation"),
+                    ));
+                }
+                let n = bs3_surface(&layout::read_bs3_surface(&mut sub)?)?;
+                let n = self.place_surface(&n)?;
+                let sign = if reversed { -1.0 } else { 1.0 };
+                let probe = Surface::Nurbs(n.clone());
+                Ok(FaceSurface {
+                    surface: Surface::Nurbs(n),
+                    normal: Box::new(move |q| probe.normal_at_point(q).ok().map(|v| v * sign)),
+                })
+            }
+            other => Err(refused(other, "this surface kind is not supported")),
+        }
+    }
+
+    fn place_surface(&self, n: &NurbsSurface) -> Result<NurbsSurface> {
+        let (cu, cv) = (n.control_point_count_u(), n.control_point_count_v());
+        let mut pts = Vec::with_capacity(cu * cv);
+        for i in 0..cu {
+            for j in 0..cv {
+                let p = n.control_point(i, j);
+                pts.push(self.place.point([p.x, p.y, p.z]));
+            }
+        }
+        let w = n.weights().map(<[f64]>::to_vec).unwrap_or_default();
+        NurbsSurface::create(
+            n.degree_u(),
+            n.degree_v(),
+            cu,
+            cv,
+            &pts,
+            n.knots_u(),
+            n.knots_v(),
+            &w,
+            n.properties_u(),
+            n.properties_v(),
+        )
+        .map_err(|e| bad(format!("B-spline surface: {e}")))
+    }
+}
+
+/// The major direction and the larger and smaller radius of an elliptical section whose
+/// stored major axis has length `a` and whose minor radius is `a·ratio`.
+fn major_minor(axis: Vector3, x: Vector3, a: f64, ratio: f64) -> (Vector3, f64, f64) {
+    if ratio <= 1.0 {
+        (x, a, a * ratio)
+    } else {
+        (axis.cross(x), a * ratio, a)
+    }
+}
+
+fn any_perpendicular(n: Vector3) -> Vector3 {
+    let t = if n.x.abs() < 0.9 {
+        Vector3::new(1.0, 0.0, 0.0)
+    } else {
+        Vector3::new(0.0, 1.0, 0.0)
+    };
+    (t - n * t.dot(n)).normalized()
+}
+
+/// A point on a whole sphere or torus, for faces that have no edges.
+fn whole_surface_point(s: &Surface) -> Option<Point3> {
+    match s {
+        Surface::Sphere(sp) => Some(sp.origin() + Vector3::new(0.0, 0.0, sp.radius())),
+        Surface::Torus(t) => Some(
+            t.origin()
+                + t.reference_direction().normalized() * (t.major_radius() + t.minor_radius()),
+        ),
+        _ => None,
+    }
+}
+
+/// Moves the cursor to the first full B-spline description at the top level of a
+/// subtype block (the save level word or value, then `nubs` or `nurbs`), leaving it on
+/// the B-spline kind. False when the block has none before it closes.
+fn find_bs3(c: &mut Cursor<'_>) -> bool {
+    let mut depth = 0usize;
+    let mut prev_full = false;
+    loop {
+        let Some(t) = c.peek() else {
+            return false;
+        };
+        match t {
+            Tok::Open => depth += 1,
+            Tok::Close if depth == 0 => return false,
+            Tok::Close => depth -= 1,
+            Tok::Ident(n) | Tok::Word(n)
+                if depth == 0 && prev_full && (n == "nubs" || n == "nurbs") =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+        prev_full = depth == 0 && layout::is_full_level(t);
+        c.skip();
+    }
+}
+
+/// Moves the ends of a fitted curve onto its vertices (the fit misses them by up to its
+/// tolerance): the end control points of a clamped B-spline are its end points.
+fn snap_ends(curve: &mut Curve3D, p0: Point3, p1: Point3) -> Result<()> {
+    let Curve3D::Nurbs(n) = curve else {
+        return Ok(());
+    };
+    let mut pts = n.control_points().to_vec();
+    if pts.len() < 2 {
+        return Ok(());
+    }
+    pts[0] = p0;
+    let last = pts.len() - 1;
+    pts[last] = p1;
+    let r = match n.weights() {
+        Some(w) => NurbsCurve3::create_rational(&pts, n.degree(), n.knots(), w, false),
+        None => NurbsCurve3::create_non_rational(&pts, n.degree(), n.knots(), false),
+    };
+    *n = r.map_err(|e| bad(format!("fitted edge curve: {e}")))?;
+    Ok(())
+}
+
+/// The surface properties of a NURBS read from a file: none claimed.
+pub const PROPS: NurbsSurfaceProperties = NurbsSurfaceProperties::NONE;
+
+fn point_of(p: [f64; 3]) -> Point3 {
+    Point3::new(p[0], p[1], p[2])
+}
+
+/// A curve data block as a NURBS curve.
+fn bs3_curve(b: &layout::Bs3Curve) -> Result<NurbsCurve3> {
+    let pts: Vec<Point3> = b.points.iter().copied().map(point_of).collect();
+    let r = if b.weights.is_empty() {
+        NurbsCurve3::create_non_rational(&pts, b.degree, &b.knots, false)
+    } else {
+        NurbsCurve3::create_rational(&pts, b.degree, &b.knots, &b.weights, false)
+    };
+    r.map_err(|e| bad(format!("B-spline curve: {e}")))
+}
+
+/// A surface data block as a NURBS surface.
+fn bs3_surface(b: &layout::Bs3Surface) -> Result<NurbsSurface> {
+    let pts: Vec<Point3> = b.points.iter().copied().map(point_of).collect();
+    let props = if b.weights.is_empty() {
+        NurbsSurfaceProperties::NONE
+    } else {
+        NurbsSurfaceProperties::RATIONAL
+    };
+    NurbsSurface::create(
+        b.degree[0],
+        b.degree[1],
+        b.count[0],
+        b.count[1],
+        &pts,
+        &b.knots[0],
+        &b.knots[1],
+        &b.weights,
+        props,
+        props,
+    )
+    .map_err(|e| bad(format!("B-spline surface: {e}")))
+}
