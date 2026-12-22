@@ -790,14 +790,14 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        // Two 0.5 mm upright bars as far apart as the disc is wide (4 cm).
-        let bar = |x: f64| {
+        // A plus sign of two 0.5 mm bars as wide and tall as the disc (4 cm).
+        let bar = |l: f64, w: f64| {
             let b = cw_brep::OrientedBoundingBox3D::create(
-                Point3::new(x + 0.025, 2.0, 0.5),
+                Point3::new(42.0, 2.0, 0.5),
                 cw_math::Vector3::X,
                 cw_math::Vector3::Y,
-                0.05,
-                4.0,
+                l,
+                w,
                 1.0,
             )
             .unwrap();
@@ -807,8 +807,8 @@ mod tests {
             StaticModel::new("A")
                 .with_body(ModelBody::new("b", "Block", block(6.0, 4.0, 1.0)))
                 .with_body(ModelBody::new("c", "Disc", cylinder))
-                .with_body(ModelBody::new("l", "Bars", bar(40.0)))
-                .with_body(ModelBody::new("r", "Bars", bar(43.95))),
+                .with_body(ModelBody::new("h", "Bars", bar(4.0, 0.05)))
+                .with_body(ModelBody::new("v", "Bars", bar(0.05, 4.0))),
         );
         let front = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
         let back = base(&mut d, s, (300.0, 100.0), 1.0, ViewOrientationTypes::Back);
@@ -830,7 +830,7 @@ mod tests {
         let (a, b) = view_difference(d.view(front).unwrap(), d.view(disc).unwrap()).unwrap();
         assert!(b < DEDUP_THRESHOLD_PERCENT && b < a, "{a} {b}");
         assert_eq!(d.repeated_view(disc, front).unwrap(), Some(disc));
-        // A disc and two bars as far apart as it is wide share only the touching points: both
+        // A disc and a plus sign as wide as it share only the four tips: both
         // stay.
         let (a, b) = view_difference(d.view(disc).unwrap(), d.view(bars).unwrap()).unwrap();
         assert!(a >= DEDUP_THRESHOLD_PERCENT && b >= DEDUP_THRESHOLD_PERCENT, "{a} {b}");
