@@ -80,13 +80,13 @@ fn dangling_references_are_reported() {
     let problems = validity::check(&topo);
     let coedge_problems: Vec<_> = problems
         .iter()
-        .filter(|p| matches!(p, TopologyError::InconsistentCoedges { .. }))
+        .filter(|p| matches!(p, TopologyError::BrokenCoedgeStructure { .. }))
         .collect();
     assert_eq!(coedge_problems.len(), 3, "{problems:?}");
     assert!(
         coedge_problems
             .iter()
-            .all(|p| *p == &TopologyError::InconsistentCoedges { index: 0 })
+            .all(|p| *p == &TopologyError::BrokenCoedgeStructure { index: 0 })
     );
     assert!(
         problems.iter().any(|p| {
@@ -148,13 +148,13 @@ fn cross_shell_edge_does_not_close_either_shell() {
 
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::SheetNotClosed {
+        problems.contains(&TopologyError::ClosedShellWithBoundary {
             index: shell_a.index()
         }),
         "{problems:?}"
     );
     assert!(
-        problems.contains(&TopologyError::SheetNotClosed {
+        problems.contains(&TopologyError::ClosedShellWithBoundary {
             index: shell_b.index()
         }),
         "{problems:?}"
@@ -271,7 +271,7 @@ fn empty_closed_shell_is_rejected() {
     let shell = topo.add_shell(lump, true).unwrap();
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::SheetNotClosed {
+        problems.contains(&TopologyError::ClosedShellWithBoundary {
             index: shell.index()
         }),
         "{problems:?}"
@@ -397,7 +397,7 @@ fn a_dangling_parent_is_reported_once_per_orphan_child() {
 }
 
 #[test]
-fn non_manifold_edge_is_rejected() {
+fn edge_used_more_than_twice_is_rejected() {
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
@@ -414,7 +414,7 @@ fn non_manifold_edge_is_rejected() {
     topo.add_coedge(e, loop_id, true).unwrap();
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::NonManifoldEdge { index: e.index() }),
+        problems.contains(&TopologyError::EdgeUsedMoreThanTwice { index: e.index() }),
         "{problems:?}"
     );
     assert!(!topo.is_manifold());
@@ -444,7 +444,7 @@ fn broken_loop_chaining_is_rejected() {
     let problems = validity::check(&topo);
     assert_eq!(
         problems,
-        vec![TopologyError::InconsistentCoedges {
+        vec![TopologyError::BrokenCoedgeStructure {
             index: loop_id.index()
         }]
     );
@@ -488,14 +488,14 @@ fn same_direction_on_a_closed_shell_is_rejected() {
 
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::InconsistentOrientation {
+        problems.contains(&TopologyError::MisorientedFaces {
             index: shared.index()
         }),
         "{problems:?}"
     );
     // the two private edges are boundary edges of a closed shell
     assert!(
-        problems.contains(&TopologyError::SheetNotClosed {
+        problems.contains(&TopologyError::ClosedShellWithBoundary {
             index: shell.index()
         }),
         "{problems:?}"
@@ -516,7 +516,7 @@ fn closed_shell_with_boundary_edge_is_rejected() {
     let problems = validity::check(&topo);
     assert_eq!(
         problems,
-        vec![TopologyError::SheetNotClosed {
+        vec![TopologyError::ClosedShellWithBoundary {
             index: shell.index()
         }]
     );
@@ -595,7 +595,7 @@ fn loop_without_edges_is_outcome_code_43() {
 }
 
 #[test]
-fn non_manifold_vertex_is_detected() {
+fn broken_vertex_fan_is_detected() {
     // Two triangular faces meeting only at vertex v: they share no edge, so
     // the co-edges around v form two disconnected fans.
     let mut topo = Topology::new();
@@ -642,7 +642,7 @@ fn non_manifold_vertex_is_detected() {
 
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::NonManifoldVertex { index: v.index() }),
+        problems.contains(&TopologyError::BrokenVertexFan { index: v.index() }),
         "{problems:?}"
     );
     // the other corners are ordinary boundary vertices
@@ -663,7 +663,7 @@ fn box_corner_is_manifold() {
     assert!(
         !problems
             .iter()
-            .any(|p| matches!(p, TopologyError::NonManifoldVertex { .. })),
+            .any(|p| matches!(p, TopologyError::BrokenVertexFan { .. })),
         "{problems:?}"
     );
     for index in 0..topo.parts().vertices.len() {
