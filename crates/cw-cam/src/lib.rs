@@ -18,12 +18,14 @@
 //! - [`toolpath`]: toolpath data, simplified generators and machining time.
 //! - [`nci`]: the Compact NCI intermediate stream writer and reader.
 //! - [`post`]: post engine command line, option parser, exit codes and properties.
+//! - [`additive`]: build platform, arranging, and support generation.
 //! - [`enums`]: the public CAM enumerations with their integer values.
 //!
 //! Units follow the CAM conventions: lengths in centimetres, angles in radians, except where a
 //! value type says otherwise (feed rates are mm/min, spindle speeds rpm; see
 //! [`params::FloatValueType`]).
 
+pub mod additive;
 pub mod enums;
 pub mod error;
 pub mod expr;
