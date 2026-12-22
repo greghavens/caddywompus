@@ -2247,7 +2247,9 @@ pub fn build_helix_wire(
         return Err(BRepError::validation("taperAngle"));
     }
     if !(axis_vector.length() > POINT_EQUALITY_TOL) {
-        return Err(BRepError::validation_message("the helix axis has no direction"));
+        return Err(BRepError::validation_message(
+            "the helix axis has no direction",
+        ));
     }
     let axis = axis_vector.normalized();
     let w = start_point - axis_point;
