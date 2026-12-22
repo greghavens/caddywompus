@@ -707,9 +707,9 @@ fn geometry_evaluators_report_no_iso_curve() {
 #[test]
 fn parameter_anomaly_arrays_have_two_entries() {
     assert_eq!(NOT_PERIODIC_ARRAY_LEN, 2);
-    assert_eq!(Periodicity::to_fusion_array(None), ([0.0, 0.0], 2));
+    assert_eq!(Periodicity::to_array(None), ([0.0, 0.0], 2));
     assert_eq!(
-        Periodicity::to_fusion_array(Some(Periodicity {
+        Periodicity::to_array(Some(Periodicity {
             period: TAU,
             start: -PI
         })),
