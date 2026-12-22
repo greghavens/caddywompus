@@ -43,8 +43,9 @@ pub const HISTORY_HAS_OWN_INDEX_SPACE: bool = true;
 /// The word that names the product in the markers of a stream with `magic`: `ASM` for the
 /// current magics and `ACIS` for the legacy one.
 ///
-/// Only the current magics occur in the recovered corpus; the legacy reading is confirmed
-/// (UNCERTAIN item 2).
+/// Only the current magics occur in the recovered corpus. This helper keys the word off the
+/// magic; the native kernel selects it by the saved version number instead (UNCERTAIN item 2,
+/// registry).
 pub const fn marker_word(magic: Magic) -> &'static [u8] {
     match magic {
         Magic::Asm(_) => b"ASM",

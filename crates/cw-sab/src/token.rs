@@ -43,7 +43,7 @@ pub mod tag {
 /// The three encodings of a string token, which differ only in the size of the length prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StrForm {
-    /// Tag 0x07, 1-byte length (the only form seen in Fusion's files).
+    /// Tag 0x07, 1-byte length (the only form seen in the recovered corpus).
     Short,
     /// Tag 0x08, 2-byte length.
     Medium,
@@ -70,11 +70,12 @@ impl StrForm {
         }
     }
 
-    /// The form a writer uses for a new string of `len` bytes: the smallest that fits.
+    /// The form this crate's writer uses for a new string of `len` bytes: the smallest that
+    /// fits.
     ///
-    /// The recovered files only contain strings shorter than 256 bytes, all in the short form;
-    /// the native writer uses tag 8 below 32,767 and tag 9 with a stream-width length above
-    /// (UNCERTAIN item 4, registry). `None` when `len` exceeds `u32::MAX`.
+    /// The recovered corpus only contains strings shorter than 256 bytes, all in the short
+    /// form; the native writer's dispatch for longer strings is in the registry (UNCERTAIN
+    /// item 4). `None` when `len` exceeds `u32::MAX`.
     pub const fn for_len(len: usize) -> Option<Self> {
         if len <= Self::Short.max_len() {
             Some(Self::Short)

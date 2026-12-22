@@ -28,7 +28,8 @@ fn double(out: &mut Vec<u8>, v: f64) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
-/// The header of a `BinaryFile4` stream as Fusion writes it, by hand.
+/// The header of a `BinaryFile4` stream, written out by hand with the crate's current writer
+/// defaults (version 22700, revision 2).
 fn hand_header(out: &mut Vec<u8>, entities: i32, flags: i32, units: f64) {
     out.extend_from_slice(b"ASM BinaryFile4");
     for v in [22700, 0, entities, flags] {

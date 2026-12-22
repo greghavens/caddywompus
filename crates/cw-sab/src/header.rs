@@ -73,7 +73,7 @@ pub struct Header<'a> {
     /// The save version divided by 100 (22700 for kernel 227.x).
     pub version: i64,
     /// Number of records; 0 when the end marker alone terminates the stream (always the case
-    /// in Fusion's files).
+    /// in the recovered corpus).
     pub record_count: i64,
     /// Number of entities in the top-level list that was saved.
     pub entity_count: i64,
@@ -85,7 +85,9 @@ pub struct Header<'a> {
     pub kernel_version: Str<'a>,
     /// Local time of the save in `ctime` style without the newline, or empty.
     pub save_date: Str<'a>,
-    /// Millimetres per model unit (10.0 for Fusion's bodies, whose unit is the centimetre).
+    /// Millimetres per model unit: 10.0 for bodies without history (Fusion's model unit is
+    /// the centimetre); history bodies store the kernel's minor version × 10.0 in the
+    /// recovered corpus (UNCERTAIN item 3).
     pub units: f64,
     /// Absolute (distance) resolution at save time.
     pub resabs: f64,
@@ -94,8 +96,8 @@ pub struct Header<'a> {
 }
 
 impl<'a> Header<'a> {
-    /// A header as Fusion writes it: `ASM BinaryFile4`, the version of the kernel named by
-    /// `kernel_version` ([`version_for_kernel`]), record count 0, flags with revision
+    /// A header as this crate's writer builds it: `ASM BinaryFile4`, the version of the kernel
+    /// named by `kernel_version` ([`version_for_kernel`]), record count 0, flags with revision
     /// [`FUSION_FORMAT_REVISION`] and the history bit, product id [`FUSION_PRODUCT_ID`], and
     /// units [`FUSION_UNITS`] (or [`history_units`] with history).
     pub fn fusion(
