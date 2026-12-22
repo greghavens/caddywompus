@@ -247,7 +247,7 @@ fn curve_factory_messages() {
     InfiniteLine3D::create(o3, Vector3::ZERO).unwrap();
     Arc2D::create_by_center(p2(f64::NAN, 0.0), 1.0, 0.0, 1.0, false).unwrap();
     Arc3D::create_by_center(o3, Vector3::Z, v3(1.0, 0.0, 1.0), 1.0, 0.0, 1.0).unwrap();
-    // `set` checks the radii: a negative major radius, a negative or NaN minor radius.
+    // `set` checks the radii: a negative or NaN major radius, then a negative or NaN minor radius.
     let mut e = Ellipse2D::create(o2, Vector2::X, 2.0, 1.0).unwrap();
     assert_eq!(
         e.set(o2, Vector2::X, -2.0, 1.0).unwrap_err(),
@@ -257,7 +257,10 @@ fn curve_factory_messages() {
         e.set(o2, Vector2::X, 2.0, f64::NAN).unwrap_err(),
         bad("argument minorRadius is invalid")
     );
-    e.set(o2, Vector2::X, f64::NAN, 1.0).unwrap();
+    assert_eq!(
+        e.set(o2, Vector2::X, f64::NAN, 1.0).unwrap_err(),
+        bad("argument majorRadius is invalid")
+    );
     // Three points with a NaN coordinate are not rejected: they take the degenerate-triple
     // rule and give a zero-radius arc or circle.
     let nan2 = p2(f64::NAN, 0.0);
