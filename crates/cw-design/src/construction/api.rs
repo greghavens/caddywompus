@@ -840,7 +840,13 @@ impl Design {
             }
             Ok(match k.target {
                 Target::User(i) => self.record(i)?.bounds.unwrap_or(DEFAULT_BOUNDS),
-                Target::Origin(..) => DEFAULT_BOUNDS,
+                Target::Origin(c, item) => self
+                    .state
+                    .construction
+                    .origin_bounds
+                    .get(&(c, item))
+                    .copied()
+                    .unwrap_or(DEFAULT_BOUNDS),
             })
         })
     }
@@ -849,7 +855,8 @@ impl Design {
     /// extension setting is left as it is).
     ///
     /// # Errors
-    /// Code 3 for an origin plane or bounds that are not finite or are inverted.
+    /// Code 3 for an entity that is not a plane or bounds that are not finite or are
+    /// inverted. Origin planes keep their bounds per component.
     pub fn set_construction_display_bounds(&mut self, k: &ConstructionKey, bounds: Option<[f64; 4]>) -> DesignResult<bool> {
         api(|| {
             let Some(b) = bounds else {
@@ -858,17 +865,19 @@ impl Design {
             if b.iter().any(|v| !v.is_finite()) || b[0] > b[2] || b[1] > b[3] {
                 return Err(DesignError::bad_call(m::invalid_argument("boundingbox")));
             }
-            let i = self
-                .user_index(k)?
-                .ok_or_else(|| DesignError::bad_call("the bounds of an origin plane cannot be set"))?;
-            if self.record(i)?.kind != ConstructionKind::Plane {
+            if k.kind != ConstructionKind::Plane {
                 return Err(DesignError::bad_call("the entity is not a construction plane"));
             }
-            self.commit(
-                "change construction plane size",
-                true,
-                vec![Op::Construction(ConstructionOp::SetBounds(i, b))],
-            )?;
+            let op = match self.user_index(k)? {
+                Some(i) => ConstructionOp::SetBounds(i, b),
+                None => {
+                    let Target::Origin(c, item) = k.target else {
+                        return Err(DesignError::internal("an origin handle without an origin item"));
+                    };
+                    ConstructionOp::SetOriginBounds(c, item, b)
+                }
+            };
+            self.commit("change construction plane size", true, vec![Op::Construction(op)])?;
             Ok(true)
         })
     }
