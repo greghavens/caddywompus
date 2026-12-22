@@ -337,8 +337,8 @@ impl ComplexUnit {
 
 /// Whether the offset of a unit applies in a conversion: only a lone unprefixed simple unit to
 /// the first power carries it. Inside a compound unit (`C/s`) the unit acts as a difference.
-/// Confirmed result: 1.0 C/s converts to 1.0 K/s by difference while 1.0 C converts to 274.15 K
-/// (recorded in the registry). This port's
+/// Confirmed result: 1.0 C/s converts to 1.0 K/s by difference while 1.0 C converts to 274.15 K.
+/// This port's
 /// predicate implements that rule (UNCERTAIN.md item 6, resolved).
 #[inline]
 #[must_use]
