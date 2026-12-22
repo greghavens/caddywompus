@@ -146,7 +146,7 @@ mod tests {
         );
         assert_eq!(
             GeomError::from(MathError::InvalidArgument("from")).to_string(),
-            "invalid argument from"
+            "invalid argument 'from'"
         );
         assert_eq!(ErrorCode::FunctionSpecificError as i32, 200);
     }
