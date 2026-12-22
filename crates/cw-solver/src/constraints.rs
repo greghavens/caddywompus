@@ -50,9 +50,13 @@ impl Local {
 /// The 2D constraint kinds, one per creator family modelled here.
 #[derive(Clone, Debug)]
 pub enum Constraint2D {
-    /// Point-point distance over `(body1, local1, body2, local2, value)` — unsigned; the signed form adds
-    /// the direction the measurement follows. The unsigned form compares by absolute value:
-    /// its residual is `|measured − |value||`, so a negative target is met at its magnitude.
+    /// Point-point distance over `(body1, local1, body2, local2, value)`. The unsigned form
+    /// compares by absolute value: its residual is `|measured − |value||`, so a negative
+    /// target is met at its magnitude. The signed form (`signed`) keeps the sign: `dir` is
+    /// a global reference direction (the system refreshes it to the current direction from
+    /// point 1 to point 2 before every solve), the distance counts negative when point 2
+    /// lies against it, and the residual is `|signed distance − value|` — so a negative
+    /// target puts point 2 on the other side of point 1.
     PointPointDistance {
         geom: BodyPair,
         local1: Local,
@@ -62,7 +66,8 @@ pub enum Constraint2D {
         dir: Local,
     },
     /// Point-line distance over
-    /// `(body, local, line_body1, line_local1, line_body2, line_local2, value)`.
+    /// `(body, local, line_body1, line_local1, line_body2, line_local2, value)`, compared by
+    /// absolute value: the residual is `|distance − |value||`.
     PointLineDistance {
         geom: BodyPair,
         point: Local,
@@ -197,6 +202,41 @@ impl Constraint2D {
         matches!(self, Self::DirectionAngle { .. }) && row == 0
     }
 
+    /// Whether the constraint carries a target value (distances and angles).
+    #[must_use]
+    pub fn has_value(&self) -> bool {
+        matches!(
+            self,
+            Self::PointPointDistance { .. }
+                | Self::PointLineDistance { .. }
+                | Self::DirectionAngle { .. }
+        )
+    }
+
+    /// The order the one-body solve applies constraints in (lower first, ties in creation
+    /// order): angles at a multiple of π (and parallels) 0, other angles (and
+    /// perpendiculars, and mirrored points through their perpendicular piece) 2,
+    /// coincidences, point-point distances, point-line distances and tangencies 3, a point
+    /// on a line 6, equal radii 14.
+    #[must_use]
+    pub fn placement_priority(&self) -> u8 {
+        match self {
+            Self::Parallel { .. } => 0,
+            Self::DirectionAngle { value, .. } => {
+                let pi = std::f64::consts::PI;
+                let k = (value / pi).round();
+                if (value - k * pi).abs() < 1e-12 { 0 } else { 2 }
+            }
+            Self::Perpendicular { .. } | Self::MirroredPoints { .. } => 2,
+            Self::CoincidentPoints { .. }
+            | Self::PointPointDistance { .. }
+            | Self::PointLineDistance { .. }
+            | Self::TangentCircles { .. } => 3,
+            Self::PointOnLine { .. } => 6,
+            Self::EqualRadii { .. } => 14,
+        }
+    }
+
     /// Variant name of this constraint, used in transcript records (journal records
     /// carry the call identity). Exhaustive: adding a variant forces an update here.
     #[must_use]
@@ -270,7 +310,8 @@ impl Constraint2D {
     /// Evaluate the equation rows ([`Self::eq_rows`]) the numeric solver drives to zero.
     /// Same contract as [`Self::residuals`].
     ///
-    /// - point-point distance (unsigned): `measured − |target|`;
+    /// - point-point distance: `measured − |target|` (signed form: signed distance −
+    ///   target); point-line distance: `measured − |target|`;
     /// - direction angle: the signed angle between the directions minus the absolute
     ///   target on the side the directions currently lie, wrapped into [-π, π);
     /// - coincidence: the two coordinate differences;
@@ -332,8 +373,12 @@ impl Constraint2D {
                 let (p1x, p1y) = pt(geom.body_a.unwrap(), *local1);
                 let (p2x, p2y) = pt(geom.body_b.unwrap(), *local2);
                 out[row_offset] = if *signed {
-                    let (dx, dy) = dir(geom.body_a.unwrap(), *d);
-                    (p2x - p1x) * dx + (p2y - p1y) * dy - *value
+                    // The distance carries the side of point 1 the reference direction
+                    // puts point 2 on: a negative target asks for the opposite side.
+                    let (dx, dy) = (p2x - p1x, p2y - p1y);
+                    let side = if dx * d.x + dy * d.y < 0.0 { -1.0 } else { 1.0 };
+                    let e = side * dx.hypot(dy) - *value;
+                    if equations { e } else { e.abs() }
                 } else {
                     // The target compares by absolute value: a negative target names
                     // the same distance as its magnitude.
@@ -356,11 +401,14 @@ impl Constraint2D {
                 let (l2x, l2y) = pt(*line2_body, *line2);
                 let (dx, dy) = (l2x - l1x, l2y - l1y);
                 let len = dx.hypot(dy);
-                out[row_offset] = if len > 0.0 {
-                    ((px - l1x) * dy - (py - l1y) * dx).abs() / len - *value
+                let measured = if len > 0.0 {
+                    ((px - l1x) * dy - (py - l1y) * dx).abs() / len
                 } else {
-                    (px - l1x).hypot(py - l1y) - *value
+                    (px - l1x).hypot(py - l1y)
                 };
+                // The target compares by absolute value, like the point-point distance.
+                let e = measured - value.abs();
+                out[row_offset] = if equations { e } else { e.abs() };
             }
             Self::DirectionAngle {
                 geom,
