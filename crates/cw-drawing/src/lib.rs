@@ -11,6 +11,7 @@
 pub mod center_mark;
 pub mod content;
 pub mod datafile;
+pub mod dimension;
 pub mod drawing;
 pub mod enums;
 pub mod error;
@@ -25,6 +26,8 @@ pub mod render;
 pub mod serde_util;
 pub mod settings;
 pub mod sketch;
+#[cfg(test)]
+mod test_support;
 pub mod text;
 pub mod title_block;
 pub mod units;
