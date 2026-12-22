@@ -1,8 +1,7 @@
 //! Value and enumeration types of the volumetric model (`adsk::volume`).
 //!
-//! Enumerations mirror `Volume/VolumeTypeDefs.h` (feature map §3.3). Lengths are centimetres
-//! and angles radians (feature map §2). The pin value types the AVK registry stores are
-//! 1 = scalar, 3 = vector (three doubles) and 4 = colour (RGBA); any other value is an error
+//! Enumerations mirror the public `adsk::volume` API enums. Lengths are centimetres and
+//! angles radians. The crate's pin value type codes are 1 = scalar, 3 = vector (three doubles) and 4 = colour (RGBA); any other value is an error
 //! with code 3 when mapped to a [`NodePinTypes`].
 
 use cw_math::{Point3, Vector3};
@@ -111,11 +110,9 @@ pub enum GraphTypes {
 
 /// The type of a volumetric model (`VolFieldModel::getModelType`).
 ///
-/// The feature map settles the lattice (type 1) and textured (type 2) models, and the
-/// reference `canEvaluateGraph` branch checks `TexturedLattice` (type 3, whose
-/// required-channel presence test is UNCERTAIN-14). Other stored values are not described
-/// by the feature map; [`VolFieldModelType::from_u8`] refuses them. The lattice model is
-/// the crate's Rust-level default; the original's default is not settled.
+/// The lattice (type 1), textured (type 2) and textured lattice (type 3) models;
+/// [`VolFieldModelType::from_u8`] refuses any other value. The lattice model is the crate's
+/// Rust-level default; Fusion's default is not confirmed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
 pub enum VolFieldModelType {
@@ -125,7 +122,7 @@ pub enum VolFieldModelType {
     /// A textured model (type 2).
     Textured = 2,
     /// A textured lattice model (type 3): `canEvaluateGraph` checks every channel node
-    /// for this type and runs no required-channel presence test (UNCERTAIN-14).
+    /// for this type and runs no required-channel presence test (`UNCERTAIN.md` item 14).
     TexturedLattice = 3,
 }
 
@@ -156,9 +153,9 @@ pub enum NodePinTypes {
     Color = 3,
 }
 
-/// The pin value types the AVK registry stores.
+/// The pin value types of the crate's registry.
 ///
-/// The registry stores value type 1 = scalar, 3 = vector (three doubles) and 4 = colour
+/// The crate's registry uses value type 1 = scalar, 3 = vector (three doubles) and 4 = colour
 /// (RGBA); `GraphNodePin::pinType` maps them to [`NodePinTypes`], and any other value is an
 /// error with code 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -220,8 +217,8 @@ impl PinKind {
 
 /// An RGBA colour (`core::Color`).
 ///
-/// Fusion's `core::Color` carries four channels; the volumetric layer interpolates all four
-/// (section 10.9: an empty colour control-point map evaluates to all four channels 0). The
+/// Fusion's `core::Color` carries four channels; colour control-point maps interpolate all
+/// four (an empty colour map evaluates to all four channels 0). The
 /// colour channels are plain doubles in the same order r, g, b, a.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
@@ -247,7 +244,7 @@ impl Color {
     pub const BLACK: Self = Self::new(0.0, 0.0, 0.0, 1.0);
     /// White with full alpha.
     pub const WHITE: Self = Self::new(1.0, 1.0, 1.0, 1.0);
-    /// The all-zero colour an empty colour control-point map evaluates to (section 10.9).
+    /// The all-zero colour an empty colour control-point map evaluates to.
     pub const ZERO: Self = Self::new(0.0, 0.0, 0.0, 0.0);
 
     /// Linear interpolation between two colours, channel by channel.
