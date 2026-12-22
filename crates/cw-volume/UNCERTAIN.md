@@ -95,14 +95,11 @@ the volumetric feature map (section 12) where an item exists there.
    each of the six kinds is not determined. The crate ignores the kind and clamps r at `maximum`. SineWave: the original computes
    amplitude·sin(2π·(dot(direction, p) − shift)/wavelength) with the stored direction used
    raw (no normalisation) and the `cosine` property never consumed on the evaluate path;
-   a zero wavelength or zero-length direction
-   evaluates to nothing (the validity gate recorded in the registry); the crate normalises the direction, applies +shift and switches to
-   cos — with the pin's unit direction and shift 0 the values agree. Open: the six smooth-min
-   bodies, SphereUVW (registration region recorded in the registry),
-   TransformCoords (the companion coordinate-mapper name recorded in the
-   registry; no companion symbols found), FalloffMapping
-   (builder located, body not traced) and BinaryOperatorScalar (builder located, body not
-   traced); ReferencedGeometrySDF
+   a validity gate makes a zero wavelength or zero-length direction
+   evaluate to nothing; the crate normalises the direction, applies +shift and switches to
+   cos — with the pin's unit direction and shift 0 the values agree. Open: the maths of
+   the six smooth-min kinds, SphereUVW, TransformCoords, FalloffMapping and
+   BinaryOperatorScalar (not determined); ReferencedGeometrySDF
    resolves its references in the geometry kernel, outside this crate. The pin stands.
 6. **U-56/U-84 — per-node property usability.** What makes a node's own properties unusable in
    `node_has_good_inputs` (outcome 22) is per node type and open; the crate treats every stored
