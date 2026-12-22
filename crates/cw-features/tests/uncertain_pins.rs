@@ -5577,3 +5577,247 @@ fn web_null_rejections_and_extent_returns() {
     assert!(matches!(err, FeatureError::NullArgument("distance")));
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
+
+/// CF-201: the provisional default-name keys (Revolve precedent) — the
+/// instantiated timeline name carries the per-class running number.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn volumetric_default_name_keys_provisional() {
+    let mut comp = Component::new();
+    let id = cw_features::volumetric::add_volumetric_model(
+        &mut comp,
+        &cw_features::volumetric::VolumetricModelFeatures::create_input(
+            cw_features::volumetric::VolumetricBoundaryBody::BRepBody(cw_topology::BodyId::new(1)),
+        ),
+    )
+    .unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "Volumetric Model1");
+    assert!(
+        cw_features::volumetric::VolumetricModelFeatures::new(&comp)
+            .item_by_name("Volumetric Model1")
+            .is_some()
+    );
+}
+
+/// CF-202: the provisional to-mesh roles — the add path allocates the two
+/// `DcVolFieldModelToMesh`-derived role parameters (§21.4 field order) and
+/// `initial_parameter_roles` has no volumetric arm.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn volumetric_to_mesh_roles_provisional() {
+    let mut comp = Component::new();
+    let id = cw_features::volumetric::add_volumetric_model_to_mesh(
+        &mut comp,
+        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(7),
+    )
+    .unwrap();
+    assert!(
+        FeatureClass::VolumetricModelToMesh
+            .initial_parameter_roles()
+            .is_empty()
+    );
+    let view = cw_features::volumetric::VolumetricModelToMeshFeatures::new(&comp)
+        .item(0)
+        .unwrap();
+    assert_eq!(
+        view.element_size()
+            .expect("the elementSize parameter")
+            .role(),
+        "paramElementSize"
+    );
+    assert_eq!(
+        view.small_shell_threshold()
+            .expect("the smallShellThreshold parameter")
+            .role(),
+        "paramSmallMeshThreshold"
+    );
+    let roles: Vec<String> = comp
+        .feature(id)
+        .unwrap()
+        .parameters()
+        .iter()
+        .filter_map(|pid| comp.param(*pid).map(|p| p.role().to_owned()))
+        .collect();
+    assert_eq!(
+        roles,
+        vec![
+            "paramElementSize".to_owned(),
+            "paramSmallMeshThreshold".to_owned()
+        ]
+    );
+}
+
+/// CF-203: the same-component checks are not modelled — the crate id types
+/// carry no component qualification, so a handle from nowhere is accepted.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn volumetric_same_component_checks_unmodelled() {
+    // A mesh-body handle that exists nowhere: the §19 same-component check
+    // (code 3 for the model feature) does not run.
+    let mut comp = Component::new();
+    let id = cw_features::volumetric::add_volumetric_model(
+        &mut comp,
+        &cw_features::volumetric::VolumetricModelFeatures::create_input(
+            cw_features::volumetric::VolumetricBoundaryBody::MeshBody(999),
+        ),
+    )
+    .unwrap();
+    assert!(comp.feature(id).is_some());
+    // The to-mesh side: the model handle is a raw u64; the §19 same-component
+    // sanity check (code 2) is not modelled either.
+    let mut comp2 = Component::new();
+    let id2 = cw_features::volumetric::add_volumetric_model_to_mesh(
+        &mut comp2,
+        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(12345),
+    )
+    .unwrap();
+    assert!(comp2.feature(id2).is_some());
+}
+
+/// CF-204: the computed element size is not modelled — the presets are
+/// recorded but the elementSize parameter keeps its "0" placeholder
+/// expression (the bounding-box computation needs the volume layer).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn volumetric_computed_element_size_unmodelled() {
+    let mut comp = Component::new();
+    cw_features::volumetric::add_volumetric_model_to_mesh(
+        &mut comp,
+        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(7),
+    )
+    .unwrap();
+    let view = cw_features::volumetric::VolumetricModelToMeshFeatures::new(&comp)
+        .item(0)
+        .unwrap();
+    // The stored refinement type reads back as set (the getter's
+    // reconstruction from the computed size is not modelled).
+    assert_eq!(
+        view.refinement_type(),
+        Some(cw_features::volumetric::VolumetricMeshRefinementTypes::Low)
+    );
+    // The placeholder expression: the computed size never lands on the
+    // parameter at this layer.
+    assert_eq!(
+        view.element_size()
+            .expect("the elementSize parameter")
+            .expression(),
+        "0"
+    );
+}
+
+/// CF-205: the compute outputs are unset until the compute wiring (item 9)
+/// supplies the handles.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn volumetric_compute_outputs_pending() {
+    let mut comp = Component::new();
+    cw_features::volumetric::add_volumetric_model(
+        &mut comp,
+        &cw_features::volumetric::VolumetricModelFeatures::create_input(
+            cw_features::volumetric::VolumetricBoundaryBody::BRepBody(cw_topology::BodyId::new(1)),
+        ),
+    )
+    .unwrap();
+    cw_features::volumetric::add_volumetric_model_to_mesh(
+        &mut comp,
+        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(7),
+    )
+    .unwrap();
+    let model_view = cw_features::volumetric::VolumetricModelFeatures::new(&comp)
+        .item(0)
+        .unwrap();
+    assert_eq!(model_view.volumetric_model(), None);
+    let mesh_view = cw_features::volumetric::VolumetricModelToMeshFeatures::new(&comp)
+        .item(0)
+        .unwrap();
+    assert_eq!(mesh_view.mesh_body(), None);
+}
+
+/// CF-206: the API matches the internal name; the model matches the timeline
+/// name (the internal-name matching is not modelled).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn volumetric_custom_item_by_name_internal() {
+    let mut comp = Component::new();
+    let id = cw_features::volumetric::add_volumetric_custom(
+        &mut comp,
+        &cw_features::volumetric::VolumetricCustomFeatures::create_input(
+            cw_features::volumetric::VolumetricCustomEntity::BoundaryBody(
+                cw_features::volumetric::VolumetricBoundaryBody::BRepBody(
+                    cw_topology::BodyId::new(1),
+                ),
+            ),
+        ),
+    )
+    .unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "Volumetric Custom1");
+    assert!(
+        cw_features::volumetric::VolumetricCustomFeatures::new(&comp)
+            .item_by_name("Volumetric Custom1")
+            .is_some()
+    );
+}
+
+/// CF-207: the rollTo-gated parameter expression edits are not modelled —
+/// the shared parameter edit succeeds without the roll-back marker.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn volumetric_gated_parameter_edits_unmodelled() {
+    let mut comp = Component::new();
+    let id = cw_features::volumetric::add_volumetric_model_to_mesh(
+        &mut comp,
+        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(7),
+    )
+    .unwrap();
+    // The feature is not rolled back...
+    assert!(matches!(
+        comp.rollback_state(id),
+        cw_features::RollBackState::NotRolledBack
+    ));
+    // ...yet the expression edit still succeeds (the §1.6 exception of line
+    // 157 is not modelled on the shared edit).
+    let pid = comp.feature(id).unwrap().parameters()[0];
+    comp.param_mut(pid).unwrap().set_expression("1.5");
+    assert_eq!(comp.param(pid).unwrap().expression(), "1.5");
+}
+
+/// CF-208: the null-rejection codes are modelled readings — the null
+/// boundaryBody and volumetricModel values are code 2 (the §19 convention,
+/// the boundaryBody setter code-confirmed), the null custom entity code 3
+/// (18004da20).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn volumetric_null_rejection_codes() {
+    // The model createInput: a null boundary body is code 2.
+    assert!(matches!(
+        cw_features::volumetric::VolumetricModelFeatures::create_input_raw(None),
+        Err(FeatureError::InternalValidation("boundaryBody"))
+    ));
+    // The custom createInput: a null entity is code 3.
+    assert!(matches!(
+        cw_features::volumetric::VolumetricCustomFeatures::create_input_raw(None),
+        Err(FeatureError::NullArgument("entity"))
+    ));
+    // The to-mesh createInput: a null model is code 2 (modelled reading —
+    // §19 lists no code for this path).
+    assert!(matches!(
+        cw_features::volumetric::VolumetricModelToMeshFeatures::create_input_raw(None),
+        Err(FeatureError::InternalValidation("volumetricModel"))
+    ));
+    // The input-side setters: nulls are code 2 on the boundaryBody and the
+    // volumetricModel setters.
+    let mut model_input = cw_features::volumetric::VolumetricModelFeatureInput::new();
+    assert_eq!(
+        model_input.set_boundary_body(None).unwrap_err().code(),
+        FeatureErrorCode::InternalValidationError
+    );
+    let mut custom_input = cw_features::volumetric::VolumetricCustomFeatureInput::new();
+    assert_eq!(
+        custom_input.set_volumetric_model(None).unwrap_err().code(),
+        FeatureErrorCode::InternalValidationError
+    );
+    assert_eq!(
+        custom_input.set_boundary_body(None).unwrap_err().code(),
+        FeatureErrorCode::InternalValidationError
+    );
+}

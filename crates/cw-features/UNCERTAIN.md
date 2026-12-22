@@ -1970,3 +1970,96 @@ model rejects a null `targetBody` (createInput) and a null distance
 real return type and whether the null rejection exists.
 **Needs:** differential confirmation of the extent-method shapes.
 **Pin:** `web_null_rejections_and_extent_returns`.
+
+### CF-201 — Volumetric default-name keys are provisional
+§23.3 has no rows for the three volumetric families. The model follows
+the Revolve precedent: keys `FeatureVolumetricModel`,
+`FeatureVolumetricCustom` and `FeatureVolumetricModelToMesh`; display
+names "Volumetric Model", "Volumetric Custom" and "Volumetric Model To
+Mesh". The instantiated timeline names carry the per-class running
+number ("Volumetric Model1", ...). Open question: the real keys may
+differ.
+**Needs:** differential confirmation of the volumetric families'
+default-name keys.
+**Pin:** `volumetric_default_name_keys_provisional`.
+
+### CF-202 — To-mesh roles are provisional
+§24.6 has no volumetric row. The persisted `DcVolFieldModelToMesh`
+(§21.4, line 2017) carries the fields `paramElementSize` and
+`paramSmallMeshThreshold`; the model allocates two role parameters in
+that source order and `initial_parameter_roles` has no volumetric arm.
+`paramResolution` is not allocated: it is not an API `ModelParameter`
+(§19.3 lists only `elementSize` and `smallShellThreshold`). Open
+question: the real role names and the allocation order.
+**Needs:** differential confirmation of the to-mesh parameter roles.
+**Pin:** `volumetric_to_mesh_roles_provisional`.
+
+### CF-203 — Volumetric same-component and kernel checks are not modelled
+§19 records that the boundary body and the volumetric model must lie in
+the same parent component as the collection (code 3 for the model
+feature, code 2 for the to-mesh feature, line 1495) and that a custom
+feature's boundary body must already have a volumetric model (a kernel
+check). The crate id types carry no component qualification, so these
+checks are not modelled at `add` or at the setters; the settled checks
+that need no qualification (the boundary body never set, one model or
+custom feature per body, the direct-mode rejection of custom features)
+still run.
+**Needs:** differential confirmation of the component-qualification
+checks.
+**Pin:** `volumetric_same_component_checks_unmodelled`.
+
+### CF-204 — To-mesh computed element size and resolution reconstruction are not modelled
+§19.3: the creation helper computes the resolution from the refinement
+preset (High=256, Medium=128, Low=64; Custom takes 1024 or the clamped
+`sideResolutionForElementSize`) and requires the computed element size
+to be > 0 (code 2); the refinement getter reconstructs the type from
+the computed size (64→Low, 128→Medium, 256→High, else Custom). The
+computation needs the model's bounding box (the AVK volume bounds) and
+the mesh worker, which the volume layer owns: the model records the
+presets but does not compute the size, and the getter reads back the
+stored type.
+**Needs:** differential confirmation of the computed-size paths (the
+compute wiring, item 9).
+**Pin:** `volumetric_computed_element_size_unmodelled`.
+
+### CF-205 — meshBody and the volumetricModel handle are unset until the compute wiring
+§19.3's `meshBody` is the feature's output, produced by
+`NaVF::VolFieldModelToMeshWorker` at compute time; the §19.1/§19.2
+`volumetricModel` is `adsk::volume::VolumetricModel` (typed
+`core::Base` in the headers), created at compute time. The model returns
+null for both readbacks until the compute wiring (item 9) supplies the
+handle; a mesh body is carried as a raw `u64` where a handle is needed
+(the derive CF-165 precedent).
+**Needs:** differential confirmation of the compute outputs.
+**Pin:** `volumetric_compute_outputs_pending`.
+
+### CF-206 — The custom collection's itemByName takes an internal name
+§19.2 (line 1521): `VolumetricCustomFeatures.itemByName` matches the
+feature's *internal* name, not the timeline name. The model matches the
+timeline name like every other collection; the internal-name matching
+is not modelled.
+**Needs:** differential confirmation of the internal-name matching.
+**Pin:** `volumetric_custom_item_by_name_internal`.
+
+### CF-207 — rollTo-gated parameter expression edits are not modelled
+§19.3 and line 157: changing the `elementSize` or `smallShellThreshold`
+expression needs the roll-back marker just before the feature (the §1.6
+exception). The shared parameter edit does not model that gate for the
+two to-mesh roles.
+**Needs:** differential confirmation of the gated parameter edits.
+**Pin:** `volumetric_gated_parameter_edits_unmodelled`.
+
+### CF-208 — Volumetric null-rejection codes are modelled readings
+§19 lists no code for the input-side null rejections: the model rejects
+a null `volumetricModel` (the to-mesh `createInput` and the custom and
+to-mesh input setters) and a null `boundaryBody` (the model and custom
+input setters) with code 2 (the §19 `volumetricModel` convention; the
+`boundaryBody` setter `180055a80` is code-confirmed), and a null
+`entity` (the custom `createInput`) with code 3 (`18004da20`). The
+creation-time threshold re-check failure (outside the closed range
+[0, 1] when isSmallShellsRemoved is true) is modelled with code 3 (a
+user-supplied value, matching the setter rejections); the expression
+path cannot be evaluated at this layer, so only reals are checked.
+**Needs:** differential confirmation of the null-rejection and
+re-check codes.
+**Pin:** `volumetric_null_rejection_codes`.

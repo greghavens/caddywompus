@@ -68,6 +68,7 @@ use crate::thread::ThreadState;
 use crate::trim::TrimState;
 use crate::unstitch::UnstitchState;
 use crate::untrim::UntrimState;
+use crate::volumetric::{VolumetricCustomState, VolumetricModelState, VolumetricModelToMeshState};
 use crate::web::WebState;
 
 /// Process-wide component id allocator (finding 2): component ids are unique across
@@ -342,6 +343,18 @@ pub struct Component {
     /// for features that are not webs or that have been deleted. Stored on
     /// parametric designs only (§6.3 state pattern).
     web_states: Vec<Option<WebState>>,
+    /// The per-feature volumetric states (M-Z §19): parallel to the feature
+    /// arena, `None` for features that are not volumetric models, for direct
+    /// features (§6.3 state pattern) and for deleted ones.
+    volumetric_model_states: Vec<Option<VolumetricModelState>>,
+    /// The per-feature volumetric custom states (M-Z §19): same shape as
+    /// `volumetric_model_states` (custom features are parametric-only, so the
+    /// `None` slots are the deleted and pre-wiring ones).
+    volumetric_custom_states: Vec<Option<VolumetricCustomState>>,
+    /// The per-feature to-mesh states (M-Z §19): parallel to the feature
+    /// arena, `None` for features that are not to-mesh features, for direct
+    /// features (§6.3 state pattern) and for deleted ones.
+    volumetric_model_to_mesh_states: Vec<Option<VolumetricModelToMeshState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -408,6 +421,9 @@ impl Component {
             unstitch_states: Vec::new(),
             untrim_states: Vec::new(),
             web_states: Vec::new(),
+            volumetric_model_states: Vec::new(),
+            volumetric_custom_states: Vec::new(),
+            volumetric_model_to_mesh_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
         }
@@ -2115,6 +2131,138 @@ impl Component {
         self.web_states[idx] = Some(state);
     }
 
+    /// The stored volumetric model state of a live model feature, when the
+    /// state table carries one (parametric features only, §6.3). Foreign
+    /// handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn volumetric_model_state(&self, id: FeatureId) -> Option<&VolumetricModelState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.volumetric_model_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored volumetric model state of a live model
+    /// feature. Foreign handles resolve to nothing here (finding 2).
+    pub fn volumetric_model_state_mut(
+        &mut self,
+        id: FeatureId,
+    ) -> Option<&mut VolumetricModelState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.volumetric_model_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the volumetric model state of a model feature (the `add` path
+    /// allocates the state; the table is parallel to the feature arena,
+    /// `None` for non-models). A foreign handle stores nothing here
+    /// (finding 2).
+    pub fn set_volumetric_model_state(&mut self, id: FeatureId, state: VolumetricModelState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.volumetric_model_states.len() <= idx {
+            self.volumetric_model_states.resize(idx + 1, None);
+        }
+        self.volumetric_model_states[idx] = Some(state);
+    }
+
+    /// The stored volumetric custom state of a live custom feature (custom
+    /// features are parametric-only, §6.3). Foreign handles resolve to
+    /// nothing here (finding 2).
+    #[must_use]
+    pub fn volumetric_custom_state(&self, id: FeatureId) -> Option<&VolumetricCustomState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.volumetric_custom_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored volumetric custom state of a live custom
+    /// feature. Foreign handles resolve to nothing here (finding 2).
+    pub fn volumetric_custom_state_mut(
+        &mut self,
+        id: FeatureId,
+    ) -> Option<&mut VolumetricCustomState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.volumetric_custom_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the volumetric custom state of a custom feature (the `add` path
+    /// allocates the state; the table is parallel to the feature arena,
+    /// `None` for non-customs). A foreign handle stores nothing here
+    /// (finding 2).
+    pub fn set_volumetric_custom_state(&mut self, id: FeatureId, state: VolumetricCustomState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.volumetric_custom_states.len() <= idx {
+            self.volumetric_custom_states.resize(idx + 1, None);
+        }
+        self.volumetric_custom_states[idx] = Some(state);
+    }
+
+    /// The stored to-mesh state of a live to-mesh feature, when the state
+    /// table carries one (parametric features only, §6.3). Foreign handles
+    /// resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn volumetric_model_to_mesh_state(
+        &self,
+        id: FeatureId,
+    ) -> Option<&VolumetricModelToMeshState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.volumetric_model_to_mesh_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored to-mesh state of a live to-mesh feature.
+    /// Foreign handles resolve to nothing here (finding 2).
+    pub fn volumetric_model_to_mesh_state_mut(
+        &mut self,
+        id: FeatureId,
+    ) -> Option<&mut VolumetricModelToMeshState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.volumetric_model_to_mesh_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the to-mesh state of a to-mesh feature (the `add` path allocates
+    /// the state; the table is parallel to the feature arena, `None` for
+    /// non-to-meshes). A foreign handle stores nothing here (finding 2).
+    pub fn set_volumetric_model_to_mesh_state(
+        &mut self,
+        id: FeatureId,
+        state: VolumetricModelToMeshState,
+    ) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.volumetric_model_to_mesh_states.len() <= idx {
+            self.volumetric_model_to_mesh_states.resize(idx + 1, None);
+        }
+        self.volumetric_model_to_mesh_states[idx] = Some(state);
+    }
+
     /// The settled compute result of a live extrude feature, when the compute layer has
     /// run for it. Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -2472,6 +2620,21 @@ impl Component {
         }
         // The web table loses the feature with it too (M-Z §20).
         if let Some(slot) = self.web_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The volumetric model table loses the feature with it too (M-Z §19.1).
+        if let Some(slot) = self.volumetric_model_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The volumetric custom table loses the feature with it too (M-Z §19.2).
+        if let Some(slot) = self.volumetric_custom_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The to-mesh table loses the feature with it too (M-Z §19.3).
+        if let Some(slot) = self
+            .volumetric_model_to_mesh_states
+            .get_mut(id.index() as usize)
+        {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

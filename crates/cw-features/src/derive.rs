@@ -993,13 +993,13 @@ mod tests {
 
     #[test]
     fn class_identity_and_default_name() {
-        // Derive keeps its settled index 22; COUNT is now 40 (the
-        // Web addition). class_type is the settled §1.10
+        // Derive keeps its settled index 22; COUNT is now 43 (the
+        // Web and volumetric additions). class_type is the settled §1.10
         // string; §1.3 lists DeriveFeature among the proxyable classes. The
         // timeline name comes from the class default (§23.3 house pattern;
         // the naming source is unsettled — CF-169).
         assert_eq!(FeatureClass::Derive.index(), 22);
-        assert_eq!(FeatureClass::COUNT, 40);
+        assert_eq!(FeatureClass::COUNT, 43);
         assert_eq!(
             FeatureClass::Derive.class_type(),
             "adsk::fusion::DeriveFeature"

@@ -89,6 +89,7 @@ pub mod thread_add;
 pub mod trim;
 pub mod unstitch;
 pub mod untrim;
+pub mod volumetric;
 pub mod web;
 
 pub use assembly::{OccurrenceId, ProxyHandle, ProxyResult};
@@ -239,5 +240,14 @@ pub use unstitch::{
 };
 pub use untrim::{
     UntrimFeature, UntrimFeatureInput, UntrimFeatures, UntrimLoopTypes, UntrimState, add_untrim,
+};
+pub use volumetric::{
+    VolumetricBoundaryBody, VolumetricCustomEntity, VolumetricCustomFeature,
+    VolumetricCustomFeatureInput, VolumetricCustomFeatures, VolumetricCustomState,
+    VolumetricMeshRefinementTypes, VolumetricMeshingApproachTypes, VolumetricModelFeature,
+    VolumetricModelFeatureInput, VolumetricModelFeatures, VolumetricModelState,
+    VolumetricModelToMeshFeature, VolumetricModelToMeshFeatureInput, VolumetricModelToMeshFeatures,
+    VolumetricModelToMeshState, add_volumetric_custom, add_volumetric_model,
+    add_volumetric_model_to_mesh,
 };
 pub use web::{RibWebExtentTypes, WebFeature, WebFeatureInput, WebFeatures, WebState, add_web};

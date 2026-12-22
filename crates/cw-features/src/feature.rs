@@ -82,6 +82,9 @@ pub enum FeatureClass {
     Unstitch,
     Untrim,
     Web,
+    VolumetricModel,
+    VolumetricCustom,
+    VolumetricModelToMesh,
 }
 
 impl FeatureClass {
@@ -132,11 +135,14 @@ impl FeatureClass {
             Self::Unstitch => 37,
             Self::Untrim => 38,
             Self::Web => 39,
+            Self::VolumetricModel => 40,
+            Self::VolumetricCustom => 41,
+            Self::VolumetricModelToMesh => 42,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 40;
+    pub const COUNT: usize = 43;
 
     /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -183,6 +189,9 @@ impl FeatureClass {
             Self::Unstitch => "adsk::fusion::UnstitchFeature",
             Self::Untrim => "adsk::fusion::UntrimFeature",
             Self::Web => "adsk::fusion::WebFeature",
+            Self::VolumetricModel => "adsk::fusion::VolumetricModelFeature",
+            Self::VolumetricCustom => "adsk::fusion::VolumetricCustomFeature",
+            Self::VolumetricModelToMesh => "adsk::fusion::VolumetricModelToMeshFeature",
         }
     }
 
@@ -293,6 +302,12 @@ impl FeatureClass {
             // `UNCERTAIN.md`); the key below follows the Revolve precedent
             // (provisional).
             Self::Web => "FeatureWeb",
+            // The three volumetric keys are not in the §23.3 table either
+            // (capture item, `UNCERTAIN.md`); the keys below follow the
+            // Revolve precedent (provisional).
+            Self::VolumetricModel => "FeatureVolumetricModel",
+            Self::VolumetricCustom => "FeatureVolumetricCustom",
+            Self::VolumetricModelToMesh => "FeatureVolumetricModelToMesh",
         }
     }
 
@@ -369,6 +384,11 @@ impl FeatureClass {
             // Provisional display string for Web (same reason as the key above;
             // `UNCERTAIN.md`).
             Self::Web => "Web",
+            // Provisional display strings for the three volumetric classes
+            // (same reason as the keys above; `UNCERTAIN.md`).
+            Self::VolumetricModel => "Volumetric Model",
+            Self::VolumetricCustom => "Volumetric Custom",
+            Self::VolumetricModelToMesh => "Volumetric Model To Mesh",
         }
     }
 
