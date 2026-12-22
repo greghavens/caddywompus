@@ -120,26 +120,41 @@ fn a_failed_solve_restores_the_poses_and_marks_the_unmet_constraints() {
     let before: Vec<_> = (0..3).map(|i| pose(s.system(), i)).collect();
     assert!(!s.solve());
     assert_eq!(s.phase(), SolvePhase::CLEAN);
-    assert_eq!(s.solve_transitions(), &[SolvePhase::ENTRY, SolvePhase::CLEAN]);
+    assert_eq!(
+        s.solve_transitions(),
+        &[SolvePhase::ENTRY, SolvePhase::CLEAN]
+    );
     assert_eq!(s.error_code(), 11);
     assert_eq!(s.error(), Some(FailureClass::SolvingFailed));
     assert!(!s.error_message().is_empty());
     let after: Vec<_> = (0..3).map(|i| pose(s.system(), i)).collect();
     assert_eq!(before, after);
     let sys = s.system();
-    assert_eq!(sys.handle(h.id).unwrap().status, ConstraintStatus::Inconsistent);
+    assert_eq!(
+        sys.handle(h.id).unwrap().status,
+        ConstraintStatus::Inconsistent
+    );
     assert_eq!(sys.rejected_constraints(), &[h.id]);
     // The status is not reset by a later look at the system.
-    assert_eq!(sys.handle(h.id).unwrap().status, ConstraintStatus::Inconsistent);
+    assert_eq!(
+        sys.handle(h.id).unwrap().status,
+        ConstraintStatus::Inconsistent
+    );
     // A constraint met at the restored pose is not listed.
-    assert_eq!(sys.handle(free.id).unwrap().status, ConstraintStatus::Solved);
+    assert_eq!(
+        sys.handle(free.id).unwrap().status,
+        ConstraintStatus::Solved
+    );
 }
 
 #[test]
 fn the_offset_phase_is_never_produced_here() {
     let mut s = two_body_solver(10.0);
     assert!(s.solve());
-    assert_eq!(s.solve_transitions(), &[SolvePhase::ENTRY, SolvePhase::CLEAN]);
+    assert_eq!(
+        s.solve_transitions(),
+        &[SolvePhase::ENTRY, SolvePhase::CLEAN]
+    );
     let mut m = two_body_solver(10.0);
     assert!(m.solve_subset(&[]));
     assert_eq!(
@@ -157,7 +172,11 @@ fn the_offset_phase_is_never_produced_here() {
     let mut bad = unsolvable_solver();
     assert!(!bad.solve());
     assert!(!bad.solve_subset(&[]));
-    for t in [s.solve_transitions(), m.solve_transitions(), bad.solve_transitions()] {
+    for t in [
+        s.solve_transitions(),
+        m.solve_transitions(),
+        bad.solve_transitions(),
+    ] {
         assert!(t.iter().all(|p| *p != SolvePhase::OFFSET));
     }
 }
@@ -183,7 +202,9 @@ fn set_fixture() -> (SketchSolveBridge, [usize; 3]) {
 fn a_constraint_set_solve_works_on_the_touched_clusters_only() {
     for set in [vec![0usize, 1], vec![0]] {
         let (mut s, [h1, h2, h3]) = set_fixture();
-        s.system_mut().set_status(h1, ConstraintStatus::Solved).unwrap();
+        s.system_mut()
+            .set_status(h1, ConstraintStatus::Solved)
+            .unwrap();
         let before: Vec<_> = (0..4).map(|i| pose(s.system(), i)).collect();
         assert!(!s.solve_subset(&set));
         assert_eq!(
@@ -197,7 +218,10 @@ fn a_constraint_set_solve_works_on_the_touched_clusters_only() {
         let sys = s.system();
         assert_eq!(sys.rejected_constraints(), &[h2]);
         assert_eq!(sys.handle(h1).unwrap().status, ConstraintStatus::Solved);
-        assert_eq!(sys.handle(h2).unwrap().status, ConstraintStatus::Inconsistent);
+        assert_eq!(
+            sys.handle(h2).unwrap().status,
+            ConstraintStatus::Inconsistent
+        );
         // The untouched cluster is left alone.
         assert_eq!(sys.handle(h3).unwrap().status, ConstraintStatus::NotSolved);
         assert!(sys.body(0).unwrap().grounded && !sys.body(1).unwrap().grounded);
@@ -230,7 +254,10 @@ fn a_constraint_set_solve_puts_compatible_constraints_back_in_creation_order() {
     s.system_mut().set_value(h2, 5.0).unwrap();
     assert!(s.solve_subset(&[h3]));
     assert_eq!(pose(s.system(), 1), (3.0, 4.0, 0.0));
-    assert_eq!(s.system().handle(h2).unwrap().status, ConstraintStatus::NotSolved);
+    assert_eq!(
+        s.system().handle(h2).unwrap().status,
+        ConstraintStatus::NotSolved
+    );
     let (x2, _, _) = pose(s.system(), 2);
     let (x3, _, _) = pose(s.system(), 3);
     assert!(((x3 - x2).abs() - 4.0).abs() < 1e-5);
@@ -278,8 +305,14 @@ fn the_status_enumeration_has_23_values() {
     assert!(ConstraintStatus::Solved.is_success());
     assert!(ConstraintStatus::SolvedWithoutAnalysis.is_success());
     assert!(!ConstraintStatus::Redundant.is_success());
-    assert_eq!(ConstraintStatus::describe(8), ConstraintStatus::describe(99));
-    assert_eq!(ConstraintStatus::describe(15), ConstraintStatus::describe(99));
+    assert_eq!(
+        ConstraintStatus::describe(8),
+        ConstraintStatus::describe(99)
+    );
+    assert_eq!(
+        ConstraintStatus::describe(15),
+        ConstraintStatus::describe(99)
+    );
 }
 
 #[test]
@@ -298,7 +331,10 @@ fn statuses_follow_the_solve_and_are_never_reset() {
     s.set_grounded(1, true).unwrap();
     s.set_handle_active(h.id, true).unwrap();
     assert!(s.solve().is_err());
-    assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::Inconsistent);
+    assert_eq!(
+        s.handle(h.id).unwrap().status,
+        ConstraintStatus::Inconsistent
+    );
     assert_eq!(s.check_constraint(h.id), ConstraintStatus::Inconsistent);
     assert_eq!(s.check_constraint(99), ConstraintStatus::Failed);
 }
@@ -328,7 +364,10 @@ fn errors_map_to_solver_statuses_and_wrapper_codes() {
     assert_eq!((bad.error_code(), bad.error_key()), (11, "SolvingFailed"));
     let mut unknown = two_body_solver(10.0);
     assert!(!unknown.solve_subset(&[42]));
-    assert_eq!((unknown.error_code(), unknown.error_key()), (0, "SolvingFailed"));
+    assert_eq!(
+        (unknown.error_code(), unknown.error_key()),
+        (0, "SolvingFailed")
+    );
     assert_eq!(OVER_CONSTRAINED, 14);
     assert_eq!(FailureClass::of_code(14).key(), "OverConstrained");
 }
@@ -377,7 +416,10 @@ fn the_freedom_analysis_follows_the_known_side() {
     free.add_constraint(angle()).unwrap();
     let report = free.body_freedom_report(true).unwrap();
     for b in &report.bodies {
-        assert_eq!((b.rotation_dof, b.translation_dof, b.constrained), (1, 2, false));
+        assert_eq!(
+            (b.rotation_dof, b.translation_dof, b.constrained),
+            (1, 2, false)
+        );
     }
 }
 
@@ -387,7 +429,10 @@ fn repeated_constraints_add_no_freedom_removal() {
     dup.add_constraint(coincident()).unwrap();
     dup.add_constraint(coincident()).unwrap();
     let r = dup.body_freedom_report(false).unwrap();
-    assert_eq!((r.bodies[1].rotation_dof, r.bodies[1].translation_dof), (1, 0));
+    assert_eq!(
+        (r.bodies[1].rotation_dof, r.bodies[1].translation_dof),
+        (1, 0)
+    );
     assert!(!r.bodies[1].constrained);
 }
 
@@ -421,7 +466,10 @@ fn exclusions_apply_for_the_analysis_only() {
     s.add_constraint(angle()).unwrap();
     let excluded = s.body_freedom_report_excluding(&[h_coincident.id]).unwrap();
     assert_eq!(
-        (excluded.bodies[1].rotation_dof, excluded.bodies[1].translation_dof),
+        (
+            excluded.bodies[1].rotation_dof,
+            excluded.bodies[1].translation_dof
+        ),
         (0, 2)
     );
     assert!(!excluded.bodies[1].constrained);
@@ -486,7 +534,10 @@ fn a_one_body_solve_that_cannot_place_its_body() {
         s
     };
     let mut s = build();
-    assert!(matches!(s.solve_body(1), Err(SolverError::Inconsistent { .. })));
+    assert!(matches!(
+        s.solve_body(1),
+        Err(SolverError::Inconsistent { .. })
+    ));
     assert_eq!(pose(&s, 1), (3.0, 4.0, 0.0));
     let mut c = build();
     c.set_solve_mode(solve_mode::CONTINUE_PAST_INCONSISTENT);
@@ -563,7 +614,10 @@ fn least_motion_moves_only_the_free_side() {
 fn least_motion_reports_a_redundant_new_constraint() {
     let mut s = anchored_pair();
     let first = s.add_constraint(coincident()).unwrap();
-    assert!(s.least_motion_solve(Some(first.id), DISTURBANCE_TOLERANCE, true).is_success());
+    assert!(
+        s.least_motion_solve(Some(first.id), DISTURBANCE_TOLERANCE, true)
+            .is_success()
+    );
     let dup = s.add_constraint(coincident()).unwrap();
     let out = s.least_motion_solve_with(
         Some(dup.id),
@@ -575,7 +629,10 @@ fn least_motion_reports_a_redundant_new_constraint() {
         true,
     );
     assert_eq!(out.status, ConstraintStatus::Redundant);
-    assert_eq!(s.handle(dup.id).unwrap().status, ConstraintStatus::Redundant);
+    assert_eq!(
+        s.handle(dup.id).unwrap().status,
+        ConstraintStatus::Redundant
+    );
     assert_eq!(s.handle(first.id).unwrap().status, ConstraintStatus::Solved);
     // The equal-constraints variant: both new constraints implied by the others.
     let a = s.add_constraint(coincident()).unwrap();
@@ -692,8 +749,10 @@ fn the_targeted_pass_relaxes_other_value_constraints_of_the_failing_kind() {
 #[test]
 fn the_dof_mode_is_a_replaced_bitmask() {
     let mut s = anchored_pair();
-    s.set_dof_mode(1, DofMode::DETERMINED_WHEN_TRANSLATION_FIXED).unwrap();
-    s.set_dof_mode(1, DofMode::DETERMINED_ONLY_WHEN_FIXED).unwrap();
+    s.set_dof_mode(1, DofMode::DETERMINED_WHEN_TRANSLATION_FIXED)
+        .unwrap();
+    s.set_dof_mode(1, DofMode::DETERMINED_ONLY_WHEN_FIXED)
+        .unwrap();
     assert_eq!(s.body(1).unwrap().dof_mode, DofMode(2));
     // Saved and put back.
     s.body_mut(1).unwrap().save_pose();
@@ -701,7 +760,8 @@ fn the_dof_mode_is_a_replaced_bitmask() {
     assert!(s.restore_saved_dof(1).unwrap());
     assert_eq!(s.body(1).unwrap().dof_mode, DofMode(2));
     // A body counted as determined once its translation is fixed.
-    s.set_dof_mode(1, DofMode::DETERMINED_WHEN_TRANSLATION_FIXED).unwrap();
+    s.set_dof_mode(1, DofMode::DETERMINED_WHEN_TRANSLATION_FIXED)
+        .unwrap();
     s.add_constraint(coincident()).unwrap();
     assert!(s.body_freedom_report(true).unwrap().bodies[1].constrained);
     // A body that is not pair-placed never counts as determined.
@@ -760,10 +820,16 @@ fn the_journal_records_calls_long_operations_and_mutations() {
             ("remove_constraint", RecordKind::Call),
         ]
     );
-    assert_eq!(t[1].args, vec![JournalArg::Handle(h.id), JournalArg::Number(9.0)]);
+    assert_eq!(
+        t[1].args,
+        vec![JournalArg::Handle(h.id), JournalArg::Number(9.0)]
+    );
     assert!(t[2].args.is_empty());
     assert_eq!(t[2].snapshot.len(), 2);
-    assert_eq!(t[3].status, Some(ConstraintStatus::SolvedWithoutAnalysis.as_i32()));
+    assert_eq!(
+        t[3].status,
+        Some(ConstraintStatus::SolvedWithoutAnalysis.as_i32())
+    );
     assert_eq!(t[4].args, vec![JournalArg::Number(0.5)]);
     assert!(t.iter().all(|r| r.line().starts_with(r.call)));
 }
@@ -898,7 +964,11 @@ fn group_frames_compose_through_nested_groups() {
 
     let mut s = build();
     s.to_global_frames(false);
-    assert!(close(pose(&s, 0), (1.0, 3.0, half_turn)), "{:?}", pose(&s, 0));
+    assert!(
+        close(pose(&s, 0), (1.0, 3.0, half_turn)),
+        "{:?}",
+        pose(&s, 0)
+    );
     assert_eq!(pose(&s, 1), (7.0, 7.0, 0.0));
     s.to_local_frames();
     assert!(close(pose(&s, 0), (0.0, 0.0, 0.0)), "{:?}", pose(&s, 0));
@@ -906,7 +976,11 @@ fn group_frames_compose_through_nested_groups() {
     // Flatten pushes the frames into the members and dissolves the groups.
     let mut f = build();
     f.flatten();
-    assert!(close(pose(&f, 0), (1.0, 3.0, half_turn)), "{:?}", pose(&f, 0));
+    assert!(
+        close(pose(&f, 0), (1.0, 3.0, half_turn)),
+        "{:?}",
+        pose(&f, 0)
+    );
     assert!(f.group(0).is_none() && f.group(1).is_none());
     // A group marked not flattenable is kept with its members.
     let mut k = build();
