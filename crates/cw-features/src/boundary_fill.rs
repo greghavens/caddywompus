@@ -27,22 +27,29 @@
 //!   which reuses the same class, M-Z §17.1 — it is removed);
 //! - the feature `tools` setter [RB] clears all current selections; the
 //!   feature `tools`/`bRepCells` getters and every feature setter are
-//!   roll-back gated (§15.4, §1.6, §24.7); `applyCellChanges` with nothing
-//!   pending is a failure site;
+//!   roll-back gated (§15.4, §1.6, §24.7); reading the feature's cells opens
+//!   an edit session that `applyCellChanges` commits and releases;
 //! - the modeling class is the sculpt feature, with the
 //!   default-name string key `SculptFeatureName` (U-BF4); the class carries
 //!   no §24.6 role parameters.
 //!
-//! The real cell generation is the compute layer's selective-boolean request
-//! (§15.3); this layer settles the protocol and
-//! models the cells as placeholders (UNCERTAIN CF-59/CF-60).
+//! The cells are generated from the tool geometry: closed planar tool bodies
+//! are split against each other and construction planes cut the regions they
+//! cross ([`compute_cells`]).
+
+use std::cell::RefCell;
 
 use crate::assembly::OccurrenceId;
 use crate::component::Component;
+use crate::csg::{
+    CsgOp, Polygon, body_polygons, csg, cuboid_polygons, faces_polygons, polygons_to_shells,
+};
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::PlaneId;
 use crate::extrude::FeatureOperations;
 use crate::feature::{Feature, FeatureClass, FeatureId};
+use crate::polyhedral::{PlanarFace, ShellSpec, build_topology};
+use cw_math::Point3;
 use cw_topology::BodyId;
 
 // ---------------------------------------------------------------------------
@@ -72,15 +79,15 @@ pub enum BoundaryFillTool {
 /// M-Z §17.1), a selected cell is **removed**. The type parameter is the
 /// tool type that bounds the cell: the boundary-fill tools by default, the
 /// trim tools (`crate::trim::TrimTool`) for the trim family.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BRepCell<T = BoundaryFillTool> {
     /// `sourceTools` (§15.3): the tools that bound the cell.
     source_tools: Vec<T>,
     /// `isSelected` (get/set).
     selected: bool,
-    /// `cellBody` (§15.3): a transient body for the cell. Pending the compute
-    /// layer, so null here.
-    cell_body: Option<BodyId>,
+    /// `cellBody` (§15.3): the transient body of the cell; null only for a
+    /// cell of a tool whose geometry could not be resolved.
+    cell_body: Option<Box<cw_brep::BRepBody>>,
 }
 
 impl<T> BRepCell<T> {
@@ -89,6 +96,14 @@ impl<T> BRepCell<T> {
             source_tools,
             selected: false,
             cell_body: None,
+        }
+    }
+
+    pub(crate) fn with_body(source_tools: Vec<T>, body: cw_brep::BRepBody) -> Self {
+        Self {
+            source_tools,
+            selected: false,
+            cell_body: Some(Box::new(body)),
         }
     }
 
@@ -109,11 +124,10 @@ impl<T> BRepCell<T> {
         &self.source_tools
     }
 
-    /// `cellBody` (get, §15.3): the transient cell body. Pending the compute
-    /// layer, so null here.
+    /// `cellBody` (get, §15.3): the transient cell body.
     #[must_use]
-    pub const fn cell_body(&self) -> Option<BodyId> {
-        self.cell_body
+    pub fn cell_body(&self) -> Option<&cw_brep::BRepBody> {
+        self.cell_body.as_deref()
     }
 }
 
@@ -123,7 +137,7 @@ impl<T> BRepCell<T> {
 enum BRepCellsSource<'a> {
     /// The input side (§15.2): lazy — counting or indexing rebuilds the cell
     /// list when the stored count is zero.
-    Input(&'a mut BoundaryFillFeatureInput),
+    Input(&'a mut BoundaryFillFeatureInput, &'a Component),
     /// The feature side (§15.4): the committed cells of a feature whose
     /// marker is immediately before it.
     Feature {
@@ -143,9 +157,9 @@ pub struct BRepCells<'a> {
 }
 
 impl<'a> BRepCells<'a> {
-    pub(crate) fn for_input(input: &'a mut BoundaryFillFeatureInput) -> Self {
+    pub(crate) fn for_input(input: &'a mut BoundaryFillFeatureInput, comp: &'a Component) -> Self {
         Self {
-            source: BRepCellsSource::Input(input),
+            source: BRepCellsSource::Input(input, comp),
         }
     }
 
@@ -160,9 +174,9 @@ impl<'a> BRepCells<'a> {
     /// **2** (§15.1).
     pub fn count(&mut self) -> Result<usize, FeatureError> {
         match &mut self.source {
-            BRepCellsSource::Input(input) => {
+            BRepCellsSource::Input(input, comp) => {
                 if input.cells.is_none() {
-                    input.generate_cells()?;
+                    input.generate_cells(comp)?;
                 }
                 Ok(input.cells.as_ref().map_or(0, Vec::len))
             }
@@ -170,7 +184,7 @@ impl<'a> BRepCells<'a> {
                 let state = comp
                     .boundary_fill_state(*feature)
                     .ok_or(FeatureError::EmptySlot)?;
-                Ok(state.cells().len())
+                Ok(state.edit_cells().len())
             }
         }
     }
@@ -186,7 +200,7 @@ impl<'a> BRepCells<'a> {
             return Err(FeatureError::BadIndex);
         }
         match &mut self.source {
-            BRepCellsSource::Input(input) => input
+            BRepCellsSource::Input(input, _) => input
                 .cells
                 .as_ref()
                 .and_then(|cells| cells.get(index))
@@ -194,7 +208,7 @@ impl<'a> BRepCells<'a> {
                 .ok_or(FeatureError::BadIndex),
             BRepCellsSource::Feature { comp, feature } => comp
                 .boundary_fill_state(*feature)
-                .and_then(|state| state.cells().get(index).cloned())
+                .and_then(|state| state.edit_cells().get(index).cloned())
                 .ok_or(FeatureError::BadIndex),
         }
     }
@@ -204,9 +218,9 @@ impl<'a> BRepCells<'a> {
     /// [`BoundaryFillFeature::set_cell_selected`], which goes through the
     /// component (§15.4). An index out of range fails with code 3.
     pub fn set_selected(&mut self, index: usize, selected: bool) -> Result<(), FeatureError> {
-        if let BRepCellsSource::Input(input) = &mut self.source {
+        if let BRepCellsSource::Input(input, comp) = &mut self.source {
             if input.cells.is_none() {
-                input.generate_cells()?;
+                input.generate_cells(comp)?;
             }
             let Some(cells) = input.cells.as_mut() else {
                 return Err(FeatureError::InternalValidation(
@@ -386,8 +400,8 @@ impl BoundaryFillFeatureInput {
     /// `bRepCells()` (§15.2): the collection wrapper. Cell
     /// generation is lazy: counting or indexing the wrapper rebuilds the list
     /// when the stored cell count is zero (§15.3).
-    pub fn b_rep_cells(&mut self) -> BRepCells<'_> {
-        BRepCells::for_input(self)
+    pub fn b_rep_cells<'a>(&'a mut self, comp: &'a Component) -> BRepCells<'a> {
+        BRepCells::for_input(self, comp)
     }
 
     /// The request state (§15.1): diagnostics and tests.
@@ -413,34 +427,14 @@ impl BoundaryFillFeatureInput {
         }
     }
 
-    /// The lazy builder (§15.2, §15.3): invoked by the
-    /// cell-source callbacks (count and index)
-    /// when the stored cell count is zero. A failed generation on the count
-    /// path gives code **2** (§15.1).
-    ///
-    /// The real generation is the compute layer's selective-boolean request
-    /// (§15.3); at this layer the protocol is settled
-    /// and the cells are a placeholder: tools that define no closed region
-    /// fail generation, and each tool yields one cell bounded by that tool
-    /// (UNCERTAIN CF-59 — the per-tool mapping, the cell order and the
-    /// transient cell bodies are compute items; U-BF2: the API cell order is
-    /// the ascending kernel `BODY*` pointer map, a memory artifact, so tests
-    /// match cells by geometry).
-    pub(crate) fn generate_cells(&mut self) -> Result<(), FeatureError> {
-        if self.tools.is_empty() {
-            return Err(FeatureError::InternalValidation(
-                "the boundary fill tools define no closed region",
-            ));
-        }
-        self.cells = Some(
-            self.tools
-                .iter()
-                .copied()
-                .map(|tool| BRepCell::new(vec![tool]))
-                .collect(),
-        );
+    /// The lazy builder (§15.2, §15.3), run when the cells are counted or
+    /// indexed and none are stored: the tools are split into cells
+    /// ([`compute_cells`]), every cell starts unselected, and the sculpt
+    /// request starts. A failed generation gives code **2** (§15.1).
+    pub(crate) fn generate_cells(&mut self, comp: &Component) -> Result<(), FeatureError> {
+        self.cells = Some(compute_cells(comp, &self.tools)?);
         // Generation creates the sculpt request and starts the transaction
-        // (§15.1); the first step collects the candidate bodies.
+        // (§15.1).
         self.request = SculptRequest::Pending;
         Ok(())
     }
@@ -479,8 +473,10 @@ pub struct BoundaryFillState {
     is_remove_tools: bool,
     /// The committed cells with their selections (§15.4).
     cells: Vec<BRepCell>,
-    /// Selection edits since the last `applyCellChanges` commit (§15.4).
-    selections_pending: bool,
+    /// The edit session: opened by reading the feature's cells, holding a
+    /// copy of the committed cells that selection edits change, released by
+    /// every `applyCellChanges`.
+    session: RefCell<Option<Vec<BRepCell>>>,
 }
 
 impl BoundaryFillState {
@@ -490,7 +486,7 @@ impl BoundaryFillState {
             operation: input.operation,
             is_remove_tools: input.is_remove_tools,
             cells: input.cells.clone().unwrap_or_default(),
-            selections_pending: false,
+            session: RefCell::new(None),
         }
     }
 
@@ -518,11 +514,28 @@ impl BoundaryFillState {
         &self.cells
     }
 
-    /// Whether selection edits are pending the `applyCellChanges` commit
-    /// (§15.4).
+    /// Whether an edit session is open (§15.4).
     #[must_use]
-    pub const fn selections_pending(&self) -> bool {
-        self.selections_pending
+    pub fn has_edit_session(&self) -> bool {
+        self.session.borrow().is_some()
+    }
+
+    /// Opens the edit session, pre-filled with the committed cells and their
+    /// selections, unless one is open.
+    pub(crate) fn open_session(&self) {
+        let mut session = self.session.borrow_mut();
+        if session.is_none() {
+            *session = Some(self.cells.clone());
+        }
+    }
+
+    /// The cells the feature's cell collection shows: the edit session's when
+    /// one is open, else the committed ones.
+    pub(crate) fn edit_cells(&self) -> Vec<BRepCell> {
+        self.session
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| self.cells.clone())
     }
 
     pub(crate) const fn set_operation(&mut self, operation: FeatureOperations) {
@@ -541,24 +554,34 @@ impl BoundaryFillState {
         for cell in &mut self.cells {
             cell.set_selected(false);
         }
-        self.selections_pending = false;
+        *self.session.get_mut() = None;
     }
 
-    /// The selection edit (§15.4): index out of range fails with code 3; the
-    /// edit stays pending until `applyCellChanges` commits it.
+    /// The selection edit (§15.4) in the edit session, which it opens when
+    /// none is open: index out of range fails with code 3; the edit stays in
+    /// the session until `applyCellChanges` commits it.
     pub(crate) fn mark_selection(
         &mut self,
         index: usize,
         selected: bool,
     ) -> Result<(), FeatureError> {
-        let cell = self.cells.get_mut(index).ok_or(FeatureError::BadIndex)?;
+        self.open_session();
+        let session = self.session.get_mut();
+        let cell = session
+            .as_mut()
+            .and_then(|cells| cells.get_mut(index))
+            .ok_or(FeatureError::BadIndex)?;
         cell.set_selected(selected);
-        self.selections_pending = true;
         Ok(())
     }
 
-    pub(crate) fn commit_selections(&mut self) {
-        self.selections_pending = false;
+    /// Releases the edit session and returns its cells.
+    pub(crate) fn take_session(&mut self) -> Option<Vec<BRepCell>> {
+        self.session.get_mut().take()
+    }
+
+    pub(crate) fn commit_cells(&mut self, cells: Vec<BRepCell>) {
+        self.cells = cells;
     }
 }
 
@@ -600,11 +623,12 @@ impl<'a> BoundaryFillFeature<'a> {
     }
 
     /// `bRepCells()` (§15.4): valid only with the marker immediately before
-    /// the feature (gated). After changing `isSelected` on cells, call
-    /// [`BoundaryFillFeature::apply_cell_changes`].
+    /// the feature (gated). Reading it opens the edit session, pre-filled
+    /// with the committed selection; after changing `isSelected` on cells,
+    /// call [`BoundaryFillFeature::apply_cell_changes`].
     pub fn b_rep_cells(&self) -> Result<BRepCells<'a>, FeatureError> {
         self.comp.rollback_state(self.feature).check()?;
-        self.state()?;
+        self.state()?.open_session();
         Ok(BRepCells::for_feature(self.comp, self.feature))
     }
 
@@ -624,10 +648,10 @@ impl<'a> BoundaryFillFeature<'a> {
     }
 
     /// The cell-selection edit the API makes through `BRepCell.isSelected`
-    /// (§15.4). Not roll-back gated (§24.7 lists only the gate and the
-    /// `applyCellChanges` nothing-pending throw on the feature); the edit stays
-    /// pending until [`BoundaryFillFeature::apply_cell_changes`] commits it.
-    /// Index out of range fails with code 3.
+    /// (§15.4), in the edit session (opened here when none is open). Not
+    /// roll-back gated; the edit stays in the session until
+    /// [`BoundaryFillFeature::apply_cell_changes`] commits it. Index out of
+    /// range fails with code 3.
     pub fn set_cell_selected(
         comp: &mut Component,
         feature: FeatureId,
@@ -705,23 +729,41 @@ impl<'a> BoundaryFillFeature<'a> {
         Ok(())
     }
 
-    /// `applyCellChanges()` (§15.4): commits cell-selection edits to the
-    /// feature. Gated; "applyCellChanges with nothing pending" is a failure site
-    /// (§24.7) — modeled as code 3 (UNCERTAIN CF-61).
+    /// `applyCellChanges()` (§15.4): commits the edit session's selection to
+    /// the feature. A direct design returns false without error; then the
+    /// gate (code 3); no edit session (code 3); a session with no cells (code
+    /// 2); a session with every cell deselected (code 3); a new-component
+    /// operation, which an edit cannot run (code 3). The session is released
+    /// whether the apply succeeds or fails.
     pub fn apply_cell_changes(
         comp: &mut Component,
         feature: FeatureId,
     ) -> Result<bool, FeatureError> {
+        if !comp.is_parametric_component() {
+            return Ok(false);
+        }
         comp.rollback_state(feature).check()?;
         let Some(state) = comp.boundary_fill_state_mut(feature) else {
             return Err(FeatureError::EmptySlot);
         };
-        if !state.selections_pending() {
+        let Some(cells) = state.take_session() else {
             return Err(FeatureError::RequestFailed(
-                "applyCellChanges with nothing pending",
+                "there are no cell changes to apply: read the cells first",
+            ));
+        };
+        if cells.is_empty() {
+            return Err(FeatureError::InternalValidation(
+                "the cell edit holds no cells",
             ));
         }
-        state.commit_selections();
+        check_selected_cells(&cells)?;
+        if state.operation() == FeatureOperations::NewComponentFeatureOperation {
+            return Err(FeatureError::RequestFailed(
+                "an edit cannot create a new component",
+            ));
+        }
+        state.commit_cells(cells);
+        mark_recompute(comp, feature);
         Ok(true)
     }
 }
@@ -847,22 +889,22 @@ pub fn add_boundary_fill(
     }
 }
 
-/// The creation checks and the feature creation (§15.1, §15.2): the cells must
-/// exist by the time the feature is committed — generation is lazy, so the
-/// model triggers it here when the input never enumerated cells (unsettled:
-/// UNCERTAIN CF-59). Tools that define no closed region fail generation with
-/// code 2.
+/// The creation checks and the feature creation (§15.1, §15.2), in order:
+/// the target base feature, the removed tool bodies and creation occurrence
+/// (code 3), then at least one selected cell (code 3). The add never generates
+/// cells: an input whose cells were never listed has none selected.
 fn create_boundary_fill(
     comp: &mut Component,
     input: &mut BoundaryFillFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
+    if let Some(target) = input.target_base_feature {
+        comp.check_target_base_feature(target)?;
+    }
     // §3.5: a tool body or creation occurrence an active Remove has removed
     // is absent in the current timeline state (code 3).
     comp.check_body_inputs(&tool_bodies(&input.tools))?;
     comp.check_occurrence_inputs(&input.creation_occurrence)?;
-    if input.cells.is_none() {
-        input.generate_cells()?;
-    }
+    check_selected_cells(input.cells.as_deref().unwrap_or_default())?;
     // The modeling class (the sculpt feature) takes its default
     // name from the string key `SculptFeatureName` (U-BF4); the class carries
     // no §24.6 role parameters.
@@ -873,6 +915,200 @@ fn create_boundary_fill(
         comp.set_boundary_fill_state(id, state);
     }
     Ok(id)
+}
+
+// ---------------------------------------------------------------------------
+// Cell generation
+// ---------------------------------------------------------------------------
+
+/// How far a cell face may sit from a tool and still count as bounded by it
+/// (cm).
+const TOUCH_TOL: f64 = 1e-7;
+
+/// The closed regions the tools divide space into, in generation order.
+///
+/// Every closed planar tool body takes part with its own copy: space is split
+/// by all bodies at once, so each region lies inside one fixed set of bodies
+/// and outside the rest, and a region in several disconnected pieces gives
+/// one cell per piece. Every construction plane with registered geometry
+/// then cuts the regions it crosses into the part on each side; a plane on
+/// its own encloses nothing. A cell's source tools are the tools its
+/// boundary lies on, and its cell body is a transient body of its own.
+///
+/// A body tool without registered planar closed geometry cannot be split and
+/// gives one cell bounded by itself, without a cell body.
+///
+/// # Errors
+/// Code 2 when the tools enclose no region, or a region cannot be built.
+pub(crate) fn compute_cells(
+    comp: &Component,
+    tools: &[BoundaryFillTool],
+) -> Result<Vec<BRepCell>, FeatureError> {
+    let mut solids: Vec<(BoundaryFillTool, Vec<Polygon>)> = Vec::new();
+    let mut planes: Vec<(BoundaryFillTool, cw_geom::Plane)> = Vec::new();
+    let mut unresolved: Vec<BoundaryFillTool> = Vec::new();
+    for tool in tools {
+        match tool {
+            BoundaryFillTool::BRepBody(id) => {
+                let polygons = comp
+                    .body_geometry(*id)
+                    .and_then(|body| body_polygons(body.topology(), body.body_id()).ok())
+                    .filter(|polygons| !polygons.is_empty());
+                match polygons {
+                    Some(polygons) => solids.push((*tool, polygons)),
+                    None => unresolved.push(*tool),
+                }
+            }
+            BoundaryFillTool::ConstructionPlane(id) => {
+                if let Some(plane) = comp.plane_geometry(*id) {
+                    planes.push((*tool, plane.clone()));
+                }
+            }
+        }
+    }
+
+    // The arrangement of the bodies: each region inside a fixed set of them.
+    let mut regions: Vec<Vec<Polygon>> = Vec::new();
+    let mut covered: Option<Vec<Polygon>> = None;
+    for (_, solid) in &solids {
+        let mut next = Vec::with_capacity(regions.len() * 2 + 1);
+        for region in regions {
+            push_non_empty(
+                &mut next,
+                csg(region.clone(), solid.clone(), CsgOp::Intersect),
+            );
+            push_non_empty(&mut next, csg(region, solid.clone(), CsgOp::Subtract));
+        }
+        let fresh = match &covered {
+            Some(covered) => csg(solid.clone(), covered.clone(), CsgOp::Subtract),
+            None => solid.clone(),
+        };
+        push_non_empty(&mut next, fresh);
+        covered = Some(match covered {
+            Some(covered) => csg(covered, solid.clone(), CsgOp::Union),
+            None => solid.clone(),
+        });
+        regions = next;
+    }
+
+    // Each plane cuts the regions it crosses.
+    for (_, plane) in &planes {
+        let mut next = Vec::with_capacity(regions.len());
+        for region in regions {
+            let (below, above) = split_by_plane(&region, plane);
+            if below.is_empty() || above.is_empty() {
+                next.push(region);
+            } else {
+                next.push(below);
+                next.push(above);
+            }
+        }
+        regions = next;
+    }
+
+    let mut cells = Vec::new();
+    for region in &regions {
+        for shells in connected_cells(polygons_to_shells(region)?) {
+            let faces: Vec<PlanarFace> = shells
+                .iter()
+                .flat_map(|shell| shell.faces.iter().cloned())
+                .collect();
+            let centers: Vec<Point3> = faces_polygons(&faces).iter().map(Polygon::center).collect();
+            let source_tools = tools
+                .iter()
+                .copied()
+                .filter(|tool| {
+                    if let Some((_, polygons)) = solids.iter().find(|(t, _)| t == tool) {
+                        return centers
+                            .iter()
+                            .any(|c| polygons.iter().any(|p| p.contains(*c, TOUCH_TOL)));
+                    }
+                    if let Some((_, plane)) = planes.iter().find(|(t, _)| t == tool) {
+                        return centers
+                            .iter()
+                            .any(|c| plane.distance_to(*c).abs() < TOUCH_TOL);
+                    }
+                    false
+                })
+                .collect();
+            let mut body = cw_brep::BRepBody::new_empty();
+            *body.topology_mut() = build_topology(&shells)?;
+            body.set_is_transient(true);
+            cells.push(BRepCell::with_body(source_tools, body));
+        }
+    }
+    cells.extend(unresolved.into_iter().map(|tool| BRepCell::new(vec![tool])));
+    if cells.is_empty() {
+        return Err(FeatureError::InternalValidation(
+            "the boundary fill tools define no closed region",
+        ));
+    }
+    Ok(cells)
+}
+
+fn push_non_empty(regions: &mut Vec<Vec<Polygon>>, region: Vec<Polygon>) {
+    if !region.is_empty() {
+        regions.push(region);
+    }
+}
+
+/// The parts of a region below and above a plane (against and along its
+/// normal), each empty when the region has nothing on that side.
+fn split_by_plane(region: &[Polygon], plane: &cw_geom::Plane) -> (Vec<Polygon>, Vec<Polygon>) {
+    let origin = plane.origin();
+    let n = plane.unit_normal();
+    let Some(u) = plane.u_direction().try_normalized() else {
+        return (Vec::new(), Vec::new());
+    };
+    let v = n.cross(u);
+    let reach = region
+        .iter()
+        .flat_map(Polygon::points)
+        .map(|p| (*p - origin).length())
+        .fold(0.0_f64, f64::max)
+        * 2.0
+        + 1.0;
+    let half =
+        |rn: [f64; 2]| cuboid_polygons(origin, (u, v, n), [-reach, reach], [-reach, reach], rn);
+    let below = csg(region.to_vec(), half([-reach, 0.0]), CsgOp::Intersect);
+    let above = csg(region.to_vec(), half([0.0, reach]), CsgOp::Intersect);
+    (below, above)
+}
+
+/// Groups shells into cells: every outer shell is a cell, with the void
+/// shells that lie inside it.
+fn connected_cells(shells: Vec<ShellSpec>) -> Vec<Vec<ShellSpec>> {
+    let (voids, outers): (Vec<ShellSpec>, Vec<ShellSpec>) =
+        shells.into_iter().partition(|shell| shell.void);
+    let mut cells: Vec<Vec<ShellSpec>> = outers.into_iter().map(|shell| vec![shell]).collect();
+    for void in voids {
+        let (lo, hi) = shell_bounds(&void);
+        let home = cells.iter().position(|cell| {
+            let (clo, chi) = shell_bounds(&cell[0]);
+            (0..3).all(|i| clo[i] <= lo[i] + TOUCH_TOL && hi[i] <= chi[i] + TOUCH_TOL)
+        });
+        if let Some(home) = home {
+            cells[home].push(void);
+        }
+    }
+    cells
+}
+
+/// The axis-aligned bounds of a shell's vertices.
+fn shell_bounds(shell: &ShellSpec) -> ([f64; 3], [f64; 3]) {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for face in &shell.faces {
+        for ring in &face.loops {
+            for (p, _) in ring {
+                for (i, c) in [p.x, p.y, p.z].into_iter().enumerate() {
+                    lo[i] = lo[i].min(c);
+                    hi[i] = hi[i].max(c);
+                }
+            }
+        }
+    }
+    (lo, hi)
 }
 
 // ---------------------------------------------------------------------------
@@ -891,6 +1127,18 @@ fn tool_bodies(tools: &[BoundaryFillTool]) -> Vec<BodyId> {
         .collect()
 }
 
+/// A boundary fill keeps the selected cells: with none selected there is
+/// nothing to fill (code 3).
+fn check_selected_cells(cells: &[BRepCell]) -> Result<(), FeatureError> {
+    if cells.iter().any(BRepCell::is_selected) {
+        Ok(())
+    } else {
+        Err(FeatureError::RequestFailed(
+            "select at least one cell to fill",
+        ))
+    }
+}
+
 fn mark_recompute(comp: &mut Component, id: FeatureId) {
     if let Some(f) = comp.feature_mut(id) {
         f.recompute_pending = true;
@@ -906,20 +1154,47 @@ mod tests {
     use super::*;
     use crate::component::ComponentId;
     use crate::error::FeatureErrorCode;
-
-    fn plane(i: u32) -> PlaneId {
-        PlaneId(i)
-    }
+    use cw_math::Vector3;
 
     fn body(i: u32) -> BodyId {
         BodyId::new(i)
     }
 
-    /// Two tools: a body and a plane (§15.1).
+    /// A unit cube with its low corner at `(x, 0, 0)`.
+    fn unit_cube(x: f64) -> cw_brep::BRepBody {
+        let obb = cw_brep::OrientedBoundingBox3D::create(
+            Point3::new(x + 0.5, 0.5, 0.5),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            1.0,
+            1.0,
+            1.0,
+        )
+        .unwrap();
+        cw_brep::TemporaryBRepManager::get()
+            .create_box(&obb)
+            .unwrap()
+    }
+
+    /// A component with two disjoint unit cubes, bodies 0 (x in [0, 1]) and
+    /// 1 (x in [2, 3]), and construction plane 1 at z = 0.5.
+    fn fixture() -> Component {
+        let mut comp = Component::new();
+        comp.register_body_geometry(body(0), unit_cube(0.0));
+        comp.register_body_geometry(body(1), unit_cube(2.0));
+        comp.register_plane_geometry(
+            PlaneId(1),
+            cw_geom::Plane::create(Point3::new(0.0, 0.0, 0.5), Vector3::new(0.0, 0.0, 1.0))
+                .unwrap(),
+        );
+        comp
+    }
+
+    /// The two cubes.
     fn tools2() -> Vec<BoundaryFillTool> {
         vec![
             BoundaryFillTool::BRepBody(body(0)),
-            BoundaryFillTool::ConstructionPlane(plane(1)),
+            BoundaryFillTool::BRepBody(body(1)),
         ]
     }
 
@@ -927,10 +1202,14 @@ mod tests {
         BoundaryFillFeatures::create_input(tools2(), FeatureOperations::NewBodyFeatureOperation)
     }
 
-    /// A committed boundary fill feature on a fresh component.
+    fn cell_volume(cell: &BRepCell) -> f64 {
+        crate::polyhedral::signed_volume(cell.cell_body().unwrap().topology()).unwrap()
+    }
+
+    /// A committed boundary fill feature with cell 0 selected.
     fn added(comp: &mut Component) -> FeatureId {
         let mut input = new_body_input();
-        input.b_rep_cells().count().unwrap();
+        input.b_rep_cells(comp).set_selected(0, true).unwrap();
         add_boundary_fill(comp, &mut input).unwrap()
     }
 
@@ -965,30 +1244,93 @@ mod tests {
         assert!(BoundaryFillFeatures::create_input_raw(Some(tools2()), 0).is_ok());
     }
 
-    /// §15.1-15.3: cell generation is lazy; tools that define no closed region
-    /// fail it with code 2; generation starts the request. The per-tool cell
-    /// mapping is the CF-59 placeholder.
+    /// Cell generation is lazy and starts the request; tools that enclose
+    /// nothing fail it with code 2. Two disjoint cubes give one cell each,
+    /// bounded by that cube, with a unit-volume cell body.
     #[test]
     fn cell_generation_is_lazy() {
+        let comp = fixture();
         let mut empty = BoundaryFillFeatures::create_input(
             Vec::new(),
             FeatureOperations::NewBodyFeatureOperation,
         );
-        let err = empty.b_rep_cells().count().unwrap_err();
+        let err = empty.b_rep_cells(&comp).count().unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
         assert_eq!(empty.request(), SculptRequest::None);
 
         let mut input = new_body_input();
         assert_eq!(input.request(), SculptRequest::None);
-        assert_eq!(input.b_rep_cells().count().unwrap(), 2);
+        assert_eq!(input.b_rep_cells(&comp).count().unwrap(), 2);
         assert_eq!(input.request(), SculptRequest::Pending);
-        // A second access does not rebuild (§15.2: only when the stored count
-        // is zero).
-        assert_eq!(input.b_rep_cells().count().unwrap(), 2);
-        let cell = input.b_rep_cells().item(0).unwrap();
-        assert_eq!(cell.source_tools(), &[BoundaryFillTool::BRepBody(body(0))]);
-        assert!(!cell.is_selected());
-        assert_eq!(cell.cell_body(), None); // transient, pending compute
+        assert_eq!(input.b_rep_cells(&comp).count().unwrap(), 2);
+        for (index, tool) in tools2().into_iter().enumerate() {
+            let cell = input.b_rep_cells(&comp).item(index).unwrap();
+            assert_eq!(cell.source_tools(), &[tool]);
+            assert!(!cell.is_selected());
+            assert!((cell_volume(&cell) - 1.0).abs() < 1e-9);
+        }
+    }
+
+    /// A plane on its own encloses nothing (code 2); a cube and a plane
+    /// through it give two half cubes, each bounded by both tools.
+    #[test]
+    fn a_plane_splits_the_cells_it_crosses() {
+        let comp = fixture();
+        let plane = BoundaryFillTool::ConstructionPlane(PlaneId(1));
+        let mut alone = BoundaryFillFeatures::create_input(
+            vec![plane],
+            FeatureOperations::NewBodyFeatureOperation,
+        );
+        let err = alone.b_rep_cells(&comp).count().unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+
+        let cube = BoundaryFillTool::BRepBody(body(0));
+        let mut input = BoundaryFillFeatures::create_input(
+            vec![cube, plane],
+            FeatureOperations::NewBodyFeatureOperation,
+        );
+        assert_eq!(input.b_rep_cells(&comp).count().unwrap(), 2);
+        for index in 0..2 {
+            let cell = input.b_rep_cells(&comp).item(index).unwrap();
+            assert_eq!(cell.source_tools(), &[cube, plane]);
+            assert!((cell_volume(&cell) - 0.5).abs() < 1e-9);
+        }
+    }
+
+    /// Two overlapping cubes split space into the overlap and the two
+    /// remainders; the overlap is bounded by both cubes.
+    #[test]
+    fn overlapping_bodies_give_their_arrangement() {
+        let mut comp = Component::new();
+        comp.register_body_geometry(body(0), unit_cube(0.0));
+        comp.register_body_geometry(body(1), unit_cube(0.5));
+        let mut input = new_body_input();
+        assert_eq!(input.b_rep_cells(&comp).count().unwrap(), 3);
+        let cells: Vec<BRepCell> = (0..3)
+            .map(|i| input.b_rep_cells(&comp).item(i).unwrap())
+            .collect();
+        for cell in &cells {
+            assert!((cell_volume(cell) - 0.5).abs() < 1e-9);
+        }
+        assert_eq!(
+            cells.iter().filter(|c| c.source_tools().len() == 2).count(),
+            3,
+            "each remainder touches the other cube along the overlap"
+        );
+    }
+
+    /// A body tool without registered geometry still gives one cell bounded by
+    /// itself, without a cell body.
+    #[test]
+    fn an_unresolved_body_gives_its_own_cell() {
+        let comp = Component::new();
+        let mut input = BoundaryFillFeatures::create_input(
+            vec![BoundaryFillTool::BRepBody(body(7))],
+            FeatureOperations::NewBodyFeatureOperation,
+        );
+        let cell = input.b_rep_cells(&comp).item(0).unwrap();
+        assert_eq!(cell.source_tools(), &[BoundaryFillTool::BRepBody(body(7))]);
+        assert!(cell.cell_body().is_none());
     }
 
     /// §15.2/U-BF3: the `tools` setter stores, then discards the computed cell
@@ -996,48 +1338,45 @@ mod tests {
     /// same; nothing recomputes at that moment.
     #[test]
     fn tools_and_occurrence_setters_discard_cells_and_request() {
+        let comp = fixture();
         let mut input = new_body_input();
-        assert_eq!(input.b_rep_cells().count().unwrap(), 2);
-        input.b_rep_cells().set_selected(0, true).unwrap();
+        assert_eq!(input.b_rep_cells(&comp).count().unwrap(), 2);
+        input.b_rep_cells(&comp).set_selected(0, true).unwrap();
 
         input
             .set_tools(Some(vec![BoundaryFillTool::BRepBody(body(1))]))
             .unwrap();
         assert_eq!(input.request(), SculptRequest::None);
-        // The list is rebuilt lazily on the next count (§15.2), from the new
-        // tools: one cell, unselected (the earlier selection is lost).
-        assert_eq!(input.b_rep_cells().count().unwrap(), 1);
-        assert!(!input.b_rep_cells().item(0).unwrap().is_selected());
+        assert!(input.cells().is_none());
+        assert_eq!(input.b_rep_cells(&comp).count().unwrap(), 1);
+        assert!(!input.b_rep_cells(&comp).item(0).unwrap().is_selected());
 
         // Null tools fail with code 3 (§24.7) and change nothing.
         assert!(input.set_tools(None).is_err());
         assert_eq!(input.tools().len(), 1);
 
-        // setting creationOccurrence does the same (U-BF3).
-        assert_eq!(input.b_rep_cells().count().unwrap(), 1);
+        input.b_rep_cells(&comp).set_selected(0, true).unwrap();
         let occurrence = OccurrenceId(ComponentId::NULL, 7);
         assert!(input.set_creation_occurrence(Some(occurrence)));
         assert_eq!(input.request(), SculptRequest::None);
         assert_eq!(input.creation_occurrence(), Some(occurrence));
-        assert_eq!(input.b_rep_cells().count().unwrap(), 1);
+        assert!(!input.b_rep_cells(&comp).item(0).unwrap().is_selected());
     }
 
     /// §15.1: `cancel()` returns true even without a request and ends without
-    /// committing; U-BF1 F: a cancelled input can be replaced by a fresh one
-    /// on the same tools.
+    /// committing.
     #[test]
     fn cancel_returns_true_and_aborts_the_request() {
+        let comp = fixture();
         let mut input = new_body_input();
         assert!(input.cancel());
         assert_eq!(input.request(), SculptRequest::None);
 
-        assert_eq!(input.b_rep_cells().count().unwrap(), 2);
+        assert_eq!(input.b_rep_cells(&comp).count().unwrap(), 2);
         assert_eq!(input.request(), SculptRequest::Pending);
         assert!(input.cancel());
         assert_eq!(input.request(), SculptRequest::None);
-        // Cancelling does not commit anything: no feature, and the stored cell
-        // list survives (the transaction ended, the computation had run).
-        assert_eq!(input.b_rep_cells().count().unwrap(), 2);
+        assert_eq!(input.b_rep_cells(&comp).count().unwrap(), 2);
     }
 
     /// U-BF1 B/F/G: an interleaved feature does not change the cell count; a
@@ -1045,18 +1384,16 @@ mod tests {
     /// first still pending; the first input keeps its selection through `add`.
     #[test]
     fn interleaved_inputs_survive_cancel_and_add() {
-        let mut comp = Component::new();
+        let mut comp = fixture();
         let mut a = new_body_input();
-        assert_eq!(a.b_rep_cells().count().unwrap(), 2);
-        a.b_rep_cells().set_selected(0, true).unwrap();
+        assert_eq!(a.b_rep_cells(&comp).count().unwrap(), 2);
+        a.b_rep_cells(&comp).set_selected(0, true).unwrap();
 
-        // G: another input on the same tools, cancelled before enumeration.
         let mut b = new_body_input();
         assert!(b.cancel());
-        // B: an interleaved feature completes without changing the cell count.
         comp.add_feature(FeatureClass::Extrude);
-        assert_eq!(a.b_rep_cells().count().unwrap(), 2);
-        assert!(a.b_rep_cells().item(0).unwrap().is_selected());
+        assert_eq!(a.b_rep_cells(&comp).count().unwrap(), 2);
+        assert!(a.b_rep_cells(&comp).item(0).unwrap().is_selected());
 
         let id = add_boundary_fill(&mut comp, &mut a).unwrap();
         assert_eq!(a.request(), SculptRequest::Committed);
@@ -1068,16 +1405,17 @@ mod tests {
     /// selection edit works in place.
     #[test]
     fn brep_cells_item_and_selection_codes() {
+        let comp = fixture();
         let mut input = new_body_input();
-        assert_eq!(input.b_rep_cells().count().unwrap(), 2);
-        let err = input.b_rep_cells().item(2).unwrap_err();
+        assert_eq!(input.b_rep_cells(&comp).count().unwrap(), 2);
+        let err = input.b_rep_cells(&comp).item(2).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert!(input.b_rep_cells().item(1).is_ok());
+        assert!(input.b_rep_cells(&comp).item(1).is_ok());
 
-        input.b_rep_cells().set_selected(0, true).unwrap();
-        assert!(input.b_rep_cells().item(0).unwrap().is_selected());
-        assert!(!input.b_rep_cells().item(1).unwrap().is_selected());
-        let err = input.b_rep_cells().set_selected(5, true).unwrap_err();
+        input.b_rep_cells(&comp).set_selected(0, true).unwrap();
+        assert!(input.b_rep_cells(&comp).item(0).unwrap().is_selected());
+        assert!(!input.b_rep_cells(&comp).item(1).unwrap().is_selected());
+        let err = input.b_rep_cells(&comp).set_selected(5, true).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     }
 
@@ -1085,20 +1423,17 @@ mod tests {
     /// the committed cells keep their selections (§15.4).
     #[test]
     fn add_commits_and_creates_the_feature() {
-        let mut comp = Component::new();
+        let mut comp = fixture();
         let mut input = new_body_input();
-        input.b_rep_cells().count().unwrap();
-        input.b_rep_cells().set_selected(1, true).unwrap();
+        input.b_rep_cells(&comp).set_selected(1, true).unwrap();
 
         let id = add_boundary_fill(&mut comp, &mut input).unwrap();
         assert_eq!(input.request(), SculptRequest::Committed);
         let features = BoundaryFillFeatures::new(&comp);
         assert_eq!(features.count(), 1);
         assert_eq!(features.item(0).unwrap().id(), id);
-        // The default name comes from the SculptFeatureName key (U-BF4).
         assert_eq!(comp.feature(id).unwrap().name(), "BoundaryFill1");
 
-        // The committed cells keep the input's selections (§15.4).
         let state = comp.boundary_fill_state(id).unwrap();
         assert_eq!(state.cells().len(), 2);
         assert!(state.cells()[1].is_selected());
@@ -1111,19 +1446,21 @@ mod tests {
         assert!(!state.is_remove_tools());
     }
 
-    /// §15.1/§15.2: `add` with tools that define no closed region fails with
-    /// code 2 and creates nothing.
+    /// `add` never generates cells: an input never listed, or listed with
+    /// nothing selected, fails with code 3 and creates nothing.
     #[test]
-    fn add_with_empty_tools_fails_code_2() {
-        let mut comp = Component::new();
-        let mut input = BoundaryFillFeatures::create_input(
-            Vec::new(),
-            FeatureOperations::NewBodyFeatureOperation,
-        );
+    fn add_needs_a_selected_cell() {
+        let mut comp = fixture();
+        let mut input = new_body_input();
         let err = add_boundary_fill(&mut comp, &mut input).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
-        assert_eq!(BoundaryFillFeatures::new(&comp).count(), 0);
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(input.cells().is_none());
         assert_eq!(input.request(), SculptRequest::None);
+
+        assert_eq!(input.b_rep_cells(&comp).count().unwrap(), 2);
+        let err = add_boundary_fill(&mut comp, &mut input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(BoundaryFillFeatures::new(&comp).count(), 0);
     }
 
     /// §15.1/U-BF1 E: releasing the selected input without `add` or `cancel`
@@ -1131,27 +1468,24 @@ mod tests {
     /// on the same tools still works.
     #[test]
     fn drop_aborts_a_pending_request_without_creating_a_feature() {
-        let mut comp = Component::new();
+        let mut comp = fixture();
         {
             let mut input = new_body_input();
-            input.b_rep_cells().count().unwrap();
-            input.b_rep_cells().set_selected(0, true).unwrap();
+            input.b_rep_cells(&comp).set_selected(0, true).unwrap();
             assert_eq!(input.request(), SculptRequest::Pending);
-            // Destruction aborts the still-open transaction (§15.1).
         }
-        // U-BF1 E: the model stays healthy — an interleaved feature still works.
         comp.add_feature(FeatureClass::Extrude);
         assert_eq!(BoundaryFillFeatures::new(&comp).count(), 0);
         let mut fresh = new_body_input();
-        assert_eq!(fresh.b_rep_cells().count().unwrap(), 2);
+        assert_eq!(fresh.b_rep_cells(&comp).count().unwrap(), 2);
     }
 
     /// §15.4: the `tools`/`bRepCells` readers are gated (code 3 when the
     /// marker is not immediately before the feature); `operation` and
-    /// `isRemoveTools` read ungated ("[RB on set]" covers the setter).
+    /// `isRemoveTools` read ungated.
     #[test]
     fn feature_readers_are_gated_where_the_map_says_so() {
-        let mut comp = Component::new();
+        let mut comp = fixture();
         let id = added(&mut comp);
 
         let feature = BoundaryFillFeatures::new(&comp).item(0).unwrap();
@@ -1166,52 +1500,75 @@ mod tests {
         comp.roll_to(id).unwrap();
         let feature = BoundaryFillFeatures::new(&comp).item(0).unwrap();
         assert_eq!(feature.tools().unwrap().len(), 2);
-        assert_eq!(feature.b_rep_cells().unwrap().count().unwrap(), 2);
+        let mut cells = feature.b_rep_cells().unwrap();
+        assert_eq!(cells.count().unwrap(), 2);
+        // The edit-side cells start from the committed selection.
+        assert!(cells.item(0).unwrap().is_selected());
+        assert!(!cells.item(1).unwrap().is_selected());
     }
 
     /// §15.4: setting the feature's `tools` clears all current selections and
-    /// commits the edit (§1.6), so nothing stays pending.
+    /// releases the edit session.
     #[test]
     fn feature_set_tools_clears_selections() {
-        let mut comp = Component::new();
+        let mut comp = fixture();
         let id = added(&mut comp);
         comp.roll_to(id).unwrap();
 
-        BoundaryFillFeature::set_cell_selected(&mut comp, id, 0, true).unwrap();
-        assert!(comp.boundary_fill_state(id).unwrap().selections_pending());
+        BoundaryFillFeature::set_cell_selected(&mut comp, id, 1, true).unwrap();
+        assert!(comp.boundary_fill_state(id).unwrap().has_edit_session());
 
-        BoundaryFillFeature::set_tools(&mut comp, id, vec![BoundaryFillTool::BRepBody(body(3))])
+        BoundaryFillFeature::set_tools(&mut comp, id, vec![BoundaryFillTool::BRepBody(body(1))])
             .unwrap();
         let state = comp.boundary_fill_state(id).unwrap();
         assert_eq!(state.tools().len(), 1);
         assert!(!state.cells()[0].is_selected());
         assert!(!state.cells()[1].is_selected());
-        assert!(!state.selections_pending());
-        // The edit request committed: applyCellChanges now has nothing pending.
+        assert!(!state.has_edit_session());
         assert!(BoundaryFillFeature::apply_cell_changes(&mut comp, id).is_err());
     }
 
-    /// §15.4/§24.7: `applyCellChanges` commits selection edits; "applyCellChanges
-    /// with nothing pending" is a failure site (modeled code 3, CF-61).
+    /// `applyCellChanges`: the gate first, then code 3 without an edit
+    /// session; reading the cells opens one and the apply commits it; every
+    /// apply releases the session; all cells deselected fails with code 3.
     #[test]
-    fn apply_cell_changes_commits_and_rejects_nothing_pending() {
-        let mut comp = Component::new();
+    fn apply_cell_changes_needs_an_edit_session() {
+        let mut comp = fixture();
         let id = added(&mut comp);
 
-        // Not rolled back: the gate fails first (code 3).
-        assert!(BoundaryFillFeature::apply_cell_changes(&mut comp, id).is_err());
+        let err = BoundaryFillFeature::apply_cell_changes(&mut comp, id).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
         comp.roll_to(id).unwrap();
         let err = BoundaryFillFeature::apply_cell_changes(&mut comp, id).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
-        BoundaryFillFeature::set_cell_selected(&mut comp, id, 0, true).unwrap();
+        BoundaryFillFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .b_rep_cells()
+            .unwrap();
         assert!(BoundaryFillFeature::apply_cell_changes(&mut comp, id).unwrap());
-        assert!(!comp.boundary_fill_state(id).unwrap().selections_pending());
-        // Nothing pending afterwards.
+        assert!(!comp.boundary_fill_state(id).unwrap().has_edit_session());
         assert!(BoundaryFillFeature::apply_cell_changes(&mut comp, id).is_err());
 
-        // The selection edit index is checked (code 3).
+        // Moving the selection to cell 1 commits it.
+        BoundaryFillFeature::set_cell_selected(&mut comp, id, 0, false).unwrap();
+        BoundaryFillFeature::set_cell_selected(&mut comp, id, 1, true).unwrap();
+        assert!(BoundaryFillFeature::apply_cell_changes(&mut comp, id).unwrap());
+        let state = comp.boundary_fill_state(id).unwrap();
+        assert!(!state.cells()[0].is_selected());
+        assert!(state.cells()[1].is_selected());
+
+        // Deselecting everything fails, keeps the committed cells and releases
+        // the session.
+        BoundaryFillFeature::set_cell_selected(&mut comp, id, 1, false).unwrap();
+        let err = BoundaryFillFeature::apply_cell_changes(&mut comp, id).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let state = comp.boundary_fill_state(id).unwrap();
+        assert!(state.cells()[1].is_selected());
+        assert!(!state.has_edit_session());
+
         assert!(BoundaryFillFeature::set_cell_selected(&mut comp, id, 9, true).is_err());
     }
 
@@ -1219,7 +1576,7 @@ mod tests {
     /// the enum range after the gate.
     #[test]
     fn feature_setters_are_gated() {
-        let mut comp = Component::new();
+        let mut comp = fixture();
         let id = added(&mut comp);
 
         assert!(
@@ -1240,7 +1597,6 @@ mod tests {
         BoundaryFillFeature::set_is_remove_tools(&mut comp, id, true).unwrap();
         BoundaryFillFeature::set_tools(&mut comp, id, tools2()).unwrap();
         BoundaryFillFeature::set_operation_raw(&mut comp, id, 0).unwrap();
-        // The gate ran first; now the range check fails (code 3 above 4).
         let err = BoundaryFillFeature::set_operation_raw(&mut comp, id, 5).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
@@ -1256,7 +1612,7 @@ mod tests {
     /// cleanup loses the state with the feature (§6.3).
     #[test]
     fn collection_enumeration_and_delete_cleanup() {
-        let mut comp = Component::new();
+        let mut comp = fixture();
         let id = added(&mut comp);
         let features = BoundaryFillFeatures::new(&comp);
         assert_eq!(features.count(), 1);
@@ -1276,7 +1632,7 @@ mod tests {
         // removed is absent from the end of the Remove onward: add and the
         // gated setter refuse it (code 3); rolled back before the Removes it
         // is an input again.
-        let mut comp = Component::new();
+        let mut comp = fixture();
         let gone = body(9);
         let occurrence = comp.allocate_occurrence();
         let first = crate::direct_edit::add_remove(
@@ -1293,10 +1649,19 @@ mod tests {
             vec![BoundaryFillTool::BRepBody(gone)],
             FeatureOperations::NewBodyFeatureOperation,
         );
+        gone_tool.b_rep_cells(&comp).set_selected(0, true).unwrap();
         let err = add_boundary_fill(&mut comp, &mut gone_tool).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         let mut gone_context = new_body_input();
+        gone_context
+            .b_rep_cells(&comp)
+            .set_selected(0, true)
+            .unwrap();
         gone_context.set_creation_occurrence(Some(occurrence));
+        gone_context
+            .b_rep_cells(&comp)
+            .set_selected(0, true)
+            .unwrap();
         let err = add_boundary_fill(&mut comp, &mut gone_context).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
