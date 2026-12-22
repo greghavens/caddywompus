@@ -249,6 +249,7 @@ pub struct MachineSolver {
     kind: SolverKind,
     values: Vec<f64>,
     ordering: Vec<usize>,
+    ordering_names: Vec<String>,
     tool_tip: [f64; 3],
 }
 
@@ -389,6 +390,7 @@ impl MachineSolver {
             kind,
             values,
             ordering: Vec::new(),
+            ordering_names: Vec::new(),
             tool_tip: [0.0; 3],
         }))
     }
@@ -414,16 +416,38 @@ impl MachineSolver {
             .iter()
             .map(|(_, id)| self.parts.iter().position(|p| &p.id == id))
             .collect();
+        self.ordering_names = if slots.is_some() {
+            ordering.iter().map(|(n, _)| n.clone()).collect()
+        } else {
+            Vec::new()
+        };
         self.ordering = slots.unwrap_or_default();
     }
 
-    /// Ordering slot of an axis name (the part's name, else its id).
+    /// Ordering slot of an axis name as the post's ordering names it.
     #[must_use]
     pub fn slot_of_name(&self, name: &str) -> Option<usize> {
-        self.ordering.iter().position(|&i| {
-            let p = &self.parts[i];
-            p.name == name || (p.name.is_empty() && p.id == name)
-        })
+        self.ordering_names.iter().position(|n| n == name)
+    }
+
+    /// The value of every part (a whole machine pose, ordering aside).
+    #[must_use]
+    pub fn part_values(&self) -> Vec<f64> {
+        self.values.clone()
+    }
+
+    /// Restores a whole machine pose taken by [`MachineSolver::part_values`]; ignored when its
+    /// length does not match.
+    pub fn set_part_values(&mut self, values: &[f64]) {
+        if values.len() == self.values.len() {
+            self.values.copy_from_slice(values);
+        }
+    }
+
+    /// Number of ordering slots the solver drives.
+    #[must_use]
+    pub fn solved_slot_count(&self) -> usize {
+        self.solved_slots()
     }
 
     /// True when the leading ordering slots the solver drives are all linear axes.
@@ -790,6 +814,15 @@ pub(crate) mod tests {
         assert!(!s.is_compatible());
         assert_eq!(s.slot_of_name("Z"), Some(2));
         assert_eq!(s.slot_of_name("W"), None);
+        // Names are the ones the post's ordering gives, not the machine part names.
+        s.set_ordering(&ordering(&[("U", "x"), ("V", "y")]));
+        assert_eq!(s.slot_of_name("V"), Some(1));
+        assert_eq!(s.slot_of_name("Y"), None);
+        // Whole poses round-trip.
+        let pose = s.part_values();
+        assert!(s.move_to(&[4.0, 5.0]));
+        s.set_part_values(&pose);
+        assert_eq!(s.axis_values(), vec![0.0, 0.0]);
     }
 
     #[test]
