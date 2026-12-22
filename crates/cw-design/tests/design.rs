@@ -87,7 +87,7 @@ fn design_type_switches() {
     assert!(d.model_parameters().is_empty());
     // Back to parametric: one base feature holds the bodies.
     d.set_design_type(DesignType::Parametric).unwrap();
-    assert_eq!(item_names(&d), ["BaseFeature1"]);
+    assert_eq!(item_names(&d), ["Base Feature1"]);
     assert_eq!(
         d.entry_kind(d.entries()[0]),
         Some(EntryKind::Feature(FeatureClass::BaseFeature))
