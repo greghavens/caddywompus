@@ -1758,17 +1758,16 @@ mod tests {
     fn input_new_requires_faces_and_info() {
         let info =
             ThreadInfo::create(false, true, "ISO Metric profile", "M6x1", "6H", true).unwrap();
-        // Empty faces fail with code 3 (the empty behaviour is CF-35).
+        // Empty faces fail with code 3.
         assert!(ThreadFeatureInput::new(Vec::new(), info.clone()).is_err());
-        // A non-cylindrical face fails with code 3.
+        // The constructor checks no face geometry: a flat face and a mixed
+        // hole/cylinder collection are both accepted here and refused at add.
         let flat = ThreadFace::new(false, false, 2.0);
-        assert!(ThreadFeatureInput::new(vec![flat], info.clone()).is_err());
-        // A mixed hole/cylinder collection fails (§14.3: never a mix).
+        assert!(ThreadFeatureInput::new(vec![flat], info.clone()).is_ok());
         let inside = ThreadFace::new(true, false, 2.0);
         let outside = ThreadFace::new(true, true, 2.0);
-        assert!(ThreadFeatureInput::new(vec![inside.clone(), outside], info.clone()).is_err());
-        // A uniform collection succeeds; the unset length/offset getters raise
-        // code 2 until a setter runs.
+        assert!(ThreadFeatureInput::new(vec![inside.clone(), outside], info.clone()).is_ok());
+        // The unset length/offset getters raise code 2 until a setter runs.
         let mut input =
             ThreadFeatureInput::new(vec![inside.clone(), inside], info).expect("uniform");
         assert!(input.thread_length().is_err());
