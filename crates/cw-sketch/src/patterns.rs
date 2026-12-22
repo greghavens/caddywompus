@@ -384,6 +384,14 @@ impl RectangularPatternConstraint {
         &self.entities
     }
 
+    /// Drop a deleted entity from the source and copy lists. Returns true when no source
+    /// is left, so the pattern no longer patterns anything and must be retired.
+    pub(crate) fn forget(&mut self, id: EntityId) -> bool {
+        self.entities.retain(|e| *e != id);
+        self.created_entities.retain(|e| *e != id);
+        self.entities.is_empty()
+    }
+
     /// `createdEntities` getter (§12.2): the instance copies only.
     #[must_use]
     pub fn created_entities(&self) -> &[EntityId] {
@@ -478,6 +486,7 @@ fn axis_multipliers(count: usize, symmetric: bool) -> Vec<i64> {
 }
 
 /// The offsets of one pattern axis: the multipliers of [`axis_multipliers`] times `step`.
+#[cfg(test)]
 fn axis_offsets(count: usize, step: f64, symmetric: bool) -> Vec<f64> {
     axis_multipliers(count, symmetric)
         .into_iter()
@@ -505,6 +514,7 @@ fn grid_cells(q1: usize, q2: usize, symmetric1: bool, symmetric2: bool) -> Vec<(
 }
 
 /// The grid cells as `(offset_one, offset_two)` pairs for the given steps.
+#[cfg(test)]
 fn pattern_cells(
     q1: usize,
     q2: usize,
