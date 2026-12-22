@@ -417,7 +417,7 @@ pub struct PipeState {
 
 impl PipeState {
     /// The state captured from the input at add; the four parameter ids follow
-    /// [`PIPE_ROLES`]' order (the provisional roles, CF-66).
+    /// [`PIPE_ROLES`]' order (the provisional roles, CF-69).
     pub(crate) fn new(input: &PipeFeatureInput, param_ids: &[ParamId; 4]) -> Self {
         Self {
             operation: input.operation,
@@ -919,7 +919,7 @@ fn create_pipe(
         }
     }
 
-    // The four ModelParameters in the provisional PIPE_ROLES order (CF-66);
+    // The four ModelParameters in the provisional PIPE_ROLES order (CF-69);
     // the settled expressions overwrite the "0" placeholders (§24.6).
     let id = comp.add_feature_with_roles(FeatureClass::Pipe, PIPE_ROLES);
     let param_ids: Vec<ParamId> = match comp.feature(id) {
