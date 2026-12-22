@@ -27,7 +27,7 @@ use crate::util::{check_affine4, finite_p3, finite3, normalized_guarded3, unit_s
 /// `normal = unit(u × v)`, `uDirection = unit(u)`, `vDirection = unit(normal × u)`; each
 /// returned vector is unit-length above the tolerance and the input vector unchanged at or
 /// below it. A concrete readback of the unchanged branch: a plane built from 1e-8-scale
-/// direction vectors reads its normal back as the raw cross product, unchanged (registry).
+/// direction vectors reads its normal back as the raw cross product, unchanged.
 ///
 /// Evaluator: `S(s, t) = origin + s·U + t·V` with the unit directions (see
 /// [`PLANE_EVALUATOR_USES_UNIT_DIRECTIONS`](crate::conventions::PLANE_EVALUATOR_USES_UNIT_DIRECTIONS)),
@@ -226,7 +226,7 @@ impl Plane {
     /// Replaces the normal. The origin is kept and U, V are recomputed from the new normal as
     /// in [`create`](Self::create), discarding the old U. A zero normal is accepted: cw-geom's
     /// setter does not check the length. The plane then stores zero U and V. Every direction
-    /// reads back as the zero vector (registry).
+    /// reads back as the zero vector.
     ///
     /// # Errors
     /// `argument value is invalid` for a non-finite vector; the plane is unchanged.
