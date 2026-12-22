@@ -76,9 +76,12 @@ pub trait ArrangeHost: AssemblyView {
     fn part_box(&self, path: &OccurrencePath) -> Option<BoundingBlock>;
     /// The total volume (cm³) of the occurrence's own bodies, child components excluded.
     fn part_volume(&self, path: &OccurrencePath) -> f64;
-    /// The footprint (length along the zero direction, width across it, cm) of a part laid
-    /// flat for 2D nesting; `None` when no planar face can carry it.
-    fn part_footprint(&self, part: &EntityRef, face_up: bool) -> Option<(f64, f64)>;
+    /// A part laid flat for 2D nesting: its footprint (length along the zero direction,
+    /// width across it, cm) and the transform that, applied after the occurrence's current
+    /// transform, lays it on the XY plane with the footprint's minimum corner at the origin,
+    /// the zero direction along +X and the bottom at Z = 0. `None` when no planar face can
+    /// carry it.
+    fn part_layout(&self, part: &EntityRef, face_up: bool) -> Option<(f64, f64, Matrix4)>;
     /// The size (length along the envelope X, width along Y, cm) and frame of a profile or
     /// planar face envelope; `None` when it does not resolve.
     fn envelope_region(&self, entity: &EntityRef) -> Option<(f64, f64, Matrix4)>;
