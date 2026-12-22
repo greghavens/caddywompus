@@ -18,7 +18,9 @@ use cw_f3d::manifest::{
 };
 use cw_f3d::meta::{MetaHeader, MetaStream, MetaTrailer};
 use cw_f3d::preview::{PreviewPatterns, PreviewSize, choose_filter, preview_match_ignores_case};
-use cw_f3d::properties::{ComponentReference, default_properties_json, reference_json};
+use cw_f3d::properties::{
+    ComponentReference, ComponentReferenceData, default_properties_json, reference_json,
+};
 use cw_f3d::schema::{CORE_MODULES, is_core_module};
 use cw_f3d::{F3dDocument, Manifest, NarrowString, Segment, WideString};
 use cw_zip::Method;
@@ -112,10 +114,10 @@ fn properties_form_of_new_documents() {
     assert_eq!(default_properties_json(), b"{}");
 }
 
-/// Compare: `ComponentReferenceData.json` of a design with an external component reference,
-/// saved locally (member order, whitespace, key spelling).
+/// Component references are compact JSON keyed by object id, members in the order
+/// `versionURN`, `versionNumber`, `lineageURN`, `filetype`, each only when present; stored
+/// text is re-written compactly in its own order.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: corpus fact, no non-empty sample; the non-empty layout is unconfirmed, see the private registry (M3/M4)"]
 fn component_reference_formatting() {
     let r = ComponentReference {
         entity_id: "42".into(),
@@ -127,9 +129,22 @@ fn component_reference_formatting() {
     };
     assert_eq!(
         reference_json(&[r]).unwrap(),
-        r#"{"42":{"lineageURN":"l","versionURN":"v","versionNumber":"3","filetype":"f"}}"#
+        r#"{"42":{"versionURN":"v","versionNumber":"3","lineageURN":"l","filetype":"f"}}"#
+    );
+    let local = ComponentReference {
+        entity_id: "42".into(),
+        file_type: Some("f".into()),
+        ..ComponentReference::default()
+    };
+    assert_eq!(
+        reference_json(&[local]).unwrap(),
+        r#"{"42":{"filetype":"f"}}"#
     );
     assert_eq!(reference_json(&[]).unwrap(), "{}");
+    assert_eq!(
+        ComponentReferenceData::parse(br#"{ "1" : {} }"#).to_vec(),
+        br#"{"1":{}}"#
+    );
 }
 
 /// Compare: open in Fusion a document whose container version is not `3-2-0-0`.

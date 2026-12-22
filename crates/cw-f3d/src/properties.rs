@@ -140,7 +140,8 @@ impl ComponentReference {
 }
 
 /// `ComponentReferenceData.json`: the document's external component references, kept as the
-/// exact JSON text so that it round-trips byte for byte.
+/// JSON text read from the member. Writing re-serialises it compactly in stored order
+/// ([`Self::to_vec`]), as the application does on every save.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ComponentReferenceData {
     /// The JSON text.
@@ -158,7 +159,7 @@ impl Default for ComponentReferenceData {
 
 /// Members of a reference entry that have their own fields, in the order
 /// [`ComponentReferenceData::from_references`] writes them.
-pub const REFERENCE_MEMBERS: [&str; 4] = ["lineageURN", "versionURN", "versionNumber", "filetype"];
+pub const REFERENCE_MEMBERS: [&str; 4] = ["versionURN", "versionNumber", "lineageURN", "filetype"];
 
 impl ComponentReferenceData {
     /// Take the member's bytes as they are.
@@ -169,10 +170,12 @@ impl ComponentReferenceData {
         }
     }
 
-    /// The encoded member (the JSON text).
+    /// The encoded member: the JSON text re-serialised compactly with its member order kept
+    /// ([`compact_json`]), so whitespace is dropped and escapes are normalised. Text that is
+    /// not valid JSON (which [`crate::F3dDocument::check`] reports) is written as it is.
     #[must_use]
     pub fn to_vec(&self) -> Vec<u8> {
-        self.json.clone()
+        compact_json(&self.json).unwrap_or_else(|_| self.json.clone())
     }
 
     /// The references, in stored order.
@@ -191,10 +194,7 @@ impl ComponentReferenceData {
 
     /// Encode `references` as compact JSON: one member per reference keyed by its entity id,
     /// each an object with the present [`REFERENCE_MEMBERS`] in that order followed by the
-    /// other members. With no references the text is `{}`, as Fusion writes it.
-    ///
-    /// The formatting Fusion uses for a non-empty object (member order, whitespace) is not
-    /// confirmed; see [`reference_json`].
+    /// other members. With no references the text is `{}`.
     ///
     /// # Errors
     ///
@@ -206,8 +206,10 @@ impl ComponentReferenceData {
     }
 }
 
-/// The JSON text written for `references`: compact, entries in the given order, members in
-/// [`REFERENCE_MEMBERS`] order then the others. Only the empty form (`{}`) is confirmed.
+/// The JSON text written for `references`: compact (no whitespace), entries in the given
+/// order keyed by the entity id, members in [`REFERENCE_MEMBERS`] order (`versionURN`,
+/// `versionNumber`, `lineageURN`, `filetype`, each only when present) then the others. Strings
+/// escape quote, backslash and control characters and keep `/` and non-ASCII text as they are.
 ///
 /// # Errors
 ///
@@ -234,9 +236,9 @@ pub fn reference_json(references: &[ComponentReference]) -> Result<String> {
         out.push_str(&Value::String(r.entity_id.clone()).to_string());
         out.push_str(":{");
         let fixed = [
-            &r.lineage_urn,
             &r.version_urn,
             &r.version_number,
+            &r.lineage_urn,
             &r.file_type,
         ];
         let mut first = true;
@@ -261,6 +263,117 @@ pub fn reference_json(references: &[ComponentReference]) -> Result<String> {
     }
     out.push('}');
     Ok(out)
+}
+
+/// Re-serialise the JSON text `json` compactly, keeping member order: no whitespace between
+/// tokens, strings escaped as [`reference_json`] escapes them (quote, backslash and control
+/// characters; `/` and non-ASCII text as they are).
+///
+/// # Errors
+///
+/// [`F3dError::Json`] when `json` is not one valid JSON value.
+pub fn compact_json(json: &[u8]) -> Result<Vec<u8>> {
+    let mut out = String::new();
+    let mut de = serde_json::Deserializer::from_slice(json);
+    de::DeserializeSeed::deserialize(Compact(&mut out), &mut de)
+        .and_then(|()| de.end())
+        .map_err(|e| F3dError::Json(format!("{REFERENCES}: {e}")))?;
+    Ok(out.into_bytes())
+}
+
+/// Writes the value it deserialises to the string, compactly and in input order.
+struct Compact<'s>(&'s mut String);
+
+impl Compact<'_> {
+    fn push_json<T: serde::Serialize, E: de::Error>(&mut self, value: &T) -> Result<(), E> {
+        let text = serde_json::to_string(value).map_err(E::custom)?;
+        self.0.push_str(&text);
+        Ok(())
+    }
+}
+
+impl<'de> de::DeserializeSeed<'de> for Compact<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Compact<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+        self.0.push_str("null");
+        Ok(())
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<(), E> {
+        self.0.push_str(if v { "true" } else { "false" });
+        Ok(())
+    }
+
+    fn visit_i64<E: de::Error>(mut self, v: i64) -> Result<(), E> {
+        self.push_json(&v)
+    }
+
+    fn visit_u64<E: de::Error>(mut self, v: u64) -> Result<(), E> {
+        self.push_json(&v)
+    }
+
+    fn visit_f64<E: de::Error>(mut self, v: f64) -> Result<(), E> {
+        self.push_json(&v)
+    }
+
+    fn visit_str<E: de::Error>(mut self, v: &str) -> Result<(), E> {
+        self.push_json(&v)
+    }
+
+    fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        self.0.push('[');
+        let mut first = true;
+        while seq
+            .next_element_seed(Separated(&mut *self.0, &mut first))?
+            .is_some()
+        {}
+        self.0.push(']');
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<(), A::Error> {
+        self.0.push('{');
+        let mut first = true;
+        while let Some(key) = map.next_key::<String>()? {
+            if !first {
+                self.0.push(',');
+            }
+            first = false;
+            self.push_json(&key)?;
+            self.0.push(':');
+            map.next_value_seed(Compact(&mut *self.0))?;
+        }
+        self.0.push('}');
+        Ok(())
+    }
+}
+
+/// An array element: a comma before every element but the first, then the element.
+struct Separated<'s, 'f>(&'s mut String, &'f mut bool);
+
+impl<'de> de::DeserializeSeed<'de> for Separated<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        if !*self.1 {
+            self.0.push(',');
+        }
+        *self.1 = false;
+        d.deserialize_any(Compact(self.0))
+    }
 }
 
 struct ReferencesVisitor;
@@ -348,8 +461,28 @@ mod tests {
     }
 
     #[test]
+    fn stored_references_are_written_compactly_in_stored_order() {
+        let stored = ComponentReferenceData::parse(
+            b"{ \"1\" : {},\n \"2\": {\"filetype\": \"a\\/b\", \"versionURN\" : [1, 2.5, true, null, \"\\u00e9\"]}}",
+        );
+        assert_eq!(
+            stored.to_vec(),
+            r#"{"1":{},"2":{"filetype":"a/b","versionURN":[1,2.5,true,null,"é"]}}"#.as_bytes()
+        );
+        // Control characters, quotes and backslashes stay escaped.
+        assert_eq!(
+            compact_json(br#"{"k":"a\"b\\c\n"}"#).unwrap(),
+            br#"{"k":"a\"b\\c\n"}"#
+        );
+        assert!(compact_json(b"{").is_err());
+        assert!(compact_json(b"{} {}").is_err());
+        // Text that is not JSON is written as it is.
+        assert_eq!(ComponentReferenceData::parse(b"{").to_vec(), b"{");
+    }
+
+    #[test]
     fn references_parse_in_order_and_re_encode() {
-        let text = br#"{"42":{"lineageURN":"urn:a","versionURN":"urn:b","versionNumber":"3","filetype":"design"},"7":{"versionURN":"x","extra":1}}"#;
+        let text = br#"{"42":{"versionURN":"urn:b","versionNumber":"3","lineageURN":"urn:a","filetype":"design"},"7":{"versionURN":"x","extra":1}}"#;
         let data = ComponentReferenceData::parse(text);
         let refs = data.references().unwrap();
         assert_eq!(refs.len(), 2);
