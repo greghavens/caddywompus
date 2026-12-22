@@ -1092,12 +1092,21 @@ mod tests {
         let after = d.title_block_attributes("Company").unwrap();
         assert_eq!(after.len(), 19);
         assert_eq!(after[16].attribute_name(), "SCALE");
-        assert!(!d.set_title_block_attributes("iso_a3_sheet", &after[..1]).unwrap());
+        assert!(
+            !d.set_title_block_attributes("iso_a3_sheet", &after[..1])
+                .unwrap()
+        );
         assert!(is_reserved_block_name("ansi_balloon_refline_24"));
         assert_eq!(dynamic_tags(DrawingStandardTypes::Iso)[3], "CREATED_BY");
-        assert_eq!(dynamic_tags(DrawingStandardTypes::Asme)[21], "PROJECT_FOLDER");
+        assert_eq!(
+            dynamic_tags(DrawingStandardTypes::Asme)[21],
+            "PROJECT_FOLDER"
+        );
         // A missing block gives false.
-        assert!(!d.set_title_block_attributes("Nowhere", &after[..1]).unwrap());
+        assert!(
+            !d.set_title_block_attributes("Nowhere", &after[..1])
+                .unwrap()
+        );
         assert!(d.set_title_block_attributes("Company", &[]).is_err());
         let blank = d.create_title_block_attribute_parameter();
         assert!(d.set_title_block_attributes("Company", &[blank]).is_err());
