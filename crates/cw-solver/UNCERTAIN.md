@@ -181,11 +181,11 @@ equal-cons slot does with the recorded flag is unverified.
 **Resolved (2026-12-21), refined on review:** `(1,0,1)` is written on
 DISTINCT paths — the exclusive-gate reading was too strong.
 `solveWithMultiCons` writes `(1,0,1)` directly at TWO sites of its own body:
-the branch taken when the collection built while walking the
-entered set is empty and the legacy-offset check did NOT fire, and
-the branch where that collection is non-empty, immediately before
-the iteration over the entered set that checks offset-constraint types
-(the type masks and source lines: registry §11). `solveWithOffsets` enters offset processing through EITHER
+the branch taken when the collection built while walking the entered set is
+empty (the legacy-offset check did NOT fire), and the branch where that
+collection is non-empty (write-site source lines, the full branch predicates
+and the second write's placement relative to the offset-constraint-type
+scan: registry §11). `solveWithOffsets` enters offset processing through EITHER
 the legacy-offset check OR a populated
 offset-association collection, and only then binds the offset solver
 (native binding call) and sets the triple via

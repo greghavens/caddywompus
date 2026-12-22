@@ -362,8 +362,9 @@ fn pin_min_movement_replay_shape() {
 
 /// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
 /// written on DISTINCT paths — `solveWithMultiCons` has two direct writes
-/// (the second immediately before the offset-constraint-type
-/// iteration), and `solveWithOffsets` enters offset processing through the
+/// (write-site source lines, branch predicates and the second write's
+/// placement relative to the offset-constraint-type scan: registry §11),
+/// and `solveWithOffsets` enters offset processing through the
 /// legacy-offset check OR a populated offset-association
 /// collection before binding and setting the triple (source lines: registry
 /// §11).
