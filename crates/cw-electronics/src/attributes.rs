@@ -203,7 +203,12 @@ impl LibraryAttributes {
 
     /// Sets the value of `name` on `owner` as an own value. A technology keeps an
     /// empty value; the other levels refuse it when a broader level has a value.
-    pub fn set_value(&mut self, owner: &AttrOwner, name: &str, value: &str) -> Result<(), EcadError> {
+    pub fn set_value(
+        &mut self,
+        owner: &AttrOwner,
+        name: &str,
+        value: &str,
+    ) -> Result<(), EcadError> {
         if self.get(owner, name).is_none() {
             return Err(caller(format!("there is no attribute {name}")));
         }
@@ -249,10 +254,15 @@ impl LibraryAttributes {
                 .iter()
                 .any(|v| !matches!(v.owner, AttrOwner::DeviceSet(_)))
         {
-            return Err(caller("only device-set attributes can take a category name"));
+            return Err(caller(
+                "only device-set attributes can take a category name",
+            ));
         }
         if !new_name.eq_ignore_ascii_case(name)
-            && self.values.iter().any(|v| v.name.eq_ignore_ascii_case(&new_name))
+            && self
+                .values
+                .iter()
+                .any(|v| v.name.eq_ignore_ascii_case(&new_name))
         {
             return Err(caller(format!("{new_name} is already used")));
         }
@@ -271,7 +281,12 @@ impl LibraryAttributes {
 
     /// Sets the constant flag of `name` (allowed on library attributes only: the
     /// flag belongs to the name across all levels).
-    pub fn set_constant(&mut self, owner: &AttrOwner, name: &str, on: bool) -> Result<(), EcadError> {
+    pub fn set_constant(
+        &mut self,
+        owner: &AttrOwner,
+        name: &str,
+        on: bool,
+    ) -> Result<(), EcadError> {
         if self.get(owner, name).is_none() {
             return Err(caller(format!("there is no attribute {name}")));
         }
@@ -312,7 +327,12 @@ impl LibraryAttributes {
     /// The values a part placed with `technology` of `device` receives: name,
     /// value, constant.
     #[must_use]
-    pub fn part_values(&self, set: DeviceSetId, device: DeviceId, technology: &str) -> Vec<(String, String, bool)> {
+    pub fn part_values(
+        &self,
+        set: DeviceSetId,
+        device: DeviceId,
+        technology: &str,
+    ) -> Vec<(String, String, bool)> {
         self.list(&AttrOwner::Technology(set, device, technology.to_owned()))
             .into_iter()
             .map(|m| (m.name, m.value, m.constant))
@@ -487,7 +507,9 @@ impl PartAttributes {
     /// One attribute by name.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&PartAttribute> {
-        self.items.iter().find(|a| a.name.eq_ignore_ascii_case(name))
+        self.items
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(name))
     }
 
     /// `add(name, value)`: no clash with any name, device-provided ones included.
@@ -604,7 +626,10 @@ mod tests {
         a.add(&AttrOwner::Library, "mf", "ACME").unwrap();
         let tech = AttrOwner::Technology(s, d, "LS".into());
         let m = a.get(&tech, "MF").unwrap();
-        assert_eq!((m.value.as_str(), m.level), ("ACME", AttributeLevels::LibraryAttributeLevel));
+        assert_eq!(
+            (m.value.as_str(), m.level),
+            ("ACME", AttributeLevels::LibraryAttributeLevel)
+        );
         // Empty values are refused when a broader level supplies one, except on a
         // technology.
         assert!(a.add(&AttrOwner::DeviceSet(s), "MF", "").is_err());
@@ -616,11 +641,17 @@ mod tests {
         a.add(&tech, "TOL", "5%").unwrap();
         let sibling = AttrOwner::Technology(s, d, "HC".into());
         let m = a.get(&sibling, "TOL").unwrap();
-        assert_eq!((m.value.as_str(), m.level), ("", AttributeLevels::DeviceAttributeLevel));
+        assert_eq!(
+            (m.value.as_str(), m.level),
+            ("", AttributeLevels::DeviceAttributeLevel)
+        );
         assert!(a.add(&tech, "TOL", "1%").is_err(), "own value exists");
         assert!(a.add(&AttrOwner::Device(s, d), "CATEGORY_L1", "x").is_err());
         assert!(a.add(&AttrOwner::DeviceSet(s), "category_l1", "x").is_ok());
-        assert!(a.add(&AttrOwner::Library, "VALUE", "x").is_err(), "reserved");
+        assert!(
+            a.add(&AttrOwner::Library, "VALUE", "x").is_err(),
+            "reserved"
+        );
         assert!(a.add(&AttrOwner::Library, "-X", "x").is_err());
         assert_eq!(a.part_values(s, d, "LS").len(), 3);
     }
@@ -631,15 +662,25 @@ mod tests {
         let mut a = LibraryAttributes::default();
         a.add(&AttrOwner::DeviceSet(s), "MF", "A").unwrap();
         a.add(&AttrOwner::Device(s, d), "MF", "B").unwrap();
-        assert!(a.reset_to_default(&AttrOwner::DeviceSet(s), "MF").is_err(), "no broader value");
+        assert!(
+            a.reset_to_default(&AttrOwner::DeviceSet(s), "MF").is_err(),
+            "no broader value"
+        );
         a.reset_to_default(&AttrOwner::Device(s, d), "MF").unwrap();
         assert_eq!(a.get(&AttrOwner::Device(s, d), "MF").unwrap().value, "A");
-        assert!(a.delete(&AttrOwner::Technology(s, d, String::new()), "MF").is_err());
-        a.set_constant(&AttrOwner::DeviceSet(s), "MF", true).unwrap();
+        assert!(
+            a.delete(&AttrOwner::Technology(s, d, String::new()), "MF")
+                .is_err()
+        );
+        a.set_constant(&AttrOwner::DeviceSet(s), "MF", true)
+            .unwrap();
         assert!(a.get(&AttrOwner::Device(s, d), "MF").unwrap().constant);
         a.rename("mf", "maker").unwrap();
         assert!(a.get(&AttrOwner::DeviceSet(s), "MAKER").unwrap().constant);
-        assert!(a.rename("MAKER", "CATEGORY_L2").is_ok(), "held by the device set only");
+        assert!(
+            a.rename("MAKER", "CATEGORY_L2").is_ok(),
+            "held by the device set only"
+        );
     }
 
     #[test]
@@ -649,7 +690,10 @@ mod tests {
         p.set_value("MF", "OTHER").unwrap();
         assert_eq!(p.get("MF").unwrap().value(), "OTHER");
         p.set_value("MF", "ACME").unwrap();
-        assert!(p.get("MF").unwrap().own.is_none(), "the default removes the own value");
+        assert!(
+            p.get("MF").unwrap().own.is_none(),
+            "the default removes the own value"
+        );
         assert!(p.delete("MF").is_err());
         p.add("note", "hi").unwrap();
         p.rename("NOTE", "REMARK").unwrap();
