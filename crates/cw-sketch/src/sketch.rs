@@ -781,21 +781,22 @@ impl Sketch {
         ))
     }
 
-    /// `SketchArcs::addByCenterStartSweep(centerPoint, startPoint, sweepAngle)` — matches the
-    /// reference behaviour: radius = |start − centre|; `sweepAngle` in radians, positive =
-    /// CCW; the arc is parallel to the sketch X-Y (stored normal +Z). Validation order: either
-    /// required null → code 3 `InvalidArgument("")` (the rejection names no single argument);
-    /// a foreign SketchPoint handle then fails with code 2
-    /// `InternalValidation("center_point_foreign")` / `"start_point_foreign"`. A negative
-    /// sweep still gives a CCW arc, from the computed end back to the given start — the stored
-    /// start/end are swapped relative to the inputs, so a SketchPoint passed as "start"
-    /// becomes the arc's endSketchPoint. The point refs are stored in geometric order
-    /// [centre, stored start, stored end]: the point list is (centre, given start, computed
-    /// end) for a non-negative sweep and (centre, computed end, given start) for a negative
-    /// one, so the computed end carries no SketchPoint — a fresh point at its position — and
-    /// the given start's SketchPoint becomes the arc's end point in the negative case. A zero
-    /// sweep is not rejected up front; Fusion's outcome is DT (registered), the crate reports
-    /// a geometry error.
+    /// `SketchArcs::addByCenterStartSweep(centerPoint, startPoint, sweepAngle)` — `sweepAngle`
+    /// in radians, positive = CCW about the sketch normal. Validation: either required null
+    /// → code 3 `InvalidArgument("")` (the rejection names no single argument); a foreign
+    /// SketchPoint handle then fails with code 2 `InternalValidation("center_point_foreign")`
+    /// / `"start_point_foreign"`. Nothing else is checked up front.
+    ///
+    /// The computed end is the start turned by `sweepAngle` about the axis through the centre
+    /// along the sketch normal (it keeps the start's height). The arc lies in the sketch
+    /// plane through the centre, its radius the full distance from centre to start, its
+    /// reference direction towards the start seen along the normal, and its sweep the angle
+    /// from its start to its end in [0, 2π) — so a sweep beyond a full turn wraps. A
+    /// positive sweep runs from the given start to the computed end; a zero or negative one
+    /// is stored CCW from the computed end to the given start, the given start's SketchPoint
+    /// becoming the arc's end point. The centre always gets a new point, even when a
+    /// SketchPoint is passed; the computed end gets a new point. An arc that cannot be built
+    /// (the start on the centre's axis, or a sweep that wraps to nothing) fails with code 3.
     pub fn add_arc_by_center_start_sweep(
         &mut self,
         center_point: Option<PointArg>,
@@ -805,7 +806,7 @@ impl Sketch {
         // Nulls first (both the generic argument rejection), then the ownership checks.
         let center_arg = center_point.ok_or(SketchError::InvalidArgument(""))?;
         let start_arg = start_point.ok_or(SketchError::InvalidArgument(""))?;
-        let (center, center_shared) = self.resolve_owned(
+        let (center, _) = self.resolve_owned(
             "centerPoint",
             "center_point_unresolved",
             center_arg,
@@ -817,21 +818,23 @@ impl Sketch {
             start_arg,
             ForeignStyle::Internal,
         )?;
-        let radius = start.distance_to(center);
-        if radius <= 0.0 {
-            // start == centre: no radius. Not individually verified — registered.
+        let tau = std::f64::consts::TAU;
+        let across = Vector3::new(start.x - center.x, start.y - center.y, 0.0);
+        if across.length() <= 0.0 || !sweep_angle.is_finite() {
             return Err(SketchError::InvalidArgument("radius"));
         }
-        // Reference direction: centre → start. Perpendicular to +Z only when the start lies
-        // in the sketch plane through the centre; a non-perpendicular input fails the frame
-        // check (registered).
-        let reference = (start - center).normalized();
-        let (start_angle, end_angle) = if sweep_angle >= 0.0 {
-            (0.0, sweep_angle)
+        let radius = start.distance_to(center);
+        let reference = across.normalized();
+        let (sin, cos) = sweep_angle.sin_cos();
+        let end = Point3::new(
+            center.x + across.x * cos - across.y * sin,
+            center.y + across.x * sin + across.y * cos,
+            start.z,
+        );
+        let (start_angle, sweep) = if sweep_angle > 0.0 {
+            (0.0, sweep_angle.rem_euclid(tau))
         } else {
-            // Negative sweep: the arc runs CCW from the computed end (angle = sweep) back to
-            // the given start (angle 0).
-            (sweep_angle, 0.0)
+            (sweep_angle.rem_euclid(tau), (-sweep_angle).rem_euclid(tau))
         };
         let arc = Arc3D::create_proper(
             center,
@@ -839,21 +842,15 @@ impl Sketch {
             reference,
             radius,
             start_angle,
-            end_angle,
+            start_angle + sweep,
         )
         .map_err(|_| SketchError::InvalidGeometry("arc"))?;
-        let center_id = self.point_for(center_shared, center);
-        // Point sharing (§2.3 / §8.3): the refs follow the point list in geometric order —
-        // (centre, given start, computed end) for a non-negative sweep, so the computed end
-        // carries a fresh point; (centre, computed end, given start) for a negative sweep, so
-        // the computed end still carries the fresh point and the given start's SketchPoint
-        // becomes the arc's end point. Fresh points are created in the point list's order.
-        let point_refs = if sweep_angle >= 0.0 {
+        let center_id = self.add_raw_point(center);
+        let point_refs = if sweep_angle > 0.0 {
             let given_start_id = self.point_for(start_shared, start);
-            let end_point = arc.end_point();
-            vec![center_id, given_start_id, self.add_raw_point(end_point)]
+            vec![center_id, given_start_id, self.add_raw_point(end)]
         } else {
-            let computed_end_id = self.add_raw_point(arc.start_point());
+            let computed_end_id = self.add_raw_point(end);
             let given_start_id = self.point_for(start_shared, start);
             vec![center_id, computed_end_id, given_start_id]
         };
@@ -3771,16 +3768,70 @@ mod tests {
     }
 
     #[test]
+    fn a_swept_arc_wraps_its_sweep_and_always_makes_its_centre_point() {
+        let mut s = sketch();
+        let centre = s.add_raw_point(Point3::ORIGIN);
+        let handle = PointArg::Handle(SketchPointHandle::new(s.id(), centre, Point3::ORIGIN));
+        let tau = std::f64::consts::TAU;
+        let arc = s
+            .add_arc_by_center_start_sweep(Some(handle), Some(raw(1.0, 0.0)), tau + 0.5)
+            .expect("wrapped");
+        assert!((curve_arc(&s, arc).sweep() - 0.5).abs() < 1e-12);
+        assert_ne!(point_refs_of(&s, arc)[0], centre);
+        let back = s
+            .add_arc_by_center_start_sweep(Some(raw(0.0, 0.0)), Some(raw(1.0, 0.0)), -(tau + 0.5))
+            .expect("reversed");
+        assert!((curve_arc(&s, back).sweep() - 0.5).abs() < 1e-12);
+        assert!(
+            curve_arc(&s, back)
+                .end_point()
+                .distance_to(Point3::new(1.0, 0.0, 0.0))
+                < 1e-12
+        );
+        // A raised start: the arc lies in the centre's plane with the full distance as its
+        // radius, and the computed end keeps the start's height.
+        let raised = s
+            .add_arc_by_center_start_sweep(
+                Some(raw(0.0, 0.0)),
+                Some(PointArg::Raw(Point3::new(3.0, 0.0, 4.0))),
+                std::f64::consts::FRAC_PI_2,
+            )
+            .expect("raised start");
+        let a = curve_arc(&s, raised);
+        assert!((a.radius() - 5.0).abs() < 1e-12);
+        assert!(a.center().z.abs() < 1e-12);
+        let end = point_refs_of(&s, raised)[2];
+        assert!(point_at(&s, end).distance_to(Point3::new(0.0, 3.0, 4.0)) < 1e-12);
+        // The start on the centre's axis, and a sweep that wraps to nothing: code 3.
+        for (start, sweep) in [
+            (Point3::new(0.0, 0.0, 2.0), 1.0),
+            (Point3::new(1.0, 0.0, 0.0), 0.0),
+        ] {
+            let err = s
+                .add_arc_by_center_start_sweep(
+                    Some(raw(0.0, 0.0)),
+                    Some(PointArg::Raw(start)),
+                    sweep,
+                )
+                .unwrap_err();
+            assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        }
+    }
+
+    #[test]
     fn arc_split_full_turn_is_a_no_op() {
         let mut s = sketch();
-        // A 2π sweep produces a geometrically closed arc: Arc3D accepts a full turn.
-        let arc = s
-            .add_arc_by_center_start_sweep(
-                Some(PointArg::Raw(Point3::ORIGIN)),
-                Some(raw(1.0, 0.0)),
-                std::f64::consts::TAU,
-            )
-            .unwrap();
+        // A full-turn arc is geometrically closed (Arc3D accepts a 2π sweep).
+        let full = Arc3D::create_by_center(
+            Point3::ORIGIN,
+            Vector3::Z,
+            Vector3::X,
+            1.0,
+            0.0,
+            std::f64::consts::TAU,
+        )
+        .expect("full turn");
+        let arc = s.push_curve(CurveKind::Arc, CurveGeometry::Arc(full), Vec::new());
         assert!((curve_arc(&s, arc).sweep() - std::f64::consts::TAU).abs() < 1e-12);
         let before = s.entity_count();
         // A closed curve is not split (§7.2): empty collection, nothing changed.
