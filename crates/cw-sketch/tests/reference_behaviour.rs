@@ -1164,24 +1164,29 @@ fn blend_curve_validation_and_construction() {
         .unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
     assert_eq!(err.message(), "the blend curve could not be computed");
-    // Two distinct open curves: a fitted spline from (2,0) to (2,1) whose inner fit points
-    // sit on the outward tangents (+X at both ends) at a tenth of the end-to-end distance,
-    // tied to each input by a tangency (the G1 default adds two tangencies).
+    // Two distinct open curves: a fitted spline from (2,0) to (2,1) through those two points,
+    // leaving along l1 (+X) and arriving against l2's direction (−X) with equal tangent
+    // lengths, tied to each input by a tangency (the G1 default adds two tangencies).
     let blend = s
         .add_blend_curve(Some(l1), raw(2.0, 0.0), Some(l2), raw(2.0, 1.0), false)
         .unwrap();
     match curve_of(&s, blend).geometry() {
-        CurveGeometry::FittedSpline { fit_points, .. } => {
-            let expected = [
-                Point3::new(2.0, 0.0, 0.0),
-                Point3::new(2.1, 0.0, 0.0),
-                Point3::new(2.1, 1.0, 0.0),
-                Point3::new(2.0, 1.0, 0.0),
-            ];
-            assert_eq!(fit_points.len(), 4);
-            for (got, want) in fit_points.iter().zip(expected) {
-                assert!(got.distance_to(want) < 1e-12, "{got:?} != {want:?}");
-            }
+        CurveGeometry::FittedSpline {
+            fit_points,
+            conditions,
+            ..
+        } => {
+            assert_eq!(
+                fit_points,
+                &vec![Point3::new(2.0, 0.0, 0.0), Point3::new(2.0, 1.0, 0.0)]
+            );
+            assert_eq!(conditions.len(), 2);
+            let (out, into) = (conditions[0].tangent, conditions[1].tangent);
+            assert_eq!((conditions[0].index, conditions[1].index), (0, 1));
+            assert!(out.y.abs() < 1e-12 && out.x > 0.0, "{out:?}");
+            assert!(into.y.abs() < 1e-12 && into.x < 0.0, "{into:?}");
+            assert!((out.length() - into.length()).abs() < 1e-12);
+            assert!(conditions.iter().all(|c| c.curvature.is_none()));
         }
         _ => panic!("not a fitted spline"),
     }
@@ -1191,7 +1196,7 @@ fn blend_curve_validation_and_construction() {
         curve_of(&s, l1).point_refs()[1]
     );
     assert_eq!(
-        curve_of(&s, blend).point_refs()[3],
+        curve_of(&s, blend).point_refs()[1],
         curve_of(&s, l2).point_refs()[1]
     );
     assert_eq!(
