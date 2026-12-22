@@ -201,7 +201,7 @@ fn meta_2707_uuid_list() {
 /// of 2 and 4 bytes and zstd for 60 bytes and more, so the cut-off in between is not
 /// established; every member above the stored size is written with zstd.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: cut-off corpus-derived (5-59 byte gap); archive-DLL compression scan in the registry (M3)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: cut-off corpus-derived (5-59 byte gap); archive-implementation compression scan in the registry (M3)"]
 fn compression_cutoff_2707() {
     assert_eq!(cw_zip::STORED_MAX_SIZE, 4);
     assert_eq!(F3dDocument::method_2707(4), Method::Stored);
