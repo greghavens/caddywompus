@@ -162,7 +162,7 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
     }
     *body.topology_mut().parts_mut() = parts;
     // The exact extent of the moved geometry.
-    let extent = crate::extent::topology_extent(body.topology());
+    let extent = crate::extent::body_extent(body);
     body.set_bounding_box(extent);
     Ok(())
 }
