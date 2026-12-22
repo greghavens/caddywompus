@@ -19,6 +19,7 @@ pub mod helpers;
 pub mod offsets;
 pub mod patterns;
 pub mod profiles;
+pub mod shared_point;
 pub mod sketch;
 pub mod spun_profile;
 #[cfg(test)]
@@ -51,6 +52,7 @@ pub use profiles::{
     AreaProperties, CalculationAccuracy, Plane3, Profile, ProfileCurve, ProfileCurves, ProfileId,
     ProfileLoop, ProfileLoopId, ProfileLoops, Profiles,
 };
+pub use shared_point::SharedPointCoincident;
 pub use sketch::{MirrorInput, MirrorLineArg, PointArg, Sketch, SketchPointHandle};
 pub use spun_profile::{
     DEFAULT_SPUN_TOLERANCE_CM, MIN_SPUN_TOLERANCE_CM, SpunProfileAxisArg, SpunProfileEntityArg,

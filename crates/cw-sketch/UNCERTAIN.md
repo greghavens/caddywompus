@@ -769,3 +769,15 @@ that state what to compare against Fusion.
     belong to the absent option-group model. The result type (`AutoConstrainResult`,
     §17.4) is modelled; the generation is not. No differential pin: the API is absent
     from the crate's scope, not an unconfirmed convention.
+
+84. **U-89: the shared-point glyph's delete choice.** §19 records that deleting the
+    SharedPointCoincident glyph splits the shared point (analogous to
+    `SketchPoint.detach(curve)`): the request gives one of the two highlighted curves a
+    fresh end point at the same position (`replaceEndForCurve`, treating circular and
+    elliptical arcs specially), after removing the point from the coincident
+    bookkeeping and the constraints on the affected geometry. Which of the two curves
+    gets the new point — and how a point shared by three or more curves behaves — is not
+    settled from the decompiled control flow (U-89, Partial); the crate models the
+    selection-only object (point, curveOne, curveTwo) without the delete request (the
+    glyph and request are UI-level, `SKs::Geometry` in NaSketch10). Pinned by
+    `delete_choice_unconfirmed` (ignored, `shared_point.rs`).
