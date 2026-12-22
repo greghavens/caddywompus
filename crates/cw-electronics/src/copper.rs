@@ -2626,6 +2626,48 @@ pub mod scope_facts {
         o
     }
 
+    fn plain(
+        kind: ObjectKind,
+        object_type: i32,
+        layer: u16,
+        bounds: (i32, i32, i32, i32),
+    ) -> ScopeObject {
+        ScopeObject {
+            kind,
+            object_type,
+            layer: Some(layer),
+            on_layers: vec![layer],
+            span: None,
+            signal: None,
+            element: None,
+            element_attribute: None,
+            via: None,
+            ringless_layers: Vec::new(),
+            bounds,
+        }
+    }
+
+    /// A free text on a layer with the bounds of its drawn box.
+    #[must_use]
+    pub fn text(layer: u16, bounds: (i32, i32, i32, i32)) -> ScopeObject {
+        plain(ObjectKind::Text, 52, layer, bounds)
+    }
+
+    /// An element's attribute text: the element, the attribute name, its layer and
+    /// the bounds of its drawn box.
+    #[must_use]
+    pub fn attribute(
+        element: &str,
+        name: &str,
+        layer: u16,
+        bounds: (i32, i32, i32, i32),
+    ) -> ScopeObject {
+        let mut o = plain(ObjectKind::Attribute, 1, layer, bounds);
+        o.element = Some(element.to_owned());
+        o.element_attribute = Some(name.to_owned());
+        o
+    }
+
     /// A copper pour: on its layer, bounded by its outline.
     #[must_use]
     pub fn pour(p: &PolyPour, signal: &Signal) -> ScopeObject {
@@ -2722,6 +2764,13 @@ mod tests {
         assert!(scope_holds(&parse_scope("is_smd").unwrap(), &o, &ctx));
         assert!(!scope_holds(&parse_scope("is_pad").unwrap(), &o, &ctx));
         assert!(b.contact_scope_facts(c, "9").is_none());
+        let t = scope_facts::text(21, (0, 0, 10, 10));
+        assert!(scope_holds(&parse_scope("is_text").unwrap(), &t, &ctx));
+        let n = scope_facts::attribute("C1", "NAME", 25, (0, 0, 10, 10));
+        assert!(scope_holds(&parse_scope("is_name").unwrap(), &n, &ctx));
+        assert!(!scope_holds(&parse_scope("is_value").unwrap(), &n, &ctx));
+        let v = scope_facts::attribute("C1", "VALUE", 27, (0, 0, 10, 10));
+        assert!(scope_holds(&parse_scope("is_value").unwrap(), &v, &ctx));
     }
 
     #[test]
