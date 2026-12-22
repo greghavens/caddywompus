@@ -1,9 +1,12 @@
 //! Token, header and record encoding, and the errors of the reader and writer.
 
+mod common;
+
+use common::history::{delta_state_fields, history_stream_fields};
 use cw_sab::format::{LEGACY_MAGIC, MAGIC_LEN};
-use cw_sab::header::{FUSION_PRODUCT_ID, FUSION_VERSION};
+use cw_sab::header::FUSION_PRODUCT_ID;
 use cw_sab::record::{BEGIN_HISTORY_MARKER, END_HISTORY_MARKER, END_MARKER};
-use cw_sab::token::tag;
+use cw_sab::token::{MAX_WIDE_LEN, tag};
 use cw_sab::{
     Endian, ErrorKind, Format, Header, Item, Magic, Marker, SabFile, Section, Str, StrForm, Token,
     Tokenizer, Writer, encode_token,
@@ -199,15 +202,24 @@ fn magic_strings() {
     }
     assert_eq!(Magic::parse(LEGACY_MAGIC), Some(Magic::Legacy));
     assert_eq!(Magic::Legacy.bytes(), *LEGACY_MAGIC);
+    // Only the prefix is compared: any last byte is accepted, and the bytes other than the
+    // four digits leave the format to detection, like the legacy magic.
+    for last in [b'6', b'7', b'0', b' ', b'X'] {
+        let mut bytes = *b"ASM BinaryFile0";
+        bytes[14] = last;
+        assert_eq!(Magic::parse(&bytes), Some(Magic::Asm(last)));
+        assert_eq!(Magic::Asm(last).format(), None);
+        assert_eq!(Magic::Asm(last).bytes(), bytes);
+    }
+    assert_eq!(Magic::Legacy.format(), None);
     for bad in [
-        &b"ASM BinaryFile6"[..],
-        b"ASM BinaryFile",
+        &b"ASM BinaryFile"[..],
         b"ASM binaryFile4",
+        b"ASN BinaryFile4",
         b"",
     ] {
         assert_eq!(Magic::parse(bad), None, "{bad:?}");
     }
-    assert_eq!(Magic::Asm(b'7').format(), None);
     assert_eq!(Format::new(2, Endian::Little), None);
 }
 
@@ -218,6 +230,7 @@ fn sample_header(history: bool) -> Header<'static> {
         3,
         history,
     )
+    .unwrap()
 }
 
 #[test]
@@ -236,7 +249,7 @@ fn header_layout() {
     let (back, len) = Header::parse(&bytes).unwrap();
     assert_eq!(len, bytes.len());
     assert!(back.bit_eq(&h));
-    assert_eq!(back.version, FUSION_VERSION);
+    assert_eq!(back.version, 22700);
     assert_eq!(back.full_version(), 2_270_002);
     assert!(!back.has_history());
 
@@ -265,9 +278,10 @@ fn header_in_every_format_round_trips() {
     for format in FORMATS {
         let h = Header {
             magic: Magic::for_format(format),
-            version: -7,
+            format,
+            version: 22700,
             record_count: 12,
-            entity_count: i64::from(i32::MAX),
+            entity_count: (1 << 28) - 1,
             flags: 0x55,
             ..sample_header(false)
         };
@@ -469,8 +483,26 @@ fn string_forms() {
     assert_eq!(StrForm::for_len(255), Some(StrForm::Medium));
     assert_eq!(StrForm::for_len(32_766), Some(StrForm::Medium));
     assert_eq!(StrForm::for_len(32_767), Some(StrForm::Long));
-    assert_eq!(StrForm::for_len(i32::MAX as usize), Some(StrForm::Long));
-    assert_eq!(StrForm::for_len(i32::MAX as usize + 1), None);
+    assert_eq!(StrForm::for_len(MAX_WIDE_LEN), Some(StrForm::Long));
+    assert_eq!(StrForm::for_len(MAX_WIDE_LEN + 1), None);
+    // The reader refuses a stream-width length above the kernel's limit.
+    for t in [tag::STR_LONG, tag::TEXT] {
+        let mut bytes = vec![t];
+        bytes.extend_from_slice(&1_000_000_001i32.to_le_bytes());
+        let e = Tokenizer::new(&bytes, Format::LE4)
+            .next_token()
+            .unwrap_err();
+        assert_eq!(
+            (e.kind, e.offset),
+            (
+                ErrorKind::StringTooLong {
+                    tag: t,
+                    len: 1_000_000_001
+                },
+                1
+            )
+        );
+    }
     assert_eq!(StrForm::Medium.max_len(), 32_767);
     // A new string takes the kernel's form for its length.
     let at = |n: usize| {
@@ -511,9 +543,10 @@ fn string_forms() {
 fn small_stream(format: Format) -> Vec<u8> {
     let header = Header {
         magic: Magic::for_format(format),
+        format,
         ..sample_header(true)
     };
-    let magic = header.magic;
+    let word = header.marker_word();
     let mut w = Writer::for_header(&header).unwrap();
     w.record(
         [&b"asmheader"[..]],
@@ -539,21 +572,18 @@ fn small_stream(format: Format) -> Vec<u8> {
         ],
     )
     .unwrap();
-    w.marker(Marker::BeginHistory, magic).unwrap();
-    w.record([&b"history_stream"[..]], [Token::Pointer(0)])
+    w.marker(Marker::BeginHistory, word).unwrap();
+    w.record([&b"history_stream"[..]], history_stream_fields(-1, true))
         .unwrap();
-    w.record(
-        [&b"delta_state"[..]],
-        [Token::Pointer(1), Token::Bool(false)],
-    )
-    .unwrap();
-    w.marker(Marker::EndHistory, magic).unwrap();
+    w.record([&b"delta_state"[..]], delta_state_fields(0, 1, 2, true))
+        .unwrap();
+    w.marker(Marker::EndHistory, word).unwrap();
     w.record(
         [&b"straight"[..], b"curve"],
         [Token::Vector([0.0, 0.0, 1.0])],
     )
     .unwrap();
-    w.end_marker(magic).unwrap();
+    w.end_marker(word).unwrap();
     w.into_inner()
 }
 
@@ -571,7 +601,7 @@ fn records_markers_and_index_spaces() {
         assert_eq!(items.len(), 9);
         assert!(matches!(items[3], Item::Marker(Marker::BeginHistory, _)));
         assert!(matches!(items[6], Item::Marker(Marker::EndHistory, _)));
-        assert!(matches!(items[8], Item::End(o) if o == file.end_marker_offset()));
+        assert!(matches!(items[8], Item::End(o) if Some(o) == file.end_marker_offset()));
 
         let summary: Vec<_> = file
             .records()
@@ -583,8 +613,8 @@ fn records_markers_and_index_spaces() {
                 ("asmheader".to_owned(), Section::Entities, 0),
                 ("body".to_owned(), Section::Entities, 1),
                 ("ATTRIB_CUSTOM-attrib".to_owned(), Section::Entities, 2),
-                ("history_stream".to_owned(), Section::History, 0),
-                ("delta_state".to_owned(), Section::History, 1),
+                ("history_stream".to_owned(), Section::HistoryStreams, 0),
+                ("delta_state".to_owned(), Section::DeltaStates, 0),
                 ("straight-curve".to_owned(), Section::Entities, 3),
             ]
         );
@@ -613,7 +643,14 @@ fn records_markers_and_index_spaces() {
             &bytes[attrib.offset..][..attrib.bytes().len()],
             attrib.bytes()
         );
-        assert!(index.history(1).unwrap().type_name().is("delta_state"));
+        assert!(index.delta_state(0).unwrap().type_name().is("delta_state"));
+        assert!(
+            index
+                .history_stream(0)
+                .unwrap()
+                .type_name()
+                .is("history_stream")
+        );
         assert!(index.entity(-1).is_none());
         assert!(index.entity(4).is_none());
         assert_eq!(
@@ -625,17 +662,17 @@ fn records_markers_and_index_spaces() {
 
 #[test]
 fn marker_constants_match_the_written_markers() {
-    let magic = Magic::ASM4;
-    assert_eq!(Marker::BeginHistory.parts(magic), BEGIN_HISTORY_MARKER);
-    assert_eq!(Marker::EndHistory.parts(magic), END_HISTORY_MARKER);
-    assert_eq!(cw_sab::record::end_marker_parts(magic), END_MARKER);
+    let word = sample_header(false).marker_word();
+    assert_eq!(Marker::BeginHistory.parts(word), BEGIN_HISTORY_MARKER);
+    assert_eq!(Marker::EndHistory.parts(word), END_HISTORY_MARKER);
+    assert_eq!(cw_sab::record::end_marker_parts(word), END_MARKER);
 }
 
 #[test]
 fn stream_structure_errors() {
     let bytes = small_stream(Format::LE4);
     let file = SabFile::parse(&bytes).unwrap();
-    let end = file.end_marker_offset();
+    let end = file.end_marker_offset().unwrap();
 
     // Missing end marker.
     let e = SabFile::parse(&bytes[..end]).unwrap_err();
@@ -674,25 +711,45 @@ fn stream_structure_errors() {
         (ErrorKind::UnknownTag(0x42), file.body_offset() + 3)
     );
     // The items iterator stops after its first error.
-    let mut items = cw_sab::Items::new(&bad, file.body_offset(), Magic::ASM4, Format::LE4);
+    let mut items = cw_sab::Items::new(&bad, file.body_offset(), file.header());
     assert!(items.next().unwrap().is_err());
     assert!(items.next().is_none());
 }
 
 #[test]
-fn legacy_magic_uses_its_own_marker_word() {
-    let header = Header {
-        magic: Magic::Legacy,
-        ..sample_header(false)
-    };
-    let mut w = Writer::for_header(&header).unwrap();
-    w.record([&b"body"[..]], [Token::Pointer(-1)]).unwrap();
-    w.end_marker(Magic::Legacy).unwrap();
-    let bytes = w.into_inner();
-    assert!(bytes.ends_with(b"\x0e\x04ACIS\x0d\x04data"));
-    let file = SabFile::parse(&bytes).unwrap();
-    assert_eq!(file.entity_record_count(), 1);
-    assert_eq!(file.to_vec().unwrap(), bytes);
+fn the_marker_word_follows_the_full_version() {
+    // From full version 2,180,005 on the markers name `ASM`, before it `ACIS`, whatever the
+    // magic says.
+    for (version, flags, word) in [
+        (22700, 4, &b"ASM"[..]),
+        (21800, 12, b"ASM"),
+        (21800, 8, b"ACIS"),
+        (21700, 4, b"ACIS"),
+    ] {
+        let header = Header {
+            magic: Magic::Legacy,
+            version,
+            flags,
+            ..sample_header(false)
+        };
+        assert_eq!(header.marker_word(), word, "{version} {flags}");
+        let mut w = Writer::for_header(&header).unwrap();
+        w.record([&b"body"[..]], [Token::Pointer(-1)]).unwrap();
+        w.end_marker(header.marker_word()).unwrap();
+        let bytes = w.into_inner();
+        let mut end = vec![0x0e, word.len() as u8];
+        end.extend_from_slice(word);
+        end.extend_from_slice(b"\x0d\x04data");
+        assert!(bytes.ends_with(&end));
+        let file = SabFile::parse(&bytes).unwrap();
+        assert_eq!(file.entity_record_count(), 1);
+        assert_eq!(file.to_vec().unwrap(), bytes);
+        // The other word is not a marker: it reads as a record name without its fields.
+        let other: &[u8] = if word == b"ASM" { b"ACIS" } else { b"ASM" };
+        let mut w = Writer::for_header(&header).unwrap();
+        w.end_marker(other).unwrap();
+        assert!(SabFile::parse(&w.into_inner()).is_err());
+    }
 }
 
 #[test]
