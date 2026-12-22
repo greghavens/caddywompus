@@ -1995,11 +1995,15 @@ dependencies = [
 name = "cw-app"
 version = "0.1.0"
 dependencies = [
+ "cw-brep",
  "cw-design",
  "cw-expr",
  "cw-features",
+ "cw-geom",
  "cw-math",
+ "cw-topology",
  "cw-units",
+ "earcutr",
  "eframe",
  "jiff",
  "rfd",
@@ -2061,6 +2065,7 @@ name = "cw-design"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "cw-brep",
  "cw-c3d",
  "cw-expr",
  "cw-f3d",
@@ -2502,6 +2507,16 @@ name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+
+[[package]]
+name = "earcutr"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "afc28d89ac6cb489f679fcf51aaa62b4667bb0fb73a30f1d4d23949069707c07"
+dependencies = [
+ "itertools 0.14.0",
+ "num-traits",
+]
 
 [[package]]
 name = "ecolor"
@@ -3712,6 +3727,15 @@ name = "itertools"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
+dependencies = [
+ "either",
+]
+
+[[package]]
+name = "itertools"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
 dependencies = [
  "either",
 ]

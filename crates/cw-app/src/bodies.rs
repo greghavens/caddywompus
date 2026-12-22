@@ -1,0 +1,276 @@
+//! The display meshes of a design's solid bodies: each face cut into triangles, each edge
+//! into a polyline, and the face under a view ray.
+//!
+//! Planar faces are triangulated in their plane with their holes; a cylinder face closed
+//! by two circles becomes a strip between them; any other face is triangulated in the
+//! surface's parameter space and mapped back onto the surface.
+
+use cw_brep::BRepBody;
+use cw_geom::{Curve3D, Surface};
+use cw_math::{CurveEvaluator, Point3, SurfaceEvaluator, Vector3};
+use cw_topology::{FaceId, Topology};
+
+/// Segments of a full circle.
+const CIRCLE_SEGMENTS: usize = 48;
+
+/// One face's triangles.
+#[derive(Clone, Debug)]
+pub struct FaceMesh {
+    /// The body's index in the design's build order.
+    pub body: usize,
+    /// The face's index in the body's face list.
+    pub face: usize,
+    /// The triangles.
+    pub triangles: Vec<[Point3; 3]>,
+    /// The face's plane (origin and outward normal) when it is planar.
+    pub plane: Option<(Point3, Vector3)>,
+}
+
+/// The display meshes of a set of bodies.
+#[derive(Clone, Debug, Default)]
+pub struct BodyMeshes {
+    /// Every face, body by body.
+    pub faces: Vec<FaceMesh>,
+    /// The edge polylines.
+    pub edges: Vec<Vec<Point3>>,
+}
+
+impl BodyMeshes {
+    /// Meshes the bodies.
+    #[must_use]
+    pub fn build(bodies: &[BRepBody]) -> Self {
+        let mut out = Self::default();
+        for (b, body) in bodies.iter().enumerate() {
+            let topo = body.topology();
+            for (f, face) in body.faces().into_iter().enumerate() {
+                let reversed = body.is_param_reversed(face);
+                if let Some(mesh) = face_mesh(topo, face, reversed) {
+                    out.faces.push(FaceMesh {
+                        body: b,
+                        face: f,
+                        triangles: mesh.0,
+                        plane: mesh.1,
+                    });
+                }
+            }
+            for e in body.edges() {
+                if let Some(edge) = topo.edge(e) {
+                    let (Some(a), Some(z)) = (topo.vertex(edge.start), topo.vertex(edge.end))
+                    else {
+                        continue;
+                    };
+                    out.edges.push(sample_curve(&edge.curve, a.point, z.point));
+                }
+            }
+        }
+        out
+    }
+
+    /// The face nearest the eye along a ray, with the hit point.
+    #[must_use]
+    pub fn pick(&self, origin: Point3, direction: Vector3) -> Option<(&FaceMesh, Point3)> {
+        let mut best: Option<(&FaceMesh, f64)> = None;
+        for face in &self.faces {
+            for t in &face.triangles {
+                if let Some(d) = ray_triangle(origin, direction, t)
+                    && best.is_none_or(|(_, b)| d < b)
+                {
+                    best = Some((face, d));
+                }
+            }
+        }
+        best.map(|(f, d)| (f, origin + direction * d))
+    }
+}
+
+/// The triangles of a face and its plane when planar.
+type Mesh = (Vec<[Point3; 3]>, Option<(Point3, Vector3)>);
+
+fn face_mesh(topo: &Topology, face: FaceId, reversed: bool) -> Option<Mesh> {
+    let f = topo.face(face)?;
+    let loops: Vec<Vec<Point3>> = f
+        .loops
+        .iter()
+        .filter_map(|l| loop_points(topo, *l))
+        .filter(|l| l.len() >= 2)
+        .collect();
+    match &f.surface {
+        Surface::Plane(plane) => {
+            let n = if reversed {
+                plane.normal() * -1.0
+            } else {
+                plane.normal()
+            };
+            let o = plane.origin();
+            let u = plane.u_direction();
+            let v = n.cross(u);
+            let flat: Vec<Vec<[f64; 2]>> = loops
+                .iter()
+                .map(|l| {
+                    l.iter()
+                        .map(|p| {
+                            let d = *p - o;
+                            [d.dot(u), d.dot(v)]
+                        })
+                        .collect()
+                })
+                .collect();
+            let tris = triangulate(&flat)?;
+            let all: Vec<Point3> = loops.iter().flatten().copied().collect();
+            Some((
+                tris.into_iter()
+                    .map(|[a, b, c]| [all[a], all[b], all[c]])
+                    .collect(),
+                Some((o, n)),
+            ))
+        }
+        Surface::Cylinder(cylinder) => {
+            let (origin, axis, radius) = cylinder.get_data();
+            let axis = axis.try_normalized()?;
+            // The common hole or boss side: two closed circles.
+            if loops.len() == 2 && loops.iter().all(|l| is_closed(l)) {
+                let ring = |l: &[Point3]| -> Option<(f64, Vector3)> {
+                    let c = l
+                        .iter()
+                        .fold(Vector3::ZERO, |s, p| s + (*p - Point3::ORIGIN))
+                        * (1.0 / l.len() as f64);
+                    let h = (Point3::ORIGIN + c - origin).dot(axis);
+                    Some((h, c))
+                };
+                let (h0, _) = ring(&loops[0])?;
+                let (h1, _) = ring(&loops[1])?;
+                let r = axis.arbitrary_perpendicular().try_normalized()?;
+                let s = axis.cross(r);
+                let at = |k: usize, h: f64| {
+                    let a = std::f64::consts::TAU * k as f64 / CIRCLE_SEGMENTS as f64;
+                    origin + axis * h + (r * a.cos() + s * a.sin()) * radius
+                };
+                let mut tris = Vec::with_capacity(CIRCLE_SEGMENTS * 2);
+                for k in 0..CIRCLE_SEGMENTS {
+                    let (a, b) = (at(k, h0), at(k + 1, h0));
+                    let (c, d) = (at(k + 1, h1), at(k, h1));
+                    tris.push([a, b, c]);
+                    tris.push([a, c, d]);
+                }
+                return Some((tris, None));
+            }
+            param_mesh(&f.surface, &loops)
+        }
+        other => param_mesh(other, &loops),
+    }
+}
+
+/// Triangulates a face in its surface's parameter space.
+fn param_mesh(surface: &Surface, loops: &[Vec<Point3>]) -> Option<Mesh> {
+    let uv: Vec<Vec<[f64; 2]>> = loops
+        .iter()
+        .map(|l| {
+            l.iter()
+                .filter_map(|p| surface.parameter_at_point(*p).ok())
+                .map(|q| [q.x, q.y])
+                .collect()
+        })
+        .collect();
+    let tris = triangulate(&uv)?;
+    let all: Vec<[f64; 2]> = uv.into_iter().flatten().collect();
+    let at = |k: usize| -> Option<Point3> {
+        let q = all.get(k)?;
+        surface.point_at(cw_math::Point2::new(q[0], q[1])).ok()
+    };
+    let mut out = Vec::with_capacity(tris.len());
+    for [a, b, c] in tris {
+        out.push([at(a)?, at(b)?, at(c)?]);
+    }
+    Some((out, None))
+}
+
+/// Ear-clips an outer polygon with holes (2D); vertex indexes run over the loops in order.
+fn triangulate(loops: &[Vec<[f64; 2]>]) -> Option<Vec<[usize; 3]>> {
+    let mut coords = Vec::new();
+    let mut holes = Vec::new();
+    for (i, l) in loops.iter().enumerate() {
+        if i > 0 {
+            holes.push(coords.len() / 2);
+        }
+        for p in l {
+            coords.push(p[0]);
+            coords.push(p[1]);
+        }
+    }
+    let idx = earcutr::earcut(&coords, &holes, 2).ok()?;
+    Some(idx.as_chunks::<3>().0.to_vec())
+}
+
+/// Whether a polyline closes on itself.
+fn is_closed(l: &[Point3]) -> bool {
+    l.len() >= 3 && (l[0] - l[l.len() - 1]).length() < 1e-6
+}
+
+/// The points of a loop in order (the closing point left out).
+fn loop_points(topo: &Topology, id: cw_topology::LoopId) -> Option<Vec<Point3>> {
+    let lp = topo.loop_(id)?;
+    let mut out = Vec::new();
+    for c in &lp.coedges {
+        let co = topo.coedge(*c)?;
+        let edge = topo.edge(co.edge)?;
+        let (a, z) = (topo.vertex(edge.start)?.point, topo.vertex(edge.end)?.point);
+        let mut pts = sample_curve(&edge.curve, a, z);
+        if !co.forward {
+            pts.reverse();
+        }
+        // Each edge's last point is the next one's first.
+        pts.pop();
+        out.extend(pts);
+    }
+    Some(out)
+}
+
+/// Points along an edge curve from `a` to `z` (a closed curve when they coincide).
+fn sample_curve(curve: &Curve3D, a: Point3, z: Point3) -> Vec<Point3> {
+    if let Curve3D::Line(_) = curve {
+        return vec![a, z];
+    }
+    let (Ok(t0), Ok(mut t1)) = (curve.parameter_at_point(a), curve.parameter_at_point(z)) else {
+        return vec![a, z];
+    };
+    if let Some(period) = curve.period() {
+        if (a - z).length() < 1e-9 {
+            t1 = t0 + period;
+        } else if t1 < t0 {
+            t1 += period;
+        }
+    }
+    let span = (t1 - t0).abs();
+    let full = curve.period().unwrap_or(std::f64::consts::TAU);
+    let n = ((CIRCLE_SEGMENTS as f64 * span / full).ceil() as usize).clamp(2, 4 * CIRCLE_SEGMENTS);
+    let mut out: Vec<Point3> = (0..=n)
+        .filter_map(|k| curve.point_at(t0 + (t1 - t0) * k as f64 / n as f64).ok())
+        .collect();
+    if out.len() < 2 {
+        out = vec![a, z];
+    }
+    out
+}
+
+/// The ray parameter of a ray–triangle hit (Möller–Trumbore), front or back.
+fn ray_triangle(o: Point3, d: Vector3, t: &[Point3; 3]) -> Option<f64> {
+    let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
+    let p = d.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-14 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = o - t[0];
+    let u = s.dot(p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = d.dot(q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let dist = e2.dot(q) * inv;
+    (dist > 0.0).then_some(dist)
+}

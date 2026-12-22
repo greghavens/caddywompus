@@ -325,6 +325,10 @@ pub(crate) struct State {
     pub op_digest: u64,
     /// The number of operations applied.
     pub op_count: u64,
+    /// The geometric inputs of feature entries, by entry index.
+    pub feature_geometry: BTreeMap<u64, crate::geometry::FeatureGeometry>,
+    /// A process-wide unique number that changes with every applied operation.
+    pub revision: u64,
     /// Light bulbs set on occurrence paths through proxies.
     pub path_bulbs: BTreeMap<Vec<u64>, bool>,
     /// The occurrence paths that are not selectable.
@@ -509,6 +513,8 @@ impl State {
             root_name: UNSAVED_ROOT_NAME.to_owned(),
             op_digest: 0,
             op_count: 0,
+            feature_geometry: BTreeMap::new(),
+            revision: next_revision(),
             browser_groups: BTreeMap::new(),
             top_groups: BTreeMap::new(),
             group_counters: BTreeMap::new(),
@@ -851,6 +857,7 @@ impl State {
         let marker_before = self.marker_position();
         let mut events = Vec::new();
         self.op_count += 1;
+        self.revision = next_revision();
         self.op_digest = {
             let text = serde_json::to_vec(op).unwrap_or_default();
             let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ self.op_count;
@@ -937,6 +944,16 @@ impl State {
                     },
                     &mut events,
                 )?;
+            }
+            Op::AttachGeometry(geometry) => {
+                let index = self
+                    .marker
+                    .checked_sub(1)
+                    .and_then(|at| self.entries.get(at))
+                    .filter(|e| matches!(e.data, EntryData::Feature { .. }))
+                    .map(|e| e.index)
+                    .ok_or_else(|| DesignError::internal("geometry without a new feature"))?;
+                self.feature_geometry.insert(index, geometry.clone());
             }
             Op::AddSketchDimension {
                 sketch,
@@ -2142,6 +2159,12 @@ fn rebuild_units(mut units: DesignUnits, seed: &Seed) -> DesignUnits {
         }
     }
     units
+}
+
+/// The next process-wide state revision.
+fn next_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]

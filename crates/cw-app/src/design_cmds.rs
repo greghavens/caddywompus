@@ -231,7 +231,7 @@ fn selected_constructions(shell: &Shell) -> Vec<ConstructionKey> {
                 .find(|p| p.entity.as_ref().is_some_and(|e| e.id() == s.entity.id()))
                 .and_then(|p| match &p.source {
                     Source::Construction(k) => Some(k.clone()),
-                    Source::Grid => None,
+                    _ => None,
                 })
         })
         .collect()

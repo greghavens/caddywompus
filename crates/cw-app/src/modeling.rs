@@ -1,0 +1,853 @@
+//! Sketching and the solid features: Create Sketch places a sketch on a selected plane or
+//! planar face, Line, 2-Point Rectangle and Center Diameter Circle draw its curves, Finish
+//! Sketch ends it, and Extrude, Hole and Circular Pattern add features that build solid
+//! bodies through `cw-design` and `cw-features`. The sketch curves, their profiles and the
+//! body faces are selectable in the canvas.
+
+use std::rc::Rc;
+
+use cw_brep::BRepBody;
+use cw_design::EntryKey;
+use cw_design::geometry::{BodyOperation, ProfileLoop, SketchCurve, SketchPlane};
+use cw_math::{Point3, Vector3};
+use eframe::egui;
+
+use crate::bodies::BodyMeshes;
+use crate::selection::{EntityRef, Selection};
+use crate::shell::Shell;
+use crate::viewport::{self, Primitive, Shape, Source, ViewRect};
+
+/// The commands this module runs.
+pub const IDS: [&str; 8] = [
+    "SketchCreate",
+    "SketchStop",
+    "DrawPolyline",
+    "ShapeRectangleTwoPoint",
+    "CircleCenterRadius",
+    "Extrude",
+    "FusionHoleCommand",
+    "PatternCircular",
+];
+
+/// Segments drawn for a full circle.
+const CIRCLE_SEGMENTS: usize = 64;
+
+/// A drawing tool of the active sketch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SketchTool {
+    /// Line: each click ends a segment that starts at the previous click.
+    Line,
+    /// 2-Point Rectangle: two opposite corners.
+    Rectangle,
+    /// Center Diameter Circle: the centre, then a point on the circle.
+    Circle,
+}
+
+/// The sketch being edited.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchSession {
+    /// The sketch entry.
+    pub sketch: EntryKey,
+    /// Its plane.
+    pub plane: SketchPlane,
+    /// The tool in use.
+    pub tool: Option<SketchTool>,
+    /// The points the tool has taken so far, in sketch space (cm).
+    pub points: Vec<[f64; 2]>,
+}
+
+/// What a new sketch is placed on.
+#[derive(Clone, Debug, PartialEq)]
+enum PlaceOn {
+    /// A construction plane (origin planes included).
+    Plane(cw_design::construction::ConstructionKey),
+    /// A planar face's plane.
+    Face(SketchPlane),
+}
+
+/// An open feature command.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FeatureDialog {
+    /// Create Sketch waits for a plane or planar face.
+    CreateSketch,
+    /// Extrude.
+    Extrude {
+        /// The Distance field.
+        distance: String,
+        /// The Operation.
+        operation: BodyOperation,
+    },
+    /// Hole.
+    Hole {
+        /// The Diameter field.
+        diameter: String,
+        /// The Depth field.
+        depth: String,
+    },
+    /// Circular Pattern.
+    CircularPattern {
+        /// The Quantity field.
+        quantity: String,
+        /// The Angle field.
+        angle: String,
+    },
+}
+
+/// The selection id of a sketch curve.
+fn curve_id(sketch: EntryKey, index: usize) -> String {
+    format!("curve:{sketch:?}:{index}")
+}
+
+/// The selection id of a sketch profile.
+fn profile_id(sketch: EntryKey, index: usize) -> String {
+    format!("profile:{sketch:?}:{index}")
+}
+
+/// The selection id of a body face.
+fn face_id(body: usize, face: usize) -> String {
+    format!("face:{body}:{face}")
+}
+
+fn p3(a: [f64; 3]) -> Point3 {
+    Point3::new(a[0], a[1], a[2])
+}
+
+fn circle_points(center: [f64; 2], radius: f64) -> Vec<[f64; 2]> {
+    (0..CIRCLE_SEGMENTS)
+        .map(|i| {
+            #[allow(clippy::cast_precision_loss)]
+            let t = std::f64::consts::TAU * i as f64 / CIRCLE_SEGMENTS as f64;
+            [center[0] + radius * t.cos(), center[1] + radius * t.sin()]
+        })
+        .collect()
+}
+
+fn loop_points(l: &ProfileLoop) -> Vec<[f64; 2]> {
+    match l {
+        ProfileLoop::Polygon(p) => p.clone(),
+        ProfileLoop::Circle { center, radius } => circle_points(*center, *radius),
+    }
+}
+
+/// The sketches of the design before the marker that are visible.
+fn live_sketches(design: &cw_design::Design) -> Vec<EntryKey> {
+    crate::timeline::bar(design)
+        .items
+        .iter()
+        .filter(|i| {
+            i.kind == Some(cw_design::types::EntryKind::Sketch)
+                && !i.is_rolled_back
+                && !i.is_suppressed
+                && design.sketch_is_visible(i.key).unwrap_or(true)
+        })
+        .map(|i| i.key)
+        .collect()
+}
+
+/// The curves and profiles of the visible sketches.
+#[must_use]
+pub fn sketch_scene(design: &cw_design::Design) -> Vec<Primitive> {
+    let mut out = Vec::new();
+    for key in live_sketches(design) {
+        let Ok(geometry) = design.sketch_shapes(key) else {
+            continue;
+        };
+        let plane = geometry.plane;
+        let world = |p: [f64; 2]| p3(plane.to_world(p));
+        for (i, profile) in geometry.profiles.iter().enumerate() {
+            let pts: Vec<Point3> = loop_points(&profile.outer).into_iter().map(world).collect();
+            if pts.len() >= 3 {
+                out.push(Primitive {
+                    shape: Shape::Polygon(pts),
+                    source: Source::Profile(key, i),
+                    entity: Some(EntityRef::new("Profiles", profile_id(key, i))),
+                });
+            }
+        }
+        for (i, curve) in geometry.curves.iter().enumerate() {
+            let entity = Some(EntityRef::new("SketchCurves", curve_id(key, i)));
+            match curve {
+                SketchCurve::Line { start, end } => out.push(Primitive {
+                    shape: Shape::Line(world(*start), world(*end)),
+                    source: Source::Sketch(key),
+                    entity,
+                }),
+                SketchCurve::Circle { center, radius } => {
+                    let pts = circle_points(*center, *radius);
+                    for j in 0..pts.len() {
+                        out.push(Primitive {
+                            shape: Shape::Line(world(pts[j]), world(pts[(j + 1) % pts.len()])),
+                            source: Source::Sketch(key),
+                            entity: entity.clone(),
+                        });
+                    }
+                }
+                SketchCurve::Polyline(pts) => {
+                    for w in pts.windows(2) {
+                        out.push(Primitive {
+                            shape: Shape::Line(world(w[0]), world(w[1])),
+                            source: Source::Sketch(key),
+                            entity: entity.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The face picked under a screen point, as a selection with its hit point.
+#[must_use]
+pub fn pick_face(
+    meshes: &BodyMeshes,
+    camera: &crate::camera::Camera,
+    rect: ViewRect,
+    px: [f64; 2],
+) -> Option<Selection> {
+    let (origin, dir) = viewport::ray(camera, rect, px);
+    let (face, hit) = meshes.pick(origin, dir)?;
+    let category = if face.plane.is_some() {
+        "PlanarFaces"
+    } else {
+        "Faces"
+    };
+    Some(Selection::new(
+        EntityRef::new(category, face_id(face.body, face.face)),
+        Some([hit.x, hit.y, hit.z]),
+    ))
+}
+
+impl Shell {
+    /// The meshes of the active design's solid bodies, rebuilt only when the bodies change.
+    pub(crate) fn body_meshes(&mut self) -> Rc<BodyMeshes> {
+        let Some(doc) = self.app.documents.active() else {
+            return Rc::new(BodyMeshes::default());
+        };
+        let bodies = doc.design().solid_bodies();
+        if let Some((cached, meshes)) = &self.meshes
+            && Rc::ptr_eq(cached, &bodies)
+        {
+            return meshes.clone();
+        }
+        let meshes = Rc::new(BodyMeshes::build(&bodies));
+        self.meshes = Some((bodies, meshes.clone()));
+        meshes
+    }
+
+    /// Runs the command `id` when it is one of [`IDS`]; returns whether it was.
+    pub(crate) fn run_modeling_command(&mut self, id: &str) -> bool {
+        if !IDS.contains(&id) {
+            return false;
+        }
+        match id {
+            "SketchCreate" => self.feature_dialog = Some(FeatureDialog::CreateSketch),
+            "SketchStop" => self.sketch = None,
+            "DrawPolyline" | "ShapeRectangleTwoPoint" | "CircleCenterRadius" => {
+                let tool = match id {
+                    "DrawPolyline" => SketchTool::Line,
+                    "ShapeRectangleTwoPoint" => SketchTool::Rectangle,
+                    _ => SketchTool::Circle,
+                };
+                match &mut self.sketch {
+                    Some(s) => {
+                        s.tool = Some(tool);
+                        s.points.clear();
+                    }
+                    None => {
+                        // The product asks for a sketch plane first.
+                        self.pending_tool = Some(tool);
+                        self.feature_dialog = Some(FeatureDialog::CreateSketch);
+                    }
+                }
+            }
+            "Extrude" => {
+                let has_bodies = self
+                    .app
+                    .documents
+                    .active()
+                    .is_some_and(|d| !d.design().solid_bodies().is_empty());
+                self.feature_dialog = Some(FeatureDialog::Extrude {
+                    distance: "10".to_owned(),
+                    operation: if has_bodies {
+                        BodyOperation::Join
+                    } else {
+                        BodyOperation::NewBody
+                    },
+                });
+            }
+            "FusionHoleCommand" => {
+                self.feature_dialog = Some(FeatureDialog::Hole {
+                    diameter: "10".to_owned(),
+                    depth: "10".to_owned(),
+                });
+            }
+            _ => {
+                self.feature_dialog = Some(FeatureDialog::CircularPattern {
+                    quantity: "3".to_owned(),
+                    angle: "360 deg".to_owned(),
+                });
+            }
+        }
+        true
+    }
+
+    /// The sketch tool takes a click at a screen point; returns whether it did.
+    pub(crate) fn sketch_click(&mut self, rect: ViewRect, px: [f64; 2]) -> bool {
+        let Some(session) = self.sketch.as_mut() else {
+            return false;
+        };
+        let Some(tool) = session.tool else {
+            return false;
+        };
+        let Some(doc) = self.app.documents.active_mut() else {
+            return false;
+        };
+        let Some(p) = plane_point(&session.plane, &doc.camera, rect, px) else {
+            return true;
+        };
+        session.points.push(p);
+        let pts = session.points.clone();
+        let curves: Vec<SketchCurve> = match (tool, pts.as_slice()) {
+            (SketchTool::Line, [.., a, b]) => {
+                // A click on the chain's first point closes it.
+                let first = pts[0];
+                let close = pts.len() > 2 && near(*b, first, &doc.camera, rect);
+                let end = if close { first } else { *b };
+                if close {
+                    session.points.clear();
+                }
+                vec![SketchCurve::Line { start: *a, end }]
+            }
+            (SketchTool::Rectangle, [a, b]) => {
+                session.points.clear();
+                let c = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]];
+                (0..4)
+                    .map(|i| SketchCurve::Line {
+                        start: c[i],
+                        end: c[(i + 1) % 4],
+                    })
+                    .collect()
+            }
+            (SketchTool::Circle, [c, e]) => {
+                session.points.clear();
+                vec![SketchCurve::Circle {
+                    center: *c,
+                    radius: (e[0] - c[0]).hypot(e[1] - c[1]),
+                }]
+            }
+            _ => Vec::new(),
+        };
+        let key = session.sketch;
+        for curve in curves {
+            let design = doc.design_mut();
+            let added = match curve {
+                SketchCurve::Line { start, end } => {
+                    design.add_sketch_line(key, [start[0], start[1], 0.0], [end[0], end[1], 0.0])
+                }
+                SketchCurve::Circle { center, radius } => {
+                    design.add_sketch_circle(key, [center[0], center[1], 0.0], radius)
+                }
+                SketchCurve::Polyline(_) => continue,
+            };
+            if let Err(e) = added {
+                self.status = e.message().to_owned();
+            }
+        }
+        true
+    }
+
+    /// Draws the rubber band of the sketch tool from its last point to the pointer.
+    pub(crate) fn sketch_preview(
+        &self,
+        painter: &egui::Painter,
+        origin: egui::Pos2,
+        rect: ViewRect,
+        hover: Option<[f64; 2]>,
+    ) {
+        let (Some(session), Some(px)) = (&self.sketch, hover) else {
+            return;
+        };
+        let (Some(tool), Some(last)) = (session.tool, session.points.last()) else {
+            return;
+        };
+        let Some(doc) = self.app.documents.active() else {
+            return;
+        };
+        let camera = doc.camera;
+        let Some(p) = plane_point(&session.plane, &camera, rect, px) else {
+            return;
+        };
+        let pts: Vec<[f64; 2]> = match tool {
+            SketchTool::Line => vec![*last, p],
+            SketchTool::Rectangle => vec![*last, [p[0], last[1]], p, [last[0], p[1]], *last],
+            SketchTool::Circle => {
+                let mut c = circle_points(*last, (p[0] - last[0]).hypot(p[1] - last[1]));
+                c.push(c[0]);
+                c
+            }
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let screen: Option<Vec<egui::Pos2>> = pts
+            .iter()
+            .map(|q| {
+                viewport::project(&camera, rect, p3(session.plane.to_world(*q)))
+                    .map(|s| egui::pos2(origin.x + s[0] as f32, origin.y + s[1] as f32))
+            })
+            .collect();
+        if let Some(s) = screen {
+            painter.add(egui::Shape::line(
+                s,
+                egui::Stroke::new(1.0, crate::theme::highlight::SELECTED_EDGE),
+            ));
+        }
+    }
+
+    /// The selected sketch profiles: (sketch, profile index).
+    fn selected_profiles(&self) -> Vec<(EntryKey, usize)> {
+        let Some(doc) = self.app.documents.active() else {
+            return Vec::new();
+        };
+        let prims = sketch_scene(doc.design());
+        doc.selection
+            .iter()
+            .filter_map(|s| {
+                prims.iter().find_map(|p| match (&p.source, &p.entity) {
+                    (Source::Profile(k, i), Some(e)) if e.id() == s.entity.id() => Some((*k, *i)),
+                    _ => None,
+                })
+            })
+            .collect()
+    }
+
+    /// The selected planar faces: (hit point, outward normal).
+    fn selected_planar_faces(&mut self) -> Vec<([f64; 3], [f64; 3])> {
+        let meshes = self.body_meshes();
+        let Some(doc) = self.app.documents.active() else {
+            return Vec::new();
+        };
+        doc.selection
+            .iter()
+            .filter_map(|s| {
+                let face = meshes
+                    .faces
+                    .iter()
+                    .find(|f| face_id(f.body, f.face) == s.entity.id())?;
+                let (on, n) = face.plane?;
+                let at = s.point.unwrap_or([on.x, on.y, on.z]);
+                Some((at, [n.x, n.y, n.z]))
+            })
+            .collect()
+    }
+
+    /// The selected timeline features.
+    fn selected_features(&self) -> Vec<EntryKey> {
+        let Some(doc) = self.app.documents.active() else {
+            return Vec::new();
+        };
+        let picked: Vec<String> = doc
+            .selection
+            .iter()
+            .map(|s| s.entity.id().to_owned())
+            .collect();
+        crate::timeline::bar(doc.design())
+            .items
+            .iter()
+            .filter(|i| matches!(i.kind, Some(cw_design::types::EntryKind::Feature(_))))
+            .filter(|i| picked.contains(&crate::shell::timeline_entity_id(i.key)))
+            .map(|i| i.key)
+            .collect()
+    }
+
+    /// The selected construction plane, or the plane of the first selected planar face.
+    fn selected_sketch_plane(&mut self) -> Option<PlaceOn> {
+        let faces = self.selected_planar_faces();
+        let doc = self.app.documents.active()?;
+        let prims = viewport::construction_scene(doc.design());
+        for s in doc.selection.iter() {
+            let Some(Source::Construction(k)) = prims
+                .iter()
+                .find(|p| p.entity.as_ref().is_some_and(|e| e.id() == s.entity.id()))
+                .map(|p| &p.source)
+            else {
+                continue;
+            };
+            if k.kind() == cw_design::construction::ConstructionKind::Plane {
+                return Some(PlaceOn::Plane(k.clone()));
+            }
+        }
+        faces
+            .first()
+            .and_then(|(at, n)| SketchPlane::from_normal(*at, *n))
+            .map(PlaceOn::Face)
+    }
+
+    /// The selected construction axis: (origin, direction).
+    fn selected_axis(&self) -> Option<([f64; 3], [f64; 3])> {
+        let doc = self.app.documents.active()?;
+        let prims = viewport::construction_scene(doc.design());
+        doc.selection.iter().find_map(|s| {
+            let p = prims
+                .iter()
+                .find(|p| p.entity.as_ref().is_some_and(|e| e.id() == s.entity.id()))?;
+            match &p.source {
+                Source::Construction(k) => doc
+                    .design()
+                    .construction_axis_geometry(k)
+                    .ok()
+                    .map(|a| (a.origin, a.direction)),
+                _ => None,
+            }
+        })
+    }
+
+    /// Starts editing a new sketch on `plane`, looking at it.
+    fn start_sketch(&mut self, on: PlaceOn) {
+        let Some(doc) = self.app.documents.active_mut() else {
+            return;
+        };
+        let design = doc.design_mut();
+        let added = match &on {
+            PlaceOn::Plane(k) => design.add_sketch_on_plane(None, k),
+            PlaceOn::Face(plane) => design.add_sketch_on_frame(None, *plane),
+        }
+        .and_then(|key| Ok((key, design.sketch_shapes(key)?.plane)));
+        match added {
+            Ok((key, plane)) => {
+                doc.selection.clear();
+                self.sketch = Some(SketchSession {
+                    sketch: key,
+                    plane,
+                    tool: self.pending_tool.take(),
+                    points: Vec::new(),
+                });
+                let n = plane.normal();
+                let normal = Vector3::new(n[0], n[1], n[2]);
+                let look_at = self.app.preferences.design.auto_look_at_sketch
+                    != cw_design::preferences::AutoLookAtSketch::Off;
+                if look_at {
+                    let to = crate::canvas::look_along(&doc.camera, &doc.scene, normal);
+                    self.transition_to(to);
+                }
+            }
+            Err(e) => self.status = e.message().to_owned(),
+        }
+    }
+
+    /// Draws the open feature command in the command dialog palette and applies it on OK.
+    pub(crate) fn feature_dialog_window(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        let Some(mut dialog) = self.feature_dialog.take() else {
+            return;
+        };
+        if dialog == FeatureDialog::CreateSketch {
+            if let Some(plane) = self.selected_sketch_plane() {
+                self.start_sketch(plane);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.pending_tool = None;
+                return;
+            }
+            self.status = "Select a construction plane or planar face for the sketch".to_owned();
+            self.feature_dialog = Some(dialog);
+            return;
+        }
+        let profiles = self.selected_profiles();
+        let faces = self.selected_planar_faces();
+        let features = self.selected_features();
+        let axis = self.selected_axis();
+        let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
+        let title = crate::labels::label(match &dialog {
+            FeatureDialog::Extrude { .. } => "Extrude",
+            FeatureDialog::Hole { .. } => "FusionHoleCommand",
+            _ => "PatternCircular",
+        });
+        let (mut ok, mut cancel) = (false, false);
+        egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.0))
+            .id(egui::Id::unique("feature-dialog"))
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(egui::pos2(canvas.right() - 324.0, canvas.top() + 4.0))
+            .default_width(320.0)
+            .show(ctx, |ui| {
+                egui::Grid::new("feature-fields")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| match &mut dialog {
+                        FeatureDialog::Extrude {
+                            distance,
+                            operation,
+                        } => {
+                            ui.label("Profiles");
+                            ui.label(selection_text(profiles.len()));
+                            ui.end_row();
+                            ui.label("Distance");
+                            ui.horizontal(|ui| {
+                                ui.text_edit_singleline(distance);
+                                ui.label(&unit);
+                            });
+                            ui.end_row();
+                            ui.label("Operation");
+                            egui::ComboBox::from_id_salt("extrude-operation")
+                                .selected_text(operation_label(*operation))
+                                .show_ui(ui, |ui| {
+                                    for op in [
+                                        BodyOperation::Join,
+                                        BodyOperation::Cut,
+                                        BodyOperation::Intersect,
+                                        BodyOperation::NewBody,
+                                    ] {
+                                        ui.selectable_value(operation, op, operation_label(op));
+                                    }
+                                });
+                            ui.end_row();
+                        }
+                        FeatureDialog::Hole { diameter, depth } => {
+                            ui.label("Face");
+                            ui.label(selection_text(faces.len()));
+                            ui.end_row();
+                            ui.label("Depth");
+                            ui.horizontal(|ui| {
+                                ui.text_edit_singleline(depth);
+                                ui.label(&unit);
+                            });
+                            ui.end_row();
+                            ui.label("Diameter");
+                            ui.horizontal(|ui| {
+                                ui.text_edit_singleline(diameter);
+                                ui.label(&unit);
+                            });
+                            ui.end_row();
+                        }
+                        FeatureDialog::CircularPattern { quantity, angle } => {
+                            ui.label("Objects");
+                            ui.label(selection_text(features.len()));
+                            ui.end_row();
+                            ui.label("Axis");
+                            ui.label(selection_text(usize::from(axis.is_some())));
+                            ui.end_row();
+                            ui.label("Angle");
+                            ui.text_edit_singleline(angle);
+                            ui.end_row();
+                            ui.label("Quantity");
+                            ui.text_edit_singleline(quantity);
+                            ui.end_row();
+                        }
+                        FeatureDialog::CreateSketch => {}
+                    });
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    cancel |= ui.button("Cancel").clicked();
+                    ok |= ui.button("OK").clicked();
+                });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if cancel {
+            return;
+        }
+        if !ok {
+            self.feature_dialog = Some(dialog);
+            return;
+        }
+        let with_unit = |t: &str| {
+            let t = t.trim();
+            if t.parse::<f64>().is_ok() {
+                format!("{t} {unit}")
+            } else {
+                t.to_owned()
+            }
+        };
+        let Some(doc) = self.app.documents.active_mut() else {
+            return;
+        };
+        let design = doc.design_mut();
+        let result: Result<(), String> = match &dialog {
+            FeatureDialog::Extrude {
+                distance,
+                operation,
+            } => {
+                if profiles.is_empty() {
+                    Err("Select a profile".to_owned())
+                } else {
+                    profiles.iter().try_for_each(|(sketch, i)| {
+                        design
+                            .add_extrude_simple(
+                                *sketch,
+                                *i,
+                                &with_unit(distance),
+                                operation.api_value(),
+                            )
+                            .map(|_| ())
+                            .map_err(|e| e.message().to_owned())
+                    })
+                }
+            }
+            FeatureDialog::Hole { diameter, depth } => {
+                if faces.is_empty() {
+                    Err("Select a planar face".to_owned())
+                } else {
+                    faces.iter().try_for_each(|(at, n)| {
+                        design
+                            .add_hole(
+                                *at,
+                                [-n[0], -n[1], -n[2]],
+                                &with_unit(diameter),
+                                &with_unit(depth),
+                            )
+                            .map(|_| ())
+                            .map_err(|e| e.message().to_owned())
+                    })
+                }
+            }
+            FeatureDialog::CircularPattern { quantity, angle } => match axis {
+                None => Err("Select an axis".to_owned()),
+                Some((origin, direction)) => design
+                    .add_circular_pattern(&features, origin, direction, quantity.trim(), angle)
+                    .map(|_| ())
+                    .map_err(|e| e.message().to_owned()),
+            },
+            FeatureDialog::CreateSketch => Ok(()),
+        };
+        match result {
+            Ok(()) => {
+                if let Some(doc) = self.app.documents.active_mut() {
+                    doc.selection.clear();
+                }
+            }
+            Err(message) => {
+                self.status = format!("{title}: {message}");
+                self.feature_dialog = Some(dialog);
+            }
+        }
+    }
+}
+
+const fn operation_label(op: BodyOperation) -> &'static str {
+    match op {
+        BodyOperation::Join => "Join",
+        BodyOperation::Cut => "Cut",
+        BodyOperation::Intersect => "Intersect",
+        BodyOperation::NewBody => "New Body",
+    }
+}
+
+fn selection_text(n: usize) -> String {
+    if n == 0 {
+        "Select".to_owned()
+    } else {
+        format!("{n} selected")
+    }
+}
+
+/// Where the ray under a screen point meets a sketch plane, in sketch space.
+fn plane_point(
+    plane: &SketchPlane,
+    camera: &crate::camera::Camera,
+    rect: ViewRect,
+    px: [f64; 2],
+) -> Option<[f64; 2]> {
+    let (o, d) = viewport::ray(camera, rect, px);
+    let n = plane.normal();
+    let n = Vector3::new(n[0], n[1], n[2]);
+    let denom = d.dot(n);
+    if denom.abs() < 1e-12 {
+        return None;
+    }
+    let t = o.vector_to(p3(plane.origin)).dot(n) / denom;
+    let w = o + d * t;
+    Some(plane.to_sketch([w.x, w.y, w.z]))
+}
+
+/// Whether two sketch points are within the pick tolerance of each other on the screen.
+fn near(a: [f64; 2], b: [f64; 2], camera: &crate::camera::Camera, rect: ViewRect) -> bool {
+    let tol = viewport::PICK_TOLERANCE * 2.0 * viewport::pixel_size(camera, rect);
+    (a[0] - b[0]).hypot(a[1] - b[1]) <= tol
+}
+
+/// The type of the cached meshes: the bodies they were built from and the meshes.
+pub type MeshCache = Option<(Rc<Vec<BRepBody>>, Rc<BodyMeshes>)>;
+
+/// Paints the body faces, far to near and shaded by how squarely they face the viewer,
+/// with the selected and hovered faces highlighted, then the body edges.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_bodies(
+    painter: &egui::Painter,
+    meshes: &BodyMeshes,
+    camera: &crate::camera::Camera,
+    rect: ViewRect,
+    origin: egui::Pos2,
+    selected: &[String],
+    hovered: Option<&str>,
+    edge: egui::Color32,
+) {
+    use crate::theme::highlight;
+    let (_, _, back) = camera.basis();
+    #[allow(clippy::cast_possible_truncation)]
+    let to_screen = |p: Point3| {
+        viewport::project(camera, rect, p)
+            .map(|q| egui::pos2(origin.x + q[0] as f32, origin.y + q[1] as f32))
+    };
+    let mut tris: Vec<(f64, [egui::Pos2; 3], egui::Color32)> = Vec::new();
+    for face in &meshes.faces {
+        let id = face_id(face.body, face.face);
+        let overlay = if selected.contains(&id) {
+            Some(highlight::selected_fill())
+        } else if hovered == Some(id.as_str()) {
+            Some(highlight::hover_fill())
+        } else {
+            None
+        };
+        for t in &face.triangles {
+            let (Some(a), Some(b), Some(c)) = (to_screen(t[0]), to_screen(t[1]), to_screen(t[2]))
+            else {
+                continue;
+            };
+            let n = (t[1] - t[0]).cross(t[2] - t[0]).try_normalized();
+            let light = n.map_or(0.5, |n| n.dot(back).abs());
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let g = (120.0 + 110.0 * light) as u8;
+            let mut color = egui::Color32::from_gray(g);
+            if let Some(o) = overlay {
+                color = blend(color, o);
+            }
+            let centre = t[0] + ((t[1] - t[0]) + (t[2] - t[0])) * (1.0 / 3.0);
+            let depth = camera.target.vector_to(centre).dot(back);
+            tris.push((depth, [a, b, c], color));
+        }
+    }
+    tris.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut mesh = egui::Mesh::default();
+    for (_, p, color) in tris {
+        #[allow(clippy::cast_possible_truncation)]
+        let base = mesh.vertices.len() as u32;
+        for q in p {
+            mesh.colored_vertex(q, color);
+        }
+        mesh.add_triangle(base, base + 1, base + 2);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    for polyline in &meshes.edges {
+        let pts: Option<Vec<egui::Pos2>> = polyline.iter().map(|p| to_screen(*p)).collect();
+        if let Some(pts) = pts {
+            painter.add(egui::Shape::line(pts, egui::Stroke::new(1.0, edge)));
+        }
+    }
+}
+
+/// `over` laid over `under` at its alpha.
+fn blend(under: egui::Color32, over: egui::Color32) -> egui::Color32 {
+    let a = f32::from(over.a()) / 255.0;
+    let mix = |u: u8, o: u8| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let v = (f32::from(u) * (1.0 - a) + f32::from(o) * a) as u8;
+        v
+    };
+    let o = over.to_opaque();
+    egui::Color32::from_rgb(
+        mix(under.r(), o.r()),
+        mix(under.g(), o.g()),
+        mix(under.b(), o.b()),
+    )
+}

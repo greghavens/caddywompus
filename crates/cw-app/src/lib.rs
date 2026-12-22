@@ -7,6 +7,7 @@
 //! desktop shell that renders all of it.
 
 pub mod app;
+pub mod bodies;
 pub mod browser;
 pub mod camera;
 pub mod canvas;
@@ -23,6 +24,7 @@ pub mod ids;
 pub mod inputs;
 pub mod labels;
 pub mod menu_commands;
+pub mod modeling;
 pub mod pref_pages;
 pub mod preferences;
 pub mod prefs_dialog;

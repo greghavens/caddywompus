@@ -211,6 +211,9 @@ pub enum Op {
     },
     /// Add a sketch, with an optional explicit name.
     AddSketch(Option<String>),
+    /// Attach geometric inputs to the feature entry just added (the entry before the
+    /// marker).
+    AttachGeometry(crate::geometry::FeatureGeometry),
     /// Add a dimension parameter to a sketch entry.
     AddSketchDimension {
         /// The sketch entry index.

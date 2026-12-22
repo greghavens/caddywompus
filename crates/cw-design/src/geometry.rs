@@ -1,0 +1,789 @@
+//! The shapes of a sketch's curves and profiles, the geometric inputs of holes and
+//! circular patterns, and the solid bodies the timeline builds from profile extrudes,
+//! holes and circular patterns.
+//!
+//! A sketch's content is the sketch layer's (`cw-sketch`, held by
+//! [`crate::sketch_geometry`]); every closed region its curves bound is one profile, its
+//! outer loop plus the void loops inside it, read here as lines-and-circles shapes in
+//! sketch space (centimetres).
+//!
+//! The bodies are rebuilt from the live timeline in order: an extrude sweeps a profile
+//! along the sketch normal by its `AlongDistance` and adds, joins, cuts or intersects;
+//! a hole cuts a cylinder of `HoleDiameter` by `HoleDepth` into the body under its point;
+//! a circular pattern repeats the tool bodies of its features around an axis `countU`
+//! times over `TotalAngle`. The solid operations run in the B-Rep layer (`cw-brep`).
+
+use cw_brep::{BRepBody, BRepBodyDefinition, BRepEntity, BooleanType, TemporaryBRepManager};
+use cw_geom::{Curve3D, Line3D, Plane, Surface};
+use cw_math::{CurveEvaluator, Matrix4, Point3, Vector3};
+use cw_sketch::{CurveGeometry, Sketch};
+use serde::{Deserialize, Serialize};
+
+/// The plane a sketch lies on: an origin and two perpendicular unit axes (cm).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SketchPlane {
+    /// The plane origin.
+    pub origin: [f64; 3],
+    /// The sketch X axis.
+    pub x_axis: [f64; 3],
+    /// The sketch Y axis.
+    pub y_axis: [f64; 3],
+}
+
+impl Default for SketchPlane {
+    fn default() -> Self {
+        Self::XY
+    }
+}
+
+impl SketchPlane {
+    /// The XY origin plane.
+    pub const XY: Self = Self {
+        origin: [0.0; 3],
+        x_axis: [1.0, 0.0, 0.0],
+        y_axis: [0.0, 1.0, 0.0],
+    };
+    /// The XZ origin plane (normal −Y, as the product orients it).
+    pub const XZ: Self = Self {
+        origin: [0.0; 3],
+        x_axis: [1.0, 0.0, 0.0],
+        y_axis: [0.0, 0.0, -1.0],
+    };
+    /// The YZ origin plane.
+    pub const YZ: Self = Self {
+        origin: [0.0; 3],
+        x_axis: [0.0, 1.0, 0.0],
+        y_axis: [0.0, 0.0, 1.0],
+    };
+
+    /// A plane through `origin` with normal `normal`: its X axis is the world axis least
+    /// aligned with the normal projected into the plane. `None` for a zero normal.
+    #[must_use]
+    pub fn from_normal(origin: [f64; 3], normal: [f64; 3]) -> Option<Self> {
+        let n = Vector3::new(normal[0], normal[1], normal[2]);
+        let len = n.length();
+        if !exceeds(len, 1e-12) {
+            return None;
+        }
+        let n = n * (1.0 / len);
+        let seed = if n.x.abs() < 0.9 {
+            Vector3::X
+        } else {
+            Vector3::Y
+        };
+        let x = seed - n * seed.dot(n);
+        let x = x * (1.0 / x.length());
+        let y = n.cross(x);
+        Some(Self {
+            origin,
+            x_axis: [x.x, x.y, x.z],
+            y_axis: [y.x, y.y, y.z],
+        })
+    }
+
+    /// The unit normal (X × Y).
+    #[must_use]
+    pub fn normal(&self) -> [f64; 3] {
+        let n = vec3(self.x_axis).cross(vec3(self.y_axis));
+        [n.x, n.y, n.z]
+    }
+
+    /// The world point of a sketch point.
+    #[must_use]
+    pub fn to_world(&self, p: [f64; 2]) -> [f64; 3] {
+        let w = vec3(self.origin) + vec3(self.x_axis) * p[0] + vec3(self.y_axis) * p[1];
+        [w.x, w.y, w.z]
+    }
+
+    /// The sketch point of a world point (its projection onto the plane).
+    #[must_use]
+    pub fn to_sketch(&self, p: [f64; 3]) -> [f64; 2] {
+        let d = vec3(p) - vec3(self.origin);
+        [d.dot(vec3(self.x_axis)), d.dot(vec3(self.y_axis))]
+    }
+}
+
+/// The shape of one sketch curve, in sketch space (cm).
+#[derive(Clone, Debug, PartialEq)]
+pub enum SketchCurve {
+    /// A line segment.
+    Line {
+        /// The start point.
+        start: [f64; 2],
+        /// The end point.
+        end: [f64; 2],
+    },
+    /// A circle.
+    Circle {
+        /// The centre.
+        center: [f64; 2],
+        /// The radius.
+        radius: f64,
+    },
+    /// A curve of another kind (an arc, a spline), drawn through sample points.
+    Polyline(
+        /// The points.
+        Vec<[f64; 2]>,
+    ),
+}
+
+/// The shapes of a placed sketch: its plane, its curves in creation order and its profiles
+/// in the sketch layer's order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchShapes {
+    /// The plane.
+    pub plane: SketchPlane,
+    /// The curves.
+    pub curves: Vec<SketchCurve>,
+    /// The profiles.
+    pub profiles: Vec<SketchProfile>,
+}
+
+/// One closed loop of a profile, in sketch space.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProfileLoop {
+    /// A polygon through the points, in loop order.
+    Polygon(Vec<[f64; 2]>),
+    /// A circle.
+    Circle {
+        /// The centre.
+        center: [f64; 2],
+        /// The radius.
+        radius: f64,
+    },
+}
+
+/// A profile of a sketch: the outer loop and the void loops inside it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchProfile {
+    /// The outer loop.
+    pub outer: ProfileLoop,
+    /// The void loops.
+    pub voids: Vec<ProfileLoop>,
+}
+
+/// The profiles of a sketch, in the sketch layer's enumeration order. A profile with a
+/// loop of other curve kinds (an arc or a spline) is left out.
+#[must_use]
+pub(crate) fn profiles_of(sketch: &Sketch) -> Vec<SketchProfile> {
+    let profiles = sketch.profiles();
+    profiles
+        .iter()
+        .filter_map(|profile| {
+            let mut outer = None;
+            let mut voids = Vec::new();
+            for lp in profile.profile_loops().iter() {
+                let shape = loop_shape(lp.profile_curves().iter())?;
+                if lp.is_outer() {
+                    outer = Some(shape);
+                } else {
+                    voids.push(shape);
+                }
+            }
+            Some(SketchProfile {
+                outer: outer?,
+                voids,
+            })
+        })
+        .collect()
+}
+
+/// The shape of a sketch curve's geometry in sketch space.
+#[must_use]
+pub(crate) fn curve_shape(geometry: &CurveGeometry) -> SketchCurve {
+    match geometry {
+        CurveGeometry::Line(l) => SketchCurve::Line {
+            start: [l.start().x, l.start().y],
+            end: [l.end().x, l.end().y],
+        },
+        CurveGeometry::Circle(c) => SketchCurve::Circle {
+            center: [c.center().x, c.center().y],
+            radius: c.radius(),
+        },
+        CurveGeometry::Arc(a) => SketchCurve::Polyline(sample(a)),
+        CurveGeometry::Ellipse(e) => SketchCurve::Polyline(sample(e)),
+        CurveGeometry::EllipticalArc(e) => SketchCurve::Polyline(sample(e)),
+        other => SketchCurve::Polyline(
+            other
+                .spline_points()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| [p.x, p.y])
+                .collect(),
+        ),
+    }
+}
+
+/// Points along a bounded curve, in sketch space.
+fn sample<C: CurveEvaluator<Point = Point3>>(curve: &C) -> Vec<[f64; 2]> {
+    let range = curve.parameter_range();
+    let (a, b) = (range.start, range.end);
+    if !a.is_finite() || !b.is_finite() {
+        return Vec::new();
+    }
+    (0..=48)
+        .filter_map(|i| {
+            let t = a + (b - a) * f64::from(i) / 48.0;
+            let p = curve.evaluate(t, 0).ok()?.point;
+            Some([p.x, p.y])
+        })
+        .collect()
+}
+
+impl From<crate::construction::PlaneFrame> for SketchPlane {
+    fn from(f: crate::construction::PlaneFrame) -> Self {
+        Self {
+            origin: f.origin,
+            x_axis: f.u_direction,
+            y_axis: f.v_direction,
+        }
+    }
+}
+
+impl From<SketchPlane> for crate::construction::PlaneFrame {
+    fn from(p: SketchPlane) -> Self {
+        Self {
+            origin: p.origin,
+            u_direction: p.x_axis,
+            v_direction: p.y_axis,
+        }
+    }
+}
+
+impl BodyOperation {
+    /// The operation of an API `FeatureOperations` value (a new component counts as a new
+    /// body).
+    #[must_use]
+    pub const fn from_api(value: i32) -> Self {
+        match value {
+            0 => Self::Join,
+            1 => Self::Cut,
+            2 => Self::Intersect,
+            _ => Self::NewBody,
+        }
+    }
+
+    /// The API `FeatureOperations` value.
+    #[must_use]
+    pub const fn api_value(self) -> i32 {
+        match self {
+            Self::Join => 0,
+            Self::Cut => 1,
+            Self::Intersect => 2,
+            Self::NewBody => 3,
+        }
+    }
+}
+
+/// The shape of one profile loop from its curve spans.
+fn loop_shape<'a>(
+    curves: impl Iterator<Item = &'a cw_sketch::ProfileCurve>,
+) -> Option<ProfileLoop> {
+    let curves: Vec<_> = curves.collect();
+    if let [single] = curves.as_slice()
+        && let CurveGeometry::Circle(circle) = single.geometry()
+    {
+        let c = circle.center();
+        return Some(ProfileLoop::Circle {
+            center: [c.x, c.y],
+            radius: circle.radius(),
+        });
+    }
+    let mut points = Vec::with_capacity(curves.len());
+    for span in &curves {
+        let CurveGeometry::Line(line) = span.geometry() else {
+            return None;
+        };
+        let carrier = Line3D::create_proper(line.start(), line.end()).ok()?;
+        let p = carrier.point_at(span.start_parameter()).ok()?;
+        points.push([p.x, p.y]);
+    }
+    (points.len() >= 3).then_some(ProfileLoop::Polygon(points))
+}
+
+/// How an extrude's body combines with the bodies before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BodyOperation {
+    /// Join the bodies it touches.
+    Join,
+    /// Cut from the bodies it touches.
+    Cut,
+    /// Keep only what it shares with the bodies it touches.
+    Intersect,
+    /// A new body.
+    #[default]
+    NewBody,
+}
+
+/// The geometric inputs of a feature entry, besides its parameters.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum FeatureGeometry {
+    /// An extrude of a sketch profile.
+    Extrude {
+        /// The sketch entry index.
+        sketch: u64,
+        /// The profile index in the sketch's profile order.
+        profile: usize,
+        /// The body operation.
+        operation: BodyOperation,
+    },
+    /// A simple hole drilled at a point along a direction into the material.
+    Hole {
+        /// The hole's top centre (cm).
+        point: [f64; 3],
+        /// The drilling direction (into the material).
+        direction: [f64; 3],
+    },
+    /// A circular pattern of feature entries around an axis.
+    CircularPattern {
+        /// The patterned feature entry indexes.
+        features: Vec<u64>,
+        /// A point on the axis (cm).
+        origin: [f64; 3],
+        /// The axis direction.
+        axis: [f64; 3],
+    },
+}
+
+/// A tool body and how it combines.
+#[derive(Clone, Debug)]
+struct Tool {
+    body: BRepBody,
+    /// The same tool reaching a little past its ends, for faces the kernel cannot
+    /// resolve where they coincide with a target's.
+    padded: Option<BRepBody>,
+    operation: BodyOperation,
+}
+
+/// The live feature inputs the body build reads, in timeline order: the geometry record
+/// and the parameter values by role.
+pub(crate) struct LiveFeature<'a> {
+    pub index: u64,
+    pub geometry: &'a FeatureGeometry,
+    pub parameters: Vec<(String, f64)>,
+}
+
+/// Builds the solid bodies of the live timeline. A feature whose geometry does not build
+/// (a profile that no longer exists, a solid operation the kernel refuses) is skipped.
+pub(crate) fn build_bodies<'a>(
+    features: &[LiveFeature<'a>],
+    sketch: &dyn Fn(u64) -> Option<(SketchPlane, Vec<SketchProfile>)>,
+) -> Vec<BRepBody> {
+    let mut bodies: Vec<BRepBody> = Vec::new();
+    let mut tools: Vec<(u64, Tool)> = Vec::new();
+    for f in features {
+        match f.geometry {
+            FeatureGeometry::Extrude {
+                sketch: s,
+                profile,
+                operation,
+            } => {
+                let Some(distance) = role(&f.parameters, "AlongDistance") else {
+                    continue;
+                };
+                let Some((plane, profiles)) = sketch(*s) else {
+                    continue;
+                };
+                let Some(profile) = profiles.into_iter().nth(*profile) else {
+                    continue;
+                };
+                let Some(body) = extrude_body(&plane, &profile, distance, 0.0) else {
+                    continue;
+                };
+                let pad = distance.abs() * 1e-4 + 1e-5;
+                let tool = Tool {
+                    body,
+                    padded: extrude_body(&plane, &profile, distance, pad),
+                    operation: *operation,
+                };
+                apply_tool(&mut bodies, &tool);
+                tools.push((f.index, tool));
+            }
+            FeatureGeometry::Hole { point, direction } => {
+                let (Some(diameter), Some(depth)) = (
+                    role(&f.parameters, "HoleDiameter"),
+                    role(&f.parameters, "HoleDepth"),
+                ) else {
+                    continue;
+                };
+                let Some(body) = hole_body(*point, *direction, diameter, depth) else {
+                    continue;
+                };
+                let tool = Tool {
+                    body,
+                    padded: None,
+                    operation: BodyOperation::Cut,
+                };
+                apply_tool(&mut bodies, &tool);
+                tools.push((f.index, tool));
+            }
+            FeatureGeometry::CircularPattern {
+                features: inputs,
+                origin,
+                axis,
+            } => {
+                let (Some(count), Some(angle)) = (
+                    role(&f.parameters, "countU"),
+                    role(&f.parameters, "TotalAngle"),
+                ) else {
+                    continue;
+                };
+                let count = count.round();
+                if !exceeds(count, 1.5) || count > 10_000.0 {
+                    continue;
+                }
+                let count = count as usize;
+                // A full turn spreads the copies evenly without repeating the first;
+                // a partial angle puts the last copy at its end.
+                let full = (angle.abs() - std::f64::consts::TAU).abs() < 1e-9;
+                let step = if full {
+                    angle / count as f64
+                } else {
+                    angle / (count - 1) as f64
+                };
+                let axis_v = vec3(*axis);
+                if !exceeds(axis_v.length(), 1e-12) {
+                    continue;
+                }
+                let sources: Vec<Tool> = inputs
+                    .iter()
+                    .filter_map(|i| tools.iter().find(|(k, _)| k == i).map(|(_, t)| t.clone()))
+                    .collect();
+                let mut added = Vec::new();
+                for k in 1..count {
+                    let matrix = Matrix4::rotation(step * k as f64, axis_v, point3(*origin));
+                    for source in &sources {
+                        let turn = |b: &BRepBody| {
+                            let mut b = b.clone();
+                            TemporaryBRepManager::get()
+                                .transform(Some(&mut b), Some(matrix))
+                                .ok()
+                                .map(|_| b)
+                        };
+                        let Some(body) = turn(&source.body) else {
+                            continue;
+                        };
+                        let tool = Tool {
+                            body,
+                            padded: source.padded.as_ref().and_then(turn),
+                            operation: source.operation,
+                        };
+                        apply_tool(&mut bodies, &tool);
+                        added.push(tool);
+                    }
+                }
+                for tool in added {
+                    tools.push((f.index, tool));
+                }
+            }
+        }
+    }
+    bodies
+}
+
+/// The value of a parameter role.
+fn role(parameters: &[(String, f64)], role: &str) -> Option<f64> {
+    parameters
+        .iter()
+        .find(|(r, _)| r == role)
+        .map(|(_, v)| *v)
+        .filter(|v| v.is_finite())
+}
+
+/// Combines a tool with the bodies: a new body is added; join, cut and intersect act on
+/// every body whose box meets the tool's (a join that meets none adds the tool).
+fn apply_tool(bodies: &mut Vec<BRepBody>, tool: &Tool) {
+    let manager = TemporaryBRepManager::get();
+    let kind = match tool.operation {
+        BodyOperation::NewBody => {
+            bodies.push(tool.body.clone());
+            return;
+        }
+        BodyOperation::Join => BooleanType::Union,
+        BodyOperation::Cut => BooleanType::Difference,
+        BodyOperation::Intersect => BooleanType::Intersection,
+    };
+    let mut touched = false;
+    let mut k = 0;
+    while k < bodies.len() {
+        if !boxes_meet(&bodies[k], &tool.body) {
+            if tool.operation == BodyOperation::Intersect {
+                bodies.remove(k);
+                continue;
+            }
+            k += 1;
+            continue;
+        }
+        touched = true;
+        // A cut or intersect reaches a little past its ends first: faces that coincide
+        // with the target's are what the kernel resolves least well, and the cut reads
+        // the same.
+        let order: Vec<&BRepBody> = match (&tool.padded, tool.operation) {
+            (Some(p), BodyOperation::Cut | BodyOperation::Intersect) => vec![p, &tool.body],
+            (Some(p), _) => vec![&tool.body, p],
+            (None, _) => vec![&tool.body],
+        };
+        let mut target = bodies[k].clone();
+        let mut done = false;
+        for candidate in order {
+            target = bodies[k].clone();
+            if manager
+                .boolean_operation(Some(&mut target), Some(candidate), kind.to_raw())
+                .is_ok()
+            {
+                done = true;
+                break;
+            }
+        }
+        if done {
+            if target.faces().is_empty() {
+                bodies.remove(k);
+                continue;
+            }
+            bodies[k] = target;
+        }
+        k += 1;
+    }
+    if tool.operation == BodyOperation::Join && !touched {
+        bodies.push(tool.body.clone());
+    }
+    // Joined bodies that now overlap merge into one.
+    if tool.operation == BodyOperation::Join {
+        let mut i = 0;
+        while i < bodies.len() {
+            let mut j = i + 1;
+            while j < bodies.len() {
+                if boxes_meet(&bodies[i], &bodies[j]) {
+                    let other = bodies[j].clone();
+                    let mut target = bodies[i].clone();
+                    if manager
+                        .boolean_operation(Some(&mut target), Some(&other), kind.to_raw())
+                        .is_ok()
+                        && target.shells().len() == 1
+                    {
+                        bodies[i] = target;
+                        bodies.remove(j);
+                        continue;
+                    }
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+    }
+}
+
+/// Whether two bodies' boxes overlap (touching counts).
+fn boxes_meet(a: &BRepBody, b: &BRepBody) -> bool {
+    let (a, b) = (a.bounding_box(), b.bounding_box());
+    const TOL: f64 = 1e-7;
+    a.min.x <= b.max.x + TOL
+        && b.min.x <= a.max.x + TOL
+        && a.min.y <= b.max.y + TOL
+        && b.min.y <= a.max.y + TOL
+        && a.min.z <= b.max.z + TOL
+        && b.min.z <= a.max.z + TOL
+}
+
+/// The solid an extrude of a profile sweeps, reaching `pad` past both ends: the outer
+/// loop's prism or cylinder less the void loops'.
+fn extrude_body(
+    plane: &SketchPlane,
+    profile: &SketchProfile,
+    distance: f64,
+    pad: f64,
+) -> Option<BRepBody> {
+    if !exceeds(distance.abs(), 1e-9) {
+        return None;
+    }
+    let (start, end) = if distance > 0.0 {
+        (-pad, distance + pad)
+    } else {
+        (distance - pad, pad)
+    };
+    let mut body = loop_solid(plane, &profile.outer, start, end)?;
+    for void in &profile.voids {
+        // The void is extruded a little past both ends so the cut is clean.
+        let pad = (end - start) * 1e-3 + 1e-4;
+        if let Some(tool) = loop_solid(plane, void, start - pad, end + pad) {
+            let mut target = body.clone();
+            if TemporaryBRepManager::get()
+                .boolean_operation(
+                    Some(&mut target),
+                    Some(&tool),
+                    BooleanType::Difference.to_raw(),
+                )
+                .is_ok()
+            {
+                body = target;
+            }
+        }
+    }
+    Some(body)
+}
+
+/// The solid of one loop swept from `start` to `end` along the plane normal.
+fn loop_solid(plane: &SketchPlane, shape: &ProfileLoop, start: f64, end: f64) -> Option<BRepBody> {
+    let n = vec3(plane.normal());
+    match shape {
+        ProfileLoop::Circle { center, radius } => {
+            let c = vec3(plane.to_world(*center));
+            TemporaryBRepManager::get()
+                .create_cylinder_or_cone(
+                    point3v(c + n * start),
+                    *radius,
+                    point3v(c + n * end),
+                    *radius,
+                )
+                .ok()
+        }
+        ProfileLoop::Polygon(points) => {
+            let mut pts: Vec<[f64; 2]> = points.clone();
+            // The polygon runs counter-clockwise about the normal.
+            if signed_area(&pts) < 0.0 {
+                pts.reverse();
+            }
+            let world: Vec<Vector3> = pts.iter().map(|p| vec3(plane.to_world(*p))).collect();
+            prism(&world, n, start, end)
+        }
+    }
+}
+
+/// Twice the signed area of a 2D polygon (positive counter-clockwise).
+fn signed_area(points: &[[f64; 2]]) -> f64 {
+    let n = points.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum()
+}
+
+/// A closed prism over a counter-clockwise polygon (about `n`) from `start` to `end`.
+fn prism(polygon: &[Vector3], n: Vector3, start: f64, end: f64) -> Option<BRepBody> {
+    let count = polygon.len();
+    let def = BRepBodyDefinition::create();
+    let bottom: Vec<Vector3> = polygon.iter().map(|p| *p + n * start).collect();
+    let top: Vec<Vector3> = polygon.iter().map(|p| *p + n * end).collect();
+    let vb: Vec<_> = bottom
+        .iter()
+        .map(|p| def.create_vertex_definition(point3v(*p)))
+        .collect();
+    let vt: Vec<_> = top
+        .iter()
+        .map(|p| def.create_vertex_definition(point3v(*p)))
+        .collect();
+    let line = |a: Vector3, b: Vector3| -> Option<Curve3D> {
+        Line3D::create(point3v(a), point3v(b))
+            .ok()
+            .map(Curve3D::Line)
+    };
+    let mut eb = Vec::with_capacity(count);
+    let mut et = Vec::with_capacity(count);
+    let mut ev = Vec::with_capacity(count);
+    for i in 0..count {
+        let j = (i + 1) % count;
+        eb.push(def.create_edge_definition_by_curve(
+            vb[i].clone(),
+            vb[j].clone(),
+            line(bottom[i], bottom[j])?,
+        ));
+        et.push(def.create_edge_definition_by_curve(
+            vt[i].clone(),
+            vt[j].clone(),
+            line(top[i], top[j])?,
+        ));
+        ev.push(def.create_edge_definition_by_curve(
+            vb[i].clone(),
+            vt[i].clone(),
+            line(bottom[i], top[i])?,
+        ));
+    }
+    let shell = def.lump_definitions().add().shell_definitions().add();
+    let plane = |origin: Vector3, normal: Vector3| -> Option<Surface> {
+        Plane::create(point3v(origin), normal)
+            .ok()
+            .map(Surface::Plane)
+    };
+    // The bottom cap faces −n: its loop runs the bottom edges backwards.
+    let face = shell
+        .face_definitions()
+        .add(plane(bottom[0], n * -1.0)?, false);
+    let lp = face.loop_definitions().add();
+    for i in (0..count).rev() {
+        lp.b_rep_co_edge_definitions().add(eb[i].clone(), true);
+    }
+    // The top cap faces +n.
+    let face = shell.face_definitions().add(plane(top[0], n)?, false);
+    let lp = face.loop_definitions().add();
+    for e in &et {
+        lp.b_rep_co_edge_definitions().add(e.clone(), false);
+    }
+    // Each side faces outward: the edge direction crossed with the normal.
+    for i in 0..count {
+        let j = (i + 1) % count;
+        let d = bottom[j] - bottom[i];
+        let out = d.cross(n);
+        let len = out.length();
+        if !exceeds(len, 1e-12) {
+            return None;
+        }
+        let face = shell
+            .face_definitions()
+            .add(plane(bottom[i], out * (1.0 / len))?, false);
+        let lp = face.loop_definitions().add();
+        let co = lp.b_rep_co_edge_definitions();
+        co.add(eb[i].clone(), false);
+        co.add(ev[j].clone(), false);
+        co.add(et[i].clone(), true);
+        co.add(ev[i].clone(), true);
+    }
+    def.create_body()
+}
+
+/// The cylinder a simple hole removes.
+fn hole_body(point: [f64; 3], direction: [f64; 3], diameter: f64, depth: f64) -> Option<BRepBody> {
+    let d = vec3(direction);
+    let len = d.length();
+    if !exceeds(len, 1e-12) || !exceeds(diameter, 1e-9) || !exceeds(depth, 1e-9) {
+        return None;
+    }
+    let d = d * (1.0 / len);
+    let p = vec3(point);
+    // The bore starts a little above the face so the cut opens it cleanly.
+    let pad = depth * 1e-3 + 1e-4;
+    TemporaryBRepManager::get()
+        .create_cylinder_or_cone(
+            point3v(p - d * pad),
+            diameter / 2.0,
+            point3v(p + d * depth),
+            diameter / 2.0,
+        )
+        .ok()
+}
+
+/// A copy of a body (the kernel's own copy, so the result is temporary).
+#[must_use]
+pub fn copy_body(body: &BRepBody) -> Option<BRepBody> {
+    TemporaryBRepManager::get()
+        .copy(BRepEntity::Body(body))
+        .ok()
+}
+
+fn vec3(v: [f64; 3]) -> Vector3 {
+    Vector3::new(v[0], v[1], v[2])
+}
+
+fn point3(v: [f64; 3]) -> Point3 {
+    Point3::new(v[0], v[1], v[2])
+}
+
+fn point3v(v: Vector3) -> Point3 {
+    Point3::new(v.x, v.y, v.z)
+}
+
+/// Whether `value` is above `limit` (false for NaN).
+pub(crate) fn exceeds(value: f64, limit: f64) -> bool {
+    value > limit
+}

@@ -71,6 +71,12 @@ fn view_height(camera: &Camera) -> f64 {
 }
 
 /// Model units per pixel at the target's depth.
+#[must_use]
+pub fn pixel_size(camera: &Camera, rect: ViewRect) -> f64 {
+    scale(camera, rect)
+}
+
+/// Model units per pixel at the target's depth.
 fn scale(camera: &Camera, rect: ViewRect) -> f64 {
     view_height(camera) / rect.height.max(1.0)
 }
@@ -206,6 +212,10 @@ pub enum Source {
     Construction(ConstructionKey),
     /// The layout grid (not selectable).
     Grid,
+    /// A curve of a sketch.
+    Sketch(cw_design::EntryKey),
+    /// A profile of a sketch, by its index in the sketch's profile order.
+    Profile(cw_design::EntryKey, usize),
 }
 
 /// The shape of a primitive (model coordinates, cm).

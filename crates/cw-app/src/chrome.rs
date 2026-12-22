@@ -1054,10 +1054,23 @@ impl Shell {
         let tabs: Vec<String> = self
             .app
             .layout
-            .shown_tabs(&active_ws, Some(&active_ws), &mode, &|_| false)
+            .shown_tabs(&active_ws, Some(&active_ws), &mode, &|id| {
+                id == "SketchStop" && self.sketch.is_some()
+            })
             .into_iter()
             .map(|t| t.id.clone())
             .collect();
+        // A sketch being edited brings its contextual tab forward once.
+        let sketch_tab = self
+            .sketch
+            .as_ref()
+            .map(|s| crate::shell::timeline_entity_id(s.sketch));
+        if sketch_tab != self.sketch_tab_for {
+            self.sketch_tab_for.clone_from(&sketch_tab);
+            if sketch_tab.is_some() && tabs.iter().any(|t| t == "SketchTab") {
+                self.tab.insert(active_ws.clone(), "SketchTab".to_owned());
+            }
+        }
         let selected = self
             .tab
             .get(&active_ws)

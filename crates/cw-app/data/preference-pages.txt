@@ -281,13 +281,18 @@ item Fusion_Appearance_Library Fusion Appearance Library
 > text VisualMaterialIDID Prism-256 Material Name
 double VisualMaterialToneMappingExposureBiasID 0 -1 1 0.1 Exposure
 
-# Simulation. The study type lists hold the study types the Simulation workspace registers;
-# without it only Prompt is offered.
+# Simulation. The study types offered are those the product lists with its development
+# studies off and its retired studies left out; the Generative Design study type is hidden.
 page General/Simulation
 choice SimDefaultSimStudyType PromptSimStudyType Default Simulation Study Type
 item PromptSimStudyType Prompt
-choice SimDefaultGenStudyType PromptGenStudyType Default Generative Design Study Type
-item PromptGenStudyType Prompt
+item SimCaseLSS Static Stress
+item SimCaseModalFrequencies Modal Frequencies
+item SimCaseThermalSteady Thermal
+item SimCaseThermalStress Thermal Stress
+item SimCaseStructuralBuckling Structural Buckling
+item SimCaseFluidDynamics Electronics Cooling
+item InjectionMoldingCase Injection Molding Simulation
 choice SimDefaultLoadSymbolStyle SimLoadScreenSize Load Glyph Graphics
 item SimLoadScreenSize Screen Size
 item SimLoadModelSize Model Size
@@ -301,3 +306,218 @@ choice SimUnitId CustomUnitSystem Default units
 item SIMetric Metric (SI)
 item InchImperial English (in)
 item CustomUnitSystem Custom
+# Custom unit of each quantity, offered while the unit set is Custom; the defaults are the
+# product's custom unit set.
+when SimUnitId CustomUnitSystem
+choice SimUnitsLengthID mm Length
+item m m
+item mm mm
+item cm cm
+item micron micron
+item in in
+item ft ft
+item mil mil
+when SimUnitId CustomUnitSystem
+choice SimUnitsMassID kg Mass
+item g g
+item kg kg
+item slug slug
+item lbmass lbmass
+item ouncemass ouncemass
+item tonmass tonmass
+when SimUnitId CustomUnitSystem
+choice SimUnitsTimeID s Time
+item s s
+item min min
+item hr hr
+when SimUnitId CustomUnitSystem
+choice SimUnitsForceID N Force
+item N N
+item dyne dyne
+item lbforce lbforce
+item ounceforce ounceforce
+item tonforce tonforce
+when SimUnitId CustomUnitSystem
+choice SimUnitsPressureID MPa Pressure
+item Pa Pa
+item MPa MPa
+item psi psi
+item ksi ksi
+item bar bar
+when SimUnitId CustomUnitSystem
+choice SimUnitsTemperatureID C Temperature
+item K K
+item C C
+item F F
+when SimUnitId CustomUnitSystem
+choice SimUnitsEnergyID J Energy
+item J J
+item erg erg
+item calorie calorie
+item Btu Btu
+when SimUnitId CustomUnitSystem
+choice SimUnitsPowerID W Power
+item W W
+item hp hp
+item J_/_s J / s
+item Btu_/_s Btu / s
+when SimUnitId CustomUnitSystem
+choice SimUnitsAccelerationID m_/_s^2 Acceleration
+item mm_/_s^2 mm / s^2
+item cm_/_s^2 cm / s^2
+item m_/_s^2 m / s^2
+item in_/_s^2 in / s^2
+item ft_/_s^2 ft / s^2
+when SimUnitId CustomUnitSystem
+choice SimUnitsVolumeFlowRateID CMH Flow Rate
+item CCS CCS
+item CIS CIS
+item CFM CFM
+item CMH CMH
+item GPM GPM
+item LPH LPH
+when SimUnitId CustomUnitSystem
+choice SimUnitsAngleID deg Angle
+item rad rad
+item deg deg
+item grad grad
+when SimUnitId CustomUnitSystem
+choice SimUnitsVelocityID m_/_s Velocity
+item mm_/_s mm / s
+item cm_/_s cm / s
+item m_/_s m / s
+item in_/_s in / s
+item ft_/_s ft / s
+when SimUnitId CustomUnitSystem
+choice SimUnitsViscosityID N_s_/_m^2 Viscosity
+item N_s_/_m^2 N s / m^2
+item lbforce_s_/_ft^2 lbforce s / ft^2
+item g_/_(cm_s) g / (cm s)
+item mPa_s mPa s
+
+# Unit and Value Display for Simulation and Generative Design: its own precision settings,
+# used instead of the general ones while the first box is on.
+page Unit and Value Display/Simulation and Generative Design
+bool SimDifferentSettingsId 1 Set precision preferences for simulation and generative design studies
+> choice UnitScientificPrecisionId 3 Scientific notation precision
+item 0 1E+04
+item 1 1.1E+04
+item 2 1.12E+04
+item 3 1.123E+04
+item 4 1.1234E+04
+item 5 1.12345E+04
+item 6 1.123456E+04
+item 7 1.1234567E+04
+item 8 1.12345678E+04
+item 9 1.123456789E+04
+> choice UnitDisplayscientificNotationAboveThresholdId 999999.9999 Use scientific notation above
+item 9.9999 9.9999
+item 99.9999 99.9999
+item 999.9999 999.9999
+item 9999.9999 9999.9999
+item 99999.9999 99999.9999
+item 999999.9999 999999.9999
+item 9999999.9999 9999999.9999
+item 99999999.9999 99999999.9999
+> choice UnitDisplayscientificNotationBelowThresholdId 0.001 Use scientific notation below
+item 0.1 0.1
+item 0.01 0.01
+item 0.001 0.001
+item 0.0001 0.0001
+item 0.00001 0.00001
+item 0.000001 0.000001
+item 0.0000001 0.0000001
+item 0.00000001 0.00000001
+> bool UnitDisplayHideTrailingZeroesId 1 Hide trailing zeroes
+
+# Manufacture: the general manufacturing settings, then each group in the product's order.
+# Options the product hides, and its cloud library switch, are left out.
+page General/Manufacture
+text CAMExternalEditorId - Post processor editor
+text CAMExternalNCEditorId - NC file editor
+choice DefaultWorkspaceTab LastUsed Default workspace tab
+item LastUsed Last Used
+item MillingTab Milling
+item TurningTab Turning
+item AdditiveTab Additive
+item ProbingTab Inspection
+item FabricationTab Fabrication
+choice DefaultOperationType FromActiveTab Default operation type
+item FromActiveTab From Active Tab
+item LastUsed Last Used
+item Milling Milling
+item Turning Turning
+item Cutting Cutting
+item Additive Additive
+choice DefaultOperationTool LastToolInSetup Default operation tool
+item LastToolInSetup From previous operation
+item MostRecentlyUsedTool From last used operation
+heading Browser Display Properties
+bool ShowToolNumber 1 Show tool number
+bool ShowToolCompensationOffsets 0 Show tool compensation offsets
+bool ShowMachiningTime 0 Show operation machining time
+bool ShowToolDescription 0 Show tool description
+bool ShowSetupWorkOffsetsAndSpindle 0 Show setup work offset and spindle
+bool ShowCycleType 1 Show cycle type
+bool ShowManualNC 1 Show manual NC
+bool ShowPatternType 1 Show pattern type
+bool ToolpathHighlighting 1 Highlight toolpaths in canvas
+bool ShowToolpathWhenEditing 0 Show toolpath when editing
+bool ShowNcProgramToolpaths 0 Show toolpaths in NC Program
+heading Prompts
+bool AskBeforeGeneratingValid 1 Confirm generation when already valid
+bool GenerateOnChange 1 Automatically generate toolpath on operation change
+bool ShowXRefOverrideParameterObjects 1 Show overridden parameters after reference document update
+bool EnableSaveAs 0 Show the Save As dialog when posting from NC Programs
+heading Additive
+bool GenerateAdditiveArrangeOnChange 1 Generate Additive Arrange on creation or edit
+bool GenerateSupportsOnChange 1 Generate Supports on creation or edit
+bool GenerateAdditiveToolpathsOnChange 1 Generate Additive Toolpaths on print setting edit
+bool GenerateOrientationOnChange 1 Generate Optimized Orientations on creation or edit
+bool GenerateAdditiveToolpathsOnSetupCreation 0 Generate Additive Toolpath on Setup creation
+bool GenerateInterferenceAnalysisOnChange 1 Generate Interference Analysis on creation or edit
+heading Inspection Results
+bool UseInspectionProjection 1 Use project-to-CAD calculation
+double ProjectionSearchDistance 1 -1e300 1e300 0.1 Projection search distance (mm)
+choice ResultsDisplayType cylinder Results display type
+item confetti Confetti
+item cylinder Cylinder
+heading Colors
+choice ToleranceColors manufacturingColors Tolerance Colors (above upper tolerance / below lower tolerance)
+item manufacturingColors Blue (above) / Red (below) Default
+item inspectionColors Red (above) / Blue (below)
+heading Tool Library
+bool EnableLogging 0 Enable logging
+bool EnableSnapToHome 0 Reset 3D tool preview
+bool EnableToolValidationErrors 0 Show validation errors and warnings in tool list
+heading Manufacturing Model
+bool EnableComponentSources 0 Enable component sources
+heading Turning
+bool DiameterProgramming 0 Diameter Programming
+heading IPS and Remaining Stock
+choice IpsGenerationMode MachineWorksGeneration Processing Mode
+item MachineWorksGeneration Standard (computer processor)
+item GpuGeneration Faster (graphics processor)
+when IpsGenerationMode MachineWorksGeneration
+bool TurningIpsAndRestSafeMode 0 Safe mode for turning
+bool MeshCheckSafety 1 In-Process Stock - Mesh Check Safety
+choice IpsGenerationGpuMode GpuRefineOff GPU Processing Mode
+item GpuRefineOff Faster (graphics processor)
+item GpuRefineEdge Faster (graphics processor)
+item GpuRefineEnhance Faster (graphics processor)
+choice RestGenerationGpuMode GpuRefineEdge GPU Processing Mode
+item GpuRefineOff Faster (graphics processor)
+item GpuRefineEdge Faster (graphics processor)
+item GpuRefineEnhance Faster (graphics processor)
+bool UseMachineWorksGpuForIpsAndRest 0 Use MachineWorks GPU for IPS and rest stock generation
+heading Simulation
+bool SimulationStockSafeMode 0 Stock safe mode
+heading CAM Data
+bool ImportLinkedCAMData 1 Enable CAM data import
+
+# Default units for Manufacture. The product names the units in full when unit
+# abbreviations are turned off; they are shown abbreviated, the default.
+page Default Units/Manufacture
+choice UnitGeneralUnitsId 0 Default units
+item 0 mm
+item 1 in
