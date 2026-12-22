@@ -11,7 +11,7 @@ use cw_units::{UnitContext, UnitSystem};
 
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
-use crate::extent::{ExtentKindData, GeometryIdentity};
+use crate::extent::{ExtentDefinition, ExtentDirection, ExtentKindData, GeometryIdentity};
 use crate::extrude::{
     ExtrudeFeatureInput, ExtrudeState, FeatureOperations, ProfileShape, ThinExtrudeState,
 };
@@ -93,17 +93,24 @@ fn create_extrude(
         ));
     }
 
-    // Check 5: the through-all sides run the farthest-body search (5.6, "All"). This
-    // layer has no body arena, so no through-all side can find a body: when no other
-    // side carries a non-through-all extent, `add` fails with code 3 (the message says
-    // no body was found to extrude through). UNCERTAIN.md: the search internals and the
-    // exact message wording.
-    let mut sides = input.extent_one.iter().chain(input.extent_two.iter());
-    let any_through_all = sides
-        .clone()
-        .any(|def| matches!(def.kind(), ExtentKindData::ThroughAll { .. }));
-    let any_other_side = sides.any(|def| !matches!(def.kind(), ExtentKindData::ThroughAll { .. }));
-    if any_through_all && !any_other_side {
+    // Check 5: the through-all sides run the farthest-body search (§5.6). A side passes
+    // when it is not through-all, or when the search along its direction finds a body;
+    // a side that is not stored fails. `add` fails with code 3 only when both sides fail.
+    // Side one searches along the extrude direction (reversed when its stored direction
+    // is Negative); side two searches the opposite way.
+    let normal = profile.normal.normalized();
+    let dir_one = match input.direction_one {
+        ExtentDirection::Negative => -normal,
+        _ => normal,
+    };
+    let passes = |def: Option<&ExtentDefinition>, dir| match def {
+        None => false,
+        Some(def) if matches!(def.kind(), ExtentKindData::ThroughAll { .. }) => {
+            crate::compute::through_all_reach(comp, profile, dir).is_some()
+        }
+        Some(_) => true,
+    };
+    if !passes(input.extent_one.as_ref(), dir_one) && !passes(input.extent_two.as_ref(), -dir_one) {
         return Err(FeatureError::RequestFailed(
             "no body was found to extrude through; check the inputs and the direction",
         ));
