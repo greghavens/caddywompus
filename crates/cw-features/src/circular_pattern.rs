@@ -775,6 +775,7 @@ impl<'a> CircularPatternFeature<'a> {
         comp.rollback_state(feature).check()?;
         require_circular_pattern(comp, feature)?;
         validate_entity_kinds(&entities)?;
+        check_removed_entities(comp, &entities)?;
         if let Some(s) = comp.circular_pattern_state_mut(feature) {
             s.input_entities = entities;
         }
@@ -968,6 +969,22 @@ fn eval_expression_value(comp: &Component, text: &str, units: &str) -> Result<f6
     comp.params().evaluate(text, units, &context)
 }
 
+/// §3.5: a body or occurrence an active Remove has removed is absent in the
+/// current timeline state, so it cannot be patterned (code 3).
+fn check_removed_entities(
+    comp: &Component,
+    entities: &[CircularPatternEntity],
+) -> Result<(), FeatureError> {
+    comp.check_body_inputs(entities.iter().filter_map(|entity| match entity {
+        CircularPatternEntity::BRepBody(body) => Some(body),
+        _ => None,
+    }))?;
+    comp.check_occurrence_inputs(entities.iter().filter_map(|entity| match entity {
+        CircularPatternEntity::Occurrence(occurrence) => Some(occurrence),
+        _ => None,
+    }))
+}
+
 fn create_circular_pattern(
     comp: &mut Component,
     input: &CircularPatternFeatureInput,
@@ -1004,6 +1021,8 @@ fn create_circular_pattern(
         }
         None => DEFAULT_TOTAL_ANGLE,
     };
+    // §3.5: a removed body or occurrence is absent (code 3).
+    check_removed_entities(comp, &input.input_entities)?;
 
     // The request executes: the §24.6 role parameters are allocated in the fixed
     // source order. A direct design gets no timeline node (§3.1).
@@ -1886,5 +1905,52 @@ mod tests {
         assert_eq!(features.item_by_name("Circular Pattern1").unwrap().id(), id);
         assert!(features.item_by_name("circular pattern1").is_none());
         assert!(features.item_by_name("").is_none());
+    }
+
+    #[test]
+    fn a_removed_body_or_occurrence_is_refused() {
+        // §3.5: a body or occurrence an active Remove has removed is absent
+        // from the end of the Remove onward: add and the gated setter refuse
+        // it (code 3); rolled back before the Removes it is an input again.
+        let mut comp = Component::new();
+        let gone = BodyId::new(9);
+        let occurrence = comp.allocate_occurrence();
+        let first = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(gone)),
+        )
+        .unwrap();
+        crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Occurrence(occurrence)),
+        )
+        .unwrap();
+        let lists = [
+            vec![
+                CircularPatternEntity::BRepBody(BodyId::new(1)),
+                CircularPatternEntity::BRepBody(gone),
+            ],
+            vec![CircularPatternEntity::Occurrence(occurrence)],
+        ];
+        for list in &lists {
+            let input = CircularPatternFeatures::create_input(list.clone(), axis()).unwrap();
+            let err = add_circular_pattern(&mut comp, &input).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        }
+
+        let input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
+        let id = add_circular_pattern(&mut comp, &input).unwrap();
+        comp.roll_to(id).unwrap();
+        for list in &lists {
+            let err = CircularPatternFeature::set_input_entities(&mut comp, id, list.clone())
+                .unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        }
+
+        comp.roll_to(first).unwrap();
+        for list in lists {
+            let input = CircularPatternFeatures::create_input(list, axis()).unwrap();
+            assert!(add_circular_pattern(&mut comp, &input).is_ok());
+        }
     }
 }
