@@ -91,6 +91,11 @@ pub enum SketchError {
     /// the wrong length, axes that cannot be deduced). Code
     /// [`SketchErrorCode::BadApiCallError`].
     PatternInput(&'static str),
+    /// An offset input or creation check failed (a curve that is not a curve of this sketch,
+    /// a dimension point off the curves) or the offset could not be computed (the curves do
+    /// not form a simple chain, a curve vanishes, nothing is left). Code
+    /// [`SketchErrorCode::BadApiCallError`].
+    OffsetInput(&'static str),
     /// An internal consistency check failed, code
     /// [`SketchErrorCode::InternalValidationError`]. The payload is the crate's key for the
     /// check.
@@ -116,7 +121,8 @@ impl SketchError {
             | Self::EditInput(_)
             | Self::AutoConstrainInput(_)
             | Self::InvalidExpression
-            | Self::PatternInput(_) => SketchErrorCode::BadApiCallError,
+            | Self::PatternInput(_)
+            | Self::OffsetInput(_) => SketchErrorCode::BadApiCallError,
             Self::InternalValidation(_) => SketchErrorCode::InternalValidationError,
             Self::Deleted => SketchErrorCode::UnderlyingObjectDeletedError,
         }
@@ -174,8 +180,7 @@ impl SketchError {
                 "quantityTwo" => "required argument quantityTwo was not supplied",
                 "distanceOne" => "required argument distanceOne was not supplied",
                 "distanceTwo" => "required argument distanceTwo was not supplied",
-                // The §13 offset input members' null arguments (§13.1, §13.3: a null curves
-                // array and a null offset both fail code 3 — UNCERTAIN item 34).
+                // The offset members' null curves array and null offset.
                 "curves" => "required argument curves was not supplied",
                 "offset" => "required argument offset was not supplied",
                 _ => "a required argument was not supplied",
@@ -238,11 +243,8 @@ impl SketchError {
                 "distanceOne" => "distanceOne has an unacceptable value",
                 "distanceTwo" => "distanceTwo has an unacceptable value",
                 "isSuppressed" => "isSuppressed has an unacceptable value",
-                // The §13 offset apply-time rejections (§13.3): an offset that cannot be
-                // evaluated as a length, and a dimensionPoint not on any input curve
-                // (UNCERTAIN item 34).
-                "offset" => "offset has an unacceptable value",
-                "dimensionPoint" => "dimensionPoint has an unacceptable value",
+                // The offset input's distance: exactly zero is refused when it is set.
+                "offset distance" => "invalid argument offset distance",
                 // The retired GeometricConstraints.addOffset's null curves and basePoint.
                 "curves" => "curves has an unacceptable value",
                 "basePoint" => "basePoint has an unacceptable value",
@@ -309,15 +311,6 @@ impl SketchError {
                 "center_point_not_on_plane" => "centerPoint does not lie in the sketch plane",
                 "point_one_not_on_plane" => "pointOne does not lie in the sketch plane",
                 "point_two_not_on_plane" => "pointTwo does not lie in the sketch plane",
-                // The §13 offset apply-time geometry failures. The vanish failure is
-                // checked (§13.1: an offset in which a curve vanishes fails when the
-                // topology is matched); its error type is UNCERTAIN item 31. Unsupported
-                // curve variants are rejected by the crate (item 28); a line parallel to the
-                // sketch normal has no in-plane perpendicular (item 29's extrapolation
-                // family).
-                "offset_curve_vanished" => "an offset curve would shrink to nothing",
-                "offset_unsupported_curve" => "this curve kind cannot be offset",
-                "offset_direction_undefined" => "the offset side cannot be determined",
                 // The retired GeometricConstraints.addOffset's basePoint check.
                 "base_point_not_on_curve" => "basePoint does not lie on any of the curves",
                 // The setAsMultiLine point rejections, checked in this order.
@@ -451,8 +444,28 @@ impl SketchError {
                 "cannot_deduce_axes" => "the pattern axes cannot be found from the direction entities",
                 _ => "the pattern input is not usable",
             },
+            Self::OffsetInput(cond) => match *cond {
+                "invalid_curve" => "invalid curve in curves",
+                "curve_not_in_sketch" => "curve not in this sketch",
+                "dimension_point_not_on_curve" => "dimension point not on a curve",
+                "creation_failed" => "failed to create constraint: offset creation failed",
+                "could_not_offset" => "failed to create constraint: could not offset curves",
+                "no_geometry" => {
+                    "failed to create constraint: the sketch offset created no geometry"
+                }
+                "not_simple_chain" => {
+                    "failed to create constraint: offset profile must be a simple (possibly closed) chain of curves"
+                }
+                _ => "the offset input is not usable",
+            },
             Self::InternalValidation(cond) => match *cond {
                 "state_entry" => "internal check failed: an entry is not a curve of this sketch",
+                // The retired Sketch.offset's internal checks: an entry that is
+                // not a curve of this sketch, a line along the sketch normal.
+                "offset_entry" => "internal check failed: an entry is not a curve of this sketch",
+                "offset_direction_undefined" => {
+                    "internal check failed: a line along the sketch normal has no offset side"
+                }
                 // A SketchPoint argument owned by another sketch, for the creators that
                 // report it as an internal check (code 2).
                 "start_point_foreign" => {
