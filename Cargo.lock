@@ -2256,6 +2256,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-translators"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "cw-brep",
+ "cw-geom",
+ "cw-math",
+ "cw-mesh",
+ "cw-nurbs",
+ "cw-sheetmetal",
+ "cw-topology",
+ "cw-zip",
+ "flate2",
+ "serde_json",
+ "xml-rs",
+]
+
+[[package]]
 name = "cw-tspline"
 version = "0.1.0"
 dependencies = [
