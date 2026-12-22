@@ -332,48 +332,35 @@ proptest! {
         prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
-    /// GPU `inverse3` matches the CPU reference: same singular list, same cells otherwise.
+    /// GPU `inverse3` equals the CPU reference bit for bit.
     #[test]
     fn gpu_inverse3(mats in cells(9 * 3)) {
         let mut bad: Option<Backend> = None;
         each_gpu(|selected, client| {
             let mut expect = vec![f64::NAN; mats.len()];
             let mut got = vec![f64::NAN; mats.len()];
-            let expect_singular = cpu::inverse3(&mats, &mut expect);
-            let got_singular = gpu::inverse3(client, &mats, &mut got).expect("gpu inverse3");
-            let mut mismatch = got_singular.as_slice() != expect_singular.as_slice();
-            for i in 0..mats.len() / 9 {
-                if expect_singular.contains(&i) {
-                    mismatch |= !got[9 * i..9 * i + 9].iter().all(|x| x.is_nan());
-                } else {
-                    mismatch |= !cells_same(&got[9 * i..9 * i + 9], &expect[9 * i..9 * i + 9]);
-                }
-            }
-            if mismatch {
+            cpu::inverse3(&mats, &mut expect);
+            gpu::inverse3(client, &mats, &mut got).expect("gpu inverse3");
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
         prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
-    /// GPU `inverse4` matches the CPU reference: same singular list, same cells otherwise.
+    /// GPU `inverse4` equals the CPU reference bit for bit on both paths: a general bottom row
+    /// (Gauss-Jordan) and an affine one (closed form).
     #[test]
     fn gpu_inverse4(mats in cells(16 * 2)) {
+        let mut batch = mats.clone();
+        batch[28..32].copy_from_slice(&[0.0, 0.0, 0.0, 1.0]);
         let mut bad: Option<Backend> = None;
         each_gpu(|selected, client| {
-            let mut expect = vec![f64::NAN; mats.len()];
-            let mut got = vec![f64::NAN; mats.len()];
-            let expect_singular = cpu::inverse4(&mats, &mut expect);
-            let got_singular = gpu::inverse4(client, &mats, &mut got).expect("gpu inverse4");
-            let mut mismatch = got_singular.as_slice() != expect_singular.as_slice();
-            for i in 0..mats.len() / 16 {
-                if expect_singular.contains(&i) {
-                    mismatch |= !got[16 * i..16 * i + 16].iter().all(|x| x.is_nan());
-                } else {
-                    mismatch |= !cells_same(&got[16 * i..16 * i + 16], &expect[16 * i..16 * i + 16]);
-                }
-            }
-            if mismatch {
+            let mut expect = vec![f64::NAN; batch.len()];
+            let mut got = vec![f64::NAN; batch.len()];
+            cpu::inverse4(&batch, &mut expect);
+            gpu::inverse4(client, &batch, &mut got).expect("gpu inverse4");
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -530,48 +517,45 @@ fn gpu_min_distance_non_finite_matches_cpu() {
 }
 
 /// Matrices whose determinant is exactly 0 when every product is rounded on its own but about
-/// -1.8e-12 when a multiply-add is fused — on the far side of the 1e-12 singularity line. The
-/// GPU must compute the CPU's determinant bits and classify them alike, together with a matrix
-/// at exactly the threshold and one just above it.
+/// -1.8e-12 when a multiply-add is fused. The CPU inverse of each is non-finite; the GPU must
+/// compute the same determinant and inverse bits (3×3, 4×4 affine closed form, and 4×4
+/// Gauss-Jordan), together with a tiny-determinant matrix that inverts normally.
 #[test]
-fn gpu_singularity_matches_cpu_where_fusion_would_flip_it() {
+fn gpu_inverse_matches_cpu_where_fusion_would_change_it() {
     let a = 2f64.powi(21) * (1.0 + 2f64.powi(-30));
     let b = 2f64.powi(21);
     let d = 1.0 - 2f64.powi(-30);
-    let s = 3.375_306_508_913_026e-5f64; // 26 s³ lands near 1e-12
-    let general = [1.0, 2.0, 3.0, 0.0, 1.0, 4.0, 5.0, 0.0, 1.0];
     let mut m3 = vec![a, b, 0.0, 1.0, d, 0.0, 0.0, 0.0, 1.0];
     m3.extend([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1e-12]);
-    m3.extend(general.iter().map(|c| c * s));
-    m3.extend([2.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
-    let mut m4 = vec![0.0f64; 16 * 2];
-    m4[..16].copy_from_slice(&[
+    let affine = [
         a, b, 0.0, 0.0, 1.0, d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-    ]);
-    for k in 0..4 {
-        m4[16 + 5 * k] = 2.0;
-    }
+    ];
+    let mut general = affine;
+    general[15] = 2.0;
+    let m4 = [affine, general].concat();
 
-    let mut det3 = vec![f64::NAN; 4];
+    let mut det3 = vec![f64::NAN; 2];
     cpu::determinant3(&m3, &mut det3);
     let mut det4 = vec![f64::NAN; 2];
     cpu::determinant4(&m4, &mut det4);
     assert_eq!((det3[0], det4[0]), (0.0, 0.0), "CPU reference determinants");
     let mut inv3 = vec![f64::NAN; m3.len()];
-    let sing3 = cpu::inverse3(&m3, &mut inv3);
+    cpu::inverse3(&m3, &mut inv3);
     let mut inv4 = vec![f64::NAN; m4.len()];
-    let sing4 = cpu::inverse4(&m4, &mut inv4);
-    assert_eq!(
-        sing3[..2],
-        [0, 1],
-        "fused-sensitive and at-threshold 3×3 are singular"
+    cpu::inverse4(&m4, &mut inv4);
+    assert!(
+        inv3[..9].iter().any(|x| !x.is_finite()),
+        "CPU 3×3 inverse is non-finite"
     );
-    assert!(!sing3.contains(&3));
-    assert_eq!(sing4, [0]);
+    assert_eq!(inv3[17], 1e12, "tiny determinant inverts");
+    assert!(
+        inv4[..12].iter().any(|x| !x.is_finite()),
+        "CPU affine inverse is non-finite"
+    );
 
     each_gpu(|selected, client| {
         let backend = selected.backend;
-        let mut got = vec![f64::NAN; 4];
+        let mut got = vec![f64::NAN; 2];
         gpu::determinant3(client, &m3, &mut got).expect("gpu determinant3");
         assert!(
             cells_same(&got, &det3),
@@ -584,13 +568,17 @@ fn gpu_singularity_matches_cpu_where_fusion_would_flip_it() {
             "{backend:?} determinant4 {got:?} vs {det4:?}"
         );
         let mut got = vec![f64::NAN; m3.len()];
-        let s = gpu::inverse3(client, &m3, &mut got).expect("gpu inverse3");
-        assert_eq!(s, sing3, "{backend:?} inverse3 singular indices");
-        assert!(cells_same(&got, &inv3), "{backend:?} inverse3 cells");
+        gpu::inverse3(client, &m3, &mut got).expect("gpu inverse3");
+        assert!(
+            cells_same(&got, &inv3),
+            "{backend:?} inverse3 {got:?} vs {inv3:?}"
+        );
         let mut got = vec![f64::NAN; m4.len()];
-        let s = gpu::inverse4(client, &m4, &mut got).expect("gpu inverse4");
-        assert_eq!(s, sing4, "{backend:?} inverse4 singular indices");
-        assert!(cells_same(&got, &inv4), "{backend:?} inverse4 cells");
+        gpu::inverse4(client, &m4, &mut got).expect("gpu inverse4");
+        assert!(
+            cells_same(&got, &inv4),
+            "{backend:?} inverse4 {got:?} vs {inv4:?}"
+        );
     });
 }
 
@@ -639,44 +627,54 @@ fn gpu_basis_rows_match_cpu_bit_for_bit() {
     });
 }
 
-/// A NaN cell or a determinant that overflows to infinity makes a matrix singular on the GPU
-/// exactly as on the CPU; the finite neighbours of those matrices still invert bit for bit.
+/// A NaN cell or a determinant that overflows gives the same non-finite inverse cells on the
+/// GPU as on the CPU (including the NaN pivot choice of Gauss-Jordan); finite neighbours invert
+/// bit for bit.
 #[test]
-fn gpu_non_finite_determinants_are_singular_like_cpu() {
+fn gpu_non_finite_inverses_match_cpu() {
     let mut m3 = vec![f64::NAN, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     m3.extend([1e300, 0.0, 0.0, 0.0, 1e300, 0.0, 0.0, 0.0, 1e300]);
     m3.extend([2.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 8.0]);
-    let mut m4 = vec![0.0f64; 16 * 3];
+    let mut m4 = vec![0.0f64; 16 * 4];
     for k in 0..4 {
         m4[5 * k] = 1.0;
         m4[16 + 5 * k] = 1e200;
         m4[32 + 5 * k] = 0.5;
+        m4[48 + 5 * k] = 3.0;
     }
-    m4[3] = f64::NAN;
+    m4[3] = f64::NAN; // affine path with a NaN translation
+    m4[31] = 2.0; // Gauss-Jordan path, huge diagonal
+    m4[52] = f64::NAN; // Gauss-Jordan path with a NaN below the first pivot
     let mut inv3 = vec![0.0f64; m3.len()];
-    let sing3 = cpu::inverse3(&m3, &mut inv3);
+    cpu::inverse3(&m3, &mut inv3);
     let mut inv4 = vec![0.0f64; m4.len()];
-    let sing4 = cpu::inverse4(&m4, &mut inv4);
-    assert_eq!(
-        sing3,
-        [0, 1],
-        "CPU reference: NaN and overflowing 3×3 are singular"
+    cpu::inverse4(&m4, &mut inv4);
+    assert!(
+        inv3[..9].iter().any(|x| x.is_nan()),
+        "CPU: NaN cell gives NaN cells"
     );
-    assert_eq!(
-        sing4,
-        [0, 1],
-        "CPU reference: NaN and overflowing 4×4 are singular"
+    assert!(
+        inv4[..16].iter().any(|x| x.is_nan()),
+        "CPU: NaN translation gives NaN cells"
+    );
+    assert!(
+        inv4[48..64].iter().any(|x| x.is_nan()),
+        "CPU: NaN pivot gives NaN cells"
     );
     each_gpu(|selected, client| {
         let backend = selected.backend;
         let mut got = vec![0.0f64; m3.len()];
-        let s = gpu::inverse3(client, &m3, &mut got).expect("gpu inverse3");
-        assert_eq!(s, sing3, "{backend:?} inverse3 singular indices");
-        assert!(cells_same(&got, &inv3), "{backend:?} inverse3 cells");
+        gpu::inverse3(client, &m3, &mut got).expect("gpu inverse3");
+        assert!(
+            cells_same(&got, &inv3),
+            "{backend:?} inverse3 {got:?} vs {inv3:?}"
+        );
         let mut got = vec![0.0f64; m4.len()];
-        let s = gpu::inverse4(client, &m4, &mut got).expect("gpu inverse4");
-        assert_eq!(s, sing4, "{backend:?} inverse4 singular indices");
-        assert!(cells_same(&got, &inv4), "{backend:?} inverse4 cells");
+        gpu::inverse4(client, &m4, &mut got).expect("gpu inverse4");
+        assert!(
+            cells_same(&got, &inv4),
+            "{backend:?} inverse4 {got:?} vs {inv4:?}"
+        );
     });
 }
 
