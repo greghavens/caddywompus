@@ -490,4 +490,37 @@ mod tests {
         scratch.end = 0.0;
         assert_eq!(explode_window(&[scratch], 2.0), (0.0, 1.0));
     }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn pin_sequential_ties_keep_input_order() {
+        // U-ANI-23: leaves with equal sort keys keep their input order.
+        let mut a = StaticAssembly::new("root");
+        let occ = |block| StaticOccurrence {
+            name: "p".into(),
+            transform: Matrix4::IDENTITY,
+            visible: true,
+            block,
+        };
+        let asm = a.add(&OccurrencePath::root(), 1, occ(None)).unwrap();
+        let leaves: Vec<_> = [0.0, 20.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, x)| {
+                let b = BoundingBlock::axis_aligned(Point3::new(x, 0.0, 0.0), Point3::new(x + 1.0, 1.0, 1.0));
+                a.add(&asm, 10 + i as u64, occ(Some(b))).unwrap()
+            })
+            .collect();
+        let mut m = AnimationManager::new();
+        m.set_playback_host(Some(Box::new(TestUi(Rc::new(RefCell::new(UiLog::default()))))));
+        let id = m.item(0).unwrap().id().to_owned();
+        let mut i = AnimationExplodeInput::new(&a, Some(&asm)).unwrap();
+        for l in &leaves {
+            i.set_manual_explode_direction(&a, Some(l), Vector3::Z).unwrap();
+        }
+        i.set_explosion_type(1).unwrap();
+        let ids = m.manual_explode(&id, &a, &i).unwrap();
+        let sb = m.storyboard(&id).unwrap();
+        assert_eq!(sb.action(ids[0]).unwrap().actor(), &ActorKey::Component(leaves[0].clone()));
+    }
 }
