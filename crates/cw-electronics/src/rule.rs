@@ -199,6 +199,8 @@ pub struct Rule {
     pub scope2: Option<Vec<Term>>,
     /// The net-class scope.
     pub class_scope: Option<Vec<Term>>,
+    /// For a built-in rule, its built-in identity; a user rule has none.
+    pub builtin: Option<u8>,
 }
 
 /// The next rule identity.
@@ -220,6 +222,7 @@ impl Rule {
             scope1: None,
             scope2: None,
             class_scope: None,
+            builtin: None,
         }
     }
 
@@ -275,6 +278,139 @@ impl Rule {
             Some(true)
         } else {
             None
+        }
+    }
+}
+
+impl RuleKind {
+    /// Whether the kind's rules are about one object; the others are about pairs.
+    #[must_use]
+    pub fn is_unary(self) -> bool {
+        (0..18).contains(&self.0) && (0x3dbc0u32 >> self.0) & 1 != 0
+    }
+}
+
+/// How a delete-rule command ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteResult {
+    /// At least one rule was deleted.
+    Deleted,
+    /// Only a built-in rule matched; built-in rules are never deleted.
+    BuiltinOnly,
+    /// Nothing matched.
+    NothingMatched,
+    /// No user rule has the priority.
+    PriorityNotFound,
+    /// No user rule has the name.
+    NameNotFound,
+}
+
+/// The rules of a design, one ordered list per kind. A list's order is its
+/// priority order: after a deletion the remaining rules are numbered 0, 1, 2, ...
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuleSet {
+    lists: std::collections::BTreeMap<i32, Vec<Rule>>,
+}
+
+impl RuleSet {
+    /// The rules of a kind, in priority order.
+    #[must_use]
+    pub fn rules(&self, kind: RuleKind) -> &[Rule] {
+        self.lists.get(&kind.0).map_or(&[], Vec::as_slice)
+    }
+
+    /// Appends a rule to its kind's list.
+    pub fn push(&mut self, rule: Rule) {
+        self.lists.entry(rule.kind.0).or_default().push(rule);
+    }
+
+    /// Deletes the user rules of a kind that `matches` selects. A rule that is kept
+    /// but `blocks` reports the deletion as built-in-only. With nothing deleted the
+    /// result is `blocks`'s report, else `NothingMatched`; with anything deleted the
+    /// kind's list is renumbered.
+    fn delete_where(
+        &mut self,
+        kind: RuleKind,
+        matches: impl Fn(&Rule) -> bool,
+        blocks: impl Fn(&Rule) -> bool,
+    ) -> DeleteResult {
+        let Some(list) = self.lists.get_mut(&kind.0) else {
+            return DeleteResult::NothingMatched;
+        };
+        let mut status = DeleteResult::NothingMatched;
+        let before = list.len();
+        list.retain(|r| {
+            let delete = r.builtin.is_none() && matches(r);
+            if !delete && blocks(r) {
+                status = DeleteResult::BuiltinOnly;
+            }
+            !delete
+        });
+        if list.len() == before {
+            return status;
+        }
+        for (i, r) in list.iter_mut().enumerate() {
+            r.priority = i32::try_from(i).unwrap_or(i32::MAX);
+        }
+        DeleteResult::Deleted
+    }
+
+    /// Deletes the user rule of a kind with a name (exact match).
+    pub fn delete_by_name(&mut self, kind: RuleKind, name: &str) -> DeleteResult {
+        match self.delete_where(kind, |r| r.name == name, |r| r.name == name) {
+            DeleteResult::NothingMatched => DeleteResult::NameNotFound,
+            r => r,
+        }
+    }
+
+    /// Deletes the user rule of a kind with a priority.
+    pub fn delete_by_priority(&mut self, kind: RuleKind, priority: i32) -> DeleteResult {
+        match self.delete_where(kind, |r| r.priority == priority, |r| r.priority == priority) {
+            DeleteResult::NothingMatched => DeleteResult::PriorityNotFound,
+            r => r,
+        }
+    }
+
+    /// Deletes every user rule of a kind.
+    pub fn delete_kind(&mut self, kind: RuleKind) -> DeleteResult {
+        self.delete_where(kind, |_| true, |_| false)
+    }
+
+    /// Deletes the first (or, with `last`, the last) user rule of a kind, by its
+    /// priority; with no user rule, the priority looked for is -1.
+    pub fn delete_end(&mut self, kind: RuleKind, last: bool) -> DeleteResult {
+        let list = self.rules(kind);
+        let pick = if last {
+            list.iter().rev().find(|r| r.builtin.is_none())
+        } else {
+            list.iter().find(|r| r.builtin.is_none())
+        };
+        let p = pick.map_or(-1, |r| r.priority);
+        self.delete_by_priority(kind, p)
+    }
+
+    /// Deletes every user rule of every kind; succeeds unless a kind reports a
+    /// failure other than having nothing to delete.
+    pub fn delete_all(&mut self) -> bool {
+        let kinds: Vec<i32> = self.lists.keys().copied().collect();
+        let mut ok = true;
+        for k in kinds {
+            let r = self.delete_kind(RuleKind(k));
+            if !matches!(r, DeleteResult::Deleted | DeleteResult::NothingMatched) {
+                ok = false;
+            }
+        }
+        ok
+    }
+
+    /// Runs a delete-rule command for a kind and target.
+    pub fn delete(&mut self, kind: RuleKind, target: &DeleteTarget) -> DeleteResult {
+        match target {
+            DeleteTarget::All => self.delete_kind(kind),
+            DeleteTarget::First => self.delete_end(kind, false),
+            DeleteTarget::Last => self.delete_end(kind, true),
+            DeleteTarget::Priority(p) => self.delete_by_priority(kind, *p),
+            DeleteTarget::Name(n) => self.delete_by_name(kind, n),
         }
     }
 }
@@ -404,5 +540,63 @@ mod tests {
         assert!(b.id > a.id);
         assert_eq!(a.priority, -1);
         assert_eq!(a.options, 1);
+    }
+
+    fn named(kind: i32, name: &str, priority: i32, builtin: Option<u8>) -> Rule {
+        let mut r = Rule::new(RuleKind(kind), RuleKind(kind).is_unary());
+        r.name = name.into();
+        r.priority = priority;
+        r.builtin = builtin;
+        r
+    }
+
+    #[test]
+    fn unary_kinds_follow_the_fixed_set() {
+        let unary: Vec<i32> = (0..18).filter(|&k| RuleKind(k).is_unary()).collect();
+        assert_eq!(unary, vec![6, 7, 8, 9, 11, 12, 14, 15, 16, 17]);
+        assert!(!RuleKind(18).is_unary());
+    }
+
+    #[test]
+    fn deleting_spares_built_in_rules_and_renumbers() {
+        let mut set = RuleSet::default();
+        set.push(named(0, "base", 0, Some(0)));
+        set.push(named(0, "a", 1, None));
+        set.push(named(0, "b", 2, None));
+        set.push(named(0, "c", 3, None));
+        assert_eq!(
+            set.delete_by_name(RuleKind(0), "base"),
+            DeleteResult::BuiltinOnly
+        );
+        assert_eq!(
+            set.delete_by_name(RuleKind(0), "zz"),
+            DeleteResult::NameNotFound
+        );
+        assert_eq!(
+            set.delete_by_priority(RuleKind(0), 9),
+            DeleteResult::PriorityNotFound
+        );
+        assert_eq!(
+            set.delete_by_priority(RuleKind(0), 0),
+            DeleteResult::BuiltinOnly
+        );
+        assert_eq!(set.delete_end(RuleKind(0), false), DeleteResult::Deleted);
+        let names: Vec<(&str, i32)> = set
+            .rules(RuleKind(0))
+            .iter()
+            .map(|r| (r.name.as_str(), r.priority))
+            .collect();
+        assert_eq!(names, vec![("base", 0), ("b", 1), ("c", 2)]);
+        assert_eq!(set.delete_end(RuleKind(0), true), DeleteResult::Deleted);
+        assert_eq!(set.rules(RuleKind(0)).len(), 2);
+        assert_eq!(set.delete_kind(RuleKind(0)), DeleteResult::Deleted);
+        assert_eq!(set.rules(RuleKind(0)).len(), 1);
+        // With only the built-in rule left, FIRST looks for priority -1.
+        assert_eq!(
+            set.delete_end(RuleKind(0), false),
+            DeleteResult::PriorityNotFound
+        );
+        assert_eq!(set.delete_kind(RuleKind(0)), DeleteResult::NothingMatched);
+        assert!(set.delete_all());
     }
 }
