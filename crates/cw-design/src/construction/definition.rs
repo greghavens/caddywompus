@@ -65,6 +65,9 @@ pub enum RefSpec {
         point_on_face: [f64; 3],
         /// The centroid.
         centroid: [f64; 3],
+        /// The extent along the surface axis.
+        #[serde(default)]
+        axial_extent: Option<[f64; 2]>,
         /// The edge ids.
         edge_ids: Vec<u32>,
         /// The occurrence path.
