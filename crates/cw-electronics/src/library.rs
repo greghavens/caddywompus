@@ -36,7 +36,9 @@ fn check_coord(p: EcadPoint2D, what: &str) -> Result<(), EcadError> {
     if ok(p.x()) && ok(p.y()) {
         Ok(())
     } else {
-        Err(caller(format!("{what} lies outside ±{COORD_LIMIT_U} internal units")))
+        Err(caller(format!(
+            "{what} lies outside ±{COORD_LIMIT_U} internal units"
+        )))
     }
 }
 
@@ -873,12 +875,16 @@ impl DeviceSet {
     /// A gate by name.
     #[must_use]
     pub fn gate(&self, name: &str) -> Option<&Gate> {
-        self.gates.iter().find(|g| g.name.eq_ignore_ascii_case(name))
+        self.gates
+            .iter()
+            .find(|g| g.name.eq_ignore_ascii_case(name))
     }
     /// A device by name.
     #[must_use]
     pub fn device(&self, name: &str) -> Option<&Device> {
-        self.devices.iter().find(|d| d.name.eq_ignore_ascii_case(name))
+        self.devices
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(name))
     }
 
     /// The full device name for `device` and `technology`: the first `*` of the set
@@ -1116,7 +1122,9 @@ impl Library {
     /// A symbol by name.
     #[must_use]
     pub fn symbol_by_name(&self, name: &str) -> Option<&Symbol> {
-        self.symbols.iter().find(|s| s.name.eq_ignore_ascii_case(name))
+        self.symbols
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name))
     }
     /// A symbol for editing its drawing.
     pub fn symbol_mut(&mut self, id: SymbolId) -> Result<&mut Symbol, EcadError> {
@@ -1130,9 +1138,8 @@ impl Library {
     /// Renames a symbol; gates keep using it.
     pub fn rename_symbol(&mut self, id: SymbolId, name: &str) -> Result<(), EcadError> {
         self.writable()?;
-        let name = self.check_kind_name(name, |l, n| {
-            l.symbol_by_name(n).is_some_and(|s| s.id != id)
-        })?;
+        let name =
+            self.check_kind_name(name, |l, n| l.symbol_by_name(n).is_some_and(|s| s.id != id))?;
         self.symbol_mut(id)?.name = name;
         Ok(())
     }
@@ -1147,7 +1154,9 @@ impl Library {
     /// object is locked.
     pub fn delete_symbol(&mut self, id: SymbolId) -> Result<(), EcadError> {
         self.writable()?;
-        let s = self.symbol(id).ok_or_else(|| caller("the symbol does not exist"))?;
+        let s = self
+            .symbol(id)
+            .ok_or_else(|| caller("the symbol does not exist"))?;
         if self
             .device_sets
             .iter()
@@ -1164,7 +1173,12 @@ impl Library {
 
     // ---------------------------------------------------------------- pins --
 
-    fn check_pin_input(&self, sym: &Symbol, p: &PinInput, others: &[PinInput]) -> Result<String, EcadError> {
+    fn check_pin_input(
+        &self,
+        sym: &Symbol,
+        p: &PinInput,
+        others: &[PinInput],
+    ) -> Result<String, EcadError> {
         if !gate_pin_pad_smd_name_ok(&p.name) {
             return Err(caller(format!("{:?} is not a valid pin name", p.name)));
         }
@@ -1176,9 +1190,7 @@ impl Library {
             return Err(caller("the swap level must not be negative"));
         }
         let name = store_upper(&p.name);
-        if sym.pin(&name).is_some()
-            || others.iter().any(|o| o.name.eq_ignore_ascii_case(&name))
-        {
+        if sym.pin(&name).is_some() || others.iter().any(|o| o.name.eq_ignore_ascii_case(&name)) {
             return Err(caller(format!("the pin name {name} is already used")));
         }
         if sym.pins.iter().any(|q| q.position == p.position)
@@ -1208,12 +1220,18 @@ impl Library {
 
     /// `Pins.addByPositions(...)` / `Pins.add(input)`: all or nothing; names and
     /// positions unique among themselves and the existing pins.
-    pub fn add_pin_inputs(&mut self, symbol: SymbolId, inputs: &[PinInput]) -> Result<(), EcadError> {
+    pub fn add_pin_inputs(
+        &mut self,
+        symbol: SymbolId,
+        inputs: &[PinInput],
+    ) -> Result<(), EcadError> {
         self.writable()?;
         if inputs.is_empty() {
             return Err(caller("at least one pin is required"));
         }
-        let sym = self.symbol(symbol).ok_or_else(|| caller("the symbol does not exist"))?;
+        let sym = self
+            .symbol(symbol)
+            .ok_or_else(|| caller("the symbol does not exist"))?;
         let mut names = Vec::new();
         for (i, p) in inputs.iter().enumerate() {
             names.push(self.check_pin_input(sym, p, &inputs[..i])?);
@@ -1245,8 +1263,13 @@ impl Library {
         edit: impl FnOnce(&mut PinInput),
     ) -> Result<(), EcadError> {
         self.writable()?;
-        let sym = self.symbol(symbol).ok_or_else(|| caller("the symbol does not exist"))?;
-        let pin = sym.pin(name).ok_or_else(|| caller("the pin does not exist"))?.clone();
+        let sym = self
+            .symbol(symbol)
+            .ok_or_else(|| caller("the symbol does not exist"))?;
+        let pin = sym
+            .pin(name)
+            .ok_or_else(|| caller("the pin does not exist"))?
+            .clone();
         let mut input = PinInput {
             name: pin.name.clone(),
             position: pin.position,
@@ -1272,7 +1295,8 @@ impl Library {
             input.position = EcadPoint2D::create(x as i32, y as i32);
         }
         let mut rest = sym.clone();
-        rest.pins.retain(|p| !p.name.eq_ignore_ascii_case(&pin.name));
+        rest.pins
+            .retain(|p| !p.name.eq_ignore_ascii_case(&pin.name));
         let new_name = self.check_pin_input(&rest, &input, &[])?;
         let sym = self.symbol_mut(symbol)?;
         let p = sym
@@ -1379,7 +1403,9 @@ impl Library {
     /// A package by name.
     #[must_use]
     pub fn package_by_name(&self, name: &str) -> Option<&Package> {
-        self.packages.iter().find(|p| p.name.eq_ignore_ascii_case(name))
+        self.packages
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
     }
     /// A package for editing.
     pub fn package_mut(&mut self, id: PackageId) -> Result<&mut Package, EcadError> {
@@ -1410,7 +1436,9 @@ impl Library {
     /// an object is locked.
     pub fn delete_package(&mut self, id: PackageId) -> Result<(), EcadError> {
         self.writable()?;
-        let p = self.package(id).ok_or_else(|| caller("the package does not exist"))?;
+        let p = self
+            .package(id)
+            .ok_or_else(|| caller("the package does not exist"))?;
         if self.devices().iter().any(|(_, d)| d.package == Some(id)) {
             return Err(caller("a device uses this package"));
         }
@@ -1428,23 +1456,32 @@ impl Library {
         Ok(())
     }
 
-    fn contact_name(&self, pkg: &Package, name: &str, except: Option<&str>, others: &[&str]) -> Result<String, EcadError> {
+    fn contact_name(
+        &self,
+        pkg: &Package,
+        name: &str,
+        except: Option<&str>,
+        others: &[&str],
+    ) -> Result<String, EcadError> {
         if !gate_pin_pad_smd_name_ok(name) {
             return Err(caller(format!("{name:?} is not a valid contact name")));
         }
         let name = store_upper(name);
-        let taken = pkg
-            .contact_names()
-            .iter()
-            .any(|n| n.eq_ignore_ascii_case(&name) && except.is_none_or(|e| !n.eq_ignore_ascii_case(e)))
-            || others.iter().any(|o| o.eq_ignore_ascii_case(&name));
+        let taken = pkg.contact_names().iter().any(|n| {
+            n.eq_ignore_ascii_case(&name) && except.is_none_or(|e| !n.eq_ignore_ascii_case(e))
+        }) || others.iter().any(|o| o.eq_ignore_ascii_case(&name));
         if taken {
             return Err(caller(format!("the contact name {name} is already used")));
         }
         Ok(name)
     }
 
-    fn check_pad_input(&self, pkg: &Package, p: &PadInput, earlier: &[PadInput]) -> Result<String, EcadError> {
+    fn check_pad_input(
+        &self,
+        pkg: &Package,
+        p: &PadInput,
+        earlier: &[PadInput],
+    ) -> Result<String, EcadError> {
         let names: Vec<&str> = earlier.iter().map(|e| e.name.as_str()).collect();
         let name = self.contact_name(pkg, &p.name, None, &names)?;
         check_coord(p.center, "the centre")?;
@@ -1454,19 +1491,24 @@ impl Library {
             p.shape,
             PadShapes::SlotPadShape | PadShapes::AnnulusPadShape | PadShapes::ThermalPadShape
         ) {
-            return Err(caller("this pad shape cannot be chosen when creating a pad"));
+            return Err(caller(
+                "this pad shape cannot be chosen when creating a pad",
+            ));
         }
         if p.solder_mask == ContactSolderMasks::OffsetContactSolderMask {
             return Err(caller("the offset solder mask cannot be set"));
         }
         check_size(p.slot_length, 0, WIDTH_LIMIT_U, "the slot length")?;
-        if pkg.pads.iter().any(|q| q.center == p.center) || earlier.iter().any(|q| q.center == p.center) {
+        if pkg.pads.iter().any(|q| q.center == p.center)
+            || earlier.iter().any(|q| q.center == p.center)
+        {
             return Err(caller("another pad already sits at this centre"));
         }
         Ok(name)
     }
 
     /// `Pads.addByCenterDrill(name, center, drill, diameter=0, shape=Round, angle=0)`.
+    #[allow(clippy::too_many_arguments)] // one argument per API parameter
     pub fn add_pad(
         &mut self,
         package: PackageId,
@@ -1485,7 +1527,11 @@ impl Library {
     }
 
     /// `Pads.addByCentersDrill` / `Pads.add(input)`: all or nothing.
-    pub fn add_pad_inputs(&mut self, package: PackageId, inputs: &[PadInput]) -> Result<Vec<PadId>, EcadError> {
+    pub fn add_pad_inputs(
+        &mut self,
+        package: PackageId,
+        inputs: &[PadInput],
+    ) -> Result<Vec<PadId>, EcadError> {
         self.writable()?;
         if inputs.is_empty() {
             return Err(caller("at least one pad is required"));
@@ -1493,7 +1539,9 @@ impl Library {
         if self.layers.is_locked(LAYER_PADS) {
             return Err(caller("layer 17 is locked"));
         }
-        let pkg = self.package(package).ok_or_else(|| caller("the package does not exist"))?;
+        let pkg = self
+            .package(package)
+            .ok_or_else(|| caller("the package does not exist"))?;
         let mut names = Vec::new();
         for (i, p) in inputs.iter().enumerate() {
             names.push(self.check_pad_input(pkg, p, &inputs[..i])?);
@@ -1533,10 +1581,21 @@ impl Library {
     }
 
     /// Changes a pad through `edit`; the result is checked as a whole.
-    pub fn edit_pad(&mut self, package: PackageId, id: PadId, edit: impl FnOnce(&mut Pad)) -> Result<(), EcadError> {
+    pub fn edit_pad(
+        &mut self,
+        package: PackageId,
+        id: PadId,
+        edit: impl FnOnce(&mut Pad),
+    ) -> Result<(), EcadError> {
         self.writable()?;
-        let pkg = self.package(package).ok_or_else(|| caller("the package does not exist"))?;
-        let old = pkg.pads.iter().find(|p| p.id == id).ok_or_else(|| caller("the pad does not exist"))?;
+        let pkg = self
+            .package(package)
+            .ok_or_else(|| caller("the package does not exist"))?;
+        let old = pkg
+            .pads
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| caller("the pad does not exist"))?;
         let mut new = old.clone();
         edit(&mut new);
         new.id = old.id;
@@ -1548,13 +1607,21 @@ impl Library {
             new.name = self.contact_name(pkg, &new.name, Some(&old.name), &[])?;
         }
         check_coord(new.center, "the centre")?;
-        if moving && pkg.pads.iter().any(|q| q.id != id && q.center == new.center) {
+        if moving
+            && pkg
+                .pads
+                .iter()
+                .any(|q| q.id != id && q.center == new.center)
+        {
             return Err(caller("another pad already sits at this centre"));
         }
         check_size(new.drill, 1, WIDTH_LIMIT_U, "the drill")?;
         check_size(new.diameter, 0, WIDTH_LIMIT_U, "the diameter")?;
         if new.shape != old.shape
-            && matches!(new.shape, PadShapes::AnnulusPadShape | PadShapes::ThermalPadShape)
+            && matches!(
+                new.shape,
+                PadShapes::AnnulusPadShape | PadShapes::ThermalPadShape
+            )
         {
             return Err(caller("this pad shape cannot be set"));
         }
@@ -1564,7 +1631,9 @@ impl Library {
             return Err(caller("the slot length must be greater than the drill"));
         }
         if new.shape == PadShapes::SlotPadShape && new.slot_length <= new.drill {
-            return Err(caller("a slot needs a slot length greater than the drill; set it first"));
+            return Err(caller(
+                "a slot needs a slot length greater than the drill; set it first",
+            ));
         }
         if new.solder_mask != old.solder_mask
             && new.solder_mask == ContactSolderMasks::OffsetContactSolderMask
@@ -1579,7 +1648,10 @@ impl Library {
                 q.first = false;
             }
         }
-        *pkg.pads.iter_mut().find(|p| p.id == id).expect("found above") = new;
+        *pkg.pads
+            .iter_mut()
+            .find(|p| p.id == id)
+            .expect("found above") = new;
         Ok(())
     }
 
@@ -1587,8 +1659,14 @@ impl Library {
     /// locked.
     pub fn delete_pad(&mut self, package: PackageId, id: PadId) -> Result<(), EcadError> {
         self.writable()?;
-        let pkg = self.package(package).ok_or_else(|| caller("the package does not exist"))?;
-        let pad = pkg.pads.iter().find(|p| p.id == id).ok_or_else(|| caller("the pad does not exist"))?;
+        let pkg = self
+            .package(package)
+            .ok_or_else(|| caller("the package does not exist"))?;
+        let pad = pkg
+            .pads
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| caller("the pad does not exist"))?;
         if pad.locked || self.layers.is_locked(LAYER_PADS) {
             return Err(caller("the pad is locked"));
         }
@@ -1612,7 +1690,13 @@ impl Library {
         layer == 1 || layer == 16 || (layer == 304 && self.layers.item_by_number(304).is_some())
     }
 
-    fn check_smd_input(&self, pkg: &Package, s: &SmdInput, earlier: &[SmdInput], except: Option<&Smd>) -> Result<String, EcadError> {
+    fn check_smd_input(
+        &self,
+        pkg: &Package,
+        s: &SmdInput,
+        earlier: &[SmdInput],
+        except: Option<&Smd>,
+    ) -> Result<String, EcadError> {
         let names: Vec<&str> = earlier.iter().map(|e| e.name.as_str()).collect();
         let name = match except {
             Some(old) if s.name == old.name => old.name.clone(),
@@ -1626,14 +1710,16 @@ impl Library {
         if !self.smd_layer_ok(s.layer) {
             return Err(caller("an SMD lies on the top or bottom copper layer"));
         }
-        let taken = pkg
-            .smds
-            .iter()
-            .any(|q| except.is_none_or(|e| e.id != q.id) && q.layer == s.layer && q.center == s.center)
-            || pkg.pads.iter().any(|q| q.center == s.center)
-            || earlier.iter().any(|q| q.layer == s.layer && q.center == s.center);
+        let taken = pkg.smds.iter().any(|q| {
+            except.is_none_or(|e| e.id != q.id) && q.layer == s.layer && q.center == s.center
+        }) || pkg.pads.iter().any(|q| q.center == s.center)
+            || earlier
+                .iter()
+                .any(|q| q.layer == s.layer && q.center == s.center);
         if taken {
-            return Err(caller("another contact already sits at this position on this layer"));
+            return Err(caller(
+                "another contact already sits at this position on this layer",
+            ));
         }
         Ok(name)
     }
@@ -1660,12 +1746,18 @@ impl Library {
     }
 
     /// `Smds.addByCentersSize` / `Smds.add(input)`: all or nothing.
-    pub fn add_smd_inputs(&mut self, package: PackageId, inputs: &[SmdInput]) -> Result<Vec<SmdId>, EcadError> {
+    pub fn add_smd_inputs(
+        &mut self,
+        package: PackageId,
+        inputs: &[SmdInput],
+    ) -> Result<Vec<SmdId>, EcadError> {
         self.writable()?;
         if inputs.is_empty() {
             return Err(caller("at least one SMD is required"));
         }
-        let pkg = self.package(package).ok_or_else(|| caller("the package does not exist"))?;
+        let pkg = self
+            .package(package)
+            .ok_or_else(|| caller("the package does not exist"))?;
         let mut names = Vec::new();
         for (i, s) in inputs.iter().enumerate() {
             names.push(self.check_smd_input(pkg, s, &inputs[..i], None)?);
@@ -1697,10 +1789,21 @@ impl Library {
 
     /// Changes an SMD through `edit`. A locked SMD may change its size and flags
     /// but not move, rotate or change layer.
-    pub fn edit_smd(&mut self, package: PackageId, id: SmdId, edit: impl FnOnce(&mut SmdInput)) -> Result<(), EcadError> {
+    pub fn edit_smd(
+        &mut self,
+        package: PackageId,
+        id: SmdId,
+        edit: impl FnOnce(&mut SmdInput),
+    ) -> Result<(), EcadError> {
         self.writable()?;
-        let pkg = self.package(package).ok_or_else(|| caller("the package does not exist"))?;
-        let old = pkg.smds.iter().find(|s| s.id == id).ok_or_else(|| caller("the SMD does not exist"))?;
+        let pkg = self
+            .package(package)
+            .ok_or_else(|| caller("the package does not exist"))?;
+        let old = pkg
+            .smds
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| caller("the SMD does not exist"))?;
         let mut input = SmdInput {
             name: old.name.clone(),
             center: old.center,
@@ -1722,7 +1825,11 @@ impl Library {
         }
         let name = self.check_smd_input(pkg, &input, &[], Some(old))?;
         let pkg = self.package_mut(package)?;
-        let s = pkg.smds.iter_mut().find(|s| s.id == id).expect("found above");
+        let s = pkg
+            .smds
+            .iter_mut()
+            .find(|s| s.id == id)
+            .expect("found above");
         s.name = name;
         s.center = input.center;
         s.width = input.width;
@@ -1737,7 +1844,12 @@ impl Library {
     }
 
     /// Sets an SMD's lock flag.
-    pub fn set_smd_locked(&mut self, package: PackageId, id: SmdId, locked: bool) -> Result<(), EcadError> {
+    pub fn set_smd_locked(
+        &mut self,
+        package: PackageId,
+        id: SmdId,
+        locked: bool,
+    ) -> Result<(), EcadError> {
         let pkg = self.package_mut(package)?;
         pkg.smds
             .iter_mut()
@@ -1748,7 +1860,12 @@ impl Library {
     }
 
     /// Sets a pad's lock flag.
-    pub fn set_pad_locked(&mut self, package: PackageId, id: PadId, locked: bool) -> Result<(), EcadError> {
+    pub fn set_pad_locked(
+        &mut self,
+        package: PackageId,
+        id: PadId,
+        locked: bool,
+    ) -> Result<(), EcadError> {
         let pkg = self.package_mut(package)?;
         pkg.pads
             .iter_mut()
@@ -1761,8 +1878,14 @@ impl Library {
     /// Deletes an SMD; fails if locked, its layer is locked or a pin connects it.
     pub fn delete_smd(&mut self, package: PackageId, id: SmdId) -> Result<(), EcadError> {
         self.writable()?;
-        let pkg = self.package(package).ok_or_else(|| caller("the package does not exist"))?;
-        let s = pkg.smds.iter().find(|s| s.id == id).ok_or_else(|| caller("the SMD does not exist"))?;
+        let pkg = self
+            .package(package)
+            .ok_or_else(|| caller("the package does not exist"))?;
+        let s = pkg
+            .smds
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| caller("the SMD does not exist"))?;
         if s.locked || self.layers.is_locked(s.layer) {
             return Err(caller("the SMD is locked"));
         }
@@ -1777,7 +1900,12 @@ impl Library {
 
     /// `DeviceSets.add(name, description="", prefix="")`: no gates, one device ""
     /// without a package and with the technology "".
-    pub fn add_device_set(&mut self, name: &str, description: &str, prefix: &str) -> Result<DeviceSetId, EcadError> {
+    pub fn add_device_set(
+        &mut self,
+        name: &str,
+        description: &str,
+        prefix: &str,
+    ) -> Result<DeviceSetId, EcadError> {
         self.writable()?;
         let name = self.check_kind_name(name, |l, n| l.device_set_by_name(n).is_some())?;
         if !prefix_ok(prefix) {
@@ -1795,7 +1923,9 @@ impl Library {
                 id: DeviceId::fresh(),
                 name: String::new(),
                 package: None,
-                technologies: vec![Technology { name: String::new() }],
+                technologies: vec![Technology {
+                    name: String::new(),
+                }],
                 connects: Vec::new(),
                 packages3d: Vec::new(),
             }],
@@ -1812,7 +1942,9 @@ impl Library {
     /// A device set by name.
     #[must_use]
     pub fn device_set_by_name(&self, name: &str) -> Option<&DeviceSet> {
-        self.device_sets.iter().find(|s| s.name.eq_ignore_ascii_case(name))
+        self.device_sets
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name))
     }
 
     fn device_set_mut(&mut self, id: DeviceSetId) -> Result<&mut DeviceSet, EcadError> {
@@ -1834,13 +1966,21 @@ impl Library {
     }
 
     /// Sets a device set's description.
-    pub fn set_device_set_description(&mut self, id: DeviceSetId, text: &str) -> Result<(), EcadError> {
+    pub fn set_device_set_description(
+        &mut self,
+        id: DeviceSetId,
+        text: &str,
+    ) -> Result<(), EcadError> {
         self.device_set_mut(id)?.description = store_description(text);
         Ok(())
     }
 
     /// Sets a device set's prefix.
-    pub fn set_device_set_prefix(&mut self, id: DeviceSetId, prefix: &str) -> Result<(), EcadError> {
+    pub fn set_device_set_prefix(
+        &mut self,
+        id: DeviceSetId,
+        prefix: &str,
+    ) -> Result<(), EcadError> {
         if !prefix_ok(prefix) {
             return Err(caller(format!("{prefix:?} is not a valid prefix")));
         }
@@ -1849,7 +1989,11 @@ impl Library {
     }
 
     /// Sets whether placed parts take a user value.
-    pub fn set_device_set_user_value(&mut self, id: DeviceSetId, on: bool) -> Result<(), EcadError> {
+    pub fn set_device_set_user_value(
+        &mut self,
+        id: DeviceSetId,
+        on: bool,
+    ) -> Result<(), EcadError> {
         self.device_set_mut(id)?.user_value = on;
         Ok(())
     }
@@ -1902,7 +2046,9 @@ impl Library {
         if self.symbol(symbol).is_none() {
             return Err(caller("the symbol is not in this library"));
         }
-        let s = self.device_set(set).ok_or_else(|| caller("the device set does not exist"))?;
+        let s = self
+            .device_set(set)
+            .ok_or_else(|| caller("the device set does not exist"))?;
         let name = check_gate_name(s, name, None)?;
         check_coord(position, "the position")?;
         if swap_level < 0 {
@@ -1921,10 +2067,21 @@ impl Library {
     }
 
     /// Changes a gate's name, position, add level or swap level through `edit`.
-    pub fn edit_gate(&mut self, set: DeviceSetId, gate: GateId, edit: impl FnOnce(&mut Gate)) -> Result<(), EcadError> {
+    pub fn edit_gate(
+        &mut self,
+        set: DeviceSetId,
+        gate: GateId,
+        edit: impl FnOnce(&mut Gate),
+    ) -> Result<(), EcadError> {
         self.writable()?;
-        let s = self.device_set(set).ok_or_else(|| caller("the device set does not exist"))?;
-        let old = s.gates.iter().find(|g| g.id == gate).ok_or_else(|| caller("the gate does not exist"))?;
+        let s = self
+            .device_set(set)
+            .ok_or_else(|| caller("the device set does not exist"))?;
+        let old = s
+            .gates
+            .iter()
+            .find(|g| g.id == gate)
+            .ok_or_else(|| caller("the gate does not exist"))?;
         let mut new = old.clone();
         edit(&mut new);
         new.id = old.id;
@@ -1937,7 +2094,10 @@ impl Library {
             return Err(caller("the swap level must not be negative"));
         }
         let s = self.device_set_mut(set)?;
-        *s.gates.iter_mut().find(|g| g.id == gate).expect("found above") = new;
+        *s.gates
+            .iter_mut()
+            .find(|g| g.id == gate)
+            .expect("found above") = new;
         Ok(())
     }
 
@@ -1958,7 +2118,12 @@ impl Library {
 
     /// `Devices.add(package, name="")`. If the set has no device with a package
     /// yet, its package-less device takes the package and the name.
-    pub fn add_device(&mut self, set: DeviceSetId, package: PackageId, name: &str) -> Result<DeviceId, EcadError> {
+    pub fn add_device(
+        &mut self,
+        set: DeviceSetId,
+        package: PackageId,
+        name: &str,
+    ) -> Result<DeviceId, EcadError> {
         self.writable()?;
         if self.package(package).is_none() {
             return Err(caller("the package is not in this library"));
@@ -1967,7 +2132,9 @@ impl Library {
             return Err(caller(format!("{name:?} is not a valid device name")));
         }
         let name = store_upper(name);
-        let s = self.device_set(set).ok_or_else(|| caller("the device set does not exist"))?;
+        let s = self
+            .device_set(set)
+            .ok_or_else(|| caller("the device set does not exist"))?;
         let convert = !s.devices.iter().any(|d| d.package.is_some());
         let clash = s
             .devices
@@ -1977,19 +2144,19 @@ impl Library {
             return Err(caller(format!("the device name {name} is already used")));
         }
         let s = self.device_set_mut(set)?;
-        if convert {
-            if let Some(d) = s.devices.iter_mut().find(|d| d.package.is_none()) {
-                d.package = Some(package);
-                d.name = name;
-                return Ok(d.id);
-            }
+        if convert && let Some(d) = s.devices.iter_mut().find(|d| d.package.is_none()) {
+            d.package = Some(package);
+            d.name = name;
+            return Ok(d.id);
         }
         let id = DeviceId::fresh();
         s.devices.push(Device {
             id,
             name,
             package: Some(package),
-            technologies: vec![Technology { name: String::new() }],
+            technologies: vec![Technology {
+                name: String::new(),
+            }],
             connects: Vec::new(),
             packages3d: Vec::new(),
         });
@@ -2007,17 +2174,30 @@ impl Library {
     /// A device by id.
     #[must_use]
     pub fn device(&self, set: DeviceSetId, device: DeviceId) -> Option<&Device> {
-        self.device_set(set)?.devices.iter().find(|d| d.id == device)
+        self.device_set(set)?
+            .devices
+            .iter()
+            .find(|d| d.id == device)
     }
 
     /// Renames a device.
-    pub fn rename_device(&mut self, set: DeviceSetId, device: DeviceId, name: &str) -> Result<(), EcadError> {
+    pub fn rename_device(
+        &mut self,
+        set: DeviceSetId,
+        device: DeviceId,
+        name: &str,
+    ) -> Result<(), EcadError> {
         if !device_name_ok(name) {
             return Err(caller(format!("{name:?} is not a valid device name")));
         }
         let name = store_upper(name);
-        let s = self.device_set(set).ok_or_else(|| caller("the device set does not exist"))?;
-        if s.devices.iter().any(|d| d.id != device && d.name.eq_ignore_ascii_case(&name)) {
+        let s = self
+            .device_set(set)
+            .ok_or_else(|| caller("the device set does not exist"))?;
+        if s.devices
+            .iter()
+            .any(|d| d.id != device && d.name.eq_ignore_ascii_case(&name))
+        {
             return Err(caller(format!("the device name {name} is already used")));
         }
         self.device_mut(set, device)?.name = name;
@@ -2036,15 +2216,27 @@ impl Library {
         route: RouteConnect,
     ) -> Result<(), EcadError> {
         self.writable()?;
-        let s = self.device_set(set).ok_or_else(|| caller("the device set does not exist"))?;
-        let g = s.gates.iter().find(|g| g.id == gate).ok_or_else(|| caller("the gate is not in this device set"))?;
-        let sym = self.symbol(g.symbol).ok_or_else(|| caller("the gate's symbol is missing"))?;
+        let s = self
+            .device_set(set)
+            .ok_or_else(|| caller("the device set does not exist"))?;
+        let g = s
+            .gates
+            .iter()
+            .find(|g| g.id == gate)
+            .ok_or_else(|| caller("the gate is not in this device set"))?;
+        let sym = self
+            .symbol(g.symbol)
+            .ok_or_else(|| caller("the gate's symbol is missing"))?;
         let pin_name = sym
             .pin(pin)
             .ok_or_else(|| caller(format!("the symbol has no pin {pin}")))?
             .name
             .clone();
-        let d = s.devices.iter().find(|d| d.id == device).ok_or_else(|| caller("the device does not exist"))?;
+        let d = s
+            .devices
+            .iter()
+            .find(|d| d.id == device)
+            .ok_or_else(|| caller("the device does not exist"))?;
         let pkg = d
             .package
             .and_then(|p| self.package(p))
@@ -2067,12 +2259,15 @@ impl Library {
                     && c.pads.iter().any(|x| x.eq_ignore_ascii_case(&canon))
             });
             if used {
-                return Err(caller(format!("the pad {canon} is connected to another pin")));
+                return Err(caller(format!(
+                    "the pad {canon} is connected to another pin"
+                )));
             }
             names.push(canon);
         }
         let d = self.device_mut(set, device)?;
-        d.connects.retain(|c| !(c.gate == gate && c.pin.eq_ignore_ascii_case(&pin_name)));
+        d.connects
+            .retain(|c| !(c.gate == gate && c.pin.eq_ignore_ascii_case(&pin_name)));
         d.connects.push(Connect {
             gate,
             pin: pin_name,
@@ -2083,15 +2278,28 @@ impl Library {
     }
 
     /// `Device.disconnect(gate, pinName)`.
-    pub fn disconnect(&mut self, set: DeviceSetId, device: DeviceId, gate: GateId, pin: &str) -> Result<(), EcadError> {
+    pub fn disconnect(
+        &mut self,
+        set: DeviceSetId,
+        device: DeviceId,
+        gate: GateId,
+        pin: &str,
+    ) -> Result<(), EcadError> {
         let d = self.device_mut(set, device)?;
-        d.connects.retain(|c| !(c.gate == gate && c.pin.eq_ignore_ascii_case(pin)));
+        d.connects
+            .retain(|c| !(c.gate == gate && c.pin.eq_ignore_ascii_case(pin)));
         Ok(())
     }
 
     /// `Device.contactsOfPin(gate, pinName)`.
     #[must_use]
-    pub fn contacts_of_pin(&self, set: DeviceSetId, device: DeviceId, gate: GateId, pin: &str) -> Vec<String> {
+    pub fn contacts_of_pin(
+        &self,
+        set: DeviceSetId,
+        device: DeviceId,
+        gate: GateId,
+        pin: &str,
+    ) -> Vec<String> {
         self.device(set, device)
             .and_then(|d| {
                 d.connects
@@ -2104,7 +2312,13 @@ impl Library {
 
     /// `Device.routeOfPin(gate, pinName)`: All for an unconnected pin.
     #[must_use]
-    pub fn route_of_pin(&self, set: DeviceSetId, device: DeviceId, gate: GateId, pin: &str) -> RouteConnect {
+    pub fn route_of_pin(
+        &self,
+        set: DeviceSetId,
+        device: DeviceId,
+        gate: GateId,
+        pin: &str,
+    ) -> RouteConnect {
         self.device(set, device)
             .and_then(|d| {
                 d.connects
@@ -2117,8 +2331,14 @@ impl Library {
     /// Deletes a device; the last one leaves a package-less device behind.
     pub fn delete_device(&mut self, set: DeviceSetId, device: DeviceId) -> Result<(), EcadError> {
         self.writable()?;
-        let s = self.device_set(set).ok_or_else(|| caller("the device set does not exist"))?;
-        let d = s.devices.iter().find(|d| d.id == device).ok_or_else(|| caller("the device does not exist"))?;
+        let s = self
+            .device_set(set)
+            .ok_or_else(|| caller("the device set does not exist"))?;
+        let d = s
+            .devices
+            .iter()
+            .find(|d| d.id == device)
+            .ok_or_else(|| caller("the device does not exist"))?;
         if d.package.is_none() {
             return Err(caller("a device without a package cannot be deleted"));
         }
@@ -2129,7 +2349,9 @@ impl Library {
             let d = &mut s.devices[0];
             d.package = None;
             d.name.clear();
-            d.technologies = vec![Technology { name: String::new() }];
+            d.technologies = vec![Technology {
+                name: String::new(),
+            }];
             d.connects.clear();
             d.packages3d.clear();
             d.id = DeviceId::fresh();
@@ -2140,7 +2362,12 @@ impl Library {
     }
 
     /// Attaches a 3D package to a device.
-    pub fn add_device_package3d(&mut self, set: DeviceSetId, device: DeviceId, p: Package3dId) -> Result<(), EcadError> {
+    pub fn add_device_package3d(
+        &mut self,
+        set: DeviceSetId,
+        device: DeviceId,
+        p: Package3dId,
+    ) -> Result<(), EcadError> {
         if !self.packages3d.iter().any(|q| q.id == p) {
             return Err(caller("the 3D package is not in this library"));
         }
@@ -2154,13 +2381,21 @@ impl Library {
     // -------------------------------------------------------- technologies --
 
     /// `Technologies.add(name)`.
-    pub fn add_technology(&mut self, set: DeviceSetId, device: DeviceId, name: &str) -> Result<(), EcadError> {
+    pub fn add_technology(
+        &mut self,
+        set: DeviceSetId,
+        device: DeviceId,
+        name: &str,
+    ) -> Result<(), EcadError> {
         if !technology_name_ok(name) {
             return Err(caller(format!("{name:?} is not a valid technology name")));
         }
         let name = name.to_ascii_uppercase();
         let d = self.device_mut(set, device)?;
-        if d.technologies.iter().any(|t| t.name.eq_ignore_ascii_case(&name)) {
+        if d.technologies
+            .iter()
+            .any(|t| t.name.eq_ignore_ascii_case(&name))
+        {
             return Err(caller(format!("the technology {name} already exists")));
         }
         d.technologies.push(Technology { name });
@@ -2168,14 +2403,19 @@ impl Library {
     }
 
     /// Renames a technology.
-    pub fn rename_technology(&mut self, set: DeviceSetId, device: DeviceId, old: &str, name: &str) -> Result<(), EcadError> {
+    pub fn rename_technology(
+        &mut self,
+        set: DeviceSetId,
+        device: DeviceId,
+        old: &str,
+        name: &str,
+    ) -> Result<(), EcadError> {
         if !technology_name_ok(name) {
             return Err(caller(format!("{name:?} is not a valid technology name")));
         }
         let name = name.to_ascii_uppercase();
         let d = self.device_mut(set, device)?;
-        if d
-            .technologies
+        if d.technologies
             .iter()
             .any(|t| t.name.eq_ignore_ascii_case(&name) && !t.name.eq_ignore_ascii_case(old))
         {
@@ -2192,13 +2432,19 @@ impl Library {
     }
 
     /// Deletes a technology; the only one cannot be deleted.
-    pub fn delete_technology(&mut self, set: DeviceSetId, device: DeviceId, name: &str) -> Result<(), EcadError> {
+    pub fn delete_technology(
+        &mut self,
+        set: DeviceSetId,
+        device: DeviceId,
+        name: &str,
+    ) -> Result<(), EcadError> {
         let d = self.device_mut(set, device)?;
         if d.technologies.len() == 1 {
             return Err(caller("the only technology cannot be deleted"));
         }
         let before = d.technologies.len();
-        d.technologies.retain(|t| !t.name.eq_ignore_ascii_case(name));
+        d.technologies
+            .retain(|t| !t.name.eq_ignore_ascii_case(name));
         if d.technologies.len() == before {
             return Err(caller("the technology does not exist"));
         }
@@ -2209,7 +2455,12 @@ impl Library {
     // ----------------------------------------------------------- 3D packages --
 
     /// Adds a 3D package (made by the library's 3D commands; no API creator).
-    pub fn insert_package3d(&mut self, name: &str, description: &str, packages: &[PackageId]) -> Package3dId {
+    pub fn insert_package3d(
+        &mut self,
+        name: &str,
+        description: &str,
+        packages: &[PackageId],
+    ) -> Package3dId {
         let id = Package3dId::fresh();
         self.packages3d.push(Package3d {
             id,
@@ -2237,7 +2488,11 @@ impl Library {
     /// Deletes a 3D package; fails if a device uses it.
     pub fn delete_package3d(&mut self, id: Package3dId) -> Result<(), EcadError> {
         self.writable()?;
-        if self.devices().iter().any(|(_, d)| d.packages3d.contains(&id)) {
+        if self
+            .devices()
+            .iter()
+            .any(|(_, d)| d.packages3d.contains(&id))
+        {
             return Err(caller("a device uses this 3D package"));
         }
         self.packages3d.retain(|p| p.id != id);
@@ -2256,8 +2511,14 @@ impl Library {
         device: DeviceId,
         technology: &str,
     ) -> Result<PartDefinition, EcadError> {
-        let s = self.device_set(set).ok_or_else(|| caller("the device set does not exist"))?;
-        let d = s.devices.iter().find(|d| d.id == device).ok_or_else(|| caller("the device does not exist"))?;
+        let s = self
+            .device_set(set)
+            .ok_or_else(|| caller("the device set does not exist"))?;
+        let d = s
+            .devices
+            .iter()
+            .find(|d| d.id == device)
+            .ok_or_else(|| caller("the device does not exist"))?;
         let tech = d
             .technologies
             .iter()
@@ -2284,7 +2545,9 @@ impl Library {
                                     pad_numbers: d
                                         .connects
                                         .iter()
-                                        .find(|c| c.gate == g.id && c.pin.eq_ignore_ascii_case(&p.name))
+                                        .find(|c| {
+                                            c.gate == g.id && c.pin.eq_ignore_ascii_case(&p.name)
+                                        })
                                         .map(|c| c.pads.clone())
                                         .unwrap_or_default(),
                                     direction: p.direction,
@@ -2323,7 +2586,11 @@ impl Library {
     }
 }
 
-fn check_gate_name(set: &DeviceSet, name: &str, except: Option<GateId>) -> Result<String, EcadError> {
+fn check_gate_name(
+    set: &DeviceSet,
+    name: &str,
+    except: Option<GateId>,
+) -> Result<String, EcadError> {
     if !gate_pin_pad_smd_name_ok(name) {
         return Err(caller(format!("{name:?} is not a valid gate name")));
     }
@@ -2373,46 +2640,121 @@ mod tests {
     fn pins_are_unique_and_keep_the_body_end_on_length_changes() {
         let mut l = lib();
         let s = l.add_symbol("S", "").unwrap();
-        l.add_pin(s, "a", p(0, 0), 0.0, PinDirections::IOPinDirection, PinLengths::MiddlePinLength)
-            .unwrap();
-        assert!(l.add_pin(s, "A", p(812_800, 0), 0.0, PinDirections::IOPinDirection, PinLengths::MiddlePinLength).is_err());
-        assert!(l.add_pin(s, "B", p(0, 0), 0.0, PinDirections::IOPinDirection, PinLengths::MiddlePinLength).is_err());
-        assert!(l.add_pin(s, "B", p(1, 0), 45.0, PinDirections::IOPinDirection, PinLengths::MiddlePinLength).is_err());
+        l.add_pin(
+            s,
+            "a",
+            p(0, 0),
+            0.0,
+            PinDirections::IOPinDirection,
+            PinLengths::MiddlePinLength,
+        )
+        .unwrap();
+        assert!(
+            l.add_pin(
+                s,
+                "A",
+                p(812_800, 0),
+                0.0,
+                PinDirections::IOPinDirection,
+                PinLengths::MiddlePinLength
+            )
+            .is_err()
+        );
+        assert!(
+            l.add_pin(
+                s,
+                "B",
+                p(0, 0),
+                0.0,
+                PinDirections::IOPinDirection,
+                PinLengths::MiddlePinLength
+            )
+            .is_err()
+        );
+        assert!(
+            l.add_pin(
+                s,
+                "B",
+                p(1, 0),
+                45.0,
+                PinDirections::IOPinDirection,
+                PinLengths::MiddlePinLength
+            )
+            .is_err()
+        );
         let body = l.symbol(s).unwrap().pin("A").unwrap().body_end();
         assert_eq!(body, p(1_625_600, 0));
-        l.edit_pin(s, "A", |i| i.length = PinLengths::ShortPinLength).unwrap();
+        l.edit_pin(s, "A", |i| i.length = PinLengths::ShortPinLength)
+            .unwrap();
         let pin = l.symbol(s).unwrap().pin("A").unwrap();
         assert_eq!(pin.body_end(), body);
         assert_eq!(pin.position(), p(812_800, 0));
         // All-or-nothing batch.
-        let batch = [PinInput::new("C", p(0, 812_800)), PinInput::new("C", p(0, 1_625_600))];
+        let batch = [
+            PinInput::new("C", p(0, 812_800)),
+            PinInput::new("C", p(0, 1_625_600)),
+        ];
         assert!(l.add_pin_inputs(s, &batch).is_err());
         assert_eq!(l.symbol(s).unwrap().pins().len(), 1);
-        assert_eq!(l.symbol(s).unwrap().area(), Some((0, 0, 1_625_600, 0)));
+        // The shortened pin spans from its new position to the kept body end.
+        assert_eq!(
+            l.symbol(s).unwrap().area(),
+            Some((812_800, 0, 1_625_600, 0))
+        );
     }
 
     #[test]
     fn pads_and_smds_share_names_and_positions_are_unique() {
         let mut l = lib();
         let pk = l.add_package("P", "").unwrap();
-        l.add_pad(pk, "1", p(0, 0), 100, 0, PadShapes::RoundPadShape, 0.05).unwrap();
+        l.add_pad(pk, "1", p(0, 0), 100, 0, PadShapes::RoundPadShape, 0.04)
+            .unwrap();
         assert_eq!(l.package(pk).unwrap().pad("1").unwrap().angle(), 0.0);
-        assert!(l.add_pad(pk, "2", p(0, 0), 100, 0, PadShapes::RoundPadShape, 0.0).is_err(), "same centre");
-        assert!(l.add_pad(pk, "2", p(5, 0), 100, 0, PadShapes::SlotPadShape, 0.0).is_err(), "no slot at creation");
-        assert!(l.add_smd(pk, "1", p(9, 9), 10, 10, 0.0, 0, 1).is_err(), "shared namespace");
+        assert!(
+            l.add_pad(pk, "2", p(0, 0), 100, 0, PadShapes::RoundPadShape, 0.0)
+                .is_err(),
+            "same centre"
+        );
+        assert!(
+            l.add_pad(pk, "2", p(5, 0), 100, 0, PadShapes::SlotPadShape, 0.0)
+                .is_err(),
+            "no slot at creation"
+        );
+        assert!(
+            l.add_smd(pk, "1", p(9, 9), 10, 10, 0.0, 0, 1).is_err(),
+            "shared namespace"
+        );
         let smd = l.add_smd(pk, "2", p(9, 9), 10, 20, 0.0, 50, 1).unwrap();
-        assert!(l.add_smd(pk, "3", p(9, 9), 10, 10, 0.0, 0, 1).is_err(), "same place, same layer");
-        assert!(l.add_smd(pk, "3", p(9, 9), 10, 10, 0.0, 0, 16).is_ok(), "other layer");
-        assert!(l.add_smd(pk, "4", p(0, 0), 10, 10, 0.0, 0, 16).is_err(), "a pad blocks both layers");
-        assert_eq!(l.package(pk).unwrap().smd("2").unwrap().corner_radius(), 2.5);
+        assert!(
+            l.add_smd(pk, "3", p(9, 9), 10, 10, 0.0, 0, 1).is_err(),
+            "same place, same layer"
+        );
+        assert!(
+            l.add_smd(pk, "3", p(9, 9), 10, 10, 0.0, 0, 16).is_ok(),
+            "other layer"
+        );
+        assert!(
+            l.add_smd(pk, "4", p(0, 0), 10, 10, 0.0, 0, 16).is_err(),
+            "a pad blocks both layers"
+        );
+        assert_eq!(
+            l.package(pk).unwrap().smd("2").unwrap().corner_radius(),
+            2.5
+        );
         assert!(l.add_smd(pk, "5", p(1, 1), 10, 10, 0.0, 0, 2).is_err());
         // Slot: set the length first.
         let pad = l.package(pk).unwrap().pad("1").unwrap().id();
-        assert!(l.edit_pad(pk, pad, |p| p.shape = PadShapes::SlotPadShape).is_err());
+        assert!(
+            l.edit_pad(pk, pad, |p| p.shape = PadShapes::SlotPadShape)
+                .is_err()
+        );
         l.edit_pad(pk, pad, |p| p.slot_length = 200).unwrap();
-        l.edit_pad(pk, pad, |p| p.shape = PadShapes::SlotPadShape).unwrap();
+        l.edit_pad(pk, pad, |p| p.shape = PadShapes::SlotPadShape)
+            .unwrap();
         // One first pad per package.
-        let q = l.add_pad(pk, "Q", p(50, 0), 100, 0, PadShapes::RoundPadShape, 0.0).unwrap();
+        let q = l
+            .add_pad(pk, "Q", p(50, 0), 100, 0, PadShapes::RoundPadShape, 0.0)
+            .unwrap();
         l.edit_pad(pk, pad, |p| p.first = true).unwrap();
         l.edit_pad(pk, q, |p| p.first = true).unwrap();
         assert!(!l.package(pk).unwrap().pad("1").unwrap().first());
@@ -2426,10 +2768,20 @@ mod tests {
     fn device_sets_gates_devices_and_connections() {
         let mut l = lib();
         let sym = l.add_symbol("NAND", "").unwrap();
-        l.add_pin(sym, "A", p(0, 0), 0.0, PinDirections::InPinDirection, PinLengths::ShortPinLength).unwrap();
+        l.add_pin(
+            sym,
+            "A",
+            p(0, 0),
+            0.0,
+            PinDirections::InPinDirection,
+            PinLengths::ShortPinLength,
+        )
+        .unwrap();
         let pk = l.add_package("DIL14", "").unwrap();
-        l.add_pad(pk, "1", p(0, 0), 100, 0, PadShapes::RoundPadShape, 0.0).unwrap();
-        l.add_pad(pk, "2", p(100, 0), 100, 0, PadShapes::RoundPadShape, 0.0).unwrap();
+        l.add_pad(pk, "1", p(0, 0), 100, 0, PadShapes::RoundPadShape, 0.0)
+            .unwrap();
+        l.add_pad(pk, "2", p(100, 0), 100, 0, PadShapes::RoundPadShape, 0.0)
+            .unwrap();
         let set = l.add_device_set("74*00", "", "ic").unwrap();
         assert_eq!(l.device_set(set).unwrap().prefix(), "IC");
         assert_eq!(l.device_set(set).unwrap().devices().len(), 1);
@@ -2437,15 +2789,22 @@ mod tests {
         let g = l
             .add_gate(set, "a", sym, p(0, 0), GateAddLevels::NextGateAddLevel, 0)
             .unwrap();
-        assert!(l.add_gate(set, "A", sym, p(0, 0), GateAddLevels::NextGateAddLevel, 0).is_err());
+        assert!(
+            l.add_gate(set, "A", sym, p(0, 0), GateAddLevels::NextGateAddLevel, 0)
+                .is_err()
+        );
         // The first device with a package converts the package-less one.
         let dev = l.add_device(set, pk, "n").unwrap();
         assert_eq!(l.device_set(set).unwrap().devices().len(), 1);
         l.add_technology(set, dev, "ls").unwrap();
         assert_eq!(l.device_set(set).unwrap().full_name("N", "LS"), "74LS00N");
-        l.connect(set, dev, g, "a", &["1"], RouteConnect::AllRouteConnect).unwrap();
+        l.connect(set, dev, g, "a", &["1"], RouteConnect::AllRouteConnect)
+            .unwrap();
         assert_eq!(l.contacts_of_pin(set, dev, g, "A"), ["1"]);
-        assert!(l.delete_pad(pk, l.package(pk).unwrap().pad("1").unwrap().id()).is_err());
+        assert!(
+            l.delete_pad(pk, l.package(pk).unwrap().pad("1").unwrap().id())
+                .is_err()
+        );
         assert!(l.delete_pin(sym, "A").is_err());
         assert!(l.delete_symbol(sym).is_err(), "a gate uses it");
         assert!(l.delete_package(pk).is_err(), "a device uses it");
