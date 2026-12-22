@@ -105,6 +105,35 @@ impl<T> OverrideHost<T> {
     }
 }
 
+/// The owner's check that an override may be turned on (§5.6).
+#[derive(Clone)]
+pub(crate) struct SupportCheck(Rc<dyn Fn() -> Result<(), SheetMetalError>>);
+
+impl fmt::Debug for SupportCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SupportCheck")
+    }
+}
+
+/// The owner's support check, for the override types whose owner can refuse turning
+/// them on through a check that reads live feature state.
+macro_rules! override_support {
+    ($ty:ident) => {
+        impl $ty {
+            /// Sets the owner's support check that `setOverride` runs: `check` fails with
+            /// the refusal (code 3) when the owner does not support turning this override on.
+            #[must_use]
+            pub(crate) fn with_support(
+                mut self,
+                check: impl Fn() -> Result<(), SheetMetalError> + 'static,
+            ) -> Self {
+                self.support = Some(SupportCheck(Rc::new(check)));
+                self
+            }
+        }
+    };
+}
+
 /// The shared plumbing of the four override types: the state they store and, for a
 /// feature's override, the feature link.
 macro_rules! override_common {
@@ -117,7 +146,21 @@ macro_rules! override_common {
                 let mut copy = self.current();
                 copy.temporary = false;
                 copy.host = None;
+                copy.support = None;
                 copy
+            }
+
+            /// Refuses `setOverride` with `refusal` (code 3), or lifts the refusal with
+            /// `None`: the owner's support for this override as plain data.
+            pub(crate) fn set_refusal(&mut self, refusal: Option<&'static str>) {
+                self.support = refusal.map(|message| {
+                    SupportCheck(Rc::new(move || Err(SheetMetalError::BadApi(message))))
+                });
+            }
+
+            /// The owner's support check, when it has one.
+            fn check_support(&self) -> Result<(), SheetMetalError> {
+                self.support.as_ref().map_or(Ok(()), |check| (check.0)())
             }
 
             /// A live view of a feature's override: reads come from the feature, changes go
@@ -151,8 +194,9 @@ macro_rules! override_common {
                 match self.host.clone() {
                     Some(host) => {
                         (host.write)(&mut |state: &mut Self| change(state))?;
-                        let host_copy = host.clone();
-                        *self = Self::hosted(host_copy);
+                        let support = self.support.take();
+                        *self = Self::hosted(host.clone());
+                        self.support = support;
                         Ok(())
                     }
                     None => {
@@ -185,9 +229,11 @@ pub struct BendRadiusOverride {
     overridden: bool,
     radius: Option<ValueInput>,
     host: Option<OverrideHost<Self>>,
+    support: Option<SupportCheck>,
 }
 
 override_common!(BendRadiusOverride);
+override_support!(BendRadiusOverride);
 
 impl BendRadiusOverride {
     /// An override attached to an input object (`isTemporary` true, §1.6).
@@ -198,6 +244,7 @@ impl BendRadiusOverride {
             overridden: false,
             radius: None,
             host: None,
+            support: None,
         }
     }
 
@@ -219,6 +266,7 @@ impl BendRadiusOverride {
             let radius = radius
                 .clone()
                 .ok_or(SheetMetalError::BadApi(BEND_RADIUS_NEEDED_MSG))?;
+            self.check_support()?;
             self.change(|state| {
                 state.radius = Some(radius.clone());
                 state.overridden = true;
@@ -292,9 +340,11 @@ pub struct BendReliefOverride {
     depth: Option<ValueInput>,
     remnant: Option<ValueInput>,
     host: Option<OverrideHost<Self>>,
+    support: Option<SupportCheck>,
 }
 
 override_common!(BendReliefOverride);
+override_support!(BendReliefOverride);
 
 impl BendReliefOverride {
     /// An override attached to an input object (§1.6): off, Tear, no values.
@@ -308,6 +358,7 @@ impl BendReliefOverride {
             depth: None,
             remnant: None,
             host: None,
+            support: None,
         }
     }
 
@@ -338,6 +389,7 @@ impl BendReliefOverride {
             {
                 return Err(SheetMetalError::BadApi(RELIEF_VALUES_NEEDED_MSG));
             }
+            self.check_support()?;
             self.change(|state| {
                 state.shape = shape;
                 state.width.clone_from(&width);
@@ -496,9 +548,11 @@ pub struct TwoBendCornerOverride {
     size: Option<ValueInput>,
     placement: TwoBendCornerOverridePlacements,
     host: Option<OverrideHost<Self>>,
+    support: Option<SupportCheck>,
 }
 
 override_common!(TwoBendCornerOverride);
+override_support!(TwoBendCornerOverride);
 
 impl TwoBendCornerOverride {
     /// An override attached to an input object (§1.6): off, Tear at Intersection, no size.
@@ -511,6 +565,7 @@ impl TwoBendCornerOverride {
             size: None,
             placement: TwoBendCornerOverridePlacements::Intersection,
             host: None,
+            support: None,
         }
     }
 
@@ -542,6 +597,7 @@ impl TwoBendCornerOverride {
             {
                 return Err(SheetMetalError::BadApi(TWO_BEND_SIZE_NEEDED_MSG));
             }
+            self.check_support()?;
             self.change(|state| {
                 state.shape = shape;
                 state.size.clone_from(&size);
@@ -663,6 +719,7 @@ pub struct ThreeBendCornerOverride {
     shape: ThreeBendReliefShapes,
     radius: Option<ValueInput>,
     host: Option<OverrideHost<Self>>,
+    support: Option<SupportCheck>,
 }
 
 override_common!(ThreeBendCornerOverride);
@@ -677,6 +734,7 @@ impl ThreeBendCornerOverride {
             shape: ThreeBendReliefShapes::NoReplacement,
             radius: None,
             host: None,
+            support: None,
         }
     }
 
@@ -702,6 +760,7 @@ impl ThreeBendCornerOverride {
             if shape == ThreeBendReliefShapes::RoundWithRadius && radius.is_none() {
                 return Err(SheetMetalError::BadApi(THREE_BEND_RADIUS_NEEDED_MSG));
             }
+            self.check_support()?;
             self.change(|state| {
                 state.shape = shape;
                 state.radius.clone_from(&radius);
