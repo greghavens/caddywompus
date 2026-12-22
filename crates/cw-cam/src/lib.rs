@@ -16,6 +16,7 @@
 //! - [`machine`]: post kinematics, machine definition files, overtravel and the solver.
 //! - [`xml`]: the XML element tree shared by machine files, templates and documents.
 //! - [`toolpath`]: toolpath data, simplified generators and machining time.
+//! - [`nci`]: the Compact NCI intermediate stream writer and reader.
 //! - [`enums`]: the public CAM enumerations with their integer values.
 //!
 //! Units follow the CAM conventions: lengths in centimetres, angles in radians, except where a
@@ -27,6 +28,7 @@ pub mod error;
 pub mod expr;
 pub mod machine;
 pub mod model;
+pub mod nci;
 pub mod params;
 pub mod selection;
 pub mod sim;
