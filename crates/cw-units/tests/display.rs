@@ -265,8 +265,9 @@ fn format_internal_value_empty_units_prints_bare_number() {
 fn format_internal_value_angle_precision_matches_fusion() {
     // Confirmed: formatInternalValue forces the general precision (7) with trailing zeros hidden
     // and replaces only the general, trailing-minimum and minimum fields of a copy of the
-    // settings, so the angular precision is kept here. formatInternalValue(0.5, "deg") with
-    // angular precision 1 gives "28.6 deg"; a forced precision 7 would give "28.6478898 deg".
+    // settings (field list in the registry), so the angular precision is kept here.
+    // formatInternalValue(0.5, "deg") with angular precision 1 gives "28.6 deg"; a forced
+    // precision 7 would give "28.6478898 deg".
     let ctx = UnitContext::for_system(UnitSystem::MillimeterGram);
     let mut out = String::new();
     format_internal_value(
@@ -325,9 +326,9 @@ fn explicit_precision_replaces_general_precision_only() {
 #[test]
 fn explicit_precision_on_angles_matches_fusion() {
     // Confirmed: formatValue replaces only the general, trailing-minimum and minimum fields of a
-    // copy of the settings, so an explicit precision does not reach angles. Recorded proof:
-    // formatValue of pi/4 "deg" with general precision 4 and angular precision 1 gives
-    // "45.0 deg", not "45.000 deg".
+    // copy of the settings (field list in the registry), so an explicit precision does not reach
+    // angles. Recorded proof: formatValue of pi/4 "deg" with general precision 4 and angular
+    // precision 1 gives "45.0 deg", not "45.000 deg".
     let s = DisplaySettings {
         angular_precision: 1,
         ..DisplaySettings::default()

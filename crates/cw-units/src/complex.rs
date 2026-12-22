@@ -339,9 +339,9 @@ impl ComplexUnit {
 /// the first power carries it. Inside a compound unit (`C/s`) the unit acts as a difference.
 /// Confirmed: the decoded reference takes its offset path exactly when the numerator is a
 /// single factor and the denominator is empty; otherwise it converts through a product chain of
-/// the no-offset factors starting at 1.0 (numerator factors multiplied in, denominator factors
-/// divided out, in written order) — no cancelling, powers expanded to repeated entries, offset
-/// units unprefixed. This predicate is equivalent (UNCERTAIN.md item 6, resolved).
+/// the no-offset factors starting at 1.0, then scaled by the value (operation order and power
+/// expansion in the registry) — no cancelling, offset units unprefixed. This predicate is
+/// equivalent (UNCERTAIN.md item 6, resolved).
 #[inline]
 #[must_use]
 pub fn offset_applies(u: &ComplexUnit) -> bool {
@@ -350,8 +350,8 @@ pub fn offset_applies(u: &ComplexUnit) -> bool {
 
 /// Separator between numerator factors in canonical text. The ` * ` / ` / ` spacing, the `^n`
 /// power form with the exponent omitted when 1, and the recorded `formatUnits` outputs
-/// (`cm^3 / s`, `m^3 / s`, `mm / s`, `in^2`, `m / s^2`) are confirmed; the paren form of a
-/// multi-factor denominator and the empty-numerator form below are not recorded
+/// (`cm^3 / s`, `m^3 / s`, `mm / s`, `in^2`, `m / s^2`) are confirmed by recorded runs; the
+/// paren form of a multi-factor denominator and the empty-numerator form below are not recorded
 /// (UNCERTAIN.md item 5).
 pub const CANONICAL_MULTIPLY: &str = " * ";
 /// Separator between numerator and denominator in canonical text.

@@ -20,9 +20,9 @@ use super::{DEGREE_ID, DIMENSIONLESS_TAG, DimTag, symbol_rows, unit, unit_index,
 /// precision.
 pub const FLAG_ZERO_PRECISION: u32 = 1;
 
-/// Text placed between a formatted number and its unit symbol. Confirmed: a single space, per
-/// the decoded separator field and the recorded outputs (`0.5906 in`, `45.0 deg`,
-/// `15.00000000 mm`) — resolved (UNCERTAIN.md item 20).
+/// Text placed between a formatted number and its unit symbol. Confirmed: a single space — the
+/// material formatter's own recorded outputs (`12.50 m`, `1.00 metres`) all carry it; resolved
+/// (UNCERTAIN.md item 20).
 pub const VALUE_SYMBOL_SEPARATOR: &str = " ";
 
 /// Maximum number of parse symbols one input may produce.
@@ -403,9 +403,9 @@ impl UnitsFormatter {
     /// catalog text displays as the unit's global name. Pattern symbols (feet-inch,
     /// degree-minute-second, bearings) render the value in their layout. On the parse side the
     /// bare-number chain is confirmed: a bare number uses the default symbol else the kind-1
-    /// fallback (unit id | 0x100000), and a symbol that does not implement the parse interface
-    /// makes the parser fail; the display-side fallback to the global name is not decoded
-    /// (UNCERTAIN.md item 17).
+    /// fallback (ID construction in the registry), and a symbol that does not implement the
+    /// parse interface makes the parser fail; the display-side fallback to the global name is
+    /// not decoded (UNCERTAIN.md item 17).
     ///
     /// # Errors
     /// [`ErrorCode::NotFound`] for an unknown unit; [`ErrorCode::ParseFailure`] when the

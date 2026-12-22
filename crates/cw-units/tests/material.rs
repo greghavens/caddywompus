@@ -113,19 +113,20 @@ fn symbols() {
     // Keys without en-US text.
     assert_eq!(
         material::unit(DEGREE).unwrap().symbol(2),
-        Some(SymText::Untranslated("degree"))
+        Some(SymText::Untranslated("degree_sym"))
     );
     assert_eq!(
         material::unit(0x21015).unwrap().symbol(2),
-        Some(SymText::Untranslated("torr"))
+        Some(SymText::Untranslated("torr_sym"))
     );
     assert_eq!(
         material::unit(0x2036).unwrap().symbol(3),
-        Some(SymText::Untranslated("mil_SwedenNorway"))
+        Some(SymText::Untranslated("mil_sweden_norway"))
     );
+    // The survey-foot symbol row carries the crate-owned identifier of its display text.
     assert_eq!(
         material::unit(0x201c).unwrap().symbol(2),
-        Some(SymText::Key("ft_US_Survey"))
+        Some(SymText::Key("ft_us_survey"))
     );
     assert_eq!(
         material::symbol_text((2 << 20) | METER),
@@ -659,11 +660,11 @@ fn pattern_formatting() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn kind_one_symbol_display_matches_fusion() {
-    // Decoded parse side: a bare number uses the default symbol else the kind-1 fallback
-    // (unit id | 0x100000), and a symbol that does not implement the parse interface makes the
-    // parser return 1. The display fallback to the global name for units whose catalog starts at
-    // kind 2 is not decoded. Format a metre value with no default symbol set; this port shows
-    // the global name for the kind-1 symbol. Compare with UnitsFormatter::Format in a harness.
+    // Decoded parse side: a bare number uses the default symbol else the kind-1 fallback (ID
+    // construction in the registry), and a symbol that does not implement the parse interface
+    // makes the parser return 1. The display fallback to the global name for units whose catalog
+    // starts at kind 2 is not decoded. Format a metre value with no default symbol set; this port
+    // shows the global name for the kind-1 symbol. Compare with UnitsFormatter::Format in a harness.
     let f = UnitsFormatter::default();
     let mut s = String::new();
     f.format(1.0, METER, 0, &mut s).unwrap();
@@ -709,26 +710,27 @@ fn parse_edge_cases_match_fusion() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn missing_symbol_text_display() {
-    // Four catalog keys have no en-US text (mil_SwedenNorway kind 3 of 0x2036, degree kind 2 of
-    // 0x8002, torr kind 2 of 0x21015 and kOmega_OneChar kind 3 of 0x26002). The reference shows
-    // the install-time translation of the key, which does not exist for these four; this port
-    // displays and parses the key itself. Record Format/Parse on these units in a harness.
+    // Four catalog keys have no en-US text (degree_sym kind 2 of 0x8002, torr_sym kind 2 of
+    // 0x21015, mil_sweden_norway kind 3 of 0x2036 and k_omega_one_char kind 3 of 0x26002;
+    // the native key names are recorded in the registry). The reference shows the install-time
+    // translation of the key, which does not exist for these four; this port displays and parses
+    // a crate-owned identifier for each. Record Format/Parse on these units in a harness.
     let f = UnitsFormatter::default();
     assert_eq!(
         f.symbol_formatting_string((2 << 20) | DEGREE).unwrap(),
-        "degree"
+        "degree_sym"
     );
     assert_eq!(
         f.symbol_formatting_string((2 << 20) | 0x21015).unwrap(),
-        "torr"
+        "torr_sym"
     );
     assert_eq!(
         f.symbol_formatting_string((3 << 20) | 0x2036).unwrap(),
-        "mil_SwedenNorway"
+        "mil_sweden_norway"
     );
     assert_eq!(
         f.symbol_formatting_string((3 << 20) | 0x26002).unwrap(),
-        "kOmega_OneChar"
+        "k_omega_one_char"
     );
 }
 
@@ -831,6 +833,6 @@ fn catalog_key_symbols_display_and_parse_as_their_key() {
     f.set_default_symbol(survey_foot, sym);
     let mut s = String::new();
     f.format(1.0, survey_foot, 0, &mut s).unwrap();
-    assert_eq!(s, "1.00 ft_US_Survey");
+    assert_eq!(s, "1.00 ft_us_survey");
     assert_eq!(f.parse(&s, survey_foot).unwrap(), 1.0);
 }

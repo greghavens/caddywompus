@@ -21,10 +21,10 @@ use crate::simple::SimpleUnit;
 
 /// Whether unit names are matched case-sensitively. Case matters (`m` milli versus `M` mega,
 /// `K` kelvin versus `k` kilo), so lookups are exact. The decoded reference's main search is
-/// exact too, but a second fallback uppercases the whole spelling via a locale facet: a second
-/// distinct match fails as ambiguous and a unique match fails if the unit supports magnitudes,
-/// so `INCH` and `FT` parse there but `MM` does not. This port is fully case-sensitive — a
-/// settled divergence (UNCERTAIN.md item 4).
+/// exact too, but a second fallback uppercases the whole spelling via a locale facet (registry):
+/// a second distinct match fails as ambiguous and a unique match fails if the unit supports
+/// magnitudes, so `INCH` and `FT` parse there but `MM` does not. This port is fully
+/// case-sensitive — a settled divergence (UNCERTAIN.md item 4).
 pub const UNIT_NAMES_CASE_SENSITIVE: bool = true;
 
 /// Whether plural spellings (`inches`, `meters`) are accepted. They are not — confirmed: the
@@ -201,10 +201,10 @@ pub fn lookup_spelling(s: &str) -> Option<(SimpleUnit, Spelling)> {
 /// Whether a prefix written in the given form may combine with a unit written in the given
 /// spelling: short prefixes go with symbols, long prefixes with spelled-out names. A unit whose
 /// name and symbol are the same string takes either form. The decoded reference has NO binding
-/// rule between prefix form and unit form: it matches the complete input first, then feeds
-/// leading characters into the prefix table one at a time with the residual matched against all
-/// spelling tables, so `kilom` and `kmeter` parse there. This port enforces the binding — a
-/// settled divergence (UNCERTAIN.md item 3).
+/// rule between prefix form and unit form: it matches the complete input first, then probes the
+/// prefix table with leading characters and matches the residual against the spelling tables
+/// (step order in the registry), so `kilom` and `kmeter` parse there. This port enforces the
+/// binding — a settled divergence (UNCERTAIN.md item 3).
 #[inline]
 #[must_use]
 pub const fn prefix_combination_allowed(long_prefix: bool, unit_spelling: Spelling) -> bool {
