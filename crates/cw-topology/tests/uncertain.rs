@@ -12,13 +12,13 @@ use cw_topology::{
     VertexId, repair, traversal, validity,
 };
 
-/// Spec section 6.7 confirms a face on a closed periodic surface such as a
-/// full cylinder side can have two loops and no inner loop, both loops outer.
+/// A face on a closed periodic surface such as a full cylinder side may be
+/// reported by Fusion as two loops, both outer, instead of one.
 /// This crate models a seam face as one loop running the seam
 /// edge twice in opposite directions plus the closed rim circles ("model A");
 /// compare with Fusion's loop layout for a full cylinder side.
 #[test]
-#[ignore = "UNCERTAIN: periodic face loop layout (spec section 6.7) — Fusion accepts seam faces, loop count not settled; pin stands"]
+#[ignore = "UNCERTAIN: periodic face loop layout — loop count Fusion reports for a full cylinder side not settled; pin stands"]
 fn periodic_faces_use_one_seam_loop() {
     let mut topo = Topology::new();
     let body = topo.add_body();
@@ -62,11 +62,11 @@ fn periodic_faces_use_one_seam_loop() {
     assert!(problems.is_empty(), "{problems:?}");
 }
 
-/// Spec section 6.8: which co-edge `partner` returns for a non-manifold edge
+/// Which co-edge `partner` returns for a non-manifold edge
 /// (more than two co-edges) is unconfirmed. This crate returns the first other
 /// co-edge in edge (back-reference) order; compare with Fusion.
 #[test]
-#[ignore = "UNCERTAIN: partner on non-manifold edges (spec section 6.8) — Fusion's choice not established; pin stands"]
+#[ignore = "UNCERTAIN: partner on non-manifold edges — Fusion's choice not established; pin stands"]
 fn partner_on_edge_used_more_than_twice_returns_first_other() {
     let parts = TopologyParts {
         // one edge for the three co-edges to share: without it the back
@@ -115,9 +115,9 @@ fn partner_on_edge_used_more_than_twice_returns_first_other() {
 /// degenerate edge keeps a stand-in curve even when the curve does not pass
 /// through its vertex (the cw-geom factories reject coincident line ends and
 /// zero radii, so no real curve exists for a zero-length edge); compare with
-/// Fusion's code 37 behaviour for collapsed pole geometry.
+/// what Fusion reports for the edge at a cone apex or sphere pole.
 #[test]
-#[ignore = "UNCERTAIN: degenerate edge curve binding (pole geometry, outcome code 37 exempt) — Fusion binds no real curve to a degenerate edge; pin stands"]
+#[ignore = "UNCERTAIN: degenerate edge curve binding (pole geometry, outcome code 37 exempt) — crate stand-in scheme, Fusion readback open; pin stands"]
 fn degenerate_edge_curve_is_unchecked() {
     let mut topo = Topology::new();
     let body = topo.add_body();
@@ -135,7 +135,7 @@ fn degenerate_edge_curve_is_unchecked() {
     assert!(problems.is_empty(), "{problems:?}");
 }
 
-/// Construction-spec test 56 notes nested/touching loop ambiguity. This crate
+/// Whether a touching inner loop counts as inside is open. This crate
 /// treats a loop touching the outer loop (a vertex or segment on its boundary)
 /// as not inside; compare with Fusion's treatment of touching inner loops.
 /// Both fixtures are otherwise-contained: every inner-loop point lies inside
@@ -143,7 +143,7 @@ fn degenerate_edge_curve_is_unchecked() {
 /// boundary contact itself — fixture 1 touches at a single vertex on an outer
 /// segment, fixture 2 shares a whole segment with an outer edge.
 #[test]
-#[ignore = "UNCERTAIN: touching loops (construction-spec test 56) — Fusion's boundary-contact verdict open; pin stands"]
+#[ignore = "UNCERTAIN: touching loops — Fusion's boundary-contact verdict open; pin stands"]
 fn touching_loops_are_rejected() {
     // outer square (0,0)-(4,0)-(4,4)-(0,4), counter-clockwise, on the z plane
     let o = [
@@ -260,7 +260,7 @@ fn non_planar_containment_is_skipped() {
     assert!(problems.is_empty(), "{problems:?}");
 }
 
-/// Review finding 11 (spec sections 6.6-6.8): the model stores no face sense,
+/// The model stores no face sense,
 /// no loop role and no co-edge trim data. A reversed face is expressible only
 /// by reversing the loop winding — the face entity is unchanged — and a co-edge
 /// carries no UV trim. This pin is a winding regression: it exercises the
@@ -268,7 +268,7 @@ fn non_planar_containment_is_skipped() {
 /// loop role; compare with Fusion's face sense, loop role and trim retention
 /// before adding the fields (UNCERTAIN.md item 6).
 #[test]
-#[ignore = "UNCERTAIN: face sense, loop role and trim data (finding 11, spec 6.6-6.8) — winding-reversal regression only; trim and loop-role storage unproven by this pin; pin stands"]
+#[ignore = "UNCERTAIN: face sense, loop role and trim data — winding-reversal regression only; trim and loop-role storage unproven by this pin; pin stands"]
 fn face_sense_and_trim_are_not_stored() {
     let mut topo = Topology::new();
     let body = topo.add_body();
@@ -307,13 +307,13 @@ fn face_sense_and_trim_are_not_stored() {
     );
 }
 
-/// Review finding 12 (spec sections 6.8, 6.11): a wire body has no owner for
+/// A wire body has no owner for
 /// its edges — every co-edge must name a face loop, so a wire use is
 /// representable only as a co-edge with a dangling loop reference, which the
 /// validity check fails closed; compare with Fusion's wire topology before
 /// adding a wire owner (UNCERTAIN.md item 7).
 #[test]
-#[ignore = "UNCERTAIN: wire bodies cannot own edges (finding 12, spec 6.8/6.11) — Fusion supports wire-owned edges; pin stands"]
+#[ignore = "UNCERTAIN: wire bodies cannot own edges — Fusion offers wire bodies; pin stands"]
 fn wire_edges_have_no_owner() {
     let topo = Topology::from_parts(TopologyParts {
         vertices: vec![
@@ -344,13 +344,13 @@ fn wire_edges_have_no_owner() {
     );
 }
 
-/// Review finding 13: the seam rule requires periodicity (U or V) and an
+/// The seam rule requires periodicity (U or V) and an
 /// opposed pair, but cannot check that the seam edge lies across the
 /// periodic direction — that needs the co-edges' UV trim data (item 6).
 /// This crate accepts an opposed pair even when the edge is nowhere near
 /// the surface; compare with Fusion's seam validation.
 #[test]
-#[ignore = "UNCERTAIN: seam direction and trim straddling need UV trim data — Fusion checks seam placement; pin stands"]
+#[ignore = "UNCERTAIN: seam direction and trim straddling need UV trim data — Fusion's verdict on an off-surface seam open; pin stands"]
 fn seam_edge_off_the_surface_is_accepted() {
     let mut topo = Topology::new();
     let body = topo.add_body();
