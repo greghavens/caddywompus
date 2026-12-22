@@ -337,26 +337,33 @@ impl Drawing {
             c.y + f64::from(sy) * 2.0 * h,
         );
         let iso = self.add_projected_view_toward(sheet, base, (sx, sy), at)?;
-        if let Some((ilo, ihi)) = self.view(iso)?.extent_mm() {
-            let (plo, phi) = self.printable_area(sheet)?;
-            let shift = |lo: f64, hi: f64, min: f64, max: f64| {
-                if lo < min {
-                    min - lo
-                } else if hi > max {
-                    max - hi
-                } else {
-                    0.0
-                }
-            };
-            let d = Vector2::new(
-                shift(ilo.x, ihi.x, plo.x, phi.x),
-                shift(ilo.y, ihi.y, plo.y, phi.y),
-            );
-            if d.x != 0.0 || d.y != 0.0 {
-                self.move_view_by(iso, d)?;
-            }
-        }
+        self.keep_in_printable(sheet, iso)?;
         Ok(Some(iso))
+    }
+
+    /// Moves a view (with its dependants) in until its extent lies in the printable area.
+    pub fn keep_in_printable(&mut self, sheet: SheetId, view: ViewId) -> DrawingResult<()> {
+        let Some((ilo, ihi)) = self.view(view)?.extent_mm() else {
+            return Ok(());
+        };
+        let (plo, phi) = self.printable_area(sheet)?;
+        let shift = |lo: f64, hi: f64, min: f64, max: f64| {
+            if lo < min {
+                min - lo
+            } else if hi > max {
+                max - hi
+            } else {
+                0.0
+            }
+        };
+        let d = Vector2::new(
+            shift(ilo.x, ihi.x, plo.x, phi.x),
+            shift(ilo.y, ihi.y, plo.y, phi.y),
+        );
+        if d.x != 0.0 || d.y != 0.0 {
+            self.move_view_by(view, d)?;
+        }
+        Ok(())
     }
 
     /// The free space of a sheet: the area inside its border (the paper on a sheet without
