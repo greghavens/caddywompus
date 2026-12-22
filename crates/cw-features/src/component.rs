@@ -3855,19 +3855,79 @@ impl Component {
     /// ([`Self::value_expression`] with the parameter's role). A dead handle writes
     /// nothing.
     pub fn write_value(&mut self, id: ParamId, value: &crate::ValueInput) {
-        let Some(role) = self
+        let Some(units) = self
             .params
             .get(id)
-            .map(crate::parameter::ModelParameter::role)
+            .map(crate::parameter::ModelParameter::units)
         else {
             return;
         };
-        let text = self.value_expression(role, value);
-        if let Some(param) = self.params.get_mut(id) {
-            match value {
-                crate::ValueInput::Real(v) => param.set_real(&text, *v),
-                crate::ValueInput::Expression(_) => param.set_expression(&text),
+        match value {
+            crate::ValueInput::Real(v) => {
+                let text = crate::parameter::format_units_value(
+                    *v,
+                    units,
+                    &self.document_units,
+                    &self.display_settings,
+                );
+                self.write_real_text(id, &text, *v);
             }
+            crate::ValueInput::Expression(text) => {
+                if let Some(param) = self.params.get_mut(id) {
+                    param.set_expression(text);
+                }
+            }
+        }
+    }
+
+    /// Allocates a parameter of `role` that carries `units` (`cm`, `rad` or empty) in
+    /// place of its role's unit.
+    pub(crate) fn allocate_param_with_units(
+        &mut self,
+        role: &'static str,
+        units: &'static str,
+    ) -> ParamId {
+        let id = self.params.allocate(role, "0");
+        if let Some(param) = self.params.get_mut(id) {
+            param.set_units(units);
+        }
+        id
+    }
+
+    /// Writes a value the way a parameter created without an expression shows it:
+    /// generated from the value with the general precision, zeros hidden, no unit
+    /// ([`crate::parameter::format_generated_value`]). An expression input is kept.
+    pub(crate) fn write_generated_value(&mut self, id: ParamId, value: &crate::ValueInput) {
+        match value {
+            crate::ValueInput::Real(v) => {
+                let text = crate::parameter::format_generated_value(*v, &self.display_settings);
+                self.write_real_text(id, &text, *v);
+            }
+            crate::ValueInput::Expression(_) => self.write_value(id, value),
+        }
+    }
+
+    /// Writes a real value in an explicitly named unit
+    /// ([`crate::parameter::format_value_with_unit`]); an expression input is kept.
+    pub(crate) fn write_value_in(
+        &mut self,
+        id: ParamId,
+        value: &crate::ValueInput,
+        unit: &cw_units::ComplexUnit,
+    ) {
+        match value {
+            crate::ValueInput::Real(v) => {
+                let text =
+                    crate::parameter::format_value_with_unit(*v, unit, &self.display_settings);
+                self.write_real_text(id, &text, *v);
+            }
+            crate::ValueInput::Expression(_) => self.write_value(id, value),
+        }
+    }
+
+    fn write_real_text(&mut self, id: ParamId, text: &str, value: f64) {
+        if let Some(param) = self.params.get_mut(id) {
+            param.set_real(text, value);
         }
     }
 
