@@ -17,8 +17,8 @@ Status vocabulary:
 - **Pinned** — the recorded evidence did not answer the pin's assertion. The `#[ignore]` stands
   and the annotation records what was checked and where.
 
-Dispositions (one per item): CONFIRMED ×8 (1, 2, 4, 5, 6, 14, 15, 25);
-CONFIRMED-DIVERGENT ×13 (3, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 23, 24); MECHANISM
+Dispositions (one per item): CONFIRMED ×9 (1, 2, 3, 4, 5, 6, 14, 15, 25);
+CONFIRMED-DIVERGENT ×12 (7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 23, 24); MECHANISM
 CONFIRMED ×2 (13, 22); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[ignore]` pins.
 
 ## Tolerances
@@ -42,14 +42,13 @@ CONFIRMED ×2 (13, 22); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their 
    is cw-math's contract: `Vector2` transforms apply the linear part only, kept as a local
    regression of the same shape in the same test.
 
-3. **`set_with_array` with the wrong length is rejected** (including arrays that are too long)
-   and leaves the object unchanged. Where: `set_with_array` on points, vectors, matrices. Test:
-   `set_with_array_lengths`.
-   CONFIRMED-DIVERGENT. For the 3D setters the reference rejects only too-SHORT arrays: the 3D matrix setter throws only when the array is null or holds
-   fewer than 16 values; the 3D point and vector setters likewise (null or fewer than 3);
-   extra values are silently ignored. cw-math also rejects too-long arrays on every type —
-   kept as a stricter safe-Rust contract. The `Vector2` setter and `Matrix4::from_array`
-   assertions are cw-math's local contracts of the same rule — the recorded evidence is 3D-only.
+3. **`set_with_array` needs a minimum length and ignores extra values.** Where:
+   `set_with_array` on points, vectors and matrices. Test: `set_with_array_lengths`.
+   CONFIRMED. Points and vectors need at least 2 or 3 values, matrices at least 9 or 16; a
+   shorter slice is rejected and leaves the object unchanged, and any values past the
+   required count are ignored (a 20-value array sets a matrix from its first 9 or 16 cells).
+   The standalone `Matrix3::from_array` / `Matrix4::from_array` constructors keep cw-math's
+   exact-size contract.
 
 4. **NaN and infinite coordinates are stored as given** (no rejection). Storage is distinct
    from normalisation. Test: `non_finite_inputs_are_stored`.
