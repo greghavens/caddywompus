@@ -501,7 +501,7 @@ fn unrepresentable_factory_literals() {
 /// message, before anything changes. Active regression; whether `add` re-runs the check
 /// stays open in UNCERTAIN SM-25.
 #[test]
-fn lofted_pair_check_deferred_to_geometry() {
+fn lofted_pair_check_at_set_time() {
     use cw_sheetmetal::lofted::{LoftedFlangeFeatures, lofted_pair_check};
     let mut component = Component::new();
     let closed = component.add_profile(ProfileGeometry {
