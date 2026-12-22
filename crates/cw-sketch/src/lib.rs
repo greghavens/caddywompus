@@ -13,6 +13,7 @@ pub mod constraints;
 pub mod creators;
 pub mod entity;
 pub mod error;
+pub mod patterns;
 pub mod sketch;
 #[cfg(test)]
 pub mod support;
@@ -28,4 +29,8 @@ pub use entity::{
     SketchPoint, SketchText, TextKind, TextPlane,
 };
 pub use error::{SketchError, SketchErrorCode};
+pub use patterns::{
+    PatternDistanceType, RectangularPatternConstraint, RectangularPatternConstraintInput,
+    ValueInput,
+};
 pub use sketch::{MirrorInput, MirrorLineArg, PointArg, Sketch, SketchPointHandle};

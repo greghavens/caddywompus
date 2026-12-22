@@ -213,6 +213,9 @@ pub struct Sketch {
     placement: Matrix4,
     pub(crate) entities: Vec<SketchEntity>,
     pub(crate) constraints: Vec<GeometricConstraint>,
+    /// §12 pattern constraints: a distinct API class from the pairwise
+    /// [`GeometricConstraint`] enum, so they get their own store.
+    pub(crate) patterns: Vec<crate::patterns::RectangularPatternConstraint>,
     next_id: EntityId,
 }
 
@@ -227,6 +230,7 @@ impl Clone for Sketch {
             placement: self.placement,
             entities: self.entities.clone(),
             constraints: self.constraints.clone(),
+            patterns: self.patterns.clone(),
             next_id: self.next_id,
         }
     }
@@ -242,6 +246,7 @@ impl Sketch {
             placement,
             entities: Vec::new(),
             constraints: Vec::new(),
+            patterns: Vec::new(),
             next_id: 0,
         };
         // The origin point is always projected: invisible, reference, fixed.
@@ -418,6 +423,13 @@ impl Sketch {
     #[must_use]
     pub fn constraints(&self) -> &[GeometricConstraint] {
         &self.constraints
+    }
+
+    /// The §12 pattern constraints the sketch's operations created (a distinct API class
+    /// from the pairwise geometric constraints).
+    #[must_use]
+    pub fn pattern_constraints(&self) -> &[crate::patterns::RectangularPatternConstraint] {
+        &self.patterns
     }
 
     /// The geometric-constraint collection (§2.5).

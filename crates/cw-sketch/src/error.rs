@@ -144,6 +144,16 @@ impl SketchError {
                 "curveTwo" => "Invalid parameter curveTwo",
                 "entityOne" => "Invalid parameter entityOne",
                 "entityTwo" => "Invalid parameter entityTwo",
+                // The §12 pattern members' null names (§12.1 setters). The code-3 rejections
+                // are verified (§12.1, §22.3, §22.4); the message strings follow the same
+                // interpolation pattern (UNCERTAIN item 26: the verbatim strings are
+                // unconfirmed).
+                "directionOneEntity" => "Invalid parameter directionOneEntity",
+                "directionTwoEntity" => "Invalid parameter directionTwoEntity",
+                "quantityOne" => "Invalid parameter quantityOne",
+                "quantityTwo" => "Invalid parameter quantityTwo",
+                "distanceOne" => "Invalid parameter distanceOne",
+                "distanceTwo" => "Invalid parameter distanceTwo",
                 _ => "Invalid parameter",
             },
             Self::NotOnSketch(name) => match *name {
@@ -193,6 +203,15 @@ impl SketchError {
                 // dominant lowercase spelling (X14:96540; the retired fitted-spline
                 // route logs the same string at X14:92940).
                 "nurbsCurve" => "Invalid argument nurbsCurve",
+                // The §12 pattern setters' value rejections (§12.1: quantity below 1,
+                // wrong-length suppression mask; §22.4, §22.6). The code-3 rejections are
+                // verified; the message strings follow the dominant "invalid argument <name>"
+                // spelling (UNCERTAIN item 26: the verbatim strings are unconfirmed).
+                "quantityOne" => "invalid argument quantityOne",
+                "quantityTwo" => "invalid argument quantityTwo",
+                "distanceOne" => "invalid argument distanceOne",
+                "distanceTwo" => "invalid argument distanceTwo",
+                "isSuppressed" => "invalid argument isSuppressed",
                 // The empty name is the center/start/sweep arc creator's null-argument
                 // string: the body gives no argument-specific text (X14:42456/:42462).
                 // The ellipse creator (X14:80935–81260) logs the same bare string for

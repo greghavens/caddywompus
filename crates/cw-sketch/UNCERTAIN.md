@@ -283,3 +283,50 @@ that state what to compare against Fusion.
     raw solver records should replace them. Active regression
     `creator_less_variants_report_their_entities` guards the `entities()` wiring; pinned by
     `lost_variant_shapes_are_inferred` (ignored, `constraints.rs`).
+
+22. **Pattern expression quantities are unevaluable.** §12.1's quantity/distance properties
+    are `ValueInput` (numeric or expression); the reference evaluates expressions through its
+    parameter table, which this crate has no representation for, so `ValueInput::Expression`
+    fails code 3 at apply time (`InvalidArgument`). §22.3's "quantity 2.5 retains that
+    expression but yields three total instances" is ambiguous whether 2.5 is stored as an
+    expression or a value; the crate stores what the caller passes and evaluates a real with
+    `ceil` (§22.4: 2.5 → 3 instances). §22.4's "2 mm" unit rejection is unrepresentable in a
+    unitless `f64`. The §11@1661 null-input rejection of `addRectangularPattern` is likewise
+    unrepresentable (the input is passed by reference). Pinned by
+    `pattern_expression_quantities_are_unconfirmed` (ignored, `patterns.rs`).
+
+23. **The extent-mode step is inferred.** §12@454 records only that in Extent mode "the
+    distance is the total span from first to last instance"; no evidence anywhere records how
+    the span converts to a pitch. The crate infers step = extent/(n−1) for quantity n > 1 (n
+    ≤ 1 creates no copies on that axis). Pinned by `pattern_extent_step_is_inferred`
+    (ignored, `patterns.rs`).
+
+24. **The default perpendicular's sign and extrapolated apply rules.** §12.1: direction two
+    null means "perpendicular to direction one"; the sign of that perpendicular is not
+    recorded. The crate uses the in-plane CCW perpendicular (Z × direction one). Extrapolations
+    registered under the same item: (a) an unset quantityOne/distanceOne fails code 3 at apply
+    time — §22.4's verified rule is the mirror one (unused direction two gets quantity 1 and
+    distance 0 parameters, implemented); (b) symmetric offsets for n ≤ 2 follow the
+    −floor((n−1)/2) rule extrapolated from the n = 3 (§22.6) and n = 4 (§22.4) evidence.
+    Pinned by `pattern_default_perp_and_small_symmetric_are_unconfirmed` (ignored,
+    `patterns.rs`).
+
+25. **Pattern copies' flags, point references and hidden instances.** §12.2 records that
+    `createdEntities` are instance copies only; the crate gives copies fresh flags (the mirror
+    precedent, `mirror_copies_get_fresh_flags`) and empty point references. Suppressed
+    instances (§12.1: "true hides that instance") are created hidden (`is_visible = false`)
+    and omitted from `createdEntities` (§22.6 pins the omission without reordering); whether
+    Fusion keeps the hidden geometry in the sketch document at all is not recorded. Pinned by
+    `pattern_copy_flags_and_hidden_instances_are_unconfirmed` (ignored, `patterns.rs`).
+
+26. **§12 rejection strings are unconfirmed.** The §12 setters' rejections are verified as
+    code-3 failures (§12.1, §22.3, §22.4, §22.6) but their message strings are not recorded.
+    The crate follows the verified "Invalid parameter <name>" / "invalid argument <name>"
+    interpolation patterns (null → `InvalidParameter`, value rejection → `InvalidArgument`)
+    with `_` fallback arms in `message()`. Pinned by `pattern_rejection_strings_unconfirmed`
+    (ignored, `patterns.rs`).
+
+27. **The zero-step collapse of direction two is extrapolated.** §22.5 records that a real
+    step of 0 makes the recorded quantity become 1 with no copies created — verified for
+    direction one only. The crate applies the same collapse to direction two. Pinned by
+    `pattern_step_zero_direction_two_collapse_is_extrapolated` (ignored, `patterns.rs`).
