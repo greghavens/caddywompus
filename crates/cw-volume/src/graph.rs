@@ -157,7 +157,6 @@ impl GraphNodePin {
 #[derive(Clone, Debug)]
 pub struct GraphNode {
     id: NodeId,
-    name: String,
     node_type: String,
     uuid: [u8; 16],
     inputs: Vec<GraphNodePin>,
@@ -189,19 +188,31 @@ impl GraphNode {
             .enumerate()
             .map(|(i, d)| GraphNodePin::from_decl(id, d, false, i))
             .collect();
-        let mut properties = NodeProperties::new();
-        for decl in desc.properties {
-            properties.push(NodePropertyInstance {
+        // The declared properties plus the hidden `name` property every node but the channel
+        // nodes carries, listed in ascending byte order of the property names.
+        let mut items: Vec<NodePropertyInstance> = desc
+            .properties
+            .iter()
+            .map(|decl| NodePropertyInstance {
                 name: decl.name.to_owned(),
                 description: String::new(),
                 value: decl.default_value(),
+            })
+            .collect();
+        if !is_channel_type(desc.name) {
+            items.push(NodePropertyInstance {
+                name: "name".to_owned(),
+                description: String::new(),
+                value: NodePropertyValue::Str(name.to_owned()),
             });
         }
-        // Channel nodes have no `name` property: their name is always empty.
-        let name = if is_channel_type(desc.name) { "" } else { name };
+        items.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+        let mut properties = NodeProperties::new();
+        for item in items {
+            properties.push(item);
+        }
         Self {
             id,
-            name: name.to_owned(),
             node_type: desc.name.to_owned(),
             uuid: desc.uuid,
             inputs,
@@ -225,23 +236,29 @@ impl GraphNode {
         self.id
     }
 
-    /// `name` (get): empty for a channel node, which has no name.
+    /// `name` (get): the node's hidden `name` property; empty for a channel node, which has
+    /// none.
     #[must_use]
     pub fn name(&self) -> &str {
-        &self.name
+        match self.properties.item_by_name("name").map(|p| &p.value) {
+            Some(NodePropertyValue::Str(name)) => name,
+            _ => "",
+        }
     }
 
-    /// `name` (set): writes the name straight into the node's name with no duplicate-name
-    /// check, no edit-precondition check and no undoable request. Names are not required to
-    /// be unique, so after a rename two nodes can share a name; `GraphNodes.add` then refuses
-    /// that name and `itemByName` returns the first in node order. A channel node has no
-    /// name: the setter returns false (with no error code) and changes nothing.
+    /// `name` (set): writes the node's `name` property with no duplicate-name check, no
+    /// edit-precondition check and no undoable request. Names are not required to be unique,
+    /// so after a rename two nodes can share a name; `GraphNodes.add` then refuses that name
+    /// and `itemByName` returns the first in node order. A channel node has no `name`
+    /// property: the setter returns false (with no error code) and changes nothing.
     pub fn set_name(&mut self, name: &str) -> bool {
-        if is_channel_node(self) {
-            return false;
+        match self.properties.value_mut("name") {
+            Some(NodePropertyValue::Str(stored)) => {
+                name.clone_into(stored);
+                true
+            }
+            _ => false,
         }
-        self.name = name.to_owned();
-        true
     }
 
     /// `nodeType`: the type id the node was created with.
@@ -499,7 +516,7 @@ impl Graph {
     /// a rename, the first in node order is returned.
     #[must_use]
     pub fn node_by_name(&self, name: &str) -> Option<&GraphNode> {
-        self.nodes.iter().find(|n| n.name == name)
+        self.nodes.iter().find(|n| n.name() == name)
     }
 
     /// The built-in output node of a channel, or null if this graph does not have it (the
@@ -1519,7 +1536,26 @@ mod tests {
         let chan = graph.add_node(Some("chan"), Some("VectorChannel"), &ctx).unwrap();
         assert_eq!(chan.name(), "");
         let sphere = graph.add_node(Some("s"), Some("SphereSDF"), &ctx).unwrap();
-        assert_eq!(sphere.properties().count(), 2);
+        // The hidden `name` property is listed too, in byte order of the names.
+        assert_eq!(sphere.properties().count(), 3);
+        let names: Vec<&str> = (0..3)
+            .map(|i| sphere.properties().item(i).unwrap().name.as_str())
+            .collect();
+        assert_eq!(names, ["center", "name", "radius"]);
+        assert_eq!(sphere.name(), "s");
+        let op = graph.add_node(Some("op"), Some("BinaryOperatorScalar"), &ctx).unwrap();
+        let names: Vec<&str> = (0..op.properties().count())
+            .map(|i| op.properties().item(i).unwrap().name.as_str())
+            .collect();
+        assert_eq!(names, ["name", "op", "strengthA", "strengthB"]);
+        let noise = graph.add_node(Some("pn"), Some("PerlinNoise"), &ctx).unwrap();
+        let names: Vec<&str> = (0..noise.properties().count())
+            .map(|i| noise.properties().item(i).unwrap().name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["AmplitudeScalar", "FractalDepth", "Persistence", "Seed", "Stride", "name"]
+        );
         assert_eq!(
             sphere.properties().item_by_name("radius").unwrap().value,
             NodePropertyValue::Scalar(1.0)
