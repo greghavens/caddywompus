@@ -290,15 +290,16 @@ impl NurbsSurface {
         } else if collapsed(cands[1]) {
             cands[1]
         } else {
-            // Neither is collapsed: the one with the smaller squared derivative along it.
+            // Neither is collapsed: the first when its squared derivative along it is
+            // strictly smaller, otherwise (ties included) the second.
             let along = |b| {
                 let f = frame(b);
                 dot(f[0], f[0])
             };
-            if along(cands[1]) < along(cands[0]) {
-                cands[1]
-            } else {
+            if along(cands[0]) < along(cands[1]) {
                 cands[0]
+            } else {
+                cands[1]
             }
         };
         let (is_u, hi) = chosen;
@@ -386,7 +387,7 @@ impl NurbsSurface {
         }
     }
 
-    /// Fusion's principal curvatures at `(u, v)`.
+    /// The principal curvatures at `(u, v)`.
     ///
     /// With `A₀ = Su`, `A₁ = Suu`, the forms are `E = A₀·A₀`, `F = A₀·A₁`, `G = A₁·A₁`,
     /// `L = n·Sv`, `M = n·Suv`, `N = n·Svv`. The quadratic `a x² + b x y + c y²` with
@@ -468,7 +469,7 @@ impl NurbsSurface {
         crate::surface_project::project(self, [q.x, q.y, q.z])
     }
 
-    /// Fusion's `getParameterAtPoint`: the closest parameters when the surface point there is
+    /// API `getParameterAtPoint`: the closest parameters when the surface point there is
     /// within the point tolerance of `q`.
     fn parameter_on_surface(&self, q: Point3) -> Option<Point2> {
         let uv = self.closest_parameters(q);
@@ -547,7 +548,7 @@ impl SurfaceEvaluator for NurbsSurface {
         Ok(self.curvature_at(uv.x, uv.y))
     }
 
-    /// Fusion's plural parameter query reports `(0, 0)` for every point without consulting
+    /// The plural parameter query reports `(0, 0)` for every point without consulting
     /// the surface.
     fn parameters_at_points(&self, points: &[Point3], out: &mut [Point2]) -> Result<(), EvalError> {
         check_batch(points.len(), out.len())?;
