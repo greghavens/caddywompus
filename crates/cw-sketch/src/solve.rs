@@ -3,7 +3,8 @@
 //! measured ones (§22.5): the first entity stays where it is and the second one moves —
 //! parallel and perpendicular rotate the second line about its midpoint keeping its
 //! length, equal keeps the second line's start and sets its length, horizontal and vertical
-//! keep the line's midpoint and length. A move is planned in full, the curves sharing a
+//! keep the line's midpoint and length, coincident translates the second point's curves (or
+//! the second curve) rigidly onto the first point. A move is planned in full, the curves sharing a
 //! moved point follow it (`edit_plan`), and every existing constraint and driving dimension
 //! on the moved entities is checked against the planned geometry; a conflict rejects the
 //! whole operation with code 3 and leaves the sketch — including earlier accepted edits —
@@ -18,6 +19,7 @@ use crate::edit_plan::EditPlan;
 use crate::entity::{CurveGeometry, EntityId, SketchCurve, SketchEntity, SketchLine};
 use crate::error::SketchError;
 use crate::sketch::{Sketch, scale_about_point, transform_curve};
+use crate::trim::nearest_on_carrier;
 
 /// The tolerance a solved or re-checked relation must meet (lengths in cm, angles as the
 /// sine or cosine of the deviation).
@@ -248,8 +250,13 @@ impl Sketch {
             }
             GeometricConstraint::Coincident { first, second } => {
                 let p = self.planned_point(plan, *first)?;
-                let on = self.coincident_target(plan, *second, p)?;
-                Some(p.distance_to(on) <= SOLVE_TOL)
+                match plan.current(self, *second)? {
+                    SketchEntity::Point(q) => Some(p.distance_to(q.point) <= SOLVE_TOL),
+                    SketchEntity::Curve(c) => {
+                        Some(nearest_on_carrier(&c.curve, p)?.distance_to(p) <= SOLVE_TOL)
+                    }
+                    SketchEntity::Text(_) => Some(false),
+                }
             }
             _ => None,
         }
@@ -434,14 +441,35 @@ impl Sketch {
                 self.plan_curve_transform(plan, *second, &Matrix4::from_translation(a - b))
             }
             GeometricConstraint::Coincident { first, second } => {
-                // Two points: the second joins the first. A point and a curve: the point
-                // moves onto the curve.
                 let p = self.planned_point(plan, *first).ok_or(conflict())?;
-                if matches!(plan.current(self, *second), Some(SketchEntity::Point(_))) {
-                    self.plan_point(plan, *second, p)
-                } else {
-                    let on = self.coincident_target(plan, *second, p).ok_or(conflict())?;
-                    self.plan_point(plan, *first, on)
+                match plan.current(self, *second).cloned() {
+                    Some(SketchEntity::Point(q)) => {
+                        // The second point travels with the curves that use it, each
+                        // translated rigidly; a free point moves alone.
+                        let shift = Matrix4::from_translation(p - q.point);
+                        let users: Vec<EntityId> = self
+                            .iter()
+                            .filter_map(|e| match plan.current(self, e.id()) {
+                                Some(SketchEntity::Curve(c)) if c.point_refs.contains(second) => {
+                                    Some(c.id)
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        if users.is_empty() {
+                            return self.plan_point(plan, *second, p);
+                        }
+                        for user in users {
+                            self.plan_curve_transform(plan, user, &shift)?;
+                        }
+                        Ok(())
+                    }
+                    Some(SketchEntity::Curve(c)) => {
+                        // The curve is translated rigidly until it passes through the point.
+                        let on = nearest_on_carrier(&c.curve, p).ok_or(conflict())?;
+                        self.plan_curve_transform(plan, *second, &Matrix4::from_translation(p - on))
+                    }
+                    _ => Err(conflict()),
                 }
             }
             _ => Ok(()),
@@ -576,6 +604,21 @@ impl Sketch {
     /// then are the geometry and the value stored. Kinds the crate cannot drive fail code 3
     /// (`dimension_not_drivable`).
     pub(crate) fn drive_dimension(
+        &mut self,
+        id: DimensionId,
+        kind: &DimensionKind,
+        value: f64,
+    ) -> Result<(), SketchError> {
+        self.drive_dimension_planned(id, kind, value).map_err(|e| {
+            if e == conflict() {
+                SketchError::InvalidGeometry("dimension_conflict")
+            } else {
+                e
+            }
+        })
+    }
+
+    fn drive_dimension_planned(
         &mut self,
         id: DimensionId,
         kind: &DimensionKind,
