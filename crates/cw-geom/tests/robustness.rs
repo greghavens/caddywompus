@@ -229,7 +229,7 @@ fn plane_rejects_non_finite_input() {
     let before = p;
     assert_eq!(
         p.set_normal(Vector3::new(f64::NAN, 0.0, 1.0)).unwrap_err(),
-        GeomError::InvalidArgument("invalid argument for value")
+        GeomError::InvalidArgument("argument value is invalid")
     );
     assert_eq!(p, before);
     assert_eq!(
@@ -409,7 +409,7 @@ fn transforms_with_non_finite_results_fail() {
     let before = s;
     assert_eq!(
         s.transform_by(&big).unwrap_err(),
-        GeomError::InvalidArgument("invalid argument for matrix")
+        GeomError::InvalidArgument("argument matrix is invalid")
     );
     assert_eq!(s, before);
     let mut c = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1e200).unwrap();
