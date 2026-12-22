@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::compute::{self, Geo, Mode, Shape};
 use super::definition::{AxisDef, Definition, PlaneDef, PointDef, RefSpec, SlotUnit, Value};
 use super::entity::{ConstructionKind, OriginItem, SnapPointType, Target};
-use super::geometry::{self, AxisLine, CurveGeometry, PlaneFrame, p3, pa};
+use super::geometry::{self, AxisLine, CurveGeometry, PlaneFrame};
 use super::messages::{self as m, KeyedMessage};
 use crate::error::{DesignError, DesignResult};
 use crate::events::DesignEvent;
@@ -1183,23 +1183,4 @@ pub(crate) fn evaluate(state: &State, expression: &str, unit: SlotUnit) -> Resul
     let units = display_unit(state, unit);
     cw_expr::evaluate_expression(expression, &units, &state.units.context(), state.params.table())
         .map_err(|e| e.to_string())
-}
-
-/// The point of a shape (the plane origin, the axis point, the point).
-pub(crate) fn shape_origin(s: &Shape) -> [f64; 3] {
-    match s {
-        Shape::Plane(f) => f.origin,
-        Shape::Axis(a) => a.origin,
-        Shape::Point(p) => *p,
-    }
-}
-
-/// The distance between two points.
-pub(crate) fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
-    p3(a).distance_to(p3(b))
-}
-
-/// The midpoint of two points.
-pub(crate) fn midpoint(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    pa(p3(a) + (p3(b) - p3(a)) * 0.5)
 }
