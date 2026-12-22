@@ -80,10 +80,11 @@ pub(crate) struct JointRecord {
     pub component: u64,
     pub name: String,
     pub as_built: bool,
-    /// The sides (an as-built joint has at most a geometry on side one).
+    /// The sides of a joint; an as-built joint keeps its optional geometry on side one.
     pub one: Option<SideSpec>,
     pub two: Option<SideSpec>,
-    /// The occurrence paths of the two sides (relative to the owning component).
+    /// The occurrence paths of the two sides relative to the owning component (empty:
+    /// the owning component itself).
     pub occurrence_one: Vec<u64>,
     pub occurrence_two: Vec<u64>,
     pub motion: MotionSpec,
@@ -95,7 +96,8 @@ pub(crate) struct JointRecord {
     pub locked: bool,
     pub light_bulb: bool,
     pub dofs: Vec<DofState>,
-    /// The last good joint frames of the two sides in the owning component's space.
+    /// The joint frame of each side in its occurrence's own space, as last resolved: a
+    /// lost side keeps using it.
     pub frames: Option<(Transform, Transform)>,
 }
 
@@ -120,6 +122,9 @@ pub(crate) struct MotionLinkRecord {
     /// The `valueOne` and `valueTwo` parameters.
     pub params: [u64; 2],
     pub reversed: bool,
+    /// The value offset taken from the joints' values when the link was computed, so
+    /// nothing jumps.
+    pub offset: f64,
 }
 
 /// A tangent relationship (retired).
@@ -139,9 +144,28 @@ pub(crate) struct AssemblyStore {
     pub rigid_groups: BTreeMap<u64, RigidGroupRecord>,
     pub links: BTreeMap<u64, MotionLinkRecord>,
     pub tangents: BTreeMap<u64, TangentRecord>,
-    /// The placements each assembly entry's solve gave, by occurrence path in the root
-    /// context.
-    pub solved: BTreeMap<u64, Vec<(Vec<u64>, Transform)>>,
+    /// What each assembly entry's solve gave.
+    pub solved: BTreeMap<u64, Solved>,
+    /// Joint values driven since the last position capture (parametric designs).
+    pub pending_values: BTreeMap<u64, Vec<f64>>,
+    /// The last number of the shared relationship counter of each component (joints,
+    /// as-built joints, rigid groups, motion links, tangent relationships, constraint
+    /// sets); numbers are never reused.
+    pub relation_counter: BTreeMap<u64, u64>,
+    /// The last joint-origin number of each component.
+    pub origin_counter: BTreeMap<u64, u64>,
+}
+
+/// The outcome of one assembly solve kept by its entry: placements in the form a position
+/// snapshot keeps them, and the joint values.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Solved {
+    /// The placements of top-level occurrences.
+    pub captured: Vec<(u64, Transform)>,
+    /// The position overrides of nested occurrence paths.
+    pub paths: Vec<(Vec<u64>, Transform)>,
+    /// The degree-of-freedom values of each joint.
+    pub values: Vec<(u64, Vec<f64>)>,
 }
 
 impl AssemblyStore {
