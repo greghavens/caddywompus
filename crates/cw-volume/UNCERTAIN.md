@@ -146,18 +146,13 @@ the volumetric feature map (section 12) where an item exists there.
    current transform at evaluation time. Isolated in `model`; test `uncertain_transform_reference`.
    **Checked (2026-12-21): the pickup mechanism is settled; the eval-time behaviour
    stands open.** Transforms are picked up at the design-capture recompute boundary, not at
-   evaluation: the recompute runs a revalidation (the transform-ref-list
-   revalidation recorded in the
-   registry): an empty path gives false; a dead path leaf resolves to a nil UUID; and the
-   recompute ends on a notification (the terminal call recorded in the
-   registry; the persistence path surfaces the compute-failure diagnostics, recorded in the
-   registry); with no volumetric model: the
-   no-model diagnostic, recorded in the registry. `addTransformRef` tracks a
-   `Na::ET::OccurrenceDataRef` with an `ODRMatchContext`; `getTransformRefForAvkUuid` maps
-   UUID → object path, missing → empty path. The transaction path (`VolFieldNodePropertyUpdateRequest<AvkUuid>::setTransformReference`,
-   `onExecute`) fails a null model ref with the transform-ref diagnostic, recorded in the
-   registry, and throws code 3 on a request error; the AVK core graph library binder propagates changes
-   (details recorded in the registry). Deletion therefore drops the ref to nil/empty at the next recompute; what
+   evaluation: the recompute revalidates the transform references: an empty path gives
+   false; a dead path leaf resolves to a nil UUID; and the recompute ends on a notification
+   (a compute failure surfaces its diagnostics); with no volumetric model the original
+   reports a no-model diagnostic. Each transform reference tracks its occurrence, and a
+   reference UUID maps to an object path (missing → empty path). Setting a transform
+   reference fails a null model ref with a transform-ref diagnostic and throws code 3 on a
+   request error; the AVK core graph library propagates the change. Deletion therefore drops the ref to nil/empty at the next recompute; what
    evaluation does with a nil ref — and the exact timing of move pickup relative to a given
    evaluation — is runtime-only. The pin stands.
 10. **U-63 — odd `beams` length.** An odd `beams` length is not rejected by an explicit check;
