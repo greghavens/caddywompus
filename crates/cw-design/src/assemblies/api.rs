@@ -157,19 +157,7 @@ fn gone() -> DesignError {
     DesignError::deleted("the object no longer exists")
 }
 
-/// A number with at most `decimals` decimals and no trailing zeros.
-fn trimmed(v: f64, decimals: usize) -> String {
-    let mut t = format!("{v:.decimals$}");
-    if t.contains('.') {
-        while t.ends_with('0') {
-            t.pop();
-        }
-        if t.ends_with('.') {
-            t.pop();
-        }
-    }
-    if t == "-0" { "0".to_owned() } else { t }
-}
+use super::record::{length_factor, real_text, trimmed};
 
 impl Design {
     /// The expression a value input gives an assembly parameter. A real (internal units;
@@ -180,21 +168,6 @@ impl Design {
         self.expression_with(v, unit, 1)
     }
 
-    /// The length factor of the design's display length unit (cm per unit).
-    fn length_factor(&self) -> (String, f64) {
-        let display = crate::state::role_display_unit("AlongDistance", &self.state.units.context());
-        let factor = cw_expr::evaluate_expression(
-            &format!("1 {display}"),
-            "cm",
-            &self.state.units.context(),
-            self.state.params.table(),
-        )
-        .ok()
-        .filter(|f| *f != 0.0)
-        .unwrap_or(1.0);
-        (display, factor)
-    }
-
     /// A drive value as the command passes it on: a rotation rounded to the angular
     /// display precision (one decimal of a degree), a slide to seven decimals of the
     /// display length unit.
@@ -202,7 +175,7 @@ impl Design {
         if rotation {
             trimmed(value.to_degrees(), 1).parse::<f64>().map_or(value, f64::to_radians)
         } else {
-            let (_, factor) = self.length_factor();
+            let (_, factor) = length_factor(&self.state);
             trimmed(value / factor, 7).parse::<f64>().map_or(value, |x| x * factor)
         }
     }
@@ -221,14 +194,7 @@ impl Design {
                     Some(ValueInput::Real(x)) => *x,
                     _ => 0.0,
                 };
-                match unit {
-                    SlotUnit::Angle => format!("{} deg", trimmed(x.to_degrees(), angle_decimals)),
-                    SlotUnit::Unitless => trimmed(x, 7),
-                    SlotUnit::Length => {
-                        let (_, factor) = self.length_factor();
-                        format!("{} {display}", trimmed(x / factor, 7))
-                    }
-                }
+                real_text(&self.state, x, unit, angle_decimals)
             }
             Some(ValueInput::Expression(e)) => {
                 if e.is_empty() {
@@ -1380,10 +1346,9 @@ impl Design {
     /// Code 4 for a deleted joint; code 3 for a degree of freedom the motion lacks.
     pub fn joint_limits(&self, k: &AssemblyKey, dof: usize) -> DesignResult<Limits> {
         api(|| {
-            self.joint(k)?
-                .dofs
-                .get(dof)
-                .map(|d| d.limits)
+            self.joint(k)?;
+            self.state
+                .dof_limits(k.index, dof)
                 .ok_or_else(|| bad("the motion has no such value"))
         })
     }
