@@ -448,7 +448,7 @@ mod tests {
             (ViewOrientation::Left, v(-1.0, 0.0, 0.0), v(0.0, 0.0, 1.0)),
             (ViewOrientation::Right, v(1.0, 0.0, 0.0), v(0.0, 0.0, 1.0)),
             (ViewOrientation::IsoTopRight, v(1.0, -1.0, 1.0) / r3, v(-1.0, 1.0, 2.0) / r6),
-            (ViewOrientation::IsoTopLeft, v(-1.0, -1.0, 1.0) / r3, v(1.0, -1.0, 2.0) / r6),
+            (ViewOrientation::IsoTopLeft, v(-1.0, -1.0, 1.0) / r3, v(1.0, 1.0, 2.0) / r6),
             (ViewOrientation::IsoBottomRight, v(1.0, -1.0, -1.0) / r3, v(1.0, -1.0, 2.0) / r6),
             (ViewOrientation::IsoBottomLeft, v(-1.0, -1.0, -1.0) / r3, v(-1.0, -1.0, 2.0) / r6),
         ];
