@@ -234,11 +234,13 @@ impl UnfoldFeatureInput {
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the null-face literal.
     pub fn set_stationary_face(&mut self, face: Option<FaceId>) -> Result<bool, SheetMetalError> {
-        let Some(face) = face else {
-            return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
-        };
-        self.stationary_face = Some(face);
-        Ok(true)
+        api(|| {
+            let Some(face) = face else {
+                return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
+            };
+            self.stationary_face = Some(face);
+            Ok(true)
+        })
     }
 
     /// `bendFaces` getter: the stored selection.
@@ -921,6 +923,19 @@ mod tests {
         let err = unfolds.add(input).expect_err("no stationary face");
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), INVALID_STATIONARY_FACE_ARG_MSG);
+        assert_eq!(
+            cw_features::get_last_error().message(),
+            INVALID_STATIONARY_FACE_ARG_MSG
+        );
+        // The input setter refuses a null face and logs it too.
+        cw_features::clear_last_error();
+        let mut input = UnfoldFeatureInput::new();
+        assert!(input.set_stationary_face(None).is_err());
+        assert_eq!(
+            cw_features::get_last_error().code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        assert_eq!(input.stationary_face(), None);
         assert_eq!(unfolds.count(), 0);
         assert_eq!(unfolds.timeline().count(), 0);
     }
