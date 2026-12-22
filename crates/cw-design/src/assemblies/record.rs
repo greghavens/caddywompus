@@ -253,7 +253,6 @@ pub enum AssemblyOp {
 enum Rel {
     /// A joint: side frames in their slots' spaces.
     Joint {
-        joint: u64,
         slots: [Option<usize>; 2],
         frames: [Transform; 2],
         motion: MotionSpec,
@@ -487,7 +486,6 @@ impl State {
                         .collect();
                     joint_scalars.entry(index).or_insert_with(|| scalars.clone());
                     rels.push(Rel::Joint {
-                        joint: index,
                         slots: ends,
                         frames,
                         motion: j.motion.clone(),

@@ -6,7 +6,7 @@ use super::input::{
     InputDirection, InputMotion, JointInput, JointOriginInput, JointOriginKey, JointSide,
     MotionSetters,
 };
-use super::motion::{Direction, DofKind, JointMotionType, JointType, Limits, MotionSpec};
+use super::motion::{Direction, JointMotionType, JointType, Limits, MotionSpec};
 use super::record::{AddJoint, AddLink, AddOrigin, AssemblyOp, RedefineJoint};
 use super::store::{AssemblyKind, SideSpec};
 use crate::components::ROOT;
@@ -16,7 +16,6 @@ use crate::construction::record::real_literal;
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::journal::Op;
-use crate::state::EntryData;
 use crate::types::{
     ComponentKey, EntryKey, HealthState, IDENTITY, OccurrencePath, ParamKey, Transform, ValueInput,
 };
@@ -1976,11 +1975,6 @@ impl Design {
             ))
         })
     }
-
-    /// Whether an entry is an assembly entry (for the timeline).
-    pub(crate) fn is_assembly_entry(&self, index: u64) -> bool {
-        matches!(self.state.entry(index).map(|e| &e.data), Some(EntryData::Assembly { .. }))
-    }
 }
 
 /// Every kind of assembly object behind an [`AssemblyKey`].
@@ -2025,13 +2019,5 @@ fn default_link_value(m: JointMotionType) -> ValueInput {
     match link_unit(m) {
         SlotUnit::Angle => ValueInput::Real(std::f64::consts::TAU),
         _ => ValueInput::Real(1.0),
-    }
-}
-
-#[allow(dead_code)]
-const fn dof_kind_unit(k: DofKind) -> SlotUnit {
-    match k {
-        DofKind::Rotation => SlotUnit::Angle,
-        DofKind::Translation => SlotUnit::Length,
     }
 }

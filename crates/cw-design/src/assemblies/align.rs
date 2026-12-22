@@ -115,7 +115,13 @@ pub fn motion_transform(m: &MotionSpec, values: &[f64], custom: &CustomDirection
         }
         MotionSpec::PinSlot { axis, slide } => {
             let a = local_direction(axis, custom[0])?;
-            let s = local_direction(slide, custom[1])?;
+            // A slide along the rotation axis is remapped: a rotation about X or Y
+            // slides along Z, one about Z along X.
+            let s = match (axis, slide) {
+                (Direction::X, Direction::X) | (Direction::Y, Direction::Y) => Z,
+                (Direction::Z, Direction::Z) => X,
+                _ => local_direction(slide, custom[1])?,
+            };
             matrix::multiply(&translation(scale(s, v(1)?)), &rotation(a, v(0)?))
         }
         MotionSpec::Planar { normal, .. } => {
@@ -129,13 +135,14 @@ pub fn motion_transform(m: &MotionSpec, values: &[f64], custom: &CustomDirection
             matrix::multiply(&translation(shift), &rotation(n, v(0)?))
         }
         MotionSpec::Ball { pitch, yaw } => {
+            // An intrinsic chain: pitch about the pitch axis, yaw about the turned yaw
+            // axis, roll about the pitch axis turned by both.
             let p = local_direction(pitch, custom[0])?;
             let y = local_direction(yaw, custom[1])?;
-            let roll = unit(cross(p, y))?;
             matrix::compose([
                 &rotation(p, v(0)?),
                 &rotation(y, v(1)?),
-                &rotation(roll, v(2)?),
+                &rotation(p, v(2)?),
             ])
         }
     })
