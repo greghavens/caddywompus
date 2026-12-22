@@ -2,14 +2,13 @@
 //! problem [`validity::check`](crate::validity::check) can report.
 //!
 //! Each structural problem carries the crate-owned diagnostic slug it maps
-//! to, where the spec has one: a topology-tool slug (`inconsistent-
-//! coedges`, `inconsistent-orientation`, `nonmanifold-edge`, `sheet-not-
-//! closed`, `no-outside-shell`), an Euler-operator slug
-//! (`spur-at-both-ends`), or a B-Rep body definition outcome code
-//! (33: a face has no loops, 41: an edge repeated on a face, 43: a loop has
-//! no edges). [`TopologyError::spec_identifier`] gives the slug as
-//! text; the verbatim reference-kernel strings these slugs mirror live in
-//! the private review registry.
+//! to, where one exists: a topology slug (`broken-coedge-structure`,
+//! `misoriented-faces`, `edge-used-more-than-twice`,
+//! `closed-shell-with-boundary`, `solid-without-closed-shell`), a degenerate
+//! edge slug (`degenerate-edge-used-both-ways`), or a B-Rep body definition
+//! outcome code (33: a face has no loops, 41: an edge repeated on a face, 43:
+//! a loop has no edges). [`TopologyError::spec_identifier`] gives the slug as
+//! text. The slugs are the crate's own wording.
 
 use std::fmt;
 
@@ -61,8 +60,8 @@ impl fmt::Display for EntityKind {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum TopologyError {
-    /// A construction reference points at an entity that does not exist.
-    /// Mirrors the kernel's "invalid argument <name>" validation messages.
+    /// A construction reference points at an entity that does not exist (an
+    /// invalid argument to a constructor).
     MissingReference {
         /// The kind of the missing entity.
         kind: EntityKind,
@@ -71,7 +70,7 @@ pub enum TopologyError {
     },
     /// Co-edge structure the kernel cannot represent: a dangling reference,
     /// an unused-edge situation, or a seam on a non-periodic surface.
-    /// Crate-owned slug `inconsistent-coedges`. The index is the offending
+    /// Crate-owned slug `broken-coedge-structure`. The index is the offending
     /// co-edge, edge or loop.
     InconsistentCoedges {
         /// Raw index of the offending entity.
@@ -79,14 +78,14 @@ pub enum TopologyError {
     },
     /// Faces oriented inconsistently: two co-edges of a manifold edge inside a
     /// closed shell run the same way, or a seam's co-edges are not opposed.
-    /// Crate-owned slug `inconsistent-orientation`. The index is the
+    /// Crate-owned slug `misoriented-faces`. The index is the
     /// offending edge or co-edge.
     InconsistentOrientation {
         /// Raw index of the offending entity.
         index: u32,
     },
     /// An edge used by more than two co-edges. Crate-owned slug
-    /// `nonmanifold-edge`; the manifold counterpart is
+    /// `edge-used-more-than-twice`; the manifold counterpart is
     /// [`Topology::is_manifold`](crate::Topology::is_manifold), true when
     /// the body is manifold.
     NonManifoldEdge {
@@ -102,26 +101,27 @@ pub enum TopologyError {
         index: u32,
     },
     /// A shell marked closed has a boundary edge (an edge with a single
-    /// co-edge reachable from its faces). Crate-owned slug `sheet-not-closed`.
+    /// co-edge reachable from its faces). Crate-owned slug
+    /// `closed-shell-with-boundary`.
     SheetNotClosed {
         /// Raw index of the shell.
         index: u32,
     },
     /// The faces of a shell do not form one connected sheet: a face is not
     /// reachable from the rest of the shell across the shell's own edges.
-    /// Crate-owned slug `disconnected-sheet`.
+    /// Crate-owned slug `shell-not-connected`.
     ShellNotConnected {
         /// Raw index of the shell.
         index: u32,
     },
     /// A body claimed solid has no closed shell. Crate-owned slug
-    /// `no-outside-shell`.
+    /// `solid-without-closed-shell`.
     NoOutsideShell {
         /// Raw index of the body.
         index: u32,
     },
     /// A degenerate (zero-length) edge used from both sides: its co-edges run
-    /// in both directions. Euler-operator slug `spur-at-both-ends`.
+    /// in both directions. Crate-owned slug `degenerate-edge-used-both-ways`.
     SpurAtBothEnds {
         /// Raw index of the edge.
         index: u32,
@@ -170,7 +170,7 @@ pub enum TopologyError {
     },
     /// An inner loop of a planar face that is not strictly inside the outer
     /// loop (a vertex outside it, or a crossing or touching segment). The
-    /// nearest crate-owned slug is `unzip-outside-face`.
+    /// crate-owned slug is `inner-loop-outside-outer`.
     InnerLoopOutsideOuter {
         /// Raw index of the inner loop.
         inner: u32,
@@ -237,14 +237,14 @@ impl TopologyError {
     #[must_use]
     pub fn spec_identifier(&self) -> Option<&'static str> {
         match self {
-            Self::InconsistentCoedges { .. } => Some("inconsistent-coedges"),
-            Self::InconsistentOrientation { .. } => Some("inconsistent-orientation"),
-            Self::NonManifoldEdge { .. } => Some("nonmanifold-edge"),
-            Self::SheetNotClosed { .. } => Some("sheet-not-closed"),
-            Self::ShellNotConnected { .. } => Some("disconnected-sheet"),
-            Self::NoOutsideShell { .. } => Some("no-outside-shell"),
-            Self::SpurAtBothEnds { .. } => Some("spur-at-both-ends"),
-            Self::InnerLoopOutsideOuter { .. } => Some("unzip-outside-face"),
+            Self::InconsistentCoedges { .. } => Some("broken-coedge-structure"),
+            Self::InconsistentOrientation { .. } => Some("misoriented-faces"),
+            Self::NonManifoldEdge { .. } => Some("edge-used-more-than-twice"),
+            Self::SheetNotClosed { .. } => Some("closed-shell-with-boundary"),
+            Self::ShellNotConnected { .. } => Some("shell-not-connected"),
+            Self::NoOutsideShell { .. } => Some("solid-without-closed-shell"),
+            Self::SpurAtBothEnds { .. } => Some("degenerate-edge-used-both-ways"),
+            Self::InnerLoopOutsideOuter { .. } => Some("inner-loop-outside-outer"),
             Self::FaceWithoutLoops { .. } => Some("outcome code 33: face has no loops"),
             Self::LoopWithoutEdges { .. } => Some("outcome code 43: loop has no edges"),
             Self::RepeatedEdgeOnFace { .. } => Some("outcome code 41: edge repeated on face"),
