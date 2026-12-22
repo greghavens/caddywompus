@@ -1107,9 +1107,11 @@ fn feature_summary(
     object.insert("summary".to_owned(), Value::Object(summary));
     object.insert(
         "componentName".to_owned(),
-        json!(design
-            .component_name(design.root_component_key())
-            .unwrap_or_default()),
+        json!(
+            design
+                .component_name(design.root_component_key())
+                .unwrap_or_default()
+        ),
     );
     // Only fillets and chamfers carry a detailed record; every other type reports null.
     object.insert("detailed".to_owned(), Value::Null);
