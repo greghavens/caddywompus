@@ -505,10 +505,9 @@ impl<'a> VolumetricSampler<'a> {
     /// otherwise `B = boundary_sdf`; with neither lattice nor texture, `B` itself
     /// (unreachable for the three model types). Graph-evaluation failure is code 3,
     /// evaluator-creation failure code 2. The original's `evaluateLevelSet`
-    /// instead evaluates the volume's boundary field per point (recorded in the
-    /// registry); the portable formula is built only by the export path (the
-    /// builder recorded in the registry); whether that field evaluates to the
-    /// same values is kernel-level and untraced — UNCERTAIN item 7 (settled).
+    /// instead evaluates the volume's boundary field per point; the portable formula is
+    /// built only by the export path; whether that field evaluates to the same values is
+    /// kernel-level and not determined — UNCERTAIN item 7 (settled).
     pub fn evaluate_level_set(&self) -> Result<Vec<VolumetricSample>, VolumeError> {
         let lattice = matches!(
             self.model.model_type(),
