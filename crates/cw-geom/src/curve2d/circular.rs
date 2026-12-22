@@ -539,7 +539,7 @@ mod tests {
         assert!((k - 0.5).abs() < 1e-15);
         assert!((dir.x + 0.3f64.cos()).abs() < 1e-15);
         assert_eq!(
-            Circle2D::create_by_center(Point2::ORIGIN, 0.0).unwrap_err(),
+            Circle2D::create_by_center(Point2::ORIGIN, f64::NAN).unwrap_err(),
             GeomError::InvalidArgument("argument radius is invalid")
         );
         let t = Circle2D::create_by_three_points(
@@ -551,14 +551,19 @@ mod tests {
         assert!(close(t.center(), Point2::ORIGIN));
         assert!((t.radius() - 1.0).abs() < 1e-15);
         assert_eq!(
-            Circle2D::create_by_three_points(
-                Point2::ORIGIN,
-                Point2::new(1.0, 1.0),
-                Point2::new(2.0, 2.0)
-            )
-            .unwrap_err(),
+            Circle2D::create_by_three_points(Point2::ORIGIN, Point2::ORIGIN, Point2::ORIGIN)
+                .unwrap_err(),
             GeomError::CollinearPoints
         );
+        // Collinear points give the circle on the first two points as diameter.
+        let d = Circle2D::create_by_three_points(
+            Point2::ORIGIN,
+            Point2::new(1.0, 1.0),
+            Point2::new(2.0, 2.0),
+        )
+        .unwrap();
+        assert!(close(d.center(), Point2::new(0.5, 0.5)));
+        assert!((d.radius() - 0.5f64.sqrt()).abs() < 1e-15);
         let mut pts = Vec::new();
         c.strokes(
             0.0,
