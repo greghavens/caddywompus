@@ -528,8 +528,7 @@ impl Shell {
                     self.app.sync_workspace();
                 }
                 Act::CloseDoc(id) => {
-                    let r = self.app.close(id, &mut DesktopPrompter);
-                    self.report_result("Close", r);
+                    self.request_close(id);
                 }
                 Act::UndoSteps(n) => {
                     for _ in 0..n {

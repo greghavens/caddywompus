@@ -269,6 +269,8 @@ pub struct Shell {
     pub(crate) recovery_dialog: Option<crate::recovery_ui::RecoveryDialog>,
     /// When the last backup round ran.
     pub(crate) last_backup: Option<std::time::Instant>,
+    /// The documents waiting for the Unsaved changes prompt.
+    pub(crate) close_prompts: crate::save_prompt::ClosePrompts,
     /// The Grid Settings or Set Increments dialog while open.
     pub(crate) grid_dialog: Option<crate::grid_dialogs::GridDialog>,
 }
@@ -334,6 +336,7 @@ impl Shell {
             recovery_dialog: None,
             last_backup: None,
             grid_dialog: None,
+            close_prompts: crate::save_prompt::ClosePrompts::default(),
         }
     }
 
@@ -433,8 +436,7 @@ impl Shell {
             }
             "CloseCommand" => {
                 if let Some(doc) = self.app.documents.active_id() {
-                    let r = self.app.close(doc, prompter);
-                    self.report("Close", r);
+                    self.request_close(doc);
                 }
             }
             "UndoCommand" => {
@@ -604,22 +606,6 @@ impl Shell {
             }
         }
     }
-
-    fn handle_close_request(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.viewport().close_requested()) {
-            return;
-        }
-        let mut prompter = DesktopPrompter;
-        for doc in self.app.modified_documents() {
-            if self.app.close(doc, &mut prompter).is_err() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                return;
-            }
-        }
-        if let Err(e) = self.app.store_user_files() {
-            self.status = format!("Settings were not saved: {e}");
-        }
-    }
 }
 
 /// A wheel movement in eighths of a degree (120 per detent, positive forward). A detent
@@ -744,6 +730,7 @@ impl Shell {
         self.rename_dialog(&ctx);
         self.preferences_window(&ctx);
         self.recovery_window(&ctx, &mut DesktopPrompter);
+        self.close_prompt_window(&ctx);
         if let Some(wait) = self.recovery_tick(std::time::Instant::now()) {
             ctx.request_repaint_after(wait);
         }
