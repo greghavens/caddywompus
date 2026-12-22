@@ -563,7 +563,7 @@ pub struct SheetMetalRules {
 /// when the library is opened again. A store opened on a profile file
 /// ([`RuleLibraryStore::open`]) writes every change to that file, so the library and its
 /// default survive the process. A new store holds the clean-profile state: the six built-in
-/// rules with the first as the default (§4.4, U-19).
+/// rules with the first as the default (§4.4).
 #[derive(Clone, Debug)]
 pub struct RuleLibraryStore {
     shared: Rc<RefCell<CollectionShared>>,
@@ -641,7 +641,7 @@ impl SheetMetalRules {
 
     /// The local rule library with the six built-in rules (§4.4) in file order, opened on a
     /// fresh store. The clean-profile end state is modelled directly: the active-rule
-    /// preference is filled with the first rule read successfully, the first built-in rule (§4.4, U-19).
+    /// preference names the first built-in rule (§4.4).
     #[must_use]
     pub fn library() -> Self {
         Self::open_library(&RuleLibraryStore::new())
@@ -702,8 +702,8 @@ impl SheetMetalRules {
     }
 
     /// `addByCopy(existingSheetMetalRule, name)` (§4.1): copies an existing rule (library or
-    /// design) into **this** collection under `name`, independent of the source (U-67
-    /// expected: same values, expressions, shapes and units). Fails when the name is taken
+    /// design) into **this** collection under `name`, independent of the source (the
+    /// same values, expressions, shapes and units). Fails when the name is taken
     /// (`NAME_TAKEN_MSG`, code 3); there is no empty-name check at this
     /// layer (§1.10). A source rule deleted from its collection fails with the
     /// deleted-object error first.
@@ -814,7 +814,7 @@ impl SheetMetalRule {
     }
 
     /// The fail-safe rule (§4.4): equals the first built-in rule — the same name
-    /// and GUID, Steel, thickness `2.50 mm`, Straight relief, and so on. Built when the
+    /// and GUID, mild steel, thickness `2.50 mm`, Straight relief, and so on. Built when the
     /// library cannot supply a rule; detached from any collection here.
     #[must_use]
     pub fn fail_safe() -> Self {
@@ -1074,7 +1074,7 @@ impl SheetMetalRule {
         }
     }
 
-    /// `twoBendReliefPlacement` setter (§1.10, U-13 resolved): while the shape is Round,
+    /// `twoBendReliefPlacement` setter (§1.10): while the shape is Round,
     /// Intersection, Tangent and Vertex are accepted (stored internally 0, 1, 2) and `No`
     /// throws `TWO_BEND_PLACEMENT_MSG`; while Square, only Intersection and
     /// Vertex are accepted and Tangent or `No` throws the Square-specific message; any other
@@ -1157,7 +1157,7 @@ impl SheetMetalRule {
         })
     }
 
-    /// `isDefault` getter (§4.2, §1.10 U-14): library rules only — true when this rule's
+    /// `isDefault` getter (§4.2, §1.10): library rules only — true when this rule's
     /// name is the active-rule preference; on a design rule it throws
     /// `DESIGN_DEFAULT_GET_MSG` (code 3).
     pub fn is_default(&self) -> Result<bool, SheetMetalError> {
@@ -1173,11 +1173,11 @@ impl SheetMetalRule {
         })
     }
 
-    /// `isDefault(value)` setter (§4.2, §1.10 U-14): library rules only; on a design rule it
+    /// `isDefault(value)` setter (§4.2, §1.10): library rules only; on a design rule it
     /// throws `DESIGN_DEFAULT_SET_MSG` (code 3). The boolean is
     /// **ignored**: the setter looks this rule up by exact name among all library rules and
     /// writes its name into the single preference slot (so setting a new default clears the
-    /// previous one, U-14). It returns false when no library rule carries the name (a rule
+    /// previous one). It returns false when no library rule carries the name (a rule
     /// deleted from the library).
     pub fn set_is_default(&self, _value: bool) -> Result<bool, SheetMetalError> {
         self.api(|| {
@@ -1362,26 +1362,25 @@ impl Drop for RuleBinding {
     }
 }
 
-/// The six built-in library rules (§4.4, schema version 2), in library order, by the
-/// display names a rule's `name` reads in English: the material, then the units in
-/// parentheses. The fail-safe rule carries the first name.
+/// The names of the six built-in library rules (§4.4), in library order: the material,
+/// then the units. The fail-safe rule carries the first name.
 const BUILT_IN_NAMES: [&str; 6] = [
-    "Steel (mm)",
-    "Stainless Steel (mm)",
-    "Aluminum (mm)",
-    "Steel (in)",
-    "Stainless Steel (in)",
-    "Aluminum (in)",
+    "Mild steel, mm",
+    "Stainless steel, mm",
+    "Aluminium, mm",
+    "Mild steel, inch",
+    "Stainless steel, inch",
+    "Aluminium, inch",
 ];
 
-/// The fixed GUIDs of the built-in rules (§4.4), in the same order as [`BUILT_IN_NAMES`].
+/// The fixed GUIDs of the built-in rules, in the same order as [`BUILT_IN_NAMES`].
 const BUILT_IN_GUIDS: [&str; 6] = [
-    "D7B2304B-A962-4456-BB4A-ACA9AF1E440F",
-    "E4239F3C-8FD1-4EA5-9C31-F23668DAA89A",
-    "3516723B-A934-4A07-8CE1-5FA5AB5E686F",
-    "EE48DE0B-BD9B-4529-A38A-B7EB1B39D506",
-    "D66F019A-B752-43ED-AC13-387E64149E46",
-    "81C2C694-DA43-4CCC-978C-F47E3B528B85",
+    "A0AC8638-FB78-48F9-B894-3DA3EC82E96F",
+    "D6B78F12-0C86-4EBD-94E5-F331AB9733CB",
+    "92D8C048-38A2-4768-9201-411F29FA781A",
+    "A1D2B1EC-F496-4123-BEC0-6A98DAAD4BA8",
+    "9D102826-A749-420A-978D-887254D41E70",
+    "3B0B16D3-3D62-4135-9DB0-7643530EE6A0",
 ];
 
 fn built_in_rule(index: usize) -> Rc<RefCell<RuleData>> {
@@ -1472,11 +1471,11 @@ mod tests {
         let library = SheetMetalRules::library();
         assert_eq!(library.count(), 6);
         let rule1 = library.item(0).expect("first built-in rule");
-        assert_eq!(rule1.name(), "Steel (mm)");
+        assert_eq!(rule1.name(), "Mild steel, mm");
         assert_eq!(rule1.units(), "mm");
         assert_eq!(
             rule1.guid().as_deref(),
-            Some("D7B2304B-A962-4456-BB4A-ACA9AF1E440F")
+            Some("A0AC8638-FB78-48F9-B894-3DA3EC82E96F")
         );
         assert_eq!(rule1.k_factor(), DEFAULT_K_FACTOR);
         // Thickness 2.50 mm = 0.25 cm.
@@ -1495,11 +1494,14 @@ mod tests {
             rule3.two_bend_relief_placement(),
             TwoBendReliefPlacements::No
         );
-        // The clean-profile default is the first built-in rule (§4.4, U-19).
-        assert_eq!(library.active_rule_name().as_deref(), Some("Steel (mm)"));
+        // The clean-profile default is the first built-in rule (§4.4).
+        assert_eq!(
+            library.active_rule_name().as_deref(),
+            Some("Mild steel, mm")
+        );
         assert_eq!(
             library.default_rule().expect("default").name(),
-            "Steel (mm)"
+            "Mild steel, mm"
         );
     }
 
@@ -1691,7 +1693,7 @@ mod tests {
         let library = SheetMetalRules::library();
         let rule1 = library.item(0).expect("first built-in rule");
         assert!(rule1.is_default().expect("library getter"));
-        // Setting a new default clears the previous one (single preference slot, U-14).
+        // Setting a new default clears the previous one (a single preference).
         let rule2 = library.item(1).expect("built-in rule 2");
         assert!(rule2.set_is_default(true).expect("library setter"));
         assert!(!rule1.is_default().expect("library getter"));
@@ -1817,7 +1819,7 @@ mod tests {
         assert_eq!(rule.thickness().expression(), "3 mm");
         assert!(rule.is_default().expect("default"));
         assert_eq!(reopened.active_rule_name().as_deref(), Some("Mine"));
-        assert!(reopened.item_by_name("Aluminum (in)").is_none());
+        assert!(reopened.item_by_name("Aluminium, inch").is_none());
         // A fresh store is the clean profile again.
         assert_eq!(SheetMetalRules::library().count(), 6);
     }
@@ -1924,11 +1926,11 @@ mod tests {
     #[test]
     fn fail_safe_rule_equals_adsk_rule1() {
         let fail_safe = SheetMetalRule::fail_safe();
-        assert_eq!(fail_safe.name(), "Steel (mm)");
+        assert_eq!(fail_safe.name(), "Mild steel, mm");
         assert_eq!(fail_safe.units(), "mm");
         assert_eq!(
             fail_safe.guid().as_deref(),
-            Some("D7B2304B-A962-4456-BB4A-ACA9AF1E440F")
+            Some("A0AC8638-FB78-48F9-B894-3DA3EC82E96F")
         );
         assert_eq!(fail_safe.thickness().expression(), "2.50 mm");
         assert_eq!(fail_safe.relief_shape(), BendReliefShapes::Straight);
