@@ -386,6 +386,42 @@ pub fn query_face_tag_type(
     role.code()
 }
 
+/// The faces a design-capture revolve tags when it becomes a timeline revolve feature.
+/// This is the only place the revolve's check data is filled: with the revolve's boolean
+/// operation. Each face (given by its first naming-tag primary id text) gets a plain
+/// feature-face payload with the feature's id and type, the parametric revolve role and
+/// operation type 6. No faces: no feature is made and nothing is tagged (`None`).
+pub fn revolve_capture_face_tags(
+    feature_id: i32,
+    feature_type: i32,
+    boolean_operation: i32,
+    face_primary_ids: &[&str],
+) -> Option<Vec<crate::tags::FeatureData>> {
+    if face_primary_ids.is_empty() {
+        return None;
+    }
+    Some(
+        face_primary_ids
+            .iter()
+            .map(|id| {
+                let role = query_face_tag_type(
+                    TagManagerKind::Revolve,
+                    false,
+                    0,
+                    id,
+                    Some(boolean_operation),
+                );
+                crate::tags::FeatureData::new(
+                    feature_id,
+                    feature_type,
+                    role,
+                    OperationType::Unspecified.code(),
+                )
+            })
+            .collect(),
+    )
+}
+
 /// Parses decimal text the way C `atoi` does: leading ASCII whitespace (space, tab, line
 /// feed, vertical tab, form feed, carriage return), an optional sign, then digits up to the
 /// first non-digit; no digits give 0. Values beyond the 32-bit range saturate.
@@ -734,5 +770,22 @@ mod tests {
         assert_eq!(internal_thicken_version(Second, Some(114)), 2);
         assert_eq!(internal_thicken_version(Third, Some(10)), 1);
         assert_eq!(internal_thicken_version(Third, Some(100)), 2);
+    }
+
+    #[test]
+    fn revolve_capture_fills_the_check_data_from_the_boolean_operation() {
+        assert_eq!(revolve_capture_face_tags(9, 3, 2, &[]), None);
+        let tags = revolve_capture_face_tags(9, 3, 2, &["1", "2", "3", "x"]).unwrap();
+        let roles: Vec<i32> = tags.iter().map(|t| t.face_tag_type).collect();
+        assert_eq!(roles, vec![204, 204, 201, 0]);
+        assert!(
+            tags.iter()
+                .all(|t| t.feature_id == 9 && t.feature_type == 3)
+        );
+        assert!(tags.iter().all(|t| t.operation_type == 6));
+        let join = revolve_capture_face_tags(9, 3, 1, &["2"]).unwrap();
+        assert_eq!(join[0].face_tag_type, 203);
+        // Every other query passes no check data: cap faces are general.
+        assert_eq!(query_face_tag_type(K::Revolve, false, 0, "1", None), 0);
     }
 }
