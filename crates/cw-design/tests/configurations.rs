@@ -273,7 +273,7 @@ fn custom_theme_tables_group_and_return_columns() {
     let pn = d.config_column_item(&top, 0).unwrap();
     assert_eq!(code(d.add_custom_theme_table(&[pn])), 5);
     // Rows 1 and 3 share a = 1 mm; row 2 has 2 mm: two theme rows.
-    let theme = d.add_custom_theme_table(&[ca.clone()]).unwrap();
+    let theme = d.add_custom_theme_table(std::slice::from_ref(&ca)).unwrap();
     assert_eq!(d.config_table_name(&theme).unwrap(), "Theme Table 1");
     assert_eq!(d.config_table_kind(&theme).unwrap(), TableKind::CustomTheme);
     let names: Vec<String> = d
@@ -304,7 +304,7 @@ fn custom_theme_tables_group_and_return_columns() {
         .unwrap();
     d.set_config_cell_expression(&cell(&d, &r3, &cb), "9 mm")
         .unwrap();
-    let moved = d.move_config_columns(&top, &[cb.clone()], &theme).unwrap();
+    let moved = d.move_config_columns(&top, std::slice::from_ref(&cb), &theme).unwrap();
     assert_eq!(code(d.config_column_title(&cb)), 4);
     assert_eq!(d.config_column_table(&moved[0]).unwrap(), theme);
     assert_eq!(d.config_rows(&theme).unwrap().len(), 3);
