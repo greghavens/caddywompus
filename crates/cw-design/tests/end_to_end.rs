@@ -37,7 +37,10 @@ fn build_edit_roll_save_reload_export_import() {
         .add_sketch_dimension(sketch, "width + 1 mm")
         .expect("dimension");
     let extrude = feature(&mut design, FeatureClass::Extrude, &["d2 * 2", "0 deg"]);
-    assert_eq!(item_names(&design), ["Box1", "Sketch1", "Extrude1"]);
+    assert_eq!(
+        item_names(&design),
+        ["BoxPrimitive1", "Sketch1", "Extrude1"]
+    );
     assert_eq!(design.marker_position().unwrap(), 3);
 
     // Everything computed once and is healthy; the box made a body.
@@ -240,7 +243,9 @@ fn a_tampered_snapshot_refuses_to_load() {
         let mut c = cw_c3d::Container::open(&path).unwrap();
         let head = c.head().cloned().unwrap();
         let state = c.read_section(&head, "design/state").unwrap();
-        let text = String::from_utf8(state).unwrap().replace("Box1", "Box9");
+        let text = String::from_utf8(state)
+            .unwrap()
+            .replace("BoxPrimitive1", "BoxPrimitive9");
         c.set_section("design/state", text.as_bytes()).unwrap();
         c.save("tampered").unwrap();
     }
