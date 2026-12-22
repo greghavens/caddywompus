@@ -1313,7 +1313,10 @@ mod tests {
         // Metric: the back view stays, four widths right, projected from the right view.
         let d = create(model_of("Ribs", two_faced()), |_| {});
         let s = d.sheet_ids()[0];
-        assert_eq!(zones(&d, s), [(0, 2), (2, 0), (4, 0)]);
+        // The view above is moved down to stay printable; the row beside the front view is
+        // right and back.
+        assert_eq!(d.view_count(s).unwrap(), 4);
+        assert_eq!(row_zones(&d, s), [2, 4]);
         let views = &d.sheet(s).unwrap().content.views;
         let at = |zx: f64| {
             let base = root(&d, s);
@@ -1329,7 +1332,8 @@ mod tests {
         // four widths left.
         let d = create(model_of("Ribs", two_faced()), |i| i.set_units(0).unwrap());
         let s = d.sheet_ids()[0];
-        assert_eq!(zones(&d, s), [(-4, 0), (-2, 0), (0, -2)]);
+        assert_eq!(d.view_count(s).unwrap(), 4);
+        assert_eq!(row_zones(&d, s), [-4, -2]);
         let views = &d.sheet(s).unwrap().content.views;
         let base = root(&d, s);
         let (lo, hi) = base.extent_mm().unwrap();
