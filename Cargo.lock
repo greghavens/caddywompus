@@ -2037,7 +2037,10 @@ version = "0.1.0"
 dependencies = [
  "cw-brep",
  "cw-math",
+ "regex-lite",
  "serde_json",
+ "unicode-properties",
+ "uuid",
  "xml-rs",
 ]
 

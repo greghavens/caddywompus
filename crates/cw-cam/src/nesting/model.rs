@@ -1,0 +1,589 @@
+//! The document's nesting asset: the nestable sources of the design, materials and their
+//! packagings, nest studies with their components, packagings, nests, result sheets and
+//! reports, and the transaction log.
+//!
+//! Everything is stored in engine units: lengths in mm, areas in mm², yields as fractions
+//! 0–1, run times in seconds. The API layer converts (cm, cm², percent).
+//!
+//! Property writes go through typed properties: a double whose new value differs from the
+//! old one by at most 1e-6 (engine units) is "no change"; any other value, including NaN,
+//! is stored unclamped. A changed value is also remembered as a user setting keyed
+//! `<engine class>.<property>` unless a document is loading.
+//!
+//! Every document change runs as one transacted request: a snapshot of the asset is taken
+//! first so that [`NestingAsset::undo`] restores the state before the request.
+
+use std::collections::BTreeMap;
+
+/// Inventory value meaning "unlimited".
+pub const UNLIMITED_INVENTORY: i32 = i32::MAX;
+
+/// Automatically detected kind of a nestable source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind {
+    /// Sheet metal with a flat pattern (authored type 1).
+    SheetMetalWithFlatPattern,
+    /// A folded or plain body (authored type 2).
+    Body,
+}
+
+impl SourceKind {
+    /// The engine's component type number.
+    #[must_use]
+    pub fn type_number(self) -> i32 {
+        match self {
+            SourceKind::SheetMetalWithFlatPattern => 1,
+            SourceKind::Body => 2,
+        }
+    }
+}
+
+/// A nestable source of the design (a component of the current design, or a shape of a
+/// local data file).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NestSource {
+    /// Source URL (unique).
+    pub url: String,
+    /// Reference path of the first occurrence of the source component (`None` for a file
+    /// shape that has no occurrence in this design).
+    pub occurrence: Option<String>,
+    /// Data file URL the shape came from (`None` for a design component).
+    pub data_file: Option<String>,
+    /// Material id.
+    pub material_id: String,
+    /// Detected kind.
+    pub kind: SourceKind,
+    /// Outline (closed polygon, mm) of the flat shape used for nesting.
+    pub outline: Vec<(f64, f64)>,
+    /// Default quantity of the shape.
+    pub quantity: i32,
+}
+
+/// The nesting extension of a material: the nest parameters nests of that material follow
+/// while they do not override material parameters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaterialNesting {
+    /// Frame width (mm).
+    pub frame_width: f64,
+    /// Item separation (mm).
+    pub item_separation: f64,
+}
+
+/// A material of the document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NestMaterial {
+    /// Material id.
+    pub id: String,
+    /// Thickness (mm).
+    pub thickness: f64,
+    /// Nesting extension (`None`: nests of this material are never linked).
+    pub nesting: Option<MaterialNesting>,
+}
+
+/// A packaging (sheet stock) of the document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocumentPackaging {
+    /// Label (`Packaging.<n>`).
+    pub name: String,
+    /// Material id.
+    pub material_id: String,
+    /// Length (mm).
+    pub length: f64,
+    /// Width (mm).
+    pub width: f64,
+    /// Active packaging.
+    pub is_active: bool,
+    /// Cost of one sheet (unit as entered).
+    pub cost: f64,
+    /// Remnant value of one sheet (unit as entered).
+    pub remnant_value: f64,
+}
+
+/// A packaging entry of a study or nest (key: name + material id).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PackagingEntry {
+    /// Packaging label.
+    pub name: String,
+    /// Material id.
+    pub material_id: String,
+    /// Length (mm).
+    pub length: f64,
+    /// Width (mm).
+    pub width: f64,
+    /// Inventory ([`UNLIMITED_INVENTORY`] for unlimited).
+    pub inventory: i32,
+}
+
+/// A component of a study.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StudyComponent {
+    /// Source URL.
+    pub url: String,
+    /// Quantity override (`None`: the study default applies).
+    pub quantity_override: Option<i32>,
+    /// Authored component type (`None`: the detected type applies).
+    pub authored_type: Option<i32>,
+    /// Per-source job quantity.
+    pub job_quantity: i32,
+}
+
+/// A placed item of a result sheet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedItem {
+    /// Source URL (empty: none).
+    pub url: String,
+    /// Position (mm).
+    pub position: (f64, f64, f64),
+    /// Rotation about Z (radians).
+    pub angle: f64,
+    /// Mirrored (local X negated before the rotation).
+    pub mirrored: bool,
+}
+
+/// A result sheet of a nest.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResultSheet {
+    /// Base label.
+    pub label: String,
+    /// Packaging name.
+    pub packaging: String,
+    /// Lower corner of the packaging box (mm).
+    pub lower: (f64, f64, f64),
+    /// Upper corner of the packaging box (mm).
+    pub upper: (f64, f64, f64),
+    /// Sheet thickness (mm).
+    pub thickness: f64,
+    /// Stack number (sheets cut together).
+    pub stack: u32,
+    /// Quantity of identical sheets.
+    pub quantity: u32,
+    /// Cost table: entry 1 sheet cost, entry 4 remnant value.
+    pub costs: BTreeMap<i32, f64>,
+    /// Placed items.
+    pub items: Vec<PlacedItem>,
+    /// Stored result file (the engine's text form of the sheet).
+    pub result_file: String,
+    /// Working (manufacturing) model, by name.
+    pub working_model: Option<String>,
+}
+
+impl ResultSheet {
+    /// Stack × quantity × sheet cost.
+    #[must_use]
+    pub fn total_cost(&self) -> f64 {
+        f64::from(self.stack) * f64::from(self.quantity) * self.cost(1)
+    }
+
+    /// Stack × quantity × (sheet cost − remnant value).
+    #[must_use]
+    pub fn total_nested_cost(&self) -> f64 {
+        f64::from(self.stack) * f64::from(self.quantity) * self.single_nested_cost()
+    }
+
+    /// Sheet cost − remnant value, for one sheet.
+    #[must_use]
+    pub fn single_nested_cost(&self) -> f64 {
+        self.cost(1) - self.cost(4)
+    }
+
+    fn cost(&self, key: i32) -> f64 {
+        self.costs.get(&key).copied().unwrap_or(0.0)
+    }
+}
+
+/// The report of a nest (engine units).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NestReport {
+    /// Actual efficiency (fraction).
+    pub actual_efficiency: f64,
+    /// Nesting efficiency (fraction).
+    pub nesting_efficiency: f64,
+    /// Actual remnant efficiency (fraction).
+    pub actual_remnant_efficiency: f64,
+    /// Nesting remnant efficiency (fraction).
+    pub nesting_remnant_efficiency: f64,
+    /// Nesting time (s).
+    pub nesting_time: f64,
+    /// Parts placed.
+    pub number_of_parts: i32,
+    /// Sheets used.
+    pub number_of_sheets: i32,
+    /// Remnants left.
+    pub number_of_remnants: i32,
+    /// Remnant area left (mm²).
+    pub remnant_area_left: f64,
+    /// Total cost.
+    pub total_cost: f64,
+    /// Total plate area (mm²).
+    pub total_plate_area: f64,
+    /// Total nested cost.
+    pub total_nested_cost: f64,
+    /// Total remnant cost.
+    pub total_remnant_cost: f64,
+}
+
+/// Engine names of the nest properties a nest follows from its study while it does not
+/// override study parameters.
+pub const STUDY_LINKED: [&str; 5] = [
+    "maxRunTime",
+    "minRunTime",
+    "desiredYield",
+    "cornerPosition",
+    "requestedMinimization",
+];
+
+/// Engine names of the nest properties a nest follows from its material while it does not
+/// override material parameters.
+pub const MATERIAL_LINKED: [&str; 2] = ["frameWidth", "itemSeparation"];
+
+/// A nest (one material of a study).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NestRecord {
+    /// Material id (`""`: no material).
+    pub material_id: String,
+    /// Properties (engine units), by engine name.
+    pub props: BTreeMap<String, f64>,
+    /// Comment.
+    pub comment: String,
+    /// Packaging entries.
+    pub packagings: Vec<PackagingEntry>,
+    /// Result sheets.
+    pub sheets: Vec<ResultSheet>,
+    /// Report (`None`: no statistics).
+    pub report: Option<NestReport>,
+    /// Engine compute status.
+    pub compute_status: i32,
+    /// Out of date.
+    pub out_of_date: bool,
+    /// The `autonest` flag of the nest's items.
+    pub autonest: bool,
+}
+
+/// A nest study.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StudyRecord {
+    /// Label (and object name).
+    pub label: String,
+    /// Properties (engine units), by engine name.
+    pub props: BTreeMap<String, f64>,
+    /// Comment.
+    pub comment: String,
+    /// Job quantities are one value for the whole study.
+    pub single_job_quantity: bool,
+    /// Components in add order.
+    pub components: Vec<StudyComponent>,
+    /// Packaging entries.
+    pub packagings: Vec<PackagingEntry>,
+    /// Nests (one per material).
+    pub nests: Vec<NestRecord>,
+    /// Engine compute status.
+    pub compute_status: i32,
+}
+
+impl StudyRecord {
+    /// Number of result sheets over all nests.
+    #[must_use]
+    pub fn sheet_count(&self) -> usize {
+        self.nests.iter().map(|n| n.sheets.len()).sum()
+    }
+}
+
+/// The nesting asset of one document.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NestingAsset {
+    /// The Manufacture workspace was activated on this design (nesting can be prepared).
+    pub manufacture_ready: bool,
+    /// The asset exists (created on first use).
+    pub prepared: bool,
+    /// Nestable sources.
+    pub sources: Vec<NestSource>,
+    /// Materials.
+    pub materials: Vec<NestMaterial>,
+    /// Document packagings.
+    pub packagings: Vec<DocumentPackaging>,
+    /// Studies in order.
+    pub studies: Vec<StudyRecord>,
+    /// Remembered values (user settings).
+    pub settings: BTreeMap<String, f64>,
+    /// A document is loading (remembered values are not written).
+    pub loading: bool,
+    /// Labels of the committed transactions, oldest first.
+    pub transactions: Vec<String>,
+    undo_stack: Vec<NestingAssetState>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NestingAssetState {
+    prepared: bool,
+    studies: Vec<StudyRecord>,
+    packagings: Vec<DocumentPackaging>,
+}
+
+/// Result of writing a typed property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropertyWrite {
+    /// The value was stored.
+    Changed,
+    /// The value was within 1e-6 of the stored one.
+    Unchanged,
+}
+
+/// Writes a double property with the engine's no-change rule.
+pub fn write_double(
+    props: &mut BTreeMap<String, f64>,
+    settings: &mut BTreeMap<String, f64>,
+    loading: bool,
+    class: &str,
+    name: &str,
+    value: f64,
+) -> PropertyWrite {
+    let old = props.get(name).copied();
+    if let Some(old) = old
+        && (value - old).abs() <= 1e-6
+    {
+        return PropertyWrite::Unchanged;
+    }
+    props.insert(name.to_string(), value);
+    if !loading {
+        settings.insert(format!("{class}.{name}"), value);
+    }
+    PropertyWrite::Changed
+}
+
+impl NestingAsset {
+    /// Runs one transacted request: the asset state is saved for undo, `f` runs, and the
+    /// transaction is recorded when `f` reports success (otherwise the state is restored).
+    pub fn transact<T>(
+        &mut self,
+        label: &str,
+        f: impl FnOnce(&mut NestingAsset) -> Option<T>,
+    ) -> Option<T> {
+        let saved = NestingAssetState {
+            prepared: self.prepared,
+            studies: self.studies.clone(),
+            packagings: self.packagings.clone(),
+        };
+        match f(self) {
+            Some(v) => {
+                self.undo_stack.push(saved);
+                self.transactions.push(label.to_string());
+                Some(v)
+            }
+            None => {
+                self.prepared = saved.prepared;
+                self.studies = saved.studies;
+                self.packagings = saved.packagings;
+                None
+            }
+        }
+    }
+
+    /// Number of undoable steps.
+    #[must_use]
+    pub fn undo_depth(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    /// Undoes the last transaction; false when there is none.
+    pub fn undo(&mut self) -> bool {
+        match self.undo_stack.pop() {
+            Some(s) => {
+                self.prepared = s.prepared;
+                self.studies = s.studies;
+                self.packagings = s.packagings;
+                self.transactions.pop();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The source with a URL.
+    #[must_use]
+    pub fn source(&self, url: &str) -> Option<&NestSource> {
+        self.sources.iter().find(|s| s.url == url)
+    }
+
+    /// The material with an id.
+    #[must_use]
+    pub fn material(&self, id: &str) -> Option<&NestMaterial> {
+        self.materials.iter().find(|m| m.id == id)
+    }
+
+    /// Index of the first study whose label equals `name` exactly.
+    #[must_use]
+    pub fn study_index_by_name(&self, name: &str) -> Option<usize> {
+        self.studies.iter().position(|s| s.label == name)
+    }
+
+    /// Prepares nesting for the document: fails when the Manufacture workspace was never
+    /// activated; otherwise the asset exists afterwards.
+    ///
+    /// # Errors
+    /// A reason when nesting cannot be prepared.
+    pub fn prepare(&mut self) -> Result<(), String> {
+        if !self.manufacture_ready {
+            return Err("the Manufacture workspace has not been activated on this design".into());
+        }
+        self.prepared = true;
+        Ok(())
+    }
+
+    /// The value a nest property reports: the linked source while the link is active (study
+    /// for [`STUDY_LINKED`] unless study parameters are overridden, the material's nesting
+    /// extension for [`MATERIAL_LINKED`] unless material parameters are overridden),
+    /// otherwise the nest's own value.
+    #[must_use]
+    pub fn nest_property(&self, study: usize, nest: usize, name: &str) -> f64 {
+        let s = &self.studies[study];
+        let n = &s.nests[nest];
+        let own = n.props.get(name).copied().unwrap_or(0.0);
+        if MATERIAL_LINKED.contains(&name)
+            && n.props.get("overrideMaterialParams") != Some(&1.0)
+            && let Some(ext) = self.material(&n.material_id).and_then(|m| m.nesting)
+        {
+            return if name == "frameWidth" {
+                ext.frame_width
+            } else {
+                ext.item_separation
+            };
+        }
+        if STUDY_LINKED.contains(&name) && n.props.get("overrideNestStudyParams") != Some(&1.0) {
+            return s.props.get(name).copied().unwrap_or(own);
+        }
+        own
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn double_writes_ignore_tiny_changes_and_remember_values() {
+        let mut props = BTreeMap::new();
+        let mut settings = BTreeMap::new();
+        assert_eq!(
+            write_double(
+                &mut props,
+                &mut settings,
+                false,
+                "MAGNestStudy",
+                "desiredYield",
+                0.5
+            ),
+            PropertyWrite::Changed
+        );
+        assert_eq!(
+            write_double(
+                &mut props,
+                &mut settings,
+                false,
+                "MAGNestStudy",
+                "desiredYield",
+                0.5 + 0.9e-6
+            ),
+            PropertyWrite::Unchanged
+        );
+        assert_eq!(props["desiredYield"], 0.5);
+        assert_eq!(settings["MAGNestStudy.desiredYield"], 0.5);
+        // A difference of exactly 1e-6 is still no change.
+        let mut p2 = BTreeMap::from([("frameWidth".to_string(), 0.0)]);
+        assert_eq!(
+            write_double(
+                &mut p2,
+                &mut settings,
+                false,
+                "MAGNestFeature",
+                "frameWidth",
+                1e-6
+            ),
+            PropertyWrite::Unchanged
+        );
+        assert_eq!(
+            write_double(
+                &mut props,
+                &mut settings,
+                true,
+                "MAGNestStudy",
+                "desiredYield",
+                f64::NAN
+            ),
+            PropertyWrite::Changed
+        );
+        assert!(props["desiredYield"].is_nan());
+        assert_eq!(settings["MAGNestStudy.desiredYield"], 0.5);
+        assert_eq!(
+            write_double(
+                &mut props,
+                &mut settings,
+                false,
+                "MAGNestStudy",
+                "desiredYield",
+                7.0
+            ),
+            PropertyWrite::Changed
+        );
+        assert_eq!(props["desiredYield"], 7.0);
+    }
+
+    #[test]
+    fn transactions_undo_and_roll_back_failures() {
+        let mut a = NestingAsset {
+            manufacture_ready: true,
+            ..Default::default()
+        };
+        assert!(a.prepare().is_ok());
+        let r = a.transact("create", |a| {
+            a.studies.push(StudyRecord {
+                label: "S".into(),
+                props: BTreeMap::new(),
+                comment: String::new(),
+                single_job_quantity: true,
+                components: vec![],
+                packagings: vec![],
+                nests: vec![],
+                compute_status: 0,
+            });
+            Some(())
+        });
+        assert!(r.is_some());
+        let r: Option<()> = a.transact("fail", |a| {
+            a.studies.clear();
+            None
+        });
+        assert!(r.is_none());
+        assert_eq!(a.studies.len(), 1);
+        assert_eq!(a.undo_depth(), 1);
+        assert!(a.undo());
+        assert!(a.studies.is_empty());
+        assert!(!a.undo());
+    }
+
+    #[test]
+    fn prepare_needs_the_manufacture_workspace() {
+        let mut a = NestingAsset::default();
+        assert!(a.prepare().is_err());
+        assert!(!a.prepared);
+    }
+
+    #[test]
+    fn sheet_cost_formulas() {
+        let s = ResultSheet {
+            label: "S".into(),
+            packaging: "P".into(),
+            lower: (0.0, 0.0, 0.0),
+            upper: (1.0, 1.0, 0.0),
+            thickness: 1.0,
+            stack: 2,
+            quantity: 3,
+            costs: BTreeMap::from([(1, 10.0), (4, 2.5)]),
+            items: vec![],
+            result_file: String::new(),
+            working_model: None,
+        };
+        assert_eq!(s.total_cost(), 60.0);
+        assert_eq!(s.single_nested_cost(), 7.5);
+        assert_eq!(s.total_nested_cost(), 45.0);
+    }
+}

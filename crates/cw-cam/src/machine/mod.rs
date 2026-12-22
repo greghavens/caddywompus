@@ -2,6 +2,7 @@
 //! machine definition files (`.mch` JSON, legacy `.machine` XML), overtravel detection and the
 //! kinematic solver.
 
+pub mod attach;
 pub mod axis;
 pub mod config;
 pub mod mch;

@@ -1,8 +1,10 @@
 //! The machine-simulation stream (`.sim`): records, motion flags, NC commands, issue severity,
-//! the text writer and the reader (with tail mode for a stream still being written).
+//! the text writer and the reader (with tail mode for a stream still being written); the engine
+//! options and the collision checker ([`engine`]).
 
 pub mod chain;
 pub mod euler;
+pub mod engine;
 pub mod format;
 pub mod radius;
 

@@ -8,9 +8,14 @@
 //!
 //! - [`expr`]: the CAM expression language (grammar, units, functions, tables).
 //! - [`model`]: the design geometry CAM references (the seam with the design layer).
+//! - [`nesting`]: sheet nesting studies, results and their DXF export.
+//! - [`holes`]: hole recognition, the Hole Manager, hole machining and hole filters.
+//! - [`machining_plan`]: Automated CAM machining plans.
+//! - [`inspection`]: inspection and PMI schema validation, metrology fitting, probing results.
 //! - [`selection`]: curve selections, machine/avoid groups, arrange and scratch selections.
 //! - [`params`]: CAM parameters and their typed values in internal units.
 //! - [`strategy`]: the strategy catalogue and its classification.
+//! - [`metaparams`]: custom-strategy metaparameter files (reusable parameter groups).
 //! - [`tool`]: tools, presets and JSON tool libraries.
 //! - [`tool_xml`]: the tool XML of templates and XML tool libraries.
 //! - [`sim`]: the machine-simulation stream format, reader and writer.
@@ -18,26 +23,41 @@
 //! - [`xml`]: the XML element tree shared by machine files, templates and documents.
 //! - [`toolpath`]: toolpath data, simplified generators and machining time.
 //! - [`nci`]: the Compact NCI intermediate stream writer and reader.
+//! - [`pockets`]: pocket recognition.
 //! - [`post`]: post engine command line, option parser, exit codes and properties.
+//! - [`sandvik`]: the Sandvik Coromant integration hooks (settings, stock material, events).
 //! - [`additive`]: build platform, arranging, and support generation.
+//! - [`adflow`]: the ADFlow plug-in contract (plug-in identification, node parameter schemas).
 //! - [`document`]: the CAM product tree, generation, validity and machining time.
 //! - [`template`]: CAM templates and their XML.
 //! - [`enums`]: the public CAM enumerations with their integer values.
+//! - [`extended_enums`]: the enumerations of the extended areas (Additive FEA, Automated CAM,
+//!   holes, pockets, nesting, nest DXF export, print settings).
 //!
 //! Units follow the CAM conventions: lengths in centimetres, angles in radians, except where a
 //! value type says otherwise (feed rates are mm/min, spindle speeds rpm; see
 //! [`params::FloatValueType`]).
 
 pub mod additive;
+pub mod adflow;
+pub mod adflow_toolpath;
 pub mod document;
 pub mod enums;
 pub mod error;
 pub mod expr;
+pub mod extended_enums;
+pub mod holes;
+pub mod inspection;
 pub mod machine;
+pub mod machining_plan;
+pub mod metaparams;
 pub mod model;
 pub mod nci;
+pub mod nesting;
 pub mod params;
+pub mod pockets;
 pub mod post;
+pub mod sandvik;
 pub mod selection;
 pub mod sim;
 pub mod strategy;
