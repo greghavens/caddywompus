@@ -1,4 +1,4 @@
-//! `cw-volume`: the volumetric model of the Fusion API surface — the `adsk::volume` implicit-field
+//! `cw-volume`: the volumetric model of the `adsk::volume` API surface — the implicit-field
 //! node graph, the node library, and the sampler that evaluates fields over the volume bounded
 //! by a boundary body.
 //!
