@@ -432,7 +432,10 @@ mod tests {
         // passed over; the start and interior parameters pick their own span.
         let k = [0.0, 0.0, 1.0, 1.0 + 5e-9, 1.0 + 5e-9];
         assert_eq!(curve_span_parameter(1, &k, 1.0 + 5e-9), 1.0 + 5e-9 - 1e-8);
-        assert_eq!(find_span(1, &k, 3, curve_span_parameter(1, &k, 1.0 + 5e-9)), 1);
+        assert_eq!(
+            find_span(1, &k, 3, curve_span_parameter(1, &k, 1.0 + 5e-9)),
+            1
+        );
         assert_eq!(curve_span_parameter(1, &k, 0.0), 0.0);
         assert_eq!(curve_span_parameter(1, &k, -1.0), 1e-8);
         // Half the range is used when the range is shorter than twice the offset.
