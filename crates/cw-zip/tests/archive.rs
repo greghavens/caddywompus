@@ -3,17 +3,17 @@
 use std::io::{Cursor, Read};
 
 use cw_zip::format::{
-    DEFAULT_DIRECTORY_MODE, DEFAULT_FILE_MODE, FLAG_UTF8, VERSION_MADE_BY,
-    VERSION_NEEDED_DIRECTORY, VERSION_NEEDED_FILE,
+    DEFAULT_DIRECTORY_MODE, DEFAULT_FILE_MODE, VERSION_MADE_BY, VERSION_NEEDED_DIRECTORY,
+    VERSION_NEEDED_FILE,
 };
 use cw_zip::{
-    ArchiveBuilder, DosDateTime, Method, SeekArchive, WriterOptions, ZipArchive, ZipError,
+    ArchiveBuilder, Clock, DosDateTime, Method, SeekArchive, WriterOptions, ZipArchive, ZipError,
     ZipWriter, method_for_size,
 };
 
 fn options() -> WriterOptions {
     WriterOptions {
-        modified: DosDateTime::new(2020, 7, 9, 14, 7, 41).unwrap(),
+        clock: Clock::Fixed(DosDateTime::new(2020, 7, 9, 14, 7, 41).unwrap()),
         ..WriterOptions::default()
     }
 }
@@ -47,7 +47,9 @@ fn empty_archive_is_a_bare_end_record() {
 fn header_fields_match_fusion() {
     let bytes = sample_archive();
     let archive = ZipArchive::new(&bytes).unwrap();
-    let modified = options().modified;
+    let Clock::Fixed(modified) = options().clock else {
+        unreachable!()
+    };
     assert_eq!(archive.len(), 5);
     for e in archive.entries() {
         assert_eq!(e.version_made_by(), VERSION_MADE_BY);
@@ -86,9 +88,8 @@ fn header_fields_match_fusion() {
 }
 
 #[test]
-fn flags_and_modes_come_from_options() {
+fn modes_come_from_options_and_flags_are_always_0() {
     let opts = WriterOptions {
-        flags: FLAG_UTF8,
         directory_mode: 0o040_755,
         file_mode: 0o100_644,
         ..options()
@@ -101,11 +102,10 @@ fn flags_and_modes_come_from_options() {
     let [dir, file] = archive.entries() else {
         panic!("two entries expected")
     };
-    assert!(dir.is_utf8() && file.is_utf8());
+    assert_eq!((dir.flags(), file.flags()), (0, 0));
     assert_eq!(dir.unix_mode(), Some(0o040_755));
     assert_eq!(file.unix_mode(), Some(0o100_644));
-    // The local header repeats the flags.
-    assert_eq!(&bytes[6..8], &FLAG_UTF8.to_le_bytes());
+    assert_eq!(&bytes[6..8], &[0, 0]);
 }
 
 #[test]
