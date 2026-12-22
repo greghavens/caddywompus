@@ -182,8 +182,7 @@ pub const fn join_relief_check(
 /// §11: the join input — the only members are the two overrides; the edges
 /// cannot be read or changed on the input (the input is created by
 /// [`JoinByBendFeatures::create_join_by_bend_feature_input`] with both edges
-/// required, so the request's unset-edge checks are unreachable through the
-/// modeled API — the typed factory requires them).
+/// required, so a join input without an edge cannot be built).
 #[derive(Clone, Debug)]
 pub struct JoinBendFeatureInput {
     edge_one: EdgeRef,
