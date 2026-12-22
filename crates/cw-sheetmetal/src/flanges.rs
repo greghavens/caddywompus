@@ -472,15 +472,16 @@ pub struct FlangeEdgeDefinition {
 
 /// Modeled feature-side setter literals for the edge-definition `xxxValue` setters
 /// (UNCERTAIN SM-23; the override messages of §1.6 are the pattern).
-const WIDTH_VALUE_MSG: &str = "widthValue can only be set on temporary (input) edge definitions";
+const WIDTH_VALUE_MSG: &str =
+    "widthValue is set on an input's edge definition only, not on a created feature's";
 const DISTANCE_ONE_VALUE_MSG: &str =
-    "distanceOneValue can only be set on temporary (input) edge definitions";
+    "distanceOneValue is set on an input's edge definition only, not on a created feature's";
 const DISTANCE_TWO_VALUE_MSG: &str =
-    "distanceTwoValue can only be set on temporary (input) edge definitions";
+    "distanceTwoValue is set on an input's edge definition only, not on a created feature's";
 const OFFSET_ONE_VALUE_MSG: &str =
-    "offsetOneValue can only be set on temporary (input) edge definitions";
+    "offsetOneValue is set on an input's edge definition only, not on a created feature's";
 const OFFSET_TWO_VALUE_MSG: &str =
-    "offsetTwoValue can only be set on temporary (input) edge definitions";
+    "offsetTwoValue is set on an input's edge definition only, not on a created feature's";
 
 impl FlangeEdgeDefinition {
     fn new(edge: EdgeRef, width: FlangeWidthTypes) -> Self {
@@ -2728,7 +2729,7 @@ mod tests {
         assert!(rule.is_used().unwrap());
         assert_eq!(
             rule.delete_me().unwrap_err().message(),
-            "Cannot delete sheet metal rule that is being used by a component"
+            crate::rules::DELETE_USED_MSG
         );
         features.set_active_rule(None);
         assert!(!rule.is_used().unwrap());
