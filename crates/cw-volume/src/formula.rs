@@ -1,7 +1,7 @@
 //! The AVK `avk::Formula` engine behind `StringGraphNodeProperty` (`Function*` nodes).
 //!
-//! The operator and function table is settled from the disassembly of the AVK core graph library
-//! (`AVKCoreGraph`, feature map §10.8): binary operators `^` (power, tightest), then `*`, `/` and `%` (`%` is
+//! The operator and function table is settled from the analysis of the AVK core graph library
+//! (feature map §10.8): binary operators `^` (power, tightest), then `*`, `/` and `%` (`%` is
 //! `fmod`), then `+` (loosest), and a prefix minus. One-argument functions `cos`, `sin`, `tan`,
 //! `cosh`, `sinh`, `tanh`, `acos`, `asin`, `atan`, `exp`, `log` (natural), `sqrt`, `abs`,
 //! `floor`, `ceil`, `round`, `isnan` (1 or 0); two-argument `atan2`, `pow`, `mod`;
@@ -13,7 +13,7 @@
 //! Variables are the node's input names (`x`; `x`, `y`; `x`, `y`, `z` for a vector input).
 //! Numbers are read with `std::stod` semantics.
 //!
-//! Settled from the decompile (UNCERTAIN-59): binary minus shares `+` precedence and is
+//! Settled (UNCERTAIN-59): binary minus shares `+` precedence and is
 //! left-associative; the original's grouping is left-associative for every operator including
 //! `^` (the crate is right-associative — a documented divergence); the tokenizer skips
 //! whitespace silently; a trailing operator is dropped without an error
@@ -314,7 +314,7 @@ impl std::error::Error for FormulaError {}
 ///
 /// Grammar (settled precedence): `^` tightest, then `* / %`, then `+ -` loosest, prefix minus
 /// binds tightest of all. Binary minus is implemented at the `+` level, left-associative
-/// (UNCERTAIN-59). Function arguments are separated by `,` (the decompiled engine's argument
+/// (UNCERTAIN-59). Function arguments are separated by `,` (the reference engine's argument
 /// list is a comma-separated call; the feature map does not settle the separator text and it
 /// is pinned with the rest of UNCERTAIN-59).
 pub fn parse(input: &str) -> Result<Formula, FormulaError> {
@@ -409,7 +409,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             self.skip_ws();
             // `^` is right-associative (UNCERTAIN-59 settles associativity; the reading of
-            // the disassembly's recursive-descent shape is right association).
+            // the reference's recursive-descent shape is right association).
             let exp = self.parse_power()?;
             return Ok(Formula::Pow(Box::new(base), Box::new(exp)));
         }
@@ -690,7 +690,7 @@ fn eval_call(f: Function, args: &[Formula], env: &mut FormulaEnv) -> Option<f64>
         Function::Ceil => v[0].ceil(),
         Function::Round => {
             // C `round`: halfway cases away from zero (the engine's rounding rule is not
-            // spelled out in the decompiled table; pinned with UNCERTAIN-59).
+            // spelled out in the reference table; pinned with UNCERTAIN-59).
             if v[0] >= 0.0 {
                 (v[0] + 0.5).floor()
             } else {
@@ -910,8 +910,8 @@ mod tests {
 
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
-    /// U-59 (resolved 2026-12-21): the formula engine gaps are settled from the AVKCoreGraph
-    /// decompile. Operator table: `^` prec 0, `*`/`/`/`%` prec 1, `+`/`-` prec 2 —
+    /// U-59 (resolved 2026-12-21): the formula engine gaps are settled from the AVK core graph
+    /// library. Operator table: `^` prec 0, `*`/`/`/`%` prec 1, `+`/`-` prec 2 —
     /// binary minus sits at `+` precedence, left-associative (matches). Every operator
     /// including `^` is LEFT-associative on the original (`2^3^2` = 64) — divergence
     /// from the crate's right-associative parse (512), which the assertion pins; the
