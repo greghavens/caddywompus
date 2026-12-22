@@ -1026,6 +1026,21 @@ impl SheetBody {
         })
     }
 
+    /// The exact bounding box of `face`: the end points of its edges and the extreme
+    /// points of its arcs.
+    pub(crate) fn face_box(&self, face: FaceRef) -> Option<BoundingBox3> {
+        self.face_info(face)?;
+        let mut bbox = BoundingBox3::EMPTY;
+        for edge in &self.built().edges {
+            if edge.faces.contains(&face.face) {
+                bbox.expand(p3(edge.start));
+                bbox.expand(p3(edge.end));
+                expand_by_curve(&mut bbox, &edge.curve);
+            }
+        }
+        Some(bbox)
+    }
+
     /// The first edge whose end points match `a` and `b` (in either direction).
     #[must_use]
     pub fn find_edge(&self, a: Point3, b: Point3) -> Option<EdgeRef> {
@@ -1595,46 +1610,52 @@ impl Generator<'_> {
 
     /// Grows the box by the extreme points of an arc or circle.
     fn expand_curve(&mut self, curve: &Curve3D) {
-        let (center, normal, reference, radius, sweep) = match curve {
-            Curve3D::Arc(a) => (a.center(), a.normal(), a.reference_vector(), a.radius(), {
-                use cw_math::eval::CurveEvaluator;
-                let r = a.parameter_range();
-                r.end - r.start
-            }),
-            Curve3D::Circle(c) => (
-                c.center(),
-                c.normal(),
-                c.reference_vector(),
-                c.radius(),
-                TAU,
-            ),
-            _ => return,
-        };
-        let start_angle = match curve {
-            Curve3D::Arc(a) => {
-                use cw_math::eval::CurveEvaluator;
-                a.parameter_range().start
-            }
-            _ => 0.0,
-        };
-        let x = [reference.x, reference.y, reference.z];
-        let n = [normal.x, normal.y, normal.z];
-        let y = cross3(n, x);
-        let c = [center.x, center.y, center.z];
-        for axis in 0..3 {
-            // x·cosθ + y·sinθ along this axis is extreme where tanθ = y/x.
-            let base = y[axis].atan2(x[axis]);
-            for cand in [base, base + PI] {
-                let rel = (cand - start_angle).rem_euclid(TAU);
-                if rel <= sweep + 1e-12 {
-                    let ang = start_angle + rel;
-                    let q = [
-                        c[0] + radius * (x[0] * ang.cos() + y[0] * ang.sin()),
-                        c[1] + radius * (x[1] * ang.cos() + y[1] * ang.sin()),
-                        c[2] + radius * (x[2] * ang.cos() + y[2] * ang.sin()),
-                    ];
-                    self.bbox.expand(p3(q));
-                }
+        expand_by_curve(&mut self.bbox, curve);
+    }
+}
+
+/// Grows `bbox` by the extreme points of an arc or circle (a line adds nothing beyond its
+/// end points, which the caller adds).
+fn expand_by_curve(bbox: &mut BoundingBox3, curve: &Curve3D) {
+    let (center, normal, reference, radius, sweep) = match curve {
+        Curve3D::Arc(a) => (a.center(), a.normal(), a.reference_vector(), a.radius(), {
+            use cw_math::eval::CurveEvaluator;
+            let r = a.parameter_range();
+            r.end - r.start
+        }),
+        Curve3D::Circle(c) => (
+            c.center(),
+            c.normal(),
+            c.reference_vector(),
+            c.radius(),
+            TAU,
+        ),
+        _ => return,
+    };
+    let start_angle = match curve {
+        Curve3D::Arc(a) => {
+            use cw_math::eval::CurveEvaluator;
+            a.parameter_range().start
+        }
+        _ => 0.0,
+    };
+    let x = [reference.x, reference.y, reference.z];
+    let n = [normal.x, normal.y, normal.z];
+    let y = cross3(n, x);
+    let c = [center.x, center.y, center.z];
+    for axis in 0..3 {
+        // x·cosθ + y·sinθ along this axis is extreme where tanθ = y/x.
+        let base = y[axis].atan2(x[axis]);
+        for cand in [base, base + PI] {
+            let rel = (cand - start_angle).rem_euclid(TAU);
+            if rel <= sweep + 1e-12 {
+                let ang = start_angle + rel;
+                let q = [
+                    c[0] + radius * (x[0] * ang.cos() + y[0] * ang.sin()),
+                    c[1] + radius * (x[1] * ang.cos() + y[1] * ang.sin()),
+                    c[2] + radius * (x[2] * ang.cos() + y[2] * ang.sin()),
+                ];
+                bbox.expand(p3(q));
             }
         }
     }
