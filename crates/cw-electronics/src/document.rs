@@ -288,20 +288,16 @@ impl EcadDesign {
     /// stays with no contacts; contacts follow the nets.
     fn sync_signals(&mut self) {
         let mut bound: Vec<crate::copper::ContactRef> = Vec::new();
-        for net in self.schematic.nets().to_vec() {
+        for sig in self.schematic.board_signals() {
             let mut refs = Vec::new();
-            for pin in self.schematic.net_pins(net.id()) {
-                let Some(ip) = self.schematic.pin(pin) else {
-                    continue;
-                };
-                let Some(inst) = self.schematic.instance(ip.instance()) else {
-                    continue;
-                };
+            for (pin, path) in &sig.pins {
+                let Some(ip) = self.schematic.pin(*pin) else { continue };
+                let Some(inst) = self.schematic.instance(ip.instance()) else { continue };
                 let Some(el) = self
                     .board
                     .elements
                     .iter()
-                    .find(|e| e.part == Some(inst.part()) && e.module_path.is_empty())
+                    .find(|e| e.part == Some(inst.part()) && e.module_path == *path)
                 else {
                     continue;
                 };
@@ -312,9 +308,9 @@ impl EcadDesign {
             if refs.is_empty() {
                 continue;
             }
-            let s = self.board.add_linked_signal(net.name(), net.net_class());
-            if let Some(sig) = self.board.copper.signals.iter_mut().find(|x| x.id == s) {
-                sig.class = net.net_class();
+            let s = self.board.add_linked_signal(&sig.name, sig.class);
+            if let Some(x) = self.board.copper.signals.iter_mut().find(|x| x.id == s) {
+                x.class = sig.class;
             }
             for (element, contact) in refs {
                 bound.push(crate::copper::ContactRef {
