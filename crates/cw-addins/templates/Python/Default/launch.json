@@ -1,0 +1,20 @@
+{
+	"version":	"0.2.0",
+	"configurations":	[{
+			"name":	"Attach to the running program",
+			"type":	"python",
+			"request":	"attach",
+			"pathMappings":	[{
+					"localRoot":	"${workspaceRoot}",
+					"remoteRoot":	"${workspaceRoot}"
+				}],
+			"osx":	{
+				"filePath":	"${file}"
+			},
+			"windows":	{
+				"filePath":	"${file}"
+			},
+			"port":	9000,
+			"host":	"localhost"
+		}]
+}
