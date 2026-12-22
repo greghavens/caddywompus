@@ -28,6 +28,7 @@ use crate::codec::{
     put_u64, put_wide,
 };
 use crate::error::{F3dError, Result};
+use crate::registry::registered_version;
 
 const META: &str = "MetaStream.dat";
 
@@ -43,6 +44,43 @@ pub const HEADER_CONSTANT_A_2707: u32 = 8;
 pub const HEADER_CONSTANT_B: u32 = 1;
 /// Type id of the root of the type hierarchy, the base entity type.
 pub const BASE_ENTITY_TYPE: &str = "98542EB9-A4F2-4137-A808-DBB5B3CD6159";
+
+/// The highest `MetaStream.dat` revision ([`MetaHeader::constant_a`]) Fusion 2707 reads; a
+/// higher one is [`F3dError::NewerSchema`].
+pub const MAX_STREAM_REVISION: u32 = 8;
+
+/// The one type whose older data Fusion 2707 refuses to migrate, and the stored version it
+/// refuses (an internal test type; no product type is listed).
+pub const NOT_MIGRATABLE_TYPE: (&str, u32) = ("64261DA6-5D63-407F-A43A-3A0D7DC9DBE2", 0);
+
+/// Check a type-table entry against the registry ([`registered_version`]): a registered type
+/// stored at a newer version than registered is [`F3dError::NewerSchema`], and one stored at
+/// an older version whose migration is prohibited ([`NOT_MIGRATABLE_TYPE`]) is
+/// [`F3dError::NotMigratable`]. Types that are not registered are not checked.
+///
+/// # Errors
+///
+/// As described.
+pub fn check_type_version(id: &NarrowString, version: u32) -> Result<()> {
+    let Some(registered) = registered_version(id.as_bytes()) else {
+        return Ok(());
+    };
+    let name = String::from_utf8_lossy(id.as_bytes());
+    if version > registered {
+        return Err(F3dError::NewerSchema(format!(
+            "type {name} is stored at version {version}, above the registered {registered}"
+        )));
+    }
+    if version < registered
+        && id.as_bytes() == NOT_MIGRATABLE_TYPE.0.as_bytes()
+        && version == NOT_MIGRATABLE_TYPE.1
+    {
+        return Err(F3dError::NotMigratable(format!(
+            "type {name} at version {version}"
+        )));
+    }
+    Ok(())
+}
 
 /// The header of `MetaStream.dat`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -300,7 +338,9 @@ impl MetaStream {
     /// # Errors
     ///
     /// [`F3dError::Truncated`], [`F3dError::TrailingData`] or [`F3dError::Invalid`] (an
-    /// unsupported header constant).
+    /// unsupported header constant); [`F3dError::NewerSchema`] for a revision above
+    /// [`MAX_STREAM_REVISION`], and the errors of [`check_type_version`] for the first type
+    /// entry that fails it.
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data, META);
         let segment_name = r.narrow()?;
@@ -362,6 +402,11 @@ impl MetaStream {
                     Some(uuids),
                 )
             }
+            other if other > MAX_STREAM_REVISION => {
+                return Err(F3dError::NewerSchema(format!(
+                    "{META} revision {other} is above {MAX_STREAM_REVISION}"
+                )));
+            }
             other => {
                 return Err(F3dError::invalid(
                     META,
@@ -394,6 +439,9 @@ impl MetaStream {
             let parent = r.narrow()?;
             let version = r.u32()?;
             let module = r.narrow()?;
+            // Each registered type is checked against its registered version as soon as its
+            // entry's module is read, before its objects: the first failing entry ends the read.
+            check_type_version(&id, version)?;
             let count = r.count(8)?;
             let mut objects = Vec::with_capacity(count);
             for _ in 0..count {
