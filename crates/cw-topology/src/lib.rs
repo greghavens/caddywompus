@@ -56,7 +56,7 @@ pub mod validity;
 mod topology;
 
 pub use entities::{
-    Body, CoEdge, CoEdgeOwner, Edge, Face, Loop, Lump, Shell, TopologyParts, Vertex, Wire,
+    Body, CoEdge, CoEdgeOwner, Edge, Face, FaceSides, Loop, Lump, Shell, TopologyParts, Vertex, Wire,
     WireOwner,
 };
 pub use error::{EntityKind, FaceLoopProblem, TopologyError};
