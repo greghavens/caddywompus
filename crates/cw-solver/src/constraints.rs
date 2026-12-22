@@ -669,7 +669,11 @@ mod tests {
         };
         let mut out = Vec::new();
         c.residuals(0, pose_fn(&bs, &radii()), &mut out);
-        assert!((out[0] - 2.0 * quarter).abs() < 1e-12, "residual {}", out[0]);
+        assert!(
+            (out[0] - 2.0 * quarter).abs() < 1e-12,
+            "residual {}",
+            out[0]
+        );
     }
 
     #[test]
