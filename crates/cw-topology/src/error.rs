@@ -179,8 +179,8 @@ pub enum TopologyError {
     },
     /// A loop of a planar face crosses or touches itself: two non-adjacent
     /// boundary segments intersect in the face plane (a bowtie, or a wire
-    /// revisiting a vertex). No crate-owned slug: the kernel's self-
-    /// intersection checks are body-level.
+    /// revisiting a vertex). No crate-owned slug: Fusion reports self-
+    /// intersection for the body as a whole.
     SelfIntersectingLoop {
         /// Raw index of the loop.
         index: u32,
