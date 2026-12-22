@@ -9,7 +9,8 @@ use std::io::{Read, Write};
 
 use cw_sab::SabFile;
 use cw_zip::{
-    DosDateTime, Entry, Method, WriterOptions, ZipArchive, ZipWriter, member_order, method_for_size,
+    Clock, DosDateTime, Entry, Method, WriterOptions, ZipArchive, ZipWriter, member_order,
+    method_for_size,
 };
 
 use crate::blob::{
@@ -209,13 +210,8 @@ impl Default for F3dDocument<'_> {
     }
 }
 
-/// The general-purpose ZIP flags a save keeps from the opened archive: only the UTF-8 name flag
-/// (bit 11). The others (encryption, data descriptor, deflate options, ...) describe how the
-/// input was written, not what the writer produces.
-const KEPT_FLAGS: u16 = 0x0800;
-
 /// The settings shared by the entries of `archive`, taken from its first directory and file
-/// entries, with the flags reduced to [`KEPT_FLAGS`].
+/// entries; the first entry's timestamp becomes a fixed clock.
 fn archive_options(archive: &ZipArchive<'_>) -> WriterOptions {
     let entries = archive.entries();
     let defaults = WriterOptions::default();
@@ -227,10 +223,9 @@ fn archive_options(archive: &ZipArchive<'_>) -> WriterOptions {
             .unwrap_or(default)
     };
     WriterOptions {
-        modified: entries.first().map_or(defaults.modified, Entry::modified),
-        flags: entries
+        clock: entries
             .first()
-            .map_or(defaults.flags, |e| e.flags() & KEPT_FLAGS),
+            .map_or(defaults.clock, |e| Clock::Fixed(e.modified())),
         directory_mode: mode(true, defaults.directory_mode),
         file_mode: mode(false, defaults.file_mode),
     }
@@ -969,7 +964,7 @@ impl<'a> F3dDocument<'a> {
     fn write_members<W: Write>(&self, out: W, options: &SaveOptions) -> Result<W> {
         let mut opts = self.options;
         if let Some(t) = options.modified {
-            opts.modified = t;
+            opts.clock = Clock::Fixed(t);
         }
         // Image parts no record refers to are not written (see `SubAsset::unreferenced_images`).
         let dropped: HashSet<&str> = self
