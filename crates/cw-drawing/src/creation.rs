@@ -4,21 +4,30 @@
 //! design through a [`DesignStore`] (the integration seam to the design layer: it turns a
 //! design file into a [`ModelRef`]) and builds the drawing.
 //!
-//! Manual creation starts from a template whose sheets carry views: those views are the
-//! placeholders, and they are recomputed for the new design. Automatic creation lays out
-//! sheets from the automation preferences, in this order:
+//! Manual creation starts from a template whose sheets carry views: each sheet is typed by
+//! the kinds of design its views show (see [`TemplateSheetType`]); assembly sheets show the
+//! main assembly, detail sheets are repeated once per (sheet-metal) part, and every view is
+//! recomputed for the new design.
 //!
-//! 1. main assembly: an isometric sheet and an orthogonal sheet (front, top, right), each
-//!    with its parts list when asked;
-//! 2. one sheet per sub-assembly, laid out the same way with the sub-assembly preferences;
-//! 3. one sheet per part (first-level parts, or every level), each unique part once, with
-//!    front, top and right views and optionally an isometric view; a sheet-metal design
-//!    uses the folded-model preferences for its part sheet;
-//! 4. the flat pattern with its bend table.
+//! Automatic creation lays out sheets from the automation preferences, in this order: the
+//! main assembly (isometric sheet, then orthogonal sheet), then the components in browser
+//! order, depth first, each distinct component once (first-level components only unless
+//! every level is asked for): a sub-assembly gets an isometric and an orthogonal sheet, a part
+//! its component sheet, a sheet-metal part its folded and its flat-pattern sheet. A design
+//! without components is one part. Sheets are named after the design (main assembly and a
+//! single part) or the component's occurrence (see
+//! [`automatic_sheet_name`](crate::drawing::automatic_sheet_name)).
 //!
-//! Components whose name matches an omission keyword (and, when asked, fasteners) get no
-//! sheet and no parts-list row. Every sheet is auto-dimensioned when the preferences ask for
-//! it and then tidied up. A design with no generated sheet keeps one empty sheet.
+//! On each sheet: the base view at the paper centre at the automatic scale; its projected
+//! views (repeats removed, see [`crate::layout`]); automatic breaks; auto-dimension once per
+//! base view over its chain; center marks and lines from the sheet kind's view preferences;
+//! nesting; automatic scale; arranging the dimensions; a second automatic scale only when the
+//! views no longer fit; a final nest. Each step runs only when its switch is on. Isometric
+//! assembly sheets carry no dimensions.
+//!
+//! Components whose name matches an omission keyword get no sheet of their own (their
+//! children still do); detecting fasteners by geometry finds nothing locally. A design with
+//! no generated sheet keeps one empty sheet.
 //!
 //! The drawing is returned to the caller in both modes. Documents are local files, so no
 //! file handle is made here; [`DrawingCreation::returns_file`] marks the automatic mode,
