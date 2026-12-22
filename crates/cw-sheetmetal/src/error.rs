@@ -19,213 +19,209 @@ use std::fmt;
 pub mod failure {
     use super::FeatureErrorCode;
     /// Edge flange: the profile/angle test failed (§6.11; measured with angle π).
-    pub const SM_COMPUTE_FLANGE_PROFILE: &str = "SM_COMPUTE_FLANGE_PROFILE";
+    pub const FLANGE_PROFILE_REJECTED: &str = "flange_profile_rejected";
     /// Fold: the bend angle is outside the allowed range (§12.6 step 4, current rule).
-    pub const FOLD_INVALID_ANGLE: &str = "FOLD_INVALID_ANGLE";
-    /// Fold: the bend angle is outside the allowed range, legacy rule (§12.6 step 4, birthday < 100).
-    pub const FOLD_INVALID_ANGLE_LEGACY: &str = "FOLD_INVALID_ANGLE_LEGACY";
+    pub const FOLD_ANGLE_OUT_OF_RANGE: &str = "fold_angle_out_of_range";
+    /// Fold: the bend angle is outside the allowed range, for folds made by older documents (§12.6 step 4).
+    pub const FOLD_ANGLE_OUT_OF_RANGE_OLD_RULE: &str = "fold_angle_out_of_range_old_rule";
     /// Fold: the effective K factor is outside [0, 1] (§12.6 step 5).
-    pub const FOLD_INVALID_K_FACTOR: &str = "FOLD_INVALID_K_FACTOR";
+    pub const FOLD_K_FACTOR_OUT_OF_RANGE: &str = "fold_k_factor_out_of_range";
     /// Fold: the stationary face reference does not resolve to a usable face (§12.6 steps 1, 3).
-    pub const FOLD_INVALID_STATIONARY_FACE: &str = "FOLD_INVALID_STATIONARY_FACE";
+    pub const FOLD_STATIONARY_FACE_UNUSABLE: &str = "fold_stationary_face_unusable";
     /// Fold: the resolved body is not a sheet-metal body (§12.6 step 2).
-    pub const FOLD_INVALID_SHEET_METAL_BODY: &str = "FOLD_INVALID_SHEET_METAL_BODY";
+    pub const FOLD_BODY_NOT_SHEET: &str = "fold_body_not_sheet";
     /// Fold: the effective bend radius is below 0.001 cm (§12.6 step 6).
-    pub const FOLD_INVALID_RADIUS: &str = "FOLD_INVALID_RADIUS";
+    pub const FOLD_RADIUS_TOO_SMALL: &str = "fold_radius_too_small";
     /// Fold: a bend line is not on a usable sheet-metal face (§12.3).
-    pub const FOLD_INVALID_BEND_LINE: &str = "FOLD_INVALID_BEND_LINE";
+    pub const FOLD_LINE_UNUSABLE: &str = "fold_line_unusable";
     /// Fold: the bend line lies outside the stationary face (§12.3).
-    pub const BEND_LINE_OUTSIDE_FACE_ERROR: &str = "BEND_LINE_OUTSIDE_FACE_ERROR";
+    pub const FOLD_LINE_OFF_FACE: &str = "fold_line_off_face";
     /// Fold: the bend relief would leave less than the minimum remnant (§12.5).
-    pub const FOLD_INSUFFICIENT_REMNANT_ERROR: &str = "FOLD_INSUFFICIENT_REMNANT_ERROR";
+    pub const FOLD_REMNANT_TOO_SMALL: &str = "fold_remnant_too_small";
     /// Fold: an unexpected split was detected (§12.5).
-    pub const FOLD_UNEXPECTED_SPLIT_DETECTED: &str = "FOLD_UNEXPECTED_SPLIT_DETECTED";
+    pub const FOLD_SPLIT_BODY: &str = "fold_split_body";
     /// Fold: the relief body could not be built (§12.5).
-    pub const FOLD_RELIEF_BODY_FAILURE: &str = "FOLD_RELIEF_BODY_FAILURE";
-    /// Fold: the compute utility has no feature data at all (§12.6 step 0).
-    pub const FOLD_GENERIC_FEATURE_FAILURE: &str = "FOLD_GENERIC_FEATURE_FAILURE";
+    pub const FOLD_RELIEF_NOT_BUILT: &str = "fold_relief_not_built";
+    /// Fold: the fold has nothing to build from (§12.6 step 0).
+    pub const FOLD_NO_FEATURE_DATA: &str = "fold_no_feature_data";
     /// Fold: the unfolded body intersects itself (a warning, §12.5).
-    pub const FOLD_WARNING_SELF_INTERSECTING_BODY: &str = "FOLD_WARNING_SELF_INTERSECTING_BODY";
-    /// Fold: the corner-relief tool wire failed (§12.6 supporting code).
-    pub const CORNER_RELIEF_WIRE_FAILURE: &str = "CORNER_RELIEF_WIRE_FAILURE";
-    /// Fold: the corner-relief tool body failed (§12.6 supporting code).
-    pub const CORNER_RELIEF_BODY_FAILURE: &str = "CORNER_RELIEF_BODY_FAILURE";
+    pub const FOLD_BODY_SELF_INTERSECTS: &str = "fold_body_self_intersects";
+    /// Fold: the outline of a corner relief could not be built (§12.6).
+    pub const FOLD_CORNER_RELIEF_OUTLINE_NOT_BUILT: &str = "fold_corner_relief_outline_not_built";
+    /// Fold: the corner relief cut could not be built (§12.6).
+    pub const FOLD_CORNER_RELIEF_NOT_BUILT: &str = "fold_corner_relief_not_built";
     /// Fold/edge flange: the Round relief depth is below half the width (§12.6 step 7, §6.10).
-    pub const INVALID_ROUND_BENDRELIEF_DEPTH: &str = "INVALID_ROUND_BENDRELIEF_DEPTH";
+    pub const ROUND_RELIEF_TOO_SHALLOW: &str = "round_relief_too_shallow";
     /// Fold: the bend relief width is below 1e-5 cm (§12.6 step 7).
-    pub const INVALID_BENDRELIEF_WIDTH: &str = "INVALID_BENDRELIEF_WIDTH";
+    pub const RELIEF_WIDTH_TOO_SMALL: &str = "relief_width_too_small";
     /// Fold: the two-bend relief size is below 1e-5 cm (§12.6 step 8).
-    pub const INVALID_CORNERRELIEF_SIZE: &str = "INVALID_CORNERRELIEF_SIZE";
+    pub const CORNER_RELIEF_SIZE_TOO_SMALL: &str = "corner_relief_size_too_small";
     /// Edge flange (§6.10 step 1): the effective bend radius is below 0.001 cm; zero
     /// is rejected.
-    pub const INVALID_BEND_RADIUS: &str = "INVALID_BEND_RADIUS";
+    pub const BEND_RADIUS_TOO_SMALL: &str = "bend_radius_too_small";
     /// Edge flange (§6.10 step 2): the relief depth is negative (shape not Tear).
-    pub const INVALID_BENDRELIEF_DEPTH: &str = "INVALID_BENDRELIEF_DEPTH";
+    pub const RELIEF_DEPTH_NEGATIVE: &str = "relief_depth_negative";
     /// Edge flange (§6.10 step 3): the relief remnant is negative.
-    pub const INVALID_BENDRELIEF_REMNANT: &str = "INVALID_BENDRELIEF_REMNANT";
+    pub const RELIEF_REMNANT_NEGATIVE: &str = "relief_remnant_negative";
     /// Edge flange (§6.10 step 6): the three-bend RoundWithRadius radius is below 1e-5 cm.
-    pub const INVALID_3BENDCORNERRELIEF_RADIUS: &str = "INVALID_3BENDCORNERRELIEF_RADIUS";
+    pub const THREE_BEND_RELIEF_RADIUS_TOO_SMALL: &str = "three_bend_relief_radius_too_small";
     /// Edge flange (§6.5, §6.11): the geometry builder rejected the angle as too small.
-    pub const SM_FLANGE_ANGLE_TOO_SMALL: &str = "SM_FLANGE_ANGLE_TOO_SMALL";
+    pub const FLANGE_ANGLE_TOO_SHALLOW: &str = "flange_angle_too_shallow";
     /// Edge flange (§6.5, §6.11): the geometry builder rejected the angle as invalid.
-    pub const SM_FLANGE_ANGLE_INVALID: &str = "SM_FLANGE_ANGLE_INVALID";
+    pub const FLANGE_ANGLE_UNUSABLE: &str = "flange_angle_unusable";
     /// Flange (§6.9): the width extents intersect each other or leave geometry detached.
-    pub const SM_WIDTH_EXTENTS_INVALID: &str = "SM_WIDTH_EXTENTS_INVALID";
+    pub const FLANGE_WIDTH_EXTENTS_CLASH: &str = "flange_width_extents_clash";
     /// Flange (§6.9): the flange cuts into the body (a warning).
-    pub const SM_FLANGE_INTERSECTION_DETECTED: &str = "SM_FLANGE_INTERSECTION_DETECTED";
+    pub const FLANGE_CUTS_BODY: &str = "flange_cuts_body";
     /// Flange (§6.9): the flange's bend relief is invalid.
-    pub const SM_FLANGE_RELIEF_INVALID: &str = "SM_FLANGE_RELIEF_INVALID";
+    pub const FLANGE_RELIEF_UNUSABLE: &str = "flange_relief_unusable";
     /// Flange (§6.9): the flange bend failed.
-    pub const SM_FLANGE_CFLANGE_BEND_FAILED: &str = "SM_FLANGE_CFLANGE_BEND_FAILED";
+    pub const FLANGE_BEND_NOT_BUILT: &str = "flange_bend_not_built";
     /// Flange (§6.9): the flange compute hit invalid conditions.
-    pub const SM_FLANGE_INVALID_CONDITIONS: &str = "SM_FLANGE_INVALID_CONDITIONS";
+    pub const FLANGE_CONDITIONS_UNUSABLE: &str = "flange_conditions_unusable";
     /// Flange (§6.5): the trim/extend of the flange failed.
-    pub const SM_TRIM_EXTEND_FAILED: &str = "SM_TRIM_EXTEND_FAILED";
+    pub const FLANGE_TRIM_EXTEND_NOT_BUILT: &str = "flange_trim_extend_not_built";
     /// Contour flange (§6.11): the profile wire is closed.
-    pub const CFLANGE_CLOSE_LOOP: &str = "CFLANGE_CLOSE_LOOP";
+    pub const CONTOUR_PROFILE_CLOSED: &str = "contour_profile_closed";
     /// Contour flange (§6.11): an arc (or an ellipse's major radius) is
     /// at most thickness + ε and its centre lies on the thickening side.
-    pub const CFLANGE_CURVE_RADIUS_TOO_SMALL: &str = "CFLANGE_CURVE_RADIUS_TOO_SMALL";
+    pub const CONTOUR_ARC_TOO_TIGHT: &str = "contour_arc_too_tight";
     /// Contour flange (§6.11): a general curve edge (neither line nor
     /// circular/elliptical arc).
-    pub const CFLANGE_INVALID_GEOM: &str = "CFLANGE_INVALID_GEOM";
+    pub const CONTOUR_CURVE_KIND_UNSUPPORTED: &str = "contour_curve_kind_unsupported";
     /// Contour flange (§6.11): a curved edge meets its neighbour at a
     /// corner (the tangents are not codirectional).
-    pub const CFLANGE_CURVE_NOT_TANGENT: &str = "CFLANGE_CURVE_NOT_TANGENT";
+    pub const CONTOUR_CURVE_CORNER: &str = "contour_curve_corner";
     /// Contour flange (§6.11 step 1): the profile does not suit a multi-edge contour
     /// join (the flange runs along more than one edge).
-    pub const CFLANGE_INVALID_CURVE_FOR_MULTIEDGE_CFJOIN: &str =
-        "CFLANGE_INVALID_CURVE_FOR_MULTIEDGE_CFJOIN";
+    pub const CONTOUR_PROFILE_UNFIT_FOR_EDGE_CHAIN: &str = "contour_profile_unfit_for_edge_chain";
     /// Corner closure: a closure validation failed (§10.4).
-    pub const CORNER_CLOSURE_FAILURE: &str = "CORNER_CLOSURE_FAILURE";
+    pub const CORNER_CHECK_FAILED: &str = "corner_check_failed";
     /// Unfold: the solver failed (§13.4).
-    pub const UNFOLD_ERROR: &str = "UNFOLD_ERROR";
+    pub const UNFOLD_NOT_SOLVED: &str = "unfold_not_solved";
     /// Unfold: the unfolded result interferes with itself (§13.5 step 5).
-    pub const UNFOLD_COLLISION: &str = "UNFOLD_COLLISION";
+    pub const UNFOLD_SELF_OVERLAP: &str = "unfold_self_overlap";
     /// Unfold: a stored bend-face reference no longer resolves (§13.5 step 2).
-    pub const UNFOLD_FEATURE_BENDFACE_REF_LOST: &str = "UNFOLD_FEATURE_BENDFACE_REF_LOST";
+    pub const UNFOLD_BEND_FACE_LOST: &str = "unfold_bend_face_lost";
     /// Unfold: the stationary face reference resolves to no face (§13.5 step 1).
-    pub const UNFOLD_FEATURE_NO_STATIONARY_FACE: &str = "UNFOLD_FEATURE_NO_STATIONARY_FACE";
+    pub const UNFOLD_STATIONARY_FACE_LOST: &str = "unfold_stationary_face_lost";
     /// Unfold: no bends for the stationary face (§13.4).
-    pub const UNFOLD_NO_BENDS_FOR_STATIONARAY: &str = "UNFOLD_NO_BENDS_FOR_STATIONARAY";
+    pub const UNFOLD_NO_BENDS_AT_FACE: &str = "unfold_no_bends_at_face";
     /// Refold: no valid input (§13.4).
-    pub const REFOLD_NO_VALID_INPUT: &str = "REFOLD_NO_VALID_INPUT";
+    pub const REFOLD_INPUT_UNUSABLE: &str = "refold_input_unusable";
     /// Refold: no body input (§13.4, §13.5).
-    pub const REFOLD_NO_BODY_INPUT: &str = "REFOLD_NO_BODY_INPUT";
+    pub const REFOLD_BODY_MISSING: &str = "refold_body_missing";
     /// Refold: no target component resolves (§13.5, the refold input check).
-    pub const REFOLD_NO_TARGET_COMPONENT: &str = "REFOLD_NO_TARGET_COMPONENT";
+    pub const REFOLD_COMPONENT_MISSING: &str = "refold_component_missing";
     /// Flat pattern: the compute failed (§16.4).
-    pub const FLATPATTERN_ERROR: &str = "FLATPATTERN_ERROR";
+    pub const FLAT_NOT_SOLVED: &str = "flat_not_solved";
     /// Flat pattern: the unfolded result interferes with itself (§16.4).
-    pub const FLATPATTERN_COLLISION: &str = "FLATPATTERN_COLLISION";
+    pub const FLAT_SELF_OVERLAP: &str = "flat_self_overlap";
     /// Flat pattern: an alignment edge reference was lost (§16.4).
-    pub const FLATPATTERN_ALIGNMENT_LOST_EDGE_REF: &str = "FLATPATTERN_ALIGNMENT_LOST_EDGE_REF";
+    pub const FLAT_ALIGNMENT_EDGE_LOST: &str = "flat_alignment_edge_lost";
     /// Flat pattern: no alignment face (§16.4).
-    pub const FLATPATTERN_FEATURE_NO_ALIGN_FACE: &str = "FLATPATTERN_FEATURE_NO_ALIGN_FACE";
+    pub const FLAT_ALIGNMENT_FACE_MISSING: &str = "flat_alignment_face_missing";
     /// Flat pattern: a cached alignment face was used (warning, §16.4).
-    pub const FLATPATTERN_USING_CACHE_ALIGN_FACE: &str = "FLATPATTERN_USING_CACHE_ALIGN_FACE";
+    pub const FLAT_ALIGNMENT_FACE_FROM_CACHE: &str = "flat_alignment_face_from_cache";
     /// Cosmetic bend: the reference line is outside the flat pattern (§14.4).
-    pub const COSMETIC_BEND_LINE_OUTSIDE_PATTERN: &str = "COSMETIC_BEND_LINE_OUTSIDE_PATTERN";
+    pub const COSMETIC_LINE_OFF_FLAT: &str = "cosmetic_line_off_flat";
     /// Cosmetic bend: the angle is outside (0, 2π] (§14.4).
-    pub const COSMETIC_BEND_INVALID_ANGLE: &str = "COSMETIC_BEND_INVALID_ANGLE";
+    pub const COSMETIC_ANGLE_OUT_OF_RANGE: &str = "cosmetic_angle_out_of_range";
     /// Cosmetic bend: the radius override is negative (§14.4).
-    pub const COSMETIC_BEND_INVALID_RADIUS: &str = "COSMETIC_BEND_INVALID_RADIUS";
+    pub const COSMETIC_RADIUS_NEGATIVE: &str = "cosmetic_radius_negative";
     /// Cosmetic bend: the stored bend type is neither PressBrake nor Crease (§14.4).
-    pub const COSMETIC_BEND_INVALID_TYPE: &str = "COSMETIC_BEND_INVALID_TYPE";
+    pub const COSMETIC_KIND_UNKNOWN: &str = "cosmetic_kind_unknown";
     /// Cosmetic bend: no line selection (§14.4).
-    pub const COSMETIC_BEND_NO_LINE_SELECTION: &str = "COSMETIC_BEND_NO_LINE_SELECTION";
+    pub const COSMETIC_LINE_MISSING: &str = "cosmetic_line_missing";
     /// Sheet-metal fillet: a junction failed (§15).
-    pub const SM_FILLET_JUNCTION_FAILED: &str = "SM_FILLET_JUNCTION_FAILED";
+    pub const FILLET_JUNCTION_NOT_BUILT: &str = "fillet_junction_not_built";
     /// Sheet-metal fillet: too close to a bend (§15).
-    pub const SM_FILLET_BEND_INTERFERENCE: &str = "SM_FILLET_BEND_INTERFERENCE";
+    pub const FILLET_TOO_NEAR_BEND: &str = "fillet_too_near_bend";
     /// Sheet-metal chamfer: too close to a bend (§15).
-    pub const SM_CHAMFER_BEND_INTERFERENCE: &str = "SM_CHAMFER_BEND_INTERFERENCE";
-    /// Lofted flange (§7.1): the wire body could not be built from the two profiles.
-    pub const LOFTED_FLANGE_UNABLE_BUILD_WIRE_BODY: &str = "LOFTED_FLANGE_UNABLE_BUILD_WIRE_BODY";
+    pub const CHAMFER_TOO_NEAR_BEND: &str = "chamfer_too_near_bend";
+    /// Lofted flange (§7.1): the outline could not be built from the two profiles.
+    pub const LOFT_OUTLINE_NOT_BUILT: &str = "loft_outline_not_built";
     /// Lofted flange (§7.1, U-33): the compute received fewer than two profile bodies.
-    pub const LOFT_MIN_PROFILES_NOT_MEET: &str = "LOFT_MIN_PROFILES_NOT_MEET";
+    pub const LOFT_TOO_FEW_PROFILES: &str = "loft_too_few_profiles";
     /// Lofted flange (§7.1): the profile selection is invalid.
-    pub const LOFTED_FLANGE_INVALID_SELECTION: &str = "LOFTED_FLANGE_INVALID_SELECTION";
+    pub const LOFT_SELECTION_UNUSABLE: &str = "loft_selection_unusable";
     /// Lofted flange (§7.1): the two sketch profiles could not be merged.
-    pub const LOFTED_FLANGE_UNABLE_TO_MERGE_SKETCH_PROFILES: &str =
-        "LOFTED_FLANGE_UNABLE_TO_MERGE_SKETCH_PROFILES";
+    pub const LOFT_PROFILES_NOT_MERGED: &str = "loft_profiles_not_merged";
     /// Hem (§8.4): the flat-hem inputs failed the compute validation.
-    pub const SM_HEM_FLAT_INVALID_INPUTS: &str = "SM_HEM_FLAT_INVALID_INPUTS";
+    pub const HEM_FLAT_VALUES_REJECTED: &str = "hem_flat_values_rejected";
     /// Hem (§8.4): the open-hem inputs failed the compute validation.
-    pub const SM_HEM_OPEN_INVALID_INPUTS: &str = "SM_HEM_OPEN_INVALID_INPUTS";
+    pub const HEM_OPEN_VALUES_REJECTED: &str = "hem_open_values_rejected";
     /// Hem (§8.4): the rolled-hem inputs failed the compute validation.
-    pub const SM_HEM_ROLLED_INVALID_INPUTS: &str = "SM_HEM_ROLLED_INVALID_INPUTS";
+    pub const HEM_ROLLED_VALUES_REJECTED: &str = "hem_rolled_values_rejected";
     /// Hem (§8.4): the rope-hem inputs failed the compute validation.
-    pub const SM_HEM_ROPE_INVALID_INPUTS: &str = "SM_HEM_ROPE_INVALID_INPUTS";
+    pub const HEM_ROPE_VALUES_REJECTED: &str = "hem_rope_values_rejected";
     /// Hem (§8.4): the teardrop-hem inputs failed the compute validation.
-    pub const SM_HEM_TEARDROP_INVALID_INPUTS: &str = "SM_HEM_TEARDROP_INVALID_INPUTS";
+    pub const HEM_TEARDROP_VALUES_REJECTED: &str = "hem_teardrop_values_rejected";
     /// Hem (§8.4): the double-hem inputs failed the compute validation.
-    pub const SM_HEM_DOUBLE_INVALID_INPUTS: &str = "SM_HEM_DOUBLE_INVALID_INPUTS";
+    pub const HEM_DOUBLE_VALUES_REJECTED: &str = "hem_double_values_rejected";
     /// Rip (§9.4): a reference resolved to more than one entity (e.g. after an upstream split).
-    pub const RIP_AMBIGUOUS_INPUTS: &str = "RIP_AMBIGUOUS_INPUTS";
+    pub const RIP_REFERENCE_AMBIGUOUS: &str = "rip_reference_ambiguous";
     /// Rip (§9.4): a stored reference resolved to nothing.
-    pub const RIP_MISSING_INPUTS: &str = "RIP_MISSING_INPUTS";
+    pub const RIP_REFERENCE_LOST: &str = "rip_reference_lost";
     /// Rip (§9.4): the component has no sheet-metal data.
-    pub const RIP_NO_SHEET_METAL_DATA: &str = "RIP_NO_SHEET_METAL_DATA";
+    pub const RIP_COMPONENT_NOT_SHEET: &str = "rip_component_not_sheet";
     /// Rip (§9.4): the rip has no target component.
-    pub const RIP_NO_TARGET_COMPONENT: &str = "RIP_NO_TARGET_COMPONENT";
+    pub const RIP_COMPONENT_MISSING: &str = "rip_component_missing";
     /// Rip (§9.4): the rip tool body path could not be created.
-    pub const RIP_UNABLE_TO_CREATE_PATH: &str = "RIP_UNABLE_TO_CREATE_PATH";
+    pub const RIP_CUT_NOT_BUILT: &str = "rip_cut_not_built";
     /// Rip (§9.2): the rip edge is not tangent-continuous.
-    pub const RIP_NOT_TANGENT_CONTINUOUS: &str = "RIP_NOT_TANGENT_CONTINUOUS";
+    pub const RIP_EDGE_CHAIN_KINKED: &str = "rip_edge_chain_kinked";
     /// Rip (§9.2): the two between-points entities do not lie on the same sheet-metal face.
-    pub const RIP_BETWEEN_POINTS_NO_SHARED_FACE: &str = "RIP_BETWEEN_POINTS_NO_SHARED_FACE";
+    pub const RIP_POINTS_ON_DIFFERENT_FACES: &str = "rip_points_on_different_faces";
     /// Corner closure (§10.4 step 1): an edge reference is empty.
-    pub const CORNER_INVALID_EDGE_SELECTION: &str = "CORNER_INVALID_EDGE_SELECTION";
+    pub const CORNER_EDGE_MISSING: &str = "corner_edge_missing";
     /// Corner closure (§10.4 step 2): the overlap fraction is outside [0, 1].
-    pub const CORNER_INVALID_OVERLAP: &str = "CORNER_INVALID_OVERLAP";
+    pub const CORNER_OVERLAP_OUT_OF_RANGE: &str = "corner_overlap_out_of_range";
     /// Corner closure (§10.4 step 3): the miter gap is below 1e-5 cm (both alignments).
-    pub const CORNER_INVALID_MITER_GAP: &str = "CORNER_INVALID_MITER_GAP";
+    pub const CORNER_GAP_TOO_SMALL: &str = "corner_gap_too_small";
     /// Corner closure (§10.4 step 4): the determined corner type is neither two- nor
     /// three-bend.
-    pub const CORNER_INVALID_BEND_TYPE: &str = "CORNER_INVALID_BEND_TYPE";
+    pub const CORNER_KIND_UNRESOLVED: &str = "corner_kind_unresolved";
     /// Corner closure (§10.4 step 5): a Square two-bend shape uses the Tangent placement.
-    pub const CORNER_INVALID_TWO_BEND_RELIEF_PLACEMENT: &str =
-        "CORNER_INVALID_TWO_BEND_RELIEF_PLACEMENT";
+    pub const CORNER_SQUARE_RELIEF_TANGENT: &str = "corner_square_relief_tangent";
     /// Corner closure (§10.4 step 5): a Round or Square two-bend relief size is below
     /// 1e-5 cm.
-    pub const CORNER_INVALID_TWO_BEND_RELIEF_SIZE: &str = "CORNER_INVALID_TWO_BEND_RELIEF_SIZE";
+    pub const CORNER_TWO_BEND_RELIEF_TOO_SMALL: &str = "corner_two_bend_relief_too_small";
     /// Corner closure (§10.4 step 6): a RoundWithRadius three-bend relief radius is below
     /// 1e-5 cm.
-    pub const CORNER_INVALID_THREE_BEND_RELIEF_RADIUS: &str =
-        "CORNER_INVALID_THREE_BEND_RELIEF_RADIUS";
+    pub const CORNER_THREE_BEND_RELIEF_TOO_SMALL: &str = "corner_three_bend_relief_too_small";
     /// Corner closure (§10.3): a stored edge reference no longer resolves.
-    pub const CORNER_EDGE_REFERENCE_LOST: &str = "CORNER_EDGE_REFERENCE_LOST";
+    pub const CORNER_EDGE_LOST: &str = "corner_edge_lost";
     /// Corner closure (§10.3, U-71): the recomputed bend type differs from the stored one.
-    pub const CORNER_BEND_TYPE_CHANGED: &str = "CORNER_BEND_TYPE_CHANGED";
+    pub const CORNER_KIND_CHANGED: &str = "corner_kind_changed";
     /// Corner closure (§10.3): the component has no sheet-metal data.
-    pub const CORNER_NO_SHEET_METAL_DATA: &str = "CORNER_NO_SHEET_METAL_DATA";
+    pub const CORNER_COMPONENT_NOT_SHEET: &str = "corner_component_not_sheet";
     /// Corner closure (§10.3): the bend type is unknown.
-    pub const CORNER_UNKNOWN_BEND_TYPE: &str = "CORNER_UNKNOWN_BEND_TYPE";
+    pub const CORNER_KIND_UNKNOWN: &str = "corner_kind_unknown";
     /// Corner closure (§10.3): the bend type could not be determined.
-    pub const CORNER_DETERMINE_BEND_TYPE_FAILED: &str = "CORNER_DETERMINE_BEND_TYPE_FAILED";
+    pub const CORNER_KIND_NOT_DETERMINED: &str = "corner_kind_not_determined";
     /// Corner closure (§10.3): the corner initialization failed.
-    pub const CORNER_INITIALIZATION_FAILED: &str = "CORNER_INITIALIZATION_FAILED";
+    pub const CORNER_SETUP_FAILED: &str = "corner_setup_failed";
     /// Corner closure (§10.3): the corner compute context is invalid.
-    pub const CORNER_INVALID_CONTEXT: &str = "CORNER_INVALID_CONTEXT";
+    pub const CORNER_CONTEXT_MISSING: &str = "corner_context_missing";
     /// Corner closure (§10.3): the two flange edges do not meet.
-    pub const SM_CORNER_EDGES_DONT_MEET: &str = "SM_CORNER_EDGES_DONT_MEET";
+    pub const CORNER_EDGES_APART: &str = "corner_edges_apart";
     /// Corner closure (§10.3): the corner flat-length computation failed.
-    pub const SM_CORNER_FLAT_LENGTH_ERROR: &str = "SM_CORNER_FLAT_LENGTH_ERROR";
+    pub const CORNER_FLAT_LENGTH_NOT_SOLVED: &str = "corner_flat_length_not_solved";
     /// Join by bend (§11): both edges lie on the same body.
-    pub const SM_BEND_SAME_BODY: &str = "SM_BEND_SAME_BODY";
+    pub const JOIN_SAME_BODY: &str = "join_same_body";
     /// Join by bend (§11): the bend geometry eliminates one of the plates.
-    pub const SM_BEND_GEOMETRY_ELIMINATES_PLATE: &str = "SM_BEND_GEOMETRY_ELIMINATES_PLATE";
+    pub const JOIN_BEND_CONSUMES_PLATE: &str = "join_bend_consumes_plate";
     /// Join by bend (§11): the junction body union failed.
-    pub const SM_BEND_JUNCTION_INTERSECTION_FAILED: &str = "SM_BEND_JUNCTION_INTERSECTION_FAILED";
+    pub const JOIN_MERGE_FAILED: &str = "join_merge_failed";
     /// Join by bend (§11): the request split the body collection.
-    pub const JOIN_BY_BEND_BODY_SPLIT: &str = "JOIN_BY_BEND_BODY_SPLIT";
+    pub const JOIN_BODY_SPLIT: &str = "join_body_split";
     /// Join by bend (§11): a stored edge reference no longer resolves.
-    pub const JOIN_BY_BEND_EDGE_REFERENCE_LOST: &str = "JOIN_BY_BEND_EDGE_REFERENCE_LOST";
+    pub const JOIN_EDGE_LOST: &str = "join_edge_lost";
     /// Join by bend (§11): the effective bend radius is below 0.001 cm or not finite.
-    pub const JOIN_BY_BEND_INVALID_BEND_RADIUS: &str = "JOIN_BY_BEND_INVALID_BEND_RADIUS";
+    pub const JOIN_RADIUS_TOO_SMALL: &str = "join_radius_too_small";
     /// Join by bend (§11): the compute has no valid context.
-    pub const JOIN_BY_BEND_INVALID_CONTEXT: &str = "JOIN_BY_BEND_INVALID_CONTEXT";
+    pub const JOIN_CONTEXT_MISSING: &str = "join_context_missing";
 
     /// The feature-layer code a compute failure identifier surfaces with. Compute failures are
     /// status IDs, not thrown codes; when one reaches the API layer it is logged as
