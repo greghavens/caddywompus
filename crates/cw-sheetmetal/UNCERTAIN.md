@@ -699,6 +699,11 @@ Join naming was not measured: the timeline name of a created join has no capture
 string. The model applies the flange/hem convention (first plain `JoinByBend`, nth
 `JoinByBend{n}`).
 **Modeled:** `JoinByBend` first, `JoinByBend{n}` from the second on.
+**Checked (2026-12-21, decompiled):** no timeline-naming string exists for joins — the
+NaFusion table carries only DesignCapture metadata (`"Join by bend"` 1821b9410 and
+`"JoinByBendFeature"` 1821b9420, next to the `DcJoinByBendFeature` class name), the same
+metadata-cluster reading as the unfold/refold strings; the counter semantics are not
+answerable from the dumped bodies.
 **Needs:** oracle capture of a created join's timeline name.
 **Pin:** `join_default_naming`.
 
@@ -707,6 +712,10 @@ Fold naming was not measured: the timeline name of a created fold has no capture
 string. The model applies the flange/hem convention (first plain `Fold`, nth
 `Fold{n}`).
 **Modeled:** `Fold` first, `Fold{n}` from the second on.
+**Checked (2026-12-21, decompiled):** no timeline-naming string exists for folds — the
+NaFusion table carries only `"Fold/16x16"` (1821bdbe0, an icon path) and the fold
+config name `"SMFoldFeatAngleConfig"` (1821bdbf8); no bare `"Fold"` name string exists,
+so the modeled plain first name is analogy only.
 **Needs:** oracle capture of a created fold's timeline name.
 **Pin:** `fold_default_naming`.
 
