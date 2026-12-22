@@ -8,8 +8,8 @@
 //! entity, in input order after the chains.
 
 use cw_geom::Curve3D;
-use cw_math::Point3;
 use cw_math::eval::CurveEvaluator;
+use cw_math::{Point3, Vector3};
 
 use crate::error::{Result, TranslatorError};
 
@@ -473,11 +473,12 @@ pub enum WrittenColor {
     Rgb([u8; 3]),
 }
 
-/// The writer's colour rule for an entity's RGB colour (its layer's): black is index 250
+/// The DWG writer's rule for an entity's explicit RGB colour: black is index 250
 /// and white 7; greys (saturation at most 0.2) go by average brightness to 7, 254, 253,
 /// 252, 251, 250 or 8; other colours take the index of their hue sector (24 sectors, red
 /// first), brightness band and paleness, the six pure-hue row starts read as indices 1–6.
-/// Only indices 1–7, 250 and 255 are kept; anything else is written as the true colour.
+/// Only indices 1–7 and 250 are kept; anything else is written as the true colour.
+/// (Export2D entities carry no explicit colour: their layer's colour is never written.)
 #[must_use]
 pub fn written_color(rgb: [u8; 3]) -> WrittenColor {
     if rgb == [0, 0, 0] {
@@ -539,7 +540,7 @@ pub fn written_color(rgb: [u8; 3]) -> WrittenColor {
             c => c,
         }
     };
-    if (1..=7).contains(&code) || code == 250 || code == 255 {
+    if (1..=7).contains(&code) || code == 250 {
         WrittenColor::Index(code)
     } else {
         WrittenColor::Rgb(rgb)
@@ -1284,10 +1285,384 @@ static ACI_RGB: [[u8; 3]; 256] = [
     [255, 255, 255],
 ];
 
+/// Why an Export2D write failed (`WriteError`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WriteError {
+    /// 1: the target folder does not exist or is not a folder.
+    FolderNotFound,
+    /// 2: a file cannot be created in the target folder.
+    FolderNotWritable,
+    /// 3: an existing target cannot be removed.
+    FileInUse,
+    /// 4: the translation failed.
+    TranslationFailed,
+    /// 5: an entity could not be expressed and was dropped.
+    GeometryDropped,
+    /// 6: the output is missing or empty after a successful translation.
+    OutputMissing,
+}
+
+impl WriteError {
+    /// The code.
+    #[must_use]
+    pub fn code(self) -> i32 {
+        match self {
+            Self::FolderNotFound => 1,
+            Self::FolderNotWritable => 2,
+            Self::FileInUse => 3,
+            Self::TranslationFailed => 4,
+            Self::GeometryDropped => 5,
+            Self::OutputMissing => 6,
+        }
+    }
+
+    /// The message id the flat-pattern export posts for this error (none for 4 and 5,
+    /// which take the generic export error).
+    #[must_use]
+    pub fn message_id(self) -> Option<&'static str> {
+        match self {
+            Self::FolderNotFound => Some("FPExportFolderNotFound"),
+            Self::FolderNotWritable => Some("FPExportFolderNotWritable"),
+            Self::FileInUse => Some("FPExportFileInUse"),
+            Self::OutputMissing => Some("FPExportFileNotSaved"),
+            Self::TranslationFailed | Self::GeometryDropped => None,
+        }
+    }
+
+    /// The analytics id that goes with the message.
+    #[must_use]
+    pub fn analytics_id(self) -> Option<&'static str> {
+        match self {
+            Self::FolderNotFound => Some("Export2D.DestinationFolderMissing"),
+            Self::FolderNotWritable => Some("Export2D.DestinationFolderNotWritable"),
+            Self::FileInUse => Some("Export2D.DestinationFileInUse"),
+            Self::OutputMissing => Some("Export2D.OutputIncomplete"),
+            Self::TranslationFailed | Self::GeometryDropped => None,
+        }
+    }
+}
+
+/// The folder of a target path: the text before the last `/` or `\`; the current folder
+/// when there is none.
+#[must_use]
+pub fn target_folder(path: &str) -> std::path::PathBuf {
+    match path.rfind(['/', '\\']) {
+        Some(0) => std::path::PathBuf::from(&path[..1]),
+        Some(i) => std::path::PathBuf::from(&path[..i]),
+        None => std::path::PathBuf::from("."),
+    }
+}
+
+/// The checks before an Export2D write: the target folder must be a folder (else 1); a
+/// probe file `.export2d_write_probe_<clock>` must be creatable in it (else 2; the probe
+/// is removed again, a failed removal ignored); an existing target, even a folder, is
+/// removed (else 3).
+///
+/// # Errors
+/// The first check that fails.
+pub fn prepare_target(path: &str) -> std::result::Result<(), WriteError> {
+    let folder = target_folder(path);
+    if !folder.is_dir() {
+        return Err(WriteError::FolderNotFound);
+    }
+    let clock = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let probe = folder.join(format!(".export2d_write_probe_{clock}"));
+    if std::fs::File::create(&probe).is_err() {
+        return Err(WriteError::FolderNotWritable);
+    }
+    let _ = std::fs::remove_file(&probe);
+    let target = std::path::Path::new(path);
+    if target.symlink_metadata().is_ok() && std::fs::remove_file(target).is_err() {
+        return Err(WriteError::FileInUse);
+    }
+    Ok(())
+}
+
+/// Reverses a closed or open bulge polyline: the vertices in the opposite order, each
+/// segment's bulge negated.
+fn reverse_bulged(vertices: &[ChainVertex], closed: bool) -> Vec<ChainVertex> {
+    let n = vertices.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    // Segment i runs from vertex i to i + 1 (to 0 for the closing one).
+    let seg = |i: usize| vertices[i].bulge;
+    (0..n)
+        .map(|j| {
+            let i = n - 1 - j;
+            let bulge = if closed {
+                // From v_i back to v_{i-1}: segment i - 1 reversed; from v_0 the closing
+                // segment n - 1.
+                -seg(if i == 0 { n - 1 } else { i - 1 })
+            } else if i == 0 {
+                0.0
+            } else {
+                -seg(i - 1)
+            };
+            ChainVertex {
+                point: vertices[i].point,
+                bulge,
+            }
+        })
+        .collect()
+}
+
+impl Document {
+    /// The drawing database the DWG/DXF writer builds from the document:
+    /// - units: `$INSUNITS` of the document's unit (centimetres when unset), geometry
+    ///   scaled from centimetres to it; `$SURFU` and `$SURFV` 2; imperial measurement as a
+    ///   new drawing has it;
+    /// - layers in document order with only their (repaired) names and an off state for
+    ///   hidden ones; colour, linetype and weight stay the drawing defaults; a layer that
+    ///   already exists (`0`) is reused unchanged;
+    /// - curves in their block reference's colour (ByBlock), points in their layer's;
+    /// - a line is a LINE; an arc or circle about ±Z an ARC or CIRCLE about +Z (any
+    ///   other normal is kept as the extrusion); a whole-turn arc a CIRCLE; an ellipse or
+    ///   elliptical arc an ELLIPSE (a sweep within 1e-10 of a turn written whole); a NURBS
+    ///   curve a SPLINE in control-point form; a polyline of two points a LINE, of more a
+    ///   degree-1 SPLINE through them (a closed one ending on its first point again);
+    /// - a chain a lightweight polyline at its height, run the other way when its first
+    ///   piece is a clockwise arc (that arc is turned anticlockwise and the rest joined to
+    ///   it); a chain through space a 3D polyline.
+    ///
+    /// # Errors
+    /// [`WriteError::GeometryDropped`] for an entity that cannot be expressed: an
+    /// unbounded line, a degenerate curve (a zero-length line, a polyline of fewer than two
+    /// points, a chain of fewer than two vertices) or non-finite coordinates.
+    pub fn to_database(&self) -> std::result::Result<super::cad::CadDatabase, WriteError> {
+        use super::cad::{CadColor, CadDatabase, CadEntity, CadKind, LwVertex};
+        let unit = self.units.unwrap_or(Export2DUnit::Centimeter);
+        let k = 1.0 / unit.cm();
+        let sp = |p: Point3| Point3::new(p.x * k, p.y * k, p.z * k);
+        let mut db = CadDatabase::new();
+        db.insunits = unit.insunits() as i16;
+        db.surfu = 2;
+        db.surfv = 2;
+        db.measurement = 0;
+        let mut layer_map = Vec::with_capacity(self.layers.len());
+        for (number, l) in self.layers.iter().enumerate() {
+            let name = layer_name(&l.name, number);
+            if let Some(i) = db.find_layer(&name) {
+                layer_map.push(i);
+            } else {
+                let i = db.layer(&name);
+                db.layers[i].on = l.visible;
+                layer_map.push(i);
+            }
+        }
+        let z = Vector3::new(0.0, 0.0, 1.0);
+        let finite = |p: Point3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
+        let dropped = WriteError::GeometryDropped;
+        for e in &self.entities {
+            let layer = *layer_map.get(e.layer).ok_or(dropped)?;
+            let mut color = CadColor::ByBlock;
+            let kind = match &e.entity {
+                Entity::Point(p) => {
+                    color = CadColor::ByLayer;
+                    if !finite(*p) {
+                        return Err(dropped);
+                    }
+                    CadKind::Point(sp(*p))
+                }
+                Entity::Curve(c) => curve_kind(c, k, z)?,
+                Entity::Chain { vertices, closed } => {
+                    if vertices.len() < 2
+                        || !vertices
+                            .iter()
+                            .all(|v| finite(v.point) && v.bulge.is_finite())
+                    {
+                        return Err(dropped);
+                    }
+                    let vs = if vertices[0].bulge < 0.0 {
+                        reverse_bulged(vertices, *closed)
+                    } else {
+                        vertices.clone()
+                    };
+                    CadKind::LwPolyline {
+                        vertices: vs
+                            .iter()
+                            .map(|v| LwVertex {
+                                x: v.point.x * k,
+                                y: v.point.y * k,
+                                bulge: v.bulge,
+                            })
+                            .collect(),
+                        elevation: vs[0].point.z * k,
+                        normal: z,
+                        closed: *closed,
+                    }
+                }
+                Entity::Chain3d { points, closed } => {
+                    if points.len() < 2 || !points.iter().all(|p| finite(*p)) {
+                        return Err(dropped);
+                    }
+                    CadKind::Polyline3d {
+                        points: points.iter().map(|p| sp(*p)).collect(),
+                        closed: *closed,
+                    }
+                }
+            };
+            db.entities.push(CadEntity {
+                layer,
+                color,
+                invisible: false,
+                kind,
+            });
+        }
+        Ok(db)
+    }
+}
+
+/// The database form of a single curve (see [`Document::to_database`]).
+fn curve_kind(
+    c: &Curve3D,
+    k: f64,
+    z: Vector3,
+) -> std::result::Result<super::cad::CadKind, WriteError> {
+    use super::cad::{CadKind, to_ocs};
+    let dropped = WriteError::GeometryDropped;
+    let sp = |p: Point3| Point3::new(p.x * k, p.y * k, p.z * k);
+    let finite = |p: Point3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
+    let turn = std::f64::consts::TAU;
+    // An arc's centre and normal as written: about +Z when the normal is ±Z.
+    let plane = |n: Vector3| -> (Vector3, bool) {
+        if n.x.abs() <= 1e-12 && n.y.abs() <= 1e-12 {
+            (z, n.z < 0.0)
+        } else {
+            (n.normalized(), false)
+        }
+    };
+    let angle_in = |p: Point3, center: Point3, n: Vector3| {
+        let a = to_ocs(p, n);
+        let c = to_ocs(center, n);
+        (a.y - c.y).atan2(a.x - c.x)
+    };
+    let kind = match c {
+        Curve3D::InfiniteLine(_) => return Err(dropped),
+        Curve3D::Line(l) => {
+            let (a, b) = (l.start_point(), l.end_point());
+            if !finite(a) || !finite(b) || a.distance_to(b) <= 0.0 {
+                return Err(dropped);
+            }
+            CadKind::Line {
+                start: sp(a),
+                end: sp(b),
+            }
+        }
+        Curve3D::Circle(ci) => {
+            let (center, n, r) = ci.get_data();
+            let (normal, _) = plane(n);
+            CadKind::Circle {
+                center: to_ocs(sp(center), normal),
+                radius: r * k,
+                normal,
+            }
+        }
+        Curve3D::Arc(a) => {
+            let (center, n, _, r, _, _) = a.get_data();
+            let (normal, flip) = plane(n);
+            if a.sweep() >= turn - 1e-10 {
+                CadKind::Circle {
+                    center: to_ocs(sp(center), normal),
+                    radius: r * k,
+                    normal,
+                }
+            } else {
+                // About −Z the arc runs from its end point anticlockwise about +Z.
+                let s = if flip { a.end_point() } else { a.start_point() };
+                let start_angle = angle_in(s, center, normal);
+                CadKind::Arc {
+                    center: to_ocs(sp(center), normal),
+                    radius: r * k,
+                    start_angle,
+                    end_angle: start_angle + a.sweep(),
+                    normal,
+                }
+            }
+        }
+        Curve3D::Ellipse(el) => {
+            let (center, n, major, ra, rb) = el.get_data();
+            CadKind::Ellipse {
+                center: sp(center),
+                major_axis: major * (ra * k),
+                normal: n,
+                ratio: if ra > 0.0 { rb / ra } else { 1.0 },
+                start: 0.0,
+                end: turn,
+            }
+        }
+        Curve3D::EllipticalArc(el) => {
+            let (center, n, major, ra, rb, s, _) = el.get_data();
+            let sweep = el.sweep();
+            let (start, end) = if (sweep - turn).abs() <= 1e-10 {
+                (0.0, turn)
+            } else {
+                (s, s + sweep)
+            };
+            CadKind::Ellipse {
+                center: sp(center),
+                major_axis: major * (ra * k),
+                normal: n,
+                ratio: if ra > 0.0 { rb / ra } else { 1.0 },
+                start,
+                end,
+            }
+        }
+        Curve3D::Nurbs(nc) => {
+            let cps: Vec<Point3> = nc.control_points().iter().map(|p| sp(*p)).collect();
+            if cps.len() < 2 || !cps.iter().all(|p| finite(*p)) {
+                return Err(dropped);
+            }
+            CadKind::Spline {
+                degree: nc.degree() as u32,
+                knots: nc.knots().to_vec(),
+                control_points: cps,
+                weights: if nc.is_rational() {
+                    nc.weights().map(<[f64]>::to_vec).unwrap_or_default()
+                } else {
+                    Vec::new()
+                },
+                closed: nc.is_closed(),
+                periodic: nc.is_periodic(),
+            }
+        }
+        Curve3D::Polyline(pl) => {
+            let pts: Vec<Point3> = pl.points().iter().map(|p| sp(*p)).collect();
+            if pts.len() < 2 || !pts.iter().all(|p| finite(*p)) {
+                return Err(dropped);
+            }
+            if pts.len() == 2 {
+                CadKind::Line {
+                    start: pts[0],
+                    end: pts[1],
+                }
+            } else {
+                let n = pts.len();
+                let knots: Vec<f64> = std::iter::once(0.0)
+                    .chain((0..n).map(|i| i as f64))
+                    .chain(std::iter::once((n - 1) as f64))
+                    .collect();
+                CadKind::Spline {
+                    degree: 1,
+                    knots,
+                    control_points: pts,
+                    weights: Vec::new(),
+                    closed: false,
+                    periodic: false,
+                }
+            }
+        }
+        // A curve kind this writer does not know cannot be expressed.
+        _ => return Err(dropped),
+    };
+    Ok(kind)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cw_math::Vector3;
 
     #[test]
     fn categories_and_linetypes() {
@@ -1542,5 +1917,270 @@ mod tests {
         );
         // An infinite tolerance keeps the ends.
         assert_eq!(sample_curve(&c, 0.0, 1.0, f64::INFINITY).len(), 2);
+    }
+
+    #[test]
+    fn bulged_polylines_reverse() {
+        let v = |x: f64, bulge: f64| ChainVertex {
+            point: Point3::new(x, 0.0, 0.0),
+            bulge,
+        };
+        let open = [v(0.0, 0.5), v(1.0, -0.25), v(2.0, 0.0)];
+        let r = reverse_bulged(&open, false);
+        assert_eq!(r, vec![v(2.0, 0.25), v(1.0, -0.5), v(0.0, 0.0)]);
+        let closed = [v(0.0, 0.5), v(1.0, -0.25), v(2.0, 0.125)];
+        let r = reverse_bulged(&closed, true);
+        // Segments 0→1 (0.5), 1→2 (−0.25), 2→0 (0.125) reversed: 2→1, 1→0, 0→2.
+        assert_eq!(r, vec![v(2.0, 0.25), v(1.0, -0.5), v(0.0, -0.125)]);
+        assert_eq!(reverse_bulged(&r, true), closed.to_vec());
+    }
+
+    #[test]
+    fn database_of_a_document() {
+        use crate::formats::cad::{CadColor, CadKind};
+        let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let line = |a: Point3, b: Point3| Curve3D::Line(cw_geom::Line3D::create(a, b).unwrap());
+        let minus_z = Vector3::new(0.0, 0.0, -1.0);
+        let cw_arc = |c: Point3| {
+            Curve3D::Arc(
+                cw_geom::Arc3D::create_by_center(
+                    c,
+                    minus_z,
+                    Vector3::new(1.0, 0.0, 0.0),
+                    if c.x > 30.0 { 2.0 } else { 1.0 },
+                    0.0,
+                    std::f64::consts::FRAC_PI_2,
+                )
+                .unwrap(),
+            )
+        };
+        let mut d = Document::default();
+        d.apply_template(&LayerTemplate::builtin("Fusion Default").unwrap());
+        d.units = Some(Export2DUnit::Millimeter);
+        let bend = d.layers.iter().position(|l| l.name == "BEND").unwrap();
+        d.layers[bend].visible = false;
+        let outer = d
+            .layer_for_category(GeometryCategory::OuterProfile)
+            .unwrap();
+        let text = d.layer_for_category(GeometryCategory::Text).unwrap();
+        d.add_curves(
+            &[
+                line(p(0.0, 0.0), p(1.0, 0.0)),
+                line(p(1.0, 0.0), p(1.0, 1.0)),
+                line(p(1.0, 1.0), p(0.0, 1.0)),
+                line(p(0.0, 1.0), p(0.0, 0.0)),
+                cw_arc(p(20.0, 0.0)),
+                line(p(20.0, -1.0), p(15.0, -1.0)),
+            ],
+            outer,
+        )
+        .unwrap();
+        d.add_curves(&[cw_arc(p(40.0, 0.0))], bend).unwrap();
+        let ellipse = cw_geom::EllipticalArc3D::create(
+            p(0.0, 10.0),
+            Vector3::Z,
+            Vector3::new(1.0, 0.0, 0.0),
+            2.0,
+            1.0,
+            0.0,
+            std::f64::consts::TAU,
+        )
+        .unwrap();
+        let poly = |pts: Vec<Point3>| Curve3D::Polyline(cw_geom::Polyline3D::create(pts).unwrap());
+        d.add_curves(
+            &[
+                Curve3D::EllipticalArc(ellipse),
+                poly(vec![p(0.0, 20.0), p(1.0, 20.0)]),
+                poly(vec![p(0.0, 30.0), p(1.0, 31.0), p(2.0, 30.0)]),
+            ],
+            text,
+        )
+        .unwrap();
+        d.add_point(p(5.0, 5.0), outer);
+        let db = d.to_database().unwrap();
+        assert_eq!(
+            (db.insunits, db.surfu, db.surfv, db.measurement),
+            (4, 2, 2, 0)
+        );
+        let names: Vec<&str> = db.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "0",
+                "OUTER_PROFILES",
+                "INTERIOR_PROFILES",
+                "BEND",
+                "BEND_EXTENT",
+                "TEXT"
+            ]
+        );
+        assert!(
+            db.layers
+                .iter()
+                .all(|l| l.color == 7 && l.linetype == "Continuous" && l.line_weight == -3)
+        );
+        assert_eq!(db.layers.iter().filter(|l| !l.on).count(), 1);
+        assert!(!db.layers[3].on);
+        let kinds: Vec<&CadKind> = db.entities.iter().map(|e| &e.kind).collect();
+        assert_eq!(kinds.len(), 7);
+        // The square, in millimetres.
+        let CadKind::LwPolyline {
+            vertices,
+            closed,
+            normal,
+            ..
+        } = kinds[0]
+        else {
+            panic!()
+        };
+        assert!(*closed && vertices.len() == 4 && *normal == Vector3::Z);
+        assert_eq!((vertices[2].x, vertices[2].y), (10.0, 10.0));
+        // The chain led by a clockwise arc runs the other way.
+        let q = (std::f64::consts::FRAC_PI_2 / 4.0).tan();
+        let CadKind::LwPolyline {
+            vertices, closed, ..
+        } = kinds[1]
+        else {
+            panic!()
+        };
+        assert!(!*closed);
+        let got: Vec<(f64, f64, f64)> = vertices.iter().map(|v| (v.x, v.y, v.bulge)).collect();
+        assert_eq!(got[0], (150.0, -10.0, 0.0));
+        assert_eq!((got[1].0, got[1].1), (200.0, -10.0));
+        assert!((got[1].2 - q).abs() < 1e-15);
+        assert_eq!((got[2].0, got[2].1, got[2].2), (210.0, 0.0, 0.0));
+        // A lone clockwise arc is written anticlockwise about +Z.
+        let CadKind::Arc {
+            center,
+            radius,
+            start_angle,
+            end_angle,
+            normal,
+        } = kinds[2]
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (*center, *radius, *normal),
+            (Point3::new(400.0, 0.0, 0.0), 20.0, Vector3::Z)
+        );
+        assert!(
+            (start_angle + std::f64::consts::FRAC_PI_2).abs() < 1e-12 && end_angle.abs() < 1e-12
+        );
+        // A whole-turn elliptical arc is a whole ellipse.
+        let CadKind::Ellipse {
+            ratio,
+            start,
+            end,
+            major_axis,
+            ..
+        } = kinds[3]
+        else {
+            panic!()
+        };
+        assert_eq!((*ratio, *start, *end), (0.5, 0.0, std::f64::consts::TAU));
+        assert_eq!(*major_axis, Vector3::new(20.0, 0.0, 0.0));
+        assert!(matches!(kinds[4], CadKind::Line { .. }));
+        let CadKind::Spline {
+            degree,
+            knots,
+            control_points,
+            weights,
+            ..
+        } = kinds[5]
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (*degree, knots.as_slice(), control_points.len()),
+            (1, &[0.0, 0.0, 1.0, 2.0, 2.0][..], 3)
+        );
+        assert!(weights.is_empty());
+        assert_eq!(kinds[6], &CadKind::Point(Point3::new(50.0, 50.0, 0.0)));
+        assert!(
+            db.entities[..6]
+                .iter()
+                .all(|e| e.color == CadColor::ByBlock)
+        );
+        assert_eq!(db.entities[6].color, CadColor::ByLayer);
+        // The DXF carries it all.
+        let text = crate::formats::dxf::write_dxf(&db, crate::formats::cad::CadVersion::R2018);
+        let (back, report) = crate::formats::dxf::read_dxf(text.as_bytes()).unwrap();
+        assert!(report.skipped.is_empty());
+        assert_eq!(back.entities.len(), 7);
+        // Degenerate geometry is dropped.
+        let mut bad = Document::default();
+        bad.apply_template(&LayerTemplate::builtin("Fusion Default").unwrap());
+        bad.add_curves(&[poly(vec![p(1.0, 1.0), p(1.0, 1.0)])], 0)
+            .unwrap();
+        bad.entities[0].entity = Entity::Chain {
+            vertices: vec![],
+            closed: false,
+        };
+        assert_eq!(bad.to_database(), Err(WriteError::GeometryDropped));
+    }
+
+    #[test]
+    fn write_targets_are_checked() {
+        assert_eq!(target_folder("a/b/c.dxf"), std::path::PathBuf::from("a/b"));
+        assert_eq!(target_folder("a\\c.dwg"), std::path::PathBuf::from("a"));
+        assert_eq!(target_folder("c.dxf"), std::path::PathBuf::from("."));
+        assert_eq!(target_folder("/c.dxf"), std::path::PathBuf::from("/"));
+        let root = std::env::temp_dir().join(format!("cw_export2d_targets_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+        assert_eq!(
+            prepare_target(&at("missing/x.dxf")),
+            Err(WriteError::FolderNotFound)
+        );
+        std::fs::write(root.join("plain"), b"x").unwrap();
+        assert_eq!(
+            prepare_target(&at("plain/x.dxf")),
+            Err(WriteError::FolderNotFound)
+        );
+        // An existing target is removed; the probe leaves nothing behind.
+        std::fs::write(root.join("old.dxf"), b"old").unwrap();
+        assert_eq!(prepare_target(&at("old.dxf")), Ok(()));
+        assert!(!root.join("old.dxf").exists());
+        let left: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("plain")]);
+        // A folder standing where the target goes cannot be removed as a file.
+        std::fs::create_dir(root.join("taken.dxf")).unwrap();
+        assert_eq!(prepare_target(&at("taken.dxf")), Err(WriteError::FileInUse));
+        // A folder without write permission (unless permissions are not enforced here).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro = root.join("ro");
+            std::fs::create_dir(&ro).unwrap();
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let enforced = std::fs::File::create(ro.join("check")).is_err();
+            let _ = std::fs::remove_file(ro.join("check"));
+            let got = prepare_target(&at("ro/x.dxf"));
+            assert_eq!(
+                got,
+                if enforced {
+                    Err(WriteError::FolderNotWritable)
+                } else {
+                    Ok(())
+                }
+            );
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(WriteError::OutputMissing.code(), 6);
+        assert_eq!(
+            WriteError::FileInUse.message_id(),
+            Some("FPExportFileInUse")
+        );
+        assert_eq!(WriteError::GeometryDropped.message_id(), None);
+        assert_eq!(
+            WriteError::FolderNotFound.analytics_id(),
+            Some("Export2D.DestinationFolderMissing")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
