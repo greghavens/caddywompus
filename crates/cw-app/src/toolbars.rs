@@ -198,7 +198,12 @@ impl ToolbarControls {
     /// # Errors
     /// Code 3 for an empty definition id; code 2 when the definition is already in this
     /// list.
-    pub fn add_command(&mut self, definition_id: &str, position_id: &str, is_before: bool) -> AppResult<usize> {
+    pub fn add_command(
+        &mut self,
+        definition_id: &str,
+        position_id: &str,
+        is_before: bool,
+    ) -> AppResult<usize> {
         api(|| {
             if definition_id.is_empty() {
                 return Err(AppError::bad_call("a command definition is required"));
@@ -208,7 +213,9 @@ impl ToolbarControls {
                 .iter()
                 .any(|c| matches!(c, ToolbarControl::Command { id, .. } if id == definition_id))
             {
-                return Err(AppError::internal("the command is already in this container"));
+                return Err(AppError::internal(
+                    "the command is already in this container",
+                ));
             }
             Ok(self.insert(
                 ToolbarControl::Command {
@@ -228,10 +235,17 @@ impl ToolbarControls {
     /// # Errors
     /// Code 3 for an id already used by a separator of this list or one that breaks the id
     /// rule.
-    pub fn add_separator(&mut self, id: &str, position_id: &str, is_before: bool) -> AppResult<usize> {
+    pub fn add_separator(
+        &mut self,
+        id: &str,
+        position_id: &str,
+        is_before: bool,
+    ) -> AppResult<usize> {
         api(|| {
             if !is_valid_id(id) {
-                return Err(AppError::bad_call("the id has characters that are not allowed"));
+                return Err(AppError::bad_call(
+                    "the id has characters that are not allowed",
+                ));
             }
             let id = if id.is_empty() {
                 generate_id()
@@ -272,12 +286,18 @@ impl ToolbarControls {
     ) -> AppResult<usize> {
         api(|| {
             if !is_valid_id(id) {
-                return Err(AppError::bad_call("the id has characters that are not allowed"));
+                return Err(AppError::bad_call(
+                    "the id has characters that are not allowed",
+                ));
             }
             if !id.is_empty() && id_taken(id) {
                 return Err(AppError::bad_call("the id is used by a command definition"));
             }
-            let id = if id.is_empty() { generate_id() } else { id.to_owned() };
+            let id = if id.is_empty() {
+                generate_id()
+            } else {
+                id.to_owned()
+            };
             Ok(self.insert(
                 ToolbarControl::DropDown {
                     id,
@@ -313,12 +333,18 @@ impl ToolbarControls {
                 return Err(AppError::bad_call("a default definition is required"));
             }
             if !is_valid_id(id) {
-                return Err(AppError::bad_call("the id has characters that are not allowed"));
+                return Err(AppError::bad_call(
+                    "the id has characters that are not allowed",
+                ));
             }
             if !id.is_empty() && id_taken(id) {
                 return Err(AppError::internal("the split button could not be created"));
             }
-            let id = if id.is_empty() { generate_id() } else { id.to_owned() };
+            let id = if id.is_empty() {
+                generate_id()
+            } else {
+                id.to_owned()
+            };
             Ok(self.insert(
                 ToolbarControl::SplitButton {
                     id,
@@ -443,7 +469,13 @@ pub struct ToolbarPanel {
 impl ToolbarPanel {
     /// `promote(byDefault, positionID, isBefore)` of a command control: true when it is
     /// promoted or already was; false when the control is not in the panel.
-    pub fn promote(&mut self, id: &str, by_default: bool, position_id: &str, is_before: bool) -> bool {
+    pub fn promote(
+        &mut self,
+        id: &str,
+        by_default: bool,
+        position_id: &str,
+        is_before: bool,
+    ) -> bool {
         let Some(ToolbarControl::Command {
             is_promoted,
             is_promoted_by_default,
@@ -509,7 +541,8 @@ impl ToolbarPanel {
             return false;
         };
         self.promoted.remove(at);
-        if let Some(ToolbarControl::Command { is_promoted, .. }) = self.controls.item_by_id_mut(id) {
+        if let Some(ToolbarControl::Command { is_promoted, .. }) = self.controls.item_by_id_mut(id)
+        {
             *is_promoted = false;
         }
         self.is_customized = true;
@@ -569,7 +602,12 @@ impl ToolbarTab {
     /// Whether the tab shows: the active environment is one of its environments, the design
     /// mode is one of its modes, and a contextual tab's finish command is visible.
     #[must_use]
-    pub fn is_shown(&self, active_environment: Option<&str>, mode: &str, visible: &dyn Fn(&str) -> bool) -> bool {
+    pub fn is_shown(
+        &self,
+        active_environment: Option<&str>,
+        mode: &str,
+        visible: &dyn Fn(&str) -> bool,
+    ) -> bool {
         let Some(env) = active_environment else {
             return false;
         };
@@ -819,7 +857,11 @@ impl Layout {
                     });
                 }
                 "Panel" => {
-                    if self.panels.iter().any(|p| p.asset == asset && p.id == n.id()) {
+                    if self
+                        .panels
+                        .iter()
+                        .any(|p| p.asset == asset && p.id == n.id())
+                    {
                         continue;
                     }
                     let promoted: Vec<String> = n
@@ -902,17 +944,27 @@ impl Layout {
     /// # Errors
     /// Code 3 for an unknown product type, an id that breaks the id rule or is in use, or a
     /// folder without `49X31.png` and `98x62.png`.
-    pub fn add_workspace(&mut self, product_type: &str, id: &str, name: &str, resource_folder: &str) -> AppResult<usize> {
+    pub fn add_workspace(
+        &mut self,
+        product_type: &str,
+        id: &str,
+        name: &str,
+        resource_folder: &str,
+    ) -> AppResult<usize> {
         api(|| {
             if !PRODUCT_TYPES.contains(&product_type) {
                 return Err(AppError::bad_call("unknown product type"));
             }
             if !is_valid_id(id) {
-                return Err(AppError::bad_call("the id has characters that are not allowed"));
+                return Err(AppError::bad_call(
+                    "the id has characters that are not allowed",
+                ));
             }
             let dir = std::path::Path::new(resource_folder);
             if !dir.join("49X31.png").is_file() || !dir.join("98x62.png").is_file() {
-                return Err(AppError::bad_call("the resource folder lacks the workspace icons"));
+                return Err(AppError::bad_call(
+                    "the resource folder lacks the workspace icons",
+                ));
             }
             if self.workspaces.iter().any(|w| w.id == id) {
                 return Err(AppError::bad_call("a workspace with this id exists"));
@@ -984,7 +1036,11 @@ impl Layout {
     ///
     /// # Errors
     /// Code 4 for an unknown workspace; code 3 when its product cannot be active.
-    pub fn activate_workspace(&mut self, id: &str, available: &dyn Fn(&Workspace) -> bool) -> AppResult<bool> {
+    pub fn activate_workspace(
+        &mut self,
+        id: &str,
+        available: &dyn Fn(&Workspace) -> bool,
+    ) -> AppResult<bool> {
         api(|| {
             let ws = self
                 .workspace(id)
@@ -996,10 +1052,12 @@ impl Layout {
                 return Ok(true);
             }
             if let Some(old) = self.active_workspace.take() {
-                self.notices.push(WorkspaceNotice::PreDeactivate(old.clone()));
+                self.notices
+                    .push(WorkspaceNotice::PreDeactivate(old.clone()));
                 self.notices.push(WorkspaceNotice::Deactivated(old));
             }
-            self.notices.push(WorkspaceNotice::PreActivate(id.to_owned()));
+            self.notices
+                .push(WorkspaceNotice::PreActivate(id.to_owned()));
             self.active_workspace = Some(id.to_owned());
             self.notices.push(WorkspaceNotice::Activated(id.to_owned()));
             Ok(true)
@@ -1009,7 +1067,8 @@ impl Layout {
     /// Leaves the active workspace (no product active).
     pub fn deactivate_workspace(&mut self) {
         if let Some(old) = self.active_workspace.take() {
-            self.notices.push(WorkspaceNotice::PreDeactivate(old.clone()));
+            self.notices
+                .push(WorkspaceNotice::PreDeactivate(old.clone()));
             self.notices.push(WorkspaceNotice::Deactivated(old));
         }
     }
@@ -1064,7 +1123,9 @@ impl Layout {
     /// The tab with `id` in a workspace.
     #[must_use]
     pub fn tab(&self, workspace: &str, id: &str) -> Option<&ToolbarTab> {
-        self.workspace_tabs(workspace).into_iter().find(|t| t.id == id)
+        self.workspace_tabs(workspace)
+            .into_iter()
+            .find(|t| t.id == id)
     }
 
     fn tab_index(&self, workspace: &str, id: &str) -> Option<usize> {
@@ -1124,7 +1185,13 @@ impl Layout {
     ///
     /// # Errors
     /// Code 3 when the position tab is not a sibling; code 4 for an unknown tab.
-    pub fn move_tab(&mut self, workspace: &str, id: &str, position_id: &str, is_before: bool) -> AppResult<bool> {
+    pub fn move_tab(
+        &mut self,
+        workspace: &str,
+        id: &str,
+        position_id: &str,
+        is_before: bool,
+    ) -> AppResult<bool> {
         api(|| {
             let from = self
                 .tab_index(workspace, id)
@@ -1160,7 +1227,13 @@ impl Layout {
 
     /// The tabs shown for a workspace in the active environment and design mode.
     #[must_use]
-    pub fn shown_tabs(&self, workspace: &str, environment: Option<&str>, mode: &str, visible: &dyn Fn(&str) -> bool) -> Vec<&ToolbarTab> {
+    pub fn shown_tabs(
+        &self,
+        workspace: &str,
+        environment: Option<&str>,
+        mode: &str,
+        visible: &dyn Fn(&str) -> bool,
+    ) -> Vec<&ToolbarTab> {
         let Some(ws) = self.workspace(workspace) else {
             return Vec::new();
         };
@@ -1186,7 +1259,9 @@ impl Layout {
 
     /// The panel with `id` in an asset toolbar, for editing.
     pub fn panel_mut(&mut self, asset: &str, id: &str) -> Option<&mut ToolbarPanel> {
-        self.panels.iter_mut().find(|p| p.asset == asset && p.id == id)
+        self.panels
+            .iter_mut()
+            .find(|p| p.asset == asset && p.id == id)
     }
 
     /// The panels of a tab in left-to-right order (ids without a panel are skipped).
@@ -1220,7 +1295,9 @@ impl Layout {
                 .ok_or_else(|| AppError::deleted("the workspace no longer exists"))?
                 .clone();
             if !is_valid_id(id) {
-                return Err(AppError::bad_call("the id has characters that are not allowed"));
+                return Err(AppError::bad_call(
+                    "the id has characters that are not allowed",
+                ));
             }
             if self.panels.iter().any(|p| p.id == id) {
                 return Err(AppError::bad_call("a panel with this id exists"));
@@ -1289,7 +1366,9 @@ impl Layout {
     pub fn index_within_tab(&self, workspace: &str, panel: &str, tab: &str) -> AppResult<usize> {
         api(|| {
             if !is_valid_id(tab) {
-                return Err(AppError::bad_call("the id has characters that are not allowed"));
+                return Err(AppError::bad_call(
+                    "the id has characters that are not allowed",
+                ));
             }
             self.tab(workspace, tab)
                 .and_then(|t| t.panels.iter().position(|p| p == panel))
@@ -1364,9 +1443,15 @@ mod tests {
         assert!(c.add_drop_down("t", "", "x.y", "", true, &taken).is_err());
         let d = c.add_drop_down("t", "", "", "", true, &taken).unwrap();
         assert!(is_uuid_text(c.item(d).unwrap().id()));
-        assert!(c.add_split_button("a", &[], true, "a", "", true, &taken).is_err());
+        assert!(
+            c.add_split_button("a", &[], true, "a", "", true, &taken)
+                .is_err()
+        );
         assert_eq!(last_error().0, 2);
-        assert!(c.add_split_button("", &[], true, "", "", true, &taken).is_err());
+        assert!(
+            c.add_split_button("", &[], true, "", "", true, &taken)
+                .is_err()
+        );
         assert_eq!(last_error().0, 3);
         c.add_split_button("a", &["b".into()], true, "split", "", true, &taken)
             .unwrap();
@@ -1375,7 +1460,10 @@ mod tests {
         assert!(c.delete("split").is_err());
         assert_eq!(last_error().0, 4);
         c.add_drop_down("t", "", "dd", "", true, &taken).unwrap();
-        c.drop_down_mut("dd").unwrap().add_command("inner", "", true).unwrap();
+        c.drop_down_mut("dd")
+            .unwrap()
+            .add_command("inner", "", true)
+            .unwrap();
         assert!(c.command_ids().contains(&"inner".to_owned()));
     }
 
@@ -1432,7 +1520,11 @@ mod tests {
     #[test]
     fn tab_bar_contextual_restore() {
         let mut bar = TabBar::new();
-        bar.sync(&[("A".into(), false), ("B".into(), false), ("C".into(), false)]);
+        bar.sync(&[
+            ("A".into(), false),
+            ("B".into(), false),
+            ("C".into(), false),
+        ]);
         assert_eq!(bar.current_id(), Some("A"));
         bar.select(1);
         // A contextual tab becomes current; the old index is remembered.
@@ -1444,7 +1536,11 @@ mod tests {
         ]);
         assert_eq!(bar.current_id(), Some("S"));
         assert_eq!(bar.last_active, 1);
-        bar.sync(&[("A".into(), false), ("B".into(), false), ("C".into(), false)]);
+        bar.sync(&[
+            ("A".into(), false),
+            ("B".into(), false),
+            ("C".into(), false),
+        ]);
         assert_eq!(bar.current_id(), Some("B"));
         assert_eq!(bar.last_active, -1);
         // A remembered index equal to the last position is not restored.
@@ -1458,16 +1554,38 @@ mod tests {
         assert_eq!(bar.last_active, 2);
         bar.select(0);
         // Removing the contextual tab while another is current changes nothing.
-        bar.sync(&[("A".into(), false), ("B".into(), false), ("C".into(), false)]);
+        bar.sync(&[
+            ("A".into(), false),
+            ("B".into(), false),
+            ("C".into(), false),
+        ]);
         assert_eq!(bar.current_id(), Some("A"));
         assert_eq!(bar.last_active, 2);
     }
 
     fn design_layout() -> Layout {
         let files = parse(DEFAULT_LAYOUT);
-        let mut l = Layout::from_layout(&files, &["FusionUI/TabToolbar_legacy", "FusionUI/DebugPanels", "NeuCAMUI/DebugPanels", "Commands/Toolbars-new"]);
-        l.add_native_workspace("FusionSolidEnvironment", "Design", "DesignProductType", "FusionAssetType");
-        l.add_native_workspace("FusionRenderEnvironment", "Render", "DesignProductType", "FusionAssetType");
+        let mut l = Layout::from_layout(
+            &files,
+            &[
+                "FusionUI/TabToolbar_legacy",
+                "FusionUI/DebugPanels",
+                "NeuCAMUI/DebugPanels",
+                "Commands/Toolbars-new",
+            ],
+        );
+        l.add_native_workspace(
+            "FusionSolidEnvironment",
+            "Design",
+            "DesignProductType",
+            "FusionAssetType",
+        );
+        l.add_native_workspace(
+            "FusionRenderEnvironment",
+            "Render",
+            "DesignProductType",
+            "FusionAssetType",
+        );
         l
     }
 
@@ -1479,13 +1597,21 @@ mod tests {
             .iter()
             .map(|t| t.id.as_str())
             .collect();
-        assert_eq!(&tabs[..4], ["SolidTab", "SurfaceTab", "FormTab", "SheetMetalTab"]);
+        assert_eq!(
+            &tabs[..4],
+            ["SolidTab", "SurfaceTab", "FormTab", "SheetMetalTab"]
+        );
         let solid = l.tab("FusionSolidEnvironment", "SolidTab").unwrap();
         let panels: Vec<&str> = l.tab_panels(solid).iter().map(|p| p.id.as_str()).collect();
         assert_eq!(panels[0], "SolidCreatePanel");
         let vis = |_: &str| false;
         let shown: Vec<&str> = l
-            .shown_tabs("FusionSolidEnvironment", Some("FusionSolidEnvironment"), "PART", &vis)
+            .shown_tabs(
+                "FusionSolidEnvironment",
+                Some("FusionSolidEnvironment"),
+                "PART",
+                &vis,
+            )
             .iter()
             .map(|t| t.id.as_str())
             .collect();
@@ -1494,12 +1620,20 @@ mod tests {
         assert!(!shown.contains(&"AssemblyTab"));
         let sketching = |id: &str| id == "SketchStop";
         let shown: Vec<&str> = l
-            .shown_tabs("FusionSolidEnvironment", Some("FusionSolidEnvironment"), "PART", &sketching)
+            .shown_tabs(
+                "FusionSolidEnvironment",
+                Some("FusionSolidEnvironment"),
+                "PART",
+                &sketching,
+            )
             .iter()
             .map(|t| t.id.as_str())
             .collect();
         assert!(shown.contains(&"SketchTab"));
-        assert!(l.shown_tabs("FusionSolidEnvironment", None, "PART", &vis).is_empty());
+        assert!(
+            l.shown_tabs("FusionSolidEnvironment", None, "PART", &vis)
+                .is_empty()
+        );
         let render: Vec<&str> = l
             .workspace_tabs("FusionRenderEnvironment")
             .iter()
@@ -1511,42 +1645,104 @@ mod tests {
         assert!(l.menus().count() > 0);
         let sketch = l.panel("FusionAssetType", "SketchCreatePanel").unwrap();
         assert_eq!(sketch.promoted[0], "DrawPolyline");
-        assert!(sketch.controls.command_ids().contains(&"CircleTwoPoint".to_owned()));
+        assert!(
+            sketch
+                .controls
+                .command_ids()
+                .contains(&"CircleTwoPoint".to_owned())
+        );
     }
 
     #[test]
     fn workspace_tab_panel_editing() {
         let mut l = design_layout();
-        assert!(l.add_tab("FusionSolidEnvironment", "SolidTab", "x").is_err());
+        assert!(
+            l.add_tab("FusionSolidEnvironment", "SolidTab", "x")
+                .is_err()
+        );
         assert!(l.add_tab("FusionSolidEnvironment", "", "x").is_err());
         assert!(l.add_tab("Nope", "T", "x").is_err());
         assert_eq!(last_error().0, 4);
-        l.add_tab("FusionSolidEnvironment", "MyTab", "Mine").unwrap();
-        l.move_tab("FusionSolidEnvironment", "MyTab", "SolidTab", true).unwrap();
+        l.add_tab("FusionSolidEnvironment", "MyTab", "Mine")
+            .unwrap();
+        l.move_tab("FusionSolidEnvironment", "MyTab", "SolidTab", true)
+            .unwrap();
         assert_eq!(l.workspace_tabs("FusionSolidEnvironment")[0].id, "MyTab");
-        l.move_tab("FusionSolidEnvironment", "MyTab", "SolidTab", false).unwrap();
+        l.move_tab("FusionSolidEnvironment", "MyTab", "SolidTab", false)
+            .unwrap();
         assert_eq!(l.workspace_tabs("FusionSolidEnvironment")[1].id, "MyTab");
-        assert!(l.move_tab("FusionSolidEnvironment", "MyTab", "NoTab", false).is_err());
+        assert!(
+            l.move_tab("FusionSolidEnvironment", "MyTab", "NoTab", false)
+                .is_err()
+        );
         assert!(l.delete_tab("FusionSolidEnvironment", "SolidTab").is_err());
-        l.add_panel("FusionSolidEnvironment", Some("MyTab"), "P1", "One", "", true).unwrap();
-        l.add_panel("FusionSolidEnvironment", Some("MyTab"), "P0", "Zero", "P1", true).unwrap();
-        assert_eq!(l.tab("FusionSolidEnvironment", "MyTab").unwrap().panels, ["P0", "P1"]);
-        assert_eq!(l.index_within_tab("FusionSolidEnvironment", "P1", "MyTab").unwrap(), 1);
-        assert!(l.index_within_tab("FusionSolidEnvironment", "P1", "a.b").is_err());
-        assert!(l.add_panel("FusionSolidEnvironment", None, "P1", "dup", "", true).is_err());
-        assert!(l.add_panel("FusionSolidEnvironment", None, "SolidCreatePanel", "dup", "", true).is_err());
+        l.add_panel(
+            "FusionSolidEnvironment",
+            Some("MyTab"),
+            "P1",
+            "One",
+            "",
+            true,
+        )
+        .unwrap();
+        l.add_panel(
+            "FusionSolidEnvironment",
+            Some("MyTab"),
+            "P0",
+            "Zero",
+            "P1",
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            l.tab("FusionSolidEnvironment", "MyTab").unwrap().panels,
+            ["P0", "P1"]
+        );
+        assert_eq!(
+            l.index_within_tab("FusionSolidEnvironment", "P1", "MyTab")
+                .unwrap(),
+            1
+        );
+        assert!(
+            l.index_within_tab("FusionSolidEnvironment", "P1", "a.b")
+                .is_err()
+        );
+        assert!(
+            l.add_panel("FusionSolidEnvironment", None, "P1", "dup", "", true)
+                .is_err()
+        );
+        assert!(
+            l.add_panel(
+                "FusionSolidEnvironment",
+                None,
+                "SolidCreatePanel",
+                "dup",
+                "",
+                true
+            )
+            .is_err()
+        );
         // Without a tab the panel goes to ToolsTab.
-        l.add_panel("FusionSolidEnvironment", None, "Loose", "Loose", "", true).unwrap();
-        assert!(l
-            .tab("FusionSolidEnvironment", "ToolsTab")
-            .unwrap()
-            .panels
-            .contains(&"Loose".to_owned()));
+        l.add_panel("FusionSolidEnvironment", None, "Loose", "Loose", "", true)
+            .unwrap();
+        assert!(
+            l.tab("FusionSolidEnvironment", "ToolsTab")
+                .unwrap()
+                .panels
+                .contains(&"Loose".to_owned())
+        );
         // In a workspace without ToolsTab, one is created.
-        l.add_panel("FusionRenderEnvironment", None, "RLoose", "R", "", true).unwrap();
-        assert_eq!(l.tab("FusionRenderEnvironment", "ToolsTab").unwrap().panels, ["RLoose"]);
+        l.add_panel("FusionRenderEnvironment", None, "RLoose", "R", "", true)
+            .unwrap();
+        assert_eq!(
+            l.tab("FusionRenderEnvironment", "ToolsTab").unwrap().panels,
+            ["RLoose"]
+        );
         l.delete_panel("FusionAssetType", "P0").unwrap();
-        assert_eq!(l.tab("FusionSolidEnvironment", "MyTab").unwrap().panels, ["P1"]);
+        assert_eq!(
+            l.tab("FusionSolidEnvironment", "MyTab").unwrap().panels,
+            ["P1"]
+        );
         assert!(l.delete_tab("FusionSolidEnvironment", "MyTab").unwrap());
     }
 
@@ -1554,8 +1750,10 @@ mod tests {
     fn workspace_activation_and_registry() {
         let mut l = design_layout();
         let all = |_: &Workspace| true;
-        l.activate_workspace("FusionSolidEnvironment", &all).unwrap();
-        l.activate_workspace("FusionRenderEnvironment", &all).unwrap();
+        l.activate_workspace("FusionSolidEnvironment", &all)
+            .unwrap();
+        l.activate_workspace("FusionRenderEnvironment", &all)
+            .unwrap();
         assert_eq!(
             l.take_notices(),
             [
@@ -1568,20 +1766,38 @@ mod tests {
             ]
         );
         let none = |_: &Workspace| false;
-        assert!(l.activate_workspace("FusionSolidEnvironment", &none).is_err());
+        assert!(
+            l.activate_workspace("FusionSolidEnvironment", &none)
+                .is_err()
+        );
         assert_eq!(last_error().0, 3);
         assert!(l.activate_workspace("Nope", &all).is_err());
         assert!(l.add_workspace("BadProduct", "W", "W", "").is_err());
-        assert!(l.add_workspace("DesignProductType", "W", "W", "no-such-folder").is_err());
+        assert!(
+            l.add_workspace("DesignProductType", "W", "W", "no-such-folder")
+                .is_err()
+        );
         let dir = std::env::temp_dir().join(format!("cw-app-ws-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("49X31.png"), b"x").unwrap();
         std::fs::write(dir.join("98x62.png"), b"x").unwrap();
         let folder = dir.to_string_lossy().into_owned();
-        l.add_workspace("DesignProductType", "MyWs", "Mine", &folder).unwrap();
-        assert!(l.add_workspace("DesignProductType", "MyWs", "Mine", &folder).is_err());
-        assert!(l.add_workspace("DesignProductType", "a.b", "Mine", &folder).is_err());
-        assert_eq!(l.workspaces_by_product_type("DesignProductType").unwrap().len(), 3);
+        l.add_workspace("DesignProductType", "MyWs", "Mine", &folder)
+            .unwrap();
+        assert!(
+            l.add_workspace("DesignProductType", "MyWs", "Mine", &folder)
+                .is_err()
+        );
+        assert!(
+            l.add_workspace("DesignProductType", "a.b", "Mine", &folder)
+                .is_err()
+        );
+        assert_eq!(
+            l.workspaces_by_product_type("DesignProductType")
+                .unwrap()
+                .len(),
+            3
+        );
         assert!(l.workspaces_by_product_type("Bad").is_err());
         assert!(l.delete_workspace("FusionSolidEnvironment").is_err());
         assert!(l.delete_workspace("FusionRenderEnvironment").is_err());
