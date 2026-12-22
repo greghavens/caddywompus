@@ -38,6 +38,20 @@ pub mod keys {
     pub const NOT_ENOUGH_ROOM_3D: &str = "ARRANGE_3D_NOT_ENOUGH_ROOM";
     /// Not enough room for one named 3D item.
     pub const ITEM_DOES_NOT_FIT_3D: &str = "ARRANGE_3D_ITEM_DOES_NOT_FIT";
+    /// A length, width or height that is not above 0.
+    pub const INVALID_PARAMETER_NOT_POSITIVE: &str =
+        "INVALID_PARAMETER_NEGATIVE_NUMBER_AND_ZERO";
+    /// A spacing, frame width or ceiling clearance below 0.
+    pub const INVALID_PARAMETER_NEGATIVE: &str = "INVALID_PARAMETER_NEGATIVE_NUMBER";
+    /// A quantity that is neither a whole number above 0 nor −1.
+    pub const INVALID_PARAMETER_COUNT: &str =
+        "INVALID_PARAMETER_NEGATIVE_NUMBER_ZERO_AND_NEGATIVE";
+    /// No component to arrange, or every component excluded.
+    pub const NO_SHAPES: &str = "ARRANGE_2D_NO_SHAPES";
+    /// A 2D component face that is not planar.
+    pub const MISSING_FACE: &str = "ARRANGE_ERROR_MISSING_FACE";
+    /// A component whose quantity is 0 received no placement (information only).
+    pub const ITEM_QUANTITY_ZERO: &str = "ARRANGE_ITEM_QTY_0";
 }
 
 /// The two numbers the 3D engine receives, derived from `objectSpacing`.

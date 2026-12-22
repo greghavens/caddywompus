@@ -1,11 +1,11 @@
 //! The creation input of an arrange feature: the definition (solver, copies, 2D global
-//! settings), the components and the one envelope input.
+//! settings), the components and three envelope slots (plane, profile/face and 3D).
 //!
-//! Setter validation follows the API layer: null arguments and solver mismatches fail with
-//! code 3, and the members gated by the advanced-arrange entitlement fail with code 3 when
-//! it is off. The entitlement is a local configuration switch here, passed when the input is
-//! created. Value ranges of lengths and spacings are not checked at set time; they surface
-//! when the feature is added or computed (`UNCERTAIN.md` U-ARR-18).
+//! Setter validation follows the API layer: null arguments fail with code 3, and the
+//! members gated by the advanced-arrange entitlement fail with code 3 when it is off. The
+//! entitlement is a local configuration switch here, passed when the input is created. No
+//! setter checks the solver type against the envelope kind, and value ranges are not checked
+//! at set time: both surface when the feature is computed.
 
 use cw_features::ValueInput;
 use cw_math::Vector3;
@@ -15,13 +15,13 @@ use crate::enums::{ArrangePriority, ArrangeRotationType, ArrangeSolverType};
 use crate::error::{ApiError, ApiResult};
 use crate::host::{EntityRef, OccurrencePath};
 
-/// The default of the envelope input's partial-arrange flag (`UNCERTAIN.md` U-ARR-4).
+/// The default of the envelope input's partial-arrange flag.
 pub const DEFAULT_PARTIAL_ARRANGE: bool = false;
-/// The default frame width, object spacing and placement clearance, cm (`UNCERTAIN.md`
-/// U-ARR-4).
+/// The value an unset frame width, object spacing, placement clearance, ceiling clearance,
+/// envelope spacing or origin offset takes, cm.
 pub const DEFAULT_CLEARANCE: f64 = 0.0;
-/// The default gap between successive sheets, cm (`UNCERTAIN.md` U-ARR-4).
-pub const DEFAULT_ENVELOPE_SPACING: f64 = 0.0;
+/// The number of sheets an unset plane-envelope quantity means.
+pub const DEFAULT_SHEET_QUANTITY: f64 = 1.0;
 
 fn is_2d(solver: ArrangeSolverType) -> bool {
     solver != ArrangeSolverType::Box3D
@@ -188,12 +188,13 @@ impl ArrangeDefinitionInput {
     }
 }
 
-/// Identifies one envelope input object; it stops being valid once another `set*Envelope`
-/// call succeeds.
+/// Identifies one envelope input object. Every envelope input an input ever returned stays
+/// valid; a later `set*Envelope` call of the same kind only stops the input from using it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EnvelopeHandle(u64);
 
-/// The kind-specific part of an envelope input.
+/// The kind-specific part of an envelope input. A value member that was never set reads
+/// back as `None` (null); unset values are not passed on, so the model defaults apply.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EnvelopeInputKind {
     /// `Arrange2DPlaneEnvelopeInput`: a rectangle on a construction plane, possibly
@@ -202,19 +203,19 @@ pub enum EnvelopeInputKind {
         /// The construction plane.
         plane: EntityRef,
         /// Length along the plane X.
-        length: ValueInput,
+        length: Option<ValueInput>,
         /// Width along the plane Y.
-        width: ValueInput,
-        /// Offset of the rectangle along the plane X.
-        origin_x_offset: ValueInput,
-        /// Offset of the rectangle along the plane Y.
-        origin_y_offset: ValueInput,
-        /// Number of sheets; −1 is unlimited.
-        quantity: ValueInput,
-        /// Gap between successive sheets.
-        envelope_spacing: ValueInput,
+        width: Option<ValueInput>,
+        /// Offset of the rectangle along the plane X (unset: 0).
+        origin_x_offset: Option<ValueInput>,
+        /// Offset of the rectangle along the plane Y (unset: 0).
+        origin_y_offset: Option<ValueInput>,
+        /// Number of sheets, −1 unlimited (unset: one sheet).
+        quantity: Option<ValueInput>,
+        /// Gap between successive sheets (unset: 0).
+        envelope_spacing: Option<ValueInput>,
     },
-    /// `Arrange2DProfileOrFaceEnvelopeInput`: one envelope per profile or planar face.
+    /// `Arrange2DProfileOrFaceEnvelopeInput`: one envelope per profile or face.
     ProfileOrFace {
         /// The profiles and faces.
         profiles_or_faces: Vec<EntityRef>,
@@ -224,17 +225,17 @@ pub enum EnvelopeInputKind {
         /// The construction plane.
         plane: EntityRef,
         /// Extent along the plane X.
-        length: ValueInput,
+        length: Option<ValueInput>,
         /// Extent along the plane Y.
-        width: ValueInput,
+        width: Option<ValueInput>,
         /// Extent along the plane normal.
-        height: ValueInput,
-        /// Offset along the plane X.
-        origin_x_offset: ValueInput,
-        /// Offset along the plane Y.
-        origin_y_offset: ValueInput,
-        /// Clearance below the top of the box.
-        ceiling_clearance: ValueInput,
+        height: Option<ValueInput>,
+        /// Offset along the plane X (unset: 0).
+        origin_x_offset: Option<ValueInput>,
+        /// Offset along the plane Y (unset: 0).
+        origin_y_offset: Option<ValueInput>,
+        /// Clearance below the top of the box (unset: 0).
+        ceiling_clearance: Option<ValueInput>,
     },
 }
 
@@ -245,26 +246,26 @@ pub struct ArrangeEnvelopeInput {
     advanced: bool,
     pub(crate) kind: EnvelopeInputKind,
     is_partial_arrange_allowed: bool,
-    placement_clearance: ValueInput,
-    frame_width: ValueInput,
-    object_spacing: ValueInput,
+    placement_clearance: Option<ValueInput>,
+    frame_width: Option<ValueInput>,
+    object_spacing: Option<ValueInput>,
     is_flipped: bool,
 }
 
 macro_rules! value_member {
     ($get:ident, $set:ident, $field:ident, $what:literal) => {
-        #[doc = concat!("`", $what, "`.")]
+        #[doc = concat!("`", $what, "`: `None` (null) until set; an unset value is 0 cm.")]
         #[must_use]
-        pub const fn $get(&self) -> &ValueInput {
-            &self.$field
+        pub const fn $get(&self) -> Option<&ValueInput> {
+            self.$field.as_ref()
         }
 
-        #[doc = concat!("`", $what, "` (set). Any value is stored; ranges are checked at add.")]
+        #[doc = concat!("`", $what, "` (set). Any value is stored; ranges are checked by compute.")]
         ///
         /// # Errors
         /// Code 3 for a null value.
         pub fn $set(&mut self, value: Option<ValueInput>) -> ApiResult<()> {
-            self.$field = require_value(value, $what)?;
+            self.$field = Some(require_value(value, $what)?);
             Ok(())
         }
     };
@@ -272,26 +273,26 @@ macro_rules! value_member {
 
 macro_rules! kind_member {
     ($get:ident, $set:ident, $what:literal, $($variant:ident)|+ => $field:ident) => {
-        #[doc = concat!("`", $what, "`.")]
+        #[doc = concat!("`", $what, "`: `None` (null) until set.")]
         ///
         /// # Errors
         /// Code 3 when this envelope kind has no such member.
-        pub fn $get(&self) -> ApiResult<&ValueInput> {
+        pub fn $get(&self) -> ApiResult<Option<&ValueInput>> {
             match &self.kind {
-                $(EnvelopeInputKind::$variant { $field, .. })|+ => Ok($field),
+                $(EnvelopeInputKind::$variant { $field, .. })|+ => Ok($field.as_ref()),
                 #[allow(unreachable_patterns)]
                 _ => Err(ApiError::bad_call(concat!("this envelope has no ", $what))),
             }
         }
 
-        #[doc = concat!("`", $what, "` (set). Any value is stored; ranges are checked at add.")]
+        #[doc = concat!("`", $what, "` (set). Any value is stored; ranges are checked by compute.")]
         ///
         /// # Errors
         /// Code 3 when this envelope kind has no such member or for a null value.
         pub fn $set(&mut self, value: Option<ValueInput>) -> ApiResult<()> {
             match &mut self.kind {
                 $(EnvelopeInputKind::$variant { $field, .. })|+ => {
-                    *$field = require_value(value, $what)?;
+                    *$field = Some(require_value(value, $what)?);
                     Ok(())
                 }
                 #[allow(unreachable_patterns)]
@@ -308,9 +309,9 @@ impl ArrangeEnvelopeInput {
             advanced,
             kind,
             is_partial_arrange_allowed: DEFAULT_PARTIAL_ARRANGE,
-            placement_clearance: ValueInput::Real(DEFAULT_CLEARANCE),
-            frame_width: ValueInput::Real(DEFAULT_CLEARANCE),
-            object_spacing: ValueInput::Real(DEFAULT_CLEARANCE),
+            placement_clearance: None,
+            frame_width: None,
+            object_spacing: None,
             is_flipped: false,
         }
     }
@@ -421,13 +422,14 @@ impl ArrangeEnvelopeInput {
     kind_member!(origin_y_offset, set_origin_y_offset, "originYOffset", Plane | Box3D => origin_y_offset);
     kind_member!(ceiling_clearance, set_ceiling_clearance, "ceilingClearance", Box3D => ceiling_clearance);
 
-    /// `quantity` of a plane envelope: the number of sheets, −1 unlimited.
+    /// `quantity` of a plane envelope: the number of sheets, −1 unlimited; `None` (null)
+    /// until set, which means one sheet.
     ///
     /// # Errors
     /// Code 3 on another envelope kind.
-    pub fn quantity(&self) -> ApiResult<&ValueInput> {
+    pub fn quantity(&self) -> ApiResult<Option<&ValueInput>> {
         match &self.kind {
-            EnvelopeInputKind::Plane { quantity, .. } => Ok(quantity),
+            EnvelopeInputKind::Plane { quantity, .. } => Ok(quantity.as_ref()),
             _ => Err(ApiError::bad_call("this envelope has no quantity")),
         }
     }
@@ -449,22 +451,22 @@ impl ArrangeEnvelopeInput {
                         "more than one sheet needs advanced arrange",
                     ));
                 }
-                *quantity = require_value(value, "quantity")?;
+                *quantity = Some(require_value(value, "quantity")?);
                 Ok(())
             }
             _ => Err(ApiError::bad_call("this envelope has no quantity")),
         }
     }
 
-    /// `envelopeSpacing` of a plane envelope.
+    /// `envelopeSpacing` of a plane envelope; `None` (null) until set.
     ///
     /// # Errors
     /// Code 3 on another envelope kind.
-    pub fn envelope_spacing(&self) -> ApiResult<&ValueInput> {
+    pub fn envelope_spacing(&self) -> ApiResult<Option<&ValueInput>> {
         match &self.kind {
             EnvelopeInputKind::Plane {
                 envelope_spacing, ..
-            } => Ok(envelope_spacing),
+            } => Ok(envelope_spacing.as_ref()),
             _ => Err(ApiError::bad_call("this envelope has no envelopeSpacing")),
         }
     }
@@ -484,7 +486,7 @@ impl ArrangeEnvelopeInput {
                         "the envelope spacing needs advanced arrange",
                     ));
                 }
-                *envelope_spacing = require_value(value, "envelopeSpacing")?;
+                *envelope_spacing = Some(require_value(value, "envelopeSpacing")?);
                 Ok(())
             }
             _ => Err(ApiError::bad_call("this envelope has no envelopeSpacing")),
@@ -505,14 +507,10 @@ impl ArrangeEnvelopeInput {
     /// `profilesOrFaces` (set).
     ///
     /// # Errors
-    /// Code 3 on another envelope kind, or when the list holds no usable profile or planar
-    /// face, an entry that is neither, or more than one entry without the entitlement.
-    pub fn set_profiles_or_faces(
-        &mut self,
-        host: &dyn ArrangeHost,
-        entities: &[EntityRef],
-    ) -> ApiResult<()> {
-        check_profiles_or_faces(host, entities, self.advanced)?;
+    /// Code 3 on another envelope kind, for an empty list, or for more than one entry
+    /// without the entitlement.
+    pub fn set_profiles_or_faces(&mut self, entities: &[EntityRef]) -> ApiResult<()> {
+        check_profiles_or_faces(entities, self.advanced)?;
         match &mut self.kind {
             EnvelopeInputKind::ProfileOrFace { profiles_or_faces } => {
                 *profiles_or_faces = entities.to_vec();
@@ -523,36 +521,16 @@ impl ArrangeEnvelopeInput {
     }
 }
 
-/// The checks of a profile/face envelope list: not empty, one entry without the
-/// entitlement, every entry a profile or a planar face, and every profile the only profile
-/// of its sketch (refused here rather than at compute, `UNCERTAIN.md` U-ARR-5).
-pub(crate) fn check_profiles_or_faces(
-    host: &dyn ArrangeHost,
-    entities: &[EntityRef],
-    advanced: bool,
-) -> ApiResult<()> {
+/// The checks of a profile/face envelope list: not empty, and one entry without the
+/// entitlement. The entries themselves are not checked here: an unusable profile or face
+/// is reported by compute.
+pub(crate) fn check_profiles_or_faces(entities: &[EntityRef], advanced: bool) -> ApiResult<()> {
     if entities.is_empty() {
         return Err(ApiError::bad_call("no profile or face was given"));
     }
     if entities.len() > 1 && !advanced {
         return Err(ApiError::bad_call(
             "more than one envelope needs advanced arrange",
-        ));
-    }
-    if entities
-        .iter()
-        .any(|e| !(host.is_profile(e) || host.is_planar_face(e)))
-    {
-        return Err(ApiError::bad_call(
-            "every envelope must be a profile or a planar face",
-        ));
-    }
-    if entities
-        .iter()
-        .any(|e| host.is_profile(e) && host.sketch_profile_count(e) != 1)
-    {
-        return Err(ApiError::bad_call(
-            "a profile envelope must be the only profile of its sketch",
         ));
     }
     Ok(())
@@ -574,6 +552,7 @@ pub struct ComponentContext {
 pub struct ArrangeComponent {
     pub(crate) part: EntityRef,
     pub(crate) occurrence: OccurrencePath,
+    solver: ArrangeSolverType,
     quantity: i32,
     is_direction_flipped: bool,
     rotation_type: ArrangeRotationType,
@@ -584,7 +563,7 @@ pub struct ArrangeComponent {
     up_direction: Vector3,
 }
 
-/// The default priority of a component (`UNCERTAIN.md` U-ARR-9).
+/// The default priority of a component.
 pub const DEFAULT_PRIORITY: ArrangePriority = ArrangePriority::Medium;
 
 impl ArrangeComponent {
@@ -600,22 +579,31 @@ impl ArrangeComponent {
         &self.occurrence
     }
 
-    /// `quantity`: −1 uses the global quantity (2D; 3D always arranges one).
+    /// `quantity`: −1 uses the global quantity (2D). A 3D component reads 0 until a quantity
+    /// is set.
     #[must_use]
-    pub const fn quantity(&self) -> i32 {
-        self.quantity
+    pub fn quantity(&self) -> i32 {
+        if self.solver == ArrangeSolverType::Box3D && self.quantity == -1 {
+            0
+        } else {
+            self.quantity
+        }
     }
 
-    /// `isDirectionFlipped` (2D).
+    /// `isDirectionFlipped` (2D; always false for 3D).
     #[must_use]
-    pub const fn is_direction_flipped(&self) -> bool {
-        self.is_direction_flipped
+    pub fn is_direction_flipped(&self) -> bool {
+        self.solver != ArrangeSolverType::Box3D && self.is_direction_flipped
     }
 
-    /// `rotationType` (2D).
+    /// `rotationType` (2D; `NoneArrangeRotationType` for 3D).
     #[must_use]
-    pub const fn rotation_type(&self) -> ArrangeRotationType {
-        self.rotation_type
+    pub fn rotation_type(&self) -> ArrangeRotationType {
+        if self.solver == ArrangeSolverType::Box3D {
+            ArrangeRotationType::NoRotation
+        } else {
+            self.rotation_type
+        }
     }
 
     /// `rotation`: radians, counter-clockwise from `zeroDirection` (2D true shape).
@@ -630,10 +618,10 @@ impl ArrangeComponent {
         self.priority
     }
 
-    /// `isFiller` (2D true shape).
+    /// `isFiller` (2D true shape; always false for 3D).
     #[must_use]
-    pub const fn is_filler(&self) -> bool {
-        self.is_filler
+    pub fn is_filler(&self) -> bool {
+        self.solver != ArrangeSolverType::Box3D && self.is_filler
     }
 
     /// `zeroDirection`: the zero-angle reference direction.
@@ -714,14 +702,18 @@ impl ArrangeComponentMut<'_> {
         Ok(())
     }
 
-    /// `isDirectionFlipped` (set).
+    /// `isDirectionFlipped` (set); silently ignored for 3D.
     pub fn set_is_direction_flipped(&mut self, value: bool) {
-        self.component.is_direction_flipped = value;
+        if self.ctx.solver != ArrangeSolverType::Box3D {
+            self.component.is_direction_flipped = value;
+        }
     }
 
-    /// `rotationType` (set).
+    /// `rotationType` (set); silently ignored for 3D.
     pub fn set_rotation_type(&mut self, value: ArrangeRotationType) {
-        self.component.rotation_type = value;
+        if self.ctx.solver != ArrangeSolverType::Box3D {
+            self.component.rotation_type = value;
+        }
     }
 
     fn require_true_shape(&self, what: &str) -> ApiResult<()> {
@@ -744,15 +736,17 @@ impl ArrangeComponentMut<'_> {
         Ok(())
     }
 
-    /// `setRotationUsingEdge`: sets `rotation` so the edge direction, projected into the
-    /// nesting plane, becomes the zero angle; it is the counter-clockwise angle about the up
-    /// direction from `zeroDirection` to the edge (`UNCERTAIN.md` U-ARR-8 for curved edges:
-    /// the chord direction is used).
+    /// `setRotationUsingEdge`: sets `rotation` from the edge's chord (end vertex minus start
+    /// vertex, for straight and curved edges alike) expressed in the part's laid-flat frame
+    /// (X the zero direction, Z the up direction, flips included). The rotation is the 3D
+    /// angle between that frame's X axis and the chord, without projecting the chord into
+    /// the nesting plane, negative when the Z component of `X × chord` is negative, so it
+    /// lies in (−π, π]. A closed edge has a zero chord and gives 0.
     ///
     /// # Errors
-    /// Code 3 for the rectangular and 3D solvers, a null or non-edge argument, an edge
-    /// that does not resolve or lies along the up direction, or a component whose occurrence
-    /// no longer resolves.
+    /// Code 3 for the rectangular and 3D solvers, a null or non-edge argument, an edge that
+    /// does not resolve or does not belong to the component's own occurrence, or a component
+    /// whose occurrence no longer resolves.
     pub fn set_rotation_using_edge(
         &mut self,
         host: &dyn ArrangeHost,
@@ -768,19 +762,22 @@ impl ArrangeComponentMut<'_> {
                 "the component's occurrence does not resolve",
             ));
         }
-        let dir = host
-            .edge_direction(edge)
-            .ok_or_else(|| ApiError::bad_call("the edge does not resolve"))?;
-        let up = self.component.up_direction;
-        let zero = self.component.zero_direction;
-        let side = up.cross(zero);
-        let (x, y) = (dir.dot(zero), dir.dot(side));
-        if x == 0.0 && y == 0.0 {
+        if host.owning_occurrence(edge).as_ref() != Some(&self.component.occurrence) {
             return Err(ApiError::bad_call(
-                "the edge is perpendicular to the nesting plane",
+                "the edge does not belong to the component's occurrence",
             ));
         }
-        self.component.rotation = y.atan2(x);
+        let chord = host
+            .edge_direction(edge)
+            .ok_or_else(|| ApiError::bad_call("the edge does not resolve"))?;
+        let up = self.component.up_direction();
+        let x = self.component.zero_direction;
+        let y = up.cross(x);
+        // The chord in the laid-flat frame.
+        let v = Vector3::new(chord.dot(x), chord.dot(y), chord.dot(up));
+        let cross = Vector3::new(0.0, -v.z, v.y);
+        let angle = cross.length().atan2(v.x);
+        self.component.rotation = if cross.z < 0.0 { -angle } else { angle };
         Ok(())
     }
 
@@ -851,22 +848,24 @@ impl ArrangeComponents {
         Ok(ArrangeComponentMut { component, ctx })
     }
 
-    /// `add(occurrenceOrFace)`. 2D: an occurrence lies on its largest planar face, a planar
-    /// face orients its part (face up when `face_up`). 3D: a face only names its occurrence
-    /// and the original orientation is kept. The same occurrence twice is refused
-    /// (`UNCERTAIN.md` U-ARR-7); so is a face that is not planar for 2D (U-ARR-6).
+    /// `add(occurrenceOrFace)`. 2D: an occurrence lies on its largest planar face, a face
+    /// orients its part (face up when `face_up`) and starts with its direction flipped when
+    /// `face_up` is false; a face that is not planar is accepted and reported by compute.
+    /// 3D: a face only names its occurrence and the original orientation is kept. An
+    /// occurrence or face already in the arrangement (the same entity; an occurrence and a
+    /// face of it are different entries) is not added again: the call returns `None` (null) without an error.
     ///
     /// # Errors
-    /// Code 3 for anything other than an occurrence or face, a face that is not planar
-    /// (2D), an occurrence that does not resolve or is already in the arrangement, or a
-    /// part with no planar face to lie on.
+    /// Code 3 for anything other than an occurrence or face, a face or occurrence that does
+    /// not resolve, the root component, an occurrence with child occurrences, or (2D) an
+    /// occurrence with no planar face to lie on.
     pub fn add(
         &mut self,
         host: &dyn ArrangeHost,
         solver: ArrangeSolverType,
         face_up: bool,
         part: &EntityRef,
-    ) -> ApiResult<usize> {
+    ) -> ApiResult<Option<usize>> {
         let is_face = matches!(part, EntityRef::Face(_));
         if !(matches!(part, EntityRef::Occurrence(_)) || is_face) {
             return Err(ApiError::bad_call(
@@ -876,27 +875,40 @@ impl ArrangeComponents {
         if is_face && !host.is_face(part) {
             return Err(ApiError::bad_call("the face does not resolve"));
         }
-        if is_face && is_2d(solver) && !host.is_planar_face(part) {
-            return Err(ApiError::bad_call("a 2D arrangement needs a planar face"));
-        }
         let occurrence = host
             .owning_occurrence(part)
             .filter(|p| host.resolves(p))
             .ok_or_else(|| ApiError::bad_call("the occurrence does not resolve"))?;
-        if self.items.iter().any(|c| c.occurrence == occurrence) {
-            return Err(ApiError::bad_call("the occurrence is already arranged"));
+        if occurrence.is_root() {
+            return Err(ApiError::bad_call("the root component cannot be arranged"));
+        }
+        if !host.children(&occurrence).is_empty() {
+            return Err(ApiError::bad_call(
+                "an occurrence with child occurrences cannot be arranged",
+            ));
+        }
+        if self.items.iter().any(|c| &c.part == part) {
+            return Ok(None);
         }
         let (up, zero) = if is_2d(solver) {
-            host.part_orientation(part, face_up)
-                .ok_or_else(|| ApiError::bad_call("the part has no planar face to lie on"))?
+            match host.part_orientation(part, face_up) {
+                Some(o) => o,
+                None if is_face => (Vector3::new(0.0, 0.0, 1.0), Vector3::new(1.0, 0.0, 0.0)),
+                None => {
+                    return Err(ApiError::bad_call(
+                        "the part has no planar face to lie on",
+                    ));
+                }
+            }
         } else {
             (Vector3::new(0.0, 0.0, 1.0), Vector3::new(1.0, 0.0, 0.0))
         };
         self.items.push(ArrangeComponent {
             part: part.clone(),
             occurrence,
+            solver,
             quantity: -1,
-            is_direction_flipped: false,
+            is_direction_flipped: is_face && is_2d(solver) && !face_up,
             rotation_type: ArrangeRotationType::Global,
             rotation: 0.0,
             priority: DEFAULT_PRIORITY,
@@ -904,7 +916,7 @@ impl ArrangeComponents {
             zero_direction: zero,
             up_direction: up,
         });
-        Ok(self.items.len() - 1)
+        Ok(Some(self.items.len() - 1))
     }
 
     /// `ArrangeComponent.deleteMe()`.
@@ -927,8 +939,11 @@ pub struct ArrangeFeatureInput {
     advanced: bool,
     definition: ArrangeDefinitionInput,
     components: ArrangeComponents,
-    envelope: Option<ArrangeEnvelopeInput>,
-    next_handle: u64,
+    /// Every envelope input ever returned, by handle.
+    envelopes: Vec<ArrangeEnvelopeInput>,
+    plane_slot: Option<usize>,
+    profile_slot: Option<usize>,
+    box_slot: Option<usize>,
 }
 
 impl ArrangeFeatureInput {
@@ -941,8 +956,10 @@ impl ArrangeFeatureInput {
             advanced,
             definition: ArrangeDefinitionInput::new(solver, advanced),
             components: ArrangeComponents::default(),
-            envelope: None,
-            next_handle: 1,
+            envelopes: Vec::new(),
+            plane_slot: None,
+            profile_slot: None,
+            box_slot: None,
         }
     }
 
@@ -970,8 +987,10 @@ impl ArrangeFeatureInput {
     }
 
     /// `isCreateCopies` (set): only before creation, which is always the case on an input.
-    pub fn set_is_create_copies(&mut self, value: bool) {
+    /// Returns the value given.
+    pub fn set_is_create_copies(&mut self, value: bool) -> bool {
         self.definition.is_create_copies = value;
+        value
     }
 
     /// `arrangeComponents`.
@@ -990,11 +1009,22 @@ impl ArrangeFeatureInput {
         }
     }
 
-    /// `arrangeComponents.add(occurrenceOrFace)`; returns the new component's index.
+    /// `arrangeComponents.add(occurrenceOrFace)` on an input; returns the new component's
+    /// index, `None` (null, no error) for an occurrence already in the arrangement.
     ///
     /// # Errors
-    /// As [`ArrangeComponents::add`].
-    pub fn add_component(&mut self, host: &dyn ArrangeHost, part: &EntityRef) -> ApiResult<usize> {
+    /// Code 2 for a face (the input has no feature definition to orient it with); otherwise
+    /// as [`ArrangeComponents::add`].
+    pub fn add_component(
+        &mut self,
+        host: &dyn ArrangeHost,
+        part: &EntityRef,
+    ) -> ApiResult<Option<usize>> {
+        if matches!(part, EntityRef::Face(_)) {
+            return Err(ApiError::internal(
+                "a face cannot be added to an arrangement that is not created yet",
+            ));
+        }
         self.components.add(
             host,
             self.solver,
@@ -1020,14 +1050,14 @@ impl ArrangeFeatureInput {
         self.components.delete(index)
     }
 
-    fn replace_envelope(&mut self, kind: EnvelopeInputKind) -> EnvelopeHandle {
-        let handle = EnvelopeHandle(self.next_handle);
-        self.next_handle += 1;
-        self.envelope = Some(ArrangeEnvelopeInput::new(handle, self.advanced, kind));
-        handle
+    fn push_envelope(&mut self, kind: EnvelopeInputKind) -> (usize, EnvelopeHandle) {
+        let handle = EnvelopeHandle(self.envelopes.len() as u64 + 1);
+        self.envelopes
+            .push(ArrangeEnvelopeInput::new(handle, self.advanced, kind));
+        (self.envelopes.len() - 1, handle)
     }
 
-    fn check_plane(&self, host: &dyn ArrangeHost, plane: &EntityRef) -> ApiResult<()> {
+    fn check_plane(host: &dyn ArrangeHost, plane: &EntityRef) -> ApiResult<()> {
         if host.is_construction_plane(plane) {
             Ok(())
         } else {
@@ -1037,12 +1067,11 @@ impl ArrangeFeatureInput {
         }
     }
 
-    /// `setPlaneEnvelope(plane, length, width)`: replaces any earlier envelope input. A
-    /// failed call keeps the earlier one valid (`UNCERTAIN.md` U-ARR-18). A 3D input refuses
-    /// a 2D envelope here (`UNCERTAIN.md` U-ARR-1).
+    /// `setPlaneEnvelope(plane, length, width)`: fills the plane slot. The solver type is
+    /// not checked; a 3D arrangement ignores the plane slot.
     ///
     /// # Errors
-    /// Code 3 on a 3D input or for an invalid plane.
+    /// Code 3 for an invalid plane.
     pub fn set_plane_envelope(
         &mut self,
         host: &dyn ArrangeHost,
@@ -1050,44 +1079,42 @@ impl ArrangeFeatureInput {
         length: ValueInput,
         width: ValueInput,
     ) -> ApiResult<EnvelopeHandle> {
-        if !is_2d(self.solver) {
-            return Err(ApiError::bad_call("a 3D arrangement needs a 3D envelope"));
-        }
-        self.check_plane(host, plane)?;
-        Ok(self.replace_envelope(EnvelopeInputKind::Plane {
+        Self::check_plane(host, plane)?;
+        let (i, handle) = self.push_envelope(EnvelopeInputKind::Plane {
             plane: plane.clone(),
-            length,
-            width,
-            origin_x_offset: ValueInput::Real(0.0),
-            origin_y_offset: ValueInput::Real(0.0),
-            quantity: ValueInput::Real(-1.0),
-            envelope_spacing: ValueInput::Real(DEFAULT_ENVELOPE_SPACING),
-        }))
+            length: Some(length),
+            width: Some(width),
+            origin_x_offset: None,
+            origin_y_offset: None,
+            quantity: None,
+            envelope_spacing: None,
+        });
+        self.plane_slot = Some(i);
+        Ok(handle)
     }
 
-    /// `setProfileOrFaceEnvelope(profilesOrFaces)`: one envelope per entry.
+    /// `setProfileOrFaceEnvelope(profilesOrFaces)`: fills the profile/face slot, one
+    /// envelope per entry. A 2D arrangement uses it only when no plane envelope is set.
     ///
     /// # Errors
-    /// Code 3 on a 3D input, for more than one entry without the entitlement, or for an
-    /// empty list or an entry that is neither a profile nor a planar face.
+    /// Code 3 for an empty list or more than one entry without the entitlement.
     pub fn set_profile_or_face_envelope(
         &mut self,
-        host: &dyn ArrangeHost,
         profiles_or_faces: &[EntityRef],
     ) -> ApiResult<EnvelopeHandle> {
-        if !is_2d(self.solver) {
-            return Err(ApiError::bad_call("a 3D arrangement needs a 3D envelope"));
-        }
-        check_profiles_or_faces(host, profiles_or_faces, self.advanced)?;
-        Ok(self.replace_envelope(EnvelopeInputKind::ProfileOrFace {
+        check_profiles_or_faces(profiles_or_faces, self.advanced)?;
+        let (i, handle) = self.push_envelope(EnvelopeInputKind::ProfileOrFace {
             profiles_or_faces: profiles_or_faces.to_vec(),
-        }))
+        });
+        self.profile_slot = Some(i);
+        Ok(handle)
     }
 
-    /// `set3DEnvelope(plane, length, width, height)`.
+    /// `set3DEnvelope(plane, length, width, height)`: fills the 3D slot, which only a 3D
+    /// arrangement uses.
     ///
     /// # Errors
-    /// Code 3 on a 2D input or for an invalid plane.
+    /// Code 3 for an invalid plane.
     pub fn set_3d_envelope(
         &mut self,
         host: &dyn ArrangeHost,
@@ -1096,52 +1123,58 @@ impl ArrangeFeatureInput {
         width: ValueInput,
         height: ValueInput,
     ) -> ApiResult<EnvelopeHandle> {
-        if is_2d(self.solver) {
-            return Err(ApiError::bad_call("a 2D arrangement needs a 2D envelope"));
-        }
-        self.check_plane(host, plane)?;
-        Ok(self.replace_envelope(EnvelopeInputKind::Box3D {
+        Self::check_plane(host, plane)?;
+        let (i, handle) = self.push_envelope(EnvelopeInputKind::Box3D {
             plane: plane.clone(),
-            length,
-            width,
-            height,
-            origin_x_offset: ValueInput::Real(0.0),
-            origin_y_offset: ValueInput::Real(0.0),
-            ceiling_clearance: ValueInput::Real(0.0),
-        }))
+            length: Some(length),
+            width: Some(width),
+            height: Some(height),
+            origin_x_offset: None,
+            origin_y_offset: None,
+            ceiling_clearance: None,
+        });
+        self.box_slot = Some(i);
+        Ok(handle)
     }
 
-    /// `isValid` of an envelope input object.
+    /// `isValid` of an envelope input object: every envelope input stays valid.
     #[must_use]
     pub fn is_envelope_valid(&self, handle: EnvelopeHandle) -> bool {
-        self.envelope.as_ref().is_some_and(|e| e.handle == handle)
+        self.envelopes.iter().any(|e| e.handle == handle)
     }
 
-    /// The current envelope input, if any.
+    /// The envelope the arrangement uses: for a 2D solver the plane envelope, else the
+    /// profile/face envelope; for the 3D solver the 3D envelope. Envelopes of the other
+    /// kind are ignored.
     #[must_use]
-    pub const fn current_envelope(&self) -> Option<&ArrangeEnvelopeInput> {
-        self.envelope.as_ref()
+    pub fn current_envelope(&self) -> Option<&ArrangeEnvelopeInput> {
+        let slot = if is_2d(self.solver) {
+            self.plane_slot.or(self.profile_slot)
+        } else {
+            self.box_slot
+        };
+        slot.map(|i| &self.envelopes[i])
     }
 
     /// An envelope input object.
     ///
     /// # Errors
-    /// Code 4 when a later `set*Envelope` call replaced it.
+    /// Code 3 for a handle this input never returned.
     pub fn envelope(&self, handle: EnvelopeHandle) -> ApiResult<&ArrangeEnvelopeInput> {
-        self.envelope
-            .as_ref()
-            .filter(|e| e.handle == handle)
-            .ok_or_else(|| ApiError::deleted("the envelope input was replaced"))
+        self.envelopes
+            .iter()
+            .find(|e| e.handle == handle)
+            .ok_or_else(|| ApiError::bad_call("the envelope input does not belong to this input"))
     }
 
     /// An envelope input object for editing.
     ///
     /// # Errors
-    /// Code 4 when a later `set*Envelope` call replaced it.
+    /// Code 3 for a handle this input never returned.
     pub fn envelope_mut(&mut self, handle: EnvelopeHandle) -> ApiResult<&mut ArrangeEnvelopeInput> {
-        self.envelope
-            .as_mut()
-            .filter(|e| e.handle == handle)
-            .ok_or_else(|| ApiError::deleted("the envelope input was replaced"))
+        self.envelopes
+            .iter_mut()
+            .find(|e| e.handle == handle)
+            .ok_or_else(|| ApiError::bad_call("the envelope input does not belong to this input"))
     }
 }

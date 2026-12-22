@@ -4,8 +4,8 @@
 //! sorted order, four spaces per level, `"key": value`, finite numbers in their shortest
 //! round-trip form (non-finite numbers as `null`), and a newline after the closing brace of
 //! the document. The 2D report wraps each statistic as `{"localizedName", "value"}`; the 3D
-//! report is a flat object of numbers (`UNCERTAIN.md` U-ARR-10 for the area unit, the
-//! per-envelope keys and the 3D wrapping).
+//! report wraps its statistics the same way; areas are cm² and efficiencies fractions in
+//! 2D, densities percent in 3D.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -102,8 +102,8 @@ fn write_string(out: &mut String, s: &str) {
 }
 
 /// A number in the shortest round-trip digits, `%g` style: positional when the decimal
-/// exponent is in −4..17, otherwise `d.ddde±XX` (`UNCERTAIN.md` U-ARR-10 for the switch
-/// points); `null` when not finite.
+/// exponent is in −4..17, otherwise `d.ddde±XX`;
+/// `null` when not finite.
 #[must_use]
 pub fn format_number(v: f64) -> String {
     if !v.is_finite() {
@@ -141,11 +141,15 @@ pub fn format_number(v: f64) -> String {
     }
 }
 
-/// The numbers of a 2D solve.
+/// The remnant numbers of a rectangular envelope: remnant area (cm², negatives written as
+/// 0), remnants created, and the remnant efficiency (a fraction).
+pub type Remnants = (f64, i64, f64);
+
+/// The numbers of a 2D solve, over every used envelope.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stats2D {
-    /// The used area over the sheet area, percent.
-    pub actual_efficiency_percent: f64,
+    /// The placed area over the used sheet area, a fraction.
+    pub actual_efficiency: f64,
     /// Sheets or envelopes used.
     pub envelopes_used: i64,
     /// Part copies placed.
@@ -156,50 +160,104 @@ pub struct Stats2D {
     pub number_of_components: i64,
     /// Area left free on the used sheets, cm².
     pub left_area: f64,
+    /// Filler copies placed (written for the true-shape solver only).
+    pub filler_components_arranged: i64,
+    /// Present when every envelope that received parts is rectangular.
+    pub remnants: Option<Remnants>,
 }
 
-fn entry(label: &str, value: f64) -> QtJson {
-    QtJson::object([
-        ("localizedName", QtJson::String(label.to_owned())),
-        ("value", QtJson::Number(value)),
-    ])
+/// The numbers of one 2D result envelope.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Envelope2DStats {
+    /// The envelope's name, e.g. `Envelope1(Qty: 1)`.
+    pub name: String,
+    /// The envelope's area, cm².
+    pub envelope_area: f64,
+    /// Sheets that share this layout.
+    pub quantity: i64,
+    /// The placed area over the envelope area, a fraction.
+    pub actual_efficiency: f64,
+    /// Part copies placed on it.
+    pub components_arranged: i64,
+    /// Filler copies placed on it.
+    pub filler_components_arranged: i64,
+    /// Present when this envelope is rectangular.
+    pub remnants: Option<Remnants>,
 }
 
-/// The 2D report: `name`, `type`, `statistics` (each `{localizedName, value}`, the
-/// efficiency as a fraction) and `envelopes` (one object per result envelope holding its
-/// name).
+fn entry(label: &'static str, value: f64) -> (&'static str, QtJson) {
+    (
+        label,
+        QtJson::object([
+            ("localizedName", QtJson::String(label.to_owned())),
+            ("value", QtJson::Number(value)),
+        ]),
+    )
+}
+
+fn remnant_entries(entries: &mut Vec<(&'static str, QtJson)>, remnants: Option<Remnants>) {
+    if let Some((area, created, efficiency)) = remnants {
+        entries.push(entry("Actual Remnant Efficiency", efficiency));
+        entries.push(entry("Remnant Area", area.max(0.0)));
+        entries.push(entry("Remnants Created", created as f64));
+    }
+}
+
+/// The 2D report: `envelopes` (one `{name, statistics}` object per result envelope),
+/// `name`, `statistics` and `type`. Each statistic is `{"localizedName", "value"}` with the
+/// label equal to its key; efficiencies are fractions and areas cm².
 #[must_use]
 pub fn statistics_2d(
     name: &str,
     solver: ArrangeSolverType,
     stats: &Stats2D,
-    envelope_names: &[String],
+    envelopes: &[Envelope2DStats],
 ) -> String {
-    let kind = if solver == ArrangeSolverType::Rectangular2D {
-        "2D Rectangular"
-    } else {
+    let true_shape = solver == ArrangeSolverType::TrueShape2D;
+    let kind = if true_shape {
         "2D true shape"
+    } else {
+        "2D Rectangular"
     };
-    let numbers: [(&'static str, f64); 6] = [
-        ("Actual Efficiency", stats.actual_efficiency_percent * 0.01),
-        ("Envelopes Used", stats.envelopes_used as f64),
-        ("Components Arranged", stats.components_arranged as f64),
-        ("Components Unarranged", stats.components_unarranged as f64),
-        ("Number of Components", stats.number_of_components as f64),
-        ("Left Area", stats.left_area),
+    let mut top = vec![
+        entry("Actual Efficiency", stats.actual_efficiency),
+        entry("Components Arranged", stats.components_arranged as f64),
+        entry("Components Unarranged", stats.components_unarranged as f64),
+        entry("Envelopes Used", stats.envelopes_used as f64),
+        entry("Left Area", stats.left_area),
+        entry("Number of Components", stats.number_of_components as f64),
     ];
-    let statistics = QtJson::object(numbers.map(|(k, v)| (k, entry(k, v))));
+    if true_shape {
+        top.push(entry(
+            "Filler Components Arranged",
+            stats.filler_components_arranged as f64,
+        ));
+    }
+    remnant_entries(&mut top, stats.remnants);
     let envelopes = QtJson::Array(
-        envelope_names
+        envelopes
             .iter()
-            .map(|n| QtJson::object([("name", QtJson::String(n.clone()))]))
+            .map(|e| {
+                let mut s = vec![
+                    entry("Actual Efficiency", e.actual_efficiency),
+                    entry("Components Arranged", e.components_arranged as f64),
+                    entry("Envelope Area", e.envelope_area),
+                    entry("Envelopes Quantity", e.quantity as f64),
+                    entry("Filler Components Arranged", e.filler_components_arranged as f64),
+                ];
+                remnant_entries(&mut s, e.remnants);
+                QtJson::object([
+                    ("name", QtJson::String(e.name.clone())),
+                    ("statistics", QtJson::object(s)),
+                ])
+            })
             .collect(),
     );
     QtJson::object([
-        ("name", QtJson::String(name.to_owned())),
-        ("type", QtJson::String(kind.to_owned())),
-        ("statistics", statistics),
         ("envelopes", envelopes),
+        ("name", QtJson::String(name.to_owned())),
+        ("statistics", QtJson::object(top)),
+        ("type", QtJson::String(kind.to_owned())),
     ])
     .to_document()
 }
@@ -219,28 +277,35 @@ pub struct Stats3D {
     pub total_items: i64,
 }
 
-/// The 3D report: `PartNumber`, `BuildHeight`, `Volume`, `ByBuildVolume` (percent of the
-/// envelope volume, unguarded), `ByBuildHeight` (percent of the volume up to the build
-/// height, 0 when the build height is 0) and `NumberOfUnarranged`.
+/// The 3D report: `name`, `statistics` and `type` (`3D`). The statistics are Arrangement
+/// Height (cm), Components Arranged, Components Unarranged, Components Volume (cm³),
+/// Density by Height and Density by Volume (percent), each `{"localizedName", "value"}`; a
+/// value that is not finite is written as 0.
 #[must_use]
-pub fn statistics_3d(stats: &Stats3D) -> String {
+pub fn statistics_3d(name: &str, stats: &Stats3D) -> String {
     let [l, w, h] = stats.envelope_mm;
+    let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
     let by_volume = stats.volume * 100.0 / (l * w * h / 1000.0);
     let by_height = if stats.build_height == 0.0 {
         0.0
     } else {
         stats.volume * 100.0 / (l * w * stats.build_height * 10.0 / 1000.0)
     };
-    QtJson::object([
-        ("PartNumber", QtJson::Number(stats.part_number as f64)),
-        ("BuildHeight", QtJson::Number(stats.build_height)),
-        ("Volume", QtJson::Number(stats.volume)),
-        ("ByBuildVolume", QtJson::Number(by_volume)),
-        ("ByBuildHeight", QtJson::Number(by_height)),
-        (
-            "NumberOfUnarranged",
-            QtJson::Number((stats.total_items - stats.part_number) as f64),
+    let statistics = QtJson::object([
+        entry("Arrangement Height", finite(stats.build_height)),
+        entry("Components Arranged", stats.part_number as f64),
+        entry(
+            "Components Unarranged",
+            (stats.total_items - stats.part_number) as f64,
         ),
+        entry("Components Volume", finite(stats.volume)),
+        entry("Density by Height", finite(by_height)),
+        entry("Density by Volume", finite(by_volume)),
+    ]);
+    QtJson::object([
+        ("name", QtJson::String(name.to_owned())),
+        ("statistics", statistics),
+        ("type", QtJson::String("3D".to_owned())),
     ])
     .to_document()
 }
